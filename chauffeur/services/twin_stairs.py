@@ -74,7 +74,7 @@ def _path_overlap(a, b):
                    for i, p in enumerate(poly))) / 2
 
 
-def _stair_path(stair, start):
+def _stair_path(stair, start, check_pitch=True):
     path = stair.get('path')
     if path is not None:
         problem = stair_path_shape_problem(path)
@@ -102,7 +102,10 @@ def _stair_path(stair, start):
                      'to': [b[k]-direction[k]*last for k in (0, 1)], 'length': length, 'dir': direction})
     if any(a['length'] <= 1e-6 and b['length'] <= 1e-6 for a, b in zip(legs, legs[1:])):
         return None, PATH_SHORT
-    flights = [{k:v for k,v in leg.items() if k != 'dir'} for leg in legs if leg['length'] > 1e-6]
+    # A switchback's middle leg spans a level half landing, also with a well.
+    half_landing = (len(legs) == 3 and sum(legs[0]['dir'][k]*legs[2]['dir'][k] for k in (0,1)) < -1+1e-6)
+    flights = [{k:v for k,v in leg.items() if k != 'dir'} for leg in legs
+               if leg['length'] > 1e-6 and not (half_landing and leg['leg'] == 1)]
     if n < len(flights):
         return None, PATH_RISERS
     total = sum(f['length'] for f in flights)
@@ -130,24 +133,24 @@ def _stair_path(stair, start):
     pieces = []
     for leg in legs:
         if leg['length'] > 1e-6:
-            pieces.append(stair_opening({**stair, 'from':leg['from'], 'to':leg['to']}))
+            pieces.append(stair_opening({**stair, 'path':None, 'from':leg['from'], 'to':leg['to']}))
         if leg['leg'] < len(raw):
             pieces.append(raw[leg['leg']]['polygon'])
     if any(_path_overlap(a,b) > 1e-6 for i,a in enumerate(pieces) for b in pieces[i+2:]):
         return None, PATH_CROSS
     i = 0
     while i < len(raw):
-        if i+1 < len(raw) and legs[i+1]['length'] <= 1e-6:
+        if i+1 < len(raw) and (legs[i+1]['length'] <= 1e-6 or half_landing):
             direction = legs[i+1]['dir']
             a = [path[i+1][k]-direction[k]*half for k in (0,1)]
             b = [path[i+2][k]+direction[k]*half for k in (0,1)]
-            landings.append({'polygon':stair_opening({**stair,'from':a,'to':b}),
+            landings.append({'polygon':stair_opening({**stair,'path':None,'from':a,'to':b}),
                              'top':raw[i]['top'], 'legs':[i,i+2]})
             i += 2
         else:
             landings.append(raw[i])
             i += 1
-    for f in flights:
+    for f in flights if check_pitch else ():
         rise = f['risers']*step
         if rise > f['length']+1e-9:
             return None, 'Make the stair longer (maximum pitch is 45 degrees).'
@@ -168,7 +171,7 @@ def stair_footprint(stair, start):
     result = stair_flights(stair, start)
     if result is None:
         return []
-    pieces = [(f['leg']*2, stair_opening({**stair, 'from':f['from'], 'to':f['to']})) for f in result['flights']]
+    pieces = [(f['leg']*2, stair_opening({**stair, 'path':None, 'from':f['from'], 'to':f['to']})) for f in result['flights']]
     pieces += [(l['legs'][0]*2+1, l['polygon']) for l in result['landings']]
     return [poly for _,poly in sorted(pieces, key=lambda p:p[0])]
 
@@ -187,7 +190,79 @@ def stair_railing(value):
     return railing
 
 
+def _stair_outline(stair, pieces, inset=0):
+    """Square erosion of the rectangle union, mirrored by stairOutline in JS."""
+    origin, next_point = stair['path'][:2]
+    size = _path_distance(origin, next_point)
+    d = [(next_point[k]-origin[k])/size for k in (0, 1)]
+    rects = []
+    for poly in pieces:
+        if len(poly) < 3:
+            continue
+        local = [[(p[0]-origin[0])*d[0]+(p[1]-origin[1])*d[1],
+                  -(p[0]-origin[0])*d[1]+(p[1]-origin[1])*d[0]] for p in poly]
+        rects.append([min(p[0] for p in local), min(p[1] for p in local),
+                      max(p[0] for p in local), max(p[1] for p in local)])
+    def unique(values):
+        ordered = sorted(values)
+        return [v for i,v in enumerate(ordered) if not i or v-ordered[i-1] > 1e-8]
+    xs = unique([v for r in rects for v in (r[0]-inset,r[0]+inset,r[2]-inset,r[2]+inset)])
+    ys = unique([v for r in rects for v in (r[1]-inset,r[1]+inset,r[3]-inset,r[3]+inset)])
+    cells = set()
+    for i in range(len(xs)-1):
+        for j in range(len(ys)-1):
+            x,y = (xs[i]+xs[i+1])/2, (ys[j]+ys[j+1])/2
+            covered = (sum(max(0,min(x+inset,r[2])-max(x-inset,r[0])) *
+                           max(0,min(y+inset,r[3])-max(y-inset,r[1])) for r in rects) >= 4*inset*inset*(1-1e-8)
+                       if inset > 0 else any(r[0]<x<r[2] and r[1]<y<r[3] for r in rects))
+            if covered:
+                cells.add((i,j))
+    edges = {}
+    for i,j in sorted(cells):
+        if (i-1,j) not in cells: edges[(i,j)] = (i,j+1)
+        if (i,j+1) not in cells: edges[(i,j+1)] = (i+1,j+1)
+        if (i+1,j) not in cells: edges[(i+1,j+1)] = (i+1,j)
+        if (i,j-1) not in cells: edges[(i+1,j)] = (i,j)
+    if not edges:
+        return []
+    first = at = min(edges)
+    ring = []
+    while True:
+        ring.append(at)
+        at = edges.pop(at, None)
+        if at is None: return []
+        if at == first: break
+    if edges:
+        return []
+    corners = []
+    for k,p in enumerate(ring):
+        a,b = ring[k-1],ring[(k+1)%len(ring)]
+        if (p[0]-a[0])*(b[1]-p[1]) != (p[1]-a[1])*(b[0]-p[0]):
+            i,j = p
+            corners.append([origin[0]+d[0]*xs[i]-d[1]*ys[j], origin[1]+d[1]*xs[i]+d[0]*ys[j]])
+    return corners
+
+
 def stair_opening(stair, inset=0, cut=None):
+    if len(stair.get('path') or ()) >= 3:
+        resolved = _stair_path(stair, cut['start'] if cut else min(0, stair['rise_to']-1), False)[0]
+        if not resolved:
+            return []
+        ordered = [(f['leg']*2, f, None) for f in resolved['flights']]
+        ordered += [(l['legs'][0]*2+1, None, l) for l in resolved['landings']]
+        pieces, needed = [], not cut or stair.get('opening') != 'headroom'
+        for _,f,l in sorted(ordered, key=lambda p:p[0]):
+            if f:
+                piece = stair_opening({**stair, 'path':None, 'from':f['from'], 'to':f['to'],
+                                       'risers':f['risers'], 'rise_to':f['top']},
+                                      cut={**cut, 'start':f['base']} if not needed and cut else None)
+                if piece:
+                    needed = True
+                    pieces.append(piece)
+            elif needed or l['top']+HEADROOM_FT+FLOOR_SLAB_FT > cut['elevation']:
+                needed = True
+                pieces.append(l['polygon'])
+        return _stair_outline(stair, pieces, inset)
     dx, dy = (stair['to'][i] - stair['from'][i] for i in (0, 1))
     run = math.hypot(dx, dy)
     rise = stair['rise_to'] - cut['start'] if cut else 0
@@ -213,8 +288,7 @@ def pair_blocked(building, stair, other, rule):
     start, below = levels.get(stair['level']), levels.get(other['level'])
     if start is None or below is None or not below < start <= other['rise_to']:
         return False
-    holes = (stair_footprint(other, below) if len(other.get('path') or ()) >= 3 else
-             [stair_opening(other, cut={'start': below, 'elevation': start})])
+    holes = [stair_opening(other, cut={'start': below, 'elevation': start})]
     if not any(holes):
         return False
     if rule == 'solid':
@@ -226,7 +300,7 @@ def pair_blocked(building, stair, other, rule):
         if not resolved:
             return False
         flight = resolved['flights'][0]
-        first = {**stair, 'from':flight['from'], 'to': [flight['from'][i] +
+        first = {**stair, 'path':None, 'from':flight['from'], 'to': [flight['from'][i] +
                  (flight['to'][i] - flight['from'][i]) / flight['risers'] for i in (0, 1)]}
         footprints = [stair_opening(first)]
     return any(poly and hole and _overlap(poly, hole) > 1e-6 for poly in footprints for hole in holes)

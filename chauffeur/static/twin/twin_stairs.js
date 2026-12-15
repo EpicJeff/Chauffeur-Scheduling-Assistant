@@ -32,7 +32,7 @@ function stairSurface() {
 function pathStairGeometry(s, elevation, box, building) {
   const resolved = stairFlights(s, elevation);
   if (!resolved) return [];
-  const { flights, landings } = resolved, step = (s.rise_to - elevation) / s.risers, parts = [];
+  const { flights, landings } = resolved, step = (s.rise_to - elevation) / flights.reduce((n,f) => n+f.risers,0), parts = [];
   const bottomAt = (f, u) => {
     const rise = f.top - f.base, pitch = rise / f.length;
     return f.base + step + pitch * (u + 1 / 12) - 11 / 12 * Math.hypot(1, pitch);
@@ -42,10 +42,10 @@ function pathStairGeometry(s, elevation, box, building) {
     const bottom = Math.max(elevation, Math.min(bottomAt(incoming, incoming.length), bottomAt(outgoing, 0)));
     return { ...l, incoming, outgoing, bottom };
   });
-  for (const [i, f] of flights.entries()) {
+  for (const f of flights) {
     const head = joins.find(l => l.incoming === f), foot = joins.find(l => l.outgoing === f);
     const sub = { ...s, path: null, from: f.from, to: f.to, risers: f.risers, rise_to: f.top,
-      ...(s.railing ? { railing: { ...s.railing, guard: i === flights.length - 1 && s.railing.guard } } : {}) };
+      ...(s.railing ? { railing: null, rail: 'none' } : {}) };
     parts.push(...straightStairGeometry(sub, f.base, box, building,
       { head: head?.bottom, foot: foot?.bottom }));
   }
@@ -103,7 +103,211 @@ function pathStairGeometry(s, elevation, box, building) {
         .translate(x,elevation+height/2,-y) });
     }
   }
+  if (s.railing) {
+    const first = flights[0], dx = first.to[0]-first.from[0], dy = first.to[1]-first.from[1];
+    const point = (u,side,z) => new THREE.Vector3(first.from[0]+dx/first.length*u-dy/first.length*side,
+      elevation+z,-first.from[1]-dy/first.length*u-dx/first.length*side);
+    addRailing(parts,s,box,building,point,first.length,first.length/first.risers,step,s.rise_to-elevation);
+  } else addLegacyLandingRails(parts,s,joins,box);
   return parts;
+}
+
+const planDistance = (a,b) => Math.hypot(b[0]-a[0],b[1]-a[1]);
+const samePoint = (a,b) => planDistance(a,b)<1e-7;
+
+// Boundary route left after removing the two flight mouths. For an L the
+// inner endpoints coincide; for a half landing its outer route has three edges.
+function landingRoute(landing,incoming,outgoing,side,width) {
+  const sidePoint = (f,p) => [p[0]-(f.to[1]-f.from[1])/f.length*side*width/2,
+    p[1]+(f.to[0]-f.from[0])/f.length*side*width/2];
+  const start=sidePoint(incoming,incoming.to),end=sidePoint(outgoing,outgoing.from);
+  if(samePoint(start,end))return [];
+  const edges=[],poly=landing.polygon;
+  for(let i=0;i<poly.length;i++){
+    const a=poly[i],b=poly[(i+1)%poly.length],size=planDistance(a,b),d=b.map((v,k)=>(v-a[k])/size);
+    const cuts=[0,size],blocked=[];
+    for(const p of [incoming.to,outgoing.from]){
+      const u=(p[0]-a[0])*d[0]+(p[1]-a[1])*d[1];
+      if(Math.abs((p[0]-a[0])*d[1]-(p[1]-a[1])*d[0])<1e-7&&u>=-1e-7&&u<=size+1e-7){
+        const lo=Math.max(0,u-width/2),hi=Math.min(size,u+width/2);cuts.push(lo,hi);blocked.push([lo,hi]);
+      }
+    }
+    cuts.sort((a,b)=>a-b);
+    for(let j=1;j<cuts.length;j++)if(cuts[j]-cuts[j-1]>1e-8&&!blocked.some(([lo,hi])=>(cuts[j]+cuts[j-1])/2>lo&&(cuts[j]+cuts[j-1])/2<hi))
+      edges.push([a.map((v,k)=>v+d[k]*cuts[j-1]),a.map((v,k)=>v+d[k]*cuts[j])]);
+  }
+  const walk=(at,used)=>{
+    if(samePoint(at,end))return [];
+    for(let i=0;i<edges.length;i++)if(!used.has(i)){
+      const [a,b]=edges[i],next=samePoint(at,a)?b:samePoint(at,b)?a:null;
+      if(!next)continue;
+      const tail=walk(next,new Set([...used,i]));if(tail)return [[at,next],...tail];
+    }
+    return null;
+  };
+  return walk(start,new Set())||[];
+}
+
+function pathRailInset(s) {
+  const look=s.railing?.look||'wood_spindles',rail=look==='posts'?.16:look==='knee_wall'?.5:2.5/12;
+  // Reserve three inches between the widest parts of adjacent U balustrades,
+  // including newel caps, even for open/solid stairs without closed skirts.
+  const widest=look==='posts'?.16:look==='knee_wall'?.5:5/12;
+  return Math.max((widest+.25)/2,rail/2+.01,look==='posts'?.08:5/24,
+    s.style==='closed'?1/8+1/96+(look==='posts'?.08:look==='knee_wall'?.25:5/24):0);
+}
+
+function pathRailingStretches(building,s,startOverride=null) {
+  const start=startOverride??building?.levels?.find(l=>l.id===s.level)?.elevation??0,resolved=stairFlights(s,start);
+  if(!resolved)return {left:[],right:[]};
+  const {flights,landings}=resolved,inset=pathRailInset(s),result={};
+  for(const [name,side] of [['left',1],['right',-1]]){
+    const mode=s.railing?.[name]??'auto',chain=[];
+    if(mode==='none'){result[name]=[];continue;}
+    for(const f of flights){
+      const d=f.to.map((v,k)=>(v-f.from[k])/f.length),normal=[-d[1],d[0]];
+      const at=p=>p.map((v,k)=>v+normal[k]*side*s.width/2);
+      chain.push({a:at(f.from),b:at(f.to),flight:f});
+      const l=landings.find(l=>l.legs[0]===f.leg),next=l&&flights.find(f=>f.leg===l.legs[1]);
+      if(l&&next)for(const [a,b] of landingRoute(l,f,next,side,s.width))chain.push({a,b,landing:l});
+    }
+    for(const e of chain){
+      e.rawA=e.a;e.rawB=e.b;const size=planDistance(e.a,e.b);e.d=e.b.map((v,k)=>(v-e.a[k])/size);
+      const shift=[e.d[1]*side*inset,-e.d[0]*side*inset];
+      e.a=e.a.map((v,k)=>v+shift[k]);e.b=e.b.map((v,k)=>v+shift[k]);
+    }
+    // Intersect adjacent inset lines at each turn. Opposite U legs deliberately
+    // keep independent offsets, even when their raw inner edges touch.
+    for(let i=1;i<chain.length;i++){
+      const a=chain[i-1],b=chain[i];if(!samePoint(a.rawB,b.rawA))continue;
+      const cross=a.d[0]*b.d[1]-a.d[1]*b.d[0];
+      if(Math.abs(cross)<1e-8){if(a.d[0]*b.d[0]+a.d[1]*b.d[1]>0)b.a=[...a.b];continue;}
+      const delta=b.a.map((v,k)=>v-a.b[k]),t=(delta[0]*b.d[1]-delta[1]*b.d[0])/cross;
+      const p=a.b.map((v,k)=>v+a.d[k]*t);a.b=p;b.a=[...p];
+    }
+    result[name]=chain.flatMap(e=>{
+      const size=planDistance(e.a,e.b),f=e.flight,step=f?(f.top-f.base)/f.risers:0;
+      const along=p=>f?((p[0]-f.from[0])*(f.to[0]-f.from[0])+(p[1]-f.from[1])*(f.to[1]-f.from[1]))/f.length:0;
+      const z=p=>f?f.base+step+(f.top-f.base)/f.length*Math.max(0,Math.min(f.length-f.length/f.risers,along(p)))+3:e.landing.top+3;
+      const floor=p=>f?f.base+step*(Math.min(f.risers-1,Math.max(0,Math.floor(along(p)/(f.length/f.risers)+1e-9)))+1):e.landing.top;
+      const at=u=>e.a.map((v,k)=>v+e.d[k]*u),wallAt=edgeWallTest(building,e.rawA,e.rawB),samples=[];
+      for(let u=0;u<size;u+=.25)samples.push(u);samples.push(size);
+      const runs=[];
+      samples.forEach((u,i)=>{
+        const p=at(u),q=[p[0]-e.d[1]*side*inset,p[1]+e.d[0]*side*inset];
+        const kind=mode==='wall'||mode==='auto'&&wallAt(q[0],q[1],z(p))?'wall':'open';
+        const u0=i?(samples[i-1]+u)/2:0,u1=i===samples.length-1?size:(u+samples[i+1])/2;
+        if(runs.at(-1)?.kind===kind)runs.at(-1).u1=u1;else runs.push({u0,u1,kind});
+      });
+      const merged=[];
+      for(const r of runs){if(r.kind==='wall'&&r.u1-r.u0<1)r.kind='open';
+        if(merged.at(-1)?.kind===r.kind)merged.at(-1).u1=r.u1;else merged.push(r);}
+      return merged.map(r=>({...r,a:at(r.u0),b:at(r.u1),z0:z(at(r.u0)),z1:z(at(r.u1)),z,floor,
+        flight:f,landing:e.landing,side,name,inset}));
+    });
+  }
+  return result;
+}
+
+function addLegacyLandingRails(parts,s,landings,box) {
+  const sides={none:[],left:[1],right:[-1],both:[1,-1]}[s.rail||'none']||[];
+  for(const l of landings)for(const side of sides)for(const [a,b] of landingRoute(l,l.incoming,l.outgoing,side,s.width)){
+    const size=planDistance(a,b),dx=(b[0]-a[0])/size,dy=(b[1]-a[1])/size;
+    const p=q=>new THREE.Vector3(q[0]+dy*side*.08,l.top+3,-q[1]+dx*side*.08),x=p(a),y=p(b);
+    const direction=y.clone().sub(x),g=box(.16,direction.length(),.16);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),direction.normalize()));
+    g.translate(...x.add(y).multiplyScalar(.5).toArray());parts.push({part:'handrail',kind:'stair_rail',role:'porch_ceiling',geometry:g});
+  }
+}
+
+function addPathRailings(s,building,elevation,{frame,cube,round,raked}) {
+  const look=s.railing.look||'wood_spindles',segments=Object.values(pathRailingStretches(building,s,elevation)).flat();
+  const railHeight=look==='posts'?.16:look==='knee_wall'?1.5/12:2.25/12;
+  const railWidth=look==='posts'?.16:look==='knee_wall'?.5:2.5/12;
+  const width=look==='posts'?.12:look==='metal_spindles'?.5/12:1.75/12;
+  const ends=new Map(),key=p=>p.map(v=>Math.round(v*1e7)).join(',');
+  for(const e of segments)for(const p of [e.a,e.b]){
+    const k=key(p);if(!ends.has(k))ends.set(k,{p,segments:[]});ends.get(k).segments.push(e);
+  }
+  const newels=new Map();
+  if(look!=='knee_wall')for(const [k,end] of ends){
+    const open=end.segments.filter(e=>e.kind==='open');if(!open.length)continue;
+    const top=Math.max(...end.segments.map(e=>e.z(end.p))),bottom=Math.min(...open.map(e=>{
+      const f=e.flight;return f&&samePoint(end.p,e.a)&&e.u0===0&&samePoint(f.from,s.from)?f.base:e.floor(end.p);
+    }));
+    const half=end.segments.some(e=>e.kind==='wall'),e=open[0],point=frame(e);
+    const u=samePoint(end.p,e.a)?0:planDistance(e.a,e.b);
+    if(look==='posts')cube('stair_baluster',u,0,bottom-elevation,top-railHeight-elevation,.12,.12,true);
+    else {
+      const stemWidth=half?Math.max(1.75/12,railWidth):3.5/12,capWidth=half?Math.max(2.5/12,stemWidth):5/12;
+      cube('stair_newel',u,0,bottom-elevation,top+1/3-1.5/12-elevation,3.5/12,stemWidth);
+      cube('stair_newel',u,0,top+1/3-1.5/12-elevation,top+1/3-elevation,5/12,capWidth);
+    }
+    newels.set(k,{...end,half});
+  }
+  for(const e of segments){
+    const size=planDistance(e.a,e.b);if(size<1e-8)continue;
+    const point=frame(e),d=e.b.map((v,i)=>(v-e.a[i])/size),at=u=>e.a.map((v,i)=>v+d[i]*u);
+    const z=u=>e.z(at(u))-elevation,floor=u=>e.floor(at(u))-elevation;
+    if(e.kind==='wall'){
+      const across=e.side*(e.inset-3.5/12),radius=.75/12;
+      const pitch=(e.z1-e.z0)/size,centre=u=>z(u)-radius*Math.hypot(1,pitch);
+      const cuts=[0,size];
+      if(e.flight){
+        const f=e.flight,fd=f.to.map((v,i)=>(v-f.from[i])/f.length);
+        const u=f.length-f.length/f.risers-((e.a[0]-f.from[0])*fd[0]+(e.a[1]-f.from[1])*fd[1]);
+        if(u>1e-8&&u<size-1e-8)cuts.push(u);
+      }
+      cuts.sort((a,b)=>a-b);
+      for(let i=1;i<cuts.length;i++)round('stair_rail',point(cuts[i-1],across,centre(cuts[i-1])),point(cuts[i],across,centre(cuts[i])),radius,8);
+      for(const [p,u] of [[e.a,0],[e.b,size]])if(!ends.get(key(p)).segments.some(other=>other!==e&&other.kind==='wall'))
+        round('stair_rail',point(u,across,centre(u)),point(u,e.side*e.inset,centre(u)),radius,8);
+      const gaps=Math.max(1,Math.ceil(size/4));
+      for(let i=0;i<=gaps;i++){
+        const u=size*i/gaps,top=centre(u)-radius;
+        cube('stair_rail',u,e.side*(e.inset-1.5/12),top-2.5/12,top,.75/12,3/12);
+      }
+      continue;
+    }
+    const trim=look==='posts'?0:3.5/24;
+    const lo=newels.has(key(e.a))?trim:0,hi=newels.has(key(e.b))?size-trim:size;
+    if(!(hi>lo))continue;
+    const mitres=look==='knee_wall'||look==='posts'?[e.a,e.b].map(p=>{
+      const other=ends.get(key(p)).segments.find(other=>other!==e&&other.kind==='open');
+      if(!other)return 0;
+      const od=other.b.map((v,i)=>(v-other.a[i])/planDistance(other.a,other.b));
+      return samePoint(p,e.a)?od[0]*d[1]-od[1]*d[0]:-(d[0]*od[1]-d[1]*od[0]);
+    }):[0,0];
+    // The last tread is level before its landing. Split that nosing so every
+    // raked face is planar rather than spanning two different height slopes.
+    const cuts=[lo,hi];
+    if(e.flight){
+      const f=e.flight,end=f.length-f.length/f.risers,fd=f.to.map((v,i)=>(v-f.from[i])/f.length);
+      const u=end-((e.a[0]-f.from[0])*fd[0]+(e.a[1]-f.from[1])*fd[1]);
+      if(u>lo+1e-8&&u<hi-1e-8)cuts.push(u);
+    }
+    cuts.sort((a,b)=>a-b);
+    for(let i=1;i<cuts.length;i++){
+      const ms=[i===1?mitres[0]:0,i===cuts.length-1?mitres[1]:0];
+      raked('stair_rail',cuts[i-1],cuts[i],0,railWidth,u=>z(u)-railHeight,z,ms);
+      if(look==='knee_wall')raked('stair_knee_wall',cuts[i-1],cuts[i],0,4.5/12,
+        u=>e.flight?Math.max(e.flight.base-elevation,z(u)-3-(e.flight.top-e.flight.base)/e.flight.risers):floor(u),u=>z(u)-railHeight,ms);
+    }
+    if(look==='knee_wall')continue;
+    const spindle=u=>{
+      if(u<lo||u>hi||[e.a,e.b].some(p=>newels.has(key(p))&&planDistance(at(u),p)<3.5/24+width/2))return;
+      if(look==='metal_spindles')round('stair_baluster',point(u,0,floor(u)),point(u,0,z(u)-railHeight),.25/12,6);
+      else cube('stair_baluster',u,0,floor(u),z(u)-railHeight,width,width,true);
+    };
+    if(e.landing||look==='posts'){
+      const gaps=Math.max(1,Math.ceil((hi-lo)/(look==='posts'?4:look==='metal_spindles'?4/12:5.5/12)));
+      for(let i=0;i<=gaps;i++)spindle(lo+(hi-lo)*i/gaps);
+    }else{
+      const f=e.flight,fd=f.to.map((v,i)=>(v-f.from[i])/f.length),offset=(e.a[0]-f.from[0])*fd[0]+(e.a[1]-f.from[1])*fd[1];
+      for(let i=0;i<f.risers;i++)for(const fraction of look==='metal_spindles'?[1/6,1/2,5/6]:[1/4,3/4])
+        spindle(f.length/f.risers*(i+fraction)-offset);
+    }
+  }
 }
 
 // Shared by flight and upstairs guard samples, including opening height tests.
@@ -129,6 +333,7 @@ function edgeWallTest(building, a, b) {
 
 // Pure plan-space classification: side +1 is left while walking upstairs.
 export function railingStretches(building, stair) {
+  if (stair.path?.length >= 3) return pathRailingStretches(building, stair);
   if (!stair.from || !stair.to) return {left: [], right: []};
   const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
   if (!(length > 0 && stair.risers > 0)) return {left: [], right: []};
@@ -175,11 +380,28 @@ export function guardStretches(building, stair) {
   if (stair.railing?.guard !== true || !upper || !stair.from || !stair.to) return [];
   const start = building.levels.find(l => l.id === stair.level)?.elevation || 0;
   const hole = stairOpening(stair, 0, {start, elevation: upper.elevation});
-  if (hole.length !== 4) return [];
+  if (hole.length < 3) return [];
   const rooms = (building.rooms || []).filter(r => r.level === upper.id && r.state !== 'ghost');
   const floorBuilding = rooms.length ? building : {...building, rooms: [{level: upper.id, polygon: upper.outline}]};
-  return [['left', 0, 1], ['right', 2, 3], ['foot', 3, 0]].map(([edge, i, j]) => {
-    const a = hole[i], b = hole[j], dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+  let edges = [['left', hole[0], hole[1]], ['right', hole[2], hole[3]], ['foot', hole[3], hole[0]]];
+  if (stair.path?.length >= 3) {
+    const last = stairFlights(stair, start)?.flights.at(-1);
+    if (!last) return [];
+    const d = last.to.map((v,i) => (v-last.from[i])/last.length);
+    const head = p => Math.abs((p[0]-stair.to[0])*d[0]+(p[1]-stair.to[1])*d[1]) < 1e-8;
+    edges = hole.flatMap((a,i) => {
+      const b=hole[(i+1)%hole.length];
+      if (!(head(a) && head(b))) return [[`edge:${i}`,a,b]];
+      const size=planDistance(a,b),axis=b.map((v,k)=>(v-a[k])/size);
+      const centre=(stair.to[0]-a[0])*axis[0]+(stair.to[1]-a[1])*axis[1];
+      const lo=Math.max(0,centre-stair.width/2),hi=Math.min(size,centre+stair.width/2),result=[];
+      if(lo>1e-8)result.push([`edge:${i}:before`,a,a.map((v,k)=>v+axis[k]*lo)]);
+      if(hi<size-1e-8)result.push([`edge:${i}:after`,a.map((v,k)=>v+axis[k]*hi),b]);
+      return result;
+    });
+  }
+  return edges.map(([edge, a, b]) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
     const wallAt = edgeWallTest(building, a, b), samples = [], stretches = [];
     for (let t = 0; t < length; t += .25) samples.push(t);
     samples.push(length);
@@ -199,6 +421,7 @@ export function guardStretches(building, stair) {
 // legacy rail loop below retain their original construction and attribute bytes.
 function addRailing(parts, s, box, building, point, length, run, step, rise) {
   const groups = new Map(), pitch = rise / length, end = length - run, look = s.railing.look || 'wood_spindles';
+  const newelCaps = [];
   let framePoint = point, frameAngle = Math.atan2(s.to[1] - s.from[1], s.to[0] - s.from[0]);
   const z = u => step + pitch * Math.min(u, end);
   const tread = u => step * (Math.min(s.risers - 1, Math.max(0, Math.floor(u / run + 1e-9))) + 1);
@@ -215,6 +438,28 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
   const cube = (kind, u, across, bottom, top, along, width, openEnds = false) => {
     if (!(top > bottom)) return;
     const geometry = box(along, top - bottom, width);
+    // A U head can share a boundary with its foot. Its flight/guard newel
+    // caps may meet diagonally: union their horizontal faces so a shared cap
+    // stays covered without two coincident faces in the merged bucket.
+    if (s.path?.length >= 3 && kind === 'stair_newel' && Math.abs(top-bottom-1.5/12)<1e-9) {
+      const vertices=[[-1,1],[1,1],[1,-1],[-1,-1]].map(([x,y])=>framePoint(u+x*along/2,across+y*width/2,0));
+      const polygon=vertices.map(p=>[p.x,-p.z]),height=framePoint(0,0,0).y;
+      const cuts=newelCaps.filter(c=>Math.abs(c.top-(height+top))<1e-8).map(c=>c.polygon);
+      newelCaps.push({polygon,top:height+top});
+      if(cuts.length){
+        const indices=geometry.index?[...geometry.index.array]:Array.from({length:geometry.attributes.position.count},(_,i)=>i);
+        geometry.setIndex(indices.filter(i=>Math.abs(geometry.attributes.normal.getY(i))<.5));
+        const faces=stairSurface();
+        for(const poly of cutPolygons(polygon,cuts)){
+          const area=poly.reduce((n,p,i)=>{const q=poly[(i+1)%poly.length];return n+p[0]*q[1]-p[1]*q[0];},0);
+          const ccw=area>0?poly:[...poly].reverse();
+          faces.face(ccw.map(p=>new THREE.Vector3(p[0],height+top,-p[1])));
+          faces.face([...ccw].reverse().map(p=>new THREE.Vector3(p[0],height+bottom,-p[1])));
+        }
+        const skin=faces.geometry();
+        if(skin.attributes.position.count)add(kind,skin);else skin.dispose();
+      }
+    }
     // Guard baluster ends are buried in the slab/rail, like the uncapped
     // metal cylinders. Keep their four visible faces within the stair budget.
     if (openEnds) {
@@ -264,7 +509,15 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); geometry.computeVertexNormals(); add(kind, geometry);
   };
-  for (const [name, stretches] of Object.entries(railingStretches(building, s))) {
+  if (s.path?.length >= 3) addPathRailings(s,building,point(0,0,0).y,{
+    cube,round,raked,frame(e) {
+      const size=planDistance(e.a,e.b),dx=(e.b[0]-e.a[0])/size,dy=(e.b[1]-e.a[1])/size,elevation=point(0,0,0).y;
+      frameAngle=Math.atan2(dy,dx);
+      framePoint=(u,side,z)=>new THREE.Vector3(e.a[0]+dx*u-dy*side,elevation+z,-e.a[1]-dy*u-dx*side);
+      return framePoint;
+    },
+  });
+  for (const [name, stretches] of s.path?.length >= 3 ? [] : Object.entries(railingStretches(building, s))) {
     const side = name === 'left' ? 1 : -1;
     const balusterWidth = look === 'posts' ? .12 : look === 'metal_spindles' ? .5 / 12 : look === 'knee_wall' ? 4.5 / 12 : 1.75 / 12;
     const railHeight = look === 'posts' ? .16 : look === 'knee_wall' ? 1.5 / 12 : 2.25 / 12;
@@ -358,7 +611,13 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
     for (const stretch of edge.stretches) {
       const ends = [stretch.t0, stretch.t1].map(t => edgeEnds.find(e => e.t === t));
       // Mitred joins share one edge instead of overlapping coplanar top faces.
-      const mitres = ends.map((e, i) => matching(e).length ? (i ? 1 : -1) : 0);
+      const mitres = ends.map((e, i) => {
+        const join=matching(e)[0];if(!join)return 0;
+        if(!(s.path?.length>=3))return i?1:-1;
+        const other=join.edge;
+        const cross=i?edge.dx*other.dy-edge.dy*other.dx:other.dx*edge.dy-other.dy*edge.dx;
+        return i?-cross:cross;
+      });
       const [t0, t1] = ends.map((e, i) => e.t + mitres[i] * offset);
       raked('stair_rail', t0, t1, offset, railWidth, () => floor + 3 - railHeight, () => floor + 3, mitres);
       if (look === 'knee_wall') {
@@ -394,6 +653,24 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
       }
     }
   }
+  if (s.path?.length >= 3 && upper && look !== 'knee_wall') {
+    const start=building.levels.find(l=>l.id===s.level)?.elevation||0,last=stairFlights(s,start)?.flights.at(-1);
+    if(last)for(const [name,side] of [['left',1],['right',-1]]){
+      if((s.railing[name]??'auto')==='none')continue;
+      const d=last.to.map((v,i)=>(v-last.from[i])/last.length),normal=[-d[1],d[0]];
+      const mouth=last.to.map((v,i)=>v+normal[i]*side*s.width/2);
+      const end=endpoints.find(e=>samePoint(e.p,mouth));
+      if(!end)continue;
+      const a=end.p.map((v,i)=>v+[-end.edge.dy,end.edge.dx][i]*offset);
+      const b=last.to.map((v,i)=>v+normal[i]*side*(s.width/2-pathRailInset(s)));
+      const size=planDistance(a,b),trim=look==='posts'?railWidth/2:3.5/24;
+      if(size<=2*trim)continue;
+      const x=(b[0]-a[0])/size,y=(b[1]-a[1])/size,floor=upper.elevation-elevation;
+      frameAngle=Math.atan2(y,x);
+      framePoint=(u,across,z)=>new THREE.Vector3(a[0]+x*u-y*across,elevation+z,-a[1]-y*u-x*across);
+      raked('stair_rail',trim,size-trim,0,railWidth,()=>floor+3-railHeight,()=>floor+3);
+    }
+  }
   const meta = {stair_rail: ['handrail', 'porch_ceiling'], stair_baluster: ['baluster', 'trim'],
     stair_newel: ['newel', 'porch_ceiling'], stair_knee_wall: ['knee_wall', 'interior_wall']};
   for (const [kind, geometries] of groups) {
@@ -405,16 +682,30 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
 // Minimise the vertical separation of planes on their actual shared domains.
 // Splitting at slab holes and tread edges avoids a sampling interval hiding a
 // narrow obstruction. Coordinates here are plan feet, independent of the tier.
-export function headClearance(building, stair) {
-  const start = building.levels.find(l => l.id === stair.level)?.elevation;
+export function headClearance(building, stair, surface = null) {
+  if (stair.path?.length >= 3) {
+    const start = building.levels.find(l => l.id === stair.level)?.elevation;
+    const resolved = stairFlights(stair, start);
+    if (!resolved) return Infinity;
+    const gaps = resolved.flights.map(f => headClearance(building, { ...stair, path: null,
+      from: f.from, to: f.to, risers: f.risers, rise_to: f.top }, { owner: stair, base: f.base }));
+    for (const l of resolved.landings) {
+      const p = l.polygon, from = p[0].map((v,i) => (v+p[3][i])/2), to = p[1].map((v,i) => (v+p[2][i])/2);
+      gaps.push(headClearance(building, { ...stair, path: null, from, to, risers: 1,
+        width: Math.hypot(p[0][0]-p[3][0],p[0][1]-p[3][1]), rise_to: l.top }, { owner: stair, base: l.top, landing: true }));
+    }
+    return Math.min(...gaps);
+  }
+  const owner = surface?.owner || stair;
+  const start = surface?.base ?? building.levels.find(l => l.id === stair.level)?.elevation;
   const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run = Math.hypot(dx, dy);
   const { rise, pitch, stepRun, step, nosing } = stairNosingLine(stair, start, run);
-  if (!(run > 0 && rise > 0 && stair.risers > 0)) return Infinity;
+  if (!(run > 0 && (rise > 0 || surface?.landing) && stair.risers > 0)) return Infinity;
   const along = p => ((p[0] - stair.from[0]) * dx + (p[1] - stair.from[1]) * dy) / run;
-  const height = p => start + step + pitch * (along(p) + nosing);
+  const height = surface?.landing ? () => start : p => start + step + pitch * (along(p) + nosing);
   const across = p => (-(p[0] - stair.from[0]) * dy + (p[1] - stair.from[1]) * dx) / run;
-  const first = -nosing, last = run - stepRun - nosing;
-  const half = stair.width / 2 - (stair.style === 'closed' ? 1 / 8 : 0);
+  const first = surface?.landing ? 0 : -nosing, last = surface?.landing ? run : run - stepRun - nosing;
+  const half = stair.width / 2 - (!surface?.landing && stair.style === 'closed' ? 1 / 8 : 0);
   // Retain line intersections too: a one-riser flight has just one nosing.
   const clip = (poly, distance) => poly.flatMap((p, i) => {
     const q = poly[(i + 1) % poly.length], a = distance(p), b = distance(q), points = a >= -1e-10 ? [p] : [];
@@ -444,24 +735,51 @@ export function headClearance(building, stair) {
   };
   for (const level of building.levels) {
     if (['ghost', 'proposal'].includes(level.state) || level.elevation <= start) continue;
-    const hole = level.elevation <= stair.rise_to ? stairOpening(stair, 0, { start, elevation: level.elevation }) : [];
+    const ownerStart = surface ? building.levels.find(l => l.id === owner.level)?.elevation : start;
+    const hole = level.elevation <= owner.rise_to ? stairOpening(owner, 0, { start: ownerStart, elevation: level.elevation }) : [];
     const rooms = (building.rooms || []).filter(r => r.level === level.id && !['ghost', 'proposal'].includes(r.state));
     const slabs = rooms.length ? rooms.map(r => ({ polygon: r.polygon, offset: r.floor_offset_ft || 0 }))
       : level.outline?.length ? [{ polygon: level.outline, offset: 0 }] : [];
     for (const slab of slabs) if (slab.polygon?.length >= 3)
       measure(slab.polygon, () => level.elevation + slab.offset - FLOOR_SLAB_FT, hole.length ? [hole] : []);
   }
+  const obstacles = [];
   for (const other of building.stairs || []) {
-    if (other === stair || other.id && other.id === stair.id || ['ghost', 'proposal'].includes(other.state)) continue;
+    if (other === owner || other === stair || other.id && other.id === stair.id || ['ghost', 'proposal'].includes(other.state)) continue;
     const base = building.levels.find(l => l.id === other.level)?.elevation;
     if (!Number.isFinite(base)) continue;
+    if (other.path?.length >= 3) {
+      const resolved = stairFlights(other, base);
+      if (!resolved) continue;
+      const step = (other.rise_to-base)/resolved.flights.reduce((n,f) => n+f.risers,0);
+      const bottom = (f,u) => f.base + step + (f.top-f.base)/f.length*(u+1/12)
+        - 11/12*Math.hypot(1,(f.top-f.base)/f.length);
+      const landingBottom = l => Math.max(base,Math.min(bottom(resolved.flights.find(f=>f.leg===l.legs[0]),
+        resolved.flights.find(f=>f.leg===l.legs[0]).length),bottom(resolved.flights.find(f=>f.leg===l.legs[1]),0)));
+      for (const f of resolved.flights) {
+        const footLanding=resolved.landings.find(l=>l.legs[1]===f.leg);
+        obstacles.push({other: {...other,path:null,from:f.from,to:f.to,risers:f.risers,rise_to:f.top},
+          base: other.style === 'solid' || !other.style ? base : f.base,
+          floor: footLanding ? landingBottom(footLanding) : f.base});
+      }
+      for (const l of resolved.landings) {
+        const incoming = resolved.flights.find(f => f.leg === l.legs[0]), outgoing = resolved.flights.find(f => f.leg === l.legs[1]);
+        const z = other.style === 'closed' ? Math.max(base,Math.min(bottom(incoming,incoming.length),bottom(outgoing,0)))
+          : other.style === 'open' ? l.top-Math.min(.15,step/3) : base;
+        obstacles.push({polygon:l.polygon,bottom:z});
+      }
+    } else obstacles.push({other,base});
+  }
+  for (const obstacle of obstacles) {
+    if (obstacle.polygon) { measure(obstacle.polygon, () => obstacle.bottom); continue; }
+    const {other,base} = obstacle;
     const ox = other.to[0] - other.from[0], oy = other.to[1] - other.from[1], length = Math.hypot(ox, oy), up = other.rise_to - base;
     if (!(length > 0 && up > 0 && other.risers > 0)) continue;
     const u = p => ((p[0] - other.from[0]) * ox + (p[1] - other.from[1]) * oy) / length;
     if (other.style === 'closed') {
       const slope = up / length, bottom = p => base + up / other.risers + slope * (u(p) + 1 / 12) - 11 / 12 * Math.hypot(1, slope);
       // The finished underside starts where the pitch band meets its floor.
-      const foot = Math.max(0, (base - bottom(other.from)) / slope);
+      const foot = Math.max(0, ((obstacle.floor ?? base) - bottom(other.from)) / slope);
       const poly = foot < length ? stairOpening({ ...other, from: other.from.map((v, i) => v + [ox, oy][i] / length * foot) }) : [];
       measure(poly, bottom);
     } else if (other.style === 'open') {

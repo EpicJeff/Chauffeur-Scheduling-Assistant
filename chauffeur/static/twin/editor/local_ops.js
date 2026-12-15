@@ -126,6 +126,7 @@ export function stairProblem(building, stair, previous = null) {
   }
   if (!['solid', 'closed', 'open'].includes(Object.hasOwn(stair, 'style') ? stair.style : 'solid')) return 'Choose solid, closed or open stairs.';
   if (!['full', 'headroom'].includes(Object.hasOwn(stair, 'opening') ? stair.opening : 'full')) return 'Choose a full or head-clearance opening.';
+  if (stair.path?.length >= 3 && stair.ceiling === 'sloped') return 'Sloped stair ceilings work on straight stairs only.';
   if (Object.hasOwn(stair, 'railing') && stair.railing !== null) {
     const r = stair.railing;
     if (!r || typeof r !== 'object' || Array.isArray(r)
@@ -164,13 +165,14 @@ function stairPairBlocked(building, stair, other, rule) {
   if (stair.id === other.id || [stair, other].some(s => ['ghost', 'proposal'].includes(s.state))) return false;
   const start = building.levels.find(l => l.id === stair.level)?.elevation, below = building.levels.find(l => l.id === other.level)?.elevation;
   if (!(below < start && start <= other.rise_to)) return false;
-  const holes = other.path?.length >= 3 ? stairFootprint(other, below) : [stairOpening(other, 0, { start: below, elevation: start })];
+  const holes = [stairOpening(other, 0, { start: below, elevation: start })];
+  const overlaps = (poly,hole) => other.path?.length >= 3 ? polygonsOverlap(poly,hole) : stairPolygonOverlap(poly,hole) > 1e-6;
   if (rule === 'solid') return (stair.style || 'solid') === 'solid'
-    && stairFootprint(stair, start).some(poly => holes.some(hole => stairPolygonOverlap(poly, hole) > 1e-6));
+    && stairFootprint(stair, start).some(poly => holes.some(hole => overlaps(poly, hole)));
   const flight = stairFlights(stair, start)?.flights[0];
   if (!flight) return false;
   const to = flight.from.map((v, i) => v + (flight.to[i] - v) / flight.risers);
-  return holes.some(hole => stairPolygonOverlap(stairOpening({ ...stair, from: flight.from, to }), hole) > 1e-6);
+  return holes.some(hole => overlaps(stairOpening({ ...stair, path: null, from: flight.from, to }), hole));
 }
 
 function stairWallBlocked(building, stair, wall, base = null) {

@@ -9,10 +9,13 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';
 const demoPlan = JSON.parse(readFileSync(0, 'utf8'));
+const pathsURL='data:text/javascript;base64,'+readFileSync(new URL('./stair_path.js',pathToFileURL(process.argv[1]))).toString('base64');
+const source=readFileSync(process.argv[1],'utf8').replace("'./stair_path.js'",JSON.stringify(pathsURL));
 const {roomLinks, yardLinks, eyePoint, LINK_TUNING} = await import(
-  'data:text/javascript;base64,' + readFileSync(process.argv[1]).toString('base64'));
+  'data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 let passed = 0, total = 0;
 function check(name, fn) {
   total++;

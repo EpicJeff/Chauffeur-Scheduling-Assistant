@@ -1603,6 +1603,8 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
             raise Refused('Choose rails: none, left, right or both.')
         if piece.get('ceiling', 'flat') not in ('flat', 'sloped'):
             raise Refused('Choose a flat or sloped stair ceiling.')
+        if piece.get('path') and piece.get('ceiling') == 'sloped':
+            raise Refused('Sloped stair ceilings work on straight stairs only.')
         if piece.get('ceiling') == 'flat':
             piece.pop('ceiling')
         if piece.get('opening', 'full') not in ('full', 'headroom'):

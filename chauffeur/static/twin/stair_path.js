@@ -53,7 +53,7 @@ export function stairPolygonOverlap(a,b) {
   return Math.abs(poly.reduce((n,p,i)=>{const q=poly[(i+1)%poly.length];return n+p[0]*q[1]-p[1]*q[0];},0))/2;
 }
 
-function resolve(stair,start) {
+function resolve(stair,start,checkPitch=true) {
   const path=stair.path;
   if (path!=null) { const problem=stairPathShapeProblem(path); if (problem) return [null,problem]; }
   const rise=stair.rise_to-start;
@@ -69,7 +69,10 @@ function resolve(stair,start) {
     legs.push({leg:i,from:a.map((v,k)=>v+dir[k]*first),to:b.map((v,k)=>v-dir[k]*last),length,dir});
   }
   if (legs.some((l,i)=>i && l.length<=1e-6 && legs[i-1].length<=1e-6)) return [null,SHORT];
-  const flights=legs.filter(l=>l.length>1e-6).map(({dir,...f})=>f);
+  // A switchback's cross leg spans its level half landing, including a well.
+  // A dogleg with parallel forward directions still has three rising flights.
+  const halfLanding=legs.length===3&&legs[0].dir[0]*legs[2].dir[0]+legs[0].dir[1]*legs[2].dir[1]<-1+1e-6;
+  const flights=legs.filter(l=>l.length>1e-6&&!(halfLanding&&l.leg===1)).map(({dir,...f})=>f);
   if (n<flights.length) return [null,RISERS];
   const total=flights.reduce((n,f)=>n+f.length,0),targets=flights.map(f=>n*f.length/total);
   const shares=targets.map(t=>Math.max(1,Math.floor(t+1e-9))), sum=()=>shares.reduce((a,b)=>a+b,0);
@@ -100,12 +103,12 @@ function resolve(stair,start) {
   }
   if (pieces.some((a,i)=>pieces.slice(i+2).some(b=>stairPolygonOverlap(a,b)>1e-6))) return [null,CROSS];
   for (let i=0;i<raw.length;i++) {
-    if (i+1<raw.length && legs[i+1].length<=1e-6) {
+    if (i+1<raw.length && (legs[i+1].length<=1e-6 || halfLanding)) {
       const dir=legs[i+1].dir,a=path[i+1].map((v,k)=>v-dir[k]*half),b=path[i+2].map((v,k)=>v+dir[k]*half);
       landings.push({polygon:strip({...stair,from:a,to:b}),top:raw[i].top,legs:[i,i+2]});i++;
     } else landings.push(raw[i]);
   }
-  for (const f of flights) {
+  for (const f of checkPitch ? flights : []) {
     const rise=f.risers*step;
     if (rise>f.length+1e-9) return [null,'Make the stair longer (maximum pitch is 45 degrees).'];
     if (rise<f.length*Math.tan(20*Math.PI/180)-1e-9) return [null,'Make the stair shorter (minimum pitch is 20 degrees).'];
@@ -113,7 +116,7 @@ function resolve(stair,start) {
   return [{flights,landings},null];
 }
 
-export function stairFlights(stair,start) { return resolve(stair,start)[0]; }
+export function stairFlights(stair,start,checkPitch=true) { return resolve(stair,start,checkPitch)[0]; }
 export function stairPathProblem(stair,start) { return resolve(stair,start)[1]; }
 export function stairFootprint(stair,start) {
   const result=stairFlights(stair,start);
@@ -121,4 +124,47 @@ export function stairFootprint(stair,start) {
   const pieces=result.flights.map(f=>[f.leg*2,strip({...stair,from:f.from,to:f.to})]);
   pieces.push(...result.landings.map(l=>[l.legs[0]*2+1,l.polygon]));
   return pieces.sort((a,b)=>a[0]-b[0]).map(p=>p[1]);
+}
+
+// Union disjoint flight/landing rectangles in the first leg's frame. An inset
+// is a square erosion of this union, not separate insets of the constituent
+// rectangles (which would leave cracks at every landing). Keep in Python order.
+export function stairOutline(stair,pieces,inset=0) {
+  if (!pieces.length) return [];
+  const origin=stair.path[0],next=stair.path[1],size=distance(origin,next);
+  const d=next.map((v,i)=>(v-origin[i])/size);
+  const rects=pieces.filter(p=>p.length>=3).map(poly=>{
+    const local=poly.map(p=>[(p[0]-origin[0])*d[0]+(p[1]-origin[1])*d[1],
+      -(p[0]-origin[0])*d[1]+(p[1]-origin[1])*d[0]]);
+    return [Math.min(...local.map(p=>p[0])),Math.min(...local.map(p=>p[1])),
+      Math.max(...local.map(p=>p[0])),Math.max(...local.map(p=>p[1]))];
+  });
+  if (!rects.length) return [];
+  const unique=values=>values.sort((a,b)=>a-b).filter((v,i,a)=>!i||v-a[i-1]>1e-8);
+  const xs=unique(rects.flatMap(r=>[r[0]-inset,r[0]+inset,r[2]-inset,r[2]+inset]));
+  const ys=unique(rects.flatMap(r=>[r[1]-inset,r[1]+inset,r[3]-inset,r[3]+inset]));
+  const cells=new Set(),key=(x,y)=>`${x},${y}`;
+  for(let i=0;i<xs.length-1;i++)for(let j=0;j<ys.length-1;j++){
+    const x=(xs[i]+xs[i+1])/2,y=(ys[j]+ys[j+1])/2;
+    const covered=inset>0 ? rects.reduce((a,r)=>a+Math.max(0,Math.min(x+inset,r[2])-Math.max(x-inset,r[0]))
+      *Math.max(0,Math.min(y+inset,r[3])-Math.max(y-inset,r[1])),0)>=4*inset*inset*(1-1e-8)
+      : rects.some(r=>r[0]<x&&x<r[2]&&r[1]<y&&y<r[3]);
+    if(covered)cells.add(key(i,j));
+  }
+  const edges=new Map();
+  const edge=(a,b)=>edges.set(key(...a),b);
+  for(const cell of cells){const [i,j]=cell.split(',').map(Number);
+    if(!cells.has(key(i-1,j)))edge([i,j],[i,j+1]);
+    if(!cells.has(key(i,j+1)))edge([i,j+1],[i+1,j+1]);
+    if(!cells.has(key(i+1,j)))edge([i+1,j+1],[i+1,j]);
+    if(!cells.has(key(i,j-1)))edge([i+1,j],[i,j]);
+  }
+  if(!edges.size)return [];
+  const first=[...edges.keys()].map(k=>k.split(',').map(Number)).sort((a,b)=>a[0]-b[0]||a[1]-b[1])[0];
+  const ring=[];let at=first;
+  do {ring.push(at);const k=key(...at);at=edges.get(k);edges.delete(k);if(!at)return [];}while(key(...at)!==key(...first));
+  if(edges.size)return []; // An inset collapsed/disconnected the single opening.
+  const corners=ring.filter((p,i)=>{const a=ring[(i+ring.length-1)%ring.length],b=ring[(i+1)%ring.length];
+    return (p[0]-a[0])*(b[1]-p[1])!==(p[1]-a[1])*(b[0]-p[0]);});
+  return corners.map(([i,j])=>[origin[0]+d[0]*xs[i]-d[1]*ys[j],origin[1]+d[1]*xs[i]+d[0]*ys[j]]);
 }

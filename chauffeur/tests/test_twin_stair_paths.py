@@ -9,11 +9,11 @@ os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='chauffeur_paths_')
 from test_twin_model_ops_more import _house, _b
 from services import twin_model_ops as ops, twin_model_bridge as bridge, twin_plan
 from services.twin_stairs import (stair_flights, stair_path_problem, stair_footprint,
-                                  stacking_problem, pair_blocked, _path_overlap)
+                                  stacking_problem, pair_blocked, stair_opening, _path_overlap)
 
 PATHS = [ [[2,4],[14,4],[14,10]], [[2,4],[10,4],[10,10],[2,10]],
           [[2,4],[11,4],[11,7],[2,7]] ]
-SHARES = [[11,4], [6,3,6], [8,7]]
+SHARES = [[11,4], [8,7], [8,7]]
 
 def fixture(path, **kw):
     return {'id':'s', 'level':'L1', 'from':path[0], 'to':path[-1], 'path':path,
@@ -58,6 +58,10 @@ def stacking_cases():
     straight['stairs'][0] = fixture([[2,4],[14,4]], rise_to=9, opening='headroom')
     straight['stairs'][1] = fixture([[2,4],[14,4],[14,10]], id='upper', level='L2', rise_to=18)
     cases.append((straight, None))
+    # The real L opening leaves its first tread covered by the upper slab.
+    covered = copy.deepcopy(base)
+    covered['stairs'][1] = fixture(PATHS[0], id='upper', level='L2', rise_to=18)
+    cases.append((covered, None))
     degenerate = copy.deepcopy(base)
     degenerate['stairs'][1] = {**upper, 'path':None, 'to':upper['from']}
     cases.append((degenerate, None))
@@ -80,7 +84,7 @@ def run():
         assert stair_path_problem(s, 0) is None
         pieces = stair_flights(s, 0)
         assert [f['risers'] for f in pieces['flights']] == shares
-        assert len(pieces['landings']) == (2 if path is PATHS[1] else 1)
+        assert len(pieces['landings']) == 1
         assert math.isclose(pieces['flights'][-1]['top'], 9)
         assert len(stair_footprint(s,0)) == len(shares)+len(pieces['landings'])
         changed = ops.apply(model, add(s))[0]
@@ -116,6 +120,16 @@ def run():
     changed = ops.apply(model,add(fixture(PATHS[0])))[0]
     s = _b(changed)['stairs'][0]
     update = {'op':'update_stair','building':bid,'id':s['id']}
+    sloped_message = 'Sloped stair ceilings work on straight stairs only.'
+    refuse(model, {**add(fixture(PATHS[0])), 'ceiling':'sloped'}, sloped_message)
+    refuse(changed, {**update, 'ceiling':'sloped'}, sloped_message)
+    sloped = ops.apply(model, {**add(fixture([[2,4],[14,4]])), 'ceiling':'sloped'})[0]
+    refuse(sloped, {**update, 'id':_b(sloped)['stairs'][0]['id'], 'path':PATHS[0]}, sloped_message)
+    raw_sloped = bridge.flatten(changed)
+    _b(raw_sloped)['stairs'][0]['ceiling'] = 'sloped'
+    clean, notes = twin_plan.normalize(raw_sloped)
+    assert 'ceiling' not in _b(clean)['stairs'][0]
+    assert any('sloped stair ceilings work on straight stairs only' in note for note in notes)
     moved = ops.apply(changed,{**update,'from':[20,20],'to':[14,32]})[0]
     assert _b(moved)['stairs'][0]['path'] == [[20,20],[20,32],[14,32]]
     assert _b(changed)['stairs'][0]['path'] == PATHS[0]
@@ -149,6 +163,7 @@ def run():
     assert stacking_problem(legacy, legacy) is None
     edited = copy.deepcopy(legacy)
     edited['stairs'][0]['path'] = [[2,4],[5,4],[5,10],[14,10]]
+    assert stair_opening(edited['stairs'][0], cut={'start':0, 'elevation':9}), 'needed nosing starts a connected suffix through the next landing'
     assert stacking_problem(edited, legacy) == 'Use closed or open for a stair above another flight.'
     print('PASS path ops, literal riser shares, refusals, moves, saved plans and stacking')
 
