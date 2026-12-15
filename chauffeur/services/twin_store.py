@@ -582,7 +582,8 @@ def _read_round(row, round_id):
         plan = json.load(file)
     if plan.get('schema') == twin_model.SCHEMA:
         from services.twin_awning_migration import migrate_awnings
-        return migrate_awnings(plan)[0]
+        from services.twin_objects import drop_legacy_cleaner_fields
+        return drop_legacy_cleaner_fields(migrate_awnings(plan)[0])
     return twin_model_bridge.assemble(twin_plan.normalize(plan)[0])[0]
 
 

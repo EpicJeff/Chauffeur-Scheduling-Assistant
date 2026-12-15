@@ -99,10 +99,6 @@ def validate(field, value, spec):
         valid = value is None or isinstance(value, str) and re.fullmatch(r'lawn_mower\.[a-z0-9_]+', value)
     elif t == 'vacuum':
         valid = value is None or isinstance(value, str) and re.fullmatch(r'vacuum\.[a-z0-9_]+', value)
-    elif t == 'room_list':
-        valid = isinstance(value, list) and all(isinstance(v, str) and bool(v.strip()) for v in value)
-        if valid:
-            value = list(dict.fromkeys(value))
     elif t == 'object_ref':
         valid = value is None or isinstance(value, str) and bool(value.strip())
     elif t == 'map_anchor':
@@ -180,8 +176,12 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
         if not isinstance(changes['object_kind'], str) or changes['object_kind'] not in SCHEMA['kinds']:
             raise ValueError('Choose an object kind.')
         candidate['object_kind'] = changes['object_kind']
+    if not opening and kind(candidate, collection) in CLEANER_KINDS:
+        candidate.pop('skip_rooms', None)
     schema = SCHEMA['opening'] if opening else fields(candidate, collection)
     for field, value in changes.items():
+        if not opening and kind(candidate, collection) in CLEANER_KINDS and field == 'skip_rooms':
+            continue
         if opening and field == 'kind':
             continue
         if opening and field == 'panels':
@@ -209,8 +209,6 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
                        and p.get('state') != 'ghost'
                        for p in placed_objects(plan if plan is not None else {'site': site or {}})):
                 raise ValueError('Choose a ' + schema[field]['kind'].replace('_', ' ') + ' on this site.')
-        if schema[field]['type'] == 'room_list':
-            validate_rooms(candidate[field], plan if plan is not None else {'site': site or {}})
         if field in ('mirror_x', 'mirror_y') and not value:
             candidate.pop(field, None)
         if field == 'rotation':
@@ -275,25 +273,20 @@ def clear_deleted_docks(before, after):
     for piece in placed_objects(after):
         if kind(piece) in CLEANER_KINDS and piece.get('dock') in removed:
             piece['dock'] = None
-    # Deleting/merging a skipped room must remain possible. Only references
-    # to rooms actually removed by this edit are cleared; bad new ids still
-    # fail validation, including on whole-plan saves.
-    removed_rooms = _room_ids(before) - _room_ids(after)
-    if removed_rooms:
-        for piece in placed_objects(after):
-            if kind(piece) in CLEANER_KINDS and isinstance(piece.get('skip_rooms'), list):
-                piece['skip_rooms'] = [r for r in piece['skip_rooms'] if r not in removed_rooms]
 
 
-def validate_rooms(room_ids, plan):
-    known = _room_ids(plan)
-    if any(identity not in known for identity in room_ids):
-        raise ValueError('Choose rooms that exist in this house.')
+def drop_legacy_cleaner_fields(plan):
+    """Retired manual room selections have no effect, including on old rounds."""
+    for piece in placed_objects(plan):
+        if kind(piece) in CLEANER_KINDS:
+            piece.pop('skip_rooms', None)
+    return plan
 
 
 def validate_plan_mowers(plan):
     """Whole-plan saves obey mower and cleaner rules before normalization."""
     from services import twin_site_shapes
+    drop_legacy_cleaner_fields(plan)
     for zone in _rows(plan.get('site'), 'mow_zones'):
         twin_site_shapes.validate('mow_zones', zone)
         twin_site_shapes.validate_mower_link(zone, plan)
@@ -309,9 +302,6 @@ def validate_plan_mowers(plan):
                                and p.get('state') != 'ghost'
                                for p in placed_objects(plan)):
                         raise ValueError('Choose a ' + spec['kind'].replace('_', ' ') + ' on this site.')
-                if spec['type'] == 'room_list':
-                    validate_rooms(value, plan)
-                    piece[field] = value
 
 
 def cleaner_rooms(plan, robot):
@@ -335,8 +325,7 @@ def cleaner_rooms(plan, robot):
         if level is None:
             return []
         return [dict(building=building['id'], room=r['id'], name=r.get('name', ''), area_id=r.get('ha_area'))
-                for r in building.get('rooms', []) if r.get('level') == level and r.get('state') != 'ghost'
-                and r['id'] not in robot.get('skip_rooms', [])]
+                for r in building.get('rooms', []) if r.get('level') == level and r.get('state') != 'ghost']
     return []
 
 

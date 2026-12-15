@@ -642,7 +642,7 @@ def seed_cleaning_mode(fake, *, capture_time=None):
                  host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.92}, rotation=180),
             dict(id='demo-cleaner-'+key, name=name, object_kind=kind, asset='builtin-'+kind.replace('_','-'),
                  host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.5}, rotation=0, dock=dock,
-                 vacuum_entity='vacuum.demo_cleaner_'+key, skip_rooms=[])])
+                 vacuum_entity='vacuum.demo_cleaner_'+key)])
     twin_store.publish(twin_store.update_model(lambda before: model, 'edit', note='demo cleaning mode'))
     for key, name, _ in names:
         fake.areas.append(dict(area_id='demo-clean-'+key, name=name, floor_id='demo-ground'))
@@ -666,7 +666,7 @@ def seed_cleaning_mode(fake, *, capture_time=None):
         for row in rows:
             if row['entity_id'].startswith('vacuum.demo_cleaner_'):
                 row.update(platform='roomba_plus', options={'vacuum': {'area_mapping': {
-                    'demo-clean-'+key: ['demo_'+key] for key, _, _ in names}}})
+                    'demo-clean-'+key: ['demo_'+key] for key, _, _ in names if key != 'hall'}}})
             key = {'sensor.demo_cleaner_current':'current_room', 'sensor.demo_cleaner_last_kitchen':'region_last_cleaned',
                    'sensor.demo_cleaner_last_hall':'region_last_cleaned', 'binary_sensor.demo_cleaner_bin':'bin_full'}.get(row['entity_id'])
             if key:

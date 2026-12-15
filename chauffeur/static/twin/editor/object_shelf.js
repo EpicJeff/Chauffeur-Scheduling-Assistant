@@ -58,11 +58,13 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.append(summary);
   advanced.dataset.keepPlace = 'advanced';
   const save = properties => queue(() => canEdit() && op(objectOperation(record, properties))).catch(report);
-  drawClearTilt(section, record, { canEdit, queue, op, report, getRecord });
+  const robot = ['robot_vacuum','robot_mop'].includes(piece.object_kind);
+  const placement = robot ? document.createElement('div') : section;
+  drawClearTilt(placement, record, { canEdit, queue, op, report, getRecord });
   const s = schema();
   if (!s) return;
   if (kind !== 'opening') {
-    drawMowerModelSlot(section, record, {canEdit, queue, op, report, getRecord, getKit, library, ownSlot});
+    drawMowerModelSlot(placement, record, {canEdit, queue, op, report, getRecord, getKit, library, ownSlot});
     const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : piece.at ? ['x', 'y'] : [];
     for (const [index, coordinate] of coordinates.entries()) {
       const label = document.createElement('label'); label.textContent = piece.host ? ({u: 'Across room (%)', v: 'Along room (%)', at: 'Along surface (ft)', z: 'Height on surface (ft)', edge: 'Roof edge'}[coordinate] || coordinate) : `Position ${coordinate} (ft)`;
@@ -77,7 +79,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
             : { op: 'move_site_item', list: kind, index: record.index, at: current.at.map((v, i) => i === index ? value : v) });
         }).catch(report);
       });
-      label.append(input); section.append(label);
+      label.append(input); placement.append(label);
     }
   }
   const fields = kind === 'opening' ? s.opening : { object_kind: { type: 'choice', choices: Object.keys(s.kinds), default: kind === 'planting' ? 'plant' : 'furniture' }, ...propertyFields(piece, kind) };
@@ -85,15 +87,6 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     if(spec.shelf===false)continue;
     if (kind === 'opening' && field === 'glass') continue;
     if (['object', 'ha_entity'].includes(spec.type) || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
-    if (spec.type === 'room_list') {
-      const group=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent=spec.label;group.append(legend);section.append(group);
-      for(const building of getPlan().buildings || [])for(const room of building.rooms || []){
-        if(room.state==='ghost')continue;
-        const label=document.createElement('label'),input=document.createElement('input');label.textContent=room.name || 'Room';input.type='checkbox';input.checked=(piece[field] || []).includes(room.id);input.disabled=!canEdit();input.setAttribute('aria-label',label.textContent);label.append(input);group.append(label);
-        input.addEventListener('change',()=>{if(!canEdit())return;queue(()=>{const values=getRecord()?.piece[field] || [];return canEdit() && op(objectOperation(getRecord(),{[field]:input.checked ? [...new Set([...values,room.id])] : values.filter(id=>id!==room.id)}));}).catch(report);});
-      }
-      continue;
-    }
     const label = document.createElement('label'); label.textContent = spec.label || labels[field] || field[0].toUpperCase() + field.slice(1);
     if (spec.readonly) {
       const text = document.createElement('output'); text.setAttribute('aria-label', label.textContent);
@@ -134,6 +127,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     if (spec.type === 'lawn_mower') { linkEntityPicker(input, ['lawn_mower']); input.placeholder = 'lawn_mower.robot'; }
   }
   if (kind !== 'opening') {
+    if (robot) section.append(placement);
     drawModelParts(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
     section.append(advanced); return;
   }

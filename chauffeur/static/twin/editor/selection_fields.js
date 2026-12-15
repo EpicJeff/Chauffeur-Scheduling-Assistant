@@ -185,13 +185,6 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         if(spec.shelf===false)continue;
         if (kind === 'opening' && field === 'glass') continue;
         if (spec.type === 'object' || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
-        if (spec.type === 'room_list') {
-          for(const owner of plan.buildings || [])for(const room of owner.rooms || []) {
-            if(room.state==='ghost')continue;
-            add(`${field}.${room.id}`,room.name || 'Room',(piece[field] || []).includes(room.id),checked => objectOperation(record,{[field]:checked ? [...new Set([...(piece[field] || []),room.id])] : (piece[field] || []).filter(id=>id!==room.id)}),{type:'checkbox',group:spec.label,parse:v=>!!v});
-          }
-          continue;
-        }
         if (spec.readonly) {
           add(field, spec.label || title(field), piece[field] ?? spec.default, () => [],
             {type:'readonly', format: value => field==='map_rotation_deg' ? (value==null?'Not fixed':'Fixed') : value ? 'Pinned' : 'Not pinned',
@@ -288,6 +281,10 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
     }
     if (siteShapeKinds.includes(kind) || ['ledge', 'steps', 'spa', 'terraces'].includes(kind)) shapeFields(record, add, plan);
     if (['light_fixture', 'effect_fixture'].includes(kind)) fixtureFields(record, add);
+    if (['robot_vacuum','robot_mop'].includes(piece.object_kind)) {
+      const first=['object_kind','name','vacuum_entity','dock'];
+      return new Map([...first.filter(key=>rows.has(key)).map(key=>[key,rows.get(key)]),...Array.from(rows).filter(([key])=>!first.includes(key))]);
+    }
     return rows;
   }
 }

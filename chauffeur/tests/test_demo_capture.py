@@ -26,6 +26,29 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_cleaner_map_demo_uses_partial_mapping_and_named_shot(self):
+        code = r'''
+from tools import demo_capture as demo, demo_seed
+with demo.isolated_data():
+    _, fake = demo_seed.seed()
+    demo_seed.seed_cleaning_mode(fake)
+    from services import ha_api, twin_store
+    robots = [piece for piece in twin_store.current_model()['buildings'][0]['items']
+              if piece['object_kind'] in ('robot_vacuum', 'robot_mop')]
+    assert len(robots) == 2
+    assert all('skip_rooms' not in piece for piece in robots)
+    rows = ha_api.get_entity_registry()
+    for robot in robots:
+        row = next(row for row in rows if row['entity_id'] == robot['vacuum_entity'])
+        assert set(row['options']['vacuum']['area_mapping']) == {'demo-clean-kitchen', 'demo-clean-family'}
+    assert not fake.calls
+assert 'twin-cleaning-map' in demo.ALL_SHOTS
+assert 'twin-cleaning-map' in demo.SURFACE_LABELS
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_real_window_demo_seed_and_shot(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed
@@ -3107,6 +3130,7 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-cleaning-map')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mower-equipment-editor')
