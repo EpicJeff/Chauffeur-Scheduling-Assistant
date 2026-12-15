@@ -4,6 +4,7 @@ import { request } from './api.js';
 import { surfaceDescription } from './material_catalog.js';
 import { resolveSurfaceMaterial } from '../surface_material.js';
 import { yardLookCard } from './yard_look_cards.js';
+import { WARM_SEASON_SPECIES } from '../grass_field.js';
 
 export const YARD_ROLES = [
   ['paving', 'Paving'], ['mulch', 'Mulch'], ['patio_concrete', 'Patio concrete'], ['fence', 'Fence'],
@@ -20,25 +21,35 @@ function grassChoice(host, { editable, ownSlot, report, settingsRequest }) {
   const status = document.createElement('p'); status.setAttribute('role', 'status');
   row.append(select); host.append(row, status);
   let disposed = false, ready = false, busy = false, saved = 'cool';
+  let saving = Promise.resolve();
   const events = new AbortController();
   const controls = () => { select.disabled = disposed || !ready || busy || !editable(); };
   ownSlot?.({ refresh: controls, dispose() { disposed = true; events.abort(); controls(); } });
   controls();
-  settingsRequest('weather-state', 'GET', undefined, 'twin').then(body => {
+  const loaded = settingsRequest('weather-state', 'GET', undefined, 'twin').then(body => {
     if (disposed) return;
     saved = body.lawn?.grass_type === 'warm' ? 'warm' : 'cool'; select.value = saved; ready = true; controls();
   }).catch(error => { if (!disposed) { status.textContent = 'Could not load lawn grass type.'; report?.(error); } });
-  select.addEventListener('change', async () => {
+  const save = async next => {
     if (disposed || !ready || busy || !editable()) return;
     busy = true; controls(); status.textContent = 'Saving…';
     try {
-      await settingsRequest('weather-sources', 'PUT', { lawn_grass_type: select.value }, 'twin');
+      await settingsRequest('weather-sources', 'PUT', { lawn_grass_type: next }, 'twin');
       if (disposed) return;
-      saved = select.value; status.textContent = 'Saved';
+      saved = next; select.value = saved; status.textContent = 'Saved';
     } catch (error) {
       if (!disposed) { select.value = saved; status.textContent = 'Could not save lawn grass type.'; report?.(error); }
     } finally { busy = false; controls(); }
-  }, { signal: events.signal });
+  };
+  select.addEventListener('change', () => (saving = save(select.value)), { signal: events.signal });
+  return async species => {
+    await loaded;
+    // A species pick must follow an in-flight manual override, not get lost.
+    await saving;
+    const next = WARM_SEASON_SPECIES.includes(species) ? 'warm' : 'cool';
+    if (select.value === next) return;
+    await (saving = save(next));
+  };
 }
 
 // A building's selection card uses the same sections and shared slot control
@@ -88,9 +99,9 @@ export function houseMaterialsShelf(host, building, { getPlan, getKit = () => ({
           return op({ op: 'set_material', building: building.id,
             target: site ? { site: true, role: kind } : { building: building.id, role: kind }, material: slot });
         } }));
-      if (kind === 'lawn') grassChoice(group, { editable, ownSlot, report, settingsRequest });
+      const onSpeciesPick = kind === 'lawn' ? grassChoice(group, { editable, ownSlot, report, settingsRequest }) : undefined;
       if (kind === 'lawn' || kind === 'water') yardLookCard(group, kind, {
-        getPlan, canEdit: editable, ownSlot, op, report, previewYardLook, getTier, grassDensityBudget, grassStats,
+        getPlan, canEdit: editable, ownSlot, op, report, previewYardLook, getTier, grassDensityBudget, grassStats, onSpeciesPick,
         getSlotColor: () => surfaceDescription(getPlan(), {role:kind, defaultRef:{id:kind}}, getKit()).current?.color
           || getKit().materials?.[kind]?.color || (kind === 'lawn' ? '#527a36' : BUILTIN_LOOKS.water.color),
       });

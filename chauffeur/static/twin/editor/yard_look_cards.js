@@ -24,7 +24,7 @@ const displayValue = (part, key, spec, value, look) => key === 'width_mm'
 
 // Same labelled controls, actions and lifetime ownership as the material slots.
 export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, report,
-  ownSlot, previewYardLook = () => {}, getTier = () => null, grassDensityBudget = () => null, grassStats = () => null }) {
+  ownSlot, previewYardLook = () => {}, getTier = () => null, grassDensityBudget = () => null, grassStats = () => null, onSpeciesPick }) {
   const section = document.createElement('section'), heading = document.createElement('h5');
   section.dataset.yardLook = part; section.className = 'editor-yard-look';
   heading.textContent = `${titleCase(part)} look`; section.append(heading); host.append(section);
@@ -46,11 +46,14 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     return values;
   };
   const restorePreview = () => { if (previewed) { previewed = false; previewYardLook(getPlan()); } };
-  const save = async (values, replace = false) => {
+  const save = async (values, replace = false, speciesPick = false) => {
     if (!editable()) { restorePreview(); return; }
     for (const [key, value] of Object.entries(values)) drafts.set(key, value);
     busy = true; refresh();
-    try { await op(operation(values, replace)); previewed = false; }
+    try {
+      await op(operation(values, replace)); previewed = false;
+      if (speciesPick && !disposed) await onSpeciesPick?.(values.type);
+    }
     catch (error) { restorePreview(); report?.(error); }
     finally { drafts.clear(); busy = false; if (!disposed) refresh(true); }
   };
@@ -149,7 +152,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
       row.setAttribute('role', 'group'); row.setAttribute('aria-label', `${titleCase(part)} ${spec.label}`);
       const choices = document.createElement('div'); choices.className = 'editor-material-actions'; row.append(choices);
       entry.choices = spec.choices.map(type => ({type, node: button(spec.labels?.[type] || titleCase(type), choices,
-        () => enabled(key) && save({type}), key)}));
+        () => enabled(key) && save({type}, false, part === 'lawn' && key === 'type'), key)}));
       continue;
     }
     const input = document.createElement('input'); input.name = `${part}_${key}`;

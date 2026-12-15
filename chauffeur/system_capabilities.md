@@ -1,6 +1,12 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1144 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1145 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1145 (2026-12-14, node + server tests; Chrome looks on the demo lawn unchanged, NOT device-verified): grass rings leave no bare bands, and a warm-season lawn goes dormant.**
+
+- **Ring coverage** (`static/twin/grass_field.js` `levelBlocks`, `static/twin/yard_grass.js` `update`). `cam.lift` is the smallest camera-to-root height (roots sit 0.04 ft under the sampled ground, from the lawn raster's min/max) and drives the outer reach; the new `cam.liftMax`, the largest, drives the inner skip. Before, the inner skip used the height above the highest ground, so on sloped lots, looking down from height, a level skipped blocks whose clumps the finer ring rejected: stepped bare bands at the ring radii. `ringMaxBlocks` now reserves the full outer disk, since the inner hole can close. Draws unchanged; a few more edge blocks on sloped lots, rejected in the shader.
+- **Species sets the grass type** (`static/twin/editor/house_materials.js`, `yard_look_cards.js`, `grass_field.js` `WARM_SEASON_SPECIES`). Picking Bermuda, Zoysia, St. Augustine or Centipede in the lawn look saves `lawn_grass_type: warm`, any other species `cool`, through the weather-sources route; the Lawn grass type select stays as a manual override.
+- **Warm dormancy rule** (`services/twin_weather_state.py` `advance_season`). With 72+ hours of history: 10-day average above 18.3 C green; below 10 C dormant; below 12.8 C with a frost this cycle dormant; between, the last warm target, or the latitude calendar for a lawn with no warm history (was: green). The season record stores `grass_type`; a type change (or an older record without it) jumps straight to the new target; weather-driven change keeps the 1/14-per-day pace.
 
 **v2.499.1144 (2026-12-14, node + server tests and live Chrome looks on an invented demo window gallery, NOT device-verified; every house rebakes lighting once): doors and windows, piece 3. Built-in windows are real windows: seven types with sashes, side-by-side units and grilles.**
 
