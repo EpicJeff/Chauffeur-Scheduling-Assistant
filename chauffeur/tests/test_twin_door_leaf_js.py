@@ -38,8 +38,11 @@ await test('merged_doors_leave_atlas_keep_frames_and_receive_grid_lighting',asyn
   assert.ok(doors.length);assert.ok(doors.every(o=>o.userData.merged));
   for(const o of doors){assert.equal(o.geometry.userData.bakeExcluded,true);assert.equal(A.atlasMesh(o),false);}
   const receivers=meshes(out).filter(A.atlasMesh);
-  for(const part of ['window_frame','casing'])assert.ok(receivers.some(o=>
+  for(const part of ['casing'])assert.ok(receivers.some(o=>
    o.userData.snapRanges?.some(r=>['single','double'].includes(r.pieceId)&&r.part===part)),`${part} stays a receiver`);
+  const frames=meshes(out).filter(o=>o.userData.snapRanges?.some(r=>
+   ['single','double'].includes(r.pieceId)&&r.part==='window_frame'));
+  assert.ok(frames.length);assert.ok(frames.every(o=>o.geometry.userData.bakeExcluded&&!A.atlasMesh(o)));
   assert.ok(receivers.every(o=>![].concat(o.material).some(m=>['door','door_hardware'].includes(m.name))));
   const counts=doors.map(o=>o.geometry.attributes.position.count);
   keys.push(A.buildAtlas(out.root,p,layout).key);

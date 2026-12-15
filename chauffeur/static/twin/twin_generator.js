@@ -2119,8 +2119,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
       }
       const sign = profile.sign || Math.sign(z.dot(new THREE.Vector3((from[0] + to[0]) / 2 - center[0], 0, -(from[1] + to[1]) / 2 + center[1]))) || 1;
-      const localBox = (u, v, w, h, d, material, faceOffset = 0, ref = null, part = '') => mesh(group,
-        boxGeometry(w, h, d).translate(u, v, offset + faceOffset).applyMatrix4(matrix), material, null, null, ref, part);
+      const localBox = (u, v, w, h, d, material, faceOffset = 0, ref = null, part = '') => {
+        const geometry = boxGeometry(w, h, d).translate(u, v, offset + faceOffset).applyMatrix4(matrix);
+        // All opening frames share the sashes' grid lighting and static batch.
+        if (part === 'window_frame') geometry.userData.bakeExcluded = true;
+        return mesh(group, geometry, material, null, null, ref, part);
+      };
       const upperBatten = (profile.sidingAsset || materialKit.materials.siding?.asset) === 'board_and_batten';
       const lowerBatten = profile.cladding?.asset === 'board_and_batten';
       if (!profile.cutaway && exterior && (upperBatten || lowerBatten) && !role) {

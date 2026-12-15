@@ -88,10 +88,11 @@ await test('generator_units_full_height_mullions_no_cap_and_legacy_default',asyn
    paneCount+=o.geometry.index.count/36;
   }
   assert.equal(paneCount,n*(['double_hung','single_hung','slider'].includes(type)?2:1));
-  const frames=objects.filter(o=>o.userData.part==='window_frame'&&!o.geometry.userData.bakeExcluded);
+  const frames=objects.filter(o=>o.userData.part==='window_frame');
+  assert.ok(frames.every(o=>o.geometry.userData.bakeExcluded));
   for(let i=1;i<n;i++)assert.ok(frames.some(o=>{o.geometry.computeBoundingBox();const b=o.geometry.boundingBox;
    return Math.abs(centre(b).x-(5.5+9*i/n))<1e-5&&Math.abs(size(b).y-5)<1e-5&&Math.abs(size(b).x-.16)<1e-5;}));
-  const sashes=objects.filter(o=>o.userData.part==='window_frame'&&o.geometry.userData.bakeExcluded);assert.equal(sashes.length,n);
+  const sashes=frames.filter(o=>{o.geometry.computeBoundingBox();return Math.abs(size(o.geometry.boundingBox).y-(5-.16))<1e-5;});assert.equal(sashes.length,n);
   for(const o of sashes){o.geometry.computeBoundingBox();near(size(o.geometry.boundingBox).y,5-.16);}
  }
  const signatures=[];
@@ -104,7 +105,8 @@ await test('grilles_keep_draws_materials_and_baked_receivers',async()=>{
    const draws=rendered(out).length,materials=new Set(rendered(out).map(o=>o.material.name));
    const receivers=meshes(out).filter(A.atlasMesh);
    assert.ok(parts(out).filter(o=>o.userData.part==='pane').every(o=>!o.geometry.userData.bakeExcluded));
-   assert.ok(receivers.some(o=>o.userData.snapRanges?.some(r=>r.pieceId==='units'&&r.part==='window_frame')));
+   assert.ok(!receivers.some(o=>o.userData.snapRanges?.some(r=>r.pieceId==='units'&&r.part==='window_frame')));
+   assert.ok(receivers.some(o=>o.userData.snapRanges?.some(r=>r.pieceId==='units'&&r.part==='casing')));
    const key=A.buildAtlas(out.root,p,layout).key;
    const current=[draws,[...materials].sort(),key];if(!first)first=current;else assert.deepEqual(current,first);
   }
@@ -117,7 +119,7 @@ await test('other_opening_kinds_keep_legacy_geometry',async()=>{
   const pane=objects.find(o=>o.userData.part==='pane');pane.geometry.computeBoundingBox();
   near(size(pane.geometry.boundingBox).x,9-.16);near(size(pane.geometry.boundingBox).y,5-.16);
   assert.equal(objects.filter(o=>o.userData.part==='window_frame').length,7);
-  assert.ok(objects.every(o=>!o.geometry.userData.bakeExcluded));
+  assert.ok(objects.every(o=>!!o.geometry.userData.bakeExcluded===(o.userData.part==='window_frame')));
  }
  const passage=await generate(windowPlan({kind:'passage'}));
  assert.equal(passage.pickObjects.get('a:units')?.userData.partObjects?.length||0,0);
@@ -141,6 +143,17 @@ await test('household_atlas_equal_on_all_tiers_with_and_without_grilles',async()
   const out=await generate(p,tier);keys.push(A.buildAtlas(out.root,p,layout).key);
  }
  assert.equal(new Set(keys).size,1,`household atlas keys: ${keys.join(', ')}`);
+ console.log(`HOUSEHOLD_ATLAS_KEY ${keys[0]} (three tiers, four grilles)`);
+});
+await test('household_high_draw_budget_with_and_without_grilles',async()=>{
+ const calls=root=>{let n=0;root.traverseVisible(o=>{if(o.isMesh&&!o.layers.isEnabled(31))n+=Array.isArray(o.material)?o.geometry.groups.filter(g=>o.material[g.materialIndex]?.visible).length:Number(o.material.visible);});return n;};
+ for(const grille of ['none','colonial'])for(const viewing of [false,true]){
+  const p=structuredClone(input.householdDrawPlan);
+  for(const b of p.buildings)for(const o of b.openings||[])if(o.kind==='window')o.grille=grille;
+  const out=G.buildTwin(p,input.householdKit,'high',{viewing});await out.ready;
+  const draws=calls(out.root);assert.equal(draws,viewing?84:53);
+  console.log(`HOUSEHOLD_DRAWS high ${viewing?'viewer':'editor'} ${grille} ${draws}`);
+ }
 });
 finish();
 """
@@ -152,6 +165,9 @@ if __name__ == '__main__':
     from services import twin_model_bridge as bridge
     fixture = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))
     household = bridge.flatten(bridge.assemble(fixture)[0])
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'household': household}, timeout=300)
+    household_kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    household_kit['manifest'] = {}
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'household': household,
+                                  'householdDrawPlan': fixture, 'householdKit': household_kit}, timeout=300)
     print(output)
     sys.exit(code or 0)
