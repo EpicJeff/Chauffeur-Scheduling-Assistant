@@ -52,6 +52,12 @@ VIEWS = {
     'front-bay': ('main-house', (78.0, -30.0, 30.0), (48.0, 1.0, 16.0)),
     # The upper gable's dormer from the street.
     'dormer-outside': ('main-house', (25.7, -20.0, 40.0), (25.7, 18.0, 23.0)),
+    # The dormer's east cheek where it comes down to the lower front roof.
+    'dormer-cheek-east': ('main-house', (48.0, -4.0, 36.0), (30.0, 16.0, 22.0)),
+    'dormer-cheek-close': ('main-house', (38.0, 6.0, 28.0), (31.5, 15.0, 21.0)),
+    # The back porch roof and its posts.
+    'back-porch-roof': ('main-house', (22.0, 88.0, 32.0), (22.0, 62.0, 15.0)),
+    'back-porch-corner': ('main-house', (42.0, 74.0, 28.0), (31.0, 55.0, 15.0)),
     # Upper-floor rooms whose flat ceilings step where the roof comes down.
     'upper-ceiling-east': ('main-house', (25.0, 17.0, 16.5), (39.0, 27.0, 19.5)),
     'upper-ceiling-north': ('main-house', (39.0, 17.0, 16.0), (39.5, 34.0, 19.5)),

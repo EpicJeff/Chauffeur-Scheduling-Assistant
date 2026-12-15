@@ -428,13 +428,58 @@ def test_no_ends_is_unchanged(js):
         check(_mesh_digest(js, restated)[0] == _NO_ENDS_DIGESTS[name], (name, 'default ends changed the mesh'))
 
 
+def test_solid_roof_clipping(js):
+    s = {**GABLE_X, 'rect': [0, 0, 10, 10], 'plate': 9, 'overhang': 0.5}
+    footprint = [[2, -.2], [3, -.2], [3, .8], [2, .8]]
+    check(js.call('roofsOver', [[s], footprint, 0])[0] == [s], 'roof over full footprint')
+    check(js.call('roofsOver', [[s], footprint, 12])[0] == [], 'roof below base is not cover')
+    check(js.call('roofsUnder', [[s], footprint, 10, 18])[0] == [s], 'lower roof supports upper wall')
+    check(js.call('roofsUnder', [[s], footprint, 0, 18])[0] == [], 'roof overhead is not support')
+    slope_footprint = [[2, 3], [3, 3], [3, 7], [2, 7]]
+    check(js.call('roofsOver', [[s], slope_footprint, 10.5])[0] == [s], 'slope above base covers even when its plate is below base')
+    check(js.call('roofsUnder', [[s], slope_footprint, 10.5, 18])[0] == [], 'plate below base cannot make an overhead slope a support')
+    tri = [2, -.2, 0, 3, -.2, 12, 3, .8, 12]
+    below = js.call('clipTrianglesBelowRoofs', [tri, [s]])[0]
+    above = js.call('clipTrianglesAboveRoofTops', [tri, [s]])[0]
+    check(below and above, 'both clipping directions retain geometry')
+    for i in range(0, len(below), 3):
+        x, y, z = below[i:i+3]
+        check(z <= 9 + y - .25 + .05 + 1e-6, 'kept below sloped underside')
+    for i in range(0, len(above), 3):
+        x, y, z = above[i:i+3]
+        check(z >= 9 + y - 1e-6, 'kept above sloped top')
+    outside = [-3, -3, 20, -2, -3, 20, -2, -2, 20]
+    check(js.call('clipTrianglesBelowRoofs', [outside, [s]])[0] == outside, 'outside passes unchanged')
+    vertical = [2, 0, 0, 2, 0, 15, 2, 1, 15]
+    check(js.call('clipTrianglesBelowRoofs', [vertical, [s], {'thickness': 1, 'tuck': 0}])[0], 'vertical face clipping')
+    for kind in ('hip', 'shed', 'flat'):
+        cover = {**s, 'kind': kind, 'low_side': 'y0'}
+        check(js.call('clipTrianglesBelowRoofs', [tri, [cover]])[0], kind + ' clipping')
+    check(js.call('roofsOver', [[s], [[30,30],[31,30],[31,31],[30,31]], 0])[0] == [], 'bounded footprint')
+    line = [[2, 0], [3, 0], [3, 0], [2, 0]]
+    check(js.call('roofsOver', [[s], line, 0])[0] == [s], 'vertical siding has a line footprint')
+    check(js.call('roofsOver', [[s], list(reversed(footprint)), 0])[0] == [s], 'clockwise footprint')
+    check(js.call('roofsOver', [[s], [2, -.2, 3, .8], 0])[0] == [s], 'bounds footprint')
+    check(js.call('clipTrianglesBelowRoofs', [tri, []])[0] == tri, 'empty cover preserves bytes')
+    check(js.call('clipTrianglesAboveRoofTops', [outside, [s]])[0] == outside, 'outside support preserves bytes')
+    low = {**s, 'kind': 'flat', 'plate': 6}
+    result = js.call('clipTrianglesBelowRoofs', [tri, [s, low]])[0]
+    check(result and all(result[i] <= 5.8 + 1e-6 for i in range(2, len(result), 3)), 'lowest covering solid wins')
+    result = js.call('clipTrianglesAboveRoofTops', [tri, [s, low]])[0]
+    check(result and all(result[i+2] >= 9 + result[i+1] - 1e-6 for i in range(0, len(result), 3)), 'highest support wins')
+    check(js.call('roofsUnder', [[s], footprint, 10, 5])[0] == [], 'roof above entire piece is not a support')
+    rotated = {**s, 'roof_frame': {'origin': [0, 0], 'angle': 1.5707963267948966}}
+    rotated_footprint = [[-y, x] for x, y in footprint]
+    check(js.call('roofsOver', [[rotated], rotated_footprint, 0])[0] == [rotated], 'turned roof footprint')
+
+
 if __name__ == '__main__':
     if not shutil.which('node'):
         print('  ..  skipped (node not available)')
     else:
         js = Node()
         failed = []
-        for fn in (scenario_section_heights,
+        for fn in (test_solid_roof_clipping, scenario_section_heights,
                    scenario_shed_flat_and_overhang,
                    scenario_uneven_pitches,
                    scenario_envelope_makes_the_valley,

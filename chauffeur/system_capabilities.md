@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1151 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1152 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1152 (2026-12-15, node tests on 23 invented fixtures and Chrome looks on an invented house and the owner's house, NOT device-verified): roofs clip what is under them.**
+
+- **Rule** (`static/twin/twin_generator.js` `clipToRoofs`, `columnResult`, wall `mesh`; `static/twin/twin_roof.js` `createSectionClipper`). A roof is solid: nothing under a roof is drawn above its underside, whatever gave the piece its height (porch posts, porch beams and sides, screens, walls, wall trim, roof skirts). Nothing standing on a roof (a dormer's cheeks and front) hangs below the roof it sits on. Exempt: chimneys, flues, vents, solar panels, and a dormer's own walls rising through its parent roof.
+- **Details.** Posts, beams and screens stop at underside + 0.05 ft; walls keep the existing top-minus-0.08 tuck. A post that a roof consumes entirely draws nothing and has no pick box. A wall clips only against a roof that spans both of its faces (surviving roof faces, after floor cuts). Lower-roof corner skirts are bounded to the roof's own storey outline (or a dormer's own extent), which removes the siding flap that hung at roof corners. Opening (window/door) patch rebuilds give the same walls as a full build, including under supported porch roofs.
+- **Accepted:** interior walls in a 1.5-storey space stop at the roof underside.
+- **Cost.** No new draws, materials, shaders or textures. Owner-house browser rebuild +4.7% (pooled medians of 28 samples each, 5118 vs 4888 ms); Node large-house build 6% faster than the starting code.
+- **Tests.** `tests/test_twin_roof_through_js.py` (23 invented fixtures with zero through-roof hits, wall-area and buffer pins in `tests/fixtures/twin_roof_wall_pins.json`, `--baseline <rev>` for historical comparisons), probe `tests/twin_through_roof_probe.mjs`.
 
 **v2.499.1151 (2026-12-15, server + node tests and Chrome looks on an invented two-floor demo cottage, NOT device-verified or tried on a real robot; the owner's robots have no HA map yet, so map-based floor detection is untested on real data): a robot cleaner can have a dock on each floor.**
 

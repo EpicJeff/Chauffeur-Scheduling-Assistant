@@ -813,16 +813,47 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
     }));
 }
 
+// A wall span is immutable during generation; all its small panels share the
+// same bearing-footprint projection. Weak keys do not retain rebuilt walls.
+const wallSpanClipLines = new WeakMap();
+
 /** Build a reusable clipper that removes 3D triangle regions below any covering
  * section's top surface, or inside its slab when thickness is supplied
  * (building-local plan feet). Returns null if unchanged, or surviving (u, v) polygons. */
-export function createSectionClipper(covers, { thickness = null } = {}) {
+export function createSectionClipper(covers, { thickness = null, keep = 'above', tuck = .05, faces = null, solid = false, baseZ = null, forceSupport = null, wallSpan = null } = {}) {
   if (!covers?.length) return null;
-  const coverFaces = covers.flatMap(s => sectionFaces(s, 0).map(f => ({
-    ...f,
-    bounds: polygonBounds(f.polygon),
-    edges: insideEdges(f.polygon).map(line => [line, Math.hypot(line[0], line[1])]),
-  })));
+  const sourceFaces = faces || covers.flatMap(s => (solid ? solidClipFaces(s) : sectionFaces(s)).map(f=>({...f,section:s})));
+  const spanBounds = new Map();
+  if (wallSpan && keep === 'below') for (const f of sourceFaces) {
+    if (f.spanBounds) { spanBounds.set(f.section,f.spanBounds); continue; }
+    let bounds=spanBounds.get(f.section);
+    if (!bounds) { bounds=[Infinity,Infinity,-Infinity,-Infinity];spanBounds.set(f.section,bounds); }
+    for (const p of f.polygon) {
+      const q=roofPoint(f.section,p,true);
+      bounds[0]=Math.min(bounds[0],q[0]);bounds[1]=Math.min(bounds[1],q[1]);
+      bounds[2]=Math.max(bounds[2],q[0]);bounds[3]=Math.max(bounds[3],q[1]);
+    }
+  }
+  const coverFaces = sourceFaces.map(f => {
+    let spanLines = null;
+    if (wallSpan && keep === 'below') {
+      let cached = wallSpanClipLines.get(wallSpan);
+      if (!cached) { cached = new Map(); wallSpanClipLines.set(wallSpan,cached); }
+      const bounds=spanBounds.get(f.section), previous=cached.get(f.section);
+      spanLines=previous?.bounds===bounds ? previous.lines : null;
+      if (!spanLines) {
+        spanLines = insideEdges(rectangle(bounds).map(p=>roofPoint(f.section,p))).map(line => {
+          const len=Math.hypot(line[0],line[1]);
+          const n=wallSpan.normal, dot=(line[0]*n[0]+line[1]*n[1])/len;
+          return [line[0]/len-dot*n[0],line[1]/len-dot*n[1],
+            line[2]/len+dot*(wallSpan.from[0]*n[0]+wallSpan.from[1]*n[1])-Math.abs(dot)*wallSpan.half];
+        });
+        cached.set(f.section,{bounds,lines:spanLines});
+      }
+    }
+    return {...f, bounds:f.bounds || polygonBounds(f.polygon),
+      edges:f.edges || insideEdges(f.polygon).map(line=>[line,Math.hypot(line[0],line[1])]), spanLines};
+  });
   if (!coverFaces.length) return null;
   const allBounds = [
     Math.min(...coverFaces.map(f => f.bounds[0])), Math.min(...coverFaces.map(f => f.bounds[1])),
@@ -834,14 +865,25 @@ export function createSectionClipper(covers, { thickness = null } = {}) {
     const tb = [Math.min(a[0], b[0], c[0]), Math.min(a[1], b[1], c[1]),
       Math.max(a[0], b[0], c[0]), Math.max(a[1], b[1], c[1])];
     if (!overlapTol(tb, allBounds)) return null;
-    let pieces = [[[0, 0], [1, 0], [0, 1]]];
-    let clipped = false;
+    let pieces = null;
     for (const face of coverFaces) {
       if (!overlapTol(tb, face.bounds)) continue;
-      const ea = valueAt(face.plane, a[0], a[1]) - a[2];
-      const eb = valueAt(face.plane, b[0], b[1]) - b[2];
-      const ec = valueAt(face.plane, c[0], c[1]) - c[2];
+      // Positive means the region to REMOVE. Both solid directions use this
+      // same barycentric face walk, including vertical/zero-plan-area faces.
+      const pl = face.plane, direction = keep === 'below' ? -1 : 1;
+      const offset = keep === 'below' ? (thickness ?? ROOF_THICKNESS) - tuck : 0;
+      const za = valueAt(pl,a[0],a[1]), zb = valueAt(pl,b[0],b[1]), zc = valueAt(pl,c[0],c[1]);
+      const ea = direction*(za-a[2])+offset, eb = direction*(zb-b[2])+offset, ec = direction*(zc-c[2])+offset;
+
       if (ea <= 1e-6 && eb <= 1e-6 && ec <= 1e-6) continue;
+      // Whole triangles above a roof cap (especially cutaway wall caps)
+      // need no barycentric polygons or interpolation buffers.
+      const classified = baseZ === null || forceSupport?.has(face.section)
+        || (keep === 'below' ? Math.min(za,zb,zc) >= baseZ+.05 : Math.max(za,zb,zc) <= baseZ+.05);
+      if (Math.min(ea,eb,ec) > 1e-6 && classified
+          && (thickness === null || keep === 'below' || Math.max(ea,eb,ec) <= thickness)
+          && face.edges.every(([line,len]) => Math.min(valueAt(line,a[0],a[1]),valueAt(line,b[0],b[1]),valueAt(line,c[0],c[1])) >= -1e-6*len)
+          && (!face.spanLines || face.spanLines.every(line => Math.min(valueAt(line,a[0],a[1]),valueAt(line,b[0],b[1]),valueAt(line,c[0],c[1])) >= -1e-6))) return [];
       let below = [[0, 0], [1, 0], [0, 1]];
       for (const [line, edgeLen] of face.edges) {
         const lu = line[0] * (b[0] - a[0]) + line[1] * (b[1] - a[1]);
@@ -850,8 +892,29 @@ export function createSectionClipper(covers, { thickness = null } = {}) {
         if (Math.hypot(lu, lv) < EPS) {
           if (lc < -1e-6 * edgeLen) { below = []; break; }
         } else {
-          below = clip(below, [lu, lv, lc + 1e-7 * edgeLen]);
+          below = clip(below, [lu, lv, lc + (solid || faces ? 1e-5 : 1e-7) * edgeLen]);
           if (!below.length) break;
+        }
+      }
+      if (!below.length) continue;
+      // Classification belongs to the point, not the section's plate or storey.
+      // Parent dormers already have a fitted, sloping bearing line.
+      if (baseZ !== null && !forceSupport?.has(face.section)) {
+        const pl = face.plane, sign = keep === 'below' ? 1 : -1;
+        const line = [sign*(pl[0]*(b[0]-a[0])+pl[1]*(b[1]-a[1])),
+          sign*(pl[0]*(c[0]-a[0])+pl[1]*(c[1]-a[1])),
+          sign*(valueAt(pl,a[0],a[1])-baseZ-.05)];
+        below = clip(below,line);
+      }
+      // An abutting tuck must span BOTH sides of the wall before it can cap it.
+      if (below.length && wallSpan && keep === 'below') {
+        for (const line of face.spanLines) {
+          const va = valueAt(line,a[0],a[1]);
+          const lu=valueAt(line,b[0],b[1])-va, lv=valueAt(line,c[0],c[1])-va;
+          if (Math.hypot(lu,lv)<EPS) {
+            if (va < -1e-6) below=[];
+          } else below=clip(below,[lu,lv,va+1e-6]);
+          if(!below.length)break;
         }
       }
       if (!below.length) continue;
@@ -862,14 +925,14 @@ export function createSectionClipper(covers, { thickness = null } = {}) {
         below = clip(below, [pu, pv, ea]);
       }
       // Decorative trim can pass under a slab, but must not intersect its solid.
-      if (below.length && thickness !== null) below = clip(below, [-pu, -pv, thickness - ea]);
+      if (below.length && thickness !== null && keep !== 'below') below = clip(below, [-pu, -pv, thickness - ea]);
       if (below.length) {
-        clipped = true;
+        pieces ??= [[[0,0],[1,0],[0,1]]];
         pieces = pieces.flatMap(piece => subtract(piece, below));
       }
-      if (!pieces.length) break;
+      if (pieces && !pieces.length) break;
     }
-    return clipped ? pieces : null;
+    return pieces;
   };
 }
 
@@ -877,6 +940,54 @@ export function createSectionClipper(covers, { thickness = null } = {}) {
  * nothing remains below any covering section's top surface. Preserves winding. */
 export function clipTrianglesAboveSections(positions, covers) {
   return clipSectionTriangles(positions, covers);
+}
+
+/** Roof solids cap supported geometry at their underside, not one sample. */
+export function clipTrianglesBelowRoofs(positions, covers, { thickness = ROOF_THICKNESS, tuck = .05 } = {}) {
+  return clipSectionTriangles(positions, covers, { keep: 'below', thickness, tuck, solid:true });
+}
+
+export function clipTrianglesAboveRoofTops(positions, supports) {
+  return clipSectionTriangles(positions, supports, { solid:true });
+}
+
+function solidClipFaces(section) {
+  return sectionFaces(section).flatMap(face => {
+    let pieces=[face.polygon];
+    for (const row of tuckCuts.get(section)?.rows || []) {
+      const cut=row.line ? clip(row.polygon,row.line) : row.polygon;
+      pieces=pieces.flatMap(p=>subtract(p,cut));
+    }
+    return pieces.map(polygon=>({...face,polygon}));
+  });
+}
+
+// Test the actual overlap with each face rather than the piece's centre (or
+// just an AABB). This also handles rotated supported roofs and narrow eaves.
+function footprintHeights(section, footprint) {
+  if (!footprint?.length) return [];
+  if (typeof footprint[0] === 'number') footprint=rectangle(footprint);
+  const box = polygonBounds(footprint);
+  // Siding and trim can be vertical faces with a line as their plan bounds.
+  // Give only those zero-width axes a query tolerance, never discard them.
+  if (Math.abs(area(footprint)) <= AREA_EPS) footprint=rectangle([
+    box[0]-1e-6,box[1]-1e-6,box[2]+1e-6,box[3]+1e-6]);
+  if (!boundsOverlap(box, bounds(section))) return [];
+  const edges = insideEdges(area(footprint) < 0 ? [...footprint].reverse() : footprint);
+  return solidClipFaces(section).flatMap(face => {
+    let polygon = face.polygon;
+    for (const line of edges) polygon = clip(polygon, line);
+    return polygon.map(p => valueAt(face.plane, ...p));
+  });
+}
+
+/** Covers start above the base; a lower storey's slope is a support instead. */
+export function roofsOver(sections, footprint, baseZ) {
+  return sections.filter(s => footprintHeights(s, footprint).some(z => z > baseZ + .05));
+}
+
+export function roofsUnder(sections, footprint, baseZ, topZ) {
+  return sections.filter(s => footprintHeights(s, footprint).some(z => z <= baseZ + .05 && z <= topZ + EPS));
 }
 
 /** Painted roof trim may pass below another roof, but never through its slab. */
@@ -1114,13 +1225,14 @@ export function gableEnds(sections, index, floor = null) {
 /** Vertical drops of the upper envelope, facing the lower roof. Free edges
  * have no lower roof and are left to the roof shell. Convex exclusions use
  * the same per-section convention as roofMesh (occupied upper floors). */
-export function stepFaces(sections, { section: only = null, exclude = [], wallCover = () => [], visible = null } = {}) {
+export function stepFaces(sections, { section: only = null, exclude = [], wallCover = () => [], skirtRuns = () => null, visible = null } = {}) {
   if (sections.some(isSupported)) {
     const indices = sections.flatMap((s, i) => isSupported(s) ? [] : [i]);
     if (only !== null && !indices.includes(only)) return new Float32Array();
     return stepFaces(indices.map(i => sections[i]), {
       section: only === null ? null : indices.indexOf(only), exclude: indices.map(i => exclude[i] || []),
-      wallCover: (i, ...args) => wallCover(indices[i], ...args) });
+      wallCover: (i, ...args) => wallCover(indices[i], ...args),
+      skirtRuns: (i, ...args) => skirtRuns(indices[i], ...args) });
   }
   const rects = sections.map(bounds), allPlanes = sections.map(planes), positions = [];
   sections.forEach((section, index) => {
@@ -1188,6 +1300,11 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
         for (const cutter of wallCover(index, axis, sign, end)) {
           pieces = pieces.flatMap(piece => subtract(piece, cutter));
         }
+        // A vertical step closes the storey, not the rake-overhang corner.
+        // Project the edge onto its own wall line; explicit walls are optional.
+        const runs = skirtRuns(index, axis, sign);
+        if (runs) pieces = pieces.flatMap(piece => runs.map(([lo, hi]) =>
+          clip(clip(piece, [1, 0, -lo]), [-1, 0, hi])).filter(poly => poly.length));
         for (const piece of pieces) {
           const local = [];
           triangulate(piece, ([u, z]) => [...xy(u), z], local);
