@@ -7,7 +7,7 @@ export function stairShelf(host, stair, building, { canEdit, change, report }) {
   for (const [field, title, choices, value] of [
     ['width', 'Width (ft)', null, stair.width ?? 3],
     ['to_level', 'To level', [...(!target ? [['', `Height ${stair.rise_to} ft`]] : []), ...targets.map(l => [l.id, l.name || l.id])], target],
-    ['style', 'Style', ['solid', 'open'], stair.style || 'solid'],
+    ['style', 'Style', ['closed', 'solid', 'open'], stair.style || 'solid'],
     ['ceiling', 'Ceiling', ['flat', 'sloped'], stair.ceiling || 'flat'],
     ['rail', 'Rails', ['none', 'left', 'right', 'both'], stair.rail || 'none'],
   ]) {

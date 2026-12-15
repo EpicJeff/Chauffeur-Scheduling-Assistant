@@ -20,7 +20,14 @@ def run():
     stair = _b(changed)['stairs'][0]
     assert stair['rise_to'] == 9 and stair['risers'] == 15
     assert math.isclose(9 / stair['risers'] * 12, 7.2)
-    assert (stair['width'], stair['style'], stair['rail']) == (3, 'solid', 'both')
+    assert (stair['width'], stair['style'], stair['rail']) == (3, 'closed', 'both')
+    normalized = twin_plan.normalize(bridge.flatten(changed))[0]
+    assert _b(normalized)['stairs'][0]['style'] == 'closed'
+    assert _b(bridge.assemble(bridge.flatten(changed))[0])['stairs'][0]['style'] == 'closed'
+    painted = ops.apply(changed, {'op': 'set_material', 'building': bid,
+        'target': {'stair': stair['id'], 'part': 'stair_riser'},
+        'material': {'id': 'trim', 'color': '#abcdef'}})[0]
+    assert _b(twin_plan.normalize(bridge.flatten(painted))[0])['stairs'][0]['materials']['stair_riser'] == {'id': 'trim', 'color': '#abcdef'}
     assert stair['src']['person'] and not _b(model)['stairs']
     update = {'op': 'update_stair', 'building': bid, 'id': stair['id']}
     for operation in (add, update):
@@ -31,7 +38,7 @@ def run():
             ('to', ([2, 2], [1, 2]), 'Make the stair longer'),
             ('to', ([40, 2],), 'Make the stair shorter'),
             ('to_level', ('L1', 'missing'), 'above'),
-            ('style', ('spiral', None), 'solid or open'),
+            ('style', ('spiral', None, '', True), 'Choose solid, closed or open stairs.'),
             ('rail', ('middle', None), 'rails'),
         ):
             for value in values:
@@ -45,6 +52,8 @@ def run():
                 assert source == before
         for width in (2, 8):
             assert _b(ops.apply(source, {**operation, 'width': width})[0])['stairs'][0]['width'] == width
+        for style in ('solid', 'closed', 'open'):
+            assert _b(ops.apply(source, {**operation, 'style': style})[0])['stairs'][0]['style'] == style
         for run in (9, 9 / math.tan(math.radians(20))):
             assert _b(ops.apply(source, {**operation, 'to': [1 + run, 2]})[0])['stairs']
     revised = ops.apply(changed, {**update, 'from': [0, 2], 'style': 'open', 'rail': 'left', 'risers': 2})[0]
@@ -71,6 +80,7 @@ def run():
             assert response.status_code == expected, response.text
         added = twin_store.current_id()
         persisted = _b(twin_store.current_model())['stairs'][0]
+        assert persisted['style'] == 'closed'
         change = {**update, 'id': persisted['id'], 'width': 4, 'style': 'open'}
         response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': change})
         assert response.status_code == 200, response.text
@@ -78,7 +88,7 @@ def run():
         response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': {**change, 'width': 1}})
         assert response.status_code == 400 and twin_store.current_id() == edited
         twin_store.revert(added)
-        assert _b(twin_store.current_model())['stairs'][0]['style'] == 'solid'
+        assert _b(twin_store.current_model())['stairs'][0]['style'] == 'closed'
         twin_store.revert(edited)
         assert _b(twin_store.current_model())['stairs'][0]['style'] == 'open'
         response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': {'op': 'delete', 'building': bid, 'id': persisted['id']}})

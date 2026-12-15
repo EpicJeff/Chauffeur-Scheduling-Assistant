@@ -7,13 +7,72 @@ export function stairGeometry(s, elevation, box) {
   const rise = s.rise_to - elevation, run = length / s.risers, step = rise / s.risers, parts = [];
   if (!(length > 0 && rise > 0 && s.risers > 0)) return parts;
   const open = s.style === 'open';
-  for (let i = 0; i < s.risers; i++) {
+  if (s.style !== 'closed') for (let i = 0; i < s.risers; i++) {
     const height = rise * (i + 1) / s.risers, thickness = open ? Math.min(.15, step / 3) : height;
     parts.push({ part: open ? 'tread' : 'solid', role: 'floor', kind: 'stair_tread', geometry: box(run, thickness, s.width).rotateY(angle)
       .translate(s.from[0] + dx * (i + .5) / s.risers, elevation + height - thickness / 2, -s.from[1] - dy * (i + .5) / s.risers) });
   }
   const point = (u, side, z) => new THREE.Vector3(s.from[0] + dx / length * u - dy / length * side,
     elevation + z, -s.from[1] - dy / length * u - dx / length * side);
+  if (s.style === 'closed') {
+    const tread = 1 / 12, nosing = 1 / 12, riser = 1 / 16, stringer = 1 / 8;
+    for (let i = 0; i < s.risers; i++) {
+      parts.push({ part: 'tread', kind: 'stair_tread', role: 'floor', geometry: box(run + nosing, tread, s.width).rotateY(angle)
+        .translate(...point(run * (i + .5) - nosing / 2, 0, step * (i + 1) - tread / 2).toArray()) });
+      const height = step - tread;
+      parts.push({ part: 'riser', kind: 'stair_riser', role: 'trim', geometry: box(riser, height, s.width - 2 * stringer).rotateY(angle)
+        .translate(...point(run * i + riser / 2, 0, step * i + height / 2).toArray()) });
+    }
+    // Actual nosings are at u = i * run - nosing, z = step * (i + 1).
+    // Convert the square-to-pitch offsets to vertical offsets before clipping.
+    const pitch = rise / length, square = Math.hypot(1, pitch);
+    const bottom = u => step + pitch * (u + nosing) - 11 / 12 * square;
+    const top = u => step + pitch * (u + nosing) + 2 / 12 * square;
+    // Convex faces, with orthonormal UV axes in feet on each actual surface.
+    const surface = () => {
+      const positions = [], uvs = [];
+      return {
+        face(vertices) {
+          const origin = vertices[0], u = vertices[1].clone().sub(origin).normalize();
+          const normal = new THREE.Vector3().crossVectors(u, vertices[2].clone().sub(origin)).normalize();
+          const v = new THREE.Vector3().crossVectors(normal, u);
+          for (let i = 1; i < vertices.length - 1; i++) for (const p of [origin, vertices[i], vertices[i + 1]]) {
+            positions.push(...p.toArray());
+            const delta = p.clone().sub(origin); uvs.push(delta.dot(u), delta.dot(v));
+          }
+        },
+        geometry() {
+          const g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+          g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+          g.computeVertexNormals(); return g;
+        },
+      };
+    };
+    const band = [[0, bottom(0)], [length, bottom(length)], [length, top(length)], [0, top(0)]];
+    const section = [];
+    for (let i = 0; i < band.length; i++) {
+      const a = band[i], b = band[(i + 1) % band.length];
+      if (a[1] >= 0) section.push(a);
+      if ((a[1] >= 0) !== (b[1] >= 0)) section.push([a[0] + (b[0] - a[0]) * -a[1] / (b[1] - a[1]), 0]);
+    }
+    for (const side of [-1, 1]) {
+      const lo = side < 0 ? -s.width / 2 : s.width / 2 - stringer, hi = lo + stringer;
+      const outer = section.map(([u, z]) => point(u, lo, z)), inner = section.map(([u, z]) => point(u, hi, z));
+      const skin = surface(); skin.face(outer); skin.face([...inner].reverse());
+      for (let i = 0; i < section.length; i++) {
+        const j = (i + 1) % section.length;
+        skin.face([outer[i], inner[i], inner[j], outer[j]]);
+      }
+      parts.push({ part: 'stringer', kind: 'stair_riser', role: 'trim', geometry: skin.geometry() });
+    }
+    const start = Math.max(0, -bottom(0) / pitch), underside = surface(), half = s.width / 2;
+    if (start < length) {
+      underside.face([point(start, -half, bottom(start)), point(start, half, bottom(start)), point(length, half, bottom(length)), point(length, -half, bottom(length))]);
+      underside.face([point(length, -half, bottom(length)), point(length, half, bottom(length)), point(length, half, rise), point(length, -half, rise)]);
+    }
+    parts.push({ part: 'underside', kind: 'ceiling', role: 'ceiling', geometry: underside.geometry() });
+  }
   const beam = (a, b, width, depth, part, role) => {
     const direction = b.clone().sub(a), geometry = box(width, direction.length(), depth);
     geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize()));

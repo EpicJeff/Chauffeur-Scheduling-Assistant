@@ -113,6 +113,7 @@ export function stairProblem(building, stair, previous = null) {
   if (rise <= 0) return 'The stair must reach above its starting level.';
   if (rise > run + EPS) return 'Make the stair longer (maximum pitch is 45 degrees).';
   if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
+  if (!['solid', 'closed', 'open'].includes(Object.hasOwn(stair, 'style') ? stair.style : 'solid')) return 'Choose solid, closed or open stairs.';
   for (const wall of building.walls || []) {
     if (wall.level !== stair.level || ['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator') continue;
     if (!stairWallBlocked(building, stair, wall)) continue;

@@ -18,6 +18,7 @@ KINDS = [
     {'kind': 'soffit', 'label': 'Soffit', 'scope': 'building', 'fallback': {'role': 'porch_ceiling'}, 'item': None},
     {'kind': 'base', 'label': 'Foundation', 'scope': 'building', 'fallback': {'role': 'base'}, 'item': None},
     {'kind': 'stair_tread', 'label': 'Stair treads', 'scope': 'building', 'fallback': {'role': 'floor'}, 'item': 'stair'},
+    {'kind': 'stair_riser', 'label': 'Stair risers', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': 'stair'},
     {'kind': 'stair_rail', 'label': 'Stair rails', 'scope': 'building', 'fallback': {'role': 'porch_ceiling'}, 'item': 'stair'},
     {'kind': 'ceiling', 'label': 'Ceilings', 'scope': 'building', 'fallback': {'look': 'ceiling'}, 'item': 'room'},
     {'kind': 'roof', 'label': 'Roof', 'scope': 'building', 'fallback': {'role': 'roof'}, 'item': 'roof'},
@@ -33,7 +34,7 @@ ITEM_PARTS = {
     'opening': ('casing', 'shutter', 'window_frame', 'pane', 'door', 'door_hardware', 'garage_door'),
     'porch': ('column', 'screen'),
     'roof': ('support', 'underside'),
-    'stair': ('stair_tread', 'stair_rail'),
+    'stair': ('stair_tread', 'stair_riser', 'stair_rail'),
     'fixture': ('cabinet', 'counter', 'shower_tile', 'shower_glass'),
     'pool': ('water',), 'spa': ('water',),
 }

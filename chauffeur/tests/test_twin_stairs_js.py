@@ -12,6 +12,42 @@ const {buildTwin,boxGeometry,polygon,stairHoles}=await import(file('static/twin/
 const {stairGeometry,doorwaySteps}=await import(file('static/twin/twin_stairs.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
 const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
+function legacyStairGeometry(s, elevation, box) {
+  const dx = s.to[0] - s.from[0], dy = s.to[1] - s.from[1], length = Math.hypot(dx, dy), angle = Math.atan2(dy, dx);
+  const rise = s.rise_to - elevation, run = length / s.risers, step = rise / s.risers, parts = [];
+  if (!(length > 0 && rise > 0 && s.risers > 0)) return parts;
+  const open = s.style === 'open';
+  for (let i = 0; i < s.risers; i++) {
+    const height = rise * (i + 1) / s.risers, thickness = open ? Math.min(.15, step / 3) : height;
+    parts.push({ part: open ? 'tread' : 'solid', role: 'floor', kind: 'stair_tread', geometry: box(run, thickness, s.width).rotateY(angle)
+      .translate(s.from[0] + dx * (i + .5) / s.risers, elevation + height - thickness / 2, -s.from[1] - dy * (i + .5) / s.risers) });
+  }
+  const point = (u, side, z) => new THREE.Vector3(s.from[0] + dx / length * u - dy / length * side,
+    elevation + z, -s.from[1] - dy / length * u - dx / length * side);
+  const beam = (a, b, width, depth, part, role) => {
+    const direction = b.clone().sub(a), geometry = box(width, direction.length(), depth);
+    geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize()));
+    geometry.translate(...a.clone().add(b).multiplyScalar(.5).toArray());
+    parts.push({ part, role, kind: 'stair_rail', geometry });
+  };
+  if (open) for (const side of [-1, 1]) {
+    const across = side * (s.width / 2 - .2);
+    beam(point(0, across, -.2), point(length, across, rise - .2), .18, .25, 'stringer', 'porch_ceiling');
+  }
+  const sides = { none: [], left: [1], right: [-1], both: [-1, 1] }[s.rail || 'none'] || [];
+  for (const side of sides) {
+    const across = side * (s.width / 2 - .08), end = Math.max(0, length - run);
+    const posts = Math.max(1, Math.ceil(end / 4));
+    for (let i = 0; i <= posts; i++) {
+      const u = end * i / posts, z = step + u / length * rise;
+      beam(point(u, across, z), point(u, across, z + 3), .12, .12, 'post', 'porch_ceiling');
+    }
+    beam(point(0, across, step + 3), point(end, across, rise + 3), .16, .16, 'handrail', 'porch_ceiling');
+  }
+  return parts;
+}
+
+
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,`${a} != ${b}`);
 const square=(a,b,c,d)=>[[a,b],[c,b],[c,d],[a,d]];
 const stair={id:'stairs',level:'L1',from:[2,4],to:[14,4],width:3,rise_to:9,risers:15};
@@ -26,6 +62,76 @@ for(const s of [stair,{...stair,from:[1.3,4.7],to:[12.55,15.125]}]){
   assert.deepEqual(parts[i].geometry.index.array,old.index.array);
  }
 }
+
+// Frozen pre-closed implementation: every attribute, index and record is unchanged.
+for(const style of [undefined,'solid','open'])for(const rail of ['none','left','right','both'])
+ for(const elevation of [0,7])for(const [from,to] of [[[2,4],[14,4]],[[12.55,15.125],[1.3,4.7]]]){
+ const s={...stair,from,to,style,rail,rise_to:elevation+9};
+ const actual=stairGeometry(s,elevation,boxGeometry),old=legacyStairGeometry(s,elevation,boxGeometry);
+ assert.equal(actual.length,old.length);
+ for(let i=0;i<old.length;i++){
+  for(const key of ['part','role','kind'])assert.equal(actual[i][key],old[i][key]);
+  assert.deepEqual(Object.keys(actual[i].geometry.attributes),Object.keys(old[i].geometry.attributes));
+  for(const [key,a] of Object.entries(old[i].geometry.attributes))
+   assert.deepEqual(Buffer.from(actual[i].geometry.attributes[key].array.buffer),Buffer.from(a.array.buffer),style+' '+rail+' '+key);
+  assert.deepEqual(actual[i].geometry.index.array,old[i].geometry.index.array);
+ }
+}
+for(const elevation of [0,7])for(const [from,to] of [[[2,4],[14,4]],[[12.55,15.125],[1.3,4.7]]]){
+ const s={...stair,from,to,style:'closed',rail:'none',rise_to:elevation+9};
+ const parts=stairGeometry(s,elevation,boxGeometry),count=part=>parts.filter(p=>p.part===part);
+ assert.equal(parts.length,33);assert.equal(count('tread').length,15);assert.equal(count('riser').length,15);
+ assert.equal(count('stringer').length,2);assert.equal(count('underside').length,1);
+ const dx=to[0]-from[0],dy=to[1]-from[1],length=Math.hypot(dx,dy),run=length/s.risers,step=9/s.risers;
+ const pitch=9/length,norm=Math.hypot(1,pitch),nosing=1/12;
+ const local=v=>({u:(v.x-from[0])*dx/length+(-v.z-from[1])*dy/length,
+  side:-(v.x-from[0])*dy/length+(-v.z-from[1])*dx/length,z:v.y-elevation});
+ const vertices=p=>Array.from({length:p.geometry.attributes.position.count},(_,i)=>local(new THREE.Vector3().fromBufferAttribute(p.geometry.attributes.position,i)));
+ const bounds=p=>{const vs=vertices(p);return Object.fromEntries(['u','side','z'].map(k=>[k,[Math.min(...vs.map(v=>v[k])),Math.max(...vs.map(v=>v[k]))]]));};
+ const nosingHeight=u=>step+pitch*(u+nosing);
+ for(let i=0;i<15;i++){
+  const tread=bounds(count('tread')[i]),riser=bounds(count('riser')[i]);
+  near(tread.u[0],i*run-nosing);near(tread.u[1],(i+1)*run);near(tread.z[1],step*(i+1));near(tread.z[1]-tread.z[0],1/12);
+  near(riser.u[0]-tread.u[0],nosing);near(riser.u[1]-riser.u[0],1/16);
+  near(riser.z[0],step*i);near(riser.z[1],tread.z[0]);near(riser.side[1]-riser.side[0],s.width-2/8);
+  near(tread.side[1]-tread.side[0],s.width);
+ }
+ for(const p of parts){
+  assert.equal(p.kind,p.part==='tread'?'stair_tread':p.part==='underside'?'ceiling':'stair_riser');
+  assert.equal(p.role,p.part==='tread'?'floor':p.part==='underside'?'ceiling':'trim');
+  p.geometry.computeBoundingBox();const centre=p.geometry.boundingBox.getCenter(new THREE.Vector3());
+  for(const t of trianglesOf(p.geometry))assert.ok(t.normal.dot(t.centre.clone().sub(centre))>1e-7,p.part+' faces outward');
+  // Each triangle has UV distances in feet, including the slope and prism edges.
+  const pos=p.geometry.attributes.position,uv=p.geometry.attributes.uv,ix=p.geometry.index;
+  for(let i=0;i<(ix?.count??pos.count);i+=3)for(const [a,b] of [[0,1],[1,2],[2,0]]){
+   const ia=ix?ix.getX(i+a):i+a,ib=ix?ix.getX(i+b):i+b;
+   const distance=new THREE.Vector3().fromBufferAttribute(pos,ia).distanceTo(new THREE.Vector3().fromBufferAttribute(pos,ib));
+   near(Math.hypot(uv.getX(ia)-uv.getX(ib),uv.getY(ia)-uv.getY(ib)),distance);
+  }
+ }
+ for(const p of count('stringer')){
+  const b=bounds(p);near(b.side[1]-b.side[0],1/8);near(b.u[0],0);near(b.u[1],length);near(b.z[0],0);
+  for(const v of vertices(p)){
+   assert.ok(v.z>=-1e-5&&v.u>=-1e-5&&v.u<=length+1e-5,'stringer clipped at foot/head');
+   const offset=(v.z-nosingHeight(v.u))/norm;
+   assert.ok(Math.abs(offset-2/12)<1e-5||Math.abs(offset+11/12)<1e-5||Math.abs(v.z)<1e-5,'stringer pitch band');
+  }
+ }
+ const soffit=count('underside')[0],sv=vertices(soffit),under=bounds(soffit);
+ near(under.z[0],0);near(under.u[1],length);near(under.z[1],9);near(under.side[1]-under.side[0],s.width);
+ const floorMeet=((11/12)*norm-step)/pitch-nosing;near(under.u[0],floorMeet);
+ for(const v of sv)assert.ok(Math.abs((nosingHeight(v.u)-v.z)/norm-11/12)<.01||Math.abs(v.z)<1e-5||Math.abs(v.u-length)<1e-5,'underside 11 inches square to nosings or floor/head');
+ assert.equal(trianglesOf(soffit.geometry).length,4,'only sloped underside and vertical head closure');
+ const holeRay=new THREE.Raycaster(new THREE.Vector3(from[0]+dx*.8,elevation+.05,-from[1]-dy*.8),new THREE.Vector3(0,-1,0));
+ assert.equal(holeRay.intersectObjects(parts.map(p=>new THREE.Mesh(p.geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide}))),false).length,0,'hollow below underside');
+ if(elevation===0&&from[0]===2)console.log('Closed 15-riser flight (no rails): '+JSON.stringify(Object.fromEntries(['tread','riser','stringer','underside'].map(part=>[part,{parts:count(part).length,triangles:count(part).reduce((n,p)=>n+trianglesOf(p.geometry).length,0)}]))));
+}
+const closedRails=stairGeometry({...stair,style:'closed',rail:'both'},0,boxGeometry).filter(p=>p.kind==='stair_rail');
+const oldRails=legacyStairGeometry({...stair,style:'solid',rail:'both'},0,boxGeometry).filter(p=>p.kind==='stair_rail');
+assert.equal(closedRails.length,oldRails.length);
+for(let i=0;i<oldRails.length;i++)for(const key of Object.keys(oldRails[i].geometry.attributes))
+ assert.deepEqual(closedRails[i].geometry.attributes[key].array,oldRails[i].geometry.attributes[key].array,'rails unchanged');
+
 const open=stairGeometry({...stair,style:'open',rail:'both'},0,boxGeometry);
 assert.equal(open.filter(p=>p.part==='tread').length,15);
 assert.equal(open.filter(p=>p.part==='stringer').length,2);
@@ -74,6 +180,19 @@ assert.equal(stairHoles(b,b.levels[0]).length,0);
 const highStair={...stair,level:'L2',rise_to:18};
 assert.equal(stairHoles({...b,stairs:[highStair]},b.levels[1]).length,0,'starting floor never gets a hole');
 const make=async(p,tier='low')=>{const twin=buildTwin(p,input.kit,tier,{editableLevel:'b:L1'});await twin.ready;twin.root.updateMatrixWorld(true);return twin;};
+
+// Exercise actual generator material routing, not just kind names on raw parts.
+const closedPlan=structuredClone(plan),cb=closedPlan.buildings[0];
+cb.stairs=[{...stair,style:'closed',rail:'none'}];
+cb.materials={ceiling:{id:'ceiling',color:'#123456'},trim:{id:'trim',color:'#654321'}};
+const closedTwin=await make(closedPlan);
+const closedMeshes=closedTwin.pieces.get('b:stairs').filter(o=>o.isMesh&&!o.layers.isEnabled(31));
+assert.ok(closedMeshes.some(o=>o.material.name==='ceiling'&&o.material.color.getHexString()==='123456'),'underside uses building ceiling');
+assert.ok(closedMeshes.some(o=>o.material.name==='trim'&&o.material.color.getHexString()==='654321'),'risers and stringers use trim fallback');
+cb.stairs[0].materials={stair_riser:{id:'trim',color:'#abcdef'}};
+const ownTwin=await make(closedPlan);
+assert.ok(ownTwin.pieces.get('b:stairs').some(o=>o.isMesh&&o.material.name==='trim'&&o.material.color.getHexString()==='abcdef'),'stair riser override resolves through kindMat');
+
 const twin=await make(plan);
 const drawnSteps=twin.pieces.get('b:door').filter(o=>o.isMesh&&!o.layers.isEnabled(31)&&o.material.name==='floor');
 assert.ok(drawnSteps.some(o=>o.material.color.getHexString()==='987654'),'steps use lower room floor material');

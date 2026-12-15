@@ -1546,7 +1546,7 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
     kind = op['op']
     if kind in ('add_stair', 'update_stair'):
         adding = kind == 'add_stair'
-        piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'solid', 'rail': 'both'}
+        piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'closed', 'rail': 'both'}
                  if adding else _find(building, 'stairs', op.get('id')))
         for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail', 'ceiling'):
             if field in op:
@@ -1571,8 +1571,8 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
             raise Refused('Make the stair longer (maximum pitch is 45 degrees).')
         if rise < run * math.tan(math.radians(20)) - _EPS:
             raise Refused('Make the stair shorter (minimum pitch is 20 degrees).')
-        if piece.get('style', 'solid') not in ('solid', 'open'):
-            raise Refused('Choose solid or open stairs.')
+        if piece.get('style', 'solid') not in ('solid', 'closed', 'open'):
+            raise Refused('Choose solid, closed or open stairs.')
         if piece.get('rail', 'none') not in ('none', 'left', 'right', 'both'):
             raise Refused('Choose rails: none, left, right or both.')
         if piece.get('ceiling', 'flat') not in ('flat', 'sloped'):
