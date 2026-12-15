@@ -465,7 +465,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
             : field === 'position' ? input.value.split(',').map(parseLength)
               : field === 'panels' ? parseOpeningPanels(input.value, piece)
                 : ['pitch', 'rotation', 'scale'].includes(field) ? Number(input.value.replace(/[°%]/g, '')) : input.value;
-          if (['pitch', 'rotation', 'panels', 'scale'].includes(field) && (!input.value.trim() || !Number.isFinite(value)))
+          if (['pitch', 'rotation', 'scale'].includes(field) && (!input.value.trim() || !Number.isFinite(value)))
             throw new Error('Use a finite number.');
           if (field === 'scale') value /= 100;
           if (field === 'position' && value.length !== 2) throw new Error('Use two distances, separated by a comma.');

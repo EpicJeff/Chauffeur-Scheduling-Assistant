@@ -308,6 +308,9 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
         gambrel(piece)
         _choose_roof(building, piece)
     if kind == 'opening':
+        if field == 'kind' and value == 'door' and 'panels' in piece:
+            from services.twin_objects import opening_panels
+            opening_panels(piece, piece['panels'])
         if field == 'kind' and value != 'window':
             piece.pop('shutters', None)
         from services.twin_house_pieces import shutters

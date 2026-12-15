@@ -21,9 +21,16 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
     if (!parts.has(part)) parts.set(part, []);
     parts.get(part).push(g);
   };
-  const box = (part, x, y, w, h, d = depth, z = 0) => {
-    if (w > 0 && h > 0 && d > 0) add(part, new THREE.BoxGeometry(w, h, d), x, y, z);
+  const box = (part, x, y, w, h, d = depth, z = 0, joinedEnds = false) => {
+    if (w > 0 && h > 0 && d > 0) {
+      const g = new THREE.BoxGeometry(w, h, d);
+      // Rails end flush against full-depth stiles. Their hidden +/-x caps
+      // can be omitted, keeping split rails within the Medium triangle budget.
+      if (joinedEnds) g.setIndex(Array.from(g.index.array).slice(12));
+      add(part, g, x, y, z);
+    }
   };
+  const railBox = (x, y, w, h) => box('door', x, y, w, h, depth, 0, true);
   // Keep the proportions on unusually small leaves without inverted cells.
   const stile = Math.min(4.5 / 12, width / 4), rail = Math.min(4.5 / 12, height / 12);
   const bottom = Math.min(9 / 12, height / 6), lock = Math.min(7.25 / 12, height / 10);
@@ -31,18 +38,22 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
   const glass = ['full_lite', 'half_lite', 'fifteen_lite'].includes(style);
   const frame = () => {
     for (const side of [-1, 1]) box('door', side * (width - stile) / 2, height / 2, stile, height);
-    box('door', 0, bottom / 2, innerW, bottom);
-    box('door', 0, height - rail / 2, innerW, rail);
+    railBox(0, bottom / 2, innerW, bottom);
+    railBox(0, height - rail / 2, innerW, rail);
   };
   const raised = (x, y, w, h) => {
     // Four perimeter rings: recessed rim, bevelled raised face, mirrored back.
-    const bevel = Math.min(.075, w / 6, h / 6), vertices = [], indices = [];
+    const bevel = Math.min(.075, w / 6, h / 6), rings = [], vertices = [], indices = [];
     for (const [inset, z] of [[0, -depth * .22], [bevel, -depth * .44],
       [0, depth * .22], [bevel, depth * .44]]) {
       for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]])
-        vertices.push(x + sx * (w / 2 - inset), y + sy * (h / 2 - inset), z);
+        rings.push([x + sx * (w / 2 - inset), y + sy * (h / 2 - inset), z]);
     }
-    const quad = (a, b, c, d) => indices.push(a, b, c, a, c, d);
+    const quad = (...corners) => {
+      const base = vertices.length / 3;
+      for (const corner of corners) vertices.push(...rings[corner]);
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
     for (let i = 0; i < 4; i++) {
       const j = (i + 1) % 4;
       quad(i, i + 4, j + 4, j); // back bevel
@@ -67,8 +78,14 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
     let glassBottom = bottom;
     if (style === 'half_lite') {
       const split = Math.max(bottom, height / 2 - lock / 2);
-      box('door', 0, (bottom + split) / 2, innerW, split - bottom);
-      box('door', 0, split + lock / 2, innerW, lock);
+      if (tier === 'low') box('door', 0, (bottom + split) / 2, innerW, split - bottom);
+      else {
+        const cols = innerW >= 8 / 12 ? 2 : 1, cw = (innerW - (cols - 1) * stile) / cols;
+        if (cols > 1) box('door', 0, (bottom + split) / 2, stile, split - bottom);
+        for (let c = 0; c < cols; c++) panel(-innerW / 2 + cw / 2 + c * (cw + stile),
+          (bottom + split) / 2, cw, split - bottom);
+      }
+      railBox(0, split + lock / 2, innerW, lock);
       glassBottom = split + lock;
     }
     const glassTop = height - rail, gh = glassTop - glassBottom;
@@ -77,7 +94,11 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
       const cols = innerW < 8 / 12 ? 1 : 3, muntin = Math.min(.06, innerW / 10);
       for (let c = 1; c < cols; c++) box('door', -innerW / 2 + innerW * c / cols,
         (glassBottom + glassTop) / 2, muntin, gh);
-      for (let r = 1; r < 5; r++) box('door', 0, glassBottom + gh * r / 5, innerW, muntin);
+      for (let r = 1; r < 5; r++) for (let c = 0; c < cols; c++) {
+        const left = -innerW / 2 + innerW * c / cols + (c ? muntin / 2 : 0);
+        const right = -innerW / 2 + innerW * (c + 1) / cols - (c < cols - 1 ? muntin / 2 : 0);
+        railBox((left + right) / 2, glassBottom + gh * r / 5, right - left, muntin);
+      }
     }
   } else if (tier === 'low' || style === 'flush') {
     box('door', 0, height / 2, width, height);
@@ -104,7 +125,10 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
         const ph = available * weights[r] / total;
         for (let c = 0; c < cols; c++) panel(-innerW / 2 + cw / 2 + c * (cw + stile), y + ph / 2, cw, ph);
         y += ph;
-        if (r < rails.length) { box('door', 0, y + rails[r] / 2, innerW, rails[r]); y += rails[r]; }
+        if (r < rails.length) {
+          for (let c = 0; c < cols; c++) railBox(-innerW / 2 + cw / 2 + c * (cw + stile), y + rails[r] / 2, cw, rails[r]);
+          y += rails[r];
+        }
       }
     }
   }
@@ -127,7 +151,7 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
     }
     if (tier === 'high') for (const y of [height * .15, height * .5, height * .85])
       add('door_hardware', new THREE.CylinderGeometry(.035, .035, .24, 6),
-        -free * (width / 2 - .035), y);
+        -free * width / 2, y, depth / 2);
   }
   for (const [part, geometries] of parts) {
     const geometry = mergeGeometries(geometries);

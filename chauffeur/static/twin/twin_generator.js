@@ -2220,7 +2220,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const door = buildDoorLeaf({ width: leafWidth, height: leafHeight,
               style: h.door_style || (h.glass === 'half' ? 'half_lite' : 'six_panel'),
               exterior, tier, hingeLeft: hinges[i] === 'left', material: part => kindMat(part, h) });
-            const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre, h.v0, 0));
+            const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre, h.v0, offset));
             for (const object of door.children) {
               const part = object.userData.part;
               tagPart(mesh(group, bakeMatrix(object.geometry, placement), kindMat(part, h), null, null,
@@ -2229,7 +2229,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if (tier !== 'low' && hinges[i] === 'left' && hinges[i + 1] === 'right') {
               const depth = (exterior ? 1.75 : 1.375) / 12;
               openingBox('door', centre + leafWidth / 2, h.v0 + leafHeight / 2,
-                1.5 / 12, leafHeight, depth + 2 * .25 / 12, -offset);
+                1.5 / 12, leafHeight, depth + 2 * .25 / 12);
             }
           }
         } else if (h.kind === 'garage') {

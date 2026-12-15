@@ -149,12 +149,24 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
     if not isinstance(changes, dict) or not changes:
         raise ValueError('Choose object properties to change.')
     candidate = deepcopy(piece)
+    if opening and 'kind' in changes:
+        from services.twin_edit import _OPENING_KINDS
+        if changes['kind'] not in _OPENING_KINDS:
+            raise ValueError('Invalid kind.')
+        candidate['kind'] = changes['kind']
+        # Validate the resulting door, including a count repaired in this same
+        # edit, independently of property order. Old saved doors still load.
+        opening_panels(candidate, changes.get('panels', candidate.get('panels', 1)))
+        if candidate['kind'] != 'window':
+            candidate.pop('shutters', None)
     if 'object_kind' in changes:
         if not isinstance(changes['object_kind'], str) or changes['object_kind'] not in SCHEMA['kinds']:
             raise ValueError('Choose an object kind.')
         candidate['object_kind'] = changes['object_kind']
     schema = SCHEMA['opening'] if opening else fields(candidate, collection)
     for field, value in changes.items():
+        if opening and field == 'kind':
+            continue
         if opening and field == 'panels':
             candidate[field] = opening_panels(candidate, value)
             continue

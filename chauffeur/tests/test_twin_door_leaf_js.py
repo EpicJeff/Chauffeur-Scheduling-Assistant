@@ -2,13 +2,68 @@
 import sys
 from test_twin_untouched_house_js import COMMON, ROOT, run_node
 
-DRIVER = COMMON + r"""
+DRIVER = COMMON.replace('const G=await import', r"""
+// Observe each primitive before merging/disposal; assertions still run the real builder.
+registerHooks({load(url,ctx,next){const result=next(url,ctx);
+ if(url===file('static/twin/door_leaf.js'))return {...result,source:String(result.source).replace(
+  'const geometry = mergeGeometries(geometries);',
+  'globalThis.captureDoorParts?.(part, geometries); const geometry = mergeGeometries(geometries);')};
+ return result;
+}});
+const G=await import""") + r"""
 const D=await import(file('static/twin/door_leaf.js'));
 const styles=['six_panel','two_panel','three_panel','four_panel','five_panel','flush','full_lite','half_lite','fifteen_lite','louvered'];
 const glazed=s=>['full_lite','half_lite','fifteen_lite'].includes(s);
 const material=part=>new THREE.MeshStandardMaterial({name:part});
 const make=(opts={})=>D.buildDoorLeaf({width:3,height:6.67,material,...opts});
 const tris=g=>g.children.reduce((n,o)=>n+(o.geometry.index?.count??o.geometry.attributes.position.count)/3,0);
+const primitives=opts=>{const rows=[];globalThis.captureDoorParts=(part,gs)=>gs.forEach(g=>{
+ g.computeBoundingBox();rows.push({part,type:g.type,parameters:g.parameters,box:g.boundingBox.clone(),geometry:g.clone()});
+});try{make(opts);}finally{delete globalThis.captureDoorParts;}return rows;};
+await test('raised_panels_have_flat_face_normals_without_extra_triangles',()=>{
+ for(const style of ['six_panel','half_lite'])for(const width of [3,1.25]){
+  const panels=primitives({style,width,exterior:false}).filter(o=>o.type==='BufferGeometry');
+  assert.ok(panels.length,'raised fields exist');
+  for(const {geometry:g} of panels){assert.equal(g.attributes.position.count,56);assert.equal(g.index.count/3,28);
+   const p=g.attributes.position,n=g.attributes.normal,v=i=>new THREE.Vector3().fromBufferAttribute(p,i);
+   for(let i=0;i<g.index.count;i+=3){const ids=[0,1,2].map(j=>g.index.getX(i+j));
+    const geometric=v(ids[1]).sub(v(ids[0])).cross(v(ids[2]).sub(v(ids[0]))).normalize();
+    for(const id of ids)assert.ok(new THREE.Vector3().fromBufferAttribute(n,id).distanceTo(geometric)<1e-4,'flat quad normal');
+   }
+  }
+ }
+});
+await test('hinge_barrels_project_from_hinge_edge_and_swing_face',()=>{
+ for(const exterior of [true,false])for(const hingeLeft of [true,false]){
+  const barrels=primitives({hingeLeft,exterior}).filter(o=>o.type==='CylinderGeometry'&&o.parameters.radiusTop===.035);
+  assert.equal(barrels.length,3);const depth=(exterior?1.75:1.375)/12;
+  for(const {box} of barrels){assert.ok(Math.abs((box.min.x+box.max.x)/2-(hingeLeft?-1.5:1.5))<1e-6);
+   assert.ok(Math.abs((box.min.z+box.max.z)/2-depth/2)<1e-6);assert.ok(box.max.z>depth/2+.02);}
+ }
+});
+await test('half_lite_lower_fields_have_relief_and_narrow_leaf_fallback',()=>{
+ for(const tier of ['high','medium','low'])for(const width of [3,1.25]){
+  const rows=primitives({style:'half_lite',tier,width,exterior:false}),depth=1.375/12;
+  const fields=rows.filter(o=>o.part==='door'&&o.box.min.y>=.75-1e-6&&o.box.max.y<3.1&&o.box.max.z<depth/2-1e-6);
+  assert.equal(fields.length,tier==='low'?0:width===3?2:1);
+  if(tier!=='low')assert.ok(fields.every(o=>o.type===(tier==='high'?'BufferGeometry':'BoxGeometry')));
+  assert.ok(tris(make({style:'half_lite',tier,width}))<={high:700,medium:200,low:100}[tier]);
+ }
+});
+await test('stiles_rails_and_muntins_do_not_overlap_in_volume',()=>{
+ for(const style of ['six_panel','four_panel','fifteen_lite'])for(const tier of ['high','medium'])for(const width of [3,1.25]){
+  const boxes=primitives({style,tier,width,exterior:false}).filter(o=>o.type==='BoxGeometry');
+  for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++)if(boxes[i].part===boxes[j].part){
+   const a=boxes[i].box,b=boxes[j].box;
+   assert.ok(!['x','y','z'].every(k=>Math.min(a.max[k],b.max[k])-Math.max(a.min[k],b.min[k])>1e-6),`${style} ${tier}: overlapping boxes ${i}/${j}`);
+  }
+ }
+});
+await test('card_finite_guard_excludes_already_validated_panels',async()=>{
+ const {readFileSync}=await import('node:fs');const source=readFileSync(new URL(file('static/twin/editor/cards.js')),'utf8');
+ const guard=source.match(/if \(\[([^\]]+)\]\.includes\(field\) && \(!input.value.trim\(\) \|\| !Number.isFinite\(value\)\)\)/);
+ assert.ok(guard);assert.ok(!guard[1].includes("'panels'"));
+});
 await test('leaf_hinges_table',()=>{
  for(const hinge of ['left','right'])for(let n=1;n<=4;n++){
   const expected=n===1?[hinge]:n===2?['left','right']:n===4?['left','right','left','right']:
@@ -24,6 +79,9 @@ await test('generator_leaves_meet_widths_hardware_astragals_and_cost',async()=>{
   const out=G.buildTwin(p,kit(),tier);await out.ready;
   const parts=out.pickObjects.get('a:door').userData.partObjects.map(p=>p.object);
   const bounds=o=>{o.geometry.computeBoundingBox();return o.geometry.boundingBox;};
+  const frames=parts.filter(o=>o.userData.part==='window_frame');
+  assert.ok(frames.length);const plane=(bounds(frames[0]).min.z+bounds(frames[0]).max.z)/2;
+  assert.ok(Math.abs(plane+.25)<1e-5,'exterior frame centre plane');
   const doors=parts.filter(o=>o.userData.part==='door');
   const strips=doors.filter(o=>Math.abs(bounds(o).max.x-bounds(o).min.x-1.5/12)<1e-5);
   const leaves=doors.filter(o=>!strips.includes(o)),count=Math.min(n,4),hinges=D.leafHinges(count,hinge);
@@ -32,18 +90,20 @@ await test('generator_leaves_meet_widths_hardware_astragals_and_cost',async()=>{
   assert.ok(Math.abs(leaves.reduce((sum,o)=>sum+bounds(o).max.x-bounds(o).min.x,0)-(6-.16))<1e-5);
   for(let i=0;i<count;i++){
    const box=bounds(leaves[i]);assert.ok(Math.abs(box.min.x-(10-(6-.16)/2+i*(6-.16)/count))<1e-5);
-   assert.ok(Math.abs((box.min.z+box.max.z)/2)<1e-5,'closed and centred');
+   assert.ok(Math.abs((box.min.z+box.max.z)/2-plane)<1e-5,'leaf centred on frame');
   }
   for(const strip of strips){const box=bounds(strip),x=(box.min.x+box.max.x)/2;
    assert.ok(hinges.some((h,i)=>h==='left'&&hinges[i+1]==='right'&&Math.abs(x-(10-(6-.16)/2+(i+1)*(6-.16)/count))<1e-5));
-   assert.ok(Math.abs(box.max.z-(1.75/24+.25/12))<1e-5);assert.ok(Math.abs(box.min.z+(1.75/24+.25/12))<1e-5);
+   assert.ok(Math.abs(box.max.z-plane-(1.75/24+.25/12))<1e-5);assert.ok(Math.abs(box.min.z-plane+(1.75/24+.25/12))<1e-5);
    assert.ok(Math.abs(box.max.y-box.min.y-(7-.08))<1e-5);
   }
   const hardware=parts.filter(o=>o.userData.part==='door_hardware');assert.equal(hardware.length,tier==='low'?0:count);
   hardware.sort((a,b)=>bounds(a).min.x-bounds(b).min.x);
   for(let i=0;i<hardware.length;i++){
    const pos=hardware[i].geometry.attributes.position,xs=[];let front=false,back=false;
-   for(let j=0;j<pos.count;j++)if(Math.abs(pos.getY(j)-(bounds(leaves[i]).min.y+3))<.15){xs.push(pos.getX(j));front ||= pos.getZ(j)>1.75/24;back ||= pos.getZ(j)<-1.75/24;}
+   for(let j=0;j<pos.count;j++)if(Math.abs(pos.getY(j)-(bounds(leaves[i]).min.y+3))<.15){xs.push(pos.getX(j));front ||= pos.getZ(j)>plane+1.75/24;back ||= pos.getZ(j)<plane-1.75/24;}
+   assert.ok(Math.abs((bounds(hardware[i]).min.z+bounds(hardware[i]).max.z)/2-plane)<1e-5,'hardware centred on frame');
+   assert.ok(bounds(hardware[i]).min.z>=-.5-2.5/12&&bounds(hardware[i]).max.z<=2.5/12,'knob wall projection');
    const centre=10-(6-.16)/2+(i+.5)*(6-.16)/count;
    assert.ok(xs.length&&xs.every(x=>hinges[i]==='left'?x>centre:x<centre));assert.ok(front&&back);
   }
@@ -51,6 +111,17 @@ await test('generator_leaves_meet_widths_hardware_astragals_and_cost',async()=>{
   if(hinge==='left'&&n<=4)console.log(`LEAF_TRIANGLES six_panel ${tier} ${n} ${triangles}`);
   if(n===2)assert.ok(triangles<=2*{high:700,medium:200,low:30}[tier]+100,`${tier}: ${triangles}`);
   assert.equal(b.openings[0].swing,'out');assert.equal(b.openings[0].panels,n);
+ }
+});
+await test('explicit_nonzero_wall_offset_centres_all_door_parts',async()=>{
+ const p=fixture(),b=p.buildings[0];p.buildings=[b];b.walls.find(w=>w.id==='L1w0').thickness=1;
+ b.openings=[{id:'offset-door',wall:'L1w0',kind:'door',at:10,width:6,sill:0,head:7,panels:2,state:'settled'}];
+ const out=G.buildTwin(p,kit(),'high');await out.ready;
+ for(const {object:o} of out.pickObjects.get('a:offset-door').userData.partObjects){
+  if(!['window_frame','door','door_hardware'].includes(o.userData.part))continue;
+  o.geometry.computeBoundingBox();const box=o.geometry.boundingBox;
+  assert.ok(Math.abs((box.min.z+box.max.z)/2+.5)<1e-5,`${o.userData.part} ignores wall offset`);
+  assert.ok(box.min.z>=-1-2.5/12&&box.max.z<=2.5/12);
  }
 });
 assert.deepEqual(D.DOOR_STYLES,styles);
@@ -63,7 +134,7 @@ for(const style of styles)for(const tier of ['high','medium','low'])for(const wi
    assert.ok(o.geometry.index,'indexed geometry');assert.ok([...o.geometry.attributes.position.array].every(Number.isFinite));}
   assert.equal(g.children.some(o=>o.userData.part==='pane'),glazed(style));
   assert.equal(g.children.some(o=>o.userData.part==='door_hardware'),tier!=='low');
-  assert.ok(bounds.min.x>=-width/2-1e-6&&bounds.max.x<=width/2+1e-6);
+  assert.ok(bounds.min.x>=-width/2-(tier==='high'?.035:0)-1e-6&&bounds.max.x<=width/2+1e-6);
   assert.ok(bounds.min.y>=-1e-6&&bounds.max.y<=6.67+1e-6);
   if(tier==='high')assert.ok(tris(g)<=1200,`${style}: ${tris(g)}`);
   if(style==='six_panel')assert.ok(tris(g)<={high:700,medium:200,low:30}[tier],`${tier}: ${tris(g)}`);
@@ -82,7 +153,7 @@ await test('thickness_threshold_and_fallback',()=>{
  assert.deepEqual(make({style:'unknown'}).children.map(o=>hash(o.geometry.attributes.position)),make().children.map(o=>hash(o.geometry.attributes.position)));
 });
 await test('very_narrow_leaf_drops_panel_columns',()=>{
- for(const tier of ['high','medium']){const g=make({width:1.25,tier});assert.ok(tris(g)<tris(make({tier})));const b=new THREE.Box3().setFromObject(g);assert.ok(b.min.x>=-.625-1e-6&&b.max.x<=.625+1e-6);}
+ for(const tier of ['high','medium']){const g=make({width:1.25,tier});assert.ok(tris(g)<tris(make({tier})));const b=new THREE.Box3().setFromObject(g);assert.ok(b.min.x>=-.625-(tier==='high'?.035:0)-1e-6&&b.max.x<=.625+1e-6);}
 });
 await test('hardware_on_free_edge_both_faces',()=>{
  for(const tier of ['high','medium'])for(const hingeLeft of [true,false]){

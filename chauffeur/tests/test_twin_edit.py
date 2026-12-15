@@ -235,6 +235,75 @@ def scenario_door_leaves_and_legacy_glass():
     check(restored.get('glass') == 'half' and 'door_style' not in restored, 'one undo restores legacy glass')
 
 
+def _window_kind_transition(connected):
+    from services import twin_model_bridge as bridge
+    base = house()
+    window = next(o for o in base['buildings'][0]['openings'] if o['kind'] == 'window')
+    window['panels'] = 6
+    pid, bid = window['id'], base['buildings'][0]['id']
+    source = bridge.assemble(base)[0] if connected else base
+    for identity in ('piece', 'id'):
+        before = copy.deepcopy(source)
+        try:
+            twin_edit.apply(source, {'op': 'set', identity: pid, 'building': bid, 'field': 'kind', 'value': 'door'})
+        except ValueError as exc:
+            check(str(exc) == 'A door has 1 to 4 leaves.', str(exc))
+        else:
+            raise AssertionError('window with six units must not become a six-leaf door')
+        check(source == before, 'refused kind change leaves input intact')
+    for count in (1, 4):
+        valid = copy.deepcopy(base)
+        piece(valid, pid)['panels'] = count
+        if connected:
+            valid = bridge.assemble(valid)[0]
+        changed, _ = twin_edit.apply(valid, {'op': 'set', 'id': pid, 'building': bid, 'field': 'kind', 'value': 'door'})
+        check(piece(changed, pid)['kind'] == 'door' and piece(changed, pid)['panels'] == count, 'valid leaf count still converts')
+
+
+def scenario_flat_window_to_door_leaf_limit():
+    _window_kind_transition(False)
+
+
+def scenario_connected_window_to_door_leaf_limit():
+    _window_kind_transition(True)
+
+
+def scenario_set_object_window_to_door_leaf_limit():
+    from services import twin_model_bridge as bridge, twin_objects
+    base = house()
+    window = next(o for o in base['buildings'][0]['openings'] if o['kind'] == 'window')
+    window['panels'] = 6
+    pid, bid = window['id'], base['buildings'][0]['id']
+    model, _ = bridge.assemble(base)
+    for changes in ({'kind': 'door'}, {'kind': 'door', 'panels': 6}, {'panels': 6, 'kind': 'door'}):
+        for source in (base, model):
+            before = copy.deepcopy(source)
+            try:
+                twin_edit.apply(source, {'op': 'set_object', 'id': pid, 'building': bid, 'properties': changes})
+            except ValueError as exc:
+                check(str(exc) == 'A door has 1 to 4 leaves.', str(exc))
+            else:
+                raise AssertionError('set_object must validate final door leaf count')
+            check(source == before, 'refused set_object leaves input intact')
+        candidate = {'kind': 'window', 'panels': 6}
+        try:
+            twin_objects.update(candidate, changes, opening=True)
+        except ValueError as exc:
+            check(str(exc) == 'A door has 1 to 4 leaves.', str(exc))
+        else:
+            raise AssertionError('native update must validate final door leaf count')
+        check(candidate == {'kind': 'window', 'panels': 6}, 'native refusal is atomic')
+    # Both key orders can repair the count while changing kind in one edit.
+    for changes in ({'kind': 'door', 'panels': 4}, {'panels': 4, 'kind': 'door'}):
+        for source in (base, model):
+            changed, _ = twin_edit.apply(source, {'op': 'set_object', 'id': pid, 'building': bid, 'properties': changes})
+            check(piece(changed, pid)['kind'] == 'door' and piece(changed, pid)['panels'] == 4, 'atomic count repair')
+    # Unrelated edits to old saved doors remain allowed.
+    candidate = {'kind': 'door', 'panels': 7}
+    twin_objects.update(candidate, {'door_style': 'flush'}, opening=True)
+    check(candidate['panels'] == 7, 'legacy saved counts are not newly rejected')
+
+
 def scenario_door_style_schema_validation():
     from services import twin_model_bridge as bridge, twin_objects
     styles = ['six_panel', 'two_panel', 'three_panel', 'four_panel', 'five_panel',
@@ -917,6 +986,9 @@ if __name__ == '__main__':
                scenario_openings_fit_short_walls,
                scenario_door_style_schema_validation,
                scenario_door_leaves_and_legacy_glass,
+               scenario_flat_window_to_door_leaf_limit,
+               scenario_connected_window_to_door_leaf_limit,
+               scenario_set_object_window_to_door_leaf_limit,
                scenario_registration_moves_every_piece_from_that_sheet,
                scenario_save_logs_fixes_and_a_plain_summary,
                scenario_delete_leaves_a_tombstone,
