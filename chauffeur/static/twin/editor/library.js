@@ -167,7 +167,7 @@ export function materialLines(record, plan, kit) {
     const colour = part === 'cabinet' ? item.body : part === 'counter' ? item.top : null;
     const parent = fallback.role ? resolveSurfaceMaterial(plan, {role:fallback.role, building,
       level:part === 'garage_door' ? itemLevel : null, kit}) : null;
-    const labels = { window_frame: 'Frame', pane: 'Pane', door: 'Door', screen: 'Screen', stair_tread: 'Treads', stair_rail: 'Rail', counter: 'Counter' };
+    const labels = { window_frame: 'Frame', pane: 'Pane', door: 'Door', door_hardware: 'Hardware', screen: 'Screen', stair_tread: 'Treads', stair_rail: 'Rail', counter: 'Counter' };
     const target = { [targetKind]: item.id, part };
     return line(labels[part] || row.label, part, item.materials?.[part], target, null,
       { kind: targetKind, piece: item, target, label: `${item.name || item.kind || targetKind} ${labels[part] || row.label}` },
@@ -175,7 +175,7 @@ export function materialLines(record, plan, kit) {
         defaultRef:{id:fallback.builtin || fallback.look || 'ceramic'} });
   };
   if (kind === 'opening') {
-    const parts = piece.kind === 'door' ? ['door', 'casing', 'window_frame', ...(piece.glass === 'half' ? ['pane'] : [])]
+    const parts = piece.kind === 'door' ? ['door', 'door_hardware', 'casing', 'window_frame', ...(['full_lite', 'half_lite', 'fifteen_lite'].includes(piece.door_style || (piece.glass === 'half' ? 'half_lite' : 'six_panel')) ? ['pane'] : [])]
       : piece.kind === 'garage' ? ['garage_door', ...(piece.style === 'full_view' || piece.lites === 'top' ? ['pane'] : []), 'window_frame', 'casing'] : piece.kind === 'passage' ? [] : ['window_frame', 'casing', 'pane'];
     return parts.filter(part => ITEM_PARTS.opening.includes(part)).map(part => itemLine(part));
   }

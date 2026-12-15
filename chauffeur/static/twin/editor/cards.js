@@ -16,7 +16,7 @@ import { plantSpeciesMap } from '../plant_species.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { keepPlace } from './keep_place.js';
 import { drawSelectionCard, drawMaterialsList, sameSelectionSubject, selectionCardLayout } from './selection_card.js';
-import { feetInches, parseLength, selectionFields } from './selection_fields.js';
+import { feetInches, parseLength, selectionFields, openingPanelsLabel, parseOpeningPanels } from './selection_fields.js';
 import { drawHousePieceSlots } from './house_piece_fields.js';
 export { feetInches, parseLength } from './selection_fields.js';
 import { createEquipmentShelf } from './equipment_shelf.js';
@@ -432,7 +432,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       const end = field.startsWith('ends.') ? field.slice(5) : null;
       const label = document.createElement('label'); label.textContent = kind === 'room' && field === 'kind' ? 'Type' : end ? endNames[end]
         : field === 'base' && kind === 'building' ? 'Fixed base above lot datum'
-          : hosted(kind) && hostedLabels[field] || getFieldLabels()[field] || labels[field] || field[0].toUpperCase() + field.slice(1);
+          : kind === 'opening' && field === 'panels' && openingPanelsLabel(piece) || hosted(kind) && hostedLabels[field] || getFieldLabels()[field] || labels[field] || field[0].toUpperCase() + field.slice(1);
       let input;
       const choices = field === 'kind' ? (kind === 'room' ? ['room', 'porch'] : ['roof', 'dormer'].includes(kind) ? ['hip', 'gable', 'shed', 'flat'] : ['window', 'door', 'slider', 'bifold', 'passage', 'garage'])
         : end ? ['gable', 'hip', 'clip'] : field === 'ridge' ? ['x', 'y'] : field === 'low_side' ? ['x0', 'x1', 'y0', 'y1'] : null;
@@ -463,11 +463,11 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         try {
           let value = ['exterior', 'flat_ceiling', 'porch_beam'].includes(field) ? input.checked : lengths.has(field) ? parseLength(input.value)
             : field === 'position' ? input.value.split(',').map(parseLength)
-              : ['pitch', 'rotation', 'panels', 'scale'].includes(field) ? Number(input.value.replace(/[°%]/g, '')) : input.value;
-          if (['pitch', 'rotation', 'panels', 'scale'].includes(field) && (!input.value.trim() || !Number.isFinite(value)))
+              : field === 'panels' ? parseOpeningPanels(input.value, piece)
+                : ['pitch', 'rotation', 'scale'].includes(field) ? Number(input.value.replace(/[°%]/g, '')) : input.value;
+          if (['pitch', 'rotation', 'scale'].includes(field) && (!input.value.trim() || !Number.isFinite(value)))
             throw new Error('Use a finite number.');
           if (field === 'scale') value /= 100;
-          if (field === 'panels' && (!Number.isInteger(value) || value < 1)) throw new Error('Use a whole number of panels, at least 1.');
           if (field === 'position' && value.length !== 2) throw new Error('Use two distances, separated by a comma.');
           if (field === 'length' && (!(value > 0) || !piece.joints?.[1])) throw new Error('Use a positive length for a wall with two ends.');
           ++state.queued; state.lastQueued = typed;

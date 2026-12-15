@@ -249,9 +249,8 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
         if value not in choices:
             raise ValueError(f'Invalid {field}.')
     elif field == 'panels':
-        _number(value, field, positive=True)
-        if type(value) is not int or value < 1:
-            raise ValueError('panels must be a positive integer.')
+        from services.twin_objects import opening_panels
+        value = opening_panels(piece, value)
     else:
         _number(value, field)
         if field in ('height', 'thickness', 'width', 'head', 'plate', 'ceiling'):
@@ -309,6 +308,9 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
         gambrel(piece)
         _choose_roof(building, piece)
     if kind == 'opening':
+        if field == 'kind' and value == 'door' and 'panels' in piece:
+            from services.twin_objects import opening_panels
+            opening_panels(piece, piece['panels'])
         if field == 'kind' and value != 'window':
             piece.pop('shutters', None)
         from services.twin_house_pieces import shutters
@@ -710,7 +712,7 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
     # A flag_ok set names a building's check, not a piece, so it carries no id.
     if (op in ops.MORE_OPS and (op not in ('set', 'add_opening') or 'id' in edit
                                 or op == 'set' and edit.get('field') == 'flag_ok'
-                                or op == 'add_opening' and any(field in edit for field in twin_objects.SCHEMA['opening']))
+                                or op == 'add_opening' and ('panels' in edit or any(field in edit for field in twin_objects.SCHEMA['opening'])))
             or op in ('move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall', 'draw_room', 'split_room')
             or op == 'delete' and 'id' in edit):
         return ops.apply(model, edit, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace)

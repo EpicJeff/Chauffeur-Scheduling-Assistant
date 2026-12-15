@@ -84,7 +84,7 @@ out.root.traverse(o => { if (o.isMesh && o.userData.merged && !o.layers.isEnable
 const index = new Map(merged.map((m, i) => [m, i]));
 const levelOf = o => { for (let p = o.parent; p; p = p.parent) if (p.userData.levelKey) return p.userData.levelKey; return null; };
 const shown = o => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
-const covered = m => !m.material.transparent && m.material.name !== 'fixture';
+const covered = m => !m.material.transparent && m.material.name !== 'fixture' && !m.geometry.userData.bakeExcluded;
 const originalTriangles = merged.filter(covered).reduce((n, m) => n + (m.geometry.index?.count ?? m.geometry.attributes.position.count) / 3, 0);
 const vtx = (g, f, k) => g.index ? g.index.getX(3 * f + k) : 3 * f + k;
 const tris = g => (g.index ? g.index.count : g.attributes.position.count) / 3;
