@@ -821,19 +821,33 @@ const wallSpanClipLines = new WeakMap();
  * (building-local plan feet). Returns null if unchanged, or surviving (u, v) polygons. */
 export function createSectionClipper(covers, { thickness = null, keep = 'above', tuck = .05, faces = null, solid = false, baseZ = null, forceSupport = null, wallSpan = null } = {}) {
   if (!covers?.length) return null;
-  const coverFaces = (faces || covers.flatMap(s => solid ? solidClipFaces(s) : sectionFaces(s))).map(f => {
+  const sourceFaces = faces || covers.flatMap(s => (solid ? solidClipFaces(s) : sectionFaces(s)).map(f=>({...f,section:s})));
+  const spanBounds = new Map();
+  if (wallSpan && keep === 'below') for (const f of sourceFaces) {
+    if (f.spanBounds) { spanBounds.set(f.section,f.spanBounds); continue; }
+    let bounds=spanBounds.get(f.section);
+    if (!bounds) { bounds=[Infinity,Infinity,-Infinity,-Infinity];spanBounds.set(f.section,bounds); }
+    for (const p of f.polygon) {
+      const q=roofPoint(f.section,p,true);
+      bounds[0]=Math.min(bounds[0],q[0]);bounds[1]=Math.min(bounds[1],q[1]);
+      bounds[2]=Math.max(bounds[2],q[0]);bounds[3]=Math.max(bounds[3],q[1]);
+    }
+  }
+  const coverFaces = sourceFaces.map(f => {
     let spanLines = null;
     if (wallSpan && keep === 'below') {
       let cached = wallSpanClipLines.get(wallSpan);
       if (!cached) { cached = new Map(); wallSpanClipLines.set(wallSpan,cached); }
-      spanLines = cached.get(f.section);
+      const bounds=spanBounds.get(f.section), previous=cached.get(f.section);
+      spanLines=previous?.bounds===bounds ? previous.lines : null;
       if (!spanLines) {
-        spanLines = insideEdges(rectangle(bounds(f.section.roof_frame ? {...f.section,roof_frame:null} : f.section)).map(p=>roofPoint(f.section,p))).map(line => {
-          const n=wallSpan.normal, dot=line[0]*n[0]+line[1]*n[1];
-          return [line[0]-dot*n[0],line[1]-dot*n[1],
-            line[2]+dot*(wallSpan.from[0]*n[0]+wallSpan.from[1]*n[1])-Math.abs(dot)*wallSpan.half];
+        spanLines = insideEdges(rectangle(bounds).map(p=>roofPoint(f.section,p))).map(line => {
+          const len=Math.hypot(line[0],line[1]);
+          const n=wallSpan.normal, dot=(line[0]*n[0]+line[1]*n[1])/len;
+          return [line[0]/len-dot*n[0],line[1]/len-dot*n[1],
+            line[2]/len+dot*(wallSpan.from[0]*n[0]+wallSpan.from[1]*n[1])-Math.abs(dot)*wallSpan.half];
         });
-        cached.set(f.section,spanLines);
+        cached.set(f.section,{bounds,lines:spanLines});
       }
     }
     return {...f, bounds:f.bounds || polygonBounds(f.polygon),
@@ -868,7 +882,7 @@ export function createSectionClipper(covers, { thickness = null, keep = 'above',
       if (Math.min(ea,eb,ec) > 1e-6 && classified
           && (thickness === null || keep === 'below' || Math.max(ea,eb,ec) <= thickness)
           && face.edges.every(([line,len]) => Math.min(valueAt(line,a[0],a[1]),valueAt(line,b[0],b[1]),valueAt(line,c[0],c[1])) >= -1e-6*len)
-          && (!face.spanLines || face.spanLines.every(line => Math.min(valueAt(line,a[0],a[1]),valueAt(line,b[0],b[1]),valueAt(line,c[0],c[1])) >= 0))) return [];
+          && (!face.spanLines || face.spanLines.every(line => Math.min(valueAt(line,a[0],a[1]),valueAt(line,b[0],b[1]),valueAt(line,c[0],c[1])) >= -1e-6))) return [];
       let below = [[0, 0], [1, 0], [0, 1]];
       for (const [line, edgeLen] of face.edges) {
         const lu = line[0] * (b[0] - a[0]) + line[1] * (b[1] - a[1]);
@@ -895,7 +909,10 @@ export function createSectionClipper(covers, { thickness = null, keep = 'above',
       if (below.length && wallSpan && keep === 'below') {
         for (const line of face.spanLines) {
           const va = valueAt(line,a[0],a[1]);
-          below=clip(below,[valueAt(line,b[0],b[1])-va,valueAt(line,c[0],c[1])-va,va]);
+          const lu=valueAt(line,b[0],b[1])-va, lv=valueAt(line,c[0],c[1])-va;
+          if (Math.hypot(lu,lv)<EPS) {
+            if (va < -1e-6) below=[];
+          } else below=clip(below,[lu,lv,va+1e-6]);
           if(!below.length)break;
         }
       }

@@ -4,7 +4,6 @@ import json
 import os
 import sys
 import tempfile
-import subprocess
 import unittest
 from pathlib import Path
 
@@ -311,11 +310,8 @@ class Posts(unittest.TestCase):
         b = model['buildings'][0]; mint_columns(b, b['porches_detail'][0])
         self.assertEqual(lighting_fingerprint(model), key)
         self.assertEqual(twin_plan.diff_paths(patio(), model), [])
-        source=subprocess.check_output(['git','show','main:chauffeur/services/twin_lighting_rev.py'],cwd=ROOT,text=True,encoding='utf-8')
-        baseline={};exec(compile(source,'main:twin_lighting_rev.py','exec'),baseline)
-        self.assertEqual(lighting_fingerprint(patio()),baseline['lighting_fingerprint'](patio()))
-        fixture=household()
-        self.assertEqual(lighting_fingerprint(fixture),baseline['lighting_fingerprint'](fixture))
+        self.assertEqual(lighting_fingerprint(patio()), 'c4fc1197b7d7280ccc57cf73064d9831')
+        self.assertEqual(lighting_fingerprint(household()), '28d6c11caf2d1a0b21ac305df50772b5')
 
     def test_fix_log_undo_revert_raw_building_save(self):
         from test_twin_house_save_stable import MemoryHouse, setup_plot, TestClient, main

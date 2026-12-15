@@ -1,6 +1,6 @@
 // Offline through-roof diagnostic. Only invented fixtures are stored here.
-// --house <export> [--area-diff]: hits and per-wall starting/current area.
-// --cost: five-run median builds, including the 52-wall/8-section large house.
+// --house <export> [--area-diff --baseline <rev>]: hits and per-piece areas.
+// --cost --baseline <rev>: five-run medians, including the 52-wall large house.
 import {createHash} from 'node:crypto';
 import {planes, sectionHeight, sectionFaces} from '../static/twin/twin_roof.js';
 
@@ -36,6 +36,35 @@ export function fixtures() {
   upper.walls=[{id:'upper',level:'L2',from:[3,4],to:[17,4],height:8,thickness:.5,exterior:true}];
   upper.roof.sections.push({...upper.roof.sections[0],id:'upper-roof',roof:'upper-roof',plate:20,level:'L2'});
   upper.chimneys=[{id:'chimney',at:[10,8],size_ft:[2,2],top_ft:3}];houses.push(upper);
+  for(const variant of ['knee-dormer','attic-dormer','lower-dormer']) {
+    const b=structuredClone(houses.find(b=>b.id==='flush'));b.id=variant;
+    const d=b.roof.sections.find(s=>s.id==='d');d.rect=[6,1,12,7];d.plate=18;
+    b.levels[1].elevation=11;
+    if(variant==='knee-dormer')b.levels[1].outline=rect(0,4,20,12);
+    if(variant==='attic-dormer')delete b.levels[1].outline;
+    if(variant==='lower-dormer'){
+      b.roof.sections[0].plate=8;d.rect=[6,-1,12,7];delete b.levels[1].outline;
+      Object.assign(b.roof.sections[2],{rect:[0,-7,20,2],plate:10,pitch:6,overhang:0,support:{kind:'brace',count:0}});
+    }
+    houses.push(b);
+  }
+  const awning=structuredClone(houses[0]);awning.id='abutting-awning';awning.porches=[];
+  awning.levels[0].ceiling=10;
+  awning.walls=[{id:'wall',level:'L1',from:[0,0],to:[20,0],height:10,thickness:.5,exterior:true}];
+  const aw={id:'aw',roof:'aw',kind:'shed',rect:[4,-4,16,0],low_side:'y0',plate:7,pitch:3,overhang:1,level:'L1',support:{kind:'brace',count:0},host:{wall:'wall',edge:2}};
+  awning.roof.sections=[aw];awning.roofs=[{...aw,area:rect(4,-4,16,0),ends:{},underside:{kind:'exposed'}}];houses.push(awning);
+  const joined=structuredClone(awning);joined.id='joined-supported';joined.walls=[];
+  const g={...aw,id:'g',roof:'g',kind:'gable',ridge:'y',rect:[4,-4,16,4],plate:7,pitch:6,overhang:0};delete g.host;
+  joined.roof.sections=[g,{...g,id:'extension',roof:'extension',kind:'shed',rect:[4,4,16,8],low_side:'y1',plate:7,pitch:6}];
+  joined.roof.sections.push({id:'m1',roof:'mitre',roof_group:'mitre',kind:'shed',rect:[40,40,60,44],plate:7,pitch:6,low_side:'y0',overhang:0,support:{kind:'brace',count:0}}, {id:'m2',roof:'mitre',roof_group:'mitre',kind:'shed',rect:[40,40,44,60],plate:7,pitch:6,low_side:'x0',overhang:0,support:{kind:'brace',count:0}});
+  joined.roofs=[{...g,area:rect(4,-4,16,4),ends:{'0':'closed','2':'closed'},underside:{kind:'exposed'}}];houses.push(joined);
+  const window=structuredClone(awning);window.id='supported-window';
+  window.walls[0].from=[6,-2];window.walls[0].to=[14,-2];window.walls[0].exterior=false;
+  window.openings=[{id:'window',wall:'wall',type:'window',at:4,width:2,head:5,sill:2}];houses.push(window);
+  const consumed=structuredClone(houses[0]);consumed.id='consumed-post';consumed.walls=[];
+  consumed.roof.sections=[{...consumed.roof.sections[0],kind:'flat',plate:.1,pitch:0}];
+  consumed.porches[0].columns=[{id:'consumed',at:[5,5],size:1}];houses.push(consumed);
+  const boundary=structuredClone(houses[0]);boundary.id='grid-boundary';boundary.walls=[];boundary.porches=[];boundary.roof.sections=[{id:'boundary',kind:'flat',rect:[16,0,32,16],plate:10,overhang:0,level:'L1'}];houses.push(boundary);
   houses.push(...conservationFixtures());
   houses.push(skirtFixture(), cornerSkirtFixture());
   return houses;
@@ -135,6 +164,23 @@ export function wallBuffers(out,b,id) {
     }
   }
   return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+}
+
+// Compare patches independent of batch ordering, retaining position/normal/UV
+// values and triangle winding within each material and part.
+export function wallTriangleBuffers(out,b,id) {
+  const rows=[],seen=new Set();
+  for(const objects of out.pieces.values())for(const o of objects){
+    if(seen.has(o)||!o.isMesh||o.layers.isEnabled(31))continue;seen.add(o);
+    const g=o.geometry,ii=g.index?.array||Array.from({length:g.attributes.position.count},(_,i)=>i);
+    for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:ii.length}]){
+      if(r.kind!=='wall'||r.pieceId!==id||r.buildingId!==b.id)continue;
+      for(let t=r.start;t<r.start+r.count;t+=3)rows.push(JSON.stringify([o.material?.name,r.bakePart||'',
+        ['position','normal','uv'].map(name=>Array.from(ii.slice(t,t+3)).flatMap(i=>
+          Array.from({length:g.attributes[name].itemSize},(_,k)=>Math.round(g.attributes[name].getComponent(i,k)*1e5))))]));
+    }
+  }
+  return rows.sort();
 }
 
 export function areaInBox(rows,min,max) {
