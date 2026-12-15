@@ -25,6 +25,10 @@ await test('railing_material_rows_per_look_and_legacy',()=>{
  }
  const bare={...b.stairs[0],style:'closed',railing:{look:'wood_spindles',left:'none',right:'none',guard:false}};
  assert.ok(!lines('stair',bare).some(l=>l.target.part==='stair_rail'));
+ for(const look of ['posts','wood_spindles','metal_spindles','knee_wall'])for(const side of ['none','wall']){
+  const stair={...bare,railing:{look,left:side,right:side,guard:false}};
+  assert.ok(!lines('stair',stair).some(l=>['stair_baluster','stair_newel','stair_knee_wall'].includes(l.target.part)),look+'/'+side+' has no balustrade rows');
+ }
 });
 await test('lines_per_item_type',async()=>{
  const window=b.openings[0],door=b.openings.find(o=>o.id==='door'),porch={id:'porch',kind:'porch',level:'L1',polygon:square(0,-8,16,8)};

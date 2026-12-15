@@ -490,8 +490,13 @@ export function structurePatch(before, after, stretched = null) {
       && b.levels.find(l => l.elevation === stair.rise_to && !['ghost', 'proposal'].includes(l.state));
     const opening = guardUpper && stairOpening(stair, 0, {start: lower.elevation, elevation: guardUpper.elevation});
     const touchesGuard = opening?.length && (
-      (b.walls || []).some(w => walls.has(w.id) && w.level === guardUpper.id
-        && nearOpening(opening, [w.from, w.to], (w.thickness || 0) / 2 + 4 / 12))
+      (b.walls || []).some(w => {
+        if (!walls.has(w.id) || ['ghost', 'proposal'].includes(w.state) || w.kind === 'separator') return false;
+        const level = b.levels.find(l => l.id === w.level), height = guardUpper.elevation + 3;
+        return level && !['ghost', 'proposal'].includes(level.state) && level.elevation <= height
+          && height <= level.elevation + (w.height || level.ceiling || 8)
+          && nearOpening(opening, [w.from, w.to], (w.thickness || 0) / 2 + 4 / 12);
+      })
       || (b.rooms || []).some(r => rooms.has(r.id) && r.level === guardUpper.id && nearOpening(opening, r.polygon, .5)));
     if (!touchesStorey && !touchesRoof && !touchesRailing && !touchesGuard) continue;
     owners.add(stair.id || `stair:${index}`);

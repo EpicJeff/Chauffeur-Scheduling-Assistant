@@ -20,8 +20,8 @@ export function stairShelf(host, stair, building, { canEdit, change, report }) {
     : {look: 'posts', left: ['left', 'both'].includes(stair.rail) ? 'open' : 'none',
       right: ['right', 'both'].includes(stair.rail) ? 'open' : 'none', guard: false};
   const stretches = stair.from && stair.to ? railingStretches(building, {...stair, railing: {...railing, left: 'auto', right: 'auto'}}) : null;
-  const sides = side => [[ 'auto', railing[side] === 'auto' && stretches
-    ? `Auto: ${[...new Set(stretches[side].map(s => s.kind))].join(', then ')}` : 'Auto'],
+  const sides = side => [[ 'auto', railing[side] === 'auto' && stretches?.[side]?.length
+    ? `Auto: ${stretches[side].filter((s, i, runs) => i === 0 || s.kind !== runs[i - 1].kind).map(s => s.kind).join(', then ')}` : 'Auto'],
     ['wall', 'Wall handrail'], ['open', 'Balustrade'], ['none', 'None']];
   for (const [field, title, choices, value] of [
     ['width', 'Width (ft)', null, stair.width ?? 3],

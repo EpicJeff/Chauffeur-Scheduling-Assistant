@@ -83,6 +83,25 @@ for(const [to,expected] of [[[14,5.5],'Auto: wall'],[[8,5.5],'Auto: wall, then o
 }
 // Slow selection-card operations must not discard a second field edit.
 {
+ const host=document.createElement('div');
+ stairShelf(host,{...b.stairs[0],risers:1,railing:{left:'auto',right:'auto'}},b,{canEdit:()=>true,report:assert.fail,change(){}});
+ assert.equal(host.querySelector('[aria-label="Left side"] option').textContent,'Auto');
+}
+{
+ const saved={walls:b.walls,openings:b.openings,railing:b.stairs[0].railing};
+ b.stairs[0].railing={left:'auto',right:'none',guard:false};
+ cards.draw({pieceId:'s',buildingId:'b'});
+ assert.equal(field('Left side').querySelector('option').textContent,'Auto: open');
+ b.walls=[{id:'label-wall',level:'L1',from:[2,5.5],to:[14,5.5],thickness:.5,height:30}];
+ cards.draw({pieceId:'s',buildingId:'b'});
+ assert.equal(field('Left side').querySelector('option').textContent,'Auto: wall','wall-only edit refreshes selected card');
+ b.openings=[{id:'label-door',wall:'label-wall',at:6,width:3,sill:0,head:20}];
+ cards.draw({pieceId:'s',buildingId:'b'});
+ assert.equal(field('Left side').querySelector('option').textContent,'Auto: wall, then open, then wall','opening-only edit preserves ordered stretches');
+ b.walls=saved.walls;b.openings=saved.openings;b.stairs[0].railing=saved.railing;
+ cards.draw({pieceId:'s',buildingId:'b'});
+}
+{
  const host=document.createElement('div'),sent=[];let release;
  stairShelf(host,{...b.stairs[0],railing:{look:'posts',left:'none',right:'none',guard:false}},b,
   {canEdit:()=>true,report:assert.fail,change:(_field,value)=>{sent.push(value);return new Promise(r=>{release=r;});}});

@@ -276,6 +276,35 @@ await test('upstairs_guard_wall_and_room_patch_equal_cold',async()=>{
   }finally{v.dispose();}
  }
 });
+await test('cross_level_guard_wall_patch_equal_cold',async()=>{
+ for(const edge of ['foot','side'])for(const edit of ['away','near','shorten']){
+  const p=stairFixture('flat'),b=p.buildings[0];b.roof.sections=[];
+  b.stairs[0].railing={look:'wood_spindles',left:edge==='foot'?'auto':'open',right:'none',guard:true};
+  b.rooms.find(r=>r.id==='upper').polygon=square(0,0,12);
+  b.walls.push({id:'tall-guard',level:'L1',from:edge==='foot'?[2,3]:[2,5],to:edge==='foot'?[2,5]:[8,5],height:15,thickness:.5,state:'settled'});
+  const shift=w=>{w.from=w.from.map(x=>x+20);w.to=w.to.map(x=>x+20);};
+  if(edit==='near')shift(b.walls.at(-1));
+  const after=structuredClone(p),next=after.buildings[0],wall=next.walls.at(-1);
+  if(edit==='shorten')wall.height=9;
+  else if(edit==='near'){wall.from=edge==='foot'?[2,3]:[2,5];wall.to=edge==='foot'?[2,5]:[8,5];}
+  else shift(wall);
+  // Turning off guards must omit the stair: neither storey closure nor auto
+  // flight wall reads can be responsible for the dependency in this fixture.
+  const controlBefore=structuredClone(b),controlAfter=structuredClone(next);
+  for(const c of [controlBefore,controlAfter])c.stairs[0].railing.guard=false;
+  assert.equal(structurePatch(controlBefore,controlAfter).owners.has('stairs'),false,edge+'/'+edit+' isolates touchesGuard');
+  const scope=structurePatch(b,next);assert.equal(scope.fallback,null);
+  assert.ok(scope.owners.has('stairs'),edge+'/'+edit+' reads old/new cross-level wall');
+  const v=await mount(p);
+  try{
+   const before=raw(v.scene,new Set(['a:stairs']));
+   assert.equal((await v.settle(after)).path,'patch');await idle(v);
+   assert.notDeepEqual(raw(v.scene,new Set(['a:stairs'])),before,'guard geometry actually changes');
+   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+   await check(v,new Set([...scope.owners].map(id=>'a:'+id)));
+  }finally{v.dispose();}
+ }
+});
 await test('incomplete_stair_has_no_auto_wall_dependency',()=>{
  const b=stairFixture('flat').buildings[0];b.roof.sections=[];
  b.stairs[0].railing={left:'auto',right:'none',guard:true};delete b.stairs[0].from;

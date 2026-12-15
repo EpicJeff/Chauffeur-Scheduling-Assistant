@@ -182,9 +182,10 @@ export function materialLines(record, plan, kit) {
   }
   if (kind === 'stair' && piece.railing) {
     const railing = piece.railing, look = railing.look || 'wood_spindles';
+    const hasBalustrade = [railing.left ?? 'auto', railing.right ?? 'auto'].some(side => side === 'auto' || side === 'open') || railing.guard === true;
     return ['stair_tread', ...(piece.style === 'closed' ? ['stair_riser'] : []),
       ...((railing.left ?? 'auto') !== 'none' || (railing.right ?? 'auto') !== 'none' || railing.guard || piece.style === 'open' ? ['stair_rail'] : []),
-      ...(look === 'knee_wall' ? ['stair_knee_wall'] : ['stair_baluster', ...(look !== 'posts' ? ['stair_newel'] : [])])]
+      ...(hasBalustrade ? look === 'knee_wall' ? ['stair_knee_wall'] : ['stair_baluster', ...(look !== 'posts' ? ['stair_newel'] : [])] : [])]
       .filter(part => ITEM_PARTS.stair.includes(part)).map(part => itemLine(part));
   }
   if (kind === 'stair') return ['stair_tread', 'stair_riser', 'stair_rail'].filter(part => ITEM_PARTS.stair.includes(part)

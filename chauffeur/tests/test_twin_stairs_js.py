@@ -450,8 +450,29 @@ for(const look of ['posts','wood_spindles','metal_spindles','knee_wall']){
  near(Math.max(...rVertices(parts.find(p=>p.kind==='stair_rail').geometry).map(v=>v.y)),12);
  const railFaces=trianglesOf(parts.find(p=>p.kind==='stair_rail').geometry).filter(t=>t.vertices.every(v=>Math.abs(v.y-12)<1e-5));
  for(let i=0;i<railFaces.length;i++)for(let j=i+1;j<railFaces.length;j++)assert.ok(coplanarOverlap(railFaces[i],railFaces[j])<=1e-6,'guard corner rails meet without overlapping top faces');
+ const uprightFaces=parts.filter(p=>['stair_baluster','stair_newel'].includes(p.kind)).flatMap(p=>trianglesOf(p.geometry));
+ for(let i=0;i<uprightFaces.length;i++)for(let j=i+1;j<uprightFaces.length;j++)
+  assert.ok(coplanarOverlap(uprightFaces[i],uprightFaces[j])<=1e-6,look+' guard uprights have no coplanar overlap');
  const newel=parts.find(p=>p.kind==='stair_newel');
  if(newel){assert.equal(newel.geometry.attributes.position.count/72,4,'shared corners counted once');near(Math.max(...rVertices(newel.geometry).map(v=>v.y)),12+4/12);}
+ if(['wood_spindles','metal_spindles'].includes(look)){
+  const offset=Math.max((look==='wood_spindles'?1.75/12:.5/12)/2+.5/12,2.5/24+.01,5/24+.01);
+  const centre=vs=>new THREE.Box3().setFromPoints(vs).getCenter(new THREE.Vector3());
+  const onLine=p=>Math.min(Math.abs(p.x+offset),Math.abs(p.z-1.5-offset),Math.abs(p.z+1.5+offset))<=1e-6;
+  const newels=rVertices(newel.geometry),centres=[];
+  for(let i=0;i<newels.length;i+=72){const p=centre(newels.slice(i,i+36));assert.ok(onLine(p),'newel on shared centreline');centres.push(p);}
+  const rail=rVertices(parts.find(p=>p.kind==='stair_rail').geometry);
+  for(let i=0;i<rail.length;i+=36)for(const pair of [[18,23],[19,20]]){
+   const p=rail[i+pair[0]].clone().add(rail[i+pair[1]]).multiplyScalar(.5);
+   assert.ok(onLine(p),'rail on shared centreline');
+   assert.ok(centres.some(n=>Math.hypot(n.x-p.x,n.z-p.z)<=1e-6),'rail end/mitre meets newel centre');
+  }
+  const balusters=rVertices(parts.find(p=>p.kind==='stair_baluster').geometry),stride=look==='wood_spindles'?24:36;
+  for(let i=0;i<balusters.length;i+=stride){
+   const p=centre(balusters.slice(i,i+stride));assert.ok(onLine(p),'baluster on shared centreline');
+   assert.ok(centres.every(n=>Math.hypot(n.x-p.x,n.z-p.z)>=3.5/24+(look==='wood_spindles'?1.75/24:.5/24)-1e-6),'baluster clears actual shifted newel');
+  }
+ }
  const withFlight=stairGeometry({...gs,railing:{...gs.railing,look}},0,boxGeometry,gb).filter(p=>rKinds.includes(p.kind));
  guardCosts[look]={parts:withFlight.length,triangles:withFlight.reduce((n,p)=>n+trianglesOf(p.geometry).length,0)};
  if(look==='wood_spindles'){
@@ -463,6 +484,18 @@ for(const look of ['posts','wood_spindles','metal_spindles','knee_wall']){
  }
 }
 console.log('Guard costs, 15-riser closed, one open side, three-edge guard: '+JSON.stringify(guardCosts));
+for(const style of ['solid','open','closed'])for(const look of ['wood_spindles','metal_spindles']){
+ const s={...gs,style,railing:{...gs.railing,look}};
+ const parts=stairGeometry(s,0,boxGeometry,gb);
+ const head=rVertices(parts.find(p=>p.kind==='stair_newel').geometry).slice(72,144);
+ assert.equal(head.length,72);
+ for(const v of head)assert.ok(v.x>=14-1e-6&&v.x<=15+1e-6,'whole head newel footprint over top tread');
+ near(Math.min(...head.map(v=>v.y)),9,'head newel rests on top tread');
+ const flightRail=rVertices(parts.find(p=>p.kind==='stair_rail').geometry).filter(v=>Math.abs(v.z)<1.5&&v.y>9);
+ near(Math.max(...flightRail.map(v=>v.x)),14+5/24,'flight handrail ends at seated head newel centre');
+ const noUpper=stairGeometry(s,0,boxGeometry,{...gb,levels:[gb.levels[0]]}).find(p=>p.kind==='stair_newel');
+ assert.equal(noUpper.geometry.attributes.position.count,72,'no guard-driven head newel without upper level');
+}
 // Exercise every look/style at the float cliff and after a plan rotation.
 for(const style of ['solid','closed','open'])for(const look of ['posts','wood_spindles','metal_spindles','knee_wall'])
 for(const angle of [0,Math.PI/6]){

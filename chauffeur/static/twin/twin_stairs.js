@@ -198,7 +198,8 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
         if (u0 === 0) newels.push({u: 5 / 24, foot: u0, half: false});
         else if (stretches[index - 1]?.kind === 'wall') newels.push({u: u0, half: true});
         if (stretches[index + 1]?.kind === 'wall') newels.push({u: u1, half: true});
-        else if (s.railing.guard === true && u1 === end) newels.push({u: end, half: false});
+        else if (s.railing.guard === true && guardLevel(building, s) && u1 === end)
+          newels.push({u: Math.min(length - 5 / 24, end + 5 / 24), head: true, half: false});
         for (const {u, foot = u, half} of newels) {
           const width = half ? Math.max(1.75 / 12, railWidth) : 3.5 / 12;
           const capWidth = half ? Math.max(2.5 / 12, width) : 5 / 12;
@@ -208,7 +209,7 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
           cube('stair_newel', u, at, top - 1.5 / 12, top, 5 / 12, capWidth);
         }
       }
-      raked('stair_rail', newels.find(n => n.foot === 0)?.u ?? u0, u1, across, railWidth,
+      raked('stair_rail', newels.find(n => n.foot === 0)?.u ?? u0, newels.find(n => n.head)?.u ?? u1, across, railWidth,
         u => z(u) + 3 - railHeight, u => z(u) + 3);
       const spindle = u => {
         if (newels.some(n => Math.abs(n.u - u) < 3.5 / 24 + balusterWidth / 2 - 1e-9)) return;
@@ -241,10 +242,12 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
   const railHeight = look === 'posts' ? .16 : look === 'knee_wall' ? 1.5 / 12 : 2.25 / 12;
   const railWidth = look === 'posts' ? .16 : look === 'knee_wall' ? 6 / 12 : 2.5 / 12;
   // Wide rails/caps must also stay on the slab, including the metal-spindle look.
-  const offset = balusterWidth / 2 + .5 / 12;
-  const railOffset = Math.max(offset, railWidth / 2 + .01);
+  const offset = Math.max(balusterWidth / 2 + .5 / 12, railWidth / 2 + .01,
+    look === 'wood_spindles' || look === 'metal_spindles' ? 5 / 24 + .01 : 0);
   const emittedNewels = new Set();
+  const emittedPosts = new Set();
   for (const edge of guardEdges) {
+    const wallAt = edgeWallTest(building, edge.a, edge.b);
     frameAngle = Math.atan2(edge.dy, edge.dx);
     framePoint = (t, across, z) => new THREE.Vector3(edge.a[0] + edge.dx * t - edge.dy * across,
       elevation + z, -edge.a[1] - edge.dy * t - edge.dx * across);
@@ -254,32 +257,36 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
       const ends = [stretch.t0, stretch.t1].map(t => edgeEnds.find(e => e.t === t));
       // Mitred joins share one edge instead of overlapping coplanar top faces.
       const mitres = ends.map((e, i) => matching(e).length ? (i ? 1 : -1) : 0);
-      const [t0, t1] = ends.map((e, i) => e.t + mitres[i] * railOffset);
-      raked('stair_rail', t0, t1, railOffset, railWidth, () => floor + 3 - railHeight, () => floor + 3, mitres);
+      const [t0, t1] = ends.map((e, i) => e.t + mitres[i] * offset);
+      raked('stair_rail', t0, t1, offset, railWidth, () => floor + 3 - railHeight, () => floor + 3, mitres);
       if (look === 'knee_wall') {
         raked('stair_knee_wall', ends[0].t + mitres[0] * offset, ends[1].t + mitres[1] * offset,
           offset, balusterWidth, () => floor, () => floor + 3 - railHeight, mitres);
         continue;
       }
-      if (look !== 'posts') for (const e of ends) {
+      const newelTs = ends.map((e, i) => e.t + mitres[i] * offset);
+      if (look !== 'posts') for (const [i, e] of ends.entries()) {
         if (emittedNewels.has(e)) continue;
-        const joins = matching(e), wallAt = edgeWallTest(building, edge.a, edge.b);
+        const joins = matching(e);
         for (const endpoint of [e, ...joins]) emittedNewels.add(endpoint);
         const beyond = e.t + (e.t === stretch.t0 ? -.25 : .25);
         const half = !joins.length && wallAt(edge.a[0] + edge.dx * beyond, edge.a[1] + edge.dy * beyond, upper.elevation + 3);
         const width = half ? Math.max(1.75 / 12, railWidth) : 3.5 / 12;
         const capWidth = half ? Math.max(2.5 / 12, width) : 5 / 12;
-        const capOffset = Math.max(offset, capWidth / 2 + .5 / 12);
-        let t = e.t;
-        for (const other of joins) t += (-other.edge.dy * edge.dx + other.edge.dx * edge.dy) * capOffset;
+        const t = newelTs[i];
         const top = floor + 3 + 4 / 12;
-        cube('stair_newel', t, capOffset, floor, top - 1.5 / 12, 3.5 / 12, width);
-        cube('stair_newel', t, capOffset, top - 1.5 / 12, top, 5 / 12, capWidth);
+        cube('stair_newel', t, offset, floor, top - 1.5 / 12, 3.5 / 12, width);
+        cube('stair_newel', t, offset, top - 1.5 / 12, top, 5 / 12, capWidth);
       }
       const gaps = Math.max(1, Math.ceil((t1 - t0) / (look === 'posts' ? 4 : look === 'metal_spindles' ? 4 / 12 : 5.5 / 12)));
       for (let i = 0; i <= gaps; i++) {
         const t = t0 + (t1 - t0) * i / gaps;
-        if (look !== 'posts' && ends.some(e => Math.abs(e.t - t) < 3.5 / 24 + balusterWidth / 2)) continue;
+        if (look === 'posts' && (i === 0 || i === gaps)) {
+          const e = ends[i === 0 ? 0 : 1];
+          if (emittedPosts.has(e)) continue;
+          for (const endpoint of [e, ...matching(e)]) emittedPosts.add(endpoint);
+        }
+        if (look !== 'posts' && newelTs.some(at => Math.abs(at - t) < 3.5 / 24 + balusterWidth / 2)) continue;
         if (look === 'metal_spindles') round('stair_baluster', framePoint(t, offset, floor), framePoint(t, offset, floor + 3 - railHeight), .25 / 12, 6);
         else cube('stair_baluster', t, offset, floor, floor + 3 - railHeight, balusterWidth, balusterWidth, true);
       }
