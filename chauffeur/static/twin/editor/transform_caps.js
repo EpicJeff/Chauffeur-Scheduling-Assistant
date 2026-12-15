@@ -4,7 +4,7 @@ import { findPorchDoor, porchDoorFrame } from '../porch_doors.js';
 import { groupRecord, hosted, resolvedHost, transformOperations } from './group_transform.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
-import { fixtureReference } from '../live/emitters.js';
+import { fixtureReference, resolveFixture } from '../live/emitters.js';
 import { objectOperation } from '../objects.js';
 import { shapeCentre, transformShape, shapeOperation } from './site_shapes.js';
 import { openingFloor, roomFloor } from '../twin_floors.js';
@@ -299,6 +299,7 @@ export function transformOrigin(plan, r) {
   }
   if (r.kind === 'stair') return [...meanPoint([p.from, p.to]), ((level?.elevation || 0) + p.rise_to) / 2];
   if (r.fixture) {
+    if (['point', 'spot'].includes(p.shape)) return resolveFixture(p, plan).at;
     const points = (p.path || [p.at]).map(q => [q[0], q[1], q[2] + fixtureReference(plan, p, q) + (p.offset_ft || 0)]);
     return [0, 1, 2].map(i => (Math.min(...points.map(q => q[i])) + Math.max(...points.map(q => q[i]))) / 2);
   }

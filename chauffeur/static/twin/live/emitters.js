@@ -2,8 +2,9 @@
 // candela for point/spot, cd/m² for area/line (three's RectAreaLight convention).
 // No DOM, scene objects, state mutation or bake dependency in this resolver.
 import { roomFloor } from '../twin_floors.js';
-import { FT, LAMP_HEIGHT, lightRange } from '../twin_light_math.js';
+import { FT, LAMP_HEIGHT, lightRange, GROUND_LENS_CLEARANCE_FT } from '../twin_light_math.js';
 import { groundAt, buildingGround, edgeDistance } from '../twin_ground.js';
+import { yardSurfaceTopAt } from '../yard_surface.js';
 import { pathOutline } from '../path_shapes.js';
 import { firePitOptions, firePitLayout, gasTableLayout } from '../fire_pits.js';
 import { lightIntensity } from './real_lights.js';
@@ -135,6 +136,11 @@ export function resolveFixture(fixture, plan) {
   if (f.at) f.at = lift(f.at);
   if (f.aim) f.aim = lift(f.aim);
   if (f.path) f.path = f.path.map(lift);
+  if (f.ref === 'ground' && ['point', 'spot'].includes(f.shape) && f.at && !f.snap && !f.fire_pit && !f.type) {
+    const [x, y, z] = f.at, top = yardSurfaceTopAt(plan, x, y);
+    if (top !== null && z >= groundAt(plan, x, y) - .01 && z < top + GROUND_LENS_CLEARANCE_FT)
+      f.at[2] = top + GROUND_LENS_CLEARANCE_FT;
+  }
   if (f.shape === 'line' || f.shape === 'area') {
     f.facing ??= 'down';
     const normal = hostNormal(f, plan);

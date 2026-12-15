@@ -439,7 +439,8 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       mesh.geometry.dispose(); mesh.geometry = stroke.geometry; stroke.material.dispose();
       view.refreshSelection?.();
     } else if (f.at) {
-      mesh.position.set(f.at[0] * FT, (f.at[2] + fixtureReference(plan, f, f.at) + (f.offset_ft || 0)) * FT, -f.at[1] * FT);
+      const p = resolveFixture(f, plan).at;
+      mesh.position.set(p[0] * FT, p[2] * FT, -p[1] * FT);
       view.refreshSelection?.();
     }
   }
@@ -625,7 +626,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   }
   function aim(entity_id, f) {
     if (!canEdit()) return;
-    startAim(absolute(f, f.at), absolute(f, f.aim), f.cone_deg ?? 90, value => {
+    startAim(resolveFixture(f, getPlan()).at, absolute(f, f.aim), f.cone_deg ?? 90, value => {
       const p = value.aim; return op({ op: 'update_light_fixture', entity_id, id: f.id,
         change: { aim: [p[0], p[1], p[2] - height(f, p)], cone_deg: value.cone_deg } });
     });
@@ -939,7 +940,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   function refresh() {
     if (mode && !canEdit()) cancel(); refreshCard();
     // A household with no house yet has no plan: draw no fixtures rather than stop the editor opening.
-    const plan = getPlan() || {}, next = JSON.stringify([plan.light_fixtures, plan.effect_fixtures, plan.buildings, plan.site?.terraces, ...(plan.site?.grade_marks?.length ? [plan.site.grade_marks] : [])]); if (signature === next) { draw(); return; } signature = next;
+    const plan = getPlan() || {}, next = JSON.stringify([plan.light_fixtures, plan.effect_fixtures, plan.buildings, plan.site?.terraces, plan.site?.beds, plan.site?.edges, plan.site?.hardscape, plan.site?.pool, ...(plan.site?.grade_marks?.length ? [plan.site.grade_marks] : [])]); if (signature === next) { draw(); return; } signature = next;
     for (const child of [...root.children]) if (child !== aiming?.preview && child !== shapeTool.preview) { child.geometry?.dispose(); child.material?.dispose(); child.removeFromParent(); }
     const rows = [...Object.entries(plan.light_fixtures || {}).flatMap(([entity_id, fixtures]) => fixtures.map(f => ({ entity_id, f }))),
       ...(plan.effect_fixtures || []).map(f => ({ entity_id: f.entity, f: effectPlacement(f), effectId: f.id }))];

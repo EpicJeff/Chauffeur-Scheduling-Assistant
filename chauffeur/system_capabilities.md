@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1149 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1150 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1149 (2026-12-15, node + server tests and Chrome looks on an invented three-storey demo, NOT device-verified; no rebake for existing stairs): more options for stairs, piece 1. Closed stairs, floor openings cut only for head clearance, and flights stacked directly above each other.**
+**v2.499.1150 (2026-12-15, node + server tests and Chrome looks on an invented three-storey demo, NOT device-verified; no rebake for existing stairs): more options for stairs, piece 1. Closed stairs, floor openings cut only for head clearance, and flights stacked directly above each other.**
 
 Design `docs/design/stair-options.md`; plan `docs/design/stair-options-plan.md` Tasks 1-3.
 
@@ -14,6 +14,12 @@ Design `docs/design/stair-options.md`; plan `docs/design/stair-options-plan.md` 
 - **Cost.** A closed 15-riser flight body (without rails) is 33 parts, 404 triangles; treads, risers and stringers merge into the level's existing batches (+0 draws when batched, +1 if no trim batch exists), underside joins the ceiling batch. Headroom openings only change cut polygons (slabs, room ceilings, stairwell soffits). No new programs, samplers or passes. Building and bake keys change only for closed or headroom stairs, so existing houses do not rebake.
 - **Demo shots** (opt-in) `twin-stairs-stacked` (closed, headroom) and `twin-stairs-stacked-before` (solid, full openings): an invented three-storey box with the front wall left off.
 - **Tests:** `test_twin_stairs_js.py`, `test_twin_stairwell_ceilings_js.py`, `test_twin_stair_editor_js.py`, `test_twin_stair_ceiling_field.py`, `test_twin_stairs.py`, `test_twin_house_materials_panel_js.py`, `test_twin_building_reuse_js.py`, `test_twin_surface_kinds.py`, `test_demo_capture.py`.
+
+**v2.499.1149 (2026-12-15, node tests and Chrome before/after looks on an invented demo house, NOT device-verified): ground uplights in beds, on edges, slabs and pavers light the wall again.**
+
+- **Cause.** Ground point and spot fixtures stored at ground height sat inside the solid yard surfaces (mulch beds are .12 ft solid occluders in the bake), so the baked light started buried and most jitter samples were blocked: the wash was dim or dark. Live lights were unaffected, so only the few live-lit spots looked right.
+- **Lift** (`static/twin/yard_surface.js` `yardSurfaceTopAt`, `yard_surface_constants.js`, `paver_profile.js`, `live/emitters.js` `resolveFixture`, `bake/fixture_terms.js`). A ground point or spot whose height is between the terrain and the top of the bed, edge, slab or paver under it plus `GROUND_LENS_CLEARANCE_FT` (.15 ft, the bake jitter radius, `twin_light_math.js`) resolves to that top plus the clearance. Aim, line lights, snapped fixtures, fire pits, effects, models and below-grade fixtures (pool lights) are untouched. Stored data is never rewritten. Live, bake, glow and the editor mesh, gizmo, group transform, caps and aim preview all use the resolved height. The bake signature changes, so affected lights re-bake on their own.
+- **Demo check.** Six uplights on a demo facade, five in a mulch bed: before, the bed spots washed dimmer and narrower with a dark eave; after, all six match the lawn spot on High and Low. Draws and triangles unchanged.
 
 **v2.499.1148 (2026-12-15, server + node tests and Chrome looks on an invented demo cottage, NOT device-verified or tried on a real robot; the owner's robots have no HA map yet): robot cleaners serve the rooms on their Home Assistant map.**
 
