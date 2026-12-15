@@ -179,6 +179,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .editor-downspout-note { color: var(--editor-muted); font-size: 11px; margin: 0 0 6px; }
 #piece-card label small:empty { display: none; }
 #piece-card label small { flex: 0 0 100%; color: var(--editor-muted); font-size: 11px; }
+.editor-warning { color: var(--twinAttention); font-weight: 700; }
 [data-porch-posts] { border-top: 1px solid var(--editor-line); padding-top: 8px; margin-top: 8px; }
 [data-porch-posts] h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
 [data-porch-posts] > button { width: 100%; margin-top: 8px; }

@@ -65,7 +65,7 @@ export function houseMaterialsShelf(host, building, { getPlan, getKit = () => ({
     ['Walls and floors', [...PANEL_ROLES, 'base']],
     ['Trim', ['trim', 'fascia', 'gutter']],
     ['Openings', ['casing', 'window_frame', 'pane', 'door', 'garage_door']],
-    ['Porch and stairs', ['column', 'screen', 'stair_tread', 'stair_rail']],
+    ['Porch and stairs', ['column', 'screen', 'stair_tread', 'stair_riser', 'stair_rail']],
     ['Roof and ceilings', ['soffit', 'ceiling', 'underside', 'roof', 'support']],
     ['Fixtures', ['cabinet', 'counter', 'shower_tile', 'shower_glass']],
     ['Yard', ['lawn', 'water', ...YARD_ROLES.map(row => row.kind)]],

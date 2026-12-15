@@ -174,6 +174,15 @@ export const KINDS = [
     "item": "stair"
   },
   {
+    "kind": "stair_riser",
+    "label": "Stair risers",
+    "scope": "building",
+    "fallback": {
+      "role": "trim"
+    },
+    "item": "stair"
+  },
+  {
     "kind": "stair_rail",
     "label": "Stair rails",
     "scope": "building",
@@ -279,6 +288,7 @@ export const ITEM_PARTS = {
   ],
   "stair": [
     "stair_tread",
+    "stair_riser",
     "stair_rail"
   ],
   "fixture": [

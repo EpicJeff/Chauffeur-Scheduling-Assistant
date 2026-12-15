@@ -101,6 +101,16 @@ await test('panel_lists_every_kind_once',()=>{
  assert.deepEqual(host.querySelectorAll('h4').map(textOf),['House materials','Walls and floors','Trim','Openings','Porch and stairs','Roof and ceilings','Fixtures','Yard']);
  assert.ok(textOf(host).includes('House default: Trim'));assert.ok(textOf(host).includes('House default: Glass'));assert.ok(textOf(host).includes('House default: Siding'));
 });
+await test('stair_riser_house_default_apply_and_clear',async()=>{
+ const {host,sent}=make(),slot=host.querySelector('[data-material-slot="Stair risers"]');assert.ok(slot);
+ const stairs=host.querySelectorAll('h4').find(n=>textOf(n)==='Porch and stairs').parentElement;
+ const labels=stairs.querySelectorAll('[data-material-slot]').map(n=>n.dataset.materialSlot);
+ const tread=KINDS.find(r=>r.kind==='stair_tread').label,rail=KINDS.find(r=>r.kind==='stair_rail').label;
+ assert.deepEqual(labels.slice(labels.indexOf(tread),labels.indexOf(rail)+1),[tread,'Stair risers',rail]);
+ await useMaterial(slot,entry.id);
+ assert.deepEqual(sent.at(-1),{op:'set_material',building:'house',target:{building:'house',role:'stair_riser'},material:{id:entry.id}});
+ await click(byText(slot,'Clear'));assert.equal(sent.at(-1).material,null);
+});
 await test('choosing_a_material_sends_set_material',async()=>{
  const {host,sent,errors}=make(),slot=host.querySelector('[data-material-slot="Panes"]');
  await useMaterial(slot,entry.id);
