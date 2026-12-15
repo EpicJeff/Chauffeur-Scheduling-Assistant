@@ -1,0 +1,189 @@
+"""Real HTTP entry points with invented rooms and no external service calls."""
+from copy import deepcopy
+import unittest
+from unittest.mock import patch
+from harness import check  # noqa: F401
+from fastapi.testclient import TestClient
+import main
+from services import ha_api, twin_store, storage, control_rules, cleaner_runs, cleaner_adapters, twin_ha, auth
+from test_cleaner_adapters import EID, REGISTRY, STATES
+
+
+class CleanerAPI(unittest.TestCase):
+    def setUp(self):
+        storage.add_member(dict(id='cleaner-parent', name='Test parent', role='parent'))
+        self.headers = {'X-Member-Token': storage.create_member_token('cleaner-parent')}
+        self.client = TestClient(main.app)
+        self.model = dict(buildings=[dict(id='home', levels=[], rooms=[
+            dict(id='studio', name='Studio', level='lower', ha_area='studio'),
+            dict(id='hall', name='Hall', level='lower', ha_area='hall'),
+            dict(id='empty', name='Empty', level='lower', ha_area=None),
+            dict(id='skip', level='lower', ha_area='skip'), dict(id='upper', level='upper', ha_area='upper')],
+            items=[dict(id='robot', object_kind='robot_vacuum', vacuum_entity=EID,
+                        dock='dock', skip_rooms=['skip'], host={'floor': 'upper'}),
+                   dict(id='dock', object_kind='cleaner_dock', host={'floor': 'studio'})])],
+            site={'yard_rooms': [dict(id='yard', level='lower', ha_area='yard')]})
+        for name in ['current_model', 'published_model']:
+            p = patch.object(twin_store, name, return_value=self.model); p.start(); self.addCleanup(p.stop)
+        for name, value in [('is_available', True), ('get_states', STATES), ('get_entity_registry', REGISTRY), ('get_history', []), ('get_area_registry', [])]:
+            p = patch.object(ha_api, name, return_value=value); p.start(); self.addCleanup(p.stop)
+        self.call = patch.object(ha_api, 'call_service', return_value=[]).start()
+        self.record = patch.object(cleaner_runs, 'record_start').start()
+        self.addCleanup(patch.stopall)
+        self.url = '/api/house/twin/cleaners/robot/'
+
+    def post(self, rooms): return self.client.post(self.url + 'clean', headers=self.headers, json={'rooms': rooms})
+
+    def test_rooms_online_offline_and_served_level(self):
+        response = self.client.get(self.url + 'rooms', headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(body['ha']); self.assertTrue(body['supported'])
+        self.assertEqual([r['room'] for r in body['rooms']], ['studio', 'hall', 'empty'])
+        self.assertTrue(body['rooms'][0]['can_clean']); self.assertFalse(body['rooms'][-1]['can_clean'])
+        self.assertEqual(body['of'], 3)
+        with patch.object(ha_api, 'is_available', return_value=False):
+            body = self.client.get(self.url + 'rooms', headers=self.headers).json()
+            self.assertFalse(body['ha'])
+            self.assertTrue(all(r['state'] == 'not_yet' and not r['can_clean'] and r['why'] == 'Home Assistant is not connected.' for r in body['rooms']))
+            self.assertEqual(self.post([['home', 'studio']]).status_code, 503)
+            self.call.assert_not_called()
+
+    def test_clean_order_guard_record_and_refusals(self):
+        with patch.object(control_rules, 'guard') as guard:
+            response = self.post([['home', 'hall'], ['home', 'studio'], ['home', 'hall']])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(self.call.call_args.args, ('vacuum', 'clean_area', {'entity_id': EID, 'cleaning_area_id': ['hall', 'studio']}))
+            self.assertEqual(guard.call_args.args[1], [EID])
+            self.assertEqual(self.record.call_args.args[:2], (EID, ['hall', 'studio']))
+        self.call.reset_mock(); self.record.reset_mock()
+        for rooms in [[['home', 'upper']], [['home', 'skip']], [['home', 'empty']], [[None, 'yard']], [['wrong', 'studio']], [], 'studio', [[{}]], [[['home'], 'studio']]]:
+            response = self.post(rooms)
+            self.assertEqual(response.status_code, 400, response.text)
+        self.call.assert_not_called(); self.record.assert_not_called()
+        with patch.object(ha_api, 'get_states', return_value=[]):
+            response = self.post([['home', 'studio']]); self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json()['detail'], "This robot's integration can't clean by room.")
+        for refusal in [None, RuntimeError('offline')]:
+            with patch.object(ha_api, 'call_service', side_effect=[refusal]):
+                self.assertEqual(self.post([['home', 'studio']]).status_code, 502)
+        self.record.assert_not_called()
+
+    def test_mapping_guard_draft_and_no_dock(self):
+        rows = deepcopy(REGISTRY); rows[0]['options']['vacuum']['area_mapping'] = {'hall': ['rid_8']}
+        with patch.object(ha_api, 'get_entity_registry', return_value=rows):
+            self.assertEqual(self.post([['home', 'studio']]).status_code, 400)
+        with patch.object(control_rules, 'guard', side_effect=main.HTTPException(403, 'Not allowed.')):
+            self.assertEqual(self.post([['home', 'hall']]).status_code, 403)
+        self.call.assert_not_called(); self.record.assert_not_called()
+        self.model['buildings'][0]['items'][0]['dock'] = None
+        response = self.client.get(self.url + 'rooms?draft=true', headers=self.headers)
+        self.assertEqual([r['room'] for r in response.json()['rooms']], ['upper'])
+
+    def test_legacy_area_name_resolves_for_support_progress_and_clean(self):
+        self.model['buildings'][0]['rooms'][0]['ha_area'] = 'Studio'
+        now = main.datetime.fromisoformat('2026-12-14T15:00:00-05:00')
+        class Clock:
+            @staticmethod
+            def now(zone=None): return now
+        registry = [dict(area_id='studio', name='Studio'), dict(area_id='hall', name='Hall')]
+        with patch.object(ha_api, 'get_area_registry', return_value=registry), patch.object(main, 'datetime', Clock):
+            response = self.client.get(self.url + 'rooms', headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            room = response.json()['rooms'][0]
+            self.assertEqual(room['area_id'], 'studio')
+            self.assertTrue(room['can_clean'])
+            self.assertEqual(room['state'], 'done')
+            self.assertEqual(room['at'], STATES[1]['state'])
+            states = deepcopy(STATES); states[0]['state'] = 'cleaning'
+            with patch.object(ha_api, 'get_states', return_value=states):
+                self.assertEqual(self.client.get(self.url + 'rooms', headers=self.headers).json()['rooms'][0]['state'], 'now')
+            response = self.post([['home', 'studio']])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(self.call.call_args.args[2]['cleaning_area_id'], ['studio'])
+            self.assertEqual(self.record.call_args.args[1], ['studio'])
+        self.assertEqual(self.model['buildings'][0]['rooms'][0]['ha_area'], 'Studio')
+        # Keep authored ids when an unavailable/empty registry cannot resolve them.
+        with patch.object(ha_api, 'get_area_registry', return_value=[]):
+            response = self.post([['home', 'hall']])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(self.call.call_args.args[2]['cleaning_area_id'], ['hall'])
+
+    def test_guard_covers_entire_adapter_plan_before_any_calls(self):
+        calls = [('switch', 'turn_on', {'entity_id': 'switch.helper'}),
+                 ('vacuum', 'clean_area', {'entity_id': [EID, 'switch.helper', 'script.helper']})]
+        def authorize(request, targets):
+            self.assertEqual(targets, [EID, 'switch.helper', 'script.helper'])
+            self.call.assert_not_called()
+        with patch.object(cleaner_adapters.RoombaPlus, 'clean', return_value=calls), \
+             patch.object(control_rules, 'guard', side_effect=authorize):
+            self.assertEqual(self.post([['home', 'hall']]).status_code, 200)
+            self.assertEqual(self.call.call_count, 2)
+        self.call.reset_mock(); self.record.reset_mock()
+        with patch.object(cleaner_adapters.RoombaPlus, 'clean', return_value=calls), \
+             patch.object(control_rules, 'guard', side_effect=main.HTTPException(403, 'Not allowed.')) as guard:
+            self.assertEqual(self.post([['home', 'hall']]).status_code, 403)
+            self.assertEqual(guard.call_args.args[1], [EID, 'switch.helper', 'script.helper'])
+        self.call.assert_not_called(); self.record.assert_not_called()
+
+    def test_null_adapter_targets_and_null_catalogue_devices(self):
+        calls = [('vacuum', 'clean_area', {'entity_id': None})]
+        with patch.object(cleaner_adapters.RoombaPlus, 'clean', return_value=calls), patch.object(control_rules, 'guard') as guard:
+            self.assertEqual(self.post([['home', 'hall']]).status_code, 200)
+            self.assertEqual(guard.call_args.args[1], [EID])
+        for devices in (None, []):
+            self.assertEqual(twin_ha.cleaner_sources(self.model, {'available': True, 'devices': devices}, {})['robot'],
+                             {'vacuum': EID, 'battery': None})
+
+    def test_sources_tolerate_missing_entity_lists_and_entries(self):
+        states = {'sensor.battery': dict(attributes={'device_class': 'battery'})}
+        for entities in (None, [None], [None, EID, 'sensor.battery']):
+            with self.subTest(entities=entities):
+                catalogue = dict(available=True, devices=[dict(entity_id=EID, entities=entities)])
+                source = twin_ha.cleaner_sources(self.model, catalogue, states)['robot']
+                self.assertEqual(source, dict(vacuum=EID, battery='sensor.battery' if entities and 'sensor.battery' in entities else None))
+
+    def test_sources_live_and_stream_without_assigned_area(self):
+        catalogue = dict(available=True, areas=[], floors=[], devices=[dict(device_id='robot', entity_id=EID,
+                         entities=[EID, 'sensor.battery'], area_id=None, name='Robot')])
+        states = STATES + [dict(entity_id='sensor.battery', state='85', attributes={'device_class': 'battery'})]
+        self.assertEqual(twin_ha.cleaner_sources(self.model, None)['robot'], dict(vacuum=EID, battery=None))
+        with patch.object(main, '_house_ha_context', return_value=(self.model, catalogue)), patch.object(ha_api, 'get_states', return_value=states):
+            response = self.client.get('/api/house/live', headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['cleaner_sources']['robot'], dict(vacuum=EID, battery='sensor.battery'))
+            self.assertTrue(any(d['entity_id'] == EID for d in response.json()['devices']))
+        with patch.object(main, '_house_ha_context', return_value=(self.model, catalogue)), patch.object(ha_api, 'get_states', side_effect=AssertionError('must not fetch')):
+            self.assertTrue({EID, 'sensor.battery'} <= main._house_stream_entities())
+
+    def test_published_selection_auth_and_today_facts(self):
+        for method, route in [('GET', 'rooms'), ('POST', 'clean')]:
+            self.assertEqual(auth.resolve(method, '/api/house/twin/cleaners/{object_id}/' + route), auth.WALL)
+        with patch.object(auth, 'enforcing', return_value=True):
+            self.assertIn(TestClient(main.app).post(self.url + 'clean', json={'rooms': [['home', 'studio']]}).status_code, (401, 403))
+        self.call.assert_not_called()
+        with patch.object(twin_store, 'published_model', return_value={}):
+            self.assertEqual(self.client.get(self.url + 'rooms', headers=self.headers).status_code, 400)
+            self.assertEqual(self.client.get(self.url + 'rooms?draft=true', headers=self.headers).status_code, 200)
+        now = main.datetime.fromisoformat('2026-12-14T15:00:00-05:00')
+        class Clock:
+            @staticmethod
+            def now(zone=None): return now
+        with patch.object(main, 'datetime', Clock), patch.object(ha_api, 'get_history', return_value=[]):
+            body = self.client.get(self.url + 'rooms', headers=self.headers).json()
+            self.assertEqual(body['done'], 2)
+            self.assertEqual(body['rooms'][0]['at'], STATES[1]['state'])
+        states = deepcopy(STATES); states[0]['state'] = 'cleaning'
+        with patch.object(main, 'datetime', Clock), patch.object(ha_api, 'get_states', return_value=states):
+            body = self.client.get(self.url + 'rooms', headers=self.headers).json()
+            self.assertEqual(body['rooms'][0]['state'], 'now')
+            self.assertEqual(body['done'], 1)
+        # A missing current entity must not leave a historical open run "now".
+        with patch.object(main, 'datetime', Clock), patch.object(ha_api, 'get_states', return_value=[]), \
+             patch.object(ha_api, 'get_history', return_value=[('2026-12-14T14:00:00-05:00', 'cleaning')]), \
+             patch.object(storage, 'get_app_state', return_value={EID: [{'at': '2026-12-14T14:00:00-05:00', 'areas': ['studio']}]}):
+            body = self.client.get(self.url + 'rooms', headers=self.headers).json()
+            self.assertFalse(any(r['state'] == 'now' for r in body['rooms']))
+
+
+if __name__ == '__main__': unittest.main()

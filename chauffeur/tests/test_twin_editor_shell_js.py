@@ -13,6 +13,7 @@ LABELS = dict(zip(
     'select move rotate scale draw-room draw-wall split-room add-door add-window add-anchor add-stair add-solar-zone add-meter add-electric-panel add-charger add-parking add-mower add-mower-dock roof add-level delete undo redo sheet library add-effect ground'.split(),
     ['Select', 'Move', 'Turn', 'Scale', 'Draw room', 'Draw wall', 'Split room', 'Add door', 'Add window', 'Add anchor', 'Add stair', 'Add solar zone', 'Add meter', 'Add electric panel', 'Add charger', 'Add parking spot', 'Add robot mower', 'Add mower dock', 'Roof', 'Add floor', 'Delete', 'Undo', 'Redo', 'Sheet', 'Library', 'Add effect', 'Ground and yard']))
 LABELS['add-porch'] = 'Add porch'
+LABELS.update({'add-robot-vacuum': 'Add robot vacuum', 'add-robot-mop': 'Add robot mop', 'add-cleaner-dock': 'Add cleaner dock'})
 
 
 class Page(HTMLParser):
@@ -76,7 +77,7 @@ def test_homes(p):
     assert parent['attrs'].get('data-toolbar-group') == 'structure'
     siblings = [n['attrs'].get('id') for n in p.nodes if n['parent'] == porch['parent'] and n['tag'] == 'button']
     assert siblings.index('rail-add-porch') == siblings.index('rail-draw-room') + 1
-    for tool in ['add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock']:
+    for tool in ['add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']:
         assert p.inside(p.by_id('rail-' + tool), 'editor-equipment-menu')
     for id in ['editor-status', 'editor-save-state']:
         assert p.inside(p.by_id(id), 'editor-statusbar'), id

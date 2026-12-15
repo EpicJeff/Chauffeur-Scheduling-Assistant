@@ -498,7 +498,7 @@ def get_entity_registry(ttl: float = 300) -> list:
     """Names, aliases and visibility, with a stale copy when HA cannot answer."""
     return _registry_list('config/entity_registry/list',
                           ('entity_id', 'name', 'original_name', 'aliases', 'area_id',
-                           'device_id', 'hidden_by', 'disabled_by', 'platform', 'unique_id', 'translation_key'),
+                           'device_id', 'hidden_by', 'disabled_by', 'platform', 'unique_id', 'translation_key', 'options'),
                           _entity_registry_cache, ttl)
 
 

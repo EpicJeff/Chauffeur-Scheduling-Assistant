@@ -12,12 +12,15 @@ import re
 
 SCHEMA = json.loads((Path(__file__).resolve().parents[1] / 'static/twin/object_schema.json').read_text(encoding='utf-8'))
 BUILTIN_MODELS = {'builtin-mower': 'mower', 'builtin-mower-dock': 'mower_dock'}
+BUILTIN_MODELS.update({'builtin-robot-vacuum': 'robot_vacuum', 'builtin-robot-mop': 'robot_mop',
+                       'builtin-cleaner-dock': 'cleaner_dock'})
+CLEANER_KINDS = ('robot_vacuum', 'robot_mop')
 
 
 def validate_builtin(piece, collection=None):
     asset = piece.get('asset')
     if isinstance(asset, str) and asset in BUILTIN_MODELS and (kind(piece, collection) != BUILTIN_MODELS[asset] or collection == 'planting'):
-        raise ValueError('Choose the matching robot mower or mower dock model.')
+        raise ValueError('Choose the matching robot or dock model.')
 
 
 def kind(piece, collection=None):
@@ -92,6 +95,12 @@ def validate(field, value, spec):
         valid = value is None or isinstance(value, str) and re.fullmatch(r'light\.[a-z0-9_]+', value)
     elif t == 'lawn_mower':
         valid = value is None or isinstance(value, str) and re.fullmatch(r'lawn_mower\.[a-z0-9_]+', value)
+    elif t == 'vacuum':
+        valid = value is None or isinstance(value, str) and re.fullmatch(r'vacuum\.[a-z0-9_]+', value)
+    elif t == 'room_list':
+        valid = isinstance(value, list) and all(isinstance(v, str) and bool(v.strip()) for v in value)
+        if valid:
+            value = list(dict.fromkeys(value))
     elif t == 'object_ref':
         valid = value is None or isinstance(value, str) and bool(value.strip())
     elif t == 'gps_anchor':
@@ -175,7 +184,7 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             continue
         if field == 'object_kind' and not opening:
             continue
-        if field == 'asset' and not opening and kind(candidate, collection) in ('mower', 'mower_dock'):
+        if field == 'asset' and not opening and kind(candidate, collection) in BUILTIN_MODELS.values():
             if not isinstance(value, str):
                 raise ValueError('Choose a library model.')
             if value not in BUILTIN_MODELS:
@@ -194,7 +203,9 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             if not any(p.get('id') == value and kind(p) == schema[field]['kind']
                        and p.get('state') != 'ghost'
                        for p in placed_objects(plan if plan is not None else {'site': site or {}})):
-                raise ValueError('Choose a mower dock on this site.')
+                raise ValueError('Choose a ' + schema[field]['kind'].replace('_', ' ') + ' on this site.')
+        if schema[field]['type'] == 'room_list':
+            validate_rooms(candidate[field], plan if plan is not None else {'site': site or {}})
         if field in ('mirror_x', 'mirror_y') and not value:
             candidate.pop(field, None)
         if field == 'rotation':
@@ -221,24 +232,32 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
     piece.update(candidate)
 
 
+def _rows(owner, name):
+    value = owner.get(name) if isinstance(owner, dict) else None
+    return [p for p in value if isinstance(p, dict)] if isinstance(value, list) else []
+
+
+def _room_ids(plan):
+    if not isinstance(plan, dict):
+        return set()
+    rooms = [r for b in _rows(plan, 'buildings') for r in _rows(b, 'rooms')] + _rows(plan.get('site'), 'yard_rooms')
+    return {r['id'] for r in rooms if isinstance(r.get('id'), str)}
+
+
 def placed_objects(plan):
     """The same object owners as the library and editor, including hosted items."""
-    def rows(owner, name):
-        value = owner.get(name)
-        return [p for p in value if isinstance(p, dict)] if isinstance(value, list) else []
-
-    for building in rows(plan or {}, 'buildings'):
+    for building in _rows(plan, 'buildings'):
         for name in ('items', 'anchors'):
-            yield from (p for p in rows(building, name) if not p.get('device'))
+            yield from (p for p in _rows(building, name) if not p.get('device'))
     site = (plan or {}).get('site')
     for name in ('planting', 'furniture'):
-        yield from rows(site if isinstance(site, dict) else {}, name)
+        yield from _rows(site, name)
 
 
 def clear_deleted_docks(before, after):
     removed_mowers = {p.get('id') for p in placed_objects(before) if kind(p) == 'mower'} - {
         p.get('id') for p in placed_objects(after) if kind(p) == 'mower'}
-    for zone in after.get('site', {}).get('mow_zones', []):
+    for zone in _rows(after.get('site'), 'mow_zones'):
         if zone.get('mower') in removed_mowers:
             zone.update(mower=None, area=None)
     removed = {p.get('id') for p in placed_objects(before) if kind(p) == 'mower_dock'} - {
@@ -246,26 +265,74 @@ def clear_deleted_docks(before, after):
     for piece in placed_objects(after):
         if kind(piece) == 'mower' and piece.get('dock') in removed:
             piece['dock'] = None
+    removed = {p.get('id') for p in placed_objects(before) if kind(p) == 'cleaner_dock'} - {
+        p.get('id') for p in placed_objects(after) if kind(p) == 'cleaner_dock'}
+    for piece in placed_objects(after):
+        if kind(piece) in CLEANER_KINDS and piece.get('dock') in removed:
+            piece['dock'] = None
+    # Deleting/merging a skipped room must remain possible. Only references
+    # to rooms actually removed by this edit are cleared; bad new ids still
+    # fail validation, including on whole-plan saves.
+    removed_rooms = _room_ids(before) - _room_ids(after)
+    if removed_rooms:
+        for piece in placed_objects(after):
+            if kind(piece) in CLEANER_KINDS and isinstance(piece.get('skip_rooms'), list):
+                piece['skip_rooms'] = [r for r in piece['skip_rooms'] if r not in removed_rooms]
+
+
+def validate_rooms(room_ids, plan):
+    known = _room_ids(plan)
+    if any(identity not in known for identity in room_ids):
+        raise ValueError('Choose rooms that exist in this house.')
 
 
 def validate_plan_mowers(plan):
-    """Whole-plan saves obey the mower field rules too, before normalization."""
+    """Whole-plan saves obey mower and cleaner rules before normalization."""
     from services import twin_site_shapes
-    for zone in plan.get('site', {}).get('mow_zones', []):
+    for zone in _rows(plan.get('site'), 'mow_zones'):
         twin_site_shapes.validate('mow_zones', zone)
         twin_site_shapes.validate_mower_link(zone, plan)
     for piece in placed_objects(plan):
         validate_builtin(piece)
-        if kind(piece) != 'mower':
+        if kind(piece) not in ('mower', *CLEANER_KINDS):
             continue
-        for field, spec in SCHEMA['kinds']['mower'].items():
+        for field, spec in SCHEMA['kinds'][kind(piece)].items():
             if field in piece:
                 value = validate(field, piece[field], spec)
                 if spec['type'] == 'object_ref' and value is not None:
                     if not any(p.get('id') == value and kind(p) == spec['kind']
                                and p.get('state') != 'ghost'
                                for p in placed_objects(plan)):
-                        raise ValueError('Choose a mower dock on this site.')
+                        raise ValueError('Choose a ' + spec['kind'].replace('_', ' ') + ' on this site.')
+                if spec['type'] == 'room_list':
+                    validate_rooms(value, plan)
+                    piece[field] = value
+
+
+def cleaner_rooms(plan, robot):
+    """Rooms on the dock's building/level, or the robot's when unlinked.
+
+    Surface hosts determine level for hosted objects; free items retain a
+    level. Site furniture has no indoor level and serves no rooms.
+    """
+    anchor = next((p for p in placed_objects(plan) if p.get('id') == robot.get('dock')
+                   and kind(p) == 'cleaner_dock' and p.get('state') != 'ghost'), robot)
+    for building in plan.get('buildings', []):
+        if not any(p is anchor for name in ('items', 'anchors') for p in building.get(name, [])):
+            continue
+        host = anchor.get('host') or {}
+        level = anchor.get('level')
+        for collection, key in [('rooms', 'floor'), ('rooms', 'ceiling'), ('walls', 'wall'), ('roofs', 'roof')]:
+            if key in host:
+                surface = next((s for s in building.get(collection, []) if s.get('id') == host[key]), {})
+                level = surface.get('level')
+                break
+        if level is None:
+            return []
+        return [dict(building=building['id'], room=r['id'], name=r.get('name', ''), area_id=r.get('ha_area'))
+                for r in building.get('rooms', []) if r.get('level') == level and r.get('state') != 'ghost'
+                and r['id'] not in robot.get('skip_rooms', [])]
+    return []
 
 
 def model_materials(piece, *, opening=False, previous=None, model_changed=False, allow_archived=False):

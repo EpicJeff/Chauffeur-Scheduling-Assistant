@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { dockPose } from './robot_pose.js';
 import { groundAt } from '../twin_ground.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { worldToLot } from '../model_anchors.js';
@@ -7,7 +8,7 @@ import { sendOp } from '../editor/api.js';
 import './kinds.js';
 import { lawnMowerControls } from './controls/lawn_mower.js';
 import { gpsToPlan, createTrack, bearingFix } from './mower_track.js';
-import { mowerRecord, dockPark } from './mower_models.js';
+import { mowerRecord } from './mower_models.js';
 import { cachedModelRecord } from '../twin_library.js';
 
 const FT = .3048, RAD = Math.PI / 180, AUTO_PIN_SETTLE_MS = 120000;
@@ -74,20 +75,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     row.parentYaw = new THREE.Euler().setFromQuaternion(quaternion, 'YXZ').y;
     row.authoredWorldY = row.authored.clone().applyMatrix4(row.parentMatrix).y;
   }
-  function parkFor(dock) {
-    if (!dock) return null;
-    const o = dock.object, park = dockPark(mowerRecord(o.asset) || cachedModelRecord(o.asset));
-    const scale = o.scale ?? 1, axes = o.scale_axes || [1, 1, 1];
-    const x = park.at[0] * scale * axes[0] * (o.mirror_x ? -1 : 1) / FT;
-    const y = -park.at[2] * scale * axes[2] * (o.mirror_y ? -1 : 1) / FT;
-    const a = dock.yaw * RAD;
-    let turn = park.turn_deg;
-    if (o.mirror_x) turn = -turn;
-    if (o.mirror_y) turn = 180 - turn;
-    return {at: [dock.at[0] + x * Math.cos(a) - y * Math.sin(a),
-      dock.at[1] + x * Math.sin(a) + y * Math.cos(a)],
-      lift: park.at[1] * scale * axes[1], yaw: dock.yaw + turn};
-  }
+  const parkFor = dock => dockPose(dock, dock && (mowerRecord(dock.object.asset) || cachedModelRecord(dock.object.asset)));
   function place(row, x, y, heading, dock = false) {
     row.x = x; row.y = y; row.heading = heading;
     if (!row.node) return;

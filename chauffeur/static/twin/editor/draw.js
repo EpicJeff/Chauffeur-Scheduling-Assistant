@@ -9,11 +9,12 @@ import { stairShelf } from './stair_shelf.js';
 import { porchRect, porchHost } from './porch_snap.js';
 import { refuseSideDrawing } from './floor_draw_guard.js';
 import { itemOperation } from './library.js';
+import { cleanerEntries } from '../live/cleaner_models.js';
 import { mowerEntries } from '../live/mower_models.js';
 import { chimneyPlacement } from './place.js';
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock'];
+const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
 
 export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, cancelOtherDrawing }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
@@ -22,6 +23,8 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     return context?.building === floor?.building ? context?.room : null;
   };
   let tool = null, points = [], press = null, anchorKind = 'light';
+  const cleanerTool = () => ['add-robot-vacuum','add-robot-mop','add-cleaner-dock'].includes(tool);
+  const robotTool = () => mowerTool() || cleanerTool();
   const mowerTool = () => tool === 'add-mower' || tool === 'add-mower-dock';
   let stair = null;
   let porchRoof = 'shed', porchOptions = null;
@@ -176,7 +179,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       input.value = porchRoof; input.addEventListener('change', () => { porchRoof = input.value; });
       porchOptions.append(input); el('draw-options').append(porchOptions);
     }
-    note(({ 'add-stair': 'Click the start of the stair on this floor.', 'add-mower':'Click the ground or a floor to place the robot mower.', 'add-mower-dock':'Click the ground or a floor to place the mower dock.', 'add-charger':'Click the wall face where the charger goes.', 'add-parking':'Click a floor or the ground to place a 9 × 18 ft parking spot.', 'add-solar-zone':'Click a clear roof plane to place a solar zone.', 'add-meter':'Click the wall face where the meter goes.', 'add-electric-panel':'Click the wall face where the electric panel goes.', 'draw-room': 'Drag a rectangle, or click corners and close on the first corner.',
+    note(({ 'add-robot-vacuum':'Click a floor to place the robot vacuum.', 'add-robot-mop':'Click a floor to place the robot mop.', 'add-cleaner-dock':'Click a floor to place the cleaner dock.', 'add-stair': 'Click the start of the stair on this floor.', 'add-mower':'Click the ground or a floor to place the robot mower.', 'add-mower-dock':'Click the ground or a floor to place the mower dock.', 'add-charger':'Click the wall face where the charger goes.', 'add-parking':'Click a floor or the ground to place a 9 × 18 ft parking spot.', 'add-solar-zone':'Click a clear roof plane to place a solar zone.', 'add-meter':'Click the wall face where the meter goes.', 'add-electric-panel':'Click the wall face where the electric panel goes.', 'draw-room': 'Drag a rectangle, or click corners and close on the first corner.',
       'draw-wall': 'Click wall corners. Escape or a double click ends the chain.',
       'split-room': 'Click two walls of this room to draw the split.',
       'add-anchor': 'Click a wall or a room surface. Lights and fans go on its ceiling.' })[name]
@@ -309,12 +312,12 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       }
       // A placement can already be saved and selectable while its scene rebuild
       // is still settling. Its selected handles must own the next gesture.
-      if (['add-chimney','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].includes(tool) && tools.handleAt?.(event)) {
+      if (['add-chimney','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock','add-robot-vacuum','add-robot-mop','add-cleaner-dock'].includes(tool) && tools.handleAt?.(event)) {
         cancel(); return false;
       }
       // Mowers use the actual surface/ground hit on release, independent of
       // the active drawing floor (including a site with no building yet).
-      const p = mowerTool() ? [0, 0] : view.floorAt(event.clientX, event.clientY, tools.floor().key);
+      const p = robotTool() ? [0, 0] : view.floorAt(event.clientX, event.clientY, tools.floor().key);
       if (!p) return true;
       onInteract?.();
       press = { id: event.pointerId, p, x: event.clientX, y: event.clientY, enabled: view.controls.enabled };
@@ -322,7 +325,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     },
     pointerMove(event) {
       if (!tool) return false;
-      if (mowerTool()) return true;
+      if (robotTool()) return true;
       const p = view.floorAt(event.clientX, event.clientY, tools.floor().key); if (!p) return true;
       if (['draw-room', 'add-porch'].includes(tool) && press && !points.length && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 3) {
         if (tool === 'add-porch') {
@@ -344,7 +347,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     pointerUp(event, cancelled) {
       if (!tool && !press) return false;
       if (!press) return true;
-      const start = press, p = mowerTool() ? [0, 0] : view.floorAt(event.clientX, event.clientY, tools.floor().key); release();
+      const start = press, p = robotTool() ? [0, 0] : view.floorAt(event.clientX, event.clientY, tools.floor().key); release();
       if (cancelled || !p) return true;
       if (['draw-room', 'add-porch'].includes(tool) && !points.length && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 3) {
         const { building, level } = tools.floor(); outline([]);
@@ -360,15 +363,16 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         }
       } else if (['draw-room', 'add-porch', 'draw-wall'].includes(tool)) click(p);
       else {
-        if(['add-chimney','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].includes(tool)){
-          if(tool==='add-mower' || tool==='add-mower-dock'){
+        if(['add-chimney','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock','add-robot-vacuum','add-robot-mop','add-cleaner-dock'].includes(tool)){
+          if(robotTool()){
             const surface=surfaceAt?.(event);
+            if(cleanerTool() && (!surface || surface.kind!=='room' || surface.surface && surface.surface!=='floor')){note('Click a floor to place this model.');return true;}
             if(surface && (surface.kind!=='room' || surface.surface==='ceiling')){
               note('Click the ground or a floor to place this model.');return true;
             }
             const ground=surface?null:groundPoint?.(event);
             if(!surface && (!ground || !contains(getPlan().site?.lot || [],ground))){note('Click the ground or a floor to place this model.');return true;}
-            const entry=mowerEntries.find(e=>e.object_kind===(tool==='add-mower'?'mower':'mower_dock'));
+            const entry=cleanerTool() ? cleanerEntries.find(e=>e.object_kind===({'add-robot-vacuum':'robot_vacuum','add-robot-mop':'robot_mop','add-cleaner-dock':'cleaner_dock'}[tool])) : mowerEntries.find(e=>e.object_kind===(tool==='add-mower'?'mower':'mower_dock'));
             const operation=itemOperation(surface,entry,ground);
             enqueue(()=>save(operation).then(done()));return true;
           }

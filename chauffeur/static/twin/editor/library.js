@@ -30,6 +30,7 @@ import { request, report } from './api.js';
 import { lotPoint } from './point_snap.js';
 import { prepareModelParts } from './model_records.js';
 import { fixtureModelHit } from '../fixture_models.js';
+import { cleanerEntries, cleanerKind } from '../live/cleaner_models.js';
 import { mowerEntries, mowerKind } from '../live/mower_models.js';
 import { markEditorOverlay } from '../view_modes.js';
 
@@ -269,6 +270,10 @@ export function surfaceOperation(surface, scope, material) {
 }
 
 export function itemOperation(surface, item, ground) {
+  if (cleanerKind(item.id)) {
+    if (!surface || surface.kind !== 'room' || surface.surface && surface.surface !== 'floor') throw new Error('Drop this model onto a floor.');
+    return {...itemOperation(surface, {...item, id:'placement-proxy', kind:'furniture'}), asset:item.id, object_kind:cleanerKind(item.id)};
+  }
   if (mowerKind(item.id)) {
     if (surface && (surface.kind !== 'room' || surface.surface === 'ceiling')) throw new Error('Drop this model onto a floor or the ground.');
     return {...itemOperation(surface, {...item, id:'placement-proxy', kind:'furniture'}, ground),
@@ -409,7 +414,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     thumb: entry.thumbnail_url || (entry.thumbnail ? libUrl(entry.id, entry.thumbnail) : entry.thumb) || null });
   function assetActions(entry, material) {
     const actions = [];
-    if (!mowerKind(entry.id) && (material || entry.kind === 'furniture' || entry.id.startsWith('import-') || window.twinManifest?.[entry.id]?.kind === 'model')) {
+    if (!mowerKind(entry.id) && !cleanerKind(entry.id) && (material || entry.kind === 'furniture' || entry.id.startsWith('import-') || window.twinManifest?.[entry.id]?.kind === 'model')) {
       const edit = document.createElement('a'); edit.textContent = 'Edit in Library'; edit.href = material ? libraryMaterialHref(entry.id) : libraryModelHref(entry.id);
       edit.target = '_blank'; edit.rel = 'noopener'; edit.className = 'library-edit-link';
       edit.setAttribute('aria-label', 'Edit in Library'); actions.push(edit);
@@ -813,7 +818,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     if (!catalog) {
       loading ||= readLibraryCatalog().catch(error => { loading = null; throw error; });
       catalog = await loading;
-      catalog = {...catalog, items:[...(catalog.items || []).filter(entry => !mowerKind(entry.id)), ...mowerEntries.map(entry=>({...entry}))]};
+      catalog = {...catalog, items:[...(catalog.items || []).filter(entry => !mowerKind(entry.id) && !cleanerKind(entry.id)), ...[...mowerEntries,...cleanerEntries].map(entry=>({...entry}))]};
       const known = kit.manifest || (kit.manifest = window.twinManifest || {});
       for (const row of catalog.materials) {
         if (row.builtin || row.source === 'builtin' || !row.id.startsWith('material-')) continue;
@@ -831,7 +836,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     thumbnails.current ||= createThumbnails(kit);
     const grid = el('library-entries'); grid.replaceChildren();
     importNodes.clear(); tiles.clear();
-    if(tab==='items')for(const [tool,name,icon] of [['add-meter','Meter','gauge'],['add-electric-panel','Electric panel','utility-pole'],['add-charger','Charger','plug-zap'],['add-parking','Parking spot','car'],['add-mower','Robot mower','add-mower'],['add-mower-dock','Mower dock','add-mower-dock']]){
+    if(tab==='items')for(const [tool,name,icon] of [['add-meter','Meter','gauge'],['add-electric-panel','Electric panel','utility-pole'],['add-charger','Charger','plug-zap'],['add-parking','Parking spot','car'],['add-mower','Robot mower','add-mower'],['add-mower-dock','Mower dock','add-mower-dock'],['add-robot-vacuum','Robot vacuum','add-robot-vacuum'],['add-robot-mop','Robot mop','add-robot-mop'],['add-cleaner-dock','Cleaner dock','add-cleaner-dock']]){
       const button=document.createElement('button');button.type='button';button.setAttribute('aria-label',name);button.append(icon===tool ? railIcon(icon) : svgIcon(icon),document.createTextNode(name));
       button.dataset.equipment=tool;
       button.addEventListener('click',()=>{if(canEdit()){if(!dock)host.hidden=true;el('rail-'+tool)?.click();}});grid.append(button);

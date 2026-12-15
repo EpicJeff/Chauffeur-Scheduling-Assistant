@@ -184,6 +184,13 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       for (const [field, spec] of Object.entries(specs)) {
         if (kind === 'opening' && field === 'glass') continue;
         if (spec.type === 'object' || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
+        if (spec.type === 'room_list') {
+          for(const owner of plan.buildings || [])for(const room of owner.rooms || []) {
+            if(room.state==='ghost')continue;
+            add(`${field}.${room.id}`,room.name || 'Room',(piece[field] || []).includes(room.id),checked => objectOperation(record,{[field]:checked ? [...new Set([...(piece[field] || []),room.id])] : (piece[field] || []).filter(id=>id!==room.id)}),{type:'checkbox',group:spec.label,parse:v=>!!v});
+          }
+          continue;
+        }
         if (spec.readonly) {
           add(field, spec.label || title(field), piece[field] ?? spec.default, () => [],
             {type:'readonly', format: value => value ? 'Pinned' : 'Not pinned',
@@ -198,14 +205,14 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         } : ['number', 'angle'].includes(spec.type) ? numeric
           : spec.type === 'axes' ? input => String(input).split(',').map(numeric)
             : spec.type === 'visibility' ? input => String(input).split(',').map(value => value.trim()).filter(Boolean)
-              : ['color', 'light', 'lawn_mower', 'object_ref'].includes(spec.type) ? input => String(input) || null : String;
+              : ['color', 'light', 'lawn_mower', 'vacuum', 'object_ref'].includes(spec.type) ? input => String(input) || null : String;
         const value = kind === 'opening' && field === 'door_style' && !piece.door_style && piece.glass === 'half'
           ? 'half_lite' : piece[field] ?? spec.default;
         add(field, spec.label || objectLabels[field] || title(field), value,
           next => objectOperation(record, { [field]: next }), { type: ['choice', 'object_ref'].includes(spec.type) ? 'select' : spec.type === 'boolean' ? 'checkbox' : ['number', 'angle'].includes(spec.type) ? 'number' : 'text',
             choices: spec.type === 'object_ref' ? objectReferenceChoices(plan, spec.kind) : spec.choices?.map(value => [value, spec.labels?.[value] || value]),
-            entityDomains: spec.type === 'lawn_mower' ? ['lawn_mower'] : undefined,
-            placeholder: spec.type === 'lawn_mower' ? 'lawn_mower.robot' : undefined,
+            entityDomains: ['lawn_mower','vacuum'].includes(spec.type) ? [spec.type] : undefined,
+            placeholder: ['lawn_mower','vacuum'].includes(spec.type) ? `${spec.type}.robot` : undefined,
             group: spec.advanced ? 'Advanced' : undefined,
             ...(spec.integer ? { min: spec.min, max: spec.max, step: 1 } : {}), parse });
       }
