@@ -293,7 +293,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       if(!row){row={timer:null,path:[],pathAt:null};rows.set(object.id,row);}
       const docks=robotDocks(view.plan,object);
       const changed=JSON.stringify(row.object)!==JSON.stringify(object) || row.building!==entry.building
-        || JSON.stringify(row.docks?.map(d=>d.dock))!==JSON.stringify(docks.map(d=>d.dock));
+        || JSON.stringify(row.docks?.map(d=>[d.dock,d.building,d.level]))!==JSON.stringify(docks.map(d=>[d.dock,d.building,d.level]));
       Object.assign(row,entry);
       row.docks=docks.map(d=>({...objects.get(d.dock),...d})).filter(d=>d.object);
       row.dock=row.docks.find(d=>d.object.id===row.serverInfo?.floor?.dock) || row.docks.find(d=>d.home) || row.docks[0] || null;
@@ -451,7 +451,9 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       const id=row.object.id;
       // A level rebuild can detach a node without replacing the whole plan.
       if(row.node && !row.node.parent || row.dock?.node && !row.dock.node.parent){nodesDirty=true;row.label && (row.label.hidden=true);if(row.line)row.line.visible=false;continue;}
-      const floorNode=row.dock?.node || view.groups?.levels?.[`${row.building}:${hostedLevel(view.plan.buildings?.find(b=>b.id===row.building),row.object)}`];
+      const floorNode=row.dock?.node || (row.dock
+        ? row.dock.building ? view.groups?.levels?.[`${row.dock.building}:${row.dock.level}`] : view.groups?.site
+        : view.groups?.levels?.[`${row.building}:${hostedLevel(view.plan.buildings?.find(b=>b.id===row.building),row.object)}`]);
       let dockShown=true;for(let n=floorNode;n;n=n.parent)if(!n.visible)dockShown=false;
       if(row.node){
         if(!dockShown && !row.dockHidden){row.ownVisible=row.node.visible;row.dockHidden=true;row.node.visible=false;}

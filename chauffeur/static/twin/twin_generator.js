@@ -6265,8 +6265,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const proxy = pickObjects.get(key);
         if (proxy) { proxy.removeFromParent(); proxy.geometry.dispose(); pickObjects.delete(key); }
         for (const object of pieces.get(key) || []) {
-          const parent = object.parent; object.removeFromParent(); object.geometry?.dispose();
-          if (parent && parent !== holder && parent !== cleanerGroup && !parent.children.length) parent.removeFromParent();
+          let parent = object.parent; object.removeFromParent(); object.geometry?.dispose();
+          while (parent && parent !== holder && parent !== cleanerGroup
+              && parent !== itemGroups.get(level.id) && parent !== local[level.id] && !parent.children.length) {
+            const ancestor = parent.parent; parent.removeFromParent(); parent = ancestor;
+          }
         }
         if (ghostUpdate) { ghostBatches.splice(ghostBatches.indexOf(ghostUpdate), 1); ghostUpdate = null; }
         holder.clear(); holder.removeFromParent();

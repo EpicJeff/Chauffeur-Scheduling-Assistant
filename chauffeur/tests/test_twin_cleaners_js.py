@@ -43,6 +43,36 @@ for(const dockKind of ['none','missing','detached']){
   assert.equal(gets,before+1,'adding a dock alone reloads floor/rooms');
   b.items.pop();h.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));await wait(0);
   assert.equal(gets,before+2,'removing a dock alone reloads floor/rooms');
+  delete b.items[1].host;b.items[1].level='L2';b.items[1].at=[0,0];
+  h.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));await wait(0);
+  assert.equal(gets,before+3,'moving the same dock to another floor reloads floor/rooms');
+  const dock=b.items.pop();h.view.plan.buildings.push({id:'other',levels:[{id:'L2'}],items:[dock]});
+  h.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));await wait(0);
+  assert.equal(gets,before+4,'moving the same dock to another building reloads floor/rooms');
+ }finally{c?.stop();h.cleanup();}
+}
+for(const activeFloor of ['upstairs','site']){
+ const h=await rig({devices:[]});h.live.stop();let c;
+ try{
+  const b=h.view.plan.buildings[0];b.rooms[0].level='L1';
+  b.levels=[{id:'L1'},{id:'L2'}];b.rooms.push({id:'upper',level:'L2',polygon:[[0,0],[20,0],[20,20],[0,20]]});
+  b.items=[{id:'v',object_kind:'robot_vacuum',dock:'home',host:{floor:'r',u:0,v:0}},
+   {id:'home',object_kind:'cleaner_dock',host:{floor:'r',u:0,v:0}}];
+  const dock={id:'active',object_kind:'cleaner_dock',robot:'v',host:{floor:'upper',u:0,v:0}};
+  if(activeFloor==='site'){delete dock.host;dock.at=[0,0];h.view.plan.site={furniture:[dock]};}else b.items.push(dock);
+  const robot=new THREE.Group(),lower=new THREE.Group(),upper=new THREE.Group(),site=new THREE.Group(),ancestor=new THREE.Group();
+  robot.userData.pieceId='v';h.view.scene.add(robot,lower,ancestor);ancestor.add(upper,site);
+  h.view.groups={levels:{'b:L1':lower,'b:L2':upper},site};
+  c=mountCleaners({view:h.view,live:{layout:()=>({available:true}),peek:()=>({}),stale:()=>false},
+   request:async()=>({ha:true,rooms:[],floor:{dock:'active',by:'picked'}})});
+  c.draw(new Set(['cleaning']));await wait(0);c.draw(new Set(['cleaning']));
+  lower.visible=false;c.draw(new Set(['cleaning']));assert.equal(robot.visible,true,activeFloor+' ignores authored floor mask');
+  const active=activeFloor==='site'?site:upper;
+  for(const masked of [active,ancestor]){
+   masked.visible=false;c.draw(new Set(['cleaning']));assert.equal(robot.visible,false,activeFloor+' follows active dock floor');
+   assert.equal(document.querySelector('[data-cleaner-label="v"]').hidden,true);
+   masked.visible=true;c.draw(new Set(['cleaning']));assert.equal(robot.visible,true);
+  }
  }finally{c?.stop();h.cleanup();}
 }
 // Two-floor correction is a household control, and each dock owns its frame.
