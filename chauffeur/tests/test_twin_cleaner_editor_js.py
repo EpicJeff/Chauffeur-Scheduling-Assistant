@@ -18,17 +18,21 @@ assert.ok(!fields.some(f=>f.key==='map_mirror'),'mirror has a card control, not 
 assert.ok(fields.find(f=>f.key==='map_anchor').hint.includes('Link a dock'));
 assert.deepEqual(fields.find(f=>f.key==='vacuum_entity').entityDomains,['vacuum']);
 assert.equal(fields.find(f=>f.key==='vacuum_entity').parse(''),null);
-const skips=fields.filter(f=>f.key.startsWith('skip_rooms.'));assert.equal(skips.length,2);
-assert.deepEqual(skips.map(f=>[f.label,f.type,f.value]),[['Kitchen','checkbox',false],['Study','checkbox',true]]);
-assert.deepEqual(skips[0].operations(true)[0].properties,{skip_rooms:['up','r']});
+for(const kind of ['robot_vacuum','robot_mop']){
+ const specs=window.twinObjectSchema.kinds[kind];assert.ok(!('skip_rooms' in specs));
+ assert.equal(specs.dock.label,'Home dock');assert.deepEqual(Object.keys(specs).slice(0,2),['vacuum_entity','dock']);
+}
+assert.deepEqual(fields.filter(f=>!['name','object_kind'].includes(f.key)).slice(0,2).map(f=>f.key),['vacuum_entity','dock']);
+assert.ok(!fields.some(f=>f.key.startsWith('skip_rooms')));
 const {drawObjectShelf}=await import(file('static/twin/editor/object_shelf.js'));
 const host=document.createElement('div'),saved=[];let pending=Promise.resolve();
 globalThis.fetch=async()=>({ok:true,json:async()=>[]});
 drawObjectShelf(host,{kind:'item',piece:robot,building:plan.buildings[0]},{getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async op=>saved.push(op),report:e=>{throw e;}});
 assert.equal(host.querySelector('[aria-label="Flip map left/right"]'),null);
 assert.ok(host.textContent.includes('Link a dock, then it pins itself'));
-const checkbox=host.querySelector('[aria-label="Kitchen"]');assert.equal(checkbox.type,'checkbox');checkbox.checked=true;checkbox.dispatchEvent(new Event('change'));await pending;
-assert.deepEqual(saved.pop().properties,{skip_rooms:['up','r']});assert.ok(host.querySelector('[data-library-slot="Model"]'));
+const shelfOrder=host.querySelectorAll('input,select,output,[data-library-slot]').map(n=>n.getAttribute('aria-label') || n.dataset.librarySlot).filter(n=>!['Object kind','Name'].includes(n));
+assert.deepEqual(shelfOrder.slice(0,2),['Linked HA robot','Home dock']);
+assert.equal(host.querySelector('[aria-label="Kitchen"]'),null);assert.ok(host.querySelector('[data-library-slot="Model"]'));
 for(const tool of ['add-robot-vacuum','add-robot-mop','add-cleaner-dock'])for(const path of ['static/twin/editor/draw.js','static/twin/editor/library.js','static/twin/editor/icons.js','static/twin/editor/scene_tools.js'])assert.ok(readFileSync(root+'/'+path,'utf8').includes(tool),tool+' '+path);
 
 const {drawSelectionCard}=await import(file('static/twin/editor/selection_card.js'));
@@ -38,8 +42,29 @@ const scene=document.createElement('div');scene.id='editor-scene';scene.classNam
 const current=document.createElement('div');document.body.append(current);
 drawSelectionCard(current,{refs,getPlan:()=>plan,getKit:()=>({}),selectionStore,canEdit:()=>true,ownSlot:()=>{},queue:fn=>pending=pending.then(fn),applyBatch:async ops=>saved.push(...ops),report:e=>{throw e;},onSaved:()=>{},removeSelection:()=>{}});
 assert.ok(current.querySelector('[data-library-slot="Model"]'));
-const study=current.querySelector('[aria-label="Study"]');assert.ok(study.checked);study.checked=false;study.dispatchEvent(new Event('change'));await pending;await wait(0);
-assert.deepEqual(saved.pop().properties,{skip_rooms:[]});
+const cardOrder=current.querySelectorAll('input,select,output,[data-library-slot]').map(n=>n.getAttribute('aria-label') || n.dataset.librarySlot).filter(n=>!['Object kind','Name'].includes(n));
+assert.deepEqual(cardOrder.slice(0,2),['Linked HA robot','Home dock']);
+assert.equal(current.querySelector('[aria-label="Study"]'),null);
+// Partial schemas must not synthesize undefined specs in either editor builder.
+const {propertyFields}=await import(file('static/twin/objects.js'));
+const fullSchema=window.twinObjectSchema;
+for(const kind of ['robot_vacuum','robot_mop'])for(const absent of ['name','dock']){
+ window.twinObjectSchema=structuredClone(fullSchema);
+ if(absent==='name')delete window.twinObjectSchema.common.name;
+ else delete window.twinObjectSchema.kinds[kind].dock;
+ robot.object_kind=kind;
+ let specs,partialFields;
+ assert.doesNotThrow(()=>specs=propertyFields(robot,'item'));
+ assert.ok(!Object.hasOwn(specs,absent));
+ assert.ok(Object.values(specs).every(spec=>spec!==undefined));
+ assert.doesNotThrow(()=>partialFields=selectionFields(plan,refs));
+ assert.ok(partialFields.every(spec=>spec!==undefined));
+ assert.ok(!partialFields.some(spec=>spec.key===absent));
+ assert.doesNotThrow(()=>drawObjectShelf(document.createElement('div'),
+  {kind:'item',piece:robot,building:plan.buildings[0]},
+  {getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async()=>{},report:e=>{throw e;}}));
+}
+window.twinObjectSchema=fullSchema;robot.object_kind='robot_vacuum';
 // Execute the actual add-tool handlers and refusal path, not just the placement helper.
 const {createDraw}=await import(file('static/twin/editor/draw.js'));
 const drawSource=readFileSync(root+'/static/twin/editor/draw.js','utf8');
@@ -60,6 +85,6 @@ for(const [tool,kind]of [['add-robot-vacuum','robot_vacuum'],['add-robot-mop','r
  surface={kind:'room',surface:'floor',building:plan.buildings[0],piece:room,point:[5,5,0]};
  draw.pointerDown(event);draw.pointerUp(event,false);await wait(0);assert.equal(placed.pop().object_kind,kind);
 }
-abort.abort();assert.deepEqual(domErrors,[]);console.log('ok cleaner placement handlers and both room checkbox field paths');
+abort.abort();assert.deepEqual(domErrors,[]);console.log('ok cleaner placement handlers and both robot card field orders');
 """
 if __name__ == '__main__': raise SystemExit(run(DRIVER))

@@ -26,6 +26,49 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_robot_card_demo_is_registered_isolated_and_selects_cleaning_robot(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertIn('twin-robot-card', demo.OPT_IN_SHOTS)
+        self.assertEqual(demo.SURFACE_LABELS['twin-robot-card'],
+                         'Robot card: Linked HA robot and Home dock first')
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-cleaning-mode', 'twin-cleaning-map', 'twin-robot-card'])
+            self.assertEqual([call.args[1] for call in capture.call_args_list],
+                             [['twin-cleaning-mode'], ['twin-cleaning-map'], ['twin-robot-card']])
+        source = SCRIPT.read_text(encoding='utf-8')
+        card = source.split("        if 'twin-robot-card' in shots:", 1)[1].split(
+            "        if 'twin-mower-equipment-editor' in shots:", 1)[0]
+        self.assertIn("'house/editor?tier=low&test=1'", card)
+        self.assertIn("clickPiece('demo-cleaner-vacuum', building.id)", card)
+        self.assertIn("_assert_surface(desktop, 'twin-robot-card', final=True)", card)
+        self.assertIn("save(desktop, 'twin-robot-card', True)", card)
+        self.assertIn("('twin-cleaning-mode', 'twin-cleaning-map', 'twin-robot-card')", source)
+        self.assertIn("fields[0] === 'Linked HA robot' && fields[1] === 'Home dock'", demo.SURFACE_STATE)
+
+    def test_cleaner_map_demo_uses_partial_mapping_and_named_shot(self):
+        code = r'''
+from tools import demo_capture as demo, demo_seed
+with demo.isolated_data():
+    _, fake = demo_seed.seed()
+    demo_seed.seed_cleaning_mode(fake)
+    from services import ha_api, twin_store
+    robots = [piece for piece in twin_store.current_model()['buildings'][0]['items']
+              if piece['object_kind'] in ('robot_vacuum', 'robot_mop')]
+    assert len(robots) == 2
+    assert all('skip_rooms' not in piece for piece in robots)
+    rows = ha_api.get_entity_registry()
+    for robot in robots:
+        row = next(row for row in rows if row['entity_id'] == robot['vacuum_entity'])
+        assert set(row['options']['vacuum']['area_mapping']) == {'demo-clean-kitchen', 'demo-clean-family'}
+    assert not fake.calls
+assert 'twin-cleaning-map' in demo.ALL_SHOTS
+assert 'twin-cleaning-map' in demo.SURFACE_LABELS
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_real_window_demo_seed_and_shot(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed
@@ -3107,6 +3150,8 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-cleaning-map')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-card')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mower-equipment-editor')

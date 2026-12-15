@@ -87,12 +87,17 @@ class CleanerAPI(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
         self.assertTrue(body['ha']); self.assertTrue(body['supported'])
-        self.assertEqual([r['room'] for r in body['rooms']], ['studio', 'hall', 'empty'])
-        self.assertTrue(body['rooms'][0]['can_clean']); self.assertFalse(body['rooms'][-1]['can_clean'])
-        self.assertEqual(body['of'], 3)
+        self.assertEqual([r['room'] for r in body['rooms']], ['studio', 'hall'])
+        self.assertTrue(all(r['can_clean'] for r in body['rooms']))
+        self.assertEqual(body['of'], 2)
+        self.assertEqual(body['unmapped'], [
+            dict(building='home', room='empty', name='Empty', why='Link this room to a Home Assistant area.'),
+            dict(building='home', room='skip', name='', why="Not on this robot's map. Map it in Home Assistant.")])
         with patch.object(ha_api, 'is_available', return_value=False):
             body = self.client.get(self.url + 'rooms', headers=self.headers).json()
             self.assertFalse(body['ha'])
+            self.assertEqual(body['unmapped'], [])
+            self.assertEqual([r['room'] for r in body['rooms']], ['studio', 'hall', 'empty', 'skip'])
             self.assertTrue(all(r['state'] == 'not_yet' and not r['can_clean'] and r['why'] == 'Home Assistant is not connected.' for r in body['rooms']))
             self.assertEqual(self.post([['home', 'studio']]).status_code, 503)
             self.call.assert_not_called()
@@ -126,7 +131,42 @@ class CleanerAPI(unittest.TestCase):
         self.call.assert_not_called(); self.record.assert_not_called()
         self.model['buildings'][0]['items'][0]['dock'] = None
         response = self.client.get(self.url + 'rooms?draft=true', headers=self.headers)
-        self.assertEqual([r['room'] for r in response.json()['rooms']], ['upper'])
+        self.assertEqual([r['room'] for r in response.json()['rooms']], ['studio', 'hall'])
+
+    def test_mapping_spans_levels_and_buildings_in_plan_order(self):
+        home = self.model['buildings'][0]
+        home['levels'] = [dict(id='lower'), dict(id='upper')]
+        home['rooms'].insert(0, home['rooms'].pop())  # authored rooms need not be level-sorted
+        home['rooms'].append(dict(id='ghost', level='lower', ha_area='hall', state='ghost'))
+        self.model['buildings'].append(dict(id='annex', levels=[dict(id='ground')], rooms=[
+            dict(id='studio', name='Annex', level='ground', ha_area='hall')]))
+        registry = deepcopy(REGISTRY)
+        registry[0]['options']['vacuum']['area_mapping']['upper'] = ['map_b_1']
+        with patch.object(ha_api, 'get_entity_registry', return_value=registry) as read_registry, \
+             patch.object(ha_api, 'get_states', return_value=STATES) as read_states:
+            body = self.client.get(self.url+'rooms', headers=self.headers).json()
+            self.assertEqual([(r['building'], r['room']) for r in body['rooms']],
+                             [('home', 'studio'), ('home', 'hall'), ('home', 'upper'), ('annex', 'studio')])
+            self.assertEqual(read_registry.call_count, 1)
+            self.assertEqual(read_states.call_count, 1)
+            read_registry.reset_mock(); read_states.reset_mock()
+            self.assertEqual(self.post([['home', 'upper']]).status_code, 200)
+            self.assertEqual(read_registry.call_count, 1)
+            self.assertEqual(read_states.call_count, 1)
+        response = self.post([['home', 'skip']])
+        self.assertEqual(response.json()['detail'], 'Every selected room must be served by this robot.')
+
+    def test_no_mapping_and_empty_mapping(self):
+        registry = deepcopy(REGISTRY); registry[0].pop('options')
+        with patch.object(ha_api, 'get_entity_registry', return_value=registry):
+            body = self.client.get(self.url+'rooms', headers=self.headers).json()
+            self.assertEqual([r['room'] for r in body['rooms']], ['studio', 'hall', 'empty', 'skip'])
+            self.assertEqual(body['unmapped'], [])
+        registry[0]['options'] = {'vacuum': {'area_mapping': {}}}
+        with patch.object(ha_api, 'get_entity_registry', return_value=registry):
+            body = self.client.get(self.url+'rooms', headers=self.headers).json()
+            self.assertEqual(body['rooms'], [])
+            self.assertEqual(len(body['unmapped']), 4)
 
     def test_legacy_area_name_resolves_for_support_progress_and_clean(self):
         self.model['buildings'][0]['rooms'][0]['ha_area'] = 'Studio'
@@ -160,8 +200,9 @@ class CleanerAPI(unittest.TestCase):
     def test_guard_covers_entire_adapter_plan_before_any_calls(self):
         calls = [('switch', 'turn_on', {'entity_id': 'switch.helper'}),
                  ('vacuum', 'clean_area', {'entity_id': [EID, 'switch.helper', 'script.helper']})]
-        def authorize(request, targets):
+        def authorize(request, targets, **kwargs):
             self.assertEqual(targets, [EID, 'switch.helper', 'script.helper'])
+            self.assertEqual(kwargs['states'], {state['entity_id']: state for state in STATES})
             self.call.assert_not_called()
         with patch.object(cleaner_adapters.RoombaPlus, 'clean', return_value=calls), \
              patch.object(control_rules, 'guard', side_effect=authorize):
