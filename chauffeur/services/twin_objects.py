@@ -240,13 +240,6 @@ def _rows(owner, name):
     return [p for p in value if isinstance(p, dict)] if isinstance(value, list) else []
 
 
-def _room_ids(plan):
-    if not isinstance(plan, dict):
-        return set()
-    rooms = [r for b in _rows(plan, 'buildings') for r in _rows(b, 'rooms')] + _rows(plan.get('site'), 'yard_rooms')
-    return {r['id'] for r in rooms if isinstance(r.get('id'), str)}
-
-
 def placed_objects(plan):
     """The same object owners as the library and editor, including hosted items."""
     for building in _rows(plan, 'buildings'):

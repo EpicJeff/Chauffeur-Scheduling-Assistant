@@ -125,13 +125,6 @@ class CleanerObjects(unittest.TestCase):
         twin_edit.save(dict(op='delete_site_item', list='furniture', id=self.dock + '-site'), 'test-parent')
         self.assertIsNone(self.piece()['dock'])
 
-    def test_room_ids_ignore_non_string_and_malformed_plan(self):
-        for plan in (None, [], 'bad', 1):
-            self.assertEqual(twin_objects._room_ids(plan), set())
-        plan = {'buildings': [{'rooms': [{'id': []}, {'id': {}}, {'id': 1}, {'id': None}, {'id': 'valid'}]}],
-                'site': {'yard_rooms': [{'id': []}, {'id': 'yard'}]}}
-        self.assertEqual(twin_objects._room_ids(plan), {'valid', 'yard'})
-
     def test_malformed_containers_and_whole_save(self):
         before = twin_store.current_model()
         self.piece(before)['skip_rooms'] = [self.room]

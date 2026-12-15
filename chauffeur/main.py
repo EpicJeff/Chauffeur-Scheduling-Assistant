@@ -8424,7 +8424,7 @@ def _twin_cleaner_rooms(model, robot, *, available):
 @app.get('/api/house/twin/cleaners/{object_id}/rooms')
 def twin_cleaner_rooms(object_id: str, request: Request, draft: bool = False):
     _house_twin_check_preview(request, draft)
-    from services import ha_api, cleaner_adapters, cleaner_runs
+    from services import ha_api, cleaner_runs
     model, robot = _twin_cleaner(object_id, draft=draft)
     eid = robot.get('vacuum_entity')
     available = ha_api.is_available()
@@ -8507,7 +8507,7 @@ def twin_cleaner_path(object_id: str, request: Request, draft: bool = False):
 @app.post('/api/house/twin/cleaners/{object_id}/clean')
 def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...), draft: bool = False):
     _house_twin_check_preview(request, draft)
-    from services import ha_api, cleaner_adapters, cleaner_runs, control_rules
+    from services import ha_api, cleaner_runs, control_rules
     model, robot = _twin_cleaner(object_id, draft=draft)
     if not ha_api.is_available():
         raise HTTPException(status_code=503, detail='Home Assistant is not connected.')

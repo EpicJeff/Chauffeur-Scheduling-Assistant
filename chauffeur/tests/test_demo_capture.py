@@ -26,6 +26,26 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_robot_card_demo_is_registered_isolated_and_selects_cleaning_robot(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertIn('twin-robot-card', demo.OPT_IN_SHOTS)
+        self.assertEqual(demo.SURFACE_LABELS['twin-robot-card'],
+                         'Robot card: Linked HA robot and Home dock first')
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-cleaning-mode', 'twin-cleaning-map', 'twin-robot-card'])
+            self.assertEqual([call.args[1] for call in capture.call_args_list],
+                             [['twin-cleaning-mode'], ['twin-cleaning-map'], ['twin-robot-card']])
+        source = SCRIPT.read_text(encoding='utf-8')
+        card = source.split("        if 'twin-robot-card' in shots:", 1)[1].split(
+            "        if 'twin-mower-equipment-editor' in shots:", 1)[0]
+        self.assertIn("'house/editor?tier=low&test=1'", card)
+        self.assertIn("clickPiece('demo-cleaner-vacuum', building.id)", card)
+        self.assertIn("_assert_surface(desktop, 'twin-robot-card', final=True)", card)
+        self.assertIn("save(desktop, 'twin-robot-card', True)", card)
+        self.assertIn("('twin-cleaning-mode', 'twin-cleaning-map', 'twin-robot-card')", source)
+        self.assertIn("fields[0] === 'Linked HA robot' && fields[1] === 'Home dock'", demo.SURFACE_STATE)
+
     def test_cleaner_map_demo_uses_partial_mapping_and_named_shot(self):
         code = r'''
 from tools import demo_capture as demo, demo_seed
@@ -3131,6 +3151,7 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-cleaning-map')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-card')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mower-equipment-editor')

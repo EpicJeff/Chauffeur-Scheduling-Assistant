@@ -45,6 +45,26 @@ assert.ok(current.querySelector('[data-library-slot="Model"]'));
 const cardOrder=current.querySelectorAll('input,select,output,[data-library-slot]').map(n=>n.getAttribute('aria-label') || n.dataset.librarySlot).filter(n=>!['Object kind','Name'].includes(n));
 assert.deepEqual(cardOrder.slice(0,2),['Linked HA robot','Home dock']);
 assert.equal(current.querySelector('[aria-label="Study"]'),null);
+// Partial schemas must not synthesize undefined specs in either editor builder.
+const {propertyFields}=await import(file('static/twin/objects.js'));
+const fullSchema=window.twinObjectSchema;
+for(const kind of ['robot_vacuum','robot_mop'])for(const absent of ['name','dock']){
+ window.twinObjectSchema=structuredClone(fullSchema);
+ if(absent==='name')delete window.twinObjectSchema.common.name;
+ else delete window.twinObjectSchema.kinds[kind].dock;
+ robot.object_kind=kind;
+ let specs,partialFields;
+ assert.doesNotThrow(()=>specs=propertyFields(robot,'item'));
+ assert.ok(!Object.hasOwn(specs,absent));
+ assert.ok(Object.values(specs).every(spec=>spec!==undefined));
+ assert.doesNotThrow(()=>partialFields=selectionFields(plan,refs));
+ assert.ok(partialFields.every(spec=>spec!==undefined));
+ assert.ok(!partialFields.some(spec=>spec.key===absent));
+ assert.doesNotThrow(()=>drawObjectShelf(document.createElement('div'),
+  {kind:'item',piece:robot,building:plan.buildings[0]},
+  {getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async()=>{},report:e=>{throw e;}}));
+}
+window.twinObjectSchema=fullSchema;robot.object_kind='robot_vacuum';
 // Execute the actual add-tool handlers and refusal path, not just the placement helper.
 const {createDraw}=await import(file('static/twin/editor/draw.js'));
 const drawSource=readFileSync(root+'/static/twin/editor/draw.js','utf8');
