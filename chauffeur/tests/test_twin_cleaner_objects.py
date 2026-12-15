@@ -1,0 +1,72 @@
+"""Cleaner field rules execute through editor saves and both normalizers."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='twin_cleaner_objects_')
+os.environ.pop('HA_BASE_URL', None)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from services import twin_edit, twin_model, twin_objects, twin_plan, twin_store, storage
+
+
+class CleanerObjects(unittest.TestCase):
+    def setUp(self):
+        p = patch.object(twin_store, 'DATA_DIR', tempfile.mkdtemp(prefix='cleaner_object_rounds_'))
+        p.start(); self.addCleanup(p.stop)
+        storage.patch_settings({'house_twin': {}})
+        plan = json.loads((Path(__file__).parent / 'fixtures/twin_poolhouse.plan.json').read_text())
+        twin_store.push_round(twin_plan.normalize(plan)[0], 'build')
+        self.building = twin_store.current_model()['buildings'][0]
+        self.room = self.building['rooms'][0]['id']
+        self.robot = 'robot-' + self._testMethodName
+        self.dock = 'dock-' + self._testMethodName
+        for identity, kind in [('dock', 'cleaner_dock'), ('robot', 'robot_vacuum'), ('mop', 'robot_mop')]:
+            twin_edit.save(dict(op='add_item', building=self.building['id'], id=identity + '-' + self._testMethodName,
+                               object_kind=kind, asset='builtin-' + kind.replace('_', '-'),
+                               host={'floor': self.room, 'u': .5, 'v': .5}), 'test-parent')
+
+    def piece(self, model=None):
+        return next(p for p in (model or twin_store.current_model())['buildings'][0]['items'] if p['id'] == self.robot)
+
+    def test_defaults_fields_dock_delete_and_undo(self):
+        self.assertEqual(twin_objects.defaults(self.piece())['skip_rooms'], [])
+        saved = twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot,
+                            properties={'vacuum_entity': 'vacuum.renamed', 'dock': self.dock, 'skip_rooms': [self.room, self.room]}), 'test-parent')
+        self.assertEqual(self.piece()['skip_rooms'], [self.room])
+        twin_edit.save(dict(op='delete', building=self.building['id'], id=self.dock), 'test-parent')
+        self.assertIsNone(self.piece()['dock'])
+        twin_store.revert(saved['round'])
+        self.assertEqual(self.piece()['dock'], self.dock)
+
+    def test_bad_edits_atomic_and_whole_plan_rules(self):
+        for props in [{'vacuum_entity': 'light.bad'}, {'skip_rooms': ['missing']}, {'skip_rooms': 'room'},
+                      {'skip_rooms': [1]}, {'dock': self.robot}, {'dock': 'missing'}, {'asset': 'builtin-mower'}]:
+            before = twin_store.current_model()
+            with self.subTest(props=props), self.assertRaises(ValueError):
+                twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot, properties=props), 'test-parent')
+            self.assertEqual(twin_store.current_model(), before)
+            if 'asset' not in props:
+                for normalize in [twin_model.normalize, twin_plan.normalize]:
+                    model = deepcopy(before); self.piece(model).update(props)
+                    with self.assertRaises(ValueError): normalize(model)
+        model = twin_store.current_model(); self.piece(model)['skip_rooms'] = [self.room, self.room]
+        self.assertEqual(self.piece(twin_model.normalize(model)[0])['skip_rooms'], [self.room])
+
+    def test_skipped_room_delete_and_site_dock(self):
+        twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot,
+                            properties={'skip_rooms': [self.room]}), 'test-parent')
+        twin_edit.save(dict(op='delete', building=self.building['id'], id=self.room), 'test-parent')
+        self.assertEqual(self.piece()['skip_rooms'], [])
+        twin_edit.save(dict(op='add_site_item', list='furniture', id=self.dock + '-site',
+                            asset='builtin-cleaner-dock', object_kind='cleaner_dock', at=[1, 2]), 'test-parent')
+        twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot,
+                            properties={'dock': self.dock + '-site'}), 'test-parent')
+        twin_edit.save(dict(op='delete_site_item', list='furniture', id=self.dock + '-site'), 'test-parent')
+        self.assertIsNone(self.piece()['dock'])
+
+
+if __name__ == '__main__': unittest.main()
