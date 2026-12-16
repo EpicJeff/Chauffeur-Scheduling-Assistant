@@ -27,10 +27,9 @@ export function createPieceVisibility({levelRoot = null} = {}) {
   function walk(object) {
     const data = object.userData;
     if (object.isGroup && data.levelKey && hidden(data)) {
-      if (ids.size || kinds.size) object.traverse(child => {
+      object.traverse(child => {
         if (child.isMesh || child.isSprite || child.isLight || child.isLine) suppress(child);
       });
-      else suppress(object);
       return;
     }
     const ranges = data.snapRanges ?? object.geometry?.userData.snapRanges;

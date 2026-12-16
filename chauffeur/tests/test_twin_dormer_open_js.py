@@ -63,13 +63,18 @@ for(const b of [...fixtures,windowed,doored]){
   assert.ok(!ray.some(r=>r.pieceId==='parent'&&r.z>parent-.5),'parent shell blocks opening '+[x,y]);
   if(room){
    const cs=ray.filter(r=>r.pieceId===room.id&&r.part==='ceiling');
-   assert.ok(cs.length&&cs.every(r=>r.z>top-.5),'room ceiling blocks dormer '+[x,y]);
+   if(room.flat_ceiling){
+    const expected=Math.min(b.levels[0].elevation+b.levels[0].ceiling,underside(d,[x,y],true));
+    assert.ok(cs.length&&cs.every(r=>Math.abs(r.z-expected)<1e-3),'flat dormer ceiling respects min rule '+[x,y]);
+   }else assert.ok(cs.length&&cs.every(r=>r.z>top-.5),'room ceiling blocks dormer '+[x,y]);
   }
  }
  assert.ok(probes>20);
  const solo=structuredClone(b);solo.roof.sections.pop();const before=await build(solo);
  assert.ok(keyInputs({plan:{buildings:[b]}}).generator.includes('+dormer-open-1'),'dormer geometry invalidates old lighting once');
  assert.ok(!keyInputs({plan:{buildings:[solo]}}).generator.includes('+dormer-open-1'),'ordinary houses keep their lighting stamp');
+ assert.equal(keyInputs({plan:{buildings:[b]}}).generator.includes('+dormer-flat-1'),!!room?.flat_ceiling,'only flat dormer rooms advance the receiver stamp');
+ assert.ok(!keyInputs({plan:{buildings:[solo]}}).generator.includes('+dormer-flat-1'),'ordinary flat rooms keep their lighting stamp');
  for(const [x,y] of [[2,2],[18,2],[2,12],[18,12]]){
   const sig=o=>[...new Set(hits(P.triangles(o,b),x,y).filter(r=>r.pieceId==='parent'||r.part==='ceiling').map(r=>JSON.stringify([r.pieceId,r.material,+r.z.toFixed(5)])))].sort();
   assert.deepEqual(sig(out),sig(before),'outside opening unchanged');
@@ -94,8 +99,9 @@ for(const b of [...fixtures,windowed,doored]){
  for(let axis=0;axis<2;axis++)for(const end of [0,2]){
   const line=d.rect[axis+end],lo=d.rect[1-axis],hi=d.rect[3-axis];
   for(let u=lo+.19;u<hi-.1;u+=.31){
-   const p=axis?[u,line]:[line,u],parent=underside(b.roof.sections[0],p,room?.flat_ceiling),top=underside(d,p,room?.flat_ceiling);
-   const bottom=room?.flat_ceiling?Math.min(parent,b.levels[0].elevation+b.levels[0].ceiling-.02):parent;
+   const p=axis?[u,line]:[line,u],parent=underside(b.roof.sections[0],p,room?.flat_ceiling);
+   const top=room?.flat_ceiling?Math.min(underside(d,p,true),b.levels[0].elevation+b.levels[0].ceiling):underside(d,p,false);
+   const bottom=parent;
    if(top<bottom+.1)continue;
    for(const z of [bottom+.025,(bottom+top)/2,top-.025]){
     if(b.openings.some(o=>axis===1&&end===0&&u>o.x-o.width/2&&u<o.x+o.width/2&&z>d.plate+o.sill&&z<d.plate+o.head))continue;
@@ -268,9 +274,107 @@ await fixTest('attic cheeks meet parent and dormer undersides without room clear
 assert.equal(failures,0,failures+' fix regressions failed');
 """
 
+FLAT_DRIVER = DRIVER.split('let failed=0;')[0] + r"""
+// A closed-interior control retains the same authored house and roof solids.
+// Only the interior-opening switch and room/attic additions are disabled.
+registerHooks({load(url,ctx,next){
+ if(url.endsWith('/twin_generator.js?closed'))return {format:'module',shortCircuit:true,source:readFileSync(new URL(file('static/twin/twin_generator.js')),'utf8')
+  .replace('const dormerOpenings = [...(dormerParentsBySection || [])]', 'const dormerOpenings = []')
+  .replaceAll('roofEnvelope(sections, {', 'roofEnvelope(sections, { openDormers:false,')};
+ return next(url,ctx);
+}});
+const C=await import(file('static/twin/twin_generator.js')+'?closed');
+const closed=async b=>{const out=C.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await out.ready;return out;};
+function ownerBuffers(out,b,id){
+ const rows=[],seen=new Set();
+ for(const o of out.pieces.get(b.id+':'+id)||[]){
+  if(seen.has(o)||!o.isMesh||o.layers.isEnabled(31))continue;seen.add(o);
+  const g=o.geometry,indices=g.index?.array||Array.from({length:g.attributes.position.count},(_,i)=>i);
+  for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:indices.length}]){
+   if(r.pieceId!==id)continue;
+   rows.push(JSON.stringify([o.material.name,r.bakePart||'',r.count,Object.keys(g.attributes).sort().map(name=>{
+    const a=g.attributes[name];return [name,Array.from(indices.slice(r.start,r.start+r.count)).flatMap(i=>Array.from({length:a.itemSize},(_,k)=>a.getComponent(i,k)))];
+   })]));
+  }
+ }
+ return rows.sort();
+}
+function flatFixture(kind){
+ const b=structuredClone(P.openDormerFixtures()[1]);b.id='flat-'+kind;
+ const d=b.roof.sections[1];d.rect=kind==='above'?[6,7,12,9]:kind==='slanted'?[6,0,12,3]:[6,2,12,8];
+ if(kind==='cap-crossing'){d.rect=[6,0,12,3];d.plate=13;}
+ return b;
+}
+let failures=0;
+for(const kind of ['above','slanted','crossing','cap-crossing','existing'])try{
+ const b=kind==='existing'?P.openDormerFixtures()[1]:flatFixture(kind),room=b.rooms[0],[parent,d]=b.roof.sections,level=b.levels[0],plane=level.elevation+level.ceiling;
+ const under=(s,x,y)=>underside(s,[x,y],true);
+ // Existing y=0..7 spans parent undersides both below and above z=14.
+ const samples=[d.rect[1],d.rect[3]].map(y=>under(parent,9,y));
+ assert.equal(samples.every(z=>z>plane)?'above':samples.every(z=>z<plane)?'slanted':'crossing',kind==='existing'?'crossing':kind==='cap-crossing'?'slanted':kind,'fixture classification');
+ const out=await build(b),rows=P.triangles(out,b),ceilings=rows.filter(r=>r.pieceId===room.id&&r.part==='ceiling');
+ assert.ok(keyInputs({plan:{buildings:[b]}}).generator.includes('+dormer-flat-1'),'flat dormer receiver geometry rebakes once');
+ if(kind==='above'){
+  assert.deepEqual(ownerBuffers(out,b,room.id),ownerBuffers(await closed(b),b,room.id),'above-plane room buffers equal closed-interior build, including triangle order');
+  const attic=rows.filter(r=>r.pieceId===d.id&&r.part==='dormer-wall');
+  assert.ok(attic.length>=6,'above-plane attic interior exists');
+  assert.ok(attic.every(r=>r.kind==='roof'&&r.material==='porch_ceiling'),'attic roof ownership/soffit batch');
+  assert.ok(!rows.some(r=>r.pieceId===room.id&&r.part==='dormer-wall'),'no room dormer faces above plane');
+ }
+ let rays=0,seams=0;
+ for(let x=.17;x<20;x+=.41)for(let y=.19;y<16;y+=.43){
+  const h=hits(ceilings,x,y);assert.ok(h.length,'room ceiling is closed '+[x,y]);
+  assert.ok(h.every(r=>r.z<=plane+1e-4),'room ceiling never exceeds plane '+[x,y]);
+  if(x>d.rect[0]+.05&&x<d.rect[2]-.05&&y>d.rect[1]+.05&&y<d.rect[3]-.05){
+   const z=Math.min(plane,under(d,x,y));
+   assert.ok(h.every(r=>Math.abs(r.z-z)<1e-3),'up ray hits min(flat,dormer underside) '+[x,y]);rays++;
+  }
+ }
+ const walls=rows.filter(r=>r.part==='dormer-wall'),owned=walls.filter(r=>r.pieceId===room.id);
+ assert.ok(owned.every(r=>r.tri.every(p=>p[2]<=plane+1e-4)),'room walls stop at cap');
+ for(const axis of [0,1])for(const end of [0,2]){
+  const line=d.rect[axis+end];
+  for(let u=d.rect[1-axis]+.19;u<d.rect[3-axis]-.1;u+=.31){
+   const p=axis?[u,line]:[line,u],low=under(parent,...p),high=Math.min(plane,under(d,...p));
+   if(high>low+.06){
+    for(const z of [low+.025,(low+high)/2,high-.025])assert.ok(wallHit(owned,axis,line,u,z),'room cap/cheek seam '+[...p,z]);
+    seams++;
+   }else if(low>plane+.06){
+    const bottom=R.sectionHeight(parent,...p)-.25,top=R.sectionHeight(d,...p)-.25;
+    if(top>bottom+.06)for(const z of [bottom+.025,top-.025])assert.ok(wallHit(walls.filter(r=>r.pieceId===d.id),axis,line,u,z),'attic underside seam '+[...p,z]);
+    seams++;
+   }
+  }
+ }
+ assert.ok(rays>20&&seams>20,'dense outline/seam probes');
+ // Probe both sides of every parent/flat and dormer/flat exchange line at
+ // .025 ft spacing as well; a .05 ft opening between ceiling batches fails.
+ let exchanges=0;
+ for(const s of [parent,d])for(const f of R.planes(s))for(let x=d.rect[0]+.17;x<d.rect[2]-.1;x+=.31){
+  if(Math.abs(f[1])<1e-8)continue;
+  const y=(plane-f[2]+.25*Math.hypot(f[0],f[1],1)+.02-f[0]*x)/f[1];
+  if(y<=d.rect[1]+.05||y>=d.rect[3]-.05||Math.abs(under(s,x,y)-plane)>1e-4)continue;
+  for(const offset of [-.025,0,.025]){
+   const h=hits(ceilings,x,y+offset),z=Math.min(plane,under(d,x,y+offset));
+   assert.ok(h.length&&h.every(r=>Math.abs(r.z-z)<1e-3),'flat exchange seam '+[x,y+offset]);exchanges++;
+  }
+ }
+ if(['crossing','cap-crossing','existing'].includes(kind))assert.ok(exchanges>20,'exchange seam exercised');
+ assert.deepEqual(P.throughRoofHits(out,b),[],'flat dormer fixtures stay within roof solids');
+ for(const edit of ['dormer','parent','room']){
+  const next=structuredClone(b);
+  if(edit==='room')next.rooms[0].polygon=P.rect(0,0,11,16);
+  else next.roof.sections[edit==='dormer'?1:0].plate+=.3;
+  await patchParity(b,next,'flat '+kind+' '+edit);
+ }
+ console.log('PASS flat',kind);
+}catch(e){failures++;console.error('FAIL flat',kind,e.stack);}
+assert.equal(failures,0,failures+' flat-ceiling regressions failed');
+"""
+
 if __name__ == '__main__':
     codes = []
-    for driver in (FIX_DRIVER, DRIVER):
+    for driver in (FLAT_DRIVER, FIX_DRIVER, DRIVER):
         code, output = run_node(driver, {'root': ROOT.as_posix()}, timeout=240)
         print(output)
         codes.append(code or 0)

@@ -360,7 +360,7 @@ export function dormerParentsMap(sections) {
 
 /** Convex cells of the wall opening, in building coordinates. The parent's
  * top and the dormer's surviving-above-parent footprint define the cut. */
-export function dormerOpeningPolygons(section, parents, { floorZ = -Infinity, masks = null, exclude = [] } = {}) {
+export function dormerOpeningPolygons(section, parents, { floorZ = -Infinity, ceilingZ = Infinity, masks = null, exclude = [] } = {}) {
   const bearing=rectangle(section.rect).map(p=>roofPoint(section,p)), result=[];
   const counterclockwise=poly=>area(poly)<0?[...poly].reverse():poly;
   masks=masks?.map(counterclockwise);exclude=exclude.map(counterclockwise);
@@ -368,6 +368,10 @@ export function dormerOpeningPolygons(section, parents, { floorZ = -Infinity, ma
     for (const upper of sectionFaces(section)) {
       let polygon=clip(upper.polygon,difference(upper.plane,lower.plane));
       for (const edge of [...insideEdges(lower.polygon),...insideEdges(bearing)]) polygon=clip(polygon,edge);
+      // A flat room only reaches the opening where the parent's underside
+      // is below its set ceiling. The remainder belongs to the attic.
+      if(Number.isFinite(ceilingZ))polygon=clip(polygon,[-lower.plane[0],-lower.plane[1],
+        ceilingZ-lower.plane[2]+ROOF_THICKNESS*Math.hypot(lower.plane[0],lower.plane[1],1)+.02]);
       if(Number.isFinite(floorZ))polygon=clip(polygon,[upper.plane[0],upper.plane[1],upper.plane[2]-floorZ]);
       let pieces=polygon.length?[polygon]:[];
       if(masks)pieces=masks.map(mask=>{

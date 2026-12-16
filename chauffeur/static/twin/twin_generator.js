@@ -3567,11 +3567,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const openingEdges = [...(dormerParentsBySection || [])].flatMap(([d, parents]) =>
         parents.includes(allSections[indices[index]]) ? dormerOpeningPolygons(d, [allSections[indices[index]]])
           .flatMap(poly => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])) : []);
+      const openingBounds = openingEdges.length ? roofBounds(section.roof_frame ? {...section, roof_frame:null} : section) : null;
       const onOpening = (a, c) => {
         if (!openingEdges.length) return false;
-        const bounds = roofBounds(section.roof_frame ? {...section, roof_frame:null} : section);
         const local = [a,c].map(p => roofPoint(section,p,true));
-        if ([0,1].some(axis => [bounds[axis],bounds[axis+2]].some(end => local.every(p => Math.abs(p[axis]-end)<1e-5)))) return false;
+        if ([0,1].some(axis => [openingBounds[axis],openingBounds[axis+2]].some(end => local.every(p => Math.abs(p[axis]-end)<1e-5)))) return false;
         return [a,c,a.map((v,k)=>(v+c[k])/2)].every(p => openingEdges.some(([u,v]) => {
           const dx=v[0]-u[0],dy=v[1]-u[1],length=Math.hypot(dx,dy);
           return length>1e-8 && Math.abs(dx*(p[1]-u[1])-dy*(p[0]-u[0]))<1e-5*length
@@ -4164,7 +4164,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const exclude=ceilingSlabs.filter(s=>s.level.elevation>level.elevation).flatMap(s=>{
           const cells=[];for(let i=0;i<s.positions.length;i+=9)cells.push([0,3,6].map(k=>s.positions.slice(i+k,i+k+2)));return cells;
         });
-        const cuts=dormerOpeningPolygons(section,parents,{floorZ:roomFloor(level,room)+ROOF_THICKNESS+.02,masks:roomCells(room),exclude});
+        const cuts=dormerOpeningPolygons(section,parents,{floorZ:roomFloor(level,room)+ROOF_THICKNESS+.02,
+          ceilingZ:flatCeilingOn(room)?level.elevation+level.ceiling:Infinity,masks:roomCells(room),exclude});
         if(cuts.length)rows.push({section,parents,cuts,level,rooms:[room]});
       }
       const occupied=rows.flatMap(row=>row.cuts);
@@ -4219,13 +4220,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const raw=[...a,low,...c,high,...c,low,...a,low,...a,high,...c,high];
         let faces=clipPositions(raw,topClip);
         const aboveParent=clipPositions(faces,bottomClip);
-        if(room && flatCeilingOn(room)) {
-          const flat=createSectionClipper([section],{faces:sectionFaces(section).map(f=>({...f,section,plane:[0,0,level.elevation+level.ceiling-.02]}))});
-          // Above min(parent,flat) is the union; the second slice excludes
-          // the first so the two never acquire coplanar duplicate faces.
-          const aboveFlat=clipPositions(faces,flat);
-          const belowParent=createSectionClipper(parents,{faces:lowerFaces,keep:'below',thickness:0,tuck:0});
-          faces=[...aboveParent,...clipPositions(aboveFlat,belowParent)];
+        if(flat) {
+          const cap=createSectionClipper([section],{keep:'below',thickness:0,tuck:0,
+            faces:sectionFaces(section).map(f=>({...f,section,plane:[0,0,level.elevation+level.ceiling]}))});
+          faces=clipPositions(aboveParent,cap);
         } else faces=aboveParent;
         // Section openings are measured from the plate, as in emitGable.
         const localA=roofPoint(section,a,true),localC=roofPoint(section,c,true),axis=Math.abs(localA[0]-localC[0])<1e-6?0:1,along=1-axis;
@@ -4269,7 +4267,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const depth=ROOF_THICKNESS*Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],nz)/Math.abs(nz);
           top.push(...tri.map((v,k)=>k%3===2?v-depth:v));
         }
-        const bounded=planPieces(top,cuts,true);
+        let bounded=planPieces(top,cuts,true);
+        const plane=level.elevation+level.ceiling;
+        // Partition at the flat plane before lowering the upper slice; simply
+        // clamping triangle vertices would tilt a triangle crossing the cap.
+        const capFaces=sectionFaces(section).map(f=>({...f,section,plane:[0,0,plane+.02]}));
+        const below=createSectionClipper([section],{faces:capFaces,keep:'below',thickness:0,tuck:0});
+        const above=createSectionClipper([section],{faces:capFaces});
+        bounded=[...clipPositions(bounded,below),...clipPositions(bounded,above).map((v,k)=>k%3===2?plane+.02:v)];
         const positions=[];
         // The cells are already masked to this room and its higher slabs.
         // Re-clipping them as overlapping supports creates hairline leftover
@@ -4288,8 +4293,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
       }
     };
-    const roofUndersideFor = (level, flat = false, all = false) => {
-      const key = `${level.id}:${flat}:${all}`;
+    let closedRoofLayers=null;
+    const roofUndersideFor = (level, flat = false, all = false, closed = false) => {
+      closed=closed && !!dormerParentsBySection;
+      const key = `${level.id}:${flat}:${all}:${closed}`;
       if (!roofUndersides.has(key)) {
         if (!flat) {
           // Ceiling coverage consumes supports in order. Parent roofs claim
@@ -4311,7 +4318,19 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           roofUndersides.set(key, positions);
         } else {
           const positions = [];
-          const drawn = all ? allRoofLayers : roofLayers;
+          let drawn = all ? allRoofLayers : roofLayers;
+          if(closed){
+            // The ordinary ceiling keeps the unbroken parent support. Only
+            // the below-plane room opening cells are removed later, so an
+            // attic dormer leaves every room-owned buffer exactly alone.
+            closedRoofLayers ||= roofEnvelope(sections,{retainLower:true,exclude,materialKey:roofIdentity,interior,openDormers:false}).walled;
+            if(!all || !supportedSections.length)drawn=closedRoofLayers;
+            else {
+              const rows=[{mesh:closedRoofLayers,indices:sectionIndices},...roofGroups.filter(g=>g.supported).map(g=>({mesh:g.roofLayers,indices:g.indices}))];
+              drawn={positions:new Float32Array(rows.flatMap(r=>Array.from(r.mesh.positions))),
+                section:new Int32Array(rows.flatMap(r=>Array.from(r.mesh.section,i=>r.indices[i])))};
+            }
+          }
           // Use the very triangles drawn above, including tucks, solid joins
           // and retained lower roofs. A cape's plate can sit at its floor.
           for (let i = 0; i < drawn.positions.length; i += 9) {
@@ -4376,7 +4395,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         ? supportedFlatCovers
           .filter(c => coverOverPorch(porchSpec, c.poly, c.ceilingZ) && !porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
         : [];
-      const roofSupport = { group: local.roof, positions: roofUndersideFor(level, true, !isPorch) };
+      const roofSupport = { group: local.roof, positions: roofUndersideFor(level, true, !isPorch, !isPorch) };
       const porchSupSupports = isPorch ? supportedRoofUndersides : [];
       const roofSupports = [...overheadFlatCovers, roofSupport, ...porchSupSupports];
       supports.push(...roofSupports);
@@ -4393,7 +4412,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       const ceilingMat = isPorch ? mat('porch_ceiling', level, piece.ceiling_material) : kindMat('ceiling', piece);
       const ceilingRef = isPorch ? surfaceRef('porch_ceiling', level, piece.ceiling_material) : kindRef('ceiling', piece);
-      const capPositions = isPorch ? roofSupport.positions : roofUndersideFor(level, true, true);
+      const capPositions = roofSupport.positions;
       if (!ceilingCaps.has(capPositions)) ceilingCaps.set(capPositions, prepareCeilingCaps(capPositions));
       use(piece, pieceKind, fallbackId);
       for (const [group, rawPatch] of flatCeilingPatches(piece, supports, flatZ, {
