@@ -759,7 +759,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     });
     const hits = raycaster.intersectObjects(candidates, false).filter(hit => {
       const { kind, buildingId, pieceId } = hit.object.userData;
-      if (skipIds.includes(pieceId) || skipIds.includes(`${buildingId}:${pieceId}`) || skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(kind) && skip.includes('room')) return false;
+      if (skipIds.includes(pieceId) || skipIds.includes(`${buildingId}:${pieceId}`) || skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(kind) && skip.includes('room')) return false;
       if (viewing && hit.point.y > viewing.cutAt(hit.object) + .02) return false;
       if (kind !== 'room') return true;
       const room = plan.buildings.find(b => b.id === buildingId)?.rooms?.find(r => r.id === pieceId);

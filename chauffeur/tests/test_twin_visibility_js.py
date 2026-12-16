@@ -105,6 +105,12 @@ await test('room_layer_hides_both_fireplaces_in_real_merged_geometry',async()=>{
   }
   assert.deepEqual([...seen].sort(),['fire:0','fire:1']);
   v.setHiddenPieces([],[]);for(const {o,before} of rows)assert.deepEqual(Array.from(o.geometry.attributes.position.array),before);
+  v.setView('ext');v.setCameraState({position:[5*.3048,4*.3048,-12*.3048],target:[5*.3048,3*.3048,0]});
+  for(const id of ['fire:0','fire:1']){
+   const pixel=v.screenOf(id,'b');assert.ok(pixel);
+   const hits=v.pickAll(...pixel);assert.ok(hits.some(h=>h.kind==='room_fireplace'&&h.id===id),'fireplace hit before room skip');
+   assert.ok(!v.pickAll(...pixel,{skip:['room']}).some(h=>h.kind==='room_fireplace'),'room skip excludes fireplace');
+  }
  }finally{v.dispose();}
 });
 const batches=v=>{const out=[];v.scene.traverse(o=>{if(o.userData.snapRanges?.some(r=>r.pieceId==='w'))out.push(o);});return out;};

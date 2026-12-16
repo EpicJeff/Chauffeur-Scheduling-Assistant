@@ -5963,6 +5963,17 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
       const fireboxMat = plain('firebox', '#161618', { roughness:0.95 });
       const wallTop = level.elevation + (frame.wall.height ?? level.ceiling);
+      const chaseGutters = [];
+      if (frame.placement === 'flush' && buildingHasGutters(b, allSections)) {
+        const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan, timing), b.id);
+        const angle=(b.rotation||0)*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle);
+        const localBottom=p=>{
+          const x=p[0]/FT-(b.position?.[0]||0),y=-p[2]/FT-(b.position?.[1]||0);
+          return [c*x+s*y,-s*x+c*y,p[1]/FT-base-GUTTER.profileIn/12];
+        };
+        for (const run of slice.runs) for (const seg of run.segments || [])
+          if(seg.a&&seg.b)chaseGutters.push({a:localBottom(seg.a),b:localBottom(seg.b)});
+      }
       const body = buildFireplaceBody({
         THREE, boxGeometry, clipPolyHalfPlane:clipRoomFireplacePoly,
         polyArea2D:poly=>Math.abs(poly.reduce((sum,p,i)=>{const q=poly[(i+1)%poly.length];return sum+p[0]*q[1]-q[0]*p[1];},0))/2,
@@ -5978,7 +5989,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         sections,allSections,framing:[],fpSurroundRole,fpMantelRole,fireboxMat,
         upperRole:'interior_wall',upperSurface:surfaceRef('interior_wall',level,frame.wall.faces?.[fp.host.side],{room,roomRole:'wall'}),
         roomChase:frame.placement==='flush'?{depth:(frame.wall.thickness||0)+2,wallDepth:frame.wall.thickness||0,
-          bottom:(patch ? foundationShape(plan,b).bottom : foundation.bottom)-base,top:wallTop}:null,
+          bottom:(patch ? foundationShape(plan,b).bottom : foundation.bottom)-base,top:wallTop,gutters:chaseGutters}:null,
       });
       if(body)buildFireplaceModel({body,parsed,fp,frame,floor,fpSeed,fpGroup:local[level.id],bakePrefix:'room-fireplace',fireboxMat});
     }

@@ -34,6 +34,7 @@ export function buildFireplaceBody(ctx, input) {
   const W = frame.length, D = roomChase ? Math.max(roomChase.wallDepth, frame.firebox.depth_ft + PORCH_FIREPLACE.backFt) : frame.depth_ft, halfW = W / 2;
   const front = roomChase ? .015 : 0;
   const bodyRear = roomChase ? -roomChase.wallDepth : -D;
+  let chaseTopLimit = roomChase?.top;
   const zVec = new THREE.Vector3(frame.inward[0], 0, -frame.inward[1]).normalize();
   const yVec = new THREE.Vector3(0, 1, 0);
   const xVec = new THREE.Vector3().crossVectors(yVec, zVec).normalize();
@@ -70,7 +71,9 @@ export function buildFireplaceBody(ctx, input) {
     const groups = new Map();
     for (let i = 0; i < p.count; i += 3) {
       const routed = router(n.getX(i), n.getY(i), n.getZ(i),
-        p.getX(i), p.getY(i), p.getZ(i));
+        (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3,
+        (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3,
+        (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3);
       if (routed === false) continue; // Buried host/contact face.
       const target = routed || bucket;
       collectBattenFace(target, p, n, i);
@@ -446,7 +449,7 @@ export function buildFireplaceBody(ctx, input) {
   // jambs are buried. This preserves geometry/UVs without extra draws.
   // Model inserts keep their existing surround-lined opening.
   const bodyRouter = (nx, ny, nz, lx, ly, lz) => {
-    if (hasFirebox && !parsed.model && lz <= 1e-4 && lz >= -D - 1e-4) {
+    if (hasFirebox && !parsed.model && lz <= front + 1e-4 && lz >= -D - 1e-4) {
       const jamb = ly >= fbBot - 1e-4 && ly <= fbTop + 1e-4
         && ((nx > .5 && Math.abs(lx + fbW / 2) < 1e-4)
           || (nx < -.5 && Math.abs(lx - fbW / 2) < 1e-4));
@@ -456,7 +459,7 @@ export function buildFireplaceBody(ctx, input) {
     // Room firebox lining belongs to its interior slot. Its rear is buried in
     // the host/chase; only the separate exterior prism receives Outside.
     if ((roomChase || placement === 'breast') && nz < -.5 && Math.abs(ny) < 1e-4 && Math.abs(nx) < 1e-4) return false;
-    if (roomChase) return null;
+    if (roomChase || placement === 'breast') return null;
     if (Math.abs(ny) > 1e-4) return null;
     if (nz < -1e-4 || (isBumpOut && Math.abs(nx) > .5 && Math.abs(lx) >= halfW - 1e-4)) return outsideParts;
     return null;
@@ -464,13 +467,13 @@ export function buildFireplaceBody(ctx, input) {
   const bodyBox = (bucket, x0, x1, y0, y1, z0, z1, options = {}) =>
     addFpBox(bucket, x0, x1, y0, y1, z0, z1 === 0 ? front : z1, { ...options, router: bodyRouter });
   if (!hasFirebox) {
-    bodyBox(surroundParts, -halfW, halfW, zBot, surroundTop, -D, 0, { skipBottom: isBumpOut });
+    bodyBox(surroundParts, -halfW, halfW, zBot, surroundTop, bodyRear, 0, { skipBottom: isBumpOut });
   } else {
     const hasBaseBand = fbBot > zBot + 1e-4;
-    if (hasBaseBand) bodyBox(surroundParts, -halfW, halfW, zBot, fbBot, -D, 0, { skipBottom: isBumpOut });
+    if (hasBaseBand) bodyBox(surroundParts, -halfW, halfW, zBot, fbBot, bodyRear, 0, { skipBottom: isBumpOut });
     const skipAtFbBot = isBumpOut && !hasBaseBand;
-    bodyBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
-    bodyBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
+    bodyBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, bodyRear, 0, { skipBottom: skipAtFbBot });
+    bodyBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, bodyRear, 0, { skipBottom: skipAtFbBot });
     if (parsed.model) {
       bodyBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, -fbD, { skipBottom: skipAtFbBot });
     } else {
@@ -491,7 +494,20 @@ export function buildFireplaceBody(ctx, input) {
         [0, 0], [0, fbD], [fbW, fbD], [fbW, 0],
       );
     }
-    if (surroundTop > fbTop + 1e-4) bodyBox(surroundParts, -halfW, halfW, fbTop, surroundTop, -D, 0);
+    if (surroundTop > fbTop + 1e-4) bodyBox(surroundParts, -halfW, halfW, fbTop, surroundTop, bodyRear, 0);
+    if (roomChase && -fbD < bodyRear - 1e-5) {
+      // Only the opening lining enters the chase. Full-width surround stays
+      // inside the host wall, clear of exterior siding and its roof clip.
+      const lining = parsed.model ? surroundParts : fireboxParts;
+      addFpQuad(lining, [-fbW/2,fbBot,-fbD], [-fbW/2,fbTop,-fbD],
+        [-fbW/2,fbTop,bodyRear], [-fbW/2,fbBot,bodyRear], [0,0],[0,fbH],[fbD+bodyRear,fbH],[fbD+bodyRear,0]);
+      addFpQuad(lining, [fbW/2,fbBot,bodyRear], [fbW/2,fbTop,bodyRear],
+        [fbW/2,fbTop,-fbD], [fbW/2,fbBot,-fbD], [0,0],[0,fbH],[fbD+bodyRear,fbH],[fbD+bodyRear,0]);
+      addFpQuad(lining, [-fbW/2,fbTop,-fbD], [fbW/2,fbTop,-fbD],
+        [fbW/2,fbTop,bodyRear], [-fbW/2,fbTop,bodyRear], [0,0],[fbW,0],[fbW,fbD+bodyRear],[0,fbD+bodyRear]);
+      if (parsed.model) addFpQuad(lining, [-fbW/2,fbBot,-fbD], [-fbW/2,fbBot,bodyRear],
+        [fbW/2,fbBot,bodyRear], [fbW/2,fbBot,-fbD], [0,0],[0,fbD+bodyRear],[fbW,fbD+bodyRear],[fbW,0]);
+    }
   }
   if (isBumpOut) {
     // Close the cantilevered underside at framingBottom in Outside.
@@ -540,20 +556,48 @@ export function buildFireplaceBody(ctx, input) {
     addFpBox(mantelParts, -(halfW + ends.left), halfW + ends.right, mBot, mTop, 0, mD);
   }
   if (roomChase) {
-    // The exterior chase has its own footprint and wall-height cap. Roof
-    // edges partition the actual overhang coverage, independently of a flat
-    // room ceiling or a vaulted gable rising above the wall top. A single
-    // prism per cell closes the top all the way down to the foundation.
-    const chaseCells = partitionCells([[-halfW, -roomChase.depth], [halfW, -roomChase.depth],
-      [halfW, -roomChase.wallDepth], [-halfW, -roomChase.wallDepth]]).map(poly => ({poly,
-        plane: fitCellPlane(poly) || {a:0,b:0,c:roomChase.top}}));
-    for (const item of capCellsAtZ(chaseCells, roomChase.top)) {
-      // At an overhang boundary both cells share the roof-contact height.
-      // The uncovered cell closes continuously back to its wall-height outer
-      // edge instead of emitting a vertical cliff through the roof/fascia.
-      addFpPrism(outsideParts, item.poly, roomChase.bottom, item.poly.map(p=>
-        Math.min(evalPlane(item.plane,p), roofUnderAt(...p) ?? roomChase.top)),
-        (nx,ny,nz,lx,ly,lz)=>nz>.5 && Math.abs(lz+roomChase.wallDepth)<1e-4 ? false : outsideParts);
+    const footprint = [[-halfW, -roomChase.depth], [halfW, -roomChase.depth],
+      [halfW, -roomChase.wallDepth], [-halfW, -roomChase.wallDepth]];
+    let chaseCells = partitionCells(footprint).map(poly => ({poly, plane:fitCellPlane(poly)}));
+    const covered = chaseCells.filter(item=>item.plane);
+    if (covered.length && covered.length < chaseCells.length) {
+      // One flat cap over the entire partly covered footprint. Reusing the
+      // rectangle also removes roof-cell T-junctions from caps and sides.
+      for (const item of covered) {
+        const {poly,plane} = item;
+        for (const p of poly) chaseTopLimit = Math.min(chaseTopLimit,evalPlane(plane,p));
+        const centre = poly.reduce((a,p)=>[a[0]+p[0]/poly.length,a[1]+p[1]/poly.length],[0,0]);
+        for (let i=0;i<poly.length;i++) {
+          const a=poly[i],b=poly[(i+1)%poly.length],mid=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+          const dx=mid[0]-centre[0],dz=mid[1]-centre[1],len=Math.hypot(dx,dz);
+          const perimeter = (Math.abs(Math.abs(a[0])-halfW)<1e-4&&Math.abs(a[0]-b[0])<1e-4)
+            || (Math.abs(a[1]-b[1])<1e-4&&(Math.abs(a[1]+roomChase.depth)<1e-4||Math.abs(a[1]+roomChase.wallDepth)<1e-4));
+          if (perimeter || !len || roofUnderAt(mid[0]+dx/len*.001,mid[1]+dz/len*.001)!=null) continue;
+          const thickness=ROOF_THICKNESS*Math.sqrt(1+plane.a*plane.a+plane.b*plane.b);
+          for (const p of [a,b]) chaseTopLimit=Math.min(chaseTopLimit,evalPlane(plane,p)+thickness-FASCIA.depthFt);
+        }
+      }
+      // Actual exposed gutter runs, already resolved by the generator. Clip
+      // their eave lines to the chase before considering their bottom height.
+      for (const gutter of roomChase.gutters || []) {
+        const a=localPt(...gutter.a),b=localPt(...gutter.b),dx=b[0]-a[0],dz=b[1]-a[1];
+        let lo=0,hi=1;
+        for (const [p,q] of [[-dx,a[0]+halfW],[dx,halfW-a[0]],[-dz,a[1]+roomChase.depth],[dz,-roomChase.wallDepth-a[1]]]) {
+          if (Math.abs(p)<1e-10) {if(q<0){hi=-1;break;}}
+          else if(p<0)lo=Math.max(lo,q/p);else hi=Math.min(hi,q/p);
+        }
+        if(lo<=hi)for(const t of [lo,hi])chaseTopLimit=Math.min(chaseTopLimit,gutter.a[2]+t*(gutter.b[2]-gutter.a[2]));
+      }
+      chaseTopLimit -= .02;
+      chaseCells=[{poly:footprint,plane:{a:0,b:0,c:chaseTopLimit}}];
+    } else {
+      chaseCells=capCellsAtZ(chaseCells.map(item=>({...item,plane:item.plane||{a:0,b:0,c:roomChase.top}})),roomChase.top);
+    }
+    for (const item of chaseCells) {
+      addFpPrism(outsideParts, item.poly, roomChase.bottom, item.poly.map(p=>evalPlane(item.plane,p)),
+        (nx,ny,nz,lx,ly,lz)=>Math.abs(ny)>1e-4
+          || (Math.abs(nx)>.5&&Math.abs(Math.abs(lx)-halfW)<1e-4)
+          || (nz<-.5&&Math.abs(lz+roomChase.depth)<1e-4) ? outsideParts : false);
     }
   }
   const hearthEnds = fireplaceEnds(fbW / 2, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);
@@ -709,7 +753,7 @@ export function buildFireplaceBody(ctx, input) {
           if (roomChase && bucket === outsideParts) {
             // Battens stand proud of the cladding, so their outboard tips
             // need the roof cap at their own plan point as well.
-            for (let i = 0; i < p.count; i++) p.setY(i, Math.min(p.getY(i), roomChase.top,
+            for (let i = 0; i < p.count; i++) p.setY(i, Math.min(p.getY(i), chaseTopLimit,
               roofUnderAt(p.getX(i), p.getZ(i)) ?? roomChase.top));
             g.computeVertexNormals();
           }

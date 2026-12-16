@@ -23,18 +23,95 @@ async function build(p,opts={}) {const o=buildTwin(p,config.kit,'high',{editable
 const objects=o=>(o.pickObjects.get('b:fire:0')?.userData.partObjects||[]).map(p=>p.object).filter(x=>x.isMesh&&!x.layers.isEnabled(31));
 const vertices=rows=>rows.flatMap(o=>{const p=o.geometry.attributes.position;return Array.from({length:p.count},(_,i)=>[p.getX(i),-p.getZ(i),p.getY(i)]);});
 const part=(o,s)=>objects(o).filter(x=>x.userData.bakePart===`room-fireplace-${s}`);
+const triangles=rows=>rows.flatMap(o=>{
+ const p=o.geometry.index?o.geometry.toNonIndexed():o.geometry,v=vertices([{geometry:p}]),out=[];
+ for(let i=0;i<v.length;i+=3)out.push(v.slice(i,i+3));
+ if(p!==o.geometry)p.dispose();return out;
+});
+const smooth=b=>{b.fireplaces[0].materials={outside:{id:'painted_trim',color:'#abcdef'}};};
+const openingFace=t=>{
+ const [x,y,z]=t.reduce((a,p)=>a.map((v,i)=>v+p[i]/3),[0,0,0]);
+ const inside=x>=8.5-1e-4&&x<=11.5+1e-4&&y>=-.834&&y<=.516&&z>=3.125-1e-4&&z<=5.625+1e-4;
+ return inside&&(t.every(p=>Math.abs(p[0]-8.5)<1e-4)||t.every(p=>Math.abs(p[0]-11.5)<1e-4)||t.every(p=>Math.abs(p[2]-5.625)<1e-4));
+};
 // Review regressions run independently so a red geometry case cannot mask another.
 const regressions=[];
-async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){regressions.push(name+': '+e.stack);}}
-await regression('model lining is never outside siding',async()=>{
- const p=plan('flush',true);p.buildings[0].fireplaces[0].model='unavailable-insert';
- const o=await build(p),v=vertices(part(o,'outside'));
- assert.ok(!v.some(([x,y,z])=>x>8&&x<12&&y>-.84&&y<.51&&z>=3&&z<=6),'Outside enters firebox opening');
+async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){console.log('FAIL '+name+': '+e.message);regressions.push(name+': '+e.stack);}}
+await regression('all flush jamb and lintel triangles use firebox material',async()=>{
+ for(const thickness of [.5,.005,0]){
+  const p=plan('flush',true);p.buildings[0].walls[0].thickness=thickness;
+  const o=await build(p);
+  assert.equal(triangles(part(o,'surround')).filter(openingFace).length,0,'surround material on opening face');
+  const faces=triangles(part(o,'firebox')).filter(openingFace);assert.ok(faces.length>=6,'both jambs and whole lintel');
+  for(const [axis,value] of [[0,8.5],[0,11.5],[2,5.625]])assert.ok(faces.filter(t=>t.every(p=>Math.abs(p[axis]-value)<1e-4)).length>=2);
+ }
+});
+for(const [ridge,overhang] of [['y',1],['x',.5]])for(const model of [false,true])await regression(`opening raycasts exclude outside ${ridge}/${overhang}/${model}`,async()=>{
+ const p=plan('flush',true),b=p.buildings[0];Object.assign(b.roof.sections[0],{ridge,overhang});smooth(b);
+ if(model)b.fireplaces[0].model='unavailable-insert';
+ const o=await build(p),rows=part(o,'outside');o.root.updateMatrixWorld(true);
+ for(const row of rows)row.material.side=THREE.DoubleSide;
+ const point=p=>new THREE.Vector3(p[0]*FT,p[2]*FT,-p[1]*FT);
+ for(const [a,b] of [[[8.6,.1,4.5],[11.4,.1,4.5]],[[9,.4,4.5],[9,-.8,4.5]],[[9.3,.4,3.5],[10.7,-.8,5.2]],[[10.2,.4,5],[10.4,-.8,4]]]){
+  const start=point(a),delta=point(b).sub(start),ray=new THREE.Raycaster(start,delta.clone().normalize(),0,delta.length());
+  assert.equal(ray.intersectObjects(rows,false).length,0,`Outside blocks opening ${a} -> ${b}`);
+ }
+});
+await regression('flush surround stays in wall except inset recess lining',async()=>{
+ for(const model of [false,true]){
+  const p=plan('flush',true),b=p.buildings[0];smooth(b);if(model)b.fireplaces[0].model='unavailable-insert';
+  const o=await build(p),inside=triangles(part(o,'surround')),outside=triangles(part(o,'outside'));
+  for(const t of inside)for(const [x,y,z] of t)if(y<-1e-4)assert.ok(x>7+1e-4&&x<13-1e-4&&z>=3.125-1e-4&&z<=5.625+1e-4,`full-width surround behind wall: ${x},${y},${z}`);
+  // Compare vertical planes with overlapping positive-area rectangles, not just matching vertices.
+  const rect=(t,axis)=>[Math.min(...t.map(p=>p[axis])),Math.max(...t.map(p=>p[axis]))];
+  for(const a of inside)for(const b of outside)for(const axis of [0,1]){
+   if(!a.every(p=>Math.abs(p[axis]-a[0][axis])<1e-4)||!b.every(p=>Math.abs(p[axis]-a[0][axis])<1e-4))continue;
+   const axes=[0,1,2].filter(k=>k!==axis);
+   assert.ok(!axes.every(k=>{const u=rect(a,k),v=rect(b,k);return Math.min(u[1],v[1])-Math.max(u[0],v[0])>1e-4;}),'coplanar surround and Outside faces');
+  }
+ }
+});
+await regression('low steep eave does not expose surround through roof',async()=>{
+ const p=plan('flush',true),b=p.buildings[0];Object.assign(b.roof.sections[0],{ridge:'x',plate:8.4,pitch:12,overhang:3});smooth(b);
+ const v=vertices(part(await build(p),'surround'));assert.ok(v.length);
+ for(const [x,y,z] of v)assert.ok(z<=8.4+y-ROOF_THICKNESS*Math.sqrt(2)+1e-4,`surround pierces low roof: ${x},${y},${z}`);
+});
+for(const spec of [
+ {ridge:'x',plate:12,pitch:6,overhang:1}, {ridge:'x',plate:12,pitch:6,overhang:1.95},
+ {ridge:'y',plate:12,pitch:6,overhang:1,at:3.25}, {ridge:'y',plate:10,wallTop:12,pitch:12,overhang:1,at:3.5},
+])for(const gutter of [false,true])await regression(`partly covered chase is one flat closed cap ${JSON.stringify(spec)}/${gutter}`,async()=>{
+ const p=plan('flush',true),b=p.buildings[0];Object.assign(b.roof.sections[0],spec);smooth(b);
+ b.fireplaces[0].at=spec.at??10;if(gutter)b.roof.sections[0].gutters={y0:true,y1:true,x0:true,x1:true};
+ const o=await build(p),ts=triangles(part(o,'outside')),top=ts.filter(t=>Math.abs((t[1][0]-t[0][0])*(t[2][1]-t[0][1])-(t[1][1]-t[0][1])*(t[2][0]-t[0][0]))>1e-5&&t.some(p=>p[2]>3));
+ assert.ok(top.length);const h=top[0][0][2];for(const t of top)for(const v of t)near(v[2],h);
+ const slope=spec.pitch/12,under=(x,y)=>spec.plate+(spec.ridge==='x'?Math.min(y,16-y):Math.min(x,20-x))*slope-ROOF_THICKNESS*Math.sqrt(1+slope*slope);
+ const minCovered=spec.ridge==='x'?under(10,-spec.overhang):under((spec.at??10)-3,-spec.overhang);
+ assert.ok(h<=minCovered-.02+1e-4,'below whole covered roof');
+ const minRoofTop=minCovered+ROOF_THICKNESS*Math.sqrt(1+slope*slope);
+ assert.ok(h<=minRoofTop-.35-.02+1e-4,'below fascia bottom with clearance');
+ if(gutter&&spec.ridge==='x')assert.ok(h<=minRoofTop-5/12-.02+1e-4,'below gutter bottom with clearance');
+ // The exterior skin meets the buried host face at y=0. Every other edge
+ // must be shared twice, including cap/side seams (no T-junctions).
+ const edges=new Map(),key=p=>p.map(v=>Math.round(v*1e4)).join(',');
+ for(const t of ts)for(let i=0;i<3;i++){
+  const a=t[i],b=t[(i+1)%3],k=[key(a),key(b)].sort().join('|');
+  const e=edges.get(k)||{a,b,n:0};e.n++;edges.set(k,e);
+ }
+ for(const {a,b,n} of edges.values())assert.equal(n,Math.abs(a[1])<1e-4&&Math.abs(b[1])<1e-4?1:2,`open or nonmanifold edge ${key(a)} -> ${key(b)}`);
+});
+await regression('chase gutter clearance uses intersecting runs in the building frame',async()=>{
+ const heights=[];
+ for(const [gutters,rotation,base] of [[{},0,0],[{y1:true},0,0],[{y0:true},0,0],[{y0:true},37,7]]){
+  const p=plan('flush',true),b=p.buildings[0];Object.assign(b.roof.sections[0],{ridge:'x',gutters});smooth(b);
+  Object.assign(b,{rotation,base,position:[-17,24]});
+  heights.push(Math.max(...vertices(part(await build(p),'outside')).map(p=>p[2])));
+ }
+ near(heights[0],11.13);near(heights[1],heights[0]);near(heights[2],11.5-5/12-.02);near(heights[3],heights[2]);
 });
 for(const [ridge,overhang,vaulted] of [['x',1,false],['x',2,false],['y',1,true]])await regression(`independent chase ${ridge}/${overhang}/${vaulted}`,async()=>{
  const p=plan('flush',true,vaulted),b=p.buildings[0];Object.assign(b.roof.sections[0],{ridge,overhang});
  // Smooth finish isolates the prism from its intentionally proud battens.
- b.fireplaces[0].materials={outside:{color:'#abcdef'}};
+ smooth(b);
  const o=await build(p),v=vertices(part(o,'outside')),under=(x,y)=>12+(ridge==='x'?Math.min(y,16-y):Math.min(x,20-x))*.5-ROOF_THICKNESS*Math.sqrt(1.25);
  assert.ok(v.length);
  for(const [x,y,z] of v){
@@ -48,7 +125,7 @@ for(const [ridge,overhang,vaulted] of [['x',1,false],['x',2,false],['y',1,true]]
  for(const y of [-1.99,-1.51,-1.01,-.99,-.51,-.01]){
   const ray=new THREE.Raycaster(new THREE.Vector3(10*FT,20*FT,-y*FT),new THREE.Vector3(0,-1,0));
   const hit=ray.intersectObjects(part(o,'outside'),false)[0];assert.ok(hit,'missing chase top at '+y);
-  const top=Math.min(12,y>=-overhang?under(10,y):12+(under(10,-overhang)-12)*(y+2)/(2-overhang));near(hit.point.y/FT,top);
+  const top=overhang<2?Math.min(12,under(10,-overhang),under(7,-overhang)+ROOF_THICKNESS*Math.sqrt(1.25)-.35)-.02:Math.min(12,under(10,y));near(hit.point.y/FT,top);
   const sideRay=new THREE.Raycaster(new THREE.Vector3(5*FT,(top-.02)*FT,-y*FT),new THREE.Vector3(1,0,0));
   assert.ok(sideRay.intersectObjects(part(o,'outside'),false).length,'gap below chase top');
  }
@@ -72,6 +149,11 @@ await regression('legacy exterior T wall trims mantel',async()=>{
 });
 await regression('breast omits buried outside draw',async()=>{
  const o=await build(plan());assert.equal(part(o,'outside').length,0);
+ assert.equal((o.pieces.get('b:fire:0')||[]).filter(x=>x.isMesh&&!x.layers.isEnabled(31)).length,4);
+});
+await regression('vaulted hip breast omits outside draw',async()=>{
+ const p=plan('breast',false,true);Object.assign(p.buildings[0].roof.sections[0],{kind:'hip',ridge:'y'});p.buildings[0].fireplaces[0].at=3.25;
+ const o=await build(p);assert.equal(part(o,'outside').length,0);
  assert.equal((o.pieces.get('b:fire:0')||[]).filter(x=>x.isMesh&&!x.layers.isEnabled(31)).length,4);
 });
 await regression('thick flush chase has no battens in wall',async()=>{
@@ -106,7 +188,7 @@ for(const placement of ['breast','flush']) {
   assert.equal(part(o,'upper')[0].material.color.getHexString(),'123456');
  } else {
   const outside=vertices(part(o,'outside'));assert.ok(outside.length);assert.ok(Math.min(...outside.map(p=>p[2]))<3,'chase reaches foundation');
-  assert.ok(Math.min(...outside.map(p=>p[1]))<=-2,'2 ft chase plus siding battens');near(Math.max(...outside.map(p=>p[2])),12);
+  assert.ok(Math.min(...outside.map(p=>p[1]))<=-2,'2 ft chase plus siding battens');near(Math.max(...outside.map(p=>p[2])),11.98);
   // A ray from the opening front reaches its firebox, never host wall material.
   const ray=new THREE.Raycaster(new THREE.Vector3(10*FT,4.5*FT,-3*FT),new THREE.Vector3(0,0,1));
   o.root.updateMatrixWorld(true);
@@ -122,8 +204,15 @@ for(const placement of ['breast','flush']) {
  const fire=[];o.root.traverse(x=>{if(x.isMesh&&x.userData.effectFixture)fire.push(x);});
  const fireTriangles=fire.reduce((n,x)=>n+(x.geometry.index?.count??x.geometry.attributes.position.count)/3,0);
  console.log(`COST ${placement}: draws=${draws} slotParts=${rows.length} triangles=${triangles} fireDraws=${fire.length} fireTriangles=${fireTriangles} newPrograms=0`);
- assert.equal(draws,placement==='breast'?4:5);assert.equal(triangles,placement==='breast'?88:272);
+ assert.equal(draws,placement==='breast'?4:5);assert.equal(triangles,placement==='breast'?88:224);
  assert.equal(fire.length,2,'shared flame and ember draws');
+}
+{
+ const p=plan('flush',true);p.buildings[0].roof.sections[0].ridge='x';
+ const o=await build(p),rows=objects(o),draws=(o.pieces.get('b:fire:0')||[]).filter(x=>x.isMesh&&!x.layers.isEnabled(31)).length;
+ const count=rows.reduce((n,x)=>n+(x.geometry.index?.count??x.geometry.attributes.position.count)/3,0);
+ console.log(`COST flush partly under eave: draws=${draws} slotParts=${rows.length} triangles=${count} newPrograms=0`);
+ assert.equal(draws,5);assert.equal(count,224);
 }
 {
  const p=plan('breast',false,true),o=await build(p),v=vertices(part(o,'upper'));
