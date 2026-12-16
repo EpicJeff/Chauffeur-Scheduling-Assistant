@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1157 (2026-12-16).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1158 (2026-12-16).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1158 (2026-12-16, node + server tests on invented fixtures and Chrome looks on the invented demo house, NOT device-verified): elevation points and lines shape the ground over pads.**
+
+Design `docs/superpowers/specs/2026-12-16-elevation-marks-override-design.md`; plan `docs/superpowers/specs/2026-12-16-elevation-marks-override-plan.md`.
+
+- **Rule** (`static/twin/twin_ground.js` `groundAt`, `services/twin_terrain.py` `ground_at`, `static/twin/grass_lawn_texture.js`). Ground order is datum, then pads, then elevation marks. Each mark blends from the pads-and-ground surface to its own height, so marks override every pad they reach, walled pads and the pool pad included. Before this, marks were applied under pads and did nothing inside a pad.
+- **Structure follows the shaped ground.** Follow-wall tops and their fixture snaps (`twin_retaining_wall.js` `wallTopAt`, `twin_terrain.py` `wall_top`, `twin_fixtures.py` snaps, `editor/line_fixture_tool.js`) match the rendered wall body, keeping vertical steps where a sharp pad crosses. Pad-edge stairs (`pad_edge_geometry.js`) read the ground inside and outside the edge where a mark reaches them, and the stair top lift finds a touching patio or path wherever the edge peaks. The pool already followed the ground. Pad moves carry wall snaps into and out of a mark's reach. With no mark reaching a structure, its output is unchanged.
+- **Validation.** A mark that pushes the ground into a fixed building is refused with "That ground cuts through a fixed building..."; on read, only the offending marks are dropped, never a safe pad or an unrelated mark. Local mark edits near a fixed building go to the server.
+- **Demo.** The reference slope seed's lower fall line moved (y=52, blend 12) so it shapes only the lower lawn.
+- **Lighting.** Plans with marks get a new bake key (`+marks-over-pads-1`): re-bake once.
+- **Cost.** No new draws, materials, shaders or textures. groundAt median 246/303/391 ns at 0/10/60 marks (base 255 with no marks); terrain +56/+280 triangles at 10/60 marks on High; no-mark ground, lawn, yard key and terrain mesh hashes identical (22000/5572 triangles High/Low).
+- **Tests:** `test_twin_grade_marks.py` (order, override, validation, `--measure`), `test_twin_marked_snap_regressions.py`, `test_twin_stair_top_js.py`, `test_twin_retaining_wall_js.py`, `test_twin_line_fixture_tool_js.py`, `test_twin_reference_slope_seed.py`, `test_twin_terrain.py`, `test_twin_batch_fix1.py`, `test_twin_edit_parity_js.py`.
 
 **v2.499.1157 (2026-12-16, node tests on invented fixtures and Chrome looks on an invented demo house, NOT device-verified): better shutters, piece 1 of shutters, window packages and transoms.**
 

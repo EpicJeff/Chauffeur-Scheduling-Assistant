@@ -583,7 +583,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
           slot('Wall face', 'face', value.material[0].toUpperCase() + value.material.slice(1));
           if (value.cap) slot('Cap', 'cap', 'Concrete');
         } else {
-          const fall = padStairFall(piece, i);
+          const fall = padStairFall(piece, i, getPlan());
           if (fall - (value.riser_in ?? 7) > 1e-8) {
             const note = node('p', `Edge falls ${formatInches(fall)} in along its length; the stair stays level at the high corner.`);
             note.className = 'place-muted'; row.append(note);

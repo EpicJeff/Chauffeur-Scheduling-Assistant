@@ -1336,7 +1336,7 @@ def seed_reference_slope():
         hardscape = {'id': 'demo-ref-patio', 'kind': 'patio',
                      'polygon': copy.deepcopy(patio['polygon']), 'material': 'patio_concrete'}
         marks = [{'id': 'demo-ref-lower-fall', 'kind': 'line',
-                  'points': [[-23, 44], [70, 44]], 'heights': [-1, -.5], 'blends': [25, 25]},
+                  'points': [[-23, 52], [70, 52]], 'heights': [-1, -.5], 'blends': [12, 12]},
                  {'id': 'demo-ref-lower-fall-far', 'kind': 'line',
                   'points': [[-23, 72], [70, 72]], 'heights': [-2, -1.5], 'blends': [25, 25]}]
         # The lower lawn runs on past the wall so the low view stands on it.

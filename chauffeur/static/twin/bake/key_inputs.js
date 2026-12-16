@@ -43,7 +43,8 @@ const generatorStamp = plan => {
     + (fireplaces.some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
     + (lineCorners ? '+line-corners-1' : '')
-    + (shutters ? '+shutters-1' : '');
+    + (shutters ? '+shutters-1' : '')
+    + (plan?.site?.grade_marks?.length ? '+marks-over-pads-1' : '');
 };
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };
