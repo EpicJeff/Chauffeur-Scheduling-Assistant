@@ -1,6 +1,7 @@
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
-import { applyLocal } from './local_ops.js';
+import { applyLocal, stairProblem } from './local_ops.js';
+import { stairFlights, dragStairLanding } from '../stair_path.js';
 import { roomFloor, openingFloor } from '../twin_floors.js';
 import { siteRecord, siteShapeKinds, sitePoints, sitePieces } from '../objects.js';
 import { solarPoint, solarFrame, solarUV } from '../twin_solar.js';
@@ -178,6 +179,14 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     if (stair && stair.state !== 'ghost') for (const end of ['from', 'to'])
       add('stair_end', stair.id, [...stair[end], end === 'to' ? stair.rise_to
         : building.levels.find(l => l.id === stair.level)?.elevation || 0], stair.level, { end });
+    if (stair?.path?.length>=3 && stair.state!=='ghost') {
+      const start=building.levels.find(l=>l.id===stair.level)?.elevation||0;
+      const resolved=stairFlights(stair,start,false)||stairFlights(gesture?.piece||stair,start,false);
+      for(let index=1;index<stair.path.length-1;index++){
+        const landing=resolved?.landings.find(l=>l.legs[0]<index&&index<=l.legs[1]);
+        if(landing)add('stair_landing',stair.id,[...stair.path[index],landing.top],stair.level,{index});
+      }
+    }
     if (wall && wall.state !== 'ghost') {
       const z = building.levels.find(l => l.id === wall.level)?.elevation || 0;
       add('wall', wall.id, [...wall.from.map((v, i) => (v + wall.to[i]) / 2), z], wall.level);
@@ -534,10 +543,11 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         index, original: index >= 0 ? values[index] : undefined, rest, handleT, startT, perp, operation: null };
       return true;
     }
-    if (handle.kind === 'stair_end') {
+    if (handle.kind === 'stair_end' || handle.kind === 'stair_landing') {
       const piece = building.stairs.find(s => s.id === handle.id), normal = [0, 0, 1];
       const start = onPlane(event, building, handle.at, normal); if (!start) return false;
-      gesture = { handle, source, building, piece, normal, start, operation: null }; return true;
+      gesture = { handle, source, building, piece, normal, start, operation: null,
+        status: document.getElementById('editor-status')?.textContent || '' }; return true;
     }
     if (handle.kind.startsWith('site_') || handle.kind === 'path_width') {
       const start = onPlane(event, building, handle.at, [0, 0, 1]); if (!start) return false;
@@ -781,15 +791,33 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       const by = point.slice(0, 2).map((v, i) => v - g.start[i]), length = Math.hypot(...by);
       point = [...g.start.slice(0, 2).map((v, i) => v + exact * (length ? by[i] / length : i === 0 ? 1 : 0)), point[2]];
     }
-    if (handle.kind === 'stair_end') {
-      const to = piece[handle.end].map((v, i) => v + inch(point[i] - g.start[i]));
-      g.operation = sameValue(to, piece[handle.end]) ? null
-        : { op: 'update_stair', building: building.id, id: piece.id, [handle.end]: to };
+    if (handle.kind === 'stair_end' || handle.kind === 'stair_landing') {
       preview = structuredClone(g.source);
       const next = preview.buildings.find(b => b.id === building.id).stairs.find(s => s.id === piece.id);
-      next[handle.end] = to;
-      const points = [next.from, next.to].map((p, i) => project(building, [...p, i ? next.rise_to
-        : building.levels.find(l => l.id === next.level)?.elevation || 0])).filter(Boolean);
+      if(handle.kind==='stair_landing'){
+        const a=piece.path[handle.index-1],b=piece.path[handle.index],size=Math.hypot(b[0]-a[0],b[1]-a[1]);
+        const axis=b.map((v,i)=>(v-a[i])/size),along=inch(axis.reduce((n,v,i)=>n+v*(point[i]-g.start[i]),0));
+        next.path=dragStairLanding(piece.path,handle.index,axis.map(v=>v*along));
+        next.from=next.path[0];next.to=next.path.at(-1);
+        g.operation=sameValue(next.path,piece.path)?null:{op:'update_stair',building:building.id,id:piece.id,path:next.path};
+        g.problem=stairProblem(building,next,building);
+        const status=document.getElementById('editor-status');if(status)status.textContent=g.problem||g.status;
+      }else{
+        const delta=point.slice(0,2).map((v,i)=>inch(v-g.start[i]));
+        if(piece.path?.length>=3){
+          next.path=piece.path.map(p=>p.map((v,i)=>v+delta[i]));next.from=next.path[0];next.to=next.path.at(-1);
+          g.operation=delta.every(v=>v===0)?null:{op:'update_stair',building:building.id,id:piece.id,from:next.from,to:next.to};
+        }else{
+          next[handle.end]=piece[handle.end].map((v,i)=>v+delta[i]);
+          g.operation=sameValue(next[handle.end],piece[handle.end])?null:{op:'update_stair',building:building.id,id:piece.id,[handle.end]:next[handle.end]};
+        }
+      }
+      const start=building.levels.find(l=>l.id===next.level)?.elevation||0;
+      const resolved=stairFlights(next,start,false)||stairFlights(piece,start,false);
+      const points = (next.path||[next.from,next.to]).map((p,i,all)=>{
+        const z=i===0?start:i===all.length-1?next.rise_to:resolved?.landings.find(l=>l.legs[0]<i&&i<=l.legs[1])?.top??start;
+        return project(building,[...p,z]);
+      }).filter(Boolean);
       document.getElementById('editor-drag-outline')?.setAttribute('points', points.map(p => p.join(',')).join(' '));
       onPreview?.(preview, getSelection()); refresh(); lastFrameMs = Math.max(.001, performance.now() - started); return;
     }
@@ -1012,9 +1040,11 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       finally { refresh(); }
       return;
     }
-    if (g.handle.kind === 'stair_end') {
+    if (g.handle.kind === 'stair_end' || g.handle.kind === 'stair_landing') {
       document.getElementById('editor-drag-outline')?.setAttribute('points', '');
-      const saving = !cancel && canEdit() && g.operation;
+      const status=document.getElementById('editor-status');if(status)status.textContent=g.status;
+      if(!cancel&&canEdit()&&g.problem)window.showGlobalAlert?.(g.problem);
+      const saving = !cancel && canEdit() && g.operation && !g.problem;
       if (saving) preview = released;
       try { if (saving) await onCommit(g.operation); }
       finally { if (preview === released) preview = null; onPreview?.(plan(), getSelection()); refresh(); }
@@ -1089,7 +1119,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
           ...(handle.kind === 'porch_insert' ? { edge: handle.edge, wall: handle.wall, along: handle.along } : {}),
           ...((handle.kind.startsWith('porch_stair_') || handle.kind.startsWith('porch_door_') || handle.kind.startsWith('porch_fireplace_')) ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
           ...(handle.offset ? { offset: [...handle.offset] } : {}),
-          ...(handle.kind === 'path_width' ? { index: handle.index } : {}),
+          ...(['path_width','stair_landing'].includes(handle.kind) ? { index: handle.index } : {}),
           ...(handle.kind === 'downspout' ? { building: handle.building, edge: handle.edge, spout: handle.spout,
             ...(Number.isInteger(handle.authoredIndex) ? { authoredIndex: handle.authoredIndex } : {}) } : {}) }));
     },

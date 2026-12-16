@@ -1,5 +1,7 @@
 import { headClearance, railingStretches } from '../twin_stairs.js';
 import { HEADROOM_FT } from '../twin_ceilings.js';
+import { stairShape, stairTurn, stairShapePath } from '../stair_path.js';
+import { stairProblem } from './local_ops.js';
 
 export function stairClearanceField(building, stair) {
   const value = stair.from && stair.to ? headClearance(building, stair) : Infinity;
@@ -11,11 +13,20 @@ export function stairClearanceField(building, stair) {
 }
 
 // Same plain label/select fields as porch_foundation_shelf; shared by Add and selection.
-export function stairShelf(host, stair, building, { canEdit, change, report }) {
+export function stairShelf(host, stair, building, { canEdit, change, report, draft = false }) {
   const section = document.createElement('section'); host.append(section);
   const from = building.levels.find(l => l.id === stair.level);
   const targets = building.levels.filter(l => l.elevation > from.elevation).sort((a, b) => a.elevation - b.elevation);
   const target = stair.to_level || targets.find(l => l.elevation === stair.rise_to)?.id || '';
+  let current=stair;
+  const shapeInputs={};
+  const refreshShape=()=>{
+    const shape=stairShape(current),input=shapeInputs.shape;
+    if (!input) return;
+    input.querySelector('option[value="custom"]')?.remove();
+    if (shape==='custom') { const option=document.createElement('option');option.value='custom';option.textContent='Custom';input.append(option); }
+    input.value=shape;shapeInputs.turn.value=stairTurn(current);shapeInputs.turn.parentElement.hidden=!['L','U'].includes(shape);
+  };
   let railing = stair.railing ? {look: 'wood_spindles', left: 'auto', right: 'auto', guard: true, ...stair.railing}
     : {look: 'posts', left: ['left', 'both'].includes(stair.rail) ? 'open' : 'none',
       right: ['right', 'both'].includes(stair.rail) ? 'open' : 'none', guard: false};
@@ -25,6 +36,8 @@ export function stairShelf(host, stair, building, { canEdit, change, report }) {
     ['wall', 'Wall handrail'], ['open', 'Balustrade'], ['none', 'None']];
   for (const [field, title, choices, value] of [
     ['width', 'Width (ft)', null, stair.width ?? 3],
+    ['shape', 'Shape', [['straight','Straight'],['L','L'],['U','U']], stairShape(stair)],
+    ['turn', 'Turn', [['left','Left'],['right','Right']], stairTurn(stair)],
     ['to_level', 'To level', [...(!target ? [['', `Height ${stair.rise_to} ft`]] : []), ...targets.map(l => [l.id, l.name || l.id])], target],
     ['style', 'Style', ['closed', 'solid', 'open'], stair.style || 'solid'],
     ['opening', 'Opening above', [['headroom', 'Head clearance'], ['full', 'Full length']], stair.opening || 'full'],
@@ -41,6 +54,30 @@ export function stairShelf(host, stair, building, { canEdit, change, report }) {
       const option = document.createElement('option'); option.value = value; option.textContent = text; input.append(option);
     } else { input.type = 'number'; input.min = '2'; input.max = '8'; input.step = 'any'; }
     input.value = String(value); input.setAttribute('aria-label', title); input.disabled = !canEdit(); label.append(input); section.append(label);
+    if (['shape','turn'].includes(field)) {
+      shapeInputs[field]=input;input.disabled=draft||!canEdit();
+      if (draft) input.title='Click turns while drawing to make an L or U.';
+      else if (field==='turn') input.title='Left is your left hand walking up the stairs.';
+      input.addEventListener('change',()=>{
+        if (draft||!canEdit()) { refreshShape();return; }
+        const shape=shapeInputs.shape.value,turn=shapeInputs.turn.value;
+        const path=stairShapePath(current,shape,turn,from.elevation);
+        if (!path) { refreshShape();return; }
+        const extra=shape==='straight'?{from:path[0],to:path.at(-1)}:{};
+        const next={...current,from:path[0],to:path.at(-1),path:shape==='straight'?null:path};
+        const problem=stairProblem(building,next,building);
+        if (problem) { refreshShape();report(new Error(problem));return; }
+        const previous=current;current=next;
+        Promise.resolve().then(()=>{
+          if (!canEdit()) { if(current===next)current=previous;refreshShape();return; }
+          return change('path',next.path,extra);
+        }).catch(error=>{
+          if (current===next)current=previous;refreshShape();report(error);
+        });
+        refreshShape();
+      });
+      continue;
+    }
     if (field === 'left' || field === 'right') input.setAttribute('title', 'Left is your left hand walking up the stairs.');
     input.addEventListener('change', () => {
       if (!canEdit()) return;
@@ -64,9 +101,11 @@ export function stairShelf(host, stair, building, { canEdit, change, report }) {
       }).catch(report);
     });
   }
+  refreshShape();
   if (stair.from && stair.to) {
     const field = stairClearanceField(building, stair), label = document.createElement('label'), output = document.createElement('output');
     label.textContent = 'Head clearance'; output.setAttribute('aria-label', 'Head clearance'); output.textContent = field.format(field.value);
     output.classList.toggle('editor-warning', field.warning); label.append(output); section.append(label);
   }
+  return { refreshShape };
 }

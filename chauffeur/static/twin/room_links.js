@@ -1,5 +1,6 @@
 // Plan-only navigation geometry. All public coordinates are in lot feet;
 // path heights are floor elevations relative to the building base (yard: null).
+import { stairFlights } from './stair_path.js';
 export const LINK_TUNING = Object.freeze({
   insetFeet: 2, probeFeet: 1, snapFeet: 3, poleStepFeet: .25,
 });
@@ -87,8 +88,11 @@ function context(building) {
   const eyes = new Map(), rooms = sortedRooms(building.rooms), voidRooms = new Set();
   for (const stair of building.stairs || []) {
     if (!active(stair) || !stair.from || !stair.to) continue;
-    const midpoint = [(stair.from[0] + stair.to[0]) / 2, (stair.from[1] + stair.to[1]) / 2];
-    const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
+    const start = building.levels?.find(l => l.id === stair.level)?.elevation ?? 0;
+    const last = stair.path?.length >= 3 ? stairFlights(stair, start)?.flights.at(-1) : null;
+    const from = last?.from || stair.from, to = last?.to || stair.to;
+    const midpoint = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+    const dx = to[0] - from[0], dy = to[1] - from[1], length = Math.hypot(dx, dy);
     // The room past the head is where the stair lands, even when no opening is carved from it.
     const landing = length ? rooms.find(r => r.level === stair.to_level &&
       contains(r.polygon, offset(stair.to, [dx / length, dy / length], LINK_TUNING.probeFeet))) : null;
@@ -201,19 +205,25 @@ export function roomLinks(plan, buildingId, roomId) {
   for (const stair of building.stairs || []) {
     if (!active(stair) || (room.level !== stair.level && room.level !== stair.to_level)) continue;
     if (!stair.from || !stair.to) continue;
-    const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
+    const resolved = stair.path?.length >= 3 ? stairFlights(stair, ctx.elevations.get(stair.level) ?? 0) : null;
+    const first = resolved?.flights[0], last = resolved?.flights.at(-1);
+    const from = first?.from || stair.from, to = first?.to || stair.to;
+    const dx = to[0] - from[0], dy = to[1] - from[1], length = Math.hypot(dx, dy);
     if (!length) continue; // A zero-length stair cannot supply a unit direction.
     const u = [dx / length, dy / length];
+    const v = last ? last.to.map((x,i) => (x-last.from[i])/last.length) : u;
     // Land beyond the opening; retain endpoint containment/snap as a fallback.
     const low = roomAt(ctx, offset(stair.from, u, -LINK_TUNING.probeFeet), stair.level, false) ||
       roomAt(ctx, stair.from, stair.level);
-    const high = roomAt(ctx, offset(stair.to, u, LINK_TUNING.probeFeet), stair.to_level, false) ||
+    const high = roomAt(ctx, offset(stair.to, v, LINK_TUNING.probeFeet), stair.to_level, false) ||
       roomAt(ctx, stair.to, stair.to_level);
     if (!low || !high) continue;
-    const path = [point(ctx, ctx.eye(low), low.level), point(ctx, stair.from, low.level),
+    const landings = resolved ? stair.path.slice(1,-1).map((p,i) => [...transform(building,p),
+      resolved.landings.find(l => l.legs[0] < i+1 && l.legs[1] >= i+1).top]) : [];
+    const path = [point(ctx, ctx.eye(low), low.level), point(ctx, stair.from, low.level), ...landings,
       point(ctx, stair.to, high.level), point(ctx, ctx.eye(high), high.level)];
     if (room === low && !ctx.voidRooms.has(high)) links.push(link(ctx, high, 'stair-up', stair.from, u, path));
-    if (room === high && !ctx.voidRooms.has(low)) links.push(link(ctx, low, 'stair-down', stair.to, negate(u), path.slice().reverse()));
+    if (room === high && !ctx.voidRooms.has(low)) links.push(link(ctx, low, 'stair-down', stair.to, negate(v), path.slice().reverse()));
   }
   return sortLinks(links);
 }

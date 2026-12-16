@@ -545,6 +545,32 @@ def railings_demo_model(before=False):
     return assemble(plan)[0]
 
 
+def landings_demo_model(before=False):
+    """Invented two-storey box, 30 by 20 ft, front wall left off as a section. After: an L
+    stair and a U stair with a 3 ft well, closed, head clearance, wood spindles and guards.
+    Before: the one straight 16 ft flight the same rise needed until now."""
+    model = stacked_stairs_demo_model()
+    from services.twin_model_bridge import assemble, flatten
+    plan = flatten(model)
+    building = plan['buildings'][0]
+    outline = [[0, 0], [30, 0], [30, 20], [0, 20]]
+    building['levels'] = [dict(l, outline=outline) for l in building['levels'][:2]]
+    building['rooms'] = [dict(r, polygon=outline) for r in building['rooms'] if r['level'] != 'L3']
+    building['walls'] = [dict(id=f'{lid}-landwall-{i}', level=lid, **{'from': point, 'to': outline[(i + 1) % 4]},
+                              height=10, thickness=.5, exterior=True, state='settled')
+                         for lid in ('L1', 'L2') for i, point in enumerate(outline) if i]
+    look = dict(width=3, level='L1', to_level='L2', rise_to=10, risers=16, rail='both', state='settled',
+                style='closed', opening='headroom',
+                railing={'look': 'wood_spindles', 'left': 'auto', 'right': 'auto', 'guard': True})
+    paths = ([('demo-straight', [[2, 3], [18, 3]])] if before else
+             [('demo-l', [[2, 3], [11, 3], [11, 13]]), ('demo-u', [[15, 3], [26, 3], [26, 9], [15, 9]])])
+    building['stairs'] = [dict(look, id=sid, **{'from': path[0], 'to': path[-1]},
+                               **({'path': path} if len(path) > 2 else {})) for sid, path in paths]
+    building['roof']['sections'] = [dict(id='landings-roof', kind='gable', level='L2', rect=[0, 0, 30, 20],
+                                         plate=19, pitch=6, ridge='x', overhang=1)]
+    return assemble(plan)[0]
+
+
 def first_person_demo_model():
     """Invented two-storey house for viewer navigation: Living and Storage joined by a
     passage, the front door to the yard, and a stair up to a Loft over the whole floor."""
@@ -596,6 +622,12 @@ def seed_stair_railings(before=False):
     _require_demo_storage('demo stair railings seed')
     from services import twin_store
     twin_store.update_model(lambda _: railings_demo_model(before), 'edit', note='demo stair railings')
+
+
+def seed_stair_landings(before=False):
+    _require_demo_storage('demo stair landings seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: landings_demo_model(before), 'edit', note='demo L and U stairs')
 
 
 def seed_water_drive(fake):

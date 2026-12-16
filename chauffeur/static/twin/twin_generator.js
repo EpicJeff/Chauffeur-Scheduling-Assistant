@@ -4534,7 +4534,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         && !['ghost', 'proposal'].includes(s.state) && polygonsOverlap(stairOpening(s), opening));
       // The upper flight owns its volume and underside. Keep slab cut edges,
       // but never run this flight's soffit or shaft closures through that one.
-      if (stair.ceiling === 'sloped' && underUpper && !stacked) {
+      if (stair.ceiling === 'sloped' && underUpper && !stacked && !(stair.path?.length >= 3)) {
         const roof = roofUndersideFor(upper, true, true);
         if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
         const { soffit, sides, foot } = stairwellSoffit(stair, lower.elevation + lower.ceiling,

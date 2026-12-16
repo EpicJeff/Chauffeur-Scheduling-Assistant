@@ -1711,6 +1711,28 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
             with self.assertRaises(RuntimeError):
                 demo_seed.seed_stacked_stairs()
 
+    def test_stair_landings_seed_and_isolated_capture(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_model_bridge import flatten
+        from services.twin_stairs import stair_path_problem
+        for before, ids in ((False, ['demo-l', 'demo-u']), (True, ['demo-straight'])):
+            stairs = flatten(demo_seed.landings_demo_model(before))['buildings'][0]['stairs']
+            self.assertEqual([s['id'] for s in stairs], ids)
+            for stair in stairs:
+                self.assertEqual((stair['style'], stair['opening'], stair['railing']['look']), ('closed', 'headroom', 'wood_spindles'))
+                if before: self.assertNotIn('path', stair)
+                else: self.assertIsNone(stair_path_problem(stair, 0))
+        for shot in ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before'):
+            self.assertIn(shot, demo.OPT_IN_SHOTS)
+            self.assertIn(shot, demo.SURFACE_LABELS)
+            with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+                demo.capture(out, ['twin-overview', shot])
+                self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], [shot]])
+        with patch.object(demo_seed, '_require_demo_storage', side_effect=RuntimeError('not demo')):
+            with self.assertRaises(RuntimeError):
+                demo_seed.seed_stair_landings()
+
     def test_stair_railings_seed_and_isolated_capture(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
