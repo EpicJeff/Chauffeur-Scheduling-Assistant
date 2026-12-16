@@ -145,13 +145,18 @@ export function shedEndWindowFixture(footprint=false) {
   return b;
 }
 
+// Count every lower-shell triangle past the higher gable wall, including
+// crossing triangles and both eave bands. Standalone sheds retain a high edge.
 export function shedHighEdgeLeaks(out,b) {
-  const ss=out.roofSurfaces.get(b.id).sections,lower=ss.find(s=>s.id==='lower');
+  const ss=out.roofSurfaces.get(b.id).sections,lower=ss.find(s=>s.id==='lower'),main=ss.find(s=>s.id==='main');
   const r=roofBoundsForProbe({...lower,roof_frame:null}),axis=lower.low_side[0]==='x'?0:1;
-  const high=r[axis+(lower.low_side[1]==='0'?2:0)],across=1-axis;
+  const sign=lower.low_side[1]==='0'?1:-1,high=r[axis+(sign>0?2:0)];
+  const wall=main?.rect[axis+(sign<0?2:0)];
   const rows=triangles(out,b).filter(r=>r.pieceId==='lower').map(r=>({...r,tri:r.tri.map(p=>roofPoint(lower,p,true))}));
-  return {fascia:rows.filter(r=>['trim','fascia'].includes(r.material)&&r.tri.every(p=>Math.abs(p[axis]-high)<.02)&&r.tri.some(p=>p[across]<lower.rect[across]-.01)).length,
-    slab:rows.filter(r=>r.material==='roof'&&r.tri.some(p=>Math.abs(p[axis]-high)<1e-4&&p[across]<lower.rect[across]-.01)).length};
+  const past=r=>r.tri.some(p=>main ? sign*(p[axis]-wall)>1e-4 : Math.abs(p[axis]-high)<.02);
+  return {fascia:rows.filter(r=>['trim','fascia'].includes(r.material)&&past(r)).length,
+    slab:rows.filter(r=>r.material==='roof'&&past(r)).length,
+    siding:rows.filter(r=>r.material==='siding'&&past(r)).length};
 }
 
 export function rakeNegativeFixtures() {

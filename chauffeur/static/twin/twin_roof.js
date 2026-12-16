@@ -292,13 +292,19 @@ export function tuckedSections(sections, levels, authored = sections) {
       const dormerClip = isDormerOf(section, other);
       if (!dormerClip && (!memberships[i] || sameRoof(section, other) || memberships[i] !== memberships[j])) return;
       const outline = dormerClip ? null : rectangle(authored[j].rect).map(p => roofPoint(authored[j], p));
+      // A junction shed's discarded high edge cannot cover the higher roof
+      // or become a tuck cutter, even where its extrapolated top is higher.
+      const highCuts = other.kind === 'shed'
+        ? shedRakeHighCuts(other, section, gableRakeClipFaces(section, sections), false) : [];
       for (const face of getFaces(section)) for (const upper of getFaces(other)) {
         const delta = difference(upper.plane, face.plane);
         // Equal surfaces retain the existing coplanar ownership rule.
         delta[2] -= EPS;
         let polygon = clip(face.polygon, delta);
         for (const line of [...insideEdges(upper.polygon), ...(outline ? insideEdges(outline) : [])]) polygon = clip(polygon, line);
-        if (polygon.length) cuts.push({polygon, bounds: polygonBounds(polygon),
+        let retained = polygon.length ? [polygon] : [];
+        for (const cut of highCuts) retained = retained.flatMap(piece => subtract(piece, cut));
+        for (const polygon of retained) cuts.push({polygon, bounds: polygonBounds(polygon),
           cover: dormerClip ? null : roofSource(other)});
       }
     });
@@ -657,11 +663,29 @@ export function gableRakeClipFaces(section, others, facesFor = sectionFaces, int
 
 /** The same contact, extended only through the cut's slab depth. */
 export function gableRakeInteriorFaces(section, contacts) {
-  return contacts.map(face=>({...face,polygon:face.polygon.map(p=>{
-    const q=roofPoint(section,p,true),wall=section.rect[face.axis+(face.sign>0?2:0)];
-    if (Math.abs(q[face.axis]-wall)<1e-6) q[face.axis]-=face.sign*(ROOF_THICKNESS+FASCIA.proudFt);
-    return roofPoint(section,q);
-  })}));
+  return contacts.flatMap(face => {
+    const across = 1 - face.axis, lo = section.rect[across], hi = section.rect[across + 2];
+    const wall = section.rect[face.axis + (face.sign > 0 ? 2 : 0)];
+    const polygon = face.polygon.map(p => roofPoint(section, p, true));
+    const lower = [0, 0, -lo], upper = [0, 0, hi];
+    lower[across] = 1; upper[across] = -1;
+    // Only the bearing span needs the slab-depth continuation. Split at its
+    // ends so the exterior eave soffit and closing edge still reach the wall.
+    // An aligned shed now stops at this wall on its entire width. There is
+    // no lower skin inside it to follow; retain the higher underside there.
+    const stoppedShed = shedRakeHighCuts(face.section, section, [face], false).length > 0;
+    const shifted = (poly, interior) => poly.map(p => {
+      const q = [...p];
+      // The clipper admits 1e-5 ft outside a face. Put the exterior cut just
+      // beyond that tolerance so a vertical band ON the wall is not erased.
+      if (Math.abs(q[face.axis] - wall) < 1e-6)
+        q[face.axis] += face.sign * (interior && !stoppedShed ? -(ROOF_THICKNESS + FASCIA.proudFt) : 1e-4);
+      return q;
+    });
+    const inside = shifted(clip(clip(polygon, lower), upper), true);
+    return [shifted(clip(polygon, opposite(lower)), false), inside, shifted(clip(polygon, opposite(upper)), false)]
+      .filter(p => p.length).map(polygon => ({...face, polygon: polygon.map(p => roofPoint(section, p))}));
+  });
 }
 
 function rakeContacts(section, others, facesFor) {
@@ -940,14 +964,24 @@ export function shedRakeHighCuts(section, higher, contacts, eavesOnly = true) {
 
 function solidPieces(face, section, pieces, faces, { interior, thickness, sameRoof, wallApproaches, rakeApproaches }, removed) {
   const rect = polygonBounds(face.polygon);
-  for (const other of faces) {
+  // Use only the surviving cutter footprint. A removed shed high overhang
+  // must never notch the higher roof, its soffit, or its wall height query.
+  const cutters = faces.flatMap(other => {
+    if (other.owner.kind !== 'shed') return [other];
+    const cuts = shedRakeHighCuts(other.owner, section, rakeApproaches(section, other.owner), false);
+    if (!cuts.length) return [other];
+    let polygons = [other.polygon];
+    for (const cut of cuts) polygons = polygons.flatMap(piece => subtract(piece, cut));
+    return polygons.map(polygon => ({...other, polygon, bounds: polygonBounds(polygon)}));
+  });
+  for (const other of cutters) {
     const cutterSection = other.owner;
     const dormerClip = isDormerOf(section, cutterSection);
     if (section === cutterSection || isDormerOf(cutterSection, section)
         || (!dormerClip && sameRoof(section, cutterSection))
         || (!isSupported(section) && isSupported(cutterSection))) continue;
     if (!boundsOverlap(rect, other.bounds)) continue;
-    for (const cut of shedRakeHighCuts(section,cutterSection,rakeApproaches(cutterSection,section)))
+    for (const cut of shedRakeHighCuts(section,cutterSection,rakeApproaches(cutterSection,section),false))
       pieces=pieces.flatMap(piece=>subtract(piece,cut,removed));
     if (!pieces.length) break;
     const delta = difference(other.plane, face.plane);

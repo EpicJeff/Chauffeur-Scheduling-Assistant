@@ -396,7 +396,7 @@ await test('rotated shed end walls preserve windows and footprint offsets',async
   const lower=out.roofSurfaces.get(b.id).sections.find(s=>s.id==='lower');
   const rows=P.triangles(out,b).filter(r=>r.pieceId==='lower'&&r.material==='siding').map(r=>({...r,tri:r.tri.map(p=>roofPoint(lower,p,true))}));
   for(const [end,x] of [[0,34],[20,35.5]]){
-   assert.equal(P.sidingCovers(rows,1,end,x,11.0),false,'shed fill leaves window clear');
+   assert.equal(P.sidingCovers(rows,1,end+(footprint ? (end ? .25 : -.25) : 0),x,11.0),false,'shed fill leaves window clear');
    if(footprint)assert.ok(rows.some(r=>r.tri.every(p=>Math.abs(p[1]-(end+(end? .25:-.25)))<1e-4)),'fill follows footprint outer face');
   }
  }
@@ -430,26 +430,109 @@ await test('rotated gable ownership retains partial upper-cap splits',async()=>{
 await test('junction sheds have no dangling high fascia or eave slab',async()=>{
  for(const angle of [0,.31]){
   const b=P.endJunctionFixtures()[0];if(angle)P.rotateRoofFixture(b);
-  const out=await build(b),leaks=P.shedHighEdgeLeaks(out,b);assert.deepEqual(leaks,{fascia:0,slab:0});
+  const out=await build(b),leaks=P.shedHighEdgeLeaks(out,b);assert.deepEqual(leaks,{fascia:0,slab:0,siding:0});
   const solo=structuredClone(b);solo.roof.sections.shift();
   const alone=await build(solo);assert.ok(P.shedHighEdgeLeaks(alone,solo).fascia>0,'ordinary shed keeps high-edge fascia');
+  assert.ok(P.shedHighEdgeLeaks(alone,solo).slab>0,'ordinary shed keeps high-edge slab');
  }
 });
+finish();
+"""
+
+FIX6_DRIVER = PRELUDE + r"""
+registerHooks({load(url,ctx,next){
+ const key=url.endsWith('/twin_generator.js')?'generator':url.endsWith('/twin_roof.js')?'roof':null;
+ if(key&&input.starting)return {format:'module',source:input.starting[key],shortCircuit:true};
+ return next(url,ctx);
+}});
+const G=await import(file('static/twin/twin_generator.js'));
+const R=await import(file('static/twin/twin_roof.js'));
+const P=await import(file('tests/twin_through_roof_probe.mjs'));
+const {roofPoint}=await import(file('static/twin/roof_supports.js'));
+const build=async b=>{const out=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await out.ready;return out;};
+function roofHit(rows,x,y,z){
+ return rows.some(({tri:[a,b,c]})=>{
+  const det=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
+  if(Math.abs(det)<1e-10)return false;
+  const u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/det;
+  const v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/det;
+  return u>=-1e-6&&v>=-1e-6&&u+v<=1+1e-6&&Math.abs(u*a[2]+v*b[2]+(1-u-v)*c[2]-z)<.002;
+ });
+}
+// Non-shed contacts still need an inward continuation within bearing walls.
+// Its two eave bands must retain the wall plane in either roof frame.
+for(const lowerKind of ['gable','hip'])for(const angle of [0,.31])await test(lowerKind+' cutter interior shift is bounded by bearing span angle='+angle,()=>{
+ const b=P.endJunctionFixtures().find(b=>b.roof.sections[1].kind===lowerKind);
+ if(angle)P.rotateRoofFixture(b);
+ const main=b.roof.sections[0],contacts=R.gableRakeClipFaces(main,b.roof.sections);
+ const interior=R.gableRakeInteriorFaces(main,contacts);
+ assert.ok(interior.length&&contacts.length,'real non-shed junction is exercised');
+ let outside=0,inside=0;
+ for(const face of interior)for(const p of face.polygon){
+  const q=roofPoint(main,p,true);
+  if(q[0]>31.01)continue;
+  if(q[1]<-1e-4||q[1]>20+1e-4){outside++;assert.ok(q[0]>=31-1e-6,'exterior soffit cut stays at the wall');}
+  if(q[0]<31-.1){inside++;assert.ok(q[1]>=-1e-6&&q[1]<=20+1e-6,'inward cut belongs to bearing span');}
+ }
+ assert.ok(outside&&inside,'both exterior retention and interior shift are exercised');
+});
+// Hip sections can have a gable junction end while keeping their opposite hip.
+for(const kind of ['gable','hip'])for(const angle of [0,.31]){
+ const b=P.endJunctionFixtures()[0],main=b.roof.sections[0];main.kind=kind;
+ if(kind==='hip')main.ends={x1:'gable'};
+ if(angle)P.rotateRoofFixture(b,{angle,origin:[3,-2]});
+ const out=await build(b),rows=P.triangles(out,b).map(r=>({...r,tri:r.tri.map(p=>roofPoint(main,p,true))}));
+ const label=kind+' angle='+angle;
+ await test(label+' shed shell stops at higher wall across full width',()=>{
+  assert.deepEqual(P.shedHighEdgeLeaks(out,b),{fascia:0,slab:0,siding:0});
+ });
+ await test(label+' main top and soffit have continuous coverage',()=>{
+  const top=rows.filter(r=>r.pieceId==='main'&&r.material==='roof');
+  const soffit=rows.filter(r=>r.pieceId==='main'&&['soffit','porch_ceiling'].includes(r.material));
+  let topMisses=0,soffitMisses=0;
+  for(let x=28.51;x<31;x+=.073)for(let y=-1.4;y<3.5;y+=.083){
+   const z=R.sectionHeight({...main,roof_frame:null},x,y);
+   if(!roofHit(top,x,y,z))topMisses++;
+   if(!roofHit(soffit,x,y,z-.25))soffitMisses++;
+  }
+  assert.deepEqual({topMisses,soffitMisses},{topMisses:0,soffitMisses:0});
+ });
+ await test(label+' front wall stays under main roof',()=>{
+  const wall=rows.filter(r=>r.pieceId==='w0'&&r.material==='siding');
+  assert.ok(wall.length,'wall test is not vacuous');
+  for(let x=28.51;x<31;x+=.071){
+   assert.ok(P.sidingCovers(wall,1,0,x,9.8),'front wall reaches its own roof');
+   assert.equal(P.sidingCovers(wall,1,0,x,10.3),false,'front wall cannot rise to porch fascia');
+  }
+  for(const r of wall)for(const p of r.tri)if(p[0]>=28.5-1e-4&&p[0]<=31+1e-4)
+   assert.ok(p[2]<=10.001,'front wall vertex remains at main plate');
+ });
+ await test(label+' exterior eave soffit and stitching reach wall plane',()=>{
+  const soffit=rows.filter(r=>r.pieceId==='main'&&['soffit','porch_ceiling'].includes(r.material));
+  const stitching=rows.filter(r=>r.pieceId==='main'&&r.material==='roof');
+  for(const y of [-1.4,-1.01,-.5,-.01,20.01,20.5,21.01,21.4]){
+   const z=R.sectionHeight({...main,roof_frame:null},30.999,y);
+   assert.ok(roofHit(soffit,30.999,y,z-.25),'soffit reaches bearing wall at y='+y);
+   assert.ok(P.sidingCovers(stitching,0,31,y,z-.125),'wall-plane cut edge is stitched at y='+y);
+  }
+ });
+}
 finish();
 """
 
 if __name__ == '__main__':
     import sys
     import subprocess
-    if '--fix5-baseline' in sys.argv:
-        baseline = sys.argv[sys.argv.index('--fix5-baseline') + 1]
+    if any(arg in sys.argv for arg in ['--fix5-baseline', '--fix6-baseline']):
+        flag = '--fix6-baseline' if '--fix6-baseline' in sys.argv else '--fix5-baseline'
+        baseline = sys.argv[sys.argv.index(flag) + 1]
         starting = {key: subprocess.check_output(['git', 'show', f'{baseline}:chauffeur/static/twin/{name}.js'], cwd=ROOT, text=True, encoding='utf-8')
                     for key, name in [('generator', 'twin_generator'), ('roof', 'twin_roof')]}
-        code, output = run_node(FIX5_DRIVER, {'root': ROOT.as_posix(), 'starting': starting}, timeout=180)
+        code, output = run_node(FIX6_DRIVER if flag == '--fix6-baseline' else FIX5_DRIVER, {'root': ROOT.as_posix(), 'starting': starting}, timeout=180)
         print(output)
         raise SystemExit(code)
     codes = []
-    for driver in (DRIVER, FIX4_DRIVER, FIX5_DRIVER):
+    for driver in (DRIVER, FIX4_DRIVER, FIX5_DRIVER, FIX6_DRIVER):
         code, output = run_node(driver, {'root': ROOT.as_posix()}, timeout=180)
         print(output)
         codes.append(code)
