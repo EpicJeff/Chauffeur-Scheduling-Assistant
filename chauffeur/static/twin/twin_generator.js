@@ -26,7 +26,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
-import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, createSectionClipper, clipTrianglesAboveSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -3162,7 +3162,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           released = released.flatMap(([a,c]) => [[a, Math.min(c,rLo)], [Math.max(a,rHi),c]].filter(([a,c]) => c > a + 1e-8));
         }
         for (const w of b.walls) {
-          const spans = ownsGable(w, section, end);
+          let spans;
+          if (section.roof_frame) {
+            const from=roofPoint(section,w.from,true),to=roofPoint(section,w.to,true);
+            if (!w.exterior || w.kind==='separator' || w.state==='ghost' || w.level!==(roofLevel(section)||first).id
+                || Math.abs(from[axis]-to[axis])>1e-5 || Math.abs(from[axis]-end)>w.thickness/2+.01) continue;
+            const lo=Math.max(section.rect[other],Math.min(from[other],to[other]));
+            const hi=Math.min(section.rect[other+2],Math.max(from[other],to[other]));
+            spans=[[section.rect[other],lo],[hi,section.rect[other+2]]].filter(([a,c])=>c>a);
+          } else spans = ownsGable(w, section, end);
           if (spans === null) continue;
           released = released.flatMap(([a, c]) => spans.map(([low, high]) => [Math.max(a, low), Math.min(c, high)])
             .filter(([low, high]) => high > low + 1e-8));
@@ -3170,10 +3178,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const junctions=(rakeClipFaces.get(section)||[]).filter(f=>f.axis===axis&&f.sign===(end===section.rect[axis]?-1:1));
         if (!released.length && !junctions.length) continue;
         carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
+        const localCarry=section.roof_frame ? Array.from({length:carry.length/3},(_,i)=>
+          roofPoint(section,carry.slice(i*3,i*3+3),true)).flat() : carry;
         const rawEndPositions = [];
-        for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) {
+        for (let i = 0; i < localCarry.length; i += 9) if (Math.abs(localCarry[i + axis] - end) < 1e-4) {
           for (const [low, high] of released) {
-            let polygon = [0, 3, 6].map(j => carry.slice(i + j, i + j + 3));
+            let polygon = [0, 3, 6].map(j => localCarry.slice(i + j, i + j + 3));
             for (const [bound, sign] of [[low, 1], [high, -1]]) {
               const clipped = []; let previous = polygon.at(-1);
               for (const p of polygon) {
@@ -3183,7 +3193,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               }
               polygon = clipped;
             }
-            for (let j = 1; j + 1 < polygon.length; j++) rawEndPositions.push(...polygon[0], ...polygon[j], ...polygon[j + 1]);
+            const world=polygon.map(p=>roofPoint(section,p));
+            for (let j = 1; j + 1 < world.length; j++) rawEndPositions.push(...world[0], ...world[j], ...world[j + 1]);
           }
         }
         // A wall normally tucks into the slab by .08 ft. At the sloped cut
@@ -3191,14 +3202,25 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // Restore only the original gable area above the actual wall panels;
         // the lower end fill owns the area removed from this gable below it.
         const recovered=new Map();
-        if (junctions.length) for (const {w,l,dx,dy,panels} of supportingWalls) {
-          if (w.level!==(roofLevel(section)||first).id || ownsGable(w,section,end)===null) continue;
-          if (Math.abs(w.from[axis]-w.to[axis])>1e-5 || Math.abs(w.from[axis]-end)>w.thickness/2+.01) continue;
-          const direction=other===0?dx:dy;
+        // Do recovery in the roof frame; wall panels and contact polygons are
+        // in building coordinates, while the gable end is roof-local.
+        let recoveryCarry=carry;
+        if (section.roof_frame&&junctions.length) {
+          const local=gableEnds([{...section,roof_frame:null}],0,(roofLevel(section)||first).elevation+.5);
+          const world=Array.from({length:local.length/3},(_,i)=>roofPoint(section,local.slice(i*3,i*3+3))).flat();
+          const clipped=clipTrianglesAboveRoofTops(world,sections.filter(s=>s!==section&&!isSupported(s)));
+          recoveryCarry=Array.from({length:clipped.length/3},(_,i)=>roofPoint(section,clipped.slice(i*3,i*3+3),true)).flat();
+        }
+        if (junctions.length) for (const {w,l,panels} of supportingWalls) {
+          if (w.level!==(roofLevel(section)||first).id) continue;
+          if (!section.roof_frame && ownsGable(w,section,end)===null) continue;
+          const from=roofPoint(section,w.from,true),to=roofPoint(section,w.to,true);
+          if (Math.abs(from[axis]-to[axis])>1e-5 || Math.abs(from[axis]-end)>w.thickness/2+.01) continue;
+          const direction=(to[other]-from[other])/Math.hypot(to[0]-from[0],to[1]-from[1]);
           for (const face of junctions) {
-            const span=face.polygon.map(p=>p[other]),low=Math.min(...span),high=Math.max(...span);
+            const span=face.polygon.map(p=>roofPoint(section,p,true)[other]),low=Math.min(...span),high=Math.max(...span);
             for (const [a,c,ta,tc] of panels) {
-              const u=w.from[other]+direction*a,v=w.from[other]+direction*c;
+              const u=from[other]+direction*a,v=from[other]+direction*c;
               const lo=Math.max(low,Math.min(u,v)),hi=Math.min(high,Math.max(u,v));
               if (hi<=lo+1e-6) continue;
               // Wall and roof buffers round in different local frames. Keep
@@ -3206,18 +3228,20 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               const wall=[[u,l.elevation],[v,l.elevation],[v,l.elevation+tc+1e-5],[u,l.elevation+ta+1e-5]];
               if (direction<0) wall.reverse();
               const rect=(lo,hi)=>[[lo,-1e6],[hi,-1e6],[hi,1e6],[lo,1e6]];
-              const cutters=[rect(-1e6,lo),rect(hi,1e6),wall,...released.map(([lo,hi])=>rect(lo,hi))];
-              const offset=w.footprint?(end===section.rect[axis]?-1:1)*w.thickness/2:0;
+              const cutters=[rect(-1e6,lo),rect(hi,1e6),wall,...(section.roof_frame?[]:released.map(([lo,hi])=>rect(lo,hi)))];
+              const sign=end===section.rect[axis]?-1:1;
+              const offset=(from[axis]-end)+(w.footprint?sign*w.thickness/2:0);
               const plane=end+offset;
               if(!recovered.has(plane))recovered.set(plane,[]);
               const covered=recovered.get(plane);
-              for (let i=0;i<carry.length;i+=9) {
-                const tri=[0,3,6].map(j=>carry.slice(i+j,i+j+3));
+              for (let i=0;i<recoveryCarry.length;i+=9) {
+                const tri=[0,3,6].map(j=>recoveryCarry.slice(i+j,i+j+3));
                 if (tri.some(p=>Math.abs(p[axis]-end)>1e-4)) continue;
                 for (const poly of roofTrianglePieces(tri.map(p=>[p[other],p[2]]),[...cutters,...covered])) {
                   const points=poly.map(([u,v])=>tri[0].map((x,k)=>x+u*(tri[1][k]-x)+v*(tri[2][k]-x)+(k===axis?offset:0)));
                   covered.push(points.map(p=>[p[other],p[2]]));
-                  for(let j=1;j+1<points.length;j++)rawEndPositions.push(...points[0],...points[j],...points[j+1]);
+                  const world=points.map(p=>roofPoint(section,p));
+                  for(let j=1;j+1<world.length;j++)rawEndPositions.push(...world[0],...world[j],...world[j+1]);
                 }
               }
             }

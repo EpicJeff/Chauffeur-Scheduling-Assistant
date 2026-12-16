@@ -1335,6 +1335,14 @@ function triangulate(polygon, pointAt, output, labels, section) {
 // Roof meshes keep the original plate-only ends unless a floor is supplied.
 export function gableEnds(sections, index, floor = null) {
   const section = sections[index];
+  // A common roof frame preserves every relative plane and clipping domain.
+  // Build the end in that frame, then return ordinary building coordinates.
+  const frame=section.roof_frame;
+  if (frame && sections.every(s=>s.roof_frame?.angle===frame.angle
+      && s.roof_frame.origin.every((v,k)=>v===frame.origin[k]))) {
+    const local=gableEnds(sections.map(s=>({...s,roof_frame:null})),index,floor);
+    return Array.from({length:local.length/3},(_,i)=>roofPoint(section,local.slice(i*3,i*3+3))).flat();
+  }
   const [x0, y0, x1, y1] = section.rect;
   const alongX = section.ridge !== 'y';
   const start = alongX ? y0 : x0;
@@ -1403,9 +1411,16 @@ export function gableEnds(sections, index, floor = null) {
       for (const plane of planes(other)) {
         cutters.push([alongX ? plane[1] : plane[0], -1, valueAt(plane, ...xy(0))]);
       }
-      pieces = pieces.flatMap(piece => {
+      const rakeContact=gableRakeClipFaces(section,sections).some(face=>face.section===other
+        && face.axis===(alongX?0:1) && face.sign===(i?1:-1));
+      // Where the higher skin removes the approaching roof, its gable still
+      // owns the wall below that skin. A shed end fill stops at surviving skin
+      // and cannot close this part of the higher attic for it.
+      const domains=rakeContact ? planes(section).map(own=>planes(other).map(plane=>[
+        (alongX?plane[1]-own[1]:plane[0]-own[0]),0,valueAt(plane,...xy(0))-valueAt(own,...xy(0))])) : [[]];
+      for (const domain of domains) pieces = pieces.flatMap(piece => {
         let cutter = piece;
-        for (const line of cutters) cutter = clip(cutter, line);
+        for (const line of [...cutters,...domain]) cutter = clip(cutter, line);
         return subtract(piece, cutter);
       });
     }
@@ -1434,7 +1449,9 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
     return stepFaces(indices.map(i => sections[i]), {
       section: only === null ? null : indices.indexOf(only), exclude: indices.map(i => exclude[i] || []),
       wallCover: (i, ...args) => wallCover(indices[i], ...args),
-      skirtRuns: (i, ...args) => skirtRuns(indices[i], ...args) });
+      skirtRuns: (i, ...args) => skirtRuns(indices[i], ...args),
+      visible: visible && { ...visible, section: Array.from(visible.section, i => indices.indexOf(i)) },
+      rakeContacts, endOffset: (i, ...args) => endOffset(indices[i], ...args) });
   }
   const rects = sections.map(bounds), allPlanes = sections.map(planes), positions = [];
   sections.forEach((section, index) => {
@@ -1475,8 +1492,8 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
           }
           if (hits.length>=2) {
             const roofBounds=bounds({...section,roof_frame:null});
-            const lo=high===0?Math.max(limit,Math.min(roofBounds[along],...hits)):Math.max(section.rect[along],Math.min(...hits));
-            const hi=high===1?Math.min(limit,Math.max(roofBounds[along+2],...hits)):Math.min(section.rect[along+2],Math.max(...hits));
+            const lo=high===0?Math.max(limit,roofBounds[along],Math.min(...hits)):Math.max(section.rect[along],Math.min(...hits));
+            const hi=high===1?Math.min(limit,roofBounds[along+2],Math.max(...hits)):Math.min(section.rect[along+2],Math.max(...hits));
             const a=closed&&high===1?Math.max(lo,section.rect[along+2]):lo;
             const b=closed&&high===0?Math.min(hi,section.rect[along]):hi;
             if (b>a+EPS) runs.push([a,b]);

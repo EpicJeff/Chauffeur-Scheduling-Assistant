@@ -474,8 +474,11 @@ export function junctionVisibility(out,b,mainId,lowerId,{resolution=90,debug=fal
       if(u>main.rect[across]+.01&&u<main.rect[across+2]-.01
           &&z<top-.008&&z>Math.max(main.plate,lower.plate)+.01) {
         const exterior=b.walls.filter(w=>w.exterior&&w.level===main.level);
-        const offset=Math.max(0,...exterior.filter(w=>Math.abs(w.from[axis]-wall)<.01
-          &&Math.abs(w.to[axis]-wall)<.01).map(w=>w.footprint?w.thickness/2:0));
+        const offset=Math.max(0,...exterior.flatMap(w=>{
+          const from=roofPoint(main,w.from,true),to=roofPoint(main,w.to,true);
+          if(Math.abs(from[axis]-to[axis])>.01||Math.abs(from[axis]-wall)>(w.footprint?w.thickness/2:0)+.01)return [];
+          return [sign*(from[axis]-wall)+(w.footprint?w.thickness/2:0)];
+        }));
         if(!hit||sign*(hit.p[axis]-wall)<offset-.015){counts.gaps++;counts.gapKinds.below++;
           if(debug&&(counts.details||=[]).length<5)counts.details.push({target,hit:hit&&{p:hit.p,kind:hit.row.kind,id:hit.row.pieceId,material:hit.row.material},offset});
         }

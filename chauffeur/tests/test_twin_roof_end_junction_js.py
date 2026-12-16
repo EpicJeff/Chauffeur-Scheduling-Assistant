@@ -293,7 +293,74 @@ assert.deepEqual(failures,[]);
 
 """
 
+FIX4_DRIVER = PRELUDE + r"""
+const G=await import(file('static/twin/twin_generator.js'));
+const R=await import(file('static/twin/twin_roof.js'));
+const P=await import(file('tests/twin_through_roof_probe.mjs'));
+const {roofPoint}=await import(file('static/twin/roof_supports.js'));
+const build=async b=>{const out=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await out.ready;return out;};
+await test('surviving shed skin bounds both high-edge end fills',()=>{
+ for(const mirror of [false,true]){
+  const b=P.visibilityJunctionFixture();
+  if(mirror)for(const s of b.roof.sections){s.rect=[64-s.rect[2],s.rect[1],64-s.rect[0],s.rect[3]];if(s.low_side)s.low_side='x0';}
+  const ss=R.joinedSections(b.roof.sections),lower=ss[1];
+  const xs=mirror?[24,32]:[32,40],ys=[lower.rect[1],lower.rect[3]];
+  const point=(x,y)=>[x,y,R.sectionHeight(lower,x,y)];
+  const visible={section:[1,1],positions:new Float32Array([
+   ...point(xs[0],ys[0]),...point(xs[1],ys[0]),...point(xs[1],ys[1]),
+   ...point(xs[0],ys[0]),...point(xs[1],ys[1]),...point(xs[0],ys[1])])};
+  const ends=R.stepFaces(ss,{section:1,visible});assert.ok(ends.length,'surviving skin has an end fill');
+  for(let i=0;i<ends.length;i+=3)assert.ok(mirror?ends[i]<=32+1e-5:ends[i]>=32-1e-5,'no fill beyond surviving high edge');
+ }
+});
+await test('mixed supported sections preserve skin, contacts and end offset',()=>{
+ const b=P.visibilityJunctionFixture(),ss=R.joinedSections(b.roof.sections);
+ const visible=R.roofSolids(ss,{retainLower:true}),rakeContacts=new Map(ss.map(s=>[s,R.gableRakeClipFaces(s,ss)]));
+ const options={section:1,visible,rakeContacts,endOffset:(i,axis,sign)=>{assert.equal(i,1,'original callback index');return sign*.25;}};
+ const expected=R.stepFaces(ss,options);assert.ok(expected.length,'mixed test exercises end fills');
+ const extra={...ss[1],support:{kind:'brace',count:0}};
+ const mixed=[extra,...ss],shifted={...visible,section:Array.from(visible.section,i=>i+1)};
+ const offset=(i,axis,sign)=>{assert.equal(i,2,'mixed callback index');return sign*.25;};
+ assert.deepEqual(R.stepFaces(mixed,{...options,section:2,visible:shifted,endOffset:offset}),expected,'filtering supported sections preserves exact end-fill vertices');
+ // An explicit empty contact map must stay authoritative through recursion.
+ const none=new Map(ss.map(s=>[s,[]]));
+ assert.deepEqual(R.stepFaces(mixed,{section:2,visible:shifted,rakeContacts:none}),R.stepFaces(ss,{section:1,visible,rakeContacts:none}));
+});
+function outerWalls(b){
+ b.levels[0].outline=P.rect(.25,.25,27.75,17.75);
+ for(const w of b.walls){
+  const a=w.from,c=w.to,len=Math.hypot(c[0]-a[0],c[1]-a[1]),inward=[-(c[1]-a[1])/len,(c[0]-a[0])/len];
+  w.thickness=.5;w.from=a.map((v,k)=>v+inward[k]*.25);w.to=c.map((v,k)=>v+inward[k]*.25);
+  w.footprint=[a.map((v,k)=>v+inward[k]*.5),c.map((v,k)=>v+inward[k]*.5),c,a];
+ }
+}
+await test('onOuterFace clearance strips sit flush on the actual wall face',async()=>{
+ const b=P.overhangJunctionFixture();outerWalls(b);
+ const out=await build(b),rows=P.triangles(out,b).filter(r=>r.pieceId==='main'&&r.material==='siding');
+ const strips=rows.filter(r=>r.tri.every(p=>Math.abs(p[1]-r.tri[0][1])<1e-5));
+ assert.ok(strips.length>0,'recovered clearance strip is emitted');
+ for(const r of strips)assert.ok(r.tri.every(p=>Math.min(Math.abs(p[1]),Math.abs(p[1]-18))<1e-5),'no strip floats outside the wall face');
+ for(const v of P.junctionVisibility(out,b,'main','lower'))assert.equal(v.gaps,0,'flush strip closes junction');
+});
+await test('rotated overhang junction closes the wall clearance band',async()=>{
+ for(const footprint of [false,true]){
+  const b=P.overhangJunctionFixture();if(footprint)outerWalls(b);
+  const frame={angle:.31,origin:[3,-2]},turn=p=>roofPoint({roof_frame:frame},p);
+  for(const s of b.roof.sections)s.roof_frame=frame;
+  b.levels[0].outline=b.levels[0].outline.map(turn);
+  for(const w of b.walls){w.from=turn(w.from);w.to=turn(w.to);if(w.footprint)w.footprint=w.footprint.map(turn);}
+  const out=await build(b),views=P.junctionVisibility(out,b,'main','lower');
+  console.log(JSON.stringify({fixture:'rotated-overhang-junction',footprint,views}));
+  for(const v of views){assert.equal(v.buried,0,'rotated rake stays above lower skin');assert.equal(v.gaps,0,'rotated wall clearance has zero gaps');}
+ }
+});
+finish();
+"""
+
 if __name__ == '__main__':
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=180)
-    print(output)
-    raise SystemExit(code)
+    codes = []
+    for driver in (DRIVER, FIX4_DRIVER):
+        code, output = run_node(driver, {'root': ROOT.as_posix()}, timeout=180)
+        print(output)
+        codes.append(code)
+    raise SystemExit(next((code for code in codes if code), 0))
