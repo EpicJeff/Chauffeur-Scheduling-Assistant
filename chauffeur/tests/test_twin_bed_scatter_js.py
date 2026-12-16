@@ -16,8 +16,8 @@ registerHooks({load(url,ctx,next){return url.endsWith('.js')?{...next(url,{...ct
 const {scatterBed}=await import(file('static/twin/bed_scatter.js'));
 const table=(await import(file('static/twin/plant_mix_fields.js'))).default;
 assert.deepEqual(table,input.table,'browser and server table parity');
-const results=[];
-async function test(name,fn){try{await fn();console.log('PASS '+name);}catch(e){results.push(name);console.log('FAIL '+name+' '+e.stack);}}
+const results=[];let checks=0;
+async function test(name,fn){checks++;try{await fn();console.log('PASS '+name);}catch(e){results.push(name);console.log('FAIL '+name+' '+e.stack);}}
 const rect=(w=24,h=16)=>[[0,0],[w,0],[w,h],[0,h]];
 const bed=(polygon=rect())=>({id:'bed-test',polygon,plants:{seed:17}});
 const row=(id='r-1234abcd',extra={})=>({id,plant:{preset:'Bush 1'},...extra});
@@ -101,15 +101,60 @@ await test('zero weight, empty, concave and either winding',()=>{
   assert.ok(plants.every(p=>inside(p.at,poly)&&edge(p.at,poly)>=.5-1e-9));packed(plants,m);
  }
 });
-await test('4000 attempt limit reports truncation',()=>{
+await test('plant and grid limits report truncation before fill thinning',()=>{
  const huge=bed(rect(100000,100000)),m=mix([row('r-1234abcd',{width_ft:[.2,.2],depth_ft:[.2,.2],clump:[12,12]})]);
- const a=scatterBed(huge,m);assert.equal(a.truncated,true);assert.ok(a.plants.length>0&&a.plants.length<=4000);
+ const a=scatterBed(huge,m);assert.equal(a.truncated,true);assert.equal(a.plants.length,2000);
+ const thin=scatterBed(huge,{...m,fill:.1});assert.equal(thin.truncated,true);assert.ok(thin.plants.length<2000);
+ const blocked=scatterBed(bed(rect(200,200)),m,{blockers:[rect(200,200)]});
+ assert.deepEqual(blocked,{plants:[],truncated:true},'grid budget alone also truncates');
+ const below=scatterBed(bed(rect(199,125)),m,{blockers:[rect(199,125)]});
+ assert.deepEqual(below,{plants:[],truncated:false},'an exhausted grid below the cap is complete');
 });
 await test('tiny plants can fill a small bed',()=>{
  const b=bed(rect(3,3)),m=mix([row('r-1234abcd',{width_ft:[.2,.2],depth_ft:[.2,.2],clump:[1,1]})],{inset_ft:.1});
  const a=scatterBed(b,m);assert.ok(a.plants.length>50,'proposal spacing must permit the smallest footprints');packed(a.plants,m);
 });
-console.log(`${9-results.length}/9 passed`);process.exit(results.length?1:0);
+await test('normal beds complete densely and quickly',()=>{
+ const m=mix([row('r-aaaaaaaa',{place:'centre',width_ft:[2,3],depth_ft:[2,3]}),
+              row('r-bbbbbbbb',{place:'edge',width_ft:[.8,1.2],depth_ft:[.8,1.2]})]);
+ const rotate=p=>p.map(([x,y])=>[(x-y)/Math.SQRT2,(x+y)/Math.SQRT2]);
+ for(const [label,polygon,minimum] of [['12x4',rect(12,4),12],['15x10',rect(15,10),40],
+      ['24x16',rect(24,16),85],['30x4 rotated 45deg',rotate(rect(30,4)),30],['60x40',rect(60,40),300]]){
+  const b=bed(polygon),start=performance.now(),a=scatterBed(b,m),ms=performance.now()-start;
+  console.log(`SCATTER ${label}: ${a.plants.length} plants, truncated=${a.truncated}, ${ms.toFixed(3)} ms`);
+  assert.equal(a.truncated,false,label);assert.ok(a.plants.length>=minimum,`${label}: sensible count`);packed(a.plants,m);
+  if(label==='15x10')assert.ok(ms<150,`15x10 scatter ${ms} ms`);
+ }
+ // With no inset, all 400 sq ft are available to the coverage benchmark.
+ const b=bed(rect(20,20)),shrubs=mix([row('r-1234abcd',{width_ft:[2,2],depth_ft:[2,2],clump:[1,1]})],{inset_ft:0});
+ const a=scatterBed(b,shrubs),coverage=a.plants.length*Math.PI/400;
+ console.log(`SCATTER 20x20 shrubs: ${a.plants.length} plants, coverage=${(coverage*100).toFixed(2)}%, truncated=${a.truncated}`);
+ assert.equal(a.truncated,false);assert.ok(coverage>=.55,`footprint coverage ${coverage}`);packed(a.plants,shrubs);
+ // Compare area scaling with a uniform mix. Edge-only small plants scale with
+ // perimeter, so their share naturally falls as a bed grows in both axes.
+ const small=scatterBed(bed(rect(15,10)),shrubs),large=scatterBed(bed(rect(60,40)),shrubs);
+ console.log(`SCATTER uniform shrubs density: 15x10=${small.plants.length}, 60x40=${large.plants.length}, ratio=${(large.plants.length/small.plants.length).toFixed(3)}`);
+ assert.equal(small.truncated,false);assert.equal(large.truncated,false);
+ assert.ok(large.plants.length>=.8*small.plants.length*16,'large-bed density scales with area');
+});
+await test('beds narrower than twice the inset return immediately',()=>{
+ for(const polygon of [rect(2,100000),rect(100000,2)]){
+  const start=performance.now(),a=scatterBed(bed(polygon),mix(undefined,{inset_ft:1.5}));
+  assert.deepEqual(a,{plants:[],truncated:false});assert.ok(performance.now()-start<50);
+ }
+});
+await test('a seed rejected by a hole cannot spawn an orphaned ring',()=>{
+ // The capped grid covers a 633 by 632 cell window in this huge bed.
+ // Enclose every candidate in a hole, leaving room outside it for rings.
+ // Thus any plant just outside the hole could only come from a rejected seed.
+ const b=bed(rect(1000,1000)),centre=[633*.25/2,632*.25/2],r=Math.hypot(...centre);
+ b.plants.holes=[[...centre,r]];
+ const m=mix([row('r-1234abcd',{width_ft:[1,1],depth_ft:[1,1],clump:[4,8],clump_spread:.5})]);
+ const a=scatterBed(b,m);
+ assert.equal(a.truncated,true);assert.ok(!a.plants.some(p=>dist(p.at,centre)<r+2),'no orphan within hole radius plus the 2 ft ring');
+ assert.deepEqual(a.plants,[]);
+});
+console.log(`${checks-results.length}/${checks} passed`);process.exit(results.length?1:0);
 """
 
 

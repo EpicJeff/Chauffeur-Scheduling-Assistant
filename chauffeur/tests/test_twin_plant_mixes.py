@@ -193,6 +193,7 @@ class Mixes(unittest.TestCase):
                     self.assertIn(response.status_code, (401, 403), response.text)
                 self.assertEqual(auth.resolve(method, path.replace(mid, '{mix_id}')), auth.PARENTS)
             self.assertEqual(auth.resolve('GET', VIEW), auth.WALL_OR_SERVICE)
+            self.assertIn(('GET', VIEW), auth.RUNNER_ROUTES)
             for method, path, body, status in (
                 ('POST', API, {'name': ''}, 400), ('PATCH', f'{API}/{mid}', {'unknown': 1}, 400),
                 ('PATCH', f'{API}/mix-000000000000', {}, 404),
@@ -262,6 +263,25 @@ class Mixes(unittest.TestCase):
         self.assertNotEqual(lighting_fingerprint(model), second)
         self.assertEqual(lighting_fingerprint(model), lighting_fingerprint(deepcopy(model)))
         self.assertEqual(model, before)
+
+    def test_lighting_mix_species_revisions(self):
+        species = twin_plants.create({'name': 'Test oak', 'kind': 'tree', 'season': 'deciduous',
+                                      'base': 'Oak Medium'}, 'parent-test')
+        record = mixes.create({'name': 'Species mix', 'rows': [{'plant': {'species': species['id']}}]},
+                              'parent-test')
+        model = {'site': {'beds': [{'plants': {'mix': record['id']}}]}}
+        first = lighting_fingerprint(model)
+        twin_plants.update(species['id'], {'name': 'Renamed'}, 'parent-test')
+        self.assertEqual(lighting_fingerprint(model), first)
+        twin_plants.update(species['id'], {'season': 'evergreen'}, 'parent-test')
+        second = lighting_fingerprint(model)
+        self.assertNotEqual(second, first)
+        self.assertEqual(mixes.get(record['id'])['revision'], record['revision'])
+        (twin_plants.root() / f"{species['id']}.json").unlink()
+        self.assertNotEqual(lighting_fingerprint(model), second)
+        for plain in ({'site': {'beds': None}}, {'site': {'beds': []}}):
+            legacy = hashlib.sha256(b'twin-lighting-1\0' + marshal.dumps(_canonical(plain, 'model'), 2)).hexdigest()[:32]
+            self.assertEqual(lighting_fingerprint(plain), legacy)
 
 
 if __name__ == '__main__':

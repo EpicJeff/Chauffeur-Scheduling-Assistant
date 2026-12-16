@@ -79,17 +79,27 @@ def lighting_fingerprint(model) -> str:
                 revisions[plant_id] = None
     # Preserve existing fingerprints for houses without household species.
     content = [canonical, revisions] if referenced else canonical
-    mix_ids = sorted({plants['mix'] for bed in (model.get('site') or {}).get('beds', [])
+    mix_ids = sorted({plants['mix'] for bed in ((model.get('site') or {}).get('beds') or [])
                       if isinstance(bed, dict) and isinstance((plants := bed.get('plants')), dict)
                       and isinstance(plants.get('mix'), str)})
     if mix_ids:
-        from services import twin_plant_mixes
+        from services import twin_plant_mixes, twin_plants
         mix_revisions = {}
+        mix_species = set()
         for mix_id in mix_ids:
             try:
-                mix_revisions[mix_id] = twin_plant_mixes.get(mix_id)['revision']
+                record = twin_plant_mixes.get(mix_id)
+                mix_revisions[mix_id] = record['revision']
+                mix_species.update(row['plant']['species'] for row in record['rows']
+                                   if isinstance(row.get('plant', {}).get('species'), str))
             except (KeyError, ValueError):
                 mix_revisions[mix_id] = None
-        content = [content, {'plant_mixes': mix_revisions}]
+        species_revisions = {}
+        for plant_id in sorted(mix_species):
+            try:
+                species_revisions[plant_id] = twin_plants.get(plant_id)['revision']
+            except (KeyError, ValueError):
+                species_revisions[plant_id] = None
+        content = [content, {'plant_mixes': mix_revisions, 'mix_species': species_revisions}]
     content = marshal.dumps(content, 2)
     return hashlib.sha256(b'twin-lighting-1\0' + content).hexdigest()[:32]

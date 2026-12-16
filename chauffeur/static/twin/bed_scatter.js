@@ -3,7 +3,9 @@ import table from './plant_mix_fields.js';
 
 const mixDefaults = Object.fromEntries(table.mix_fields.map(f => [f.path, f.default]));
 const rowDefaults = Object.fromEntries(table.row_fields.map(f => [f.path, f.default]));
-const LIMIT = 4000;
+const PLANT_LIMIT = 2000;
+const CELL_LIMIT = 400000;
+const GRID_STEP = 0.25;
 const TAU = 2 * Math.PI;
 
 function hash(text) {
@@ -64,13 +66,33 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
   const rng = random(hash(prefix));
   const streams = new Map(rows.map(row => [row.id, random(hash(`${prefix}|${row.id}`))]));
   const counts = new Map(rows.map(row => [row.id, 0]));
-  const occupied = circles.map(circle => ({at: circle.at, r: circle.r}));
+  const occupied = new Map();
   const plants = [];
   const footprint = (size, row) => Math.max(size[0], size[1]) / 2 * (row?.spacing ?? rowDefaults.spacing);
+  // A diameter-sized spatial hash keeps every possible overlap in the nine
+  // neighbouring buckets, including authored pins and external circles.
+  const cellSize = Math.max(0.5, ...rows.map(row => Math.max(row.width_ft[1], row.depth_ft[1]) * row.spacing),
+    ...circles.map(circle => 2 * circle.r),
+    ...(bed.plants?.pins || []).map(pin => 2 * footprint(pin.size, byId.get(pin.row))));
+  function occupy(at, r) {
+    const key = `${Math.floor(at[0] / cellSize)},${Math.floor(at[1] / cellSize)}`;
+    if (!occupied.has(key)) occupied.set(key, []);
+    occupied.get(key).push({at, r});
+  }
+  function collides(p, r) {
+    const x = Math.floor(p[0] / cellSize), y = Math.floor(p[1] / cellSize);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const other of occupied.get(`${x + dx},${y + dy}`) || []) {
+        if (distance(p, other.at) + 1e-10 < r + other.r) return true;
+      }
+    }
+    return false;
+  }
+  for (const circle of circles) occupy(circle.at, circle.r);
   for (const [index, pin] of (bed.plants?.pins || []).entries()) {
     plants.push({key: `pin:${index}`, row: pin.row, at: [...pin.at], size: [...pin.size],
       rotation: pin.rotation, seed: pin.seed, pinned: true});
-    occupied.push({at: pin.at, r: footprint(pin.size, byId.get(pin.row))});
+    occupy(pin.at, footprint(pin.size, byId.get(pin.row)));
   }
   const finish = truncated => ({plants: plants.filter(p => p.pinned || hash(`${p.key}|${seed}`) / 4294967296 < settings.fill)
     .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0), truncated});
@@ -80,30 +102,12 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
   const xmin = Math.min(...xs), ymin = Math.min(...ys);
   const width = Math.max(...xs) - xmin, depth = Math.max(...ys) - ymin;
   if (!(width > 0 && depth > 0)) return finish(false);
+  if (width < 2 * settings.inset_ft || depth < 2 * settings.inset_ft) return finish(false);
   const inBed = p => inside(p, polygon) && edgeDistance(p, polygon) >= settings.inset_ft;
   const holes = bed.plants?.holes || [];
   const clear = (p, r) => !holes.some(h => distance(p, h) < h[2]) &&
     !blockers.some(poly => inside(p, poly) || edgeDistance(p, poly) < r) &&
-    !occupied.some(other => distance(p, other.at) + 1e-10 < r + other.r);
-
-  let attempts = 0;
-  // A Bridson proposal field is independent of the plants that survive collision
-  // checks. In particular, a larger row B must not steer row A's seed points.
-  // Its disk is the smallest footprint allowed by the table, so it does not
-  // impose an extra density cap on small plants. Actual disks use sampled sizes.
-  const fields = Object.fromEntries(table.row_fields.map(f => [f.path, f]));
-  const proposalRadius = Math.max(fields.width_ft.min, fields.depth_ft.min) / 2 * fields.spacing.min;
-  const cellSize = proposalRadius / Math.SQRT2;
-  const cells = new Map(), active = [];
-  const cell = p => [Math.floor(p[0] / cellSize), Math.floor(p[1] / cellSize)];
-  function separated(p) {
-    const [x, y] = cell(p);
-    for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
-      const other = cells.get(`${x + dx},${y + dy}`);
-      if (other && distance(p, other) < proposalRadius) return false;
-    }
-    return true;
-  }
+    !collides(p, r);
   function clump(at) {
     const band = edgeDistance(at, polygon);
     const choices = rows.filter(row => row.weight > 0 && allowed(row, band));
@@ -114,11 +118,7 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
     const count = row.clump[0] + Math.floor(draw() * (row.clump[1] - row.clump[0] + 1));
     let anchor = null;
     for (let index = 0; index < count; index++) {
-      // The seed proposal already consumed the first member's attempt.
-      if (index > 0) {
-        if (attempts >= LIMIT) return;
-        attempts++;
-      }
+      if (plants.length >= PLANT_LIMIT) return;
       const t = draw();
       const lerp = (range, value) => range[0] + value * (range[1] - range[0]);
       const size = [lerp(row.width_ft, t), lerp(row.depth_ft, row.keep_proportions ? t : draw()),
@@ -132,57 +132,38 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
       }
       const rotation = draw() * 360;
       const plantSeed = Math.floor(draw() * 2147483648);
-      // Consume the whole member's stream even on rejection. Every member
-      // refers to the original seed proposal, whether or not it was accepted.
+      // Rejected seeds cannot spawn orphaned rings. Other members still refer
+      // to the original, accepted seed and use only this row's random stream.
+      if (!inBed(point) || !allowed(row, edgeDistance(point, polygon)) || !clear(point, r)) {
+        if (index === 0) return;
+        continue;
+      }
       anchor ||= {at: point, r};
-      if (!inBed(point) || !allowed(row, edgeDistance(point, polygon)) || !clear(point, r)) continue;
       const n = counts.get(row.id);
       counts.set(row.id, n + 1);
       plants.push({key: `${row.id}:${n}`, row: row.id, at: [...point], size,
         rotation: row.random_facing ? rotation : 0, seed: plantSeed});
-      occupied.push({at: point, r});
+      occupy(point, r);
     }
   }
-  function add(point) {
-    cells.set(cell(point).join(','), point);
-    active.push(point);
-    clump(point);
+  // Fixed jittered cells and their order depend only on bed geometry/id/seed.
+  // Bound allocation even for enormous outlines; the capped window grows in
+  // both axes so a very wide bed does not spend its entire budget on one edge.
+  const nx = Math.ceil(width / GRID_STEP), ny = Math.ceil(depth / GRID_STEP);
+  const total = nx * ny, length = Math.min(total, CELL_LIMIT);
+  const columns = total <= CELL_LIMIT ? nx : Math.min(nx, Math.max(Math.ceil(Math.sqrt(CELL_LIMIT)), Math.ceil(CELL_LIMIT / ny)));
+  const cells = Array.from({length}, (_, i) => {
+    const ix = i % columns, iy = Math.floor(i / columns);
+    return {ix, iy, order: hash(`${prefix}|${ix}|${iy}|order`)};
+  });
+  cells.sort((a, b) => a.order - b.order || a.iy - b.iy || a.ix - b.ix);
+  for (const {ix, iy} of cells) {
+    if (plants.length >= PLANT_LIMIT) return finish(true);
+    const jitter = random(hash(`${prefix}|${ix}|${iy}`));
+    const point = [xmin + (ix + jitter()) * GRID_STEP, ymin + (iy + jitter()) * GRID_STEP];
+    // Always consume the bed's row choice for an interior candidate, even if
+    // its chosen seed collides. Row B's occupancy must not steer row A's draws.
+    if (inBed(point)) clump(point);
   }
-
-  function restart(tries) {
-    for (let k = 0; k < tries && attempts < LIMIT; k++) {
-      attempts++;
-      const point = [xmin + rng() * width, ymin + rng() * depth];
-      if (inBed(point) && separated(point)) {
-        add(point);
-        return true;
-      }
-    }
-    return false;
-  }
-  // Locate the first disk even in concave or heavily inset outlines. Periodic
-  // global probes spread the bounded proposal budget across the whole bed;
-  // restarts also reach regions disconnected by the inset.
-  if (!restart(LIMIT)) return finish(attempts >= LIMIT);
-  let visits = 0;
-  while (attempts < LIMIT) {
-    if (!active.length && !restart(30)) return finish(attempts >= LIMIT);
-    const index = Math.floor(rng() * active.length), origin = active[index];
-    const globalProbe = ++visits % 4 === 0;
-    let added = false;
-    for (let k = 0; k < 30 && attempts < LIMIT; k++) {
-      attempts++;
-      const angle = rng() * TAU;
-      const ring = proposalRadius * Math.sqrt(1 + 3 * rng());
-      const point = globalProbe && k === 0 ? [xmin + rng() * width, ymin + rng() * depth]
-        : [origin[0] + Math.cos(angle) * ring, origin[1] + Math.sin(angle) * ring];
-      if (inBed(point) && separated(point)) {
-        add(point);
-        added = true;
-        break;
-      }
-    }
-    if (!added) active.splice(index, 1);
-  }
-  return finish(attempts >= LIMIT);
+  return finish(plants.length >= PLANT_LIMIT || total >= CELL_LIMIT);
 }
