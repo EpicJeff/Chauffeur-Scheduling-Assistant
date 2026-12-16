@@ -31,7 +31,8 @@ export function roomFireplaceObstacles(building, frame, parsed) {
     const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (length < 1e-6) continue;
     // Both corners and T joints may touch anywhere along the host, not just its ends.
-    const signed = p => (p[0] - frame.a[0]) * frame.inward[0] + (p[1] - frame.a[1]) * frame.inward[1];
+    const centre = frame.face.map((v,i)=>v-frame.inward[i]*(frame.depth_ft+(frame.wall.thickness||0)/2));
+    const signed = p => (p[0] - centre[0]) * frame.inward[0] + (p[1] - centre[1]) * frame.inward[1];
     const da = signed(a), db = signed(b);
     if (Math.min(da, db) > (frame.wall.thickness || 0) / 2 + 1e-6
         || Math.max(da, db) < -(frame.wall.thickness || 0) / 2 - 1e-6) continue;

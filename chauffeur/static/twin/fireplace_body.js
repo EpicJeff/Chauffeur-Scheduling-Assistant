@@ -31,7 +31,9 @@ export function buildFireplaceBody(ctx, input) {
   const local = { [first.id]: group, roof: faces.roofGroup };
   const getRoofEdges2D = () => cells.roofEdges;
 
-  const W = frame.length, D = roomChase ? roomChase.depth : frame.depth_ft, halfW = W / 2;
+  const W = frame.length, D = roomChase ? Math.max(roomChase.wallDepth, frame.firebox.depth_ft + PORCH_FIREPLACE.backFt) : frame.depth_ft, halfW = W / 2;
+  const front = roomChase ? .015 : 0;
+  const bodyRear = roomChase ? -roomChase.wallDepth : -D;
   const zVec = new THREE.Vector3(frame.inward[0], 0, -frame.inward[1]).normalize();
   const yVec = new THREE.Vector3(0, 1, 0);
   const xVec = new THREE.Vector3().crossVectors(yVec, zVec).normalize();
@@ -47,7 +49,7 @@ export function buildFireplaceBody(ctx, input) {
     if (bucket !== outsideParts && bucket !== upperParts) return;
     const nx = Math.round(n.getX(i)), nz = Math.round(n.getZ(i));
     if (Math.abs(n.getY(i)) > 1e-4 || Math.abs(nx) + Math.abs(nz) !== 1) return;
-    const axis = nx ? 0 : 2, plane = nx ? nx * halfW : nz < 0 ? -D : 0;
+    const axis = nx ? 0 : 2, plane = nx ? nx * halfW : nz < 0 ? -(roomChase && bucket === outsideParts ? roomChase.depth : D) : front;
     const points = [i, i + 1, i + 2].map(j => [p.getX(j), p.getY(j), p.getZ(j)]);
     if (!points.every(v => Math.abs(v[axis] - plane) < 1e-4)) return;
     if (!battenFaces.has(bucket)) battenFaces.set(bucket, new Map());
@@ -67,8 +69,10 @@ export function buildFireplaceBody(ctx, input) {
     const p = ni.attributes.position, n = ni.attributes.normal, u = ni.attributes.uv;
     const groups = new Map();
     for (let i = 0; i < p.count; i += 3) {
-      const target = router(n.getX(i), n.getY(i), n.getZ(i),
-        p.getX(i), p.getY(i), p.getZ(i)) || bucket;
+      const routed = router(n.getX(i), n.getY(i), n.getZ(i),
+        p.getX(i), p.getY(i), p.getZ(i));
+      if (routed === false) continue; // Buried host/contact face.
+      const target = routed || bucket;
       collectBattenFace(target, p, n, i);
       if (!groups.has(target)) groups.set(target, { pos: [], norm: [], uv: [] });
       const row = groups.get(target);
@@ -210,7 +214,7 @@ export function buildFireplaceBody(ctx, input) {
     const dx = bx - ax, dz = bz - az;
     for (const [p, q] of [
       [-dx, ax - (-halfW - 1e-4)], [dx, (halfW + 1e-4) - ax],
-      [-dz, az - (-D - 1e-4)], [dz, 1e-4 - az],
+      [-dz, az - (-(roomChase?.depth ?? D) - 1e-4)], [dz, front + 1e-4 - az],
     ]) {
       if (Math.abs(p) < 1e-10) { if (q < 0) return false; }
       else {
@@ -235,24 +239,28 @@ export function buildFireplaceBody(ctx, input) {
     seenLines.add(key);
     splitLines.push([nx, nz, d]);
   }
-  let cells2D = [[[-halfW, -D], [halfW, -D], [halfW, 0], [-halfW, 0]]];
-  for (const [nx, nz, d] of splitLines) {
-    const next = [];
-    for (const poly of cells2D) {
-      let mn = Infinity, mx = -Infinity;
-      for (const p of poly) {
-        const v = nx * p[0] + nz * p[1] - d;
-        if (v < mn) mn = v;
-        if (v > mx) mx = v;
+  const partitionCells = footprint => {
+    let cells2D = [footprint];
+    for (const [nx, nz, d] of splitLines) {
+      const next = [];
+      for (const poly of cells2D) {
+        let mn = Infinity, mx = -Infinity;
+        for (const p of poly) {
+          const v = nx * p[0] + nz * p[1] - d;
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+        if (mn >= -1e-5 || mx <= 1e-5) { next.push(poly); continue; }
+        const neg = clipPolyHalfPlane(poly, nx, nz, d);
+        const pos = clipPolyHalfPlane(poly, -nx, -nz, -d);
+        if (neg.length >= 3 && polyArea2D(neg) > 1e-6) next.push(neg);
+        if (pos.length >= 3 && polyArea2D(pos) > 1e-6) next.push(pos);
       }
-      if (mn >= -1e-5 || mx <= 1e-5) { next.push(poly); continue; }
-      const neg = clipPolyHalfPlane(poly, nx, nz, d);
-      const pos = clipPolyHalfPlane(poly, -nx, -nz, -d);
-      if (neg.length >= 3 && polyArea2D(neg) > 1e-6) next.push(neg);
-      if (pos.length >= 3 && polyArea2D(pos) > 1e-6) next.push(pos);
+      cells2D = next;
     }
-    cells2D = next;
-  }
+    return cells2D;
+  };
+  const cells2D = partitionCells([[-halfW, bodyRear], [halfW, bodyRear], [halfW, front], [-halfW, front]]);
   const fitCellPlane = poly => {
     const n = poly.length;
     let cx = 0, cz = 0;
@@ -445,14 +453,16 @@ export function buildFireplaceBody(ctx, input) {
       const lintel = ny < -.5 && Math.abs(ly - fbTop) < 1e-4;
       if (jamb || lintel) return fireboxParts;
     }
-    // Other caps keep their bucket; every -Z face goes to Outside.
-    if (roomChase && (Math.abs(ny) > 1e-4 || Math.abs(nx) > .5)) return outsideParts;
+    // Room firebox lining belongs to its interior slot. Its rear is buried in
+    // the host/chase; only the separate exterior prism receives Outside.
+    if ((roomChase || placement === 'breast') && nz < -.5 && Math.abs(ny) < 1e-4 && Math.abs(nx) < 1e-4) return false;
+    if (roomChase) return null;
     if (Math.abs(ny) > 1e-4) return null;
     if (nz < -1e-4 || (isBumpOut && Math.abs(nx) > .5 && Math.abs(lx) >= halfW - 1e-4)) return outsideParts;
     return null;
   };
   const bodyBox = (bucket, x0, x1, y0, y1, z0, z1, options = {}) =>
-    addFpBox(bucket, x0, x1, y0, y1, z0, z1, { ...options, router: bodyRouter });
+    addFpBox(bucket, x0, x1, y0, y1, z0, z1 === 0 ? front : z1, { ...options, router: bodyRouter });
   if (!hasFirebox) {
     bodyBox(surroundParts, -halfW, halfW, zBot, surroundTop, -D, 0, { skipBottom: isBumpOut });
   } else {
@@ -497,7 +507,7 @@ export function buildFireplaceBody(ctx, input) {
   if (maxTop > surroundTop + 1e-4) {
     if (maxTop - minTop <= 1e-4) {
       const targetBucket = surroundLevel >= maxTop - 1e-4 ? surroundParts : upperParts;
-      bodyBox(targetBucket, -halfW, halfW, surroundTop, maxTop, -D, 0);
+      bodyBox(targetBucket, -halfW, halfW, surroundTop, maxTop, bodyRear, 0);
     } else if (surroundLevel > surroundTop + 1e-4) {
       const surroundCells = capCellsAtZ(cellItems, surroundLevel);
       for (const item of surroundCells) {
@@ -530,9 +540,21 @@ export function buildFireplaceBody(ctx, input) {
     addFpBox(mantelParts, -(halfW + ends.left), halfW + ends.right, mBot, mTop, 0, mD);
   }
   if (roomChase) {
-    const chaseFaces = { router: () => outsideParts };
-    addFpBox(outsideParts, -halfW, halfW, roomChase.bottom, floor, -D, -roomChase.wallDepth, chaseFaces);
-    addFpBox(outsideParts, -halfW, halfW, maxTop, roomChase.top, -D, -roomChase.wallDepth, chaseFaces);
+    // The exterior chase has its own footprint and wall-height cap. Roof
+    // edges partition the actual overhang coverage, independently of a flat
+    // room ceiling or a vaulted gable rising above the wall top. A single
+    // prism per cell closes the top all the way down to the foundation.
+    const chaseCells = partitionCells([[-halfW, -roomChase.depth], [halfW, -roomChase.depth],
+      [halfW, -roomChase.wallDepth], [-halfW, -roomChase.wallDepth]]).map(poly => ({poly,
+        plane: fitCellPlane(poly) || {a:0,b:0,c:roomChase.top}}));
+    for (const item of capCellsAtZ(chaseCells, roomChase.top)) {
+      // At an overhang boundary both cells share the roof-contact height.
+      // The uncovered cell closes continuously back to its wall-height outer
+      // edge instead of emitting a vertical cliff through the roof/fascia.
+      addFpPrism(outsideParts, item.poly, roomChase.bottom, item.poly.map(p=>
+        Math.min(evalPlane(item.plane,p), roofUnderAt(...p) ?? roomChase.top)),
+        (nx,ny,nz,lx,ly,lz)=>nz>.5 && Math.abs(lz+roomChase.wallDepth)<1e-4 ? false : outsideParts);
+    }
   }
   const hearthEnds = fireplaceEnds(fbW / 2, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);
   if (parsed.hearth) {
@@ -684,6 +706,13 @@ export function buildFireplaceBody(ctx, input) {
           const g = new THREE.ExtrudeGeometry(shape, { depth: .09, bevelEnabled: false, steps: 1, curveSegments: 1 });
           g.applyMatrix4(basis);
           const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv;
+          if (roomChase && bucket === outsideParts) {
+            // Battens stand proud of the cladding, so their outboard tips
+            // need the roof cap at their own plan point as well.
+            for (let i = 0; i < p.count; i++) p.setY(i, Math.min(p.getY(i), roomChase.top,
+              roofUnderAt(p.getX(i), p.getZ(i)) ?? roomChase.top));
+            g.computeVertexNormals();
+          }
           for (let i = 0; i < p.count; i++) {
             if (Math.abs(n.getX(i)) > .5) uv.setXY(i, p.getZ(i), p.getY(i));
             else if (Math.abs(n.getY(i)) > .5) uv.setXY(i, p.getX(i), p.getZ(i));

@@ -23,6 +23,76 @@ async function build(p,opts={}) {const o=buildTwin(p,config.kit,'high',{editable
 const objects=o=>(o.pickObjects.get('b:fire:0')?.userData.partObjects||[]).map(p=>p.object).filter(x=>x.isMesh&&!x.layers.isEnabled(31));
 const vertices=rows=>rows.flatMap(o=>{const p=o.geometry.attributes.position;return Array.from({length:p.count},(_,i)=>[p.getX(i),-p.getZ(i),p.getY(i)]);});
 const part=(o,s)=>objects(o).filter(x=>x.userData.bakePart===`room-fireplace-${s}`);
+// Review regressions run independently so a red geometry case cannot mask another.
+const regressions=[];
+async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){regressions.push(name+': '+e.stack);}}
+await regression('model lining is never outside siding',async()=>{
+ const p=plan('flush',true);p.buildings[0].fireplaces[0].model='unavailable-insert';
+ const o=await build(p),v=vertices(part(o,'outside'));
+ assert.ok(!v.some(([x,y,z])=>x>8&&x<12&&y>-.84&&y<.51&&z>=3&&z<=6),'Outside enters firebox opening');
+});
+for(const [ridge,overhang,vaulted] of [['x',1,false],['x',2,false],['y',1,true]])await regression(`independent chase ${ridge}/${overhang}/${vaulted}`,async()=>{
+ const p=plan('flush',true,vaulted),b=p.buildings[0];Object.assign(b.roof.sections[0],{ridge,overhang});
+ // Smooth finish isolates the prism from its intentionally proud battens.
+ b.fireplaces[0].materials={outside:{color:'#abcdef'}};
+ const o=await build(p),v=vertices(part(o,'outside')),under=(x,y)=>12+(ridge==='x'?Math.min(y,16-y):Math.min(x,20-x))*.5-ROOF_THICKNESS*Math.sqrt(1.25);
+ assert.ok(v.length);
+ for(const [x,y,z] of v){
+  assert.ok(y<=1e-4,'chase sides end at outside wall face');
+  const roofAbove=y>=-overhang-1e-5;
+  assert.ok(z<=Math.min(12,roofAbove?under(x,y):12)+1e-4,`chase pierces roof at ${x},${y},${z}`);
+ }
+ o.root.updateMatrixWorld(true);
+ // Probe the whole top, including either side of the eave boundary: a single
+ // connected solid runs from foundation to min(wall top, actual underside).
+ for(const y of [-1.99,-1.51,-1.01,-.99,-.51,-.01]){
+  const ray=new THREE.Raycaster(new THREE.Vector3(10*FT,20*FT,-y*FT),new THREE.Vector3(0,-1,0));
+  const hit=ray.intersectObjects(part(o,'outside'),false)[0];assert.ok(hit,'missing chase top at '+y);
+  const top=Math.min(12,y>=-overhang?under(10,y):12+(under(10,-overhang)-12)*(y+2)/(2-overhang));near(hit.point.y/FT,top);
+  const sideRay=new THREE.Raycaster(new THREE.Vector3(5*FT,(top-.02)*FT,-y*FT),new THREE.Vector3(1,0,0));
+  assert.ok(sideRay.intersectObjects(part(o,'outside'),false).length,'gap below chase top');
+ }
+ // The interior body reaches the same roof plane at the shared wall boundary.
+ const top=12-ROOF_THICKNESS*Math.sqrt(1.25);
+ if(ridge==='x')assert.ok(vertices(part(o,'upper')).some(([x,y,z])=>Math.abs(y)<1e-4&&Math.abs(z-top)<1e-4),'body/chase roof seam');
+});
+await regression('flush surround is proud beside and above opening',async()=>{
+ const o=await build(plan('flush',true));o.root.updateMatrixWorld(true);
+ for(const [x,z] of [[7.5,4.5],[10,6.3],[10,9]]){
+  const ray=new THREE.Raycaster(new THREE.Vector3(x*FT,z*FT,-3*FT),new THREE.Vector3(0,0,1));
+  const hits=ray.intersectObjects(o.root.children,true).filter(h=>h.object.isMesh&&!h.object.layers.isEnabled(31)&&!h.object.userData.effectFixture);
+  assert.ok(hits.length);near(-hits[0].point.z/FT,.515);
+  assert.ok(hits[0].object.userData.kind==='room_fireplace'||hits[0].object.userData.snapRanges?.some(r=>r.kind==='room_fireplace'));
+ }
+});
+await regression('legacy exterior T wall trims mantel',async()=>{
+ const p=plan('breast',true),b=p.buildings[0];b.fireplaces[0].at=10.25;
+ b.walls.push({id:'tee',level:'L',from:[7,.5],to:[7,8],height:9,thickness:.5});
+ near(Math.min(...vertices(part(await build(p),'mantel')).map(p=>p[0])),7.25);
+});
+await regression('breast omits buried outside draw',async()=>{
+ const o=await build(plan());assert.equal(part(o,'outside').length,0);
+ assert.equal((o.pieces.get('b:fire:0')||[]).filter(x=>x.isMesh&&!x.layers.isEnabled(31)).length,4);
+});
+await regression('thick flush chase has no battens in wall',async()=>{
+ const p=plan('flush',true);p.buildings[0].walls[0].thickness=.75;
+ const o=await build(p),v=vertices(part(o,'outside'));assert.ok(v.length);
+ assert.ok(v.every(p=>p[1]<=1e-4),'Outside batten inside wall thickness');
+});
+await regression('room bodies retain sloped roof caps facing toward the host',async()=>{
+ for(const placement of ['breast','flush']){
+  const p=plan(placement,placement==='flush',true);p.buildings[0].roof.sections[0].ridge='x';
+  const o=await build(p),y=placement==='flush'?.3:1;o.root.updateMatrixWorld(true);
+  const ray=new THREE.Raycaster(new THREE.Vector3(10*FT,30*FT,-y*FT),new THREE.Vector3(0,-1,0));
+  const hit=ray.intersectObjects(part(o,'upper'),false)[0];assert.ok(hit,'missing sloped cap '+placement);
+  near(hit.point.y/FT,12+y*.5-ROOF_THICKNESS*Math.sqrt(1.25));
+ }
+});
+await regression('uncovered flush chase stops at wall top',async()=>{
+ const p=plan('flush',true);p.buildings[0].roof.sections=[];
+ const v=vertices(part(await build(p),'outside'));assert.ok(v.length);near(Math.max(...v.map(p=>p[2])),12);
+});
+assert.deepEqual(regressions,[]);
 for(const placement of ['breast','flush']) {
  const p=plan(placement,placement==='flush'),saved=structuredClone(p),o=await build(p),rows=objects(o);
  assert.ok(rows.length,'room fireplace has real meshes');assert.deepEqual(p,saved,'virtual opening does not mutate plan');
@@ -52,7 +122,8 @@ for(const placement of ['breast','flush']) {
  const fire=[];o.root.traverse(x=>{if(x.isMesh&&x.userData.effectFixture)fire.push(x);});
  const fireTriangles=fire.reduce((n,x)=>n+(x.geometry.index?.count??x.geometry.attributes.position.count)/3,0);
  console.log(`COST ${placement}: draws=${draws} slotParts=${rows.length} triangles=${triangles} fireDraws=${fire.length} fireTriangles=${fireTriangles} newPrograms=0`);
- assert.ok(draws<=6);assert.equal(fire.length,2,'shared flame and ember draws');
+ assert.equal(draws,placement==='breast'?4:5);assert.equal(triangles,placement==='breast'?88:272);
+ assert.equal(fire.length,2,'shared flame and ember draws');
 }
 {
  const p=plan('breast',false,true),o=await build(p),v=vertices(part(o,'upper'));

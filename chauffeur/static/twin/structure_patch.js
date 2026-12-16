@@ -602,6 +602,7 @@ export function groundStructureScope(before, after) {
   const porches = new Set(), roofs = new Set(), walls = new Set();
   const children = new Set(), owners = new Set(['foundation']);
   for (const b of [before, after]) {
+    for (const fp of b.fireplaces || []) if (fp.placement === 'flush' && !['ghost','proposal'].includes(fp.state)) owners.add(fp.id);
     for (const p of endPorches(b)) porches.add(porchId(b, p));
     for (const s of b.roof?.sections || []) if (isSupported(s)) roofs.add(s.id);
     for (const a of b.anchors || []) if (a.kind === 'parking') { children.add(a.id); owners.add(a.id); }

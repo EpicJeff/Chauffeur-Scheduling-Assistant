@@ -505,7 +505,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return ids.map(pieceId=>({kind:m.kind,building,pieceId}));
     });
     view.selectionReady = focusStyle.apply(twin.root, room, accent.getHex(), wallTint.getHex(),
-      { pieces: twin.pieces, site: twin.groups.site, yard: yardGroup, piecesRevision: selectionPiecesRevision, members:room ? tints.filter(m=>['porch_post','porch_stair','porch_door','porch_fireplace'].includes(m.kind)) : tints });
+      { pieces: twin.pieces, site: twin.groups.site, yard: yardGroup, piecesRevision: selectionPiecesRevision, members:room ? tints.filter(m=>['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(m.kind)) : tints });
     const single = members.length <= 1;
     for (const member of members) outline(member, false, { single });
     outline(hover, true, { single: true });
