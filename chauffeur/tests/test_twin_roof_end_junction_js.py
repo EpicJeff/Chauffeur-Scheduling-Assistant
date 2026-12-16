@@ -4,6 +4,21 @@ from twin_editor_dom import PRELUDE, run_node
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + r"""
+// Count actual clipper executions on each geometry, including deferred shell
+// stitching; a source needle cannot establish that the path was exercised.
+registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ if(url.endsWith('/twin_generator.js'))return {...loaded,source:loaded.source.toString().replace(
+  'function clipRoofGeometry(geometry, covers, options) {',
+  `function clipRoofGeometry(geometry, covers, options) {
+   if(options?.faces?.length&&options.tuck===0&&Object.keys(options).every(k=>['faces','tuck'].includes(k))){
+    globalThis.__rakeClipCounts??=new WeakMap();
+    const n=(globalThis.__rakeClipCounts.get(geometry)||0)+1;
+    globalThis.__rakeClipCounts.set(geometry,n);globalThis.__rakeClipCalls=(globalThis.__rakeClipCalls||0)+1;
+    if(n>1)globalThis.__duplicateRakeClips=(globalThis.__duplicateRakeClips||0)+1;
+   }`)};
+ return loaded;
+}});
 const G=await import(file('static/twin/twin_generator.js'));
 const R=await import(file('static/twin/twin_roof.js'));
 const P=await import(file('tests/twin_through_roof_probe.mjs'));
@@ -105,6 +120,14 @@ for(const fixture of P.endJunctionFixtures())for(const variant of ['base','upper
  }
 }
 assert.deepEqual(failures,[]);
+// A genuinely lower perpendicular gable can meet an end wall too. Its
+// ridge remains outside the higher bearing area; unlike a T-valley wing.
+{
+ const b=P.endJunctionFixtures()[1];b.roof.sections[1].ridge='y';
+ const out=await build(b);
+ assert.equal(P.buriedRakeTriangles(out,b,'main','lower').triangles,0,'lower perpendicular gable has no buried main rake');
+ assert.equal(P.throughRoofHits(out,b).length,0,'lower perpendicular gable preserves through-roof rule');
+}
 // Bearing lines can coincide while the lower overhang crosses both gable
 // ends. Exercise actual shell/trim/soffit buffers, also in rotated roof frames.
 const {roofPoint}=await import(file('static/twin/roof_supports.js'));
@@ -184,6 +207,88 @@ for(const angle of [0,.31]){
  const cold=await build(next);
  for(const id of scope.owners)assert.deepEqual(P.pieceTriangleBuffers(patch,next,id),P.pieceTriangleBuffers(cold,next,id),'visible junction patch matches full build');
 }
+
+// Wall nodes have two buildingId ancestors; the innermost one carries the
+// world transform. Compare the actual drawn wall vertices after a house move.
+{
+ const b=P.overhangJunctionFixture();
+ for(const w of b.walls){const a=w.from,c=w.to,len=Math.hypot(c[0]-a[0],c[1]-a[1]),n=[-(c[1]-a[1])/len*.25,(c[0]-a[0])/len*.25];
+  w.footprint=[a.map((v,k)=>v+n[k]),c.map((v,k)=>v+n[k]),c.map((v,k)=>v-n[k]),a.map((v,k)=>v-n[k])];}
+ b.roof.sections[1].gable_ends={y0:'closed',y1:'closed'};
+ const flat=await build(b);
+ const moved=structuredClone(b);moved.position=[73,-41];moved.rotation=270;
+ const transformed=await build(moved);
+ const walls=(out,b)=>P.drawnTriangles(out,b).filter(r=>r.kind==='wall').map(r=>
+  [r.pieceId,r.material,r.tri.map(p=>p.map(v=>Math.round(v*1e5)/1e5))]);
+ assert.ok(walls(flat,b).length>10,'transformed fixture includes drawn walls');
+ assert.deepEqual(walls(transformed,moved),walls(flat,b),'drawn walls retain building-local vertices after translation and 270 degree rotation');
+ for(const out of [flat,transformed]){assert.equal(P.throughRoofHits(out,b).length,0,'closed centred junction preserves through-roof rule');}
+ for(const out of [flat,transformed])for(const v of P.junctionVisibility(out,b,'main','lower'))
+  assert.equal(v.gaps,0,'gable wall closes below the shed top in the transformed fixture');
+}
+// Cap generation uses precomputed contacts and only surviving upper faces.
+{
+ const b=P.visibilityJunctionFixture(),[main,lower]=b.roof.sections;
+ const faces=R.gableRakeClipFaces(main,[main,lower],R.sectionFaces,true);
+ assert.ok(faces.length,'cap test exercises a contact');
+ assert.equal(R.gableRakeCaps(main,[lower],.25,()=>{throw Error('redundant contact/face computation');},[]).length,0,
+  'empty precomputed contacts avoid all cap work');
+ assert.equal(R.gableRakeCaps(main,[lower],.25,s=>s===main?[]:R.sectionFaces(s),faces).length,0,
+  'removed main faces cannot spawn floating caps');
+}
+// Neighbourhood extraction must classify the new closing faces as fascia.
+{
+ const b=P.visibilityJunctionFixture(),plan={buildings:[b],site:{},materials:{},neighbourhoodType:{}};
+ const out=G.buildTwin(plan,{materials:{}},'low',{viewing:true});await out.ready;
+ const trim=P.triangles(out,b).filter(r=>r.pieceId==='main'&&r.material==='trim');
+ assert.ok(trim.length>5,'neighbourhood cap fixture has trim');
+ assert.ok(trim.every(r=>r.bakePart==='fascia'),'all rake caps participate in fascia extraction');
+}
+// The reviewer's cost fixture contains ordinary eaves and valleys only.
+{
+ const b=P.largeFixture(),ss=R.joinedSections(b.roof.sections);
+ assert.ok(ss.every(s=>R.gableRakeClipFaces(s,ss).length===0),'junction-free fixture does not enter the rake path');
+ const out=await build(b),c=P.cost(out,0);
+ assert.equal(c.draws,17,'junction-free baseline draws');
+ assert.equal(c.triangles,29187,'junction-free baseline triangles');
+}
+// Pins come from e75bd3e0, before rake clipping. Ordinary valleys and roofs
+// above this storey must keep all position/normal/UV buffers byte for byte.
+const negativePins=['cdc53543146938b87badc4e50c718d43f282801cb84eda6f8dd3c0537117fef2',
+ 'fd3d114cb680e8e87e33bd9b7b1e2288e3e36eee31b440114523bcb890b14b8e'];
+for(const [i,b] of P.rakeNegativeFixtures().entries()){
+ const out=await build(b);
+ const hash=createHash('sha256').update(JSON.stringify(P.pieceTriangleBuffers(out,b,'main'))).digest('hex');
+ if(hash!==negativePins[i])failures.push(b.id+': negative-control buffer pin');
+ if(R.gableRakeClipFaces(...[b.roof.sections[0],b.roof.sections]).length)failures.push(b.id+': false rake contact');
+}
+const main={id:'g',roof:'g',kind:'gable',ridge:'x',rect:[0,0,30,20],plate:10,pitch:8,overhang:1};
+const shed={id:'s',roof:'s',kind:'shed',low_side:'x1',rect:[30,0,40,20],plate:10,pitch:3,overhang:1};
+const flush={kind:'flat',rect:[-5,-1,0,21],plate:10+10*8/12,pitch:0,overhang:1};
+const points=[[ -1,9.9,16.6],[-1,10.1,16.6]];
+assert.deepEqual(G.fasciaEdgeRuns(main,...points,0,-1,[flush],R.gableRakeClipFaces(main,[shed])),
+ G.fasciaEdgeRuns(main,...points,0,-1,[flush]),'opposite end retains flush-cover suppression');
+const partition={...shed,roof:'g'};
+assert.equal(R.gableRakeClipFaces(main,[main,partition]).length,0,'sameRoof partitions do not cut a rake');
+const supported={...shed,support:{kind:'brace',count:0}};
+assert.equal(R.gableRakeClipFaces(main,[main,supported]).length,0,'supported cutters cannot cut a walled roof');
+const b=P.visibilityJunctionFixture(),ss=R.joinedSections(b.roof.sections),visible=R.roofSolids(ss,{retainLower:true});
+const lower=ss[1],axis=1;
+const ends=()=>R.stepFaces(ss,{section:1,visible});
+assert.ok(ends().length,'junction shed has end fills');
+const occupied=R.stepFaces(ss,{section:1,visible,exclude:[[],[P.rect(-100,-100,100,100)]]});
+assert.equal(occupied.length,0,'occupied upper floor subtracts shed end fills');
+const walled=R.stepFaces(ss,{section:1,visible,wallCover:()=>[[[-100,-100],[100,-100],[100,100],[-100,100]]]});
+assert.equal(walled.length,0,'wall/window coverage subtracts shed end fills');
+const closed=ss.map(s=>s===lower?{...s,gable_ends:{y0:'closed',y1:'closed'}}:s);
+const closedFills=R.stepFaces(closed,{section:1,visible});
+assert.ok(closedFills.length,'high-edge slot still closes behind a porch end fill');
+for(let t=0;t<closedFills.length;t+=9)
+ assert.ok([0,3,6].every(k=>closedFills[t+k]<=lower.rect[0]+1e-5),'porch framing alone owns the bearing triangle');
+const open=ss.map(s=>s===lower?{...s,gable_ends:{y0:'open',y1:'open'}}:s);
+assert.equal(R.stepFaces(open,{section:1,visible}).length,0,'explicit open shed ends remain open');
+assert.ok(globalThis.__rakeClipCalls>10,'real roof clip paths were exercised');
+assert.equal(globalThis.__duplicateRakeClips||0,0,'deferred stitching is clipped once');
 assert.deepEqual(failures,[]);
 
 """

@@ -51,7 +51,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver, gableRakeClipFaces, gableRakeCaps } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver, gableRakeClipFaces, gableRakeInteriorFaces, gableRakeCaps } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -61,7 +61,7 @@ export const PICK_LAYER = 31;
 export function fasciaEdgeRuns(section, a, c, axis, sign, covers, rakeFaces = []) {
   // A rake junction needs the entire board before its sloped plane cut.
   // Shortening the top edge first produces a square step through the board.
-  if (axis===(section.ridge==='y'?1:0) && rakeFaces.length) return [[a,c]];
+  if (axis===(section.ridge==='y'?1:0) && rakeFaces.some(f=>f.axis===axis&&f.sign===sign)) return [[a,c]];
   const outsidePoint = p => {
     const q = section.roof_frame ? roofPoint(section, p, true) : p.slice();
     q[axis] += sign * 1e-4;
@@ -1956,14 +1956,31 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const use = (piece, kind, fallback) => { activeSurface = piece; activePiece = { pieceId: piece.id || fallback, kind, visibilityKind: piece.device ? 'device' : piece.object_kind === 'lamp' ? 'fixture' : undefined, buildingId: b.id, ghost: piece.state === 'ghost' }; };
     const rakeClipFaces = new Map(allSections.map(s=>[s,gableRakeClipFaces(s,allSections,
       other=>roofClipFaces.get(other)||[])]));
-    const rakeInteriorClipFaces = new Map(allSections.map(s=>[s,gableRakeClipFaces(s,allSections,
-      other=>roofClipFaces.get(other)||[],true)]));
+    const rakeInteriorClipFaces = new Map(allSections.map(s=>[s,gableRakeInteriorFaces(s,rakeClipFaces.get(s))]));
+    const wallRakeContacts=new Map();
+    const atRakeWall=(w,p,section=null)=>{
+      if (!w.exterior) return false;
+      if (!wallRakeContacts.has(w)) wallRakeContacts.set(w,[...rakeClipFaces].flatMap(([s,faces])=>{
+        const a=roofPoint(s,w.from,true),c=roofPoint(s,w.to,true);
+        return faces.flatMap(face=>{
+          const axis=face.axis,wall=s.rect[axis+(face.sign>0?2:0)];
+          if (Math.abs(a[axis]-c[axis])>1e-5 || Math.abs(a[axis]-wall)>w.thickness/2+.01) return [];
+          const span=face.polygon.map(p=>roofPoint(s,p,true)[1-axis]);
+          return [{s,axis,lo:Math.min(...span),hi:Math.max(...span)}];
+        });
+      }));
+      return wallRakeContacts.get(w).some(row=>{
+        if (section && section!==row.s) return false;
+        const u=roofPoint(row.s,p,true)[1-row.axis];
+        return u>=row.lo-1e-6&&u<=row.hi+1e-6;
+      });
+    };
     // seed: a random-offset origin shared by several pieces (one per level for floors).
-    const mesh = (group, geometry, material, retained = null, seed = null, ref = null, part = '') => {
+    const mesh = (group, geometry, material, retained = null, seed = null, ref = null, part = '', rakeClipped = false) => {
       const data = activePiece || { pieceId: 'structure', kind: 'building', buildingId: b.id };
       const key = `${b.id}:${data.pieceId}`;
       // Fascia and soffit inherit the shared trim/porch-ceiling material names.
-      if (!retained && data.kind==='roof' && ['roof','fascia','soffit','trim','porch_ceiling'].includes(material.name)) {
+      if (!retained && !rakeClipped && data.kind==='roof' && ['roof','fascia','soffit','trim','porch_ceiling'].includes(material.name)) {
         const faces=(['soffit','porch_ceiling'].includes(material.name)?rakeInteriorClipFaces:rakeClipFaces).get(activeSurface);
         if (faces?.length) clipRoofGeometry(geometry,allSections,{faces,tuck:0});
       }
@@ -2636,7 +2653,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // A same-storey tuck can remove the lower slab beneath the taller
       // roof's eave, beyond its authored rectangle. Wall skin must meet
       // the surviving roof there, rather than stop at the removed lower one.
-      const retained = (row,u) => !respectsCuts(row.s) || membership.every(face=>
+      const retained = (row,u) => (!respectsCuts(row.s)
+        && !membership.some(face=>atRakeWall(w,at(u,face),row.s))) || membership.every(face=>
         visibleRoofAt(roofLayers,sections.indexOf(row.s),at(u,face)));
       const query = (u, points = faces.map(face => at(u, face))) => {
         const result = heights(u, points);
@@ -3149,7 +3167,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           released = released.flatMap(([a, c]) => spans.map(([low, high]) => [Math.max(a, low), Math.min(c, high)])
             .filter(([low, high]) => high > low + 1e-8));
         }
-        if (!released.length) continue;
+        const junctions=(rakeClipFaces.get(section)||[]).filter(f=>f.axis===axis&&f.sign===(end===section.rect[axis]?-1:1));
+        if (!released.length && !junctions.length) continue;
         carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
         const rawEndPositions = [];
         for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) {
@@ -3165,6 +3184,43 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               polygon = clipped;
             }
             for (let j = 1; j + 1 < polygon.length; j++) rawEndPositions.push(...polygon[0], ...polygon[j], ...polygon[j + 1]);
+          }
+        }
+        // A wall normally tucks into the slab by .08 ft. At the sloped cut
+        // that clearance can be exposed immediately uphill of the shed skin.
+        // Restore only the original gable area above the actual wall panels;
+        // the lower end fill owns the area removed from this gable below it.
+        const recovered=new Map();
+        if (junctions.length) for (const {w,l,dx,dy,panels} of supportingWalls) {
+          if (w.level!==(roofLevel(section)||first).id || ownsGable(w,section,end)===null) continue;
+          if (Math.abs(w.from[axis]-w.to[axis])>1e-5 || Math.abs(w.from[axis]-end)>w.thickness/2+.01) continue;
+          const direction=other===0?dx:dy;
+          for (const face of junctions) {
+            const span=face.polygon.map(p=>p[other]),low=Math.min(...span),high=Math.max(...span);
+            for (const [a,c,ta,tc] of panels) {
+              const u=w.from[other]+direction*a,v=w.from[other]+direction*c;
+              const lo=Math.max(low,Math.min(u,v)),hi=Math.min(high,Math.max(u,v));
+              if (hi<=lo+1e-6) continue;
+              // Wall and roof buffers round in different local frames. Keep
+              // their shared boundary disjoint through Float32 conversion.
+              const wall=[[u,l.elevation],[v,l.elevation],[v,l.elevation+tc+1e-5],[u,l.elevation+ta+1e-5]];
+              if (direction<0) wall.reverse();
+              const rect=(lo,hi)=>[[lo,-1e6],[hi,-1e6],[hi,1e6],[lo,1e6]];
+              const cutters=[rect(-1e6,lo),rect(hi,1e6),wall,...released.map(([lo,hi])=>rect(lo,hi))];
+              const offset=w.footprint?(end===section.rect[axis]?-1:1)*w.thickness/2:0;
+              const plane=end+offset;
+              if(!recovered.has(plane))recovered.set(plane,[]);
+              const covered=recovered.get(plane);
+              for (let i=0;i<carry.length;i+=9) {
+                const tri=[0,3,6].map(j=>carry.slice(i+j,i+j+3));
+                if (tri.some(p=>Math.abs(p[axis]-end)>1e-4)) continue;
+                for (const poly of roofTrianglePieces(tri.map(p=>[p[other],p[2]]),[...cutters,...covered])) {
+                  const points=poly.map(([u,v])=>tri[0].map((x,k)=>x+u*(tri[1][k]-x)+v*(tri[2][k]-x)+(k===axis?offset:0)));
+                  covered.push(points.map(p=>[p[other],p[2]]));
+                  for(let j=1;j+1<points.length;j++)rawEndPositions.push(...points[0],...points[j],...points[j+1]);
+                }
+              }
+            }
           }
         }
         const endPositions = clipGableBelowPlate(section, axis, end, rawEndPositions);
@@ -3577,20 +3633,30 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const fascia = mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
         if (plan.neighbourhoodType) fascia.userData.bakePart = 'fascia';
       }
-      const rakeCaps=gableRakeCaps(section,allSections,thickness,other=>roofClipFaces.get(other)||[]);
-      if (rakeCaps.length) mesh(roofGroup,roofGeometry(rakeCaps),kindMat('fascia',section),null,null,kindRef('fascia',section));
-      const wallCover = (index, axis, sign, end) => supportingWalls.flatMap(({ w, l, outward, dx, dy, panels }) => {
-        const s = sections[index], along = 1 - axis;
-        if (!(l.elevation + 0.5 < s.plate && s.plate <= l.elevation + l.ceiling + 2) ||
-            outward[axis] * sign < 0.99 || Math.abs(w.from[axis] - w.to[axis]) > 1e-5 ||
-            sign * (w.from[axis] - end) > 1e-5 || w.from[axis] < s.rect[axis] || w.from[axis] > s.rect[axis + 2]) return [];
-        const direction = along === 0 ? dx : dy;
+      if (!bare) {
+        const rawCaps=gableRakeCaps(section,allSections,thickness,other=>roofClipFaces.get(other)||[],rakeInteriorClipFaces.get(section));
+        const rakeCaps=dormerParents?clipTrianglesAboveSections(rawCaps,dormerParents):rawCaps;
+        if (rakeCaps.length) {
+          const fascia=mesh(roofGroup,roofGeometry(rakeCaps),kindMat('fascia',section),null,null,kindRef('fascia',section),'',true);
+          if (plan.neighbourhoodType) fascia.userData.bakePart='fascia';
+        }
+      }
+      const roofEndWalls = (index,axis,sign,end)=>supportingWalls.filter(({w,l,outward})=>{
+        const s=sections[index];
+        return l.elevation+.5<s.plate && s.plate<=l.elevation+l.ceiling+2
+          && outward[axis]*sign>=.99 && Math.abs(w.from[axis]-w.to[axis])<=1e-5
+          && sign*(w.from[axis]-end)<=1e-5 && w.from[axis]>=s.rect[axis] && w.from[axis]<=s.rect[axis+2];
+      });
+      const wallCover = (index, axis, sign, end) => roofEndWalls(index,axis,sign,end).flatMap(({ w, l, dx, dy, panels }) => {
+        const along=1-axis,direction = along === 0 ? dx : dy;
         return panels.filter(([, , ta, tc]) => Math.max(ta, tc) > 1e-5).map(([a, c, ta, tc]) => {
           const u = w.from[along] + direction * a, v = w.from[along] + direction * c;
           const poly = [[u, l.elevation], [v, l.elevation], [v, l.elevation + tc], [u, l.elevation + ta]];
           return direction > 0 ? poly : poly.reverse();
         });
       });
+      const endOffset=(index,axis,sign,end)=>sign*Math.max(0,...roofEndWalls(index,axis,sign,end)
+        .map(({w})=>sign*(w.from[axis]-end)+(w.footprint?w.thickness/2:0)));
       const skirtRunsAt = (index, axis, sign) => {
         const s = sections[index], along = 1 - axis, level = roofLevel(s);
         if (!['gable', 'hip'].includes(s.kind)) return null;
@@ -3613,7 +3679,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         return runs;
       };
       const rawSteps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover,
-        skirtRuns: skirtRunsAt, visible: roofLayers });
+        skirtRuns: skirtRunsAt, visible: roofLayers, rakeContacts: rakeClipFaces, endOffset });
       const steps = dormerParents ? clipTrianglesAboveSections(rawSteps, dormerParents) : rawSteps;
       if (steps.length) mesh(roofGroup, roofGeometry(steps), mat('siding'));
       // Clip standing seams to each face triangle, running down its gradient.
@@ -6430,7 +6496,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       activeSurface = row.surface; activePiece = row.piece;
       const geometry=roofGeometry(positions),rakeFaces=rakeInteriorClipFaces.get(activeSurface);
       if (rakeFaces?.length) clipRoofGeometry(geometry,allSections,{faces:rakeFaces,tuck:0});
-      mesh(row.group, geometry, row.material, null, null, row.ref, row.part);
+      mesh(row.group, geometry, row.material, null, null, row.ref, row.part, true);
       row.group.children.splice(order, 0, row.group.children.pop());
     }
     yield 'records';

@@ -111,6 +111,19 @@ export function visibilityJunctionFixture() {
   return b;
 }
 
+export function rakeNegativeFixtures() {
+  const valley=endJunctionFixtures()[0];valley.id='rake-T-valley';valley.walls=[];
+  valley.roof.sections=[
+    {id:'main',roof:'main',kind:'gable',ridge:'x',rect:[0,10,22,48],plate:10,pitch:10,overhang:1,level:'L1'},
+    {id:'cross',roof:'cross',kind:'gable',ridge:'y',rect:[0,0,22,26],plate:10,pitch:12,overhang:1,level:'L1'}];
+  const upper=structuredClone(valley);upper.id='rake-higher-storey';
+  upper.levels.push({id:'L2',elevation:11,ceiling:9,outline:rect(18,12,34,24)});
+  upper.roof.sections=[
+    {id:'main',roof:'main',kind:'gable',ridge:'x',rect:[0,0,20,16],plate:10,pitch:6,overhang:1,level:'L1'},
+    {id:'upper',roof:'upper',kind:'shed',low_side:'y0',rect:[18,12,34,24],plate:16,pitch:10,overhang:1,level:'L2'}];
+  return [valley,upper];
+}
+
 export function skirtFixture() {
   const b={...conservationFixtures()[0],id:'underside-skirt',walls:[],rooms:[],roof:{sections:[]}};
   b.levels=[{id:'L1',elevation:0,ceiling:10},{id:'L2',elevation:11,ceiling:9},{id:'L3',elevation:20,ceiling:9}].map(l=>({...l,outline:rect(14,14,37,53)}));
@@ -397,7 +410,7 @@ if(process.argv[1]?.replaceAll('\\','/').endsWith('/twin_through_roof_probe.mjs'
 // Orthographic close views from outside both gable ends, slightly below the
 // eave, looking along the wall. Intersect the drawn triangles (not roof domains)
 // and retain only the nearest opaque hit, including geometry inside the wall.
-export function junctionVisibility(out,b,mainId,lowerId,{resolution=90}={}) {
+export function junctionVisibility(out,b,mainId,lowerId,{resolution=90,debug=false}={}) {
   const ss=out.roofSurfaces.get(b.id).sections;
   const main=ss.find(s=>s.id===mainId),lower=ss.find(s=>s.id===lowerId);
   const axis=main.ridge==='y'?1:0,across=1-axis;
@@ -409,7 +422,10 @@ export function junctionVisibility(out,b,mainId,lowerId,{resolution=90}={}) {
   const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
   const cast=(origin,d,candidates)=>{
     let nearest=Infinity,hit=null;
-    for(const row of candidates){const [a,b,c]=row.tri,e=sub(b,a),f=sub(c,a),h=cross(d,f),det=dot(e,h);
+    const u0=origin[across]-d[across]/d[axis]*origin[axis],z0=origin[2]-d[2]/d[axis]*origin[axis];
+    for(const row of candidates){
+      if(row.rayBounds&&(u0<row.rayBounds[0]||u0>row.rayBounds[2]||z0<row.rayBounds[1]||z0>row.rayBounds[3]))continue;
+      const [a,b,c]=row.tri,e=sub(b,a),f=sub(c,a),h=cross(d,f),det=dot(e,h);
       if(Math.abs(det)<1e-9||(row.side===0&&det<0)||(row.side===1&&det>0))continue;
       const q=sub(origin,a),u=dot(q,h)/det;if(u<0||u>1)continue;
       const k=cross(q,e),v=dot(d,k)/det;if(v<0||u+v>1)continue;
@@ -431,13 +447,16 @@ export function junctionVisibility(out,b,mainId,lowerId,{resolution=90}={}) {
     const perimeter=roofBoundsForProbe({...main,roof_frame:null}),outerEdge=perimeter[across+(side>0?2:0)];
     let lo=Math.min(centre,outerEdge),hi=Math.max(centre,outerEdge);
     for(let i=0;i<45;i++){const m=(lo+hi)/2,p=at(m,wall,0),delta=planeAt(main,p)-planeAt(lower,p);if((delta>0)===(side>0))lo=m;else hi=m;}
-    const meet=(lo+hi)/2,counts={buried:0,gaps:0,solid:0,byMaterial:{}};
+    const meet=(lo+hi)/2,counts={buried:0,gaps:0,solid:0,byMaterial:{},gapKinds:{above:0,below:0,cap:0}};
     const d=at(side*.35,-sign,.07),distance=10+(main.overhang||0);
     const mid=at(meet,wall,0),midTop=planeAt(lower,mid);
     const candidates=ts.filter(r=>Math.max(...r.tri.map(p=>p[across]))>=meet-7
       &&Math.min(...r.tri.map(p=>p[across]))<=meet+7
       &&Math.max(...r.tri.map(p=>p[2]))>=midTop-3
-      &&Math.min(...r.tri.map(p=>p[2]))<=midTop+3);
+      &&Math.min(...r.tri.map(p=>p[2]))<=midTop+3).map(r=>{
+        const projected=r.tri.map(p=>[p[across]-d[across]/d[axis]*p[axis],p[2]-d[2]/d[axis]*p[axis]]);
+        return {...r,rayBounds:[Math.min(...projected.map(p=>p[0])),Math.min(...projected.map(p=>p[1])),Math.max(...projected.map(p=>p[0])),Math.max(...projected.map(p=>p[1]))]};
+      });
     for(let i=0;i<resolution;i++)for(let j=0;j<resolution;j++){
       const u=meet-1.5+(i+.37)/resolution*3,p=at(u,wall,0);
       const top=planeAt(lower,p),z=top-.7+(j+.41)/resolution*1.4;
@@ -448,7 +467,19 @@ export function junctionVisibility(out,b,mainId,lowerId,{resolution=90}={}) {
       }
       // The target is inside the expected opaque gable above the porch skin.
       // Only no-hit rays are sky/void; fascia/siding/skin are all valid closure.
-      if(z>top+.008&&z<planeAt(main,p)-.008&&!hit)counts.gaps++;
+      if(z>top+.008&&z<planeAt(main,p)-.008&&!hit){counts.gaps++;counts.gapKinds.above++;}
+      // Below the approaching top the wall must still close the attic. A
+      // lower-roof underside (or any farther interior surface) is not closure.
+      // Only test within the bearing span; the exterior rake soffit is valid.
+      if(u>main.rect[across]+.01&&u<main.rect[across+2]-.01
+          &&z<top-.008&&z>Math.max(main.plate,lower.plate)+.01) {
+        const exterior=b.walls.filter(w=>w.exterior&&w.level===main.level);
+        const offset=Math.max(0,...exterior.filter(w=>Math.abs(w.from[axis]-wall)<.01
+          &&Math.abs(w.to[axis]-wall)<.01).map(w=>w.footprint?w.thickness/2:0));
+        if(!hit||sign*(hit.p[axis]-wall)<offset-.015){counts.gaps++;counts.gapKinds.below++;
+          if(debug&&(counts.details||=[]).length<5)counts.details.push({target,hit:hit&&{p:hit.p,kind:hit.row.kind,id:hit.row.pieceId,material:hit.row.material},offset});
+        }
+      }
     }
     // Rays at the cut's expected closing plane distinguish an opaque cap
     // from a hole looking into the roof cavity (even if a far backface hides
@@ -462,7 +493,7 @@ export function junctionVisibility(out,b,mainId,lowerId,{resolution=90}={}) {
       if(high-low<.012||high-low>.238)continue;
       const target=at(u,v,low),origin=target.map((v,k)=>v-d[k]*distance),hit=cast(origin,d,candidates);
       closureRays++;
-      if(!hit||hit.t>distance+.015)counts.gaps++;
+      if(!hit||hit.t>distance+.015){counts.gaps++;counts.gapKinds.cap++;}
     }
     counts.closureRays=closureRays;
     views.push(counts);
@@ -479,7 +510,7 @@ export function drawnTriangles(out,b) {
   out.root.traverse(o=>{
     if(!o.isMesh||o.layers.isEnabled(31))return;
     let building=null;
-    for(let a=o;a;a=a.parent){if(!a.visible)return;if(a.userData.buildingId===b.id&&a.isGroup)building=a;}
+    for(let a=o;a;a=a.parent){if(!a.visible)return;if(!building&&a.userData.buildingId===b.id&&a.isGroup)building=a;}
     if(!building)return;
     const matrix=new Matrix4().copy(building.matrixWorld).invert().multiply(o.matrixWorld);
     const g=o.geometry,p=g.attributes.position,ii=g.index?.array||Array.from({length:p.count},(_,i)=>i);
