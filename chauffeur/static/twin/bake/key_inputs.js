@@ -34,7 +34,8 @@ const generatorStamp = plan => {
   const fireplaces = porches.filter(p => p?.state !== 'ghost' && p?.state !== 'proposal').flatMap(p => p?.fireplaces || []);
   const cutEnds = (plan?.buildings || []).some(b => [...allPorches(b), ...(b.porches_detail || [])].some(p => {
     if (['ghost','proposal'].includes(p?.state)) return false;
-    const room = b.rooms?.find(r=>r.id === p.id) || p;
+    const found = p?.id != null ? b.rooms?.find(r => r.id === p.id) : null;
+    const room = found || { ...p, kind: 'porch', level: p?.level || b.levels?.[0]?.id };
     if (['ghost','proposal'].includes(room.state) || !room.polygon?.length) return false;
     return (p.fireplaces || []).some(fp => {
       if (['ghost','proposal'].includes(fp.state)) return false;

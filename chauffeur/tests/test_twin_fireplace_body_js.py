@@ -33,7 +33,7 @@ function captureFireplace(out, label, plan, buildKit = kit) {
       part:data.bakePart || data.partKey || g.userData.partKey, ...data}];
     for (const r of ranges) {
       const part = r.bakePart || r.part || data.bakePart || r.partKey || data.partKey;
-      if (!(String(part).startsWith('porch-fireplace') || data.kind === 'porch_fireplace')) continue;
+      if (!(String(part).startsWith('porch-fireplace') || r.kind === 'porch_fireplace')) continue;
       const sums = ['position','normal','uv'].map(name => {
         const attr = g.attributes[name];
         if (!attr) return null;
@@ -80,8 +80,9 @@ for (const [label, options] of [
   ['open-edge', {columns:[],fireplaces:[{at:[3,-8],mantel:{},hearth:{}}]}],
   ['mid-side', {columns:[],fireplaces:[{at:[8,-8],mantel:{},hearth:{}}]}],
 ]) {
-  const out = await build(makePlan(options), {editableLevel:'b:L1'});
-  captureFireplace(out,label,makePlan(options));
+  const plan=makePlan(options);
+  const out=buildTwin(plan,kit,'low',{editableLevel:'b:L1'});await out.ready;
+  captureFireplace(out,label,plan);
 }
 console.log('FIREPLACE_FINGERPRINTS=' + JSON.stringify(fingerprints));
 console.log('FIREPLACE_DESCRIPTIONS=' + JSON.stringify(descriptions));
@@ -98,6 +99,7 @@ assert.equal(JSON.stringify(gaps),beforeGaps,'pure ends leaves caller gaps intac
 // Measure actual mesh bounds in its local frame, independently of gap setup.
 async function checkEnds(options, expectedMantel, expectedHearth=[4/12,4/12]) {
   const plan=makePlan(options), b=plan.buildings[0], fp=b.porches[0].fireplaces[0];
+  if (options.houseSide) b.walls.push({id:'side-wall',level:'L1',from:[0,0],to:[0,-8],height:9,thickness:.5,exterior:true});
   const f=porchFireplaceFrame(b,b.rooms[0],fp);
   const out=buildTwin(plan,kit,'low',{editableLevel:'b:L1'}); await out.ready;
   const axis=[-f.inward[1],f.inward[0]];
@@ -127,6 +129,26 @@ await checkEnds({columns:[{at:[6,-5.5],size:.5}],fireplaces:[fireplace([8,-8])]}
 // Perpendicular fireplace uses the same local x rule.
 await checkEnds({columns:[],fireplaces:[fireplace([16,-5])]},[2/12,0]);
 console.log('PASS fireplace ends: post gap, screen, open edge, mid-side, right side, perpendicular frame, hearth, depth bands');
+
+// Keep these independent so the red run reports every reviewed scenario.
+const endFailures=[];
+async function endCase(label,check) {
+  try { await check(); console.log('PASS '+label); }
+  catch(error) { endFailures.push(label+': '+error.message); }
+}
+await endCase('null obstacles',()=>assert.deepEqual(fireplaceEnds(3,2/12,null),{left:2/12,right:2/12}));
+for (const [label,y] of [['behind face',-6.25],['in front of mantel',-6+8/12+.25]])
+  await endCase('boundary touch '+label,()=>checkEnds({columns:[{at:[4.75,y],size:.5}],fireplaces:[fireplace([8,-8])]},[2/12,2/12]));
+const kneeMantel=fireplace([3.15,-8],'bump_out');kneeMantel.mantel={height_in:34,thick_in:8};
+await endCase('low mantel clears full knee wall depth',()=>checkEnds({columns:[],sides:{type:'screened',lower:'knee_wall',rail_in:36},fireplaces:[kneeMantel]},[2/12,.15-3.5/24]));
+await endCase('high mantel clears only screen frame',()=>checkEnds({columns:[],sides:{type:'screened',lower:'knee_wall',rail_in:36},fireplaces:[fireplace([3.15,-8],'bump_out')]},[2/12,.15-1.5/24]));
+const raisedHearth=fireplace([3.12,-8],'bump_out');raisedHearth.firebox={width_in:72};raisedHearth.hearth={raise_in:18};
+await endCase('raised hearth clears full knee wall depth',()=>checkEnds({columns:[],sides:{type:'screened',lower:'knee_wall',rail_in:36},fireplaces:[raisedHearth]},[2/12,.12-1.5/24],[4/12,.12+4/12-3.5/24]));
+raisedHearth.hearth={raise_in:0};
+await endCase('flush hearth below knee wall',()=>checkEnds({columns:[],sides:{type:'screened',lower:'knee_wall',rail_in:36},fireplaces:[raisedHearth]},[2/12,.12-1.5/24]));
+await endCase('bump out beside house wall',()=>checkEnds({columns:[],houseSide:true,fireplaces:[fireplace([3,-8],'bump_out')]},[2/12,0]));
+await endCase('bump out beside open edge',()=>checkEnds({columns:[],fireplaces:[fireplace([3,-8],'bump_out')]},[2/12,2/12]));
+assert.deepEqual(endFailures,[],'reviewed fireplace end regressions');
 """
 
 # The original test remains untouched. Only its old whole-scene budgets and

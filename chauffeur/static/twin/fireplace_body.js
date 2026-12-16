@@ -4,7 +4,7 @@
 // projection's height/depth band. halfW identifies the face they are relative to.
 export function fireplaceEnds(halfW, overhang, obstacles = []) {
   const ends = { left: overhang, right: overhang };
-  for (const { side, gap } of obstacles) {
+  for (const { side, gap } of obstacles || []) {
     if ((side === 'left' || side === 'right') && Number.isFinite(gap)) ends[side] = Math.min(ends[side], Math.max(0, gap));
   }
   return ends;
@@ -303,7 +303,7 @@ export function buildFireplaceBody(ctx, input) {
     const fallbackZ = Number.isFinite(beamBottom) ? beamBottom : first.elevation + first.ceiling;
     cellItems = cellItems.map(item => item.covered ? item : { ...item, plane: { a: 0, b: 0, c: fallbackZ } });
     if (flatCeilingZ !== undefined) cellItems = capCellsAtZ(cellItems, flatCeilingZ);
-  } else {
+  } else if (placement === 'bump_out') {
     const hasUncovered = cellItems.some(item => !item.covered);
     if (hasUncovered) {
       const SHED_OVERHANG_FT = 0.5;
@@ -520,12 +520,12 @@ export function buildFireplaceBody(ctx, input) {
     const mD = parsed.mantel.depth_in / 12;
     addFpBox(mantelParts, -(halfW + ends.left), halfW + ends.right, mBot, mTop, 0, mD);
   }
+  const hearthEnds = fireplaceEnds(fbW / 2, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);
   if (parsed.hearth) {
     const hTop = floor + Math.max(1.5, parsed.hearth.raise_in) / 12;
     const hHalfW = fbW / 2;
-    const ends = fireplaceEnds(hHalfW, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);
     const hD = parsed.hearth.depth_in / 12;
-    addFpBox(hearthParts, -(hHalfW + ends.left), hHalfW + ends.right, floor, hTop, 0, hD);
+    addFpBox(hearthParts, -(hHalfW + hearthEnds.left), hHalfW + hearthEnds.right, floor, hTop, 0, hD);
   }
 
   const surroundMat = parsed.materials.surround
@@ -600,7 +600,7 @@ export function buildFireplaceBody(ctx, input) {
             const top = floor + parsed.mantel.height_in / 12;
             bands.push([top - parsed.mantel.thick_in / 12, top]);
           }
-          if (parsed.hearth && left < fbW / 2 + PORCH_FIREPLACE.hearthOverhangFt && right > -fbW / 2 - PORCH_FIREPLACE.hearthOverhangFt)
+          if (parsed.hearth && left < fbW / 2 + hearthEnds.right && right > -fbW / 2 - hearthEnds.left)
             bands.push([floor, floor + Math.max(1.5, parsed.hearth.raise_in) / 12]);
         }
         let ranges = [[-Infinity, Infinity]];

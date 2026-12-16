@@ -1,4 +1,4 @@
-import { buildFireplaceBody } from './fireplace_body.js';
+import { buildFireplaceBody, fireplaceEnds } from './fireplace_body.js';
 import { porchFireplaceObstacles } from './porch_fireplace_obstacles.js';
 import { markEditorOverlay } from './view_modes.js';
 import { chimneyGeometry, lowerCladding, splitCladdingFace, shutterBoxes } from './house_pieces.js';
@@ -5047,7 +5047,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         setProxyCover(proxy, cover, slab);
       }, screenKey: (next, edgeRows = null) => {
         const rows = (edgeRows || postGeometry.screenRows(porches.map(p => p === po ? next : p))).get(next) || [];
-        return JSON.stringify([porchSides(next), next.doors || [], next.fireplaces || [], sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays]), rows]);
+        // Posts can change these projections without changing any beam row.
+        const ends = fireplaceFramesFor(next).map(({ frame, parsed }) => {
+          const obstacles = porchFireplaceObstacles(b, sideRoomFor(next), next, frame, parsed);
+          return [['mantel', frame.length / 2, PORCH_FIREPLACE.mantelOverhangFt],
+            ['hearth', frame.firebox.width_ft / 2, PORCH_FIREPLACE.hearthOverhangFt]]
+            .map(([slot, half, overhang]) => {
+              if (!parsed[slot]) return null;
+              const end = fireplaceEnds(half, overhang, obstacles[slot]);
+              return [end.left, end.right].map(v => Math.round(v * 1e4) / 1e4);
+            });
+        });
+        return JSON.stringify([porchSides(next), next.doors || [], next.fireplaces || [], sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays]), rows, ends]);
       } });
       for (const [columnIndex, c] of (po.columns || []).entries()) {
         const { geometry, fullBox } = columnResult(c, fireplaceFrames);

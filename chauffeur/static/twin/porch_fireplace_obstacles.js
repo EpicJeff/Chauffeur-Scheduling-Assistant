@@ -3,6 +3,7 @@
 import { PORCH_FIREPLACE } from './porch_fireplaces.js';
 import { PORCH_SIDES, porchSides, sideRuns } from './porch_sides.js';
 import { fireplaceEnds } from './fireplace_body.js';
+import { isHouseSide } from './porch_stairs.js';
 
 const EPS = 1e-7;
 
@@ -32,7 +33,10 @@ export function porchFireplaceObstacles(building, room, porch, frame, parsed) {
       poly = out;
       if (!poly.length) break;
     }
-    return poly;
+    // Touching either depth boundary from outside is not penetration. Keep
+    // lines within the band: they represent adjacent porch/house boundaries.
+    const zs = poly.map(p => p[1]);
+    return Math.max(...zs) > EPS && Math.min(...zs) < depth - EPS ? poly : [];
   };
   const add = (bucket, points, halfW, depth) => {
     const poly = inBand(points, depth);
@@ -44,10 +48,15 @@ export function porchFireplaceObstacles(building, room, porch, frame, parsed) {
   };
   const sides = porchSides(porch);
   const runs = sides.type === 'open' ? [] : sideRuns(building, room, porch);
-  for (const [slot, config, halfW, depth, bottom] of [
+  // Projection and knee-wall heights are relative to the same porch floor.
+  // Using both ends of each band distinguishes the low mantel/raised hearth
+  // from projections wholly above or below the deeper knee wall.
+  for (const [slot, config, halfW, depth, [bottom, top]] of [
     ['mantel', parsed.mantel, frame.length / 2, (parsed.mantel?.depth_in || 0) / 12,
-      ((parsed.mantel?.height_in || 0) - (parsed.mantel?.thick_in || 0)) / 12],
-    ['hearth', parsed.hearth, frame.firebox.width_ft / 2, (parsed.hearth?.depth_in || 0) / 12, 0],
+      [((parsed.mantel?.height_in || 0) - (parsed.mantel?.thick_in || 0)) / 12,
+        (parsed.mantel?.height_in || 0) / 12]],
+    ['hearth', parsed.hearth, frame.firebox.width_ft / 2, (parsed.hearth?.depth_in || 0) / 12,
+      [0, Math.max(1.5, parsed.hearth?.raise_in || 0) / 12]],
   ]) {
     if (!config) continue;
     const bucket = result[slot];
@@ -56,14 +65,17 @@ export function porchFireplaceObstacles(building, room, porch, frame, parsed) {
       const h = post.size / 2, [x, y] = post.at;
       add(bucket, [[x-h,y-h],[x+h,y-h],[x+h,y+h],[x-h,y+h]], halfW, depth);
     }
-    // Polygon boundaries constrain inset fireplaces even without posts/screens.
-    if (frame.placement === 'inset') for (let i=0; i<room.polygon.length; i++) {
-      if (i === frame.edge) continue;
+    // Open polygon edges constrain inset bodies; house walls constrain either
+    // placement. A bump-out may still overhang an adjacent open edge.
+    for (let i=0; i<room.polygon.length; i++) {
+      if (i === frame.edge || (frame.placement !== 'inset' && !isHouseSide(building, room, i))) continue;
       add(bucket, [room.polygon[i], room.polygon[(i+1)%room.polygon.length]], halfW, depth);
     }
     for (const run of runs) {
       if (run.edge === frame.edge || (sides.type === 'railing' && bottom > sides.rail_in / 12)) continue;
-      const { side, from, to } = run, h = PORCH_SIDES.frameDepthFt / 2;
+      const knee = sides.type === 'screened' && sides.lower === 'knee_wall'
+        && top > PORCH_SIDES.frameFaceFt + EPS && bottom < sides.rail_in / 12 - PORCH_SIDES.frameFaceFt - EPS;
+      const { side, from, to } = run, h = (knee ? PORCH_SIDES.kneeDepthFt : PORCH_SIDES.frameDepthFt) / 2;
       const point = (u, d) => side.a.map((v,i)=>v + side.axis[i]*u + side.out[i]*d);
       add(bucket, [point(from,-h),point(to,-h),point(to,h),point(from,h)], halfW, depth);
     }

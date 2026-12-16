@@ -714,6 +714,20 @@ await test('test_mantel_ends_generator_stamp_is_selective', async () => {
   }
 });
 
+await test('test_mantel_ends_porch_only_room_fallback', async () => {
+  // .18 ft clears the house wall, but not a phantom .75 in screen frame.
+  for (const id of ['legacy-porch', undefined]) {
+    const p={id,polygon:[[0,-8],[16,-8],[16,0],[0,0]],columns:[],sides:{type:'screened'},
+      fireplaces:[{at:[16,-3.18],placement:'bump_out',width_ft:6,mantel:{}}]};
+    const b={levels:[{id:'L1',elevation:3,ceiling:9}],
+      walls:[{level:'L1',from:[0,0],to:[16,0],exterior:true}],
+      // An id-less unrelated room must never be mistaken for the porch.
+      rooms:[{polygon:p.polygon,level:'L1'}],porches:[p]};
+    assert.ok(!keyInputs({plan:{buildings:[b]}}).generator.includes('+mantel-ends-1'),
+      'porch-only fallback recognizes house wall, including omitted level/id');
+  }
+});
+
 await test('test_generator_version_bumped', async () => {
   // Surviving-roof wall caps require a rebake even on plain houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.
