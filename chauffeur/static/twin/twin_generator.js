@@ -4210,6 +4210,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         faces:sectionFaces(section).map(f=>({...f,section,plane:[f.plane[0],f.plane[1],
           f.plane[2]-ROOF_THICKNESS*(flat?Math.hypot(f.plane[0],f.plane[1],1):1)-clearance]}))});
       const bottomClip=createSectionClipper(parents,{faces:lowerFaces});
+      const cap=flat && createSectionClipper([section],{keep:'below',thickness:0,tuck:0,
+        faces:sectionFaces(section).map(f=>({...f,section,plane:[0,0,level.elevation+level.ceiling]}))});
+      const floorClip=room && createSectionClipper([section],{
+        faces:sectionFaces(section).map(f=>({...f,section,plane:[0,0,roomFloor(level,room)-.02]}))});
       const roomCells=room && THREE.ShapeUtils.triangulateShape(room.polygon.map(p=>new THREE.Vector2(...p)),[]).map(t=>t.map(i=>room.polygon[i]));
       const low=Math.min(level.elevation,...lowerFaces.flatMap(f=>f.polygon.map(p=>f.plane[0]*p[0]+f.plane[1]*p[1]+f.plane[2])))-1;
       const high=Math.max(...sectionFaces(section).flatMap(f=>f.polygon.map(p=>f.plane[0]*p[0]+f.plane[1]*p[1]+f.plane[2])))+1;
@@ -4220,11 +4224,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const raw=[...a,low,...c,high,...c,low,...a,low,...a,high,...c,high];
         let faces=clipPositions(raw,topClip);
         const aboveParent=clipPositions(faces,bottomClip);
-        if(flat) {
-          const cap=createSectionClipper([section],{keep:'below',thickness:0,tuck:0,
-            faces:sectionFaces(section).map(f=>({...f,section,plane:[0,0,level.elevation+level.ceiling]}))});
-          faces=clipPositions(aboveParent,cap);
-        } else faces=aboveParent;
+        faces=flat?clipPositions(aboveParent,cap):aboveParent;
         // Section openings are measured from the plate, as in emitGable.
         const localA=roofPoint(section,a,true),localC=roofPoint(section,c,true),axis=Math.abs(localA[0]-localC[0])<1e-6?0:1,along=1-axis;
         if(axis===(section.ridge==='y'?1:0)){
@@ -4243,7 +4243,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // Cuts already include room/floor ownership and any attic remainder.
         faces=planPieces(faces,cuts,true);
         if(roomCells)faces=planPieces(faces,roomCells,true);
-        if(room){const floorClip=createSectionClipper([section],{faces:sectionFaces(section).map(f=>({...f,section,plane:[0,0,roomFloor(level,room)-.02]}))});faces=clipPositions(faces,floorClip);}
+        if(room)faces=clipPositions(faces,floorClip);
         inside.push(...faces);
       }
       use(owner,room?'room':'roof',owner.id);
@@ -4269,12 +4269,30 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         let bounded=planPieces(top,cuts,true);
         const plane=level.elevation+level.ceiling;
+        const stairCuts=ceilingStairHoles(level,plane).filter(h=>h.every(p=>contains(room.polygon,p)));
+        // The roof cutter takes convex counter-clockwise masks; stair
+        // outlines are clockwise and can include turns and landings.
+        if(stairCuts.length)bounded=planPieces(bounded,stairCuts.flatMap(h=>
+          THREE.ShapeUtils.triangulateShape(h.map(p=>new THREE.Vector2(...p)),[]).map(t=>t.map(i=>h[i]))));
         // Partition at the flat plane before lowering the upper slice; simply
         // clamping triangle vertices would tilt a triangle crossing the cap.
-        const capFaces=sectionFaces(section).map(f=>({...f,section,plane:[0,0,plane+.02]}));
+        const capZ=plane+.02;
+        const capFaces=sectionFaces(section).map(f=>({...f,section,plane:[0,0,capZ]}));
         const below=createSectionClipper([section],{faces:capFaces,keep:'below',thickness:0,tuck:0});
         const above=createSectionClipper([section],{faces:capFaces});
-        bounded=[...clipPositions(bounded,below),...clipPositions(bounded,above).map((v,k)=>k%3===2?plane+.02:v)];
+        // Coplanar triangles are accepted by either clipper. Assign each whole
+        // triangle once, and send only strict crossings through both clippers.
+        const belowOut=[],aboveOut=[];
+        for(let i=0;i<bounded.length;i+=9){
+          const tri=bounded.slice(i,i+9),zs=[tri[2],tri[5],tri[8]];
+          if(Math.max(...zs)<=capZ+1e-6)belowOut.push(...tri);
+          else if(Math.min(...zs)>=capZ-1e-6)aboveOut.push(...tri);
+          else {
+            belowOut.push(...clipPositions(tri,below));
+            aboveOut.push(...clipPositions(tri,above));
+          }
+        }
+        bounded=[...belowOut,...aboveOut.map((v,k)=>k%3===2?capZ:v)];
         const positions=[];
         // The cells are already masked to this room and its higher slabs.
         // Re-clipping them as overlapping supports creates hairline leftover
@@ -4288,6 +4306,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           for(const p of [a,e,c])positions.push(p[0],p[1],p[2]-.02);
         }
         if(positions.length){
+          rememberRoomCeiling(level,positions,room);
           const ceiling=mesh(local.roof,roofGeometry(positions),kindMat('ceiling',room),null,null,kindRef('ceiling',room),'ceiling');
           tagPart(ceiling,'ceiling');
         }

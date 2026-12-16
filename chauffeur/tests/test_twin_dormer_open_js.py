@@ -56,7 +56,8 @@ for(const b of [...fixtures,windowed,doored]){
  const drawPins={'open-dormer-vaulted':14,'open-dormer-flat':13,'open-dormer-attic':11,'open-dormer-hip':14,'open-dormer-intersection':15};
  if(drawPins[b.id])assert.equal(P.cost(out,0).draws,drawPins[b.id],'starting-head draw count');
  let probes=0;
- for(let x=d.rect[0]+.13;x<d.rect[2]-.1;x+=.43)for(let y=d.rect[1]+.17;y<d.rect[3]-.1;y+=.47){
+ // Offsets avoid shared triangle edges, where a ray legitimately hits both.
+ for(let x=d.rect[0]+.137;x<d.rect[2]-.1;x+=.43)for(let y=d.rect[1]+.179;y<d.rect[3]-.1;y+=.47){
   const parent=R.sectionHeight(b.roof.sections[0],x,y),top=R.sectionHeight(d,x,y);
   if(parent===null||top<parent+.5)continue;probes++;
   const ray=hits(rows,x,y);
@@ -65,7 +66,8 @@ for(const b of [...fixtures,windowed,doored]){
    const cs=ray.filter(r=>r.pieceId===room.id&&r.part==='ceiling');
    if(room.flat_ceiling){
     const expected=Math.min(b.levels[0].elevation+b.levels[0].ceiling,underside(d,[x,y],true));
-    assert.ok(cs.length&&cs.every(r=>Math.abs(r.z-expected)<1e-3),'flat dormer ceiling respects min rule '+[x,y]);
+    assert.equal(cs.length,1,'one flat dormer ceiling at interior point '+[x,y]);
+    assert.ok(cs.every(r=>Math.abs(r.z-expected)<1e-3),'flat dormer ceiling respects min rule '+[x,y]);
    }else assert.ok(cs.length&&cs.every(r=>r.z>top-.5),'room ceiling blocks dormer '+[x,y]);
   }
  }
@@ -303,15 +305,16 @@ function flatFixture(kind){
  const b=structuredClone(P.openDormerFixtures()[1]);b.id='flat-'+kind;
  const d=b.roof.sections[1];d.rect=kind==='above'?[6,7,12,9]:kind==='slanted'?[6,0,12,3]:[6,2,12,8];
  if(kind==='cap-crossing'){d.rect=[6,0,12,3];d.plate=13;}
+ if(kind==='exact-cap'){d.rect=[6,0,12,3];d.pitch=0;d.plate=14.27;}
  return b;
 }
 let failures=0;
-for(const kind of ['above','slanted','crossing','cap-crossing','existing'])try{
+for(const kind of ['above','slanted','crossing','cap-crossing','exact-cap','existing'])try{
  const b=kind==='existing'?P.openDormerFixtures()[1]:flatFixture(kind),room=b.rooms[0],[parent,d]=b.roof.sections,level=b.levels[0],plane=level.elevation+level.ceiling;
  const under=(s,x,y)=>underside(s,[x,y],true);
  // Existing y=0..7 spans parent undersides both below and above z=14.
  const samples=[d.rect[1],d.rect[3]].map(y=>under(parent,9,y));
- assert.equal(samples.every(z=>z>plane)?'above':samples.every(z=>z<plane)?'slanted':'crossing',kind==='existing'?'crossing':kind==='cap-crossing'?'slanted':kind,'fixture classification');
+ assert.equal(samples.every(z=>z>plane)?'above':samples.every(z=>z<plane)?'slanted':'crossing',kind==='existing'?'crossing':['cap-crossing','exact-cap'].includes(kind)?'slanted':kind,'fixture classification');
  const out=await build(b),rows=P.triangles(out,b),ceilings=rows.filter(r=>r.pieceId===room.id&&r.part==='ceiling');
  assert.ok(keyInputs({plan:{buildings:[b]}}).generator.includes('+dormer-flat-1'),'flat dormer receiver geometry rebakes once');
  if(kind==='above'){
@@ -327,8 +330,14 @@ for(const kind of ['above','slanted','crossing','cap-crossing','existing'])try{
   assert.ok(h.every(r=>r.z<=plane+1e-4),'room ceiling never exceeds plane '+[x,y]);
   if(x>d.rect[0]+.05&&x<d.rect[2]-.05&&y>d.rect[1]+.05&&y<d.rect[3]-.05){
    const z=Math.min(plane,under(d,x,y));
+   assert.equal(h.length,1,'one ceiling at interior point '+[x,y]);
    assert.ok(h.every(r=>Math.abs(r.z-z)<1e-3),'up ray hits min(flat,dormer underside) '+[x,y]);rays++;
   }
+ }
+ if(kind==='exact-cap'){
+  const h=hits(ceilings,8.13,1.37);
+  assert.equal(h.length,1,'coplanar dormer underside emits one ceiling');
+  assert.ok(Math.abs(h[0].z-plane)<1e-4);
  }
  const walls=rows.filter(r=>r.part==='dormer-wall'),owned=walls.filter(r=>r.pieceId===room.id);
  assert.ok(owned.every(r=>r.tri.every(p=>p[2]<=plane+1e-4)),'room walls stop at cap');
@@ -372,9 +381,62 @@ for(const kind of ['above','slanted','crossing','cap-crossing','existing'])try{
 assert.equal(failures,0,failures+' flat-ceiling regressions failed');
 """
 
+STAIR_DRIVER = DRIVER.split('let failed=0;')[0] + r"""
+const {stairOpening}=await import(file('static/twin/twin_ceilings.js'));
+const {clipHalf}=await import(file('static/twin/pool_features.js'));
+function stairFixture(upper){
+ const b=structuredClone(P.openDormerFixtures()[1]),outline=P.rect(0,0,20,16);
+ b.id=upper?'dormer-upper-stair':'dormer-lower-stair';
+ b.levels=[{id:'L1',elevation:0,ceiling:upper?8:10,outline},
+  {id:'L2',elevation:upper?8:10.8,ceiling:upper?6.8:8,outline:upper?outline:P.rect(14,8,20,16)}];
+ const level=upper?'L2':'L1';
+ b.walls.forEach(w=>{w.level=level;});
+ b.rooms=[{...b.rooms[0],id:upper?'r2':'r1',level}];
+ if(!upper)b.rooms.push({id:'r2',level:'L2',polygon:P.rect(14,8,20,16),flat_ceiling:true});
+ b.roof.sections.forEach(s=>{s.level=level;});
+ b.roof.sections[0].plate=upper?10:6;
+ b.roof.sections[1].rect=[6,0,12,3];
+ b.roof.sections[1].plate=upper?16:12;
+ b.stairs=[{id:'st1',level:'L1',to_level:'L2',from:[7,2],to:[11,2],width:2,
+  rise_to:b.levels[1].elevation,risers:16,opening:'full',ceiling:'flat',style:'closed',rail:'none'}];
+ return b;
+}
+let failures=0;
+for(const upper of [true,false])try{
+ const b=stairFixture(upper),room=b.rooms[0],out=await build(b),rows=P.triangles(out,b);
+ const ceilings=rows.filter(r=>r.part==='ceiling'&&[room.id,'st1'].includes(r.pieceId));
+ const hole=stairOpening(b.stairs[0]),owned=ceilings.filter(r=>r.pieceId===room.id);
+ assert.ok(rows.some(r=>r.pieceId===room.id&&r.part==='dormer-wall'),'dormer actually opens into room');
+ let probes=0;
+ for(let x=7.13;x<10.9;x+=.31)for(let y=1.17;y<2.9;y+=.29){
+  const h=hits(ceilings,x,y).filter(r=>r.z>(upper?b.levels[1].elevation:.1));
+  if(upper){
+   assert.equal(h.length,1,'one upper room/stair ceiling '+[x,y]+' '+JSON.stringify(h.map(r=>[r.pieceId,r.z])));
+   assert.equal(h[0].pieceId,room.id,'room owns upper dormer ceiling');
+   assert.ok(Math.abs(h[0].z-14.8)<1e-4,'upper dormer cap height');
+  }else assert.equal(hits(owned,x,y).length,0,'lower dormer cap leaves stair hole open '+[x,y]);
+  probes++;
+ }
+ assert.ok(probes>50);
+ // Clip every actual ceiling triangle to the hole: a crossing face must fail
+ // even if none of the ray grid or its vertices lands in the overlap.
+ if(!upper)for(const {tri} of owned){
+  let poly=tri.map(p=>p.slice(0,2));
+  const sign=Math.sign(hole.reduce((s,a,i)=>{const c=hole[(i+1)%hole.length];return s+a[0]*c[1]-a[1]*c[0];},0));
+  for(let i=0;i<hole.length&&poly.length;i++)poly=clipHalf(poly,hole[i],hole[(i+1)%hole.length],sign);
+  const area=Math.abs(poly.reduce((s,a,i)=>{const c=poly[(i+1)%poly.length];return s+a[0]*c[1]-a[1]*c[0];},0))/2;
+  assert.ok(area<1e-6,'no room ceiling triangle crosses lower stair hole');
+ }
+ const next=structuredClone(b);next.roof.sections[1].plate+=.3;
+ await patchParity(b,next,(upper?'upper':'lower')+' stair dormer edit');
+ console.log('PASS',upper?'upper dormer stair coverage and patch':'lower dormer stair hole and patch');
+}catch(e){failures++;console.error('FAIL',upper?'upper stair':'lower stair',e.stack);}
+assert.equal(failures,0,failures+' stair dormer regressions failed');
+"""
+
 if __name__ == '__main__':
     codes = []
-    for driver in (FLAT_DRIVER, FIX_DRIVER, DRIVER):
+    for driver in (FLAT_DRIVER, STAIR_DRIVER, FIX_DRIVER, DRIVER):
         code, output = run_node(driver, {'root': ROOT.as_posix()}, timeout=240)
         print(output)
         codes.append(code or 0)
