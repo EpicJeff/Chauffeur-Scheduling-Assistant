@@ -2,6 +2,7 @@ import { materialName, describeMaterial } from './material_catalog.js';
 import { defaultGambrel, lowerCladding } from '../house_pieces.js';
 import { schema } from '../objects.js';
 import { createSlotRow } from './slot_row.js';
+import { transomPatch, wideCentre, centreWidths } from './opening_patch.js';
 
 export function housePieceFields(record, add, set) {
   const {piece:p, kind, building:b}=record;
@@ -16,11 +17,39 @@ export function housePieceFields(record, add, set) {
     }
   }
   if(kind==='opening' && p.kind==='window') {
+    const panels=p.panels||1, mid=Math.floor(panels/2), wide=wideCentre(p);
+    if(panels>=3 && panels%2) {
+      const layout=p.unit_widths?(wide?'wide':'custom'):'equal';
+      add('house.layout','Layout',layout,v=>{
+        if(v==='custom')return [];
+        return set(v==='equal'?{unit_widths:null,unit_types:null}:
+          {unit_widths:centreWidths(p,Math.max(1,Math.min(p.width/panels*1.5,p.width-(panels-1))))});
+      },{type:'select',disabledChoices:['custom'],choices:[['equal','Equal'],['wide','Wide centre'],...(layout==='custom'?[['custom','Custom']]:[])]});
+      if(wide) {
+        add('house.centre_width','Centre width (ft)',p.unit_widths[mid],v=>set({unit_widths:centreWidths(p,v)}),
+          {type:'number',step:'any',min:1,max:p.width-(panels-1),parse:input=>{
+            const v=String(input).trim()?Number(input):NaN;centreWidths(p,v);return v;
+          }});
+        const types=schema()?.opening?.window_type;
+        add('house.centre_type','Centre type',p.unit_types?.[mid]||'',v=>set({unit_types:
+          Array.from({length:panels},(_,i)=>i===mid?(v||null):null)}),
+          {type:'select',choices:[['','Same as window'],...(types?.choices||[]).map(v=>[v,types.labels[v]])]});
+      }
+    }
+    add('house.transom','Transom',!!p.transom,on=>set(transomPatch(p,on?{height_ft:1.25,grille:'none'}:null)),{type:'checkbox'});
+    if(p.transom) {
+      add('house.transom_height','Transom height (ft)',p.transom.height_ft,
+        v=>set(transomPatch(p,{...p.transom,height_ft:v})),{type:'number',step:'any',min:.75,max:3,parse:input=>{
+          const v=Number(input);if(!String(input).trim()||!Number.isFinite(v)||v<.75||v>3)throw new Error('Choose a transom height from 0.75 to 3 ft.');return v;
+        }});
+      add('house.transom_grille','Transom grille',p.transom.grille,v=>set({transom:{...p.transom,grille:v}}),
+        {type:'select',choices:[['none','None'],['colonial','Colonial'],['match','Match units below']]});
+    }
     add('house.shutters','Shutters',p.shutters?.style || 'none',
       v=>set('shutters',v==='none'?null:{...p.shutters,style:v}),
       {type:'select',choices:[['none','None'],...Object.entries(schema()?.shutter_styles || {})]});
     if(p.shutters) {
-      add('house.shutter_width','Shutter width (ft)',p.shutters.width_ft??0,
+      if(p.shutters.style!=='bahama')add('house.shutter_width','Shutter width (ft)',p.shutters.width_ft??0,
         v=>set('shutters',{...p.shutters,width_ft:v===0?null:v}),{type:'number',step:'any',min:0,max:4,parse:input=>{
           const n=Number(input);
           if(!String(input).trim()||!Number.isFinite(n)||n!==0&&(n<.75||n>4))

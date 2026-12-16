@@ -8,6 +8,37 @@ from test_twin_scene_parity_js import PREFIX
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+await test('package_card_patches_are_atomic_and_resize_scales_units',async()=>{
+ const {openingPatch,transomPatch}=await import(file('static/twin/editor/opening_patch.js'));
+ const p={id:'package',kind:'window',width:8,panels:3,sill:2,head:7,unit_widths:[2,4,2]};
+ assert.deepEqual(transomPatch(p,{height_ft:1.25,grille:'colonial'}),{head:8.25,transom:{height_ft:1.25,grille:'colonial'}});
+ assert.deepEqual(transomPatch({...p,head:8.25,transom:{height_ft:1.25,grille:'none'}},null),{head:7,transom:null});
+ assert.deepEqual(transomPatch({...p,transom:{height_ft:1.25,grille:'none'}},{height_ft:1.5,grille:'match'}).head,7.25);
+ assert.deepEqual(openingPatch(p,{width:6}).unit_widths,[1.5,3,1.5]);
+ assert.equal(openingPatch(p,{width:3}).unit_widths,null);
+ const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
+ window.twinObjectSchema=JSON.parse(readFileSync(new URL(file('static/twin/object_schema.json'))));
+ const plan=fixture(),b=plan.buildings[0];b.openings=[{...p,wall:'w0',at:6}];
+ const fields=()=>selectionFields(plan,[{kind:'opening',building:'a',id:p.id}]);
+ const op=fields().find(r=>r.key==='house.transom').operations(true)[0];
+ assert.equal(op.op,'set_object');assert.equal(op.properties.head,8.25);assert.equal(op.properties.transom.height_ft,1.25);
+ const resized=applyLocal(plan,{op:'resize_opening',building:'a',id:p.id,width:6});
+ assert.deepEqual(resized.plan.buildings[0].openings[0].unit_widths,[1.5,3,1.5]);
+ const widthOp=fields().find(r=>r.key==='width').operations(6)[0];
+ assert.deepEqual(widthOp.properties,{width:6,unit_widths:[1.5,3,1.5]});
+ const layout=fields().find(r=>r.key==='house.layout');assert.equal(layout.value,'wide');
+ assert.deepEqual(layout.operations('equal')[0].properties,{unit_widths:null,unit_types:null});
+ const centre=fields().find(r=>r.key==='house.centre_width');assert.throws(()=>centre.parse('7'),/1.*6/);
+ const centreType=fields().find(r=>r.key==='house.centre_type');
+ assert.deepEqual(centreType.operations('picture')[0].properties.unit_types,[null,'picture',null]);
+ b.openings[0].unit_widths=[1,3,4];assert.equal(fields().find(r=>r.key==='house.layout').value,'custom');
+ assert.ok(!fields().some(r=>r.key==='house.centre_width'));
+ b.openings.push({...p,id:'other-package',wall:'w1',at:6,head:6});
+ const batch=selectionFields(plan,b.openings.map(o=>({kind:'opening',building:'a',id:o.id})));
+ const toggles=batch.find(r=>r.key==='house.transom').operations(true);
+ assert.deepEqual(toggles.map(op=>op.properties.head),[8.25,7.25]);
+ assert.ok(toggles.every(op=>op.op==='set_object'&&op.properties.transom.height_ft===1.25));
+});
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
 window.location={href:'http://test/house/twin'};globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
  ?new Response(JSON.stringify({revision:0,species:{}})):({ok:false,status:404});
@@ -45,6 +76,20 @@ async function check(v,owners,{pending=false}={}){
  finally{disposeObject(cold.root,{keepMaterials:new Set(lastMaterials(v))});}
 }
 function lastMaterials(v){const set=new Set();v.scene.traverse(o=>{for(const m of [].concat(o.material||[]))set.add(m);});return set;}
+await test('package_resize_with_transom_recuts_to_cold_geometry',async()=>{
+ const p=fixture(),b=p.buildings[0];
+ b.openings=[{id:'package',wall:'w0',level:'L1',kind:'window',at:6,width:8,sill:2,head:8,
+  panels:3,unit_widths:[2,4,2],unit_types:[null,'picture',null],transom:{height_ft:1.25,grille:'colonial'},state:'settled'}];
+ const v=await mount(p);
+ try{
+  for(const width of [6,3]){
+   const local=applyLocal(v.plan,{op:'resize_opening',building:'a',id:'package',width});
+   assert.deepEqual(local.plan.buildings[0].openings[0].unit_widths,width===6?[1.5,3,1.5]:null);
+   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+   await check(v,new Set(['a:w0','a:package']));
+  }
+ }finally{v.dispose();}
+});
 await test('batched_window_move_resize_rehost_preserves_neighbours_and_cold_uvs',async()=>{
  const p=fixture(),b=p.buildings[0];
  b.openings.push({id:'window',wall:'w1',level:'L1',kind:'window',at:6,width:3,sill:2,head:6,panels:2,split:'double_hung',state:'settled'});

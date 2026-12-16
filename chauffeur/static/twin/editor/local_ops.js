@@ -14,6 +14,7 @@ import { migrateLawnLook } from '../grass_field.js';
 import { isSupported } from '../roof_supports.js';
 import { rectangleEdgeIndices } from '../twin_roof.js';
 import { openingFloor } from '../twin_floors.js';
+import { openingPatch } from './opening_patch.js';
 import { padSlopeError } from '../pad_surface.js';
 import { gradeMarkError, gradeMarkBounds } from '../grade_marks.js';
 import { buildingFootprint, inPolygon, segmentIntersection } from '../twin_ground.js';
@@ -1488,7 +1489,7 @@ function applyOne(plan, operation, mutable = false) {
       && plan.buildings.find(b => b.id === operation.building)?.openings?.some(p => p.id === operation.id)) {
     const preview = copy(), b = preview.buildings.find(b => b.id === operation.building), p = b?.openings?.find(p => p.id === operation.id);
     if (!p) throw new LocalMissing(`Missing opening: ${operation.id}`);
-    for (const k of ['at', 'width', 'sill', 'head']) if (k in operation) p[k] = operation[k];
+    Object.assign(p,openingPatch(p,Object.fromEntries(['at','width','sill','head'].filter(k=>k in operation).map(k=>[k,operation[k]]))));
     if (p.section && p.gable && 'at' in operation) {
       const section = b.roof?.sections?.find(s => s.id === p.section);
       const roof = section && b.roofs?.find(r => r.id === (section.roof || section.id));

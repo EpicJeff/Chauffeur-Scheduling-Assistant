@@ -75,7 +75,7 @@ def _seed():
 def scenario_editable_fields_are_pinned():
     check(twin_edit.EDITABLE == {
         'wall': ('height', 'thickness', 'exterior', 'cladding_split'),
-        'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at', 'shutters'),
+        'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at', 'shutters', 'unit_widths', 'unit_types', 'transom'),
         'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling', 'porch_beam'),
         'porch': ('flat_ceiling', 'porch_beam'),
         'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends', 'gable_ends', 'gambrel'),
@@ -1039,7 +1039,113 @@ def scenario_house_detail_second_review_words_and_null():
         check(words == f"Raised panel shutters on {twin_edit._label('opening', window, building)}" + suffix, words)
 
 
+def scenario_window_packages():
+    from services import twin_objects, twin_model_bridge, twin_model_ops
+    setup = house()
+    b = setup['buildings'][0]
+    w = next(o for o in b['openings'] if o['kind'] == 'window')
+    w.update(width=8, panels=3, unit_widths=[2, 4, 2], unit_types=[None, 'picture', None])
+    original = copy.deepcopy(w)
+    for changes in [
+        {'unit_widths': [4, 4]}, {'unit_widths': [0.5, 5.5, 2]},
+        {'unit_widths': [2, 3, 2]}, {'unit_widths': [2, float('nan'), 2]},
+        {'unit_widths': [2, float('inf'), 2]}, {'unit_widths': [True, 5, 2]},
+        {'unit_types': [None, 'picture']}, {'unit_types': [None, 'bad', None]},
+        {'unit_types': [None, {}, None]},
+        {'panels': 1, 'unit_widths': [8]}, {'panels': 1, 'unit_types': [None]},
+        {'transom': {'height_ft': 1.25, 'grille': 'none', 'bad': 1}},
+        *[{'transom': {'height_ft': n, 'grille': 'none'}} for n in [.5, 3.1, float('nan'), float('inf'), True]],
+        {'transom': {'height_ft': 1.25, 'grille': 'bad'}},
+    ]:
+        expect_value_error(lambda: twin_objects.update(w, changes, opening=True))
+        check(w == original, 'invalid package leaves input intact')
+    rounded = copy.deepcopy(w)
+    twin_objects.update(rounded, {'unit_widths': [2.004, 3.992, 2.004]}, opening=True)
+    check(rounded['unit_widths'] == [2, 3.99, 2.01], rounded)
+    decimal_width = {**w, 'width': 3.03, 'unit_widths': [1.01, 1.02, 1]}
+    twin_objects.update(decimal_width, {'unit_widths': [1.01, 1.02, 1]}, opening=True)
+    twin_objects.update(decimal_width, {'grille': 'none'}, opening=True)
+    check(decimal_width['unit_widths'][-1] == 1, 'decimal sums keep the final unit at its minimum')
+    for apply, target in [(twin_edit.apply, 'piece'), (lambda p, op: twin_model_ops.apply(twin_model_bridge.assemble(p)[0], op), 'id')]:
+        for width, expected in [(6, [1.5, 3, 1.5]), (3, None)]:
+            changed, _ = apply(setup, dict(op='set', building=b['id'], **{target:w['id']}, field='width', value=width))
+            flat = twin_model_bridge.flatten(changed) if target == 'id' else changed
+            check(piece(flat, w['id'])['unit_widths'] == expected, 'width rescales or resets')
+        changed, _ = apply(setup, dict(op='set', building=b['id'], **{target:w['id']}, field='panels', value=2))
+        flat = twin_model_bridge.flatten(changed) if target == 'id' else changed
+        check(all(piece(flat, w['id'])[k] is None for k in ('unit_widths', 'unit_types')), 'panels reset')
+        changed, _ = apply(setup, dict(op='set', building=b['id'], **{target:w['id']}, field='kind', value='door'))
+        flat = twin_model_bridge.flatten(changed) if target == 'id' else changed
+        check(all(k not in piece(flat, w['id']) for k in ('unit_widths', 'unit_types', 'transom')), 'kind drops package')
+    for changes, expected in [({'width': 6}, [1.5, 3, 1.5]), ({'width': 3}, None)]:
+        candidate = copy.deepcopy(w)
+        twin_objects.update(candidate, changes, opening=True)
+        check(candidate['unit_widths'] == expected, 'Argyle width rescales')
+    model = twin_model_bridge.assemble(setup)[0]
+    for operation in [dict(op='resize_opening', width=6), dict(op='set_object', properties={'width': 6})]:
+        changed, _ = twin_model_ops.apply(model, dict(building=b['id'], id=w['id'], **operation))
+        check(piece(twin_model_bridge.flatten(changed), w['id'])['unit_widths'] == [1.5, 3, 1.5], 'resize/Argyle path rescales')
+    registered = copy.deepcopy(setup)
+    registered_window = piece(registered, w['id'])
+    wall = next(row for row in registered['buildings'][0]['walls'] if row['id'] == w['wall'])
+    for row in [registered_window, *registered['buildings'][0]['walls']]:
+        row['src'] = {'sheet': 'package-sheet', 'page': 1, 'step': 'walls'}
+    scaled, _ = twin_edit.apply(registered, dict(op='registration', source='package-sheet', page=1,
+        level=wall['level'], from_reg=tr.make(.05), reg=tr.make(.1)))
+    check(piece(scaled, w['id'])['unit_widths'] == [4, 8, 4], 'sheet scale rescales unit widths')
+    for field, value in [('unit_widths', [2, 4, 2]), ('unit_types', [None, 'picture', None]),
+                         ('transom', {'height_ft': 1.25, 'grille': 'none'})]:
+        sample = copy.deepcopy(setup)
+        sample_window = piece(sample, w['id'])
+        sample_window.pop(field, None)
+        for apply, target in [(twin_edit.apply, 'piece'), (lambda p, op: twin_model_ops.apply(twin_model_bridge.assemble(p)[0], op), 'id')]:
+            _, words = apply(sample, dict(op='set', building=b['id'], **{target:w['id']}, field=field, value=value))
+            check(twin_edit._value_words(field, value) in words, 'real edit uses package summary')
+    for field, value, expected in [('unit_widths', [2, 4, 2], 'Wide centre, 4 ft'),
+                                 ('unit_widths', [1, 3, 4], 'Custom unit widths'),
+                                 ('unit_widths', None, 'Equal units'),
+                                 ('unit_types', [None, 'picture', None], 'Picture centre'),
+                                 ('transom', {'height_ft': 1.25, 'grille': 'colonial'}, 'Transom 1.25 ft, colonial'),
+                                 ('transom', None, 'No transom')]:
+        check(twin_edit._value_words(field, value) == expected, expected)
+
+
+def scenario_transom_atomic_head_and_undo():
+    from services import twin_model_bridge, twin_model_ops
+    setup = house()
+    b = setup['buildings'][0]
+    w = next(o for o in b['openings'] if o['kind'] == 'window')
+    w.update(head=6, sill=2)
+    model = twin_model_bridge.assemble(setup)[0]
+    op = dict(op='set_object', building=b['id'], id=w['id'], properties={
+        'head': 7.25, 'transom': {'height_ft': 1.25, 'grille': 'colonial'}})
+    changed, _ = twin_model_ops.apply(model, op)
+    check(piece(twin_model_bridge.flatten(changed), w['id'])['head'] == 7.25, 'transom raises head')
+    off, _ = twin_model_ops.apply(changed, {**op, 'properties': {'head': 6, 'transom': None}})
+    check(piece(twin_model_bridge.flatten(off), w['id'])['head'] == 6, 'transom off lowers head')
+    agent, _ = twin_model_ops.apply(model, {**op, 'properties': {'transom': op['properties']['transom']}})
+    check(piece(twin_model_bridge.flatten(agent), w['id'])['head'] == 6, 'Argyle transom alone keeps head')
+    snapshot = copy.deepcopy(model)
+    try:
+        twin_model_ops.apply(model, {**op, 'properties': {**op['properties'], 'head': 100}})
+    except ValueError as exc:
+        check('No room for a 1.25 ft transom' in str(exc) and 'top of the wall' in str(exc), str(exc))
+    else:
+        raise AssertionError('transom without room was accepted')
+    check(model == snapshot, 'no room refuses whole edit')
+    storage.patch_settings({'house_twin': None})
+    shutil.rmtree(ts.DATA_DIR, ignore_errors=True)
+    ts.push_round(setup, 'build')
+    previous_round = ts.current_id()
+    twin_edit.save(op, 'p1')
+    ts.revert(previous_round)
+    restored = piece(ts.current(), w['id'])
+    check(restored['head'] == 6 and not restored.get('transom'), 'one undo restores head and transom')
+
+
 if __name__ == '__main__':
+    scenario_window_packages()
+    scenario_transom_atomic_head_and_undo()
     scenario_accept_invalid_door_names_kind_and_plain_reason()
     scenario_ridge_x_gable_moves_and_deletes()
     scenario_accept_out_of_span_window_refused()
