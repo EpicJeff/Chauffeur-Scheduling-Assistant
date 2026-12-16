@@ -289,7 +289,7 @@ def ground_at(pads, p, marks=None):
         t = min(1, max(0, t))
         return t*t*(3-2*t)
 
-    height = apply_grade_marks(marks, p, 0) if marks else 0
+    height = 0
     for pad in pads:
         poly = pad['polygon']
         if inside(poly, p):
@@ -344,7 +344,7 @@ def ground_at(pads, p, marks=None):
             clearance = max(0, inward) + max(0, ds[i]-d)
             weight *= smooth(clearance/d)
         height += weight*(target-height)
-    return height
+    return apply_grade_marks(marks, p, height) if marks else height
 
 
 def wall_top(pads, pad, edge_index, t=0, marks=None):

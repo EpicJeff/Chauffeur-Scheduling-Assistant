@@ -53,10 +53,28 @@ def run():
     for c in cases:
         c['expected'] = [ground_at(c['pads'], p, c['marks']) for p in c['points']]
     assert all(abs(c['expected'][0]-c['expected'][1]) < 1e-4 for c in cases[7:])
+    # Marks override the complete pad surface; keep these independent of the
+    # mirrored implementation so a shared ordering bug cannot pass parity.
+    yard = dict(polygon=[[-20,-20],[20,-20],[20,20],[-20,20]], height=1, blend=6)
+    point = dict(kind='point', points=[[0,0]], heights=[4], blends=[10])
+    slope = dict(yard, rise_ft=[0,2,4,2], blends=[2,4,8,6])
+    line = dict(kind='line', points=[[-20,0],[20,0]], heights=[4,4], blends=[3,3])
+    sharp = dict(yard, edges=[dict(edge='sharp')]+[dict(edge='slope') for _ in range(3)])
+    edge_mark = dict(point, points=[[0,-19.5]], blends=[2])
+    overrides = [
+        dict(pads=[yard], marks=[point], points=[[0,0],[5,0],[10,0],[15,0]], expected=[4,2.5,1,1]),
+        dict(pads=[slope], marks=[line], points=[[0,0],[0,1.5],[0,4],[0,8]],
+             expected=[4, (ground_at([slope],[0,1.5])+4)/2, ground_at([slope],[0,4]), ground_at([slope],[0,8])]),
+        dict(pads=[sharp], marks=[edge_mark], points=[[0,-19.5],[0,-18.5],[0,-16],[0,-22]], expected=[4,2.5,1,0]),
+    ]
+    for c in overrides:
+        for p, expected in zip(c['points'], c['expected']):
+            assert abs(ground_at(c['pads'], p, c['marks'])-expected) < 1e-9, (p, expected)
+    cases += overrides
     assert apply_grade_marks([POINT], POINT['points'][0], 0) == 2
     for t in (0,.1,.5,.9,1):
         assert abs(apply_grade_marks([LINE], [-12+24*t,0], 0)-(-2+6*t)) < 1e-12
-    assert ground_at([FLAT], [0,0], [POINT]) == 1
+    assert ground_at([FLAT], POINT['points'][0], [POINT]) == 2
     assert ground_at([SLOPED], [18,18], [POINT]) == 2
     assert ground_at([], [0,0], [POINT,LINE]) != ground_at([], [0,0], [LINE,POINT])
     for marks in (None, []):
@@ -277,6 +295,19 @@ near(applyGradeMarks(huge,0,0,0),0);near(applyGradeMarks(huge,1e308,0,0),2);near
 for(const c of input.cases) {
  const plan={site:{terraces:c.pads,grade_marks:c.marks}};
  c.points.forEach((p,i)=>near(groundAt(plan,...p),c.expected[i]));
+}
+// Blank drawing heights sample pads plus existing marks before the draft
+// enters the plan. The same resolved numbers are passed to local/server ops.
+{
+ const {createSiteDrawing}=await import(file('static/twin/editor/site_drawing.js'));
+ const c=input.cases.at(-3),plan={site:{terraces:c.pads,grade_marks:c.marks}};
+ const original=JSON.stringify(plan),saved=[];
+ const draft=createSiteDrawing({getPlan:()=>plan,commit:op=>{saved.push(op);}});
+ for(const [kind,points,heights] of [['grade_point',[[0,0]],[4]],['grade_line',[[5,0],[15,0]],[2.5,1]]]) {
+  draft.start(kind,{height:'',blend:6});points.forEach(p=>draft.add(p,true));
+  assert.equal(JSON.stringify(plan),original,'draft is excluded from sampled plan');
+  await draft.finish();assert.deepEqual(saved.at(-1).heights,heights);
+ }
 }
 for(const marks of [undefined,[]])assert.deepEqual(input.legacy.map(p=>groundAt({site:{terraces:[input.oldFlat],grade_marks:marks}},p[0],p[1])),input.legacyJS);
 const demo={site:{lot:[[0,0],[110,0],[110,100],[0,100]],terraces:input.demoPads}};

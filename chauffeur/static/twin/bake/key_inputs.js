@@ -40,7 +40,8 @@ const generatorStamp = plan => {
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
     + (fireplaces.some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
-    + (lineCorners ? '+line-corners-1' : '');
+    + (lineCorners ? '+line-corners-1' : '')
+    + (plan?.site?.grade_marks?.length ? '+marks-over-pads-1' : '');
 };
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };
