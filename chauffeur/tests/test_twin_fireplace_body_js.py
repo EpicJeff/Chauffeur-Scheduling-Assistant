@@ -1,0 +1,187 @@
+"""Frozen fireplace mesh fingerprints for every porch geometry fixture.
+
+The existing executable geometry corpus supplies the plans, including real model
+inserts, roof clearance boundaries, battens, and flat/vaulted ceilings. Capture
+each completed build before that corpus mutates or disposes it.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+os.environ.pop('HA_BASE_URL', None)
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_twin_porch_fireplace_geometry_js import DRIVER as CORPUS
+from twin_live_node_rig import run
+
+FIXTURE = ROOT / 'tests/fixtures/fireplace_body_fingerprint.json'
+
+CAPTURE = r"""
+const fingerprints = {};
+const descriptions = {};
+let fingerprintIndex = 0;
+function captureFireplace(out, label, plan, buildKit = kit) {
+  const rows = [];
+  const rounded = v => Math.round(v * 1e5) / 1e5 || 0;
+  out.root.traverse(o => {
+    if (!o.isMesh || o.layers.isEnabled(31) || o.userData.effectFixture) return;
+    const g = o.geometry, data = o.userData;
+    const ranges = data.snapRanges || [{start:0, count:g.attributes.position.count,
+      part:data.bakePart || data.partKey || g.userData.partKey, ...data}];
+    for (const r of ranges) {
+      const part = r.bakePart || r.part || data.bakePart || r.partKey || data.partKey;
+      if (!(String(part).startsWith('porch-fireplace') || data.kind === 'porch_fireplace')) continue;
+      const sums = ['position','normal','uv'].map(name => {
+        const attr = g.attributes[name];
+        if (!attr) return null;
+        const result = Array(attr.itemSize).fill(0);
+        for (let i=r.start; i<r.start+r.count; i++)
+          for (let j=0;j<attr.itemSize;j++) result[j] += attr.array[i*attr.itemSize+j];
+        return result.map(rounded);
+      });
+      const material = Array.isArray(o.material) ? o.material.map(m=>m.name) : o.material.name;
+      rows.push([part, r.partKey || data.partKey || g.userData.partKey || null,
+        r.materialRef || data.materialRef || null, material, r.count, ...sums]);
+    }
+  });
+  rows.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  // The rain receiver must be the very shed top frozen above, in plan XYZ.
+  // Check the actual receiver registry rather than only the emitted streams.
+  const receiverRows = [];
+  for (const b of plan.buildings) {
+    const ids = new Set((b.porches||[]).flatMap(p=>(p.fireplaces||[])
+      .map((fp,i)=>`${b.id}:${fp.id||`pfire:${p.id}:${i}`}`)));
+    for (const [key,receiver] of out.roofSurfaces.get(b.id)?.eaveAttachmentParts || []) {
+      if (!ids.has(key)) continue;
+      const sums = [0,0,0];
+      receiver.positions.forEach((v,i)=>sums[i%3]+=v);
+      receiverRows.push([receiver.positions.length/3,sums.map(rounded)]);
+    }
+  }
+  const tops = rows.filter(r=>r[0]==='porch-fireplace-roof')
+    .map(r=>[r[4],[r[5][0],-r[5][2]||0,r[5][1]]]);
+  const order = list=>list.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  assert.deepEqual(order(receiverRows),order(tops),'shed rain receiver matches frozen top geometry');
+  // Roof surfaces feed the rain receiver/eave system as well as drawing.
+  const streams = eaveInstances(plan, out.roofSurfaces, buildKit).instances;
+  const rain = {count:streams.length, digest:createHash('sha256').update(JSON.stringify(streams)).digest('hex')};
+  fingerprints[label] = {meshes:rows, rain:JSON.parse(JSON.stringify(rain))};
+  descriptions[label] = plan.buildings.flatMap(b=>(b.porches||[]).flatMap(p=>(p.fireplaces||[])
+    .map(fp=>({at:fp.at,placement:fp.placement||'inset',mantel:fp.mantel||null,hearth:fp.hearth||null}))));
+}
+"""
+
+ENDS_FIXTURES = r"""
+for (const [label, options] of [
+  ['corner-post', {columns:[{at:[-.15,-5.5],size:.5}], fireplaces:[{at:[3,-8],mantel:{},hearth:{}}]}],
+  ['open-edge', {columns:[],fireplaces:[{at:[3,-8],mantel:{},hearth:{}}]}],
+  ['mid-side', {columns:[],fireplaces:[{at:[8,-8],mantel:{},hearth:{}}]}],
+]) {
+  const out = await build(makePlan(options), {editableLevel:'b:L1'});
+  captureFireplace(out,label,makePlan(options));
+}
+console.log('FIREPLACE_FINGERPRINTS=' + JSON.stringify(fingerprints));
+console.log('FIREPLACE_DESCRIPTIONS=' + JSON.stringify(descriptions));
+"""
+
+ENDS_CHECKS = r"""
+const {fireplaceEnds} = await import(file('static/twin/fireplace_body.js'));
+assert.deepEqual(fireplaceEnds(3, 2/12, []), {left:2/12,right:2/12});
+const gaps = [{side:'left',gap:.08},{side:'left',gap:.04},{side:'right',gap:-.1}];
+const beforeGaps = JSON.stringify(gaps);
+assert.deepEqual(fireplaceEnds(3,2/12,gaps),{left:.04,right:0});
+assert.equal(JSON.stringify(gaps),beforeGaps,'pure ends leaves caller gaps intact');
+
+// Measure actual mesh bounds in its local frame, independently of gap setup.
+async function checkEnds(options, expectedMantel, expectedHearth=[4/12,4/12]) {
+  const plan=makePlan(options), b=plan.buildings[0], fp=b.porches[0].fireplaces[0];
+  const f=porchFireplaceFrame(b,b.rooms[0],fp);
+  const out=buildTwin(plan,kit,'low',{editableLevel:'b:L1'}); await out.ready;
+  const axis=[-f.inward[1],f.inward[0]];
+  for (const [slot,half,ends] of [['mantel',f.length/2,expectedMantel],['hearth',f.firebox.width_ft/2,expectedHearth]]) {
+    const mesh=fireplacePartObjects(out).find(o=>o.userData.bakePart==='porch-fireplace-'+slot);
+    const p=mesh.geometry.attributes.position;
+    const xs=Array.from({length:p.count},(_,i)=>(p.getX(i)-f.face[0])*axis[0]+(-p.getZ(i)-f.face[1])*axis[1]);
+    near(Math.min(...xs),-half-ends[0],1e-5,slot+' left end');
+    near(Math.max(...xs),half+ends[1],1e-5,slot+' right end');
+  }
+}
+const fireplace=(at,placement='inset')=>({at,placement,mantel:{},hearth:{}});
+await checkEnds({columns:[],fireplaces:[fireplace([8,-8])]},[2/12,2/12]);
+await checkEnds({columns:[],fireplaces:[fireplace([3,-8])]},[2/12,0]);
+await checkEnds({columns:[],fireplaces:[fireplace([13,-8])]},[0,2/12]);
+// Body left=0.12; post near face=0.10, so the left end retains exactly 0.02 ft.
+await checkEnds({columns:[{at:[-.15,-5.5],size:.5}],fireplaces:[fireplace([3.12,-8])]},[2/12,.02]);
+await checkEnds({columns:[],sides:{type:'screened'},fireplaces:[fireplace([3.12,-8])]},[2/12,.12-1.5/24]);
+await checkEnds({columns:[],sides:{type:'screened'},fireplaces:[fireplace([3.12,-8],'bump_out')]},[2/12,.12-1.5/24]);
+// A railing below the mantel cannot cut it; a low mantel in that band does.
+await checkEnds({columns:[],sides:{type:'railing'},fireplaces:[fireplace([3.12,-8],'bump_out')]},[2/12,2/12]);
+const lowMantel=fireplace([3.12,-8],'bump_out');lowMantel.mantel={height_in:30};
+await checkEnds({columns:[],sides:{type:'railing'},fireplaces:[lowMantel]},[2/12,.12-1.5/24]);
+// Post behind the mantel's depth band cannot cut it; the polygon alone leaves .12.
+await checkEnds({columns:[{at:[-.15,-7.75],size:.5}],fireplaces:[fireplace([3.12,-8])]},[2/12,.12]);
+await checkEnds({columns:[{at:[6,-5.5],size:.5}],fireplaces:[fireplace([8,-8])]},[2/12,2/12],[4/12,.25]);
+// Perpendicular fireplace uses the same local x rule.
+await checkEnds({columns:[],fireplaces:[fireplace([16,-5])]},[2/12,0]);
+console.log('PASS fireplace ends: post gap, screen, open edge, mid-side, right side, perpendicular frame, hearth, depth bands');
+"""
+
+# The original test remains untouched. Only its old whole-scene budgets and
+# digests are excluded from this fixture replay; this test freezes fireplace
+# geometry directly. All other corpus assertions continue to run.
+CORPUS_ASSERT = r"""
+const historicalSceneBaselines = new Set([
+  'inset: draw and material counts match the pre-fix demo baseline',
+  'bump_out: draw and material counts match the pre-fix demo baseline',
+  'smooth inset keeps pre-batten shape and framing',
+  'pre-Outside bump-out shape and framing preserved',
+  'inset editable battens, Outside and firebox finish baseline',
+  'inset merged battens, Outside and firebox finish baseline',
+]);
+const fixtureAssert = new Proxy(assert, {get(target,key) {
+  const value = target[key];
+  if (!['equal','deepEqual'].includes(key)) return value;
+  return (...args) => {
+    if (historicalSceneBaselines.has(args[2])) return;
+    return value(...args);
+  };
+}});
+"""
+CORPUS = CORPUS_ASSERT + CORPUS.replace('assert.', 'fixtureAssert.')
+DRIVER = CAPTURE + CORPUS.replace('  await out.ready;\n  return out;',
+    "  await out.ready;\n  captureFireplace(out, 'corpus-' + String(++fingerprintIndex).padStart(3,'0'), plan, buildKit);\n  return out;") + ENDS_FIXTURES
+if '--record' not in sys.argv:
+    DRIVER += ENDS_CHECKS
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='chauffeur_fireplace_body_') as scratch:
+        os.environ['CHAUFFEUR_DATA_DIR'] = scratch
+        from tools.demo_seed import porch_fireplace_demo_model
+        from services.twin_model_bridge import flatten
+        kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+        kit['manifest'] = {}
+        code, output = run(DRIVER, {'kit':kit, 'demoPlan':flatten(porch_fireplace_demo_model())},
+                           capture=True, timeout=120)
+        if code:
+            print('\n'.join(line for line in output.splitlines() if not line.startswith('FIREPLACE_')))
+            sys.exit(code)
+        marker = 'FIREPLACE_FINGERPRINTS='
+        line = next((line for line in output.splitlines() if line.startswith(marker)), None)
+        assert line, output
+        actual = json.loads(line[len(marker):])
+        if '--record' in sys.argv:
+            FIXTURE.parent.mkdir(exist_ok=True)
+            FIXTURE.write_text(json.dumps(actual,indent=2) + '\n',encoding='utf-8')
+            print(f'Recorded {len(actual)} fireplace fingerprints')
+        else:
+            expected = json.loads(FIXTURE.read_text(encoding='utf-8'))
+            changed = [k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k)]
+            if changed:
+                descriptions = json.loads(next(line.split('=',1)[1] for line in output.splitlines() if line.startswith('FIREPLACE_DESCRIPTIONS=')))
+                for label in sorted(changed):
+                    print(label, descriptions.get(label))
+            assert not changed, f'Fireplace fingerprints changed: {changed}'
+            print(f'PASS {len(actual)} fireplace fingerprints (meshes, slots, position/normal/uv, rain)')

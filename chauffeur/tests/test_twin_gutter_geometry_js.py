@@ -687,6 +687,33 @@ await test('test_line_corner_generator_stamp_is_selective', async () => {
   assert.equal(keyInputs({plan,bakePlan:{}}).generator,BAKE_GENERATOR_VERSION,'bakePlan remains authoritative');
 });
 
+await test('test_mantel_ends_generator_stamp_is_selective', async () => {
+  const stamp = b => keyInputs({plan:{buildings:[b]}}).generator;
+  const make = (at=[3,-8]) => ({
+    levels:[{id:'L1',elevation:3,ceiling:9}],walls:[],
+    rooms:[{id:'p',kind:'porch',level:'L1',polygon:[[0,-8],[16,-8],[16,0],[0,0]]}],
+    porches:[{id:'p',level:'L1',polygon:[[0,-8],[16,-8],[16,0],[0,0]],columns:[],
+      fireplaces:[{at,mantel:{},hearth:{}}]}],
+  });
+  const cut = b => stamp(b).includes('+mantel-ends-1');
+  assert.ok(cut(make()),'flush inset cuts at open polygon edge');
+  assert.ok(!cut(make([8,-8])),'mid-side stays on existing bake stamp');
+  const missing=make();delete missing.porches[0].fireplaces[0].mantel;
+  assert.ok(!cut(missing),'hearth within the body is unchanged');
+  const post=make([3.12,-8]);post.porches[0].columns=[{at:[-.15,-7.5],size:.5}];
+  post.porches[0].fireplaces[0].placement='bump_out';
+  assert.ok(cut(post),'post alone cuts a bump-out mantel');
+  const screen=make([3.12,-8]);screen.porches[0].sides={type:'screened'};
+  assert.ok(cut(screen),'side frame cuts an end');
+  const stored=make();stored.porches_detail=stored.porches;delete stored.porches;
+  assert.ok(cut(stored),'stored porch setup shares the rule');
+  for(const state of ['ghost','proposal']) for(const owner of ['porch','room','fireplace']) {
+    const b=make();
+    (owner==='porch'?b.porches[0]:owner==='room'?b.rooms[0]:b.porches[0].fireplaces[0]).state=state;
+    assert.ok(!cut(b),state+' '+owner+' does not invalidate');
+  }
+});
+
 await test('test_generator_version_bumped', async () => {
   // Surviving-roof wall caps require a rebake even on plain houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.

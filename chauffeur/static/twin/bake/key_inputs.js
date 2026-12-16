@@ -2,7 +2,8 @@ import { allPorches } from '../gutter_presence.js';
 import { porchSides } from '../porch_sides.js';
 import { fingerprint } from './geometry_key.js';
 import { hasMultipleLineRuns } from '../live/fixture_geometry.js';
-import { porchFireplace } from '../porch_fireplaces.js';
+import { porchFireplace, porchFireplaceFrame } from '../porch_fireplaces.js';
+import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
 
@@ -31,6 +32,16 @@ const generatorStamp = plan => {
   // Only lines that change direction need a rebake for run-aligned rectangles.
   const lineCorners = Object.values(plan?.light_fixtures || {}).some(rows => rows.some(f => f.shape === 'line' && f.path?.length >= 3 && hasMultipleLineRuns(f)));
   const fireplaces = porches.filter(p => p?.state !== 'ghost' && p?.state !== 'proposal').flatMap(p => p?.fireplaces || []);
+  const cutEnds = (plan?.buildings || []).some(b => [...allPorches(b), ...(b.porches_detail || [])].some(p => {
+    if (['ghost','proposal'].includes(p?.state)) return false;
+    const room = b.rooms?.find(r=>r.id === p.id) || p;
+    if (['ghost','proposal'].includes(room.state) || !room.polygon?.length) return false;
+    return (p.fireplaces || []).some(fp => {
+      if (['ghost','proposal'].includes(fp.state)) return false;
+      const frame = porchFireplaceFrame(b, room, fp), parsed = porchFireplace(fp);
+      return frame && hasCutFireplaceEnds(frame, parsed, porchFireplaceObstacles(b, room, p, frame, parsed));
+    });
+  }));
   return BAKE_GENERATOR_VERSION + (openDormers ? '+dormer-open-1' : '')
     + (flatDormers ? '+dormer-flat-1' : '')
     + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')
@@ -40,6 +51,7 @@ const generatorStamp = plan => {
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
     + (fireplaces.some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
+    + (cutEnds ? '+mantel-ends-1' : '')
     + (lineCorners ? '+line-corners-1' : '');
 };
 
