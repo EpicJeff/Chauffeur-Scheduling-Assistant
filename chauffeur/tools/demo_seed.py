@@ -1237,6 +1237,24 @@ def house_pieces_demo_model(details=True, real_windows=False):
     return assemble(dict(units='ft', buildings=[building], site={'lot': [[-15,-15],[55,-15],[55,45],[-15,45]]}))[0]
 
 
+def shutters_demo_model():
+    """Five invented windows, one of each style, with ordinary editable slots."""
+    model = house_pieces_demo_model(details=False)
+    building = model['buildings'][0]
+    template = building['openings'][0]
+    building['openings'] = [dict(copy.deepcopy(template), id=f'shutters-window-{i}', at=5+7.5*i,
+        shutters={'style': style, 'width_ft': 1.5, 'dogs': True},
+        materials={'shutter': {'id': 'painted_trim'}, 'shutter_hardware': {'id': 'black_metal'}})
+        for i, style in enumerate(('louvred', 'panel', 'flat_panel', 'board_batten', 'bahama'))]
+    return model
+
+
+def seed_shutters():
+    _require_demo_storage('demo shutters seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: shutters_demo_model(), 'edit', note='demo five shutter styles')
+
+
 def seed_house_pieces(details=True, real_windows=False):
     _require_demo_storage('demo house pieces seed')
     from services import twin_store

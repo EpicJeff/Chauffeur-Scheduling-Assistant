@@ -1,4 +1,5 @@
 {
+  "shutter_styles": {"louvred":"Louvred", "panel":"Raised panel", "flat_panel":"Flat panel", "board_batten":"Board and batten", "bahama":"Bahama"},
   "common": {
     "model_materials": {"type":"object", "default":{}},
     "name": {"type":"text", "default":"", "max":100},

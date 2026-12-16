@@ -47,10 +47,14 @@ def cladding(value):
 
 
 def shutters(piece):
+    from services.twin_objects import SCHEMA
     value = piece.get('shutters')
     if value is not None and (piece.get('kind') != 'window' or not isinstance(value, dict)
-            or set(value) != {'style'} or value['style'] not in ('louvred', 'panel')):
-        raise ValueError('Shutters belong to windows; choose Louvred, Panel or None.')
+            or set(value) - {'style', 'width_ft', 'dogs'}
+            or not isinstance(value.get('style'), str) or value['style'] not in SCHEMA['shutter_styles']
+            or value.get('width_ft') is not None and (not number(value['width_ft']) or not .75 <= value['width_ft'] <= 4)
+            or 'dogs' in value and type(value['dogs']) is not bool):
+        raise ValueError('Shutters belong to windows; choose a style, a width from 0.75 to 4 ft, and dogs on or off.')
 
 
 def chimney(record, building):

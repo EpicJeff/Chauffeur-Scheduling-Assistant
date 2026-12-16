@@ -871,6 +871,34 @@ def scenario_house_details_validation_and_edits():
     defaulted, _ = twin_edit.apply(before, level_op)
     check(defaulted['buildings'][0]['levels'][0]['materials']['cladding_split'] == split, 'level default')
     expect_value_error(lambda: twin_edit.apply(before, {**wall_op, 'value': {**split, 'height_ft': 31}}))
+    window = next(o for o in b['openings'] if o['kind'] == 'window')
+    for style, name in [('louvred', 'Louvred'), ('panel', 'Raised panel'), ('flat_panel', 'Flat panel'), ('board_batten', 'Board and batten'), ('bahama', 'Bahama')]:
+        for extra in ({}, {'width_ft': None}, {'width_ft': .75, 'dogs': False}, {'width_ft': 4, 'dogs': True}):
+            value = {'style': style, **extra}
+            changed, _ = twin_edit.apply(before, dict(op='set', building=b['id'], piece=window['id'], field='shutters', value=value))
+            check(piece(changed, window['id'])['shutters'] == value, 'preserve shutter keys')
+        check(twin_edit._value_words('shutters', {'style': style}) == name + ' shutters', name)
+    for value in ({'style': 'bad'}, {'style': []}, {'style': 'panel', 'width_ft': .5}, {'style': 'panel', 'width_ft': 5},
+                  {'style': 'panel', 'width_ft': float('nan')}, {'style': 'panel', 'width_ft': float('inf')},
+                  {'style': 'panel', 'width_ft': True}, {'style': 'panel', 'dogs': 'yes'}, {'style': 'panel', 'other': True}):
+        try:
+            twin_edit.apply(before, dict(op='set', building=b['id'], piece=window['id'], field='shutters', value=value))
+        except ValueError as exc:
+            check(str(exc) == 'Shutters belong to windows; choose a style, a width from 0.75 to 4 ft, and dogs on or off.', str(exc))
+        else:
+            raise AssertionError('invalid shutters accepted')
+    from services import twin_model_bridge, twin_model_ops, twin_model, twin_objects
+    modern = twin_model_bridge.assemble(before)[0]
+    value = {'style': 'board_batten', 'width_ft': 1.25, 'dogs': True}
+    changed, _ = twin_model_ops.apply(modern, dict(op='set', building=b['id'], id=window['id'], field='shutters', value=value))
+    check(piece(twin_model_bridge.flatten(changed), window['id'])['shutters'] == value, 'connected edit and flatten keep shutter options')
+    normalized, _ = twin_model.normalize(changed)
+    check(piece(twin_model_bridge.flatten(normalized), window['id'])['shutters'] == value, 'normalize keeps shutter options')
+    changed_window = piece(twin_model_bridge.flatten(changed), window['id'])
+    twin_objects.update(changed_window, {'kind': 'door'}, opening=True)
+    check('shutters' not in changed_window, 'object kind change drops all shutter options')
+    door_model, _ = twin_model_ops.apply(changed, dict(op='set', building=b['id'], id=window['id'], field='kind', value='door'))
+    check('shutters' not in piece(twin_model_bridge.flatten(door_model), window['id']), 'connected door kind drops all shutter options')
     door = next(o for o in b['openings'] if o['kind'] != 'window')
     expect_value_error(lambda: twin_edit.apply(before, dict(op='set', building=b['id'], piece=door['id'], field='shutters', value={'style': 'panel'})))
 
@@ -1008,7 +1036,7 @@ def scenario_house_detail_second_review_words_and_null():
         check(words == f"Lower cladding: Porch brick, 3 ft on {twin_edit._label('wall', wall, building)}" + suffix, words)
         window = next(o for o in building['openings'] if o['kind'] == 'window')
         _, words = apply(setup, dict(op='set', building=b['id'], field='shutters', value={'style': 'panel'}, **{target: window['id']}))
-        check(words == f"Panel shutters on {twin_edit._label('opening', window, building)}" + suffix, words)
+        check(words == f"Raised panel shutters on {twin_edit._label('opening', window, building)}" + suffix, words)
 
 
 if __name__ == '__main__':

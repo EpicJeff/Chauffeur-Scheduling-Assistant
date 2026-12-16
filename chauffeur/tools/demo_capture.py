@@ -104,7 +104,7 @@ OPT_IN_SHOTS += ('twin-publish-draft',)
 OPT_IN_SHOTS += ('twin-editor-pc-bake',)
 OPT_IN_SHOTS += ('config-bake-runner',)
 OPT_IN_SHOTS += ('twin-bake-runner',)
-OPT_IN_SHOTS += ('twin-window-types',)
+OPT_IN_SHOTS += ('twin-window-types', 'twin-shutters')
 OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
 OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before')
 OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
@@ -189,6 +189,7 @@ SURFACE_LABELS['twin-view-modes'] = 'View menu Mode row'
 SURFACE_LABELS.update({name: 'Mode ' + name.removeprefix('twin-view-modes-').replace('-', ' ') for name in VIEW_MODE_STILLS[1:]})
 SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
 SURFACE_LABELS.update({'twin-house-pieces': 'gambrel, chimney, shutters and lower cladding', 'twin-house-pieces-before': 'house pieces before'})
+SURFACE_LABELS['twin-shutters'] = 'Five shutter styles, width, dogs and material slots'
 SURFACE_LABELS['twin-window-types'] = 'Window types, three full-height units and grilles'
 SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its dock'
 SURFACE_LABELS['twin-mowing-zone-editor'] = 'Mowing zone outline with mower and map area pickers'
@@ -810,6 +811,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/editor') && !!view?.ready && window.__editor?.ready === true
       && view.stats().triangles > 0 && seen('canvas');
   }
+  if (shot === 'twin-shutters') {
+    ready = path.endsWith('/house/editor') && !!view?.ready && window.__editor?.ready === true && seen('canvas');
+    if (final) ready = ready && window.__editor.selected()?.pieceId === 'shutters-window-0'
+      && seen('#piece-card [aria-label="Shutter width (ft)"]') && seen('#piece-card [aria-label="Shutter dogs"]');
+  }
   if (shot === 'twin-window-types') {
     ready = path.endsWith('/house/editor') && !!view?.ready && window.__editor?.ready === true && seen('canvas');
     if (final) ready = ready && window.__editor.selected()?.pieceId === 'pieces-window-0'
@@ -1356,7 +1362,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake')
         isolated += ('config-bake-runner',)
         isolated += ('twin-bake-runner',)
-        isolated += ('twin-window-types',)
+        isolated += ('twin-window-types', 'twin-shutters')
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -2859,6 +2865,8 @@ def _capture_pages(served, data, token, out, shots):
         editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
+        if 'twin-shutters' in shots:
+            editor_shots.append('twin-shutters')
         if 'twin-window-types' in shots:
             editor_shots.append('twin-window-types')
         if editor_shots or 'twin-downspout-hand' in shots:
@@ -2958,6 +2966,14 @@ def _capture_pages(served, data, token, out, shots):
                               v.render();
                             }""", GRADE_MARKS_CAMERA)
                             editor.wait_for_selector('#terrain-card details[data-mark-point="1"][open]', state='visible', timeout=READY_TIMEOUT)
+                        elif shot == 'twin-shutters':
+                            editor.evaluate("""async () => {
+                              const v = window.__twin;
+                              v.setView('ext');
+                              window.__twinEditor.selectionStore.set([{kind:'opening',buildingId:'pieces-house',pieceId:'shutters-window-0'}]);
+                              v.setCameraState({position:[6,3,12],target:[6,1.3,0]});
+                              for(let n=0;n<20;n++){v.render();await new Promise(requestAnimationFrame);}
+                            }""")
                         elif shot == 'twin-window-types':
                             editor.evaluate("""async () => {
                               const v = window.__twin;
@@ -4457,6 +4473,9 @@ def _run_worker(out, shots, now, guard):
         if any(s in shots for s in ('twin-house-pieces', 'twin-house-pieces-before')):
             from tools.demo_seed import seed_house_pieces
             seed_house_pieces('twin-house-pieces' in shots)
+        if 'twin-shutters' in shots:
+            from tools.demo_seed import seed_shutters
+            seed_shutters()
         if 'twin-window-types' in shots:
             from tools.demo_seed import seed_house_pieces
             seed_house_pieces(details=False, real_windows=True)
