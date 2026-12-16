@@ -134,24 +134,27 @@ export function splitCladdingFace(geometry, height) {
   });
 }
 
+const SHUTTER_CLEARANCE = .18 + .33/2;
+const CASING_DEPTH = .12;
+
 export function shutterBoxes(opening, {start=0,end=Infinity,neighbours=[]}={}) {
   if(opening.kind!=='window' || !opening.shutters)return [];
   const width=opening.u1-opening.u0, height=opening.v1-opening.v0+.66;
   const middle=(opening.v1+opening.v0)/2;
   if(opening.shutters.style==='bahama') {
     const h=THREE.MathUtils.clamp(.35*(opening.v1-opening.v0),1.25,2.5);
-    return [{u:(opening.u0+opening.u1)/2,v:opening.v1+.33-h/2,w:width+.66,h,d:1.25/12}];
+    return [{u:(opening.u0+opening.u1)/2,v:opening.v1+SHUTTER_CLEARANCE-h/2,w:width+2*SHUTTER_CLEARANCE,h,d:1.25/12}];
   }
   const panels=Math.max(1,Math.trunc(opening.panels)||1);
   const chosen=Math.min(opening.shutters.width_ft??width/2,panels>1?width/panels:Infinity);
   return [-1,1].flatMap(side=>{
-    const edge=side<0?opening.u0-.33:opening.u1+.33;
+    const edge=side<0?opening.u0-SHUTTER_CLEARANCE:opening.u1+SHUTTER_CLEARANCE;
     let limit=side<0?start:end;
     for(const other of neighbours) {
-      if(other===opening || other.v1+.33<=middle-height/2 || other.v0-.33>=middle+height/2)continue;
-      const shuttered=other.kind==='window' && other.shutters;
-      if(side<0 && other.u1<=opening.u0)limit=Math.max(limit,shuttered?(edge+other.u1+.33)/2:other.u1+.33);
-      if(side>0 && other.u0>=opening.u1)limit=Math.min(limit,shuttered?(edge+other.u0-.33)/2:other.u0-.33);
+      if(other===opening || other.v1+SHUTTER_CLEARANCE<=middle-height/2 || other.v0-SHUTTER_CLEARANCE>=middle+height/2)continue;
+      const shuttered=other.kind==='window' && other.shutters && other.shutters.style!=='bahama';
+      if(side<0 && other.u1<=opening.u0)limit=Math.max(limit,shuttered?(edge+other.u1+SHUTTER_CLEARANCE)/2:other.u1+SHUTTER_CLEARANCE);
+      if(side>0 && other.u0>=opening.u1)limit=Math.min(limit,shuttered?(edge+other.u0-SHUTTER_CLEARANCE)/2:other.u0-SHUTTER_CLEARANCE);
     }
     // A shutter under half its full width reads as a sliver: drop that side.
     const w=Math.min(chosen,side*(limit-edge));
@@ -160,11 +163,21 @@ export function shutterBoxes(opening, {start=0,end=Infinity,neighbours=[]}={}) {
   });
 }
 
-// Wall-local feet, with the rear of the frame on z=0 and depth outward.
-// Merge once per receiving material; the building batch owns picking and lighting.
+// Wall-local feet, depth outward: side shutters start at z=0;
+// Bahama panels hinge on the front of the casing.
+// Merge once per material; the building batch owns picking and grid lighting.
 export function shutterParts(opening, {tier='high',...bounds}={}) {
   const footprints=shutterBoxes(opening,bounds), parts=new Map();
   const T=1.25/12, style=opening.shutters?.style;
+  // Scale in feet before rotating, as the generator's boxGeometry does.
+  const boxGeometry=(w,h,d)=>{
+    const g=new THREE.BoxGeometry(w,h,d),{uv,normal}=g.attributes;
+    for(let i=0;i<uv.count;i++) {
+      const xFace=Math.abs(normal.getX(i))>.5,yFace=Math.abs(normal.getY(i))>.5;
+      uv.setXY(i,uv.getX(i)*(xFace?d:w),uv.getY(i)*(yFace?d:h));
+    }
+    return g;
+  };
   const add=(part,g)=>{
     const plain=g.index?g.toNonIndexed():g;
     if(plain!==g)g.dispose();
@@ -174,7 +187,7 @@ export function shutterParts(opening, {tier='high',...bounds}={}) {
   for(const q of footprints) {
     const solids=[];
     const box=(x,y,w,h,d=T,z=d/2)=>{
-      if(w>0&&h>0)solids.push(new THREE.BoxGeometry(w,h,d).translate(x,y,z));
+      if(w>0&&h>0)solids.push(boxGeometry(w,h,d).translate(x,y,z));
     };
     const left=q.u-q.w/2, bottom=q.v-q.h/2, top=q.v+q.h/2;
     if(tier==='low')box(q.u,q.v,q.w,q.h);
@@ -197,42 +210,41 @@ export function shutterParts(opening, {tier='high',...bounds}={}) {
         if(louvred) {
           const pitch=1.75/12,count=Math.max(1,Math.floor((hi-lo)/pitch));
           for(let i=0;i<count;i++) {
-            const g=tier==='medium'?new THREE.PlaneGeometry(inner,1.5/12):new THREE.BoxGeometry(inner,.25/12,1.5/12);
-            // A front-facing quad follows the box's broad (+y) face.
-            if(tier==='medium')g.rotateX(-Math.PI/2);
-            g.rotateX(Math.PI/6).translate(q.u,lo+(i+.5)*(hi-lo)/count,
-              (Math.cos(Math.PI/6)*1.5/12+Math.sin(Math.PI/6)*.25/12)/2);
+            const g=tier==='medium'?new THREE.PlaneGeometry(inner,1.5/12):boxGeometry(inner,1.5/12,.25/12);
+            if(tier==='medium') {
+              const uv=g.attributes.uv;
+              for(let j=0;j<uv.count;j++)uv.setXY(j,uv.getX(j)*inner,uv.getY(j)*1.5/12);
+            }
+            // Thirty degrees from vertical: the lower edge sheds water outward.
+            g.rotateX(-Math.PI/6).translate(q.u,lo+(i+.5)*(hi-lo)/count,T/2);
             solids.push(g);
           }
         } else {
           box(q.u,(lo+hi)/2,inner,hi-lo,style==='flat_panel'?T/2:T/3);
           if(style==='panel') {
             const bevel=Math.min(1.25/12,inner/3,(hi-lo)/3),rise=T-.125/12;
-            if(tier==='medium')box(q.u,(lo+hi)/2,inner-2*bevel,hi-lo-2*bevel,rise-T/3,(rise+T/3)/2);
-            else {
-              // Back rim and inset raised face form a four-sided frustum.
-              const ring=(inset,z)=>[[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,y])=>
-                [q.u+x*(inner/2-inset),(lo+hi)/2+y*((hi-lo)/2-inset),z]);
-              const points=[...ring(0,T/3),...ring(bevel,rise)],vertices=[],uv=[];
-              const tri=(a,b,c)=>{for(const i of [a,b,c]){vertices.push(...points[i]);uv.push(points[i][0],points[i][1]);}};
-              for(let i=0;i<4;i++){const j=(i+1)%4;tri(i,j,j+4);tri(i,j+4,i+4);}
-              tri(4,5,6);tri(4,6,7);
-              const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
-              g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.computeVertexNormals();solids.push(g);
-            }
+            // Both detail tiers share this open-backed four-sided frustum.
+            const ring=(inset,z)=>[[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,y])=>
+              [q.u+x*(inner/2-inset),(lo+hi)/2+y*((hi-lo)/2-inset),z]);
+            const points=[...ring(0,T/3),...ring(bevel,rise)],vertices=[],uv=[];
+            const tri=(a,b,c)=>{for(const i of [a,b,c]){vertices.push(...points[i]);uv.push(points[i][0],points[i][1]);}};
+            for(let i=0;i<4;i++){const j=(i+1)%4;tri(i,j,j+4);tri(i,j+4,i+4);}
+            tri(4,5,6);tri(4,6,7);
+            const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+            g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.computeVertexNormals();solids.push(g);
           }
         }
       }
     }
     if(style==='bahama') {
       const tilt=-20*Math.PI/180;
-      for(const g of solids)g.translate(0,-top,0).rotateX(tilt).translate(0,top,0);
-      if(tier!=='low')for(const f of [.2,.8]) {
-        const x=left+q.w*f,anchor=new THREE.Vector3(x,top-q.h,0);
+      // Hinge on the casing's front face so the tilted top clears the head trim.
+      for(const g of solids)g.translate(0,-top,0).rotateX(tilt).translate(0,top,CASING_DEPTH);
+      if(tier!=='low')for(const x of [opening.u0-.165,opening.u1+.165]) {
         const end=new THREE.Vector3(x,-q.h,T/2).applyAxisAngle(new THREE.Vector3(1,0,0),tilt).add(new THREE.Vector3(0,top,0));
-        const delta=end.clone().sub(anchor),g=new THREE.BoxGeometry(.75/12,delta.length(),.75/12);
-        g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),delta.normalize()));
-        g.translate(...anchor.add(end).multiplyScalar(.5).toArray());solids.push(g);
+        end.z+=CASING_DEPTH;
+        // Square-ended horizontal arms butt against the wall without going behind it.
+        solids.push(boxGeometry(.75/12,.75/12,end.z).translate(x,end.y,end.z/2));
       }
     }
     for(const g of solids)add('shutter',g);
@@ -248,6 +260,7 @@ export function shutterParts(opening, {tier='high',...bounds}={}) {
   }
   return [...parts].map(([part,geometries])=>{
     const geometry=mergeGeometries(geometries);
+    geometry.userData.bakeExcluded=true;
     for(const g of geometries)g.dispose();
     return {part,geometry};
   });

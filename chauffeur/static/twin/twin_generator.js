@@ -2477,8 +2477,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           continue;
         }
         const fw = 0.16;
-        // A shutter starts .33 ft beyond the opening; keep its casing inside that edge.
-        const casingOffset = h.kind === 'window' && h.shutters ? .33 / 2 : .18;
+        const casingOffset = .18;
         for (const u of [h.u0, h.u1]) {
           openingBox('window_frame', u, cv, fw, height, 0.22);
           if (exterior) openingBox('casing', u + (u === h.u0 ? -casingOffset : casingOffset), cv, 0.33, height + 0.66, 0.12, sign * (thickness / 2 + 0.06));

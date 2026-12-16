@@ -21,13 +21,13 @@ export function housePieceFields(record, add, set) {
       {type:'select',choices:[['none','None'],...Object.entries(schema()?.shutter_styles || {})]});
     if(p.shutters) {
       add('house.shutter_width','Shutter width (ft)',p.shutters.width_ft??0,
-        v=>set('shutters',{...p.shutters,width_ft:v===0?null:v}),{type:'number',min:0,max:4,parse:input=>{
+        v=>set('shutters',{...p.shutters,width_ft:v===0?null:v}),{type:'number',step:'any',min:0,max:4,parse:input=>{
           const n=Number(input);
           if(!String(input).trim()||!Number.isFinite(n)||n!==0&&(n<.75||n>4))
             throw new Error('Shutters belong to windows; choose a style, a width from 0.75 to 4 ft, and dogs on or off.');
           return n;
         }});
-      add('house.shutter_dogs','Shutter dogs',!!p.shutters.dogs,
+      if(p.shutters.style!=='bahama')add('house.shutter_dogs','Shutter dogs',!!p.shutters.dogs,
         v=>set('shutters',{...p.shutters,dogs:v}),{type:'checkbox'});
     }
   }
