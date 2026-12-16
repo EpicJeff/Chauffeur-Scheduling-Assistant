@@ -2,7 +2,9 @@
 // --house <export> [--area-diff --baseline <rev>]: hits and per-piece areas.
 // --cost --baseline <rev>: five-run medians, including the 52-wall large house.
 import {createHash} from 'node:crypto';
-import {planes, sectionHeight, sectionFaces} from '../static/twin/twin_roof.js';
+import {Vector3,Matrix4} from 'three';
+import {planes, sectionHeight, sectionFaces, roofBounds as roofBoundsForProbe} from '../static/twin/twin_roof.js';
+import {roofPoint} from '../static/twin/roof_supports.js';
 
 export const rect = (x,y,X,Y) => [[x,y],[X,y],[X,Y],[x,Y]];
 export function fixtures() {
@@ -64,10 +66,110 @@ export function fixtures() {
   const consumed=structuredClone(houses[0]);consumed.id='consumed-post';consumed.walls=[];
   consumed.roof.sections=[{...consumed.roof.sections[0],kind:'flat',plate:.1,pitch:0}];
   consumed.porches[0].columns=[{id:'consumed',at:[5,5],size:1}];houses.push(consumed);
+  const fireplace=structuredClone(houses[0]);fireplace.id='fireplace-post';fireplace.walls=[];
+  fireplace.porches[0].fireplaces=[{at:[4,0],placement:'inset',width_ft:6,depth_ft:2}];houses.push(fireplace);
   const boundary=structuredClone(houses[0]);boundary.id='grid-boundary';boundary.walls=[];boundary.porches=[];boundary.roof.sections=[{id:'boundary',kind:'flat',rect:[16,0,32,16],plate:10,overhang:0,level:'L1'}];houses.push(boundary);
   houses.push(...conservationFixtures());
-  houses.push(skirtFixture(), cornerSkirtFixture());
+  houses.push(skirtFixture(), cornerSkirtFixture(), ...endJunctionFixtures(), overhangJunctionFixture(), visibilityJunctionFixture());
   return houses;
+}
+
+export function endJunctionFixtures() {
+  return ['shed','gable','hip'].map(kind=>{
+    const outline=rect(0,0,31,20);
+    return {id:'pool-junction'+(kind==='shed'?'':'-'+kind),base:0,position:[0,0],rotation:0,
+      levels:[{id:'L1',elevation:0,ceiling:10,outline}],
+      walls:outline.map((from,i)=>({id:'w'+i,level:'L1',from,to:outline[(i+1)%4],height:10,thickness:.5,exterior:true})),
+      rooms:[],openings:[],roofs:[],porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[],
+      roof:{sections:[
+        {id:'main',roof:'main',kind:'gable',rect:[0,0,31,20],ridge:'x',plate:10,pitch:11,overhang:1.5,level:'L1'},
+        {id:'lower',roof:'lower',kind,rect:[29.5,0,40,20],ridge:'x',low_side:'x1',plate:10,pitch:3,overhang:1,level:'L1'}]}};
+  });
+}
+
+// The lower bearing rectangle only touches the gable end lines. Its roof
+// overhang crosses them, and the entire contact is below the lower top even
+// though the main rake rises above that plane farther uphill.
+export function overhangJunctionFixture() {
+  const b=structuredClone(endJunctionFixtures()[0]);b.id='overhang-junction';
+  const outline=rect(0,0,28,18);b.levels[0].outline=outline;
+  b.walls=outline.map((from,i)=>({...b.walls[i],from,to:outline[(i+1)%4],height:9}));
+  b.levels[0].ceiling=9;
+  Object.assign(b.roof.sections[0],{rect:[0,0,28,18],ridge:'y',plate:9,pitch:10});
+  Object.assign(b.roof.sections[1],{rect:[26.5,0,37,18],plate:9,pitch:3});
+  return b;
+}
+
+// A low approaching roof leaves a cut through the main slab beside its
+// high edge. Long rakes expose the interior soffit through that cut.
+export function visibilityJunctionFixture() {
+  const b=overhangJunctionFixture();b.id='visible-junction';
+  b.roof.sections[0].overhang=2;
+  b.roof.sections[1].plate=8;
+  b.roof.sections[1].overhang=2.5;
+  b.walls=[];
+  return b;
+}
+
+// Rotate invented roof geometry and its supporting walls together. Roof rects
+// remain local; footprints and openings on walls remain building coordinates.
+export function rotateRoofFixture(b, frame={angle:.31,origin:[3,-2]}) {
+  const turn=p=>roofPoint({roof_frame:frame},p);
+  for(const s of b.roof.sections)s.roof_frame=frame;
+  for(const l of b.levels)if(l.outline)l.outline=l.outline.map(turn);
+  for(const w of b.walls){w.from=turn(w.from);w.to=turn(w.to);if(w.footprint)w.footprint=w.footprint.map(turn);}
+  return b;
+}
+
+export function sidingCovers(rows,axis,end,u,z) {
+  return rows.some(({tri})=>{
+    if(tri.some(p=>Math.abs(p[axis]-end)>1e-4))return false;
+    const [a,b,c]=tri.map(p=>[p[1-axis],p[2]]);
+    const det=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
+    if(Math.abs(det)<1e-10)return false;
+    const s=((b[1]-c[1])*(u-c[0])+(c[0]-b[0])*(z-c[1]))/det;
+    const t=((c[1]-a[1])*(u-c[0])+(a[0]-c[0])*(z-c[1]))/det;
+    return s>=-1e-6&&t>=-1e-6&&s+t<=1+1e-6;
+  });
+}
+
+export function shedEndWindowFixture(footprint=false) {
+  const b=endJunctionFixtures()[0];
+  for(const [i,y] of [0,20].entries()){
+    const from=i?[40,y]:[29.5,y],to=i?[29.5,y]:[40,y];
+    const w={id:'shed-end-'+i,level:'L1',from,to,height:10,thickness:.5,exterior:true};
+    if(footprint)w.footprint=[...([-.25,.25].flatMap((d,j)=>(j?[to,from]:[from,to]).map(p=>[p[0],p[1]+d])))];
+    b.walls.push(w);
+    b.openings.push({id:'shed-window-'+i,wall:w.id,kind:'window',at:4.5,width:2,sill:9,head:11.5});
+  }
+  return b;
+}
+
+// Count every lower-shell triangle past the higher gable wall, including
+// crossing triangles and both eave bands. Standalone sheds retain a high edge.
+export function shedHighEdgeLeaks(out,b) {
+  const ss=out.roofSurfaces.get(b.id).sections,lower=ss.find(s=>s.id==='lower'),main=ss.find(s=>s.id==='main');
+  const r=roofBoundsForProbe({...lower,roof_frame:null}),axis=lower.low_side[0]==='x'?0:1;
+  const sign=lower.low_side[1]==='0'?1:-1,high=r[axis+(sign>0?2:0)];
+  const wall=main?.rect[axis+(sign<0?2:0)];
+  const rows=triangles(out,b).filter(r=>r.pieceId==='lower').map(r=>({...r,tri:r.tri.map(p=>roofPoint(lower,p,true))}));
+  const past=r=>r.tri.some(p=>main ? sign*(p[axis]-wall)>1e-4 : Math.abs(p[axis]-high)<.02);
+  return {fascia:rows.filter(r=>['trim','fascia'].includes(r.material)&&past(r)).length,
+    slab:rows.filter(r=>r.material==='roof'&&past(r)).length,
+    siding:rows.filter(r=>r.material==='siding'&&past(r)).length};
+}
+
+export function rakeNegativeFixtures() {
+  const valley=endJunctionFixtures()[0];valley.id='rake-T-valley';valley.walls=[];
+  valley.roof.sections=[
+    {id:'main',roof:'main',kind:'gable',ridge:'x',rect:[0,10,22,48],plate:10,pitch:10,overhang:1,level:'L1'},
+    {id:'cross',roof:'cross',kind:'gable',ridge:'y',rect:[0,0,22,26],plate:10,pitch:12,overhang:1,level:'L1'}];
+  const upper=structuredClone(valley);upper.id='rake-higher-storey';
+  upper.levels.push({id:'L2',elevation:11,ceiling:9,outline:rect(18,12,34,24)});
+  upper.roof.sections=[
+    {id:'main',roof:'main',kind:'gable',ridge:'x',rect:[0,0,20,16],plate:10,pitch:6,overhang:1,level:'L1'},
+    {id:'upper',roof:'upper',kind:'shed',low_side:'y0',rect:[18,12,34,24],plate:16,pitch:10,overhang:1,level:'L2'}];
+  return [valley,upper];
 }
 
 export function skirtFixture() {
@@ -143,6 +245,50 @@ export const triangleArea=([a,b,c])=>{
   const u=b.map((v,k)=>v-a[k]),v=c.map((v,k)=>v-a[k]);
   return Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])/2;
 };
+
+// Count triangles with positive area below the lower top in either main
+// gable overhang. Clip triangle interiors, rather than relying on vertices
+// or a sampling grid which can miss a narrow crossing trim triangle.
+export function buriedRakeTriangles(out,b,mainId,lowerId,extendToRake=false) {
+  const ss=out.roofSurfaces.get(b.id).sections;
+  const main=ss.find(s=>s.id===mainId),lower=ss.find(s=>s.id===lowerId);
+  const axis=main.ridge==='y'?1:0,faces=sectionFaces(lower),byMaterial={};
+  const clip=(poly,distance)=>{
+    const result=[];
+    for(let i=0;i<poly.length;i++){
+      const a=poly[i],c=poly[(i+1)%poly.length],da=distance(a),dc=distance(c);
+      if(da>=0)result.push(a);
+      if((da<0)!==(dc<0))result.push(a.map((v,k)=>v+da/(da-dc)*(c[k]-v)));
+    }
+    return result;
+  };
+  for(const row of triangles(out,b).filter(r=>r.pieceId===mainId&&['roof','fascia','soffit','trim','porch_ceiling'].includes(r.material))){
+    let buried=false;
+    for(const end of [0,1])for(const face of faces){
+      let poly=clip(row.tri,p=>(end?1:-1)*(roofPoint(main,p,true)[axis]-main.rect[axis+end*2])-.0001);
+      let footprint=face.polygon;
+      if(extendToRake){
+        const points=footprint.map(p=>roofPoint(main,p,true)),along=points.map(p=>p[1-axis]);
+        const at=(u,v)=>roofPoint(main,axis===0?[v,u]:[u,v]);
+        // A generous outer bound also covers the board's proud finish. The
+        // across-rake span still comes from the lower roof's real footprint.
+        const wall=main.rect[axis+end*2],outer=wall+(end?1:-1)*((main.overhang||0)+.1);
+        let lo=Math.min(...along),hi=Math.max(...along);
+        const across=1-axis,mid=(main.rect[across]+main.rect[across+2])/2;
+        if(lo<=main.rect[across+2]&&hi>=main.rect[across+2])lo=Math.min(lo,mid);
+        if(lo<=main.rect[across]&&hi>=main.rect[across])hi=Math.max(hi,mid);
+        footprint=[at(lo,wall),at(hi,wall),at(hi,outer),at(lo,outer)];
+      }
+      const winding=Math.sign(footprint.reduce((sum,a,i)=>{const c=footprint[(i+1)%footprint.length];return sum+a[0]*c[1]-c[0]*a[1];},0));
+      footprint.forEach((a,i)=>{const c=footprint[(i+1)%footprint.length];poly=clip(poly,p=>winding*((c[0]-a[0])*(p[1]-a[1])-(c[1]-a[1])*(p[0]-a[0])));});
+      poly=clip(poly,p=>face.plane[0]*p[0]+face.plane[1]*p[1]+face.plane[2]-p[2]-.002);
+      const area=poly.slice(1,-1).reduce((sum,p,i)=>sum+triangleArea([poly[0],p,poly[i+2]]),0);
+      if(area>1e-7)buried=true;
+    }
+    if(buried)byMaterial[row.material]=(byMaterial[row.material]||0)+1;
+  }
+  return {triangles:Object.values(byMaterial).reduce((sum,n)=>sum+n,0),byMaterial};
+}
 export function pieceAreas(out,b,wallsOnly=true) {
   const areas=new Map();
   for(const r of triangles(out,b))if(!wallsOnly||r.kind==='wall')areas.set(r.pieceId,(areas.get(r.pieceId)||0)+triangleArea(r.tri));
@@ -150,6 +296,10 @@ export function pieceAreas(out,b,wallsOnly=true) {
 }
 
 export function wallBuffers(out,b,id) {
+  return pieceBuffers(out,b,id,'wall');
+}
+
+export function pieceBuffers(out,b,id,kind) {
   const rows=[],seen=new Set();
   for(const objects of out.pieces.values())for(const o of objects){
     if(seen.has(o)||!o.isMesh||o.layers.isEnabled(31))continue;seen.add(o);
@@ -158,7 +308,7 @@ export function wallBuffers(out,b,id) {
     if(cutaway)continue;
     const g=o.geometry,ii=g.index?.array||Array.from({length:g.attributes.position.count},(_,i)=>i);
     for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:ii.length}]){
-      if(r.kind!=='wall'||r.pieceId!==id||r.buildingId!==b.id)continue;
+      if(r.kind!==kind||r.pieceId!==id||r.buildingId!==b.id)continue;
       const attrs=Object.entries(g.attributes).map(([name,a])=>[name,Buffer.from(new Float32Array(Array.from(ii.slice(r.start,r.start+r.count)).flatMap(i=>Array.from({length:a.itemSize},(_,k)=>a.getComponent(i,k)))).buffer).toString('hex')]);
       rows.push([o.material?.name,r.bakePart||'',attrs]);
     }
@@ -169,15 +319,19 @@ export function wallBuffers(out,b,id) {
 // Compare patches independent of batch ordering, retaining position/normal/UV
 // values and triangle winding within each material and part.
 export function wallTriangleBuffers(out,b,id) {
+  return pieceTriangleBuffers(out,b,id,'wall',1e5);
+}
+
+export function pieceTriangleBuffers(out,b,id,kind,precision=null) {
   const rows=[],seen=new Set();
   for(const objects of out.pieces.values())for(const o of objects){
     if(seen.has(o)||!o.isMesh||o.layers.isEnabled(31))continue;seen.add(o);
     const g=o.geometry,ii=g.index?.array||Array.from({length:g.attributes.position.count},(_,i)=>i);
     for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:ii.length}]){
-      if(r.kind!=='wall'||r.pieceId!==id||r.buildingId!==b.id)continue;
+      if((kind&&r.kind!==kind)||r.pieceId!==id||r.buildingId!==b.id)continue;
       for(let t=r.start;t<r.start+r.count;t+=3)rows.push(JSON.stringify([o.material?.name,r.bakePart||'',
         ['position','normal','uv'].map(name=>Array.from(ii.slice(t,t+3)).flatMap(i=>
-          Array.from({length:g.attributes[name].itemSize},(_,k)=>Math.round(g.attributes[name].getComponent(i,k)*1e5))))]));
+          Array.from({length:g.attributes[name].itemSize},(_,k)=>precision?Math.round(g.attributes[name].getComponent(i,k)*precision):g.attributes[name].getComponent(i,k))))]));
     }
   }
   return rows.sort();
@@ -272,7 +426,7 @@ export function throughRoofHits(out,b) {
         const mid=wall.from.map((v,k)=>(v+wall.to[k])/2+n[k]*.1);
         const offset=wall.exterior&&!wall.footprint?(inside(mid)?half:-half):0;
         const centre=[p[0]+(offset-dist)*n[0],p[1]+(offset-dist)*n[1]];
-        if([-1,1].some(sign=>sectionHeight(s,centre[0]+sign*half*n[0],centre[1]+sign*half*n[1])===null))continue;
+        if([-1,1].some(sign=>!drawnAt(s,centre[0]+sign*half*n[0],centre[1]+sign*half*n[1])))continue;
       }
       const error=support?z-p[2]:p[2]-(z-(wall?.08:.25-.05));
       if(error>2e-3){hits.push({piece:pieceId,kind,roof:s.id,mode:support?'above':'below',at:p,error});break;}
@@ -298,4 +452,123 @@ if(process.argv[1]?.replaceAll('\\','/').endsWith('/twin_through_roof_probe.mjs'
   const {fileURLToPath}=await import('node:url');
   const r=spawnSync('python',[fileURLToPath(new URL('./test_twin_roof_through_js.py',import.meta.url)),...process.argv.slice(2)],{stdio:'inherit'});
   process.exit(r.status??1);
+}
+
+
+// Orthographic close views from outside both gable ends, slightly below the
+// eave, looking along the wall. Intersect the drawn triangles (not roof domains)
+// and retain only the nearest opaque hit, including geometry inside the wall.
+export function junctionVisibility(out,b,mainId,lowerId,{resolution=90,debug=false}={}) {
+  const ss=out.roofSurfaces.get(b.id).sections;
+  const main=ss.find(s=>s.id===mainId),lower=ss.find(s=>s.id===lowerId);
+  const axis=main.ridge==='y'?1:0,across=1-axis;
+  const rows=drawnTriangles(out,b).filter(r=>!['glass','screen','ghost'].includes(r.material));
+  const local=p=>{const q=roofPoint(main,p,true);return [q[0],q[1],p[2]];};
+  const ts=rows.map(r=>({...r,tri:r.tri.map(local)}));
+  const dot=(a,b)=>a.reduce((s,v,k)=>s+v*b[k],0);
+  const sub=(a,b)=>a.map((v,k)=>v-b[k]);
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const cast=(origin,d,candidates)=>{
+    let nearest=Infinity,hit=null;
+    const u0=origin[across]-d[across]/d[axis]*origin[axis],z0=origin[2]-d[2]/d[axis]*origin[axis];
+    for(const row of candidates){
+      if(row.rayBounds&&(u0<row.rayBounds[0]||u0>row.rayBounds[2]||z0<row.rayBounds[1]||z0>row.rayBounds[3]))continue;
+      const [a,b,c]=row.tri,e=sub(b,a),f=sub(c,a),h=cross(d,f),det=dot(e,h);
+      if(Math.abs(det)<1e-9||(row.side===0&&det<0)||(row.side===1&&det>0))continue;
+      const q=sub(origin,a),u=dot(q,h)/det;if(u<0||u>1)continue;
+      const k=cross(q,e),v=dot(d,k)/det;if(v<0||u+v>1)continue;
+      const t=dot(f,k)/det;if(t<0||t>=nearest)continue;
+      nearest=t;hit={row,t,p:origin.map((v,k)=>v+t*d[k])};
+    }
+    return hit;
+  };
+  const at=(u,v,z)=>axis===0?[v,u,z]:[u,v,z];
+  const planeAt=(s,p)=>{const q=roofPoint(main,p);return Math.min(...planes(s).map(pl=>pl[0]*q[0]+pl[1]*q[1]+pl[2]));};
+  const centre=(main.rect[across]+main.rect[across+2])/2;
+  const lowerCentre=roofPoint(main,roofPoint(lower,[(lower.rect[0]+lower.rect[2])/2,(lower.rect[1]+lower.rect[3])/2]),true)[across];
+  const side=lowerCentre>centre?1:-1;
+  const views=[];
+  for(const end of [0,1]){
+    const wall=main.rect[axis+end*2],sign=end?1:-1;
+    // Locate the intersection using the planes, then inspect both its uphill
+    // and downhill sides. This box deliberately extends inside the wall line.
+    const perimeter=roofBoundsForProbe({...main,roof_frame:null}),outerEdge=perimeter[across+(side>0?2:0)];
+    let lo=Math.min(centre,outerEdge),hi=Math.max(centre,outerEdge);
+    for(let i=0;i<45;i++){const m=(lo+hi)/2,p=at(m,wall,0),delta=planeAt(main,p)-planeAt(lower,p);if((delta>0)===(side>0))lo=m;else hi=m;}
+    const meet=(lo+hi)/2,counts={buried:0,gaps:0,solid:0,byMaterial:{},gapKinds:{above:0,below:0,cap:0}};
+    const d=at(side*.35,-sign,.07),distance=10+(main.overhang||0);
+    const mid=at(meet,wall,0),midTop=planeAt(lower,mid);
+    const candidates=ts.filter(r=>Math.max(...r.tri.map(p=>p[across]))>=meet-7
+      &&Math.min(...r.tri.map(p=>p[across]))<=meet+7
+      &&Math.max(...r.tri.map(p=>p[2]))>=midTop-3
+      &&Math.min(...r.tri.map(p=>p[2]))<=midTop+3).map(r=>{
+        const projected=r.tri.map(p=>[p[across]-d[across]/d[axis]*p[axis],p[2]-d[2]/d[axis]*p[axis]]);
+        return {...r,rayBounds:[Math.min(...projected.map(p=>p[0])),Math.min(...projected.map(p=>p[1])),Math.max(...projected.map(p=>p[0])),Math.max(...projected.map(p=>p[1]))]};
+      });
+    for(let i=0;i<resolution;i++)for(let j=0;j<resolution;j++){
+      const u=meet-1.5+(i+.37)/resolution*3,p=at(u,wall,0);
+      const top=planeAt(lower,p),z=top-.7+(j+.41)/resolution*1.4;
+      const target=at(u,wall,z),origin=target.map((v,k)=>v-d[k]*distance),hit=cast(origin,d,candidates);
+      if(hit){counts.solid++;
+        const h=planeAt(lower,hit.p);
+        if(hit.row.pieceId===mainId&&['roof','trim','fascia','soffit','porch_ceiling'].includes(hit.row.material)&&hit.p[2]<h-.002){counts.buried++;counts.byMaterial[hit.row.material]=(counts.byMaterial[hit.row.material]||0)+1;}
+      }
+      // The target is inside the expected opaque gable above the porch skin.
+      // Only no-hit rays are sky/void; fascia/siding/skin are all valid closure.
+      if(z>top+.008&&z<planeAt(main,p)-.008&&!hit){counts.gaps++;counts.gapKinds.above++;}
+      // Below the approaching top the wall must still close the attic. A
+      // lower-roof underside (or any farther interior surface) is not closure.
+      // Only test within the bearing span; the exterior rake soffit is valid.
+      if(u>main.rect[across]+.01&&u<main.rect[across+2]-.01
+          &&z<top-.008&&z>Math.max(main.plate,lower.plate)+.01) {
+        const exterior=b.walls.filter(w=>w.exterior&&w.level===main.level);
+        const offset=Math.max(0,...exterior.flatMap(w=>{
+          const from=roofPoint(main,w.from,true),to=roofPoint(main,w.to,true);
+          if(Math.abs(from[axis]-to[axis])>.01||Math.abs(from[axis]-wall)>(w.footprint?w.thickness/2:0)+.01)return [];
+          return [sign*(from[axis]-wall)+(w.footprint?w.thickness/2:0)];
+        }));
+        if(!hit||sign*(hit.p[axis]-wall)<offset-.015){counts.gaps++;counts.gapKinds.below++;
+          if(debug&&(counts.details||=[]).length<5)counts.details.push({target,hit:hit&&{p:hit.p,kind:hit.row.kind,id:hit.row.pieceId,material:hit.row.material},offset});
+        }
+      }
+    }
+    // Rays at the cut's expected closing plane distinguish an opaque cap
+    // from a hole looking into the roof cavity (even if a far backface hides
+    // the sky). Probe the slab-thickness wedge across the rake overhang.
+    let closureRays=0;
+    const outward=roofBoundsForProbe({...main,roof_frame:null})[axis+end*2];
+    for(let i=0;i<resolution;i++)for(let j=0;j<12;j++){
+      const u=meet-1.5+(i+.37)/resolution*3;
+      const v=wall+(outward-wall)*(j+.43)/12,p=at(u,v,0);
+      const low=planeAt(lower,p),high=planeAt(main,p);
+      if(high-low<.012||high-low>.238)continue;
+      const target=at(u,v,low),origin=target.map((v,k)=>v-d[k]*distance),hit=cast(origin,d,candidates);
+      closureRays++;
+      if(!hit||hit.t>distance+.015){counts.gaps++;counts.gapKinds.cap++;}
+    }
+    counts.closureRays=closureRays;
+    views.push(counts);
+  }
+  return views;
+}
+
+
+// Follow live scene nodes and their transforms, excluding hidden cutaway
+// alternatives and stale piece-registry references after material batching.
+export function drawnTriangles(out,b) {
+  out.root.updateMatrixWorld(true);
+  const rows=[],point=new Vector3();
+  out.root.traverse(o=>{
+    if(!o.isMesh||o.layers.isEnabled(31))return;
+    let building=null;
+    for(let a=o;a;a=a.parent){if(!a.visible)return;if(!building&&a.userData.buildingId===b.id&&a.isGroup)building=a;}
+    if(!building)return;
+    const matrix=new Matrix4().copy(building.matrixWorld).invert().multiply(o.matrixWorld);
+    const g=o.geometry,p=g.attributes.position,ii=g.index?.array||Array.from({length:p.count},(_,i)=>i);
+    for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:ii.length}]){
+      if(r.buildingId&&r.buildingId!==b.id)continue;
+      for(let i=r.start;i<r.start+r.count;i+=3)rows.push({...r,material:o.material?.name,side:o.material?.side??0,tri:Array.from(ii.slice(i,i+3),j=>{point.fromBufferAttribute(p,j).applyMatrix4(matrix);return [point.x,-point.z,point.y];})});
+    }
+  });
+  return rows;
 }
