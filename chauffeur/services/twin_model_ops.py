@@ -1545,16 +1545,36 @@ def _proposal(building, op):
 def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
     kind = op['op']
     if kind in ('add_stair', 'update_stair'):
-        from services.twin_stairs import RAILING_DEFAULTS, stair_railing
+        from services.twin_stairs import (RAILING_DEFAULTS, stair_railing, stair_path_shape_problem,
+                                          stair_path_problem, move_stair_path, PATH_DRAG)
         adding = kind == 'add_stair'
         piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'closed', 'opening': 'headroom', 'rail': 'both',
                   'railing': dict(RAILING_DEFAULTS)}
                  if adding else _find(building, 'stairs', op.get('id')))
+        before = deepcopy(piece)
         for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail', 'ceiling', 'opening', 'railing'):
             if field in op:
                 piece[field] = deepcopy(op[field])
+        if 'path' in op:
+            if op['path'] is None:
+                piece.pop('path', None)
+            else:
+                if reason := stair_path_shape_problem(op['path']):
+                    raise Refused(reason)
+                path = [_point(p) for p in op['path']]
+                piece['from'], piece['to'] = path[0], path[-1]
+                if len(path) >= 3:
+                    piece['path'] = path
+                else:
+                    piece.pop('path', None)
         level = _find(building, 'levels', piece.get('level'))
         piece['from'], piece['to'] = _point(piece.get('from')), _point(piece.get('to'))
+        if 'path' not in op and before.get('path') and ('from' in op or 'to' in op):
+            path = move_stair_path(before, piece['from'], piece['to'])
+            if path is None:
+                raise Refused(PATH_DRAG)
+            piece['path'] = path
+            piece['from'], piece['to'] = path[0], path[-1]
         piece['width'] = _number(piece['width'])
         if not 2 <= piece['width'] <= 8:
             raise Refused('Choose a stair width from 2 to 8 ft.')
@@ -1569,9 +1589,13 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         if rise <= 0:
             raise Refused('The stair must reach above its starting level.')
         run = math.dist(piece['from'], piece['to'])
-        if rise > run + _EPS:
+        piece['risers'] = math.ceil(rise / (7.5 / 12))
+        if piece.get('path'):
+            if reason := stair_path_problem(piece, level['elevation']):
+                raise Refused(reason)
+        elif rise > run + _EPS:
             raise Refused('Make the stair longer (maximum pitch is 45 degrees).')
-        if rise < run * math.tan(math.radians(20)) - _EPS:
+        elif rise < run * math.tan(math.radians(20)) - _EPS:
             raise Refused('Make the stair shorter (minimum pitch is 20 degrees).')
         if piece.get('style', 'solid') not in ('solid', 'closed', 'open'):
             raise Refused('Choose solid, closed or open stairs.')
@@ -1579,6 +1603,8 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
             raise Refused('Choose rails: none, left, right or both.')
         if piece.get('ceiling', 'flat') not in ('flat', 'sloped'):
             raise Refused('Choose a flat or sloped stair ceiling.')
+        if piece.get('path') and piece.get('ceiling') == 'sloped':
+            raise Refused('Sloped stair ceilings work on straight stairs only.')
         if piece.get('ceiling') == 'flat':
             piece.pop('ceiling')
         if piece.get('opening', 'full') not in ('full', 'headroom'):
@@ -1593,7 +1619,6 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
                     piece['railing'] = stair_railing(piece['railing'])
                 except ValueError as exc:
                     raise Refused(str(exc)) from exc
-        piece['risers'] = math.ceil(rise / (7.5 / 12))
         piece['state'] = 'settled'
         if adding:
             building.setdefault('stairs', []).append(piece)

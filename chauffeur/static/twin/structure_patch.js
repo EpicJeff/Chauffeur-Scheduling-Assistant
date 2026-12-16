@@ -9,6 +9,7 @@ import { fireplaceRef } from './porch_fireplaces.js';
 import { roofInStorey, joinedSections } from './twin_roof.js';
 import { porchGutterSections } from './twin_generator.js';
 import { stairOpening } from './twin_ceilings.js';
+import { stairFlights } from './stair_path.js';
 
 export function unionStructureScopes(...scopes) {
   const present = scopes.filter(Boolean);
@@ -68,6 +69,13 @@ function nearOpening(opening, points, pad) {
 // must not turn a distant wall into a dependency through world-axis bounds).
 function railingReadsWall(b, stair, wall) {
   if (!stair.from || !stair.to || !wall.from || !wall.to || ['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator') return false;
+  if (stair.path?.length >= 3) {
+    const resolved=stairFlights(stair,b.levels.find(l=>l.id===stair.level)?.elevation||0);
+    if(!resolved)return false;
+    if(resolved.flights.some(f=>railingReadsWall(b,{...stair,path:null,from:f.from,to:f.to,risers:f.risers},wall)))return true;
+    return resolved.landings.some(l=>l.polygon.some((a,i)=>railingReadsWall(b,{...stair,path:null,
+      from:a,to:l.polygon[(i+1)%l.polygon.length],width:0,risers:1},wall)));
+  }
   const level = b.levels.find(l => l.id === wall.level);
   if (!level || ['ghost', 'proposal'].includes(level.state)) return false;
   const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
@@ -483,7 +491,7 @@ export function structurePatch(before, after, stretched = null) {
       || (b.rooms || []).some(r => topologyRooms.has(r.id) && (affected.has(r.level) || higherSlabs.has(r.level)));
     const touchesRoof = (explicitRoofEdit || roofGeometryChanged) && stair.from && stair.to
       && (b.roof?.sections || []).some(s => roofs.has(s.id)
-        && overlaps(bounds([stair.from, stair.to]), sectionReadBounds(b, s), (stair.width || 3) / 2 + 1 + maxOverhang(s)));
+        && overlaps(bounds(stair.path?.length >= 3 ? stair.path : [stair.from, stair.to]), sectionReadBounds(b, s), (stair.width || 3) / 2 + 1 + maxOverhang(s)));
     const touchesRailing = stair.railing && [stair.railing.left ?? 'auto', stair.railing.right ?? 'auto'].includes('auto')
       && (b.walls || []).some(w => walls.has(w.id) && railingReadsWall(b, stair, w));
     const guardUpper = stair.railing?.guard === true && stair.from && stair.to

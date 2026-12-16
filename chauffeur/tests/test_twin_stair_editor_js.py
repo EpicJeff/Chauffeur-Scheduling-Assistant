@@ -1,4 +1,4 @@
-"""Real two-click add tool, shared card, and endpoint handle gestures in Node."""
+"""Real click/double-click add tool, shared card, and endpoint handle gestures in Node."""
 from pathlib import Path
 import sys
 from twin_editor_dom import PRELUDE, run_node
@@ -36,6 +36,7 @@ const field=title=>card.querySelector(`[aria-label="${title}"]`);
 const cards=createCards({getPlan:()=>plan,getLabel:()=> 'Stair',canEdit:()=>writable,edit:assert.fail,op,ask(){},select(){}});
 await fire(document.getElementById('rail-add-stair'),'click');await settle();
 cards.draw(null);assert.equal(card.hidden,false,'selection polling preserves the Add stair card');
+assert.equal(field('Shape').disabled,true,'selection polling keeps draft Shape informative');
 assert.equal(card.hidden,false);assert.equal(field('Railing').value,'wood_spindles');
 assert.equal(field('Left side').value,'auto');assert.equal(field('Right side').value,'auto');assert.equal(field('Guard upstairs').value,'true');
 assert.deepEqual(field('Railing').querySelectorAll('option').map(o=>[o.value,o.textContent]),[['posts','Simple posts'],['wood_spindles','Wood spindles'],['metal_spindles','Metal spindles'],['knee_wall','Knee wall']]);
@@ -51,7 +52,8 @@ assert.equal(field('Ceiling').value,'flat');
 field('Style').value='open';await fire(field('Style'),'change');await settle();
 field('Ceiling').value='sloped';await fire(field('Ceiling'),'change');await settle();
 await clickPoint(2,4);assert.equal(calls.length,0);
-await clickPoint(14,4);assert.equal(calls.length,1);
+await clickPoint(14,4);assert.equal(calls.length,0);
+await fire(canvas,'dblclick');assert.equal(calls.length,1);
 assert.deepEqual(calls[0],{op:'add_stair',building:'b',level:'L1',width:3,to_level:'L2',style:'open',opening:'headroom',ceiling:'sloped',rail:'both',railing:{look:'metal_spindles',left:'auto',right:'auto',guard:false},from:[2,4],to:[14,4]});
 cards.draw({pieceId:'s',buildingId:'b'});
 assert.ok(card.querySelector('[aria-label="Head clearance"]').textContent.includes('ft'));
@@ -187,7 +189,7 @@ assert.equal(selectionFields(plan,[{kind:'stair',id:'s',building:'b'}]).find(r=>
 assert.equal(ceilingRow.type,'select');assert.equal(ceilingRow.value,'flat');
 assert.deepEqual(ceilingRow.choices.map(c=>c.value),['flat','sloped']);
 assert.deepEqual(ceilingRow.operations(ceilingRow.parse('sloped')),[{op:'update_stair',building:'b',id:'s',ceiling:'sloped'}]);
-console.log('Passed: two clicks one add op, shared defaults/card updates, validation, both endpoint drags one op, cancel/no-op, read-only fields and no handles');
+console.log('Passed: clicks plus double-click one add op, shared defaults/card updates, validation, both endpoint drags one op, cancel/no-op, read-only fields and no handles');
 """
 
 if __name__ == '__main__':

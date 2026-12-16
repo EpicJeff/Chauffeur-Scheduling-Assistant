@@ -219,6 +219,14 @@ near(transformOperation(wings,sr('opening','wing-window'),{move:[0,.25,0]}).at,2
 // Existing contact may slide parallel, while a newly crossed wall still refuses.
 const flush=structuredClone(structure);flush.buildings[0].walls.push({id:'flush',level:'L',from:[0,11.5],to:[20,11.5],height:9,thickness:.5});
 assert.ok(transformOperation(flush,sr('stair'),{move:[1,0,0]}),'stair slides beside an existing wall');
+// A legacy L stair whose foot sits over the opening below may move clear with the gizmo:
+// the check must see the path moved with its ends, not the old path.
+const stacked=structuredClone(structure),sb=stacked.buildings[0];sb.levels.push({id:'L2',elevation:10,ceiling:9});
+sb.stairs=[{id:'low',level:'L',from:[2,5],to:[14,5],width:3,rise_to:10,style:'closed'},
+ {id:'up',level:'L2',from:[10,5],to:[18,15],path:[[10,5],[10,15],[18,15]],width:3,rise_to:20,style:'closed'}];
+assert.match(stairProblem(sb,sb.stairs[1]),/foot/,'legacy foot over the opening');
+o=transformOperation(stacked,sr('stair','up'),{move:[6,0,0]});assert.equal(o.op,'update_stair');
+nearAll(applyLocal(stacked,o).plan.buildings[0].stairs[1].path[0],[16,5],'L stair moves clear with its path');
 const passage=structuredClone(structure),pb=passage.buildings[0];
 pb.stairs=[{id:'pass',level:'L',from:[0,0],to:[12,0],width:2,rise_to:9}];
 pb.walls=[{id:'pass-wall',level:'L',from:[6,-10],to:[6,10],height:12,thickness:.5}];

@@ -257,6 +257,29 @@ function stairFixture(ceiling){
  b.rooms.find(r=>r.id==='upper').polygon=[[0,0],[12,0],[12,12],[0,12],[0,5],[8,5],[8,3],[0,3]];
  return p;
 }
+await test('path_stair_opening_guard_and_flat_ceiling_patch_equal_cold',async()=>{
+ for(const edit of ['upper-room','roof','guard-wall','landing-wall']){
+  const p=stairFixture('flat'),b=p.buildings[0];
+  b.stairs[0]={id:'stairs',level:'L1',to_level:'L2',from:[2,4],to:[10,10],path:[[2,4],[10,4],[10,10]],
+    width:3,rise_to:9,risers:15,style:'closed',opening:'headroom',
+    railing:{look:'wood_spindles',left:'auto',right:'open',guard:true}};
+  b.rooms.find(r=>r.id==='upper').polygon=square(0,0,12);
+  if(edit==='guard-wall')b.walls.push({id:'path-rail-wall',level:'L2',from:[8.5,6],to:[8.5,10],height:9,thickness:.1});
+  if(edit==='landing-wall')b.walls.push({id:'path-rail-wall',level:'L1',from:[11.5,2.5],to:[11.5,5.5],height:9,thickness:.1});
+  const next=structuredClone(p),after=next.buildings[0];
+  if(edit==='upper-room')after.rooms.find(r=>r.id==='upper').floor_offset_ft=.25;
+  else if(edit==='roof')after.roof.sections[0].pitch+=2;
+  else {after.walls.at(-1).from[0]+=20;after.walls.at(-1).to[0]+=20;}
+  const scope=structurePatch(b,after);
+  assert.equal(scope.fallback,null);assert.ok(scope.owners.has('stairs'),edit+' owns complete path stair');
+  const v=await mount(p);
+  try{
+   assert.equal((await v.settle(next)).path,'patch');await idle(v);
+   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+   await check(v,new Set([...scope.owners].map(id=>'a:'+id)));
+  }finally{v.dispose();}
+ }
+});
 await test('upstairs_guard_wall_and_room_patch_equal_cold',async()=>{
  for(const edit of ['wall-away','wall-near','room-floor']){
   const p=stairFixture('flat'),b=p.buildings[0];b.roof.sections=[];
