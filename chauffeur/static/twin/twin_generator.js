@@ -5971,8 +5971,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const x=p[0]/FT-(b.position?.[0]||0),y=-p[2]/FT-(b.position?.[1]||0);
           return [c*x+s*y,-s*x+c*y,p[1]/FT-base-GUTTER.profileIn/12];
         };
-        for (const run of slice.runs) for (const seg of run.segments || [])
-          if(seg.a&&seg.b)chaseGutters.push({a:localBottom(seg.a),b:localBottom(seg.b)});
+        for (const run of slice.runs) {
+          if (run.building && run.building !== b.id) continue;
+          for (const seg of run.segments || []) {
+            if (!seg.a || !seg.b || Math.max(seg.a[1],seg.b[1])/FT-base <= floor+1e-5) continue;
+            chaseGutters.push({a:localBottom(seg.a),b:localBottom(seg.b)});
+          }
+        }
       }
       const body = buildFireplaceBody({
         THREE, boxGeometry, clipPolyHalfPlane:clipRoomFireplacePoly,

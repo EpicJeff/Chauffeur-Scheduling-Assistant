@@ -561,11 +561,12 @@ export function buildFireplaceBody(ctx, input) {
     let chaseCells = partitionCells(footprint).map(poly => ({poly, plane:fitCellPlane(poly)}));
     const covered = chaseCells.filter(item=>item.plane);
     if (covered.length && covered.length < chaseCells.length) {
+      let obstacleTop = Infinity;
       // One flat cap over the entire partly covered footprint. Reusing the
       // rectangle also removes roof-cell T-junctions from caps and sides.
       for (const item of covered) {
         const {poly,plane} = item;
-        for (const p of poly) chaseTopLimit = Math.min(chaseTopLimit,evalPlane(plane,p));
+        for (const p of poly) obstacleTop = Math.min(obstacleTop,evalPlane(plane,p));
         const centre = poly.reduce((a,p)=>[a[0]+p[0]/poly.length,a[1]+p[1]/poly.length],[0,0]);
         for (let i=0;i<poly.length;i++) {
           const a=poly[i],b=poly[(i+1)%poly.length],mid=[(a[0]+b[0])/2,(a[1]+b[1])/2];
@@ -574,7 +575,7 @@ export function buildFireplaceBody(ctx, input) {
             || (Math.abs(a[1]-b[1])<1e-4&&(Math.abs(a[1]+roomChase.depth)<1e-4||Math.abs(a[1]+roomChase.wallDepth)<1e-4));
           if (perimeter || !len || roofUnderAt(mid[0]+dx/len*.001,mid[1]+dz/len*.001)!=null) continue;
           const thickness=ROOF_THICKNESS*Math.sqrt(1+plane.a*plane.a+plane.b*plane.b);
-          for (const p of [a,b]) chaseTopLimit=Math.min(chaseTopLimit,evalPlane(plane,p)+thickness-FASCIA.depthFt);
+          for (const p of [a,b]) obstacleTop=Math.min(obstacleTop,evalPlane(plane,p)+thickness-FASCIA.depthFt);
         }
       }
       // Actual exposed gutter runs, already resolved by the generator. Clip
@@ -586,9 +587,9 @@ export function buildFireplaceBody(ctx, input) {
           if (Math.abs(p)<1e-10) {if(q<0){hi=-1;break;}}
           else if(p<0)lo=Math.max(lo,q/p);else hi=Math.min(hi,q/p);
         }
-        if(lo<=hi)for(const t of [lo,hi])chaseTopLimit=Math.min(chaseTopLimit,gutter.a[2]+t*(gutter.b[2]-gutter.a[2]));
+        if(lo<=hi)for(const t of [lo,hi])obstacleTop=Math.min(obstacleTop,gutter.a[2]+t*(gutter.b[2]-gutter.a[2]));
       }
-      chaseTopLimit -= .02;
+      chaseTopLimit = Math.min(roomChase.top, obstacleTop - .02);
       chaseCells=[{poly:footprint,plane:{a:0,b:0,c:chaseTopLimit}}];
     } else {
       chaseCells=capCellsAtZ(chaseCells.map(item=>({...item,plane:item.plane||{a:0,b:0,c:roomChase.top}})),roomChase.top);
@@ -598,6 +599,53 @@ export function buildFireplaceBody(ctx, input) {
         (nx,ny,nz,lx,ly,lz)=>Math.abs(ny)>1e-4
           || (Math.abs(nx)>.5&&Math.abs(Math.abs(lx)-halfW)<1e-4)
           || (nz<-.5&&Math.abs(lz+roomChase.depth)<1e-4) ? outsideParts : false);
+    }
+    // Adjacent caps may belong to discontinuous roof sections. Close just the
+    // height difference, never the buried partition down to the foundation.
+    // Intersect collinear edges: clipping at wall top can split only one side.
+    const edges = chaseCells.flatMap((item, cell) => {
+      const area = item.poly.reduce((sum,p,i) => {const q=item.poly[(i+1)%item.poly.length];return sum+p[0]*q[1]-q[0]*p[1];},0);
+      const poly = area < 0 ? [...item.poly].reverse() : item.poly;
+      return poly.map((a,i) => ({a,b:poly[(i+1)%poly.length],plane:item.plane,cell}));
+    });
+    const capHeight = (edge,p) => Math.max(roomChase.bottom,evalPlane(edge.plane,p));
+    for (let i=0;i<edges.length;i++) for (let j=i+1;j<edges.length;j++) {
+      const e=edges[i],f=edges[j];
+      if(e.cell===f.cell)continue;
+      const dx=e.b[0]-e.a[0],dz=e.b[1]-e.a[1],len=Math.hypot(dx,dz);
+      if(len<1e-6||[f.a,f.b].some(p=>Math.abs(dx*(p[1]-e.a[1])-dz*(p[0]-e.a[0]))/len>1e-5))continue;
+      const along=p=>((p[0]-e.a[0])*dx+(p[1]-e.a[1])*dz)/(len*len);
+      const lo=Math.max(0,Math.min(along(f.a),along(f.b))),hi=Math.min(1,Math.max(along(f.a),along(f.b)));
+      if((hi-lo)*len<1e-5)continue;
+      const at=t=>[e.a[0]+t*dx,e.a[1]+t*dz];
+      const delta=t=>capHeight(e,at(t))-capHeight(f,at(t));
+      const d0=delta(lo),d1=delta(hi);
+      if(Math.max(Math.abs(d0),Math.abs(d1))<=1e-4)continue;
+      const cuts=[lo,hi];
+      if(d0*d1<0)cuts.splice(1,0,lo+(hi-lo)*d0/(d0-d1));
+      for(let k=1;k<cuts.length;k++) {
+        if(Math.max(Math.abs(delta(cuts[k-1])),Math.abs(delta(cuts[k])))<=1e-4)continue;
+        let a=at(cuts[k-1]),b=at(cuts[k]);
+        // A CCW cap edge points with the higher solid on its left.
+        if(delta((cuts[k-1]+cuts[k])/2)<0)[a,b]=[b,a];
+        const low=p=>Math.min(capHeight(e,p),capHeight(f,p)),high=p=>Math.max(capHeight(e,p),capHeight(f,p));
+        const points=[[b[0],low(b),b[1]],[a[0],low(a),a[1]],
+          [a[0],high(a),a[1]],[b[0],high(b),b[1]]];
+        const width=(cuts[k]-cuts[k-1])*len;
+        const uvs=[[width,low(b)],[0,low(a)],[0,high(a)],[width,high(b)]];
+        const pos=[],uv=[];
+        for(const ids of [[0,1,2],[0,2,3]]) {
+          const [p,q,r]=ids.map(id=>new THREE.Vector3(...points[id]));
+          if(q.sub(p).cross(r.sub(p)).lengthSq()<1e-12)continue;
+          for(const id of ids){pos.push(...points[id]);uv.push(...uvs[id]);}
+        }
+        if(!pos.length)continue;
+        const g=new THREE.BufferGeometry();
+        g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+        g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+        g.computeVertexNormals();
+        routeFpGeometry(g,outsideParts,null);
+      }
     }
   }
   const hearthEnds = fireplaceEnds(fbW / 2, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);

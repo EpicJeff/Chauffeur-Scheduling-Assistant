@@ -37,6 +37,81 @@ const openingFace=t=>{
 // Review regressions run independently so a red geometry case cannot mask another.
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){console.log('FAIL '+name+': '+e.message);regressions.push(name+': '+e.stack);}}
+await regression('upper storey chase ignores gutters below its floor',async()=>{
+ const p=plan('flush',true),b=p.buildings[0];smooth(b);
+ const lower=structuredClone(b.levels[0]);lower.id='lower';lower.elevation=0;
+ b.levels[0].elevation=10;b.levels.unshift(lower);
+ Object.assign(b.roof.sections[0],{ridge:'x',plate:19});
+ b.roof.sections.push({id:'lower-roof',level:'lower',kind:'gable',ridge:'x',rect:[0,-.5,20,16],plate:9,pitch:6,overhang:1,gutters:{y0:true}});
+ const {gutterPlacement}=await import(file('static/twin/gutters.js'));
+ assert.ok(gutterPlacement(p).runs.some(r=>r.segments.some(s=>s.roof==='lower-roof')),'lower eave has a real gutter');
+ const height=async p=>Math.max(...vertices(part(await build(p),'outside')).map(p=>p[2]));
+ const withLower=await height(p),bare=structuredClone(p);bare.buildings[0].roof.sections.pop();
+ near(withLower,await height(bare));near(withLower,18.13);
+ assert.ok(withLower>12.625,'chase encloses upper firebox');
+});
+await regression('structure patch chase ignores another building gutter',async()=>{
+ const {gutterPlacement}=await import(file('static/twin/gutters.js'));
+ const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+ const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
+ const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
+ const {fingerprintScene,diffFingerprints}=await import(file('static/twin/scene_parity.js'));
+ const before=plan('flush',true),a=before.buildings[0];smooth(a);
+ Object.assign(a.roof.sections[0],{ridge:'x',gutters:{y1:true}});
+ const other=structuredClone(a);other.id='other';other.fireplaces=[];
+ Object.assign(other.roof.sections[0],{plate:9,gutters:{y0:true}});before.buildings.push(other);
+ const after=structuredClone(before);after.buildings[0].roof.sections[0].pitch=7;
+ const scope=structurePatch(a,after.buildings[0]);assert.equal(scope.fallback,null);assert.ok(scope.owners.has('fire:0'));
+ const gutters=gutterPlacement(after);assert.ok(gutters.runs.some(r=>r.building==='other'));
+ const live=await build(before),cold=await build(after),entry=live.buildings.get('b');
+ const patch=buildStructurePatch(after,after.buildings[0],scope,config.kit,'high',{
+  gutters,editableLevel:'b:L',reuseMaterials:entry.model.materials,slices:{}});
+ await patch.ready;
+ installOpeningPatch(entry.model,patch,new Set([...scope.owners].map(id=>'b:'+id)),{domains:entry.domains});
+ const chaseRoot=o=>{const g=new THREE.Group();for(const row of part(o,'outside'))g.add(row.clone());return g;};
+ assert.deepEqual(diffFingerprints(fingerprintScene(chaseRoot(live)),fingerprintScene(chaseRoot(cold))),[]);
+});
+await regression('partly covered high rake chase stops exactly at wall top',async()=>{
+ const p=plan('flush',true);smooth(p.buildings[0]);
+ near(Math.max(...vertices(part(await build(p),'outside')).map(p=>p[2])),12);
+});
+await regression('fully covered stepped roof chase has a closed riser',async()=>{
+ for(const [left,right] of [[9,10],[10,9]]){
+ const p=plan('flush',true),b=p.buildings[0];smooth(b);
+ b.roof.sections=[
+  {id:'left',level:'L',kind:'flat',rect:[0,-3,10,16],plate:left,pitch:0,overhang:0},
+  {id:'right',level:'L',kind:'flat',rect:[10,-3,20,16],plate:right,pitch:0,overhang:0}];
+ const ts=triangles(part(await build(p),'outside'));
+ const risers=ts.filter(t=>t.every(p=>Math.abs(p[0]-10)<1e-4)&&Math.max(...t.map(p=>p[2]))-Math.min(...t.map(p=>p[2]))>.5);
+ assert.ok(risers.length,'vertical step riser');
+ for(const [a,b,c] of risers){
+  const nx=(b[1]-a[1])*(c[2]-a[2])-(b[2]-a[2])*(c[1]-a[1]);
+  assert.ok(nx*(left-right)>0,'riser faces the lower cap');
+ }
+ // Split collinear edges at every mesh vertex before counting, so a longer
+ // perimeter edge meeting the riser is checked for closure too.
+ const points=ts.flat(),edges=new Map(),key=p=>p.map(v=>Math.round(v*1e4)).join(',');
+ for(const t of ts)for(let i=0;i<3;i++){
+  const a=t[i],b=t[(i+1)%3],d=b.map((v,k)=>v-a[k]),len2=d.reduce((s,v)=>s+v*v,0);
+  const cuts=[0,1];for(const p of points){const u=p.reduce((s,v,k)=>s+(v-a[k])*d[k],0)/len2;
+   if(u>1e-5&&u<1-1e-5&&p.every((v,k)=>Math.abs(v-a[k]-u*d[k])<1e-4))cuts.push(u);}
+  const sorted=[...new Set(cuts.map(u=>Math.round(u*1e6)/1e6))].sort((a,b)=>a-b);
+  for(let j=1;j<sorted.length;j++){
+   const c=a.map((v,k)=>v+sorted[j-1]*d[k]),e=a.map((v,k)=>v+sorted[j]*d[k]);
+   const k=[key(c),key(e)].sort().join('|'),row=edges.get(k)||{a:c,b:e,n:0};row.n++;edges.set(k,row);
+  }
+ }
+ for(const {a,b,n} of edges.values())assert.equal(n,Math.abs(a[1])<1e-4&&Math.abs(b[1])<1e-4?1:2,`open step edge ${key(a)} -> ${key(b)}`);
+ }
+ // Coplanar caps (including round-off below the seam tolerance) add no partition.
+ for(const step of [0,5e-5]){
+  const p=plan('flush',true),b=p.buildings[0];smooth(b);
+  b.roof.sections=[{id:'left',level:'L',kind:'flat',rect:[0,-3,10,16],plate:9,overhang:0},
+   {id:'right',level:'L',kind:'flat',rect:[10,-3,20,16],plate:9+step,overhang:0}];
+  const ts=triangles(part(await build(p),'outside'));
+  assert.equal(ts.filter(t=>t.every(p=>Math.abs(p[0]-10)<1e-4)&&Math.max(...t.map(p=>p[2]))-Math.min(...t.map(p=>p[2]))>1e-5).length,0,'continuous roof has no internal wall');
+ }
+});
 await regression('all flush jamb and lintel triangles use firebox material',async()=>{
  for(const thickness of [.5,.005,0]){
   const p=plan('flush',true);p.buildings[0].walls[0].thickness=thickness;
@@ -125,7 +200,7 @@ for(const [ridge,overhang,vaulted] of [['x',1,false],['x',2,false],['y',1,true]]
  for(const y of [-1.99,-1.51,-1.01,-.99,-.51,-.01]){
   const ray=new THREE.Raycaster(new THREE.Vector3(10*FT,20*FT,-y*FT),new THREE.Vector3(0,-1,0));
   const hit=ray.intersectObjects(part(o,'outside'),false)[0];assert.ok(hit,'missing chase top at '+y);
-  const top=overhang<2?Math.min(12,under(10,-overhang),under(7,-overhang)+ROOF_THICKNESS*Math.sqrt(1.25)-.35)-.02:Math.min(12,under(10,y));near(hit.point.y/FT,top);
+  const top=overhang<2?Math.min(12,Math.min(under(10,-overhang),under(7,-overhang)+ROOF_THICKNESS*Math.sqrt(1.25)-.35)-.02):Math.min(12,under(10,y));near(hit.point.y/FT,top);
   const sideRay=new THREE.Raycaster(new THREE.Vector3(5*FT,(top-.02)*FT,-y*FT),new THREE.Vector3(1,0,0));
   assert.ok(sideRay.intersectObjects(part(o,'outside'),false).length,'gap below chase top');
  }
@@ -188,7 +263,7 @@ for(const placement of ['breast','flush']) {
   assert.equal(part(o,'upper')[0].material.color.getHexString(),'123456');
  } else {
   const outside=vertices(part(o,'outside'));assert.ok(outside.length);assert.ok(Math.min(...outside.map(p=>p[2]))<3,'chase reaches foundation');
-  assert.ok(Math.min(...outside.map(p=>p[1]))<=-2,'2 ft chase plus siding battens');near(Math.max(...outside.map(p=>p[2])),11.98);
+  assert.ok(Math.min(...outside.map(p=>p[1]))<=-2,'2 ft chase plus siding battens');near(Math.max(...outside.map(p=>p[2])),12);
   // A ray from the opening front reaches its firebox, never host wall material.
   const ray=new THREE.Raycaster(new THREE.Vector3(10*FT,4.5*FT,-3*FT),new THREE.Vector3(0,0,1));
   o.root.updateMatrixWorld(true);
