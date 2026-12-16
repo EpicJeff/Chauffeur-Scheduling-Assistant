@@ -58,6 +58,22 @@ for(const rise of [null,[0,2,1,-1]])for(const layered of [false,true]){
  const tops=[];buildPadEdge(plan,frozen,0,(g,part)=>{if(part==='cap')near(g.attributes.position.getY(24),top+.25);g.dispose();},(poly,h)=>tops.push(h));
  assert.ok(tops.length);tops.forEach(h=>near(h,top+.25));delete frozen.edges[0].wall.cap;
 }
+// Marked follow tops, snap hosts and Python must match the actual rendered cap ring.
+const {snapEdges}=await import(file('static/twin/editor/line_fixture_tool.js'));
+for(const height of [1,5]) {
+ const p=pad(3);p.edges[0].wall={top:'follow',above_in:6,cap:{thickness_in:3}};
+ const marks=[{kind:'point',points:[[2,0]],heights:[height],blends:[6]}];
+ const plan={site:{terraces:[p],grade_marks:marks}},g=retainingWallGeometry(plan,p,0),pos=g.attributes.position;
+ const edges=snapEdges(plan).filter(e=>e.host.kind==='retaining_wall');
+ for(let start=0;start<pos.count;start+=36)for(const k of [24,25,26,29]) {
+  const x=pos.getX(start+k),t=x/4,top=pos.getY(start+k);
+  near(wallTopAt(plan,p,0,t),top);
+  assert.ok(edges.some(e=>[e.a,e.b].some(q=>Math.abs(q[0]-x)<1e-5&&Math.abs(q[2]-top-.25)<2e-5)),'snap vertex meets cap');
+ }
+ wallChecks.push({pads:[p],marks,edge:0,values:[0,.3,1].map(t=>wallTopAt(plan,p,0,t)),snaps:edges.map(e=>[e.a,e.b])});
+ const far={site:{terraces:[p],grade_marks:[{...marks[0],points:[[100,100]]}]}};
+ assert.deepEqual([0,.3,1].map(t=>wallTopAt(far,p,0,t)),[3.5,3.5,3.5],'distant marks preserve exact pad edge');
+}
 const cachePlan={units:'ft',buildings:[],materials:{},site:{terraces:[structuredClone(frozen)]}};
 cachePlan.site.terraces[0].edges[0].wall.top='follow';
 const beforeKey=yardKey(cachePlan,input.kit,'low'),beforeParts=yardPartKeys(cachePlan,input.kit,'low');
@@ -189,6 +205,41 @@ if __name__ == '__main__':
         checks = json.loads(next(line[16:] for line in output.splitlines() if line.startswith('WALL_TOP_CHECKS ')))
         for check in checks:
             for t, expected in zip((0, .3, 1), check['values']):
-                assert abs(wall_top(check['pads'], check['pads'][check.get('pad', 0)], check['edge'], t)-expected) < 1e-6, check
-        print(f'Passed: JS/Python wall top parity: {len(checks)} cases')
+                assert abs(wall_top(check['pads'], check['pads'][check.get('pad', 0)], check['edge'], t, check.get('marks'))-expected) < 1e-6, check
+            if 'snaps' in check:
+                from services.twin_fixtures import _host_edges
+                model = dict(buildings=[], site=dict(terraces=check['pads'], grade_marks=check['marks']))
+                snaps = _host_edges(model, dict(kind='retaining_wall', id='pad'))
+                assert len(snaps) == len(check['snaps'])
+                for pair, expected in zip(snaps, check['snaps']):
+                    assert all(abs(v-w) < 1e-6 for a,b in zip(pair,expected) for v,w in zip(a,b)), (pair,expected)
+                from services.twin_fixtures import resolve_snap
+                # Existing full-edge snaps survive a mark adding curved spans.
+                snap = dict(host=dict(kind='retaining_wall',id='pad'), edge=dict(from_=[0,0],to=[4,0]), t0=0, t1=1)
+                snap['edge']['from'] = snap['edge'].pop('from_')
+                path = resolve_snap(model, snap)
+                assert path is not None and len(path) >= 3, 'existing snap must follow all marked wall spans'
+                for q in path:
+                    assert abs(q[2] - wall_top(check['pads'],check['pads'][0],0,q[0]/4,check['marks'])-.25) < 1e-6
+                # Snaps authored to one sampled span survive deleting the mark.
+                snap['edge'] = dict(zip(('from','to'), [q[:2] for q in check['snaps'][1]]))
+                model['site']['grade_marks'] = []
+                assert resolve_snap(model, snap) is not None
+        from services.twin_fixtures import resolve_snap, validate
+        long_pad = dict(id='long',height=3,blend=0,polygon=[[0,0],[80,0],[80,4],[0,4]],
+                        edges=[dict(edge='sharp',wall=dict(top='follow'))]+[dict(edge='sharp') for _ in range(3)])
+        long_plan = dict(site=dict(terraces=[long_pad],grade_marks=[dict(kind='point',points=[[40,0]],heights=[1],blends=[100])]))
+        long_snap = dict(host=dict(kind='retaining_wall',id='long'),edge={'from':[0,0],'to':[80,0]},t0=0,t1=1)
+        path = resolve_snap(long_plan, long_snap)
+        assert len(path) > 64
+        fixture = dict(id='fixture:00000000-0000-4000-8000-000000000001',shape='line',ref='absolute',path=path,snap=long_snap)
+        assert validate(fixture)['path'] == path, 'derived long snaps must survive their next saved read'
+        del fixture['snap']
+        try:
+            validate(fixture)
+        except ValueError as e:
+            assert '2-64' in str(e)
+        else:
+            raise AssertionError('authored-point limit changed')
+        print(f'Passed: JS/Python wall top parity: {len(checks)} cases, existing snaps and long saved paths')
     sys.exit(code or 0)

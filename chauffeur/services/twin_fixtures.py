@@ -155,7 +155,11 @@ def validate(fixture):
         f['softness'] = _number(f.get('softness', .3), 'softness', 0, 1)
     if shape == 'line':
         path = f.get('path')
-        if not isinstance(path, list) or not 2 <= len(path) <= 64:
+        # A wall snap's path is derived again by _resolve. Its rendered spans
+        # can exceed the 64 authored-point limit on a long marked wall.
+        sampled_snap = (isinstance(f.get('snap'), dict) and isinstance(f['snap'].get('host'), dict)
+                        and f['snap']['host'].get('kind') == 'retaining_wall')
+        if not isinstance(path, list) or len(path) < 2 or (len(path) > 64 and not sampled_snap):
             raise ValueError('A line needs 2-64 points.')
         f['path'] = [_vector(p, 3, 'Path point') for p in path]
         if any(math.dist(a, b) <= 1e-8 for a, b in zip(f['path'], f['path'][1:])):
@@ -418,6 +422,11 @@ def _host_edges(model, host):
             if edge.get('edge') != 'sharp' or not edge.get('wall'):
                 continue
             wall = edge['wall']
+            segments = terrain.wall_top_segments(site.get('terraces', []), p, i, site.get('grade_marks'))
+            if segments is not None:
+                cap = wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0
+                result.extend(tuple([q[0], q[1], q[2]+cap] for q in pair) for pair in segments)
+                continue
             offset = wall.get('above_in', 0)/12 + (wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0)
             if wall.get('top') == 'stepped':
                 cap = wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0
@@ -446,6 +455,37 @@ def _match(edges, snap):
     return p, q
 
 
+def _wall_boundary_points(model, host):
+    pads = [p for p in model.get('site', {}).get('terraces', []) if p['id'] == host['id']]
+    if len(pads) != 1:
+        return set()
+    pad = pads[0]
+    return {tuple(pad['polygon'][j % len(pad['polygon'])])
+            for i, edge in enumerate(pad.get('edges', []))
+            if edge.get('edge') == 'sharp' and edge.get('wall') for j in (i, i+1)}
+
+
+def _clip_snap_profile(segments, a, b, lo, hi):
+    """Clip rendered spans without discarding one-sided sharp-crossing tops."""
+    axis = 0 if abs(b[0]-a[0]) >= abs(b[1]-a[1]) else 1
+    def parameter(q):
+        return (q[axis]-a[axis])/(b[axis]-a[axis])
+    path = []
+    for p, q in reversed(segments) if hi < lo else segments:
+        start, end = parameter(p), parameter(q)
+        left, right = max(min(lo, hi), start), min(max(lo, hi), end)
+        if right <= left:
+            continue
+        for t in (right, left) if hi < lo else (left, right):
+            u = (t-start)/(end-start)
+            point = [p[j]+(q[j]-p[j])*u for j in range(3)]
+            # Replace close vertices so the final endpoint always survives.
+            while path and math.dist(path[-1], point) <= 1e-8:
+                path.pop()
+            path.append(point)
+    return path
+
+
 def resolve_snap(model, snap):
     """Return the endpoint-matched sub-path in absolute xyz feet, or None.
 
@@ -455,6 +495,45 @@ def resolve_snap(model, snap):
     """
     snap = _snap(snap)
     matched = _match(_host_edges(model, snap['host']), snap)
+    if snap['host']['kind'] == 'retaining_wall':
+        site = model.get('site', {})
+        pads = [p for p in site.get('terraces', []) if p['id'] == snap['host']['id']]
+        pad = pads[0] if len(pads) == 1 else None
+        if pad:
+            # A stored full edge can acquire sampled spans when a mark arrives;
+            # a stored span can become part of a full edge when it leaves.
+            # Match the unchanged physical boundary, never its list index.
+            for i, edge in enumerate(pad.get('edges', [])):
+                wall = edge.get('wall')
+                if edge.get('edge') != 'sharp' or not wall or wall.get('top') == 'stepped':
+                    continue
+                a, b = pad['polygon'][i], pad['polygon'][(i+1) % len(pad['polygon'])]
+                d = [b[j]-a[j] for j in (0, 1)]
+                length2 = sum(v*v for v in d)
+                if not length2:
+                    continue
+                ends = [snap['edge'][key] for key in ('from', 'to')]
+                ts = [sum((q[j]-a[j])*d[j] for j in (0, 1))/length2 for q in ends]
+                if any(t < -1e-8 or t > 1+1e-8 or terrain.distance(q, a, b) > 1e-6 for t, q in zip(ts, ends)):
+                    # Full-edge snaps have the same corner-nudge tolerance as
+                    # legacy endpoint matching, even after marks split a wall.
+                    if max(math.dist(ends[0], a), math.dist(ends[1], b)) <= .5:
+                        ts = [0, 1]
+                    elif max(math.dist(ends[0], b), math.dist(ends[1], a)) <= .5:
+                        ts = [1, 0]
+                    else:
+                        continue
+                segments = terrain.wall_top_segments(site.get('terraces', []), pad, i, site.get('grade_marks'))
+                if segments is None and matched is not None:
+                    break  # Exact legacy path, including its endpoint matching.
+                cap = wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0
+                lo, hi = [ts[0]+(ts[1]-ts[0])*snap[key] for key in ('t0', 't1')]
+                if segments:
+                    profile = [[[q[0], q[1], q[2]+cap] for q in pair] for pair in segments]
+                    return _clip_snap_profile(profile, a, b, lo, hi)
+                cuts = sorted(set([lo, hi]), reverse=hi < lo)
+                return [[a[0]+d[0]*t, a[1]+d[1]*t,
+                         terrain.wall_top(site.get('terraces', []), pad, i, t, site.get('grade_marks'))+cap] for t in cuts]
     if matched is None:
         return None
     p, q = matched
@@ -993,6 +1072,9 @@ def _anchor_frame(model, host):
     if kind == 'retaining_wall':
         tops = [[i, terrain.wall_top(pads, p, i, marks=site.get('grade_marks'))] for i, edge in enumerate(p.get('edges', []))
                 if edge.get('edge') == 'sharp' and edge.get('wall', {}).get('top') == 'stepped']
+        tops += [[i, terrain.wall_top_segments(pads, p, i, site.get('grade_marks'))] for i, edge in enumerate(p.get('edges', []))
+                 if edge.get('edge') == 'sharp' and edge.get('wall') and edge['wall'].get('top') != 'stepped'
+                 and terrain.marks_reach_edge(site.get('grade_marks'), p, i)]
         if tops:
             # Neighbour-dependent tops are reshapes, never pad-wide frame moves.
             geometry['_wall_tops'] = tops
@@ -1163,7 +1245,12 @@ def remember_batch_references(model, op, references):
         host = snap and snap['host']
         building = next((b for b in model['buildings'] if host and any(p['id'] == host['id']
                         for p in b.get('walls' if host['kind'] == 'wall' else 'stairs', []))), None)
-        saved['snap'] = (_host_edges(model, host), {k: deepcopy(building[k]) for k in ('id', 'position', 'rotation')} if building else None) if host else (None, None)
+        # A retaining wall needs its physical boundary and match status from
+        # this composed frame; earlier batch members may already have moved it.
+        saved['snap'] = (_host_edges(model, host),
+                         {k: deepcopy(building[k]) for k in ('id', 'position', 'rotation')} if building else None,
+                         _wall_boundary_points(model, host) if host['kind'] == 'retaining_wall' else None,
+                         resolve_snap(model, snap) is not None if host['kind'] == 'retaining_wall' else False) if host else (None, None, None, False)
     return fixture['id']
 
 
@@ -1344,7 +1431,9 @@ def follow_host_moves(before, after, *, _references=None):
             snap_frame = explicit.get('snap')
             old = snap_frame[0] if snap_frame else _host_edges(before, snap['host'])
             new = _host_edges(after, snap['host'])
-            if not old or not new or _match(old, snap) is None:
+            if not old or not new or (_match(old, snap) is None and not (
+                    snap['host']['kind'] == 'retaining_wall' and
+                    (snap_frame[3] if snap_frame else resolve_snap(before, snap) is not None))):
                 continue
             transform = None
             if snap['host']['kind'] in ('wall', 'step'):
@@ -1358,6 +1447,13 @@ def follow_host_moves(before, after, *, _references=None):
                 # Compare whole sets, independent of winding, edge order and ids.
                 old_points = {tuple(p[:2]) for e in old for p in e}
                 new_points = {tuple(p[:2]) for e in new for p in e}
+                if snap['host']['kind'] == 'retaining_wall':
+                    # Ground marks change the rendered sample count, not the
+                    # physical host's boundary or its rigid translation.
+                    old_points = snap_frame[2] if snap_frame else _wall_boundary_points(before, snap['host'])
+                    new_points = _wall_boundary_points(after, snap['host'])
+                    if not old_points or not new_points:
+                        continue
                 if len(old_points) != len(new_points):
                     continue
                 delta = [sum(p[i] for p in new_points)/len(new_points) - sum(p[i] for p in old_points)/len(old_points) for i in (0, 1)]
@@ -1368,5 +1464,5 @@ def follow_host_moves(before, after, *, _references=None):
                 transform = lambda p: [p[i]+delta[i] for i in (0, 1)]
             candidate = deepcopy(snap)
             candidate['edge'] = {k: transform(p) for k, p in snap['edge'].items()}
-            if _match(new, candidate) is not None:
+            if _match(new, candidate) is not None or (snap['host']['kind'] == 'retaining_wall' and resolve_snap(after, candidate) is not None):
                 snap['edge'] = candidate['edge']
