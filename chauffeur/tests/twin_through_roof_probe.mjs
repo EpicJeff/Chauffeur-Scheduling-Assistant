@@ -69,9 +69,22 @@ export function fixtures() {
   const fireplace=structuredClone(houses[0]);fireplace.id='fireplace-post';fireplace.walls=[];
   fireplace.porches[0].fireplaces=[{at:[4,0],placement:'inset',width_ft:6,depth_ft:2}];houses.push(fireplace);
   const boundary=structuredClone(houses[0]);boundary.id='grid-boundary';boundary.walls=[];boundary.porches=[];boundary.roof.sections=[{id:'boundary',kind:'flat',rect:[16,0,32,16],plate:10,overhang:0,level:'L1'}];houses.push(boundary);
-  houses.push(...conservationFixtures());
+  houses.push(...conservationFixtures(), ...openDormerFixtures());
   houses.push(skirtFixture(), cornerSkirtFixture(), ...endJunctionFixtures(), overhangJunctionFixture(), visibilityJunctionFixture());
   return houses;
+}
+
+export function openDormerFixtures() {
+  return ['vaulted','flat','attic','hip','intersection'].map(kind=>{
+    const outline=rect(0,0,20,16),flat=kind==='flat',y=flat?0:2;
+    return {id:'open-dormer-'+kind,base:0,position:[0,0],rotation:0,
+      levels:[{id:'L2',elevation:8,ceiling:flat?6:8,outline}],
+      walls:outline.map((from,i)=>({id:'w'+i,level:'L2',from,to:outline[(i+1)%4],height:8,thickness:.5,exterior:true})),
+      rooms:kind==='attic'?[]:[{id:'room',level:'L2',polygon:outline,flat_ceiling:flat,ceiling_material:{color:'#eeeeee'},wall_material:{color:'#ddeeff'}}],
+      openings:[],roofs:[],porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[],
+      roof:{sections:[{id:'parent',roof:'parent',kind:kind==='hip'?'hip':'gable',rect:[0,0,20,16],ridge:'x',plate:10,pitch:kind==='intersection'?12:8,overhang:.5,level:'L2'},
+        {id:'d',roof:'parent',kind:flat?'shed':'gable',rect:[6,y,12,y+7],ridge:'y',low_side:'y0',plate:kind==='intersection'?14:16,pitch:8,overhang:.5,level:'L2',dormer_of:[0,0,20,16]}]}};
+  });
 }
 
 export function endJunctionFixtures() {

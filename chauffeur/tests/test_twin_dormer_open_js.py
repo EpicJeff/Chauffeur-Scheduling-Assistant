@@ -1,0 +1,178 @@
+"""Dormer openings through the real generator, using invented houses only."""
+from pathlib import Path
+import sys
+from twin_editor_dom import PRELUDE, run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = PRELUDE + r"""
+// Count the real visibility entry point, including calls from mounted renders.
+registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ return url.endsWith('/twin_visibility.js')?{...loaded,source:loaded.source.toString().replace(
+  'function enforce(root) {','function enforce(root) { globalThis.__dormerVisibilityEnforces=(globalThis.__dormerVisibilityEnforces||0)+1;')}:loaded;
+}});
+const G=await import(file('static/twin/twin_generator.js'));
+const R=await import(file('static/twin/twin_roof.js'));
+const P=await import(file('tests/twin_through_roof_probe.mjs'));
+const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const build=async b=>{const o=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await o.ready;return o;};
+function hits(rows,x,y){return rows.flatMap(({tri:[a,b,c],...r})=>{
+ const d=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);if(Math.abs(d)<1e-9)return [];
+ const u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/d,v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/d;
+ return u>=-1e-6&&v>=-1e-6&&u+v<=1+1e-6?[{...r,z:u*a[2]+v*b[2]+(1-u-v)*c[2]}]:[];
+});}
+function wallHit(rows,axis,line,u,z){return rows.some(({tri})=>{
+ if(tri.some(p=>Math.abs(p[axis]-line)>2e-4))return false;
+ const [a,b,c]=tri.map(p=>[p[1-axis],p[2]]),d=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
+ if(Math.abs(d)<1e-10)return false;
+ const s=((b[1]-c[1])*(u-c[0])+(c[0]-b[0])*(z-c[1]))/d,t=((c[1]-a[1])*(u-c[0])+(a[0]-c[0])*(z-c[1]))/d;
+ return s>=-1e-5&&t>=-1e-5&&s+t<=1+1e-5;
+});}
+const underside=(s,p,flat)=>{
+ const pl=R.planes(s).reduce((a,b)=>(a[0]*p[0]+a[1]*p[1]+a[2]<b[0]*p[0]+b[1]*p[1]+b[2]?a:b));
+ return R.sectionHeight(s,...p)-.25*(flat?Math.hypot(pl[0],pl[1],1):1)-.02;
+};
+let failed=0;
+const fixtures=P.openDormerFixtures(),windowed=structuredClone(fixtures[0]);windowed.id+='-window';
+windowed.openings=[{id:'window',section:'d',gable:'front',kind:'window',x:9,width:2,sill:0,head:2}];
+const doored=structuredClone(windowed);doored.id+='-door';
+Object.assign(doored.openings[0],{id:'door',kind:'door',sill:-3});
+for(const b of [...fixtures,windowed,doored]){
+ try{
+ const out=await build(b),rows=P.triangles(out,b),d=b.roof.sections[1],room=b.rooms[0];
+ const wallPins={"open-dormer-vaulted":["9cadf95dab30ce92102206fc293debf98b9b378d1bf82fa4fe055530e0982917","ae9ecec8f84034e3add22715097df6b4f99577e649b1418a910266deb94fb8c7"],"open-dormer-flat":["05500632205057ae63c8a30786956859188317597d920253d5f5306b5333f91e","bd33ca07baa42e0726514059e5b94402cc85d3e6868daa97a6f662382a86bae5"],"open-dormer-attic":["ac934eccd764965bb4f9845b7667313b0793106d0a8ccabdfe22ba1d902c68ab","0ecfcdad0d4f63a2d4f15330477b6be1a43fe89eab4c000bf0fd640bb2a24a00"],"open-dormer-hip":["3741e00938e8dafd3b53c60c50df9b2b86422ad8757ca148ef66319931c638e7","d2e1953467eb6e0d2e56aa032fb36f0e3d27aa62d4c20218966c4bebe9ac4a87"],"open-dormer-intersection":["6cf2053ea65b18be73947c6a25b31ec9c570672abee06d4dd741e680ecf30a20","a27ab10485917a2b9753f7bad2576e049e966a32f6e773a0590e40fdd903e2b1"]};
+ const drawPins={'open-dormer-vaulted':14,'open-dormer-flat':13,'open-dormer-attic':11,'open-dormer-hip':14,'open-dormer-intersection':15};
+ if(drawPins[b.id])assert.equal(P.cost(out,0).draws,drawPins[b.id],'starting-head draw count');
+ let probes=0;
+ for(let x=d.rect[0]+.13;x<d.rect[2]-.1;x+=.43)for(let y=d.rect[1]+.17;y<d.rect[3]-.1;y+=.47){
+  const parent=R.sectionHeight(b.roof.sections[0],x,y),top=R.sectionHeight(d,x,y);
+  if(parent===null||top<parent+.5)continue;probes++;
+  const ray=hits(rows,x,y);
+  assert.ok(!ray.some(r=>r.pieceId==='parent'&&r.z>parent-.5),'parent shell blocks opening '+[x,y]);
+  if(room){
+   const cs=ray.filter(r=>r.pieceId===room.id&&r.part==='ceiling');
+   assert.ok(cs.length&&cs.every(r=>r.z>top-.5),'room ceiling blocks dormer '+[x,y]);
+  }
+ }
+ assert.ok(probes>20);
+ const solo=structuredClone(b);solo.roof.sections.pop();const before=await build(solo);
+ assert.ok(keyInputs({plan:{buildings:[b]}}).generator.includes('+dormer-open-1'),'dormer geometry invalidates old lighting once');
+ assert.ok(!keyInputs({plan:{buildings:[solo]}}).generator.includes('+dormer-open-1'),'ordinary houses keep their lighting stamp');
+ for(const [x,y] of [[2,2],[18,2],[2,12],[18,12]]){
+  const sig=o=>[...new Set(hits(P.triangles(o,b),x,y).filter(r=>r.pieceId==='parent'||r.part==='ceiling').map(r=>JSON.stringify([r.pieceId,r.material,+r.z.toFixed(5)])))].sort();
+  assert.deepEqual(sig(out),sig(before),'outside opening unchanged');
+ }
+ if(wallPins[b.id])for(const [i,id] of ['w1','w3'].entries())assert.equal(P.wallBuffers(out,b,id),wallPins[b.id][i],'unaffected side wall position/normal/UV bytes match starting head');
+ const walls=rows.filter(r=>r.pieceId===(room?.id||d.id)&&r.part==='dormer-wall');
+ assert.ok(walls.length>=6,'room or attic owns interior cheeks and front');
+ if(!room)assert.ok(walls.every(r=>r.kind==='roof'&&r.material==='porch_ceiling'&&r.levelId===d.level),'attic interior keeps roof ownership and existing soffit batch');
+ if(room){
+  assert.ok(walls.length>=6,'room owns interior cheeks and front');
+  assert.ok(walls.every(r=>r.kind==='room'&&r.material==='interior_wall'&&r.levelId===room.level&&r.levelKey===b.id+':'+room.level));
+  assert.ok(rows.filter(r=>r.pieceId===room.id&&r.part==='ceiling').every(r=>r.levelId===room.level),'ceilings retain room level');
+  for(const object of out.pieces.get(b.id+':'+room.id)||[]){
+   const own=(object.userData.snapRanges||[object.userData]).filter(r=>r.pieceId===room.id);
+   if(own.some(r=>r.part==='dormer-wall'))assert.equal(object.material.color.getHexString(),'ddeeff','room wall finish');
+   if(own.some(r=>r.part==='ceiling'))assert.equal(object.material.color.getHexString(),'eeeeee','room ceiling finish');
+  }
+ }
+ // Horizontal rays on every wall, including just .025 ft above its lower
+ // join, prove a gap narrower than the required .05 ft cannot hide there.
+ let seams=0;
+ for(let axis=0;axis<2;axis++)for(const end of [0,2]){
+  const line=d.rect[axis+end],lo=d.rect[1-axis],hi=d.rect[3-axis];
+  for(let u=lo+.19;u<hi-.1;u+=.31){
+   const p=axis?[u,line]:[line,u],parent=underside(b.roof.sections[0],p,room?.flat_ceiling),top=underside(d,p,room?.flat_ceiling);
+   const bottom=room?.flat_ceiling?Math.min(parent,b.levels[0].elevation+b.levels[0].ceiling-.02):parent;
+   if(top<bottom+.1)continue;
+   for(const z of [bottom+.025,(bottom+top)/2,top-.025]){
+    if(b.openings.some(o=>axis===1&&end===0&&u>o.x-o.width/2&&u<o.x+o.width/2&&z>d.plate+o.sill&&z<d.plate+o.head))continue;
+    assert.ok(wallHit(walls,axis,line,u,z),'open wall seam '+[axis,line,u,z]);seams++;
+   }
+  }
+ }
+ assert.ok(seams>30);
+ const centre=[(d.rect[0]+d.rect[2])/2,(d.rect[1]+d.rect[3])/2];
+ for(const {tri:[a,c,e]} of walls){
+  const normal=[(c[1]-a[1])*(e[2]-a[2])-(c[2]-a[2])*(e[1]-a[1]),(c[2]-a[2])*(e[0]-a[0])-(c[0]-a[0])*(e[2]-a[2])];
+  assert.ok(normal[0]*(centre[0]-a[0])+normal[1]*(centre[1]-a[1])>0,'interior wall faces room');
+ }
+ if(b.openings.length){
+  assert.ok(!wallHit(walls,1,d.rect[1],9,17),'window/door is open in interior wall');
+ }
+ for(const {tri:[a,c,e]} of rows.filter(r=>r.pieceId==='d'&&r.material==='siding')){
+   const mid=[0,1,2].map(k=>(a[k]+c[k]+e[k])/3);
+   if(mid[0]<6||mid[0]>12||mid[1]<2||mid[1]>9||mid[2]<15.5)continue;
+   const nx=(c[1]-a[1])*(e[2]-a[2])-(c[2]-a[2])*(e[1]-a[1]),ny=(c[2]-a[2])*(e[0]-a[0])-(c[0]-a[0])*(e[2]-a[2]);
+   assert.ok(nx*(centre[0]-mid[0])+ny*(centre[1]-mid[1])<=1e-6,'siding cannot face dormer interior');
+ }
+ assert.deepEqual(P.throughRoofHits(out,b),[]);
+ for(const edit of ['dormer','parent','room',...(b.openings.length?['window']:[])]){
+  if(edit==='room'&&!room)continue;
+  const next=structuredClone(b);
+  if(edit==='window')next.openings[0].width+=.4;
+  else if(edit==='room')next.rooms[0].wall_material={color:'#ffeeaa'};else next.roof.sections[edit==='dormer'?1:0].plate+=.3;
+  const scope=structurePatch(b,next);assert.equal(scope.fallback,null);
+  const plan={buildings:[next],site:{},materials:{}},patch=G.buildStructurePatch(plan,next,scope,{materials:{}},'low',{viewing:true});await patch.ready;
+  const full=await build(next);
+  for(const id of scope.owners)for(const kind of ['roof','room','wall'])assert.deepEqual(P.pieceTriangleBuffers(patch,next,id,kind),P.pieceTriangleBuffers(full,next,id,kind),'patch '+edit+' '+id);
+ }
+ console.log('PASS',b.id);
+ }catch(e){failed++;console.error('FAIL',b.id,e.stack);}
+}
+assert.equal(failed,0,failed+' dormer fixtures failed');
+const {mountTwin}=await import(file('static/twin/twin_view.js'));
+for(const editor of [false,true]){
+ const b=structuredClone(fixtures[0]);b.levels.unshift({id:'L1',elevation:0,ceiling:8,outline:P.rect(0,0,20,16)});
+ const shell=new Element();if(editor)shell.className='editor-shell';const host=new Element();shell.append(host);
+ const view=await mountTwin(host,{plan:{buildings:[b],site:{},materials:{}},kit:{materials:{}},tier:'low',bake:false,liveUpdates:false});
+ try{
+  const checkRenderWork=()=>{
+   globalThis.__dormerVisibilityEnforces=0;view.render();
+   assert.equal(!!globalThis.__dormerVisibilityEnforces,editor,'only editor discovers dynamic hidden pieces per frame');
+  };
+  checkRenderWork();
+  const ranges=[];view.scene.traverse(o=>{for(const r of o.userData.snapRanges||[])if(r.pieceId==='room'&&r.part==='ceiling')ranges.push({o,r,before:Array.from(o.geometry.attributes.position.array.slice(r.start*3,(r.start+r.count)*3))});});
+  assert.ok(ranges.length,'ceiling ranges exist in mounted '+editor);
+  view.showLevels([b.id+':L1']);
+  checkRenderWork();
+  for(const {o,r} of ranges){const a=o.geometry.attributes.position.array;for(let i=r.start*3;i<(r.start+r.count)*3;i++)assert.equal(a[i],a[r.start*3+(i-r.start*3)%3],'hidden level suppresses roof ceiling ranges');}
+  view.showLevels(null);
+  checkRenderWork();
+  for(const {o,r,before} of ranges)assert.deepEqual(Array.from(o.geometry.attributes.position.array.slice(r.start*3,(r.start+r.count)*3)),before,'restoring levels restores exact ceiling bytes');
+  const FT=.3048;
+  view.setCameraState({position:[9*FT,16.5*FT,-6*FT],target:[7.5*FT,16.5*FT,-2*FT]});
+  const picked=view.pick(720,450);
+  assert.equal(picked?.kind,'room','dormer interior selects room');
+  assert.equal(picked?.id,'room');
+  assert.equal(picked?.part,'dormer-wall');
+  view.setView(b.id+':L2');
+  if(!editor)assert.notEqual(view.pick(720,450)?.part,'dormer-wall','viewer floor cutaway rejects dormer wall above the cut');
+ }finally{view.dispose();}
+}
+console.log('PASS viewer/editor room level hiding');
+{
+ const b=structuredClone(fixtures[0]),outline=P.rect(6,2,12,7);
+ b.id='floor-over-dormer';b.levels.push({id:'L3',elevation:15,ceiling:4,outline});
+ b.rooms.push({id:'upper',level:'L3',polygon:outline,ceiling_material:{color:'#eeeeee'}});
+ const out=await build(b),rows=P.triangles(out,b);
+ const upper=hits(rows,9,4).filter(r=>r.part==='ceiling'&&r.pieceId==='upper');
+ const lower=hits(rows,9,4).filter(r=>r.part==='ceiling'&&r.pieceId==='room');
+ assert.ok(upper.length&&upper.every(r=>r.z>17),'room above the slab owns dormer ceiling');
+ assert.ok(lower.length&&lower.every(r=>r.z<15),'lower room stays under the upper floor');
+ assert.ok(hits(rows,9,8).some(r=>r.part==='ceiling'&&r.pieceId==='room'&&r.z>17),'lower room owns uncovered remainder');
+ assert.deepEqual(P.throughRoofHits(out,b),[]);
+ const next=structuredClone(b);next.rooms[1].polygon=P.rect(6,2,12,6);
+ const scope=structurePatch(b,next);assert.ok(scope&&!scope.fallback);
+ const patch=G.buildStructurePatch({buildings:[next],site:{},materials:{}},next,scope,{materials:{}},'low',{viewing:true});await patch.ready;
+ const full=await build(next);
+ for(const id of scope.owners)for(const kind of ['room','roof','wall'])assert.deepEqual(P.pieceTriangleBuffers(patch,next,id,kind),P.pieceTriangleBuffers(full,next,id,kind),'partial floor patch '+id);
+ console.log('PASS dormer ownership follows partial upper floors');
+}
+"""
+
+if __name__ == '__main__':
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=240)
+    print(output)
+    sys.exit(code or 0)

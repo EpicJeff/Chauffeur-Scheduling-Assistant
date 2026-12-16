@@ -10,7 +10,7 @@ export const visibilityKind = kind => KIND_ALIASES[kind] || kind;
 // No materials or shader hooks. Backups belong to the current buffers, never
 // the plan: restore before a deform, then take fresh backups of the result.
 export function createPieceVisibility() {
-  let ids = new Set(), kinds = new Set();
+  let ids = new Set(), kinds = new Set(), levels = null;
   let currentRoot = null;
   let seen = new WeakMap();
   const ownerFields = ['pieceId', 'id', 'fixtureId', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
@@ -18,7 +18,9 @@ export function createPieceVisibility() {
   const ownedRanges = new Map(), hiddenPadHooks = new Set();
   let pendingHiddenPads = null;
   const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.fixtureId) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
-    || kinds.has(visibilityKind(data.visibilityKind ?? data.kind));
+    || kinds.has(visibilityKind(data.visibilityKind ?? data.kind))
+    || ids.has(data.levelId) || ids.has(data.levelKey?.split(':').at(-1))
+    || levels !== null && data.levelKey && !levels.has(data.levelKey);
   function restore({ keepHiddenPads = false } = {}) {
     for (const [attribute, ranges] of positions) {
       for (const { start, values } of ranges) attribute.array.set(values, start);
@@ -60,7 +62,7 @@ export function createPieceVisibility() {
   }
   function enforce(root) {
     // Optional imports and editor marker layers can arrive after rebuild.
-    if (root && (ids.size || kinds.size)) { currentRoot = root; root.traverse(visit); }
+    if (root && (ids.size || kinds.size || levels !== null)) { currentRoot = root; root.traverse(visit); }
     // Effect poses and editor marker draws own visible on every frame.
     for (const object of objects.keys()) {
       if (object.isLight) object.intensity = 0;
@@ -71,7 +73,7 @@ export function createPieceVisibility() {
     restore({ keepHiddenPads: true });
     pendingHiddenPads = new Map();
     try {
-      if (root && (ids.size || kinds.size)) {
+      if (root && (ids.size || kinds.size || levels !== null)) {
         currentRoot = root;
         root.traverse(visit);
       }
@@ -153,6 +155,7 @@ export function createPieceVisibility() {
       }
   }
   return { set(nextIds, nextKinds) { ids = new Set(nextIds); kinds = new Set([...nextKinds].map(visibilityKind)); },
+    setLevels(keys) { levels = keys === null ? null : new Set(keys); },
     setLightIntensity(object, intensity) {
       if (objects.has(object)) { objects.set(object, intensity); object.intensity = 0; }
       else object.intensity = intensity;

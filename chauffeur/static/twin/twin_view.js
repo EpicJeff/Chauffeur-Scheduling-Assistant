@@ -134,7 +134,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
   // the viewer only draws stored lighting. Both use the neutral bake source.
   const editor = !!el.closest?.('.editor-shell');
-  const pieceVisibility = editor ? createPieceVisibility() : null;
+  const pieceVisibility = createPieceVisibility();
   const bakes = bake !== false;
   const probe = document.createElement('canvas').getContext('webgl2');
   if (!probe) throw new Error('This screen needs WebGL 2 to show the house.');
@@ -969,7 +969,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     post?.setSun({sunDir,sunAltDeg,enabled:touchEnabled,transmittance:1-weatherHaze(view.weather)});
     view.live?.draw();
     twin?.updateGhosts();
-    pieceVisibility?.enforce(scene);
+    // Viewer level masks are static buffer ranges: apply them on visibility
+    // changes/rebuilds. Only editor helpers need discovery after each draw.
+    if (editor) pieceVisibility.enforce(scene);
     if (state.unlit) {
       unlit.apply(twin?.root);
       // Skip the entire shadow pass, including an invalidation from a rebuild.
@@ -1349,7 +1351,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     render,
     reflectionsChanged: reason => reason === 'lamp' ? reflections.requestLamp() : reflections.request(),
     setHiddenPieces(ids, kinds) {
-      if (!pieceVisibility) return;
+      if (!editor) return;
       pieceVisibility.set(ids, kinds);
       pieceVisibility.apply(scene);
       invalidateSelectionBounds();
@@ -1731,6 +1733,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       restoreSelection();
       restoreFloors();
       visibleLevels = keys === null ? null : new Set(keys);
+      pieceVisibility?.setLevels(visibleLevels);
+      pieceVisibility?.apply(scene);
       for (const [key, group] of Object.entries(twin.groups.levels)) group.visible = !visibleLevels || visibleLevels.has(key);
       for (const key of faint) twin.groups.levels[key]?.traverse(object => {
         if (!object.material || object.layers.isEnabled(PICK_LAYER)) return;
@@ -1795,6 +1799,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (matches.length === 1) id = matches[0];
       }
       if (!twin || (id !== 'ext' && !twin.groups.levels[id])) return;
+      visibleLevels = null;
+      pieceVisibility?.setLevels(null);
+      pieceVisibility?.apply(scene);
       if (view.levels) {
         if (id === 'ext') view.levels.go({level: 'house'}, {immediate: true});
         else { const frame = floorFrame(id); view.levels.go({building: frame.building.id, floor: frame.level.id}, {immediate: true}); }

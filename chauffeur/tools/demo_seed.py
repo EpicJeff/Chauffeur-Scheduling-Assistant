@@ -476,6 +476,34 @@ def seed_porch_ends():
     twin_store.update_model(lambda before: porch_ends_demo_model(), 'edit', note='demo porch beams and gable ends')
 
 
+def dormer_open_demo_model():
+    """Invented vaulted room with an open cross-gable dormer, for interior shots."""
+    from services.twin_model_bridge import assemble
+    plan = synthetic_plan(gutters_on=False)
+    building = plan['buildings'][0]
+    plan['buildings'] = [building]
+    outline = [[0, 0], [20, 0], [20, 16], [0, 16]]
+    building.update(
+        levels=[dict(id='L1', name='Ground', elevation=0, ceiling=8, outline=outline)],
+        rooms=[dict(id='demo-dormer-room', name='Living', level='L1', polygon=outline,
+                    flat_ceiling=False, ceiling_material={'color': '#eeeeee'}, wall_material={'color': '#ddeeff'})],
+        walls=[dict(id=f'demo-dormer-wall-{i}', level='L1', **{'from': p, 'to': outline[(i + 1) % 4]},
+                    height=8, thickness=.5, exterior=True, state='settled') for i, p in enumerate(outline)],
+        stairs=[], openings=[], porches=[], roofs=[], dormers=[],
+        roof={'sections': [
+            dict(id='demo-parent', roof='demo-parent', kind='gable', ridge='x', rect=[0, 0, 20, 16],
+                 plate=8, pitch=8, overhang=.5, level='L1'),
+            dict(id='demo-dormer', roof='demo-parent', kind='gable', ridge='y', rect=[6, 2, 12, 9],
+                 plate=14, pitch=8, overhang=.5, level='L1', dormer_of=[0, 0, 20, 16])], 'extensions': []})
+    return assemble(plan)[0]
+
+
+def seed_dormer_open():
+    _require_demo_storage('demo open dormer seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: dormer_open_demo_model(), 'edit', note='demo open dormer')
+
+
 def stairwell_demo_model():
     """Invented two-storey box, with the upstairs room leaving the flight out."""
     from services.twin_model_bridge import assemble
