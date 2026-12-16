@@ -1,6 +1,12 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1153 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1154 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1154 (2026-12-15, node tests on invented junction fixtures and Chrome looks on an invented house and the owner's house, NOT device-verified): lower roofs meet higher roof ends cleanly.**
+
+- **Rule** (`static/twin/twin_roof.js` `gableRakeClipFaces`, `gableEnds`, `stepFaces`; `static/twin/twin_generator.js` gable end and rake build). Where a lower roof (shed, gable or hip) runs into the gable end of a higher roof, the higher roof's rake trim, overhang and soffit stop where they meet the lower roof's top, with a closing cap on the sloped cut. The gable wall's siding runs down to the lower roof surface; the lower roof's high edge dies into that wall; its own end fill stops at its surviving skin. Valleys (T-junctions) and roofs of a higher storey are not junctions and draw exactly as before. Works in rotated roof frames and with walls drawn on the outer face of the footprint.
+- **Cost.** Owner house at High: 70 draws before and after, +90 triangles, no new materials, shaders or textures; Node rebuild within noise (largeFixture +1.2%, owner -5.8%).
+- **Tests:** `test_twin_roof_end_junction_js.py` (shed/gable/hip junctions, overhang and visibility ray probes with zero gaps, rotated frames, negative controls byte-identical), `test_twin_roof_through_js.py`, `test_twin_roof_js.py`, `test_twin_roof_patch_js.py`, `test_twin_roof_seams_js.py`, `test_twin_wall_roof_contact_js.py`.
 
 **v2.499.1153 (2026-12-15, node + server tests and Chrome looks on an invented two-storey demo, NOT device-verified; existing stairs keep their old rails until edited): more options for stairs, piece 2. Railings that read the walls, four looks, and a guard around the opening upstairs.**
 
