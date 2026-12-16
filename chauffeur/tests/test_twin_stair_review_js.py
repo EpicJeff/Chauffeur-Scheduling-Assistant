@@ -31,6 +31,41 @@ if(input.test===2)for(const look of looks){
  const b={...base,walls:[{id:'side',level:'L1',from:[0,-1.5],to:[9.5,-1.5],thickness:.1,height:12},
   {id:'landing',level:'L1',from:[9.5,-1.5],to:[9.5,1.5],thickness:.1,height:12}],stairs:[s]};
  noOverlap(stairGeometry(s,0,boxGeometry,b));
+ // Keep the actual transformed bracket boxes: coplanar faces alone miss
+ // collisions between pitched and level brackets at the same corner.
+ for(const pathIndex of [0,1])for(const side of ['left','right']){
+  const path=pathIndex===0?[[0,0],[8,0],[8,6]]:[[0,0],[8,0],[8,6],[0,6]];
+  const stair=source(pathIndex,{path,from:path[0],to:path.at(-1),railing:{look,left:'none',right:'none',guard:false}});
+  stair.railing[side]='wall';
+  const brackets=[];
+  const parts=stairGeometry(stair,0,(w,h,d,...rest)=>{
+   const g=boxGeometry(w,h,d,...rest);
+   if(Math.abs(w-.75/12)<1e-9&&Math.abs(h-2.5/12)<1e-9&&Math.abs(d-3/12)<1e-9)brackets.push(g);
+   return g;
+  },{...base,stairs:[stair]});
+  const bounds=brackets.map(g=>{g.computeBoundingBox();return g.boundingBox;});
+  assert.ok(bounds.length>3);
+  for(let i=0;i<bounds.length;i++)for(let j=i+1;j<bounds.length;j++){
+   const a=bounds[i],b=bounds[j];
+   assert.ok(['x','y','z'].some(k=>Math.min(a.max[k],b.max[k])-Math.max(a.min[k],b.min[k])<=1e-6),'3D bracket collision');
+  }
+  if(side==='left'){
+   // First flight's wall ends at x=6.5; the perpendicular wall starts at y=1.5.
+   for(const a of bounds){
+    if(a.max.z> -1.5+1e-6)assert.ok(a.max.x<=6.5+1e-6,'bracket past first wall end');
+    if(a.min.x>6.5+1e-6)assert.ok(a.max.z<=-1.5+1e-6,'bracket before landing wall');
+   }
+   const positions=parts.find(p=>p.kind==='stair_rail').geometry.attributes.position;
+   for(let i=0;i<positions.count;i++)assert.ok(positions.getX(i)<=6.5+1e-6||-positions.getZ(i)>=1.5-1e-6,'rail past inner wall end');
+  }else{
+   // The nearest brackets on the two walls bound the rail-end gap.
+   const first=bounds.filter(a=>a.max.z>1.2),second=bounds.filter(a=>a.min.x>9.1);
+   assert.ok(first.length&&second.length);
+   const gap=Math.min(...first.flatMap(a=>second.filter(b=>a!==b).map(b=>Math.max(0,b.min.x-a.max.x,a.min.z-b.max.z))));
+   assert.ok(gap<=3.5/12+1e-6,'outer wall rail gap exceeds 3.5 inches');
+  }
+  parts.forEach(p=>p.geometry.dispose());
+ }
 }
 if(input.test===3)for(const i of [0,1,2]){
  const s=source(i,{railing:{look:'wood_spindles',left:'wall',right:'wall',guard:true}});

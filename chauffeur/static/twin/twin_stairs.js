@@ -269,11 +269,16 @@ function addPathRailings(s,building,elevation,{frame,cube,round,raked}) {
       const across=e.side*(e.inset-3.5/12),radius=.75/12;
       const pitch=(e.z1-e.z0)/size,centre=u=>z(u)-radius*Math.hypot(1,pitch);
       const wallJoins=p=>ends.get(key(p)).segments.filter(other=>other!==e&&other.kind==='wall');
+      const cornerTrim=p=>wallJoins(p).reduce((trim,other)=>{
+        const od=other.b.map((v,i)=>(v-other.a[i])/planDistance(other.a,other.b));
+        const cross=samePoint(p,e.a)?od[0]*d[1]-od[1]*d[0]:d[0]*od[1]-d[1]*od[0];
+        return Math.max(trim,e.side*cross>1e-8?e.inset+.5/12:e.side*cross< -1e-8?Math.max(0,3.5/12-e.inset):0);
+      },0);
       const corner=p=>wallJoins(p).some(other=>{
         const od=other.b.map((v,i)=>(v-other.a[i])/planDistance(other.a,other.b));
         return Math.abs(d[0]*od[1]-d[1]*od[0])>1e-8;
       });
-      const lo=corner(e.a)?3.5/12:0,hi=size-(corner(e.b)?3.5/12:0);
+      const lo=cornerTrim(e.a),hi=size-cornerTrim(e.b);
       if(hi<=lo)continue;
       const cuts=[lo,hi];
       if(e.flight){
@@ -288,7 +293,7 @@ function addPathRailings(s,building,elevation,{frame,cube,round,raked}) {
       const gaps=Math.max(1,Math.ceil((hi-lo)/4));
       for(let i=0;i<=gaps;i++){
         // The preceding collinear wall segment already owns this bracket.
-        if(i===0&&lo===0&&wallJoins(e.a).length)continue;
+        if(i===0&&!corner(e.a)&&wallJoins(e.a).length)continue;
         const u=lo+(hi-lo)*i/gaps,top=centre(u)-radius;
         cube('stair_rail',u,e.side*(e.inset-1.5/12),top-2.5/12,top,.75/12,3/12);
       }
@@ -333,7 +338,7 @@ function addPathRailings(s,building,elevation,{frame,cube,round,raked}) {
         spindle(f.length/f.risers*(i+fraction)-offset);
     }
   }
-  return new Set([...ends].filter(([,end])=>end.segments.some(e=>e.kind==='open'&&e.flight)).map(([k])=>k));
+  return [...ends.values()].filter(end=>end.segments.some(e=>e.kind==='open'&&e.flight)).map(end=>end.p);
 }
 
 // Shared by flight and upstairs guard samples, including opening height tests.
@@ -543,7 +548,7 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
       framePoint=(u,side,z)=>new THREE.Vector3(e.a[0]+dx*u-dy*side,elevation+z,-e.a[1]-dy*u-dx*side);
       return framePoint;
     },
-  }) : new Set();
+  }) : [];
   for (const [name, stretches] of s.path?.length >= 3 ? [] : Object.entries(railingStretches(building, s))) {
     const side = name === 'left' ? 1 : -1;
     const balusterWidth = look === 'posts' ? .12 : look === 'metal_spindles' ? .5 / 12 : look === 'knee_wall' ? 4.5 / 12 : 1.75 / 12;
@@ -690,7 +695,7 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
       if(!end)continue;
       const a=end.p.map((v,i)=>v+[-end.edge.dy,end.edge.dx][i]*offset);
       const b=last.to.map((v,i)=>v+normal[i]*side*(s.width/2-pathRailInset(s)));
-      if(!openEnds.has(b.map(v=>Math.round(v*1e7)).join(',')))continue;
+      if(!openEnds.some(p=>samePoint(p,b)))continue;
       const size=planDistance(a,b),trim=look==='posts'?railWidth/2:3.5/24;
       if(size<=2*trim)continue;
       const x=(b[0]-a[0])/size,y=(b[1]-a[1])/size,floor=upper.elevation-elevation;

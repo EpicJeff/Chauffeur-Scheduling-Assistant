@@ -6,6 +6,7 @@ import { snapTo } from './snap.js';
 import { hostPoint } from '../twin_hosts.js';
 import { contains } from '../twin_generator.js';
 import { stairShelf } from './stair_shelf.js';
+import { stairProblem } from './local_ops.js';
 import { porchRect, porchHost } from './porch_snap.js';
 import { refuseSideDrawing } from './floor_draw_guard.js';
 import { itemOperation } from './library.js';
@@ -26,7 +27,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   const cleanerTool = () => ['add-robot-vacuum','add-robot-mop','add-cleaner-dock'].includes(tool);
   const robotTool = () => mowerTool() || cleanerTool();
   const mowerTool = () => tool === 'add-mower' || tool === 'add-mower-dock';
-  let stair = null;
+  let stair = null, stairFields = null, lastStairClick = null;
   let porchRoof = 'shed', porchOptions = null;
   let saving = Promise.resolve(), inbox = Promise.resolve(), run = 0;
   // A click that places something on a wall or a room waits until the changes
@@ -51,7 +52,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   function cancel() {
     porchOptions?.remove(); porchOptions = null;
     dock?.properties.clear(tool === 'add-stair' ? el('piece-card') : el('draw-options'));
-    if (tool === 'add-stair') { delete el('piece-card').dataset.stairDraft; el('piece-card').hidden = true; stair = null; }
+    if (tool === 'add-stair') { delete el('piece-card').dataset.stairDraft; el('piece-card').hidden = true; stair = null; stairFields = null; lastStairClick = null; }
     ++run; release(); tool = null; points = []; outline([]); note(''); tools.setTool('select');
     for (const name of drawingTools) el(`rail-${name}`).setAttribute('aria-pressed', 'false');
   }
@@ -101,6 +102,27 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       const point = wall.from.map((v, i) => v + d[i] * at / (length || 1));
       return { wall, at, point, length, distance: distance(p, point) };
     }).filter(row => row.distance <= 1).sort((a, b) => a.distance - b.distance)[0];
+  }
+  function stairPoint(p) {
+    if (points.length<2) return snap(p,points.at(-1));
+    const a=points.at(-2),b=points.at(-1),size=distance(a,b),normal=[-(b[1]-a[1])/size,(b[0]-a[0])/size];
+    const along=Math.round(((p[0]-b[0])*normal[0]+(p[1]-b[1])*normal[1])*12)/12;
+    return b.map((v,i)=>v+normal[i]*along);
+  }
+  function stairDraft() {
+    const {building}=tools.floor(),rise_to=building.levels.find(l=>l.id===stair.to_level)?.elevation;
+    return {...stair,rise_to,from:points[0],to:points.at(-1),...(points.length>=3?{path:points.map(p=>[...p])}:{})};
+  }
+  function checkStair() {
+    return points.length>=2?stairProblem(tools.floor().building,stairDraft()):null;
+  }
+  function finishStair() {
+    if (tool!=='add-stair'||points.length<2||!canEdit()) return;
+    const problem=checkStair();
+    if (problem) { note(problem);return; }
+    const {building}=tools.floor();
+    return save({op:'add_stair',building:building.id,...stair,from:points[0],to:points.at(-1),
+      ...(points.length>=3?{path:points.map(p=>[...p])}:{})}).then(done()).catch(report);
   }
   function save(operation, nameRoom = false) {
     const at = run;
@@ -157,7 +179,9 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         railing: { look: 'wood_spindles', left: 'auto', right: 'auto', guard: true } };
       const card = el('piece-card'); card.dispatchEvent(new Event('fixturecardrelease')); card.replaceChildren(); card.hidden = false; card.dataset.stairDraft = 'true';
       const title = document.createElement('h3'); title.textContent = 'Add stair'; card.append(title);
-      stairShelf(card, stair, building, { canEdit, report, change: (field, value) => { if (stair) stair[field] = value; } });
+      stairFields=stairShelf(card, stair, building, { canEdit, report, draft:true, change: (field, value) => {
+        if (stair) { stair[field] = value; if (points.length>=2) note(checkStair()||'Click each turn, then double-click the head of the stair.'); }
+      } });
     }
     if (name === 'add-anchor') {
       const kind = await window.promptChoice('Add anchor', 'What belongs here?',
@@ -180,7 +204,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       input.value = porchRoof; input.addEventListener('change', () => { porchRoof = input.value; });
       porchOptions.append(input); el('draw-options').append(porchOptions);
     }
-    note(({ 'add-robot-vacuum':'Click a floor to place the robot vacuum.', 'add-robot-mop':'Click a floor to place the robot mop.', 'add-cleaner-dock':'Click a floor to place the cleaner dock.', 'add-stair': 'Click the start of the stair on this floor.', 'add-mower':'Click the ground or a floor to place the robot mower.', 'add-mower-dock':'Click the ground or a floor to place the mower dock.', 'add-charger':'Click the wall face where the charger goes.', 'add-parking':'Click a floor or the ground to place a 9 × 18 ft parking spot.', 'add-solar-zone':'Click a clear roof plane to place a solar zone.', 'add-meter':'Click the wall face where the meter goes.', 'add-electric-panel':'Click the wall face where the electric panel goes.', 'draw-room': 'Drag a rectangle, or click corners and close on the first corner.',
+    note(({ 'add-robot-vacuum':'Click a floor to place the robot vacuum.', 'add-robot-mop':'Click a floor to place the robot mop.', 'add-cleaner-dock':'Click a floor to place the cleaner dock.', 'add-stair': 'Click the foot of the stair on this floor.', 'add-mower':'Click the ground or a floor to place the robot mower.', 'add-mower-dock':'Click the ground or a floor to place the mower dock.', 'add-charger':'Click the wall face where the charger goes.', 'add-parking':'Click a floor or the ground to place a 9 × 18 ft parking spot.', 'add-solar-zone':'Click a clear roof plane to place a solar zone.', 'add-meter':'Click the wall face where the meter goes.', 'add-electric-panel':'Click the wall face where the electric panel goes.', 'draw-room': 'Drag a rectangle, or click corners and close on the first corner.',
       'draw-wall': 'Click wall corners. Escape or a double click ends the chain.',
       'split-room': 'Click two walls of this room to draw the split.',
       'add-anchor': 'Click a wall or a room surface. Lights and fans go on its ceiling.' })[name]
@@ -216,10 +240,15 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   function click(p, hit = null) {
     const { building, level } = tools.floor();
     if (tool === 'add-stair') {
-      const point = snap(p, points[0]);
-      if (!points.length) { points = [point]; outline(points); note('Click the end at the upper landing.'); return; }
-      if (distance(points[0], point) < .01) return;
-      save({ op: 'add_stair', building: building.id, ...stair, from: points[0], to: point }).then(done()).catch(report);
+      if (lastStairClick && distance(p,lastStairClick)<.01) return;
+      const point = stairPoint(p);
+      if (points.length && distance(points.at(-1),point)<.01) return;
+      if (points.length>=5) { note(checkStair()||'Double-click the head of the stair to finish.');return; }
+      lastStairClick=[...p];points.push(point);
+      if (points.length>=3) stair.path=points.map(p=>[...p]);
+      stairFields?.refreshShape();outline(points);
+      note(checkStair()||'Click each turn, then double-click the head of the stair.');
+      if (points.length===5) return finishStair();
       return;
     }
     if (tool === 'draw-room' || tool === 'add-porch') {
@@ -293,15 +322,18 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       elevation: highest.elevation + highest.ceiling, ceiling: highest.ceiling }); } catch (error) { report(error); }
   }, { signal });
   document.addEventListener('keydown', event => {
-    if (isSceneSearchTarget(event.target) || event.key !== 'Escape' || !tool || event.defaultPrevented
+    if (isSceneSearchTarget(event.target) || !['Escape','Enter'].includes(event.key) || !tool || event.defaultPrevented
       || event.target.closest?.('input, textarea, select, [contenteditable="true"]')
       || document.querySelector('#cc-input-modal:not(.hidden), #cc-choice-modal:not(.hidden), #cc-confirm-modal:not(.hidden)')) return;
-    event.preventDefault(); event.stopImmediatePropagation(); cancel();
+    if (event.key==='Enter' && tool!=='add-stair') return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (event.key==='Enter') enqueue(finishStair);else cancel();
   }, { capture: true, signal });
   canvas.addEventListener('dblclick', event => {
     if (!tool) return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (tool === 'draw-wall') cancel();
+    else if (tool === 'add-stair') enqueue(finishStair);
   }, { capture: true, signal });
   signal.addEventListener('abort', release, { once: true });
   return {
@@ -342,7 +374,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
           const a = snap(press.p), b = snap(p);
           outline([a, [b[0], a[1]], b, [a[0], b[1]]]);
         }
-      } else if (points.length) outline([...points, snap(p, points.at(-1))]);
+      } else if (points.length) outline([...points, tool==='add-stair'?stairPoint(p):snap(p, points.at(-1))]);
       return true;
     },
     pointerUp(event, cancelled) {

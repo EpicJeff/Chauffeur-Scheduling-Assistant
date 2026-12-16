@@ -29,6 +29,49 @@ export function moveStairPath(stair,a,b) {
   return stair.path.map(p=>[a[0]+c*(p[0]-oldA[0])-s*(p[1]-oldA[1]), a[1]+s*(p[0]-oldA[0])+c*(p[1]-oldA[1])]);
 }
 
+export function stairShape(stair) {
+  const p=stair.path;
+  if (!(p?.length>=3)) return 'straight';
+  if (p.length===3) return 'L';
+  if (p.length===4) {
+    const a=p[1].map((v,k)=>v-p[0][k]),b=p[3].map((v,k)=>v-p[2][k]);
+    if (a[0]*b[0]+a[1]*b[1]<0 && Math.abs(a[0]*b[1]-a[1]*b[0])<1e-6*Math.hypot(...a)*Math.hypot(...b)) return 'U';
+  }
+  return 'custom';
+}
+
+export function stairTurn(stair) {
+  const p=stair.path;
+  return p?.length>=3 && (p[1][0]-p[0][0])*(p[2][1]-p[1][1])-(p[1][1]-p[0][1])*(p[2][0]-p[1][0])<0 ? 'right' : 'left';
+}
+
+// Convert flight run, rather than centreline length, so landings add no rise.
+// A turn-only edit reflects the existing path, preserving unequal legs/wells.
+export function stairShapePath(stair,shape,turn='left',start=0) {
+  const path=stair.path?.length>=3?stair.path:[stair.from,stair.to],foot=path[0];
+  const length=distance(foot,path[1]),d=path[1].map((v,k)=>(v-foot[k])/length);
+  if (shape===stairShape(stair) && shape!=='straight') {
+    if (turn===stairTurn(stair)) return path.map(p=>[...p]);
+    return path.map(p=>{const delta=p.map((v,k)=>v-foot[k]),along=delta[0]*d[0]+delta[1]*d[1];
+      return foot.map((v,k)=>v+2*along*d[k]-delta[k]);});
+  }
+  const run=stairFlights(stair,start,false)?.flights.reduce((n,f)=>n+f.length,0);
+  if (!Number.isFinite(run)||!(length>0)) return null;
+  const at=(p,axis,n)=>p.map((v,k)=>v+axis[k]*n);
+  if (shape==='straight') return [[...foot],at(foot,d,run)];
+  if (!['L','U'].includes(shape)) return null;
+  const side=turn==='right'?-1:1,n=[-d[1]*side,d[0]*side],leg=run/2+stair.width/2;
+  const corner=at(foot,d,leg),head=at(corner,n,shape==='L'?leg:stair.width);
+  return shape==='L'?[[...foot],corner,head]:[[...foot],corner,head,at(head,d,-leg)];
+}
+
+export function dragStairLanding(path,index,delta) {
+  if (!(index>0&&index<path.length-1)) return path.map(p=>[...p]);
+  const length=distance(path[index-1],path[index]),d=path[index].map((v,k)=>(v-path[index-1][k])/length);
+  const along=delta[0]*d[0]+delta[1]*d[1];
+  return path.map((p,i)=>p.map((v,k)=>v+(i>=index?d[k]*along:0)));
+}
+
 // Clockwise strip; independent of the ceiling/opening policy.
 function strip(stair) {
   const a=stair.from,b=stair.to,size=distance(a,b);

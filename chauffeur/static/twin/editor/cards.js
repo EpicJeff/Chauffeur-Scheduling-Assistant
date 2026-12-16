@@ -143,10 +143,12 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     setCard = null; setCache = null;
     if (!next && host.dataset.fixtureCard) return;
     if (next || host.dataset.stairDraft) host.dispatchEvent(new Event('fixturecardrelease'));
-    // The two-click add tool temporarily owns the same card surface. Polling
+    // The stair draw tool temporarily owns the same card surface. Polling
     // selection/HA while no piece is selected must leave its fields in place.
     if (!next && host.dataset.stairDraft) {
-      host.querySelectorAll('input, select').forEach(input => { input.disabled = !canEdit(); });
+      host.querySelectorAll('input, select').forEach(input => {
+        input.disabled = !canEdit() || ['Shape','Turn'].includes(input.getAttribute('aria-label'));
+      });
       return;
     }
     if (next?.pieceId !== selection?.pieceId || next?.buildingId !== selection?.buildingId) edgeIndex = null;
@@ -232,9 +234,9 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     }
     if (kind === 'wall' && piece.state !== 'ghost' && splitWall) host.append(button('Split wall', () => splitWall(record)));
     if (kind === 'stair') stairShelf(host, piece, building, { canEdit, report,
-      change: (field, value) => queue(async () => {
+      change: (field, value, extra = {}) => queue(async () => {
         if (!canEdit()) return;
-        await op({ op: 'update_stair', building: building.id, id: piece.id, [field]: value });
+        await op({ op: 'update_stair', building: building.id, id: piece.id, [field]: value, ...extra });
         layout = null; draw();
       }) });
     drawPorchSidesShelf(host, record, {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved:()=>{layout=null;draw();}});
