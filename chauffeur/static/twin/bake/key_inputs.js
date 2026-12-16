@@ -31,6 +31,7 @@ const generatorStamp = plan => {
   // Only lines that change direction need a rebake for run-aligned rectangles.
   const lineCorners = Object.values(plan?.light_fixtures || {}).some(rows => rows.some(f => f.shape === 'line' && f.path?.length >= 3 && hasMultipleLineRuns(f)));
   const fireplaces = porches.filter(p => p?.state !== 'ghost' && p?.state !== 'proposal').flatMap(p => p?.fireplaces || []);
+  const shutters = (plan?.buildings || []).some(b => b.openings?.some(o => o.kind === 'window' && o.shutters));
   return BAKE_GENERATOR_VERSION + (openDormers ? '+dormer-open-1' : '')
     + (flatDormers ? '+dormer-flat-1' : '')
     + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')
@@ -41,6 +42,7 @@ const generatorStamp = plan => {
     + (fireplaces.some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
     + (lineCorners ? '+line-corners-1' : '')
+    + (shutters ? '+shutters-1' : '')
     + (plan?.site?.grade_marks?.length ? '+marks-over-pads-1' : '');
 };
 

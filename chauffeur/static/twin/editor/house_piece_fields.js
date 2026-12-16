@@ -1,5 +1,6 @@
 import { materialName, describeMaterial } from './material_catalog.js';
 import { defaultGambrel, lowerCladding } from '../house_pieces.js';
+import { schema } from '../objects.js';
 import { createSlotRow } from './slot_row.js';
 
 export function housePieceFields(record, add, set) {
@@ -14,8 +15,22 @@ export function housePieceFields(record, add, set) {
       number('lower_pitch','Lower pitch (/12)',p.gambrel.lower_pitch,v=>set('gambrel',{...p.gambrel,lower_pitch:v}),8,30);
     }
   }
-  if(kind==='opening' && p.kind==='window')add('house.shutters','Shutters',p.shutters?.style || 'none',
-    v=>set('shutters',v==='none'?null:{style:v}),{type:'select',choices:[['none','None'],['louvred','Louvred'],['panel','Panel']]});
+  if(kind==='opening' && p.kind==='window') {
+    add('house.shutters','Shutters',p.shutters?.style || 'none',
+      v=>set('shutters',v==='none'?null:{...p.shutters,style:v}),
+      {type:'select',choices:[['none','None'],...Object.entries(schema()?.shutter_styles || {})]});
+    if(p.shutters) {
+      add('house.shutter_width','Shutter width (ft)',p.shutters.width_ft??0,
+        v=>set('shutters',{...p.shutters,width_ft:v===0?null:v}),{type:'number',step:'any',min:0,max:4,parse:input=>{
+          const n=Number(input);
+          if(!String(input).trim()||!Number.isFinite(n)||n!==0&&(n<.75||n>4))
+            throw new Error('Shutters belong to windows; choose a style, a width from 0.75 to 4 ft, and dogs on or off.');
+          return n;
+        }});
+      if(p.shutters.style!=='bahama')add('house.shutter_dogs','Shutter dogs',!!p.shutters.dogs,
+        v=>set('shutters',{...p.shutters,dogs:v}),{type:'checkbox'});
+    }
+  }
   if(kind==='chimney') {
     const save=change=>({op:'update_chimney',building:b.id,chimney:p.id,...change});
     for(const [i,label] of ['Width','Depth'].entries()) number('size'+i,label+' (ft)',p.size_ft?.[i]??3,v=>save({size_ft:(p.size_ft||[3,3]).map((n,j)=>j===i?v:n)}),1.5,8);

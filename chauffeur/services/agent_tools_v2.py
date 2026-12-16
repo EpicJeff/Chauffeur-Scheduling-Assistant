@@ -8342,6 +8342,7 @@ class HouseDesignTool(BaseModel):
         "add_opening (wall, kind, at, width?=3 ft (window 4), capped at wall length, sill?, head?); "
         "move_hosted (id, host?, at?, z?, offset?); resize_opening (id, width?, sill?, head?, at?); "
         "set_object/update on a door accepts door_style (six_panel|two_panel|three_panel|four_panel|five_panel|flush|full_lite|half_lite|fifteen_lite|louvered) and panels = leaves 1-4 (2 = double door meeting in the centre); on a window panels = units side by side. "
+        "Windows accept shutters: null or {style:louvred|panel (Raised panel)|flat_panel|board_batten|bahama, width_ft?:null (automatic) or 0.75..4, dogs?:bool (default false)} through set field:shutters. "
         "on a window window_type (double_hung|single_hung|casement|slider|awning|fixed|picture), grille (none|colonial|prairie|top_only), grille_rows/grille_cols 0-12 (0 = auto). "
         "add_anchor (kind, host); add_item (asset, host, rotation?, scale?, object_kind?); "
         "set_object (building,id or list:planting|furniture,id, properties:{pitch?,rotation?,roll?,...}); pitch and roll are degrees, free objects only; send all three orientation values together for a tilt. Hosted legacy tilt can be cleared with pitch:0,roll:0 before changing surfaces; same-surface moves keep working. "
