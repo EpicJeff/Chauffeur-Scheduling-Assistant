@@ -261,7 +261,7 @@ def crossing_error(model):
                         candidates.append([a[k]+t*v[k] for k in (0, 1)])
         for p in candidates:
             if ground_at(pads, p, marks) > b.get('base', 0)+1e-6:
-                return ('That ground cuts through a fixed building. Choose Auto foundation or raise its fixed base first.' if marks and ground_at([], p, marks) > b.get('base', 0)+1e-6 else
+                return ('That ground cuts through a fixed building. Choose Auto foundation or raise its fixed base first.' if marks and ground_at(pads, p) <= b.get('base', 0)+1e-6 else
                         'That pad cuts through a fixed building. Choose Auto foundation or raise its fixed base first.')
     return None
 
@@ -347,18 +347,20 @@ def ground_at(pads, p, marks=None):
     return apply_grade_marks(marks, p, height) if marks else height
 
 
-def wall_top(pads, pad, edge_index, t=0, marks=None):
-    """Wall top without cap (feet), mirrored by twin_retaining_wall.wallTopAt.
+def marks_reach_edge(marks, pad, edge_index):
+    """Cheap conservative reach screen, mirrored by marksReachEdge."""
+    a, b = pad['polygon'][edge_index], pad['polygon'][(edge_index+1) % len(pad['polygon'])]
+    for mark in marks or ():
+        reach = max(mark['blends'])
+        if all(min(p[j] for p in mark['points'])-reach <= max(a[j], b[j])+1e-5
+               and max(p[j] for p in mark['points'])+reach >= min(a[j], b[j])-1e-5 for j in (0, 1)):
+            return True
+    return False
 
-    Follow keeps the pad-edge snap heights. Stepped uses every one-sided cut
-    sample used by the body: one-foot cuts, layer boundaries and side changes.
-    """
+
+def _wall_samples(pads, pad, edge_index, marks):
+    """Body cuts and their one-sided ground heights, in rendered order."""
     poly = pad['polygon']
-    edges = pad.get('edges') or []
-    wall = edges[edge_index].get('wall', {}) if edge_index < len(edges) else {}
-    above = wall.get('above_in', 0)/12
-    if wall.get('top') != 'stepped':
-        return twin_pad_surface.edge_at(pad, edge_index, t)[0] + above
     a, b = poly[edge_index], poly[(edge_index+1) % len(poly)]
     length = math.hypot(b[0]-a[0], b[1]-a[1])
     left = [-(b[1]-a[1])/length, (b[0]-a[0])/length]
@@ -398,17 +400,47 @@ def wall_top(pads, pad, edge_index, t=0, marks=None):
                 hi = mid
         crossings.append((lo+hi)/2)
     cuts = sorted(cuts+crossings)
-    top = -math.inf
+    pairs = []
     for lo, hi in zip(cuts, cuts[1:]):
         if hi-lo < 1e-8:
             continue
         epsilon = min(1e-7, (hi-lo)*1e-5)
-        top = max(top, *sides(lo+epsilon), *sides(hi-epsilon))
-    return top+above
+        pairs.append((lo, hi, sides(lo+epsilon), sides(hi-epsilon)))
+    return pairs
+
+
+def wall_top_segments(pads, pad, edge_index, marks=None):
+    """Marked follow snap hosts use the same linear spans as the wall body."""
+    wall = pad.get('edges', [])[edge_index].get('wall', {})
+    if wall.get('top') == 'stepped' or not marks_reach_edge(marks, pad, edge_index):
+        return None
+    poly = pad['polygon']
+    a, b = poly[edge_index], poly[(edge_index+1) % len(poly)]
+    above = wall.get('above_in', 0)/12
+    return [tuple([*[a[j]+(b[j]-a[j])*t for j in (0, 1)], max(values)+above]
+                  for t, values in ((lo, at_p), (hi, at_q)))
+            for lo, hi, at_p, at_q in _wall_samples(pads, pad, edge_index, marks)]
+
+
+def wall_top(pads, pad, edge_index, t=0, marks=None):
+    """Wall top without cap, matching rendered spans near marks, legacy elsewhere."""
+    edges = pad.get('edges') or []
+    wall = edges[edge_index].get('wall', {}) if edge_index < len(edges) else {}
+    above = wall.get('above_in', 0)/12
+    if wall.get('top') == 'stepped':
+        return max(max(*at_p, *at_q) for _, _, at_p, at_q in _wall_samples(pads, pad, edge_index, marks))+above
+    if marks_reach_edge(marks, pad, edge_index):
+        pairs = _wall_samples(pads, pad, edge_index, marks)
+        for lo, hi, at_p, at_q in pairs:
+            u = (t-lo)/(hi-lo)
+            if u <= 1+1e-8:
+                return max(at_p)+min(1, max(0, u))*(max(at_q)-max(at_p))+above
+        return max(pairs[-1][3])+above
+    return twin_pad_surface.edge_at(pad, edge_index, t)[0]+above
 
 
 def validate_reads(buildings, site, notes):
-    # Validate natural ground before pads, so a bad mark cannot evict unrelated pads.
+    # Validate marks first, including their blend from otherwise valid pads.
     if site.get('grade_marks'):
         def dropped_mark(mark, error):
             x, y = mark['points'][0]
@@ -430,6 +462,15 @@ def validate_reads(buildings, site, notes):
                 break
             dropped_mark(kept_marks.pop(), error)
         site['grade_marks'] = kept_marks
+        pads = site.get('terraces', [])
+        if not crossing_error({'buildings': buildings, 'site': {'terraces': pads}}):
+            # Datum-only checks miss a safe mark pushing a safe pad above a base.
+            # Keep the longest safe prefix on the actual pad surface as well.
+            while kept_marks:
+                error = crossing_error({'buildings': buildings, 'site': {'terraces': pads, 'grade_marks': kept_marks}})
+                if not error:
+                    break
+                dropped_mark(kept_marks.pop(), error)
     if not crossing_error({'buildings': buildings, 'site': site}):
         return
     kept = []

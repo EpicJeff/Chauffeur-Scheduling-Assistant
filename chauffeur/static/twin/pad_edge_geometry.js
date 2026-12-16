@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { boxGeometry } from './twin_generator.js';
 import { edgeDistance, flightLow, groundAt, groundSamples, inPolygon, segmentIntersection } from './twin_ground.js';
-import { retainingWallGeometry } from './twin_retaining_wall.js';
+import { retainingWallGeometry, marksReachEdge } from './twin_retaining_wall.js';
 import { padCornerHeight } from './pad_surface.js';
 import { buildRailing } from './fence_geometry.js';
 import { pathCentreline, pathSurfacePolygons } from './path_shapes.js';
@@ -16,7 +16,20 @@ const STAIR_PAD_TOL_FT = 0.05;
 const STAIR_MAX_IN = 36;
 const EPS = 1e-9;
 
-export const padStairFall = (pad, i) => Math.abs(padCornerHeight(pad, i) - padCornerHeight(pad, (i + 1) % pad.polygon.length)) * 12;
+function stairEdgeHeights(plan, pad, i) {
+  if (!plan || !marksReachEdge(plan, pad, i)) return [padCornerHeight(pad, i), padCornerHeight(pad, (i + 1) % pad.polygon.length)];
+  const { a, length, axis, out } = edgeFrame(pad.polygon, i);
+  // Match flightLow's 1e-5 ft side offset; nudge ends along the edge too,
+  // so a corner cannot sample outside the pad's adjoining sharp edge.
+  const at = u => [a[0] + axis[0] * u - out[0] * 1e-5, a[1] + axis[1] * u - out[1] * 1e-5];
+  const inset = Math.min(1e-5, length / 4);
+  return groundSamples(plan, at(inset), at(length - inset)).map(p => groundAt(plan, ...p));
+}
+
+export const padStairFall = (pad, i, plan = null) => {
+  const heights = stairEdgeHeights(plan, pad, i);
+  return (Math.max(...heights) - Math.min(...heights)) * 12;
+};
 
 // Plan objects are replaced on edit, so caching bounds by hardscape object is safe.
 const hardscapeBounds = new WeakMap();
@@ -162,7 +175,7 @@ export function stairTopLift(plan, pad, edgeIndex) {
   const frame = edgeFrame(pad.polygon, edgeIndex);
   if (!frame) return { inches: 0, source: null };
   const { a, b, out } = frame;
-  const hi = Math.max(padCornerHeight(pad, edgeIndex), padCornerHeight(pad, (edgeIndex + 1) % pad.polygon.length));
+  const hi = Math.max(...stairEdgeHeights(plan, pad, edgeIndex));
   const segBox = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
   const segPaddedBox = [
     segBox[0] - STAIR_TOUCH_FT, segBox[1] - STAIR_TOUCH_FT,
@@ -274,10 +287,10 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   const stair = edge.stair;
   if (!stair) return;
   const lift = stairTopLift(plan, pad, index).inches;
-  const h0 = padCornerHeight(pad, index), h1 = padCornerHeight(pad, (index + 1) % pad.polygon.length);
+  const heights = stairEdgeHeights(plan, pad, index), high = Math.max(...heights);
   // Seed both the level top body and flightLow at the high corner: outside
   // grade can lie above the low corner and still give a real treaded drop.
-  stairFlight(plan, frame, Math.max(h0, h1) + lift / 12, stair, emit, emitTop, Math.max(h0, h1), { topBody: true });
+  stairFlight(plan, frame, high + lift / 12, stair, emit, emitTop, high, { topBody: true });
 }
 
 // Shared pad/porch flight, in lot feet with absolute ground heights. Keep the

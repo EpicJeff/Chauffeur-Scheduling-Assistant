@@ -121,17 +121,13 @@ for(const i of courses){
  const top=wallTopAt(p,upper,i,.5);
  assert.ok(top<last);last=top;
  assert.ok(Math.abs(top-input.wallTops[courses.indexOf(i)])<1e-9,'marked wall top agrees with Python surface');
- assert.ok(wallTopAt(withoutMarks,upper,i,.5)+2/12>=Math.max(padEdgeAt(upper,i,0).height,padEdgeAt(upper,i,1).height),
-  'unmarked wall still reaches the pad corners');
+ assert.ok(wallTopAt(p,upper,i,.5)+2/12>=Math.max(padEdgeAt(upper,i,0).height,padEdgeAt(upper,i,1).height),
+  'marked wall still reaches the original pad corners');
 }
-assert.ok(groundAt(p,-15,44)<groundAt(p,-15,19)-.95,'one-foot fall over 25 feet away from house');
-assert.ok(groundAt(p,5,42)<groundAt(p,45,42),'walkout on viewer right is lower');
-assert.ok(Math.abs(poolDatum(withoutMarks,p.site.pool)-(3-.12))<1e-9,'unmarked pool sits on raised patio');
-// The broad lower-lawn line now also blends the patio at the pool corner:
-// y=30 is 14 ft from the line, whose blend is 25 ft and height varies in x.
-const weight=(11/25)**2*(3-2*11/25),lineHeight=-1+(52+23)/93*.5;
-assert.ok(Math.abs(poolDatum(p,p.site.pool)-(3+weight*(lineHeight-3)-.12))<1e-9,
- 'pool follows the marked patio surface');
+assert.ok(groundAt(p,-15,52)<groundAt(p,-15,40)-.95,'one-foot lower-lawn fall over 12 feet');
+assert.ok(groundAt(p,0,46)<groundAt(p,0,40)&&groundAt(p,0,46)>groundAt(p,0,52),'lower lawn falls toward the mark');
+assert.ok(groundAt(p,5,52)<groundAt(p,45,52),'walkout on viewer right is lower');
+assert.ok(Math.abs(poolDatum(p,p.site.pool)-(3-.12))<1e-9,'marked pool sits at original raised patio height');
 // Run the actual cap and stair builders too: cap tops are flat; record the
 // achievable flight count instead of assuming a three-foot patio has 4 risers.
 for(const i of courses){
@@ -144,8 +140,10 @@ for(const i of courses){
  assert.ok(Math.abs(capHeights[0]-wallTopAt(p,upper,i,.5)-2/12)<1e-5);
 }
 const patio=p.site.terraces.find(p=>p.id==='demo-ref-patio-pad'),stairIndex=patio.edges.findIndex(e=>e.stair);
-const parts=[];buildPadEdge(p,patio,stairIndex,(geometry,part)=>{parts.push(part);geometry.dispose();});
-assert.ok(parts.filter(p=>p==='tread').length>=5);assert.ok(!parts.includes('rail'));
+const parts=[];let stairTop=-Infinity;
+buildPadEdge(p,patio,stairIndex,(geometry,part)=>{parts.push(part);if(part==='tread'){geometry.computeBoundingBox();stairTop=Math.max(stairTop,geometry.boundingBox.max.y);}geometry.dispose();});
+assert.ok(Math.abs(stairTop-(3+.3+.25/12))<1e-5,'marked stairs meet the original patio slab');
+assert.equal(parts.filter(p=>p==='tread').length,6);assert.ok(!parts.includes('rail'));
 console.log('reference stair tread levels including patio top: '+parts.filter(p=>p==='tread').length);
 
 for(const [stage,config] of input.stages){

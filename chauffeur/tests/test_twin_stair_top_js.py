@@ -11,7 +11,7 @@ PREFIX = PREFIX.replace("if (spec === 'three')", """if (spec === '@dgreenheck/ez
 
 DRIVER = PREFIX + r"""
 const THREE = await import(three);
-const { buildPadEdge, stairTopLift, _stairTopLiftStats } = await import(file('static/twin/pad_edge_geometry.js'));
+const { buildPadEdge, stairTopLift, padStairFall, _stairTopLiftStats } = await import(file('static/twin/pad_edge_geometry.js'));
 const { buildYard, yardPartKeys } = await import(file('static/twin/twin_yard.js'));
 const { paverGeometry } = await import(file('static/twin/paver_geometry.js'));
 const { yardPaverLayout } = await import(file('static/twin/paver_path.js'));
@@ -40,6 +40,23 @@ const makePlan = (pad, hardscape = []) => ({
   site: { terraces: [pad], hardscape },
 });
 
+// A lower marked patio carries its stair top and changes the flight count.
+{
+ const pad=makePad(3),patio={id:'patio',kind:'patio',polygon:pad.polygon,material:'patio_concrete'};
+ const plain=makePlan(pad,[patio]),plan={...plain,site:{...plain.site,grade_marks:[
+  {kind:'line',points:[[-2,1],[12,1]],heights:[1,1],blends:[2,2]}]}};
+ const treads=parts(plan,pad).filter(r=>r.part==='tread');
+ const top=groundAt(plan,5,1e-5)+.3,low=groundAt(plan,5,-1e-5);
+ near(bounds(treads[0].geometry).max.y,top+.25/12,.001);
+ assert.ok(Math.abs(bounds(treads[0].geometry).max.y-top)<.05,'top meets shaped patio slab');
+ assert.equal(treads.length,Math.max(1,Math.ceil((top-low)/(7/12))),'count follows actual inside/outside fall');
+ assert.ok(treads.length<parts(plain,pad).filter(r=>r.part==='tread').length);
+ near(padStairFall(pad,0,plan),0);
+ const far={...plain,site:{...plain.site,grade_marks:[{kind:'point',points:[[100,100]],heights:[-4],blends:[2]}]}};
+ const frozen=parts(plain,pad),unchanged=parts(far,pad);
+ assert.equal(frozen.length,unchanged.length);
+ frozen.forEach((r,i)=>assert.deepEqual(r.geometry.attributes.position.array,unchanged[i].geometry.attributes.position.array,'far mark leaves stair bytes unchanged'));
+}
 // Real yard terrain and stair solids must close the pad face, including when
 // the earth skirt is suppressed and the stair has no outer blocks or treads.
 for (const height of [3, .5]) for (const treads of [true, false]) for (const lifted of [false, true]) {

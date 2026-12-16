@@ -20,12 +20,19 @@ toward the mark's height within its blend distance. At the point or line the
 ground is the mark's height; at the blend distance it is back to whatever the
 pads and natural ground give.
 
-- Marks win over every pad they reach, lawn or paved, as asked. Pads with no
-  mark near them are unchanged to the bit.
-- Retaining walls, stair edges and pool copings keep the heights their pad
-  sets. A mark placed across one moves the ground beside it, so the wall may
-  show more or less face. That is the user's call when placing the mark; the
-  editor does not block it.
+- Marks win over every pad they reach: lawn, paved, walled or holding the
+  pool (owner rule: one behaviour, no exceptions). Pads with no mark near them
+  are unchanged to the bit.
+- Structure on a pad follows the shaped ground, so nothing floats or sinks:
+  - Retaining walls: the body already samples the ground on both sides; every
+    other reader of a wall top (snap heights, line-fixture anchors, the Python
+    mirror) reads the same sampled top, so fixtures stay on the wall.
+  - Stairs on a pad edge: the top and the fall read the actual ground inside and
+    outside the edge when a mark reaches it; with no mark nearby they are exactly
+    as today.
+  - The pool already sits on the ground at its first corner, so it moves with it.
+- Reference slope scene: its lower-lawn fall lines move so they shape the lower
+  lawn only and stop at the patio wall, as the scene intends.
 - Buildings: a mark that would reach under a building is still dropped on read,
   with its note, as today.
 - Height left blank ("follow the ground there") samples the full surface,

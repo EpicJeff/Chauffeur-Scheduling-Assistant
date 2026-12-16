@@ -32,7 +32,7 @@ async function editor(s){const {createFixtureEditor}=await modules();return crea
 const card=async(s,more={})=>(await modules()).fixtureCard({entity_id:'light.a',getPlan:s.getPlan,canEdit:s.canEdit,op:s.op,...more});
 const project=(s,p)=>{const v=new THREE.Vector3(p[0]*.3048,p[2]*.3048,-p[1]*.3048).project(s.view.camera);return evt((v.x+1)*720,(1-v.y)*450);};
 async function snapRun(s,e,kind,existing,facing){
- const {snapEdges}=await import(file('static/twin/editor/line_fixture_tool.js'));const edge=snapEdges(s.plan).find(v=>v.host.kind===kind);assert.ok(edge,kind);
+ const {snapEdges}=await import(file('static/twin/editor/line_fixture_tool.js'));const picked=snapEdges(s.plan).find(v=>v.host.kind===kind);assert.ok(picked,kind);const edge=picked.parent||picked;
  if(existing){e.showDevice({device_id:'d',entity_id:'light.a',name:'Lamp'},existing.id);await click(byText(document.getElementById('piece-card'),'Reattach'));}else{e.add('light.a','line');await click(byText(document.getElementById('device-tools'),'Snap to edge'));}
  if(facing){const select=document.getElementById('device-tools').querySelector('[aria-label="Facing"]');select.value=facing;await fire(select,'change');}
  const at=t=>edge.a.map((v,i)=>v+(edge.b[i]-v)*t+(i===2?(edge.lift||0):0));
@@ -60,6 +60,16 @@ await test('sloped_retaining_wall_snap_tracks_corner_heights',async()=>{
  const e=await editor(s),{value,edge}=await snapRun(s,e,'retaining_wall');
  assert.deepEqual(edge.a,[10,10,3.5]);assert.deepEqual(edge.b,[20,10,5.5]);
  assert.ok(Math.abs(value.path[0][2]-4)<1e-5);assert.ok(Math.abs(value.path[1][2]-5)<1e-5);
+ s.signal.abort();
+});
+await test('marked_follow_wall_keeps_full_edge_draw_and_follows_rendered_spans',async()=>{
+ const s=setup(),p=s.plan.site.terraces[0];p.blend=0;
+ s.plan.site.grade_marks=[{kind:'point',points:[[15,10]],heights:[1],blends:[6]}];
+ const e=await editor(s),{value}=await snapRun(s,e,'retaining_wall');
+ assert.deepEqual(value.snap.edge,{from:[10,10],to:[20,10]},'drag still spans the whole authored edge');
+ assert.ok(value.path.length>2,'saved line bends with the wall');
+ const {wallTopAt}=await import(file('static/twin/twin_retaining_wall.js'));
+ value.path.forEach(q=>assert.ok(Math.abs(q[2]-wallTopAt(s.plan,p,0,(q[0]-10)/10))<1e-6));
  s.signal.abort();
 });
 await test('stepped_retaining_wall_snap_is_level_and_matches_server',async()=>{

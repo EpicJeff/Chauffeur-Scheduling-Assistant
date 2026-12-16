@@ -65,7 +65,7 @@ def run():
         dict(pads=[yard], marks=[point], points=[[0,0],[5,0],[10,0],[15,0]], expected=[4,2.5,1,1]),
         dict(pads=[slope], marks=[line], points=[[0,0],[0,1.5],[0,4],[0,8]],
              expected=[4, (ground_at([slope],[0,1.5])+4)/2, ground_at([slope],[0,4]), ground_at([slope],[0,8])]),
-        dict(pads=[sharp], marks=[edge_mark], points=[[0,-19.5],[0,-18.5],[0,-16],[0,-22]], expected=[4,2.5,1,0]),
+        dict(pads=[sharp], marks=[edge_mark], points=[[0,-19.5],[0,-18.5],[0,-16],[0,-22],[0,-20.5]], expected=[4,2.5,1,0,2]),
     ]
     for c in overrides:
         for p, expected in zip(c['points'], c['expected']):
@@ -209,6 +209,24 @@ def run():
     assert len(notes) == 1 and notes[0].startswith('Dropped elevation line from (1.2, 2.2): ')
     # Pad-caused crossings retain their own refusal wording with marks present.
     assert crossing_error(dict(buildings=[house], site=dict(terraces=[FLAT], grade_marks=[dict(POINT,heights=[-1])]))).startswith('That pad cuts')
+    # A mark safe over datum can still push a valid pad into a fixed building.
+    combined_house = dict(house, base=2)
+    safe_pad = dict(FLAT, id='pad:safe', polygon=[[0,0],[10,0],[10,10],[0,10]], height=1.5, blend=0)
+    combined_mark = dict(POINT, id='mark:combined', points=[[5,-5]], heights=[4], blends=[10])
+    combined = dict(units='ft', buildings=[combined_house], site=dict(terraces=[safe_pad], grade_marks=[]))
+    assert crossing_error(dict(buildings=[combined_house], site=dict(grade_marks=[combined_mark]))) is None
+    assert crossing_error(dict(buildings=[combined_house], site=dict(terraces=[safe_pad], grade_marks=[combined_mark]))).startswith('That ground cuts')
+    read_site = dict(terraces=[deepcopy(safe_pad)], grade_marks=[deepcopy(combined_mark)])
+    notes = []
+    validate_reads([combined_house], read_site, notes)
+    assert read_site['terraces'] == [safe_pad] and read_site['grade_marks'] == []
+    assert len(notes) == 1 and notes[0].startswith('Dropped elevation point')
+    try:
+        ops.apply(combined, dict(op='add_grade_mark', **combined_mark))
+    except ops.Refused as e:
+        assert str(e).startswith('That ground cuts'), str(e)
+    else:
+        raise AssertionError('combined mark crossing accepted')
     wall = dict(FLAT, id='pad:wall', height=1, blend=0,
                 polygon=[[10,10],[20,10],[20,20],[10,20]],
                 edges=[dict(edge='sharp',wall=dict(top='stepped',above_in=6))]+[dict(edge='sharp') for _ in range(3)])
@@ -217,6 +235,10 @@ def run():
     before_tops = twin_fixtures._anchor_frame(wall_plan,host)[0]['_wall_tops']
     wall_plan['site']['grade_marks'] = [dict(POINT,points=[[15,10]],heights=[4],blends=[6])]
     assert twin_fixtures._anchor_frame(wall_plan,host)[0]['_wall_tops'] != before_tops
+    wall['edges'][0]['wall']['top'] = 'follow'
+    marked_frame = twin_fixtures._anchor_frame(wall_plan, host)
+    wall_plan['site']['grade_marks'] = [dict(POINT,points=[[15,10]],heights=[5],blends=[6])]
+    assert twin_fixtures._anchor_frame(wall_plan, host)[0]['_wall_tops'] != marked_frame[0]['_wall_tops'], 'follow anchors detect reshaped wall tops'
     # An unrelated fixed house and ground fixtures still permit a local edit.
     unrelated = deepcopy(model)
     unrelated['buildings'] = [dict(house,position=[20,20])]
@@ -233,7 +255,7 @@ def run():
     local_height_case = dict(before=flatten(low_nearby),operation=long_line_op,after=flatten(low_nearby_after))
     kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     script = r"""
-const {groundAt,buildingBase,footprintGround}=await import(file('static/twin/twin_ground.js'));
+const {groundAt,buildingBase,footprintGround,poolDatum}=await import(file('static/twin/twin_ground.js'));
 const {gradeMarkError,applyGradeMarks,gradeMarksChanged}=await import(file('static/twin/grade_marks.js'));
 const {applyLocal,LocalMissing}=await import(file('static/twin/editor/local_ops.js'));
 const {rasterLawn,sampleLawn}=await import(file('static/twin/grass_lawn_texture.js'));
@@ -251,11 +273,20 @@ const near=(a,b,t=1e-9)=>assert.ok(Math.abs(a-b)<=t,`${a} != ${b}`);
 for(const c of input.nearCases)near(footprintGround(c.plan,c.plan.buildings[0]).high,c.expected);
 const local=input.localCase;
 assert.deepEqual(applyLocal(local.before,local.operation).plan,local.after,'unrelated fixed house and fixtures stay local, equal server');
-assert.deepEqual(applyLocal(input.localHeightCase.before,input.localHeightCase.operation).plan,input.localHeightCase.after,'high endpoint far from fixed house stays local, equal server');
+assert.throws(()=>applyLocal(input.localHeightCase.before,input.localHeightCase.operation),LocalMissing,'any old/new reach over a fixed footprint requires server validation');
 {
  const plan=structuredClone(local.before);plan.buildings[0].position=[0,0];plan.buildings[0].base=5;
  for(const f of [...Object.values(plan.light_fixtures).flat(),...plan.effect_fixtures]){f.ref='absolute';f.at=[1,1,0];}
- assert.ok(applyLocal(plan,local.operation),'low mark and unanchored absolute fixtures stay local');
+ assert.throws(()=>applyLocal(plan,local.operation),LocalMissing,'low marks near fixed buildings require validation too');
+}
+{
+ const plan={buildings:[{id:'fixed',base:2,foundation:{mode:'fixed'},position:[0,0],levels:[{id:'l',elevation:0,outline:[[0,0],[10,0],[10,10],[0,10]]}]}],
+  site:{terraces:[{id:'high',polygon:[[0,0],[10,0],[10,10],[0,10]],height:3,blend:0}],
+   grade_marks:[{id:'low',kind:'line',points:[[-10,5],[20,5]],heights:[0,0],blends:[20,20]}]}};
+ const before=structuredClone(plan);
+ for(const op of [{op:'delete_grade_mark',id:'low'},{op:'update_grade_mark',id:'low',points:[[100,100],[120,100]]}])
+  assert.throws(()=>applyLocal(plan,op),LocalMissing,'removing low ground over a high pad defers');
+ assert.deepEqual(plan,before,'deferred edits remain atomic');
 }
 {
  const plan=structuredClone(local.before),lamp=Object.values(plan.light_fixtures)[0][0];
@@ -295,6 +326,11 @@ near(applyGradeMarks(huge,0,0,0),0);near(applyGradeMarks(huge,1e308,0,0),2);near
 for(const c of input.cases) {
  const plan={site:{terraces:c.pads,grade_marks:c.marks}};
  c.points.forEach((p,i)=>near(groundAt(plan,...p),c.expected[i]));
+}
+{
+ const c=input.cases.at(-3),plan={site:{terraces:c.pads,grade_marks:c.marks}},pool={polygon:[[0,0],[2,0],[2,2],[0,2]],coping:1};
+ near(poolDatum(plan,pool)+.45,groundAt(plan,...pool.polygon[0])+.33);
+ near(poolDatum(plan,pool),4-.12);
 }
 // Blank drawing heights sample pads plus existing marks before the draft
 // enters the plan. The same resolved numbers are passed to local/server ops.
@@ -359,11 +395,14 @@ point.heights[0]=2;
 const capPlan={site:{grade_marks:[{kind:'point',points:[[4,-6]],heights:[-6],blends:[20]}],terraces:[{
  polygon:[[0,0],[8,0],[8,8],[0,8]],height:1,blend:0,
  edges:[{edge:'sharp',stair:{}},{edge:'sharp'},{edge:'sharp'},{edge:'sharp'}]}]}};
-const eager=collectCapSurfaces(capPlan),capIndex=createCapSurfaceIndex(capPlan);
-assert.ok(eager.length>1,'depressed ground creates a flight');
-for(const cap of eager) {
- const c=cap.polygon.reduce((a,p)=>[a[0]+p[0]/cap.polygon.length,a[1]+p[1]/cap.polygon.length],[0,0]);
- assert.ok(capIndex(...c,cap.top+1e-5).some(v=>JSON.stringify(v)===JSON.stringify(cap)),'mark heights bound the entire wet stair cap flight');
+for(const mark of [capPlan.site.grade_marks[0],{kind:'point',points:[[1,0]],heights:[12],blends:[2]}]) {
+ capPlan.site.grade_marks=[mark];
+ const eager=collectCapSurfaces(capPlan),capIndex=createCapSurfaceIndex(capPlan);
+ assert.ok(eager.length>1,'shaped ground creates a flight');
+ for(const cap of eager) {
+  const c=cap.polygon.reduce((a,p)=>[a[0]+p[0]/cap.polygon.length,a[1]+p[1]/cap.polygon.length],[0,0]);
+  assert.ok(capIndex(...c,cap.top+1e-5).some(v=>JSON.stringify(v)===JSON.stringify(cap)),'mark heights bound the entire wet stair cap flight');
+ }
 }
 for(const tier of ['high','low']) {
  const mesh=terrainGeometry(p,p.site.lot,tier),v=mesh.attributes.position;
