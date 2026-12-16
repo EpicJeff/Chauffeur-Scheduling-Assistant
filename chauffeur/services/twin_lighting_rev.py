@@ -78,5 +78,18 @@ def lighting_fingerprint(model) -> str:
             except (KeyError, ValueError):
                 revisions[plant_id] = None
     # Preserve existing fingerprints for houses without household species.
-    content = marshal.dumps([canonical, revisions] if referenced else canonical, 2)
+    content = [canonical, revisions] if referenced else canonical
+    mix_ids = sorted({plants['mix'] for bed in (model.get('site') or {}).get('beds', [])
+                      if isinstance(bed, dict) and isinstance((plants := bed.get('plants')), dict)
+                      and isinstance(plants.get('mix'), str)})
+    if mix_ids:
+        from services import twin_plant_mixes
+        mix_revisions = {}
+        for mix_id in mix_ids:
+            try:
+                mix_revisions[mix_id] = twin_plant_mixes.get(mix_id)['revision']
+            except (KeyError, ValueError):
+                mix_revisions[mix_id] = None
+        content = [content, {'plant_mixes': mix_revisions}]
+    content = marshal.dumps(content, 2)
     return hashlib.sha256(b'twin-lighting-1\0' + content).hexdigest()[:32]
