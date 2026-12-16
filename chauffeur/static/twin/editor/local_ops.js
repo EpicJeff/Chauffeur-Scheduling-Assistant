@@ -18,6 +18,7 @@ import { padSlopeError } from '../pad_surface.js';
 import { gradeMarkError, gradeMarkBounds } from '../grade_marks.js';
 import { buildingFootprint, inPolygon, segmentIntersection } from '../twin_ground.js';
 import { stairOpening, polygonsOverlap } from '../twin_ceilings.js';
+import { stairFlights, stairPathProblem, stairFootprint, moveStairPath, stairPolygonOverlap } from '../stair_path.js';
 
 const pointBox = points => points?.length ? {
   x0: Math.min(...points.map(p => p[0])), x1: Math.max(...points.map(p => p[0])),
@@ -110,12 +111,22 @@ const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
 // checks its footprint against real walls before the gizmo draws it there.
 export function stairProblem(building, stair, previous = null) {
   const level = building.levels.find(l => l.id === stair.level), start = level?.elevation || 0;
-  const rise = stair.rise_to - start, d = delta(stair.to, stair.from), run = Math.hypot(...d);
+  const rise = stair.rise_to - start;
   if (rise <= 0) return 'The stair must reach above its starting level.';
-  if (rise > run + EPS) return 'Make the stair longer (maximum pitch is 45 degrees).';
-  if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
+  stair = { ...stair, risers: Math.ceil(rise / (7.5 / 12)) };
+  if (stair.path != null) {
+    const problem = stairPathProblem(stair, start);
+    if (problem) return problem;
+  }
+  if (!(stair.path?.length >= 3)) {
+    if (stair.path?.length === 2) stair = { ...stair, from: stair.path[0], to: stair.path[1] };
+    const run = Math.hypot(...delta(stair.to, stair.from));
+    if (rise > run + EPS) return 'Make the stair longer (maximum pitch is 45 degrees).';
+    if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
+  }
   if (!['solid', 'closed', 'open'].includes(Object.hasOwn(stair, 'style') ? stair.style : 'solid')) return 'Choose solid, closed or open stairs.';
   if (!['full', 'headroom'].includes(Object.hasOwn(stair, 'opening') ? stair.opening : 'full')) return 'Choose a full or head-clearance opening.';
+  if (stair.path?.length >= 3 && stair.ceiling === 'sloped') return 'Sloped stair ceilings work on straight stairs only.';
   if (Object.hasOwn(stair, 'railing') && stair.railing !== null) {
     const r = stair.railing;
     if (!r || typeof r !== 'object' || Array.isArray(r)
@@ -146,7 +157,7 @@ export function stairProblem(building, stair, previous = null) {
 }
 
 function stairGeometryKey(building, stair) {
-  return JSON.stringify([stair.level, stair.from, stair.to, stair.width, stair.rise_to, stair.risers,
+  return JSON.stringify([stair.level, stair.from, stair.to, stair.width, stair.rise_to, stair.risers, stair.path,
     stair.style ?? 'solid', stair.opening ?? 'full', stair.state ?? 'settled', building.levels.find(l => l.id === stair.level)?.elevation]);
 }
 
@@ -154,16 +165,30 @@ function stairPairBlocked(building, stair, other, rule) {
   if (stair.id === other.id || [stair, other].some(s => ['ghost', 'proposal'].includes(s.state))) return false;
   const start = building.levels.find(l => l.id === stair.level)?.elevation, below = building.levels.find(l => l.id === other.level)?.elevation;
   if (!(below < start && start <= other.rise_to)) return false;
-  const hole = stairOpening(other, 0, { start: below, elevation: start });
-  if (!hole.length) return false;
-  if (rule === 'solid') return (stair.style || 'solid') === 'solid' && polygonsOverlap(stairOpening(stair), hole);
-  const n = stair.risers || Math.ceil((stair.rise_to - start) / (7.5 / 12));
-  const to = stair.from.map((v, i) => v + (stair.to[i] - v) / n);
-  return polygonsOverlap(stairOpening({ ...stair, to }), hole);
+  const holes = [stairOpening(other, 0, { start: below, elevation: start })];
+  const overlaps = (poly,hole) => other.path?.length >= 3 ? polygonsOverlap(poly,hole) : stairPolygonOverlap(poly,hole) > 1e-6;
+  if (rule === 'solid') return (stair.style || 'solid') === 'solid'
+    && stairFootprint(stair, start).some(poly => holes.some(hole => overlaps(poly, hole)));
+  const flight = stairFlights(stair, start)?.flights[0];
+  if (!flight) return false;
+  const to = flight.from.map((v, i) => v + (flight.to[i] - v) / flight.risers);
+  return holes.some(hole => overlaps(stairOpening({ ...stair, path: null, from: flight.from, to }), hole));
 }
 
-function stairWallBlocked(building, stair, wall) {
-  const level = building.levels.find(l => l.id === stair.level), rise = stair.rise_to - (level?.elevation || 0);
+function stairWallBlocked(building, stair, wall, base = null) {
+  const level = building.levels.find(l => l.id === stair.level), start = level?.elevation || 0;
+  if (stair.path?.length >= 3) {
+    const resolved = stairFlights(stair, start);
+    if (!resolved) return false;
+    if (resolved.flights.some(f => stairWallBlocked(building,
+      { ...stair, path: null, from: f.from, to: f.to, risers: f.risers, rise_to: f.top }, wall, f.base))) return true;
+    // A level landing has the same wall/opening test as a zero-pitch sub-flight.
+    return resolved.landings.some(l => {
+      const p = l.polygon, from = p[0].map((v,i)=>(v+p[3][i])/2), to = p[1].map((v,i)=>(v+p[2][i])/2);
+      return stairWallBlocked(building, { ...stair, path: null, from, to, rise_to: l.top }, wall, l.top);
+    });
+  }
+  const rise = stair.rise_to - (base ?? start);
   const d = delta(stair.to, stair.from), run = Math.hypot(...d), axis = d.map(v => v / run), normal = [-axis[1], axis[0]];
   const a = delta(wall.from, stair.from), z = delta(wall.to, stair.from);
   const lo = [Math.min(dot(a, axis), dot(z, axis)), Math.min(dot(a, normal), dot(z, normal))];
@@ -179,7 +204,7 @@ function stairWallBlocked(building, stair, wall) {
   }
   if (t1 < t0 + EPS) return false;
   const point = shifted(wall.from, delta(wall.to, wall.from).map(v => v * (t0 + t1) / 2));
-  const height = Math.max(0, Math.min(run, dot(delta(point, stair.from), axis))) / run * rise;
+  const height = (base ?? start) - start + Math.max(0, Math.min(run, dot(delta(point, stair.from), axis))) / run * rise;
   if (height >= (wall.height || level?.ceiling || 8) - EPS) return false;
   const wallRun = Math.hypot(...delta(wall.to, wall.from)), along = Math.hypot(...delta(point, wall.from));
   if ((building.openings || []).some(o => {
@@ -854,7 +879,13 @@ function applyOne(plan, operation, mutable = false) {
       if (!stair) throw new LocalMissing('That stair is missing.');
       // This preview owns rigid gizmo edits; other stair fields keep their server path.
       if (Object.keys(operation).some(k => !['op', 'building', 'id', 'from', 'to'].includes(k))) return null;
+      if (stair.path?.length >= 3) {
+        const path = moveStairPath(stair, operation.from || stair.from, operation.to || stair.to);
+        if (!path) return null;
+        stair.path = path;
+      }
       for (const field of ['from', 'to']) if (operation[field]) stair[field] = [...operation[field]];
+      if (stair.path?.length >= 3) { stair.from = [...stair.path[0]]; stair.to = [...stair.path.at(-1)]; }
       const rise = stair.rise_to - (b.levels.find(l => l.id === stair.level)?.elevation || 0);
       stair.risers = Math.ceil(rise / (7.5 / 12));
       return { plan: preview, building: b.id, level: stair.level, touched: { stairs: [stair.id] } };

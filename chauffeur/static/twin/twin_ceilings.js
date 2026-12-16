@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clipHalf, cutPolygons } from './pool_features.js';
+import { stairFlights, stairOutline } from './stair_path.js';
 
 export { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 
@@ -29,6 +30,26 @@ export function stairNosingLine(stair, start, run) {
 
 // Plan x/y/z feet, like flatCeilingPatches. The opening has clockwise winding.
 export function stairOpening(stair, inset = 0, cut = null) {
+  if (stair.path?.length >= 3) {
+    // A full outline needs only the plan shape, including for upper stairs
+    // whose starting elevation is unavailable at this call site.
+    const resolved = stairFlights(stair, cut?.start ?? Math.min(0, stair.rise_to - 1), false);
+    if (!resolved) return [];
+    const ordered = [...resolved.flights.map(f => ({order:f.leg*2,f})),
+      ...resolved.landings.map(l => ({order:l.legs[0]*2+1,l}))].sort((a,b) => a.order-b.order);
+    const pieces = []; let needed = !cut || stair.opening !== 'headroom';
+    for (const {f,l} of ordered) {
+      if (f) {
+        if (!needed && cut && f.top + HEADROOM_FT + FLOOR_SLAB_FT <= cut.elevation) continue;
+        const piece = stairOpening({ ...stair, path: null, from: f.from, to: f.to, risers: f.risers, rise_to: f.top },
+          0, !needed && cut ? { ...cut, start: f.base } : null);
+        if (piece.length) { needed = true; pieces.push(piece); }
+      } else if (needed || l.top + HEADROOM_FT + FLOOR_SLAB_FT > cut.elevation) {
+        needed = true; pieces.push(l.polygon);
+      }
+    }
+    return stairOutline(stair, pieces, inset);
+  }
   const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run = Math.hypot(dx, dy);
   let u0 = 0;
   if (stair.opening === 'headroom' && cut) {
@@ -75,6 +96,7 @@ export function stairHoleEdges(polygon, slabBottom, floorTop) {
 // are authoritative; equal storey ceiling heights give constant headroom.
 export function stairwellSoffit(stair, lowerCeiling, upperCeiling, floorTop, { preparedCaps = [], floorZ = -Infinity, closureInset = 0, polygon = stairOpening(stair) } = {}) {
   const soffit = [], sides = [], foot = [];
+  if (stair.path?.length >= 3) return { soffit, sides, foot };
   if (!polygon.length || ![lowerCeiling, upperCeiling, floorTop].every(Number.isFinite)) return { soffit, sides, foot };
   // Keep the soffit across the full opening, but seat shaft faces just inside
   // the slab's hole walls, like the cut-edge finish, to avoid coplanar faces.
