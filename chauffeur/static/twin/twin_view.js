@@ -134,7 +134,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
   // the viewer only draws stored lighting. Both use the neutral bake source.
   const editor = !!el.closest?.('.editor-shell');
-  const pieceVisibility = createPieceVisibility();
+  const pieceVisibility = createPieceVisibility({levelRoot: () => twin?.groups.roof});
   const bakes = bake !== false;
   const probe = document.createElement('canvas').getContext('webgl2');
   if (!probe) throw new Error('This screen needs WebGL 2 to show the house.');

@@ -250,7 +250,8 @@ for(const angle of [0,.31]){
  assert.ok(ss.every(s=>R.gableRakeClipFaces(s,ss).length===0),'junction-free fixture does not enter the rake path');
  const out=await build(b),c=P.cost(out,0);
  assert.equal(c.draws,17,'junction-free baseline draws');
- assert.equal(c.triangles,29225,'junction-free fixture includes its now-open attic dormer');
+ // The parent opening has no inward roof thickness bands (26 triangles).
+ assert.equal(c.triangles,29199,'junction-free fixture includes its now-open attic dormer');
 }
 // Pins come from e75bd3e0, before rake clipping. Ordinary valleys and roofs
 // above this storey must keep all position/normal/UV buffers byte for byte.

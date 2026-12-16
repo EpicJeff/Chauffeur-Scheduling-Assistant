@@ -1960,7 +1960,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       Object.defineProperty(proxy.userData, 'coverPositions', { value: expanded.attributes.position.array, writable: true, configurable: true });
       geometry.dispose(); expanded.dispose();
     };
-    const use = (piece, kind, fallback) => { activeSurface = piece; activePiece = { pieceId: piece.id || fallback, kind, visibilityKind: piece.device ? 'device' : piece.object_kind === 'lamp' ? 'fixture' : undefined, buildingId: b.id, ...(piece.level ? {levelId:piece.level,levelKey:levelKey(piece.level)} : {}), ghost: piece.state === 'ghost' }; };
+    const use = (piece, kind, fallback) => { activeSurface = piece; activePiece = { pieceId: piece.id || fallback, kind, visibilityKind: piece.device ? 'device' : piece.object_kind === 'lamp' ? 'fixture' : undefined, buildingId: b.id, ...(piece.level && kind !== 'roof' ? {levelId:piece.level,levelKey:levelKey(piece.level)} : {}), ghost: piece.state === 'ghost' }; };
     const rakeClipFaces = new Map(allSections.map(s=>[s,gableRakeClipFaces(s,allSections,
       other=>roofClipFaces.get(other)||[])]));
     const rakeInteriorClipFaces = new Map(allSections.map(s=>[s,gableRakeInteriorFaces(s,rakeClipFaces.get(s))]));
@@ -3560,6 +3560,24 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // edges. Split those T junctions before cancelling shared shell edges;
       // otherwise triangulation seams incorrectly acquire thickness bands.
       if (joined) splitRoofEdges(edges, edgeKey);
+      // The opening is closed by the dormer's inward wall. A thickness band
+      // here would face into that wall and z-fight its bottom quarter foot.
+      // Use the same opening cells as the skin cutter, including intersections
+      // with the parent slope; never suppress the parent's outer perimeter.
+      const openingEdges = [...(dormerParentsBySection || [])].flatMap(([d, parents]) =>
+        parents.includes(allSections[indices[index]]) ? dormerOpeningPolygons(d, [allSections[indices[index]]])
+          .flatMap(poly => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])) : []);
+      const onOpening = (a, c) => {
+        if (!openingEdges.length) return false;
+        const bounds = roofBounds(section.roof_frame ? {...section, roof_frame:null} : section);
+        const local = [a,c].map(p => roofPoint(section,p,true));
+        if ([0,1].some(axis => [bounds[axis],bounds[axis+2]].some(end => local.every(p => Math.abs(p[axis]-end)<1e-5)))) return false;
+        return [a,c,a.map((v,k)=>(v+c[k])/2)].every(p => openingEdges.some(([u,v]) => {
+          const dx=v[0]-u[0],dy=v[1]-u[1],length=Math.hypot(dx,dy);
+          return length>1e-8 && Math.abs(dx*(p[1]-u[1])-dy*(p[0]-u[0]))<1e-5*length
+            && (p[0]-u[0])*(p[0]-v[0])+(p[1]-u[1])*(p[1]-v[1])<1e-5*length;
+        }));
+      };
       for (const [a, c, finish, triangle] of edges.values()) {
         const identity = JSON.stringify([finish.material.uuid,finish.ref.uv || null]);
         const shared = sections.some((other,j) => j !== index && roofSidePlanes[j].some(plane => {
@@ -3579,7 +3597,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const perimeter = [0,1].some(axis => [r[axis],r[axis+2]].some(end => localEdge.every(p=>Math.abs(p[axis]-end)<1e-5)));
           valley = (!perimeter || extended) && roofValleyEdge(section, a, c, allSections, extended ? 1e-5 : 0);
         }
-        if (!shared && !valley) band(a, c, finish.stitching);
+        if (!shared && !valley && !onOpening(a,c)) band(a, c, finish.stitching);
       }
       const dormerParents = dormerParentsBySection ? dormerParentsBySection.get(allSections[indices[index]]) : null;
       // The skin is already trimmed at the parent's top. Its underside must
@@ -4176,8 +4194,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const corners=[[section.rect[0],section.rect[1]],[section.rect[2],section.rect[1]],
         [section.rect[2],section.rect[3]],[section.rect[0],section.rect[3]]].map(p=>roofPoint(section,p));
       const flat=room && flatCeilingOn(room);
+      const clearance=room ? .02 : 0;
       const lowerFaces=parents.flatMap(s=>sectionFaces(s).map(f=>({...f,section:s,plane:[f.plane[0],f.plane[1],
-        f.plane[2]-ROOF_THICKNESS*(flat?Math.hypot(f.plane[0],f.plane[1],1):1)-.02]})));
+        f.plane[2]-ROOF_THICKNESS*(flat?Math.hypot(f.plane[0],f.plane[1],1):1)-clearance]})));
       const clipPositions=(positions,clipper)=>{
         if(!clipper)return positions;const result=[];
         for(let i=0;i<positions.length;i+=9){const tri=[0,3,6].map(k=>positions.slice(i+k,i+k+3)),polys=clipper(...tri);
@@ -4188,7 +4207,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       };
       const topClip=createSectionClipper([section],{keep:'below',thickness:0,tuck:0,
         faces:sectionFaces(section).map(f=>({...f,section,plane:[f.plane[0],f.plane[1],
-          f.plane[2]-ROOF_THICKNESS*(flat?Math.hypot(f.plane[0],f.plane[1],1):1)-.02]}))});
+          f.plane[2]-ROOF_THICKNESS*(flat?Math.hypot(f.plane[0],f.plane[1],1):1)-clearance]}))});
       const bottomClip=createSectionClipper(parents,{faces:lowerFaces});
       const roomCells=room && THREE.ShapeUtils.triangulateShape(room.polygon.map(p=>new THREE.Vector2(...p)),[]).map(t=>t.map(i=>room.polygon[i]));
       const low=Math.min(level.elevation,...lowerFaces.flatMap(f=>f.polygon.map(p=>f.plane[0]*p[0]+f.plane[1]*p[1]+f.plane[2])))-1;
@@ -4273,10 +4292,23 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const key = `${level.id}:${flat}:${all}`;
       if (!roofUndersides.has(key)) {
         if (!flat) {
-          // Preserve the authored vaulted-ceiling path.
-          const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5
-            || dormerOpenings.some(row=>row.section===s&&row.level===level&&row.rooms.length)), { interior }).walled;
-          roofUndersides.set(key, Array.from(roof.positions, (v, i) => i % 3 === 2 ? v - ROOF_THICKNESS : v));
+          // Ceiling coverage consumes supports in order. Parent roofs claim
+          // coverage first; a dormer may only supply its bearing opening,
+          // never the overhang which still has intact parent roof below it.
+          const supports = sections.filter(s => s.plate > level.elevation + .5
+            || dormerOpenings.some(row=>row.section===s&&row.level===level&&row.rooms.length));
+          if (dormerParentsBySection) supports.sort((a,b)=>Number(dormerParentsBySection.has(a))-Number(dormerParentsBySection.has(b)));
+          const roof = roofEnvelope(supports, { interior }).walled;
+          const positions = [], masks = new Map();
+          for(let i=0;i<roof.positions.length;i+=9){
+            const section=supports[roof.section[i/9]],parents=dormerParentsBySection?.get(section);
+            const tri=Array.from(roof.positions.slice(i,i+9),(v,k)=>k%3===2?v-ROOF_THICKNESS:v);
+            if(parents){
+              if(!masks.has(section))masks.set(section,dormerOpeningPolygons(section,parents));
+              positions.push(...planPieces(tri,masks.get(section),true));
+            }else positions.push(...tri);
+          }
+          roofUndersides.set(key, positions);
         } else {
           const positions = [];
           const drawn = all ? allRoofLayers : roofLayers;
