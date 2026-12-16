@@ -33,6 +33,10 @@ await test('shape conversion preserves foot, first direction and flight run',()=
  const rotated={...straight,from:rot([0,0]),to:rot([14,0])};
  near(run(candidate(rotated,stairShapePath(rotated,'U','left',0))),14);
 });
+await test('shape conversion refuses a zero first leg before copying or reflecting',()=>{
+ const malformed=candidate(straight,[[0,0],[0,0],[0,8]]);
+ for(const turn of ['left','right'])assert.equal(stairShapePath(malformed,'L',turn,0),null);
+});
 await test('landing drag projects onto incoming leg and keeps right angles',()=>{
  const l=[[0,0],[8,0],[8,6]];
  assert.deepEqual(dragStairLanding(l,1,[2,99]),[[0,0],[10,0],[10,6]]);
@@ -47,9 +51,10 @@ const camera=new THREE.PerspectiveCamera(50,1440/900,.01,1000);
 camera.position.set(8*.3048,28*.3048,-6*.3048);camera.lookAt(new THREE.Vector3(8*.3048,0,-5*.3048));camera.updateMatrixWorld(true);
 const view={renderer3:{domElement:canvas},controls,camera,groups:{levels:{}},floorAt:(x,y)=>[x/20,y/20],screenOfFloor:(x,y)=>[x*20,y*20]};
 const calls=[],errors=[];window.showGlobalAlert=m=>errors.push(m);
+let saveGate=null;
 const abort=new AbortController(),settle=()=>new Promise(r=>setTimeout(r,0));
 const tools={floor:()=>({building:b,level:b.levels[0],key:'b:L1'}),selection:()=>({}),select(){},setTool(){}};
-const draw=createDraw({view,tools,getPlan:()=>plan,canEdit:()=>true,op:async o=>calls.push(o),gesture:f=>f(),signal:abort.signal,panel:{message:assert.fail}});
+const draw=createDraw({view,tools,getPlan:()=>plan,canEdit:()=>true,op:async o=>{calls.push(o);await saveGate;},gesture:f=>f(),signal:abort.signal,panel:{message:assert.fail}});
 const start=()=>fire(document.getElementById('rail-add-stair'),'click');
 const clickAt=async(x,y)=>{draw.pointerDown({pointerId:1,clientX:x*20,clientY:y*20});draw.pointerUp({pointerId:1,clientX:x*20,clientY:y*20},false);await settle();};
 const finishDraw=()=>fire(canvas,'dblclick');
@@ -70,6 +75,54 @@ await test('two points finish a straight operation on double click or Enter',asy
   assert.equal(calls.length,before+1);
   assert.deepEqual(calls.at(-1),{op:'add_stair',building:'b',level:'L1',width:3,to_level:'L2',style:'closed',opening:'headroom',rail:'both',railing:{look:'wood_spindles',left:'auto',right:'auto',guard:true},from:[0,0],to:[14,0]});
  }
+});
+await test('straight double click tolerates one or two pixels of cursor jitter',async()=>{
+ for(const pixels of [1,2]){
+  await start();const before=calls.length;
+  await clickAt(0,0);await clickAt(14,0);await clickAt(14,pixels/20);await finishDraw();
+  assert.equal(calls.length,before+1);
+  assert.equal(calls.at(-1).op,'add_stair');assert.ok(!('path' in calls.at(-1)));
+  assert.deepEqual(calls.at(-1).from,[0,0]);assert.deepEqual(calls.at(-1).to,[14,0]);
+ }
+});
+await test('off-axis snapped L double click tolerates one or two pixels of cursor jitter',async()=>{
+ for(const pixels of [1,2]){
+  await start();const before=calls.length;
+  await clickAt(0,0);await clickAt(8,0);await clickAt(10,8);await clickAt(10+pixels/20,8);await finishDraw();
+  assert.equal(calls.length,before+1);assert.deepEqual(calls.at(-1).path,[[0,0],[8,0],[8,8]]);
+ }
+});
+await test('refused fifth point restores the draft and a valid fifth point saves',async()=>{
+ await start();const before=calls.length,path=[[0,0],[6,0],[6,5],[11,5]];
+ for(const p of path)await clickAt(...p);
+ const outline=document.getElementById('editor-drag-outline'),priorOutline=outline.getAttribute('points'),priorShape=field('Shape').value;
+ await clickAt(11,6);
+ assert.equal(calls.length,before);assert.match(document.getElementById('draw-note').textContent,/longer than its landings/);
+ assert.equal(outline.getAttribute('points'),priorOutline);assert.equal(field('Shape').value,priorShape);
+ draw.pointerMove({clientX:11*20,clientY:11*20});
+ assert.equal(outline.getAttribute('points').split(' ').length,5,'only four accepted points and a fifth preview');
+ await clickAt(11,11);
+ assert.equal(calls.length,before+1);assert.deepEqual(calls.at(-1).path,[...path,[11,11]]);
+});
+await test('refused fifth point still allows Enter, double click or Escape on four points',async()=>{
+ for(const finishWith of ['Enter','double click','Escape']){
+  await start();const before=calls.length,path=[[0,0],[8,0],[8,6],[0,6]];
+  for(const p of path)await clickAt(...p);
+  await clickAt(0,5);
+  assert.match(document.getElementById('draw-note').textContent,/longer than its landings/);
+  if(finishWith==='double click'){await clickAt(0,6);await finishDraw();}
+  else await fire(document,'keydown',{key:finishWith});
+  assert.equal(calls.length,before+(finishWith==='Escape'?0:1));assert.equal(card.hidden,true);
+  if(finishWith!=='Escape')assert.deepEqual(calls.at(-1).path,path);
+ }
+});
+await test('a fifth point waiting to save never previews a sixth leg',async()=>{
+ await start();let releaseSave;saveGate=new Promise(resolve=>{releaseSave=resolve;});
+ try{
+  for(const p of [[0,0],[6,0],[6,5],[11,5],[11,11]])await clickAt(...p);
+  draw.pointerMove({clientX:15*20,clientY:11*20});
+  assert.equal(document.getElementById('editor-drag-outline').getAttribute('points').split(' ').length,5);
+ }finally{releaseSave();saveGate=null;await settle();await settle();}
 });
 await test('fifth point finishes and invalid drafts stay open with a message',async()=>{
  await start();for(const p of [[0,0],[6,0],[6,5],[11,5],[11,11]])await clickAt(...p);
@@ -113,8 +166,11 @@ await test('landing handles have landing height, commit one path, reject invalid
  const at=landings[1].at;assert.ok(handles.begin(event(at)));handles.update(event([at[0]+2,at[1]+1,top]));await handles.finish();
  assert.deepEqual(sent,[{op:'update_stair',building:'b',id:'s',path:[[0,0],[8,0],[8,7],[0,7]]}]);
  assert.ok(previews.some(p=>p.buildings[0].stairs[0].path[2][1]===7));
- assert.ok(handles.begin(event(landings[0].at)));handles.update(event([1,0,top]));await handles.finish();
- assert.equal(sent.length,1);assert.ok(errors.length);errors.length=0;
+ const status=document.getElementById('editor-status'),priorStatus='Selected stair';status.textContent=priorStatus;
+ assert.ok(handles.begin(event(landings[0].at)));handles.update(event([1,0,top]));
+ const refusal=status.textContent;assert.match(refusal,/longer than its landings/);
+ await handles.finish();
+ assert.equal(status.textContent,priorStatus);assert.equal(sent.length,1);assert.equal(errors.at(-1),refusal);errors.length=0;
  const foot=[0,0,0];assert.ok(handles.begin(event(foot)));handles.update(event([1,1,0]));await handles.finish();
  assert.deepEqual(sent.at(-1),{op:'update_stair',building:'b',id:'s',from:[1,1],to:[1,7]});
  assert.ok(previews.some(p=>JSON.stringify(p.buildings[0].stairs[0].path)===JSON.stringify([[1,1],[9,1],[9,7],[1,7]])));

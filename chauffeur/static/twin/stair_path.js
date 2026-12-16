@@ -49,14 +49,16 @@ export function stairTurn(stair) {
 // A turn-only edit reflects the existing path, preserving unequal legs/wells.
 export function stairShapePath(stair,shape,turn='left',start=0) {
   const path=stair.path?.length>=3?stair.path:[stair.from,stair.to],foot=path[0];
-  const length=distance(foot,path[1]),d=path[1].map((v,k)=>(v-foot[k])/length);
+  const length=distance(foot,path[1]);
+  if (!(length>0)) return null;
+  const d=path[1].map((v,k)=>(v-foot[k])/length);
   if (shape===stairShape(stair) && shape!=='straight') {
     if (turn===stairTurn(stair)) return path.map(p=>[...p]);
     return path.map(p=>{const delta=p.map((v,k)=>v-foot[k]),along=delta[0]*d[0]+delta[1]*d[1];
       return foot.map((v,k)=>v+2*along*d[k]-delta[k]);});
   }
   const run=stairFlights(stair,start,false)?.flights.reduce((n,f)=>n+f.length,0);
-  if (!Number.isFinite(run)||!(length>0)) return null;
+  if (!Number.isFinite(run)) return null;
   const at=(p,axis,n)=>p.map((v,k)=>v+axis[k]*n);
   if (shape==='straight') return [[...foot],at(foot,d,run)];
   if (!['L','U'].includes(shape)) return null;

@@ -237,17 +237,25 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     const boundary = wallAt(p, edges);
     return boundary && wallAt(boundary.point)?.point;
   }
-  function click(p, hit = null) {
+  function click(p, hit = null, screen = null) {
     const { building, level } = tools.floor();
     if (tool === 'add-stair') {
-      if (lastStairClick && distance(p,lastStairClick)<.01) return;
+      if (lastStairClick && (distance(p,lastStairClick.p)<.01 || screen &&
+        screen.at-lastStairClick.at>=0 && screen.at-lastStairClick.at<=500 &&
+        Math.hypot(screen.x-lastStairClick.x,screen.y-lastStairClick.y)<=6)) return;
       const point = stairPoint(p);
       if (points.length && distance(points.at(-1),point)<.01) return;
       if (points.length>=5) { note(checkStair()||'Double-click the head of the stair to finish.');return; }
-      lastStairClick=[...p];points.push(point);
+      points.push(point);
       if (points.length>=3) stair.path=points.map(p=>[...p]);
+      const problem=checkStair();
+      if (points.length===5 && problem) {
+        points.pop();stair.path=points.map(p=>[...p]);
+        stairFields?.refreshShape();outline(points);note(problem);return;
+      }
+      lastStairClick={p:[...p],...screen};
       stairFields?.refreshShape();outline(points);
-      note(checkStair()||'Click each turn, then double-click the head of the stair.');
+      note(problem||'Click each turn, then double-click the head of the stair.');
       if (points.length===5) return finishStair();
       return;
     }
@@ -374,7 +382,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
           const a = snap(press.p), b = snap(p);
           outline([a, [b[0], a[1]], b, [a[0], b[1]]]);
         }
-      } else if (points.length) outline([...points, tool==='add-stair'?stairPoint(p):snap(p, points.at(-1))]);
+      } else if (points.length && !(tool==='add-stair' && points.length>=5)) outline([...points, tool==='add-stair'?stairPoint(p):snap(p, points.at(-1))]);
       return true;
     },
     pointerUp(event, cancelled) {
@@ -443,7 +451,8 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
           }return true;
         }
         const hit = ['add-door', 'add-window'].includes(tool) ? wallHit(event) : null;
-        enqueue(() => click(p, hit));
+        const screen = {x:event.clientX,y:event.clientY,at:Date.now()};
+        enqueue(() => click(p, hit, screen));
       }
       return true;
     },

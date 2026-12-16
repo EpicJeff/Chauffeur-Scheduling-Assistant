@@ -58,9 +58,15 @@ if(input.test===2)for(const look of looks){
    const positions=parts.find(p=>p.kind==='stair_rail').geometry.attributes.position;
    for(let i=0;i<positions.count;i++)assert.ok(positions.getX(i)<=6.5+1e-6||-positions.getZ(i)>=1.5-1e-6,'rail past inner wall end');
   }else{
+   // Endpoint brackets are centred at the rail ends. Measure their setbacks
+   // from the outer wall corner, including the rail inset, not bracket faces.
+   const inset=railingStretches(base,stair)[side][0].inset;
+   const limit=Math.max(3.5/12,inset);
    // The nearest brackets on the two walls bound the rail-end gap.
-   const first=bounds.filter(a=>a.max.z>1.2),second=bounds.filter(a=>a.min.x>9.1);
+   const first=bounds.filter(a=>Math.abs(a.max.z-1.5)<1e-6),second=bounds.filter(a=>Math.abs(a.max.x-9.5)<1e-6);
    assert.ok(first.length&&second.length);
+   near(9.5-Math.max(...first.map(a=>(a.min.x+a.max.x)/2)),limit,1e-6);
+   near(1.5-Math.max(...second.map(a=>(a.min.z+a.max.z)/2)),limit,1e-6);
    const gap=Math.min(...first.flatMap(a=>second.filter(b=>a!==b).map(b=>Math.max(0,b.min.x-a.max.x,a.min.z-b.max.z))));
    assert.ok(gap<=3.5/12+1e-6,'outer wall rail gap exceeds 3.5 inches');
   }
