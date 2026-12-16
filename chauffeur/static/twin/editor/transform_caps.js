@@ -11,6 +11,7 @@ import { openingFloor, roomFloor } from '../twin_floors.js';
 import { contains } from '../twin_generator.js';
 import { roofPoint } from '../roof_supports.js';
 import { findPorchStair, stairSide, porchStairFrame } from '../porch_stairs.js';
+import { moveStairPath } from '../stair_path.js';
 import { applyLocal, moveGesture, movePreview, moveProblem, stairProblem, roofPlate } from './local_ops.js';
 
 const clamp = v => Math.max(.05, Math.min(20, v));
@@ -456,7 +457,13 @@ function structureOperation(plan, r, c, delta) {
       if (reason) throw new Error(reason);
     }
     if (r.kind === 'stair') {
-      const reason = stairProblem(b, { ...p, ...member }, b);
+      // An L/U stair's path moves rigidly with its ends; check the moved path, not the old one.
+      const candidate = { ...p, ...member };
+      if (p.path?.length >= 3) {
+        const path = moveStairPath(p, member.from || p.from, member.to || p.to);
+        if (path) candidate.path = path;
+      }
+      const reason = stairProblem(b, candidate, b);
       if (reason) throw new Error(reason);
     }
     if (['porch_fireplace','porch_door','porch_stair'].includes(r.kind)) {
