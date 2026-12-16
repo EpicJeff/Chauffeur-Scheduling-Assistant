@@ -82,6 +82,13 @@ export const KINDS = [
     "item": "opening"
   },
   {
+    "kind": "shutter_hardware",
+    "label": "Shutter hardware",
+    "scope": "building",
+    "fallback": {"builtin": "black_metal"},
+    "item": "opening"
+  },
+  {
     "kind": "window_frame",
     "label": "Window frames",
     "scope": "building",
@@ -297,6 +304,7 @@ export const ITEM_PARTS = {
   "opening": [
     "casing",
     "shutter",
+    "shutter_hardware",
     "window_frame",
     "pane",
     "door",
