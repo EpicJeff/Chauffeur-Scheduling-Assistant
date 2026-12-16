@@ -3,7 +3,7 @@ import { porchFireplaceObstacles } from './porch_fireplace_obstacles.js';
 import { roomFireplace, roomFireplaceBodyFrame, roomFireplaceError } from './room_fireplaces.js';
 import { roomFireplaceObstacles, clipRoomFireplacePoly } from './room_fireplace_obstacles.js';
 import { markEditorOverlay } from './view_modes.js';
-import { chimneyGeometry, lowerCladding, splitCladdingFace, shutterBoxes } from './house_pieces.js';
+import { chimneyGeometry, lowerCladding, splitCladdingFace, shutterParts } from './house_pieces.js';
 import { padHeightRange, padMaxBlend } from './pad_surface.js';
 import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
@@ -2451,8 +2451,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
           return tagPart(localBox(u, v, w, height, depth, kindMat(part, h), faceOffset, kindRef(part, h), part), part);
         };
-        if (exterior) for (const q of shutterBoxes(h, {high:tier === 'high',start:0,end:length,neighbours:holes}))
-          openingBox('shutter', q.u, q.v, q.w, q.h, q.d, sign * (thickness / 2 + .27));
+        if (exterior) {
+          const placement=matrix.clone().multiply(new THREE.Matrix4().makeTranslation(0,0,offset+sign*thickness/2))
+            .multiply(new THREE.Matrix4().makeScale(1,1,sign));
+          for(const {part,geometry} of shutterParts(h,{tier,start:0,end:length,neighbours:holes}))
+            tagPart(mesh(group,bakeMatrix(geometry,placement),kindMat(part,h),null,null,kindRef(part,h),part),part);
+        }
         if (h.model) {
           // The hole above has already been cut using opening dimensions alone.
           const placeholder = localBox(cu, cv, width, height, Math.min(thickness, .08), kindMat('window_frame', h), 0, kindRef('window_frame', h), 'window_frame');
@@ -2494,12 +2498,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           continue;
         }
         const fw = 0.16;
+        const casingOffset = .18;
         for (const u of [h.u0, h.u1]) {
           openingBox('window_frame', u, cv, fw, height, 0.22);
-          if (exterior) openingBox('casing', u + (u === h.u0 ? -0.18 : 0.18), cv, 0.33, height + 0.66, 0.12, sign * (thickness / 2 + 0.06));
+          if (exterior) openingBox('casing', u + (u === h.u0 ? -casingOffset : casingOffset), cv, 0.33, height + 0.66, 0.12, sign * (thickness / 2 + 0.06));
         }
         for (const v of [h.v0, h.v1]) openingBox('window_frame', cu, v, width, fw, 0.22);
-        if (exterior) for (const v of [h.v0, h.v1]) if (v > 0.01) openingBox('casing', cu, v + (v === h.v0 ? -0.18 : 0.18), width + 0.66, 0.33, 0.12, sign * (thickness / 2 + 0.06));
+        if (exterior) for (const v of [h.v0, h.v1]) if (v > 0.01) openingBox('casing', cu, v + (v === h.v0 ? -casingOffset : casingOffset), width + 0.66, 0.33, 0.12, sign * (thickness / 2 + 0.06));
         if (h.kind === 'door') {
           const leaves = Math.max(1, Math.min(4, Math.trunc(Number(h.panels)) || 1));
           const leafWidth = (width - fw) / leaves, leafHeight = height - fw / 2;

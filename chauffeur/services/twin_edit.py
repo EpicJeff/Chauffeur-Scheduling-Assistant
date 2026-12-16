@@ -487,7 +487,8 @@ def _value_words(field, value):
         return (f"Gambrel on (break {value['break_ft']:g} ft, lower pitch {value['lower_pitch']:g})"
                 if value else 'Gambrel off')
     if field == 'shutters':
-        return f"{value['style'].capitalize()} shutters" if value else 'No shutters'
+        from services.twin_objects import SCHEMA
+        return f"{SCHEMA['shutter_styles'][value['style']]} shutters" if value else 'No shutters'
     if field in ('ends', 'gable_ends'):
         sides = {'x0': 'left', 'x1': 'right', 'y0': 'front', 'y1': 'back'}
         styles = {'gable': 'gable', 'hip': 'hip', 'clip': 'clipped gable', 'closed': 'closed', 'pent': 'closed with roof across', 'open': 'open'}
