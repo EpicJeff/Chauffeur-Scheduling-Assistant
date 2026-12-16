@@ -442,9 +442,10 @@ function splitWall(plan, operation) {
       [wall.joints[0], end].includes(id) && [wall.joints[0], end].includes(ids[(i + 1) % ids.length]) ? [id, joint.id] : [id]);
     room.polygon = room.joints.map(id => [...b.joints.find(j => j.id === id).at]);
   }
-  for (const name of ['openings', 'items', 'anchors', 'devices']) for (const piece of b[name] || []) {
+  for (const name of ['openings', 'items', 'anchors', 'devices', 'fireplaces']) for (const piece of b[name] || []) {
     const host = name === 'openings' ? piece : piece.host;
-    if (host?.wall === wall.id && host.at > at) { host.wall = second.id; host.at -= at; }
+    const position = name === 'fireplaces' ? piece : host;
+    if (host?.wall === wall.id && position.at > at) { host.wall = second.id; position.at -= at; }
   }
   if (Object.hasOwn(operation, 'to')) {
     if (!Array.isArray(operation.to) || operation.to.length !== 2 || !operation.to.every(Number.isFinite)) return null;

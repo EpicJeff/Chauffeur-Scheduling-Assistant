@@ -139,7 +139,8 @@ def _label(kind, piece, building=None):
                 'passage': 'open passage'}.get(piece.get('kind'), piece.get('kind', 'opening'))
         return f'a {floor} {name}'
     return {'roof': 'a roof section', 'building': 'the house', 'level': 'the floor',
-            'room': 'a room', 'stair': 'a staircase', 'fixture': 'a fixture', 'light': 'a light'}.get(kind, 'a piece')
+            'room': 'a room', 'stair': 'a staircase', 'room_fireplace': 'a fireplace',
+            'fixture': 'a fixture', 'light': 'a light'}.get(kind, 'a piece')
 
 
 def _wall(building, opening):
@@ -790,7 +791,7 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
             for anchor in building.get('anchors', []):
                 if anchor['id'] in removed:
                     ops.release_anchor_device(building, anchor, before)
-            for name in ('walls', 'rooms', 'roofs', 'dormers', 'openings', 'anchors', 'items', 'levels', 'stairs'):
+            for name in ('walls', 'rooms', 'roofs', 'dormers', 'openings', 'anchors', 'items', 'levels', 'stairs', 'fireplaces'):
                 building[name] = [p for p in building.get(name, []) if p['id'] not in removed]
         remaining_flags = new_flat['roof'].get('flags', [])
         building['flags'] = [f for f in building['flags'] if 'block_rect' not in f

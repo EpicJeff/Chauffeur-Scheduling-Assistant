@@ -2,6 +2,7 @@
 import copy
 import json
 import sys
+import unittest
 from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 from twin_live_node_rig import run
@@ -92,7 +93,50 @@ console.log('Room fireplace Python / JS contract passed');
 """
 
 
+class ReviewContract(unittest.TestCase):
+    def check_frame(self, b, f, error=None, **expected):
+        frame = fires.room_fireplace_frame(b, f)
+        self.assertEqual(fires.room_fireplace_error(b, f), error)
+        if error == fires.CHOOSE_WALL:
+            self.assertIsNone(frame)
+        else:
+            for key, value in expected.items():
+                self.assertAlmostEqual(frame[key], value)
+        self.assertEqual(run(r"""
+const f=await import(file('static/twin/room_fireplaces.js'));
+assert.equal(f.roomFireplaceError(config.building,config.fp),config.error);
+const frame=f.roomFireplaceFrame(config.building,config.fp);
+assert.deepEqual(JSON.parse(JSON.stringify(frame)),config.frame);
+""", dict(building=b, fp=f, error=error, frame=frame)), 0)
+
+    def test_split_room_separator_is_not_a_host(self):
+        b = building()
+        b['walls'][-1].update(kind='separator', thickness=0)
+        self.check_frame(b, fp(), fires.CHOOSE_WALL)
+
+    def test_clear_span_ignores_continuations_and_separators(self):
+        for cross_kind, thickness, deduction in [(None, 0, 0), ('separator', 4, 0), ('solid', .33, .165)]:
+            with self.subTest(cross_kind=cross_kind):
+                b = building()
+                b['walls'][0]['joints'][1] = 'j4'
+                b['walls'].append(dict(b['walls'][0], id='continuation', joints=['j4', 'j1']))
+                b['walls'] = [w for w in b['walls'] if w['id'] != 'middle']
+                if cross_kind:
+                    b['walls'].append(dict(id='cross', joints=['j4', 'j5'], level='ground', kind=cross_kind, thickness=thickness))
+                self.check_frame(b, {**fp('south'), 'at': 5}, end=10-deduction, start=.25)
+
+    def test_null_wall_default(self):
+        b = building()
+        self.assertIsNone(fires.default_room_fireplace_at(b, None))
+        self.assertEqual(run(r"""
+const f=await import(file('static/twin/room_fireplaces.js'));
+assert.equal(f.defaultRoomFireplaceAt(config.building,null),null);
+""", dict(building=b)), 0)
+
+
 if __name__ == '__main__':
+    if not unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(ReviewContract)).wasSuccessful():
+        sys.exit(1)
     results = cases()
     for c in results: c['parsed'] = fires.room_fireplace(c['fp'])
     records = []

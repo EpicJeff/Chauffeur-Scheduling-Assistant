@@ -74,6 +74,7 @@ export function deleteOperation(plan, ref, model = null) {
   if (kind === 'chimney') return {op:'delete_chimney', building:building.id, chimney:piece.id};
   if (kind === 'porch_door') return { op: 'delete_porch_door', building: building.id, porch: record.porchId, door: piece.id };
   if (kind === 'porch_fireplace') return { op: 'delete_porch_fireplace', building: building.id, porch: record.porchId, fireplace: piece.id };
+  if (kind === 'room_fireplace') return { op: 'delete_fireplace', building: building.id, fireplace: piece.id };
   if (kind === 'porch_stair') return { op: 'delete_porch_stair', building: building.id, porch: record.porchId, stair: piece.id };
   if (kind === 'porch_post') return { op: 'delete_porch_post', building: building.id, porch: record.porchId, post: piece.id };
   if (record.poolId) return { op: 'delete_pool_feature', id };

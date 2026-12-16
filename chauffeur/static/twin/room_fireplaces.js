@@ -92,7 +92,7 @@ function contains(polygon,p){
 }
 
 export function roomFireplaceFrame(building,fp){
-  const host=fp.host||{},wall=(building.walls||[]).find(w=>w.id===host.wall&&!lost(w));
+  const host=fp.host||{},wall=(building.walls||[]).find(w=>w.id===host.wall&&!lost(w)&&w.kind!=='separator');
   if(!wall||!['left','right'].includes(host.side)||!Number.isFinite(fp.at))return null;
   const [a,b]=line(building,wall);if(!a||!b)return null;
   const length=distance(a,b);if(length<=EPS)return null;
@@ -110,8 +110,12 @@ export function roomFireplaceFrame(building,fp){
   const probe=face.map((v,i)=>v+inward[i]*.25);
   const room=(building.rooms||[]).find(r=>r.level===wall.level&&!lost(r)&&contains(r.polygon||[],probe))||null;
   const level=(building.levels||[]).find(l=>l.id===wall.level)||null;
-  const clear=point=>Math.max(0,...(building.walls||[]).filter(w=>w!==wall&&w.level===wall.level&&!lost(w)).map(w=>{
-    const [c,d]=line(building,w);return c&&d&&Math.min(distance(point,c),distance(point,d))<=EPS?(w.thickness||0)/2:0;
+  const clear=point=>Math.max(0,...(building.walls||[]).filter(w=>w!==wall&&w.level===wall.level&&!lost(w)&&w.kind!=='separator').map(w=>{
+    const [c,d]=line(building,w);
+    if(!c||!d||Math.min(distance(point,c),distance(point,d))>EPS)return 0;
+    const length=distance(c,d);
+    if(length<=EPS||Math.abs(along[0]*(d[1]-c[1])-along[1]*(d[0]-c[0]))/length<=1e-4)return 0;
+    return (w.thickness||0)/2;
   }));
   const parsed=roomFireplace(fp);
   return {wall,room,level,a:[...a],b:[...b],along,inward,face,length,depth_ft:parsed.placement==='breast'?parsed.depth_ft:0,
@@ -141,7 +145,7 @@ export function roomFireplaceError(building,fp){
 }
 
 export function defaultRoomFireplaceAt(building,wall,side='left',width=P.width_ft.fallback,placement='breast'){
-  const fp={host:{wall:typeof wall==='object'?wall.id:wall,side},at:0,width_ft:width,placement},frame=roomFireplaceFrame(building,fp);
+  const fp={host:{wall:object(wall)?wall.id:wall,side},at:0,width_ft:width,placement},frame=roomFireplaceFrame(building,fp);
   if(!frame)return null;
   const intervals=obstacles(building,fp,frame).map(([a,b])=>[a,b]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
   let cursor=frame.start,best=null;

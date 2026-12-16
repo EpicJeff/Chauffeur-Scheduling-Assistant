@@ -222,7 +222,7 @@ def carry_split(building, before):
         if any(pid == wid for pid, _, _ in parts) and len(parts) > 1:
             splits[wid] = parts
     carried = set()
-    for name in ('openings', 'anchors', 'items', 'devices'):
+    for name in ('openings', 'anchors', 'items', 'devices', 'fireplaces'):
         pieces = building.get(name, [])
         if not isinstance(pieces, list):
             continue
@@ -230,6 +230,9 @@ def carry_split(building, before):
             if not isinstance(piece, dict):
                 continue
             host = piece if name == 'openings' else piece.get('host', {})
+            if name == 'fireplaces' and isinstance(host, dict):
+                # Fireplace distances live on the record, not inside host.
+                host = {**host, 'at': piece.get('at')}
             if (not isinstance(host, dict) or type(host.get('at')) not in (int, float)
                     or not math.isfinite(host['at'])):
                 continue
@@ -242,7 +245,11 @@ def carry_split(building, before):
                     part_length = math.dist(part['a'], part['b'])
                     at = sum((point[i] - part['a'][i]) * (part['b'][i] - part['a'][i])
                              for i in (0, 1)) / part_length
-                    host.update(wall=pid, at=at)
+                    if name == 'fireplaces':
+                        piece['host']['wall'] = pid
+                        piece['at'] = at
+                    else:
+                        host.update(wall=pid, at=at)
                     carried.add(id(host))
                     break
     return carried

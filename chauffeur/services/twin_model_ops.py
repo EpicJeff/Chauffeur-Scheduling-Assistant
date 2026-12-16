@@ -116,8 +116,9 @@ def _batch_preflight(model, members):
             if kind in twin_room_fireplaces.OPS:
                 twin_room_fireplaces.validate_target(model, {**member, 'op': 'add_fireplace'})
                 target = buildings[scope]
-                if kind == 'add_fireplace':
+                if kind in ('add_fireplace', 'delete_fireplace'):
                     detail = post_details.setdefault((scope, 'room_fireplaces'), deepcopy(target))
+                if kind == 'add_fireplace':
                     ref = member.get('id') if member.get('id') is not None else twin_room_fireplaces.next_id(detail)
                     if isinstance(ref, str):
                         detail.setdefault('fireplaces', []).append({'id': ref})
@@ -125,6 +126,9 @@ def _batch_preflight(model, members):
                 elif (not isinstance(member.get('fireplace'), str)
                       or (scope, 'room_fireplaces', member['fireplace']) not in added_posts):
                     twin_room_fireplaces.validate_target(model, member)
+                if kind == 'delete_fireplace':
+                    detail['fireplaces'] = [f for f in detail.get('fireplaces', []) if f.get('id') != member.get('fireplace')]
+                    added_posts.discard((scope, 'room_fireplaces', member.get('fireplace')))
                 continue
             if kind in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS):
                 fireplace = kind in twin_porch_fireplaces.OPS
@@ -906,15 +910,25 @@ def _merge_joint(building, joint, before):
     geometry = hosts.snapshot(building)
     line = geometry['walls'][keep['id']]
     length = math.dist(line['a'], line['b'])
-    for name in ('openings', 'anchors', 'items', 'devices'):
+    for name in ('openings', 'anchors', 'items', 'devices', 'fireplaces'):
         for piece in building.get(name, []):
             host = hosts._host(piece, name == 'openings')
+            if not isinstance(host, dict):
+                continue
+            if name == 'fireplaces':
+                host = {**host, 'at': piece.get('at')}
+                if type(host['at']) not in (int, float) or not math.isfinite(host['at']):
+                    continue
             if host.get('wall') not in (keep['id'], removed['id']):
                 continue
             point = hosts._point(before, host)
             at = sum((point[i] - line['a'][i]) * (line['b'][i] - line['a'][i])
                      for i in (0, 1)) / length
-            hosts.rehost(building, piece['id'], {**host, 'wall': keep['id'], 'at': at})
+            if name == 'fireplaces':
+                piece['host']['wall'] = keep['id']
+                piece['at'] = at
+            else:
+                hosts.rehost(building, piece['id'], {**host, 'wall': keep['id'], 'at': at})
     for roof in building.get('roofs', []):
         for edge in roof['edges']:
             if edge.get('wall') == removed['id']:

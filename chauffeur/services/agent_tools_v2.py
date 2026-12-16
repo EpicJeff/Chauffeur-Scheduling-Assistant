@@ -10680,7 +10680,8 @@ def handle_house_design(args: dict, actor=None) -> dict:
             fields = '; '.join(f"{key.replace('_', ' ')}: {words(key, value)}"
                                for key, value in described.items()
                                if key != 'src' and not (key == 'columns' and posts is not None))
-            out = {'status': 'ok', 'summary': f"{kind.capitalize()} in {building['id']}: {fields}."}
+            label = 'Fireplace' if kind == 'room_fireplace' else kind.capitalize()
+            out = {'status': 'ok', 'summary': f"{label} in {building['id']}: {fields}."}
             if posts is not None:
                 out['posts'] = posts
                 out['summary'] += f' Posts: {posts}.'

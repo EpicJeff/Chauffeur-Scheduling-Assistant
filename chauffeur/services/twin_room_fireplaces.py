@@ -67,7 +67,7 @@ def room_fireplace_frame(building, fp):
     if not isinstance(host, dict):
         return None
     wall = next((w for w in building.get('walls', []) if w.get('id') == host.get('wall')
-                 and w.get('state') not in ('ghost', 'proposal')), None)
+                 and w.get('state') not in ('ghost', 'proposal') and w.get('kind') != 'separator'), None)
     if wall is None or host.get('side') not in ('left', 'right') or not porch._number(fp.get('at')):
         return None
     a, b = _line(building, wall)
@@ -97,10 +97,14 @@ def room_fireplace_frame(building, fp):
     def clear(point):
         widths = []
         for other in building.get('walls', []):
-            if other is wall or other.get('level') != wall.get('level') or other.get('state') in ('ghost', 'proposal'):
+            if (other is wall or other.get('level') != wall.get('level')
+                    or other.get('state') in ('ghost', 'proposal') or other.get('kind') == 'separator'):
                 continue
             c, d = _line(building, other)
             if c is not None and d is not None and min(math.dist(point, c), math.dist(point, d)) <= EPS:
+                other_length = math.dist(c, d)
+                if other_length <= EPS or abs(along[0] * (d[1]-c[1]) - along[1] * (d[0]-c[0])) / other_length <= 1e-4:
+                    continue
                 widths.append(other.get('thickness', 0) / 2)
         return max(widths, default=0)
     parsed = room_fireplace(fp)
@@ -201,7 +205,8 @@ def apply_op(model, op, actor='person'):
         record.update({k: deepcopy(op[k]) for k in FIELDS if k in op})
         if adding:
             record.update(id=op.get('id') if op.get('id') is not None else next_id(building),
-                          host=deepcopy(op.get('host', dict(wall=op.get('wall'), side=op.get('side', 'left')))))
+                          host=deepcopy(op.get('host') if op.get('host') is not None else
+                                        dict(wall=op.get('wall'), side=op.get('side') if op.get('side') is not None else 'left')))
             if any(f.get('id') == record['id'] for f in records):
                 porch._fail('That fireplace id is already in use.')
         defaulting = adding and record.get('at') is None
