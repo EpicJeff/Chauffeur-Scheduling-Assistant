@@ -1,6 +1,21 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1153 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1154 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1154 (2026-12-15, node + server tests and Chrome looks on an invented two-storey demo, NOT device-verified): more options for stairs, piece 3. L and U stairs with landings.**
+
+Design `docs/design/stair-options.md`; plan `docs/design/stair-options-plan.md` Tasks 7-10.
+
+- **Model** (`stair.path`, 3-5 plan points from foot to head, each turn exactly 90 degrees; `from`/`to` are always the path ends, so end-only readers keep working). Each interior point is a landing square of the stair width. A turn closer than the width merges into one half landing; a U (first and last legs opposite) has two flights and a level half landing across the middle leg, whose length minus the width is the well. A forward dogleg keeps three flights. Risers are shared by flight length (largest remainder, at least one each); pitch rules (20-45 degrees) apply per flight. Refused: two zero legs in a row, crossing or looping paths ("The stair cannot loop back onto itself."). Helpers `static/twin/stair_path.js` and `services/twin_stairs.py` agree to 1e-9. `path: null` makes a stair straight; dragging an end of an L/U moves it rigidly, a length change is refused ("Drag the landings to reshape an L or U stair.").
+- **Geometry** (`twin_stairs.js` `pathStairGeometry`). Solid, closed and open as on straight stairs, plus one box per landing; closed undersides are one sloped plane per flight and a flat plane under each landing.
+- **Opening above** (`stairOpening` / `stair_opening`). One clockwise outline per level (union of flight strips and landings); head clearance keeps only the part from the first flight that needs it onward. Stacking checks use the real outlines. Stairwell ceilings are flat on L/U stairs; sloped stays straight-only (server, local check and saved plans refuse or drop it).
+- **Head clearance** is measured per flight and per landing.
+- **Railings.** Auto sides sample each flight and exposed landing edge; outer rails run level round landings with newels at turns; the L inner rail turns at the inner corner; U inner rails stay apart with a level rail along the well. Wall handrails set back at inside and outside corners. The guard runs round every opening edge except the walk-in edge. Legacy `rail` draws per flight plus outer landing rails.
+- **First person** stair travel passes each landing at its height.
+- **Editor.** Drawing: click the foot, click each turn (snaps to 90 degrees), double-click or Enter at the head; the 5th point finishes; a refused point is dropped with the reason. A straight stair now also finishes with double-click or Enter. Stair card: **Shape** (Straight / L / U, Custom when other) and **Turn** (Left / Right) convert in place, keeping the foot, first direction, width and total run. Each landing has a drag handle that moves it along its incoming leg (lengthens a flight or widens a U's well), turns stay 90 degrees.
+- **Patches** (`structure_patch.js`) cover every flight, landing-edge walls and the whole path's roof bounds.
+- **Cost.** 15 risers, closed, wood spindles both sides and guard: L 2,038 triangles, U with well 2,562, U without well 2,092. No new material, program, sampler or pass.
+- **Demo.** `tools/demo_capture.py` opt-in shots `twin-stairs-landings`, `-close`, `-before` (invented 30 x 20 ft box, upper floor faded).
 
 **v2.499.1153 (2026-12-15, node + server tests and Chrome looks on an invented two-storey demo, NOT device-verified; existing stairs keep their old rails until edited): more options for stairs, piece 2. Railings that read the walls, four looks, and a guard around the opening upstairs.**
 

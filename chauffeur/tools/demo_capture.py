@@ -107,6 +107,7 @@ OPT_IN_SHOTS += ('twin-bake-runner',)
 OPT_IN_SHOTS += ('twin-window-types',)
 OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
 OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before')
+OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -174,6 +175,7 @@ SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standar
 SURFACE_LABELS['usage-privacy'] = 'local usage privacy toggle'
 SURFACE_LABELS.update({'twin-stairs-stacked': 'stacked closed stairs', 'twin-stairs-stacked-before': 'stacked stairs before'})
 SURFACE_LABELS.update({'twin-stairs-railings': 'stair railings and guard', 'twin-stairs-railings-close': 'stair railing where the wall stops', 'twin-stairs-railings-before': 'stair railings before'})
+SURFACE_LABELS.update({'twin-stairs-landings': 'L and U stairs with landings', 'twin-stairs-landings-close': 'U stair half landing and well', 'twin-stairs-landings-before': 'one straight flight before landings'})
 SURFACE_LABELS['twin-porch-screened'] = 'screened porch sides card'
 SURFACE_LABELS['twin-porch-door'] = 'porch door card'
 SURFACE_LABELS['twin-porch-fireplace'] = 'porch fireplace card'
@@ -851,7 +853,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#piece-card [aria-label="Front end fill"]')
       && document.querySelector('#piece-card [aria-label="Front end fill"]')?.value === 'pent';
   }
-  if (shot.startsWith('twin-stairs-stacked') || shot.startsWith('twin-stairs-railings')) {
+  if (shot.startsWith('twin-stairs-stacked') || shot.startsWith('twin-stairs-railings') || shot.startsWith('twin-stairs-landings')) {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final) ready = ready && seen('#piece-card');
   }
@@ -1348,7 +1350,7 @@ def capture(out, shots, timeout=82, clip=False):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
+        isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake')
         isolated += ('config-bake-runner',)
         isolated += ('twin-bake-runner',)
@@ -2852,7 +2854,7 @@ def _capture_pages(served, data, token, out, shots):
             goto_surface(desktop, 'wall-board', 'home?panel=true&kiosk=true')
             save(desktop, 'wall-board')
         _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
-        editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
         if 'twin-window-types' in shots:
@@ -3002,6 +3004,23 @@ def _capture_pages(served, data, token, out, shots):
                                 : {position: world([c[0] + 6, c[1] - 22, c[2] + 12]), target: world([c[0], c[1], c[2] + 2])});
                               v.render();
                             }""", shot.endswith('-close'))
+                            editor.locator('#piece-card').wait_for(state='visible', timeout=READY_TIMEOUT)
+                        elif shot.startswith('twin-stairs-landings'):
+                            editor.evaluate("""(shot) => {
+                              const v = window.__twin, FT = .3048;
+                              const before = shot.endsWith('-before'), close = shot.endsWith('-close');
+                              window.__editor.clickPiece(before ? 'demo-straight' : 'demo-u', 'synth-house');
+                              // Look down through the open front wall, in plan feet: both stairs and their
+                              // landings, or close on the U's half landing and well.
+                              const world = p => [p[0] * FT, p[2] * FT, -p[1] * FT];
+                              // Fade the upper floor so the landings under it read from above.
+                              const keys = Object.keys(v.groups.levels);
+                              v.showLevels(keys, {faint: keys.filter(k => k.endsWith('L2'))});
+                              v.setCameraState(close
+                                ? {position: world([29, -6, 15]), target: world([23, 6, 4])}
+                                : {position: world([15, -17, 25]), target: world([15, 7, 3])});
+                              v.render();
+                            }""", shot)
                             editor.locator('#piece-card').wait_for(state='visible', timeout=READY_TIMEOUT)
                         elif shot.startswith('twin-stairs-stacked'):
                             editor.evaluate("""() => {
@@ -4328,6 +4347,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-stairs-stacked' in shots or 'twin-stairs-stacked-before' in shots:
             from tools.demo_seed import seed_stacked_stairs
             seed_stacked_stairs(before='twin-stairs-stacked-before' in shots)
+        if any(shot.startswith('twin-stairs-landings') for shot in shots):
+            from tools.demo_seed import seed_stair_landings
+            seed_stair_landings(before='twin-stairs-landings-before' in shots)
         if any(shot.startswith('twin-stairs-railings') for shot in shots):
             from tools.demo_seed import seed_stair_railings
             seed_stair_railings(before='twin-stairs-railings-before' in shots)
