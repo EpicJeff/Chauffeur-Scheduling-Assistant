@@ -6,7 +6,7 @@ import { postRef } from './porch_posts.js';
 import { stairRef } from './porch_stairs.js';
 import { doorRef } from './porch_doors.js';
 import { fireplaceRef } from './porch_fireplaces.js';
-import { roofInStorey, joinedSections } from './twin_roof.js';
+import { roofInStorey, joinedSections, dormerParentsMap } from './twin_roof.js';
 import { porchGutterSections } from './twin_generator.js';
 import { stairOpening } from './twin_ceilings.js';
 import { stairFlights } from './stair_path.js';
@@ -287,6 +287,7 @@ function affectedRoofs(before, after, walls, rooms, porches, roofs = new Set()) 
     const roomReads = (b.rooms || []).filter(r => rooms.has(r.id)).map(r => bounds(r.polygon));
     const floorReads = b.levels.filter(l => !same(floorOutline(b, l), floorOutline(other, other.levels.find(p => p.id === l.id))))
       .map(l => ({elevation: l.elevation, box: bounds(floorOutline(b, l))}));
+    const dormers = dormerParentsMap(b.roof?.sections || []);
     for (const s of b.roof?.sections || []) {
       // Pents can exist over a walled gable without a porch. Use exactly the
       // generator's framed one-foot alignment and nearest supplying wall.
@@ -304,7 +305,7 @@ function affectedRoofs(before, after, walls, rooms, porches, roofs = new Set()) 
       }
       const box = sectionReadBounds(b, s), pad = (s.overhang || 0) + .6;
       if (wallReads.some(w => overlaps(w.box, box, pad + w.thickness) && (isSupported(s) || w.reach >= s.plate - .01))
-          || isSupported(s) && roomReads.some(r => overlaps(r, box, pad))
+          || (isSupported(s) || dormers?.has(s)) && roomReads.some(r => overlaps(r, box, pad))
           || floorReads.some(l => l.elevation >= s.plate && overlaps(l.box, box, pad))) roofs.add(s.id);
     }
   }
@@ -376,6 +377,9 @@ export function structurePatch(before, after, stretched = null) {
     if (o.section && b.roof?.sections?.some(s => s.id === o.section)) {
       roofs.add(o.section);
       const section = b.roof.sections.find(s => s.id === o.section);
+      // Its window hole also belongs to the room's inward dormer wall.
+      // Close over the parent and rooms instead of replacing only the gable.
+      if(dormerParentsMap(b.roof.sections)?.has(section))explicitRoofEdit=true;
       for (const wid of gableEndWalls(b, section, o.gable)) gableOpeningWalls.add(wid);
     }
   }

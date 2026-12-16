@@ -1334,6 +1334,18 @@ async function ceilingProbe(plan, module=probeGenerator) {
    const id=mesh.userData.pieceId,room=b.rooms.find(r=>r.id===id)||b.porches.find(p=>p.id===id);
    const level=b.levels.find(l=>l.id===room?.level)||b.levels[0];
    const original=ceilingInputs.get(b.id+':'+id);
+   // Dormers deliberately lift the ceiling above a flat room's ceiling line.
+   // Keep the original min(flatZ, supports) expectation everywhere else.
+   const roofModule=await import(file('static/twin/twin_roof.js'));
+   const sections=roofModule.tuckedSections(roofModule.mitredSections(roofModule.joinedSections(b.roof.sections)),b.levels,b.roof.sections);
+   const cells=poly=>poly.slice(1,-1).map((p,i)=>[poly[0],p,poly[i+2]]);
+   const dormerCuts=[...(roofModule.dormerParentsMap(sections)||[])].flatMap(([s,parents])=>{
+    if(s.level&&s.level!==level.id)return [];
+    return roofModule.dormerOpeningPolygons(s,parents).flatMap(cells);
+   });
+   const openingCells=original.cuts.flatMap(cells);
+   const ceilingLine=p=>dormerCuts.some(poly=>coversSample(p,poly,1e-5))
+    && openingCells.some(poly=>coversSample(p,poly,1e-5))?Infinity:original.flatZ;
    const floor=original.floorZ??level.elevation+(room?.floor_offset_ft||0);
    const roofSet=roofs.filter(t=>Math.max(...t.pts.map(p=>p[2]))>floor);
    const tris=meshTris2D(mesh);let above=0,verticalAbove=0,slabAbove=0,missingSupport=0,maxAbove=0;
@@ -1364,13 +1376,13 @@ async function ceilingProbe(plan, module=probeGenerator) {
      // by its center), evaluating every plane at the original sample.
      const lookups=[lookup,p,...[[1,0],[-1,0],[0,1],[0,-1]].map(d=>[p[0]+d[0]*1e-5,p[1]+d[1]*1e-5])]
       .filter(q=>coversSample(q,tri.pts));
-     const expectations=lookups.map(q=>Math.min(original.flatZ,
+     const expectations=lookups.map(q=>Math.min(ceilingLine(q),
       ...valid.filter(r=>coversSample(q,r.pts)).map(r=>r.height(p)-r.depth-.02),
       ...slabs.filter(s=>coversSample(q,s.pts)).map(s=>s.height(p)-.02)));
      if(valid.some(r=>outlineDistance(p,r.pts)<=1e-5)) {
-      expectations.push(Math.min(original.flatZ,...valid.filter(r=>coversSample(center,r.pts)).map(r=>r.height(p)-r.depth-.02),
+      expectations.push(Math.min(ceilingLine(center),...valid.filter(r=>coversSample(center,r.pts)).map(r=>r.height(p)-r.depth-.02),
        ...slabs.filter(s=>coversSample(center,s.pts)).map(s=>s.height(p)-.02)));
-      expectations.push(Math.min(original.flatZ,...valid.filter(r=>coversSample(p,r.pts,1e-5)).map(r=>r.height(p)-r.depth-.02),
+      expectations.push(Math.min(ceilingLine(p),...valid.filter(r=>coversSample(p,r.pts,1e-5)).map(r=>r.height(p)-r.depth-.02),
        ...slabs.filter(s=>coversSample(p,s.pts,1e-5)).map(s=>s.height(p)-.02)));
      }
      const expected=expectations.reduce((a,z)=>Math.abs(z-p[2])<Math.abs(a-p[2])?z:a,Infinity);

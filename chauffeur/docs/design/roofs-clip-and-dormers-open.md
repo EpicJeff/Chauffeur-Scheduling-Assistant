@@ -56,6 +56,12 @@ roof solids:
   sides are the dormer's cheeks and front, drawn inside as interior wall with
   the room's wall finish, down to the room's ceiling line. The dormer roof's
   underside is the ceiling inside the dormer, with the room's ceiling finish.
+- Flat ceilings (owner, 2026-12-15): a dormer opens into a room only on the
+  slanted part of its ceiling, below the room's set ceiling height. The room's
+  ceiling is the lower of its set height and the roof underside with the
+  dormer opened. A dormer wholly above a flat ceiling leaves that ceiling
+  whole and opens into the attic above it. A dormer that crosses the ceiling
+  height is a modelling mistake; it is capped at the set height, nothing more.
 - A dormer over an attic (no room below at that height) opens into the attic
   the same way, so nothing is drawn as a closed box.
 - Dormer windows and doors show from inside as they do on any wall.
