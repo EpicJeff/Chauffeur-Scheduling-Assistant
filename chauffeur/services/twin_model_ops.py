@@ -8,6 +8,7 @@ from services import twin_model_hosts as hosts, twin_model_roofs as roofs
 from services.twin_model_supports import carry_fields, edge_pairs, normalize_host, normalize_support, is_supported
 from services import twin_porch_posts, twin_porch_stairs, twin_porch_sides, twin_porch_doors, twin_porch_fireplaces
 from services import twin_house_pieces
+from services import twin_room_fireplaces
 from services.twin_terrain import intersects
 
 
@@ -111,6 +112,19 @@ def _batch_preflight(model, members):
             if kind in twin_porch_sides.OPS:
                 if (scope, member.get('porch')) not in porch_conversions:
                     twin_porch_sides.validate_target(model, member)
+                continue
+            if kind in twin_room_fireplaces.OPS:
+                twin_room_fireplaces.validate_target(model, {**member, 'op': 'add_fireplace'})
+                target = buildings[scope]
+                if kind == 'add_fireplace':
+                    detail = post_details.setdefault((scope, 'room_fireplaces'), deepcopy(target))
+                    ref = member.get('id') if member.get('id') is not None else twin_room_fireplaces.next_id(detail)
+                    if isinstance(ref, str):
+                        detail.setdefault('fireplaces', []).append({'id': ref})
+                        added_posts.add((scope, 'room_fireplaces', ref))
+                elif (not isinstance(member.get('fireplace'), str)
+                      or (scope, 'room_fireplaces', member['fireplace']) not in added_posts):
+                    twin_room_fireplaces.validate_target(model, member)
                 continue
             if kind in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS):
                 fireplace = kind in twin_porch_fireplaces.OPS
@@ -960,7 +974,7 @@ def _delete(building, pid, before):
         return f"Deleted the {room['name']}."
     if _drop_porch_records(building, pid):
         return 'Deleted the porch.'
-    for name in ('openings', 'anchors', 'items', 'roofs', 'dormers', 'extensions', 'stairs', 'solar_zones'):
+    for name in ('openings', 'anchors', 'items', 'roofs', 'dormers', 'extensions', 'stairs', 'solar_zones', 'fireplaces'):
         piece = next((p for p in building.get(name, []) if p['id'] == pid), None)
         if piece is not None:
             deleted_solar = name == 'roofs' and any(z.get('roof') == pid for z in building.get('solar_zones', []))
@@ -976,7 +990,7 @@ def _delete(building, pid, before):
 
 def _mark_touched(building, previous, op):
     old_geometry, geometry = hosts.snapshot(previous), hosts.snapshot(building)
-    for name in ('joints', 'walls', 'rooms', 'openings', 'anchors', 'items', 'roofs', 'dormers', 'levels', 'solar_zones', 'stairs'):
+    for name in ('joints', 'walls', 'rooms', 'openings', 'anchors', 'items', 'roofs', 'dormers', 'levels', 'solar_zones', 'stairs', 'fireplaces'):
         old = {p['id']: p for p in previous.get(name, [])}
         for piece in building.get(name, []):
             prior = old.get(piece['id'])
@@ -992,7 +1006,7 @@ def _mark_touched(building, previous, op):
                 _person(piece)
 
 
-MORE_OPS = twin_house_pieces.OPS + twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'pin_cleaner_map', 'clear_cleaner_map', 'pin_mower_gps', 'clear_mower_gps', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
+MORE_OPS = twin_room_fireplaces.OPS + twin_house_pieces.OPS + twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'pin_cleaner_map', 'clear_cleaner_map', 'pin_mower_gps', 'clear_mower_gps', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
             'draw_roof', 'roof_over', 'set_roof_edge', 'move_roof_edge', 'add_dormer',
             'move_dormer', 'add_level', 'move_building', 'rotate_building', 'set',
             'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
@@ -2706,7 +2720,7 @@ def preserves_room_geometry(op):
     """
     if isinstance(op, dict) and op.get('op') == 'batch':
         return bool(op.get('ops')) and isinstance(op['ops'], list) and all(preserves_room_geometry(member) for member in op['ops'])
-    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
+    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_room_fireplaces.OPS, *twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
 
 
 _ROOM_MOVES = frozenset(('move_joint', 'move_joints', 'move_wall', 'move_room'))
@@ -2725,6 +2739,7 @@ def normalization_preserves_room_polygons(op):
 
 
 _BUILDING_LOCAL_OPS = frozenset((
+    *twin_room_fireplaces.OPS,
     *twin_house_pieces.OPS,
     'move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall',
     'add_wall', 'draw_room', 'split_room', 'move_hosted', 'resize_opening', 'add_opening',
@@ -2783,7 +2798,7 @@ def normalization_buildings(op, model=None):
             # Direct connected deletes cannot delete the building itself.
             local = 'id' in op and any(p.get('id') == pid for name in (
                 'joints', 'walls', 'rooms', 'openings', 'anchors', 'items', 'roofs',
-                'dormers', 'extensions', 'stairs', 'solar_zones', 'porches_detail')
+                'dormers', 'extensions', 'stairs', 'solar_zones', 'porches_detail', 'fireplaces')
                 for p in building.get(name, [])) and not any(
                     p.get('id') == pid and p.get('device') for p in building.get('anchors', []))
             if 'id' not in op:
@@ -2842,6 +2857,10 @@ def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normali
 def _finish_model(before, result, *, _references=None):
     from services import twin_fixtures, twin_objects
     twin_objects.clear_deleted_docks(before, result)
+    # A changed/deleted wall can invalidate a fireplace without losing its record.
+    for building in result['buildings']:
+        if building.get('fireplaces'):
+            twin_room_fireplaces.normalize(building, [])
     # A source is scoped to its building, even if another roof shares its id.
     source = result.get('solar_source_roof')
     owner = result.get('solar_source_building')
@@ -2875,6 +2894,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         twin_porch_sides.validate_target(model, op)
     if kind in twin_porch_fireplaces.OPS:
         twin_porch_fireplaces.validate_target(model, op)
+    if kind in twin_room_fireplaces.OPS:
+        twin_room_fireplaces.validate_target(model, op)
     if kind in twin_porch_doors.OPS:
         twin_porch_doors.validate_target(model, op)
     if kind in twin_porch_stairs.OPS:
@@ -2893,6 +2914,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         return model, twin_porch_sides.apply_op(model, op, actor)
     if kind in twin_porch_fireplaces.OPS:
         return model, twin_porch_fireplaces.apply_op(model, op, actor)
+    if kind in twin_room_fireplaces.OPS:
+        return model, twin_room_fireplaces.apply_op(model, op, actor)
     if kind in twin_porch_doors.OPS:
         return model, twin_porch_doors.apply_op(model, op, actor)
     if kind in twin_porch_stairs.OPS:

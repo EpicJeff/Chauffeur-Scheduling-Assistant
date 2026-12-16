@@ -52,7 +52,7 @@ def _entries(plan):
         yield 'building', building, building, plan['buildings']
         for name, kind in (('levels', 'level'), ('walls', 'wall'),
                            ('openings', 'opening'), ('rooms', 'room'),
-                           ('stairs', 'stair'), ('fixtures', 'fixture'),
+                           ('stairs', 'stair'), ('fireplaces', 'room_fireplace'), ('fixtures', 'fixture'),
                            ('lights', 'light'), ('chimneys', 'chimney')):
             for piece in building.get(name, []):
                 if name == 'lights' and piece.get('surface'):
