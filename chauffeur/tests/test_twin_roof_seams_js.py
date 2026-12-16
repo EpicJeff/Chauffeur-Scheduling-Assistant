@@ -71,7 +71,8 @@ function assertDormerClipped(out,b,dormerId,parentId,label){
   }
  }
  assert.ok(worst<=1e-3,`${label}: dormer triangle drops ${worst.toFixed(4)} ft below parent at ${JSON.stringify(worstAt)}`);
- // Parent's drawn top skin under the dormer footprint stays closed against its authored height and footprint.
+ // The parent keeps its authored query height, but its skin opens only where
+ // the dormer stands above it (the dormer's overhang is not the opening).
  const parentPlanes=R.planes(authoredParent);
  const planeZ=(x,y)=>Math.min(...parentPlanes.map(q=>q[0]*x+q[1]*y+q[2]));
  const parentTop=pieceTriangles(out,b.id,parentId).filter(tri=>{
@@ -92,7 +93,8 @@ function assertDormerClipped(out,b,dormerId,parentId,label){
   const preparedZ=R.sectionHeight(parent,x,y);
   assert.ok(preparedZ!==null&&Math.abs(preparedZ-authoredZ)<1e-3,
    `${label}: parent prepared height missing or altered at (${x.toFixed(2)},${y.toFixed(2)}): got ${preparedZ}, authored ${authoredZ.toFixed(4)}`);
-  assert.ok(parentTop.some(tri=>triCovers2D(tri,x,y)),`${label}: parent top skin closed under dormer at (${x.toFixed(2)},${y.toFixed(2)})`);
+  const open=R.sectionHeight(dormer,x,y)>authoredZ+1e-3;
+  assert.equal(parentTop.some(tri=>triCovers2D(tri,x,y)),!open,`${label}: parent skin follows dormer opening at (${x.toFixed(2)},${y.toFixed(2)})`);
  }
  assert.ok(checked>=6,`${label}: checked multiple parent samples under dormer`);
  return {dormerTris:dormerTris.length,worst};

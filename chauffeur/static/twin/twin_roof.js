@@ -318,8 +318,7 @@ export function tuckedSections(sections, levels, authored = sections) {
 }
 
 const recordOwner = section => section.roof || section.id;
-/** True when section is a dormer hosted on other. The dormer is always the one
- * trimmed by its parent; the parent is never cut by its dormer. */
+/** True when section is a dormer hosted on other. */
 export function isDormerOf(section, other) {
   if (!section || !other || section === other || other.dormer_of) return false;
   if (section.dormer_of) {
@@ -357,6 +356,31 @@ export function dormerParentsMap(sections) {
     }
   }
   return map;
+}
+
+/** Convex cells of the wall opening, in building coordinates. The parent's
+ * top and the dormer's surviving-above-parent footprint define the cut. */
+export function dormerOpeningPolygons(section, parents, { floorZ = -Infinity, ceilingZ = Infinity, masks = null, exclude = [] } = {}) {
+  const bearing=rectangle(section.rect).map(p=>roofPoint(section,p)), result=[];
+  const counterclockwise=poly=>area(poly)<0?[...poly].reverse():poly;
+  masks=masks?.map(counterclockwise);exclude=exclude.map(counterclockwise);
+  for (const parent of parents || []) for (const lower of sectionFaces(parent))
+    for (const upper of sectionFaces(section)) {
+      let polygon=clip(upper.polygon,difference(upper.plane,lower.plane));
+      for (const edge of [...insideEdges(lower.polygon),...insideEdges(bearing)]) polygon=clip(polygon,edge);
+      // A flat room only reaches the opening where the parent's underside
+      // is below its set ceiling. The remainder belongs to the attic.
+      if(Number.isFinite(ceilingZ))polygon=clip(polygon,[-lower.plane[0],-lower.plane[1],
+        ceilingZ-lower.plane[2]+ROOF_THICKNESS*Math.hypot(lower.plane[0],lower.plane[1],1)+.02]);
+      if(Number.isFinite(floorZ))polygon=clip(polygon,[upper.plane[0],upper.plane[1],upper.plane[2]-floorZ]);
+      let pieces=polygon.length?[polygon]:[];
+      if(masks)pieces=masks.map(mask=>{
+        let part=polygon;for(const edge of insideEdges(mask))part=clip(part,edge);return part;
+      }).filter(p=>p.length);
+      for(const cut of exclude)pieces=pieces.flatMap(p=>subtract(p,cut));
+      result.push(...pieces.filter(p=>area(p)>1e-6));
+    }
+  return result;
 }
 const mitrePlans = new WeakMap(), derivedMitrePlans = new WeakMap(), roofSources = new WeakMap();
 const roofSource = section => roofSources.get(section) || section;
@@ -629,21 +653,21 @@ function nearRoofEdge([p,q], polygon, distance) {
 /** One clipping rule for skins, shells and plan-only rain/gutter consumers.
  * Different roofs keep their top or pass below the other slab outside walls.
  * Authored partitions of the same roof keep roofMesh's envelope ownership. */
-export function roofSolids(sections, { cutters = sections, interior = () => [], thickness = 0.25, ...options } = {}) {
-  if (globalThis.__roofJoinDisabledForTests === true) return roofMesh(sections, options);
+export function roofSolids(sections, { cutters = sections, interior = () => [], thickness = 0.25, openDormers = true, ...options } = {}) {
+  if (globalThis.__roofJoinDisabledForTests === true) return roofMesh(sections, {...options,openDormers});
   const {sameRoof} = mitrePlan(cutters);
   const rects = cutters.map(bounds), candidates = new Map();
   for (const section of sections) {
     const rect = bounds(section), supported = isSupported(section);
     const others = cutters.filter((other, i) => section !== other
       && boundsOverlap(rect, rects[i])
-      && !isDormerOf(other, section)
-      && (!sameRoof(section, other) || isDormerOf(section, other))
+      && (openDormers || !isDormerOf(other,section))
+      && (!sameRoof(section, other) || isDormerOf(section, other) || isDormerOf(other, section))
       && (supported || !isSupported(other)));
     if (others.length) candidates.set(section, others);
   }
   // Preserve the old geometry and skip all join/face work for unrelated roofs.
-  return roofMesh(sections, { ...options, rakeCutters: cutters, join: candidates.size ? { candidates, interior, thickness, sameRoof } : null });
+  return roofMesh(sections, { ...options, openDormers, rakeCutters: cutters, join: candidates.size ? { candidates, interior, thickness, sameRoof } : null });
 }
 
 /** Lower roofs approaching a gable wall own the space below their tops on
@@ -952,8 +976,9 @@ export function shedRakeHighCuts(section, higher, contacts, eavesOnly = true) {
     const {axis,sign:endSign}=contact,across=1-axis,wall=higher.rect[axis+(endSign>0?2:0)];
     if ((q[axis]-p[axis])*endSign>-.99 || endSign*(p[axis]-wall)>EPS) continue;
     const a=hb[axis],b=hb[axis+2],lo=endSign>0?a:wall,hi=endSign>0?wall:b;
+    const approach=rectangle(r).map(p=>roofPoint(higher,roofPoint(section,p),true)[across]);
     const spans=eavesOnly ? [[hb[across],higher.rect[across]],[higher.rect[across+2],hb[across+2]]]
-      : [[hb[across],hb[across+2]]];
+      : [[Math.min(hb[across],...approach),Math.max(hb[across+2],...approach)]];
     for (const [u,v] of spans) if (v>u+EPS) {
       const poly=axis===0?rectangle([lo,u,hi,v]):rectangle([u,lo,v,hi]);
       cuts.push(poly.map(p=>roofPoint(higher,p)));
@@ -977,7 +1002,16 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
   for (const other of cutters) {
     const cutterSection = other.owner;
     const dormerClip = isDormerOf(section, cutterSection);
-    if (section === cutterSection || isDormerOf(cutterSection, section)
+    if (isDormerOf(cutterSection, section)) {
+      // The opening is the bearing rectangle, never the roof overhang. Keep
+      // the ordinary solid subtraction/removed registry for every shell face.
+      let opening=clip(other.polygon,difference(other.plane,face.plane));
+      for (const edge of insideEdges(rectangle(cutterSection.rect).map(p=>roofPoint(cutterSection,p))))
+        opening=clip(opening,edge);
+      if (opening.length) pieces=pieces.flatMap(piece=>subtract(piece,opening,removed));
+      continue;
+    }
+    if (section === cutterSection
         || (!dormerClip && sameRoof(section, cutterSection))
         || (!isSupported(section) && isSupported(cutterSection))) continue;
     if (!boundsOverlap(rect, other.bounds)) continue;
@@ -1255,8 +1289,8 @@ export function roofsUnder(sections, footprint, baseZ, topZ) {
 }
 
 /** Painted roof trim may pass below another roof, but never through its slab. */
-export function clipTrianglesOutsideSlabs(positions, covers, thickness = .25) {
-  return clipSectionTriangles(positions, covers, { thickness });
+export function clipTrianglesOutsideSlabs(positions, covers, thickness = .25, faces = null) {
+  return clipSectionTriangles(positions, covers, { thickness, faces });
 }
 
 function clipSectionTriangles(positions, covers, options) {
@@ -1303,14 +1337,22 @@ export function roofRemovedPolygons(sections, mesh) {
 /** Clip any 3D triangle in its own barycentric plane. This also handles
  * vertical end panels, whose plan projection has zero area. Returned points
  * are weights of the second/third vertices; the first weight is 1-u-v. */
-export function roofTrianglePieces(triangle, cutters) {
+export function roofTrianglePieces(triangle, cutters, inside = false) {
   const [a,b,c] = triangle;
   let pieces = [[[0,0],[1,0],[0,1]]];
   for (const cutter of cutters) {
     let overlap = [[0,0],[1,0],[0,1]];
-    for (const line of insideEdges(cutter)) overlap = clip(overlap, [
-      line[0]*(b[0]-a[0])+line[1]*(b[1]-a[1]),
-      line[0]*(c[0]-a[0])+line[1]*(c[1]-a[1]), valueAt(line,a[0],a[1])]);
+    for (const line of insideEdges(cutter)) {
+      const mapped=[line[0]*(b[0]-a[0])+line[1]*(b[1]-a[1]),
+        line[0]*(c[0]-a[0])+line[1]*(c[1]-a[1]),valueAt(line,a[0],a[1])];
+      // A vertical wall on the mask boundary has a constant plan distance.
+      // Use the same edge tolerance as the section clipper; cancellation on
+      // a rotated/shared boundary must not discard a whole interior wall.
+      if(inside && Math.hypot(mapped[0],mapped[1])<EPS){
+        if(mapped[2]<-1e-6*Math.hypot(line[0],line[1]))overlap=[];
+      } else overlap=clip(overlap,mapped);
+    }
+    if (inside) return overlap.length ? [overlap] : [];
     if (overlap.length) pieces = pieces.flatMap(piece=>subtract(piece,overlap));
     if (!pieces.length) break;
   }
@@ -1685,7 +1727,7 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
 
 /** Upper envelope and gable ends; optionally retain lower roofs. Per-section
  * convex exclusions cut retained lower pieces, or every piece with cutAll. */
-export function roofMesh(sections, { retainLower = false, exclude = [], materialKey = null, cutAll = false, join = null, rakeCutters = sections } = {}) {
+export function roofMesh(sections, { retainLower = false, exclude = [], materialKey = null, cutAll = false, join = null, rakeCutters = sections, openDormers = true } = {}) {
   const solidFaces = new Map(), removed = sections.map(() => []), mitreRemoved = sections.map(() => []);
   // A removed upper plane must not hide the surviving lower half of a hip.
   const cutFaces = (section, index, mitreRemoved) => sectionFaces(section, index).flatMap(face => {
@@ -1768,6 +1810,9 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
           } else cutter = clip(other.polygon, line);
         }
       } else {
+        // A dormer's overhang shelters the parent; only its wall outline
+        // opens the parent, through the solid cut below (also in envelopes).
+        if (openDormers && isDormerOf(sections[other.section],sections[face.section])) continue;
         if (retainLower) continue;
         cutter = clip(other.polygon, difference(other.plane, face.plane));
       }

@@ -1,6 +1,13 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1155 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1156 (2026-12-16).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1156 (2026-12-16, node tests on invented dormer fixtures and Chrome looks on invented houses and the owner's house, NOT device-verified): dormers open into rooms.**
+
+- **Rule** (`static/twin/twin_roof.js` `dormerOpeningPolygons`; `static/twin/twin_generator.js` `dormerOpenings`, `dormerInterior`, `roofUndersideFor`). A dormer is a real opening: the parent roof and the room ceiling are cut inside the dormer walls, the dormer's cheeks and front show the room's wall finish inside, and the dormer roof's underside becomes the room's ceiling there. No setting. Vaulted rooms open into the whole dormer. A flat-ceiling room opens into a dormer only below its set ceiling height: inside the dormer its ceiling is the lower of the set height and the dormer underside; a dormer wholly above a flat ceiling leaves that ceiling whole and opens into the attic instead; a dormer crossing the ceiling height is capped there. Stair openings under a dormer stay open, and the stairwell ceiling never doubles a dormer ceiling. A dormer with no room under it opens into the attic. The viewer's level switch hides room-owned dormer ceilings with their level (level masks instead of a full-scene pass, 42.7 ms to 2.4 ms on an invented house).
+- **Lighting.** Houses with a dormer get a new bake key (`+dormer-open-1`, plus `+dormer-flat-1` when a flat-ceiling room shares the building): re-bake once.
+- **Cost.** Owner house at High: 70 draws before and after, +7 triangles, no new materials, shaders or textures; Node rebuild within noise (15-run medians per fix round between -2.7% and +0.3%).
+- **Tests:** `test_twin_dormer_open_js.py` (vaulted, attic, flat above/slanted/crossing/exact-plane, hip, intersection, stairwells under dormers, ray probes for gaps and double ceilings, patch parity), `test_twin_visibility_js.py`, `test_twin_flat_ceilings_js.py`, `test_twin_stairwell_ceilings_js.py`, `test_twin_roof_patch_js.py`, `test_twin_roof_through_js.py`.
 
 **v2.499.1155 (2026-12-15, node tests on invented junction fixtures and Chrome looks on an invented house and the owner's house, NOT device-verified): lower roofs meet higher roof ends cleanly.**
 

@@ -60,6 +60,14 @@ await test('lights_keep_their_program_count_and_show_with_the_current_time_look'
  v.setLightIntensity(lamp,5);assert.equal(lamp.intensity,0);
  v.set([],[]);v.apply(root);assert.equal(lamp.intensity,5);assert.equal(mesh.visible,true);
 });
+await test('level_only_group_mask_zeros_lights_and_restores_current_intensity',()=>{
+ const root=new T.Group(),group=new T.Group(),lamp=new T.PointLight('white',2),mesh=new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial());
+ group.userData.levelKey='b:L2';group.add(lamp,mesh);root.add(group);
+ const v=createPieceVisibility();v.setLevels(['b:L1']);v.apply(root);
+ assert.equal(lamp.intensity,0);assert.equal(lamp.visible,true);assert.equal(mesh.visible,false);
+ v.setLightIntensity(lamp,5);v.enforce(root);assert.equal(lamp.intensity,0);
+ v.setLevels(null);v.apply(root);assert.equal(lamp.intensity,5);assert.equal(mesh.visible,true);
+});
 await test('late_effect_poses_and_imports_stay_hidden_until_shown',()=>{
  const root=new T.Group(),v=createPieceVisibility();v.set([],['effect']);v.apply(root);
  const effect=new T.Group();effect.userData={kind:'effect',pieceId:'late'};root.add(effect);

@@ -9,8 +9,8 @@ export const visibilityKind = kind => KIND_ALIASES[kind] || kind;
 
 // No materials or shader hooks. Backups belong to the current buffers, never
 // the plan: restore before a deform, then take fresh backups of the result.
-export function createPieceVisibility() {
-  let ids = new Set(), kinds = new Set();
+export function createPieceVisibility({levelRoot = null} = {}) {
+  let ids = new Set(), kinds = new Set(), levels = null;
   let currentRoot = null;
   let seen = new WeakMap();
   const ownerFields = ['pieceId', 'id', 'fixtureId', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
@@ -18,7 +18,27 @@ export function createPieceVisibility() {
   const ownedRanges = new Map(), hiddenPadHooks = new Set();
   let pendingHiddenPads = null;
   const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.fixtureId) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
-    || kinds.has(visibilityKind(data.visibilityKind ?? data.kind));
+    || kinds.has(visibilityKind(data.visibilityKind ?? data.kind))
+    || data.kind !== 'roof' && (ids.has(data.levelId) || ids.has(data.levelKey?.split(':').at(-1))
+      || levels !== null && data.levelKey && !levels.has(data.levelKey));
+  // Level groups already hide their contents. Only room-owned ceiling ranges
+  // outside them (in roof batches) need buffer masks for a level-only change.
+  const maskRoot = root => !ids.size && !kinds.size && levelRoot ? levelRoot() : root;
+  function walk(object) {
+    const data = object.userData;
+    if (object.isGroup && data.levelKey && hidden(data)) {
+      object.traverse(child => {
+        if (child.isMesh || child.isSprite || child.isLight || child.isLine) suppress(child);
+      });
+      return;
+    }
+    const ranges = data.snapRanges ?? object.geometry?.userData.snapRanges;
+    // Shells and unowned helpers cannot change under a level-only mask. Avoid
+    // recording their geometry/owner snapshots, but still inspect children.
+    if (ids.size || kinds.size || data.levelKey || data.instances || data.instancePiece
+        || ranges?.some(range => range.levelKey)) visit(object);
+    for (const child of object.children) walk(child);
+  }
   function restore({ keepHiddenPads = false } = {}) {
     for (const [attribute, ranges] of positions) {
       for (const { start, values } of ranges) attribute.array.set(values, start);
@@ -60,7 +80,7 @@ export function createPieceVisibility() {
   }
   function enforce(root) {
     // Optional imports and editor marker layers can arrive after rebuild.
-    if (root && (ids.size || kinds.size)) { currentRoot = root; root.traverse(visit); }
+    if (root && (ids.size || kinds.size || levels !== null)) { currentRoot = maskRoot(root); if (currentRoot) walk(currentRoot); }
     // Effect poses and editor marker draws own visible on every frame.
     for (const object of objects.keys()) {
       if (object.isLight) object.intensity = 0;
@@ -71,9 +91,9 @@ export function createPieceVisibility() {
     restore({ keepHiddenPads: true });
     pendingHiddenPads = new Map();
     try {
-      if (root && (ids.size || kinds.size)) {
-        currentRoot = root;
-        root.traverse(visit);
+      if (root && (ids.size || kinds.size || levels !== null)) {
+        currentRoot = maskRoot(root);
+        if (currentRoot) walk(currentRoot);
       }
       for (const object of [...hiddenPadHooks]) {
         if (pendingHiddenPads.has(object)) continue;
@@ -97,11 +117,12 @@ export function createPieceVisibility() {
       // Editor selection helpers and device markers reuse objects for a new
       // owner. Their draw has already set the new visibility for this frame.
       if (previous) objects.delete(object);
-      const expanded = data.visibilityGeometry?.(hidden);
+      const pieceMasks = ids.size || kinds.size;
+      const expanded = pieceMasks && data.visibilityGeometry?.(hidden);
       if (expanded) { geometries.set(object, object.geometry); object.geometry = expanded; }
       seen.set(object, {geometry:object.geometry, ...Object.fromEntries(ownerFields.map(field => [field, data[field]]))});
       const ranges = data.snapRanges ?? object.geometry?.userData.snapRanges;
-      if (typeof data.setHiddenPads === 'function') {
+      if (pieceMasks && typeof data.setHiddenPads === 'function') {
         const padIds = (data.padIds || []).filter(id => hidden({ kind: 'pad', pieceId: id }));
         if (pendingHiddenPads) {
           if (padIds.length) pendingHiddenPads.set(object, padIds);
@@ -110,11 +131,12 @@ export function createPieceVisibility() {
           hiddenPadHooks.add(object);
         }
       }
-      if ((data.levelId && ids.has(data.levelId)) || (data.levelKey && ids.has(data.levelKey.split(':').at(-1)))) {
+      if (data.kind !== 'roof' && ((data.levelId && ids.has(data.levelId)) || (data.levelKey && ids.has(data.levelKey.split(':').at(-1))))) {
         object.traverse(child => { if (child.isMesh || child.isSprite || child.isLight || child.isLine) suppress(child); });
         return;
       }
       if (object.isInstancedMesh && (data.instances || data.instancePiece)) {
+        if (data.yardGrass && !pieceMasks) return;
         const rows = [];
         // Grass count grows as the camera approaches. Hide its entire buffer
         // once so newly submitted clumps retain the editor's pad visibility.
@@ -153,6 +175,7 @@ export function createPieceVisibility() {
       }
   }
   return { set(nextIds, nextKinds) { ids = new Set(nextIds); kinds = new Set([...nextKinds].map(visibilityKind)); },
+    setLevels(keys) { levels = keys === null ? null : new Set(keys); },
     setLightIntensity(object, intensity) {
       if (objects.has(object)) { objects.set(object, intensity); object.intensity = 0; }
       else object.intensity = intensity;

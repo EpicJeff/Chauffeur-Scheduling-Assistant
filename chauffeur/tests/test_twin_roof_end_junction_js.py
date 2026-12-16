@@ -250,7 +250,8 @@ for(const angle of [0,.31]){
  assert.ok(ss.every(s=>R.gableRakeClipFaces(s,ss).length===0),'junction-free fixture does not enter the rake path');
  const out=await build(b),c=P.cost(out,0);
  assert.equal(c.draws,17,'junction-free baseline draws');
- assert.equal(c.triangles,29187,'junction-free baseline triangles');
+ // The parent opening has no inward roof thickness bands (26 triangles).
+ assert.equal(c.triangles,29199,'junction-free fixture includes its now-open attic dormer');
 }
 // Pins come from e75bd3e0, before rake clipping. Ordinary valleys and roofs
 // above this storey must keep all position/normal/UV buffers byte for byte.
@@ -520,6 +521,21 @@ for(const kind of ['gable','hip'])for(const angle of [0,.31]){
 finish();
 """
 
+FASCIA_DRIVER = PRELUDE + r"""
+const G=await import(file('static/twin/twin_generator.js'));
+const P=await import(file('tests/twin_through_roof_probe.mjs'));
+const b=P.endJunctionFixtures()[0];
+Object.assign(b.roof.sections[0],{overhang:.5,pitch:4});
+Object.assign(b.roof.sections[1],{overhang:1,plate:8.2,pitch:2.5});
+const solo=structuredClone(b);solo.roof.sections.pop();
+const build=async b=>{const o=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await o.ready;return o;};
+const eaveArea=o=>P.areaInBox(P.triangles(o,b).filter(r=>r.pieceId==='main'&&r.material==='trim'&&r.tri.every(p=>Math.abs(p[1]+.51)<.002||Math.abs(p[1]-20.51)<.002)),[0,-1,-100],[31,21,100]);
+const before=eaveArea(await build(solo)),after=eaveArea(await build(b));
+assert.ok(before>20,'main eave fascia measured');
+assert.ok(Math.abs(before-after)<3e-5,`discarded shed must not notch main fascia: ${before} vs ${after}`);
+console.log('PASS discarded shed fascia area');
+"""
+
 if __name__ == '__main__':
     import sys
     import subprocess
@@ -532,7 +548,7 @@ if __name__ == '__main__':
         print(output)
         raise SystemExit(code)
     codes = []
-    for driver in (DRIVER, FIX4_DRIVER, FIX5_DRIVER, FIX6_DRIVER):
+    for driver in (DRIVER, FIX4_DRIVER, FIX5_DRIVER, FIX6_DRIVER, FASCIA_DRIVER):
         code, output = run_node(driver, {'root': ROOT.as_posix()}, timeout=180)
         print(output)
         codes.append(code)
