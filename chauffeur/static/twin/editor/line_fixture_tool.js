@@ -1,7 +1,7 @@
 import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { groundAt, poolDatum, buildingGround } from '../twin_ground.js';
-import { wallTopAt } from '../twin_retaining_wall.js';
+import { wallTopAt, wallTopSegments } from '../twin_retaining_wall.js';
 import { pathOutline } from '../path_shapes.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { fixturePoint, fixtureRotation, facingNormal } from '../live/fixture_glow.js';
@@ -44,6 +44,14 @@ export function snapEdges(plan) {
       for (let i = 0; i < ps.length - (closed ? 0 : 1); i++) {
         const a = ps[i], b = ps[(i + 1) % ps.length], edge = p.edges?.[i];
         if (kind === 'retaining_wall' && (edge?.edge !== 'sharp' || !edge.wall)) continue;
+        const segments = kind === 'retaining_wall' && wallTopSegments(plan, p, i);
+        if (segments) {
+          const cap = edge.wall.cap ? (edge.wall.cap.thickness_in ?? 2) / 12 : 0;
+          const profile = segments.map(pair => pair.map(q => [q[0], q[1], q[2] + cap]));
+          const parent = { host: { kind, id: p.id }, a: profile[0][0], b: profile.at(-1)[1], profile };
+          for (const [a, b] of profile) add(kind, p.id, a, b, { parent });
+          continue;
+        }
         const steppedTop = kind === 'retaining_wall' && edge.wall.top === 'stepped' ? wallTopAt(plan, p, i) : null;
         const z = (q, t) => kind === 'retaining_wall' ? (steppedTop ?? wallTopAt(plan, p, i, t)) + (edge.wall.cap ? (edge.wall.cap.thickness_in ?? 2) / 12 : 0)
           : (p.elevation ?? groundAt(plan, ...q)) + (kind === 'fence' ? p.height ?? 6 : 0);
@@ -90,6 +98,27 @@ export function snapEdges(plan) {
   return edges;
 }
 
+// A marked wall is picked by its rendered spans, but remains one drawable
+// boundary. Preserve full-edge click/drag and include the bends in its path.
+function edgePath(edge, t0 = 0, t1 = 1) {
+  if (!edge.profile) return [lerp(edge.a, edge.b, t0), lerp(edge.a, edge.b, t1)];
+  const axis = Math.abs(edge.b[0]-edge.a[0]) >= Math.abs(edge.b[1]-edge.a[1]) ? 0 : 1;
+  const parameter = q => (q[axis]-edge.a[axis])/(edge.b[axis]-edge.a[axis]);
+  const path = [], low = Math.min(t0,t1), high = Math.max(t0,t1);
+  const append = point => {
+    while (path.length && Math.hypot(...point.map((v,i) => v-path.at(-1)[i])) <= 1e-8) path.pop();
+    path.push(point);
+  };
+  // Clip each one-sided rendered span, retaining both heights at a step.
+  for (const [p,q] of t1 < t0 ? [...edge.profile].reverse() : edge.profile) {
+    const start = parameter(p), end = parameter(q);
+    const lo = Math.max(low,start), hi = Math.min(high,end);
+    if (hi <= lo) continue;
+    for (const t of t1 < t0 ? [hi,lo] : [lo,hi]) append(lerp(p,q,(t-start)/(end-start)));
+  }
+  return path;
+}
+
 export function areaOutline(f) {
   const rotation = fixtureRotation({ ...f, normal: facingNormal(f.facing) });
   return [[-1,-1],[1,-1],[1,1],[-1,1],[-1,-1]].map(([x, y]) => {
@@ -132,8 +161,8 @@ export function createLineFixtureTool({ view, getPlan, surface, commit, canEdit,
       const edge = gesture?.edge || hover || selected;
       if (edge) {
         const lift = p => [p[0], p[1], p[2] + (edge.lift || 0)];
-        line([lift(edge.a), lift(edge.b)], '#ffffff');
-        if (gesture?.edge) line([lift(lerp(edge.a, edge.b, gesture.t0)), lift(lerp(edge.a, edge.b, gesture.t1))]);
+        line(edgePath(edge).map(lift), '#ffffff');
+        if (gesture?.edge) line(edgePath(edge, gesture.t0, gesture.t1).map(lift));
       }
     }
   }
@@ -191,12 +220,25 @@ export function createLineFixtureTool({ view, getPlan, surface, commit, canEdit,
       const x = (screen.x + 1) * rect.width / 2 + rect.left, y = (1 - screen.y) * rect.height / 2 + rect.top;
       const hit = view.pick(x, y), ownHost = hit?.kind === (edge.host.kind === 'step' ? 'stair' : edge.host.kind) && (hit.id || hit.pieceId) === edge.host.id && (!edge.building || (hit.building || hit.buildingId) === edge.building);
       if (!ownHost && hit?.point && ray.ray.origin.distanceTo(new THREE.Vector3(...hit.point)) < ray.ray.origin.distanceTo(onEdge) - .15) continue;
-      return edge;
+      return edge.parent || edge;
     }
     return null;
   }
   function parameter(event, edge) {
     screenRay(ray, view, event);
+    if (edge.profile) {
+      let best = Infinity, at = 0;
+      const axis = Math.abs(edge.b[0]-edge.a[0]) >= Math.abs(edge.b[1]-edge.a[1]) ? 0 : 1;
+      for (const [p,q] of edge.profile) {
+        const point = new THREE.Vector3(), distance = ray.ray.distanceSqToSegment(fixturePoint(p), fixturePoint(q), new THREE.Vector3(), point);
+        if (distance < best) {
+          best = distance;
+          const value = axis === 0 ? point.x/.3048 : -point.z/.3048;
+          at = (value-edge.a[axis])/(edge.b[axis]-edge.a[axis]);
+        }
+      }
+      return Math.max(0, Math.min(1, at));
+    }
     const a = fixturePoint(edge.a), b = fixturePoint(edge.b); a.y += (edge.lift || 0) * .3048; b.y += (edge.lift || 0) * .3048;
     const p = new THREE.Vector3(); ray.ray.distanceSqToSegment(a, b, new THREE.Vector3(), p);
     return Math.max(0, Math.min(1, p.sub(a).dot(b.clone().sub(a)) / a.distanceToSquared(b)));
@@ -282,7 +324,7 @@ export function createLineFixtureTool({ view, getPlan, surface, commit, canEdit,
       const t0 = dragged ? g.t0 : 0, t1 = dragged ? g.t1 : 1;
       if (Math.abs(t1 - t0) <= 1e-8) { graphics(); return; }
       const edge = g.edge, snap = { host: edge.host, edge: {from: edge.a.slice(0,2), to: edge.b.slice(0,2)}, t0, t1 };
-      if (await save({ shape:'line', ref:'absolute', path:[lerp(edge.a,edge.b,t0),lerp(edge.a,edge.b,t1)], snap, facing, width_in:active.fixture?.width_in ?? .5 }) !== false && active === current) onDone();
+      if (await save({ shape:'line', ref:'absolute', path:edgePath(edge,t0,t1), snap, facing, width_in:active.fixture?.width_in ?? .5 }) !== false && active === current) onDone();
     }
     graphics();
   }

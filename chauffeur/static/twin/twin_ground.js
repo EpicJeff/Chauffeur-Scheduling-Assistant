@@ -38,7 +38,7 @@ export function segmentIntersection(a, b, c, d) {
 }
 export function groundAt(plan, x, y) {
   const pads = plan?.site?.terraces || NO_PADS;
-  let height = plan?.site?.grade_marks?.length ? applyGradeMarks(plan.site.grade_marks, x, y, 0) : 0;
+  let height = 0;
   for (const pad of pads) {
     // A point further than the blend from the pad's bounding box is neither
     // on the pad nor in its slope: skip the per-edge work, which is most of
@@ -105,6 +105,7 @@ export function groundAt(plan, x, y) {
     }
     height += weight * (target - height);
   }
+  if (plan?.site?.grade_marks?.length) height = applyGradeMarks(plan.site.grade_marks, x, y, height);
   return height;
 }
 // Include both sides of layer boundaries: a narrow, sharp depression between

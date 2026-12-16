@@ -384,6 +384,26 @@ lawnTest('array_rectangle_MVC_bands_and_order_equal_ground_at_every_texel',()=>{
   polygon:[[12,4],[20,4],[20,7],[15,7],[15,15],[12,15]]});check(L.rasterLawn(p));
  p.site.terraces=[{...base,polygon:square(-1000,8.125-1e-8,2000,2e-8)}];check(L.rasterLawn(p));
 });
+lawnTest('marks_override_pads_in_direct_boxes_and_bin_fallback',()=>{
+ for(const fallback of [false,true]) {
+  const p=empty(60,50);
+  p.site.terraces=[{id:'flat',polygon:square(5,5,40),height:1,blend:8},
+   {id:'slope',polygon:square(30,15,15),height:2,rise_ft:[0,1,2,1],blends:[4,6,8,10]}];
+  // A sharp flat pad has no array sampler, forcing the per-bin groundAt path.
+  if(fallback)p.site.terraces[0].edges=[{edge:'sharp'},{},{},{}];
+  p.site.grade_marks=[{id:'point',kind:'point',points:[[15.125,15.125]],heights:[4],blends:[10]},
+   {id:'line',kind:'line',points:[[25,35],[50,35]],heights:[3,4],blends:[6,8]}];
+  const check=r=>{for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++) {
+   const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
+   near(L.sampleLawn(r,x,y)[1],groundAt(p,x,y),.004);
+  }};
+  let r=L.rasterLawn(p);check(r);near(L.sampleLawn(r,15.125,15.125)[1],4,.004);
+  p.site.grade_marks[0]={...p.site.grade_marks[0],heights:[2]};
+  r=L.rasterLawn(p,{previous:r});check(r);assert.deepEqual(r.data,L.rasterLawn(p).data);
+  p.site.terraces.reverse();r=L.rasterLawn(p,{previous:r});check(r);
+  assert.deepEqual(r.data,L.rasterLawn(p).data,'reordered pads retain marks last');
+ }
+});
 lawnTest('array_G_double_storage_is_clipped_to_pad_reach_and_dirty_region',()=>{
  const p=empty(110,100);p.site.terraces=[{id:'a',polygon:square(40,30,8),height:1,
   rise_ft:[0,1,2,0],blends:[2,2,2,2]},

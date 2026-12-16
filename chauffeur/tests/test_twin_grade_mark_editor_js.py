@@ -151,10 +151,10 @@ plan.site.grade_marks[0]={...plan.site.grade_marks[0],heights:[4]};globalThis.gr
 const realHidden=view.isPieceHidden;view.isPieceHidden=piece=>piece.kind==='pad';
 plan.site.terraces=[{id:'cache-pad',polygon:[[10,10],[30,10],[30,30],[10,30]],height:5,blend:0}];
 globalThis.groundCalls=0;graphics();assert.equal(globalThis.groundCalls,4,'pad array replacement invalidates ground');
-const cachedHandle=terrain.handles().find(h=>h.id==='p'),expectedPadHeight=event([15,15],5.08);
-assert.deepEqual(cachedHandle.screen,[expectedPadHeight.clientX,expectedPadHeight.clientY],'cached sample follows pad surface');
+const cachedHandle=terrain.handles().find(h=>h.id==='p'),expectedMarkHeight=event([15,15],34/9+.08);
+assert.deepEqual(cachedHandle.screen,[expectedMarkHeight.clientX,expectedMarkHeight.clientY],'cached sample follows ordered marks over pad surface');
 plan.site.terraces[0]={...plan.site.terraces[0],height:7};globalThis.groundCalls=0;graphics();assert.equal(globalThis.groundCalls,4,'pad record replacement invalidates ground');
-assert.notDeepEqual(terrain.handles().find(h=>h.id==='p').screen,cachedHandle.screen,'pad edit changes projected ground height');
+assert.deepEqual(terrain.handles().find(h=>h.id==='p').screen,cachedHandle.screen,'mark centre keeps its projected height when the pad changes');
 globalThis.groundCalls=0;graphics();assert.equal(globalThis.groundCalls,0,'unchanged pad ground stays cached');
 view.isPieceHidden=realHidden;plan.site.terraces=originalPads;
 plan.site.grade_marks[0]={...plan.site.grade_marks[0],heights:[2]};terrain.show();

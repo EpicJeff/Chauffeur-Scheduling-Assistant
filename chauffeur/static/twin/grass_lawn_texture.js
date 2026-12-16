@@ -374,7 +374,7 @@ function rasterInputs(plan, cover, hiddenPads, reachSpread) {
     return { key, bounds: c, cover: c };
   });
   const pads = (plan.site.terraces || []).map(p => ({ key: JSON.stringify(p), bounds: prepared(p.polygon, Math.max(1e-6, padMaxBlend(p))) }));
-  if (plan.site.grade_marks?.length) pads.unshift(...plan.site.grade_marks.map(m => ({ key: JSON.stringify(['mark', m]), bounds: gradeMarkBounds(m) })));
+  if (plan.site.grade_marks?.length) pads.push(...plan.site.grade_marks.map(m => ({ key: JSON.stringify(['mark', m]), bounds: gradeMarkBounds(m) })));
   const ground = JSON.stringify(pads.map(p => p.key));
   return { covers, pads, lot: JSON.stringify(plan.site.lot), ground, bGround: ground,
     coverKey: cover?.key ?? cover, rKey: JSON.stringify(covers.map(p => p.key)) };
@@ -498,7 +498,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
             return blend > 0 && d < blend ? h + smooth(1 - d / blend) * (p.pad.height - h) : h;
           };
         }
-        pads.unshift(...marks.map(mark => {
+        pads.push(...marks.map(mark => {
           const layer = [mark];
           return { ...gradeMarkBounds(mark), mark, arrayGround: (x, y, h = 0) => applyGradeMarks(layer, x, y, h) };
         }));

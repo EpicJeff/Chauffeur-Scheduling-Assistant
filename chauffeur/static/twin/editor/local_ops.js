@@ -30,25 +30,6 @@ const lotPoint = (b, p) => {
   const a = (b.rotation || 0) * Math.PI / 180, pos = b.position || [0, 0];
   return [pos[0] + p[0] * Math.cos(a) - p[1] * Math.sin(a), pos[1] + p[0] * Math.sin(a) + p[1] * Math.cos(a)];
 };
-function markAboveBox(mark, box, base) {
-  if (!boxesOverlap(gradeMarkBounds(mark), box)) return false;
-  if (mark.kind === 'point') return mark.heights[0] > base;
-  for (let i = 1; i < mark.points.length; i++) {
-    const a = mark.points[i - 1], b = mark.points[i], reach = Math.max(mark.blends[i - 1], mark.blends[i]);
-    let lo = 0, hi = 1;
-    for (const [axis, min, max] of [[0, box.x0 - reach, box.x1 + reach], [1, box.y0 - reach, box.y1 + reach]]) {
-      const delta = b[axis] - a[axis];
-      if (!delta) { if (a[axis] < min || a[axis] > max) hi = -1; }
-      else {
-        const first = (min - a[axis]) / delta, last = (max - a[axis]) / delta;
-        lo = Math.max(lo, Math.min(first, last)); hi = Math.min(hi, Math.max(first, last));
-      }
-    }
-    const h = mark.heights[i - 1], dh = mark.heights[i] - h;
-    if (lo <= hi && Math.max(h + lo * dh, h + hi * dh) > base) return true;
-  }
-  return false;
-}
 function markNeedsServer(plan, changed) {
   const reaches = changed.filter(Boolean).map(mark => ({ box: gradeMarkBounds(mark), mark }));
   const touches = (points, closed = false) => reaches.some(({ box }) => {
@@ -61,7 +42,7 @@ function markNeedsServer(plan, changed) {
   });
   for (const b of plan.buildings || []) if (b.foundation?.mode !== 'auto') {
     const box = pointBox(buildingFootprint(b).map(p => lotPoint(b, p)));
-    if (reaches.some(r => box && markAboveBox(r.mark, box, b.base || 0)))
+    if (reaches.some(r => boxesOverlap(r.box, box)))
       throw new LocalMissing('The server must check the ground against fixed buildings.');
   }
   const fixtures = [...Object.values(plan.light_fixtures || {}).flat(), ...(plan.effect_fixtures || [])];
