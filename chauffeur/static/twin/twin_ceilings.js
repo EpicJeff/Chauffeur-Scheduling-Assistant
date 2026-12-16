@@ -40,6 +40,7 @@ export function stairOpening(stair, inset = 0, cut = null) {
     const pieces = []; let needed = !cut || stair.opening !== 'headroom';
     for (const {f,l} of ordered) {
       if (f) {
+        if (!needed && cut && f.top + HEADROOM_FT + FLOOR_SLAB_FT <= cut.elevation) continue;
         const piece = stairOpening({ ...stair, path: null, from: f.from, to: f.to, risers: f.risers, rise_to: f.top },
           0, !needed && cut ? { ...cut, start: f.base } : null);
         if (piece.length) { needed = true; pieces.push(piece); }

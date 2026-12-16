@@ -138,6 +138,8 @@ def _stair_path(stair, start, check_pitch=True):
             pieces.append(raw[leg['leg']]['polygon'])
     if any(_path_overlap(a,b) > 1e-6 for i,a in enumerate(pieces) for b in pieces[i+2:]):
         return None, PATH_CROSS
+    if not _stair_outline(stair, pieces):
+        return None, 'The stair cannot loop back onto itself.'
     i = 0
     while i < len(raw):
         if i+1 < len(raw) and (legs[i+1]['length'] <= 1e-6 or half_landing):
@@ -253,6 +255,8 @@ def stair_opening(stair, inset=0, cut=None):
         pieces, needed = [], not cut or stair.get('opening') != 'headroom'
         for _,f,l in sorted(ordered, key=lambda p:p[0]):
             if f:
+                if not needed and cut and f['top']+HEADROOM_FT+FLOOR_SLAB_FT <= cut['elevation']:
+                    continue
                 piece = stair_opening({**stair, 'path':None, 'from':f['from'], 'to':f['to'],
                                        'risers':f['risers'], 'rise_to':f['top']},
                                       cut={**cut, 'start':f['base']} if not needed and cut else None)

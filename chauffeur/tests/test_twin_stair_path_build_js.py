@@ -37,6 +37,11 @@ for(const path of [[[4,6],[12,6],[12,14]],[[4,6],[12,6],[12,9],[4,9]]]){
   assert.ok(G.contains(hole,[0,1].map(k=>t.reduce((n,v)=>n+v[k],0)/3)));
   assert.ok(!slabTriangles(roofed,b.id).some(slab=>coplanarOverlap(t,slab)>1e-6));
  }
+ // An un-normalized sloped path must still receive the flat ceiling finish.
+ s.ceiling='sloped';
+ const fallback=await build(p),fallbackCeiling=tris(positionsFor(fallback,s.id,b.id)).filter(t=>area(t.flat())>1e-8&&t.every(v=>v[2]>9.01));
+ assert.ok(fallbackCeiling.length,'sloped path falls back to flat ceiling');
+ near(fallbackCeiling.reduce((n,t)=>n+area(t.flat()),0),ceiling.reduce((n,t)=>n+area(t.flat()),0),1e-3);
  console.log('PASS actual path slab, all cut edges and flat roofed stairwell ceiling');
 }
 '''

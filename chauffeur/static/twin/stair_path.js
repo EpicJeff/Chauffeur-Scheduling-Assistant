@@ -102,6 +102,7 @@ function resolve(stair,start,checkPitch=true) {
     if (leg.leg<raw.length) pieces.push(raw[leg.leg].polygon);
   }
   if (pieces.some((a,i)=>pieces.slice(i+2).some(b=>stairPolygonOverlap(a,b)>1e-6))) return [null,CROSS];
+  if (!stairOutline(stair,pieces).length) return [null,'The stair cannot loop back onto itself.'];
   for (let i=0;i<raw.length;i++) {
     if (i+1<raw.length && (legs[i+1].length<=1e-6 || halfLanding)) {
       const dir=legs[i+1].dir,a=path[i+1].map((v,k)=>v-dir[k]*half),b=path[i+2].map((v,k)=>v+dir[k]*half);

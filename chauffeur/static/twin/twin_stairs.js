@@ -115,6 +115,17 @@ function pathStairGeometry(s, elevation, box, building) {
 const planDistance = (a,b) => Math.hypot(b[0]-a[0],b[1]-a[1]);
 const samePoint = (a,b) => planDistance(a,b)<1e-7;
 
+function pointInOrOnPolygon(p,poly) {
+  let inside=false;
+  for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+    const a=poly[j],b=poly[i],dx=b[0]-a[0],dy=b[1]-a[1],length2=dx*dx+dy*dy;
+    const t=length2?Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/length2)):0;
+    if(Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)<=1e-9)return true;
+    if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<a[0]+(p[1]-a[1])*dx/dy)inside=!inside;
+  }
+  return inside;
+}
+
 // Boundary route left after removing the two flight mouths. For an L the
 // inner endpoints coincide; for a half landing its outer route has three edges.
 function landingRoute(landing,incoming,outgoing,side,width) {
@@ -211,12 +222,17 @@ function pathRailingStretches(building,s,startOverride=null) {
 
 function addLegacyLandingRails(parts,s,landings,box) {
   const sides={none:[],left:[1],right:[-1],both:[1,-1]}[s.rail||'none']||[];
-  for(const l of landings)for(const side of sides)for(const [a,b] of landingRoute(l,l.incoming,l.outgoing,side,s.width)){
+  for(const l of landings)for(const side of sides){
+   const route=landingRoute(l,l.incoming,l.outgoing,side,s.width);
+   for(const [i,[a,b]] of route.entries()){
     const size=planDistance(a,b),dx=(b[0]-a[0])/size,dy=(b[1]-a[1])/size;
     const p=q=>new THREE.Vector3(q[0]+dy*side*.08,l.top+3,-q[1]+dx*side*.08),x=p(a),y=p(b);
+    // Let the following edge own the corner square; meet its inside face.
+    if(i+1<route.length)y.add(new THREE.Vector3(-dx*.16,0,dy*.16));
     const direction=y.clone().sub(x),g=box(.16,direction.length(),.16);
     g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),direction.normalize()));
     g.translate(...x.add(y).multiplyScalar(.5).toArray());parts.push({part:'handrail',kind:'stair_rail',role:'porch_ceiling',geometry:g});
+  }
   }
 }
 
@@ -233,14 +249,14 @@ function addPathRailings(s,building,elevation,{frame,cube,round,raked}) {
   if(look!=='knee_wall')for(const [k,end] of ends){
     const open=end.segments.filter(e=>e.kind==='open');if(!open.length)continue;
     const top=Math.max(...end.segments.map(e=>e.z(end.p))),bottom=Math.min(...open.map(e=>{
-      const f=e.flight;return f&&samePoint(end.p,e.a)&&e.u0===0&&samePoint(f.from,s.from)?f.base:e.floor(end.p);
+      const f=e.flight;return f&&samePoint(end.p,e.a)&&e.u0===0?f.base:e.floor(end.p);
     }));
     const half=end.segments.some(e=>e.kind==='wall'),e=open[0],point=frame(e);
     const u=samePoint(end.p,e.a)?0:planDistance(e.a,e.b);
     if(look==='posts')cube('stair_baluster',u,0,bottom-elevation,top-railHeight-elevation,.12,.12,true);
     else {
       const stemWidth=half?Math.max(1.75/12,railWidth):3.5/12,capWidth=half?Math.max(2.5/12,stemWidth):5/12;
-      cube('stair_newel',u,0,bottom-elevation,top+1/3-1.5/12-elevation,3.5/12,stemWidth);
+      cube('stair_newel',u,0,bottom-elevation,top+1/3-1.5/12-elevation,3.5/12,stemWidth,true);
       cube('stair_newel',u,0,top+1/3-1.5/12-elevation,top+1/3-elevation,5/12,capWidth);
     }
     newels.set(k,{...end,half});
@@ -252,19 +268,28 @@ function addPathRailings(s,building,elevation,{frame,cube,round,raked}) {
     if(e.kind==='wall'){
       const across=e.side*(e.inset-3.5/12),radius=.75/12;
       const pitch=(e.z1-e.z0)/size,centre=u=>z(u)-radius*Math.hypot(1,pitch);
-      const cuts=[0,size];
+      const wallJoins=p=>ends.get(key(p)).segments.filter(other=>other!==e&&other.kind==='wall');
+      const corner=p=>wallJoins(p).some(other=>{
+        const od=other.b.map((v,i)=>(v-other.a[i])/planDistance(other.a,other.b));
+        return Math.abs(d[0]*od[1]-d[1]*od[0])>1e-8;
+      });
+      const lo=corner(e.a)?3.5/12:0,hi=size-(corner(e.b)?3.5/12:0);
+      if(hi<=lo)continue;
+      const cuts=[lo,hi];
       if(e.flight){
         const f=e.flight,fd=f.to.map((v,i)=>(v-f.from[i])/f.length);
         const u=f.length-f.length/f.risers-((e.a[0]-f.from[0])*fd[0]+(e.a[1]-f.from[1])*fd[1]);
-        if(u>1e-8&&u<size-1e-8)cuts.push(u);
+        if(u>lo+1e-8&&u<hi-1e-8)cuts.push(u);
       }
       cuts.sort((a,b)=>a-b);
       for(let i=1;i<cuts.length;i++)round('stair_rail',point(cuts[i-1],across,centre(cuts[i-1])),point(cuts[i],across,centre(cuts[i])),radius,8);
       for(const [p,u] of [[e.a,0],[e.b,size]])if(!ends.get(key(p)).segments.some(other=>other!==e&&other.kind==='wall'))
         round('stair_rail',point(u,across,centre(u)),point(u,e.side*e.inset,centre(u)),radius,8);
-      const gaps=Math.max(1,Math.ceil(size/4));
+      const gaps=Math.max(1,Math.ceil((hi-lo)/4));
       for(let i=0;i<=gaps;i++){
-        const u=size*i/gaps,top=centre(u)-radius;
+        // The preceding collinear wall segment already owns this bracket.
+        if(i===0&&lo===0&&wallJoins(e.a).length)continue;
+        const u=lo+(hi-lo)*i/gaps,top=centre(u)-radius;
         cube('stair_rail',u,e.side*(e.inset-1.5/12),top-2.5/12,top,.75/12,3/12);
       }
       continue;
@@ -308,6 +333,7 @@ function addPathRailings(s,building,elevation,{frame,cube,round,raked}) {
         spindle(f.length/f.risers*(i+fraction)-offset);
     }
   }
+  return new Set([...ends].filter(([,end])=>end.segments.some(e=>e.kind==='open'&&e.flight)).map(([k])=>k));
 }
 
 // Shared by flight and upstairs guard samples, including opening height tests.
@@ -394,7 +420,8 @@ export function guardStretches(building, stair) {
       if (!(head(a) && head(b))) return [[`edge:${i}`,a,b]];
       const size=planDistance(a,b),axis=b.map((v,k)=>(v-a[k])/size);
       const centre=(stair.to[0]-a[0])*axis[0]+(stair.to[1]-a[1])*axis[1];
-      const lo=Math.max(0,centre-stair.width/2),hi=Math.min(size,centre+stair.width/2),result=[];
+      if(centre+stair.width/2<=1e-8||centre-stair.width/2>=size-1e-8)return [[`edge:${i}`,a,b]];
+      const lo=Math.max(0,Math.min(size,centre-stair.width/2)),hi=Math.max(0,Math.min(size,centre+stair.width/2)),result=[];
       if(lo>1e-8)result.push([`edge:${i}:before`,a,a.map((v,k)=>v+axis[k]*lo)]);
       if(hi<size-1e-8)result.push([`edge:${i}:after`,a.map((v,k)=>v+axis[k]*hi),b]);
       return result;
@@ -509,14 +536,14 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); geometry.computeVertexNormals(); add(kind, geometry);
   };
-  if (s.path?.length >= 3) addPathRailings(s,building,point(0,0,0).y,{
+  const openEnds = s.path?.length >= 3 ? addPathRailings(s,building,point(0,0,0).y,{
     cube,round,raked,frame(e) {
       const size=planDistance(e.a,e.b),dx=(e.b[0]-e.a[0])/size,dy=(e.b[1]-e.a[1])/size,elevation=point(0,0,0).y;
       frameAngle=Math.atan2(dy,dx);
       framePoint=(u,side,z)=>new THREE.Vector3(e.a[0]+dx*u-dy*side,elevation+z,-e.a[1]-dy*u-dx*side);
       return framePoint;
     },
-  });
+  }) : new Set();
   for (const [name, stretches] of s.path?.length >= 3 ? [] : Object.entries(railingStretches(building, s))) {
     const side = name === 'left' ? 1 : -1;
     const balusterWidth = look === 'posts' ? .12 : look === 'metal_spindles' ? .5 / 12 : look === 'knee_wall' ? 4.5 / 12 : 1.75 / 12;
@@ -636,7 +663,7 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
         const capWidth = half ? Math.max(2.5 / 12, width) : 5 / 12;
         const t = newelTs[i];
         const top = floor + 3 + 4 / 12;
-        cube('stair_newel', t, offset, floor, top - 1.5 / 12, 3.5 / 12, width);
+        cube('stair_newel', t, offset, floor, top - 1.5 / 12, 3.5 / 12, width, s.path?.length >= 3);
         cube('stair_newel', t, offset, top - 1.5 / 12, top, 5 / 12, capWidth);
       }
       const gaps = Math.max(1, Math.ceil((t1 - t0) / (look === 'posts' ? 4 : look === 'metal_spindles' ? 4 / 12 : 5.5 / 12)));
@@ -663,6 +690,7 @@ function addRailing(parts, s, box, building, point, length, run, step, rise) {
       if(!end)continue;
       const a=end.p.map((v,i)=>v+[-end.edge.dy,end.edge.dx][i]*offset);
       const b=last.to.map((v,i)=>v+normal[i]*side*(s.width/2-pathRailInset(s)));
+      if(!openEnds.has(b.map(v=>Math.round(v*1e7)).join(',')))continue;
       const size=planDistance(a,b),trim=look==='posts'?railWidth/2:3.5/24;
       if(size<=2*trim)continue;
       const x=(b[0]-a[0])/size,y=(b[1]-a[1])/size,floor=upper.elevation-elevation;
@@ -726,9 +754,7 @@ export function headClearance(building, stair, surface = null) {
       if (!part.length) continue;
       if (last - first > 1e-9 && area(part) < 1e-10) continue;
       // A cut boundary is not overhead floor, including for a single nosing.
-      if (last - first <= 1e-9 && holes.some(hole => part.every(p => hole.every((a, i) => {
-        const b = hole[(i + 1) % hole.length]; return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) <= 1e-9;
-      })))) continue;
+      if (last - first <= 1e-9 && holes.some(hole => part.every(p => pointInOrOnPolygon(p,hole)))) continue;
       const gaps = part.map(p => overhead(p) - height(p)), hi = Math.max(...gaps), lo = Math.min(...gaps);
       if (hi >= -1e-8) lowest = Math.min(lowest, Math.max(0, lo));
     }
