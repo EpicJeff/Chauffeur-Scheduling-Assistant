@@ -6,6 +6,7 @@ KINDS = [
     {'kind': 'gutter', 'label': 'Gutters', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': None},
     {'kind': 'casing', 'label': 'Casing', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': 'opening'},
     {'kind': 'shutter', 'label': 'Shutters', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': 'opening'},
+    {'kind': 'shutter_hardware', 'label': 'Shutter hardware', 'scope': 'building', 'fallback': {'builtin': 'black_metal'}, 'item': 'opening'},
     {'kind': 'window_frame', 'label': 'Window frames', 'scope': 'building', 'fallback': {'role': 'window_frame'}, 'item': 'opening'},
     {'kind': 'pane', 'label': 'Panes', 'scope': 'building', 'fallback': {'builtin': 'glass'}, 'item': 'opening'},
     {'kind': 'door', 'label': 'Doors', 'scope': 'building', 'fallback': {'role': 'door'}, 'item': 'opening'},
@@ -34,7 +35,7 @@ KINDS = [
 ]
 PANEL_ROLES = ['siding', 'interior_wall', 'floor']
 ITEM_PARTS = {
-    'opening': ('casing', 'shutter', 'window_frame', 'pane', 'door', 'door_hardware', 'garage_door'),
+    'opening': ('casing', 'shutter', 'shutter_hardware', 'window_frame', 'pane', 'door', 'door_hardware', 'garage_door'),
     'porch': ('column', 'screen'),
     'roof': ('support', 'underside'),
     'stair': ('stair_tread', 'stair_riser', 'stair_rail', 'stair_baluster', 'stair_newel', 'stair_knee_wall'),

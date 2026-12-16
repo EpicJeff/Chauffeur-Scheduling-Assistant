@@ -177,7 +177,7 @@ export function materialLines(record, plan, kit) {
   };
   if (kind === 'opening') {
     const parts = piece.kind === 'door' ? ['door', 'door_hardware', 'casing', 'window_frame', ...(['full_lite', 'half_lite', 'fifteen_lite'].includes(piece.door_style || (piece.glass === 'half' ? 'half_lite' : 'six_panel')) ? ['pane'] : [])]
-      : piece.kind === 'garage' ? ['garage_door', ...(piece.style === 'full_view' || piece.lites === 'top' ? ['pane'] : []), 'window_frame', 'casing'] : piece.kind === 'passage' ? [] : ['window_frame', 'casing', 'pane'];
+      : piece.kind === 'garage' ? ['garage_door', ...(piece.style === 'full_view' || piece.lites === 'top' ? ['pane'] : []), 'window_frame', 'casing'] : piece.kind === 'passage' ? [] : ['window_frame', 'casing', 'pane', ...(piece.shutters ? ['shutter'] : []), ...(piece.shutters?.dogs ? ['shutter_hardware'] : [])];
     return parts.filter(part => ITEM_PARTS.opening.includes(part)).map(part => itemLine(part));
   }
   if (kind === 'stair' && piece.railing) {

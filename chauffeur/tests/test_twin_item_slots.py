@@ -10,8 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.pop('HA_BASE_URL', None)
-(ROOT / '.tmp-c').mkdir(exist_ok=True)
-os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(dir=ROOT / '.tmp-c', prefix='item-slots-')
+os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='item-slots-')
 from services import twin_model_bridge as bridge, twin_model_ops as ops, twin_model, twin_plan
 from services import twin_materials as materials
 from services.twin_surface_kinds import ITEM_PARTS
@@ -169,6 +168,28 @@ def test_delete_refusal_names_new_surfaces():
              patch.object(materials.twin_store, 'rounds', return_value=[{'id': 'historic'}]), \
              patch.object(materials, '_read', return_value=model):
             assert materials.uses(mid)['history'] is True
+
+
+def test_shutter_hardware_is_an_opening_slot():
+    assert 'shutter_hardware' in ITEM_PARTS['opening']
+    model = fixture()
+    pid = targets(model)[0][2]
+    assert edit(model, {'opening': pid, 'part': 'shutter_hardware'})['buildings'][0]['openings'][0]['materials'] == {'shutter_hardware': SLOT}
+
+
+def test_window_material_lines_follow_shutters_and_dogs():
+    from twin_editor_dom import PRELUDE, run_node
+    code, output = run_node(PRELUDE + r"""
+const {materialLines}=await import(file('static/twin/editor/library.js'));
+const b={id:'b',levels:[],walls:[]},plan={buildings:[b]};
+for(const shutters of [null,{style:'panel'},{style:'panel',dogs:true}]) {
+ const piece={id:'w',kind:'window',shutters};
+ const rows=materialLines({kind:'opening',piece,building:b},plan,{});
+ assert.deepEqual(rows.map(r=>r.label),['Frame','Casing','Pane',...(shutters?['Shutters']:[]),...(shutters?.dogs?['Shutter hardware']:[])]);
+ for(const row of rows)assert.equal(row.target.opening,'w');
+}
+""", {'root': ROOT.as_posix()})
+    assert code == 0, output
 
 
 def test_existing_targets_unchanged():
