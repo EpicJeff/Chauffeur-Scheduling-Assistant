@@ -250,7 +250,7 @@ def carry_split(building, before):
                         piece['at'] = at
                     else:
                         host.update(wall=pid, at=at)
-                    carried.add(id(host))
+                        carried.add(id(host))
                     break
     return carried
 

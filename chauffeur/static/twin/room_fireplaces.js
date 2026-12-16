@@ -1,5 +1,5 @@
 // Wall-hosted room fireplaces; mirrors services/twin_room_fireplaces.py.
-// Pure building-local feet, shared by the editor and future geometry.
+// Pure building-local feet, shared by the editor, geometry and fire fixtures.
 import { PORCH_FIREPLACE as P, porchFireplace } from './porch_fireplaces.js';
 
 export const CHOOSE_WALL = 'Choose a wall for the fireplace.';
@@ -142,6 +142,19 @@ export function roomFireplaceError(building,fp){
   if(lo<frame.start-EPS||hi>frame.end+EPS)return DOES_NOT_FIT;
   for(const [start,end,words] of obstacles(building,fp,frame))if(Math.min(end,hi)>Math.max(start,lo)+1e-9)return words;
   return null;
+}
+
+/** Adapt a validated host frame to the shared body/model/fire coordinate frame. */
+export function roomFireplaceBodyFrame(building, fp) {
+  const host = roomFireplaceFrame(building, fp);
+  if (!host) return null;
+  const parsed = roomFireplace(fp);
+  const depth = host.placement === 'flush' ? (host.wall.thickness || 0) + 2 : host.depth_ft;
+  return { ...host, axis: [-host.inward[1], host.inward[0]], out: host.inward.map(v => -v),
+    face: host.face.map((v, i) => v + host.inward[i] * host.depth_ft), length: parsed.width_ft,
+    firebox: { width_ft: Math.max(0, Math.min(parsed.firebox.width_in / 12, parsed.width_ft - 2 * P.fireboxMarginFt)),
+      height_ft: Math.max(0, Math.min(parsed.firebox.height_in / 12, parsed.surround_ft - P.fireboxMarginFt)),
+      depth_ft: Math.min(P.fireboxDepthFt, depth - P.backFt) } };
 }
 
 export function defaultRoomFireplaceAt(building,wall,side='left',width=P.width_ft.fallback,placement='breast'){

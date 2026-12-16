@@ -925,6 +925,10 @@ def _merge_joint(building, joint, before):
             at = sum((point[i] - line['a'][i]) * (line['b'][i] - line['a'][i])
                      for i in (0, 1)) / length
             if name == 'fireplaces':
+                old_line = before['walls'][host['wall']]
+                if sum((old_line['b'][i] - old_line['a'][i]) * (line['b'][i] - line['a'][i])
+                       for i in (0, 1)) < 0:
+                    piece['host']['side'] = 'right' if host['side'] == 'left' else 'left'
                 piece['host']['wall'] = keep['id']
                 piece['at'] = at
             else:

@@ -23,6 +23,48 @@ def command(kind, **fields):
 
 
 class RoomFireplaces(unittest.TestCase):
+    def test_split_carried_set_contains_only_real_hosts(self):
+        from services import twin_model_hosts as hosts
+        b = building()
+        b['fireplaces'] = [dict(fp('east'), id='fire:0')]
+        b['items'] = [dict(id='item', host=dict(wall='east', side='left', at=12, z=2))]
+        before = hosts.snapshot(b)
+        b['joints'].append(dict(id='split', level='ground', at=[20, 8]))
+        wall = next(w for w in b['walls'] if w['id'] == 'east')
+        wall['joints'] = ['j1', 'split']
+        b['walls'].append(dict(wall, id='east~1', joints=['split', 'j2']))
+        carried = hosts.carry_split(b, before)
+        self.assertEqual(carried, {id(b['items'][0]['host'])})
+        self.assertEqual(b['fireplaces'][0]['host']['wall'], 'east')
+
+    def test_opposite_direction_merge_preserves_room_face(self):
+        from services import twin_model_hosts as hosts
+        model = house(); b = model['buildings'][0]
+        b['joints'].append(dict(id='split', level='ground', at=[20, 8]))
+        wall = next(w for w in b['walls'] if w['id'] == 'east')
+        wall['joints'] = ['j1', 'split']
+        b['walls'].append(dict(wall, id='east~1', joints=['j2', 'split']))
+        model, _ = ops.apply(model, command('add', wall='east~1', side='right', at=4, width_ft=3))
+        from services.twin_room_fireplaces import room_fireplace_frame
+        old = room_fireplace_frame(bridge.flatten(model)['buildings'][0], model['buildings'][0]['fireplaces'][0])
+        after, _ = ops.apply(model, dict(op='delete', building='demo', id='split'))
+        fire = after['buildings'][0]['fireplaces'][0]
+        self.assertEqual(fire['host']['side'], 'left')
+        new = room_fireplace_frame(bridge.flatten(after)['buildings'][0], fire)
+        self.assertEqual(new['face'], old['face'])
+        self.assertEqual(new['room']['id'], old['room']['id'])
+
+    def test_legacy_delete_uses_ops_and_keeps_absent_list_absent(self):
+        from services import twin_edit
+        model, _ = ops.apply(house(), command('add', wall='east'))
+        with patch.object(ops, 'apply', wraps=ops.apply) as apply:
+            twin_edit.apply_model(model, dict(op='delete', building='demo', piece='fire:0'))
+        self.assertTrue(any(c.args[1].get('op') == 'delete_fireplace' for c in apply.call_args_list))
+        model = house(); model['buildings'][0].pop('fireplaces', None)
+        model['buildings'][0]['items'] = [dict(id='item:0', asset='box', rect=[2,2,4,4], level='ground', host=dict(floor='left', u=.5, v=.5))]
+        after, _ = twin_edit.apply_model(model, dict(op='delete', building='demo', piece='item:0'))
+        self.assertNotIn('fireplaces', after['buildings'][0])
+
     def test_delete_dispatch_and_legacy_delete(self):
         from services import twin_edit
         model, _ = ops.apply(house(), command('add', wall='east'))

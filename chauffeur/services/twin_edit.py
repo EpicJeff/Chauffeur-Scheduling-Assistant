@@ -755,6 +755,10 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
         if op in ('add_wall', 'add_opening') or op == 'set' and (kind != 'roof' or edit.get('field') == 'gambrel'):
             result, _ = ops.apply(model, translated, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace)
             return result, summary
+        if op == 'delete' and kind == 'room_fireplace':
+            result, _ = ops.apply(model, dict(op='delete_fireplace', building=bid, fireplace=pid),
+                                  _normalized=_normalized, _batch_inplace=_batch_inplace)
+            return result, summary
         if op == 'delete' and kind in ('wall', 'room', 'opening', 'roof', 'porch'):
             # The legacy delete explicitly removes its dependants. New model
             # deletes retain lost hosts as ghosts, preserving the new UI's path.
@@ -791,7 +795,7 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
             for anchor in building.get('anchors', []):
                 if anchor['id'] in removed:
                     ops.release_anchor_device(building, anchor, before)
-            for name in ('walls', 'rooms', 'roofs', 'dormers', 'openings', 'anchors', 'items', 'levels', 'stairs', 'fireplaces'):
+            for name in ('walls', 'rooms', 'roofs', 'dormers', 'openings', 'anchors', 'items', 'levels', 'stairs'):
                 building[name] = [p for p in building.get(name, []) if p['id'] not in removed]
         remaining_flags = new_flat['roof'].get('flags', [])
         building['flags'] = [f for f in building['flags'] if 'block_rect' not in f

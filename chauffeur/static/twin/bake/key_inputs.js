@@ -32,6 +32,7 @@ const generatorStamp = plan => {
   // Only lines that change direction need a rebake for run-aligned rectangles.
   const lineCorners = Object.values(plan?.light_fixtures || {}).some(rows => rows.some(f => f.shape === 'line' && f.path?.length >= 3 && hasMultipleLineRuns(f)));
   const fireplaces = porches.filter(p => p?.state !== 'ghost' && p?.state !== 'proposal').flatMap(p => p?.fireplaces || []);
+  const roomFireplaces = (plan?.buildings || []).flatMap(b => (b.fireplaces || []).filter(fp => !['ghost','proposal'].includes(fp.state)));
   const cutEnds = (plan?.buildings || []).some(b => [...allPorches(b), ...(b.porches_detail || [])].some(p => {
     if (['ghost','proposal'].includes(p?.state)) return false;
     const found = p?.id != null ? b.rooms?.find(r => r.id === p.id) : null;
@@ -50,7 +51,8 @@ const generatorStamp = plan => {
     + (porches.some(p => p && p.state !== 'ghost' && p.foundation?.type !== 'solid') ? '+porch-posts-1' : '')
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
-    + (fireplaces.some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
+    + (roomFireplaces.length ? '+room-fireplaces-1' : '')
+    + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
     + (cutEnds ? '+mantel-ends-1' : '')
     + (lineCorners ? '+line-corners-1' : '');

@@ -728,6 +728,15 @@ await test('test_mantel_ends_porch_only_room_fallback', async () => {
   }
 });
 
+await test('room_fireplace_bake_stamp_is_conditional', async () => {
+  const stamp=b=>keyInputs({plan:{buildings:[b]}}).generator;
+  assert.equal(stamp({}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({fireplaces:[]}),BAKE_GENERATOR_VERSION);
+  for(const state of ['ghost','proposal'])assert.equal(stamp({fireplaces:[{state,model:'insert'}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({fireplaces:[{id:'fire:0'}]}),BAKE_GENERATOR_VERSION+'+room-fireplaces-1');
+  assert.equal(stamp({fireplaces:[{id:'fire:0',model:'insert'}]}),BAKE_GENERATOR_VERSION+'+room-fireplaces-1+fireplace-model-fit-1');
+});
+
 await test('test_generator_version_bumped', async () => {
   // Surviving-roof wall caps require a rebake even on plain houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.
