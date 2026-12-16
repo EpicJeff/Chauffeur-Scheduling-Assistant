@@ -40,6 +40,21 @@ const makePlan = (pad, hardscape = []) => ({
   site: { terraces: [pad], hardscape },
 });
 
+// Regression: an interior mark peak must find the touching patio slab.
+{
+ const pad=makePad(3,undefined,square(0,0,10,10));
+ const plan=makePlan(pad,[{id:'patio',kind:'patio',polygon:pad.polygon}]);
+ plan.site.grade_marks=[{kind:'point',points:[[3,0]],heights:[5],blends:[1.5]}];
+ assert.deepEqual(stairTopLift(plan,pad,0),{inches:3.6,source:'patio'});
+ const treads=parts(plan,pad).filter(r=>r.part==='tread');
+ near(bounds(treads[0].geometry).max.y,groundAt(plan,3,1e-5)+.3,.05);
+}
+// Regression: a reached degenerate edge has no frame, but still has corner heights.
+{
+ const pad=makePad(3,undefined,[[0,0],[0,0],[10,10],[0,10]]),plan=makePlan(pad);
+ plan.site.grade_marks=[{kind:'point',points:[[0,0]],heights:[5],blends:[2]}];
+ assert.equal(padStairFall(pad,0,plan),0);
+}
 // A lower marked patio carries its stair top and changes the flight count.
 {
  const pad=makePad(3),patio={id:'patio',kind:'patio',polygon:pad.polygon,material:'patio_concrete'};

@@ -221,6 +221,13 @@ def run():
     validate_reads([combined_house], read_site, notes)
     assert read_site['terraces'] == [safe_pad] and read_site['grade_marks'] == []
     assert len(notes) == 1 and notes[0].startswith('Dropped elevation point')
+    # A bad mark over a safe pad must not evict a later unrelated valid mark.
+    distant_mark = dict(POINT, id='mark:distant', points=[[50,50]], heights=[1], blends=[2])
+    read_site = dict(terraces=[deepcopy(safe_pad)], grade_marks=[deepcopy(combined_mark), distant_mark])
+    notes = []
+    validate_reads([combined_house], read_site, notes)
+    assert read_site['terraces'] == [safe_pad] and read_site['grade_marks'] == [distant_mark], read_site
+    assert len(notes) == 1 and 'That ground cuts' in notes[0] and '(5.0, -5.0)' in notes[0], notes
     try:
         ops.apply(combined, dict(op='add_grade_mark', **combined_mark))
     except ops.Refused as e:

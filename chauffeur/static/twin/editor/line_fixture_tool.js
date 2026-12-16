@@ -104,11 +104,19 @@ function edgePath(edge, t0 = 0, t1 = 1) {
   if (!edge.profile) return [lerp(edge.a, edge.b, t0), lerp(edge.a, edge.b, t1)];
   const axis = Math.abs(edge.b[0]-edge.a[0]) >= Math.abs(edge.b[1]-edge.a[1]) ? 0 : 1;
   const parameter = q => (q[axis]-edge.a[axis])/(edge.b[axis]-edge.a[axis]);
-  const cuts = [t0, t1, ...edge.profile.flat().map(parameter).filter(t => t > Math.min(t0,t1) && t < Math.max(t0,t1))];
-  return [...new Set(cuts)].sort((a,b) => t1 < t0 ? b-a : a-b).map(t => {
-    const pair = edge.profile.find(([p,q]) => parameter(q) >= t-1e-8) || edge.profile.at(-1);
-    return lerp(...pair, Math.max(0, Math.min(1, (t-parameter(pair[0]))/(parameter(pair[1])-parameter(pair[0])))));
-  });
+  const path = [], low = Math.min(t0,t1), high = Math.max(t0,t1);
+  const append = point => {
+    while (path.length && Math.hypot(...point.map((v,i) => v-path.at(-1)[i])) <= 1e-8) path.pop();
+    path.push(point);
+  };
+  // Clip each one-sided rendered span, retaining both heights at a step.
+  for (const [p,q] of t1 < t0 ? [...edge.profile].reverse() : edge.profile) {
+    const start = parameter(p), end = parameter(q);
+    const lo = Math.max(low,start), hi = Math.min(high,end);
+    if (hi <= lo) continue;
+    for (const t of t1 < t0 ? [hi,lo] : [lo,hi]) append(lerp(p,q,(t-start)/(end-start)));
+  }
+  return path;
 }
 
 export function areaOutline(f) {

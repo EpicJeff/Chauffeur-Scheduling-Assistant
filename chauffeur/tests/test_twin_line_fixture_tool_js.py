@@ -31,12 +31,12 @@ function setup(){
 async function editor(s){const {createFixtureEditor}=await modules();return createFixtureEditor({...s,signal:s.signal.signal,report:e=>s.errors.push(String(e))});}
 const card=async(s,more={})=>(await modules()).fixtureCard({entity_id:'light.a',getPlan:s.getPlan,canEdit:s.canEdit,op:s.op,...more});
 const project=(s,p)=>{const v=new THREE.Vector3(p[0]*.3048,p[2]*.3048,-p[1]*.3048).project(s.view.camera);return evt((v.x+1)*720,(1-v.y)*450);};
-async function snapRun(s,e,kind,existing,facing){
+async function snapRun(s,e,kind,existing,facing,t0=.25,t1=.75){
  const {snapEdges}=await import(file('static/twin/editor/line_fixture_tool.js'));const picked=snapEdges(s.plan).find(v=>v.host.kind===kind);assert.ok(picked,kind);const edge=picked.parent||picked;
  if(existing){e.showDevice({device_id:'d',entity_id:'light.a',name:'Lamp'},existing.id);await click(byText(document.getElementById('piece-card'),'Reattach'));}else{e.add('light.a','line');await click(byText(document.getElementById('device-tools'),'Snap to edge'));}
  if(facing){const select=document.getElementById('device-tools').querySelector('[aria-label="Facing"]');select.value=facing;await fire(select,'change');}
  const at=t=>edge.a.map((v,i)=>v+(edge.b[i]-v)*t+(i===2?(edge.lift||0):0));
- e.pointerMove(project(s,at(.5)));assert.equal(s.sent.length,0);e.pointerDown(project(s,at(.25)));e.pointerMove(project(s,at(.75)));await e.pointerUp(project(s,at(.75)));
+ e.pointerMove(project(s,at(.5)));assert.equal(s.sent.length,0);e.pointerDown(project(s,at(t0)));e.pointerMove(project(s,at(t1)));await e.pointerUp(project(s,at(t1)));
  const value=s.sent.at(-1)?.fixture||s.sent.at(-1)?.change;if(value)snapChecks.push({plan:s.plan,value});return {edge,value};
 }
 await test('snap_to_retaining_wall_cap_sets_snap_and_path',async()=>{
@@ -70,6 +70,24 @@ await test('marked_follow_wall_keeps_full_edge_draw_and_follows_rendered_spans',
  assert.ok(value.path.length>2,'saved line bends with the wall');
  const {wallTopAt}=await import(file('static/twin/twin_retaining_wall.js'));
  value.path.forEach(q=>assert.ok(Math.abs(q[2]-wallTopAt(s.plan,p,0,(q[0]-10)/10))<1e-6));
+ s.signal.abort();
+});
+for(const reverse of [false,true])await test('marked_sharp_crossing_keeps_vertical_step_'+reverse,async()=>{
+ const s=setup(),p=s.plan.site.terraces[0];p.blend=0;p.height=1;p.edges[0].wall={top:'follow',cap:{thickness_in:3}};
+ s.plan.site.grade_marks=[{kind:'point',points:[[13,10]],heights:[1],blends:[2]}];
+ s.plan.site.terraces.push({id:'cross',height:4,blend:0,polygon:[[15,8],[22,8],[22,12],[15,12]],edges:Array(4).fill({edge:'sharp'})});
+ const e=await editor(s),{value}=await snapRun(s,e,'retaining_wall',null,null,reverse?.9:.1,reverse?.1:.9);
+ assert.ok(value,'snap saved');
+ const step=value.path.filter(q=>Math.abs(q[0]-15)<1e-8);
+ assert.deepEqual(step.map(q=>q[2]),reverse?[4.25,1.25]:[1.25,4.25]);
+ s.signal.abort();
+});
+await test('marked_near_cut_coalesces_vertices',async()=>{
+ const s=setup(),p=s.plan.site.terraces[0];p.blend=0;
+ s.plan.site.grade_marks=[{kind:'point',points:[[13,10]],heights:[2],blends:[2]}];
+ const e=await editor(s),{value}=await snapRun(s,e,'retaining_wall',null,null,.0999999995,.9);
+ assert.ok(value,'snap saved');
+ value.path.slice(1).forEach((q,i)=>assert.ok(Math.hypot(...q.map((v,j)=>v-value.path[i][j]))>1e-8,'distinct consecutive vertices'));
  s.signal.abort();
 });
 await test('stepped_retaining_wall_snap_is_level_and_matches_server',async()=>{
@@ -478,6 +496,7 @@ if __name__ == '__main__':
             plan, value = check['plan'], check['value']
             expected = resolve_snap(plan, value['snap'])
             assert expected is not None
+            assert len(expected) == len(value['path']), check
             assert all(abs(a-b) < 1e-8 for p, q in zip(expected, value['path']) for a, b in zip(p, q)), check
             plan['light_fixtures'] = {}
             apply_op(plan, {'op': 'add_light_fixture', 'entity_id': 'light.a', 'fixture': value})

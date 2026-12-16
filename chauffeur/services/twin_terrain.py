@@ -465,7 +465,17 @@ def validate_reads(buildings, site, notes):
         pads = site.get('terraces', [])
         if not crossing_error({'buildings': buildings, 'site': {'terraces': pads}}):
             # Datum-only checks miss a safe mark pushing a safe pad above a base.
-            # Keep the longest safe prefix on the actual pad surface as well.
+            # Remove individual offenders first, keeping later unrelated marks.
+            if crossing_error({'buildings': buildings, 'site': {'terraces': pads, 'grade_marks': kept_marks}}):
+                safe_marks = []
+                for mark in kept_marks:
+                    error = crossing_error({'buildings': buildings, 'site': {'terraces': pads, 'grade_marks': [mark]}})
+                    if error:
+                        dropped_mark(mark, error)
+                    else:
+                        safe_marks.append(mark)
+                kept_marks = site['grade_marks'] = safe_marks
+            # Remaining marks may still accumulate; keep a safe prefix.
             while kept_marks:
                 error = crossing_error({'buildings': buildings, 'site': {'terraces': pads, 'grade_marks': kept_marks}})
                 if not error:
