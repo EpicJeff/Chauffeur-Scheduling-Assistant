@@ -111,6 +111,49 @@ export function visibilityJunctionFixture() {
   return b;
 }
 
+// Rotate invented roof geometry and its supporting walls together. Roof rects
+// remain local; footprints and openings on walls remain building coordinates.
+export function rotateRoofFixture(b, frame={angle:.31,origin:[3,-2]}) {
+  const turn=p=>roofPoint({roof_frame:frame},p);
+  for(const s of b.roof.sections)s.roof_frame=frame;
+  for(const l of b.levels)if(l.outline)l.outline=l.outline.map(turn);
+  for(const w of b.walls){w.from=turn(w.from);w.to=turn(w.to);if(w.footprint)w.footprint=w.footprint.map(turn);}
+  return b;
+}
+
+export function sidingCovers(rows,axis,end,u,z) {
+  return rows.some(({tri})=>{
+    if(tri.some(p=>Math.abs(p[axis]-end)>1e-4))return false;
+    const [a,b,c]=tri.map(p=>[p[1-axis],p[2]]);
+    const det=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
+    if(Math.abs(det)<1e-10)return false;
+    const s=((b[1]-c[1])*(u-c[0])+(c[0]-b[0])*(z-c[1]))/det;
+    const t=((c[1]-a[1])*(u-c[0])+(a[0]-c[0])*(z-c[1]))/det;
+    return s>=-1e-6&&t>=-1e-6&&s+t<=1+1e-6;
+  });
+}
+
+export function shedEndWindowFixture(footprint=false) {
+  const b=endJunctionFixtures()[0];
+  for(const [i,y] of [0,20].entries()){
+    const from=i?[40,y]:[29.5,y],to=i?[29.5,y]:[40,y];
+    const w={id:'shed-end-'+i,level:'L1',from,to,height:10,thickness:.5,exterior:true};
+    if(footprint)w.footprint=[...([-.25,.25].flatMap((d,j)=>(j?[to,from]:[from,to]).map(p=>[p[0],p[1]+d])))];
+    b.walls.push(w);
+    b.openings.push({id:'shed-window-'+i,wall:w.id,kind:'window',at:4.5,width:2,sill:9,head:11.5});
+  }
+  return b;
+}
+
+export function shedHighEdgeLeaks(out,b) {
+  const ss=out.roofSurfaces.get(b.id).sections,lower=ss.find(s=>s.id==='lower');
+  const r=roofBoundsForProbe({...lower,roof_frame:null}),axis=lower.low_side[0]==='x'?0:1;
+  const high=r[axis+(lower.low_side[1]==='0'?2:0)],across=1-axis;
+  const rows=triangles(out,b).filter(r=>r.pieceId==='lower').map(r=>({...r,tri:r.tri.map(p=>roofPoint(lower,p,true))}));
+  return {fascia:rows.filter(r=>['trim','fascia'].includes(r.material)&&r.tri.every(p=>Math.abs(p[axis]-high)<.02)&&r.tri.some(p=>p[across]<lower.rect[across]-.01)).length,
+    slab:rows.filter(r=>r.material==='roof'&&r.tri.some(p=>Math.abs(p[axis]-high)<1e-4&&p[across]<lower.rect[across]-.01)).length};
+}
+
 export function rakeNegativeFixtures() {
   const valley=endJunctionFixtures()[0];valley.id='rake-T-valley';valley.walls=[];
   valley.roof.sections=[

@@ -913,6 +913,31 @@ function roofWallApproaches(section, cutterSection, occupied) {
   return {approach, strips};
 }
 
+// A shed's high edge dies into an aligned higher gable wall. The higher
+// eave's outside strip is not occupied floor, but cannot grow a shed stub.
+export function shedRakeHighCuts(section, higher, contacts, eavesOnly = true) {
+  if (section.kind!=='shed' || isSupported(section)) return [];
+  const highAxis=section.low_side?.[0]==='x'?0:1,sign=section.low_side?.[1]==='0'?1:-1;
+  const r=bounds({...section,roof_frame:null}),mid=[(r[0]+r[2])/2,(r[1]+r[3])/2];
+  mid[highAxis]=r[highAxis+(sign>0?2:0)];
+  const p=roofPoint(higher,roofPoint(section,mid),true);
+  const q=roofPoint(higher,roofPoint(section,mid.map((v,k)=>v+(k===highAxis?sign:0))),true);
+  const hb=bounds({...higher,roof_frame:null}),cuts=[];
+  for (const contact of contacts) {
+    if (contact.section!==section) continue;
+    const {axis,sign:endSign}=contact,across=1-axis,wall=higher.rect[axis+(endSign>0?2:0)];
+    if ((q[axis]-p[axis])*endSign>-.99 || endSign*(p[axis]-wall)>EPS) continue;
+    const a=hb[axis],b=hb[axis+2],lo=endSign>0?a:wall,hi=endSign>0?wall:b;
+    const spans=eavesOnly ? [[hb[across],higher.rect[across]],[higher.rect[across+2],hb[across+2]]]
+      : [[hb[across],hb[across+2]]];
+    for (const [u,v] of spans) if (v>u+EPS) {
+      const poly=axis===0?rectangle([lo,u,hi,v]):rectangle([u,lo,v,hi]);
+      cuts.push(poly.map(p=>roofPoint(higher,p)));
+    }
+  }
+  return cuts;
+}
+
 function solidPieces(face, section, pieces, faces, { interior, thickness, sameRoof, wallApproaches, rakeApproaches }, removed) {
   const rect = polygonBounds(face.polygon);
   for (const other of faces) {
@@ -922,6 +947,9 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
         || (!dormerClip && sameRoof(section, cutterSection))
         || (!isSupported(section) && isSupported(cutterSection))) continue;
     if (!boundsOverlap(rect, other.bounds)) continue;
+    for (const cut of shedRakeHighCuts(section,cutterSection,rakeApproaches(cutterSection,section)))
+      pieces=pieces.flatMap(piece=>subtract(piece,cut,removed));
+    if (!pieces.length) break;
     const delta = difference(other.plane, face.plane);
     // Equal tops are allowed; legacy coplanar ownership still resolves seams.
     if (samePlane(other.plane, face.plane)) continue;
@@ -1335,13 +1363,16 @@ function triangulate(polygon, pointAt, output, labels, section) {
 // Roof meshes keep the original plate-only ends unless a floor is supplied.
 export function gableEnds(sections, index, floor = null) {
   const section = sections[index];
-  // A common roof frame preserves every relative plane and clipping domain.
-  // Build the end in that frame, then return ordinary building coordinates.
+  // Build against neighbours in this end's frame, regardless of unrelated
+  // frames elsewhere in the building. Every caller receives world vertices.
   const frame=section.roof_frame;
-  if (frame && sections.every(s=>s.roof_frame?.angle===frame.angle
-      && s.roof_frame.origin.every((v,k)=>v===frame.origin[k]))) {
-    const local=gableEnds(sections.map(s=>({...s,roof_frame:null})),index,floor);
-    return Array.from({length:local.length/3},(_,i)=>roofPoint(section,local.slice(i*3,i*3+3))).flat();
+  if (frame || sections.some(s=>s.roof_frame)) {
+    const same=s=>frame ? s.roof_frame?.angle===frame.angle
+      && s.roof_frame.origin.every((v,k)=>v===frame.origin[k]) : !s.roof_frame;
+    const peers=sections.filter(same),different=sections.filter(s=>!same(s)&&!isSupported(s)&&!isDormerOf(s,section));
+    const local=gableEnds(peers.map(s=>({...s,roof_frame:null})),peers.indexOf(section),floor);
+    const world=Array.from({length:local.length/3},(_,i)=>roofPoint(section,local.slice(i*3,i*3+3))).flat();
+    return clipTrianglesAboveRoofTops(world,different);
   }
   const [x0, y0, x1, y1] = section.rect;
   const alongX = section.ridge !== 'y';
@@ -1446,11 +1477,14 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
   if (sections.some(isSupported)) {
     const indices = sections.flatMap((s, i) => isSupported(s) ? [] : [i]);
     if (only !== null && !indices.includes(only)) return new Float32Array();
+    const remapped=visible && { ...visible, section: Array.from(visible.section, i => indices.indexOf(i)) };
+    if (remapped) for (const key of ['removed','mitreRemoved']) if (visible[key])
+      Object.defineProperty(remapped,key,{value:indices.map(i=>visible[key][i]||[]),enumerable:false});
     return stepFaces(indices.map(i => sections[i]), {
       section: only === null ? null : indices.indexOf(only), exclude: indices.map(i => exclude[i] || []),
       wallCover: (i, ...args) => wallCover(indices[i], ...args),
       skirtRuns: (i, ...args) => skirtRuns(indices[i], ...args),
-      visible: visible && { ...visible, section: Array.from(visible.section, i => indices.indexOf(i)) },
+      visible: remapped,
       rakeContacts, endOffset: (i, ...args) => endOffset(indices[i], ...args) });
   }
   const rects = sections.map(bounds), allPlanes = sections.map(planes), positions = [];

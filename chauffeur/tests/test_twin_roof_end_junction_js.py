@@ -357,9 +357,99 @@ await test('rotated overhang junction closes the wall clearance band',async()=>{
 finish();
 """
 
+FIX5_DRIVER = PRELUDE + r"""
+// Old sources are supplied by git show, without changing the checkout or Git.
+registerHooks({load(url,ctx,next){
+ const key=url.endsWith('/twin_generator.js')?'generator':url.endsWith('/twin_roof.js')?'roof':null;
+ if(key&&input.starting)return {format:'module',source:input.starting[key],shortCircuit:true};
+ return next(url,ctx);
+}});
+const G=await import(file('static/twin/twin_generator.js'));
+const R=await import(file('static/twin/twin_roof.js'));
+const P=await import(file('tests/twin_through_roof_probe.mjs'));
+const {roofPoint}=await import(file('static/twin/roof_supports.js'));
+const build=async b=>{const out=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await out.ready;return out;};
+await test('mixed frames retain rotated world-space gables',async()=>{
+ const b=P.rotateRoofFixture(P.visibilityJunctionFixture());
+ b.roof.sections.push({id:'remote',roof:'remote',kind:'shed',low_side:'x1',rect:[80,0,90,10],plate:8,pitch:3,overhang:1,level:'L1'});
+ const out=await build(b),views=P.junctionVisibility(out,b,'main','lower');
+ assert.ok(P.triangles(out,b).some(r=>r.pieceId==='main'&&r.material==='siding'),'main siding survives unrelated frame');
+ for(const v of views){assert.equal(v.gaps,0);assert.equal(v.buried,0);}
+ // An overlapping different-frame roof must still cut in world coordinates.
+ const ss=out.roofSurfaces.get(b.id).sections,main=ss.find(s=>s.id==='main');
+ const ends=R.gableEnds(ss,ss.indexOf(main),.5);
+ const cover={id:'cover',kind:'flat',rect:[-100,-100,100,100],plate:100,overhang:0};
+ assert.ok(ends.length);assert.equal(R.gableEnds([...ss,cover],ss.indexOf(main),.5).length,0);
+});
+for(const name of ['visibility','below-plate'])await test('rotated '+name+' wall recovery closes uphill gaps',async()=>{
+ const b=name==='visibility'?P.visibilityJunctionFixture():P.overhangJunctionFixture();
+ if(name==='visibility')b.walls=P.overhangJunctionFixture().walls;
+ else {b.roof.sections[0].plate=10;b.roof.sections[1].plate=8;for(const w of b.walls)w.height=8;}
+ const flat=await build(b);for(const v of P.junctionVisibility(flat,b,'main','lower'))assert.equal(v.gaps,0,'unrotated control');
+ P.rotateRoofFixture(b);const out=await build(b),views=P.junctionVisibility(out,b,'main','lower');
+ console.log(JSON.stringify({case:name,views}));
+ for(const v of views){assert.equal(v.gaps,0);assert.equal(v.buried,0);}
+});
+await test('rotated shed end walls preserve windows and footprint offsets',async()=>{
+ for(const footprint of [false,true]){
+  const b=P.rotateRoofFixture(P.shedEndWindowFixture(footprint)),out=await build(b);
+  const lower=out.roofSurfaces.get(b.id).sections.find(s=>s.id==='lower');
+  const rows=P.triangles(out,b).filter(r=>r.pieceId==='lower'&&r.material==='siding').map(r=>({...r,tri:r.tri.map(p=>roofPoint(lower,p,true))}));
+  for(const [end,x] of [[0,34],[20,35.5]]){
+   assert.equal(P.sidingCovers(rows,1,end,x,11.0),false,'shed fill leaves window clear');
+   if(footprint)assert.ok(rows.some(r=>r.tri.every(p=>Math.abs(p[1]-(end+(end? .25:-.25)))<1e-4)),'fill follows footprint outer face');
+  }
+ }
+});
+await test('supported recursion preserves non-enumerable cut metadata',()=>{
+ const ss=[{id:'a',kind:'flat',rect:[0,0,10,10],plate:12,overhang:0},{id:'b',kind:'flat',rect:[10,0,20,10],plate:10,overhang:0}];
+ const extra={id:'support',kind:'flat',rect:[80,0,90,10],plate:8,support:{kind:'brace',count:0}};
+ for(const key of ['removed','mitreRemoved']){
+  const visible={section:[],positions:new Float32Array()};
+  Object.defineProperty(visible,key,{value:[[P.rect(0,0,10,10)],[]]});
+  assert.equal(R.stepFaces(ss,{visible}).length,0,'removed skin cannot grow a step');
+  const shifted={section:[],positions:visible.positions};
+  Object.defineProperty(shifted,key,{value:[[],...visible[key]]});
+  assert.deepEqual(R.stepFaces([extra,...ss],{visible:shifted}),R.stepFaces(ss,{visible}),'cut metadata survives filtering and index remap');
+ }
+});
+await test('rotated gable ownership retains partial upper-cap splits',async()=>{
+ for(const rotated of [false,true]){
+  const b=P.overhangJunctionFixture();b.roof.sections.pop();
+  b.levels.push({id:'L2',elevation:11,ceiling:8,outline:P.rect(3,0,14,9)});
+  b.openings.push({id:'gable-window',kind:'window',section:'main',gable:'front',x:18,width:2,sill:2,head:5});
+  if(rotated)P.rotateRoofFixture(b);
+  const out=await build(b),main=out.roofSurfaces.get(b.id).sections[0];
+  const rows=P.triangles(out,b).filter(r=>r.pieceId==='main'&&r.material==='siding').map(r=>({...r,tri:r.tri.map(p=>roofPoint(main,p,true))}));
+  assert.ok(P.sidingCovers(rows,1,-.25,8,14),'gable fills above the partial upper slab cap');
+  assert.equal(P.sidingCovers(rows,1,-.25,18,14),false,'uncapped wall keeps ownership of its span');
+  const wallRows=P.drawnTriangles(out,b).filter(r=>r.kind==='wall'&&r.material==='siding').map(r=>({...r,tri:r.tri.map(p=>roofPoint(main,p,true))}));
+  assert.equal(P.sidingCovers(wallRows,1,0,18,12),false,'owning wall preserves the gable opening in the roof frame');
+ }
+});
+await test('junction sheds have no dangling high fascia or eave slab',async()=>{
+ for(const angle of [0,.31]){
+  const b=P.endJunctionFixtures()[0];if(angle)P.rotateRoofFixture(b);
+  const out=await build(b),leaks=P.shedHighEdgeLeaks(out,b);assert.deepEqual(leaks,{fascia:0,slab:0});
+  const solo=structuredClone(b);solo.roof.sections.shift();
+  const alone=await build(solo);assert.ok(P.shedHighEdgeLeaks(alone,solo).fascia>0,'ordinary shed keeps high-edge fascia');
+ }
+});
+finish();
+"""
+
 if __name__ == '__main__':
+    import sys
+    import subprocess
+    if '--fix5-baseline' in sys.argv:
+        baseline = sys.argv[sys.argv.index('--fix5-baseline') + 1]
+        starting = {key: subprocess.check_output(['git', 'show', f'{baseline}:chauffeur/static/twin/{name}.js'], cwd=ROOT, text=True, encoding='utf-8')
+                    for key, name in [('generator', 'twin_generator'), ('roof', 'twin_roof')]}
+        code, output = run_node(FIX5_DRIVER, {'root': ROOT.as_posix(), 'starting': starting}, timeout=180)
+        print(output)
+        raise SystemExit(code)
     codes = []
-    for driver in (DRIVER, FIX4_DRIVER):
+    for driver in (DRIVER, FIX4_DRIVER, FIX5_DRIVER):
         code, output = run_node(driver, {'root': ROOT.as_posix()}, timeout=180)
         print(output)
         codes.append(code)

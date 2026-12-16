@@ -26,7 +26,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
-import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, sectionFaces, shedRakeHighCuts, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -2722,43 +2722,43 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     // Null means no aligned wall; intervals are the spans it leaves for fill.
     const ownsGable = (w, section, end) => {
       const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
+      const from=roofPoint(section,w.from,true),to=roofPoint(section,w.to,true);
+      const normal=wallNormal(w).outward;
+      const outward=section.roof_frame ? roofPoint(section,w.from.map((v,k)=>v+normal[k]),true).map((v,k)=>v-from[k]) : normal;
       const l = levels[w.level];
       const endSign = end === section.rect[axis] ? -1 : 1;
-      const onEnd = Math.abs(w.from[axis] - end) < 1e-4 && Math.abs(w.to[axis] - end) < 1e-4;
-      const onOuterFace = !onEnd && w.exterior && w.footprint && Math.abs(w.from[axis] - w.to[axis]) < 1e-4 && (() => {
-        const { outward } = wallNormal(w);
-        return outward[axis] * endSign > 0.99 && Math.abs(w.from[axis] + outward[axis] * w.thickness / 2 - end) < 1e-4;
-      })();
+      const onEnd = Math.abs(from[axis] - end) < 1e-4 && Math.abs(to[axis] - end) < 1e-4;
+      const onOuterFace = !onEnd && w.exterior && w.footprint && Math.abs(from[axis] - to[axis]) < 1e-4
+        && outward[axis] * endSign > 0.99 && Math.abs(from[axis] + outward[axis] * w.thickness / 2 - end) < 1e-4;
       const aligned = l && w.kind !== 'separator' && w.state !== 'ghost'
         && (w.level === ordered.at(-1).id || roofLevel(section)?.id === w.level)
         && (onEnd || onOuterFace)
-        && Math.max(w.from[other], w.to[other]) > section.rect[other] && Math.min(w.from[other], w.to[other]) < section.rect[other + 2];
+        && Math.max(from[other], to[other]) > section.rect[other] && Math.min(from[other], to[other]) < section.rect[other + 2];
       if (!aligned) return null;
       const own = storeyRoofs.get(w.level).sections;
-      const low = Math.max(section.rect[other], Math.min(w.from[other], w.to[other]));
-      const high = Math.min(section.rect[other + 2], Math.max(w.from[other], w.to[other]));
-      const query = wallRoofQuery(w), direction = Math.sign(w.to[other] - w.from[other]);
+      const low = Math.max(section.rect[other], Math.min(from[other], to[other]));
+      const high = Math.min(section.rect[other + 2], Math.max(from[other], to[other]));
+      const query = wallRoofQuery(w), direction = Math.sign(to[other] - from[other]);
       const released = [[section.rect[other], low], [high, section.rect[other + 2]]].filter(([a, c]) => c > a);
       const next = ordered[ordered.indexOf(l) + 1];
-      const above = next ? outlines.get(next.id) || [] : [];
-      const { outward } = wallNormal(w);
+      const above = (next ? outlines.get(next.id) || [] : []).map(poly=>poly.map(p=>roofPoint(section,p,true)));
       const wallFaces = w.footprint ? [-0.5, 0.5].map(f => outward.map(v => v * w.thickness * f))
         : w.exterior ? [[0, 0], outward.map(v => -v * w.thickness)]
         : [-0.5, 0.5].map(f => outward.map(v => v * w.thickness * f));
       const hasUpperCap = above.length > 0 && above.some(poly => {
         const xs = poly.map(p => p[axis]), os = poly.map(p => p[other]), pad = w.thickness + 1e-4;
-        return Math.max(...xs) >= w.from[axis] - pad && Math.min(...xs) <= w.from[axis] + pad
+        return Math.max(...xs) >= from[axis] - pad && Math.min(...xs) <= from[axis] + pad
           && Math.max(...os) >= low - pad && Math.min(...os) <= high + pad;
       });
       if (!query.splits && own.includes(section) && !hasUpperCap) return released;
       // Every roof plane and footprint boundary partitions this line into
       // linear spans. Test both faces: a wall capped by a lower roof cannot
       // suppress the siding above that roof at the upper gable end.
-      const cuts = [low, high, ...query.boundaries.map(u => w.from[other] + direction * u)];
+      const cuts = [low, high, ...query.boundaries.map(u => from[other] + direction * u)];
       if (hasUpperCap) for (const poly of above) for (let i = 0; i < poly.length; i++) {
         const p = poly[i], q = poly[(i + 1) % poly.length];
         for (const face of wallFaces) {
-          const lineAxis = w.from[axis] + face[axis];
+          const lineAxis = from[axis] + face[axis];
           const dp = p[axis] - lineAxis, dq = q[axis] - lineAxis;
           if ((dp <= 0) !== (dq <= 0) && Math.abs(dp - dq) > 1e-10)
             cuts.push(p[other] + (q[other] - p[other]) * dp / (dp - dq));
@@ -2766,8 +2766,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
       }
       for (const s of new Set([...own, section])) {
-        const bounds = roofBounds(s); cuts.push(bounds[other], bounds[other + 2], s.rect[other], s.rect[other + 2]);
-        const ps = planes(s);
+        const bounds = roofBounds(s);
+        if (section.roof_frame) {
+          const points=sectionFaces(s).flatMap(f=>f.polygon).map(p=>roofPoint(section,p,true));
+          cuts.push(...points.map(p=>p[other]));
+        } else cuts.push(bounds[other], bounds[other + 2], s.rect[other], s.rect[other + 2]);
+        const ps = planes(s).map(p=>{
+          if (!section.roof_frame) return p;
+          const at=q=>{const xy=roofPoint(section,q);return p[0]*xy[0]+p[1]*xy[1]+p[2];};
+          const z=at([0,0]);return [at([1,0])-z,at([0,1])-z,z];
+        });
         for (const p of ps) for (const q of ps) {
           const slope = p[other] - q[other];
           if (Math.abs(slope) > 1e-8) cuts.push(-((p[axis] - q[axis]) * end + p[2] - q[2]) / slope);
@@ -2776,22 +2784,22 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       let spans = [...new Set(cuts.filter(u => u >= low && u <= high))].sort((a, b) => a - b);
       if (query.splits) {
         const extra = spans.slice(1).flatMap((c, i) => {
-          const a = (spans[i] - w.from[other]) * direction, b = (c - w.from[other]) * direction;
-          return query.splits(Math.min(a, b), Math.max(a, b)).map(u => w.from[other] + direction * u);
+          const a = (spans[i] - from[other]) * direction, b = (c - from[other]) * direction;
+          return query.splits(Math.min(a, b), Math.max(a, b)).map(u => from[other] + direction * u);
         });
         spans = [...new Set([...spans, ...extra])].sort((a, b) => a - b);
       }
       const capAt = u => {
         if (!hasUpperCap) return Infinity;
-        const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
+        const pts = wallFaces.map(face => axis ? [u + face[0], from[1] + face[1]] : [from[0] + face[0], u + face[1]]);
         return pts.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 : Infinity;
       };
       for (let i = 1; i < spans.length; i++) {
         const a = spans[i - 1], c = spans[i], mid = (a + c) / 2;
         const gap = u => {
-          const heights = query.heights((u - w.from[other]) * direction);
+          const heights = query.heights((u - from[other]) * direction);
           const top = Math.min(capAt(u), heights[0] === null ? l.elevation + w.height + .08 : Math.min(...heights.filter(h => h !== null)));
-          return top - (heightAt([section], ...(axis ? [u, end] : [end, u])) ?? top);
+          return top - (heightAt([section], ...roofPoint(section,axis ? [u, end] : [end, u])) ?? top);
         };
         const epsilon = Math.min(1e-6, (c - a) / 4), ga = gap(a + epsilon), gc = gap(c - epsilon);
         if (ga < -1e-5 && gc < -1e-5) released.push([a, c]);
@@ -2810,6 +2818,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     //   gable triangles above the plate stay closed.
     const clipGableBelowPlate = (section, axis, end, positions) => {
       if (!positions.length) return positions;
+      const originalPositions=positions;
+      if (section.roof_frame) positions=Array.from({length:positions.length/3},(_,i)=>roofPoint(section,positions.slice(i*3,i*3+3),true)).flat();
       const other = 1 - axis, endSign = end === section.rect[axis] ? -1 : 1;
       let minZ = Infinity, minU = Infinity, maxU = -Infinity;
       for (let i = 0; i < positions.length; i += 3) {
@@ -2823,35 +2833,37 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       let maxClipZ = -Infinity;
       for (const w of b.walls) {
         if (!w.exterior || w.kind === 'separator' || w.state === 'ghost' || w.level !== targetLevel) continue;
-        if (Math.abs(w.from[axis] - w.to[axis]) > 1e-4) continue;
-        if (endSign * (w.from[axis] - end) > 1e-4) continue;
-        if (w.from[axis] < section.rect[axis] - 1e-4 || w.from[axis] > section.rect[axis + 2] + 1e-4) continue;
-        const { outward } = wallNormal(w);
+        const from=roofPoint(section,w.from,true),to=roofPoint(section,w.to,true);
+        if (Math.abs(from[axis] - to[axis]) > 1e-4) continue;
+        if (endSign * (from[axis] - end) > 1e-4) continue;
+        if (from[axis] < section.rect[axis] - 1e-4 || from[axis] > section.rect[axis + 2] + 1e-4) continue;
+        const normal=wallNormal(w).outward;
+        const outward=section.roof_frame ? roofPoint(section,w.from.map((v,k)=>v+normal[k]),true).map((v,k)=>v-from[k]) : normal;
         if (outward[axis] * endSign < 0.99) continue;
-        const onEnd = Math.abs(w.from[axis] - end) < 1e-4;
-        const onOuterFace = !onEnd && w.footprint && Math.abs(w.from[axis] + outward[axis] * w.thickness / 2 - end) < 1e-4;
+        const onEnd = Math.abs(from[axis] - end) < 1e-4;
+        const onOuterFace = !onEnd && w.footprint && Math.abs(from[axis] + outward[axis] * w.thickness / 2 - end) < 1e-4;
         const flush = onEnd || onOuterFace;
         if (!flush && minZ >= section.plate - 1e-5) continue;
-        const lo = Math.max(section.rect[other], Math.min(w.from[other], w.to[other]), minU);
-        const hi = Math.min(section.rect[other + 2], Math.max(w.from[other], w.to[other]), maxU);
+        const lo = Math.max(section.rect[other], Math.min(from[other], to[other]), minU);
+        const hi = Math.min(section.rect[other + 2], Math.max(from[other], to[other]), maxU);
         if (hi <= lo + 1e-5) continue;
         const l = levels[w.level]; if (!l) continue;
-        const direction = Math.sign(w.to[other] - w.from[other]);
+        const direction = Math.sign(to[other] - from[other]);
         const query = storeyRoofs.has(w.level) ? wallRoofQuery(w) : null;
         const next = ordered[ordered.indexOf(l) + 1];
-        const above = next ? outlines.get(next.id) || [] : [];
+        const above = (next ? outlines.get(next.id) || [] : []).map(poly=>poly.map(p=>roofPoint(section,p,true)));
         const wallFaces = w.footprint ? [-0.5, 0.5].map(f => outward.map(v => v * w.thickness * f))
           : [[0, 0], outward.map(v => -v * w.thickness)];
         const hasUpperCap = above.length > 0 && above.some(poly => {
           const xs = poly.map(p => p[axis]), os = poly.map(p => p[other]), pad = w.thickness + 1e-4;
-          return Math.max(...xs) >= w.from[axis] - pad && Math.min(...xs) <= w.from[axis] + pad
+          return Math.max(...xs) >= from[axis] - pad && Math.min(...xs) <= from[axis] + pad
             && Math.max(...os) >= lo - pad && Math.min(...os) <= hi + pad;
         });
-        const cuts = query ? [lo, hi, ...query.boundaries.map(u => w.from[other] + direction * u)] : [lo, hi];
+        const cuts = query ? [lo, hi, ...query.boundaries.map(u => from[other] + direction * u)] : [lo, hi];
         if (hasUpperCap) for (const poly of above) for (let i = 0; i < poly.length; i++) {
           const p = poly[i], q = poly[(i + 1) % poly.length];
           for (const face of wallFaces) {
-            const lineAxis = w.from[axis] + face[axis];
+            const lineAxis = from[axis] + face[axis];
             const dp = p[axis] - lineAxis, dq = q[axis] - lineAxis;
             if ((dp <= 0) !== (dq <= 0) && Math.abs(dp - dq) > 1e-10)
               cuts.push(p[other] + (q[other] - p[other]) * dp / (dp - dq));
@@ -2864,13 +2876,20 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const flatTargets = [l.elevation + w.height, section.plate];
         if (hasUpperCap) flatTargets.push(next.elevation - 0.8);
         for (const s of sections) {
-          const bounds = roofBounds(s);
-          if (bounds[axis + 2] < w.from[axis] - pad || bounds[axis] > w.from[axis] + pad) continue;
+          const points=section.roof_frame ? sectionFaces(s).flatMap(f=>f.polygon).map(p=>roofPoint(section,p,true)) : null;
+          const bounds = points ? [Math.min(...points.map(p=>p[0])),Math.min(...points.map(p=>p[1])),Math.max(...points.map(p=>p[0])),Math.max(...points.map(p=>p[1]))] : roofBounds(s);
+          if (bounds[axis + 2] < from[axis] - pad || bounds[axis] > from[axis] + pad) continue;
           if (bounds[other + 2] < lo - 1e-4 || bounds[other] > hi + 1e-4) continue;
-          cuts.push(bounds[other], bounds[other + 2], s.rect[other], s.rect[other + 2]);
-          const ps = planes(s);
+          cuts.push(bounds[other], bounds[other + 2]);
+          if (points) cuts.push(...points.map(p=>p[other]));
+          else cuts.push(s.rect[other],s.rect[other+2]);
+          const ps = planes(s).map(p=>{
+            if (!section.roof_frame) return p;
+            const at=q=>{const xy=roofPoint(section,q);return p[0]*xy[0]+p[1]*xy[1]+p[2];};
+            const z=at([0,0]);return [at([1,0])-z,at([0,1])-z,z];
+          });
           for (const face of wallFaces) {
-            const lineAxis = w.from[axis] + face[axis];
+            const lineAxis = from[axis] + face[axis];
             for (let j = 0; j < ps.length; j++) {
               const pj = ps[j];
               if (Math.abs(pj[other]) > 1e-8) {
@@ -2886,25 +2905,25 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         let spans = [...new Set(cuts.filter(u => u >= lo - 1e-6 && u <= hi + 1e-6).map(u => Math.max(lo, Math.min(hi, u))))].sort((a, c) => a - c);
         if (query?.splits) {
           const extra = spans.slice(1).flatMap((c, i) => {
-            const a = (spans[i] - w.from[other]) * direction, z = (c - w.from[other]) * direction;
-            return query.splits(Math.min(a, z), Math.max(a, z)).map(u => w.from[other] + direction * u);
+            const a = (spans[i] - from[other]) * direction, z = (c - from[other]) * direction;
+            return query.splits(Math.min(a, z), Math.max(a, z)).map(u => from[other] + direction * u);
           });
           spans = [...new Set([...spans, ...extra.filter(u => u > lo + 1e-6 && u < hi - 1e-6)])].sort((a, c) => a - c);
         }
         const capAt = u => {
           if (!hasUpperCap) return Infinity;
-          const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
+          const pts = wallFaces.map(face => axis ? [u + face[0], from[1] + face[1]] : [from[0] + face[0], u + face[1]]);
           return pts.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 : Infinity;
         };
         const topAt = u => {
-          const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
-          const hs = query ? query.heights((u - w.from[other]) * direction, pts) : [null];
+          const pts = wallFaces.map(face => axis ? [u + face[0], from[1] + face[1]] : [from[0] + face[0], u + face[1]]);
+          const hs = query ? query.heights((u - from[other]) * direction, pts.map(p=>roofPoint(section,p))) : [null];
           const cap = capAt(u);
           const raw = hs[0] === null
-            ? (query?.fillsSlabBand((u - w.from[other]) * direction) && Number.isFinite(cap)
+            ? (query?.fillsSlabBand((u - from[other]) * direction) && Number.isFinite(cap)
               ? Math.max(l.elevation + w.height, cap) : l.elevation + w.height)
             : Math.min(...hs.filter(h => h !== null)) - roofGap;
-          const visible = pts.map(p => heightAt(sections, ...p)).filter(h => h !== null);
+          const visible = pts.map(p => heightAt(sections, ...roofPoint(section,p))).filter(h => h !== null);
           const vis = visible.length ? Math.min(...visible) - roofGap : Infinity;
           const wallTop = Math.min(raw, vis, cap);
           return flush ? wallTop : Math.min(section.plate, wallTop);
@@ -2930,7 +2949,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         };
         for (let i = 1; i < spans.length; i++) emitSpan(spans[i - 1], spans[i]);
       }
-      if (!cutters.length) return positions;
+      if (!cutters.length) return originalPositions;
       const out = [];
       for (let i = 0; i < positions.length; i += 9) {
         const tri3 = [0, 3, 6].map(k => positions.slice(i + k, i + k + 3));
@@ -2939,7 +2958,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           continue;
         }
         const tri2 = tri3.map(p => [p[other], p[2]]);
-        for (const poly of roofTrianglePieces(tri2, cutters))
+        for (const poly of roofTrianglePieces(tri2, cutters)) {
+          // One-sided wall-top samples can leave a sub-millimetre sliver at
+          // a roof intersection. Do not emit that numerical seam as siding.
+          const points=poly.map(([u,v])=>[0,1].map(k=>tri2[0][k]+u*(tri2[1][k]-tri2[0][k])+v*(tri2[2][k]-tri2[0][k])));
+          const area=Math.abs(points.reduce((sum,p,i)=>{const q=points[(i+1)%points.length];return sum+p[0]*q[1]-q[0]*p[1];},0))/2;
+          if (area<1e-6) continue;
           for (let j = 1; j + 1 < poly.length; j++) for (const [u, v] of [poly[0], poly[j], poly[j + 1]]) {
             const w0 = 1 - u - v;
             out.push(
@@ -2948,8 +2972,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               w0 * tri3[0][2] + u * tri3[1][2] + v * tri3[2][2],
             );
           }
+        }
       }
-      return out;
+      return section.roof_frame ? Array.from({length:out.length/3},(_,i)=>roofPoint(section,out.slice(i*3,i*3+3))).flat() : out;
     };
     const gableContacts = new Map();
     const crossingGables = w => sections.flatMap((section, index) => {
@@ -3122,12 +3147,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (o.section !== section.id || o.gable !== (end === section.rect[axis] ? 'front' : 'rear')) continue;
         // Gable sill/head are relative to the plate. Project its span onto
         // the owning wall, including reversed and partial wall segments.
-        const other = 1 - axis, direction = (w.to[other] - w.from[other]) / length;
-        const at = (o[axis === 0 ? 'y' : 'x'] - w.from[other]) / direction;
+        const from=roofPoint(section,w.from,true),to=roofPoint(section,w.to,true);
+        const other = 1 - axis, direction = (to[other] - from[other]) / length;
+        const at = (o[axis === 0 ? 'y' : 'x'] - from[other]) / direction;
         if (at + o.width / 2 <= 0 || at - o.width / 2 >= length) continue;
         let spans = [[Math.max(0, at - o.width / 2), Math.min(length, at + o.width / 2)]];
         for (const span of released) {
-          const [low, high] = span.map(u => (u - w.from[other]) / direction).sort((a, b) => a - b);
+          const [low, high] = span.map(u => (u - from[other]) / direction).sort((a, b) => a - b);
           spans = spans.flatMap(([a, c]) => [[a, Math.min(c, low)], [Math.max(a, high), c]].filter(([a, c]) => c > a));
         }
         for (const [u0, u1] of spans) holes.push({ ...opening({ ...o, sill: o.sill + section.plate - l.elevation,
@@ -3162,15 +3188,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           released = released.flatMap(([a,c]) => [[a, Math.min(c,rLo)], [Math.max(a,rHi),c]].filter(([a,c]) => c > a + 1e-8));
         }
         for (const w of b.walls) {
-          let spans;
-          if (section.roof_frame) {
-            const from=roofPoint(section,w.from,true),to=roofPoint(section,w.to,true);
-            if (!w.exterior || w.kind==='separator' || w.state==='ghost' || w.level!==(roofLevel(section)||first).id
-                || Math.abs(from[axis]-to[axis])>1e-5 || Math.abs(from[axis]-end)>w.thickness/2+.01) continue;
-            const lo=Math.max(section.rect[other],Math.min(from[other],to[other]));
-            const hi=Math.min(section.rect[other+2],Math.max(from[other],to[other]));
-            spans=[[section.rect[other],lo],[hi,section.rect[other+2]]].filter(([a,c])=>c>a);
-          } else spans = ownsGable(w, section, end);
+          const spans = ownsGable(w, section, end);
           if (spans === null) continue;
           released = released.flatMap(([a, c]) => spans.map(([low, high]) => [Math.max(a, low), Math.min(c, high)])
             .filter(([low, high]) => high > low + 1e-8));
@@ -3204,16 +3222,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const recovered=new Map();
         // Do recovery in the roof frame; wall panels and contact polygons are
         // in building coordinates, while the gable end is roof-local.
-        let recoveryCarry=carry;
-        if (section.roof_frame&&junctions.length) {
-          const local=gableEnds([{...section,roof_frame:null}],0,(roofLevel(section)||first).elevation+.5);
-          const world=Array.from({length:local.length/3},(_,i)=>roofPoint(section,local.slice(i*3,i*3+3))).flat();
-          const clipped=clipTrianglesAboveRoofTops(world,sections.filter(s=>s!==section&&!isSupported(s)));
-          recoveryCarry=Array.from({length:clipped.length/3},(_,i)=>roofPoint(section,clipped.slice(i*3,i*3+3),true)).flat();
-        }
+        const recoveryCarry=localCarry;
         if (junctions.length) for (const {w,l,panels} of supportingWalls) {
           if (w.level!==(roofLevel(section)||first).id) continue;
-          if (!section.roof_frame && ownsGable(w,section,end)===null) continue;
+          if (ownsGable(w,section,end)===null) continue;
           const from=roofPoint(section,w.from,true),to=roofPoint(section,w.to,true);
           if (Math.abs(from[axis]-to[axis])>1e-5 || Math.abs(from[axis]-end)>w.thickness/2+.01) continue;
           const direction=(to[other]-from[other])/Math.hypot(to[0]-from[0],to[1]-from[1]);
@@ -3228,7 +3240,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               const wall=[[u,l.elevation],[v,l.elevation],[v,l.elevation+tc+1e-5],[u,l.elevation+ta+1e-5]];
               if (direction<0) wall.reverse();
               const rect=(lo,hi)=>[[lo,-1e6],[hi,-1e6],[hi,1e6],[lo,1e6]];
-              const cutters=[rect(-1e6,lo),rect(hi,1e6),wall,...(section.roof_frame?[]:released.map(([lo,hi])=>rect(lo,hi)))];
+              const cutters=[rect(-1e6,lo),rect(hi,1e6),wall,...released.map(([lo,hi])=>rect(lo,hi))];
               const sign=end===section.rect[axis]?-1:1;
               const offset=(from[axis]-end)+(w.footprint?sign*w.thickness/2:0);
               const plane=end+offset;
@@ -3266,12 +3278,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const other = 1 - axis, direction = Math.sign(to[other] - from[other]);
           // This separate windowed gable extrusion must sit under the roof
           // shell; its top cap previously lay directly on the rake surface.
-          const top = u => Math.max(0, roofHeight(from[0] + (alongX ? 0 : direction * u), from[1] + (alongX ? direction * u : 0)) - section.plate - ROOF_THICKNESS);
+          const top = u => Math.max(0, roofHeight(...roofPoint(section,[from[0] + (alongX ? 0 : direction * u), from[1] + (alongX ? direction * u : 0)])) - section.plate - ROOF_THICKNESS);
           const openings = holes.map(o => opening(o, (o[alongX ? 'y' : 'x'] - from[other]) * direction));
           for (const [low, high] of released) {
             const a = (direction > 0 ? low : high) - from[other], c = (direction > 0 ? high : low) - from[other];
             const start = a * direction, finish = c * direction;
-            const point = u => from.map((v, k) => k === other ? v + direction * u : v);
+            const point = u => roofPoint(section,from.map((v, k) => k === other ? v + direction * u : v));
             const holes = openings.filter(o => o.u1 > start && o.u0 < finish)
               .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
             wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true);
@@ -3569,6 +3581,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const highAxis = section.low_side?.[0] === 'x' ? 0 : 1;
       const highSign = section.low_side?.[1] === '0' ? 1 : -1;
       const highEnd = rect[highAxis + (highSign > 0 ? 2 : 0)];
+      const highCuts=section.kind==='shed'&&!supported ? sections.flatMap(higher=>higher===section?[]:
+        shedRakeHighCuts(section,higher,rakeClipFaces.get(higher)||[],false)) : [];
       const trimBounds = roofBounds(section);
       const trimCovers = !supported && !bare ? sections.filter(other => {
         if (other === section) return false;
@@ -3608,6 +3622,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               mid[axis] += sign * 1e-4;
               const sample = section.roof_frame ? roofPoint(section, mid) : mid;
               const midZ = (a[2] + c[2]) / 2;
+              if (axis===highAxis && sign===highSign && highCuts.some(poly=>contains(poly,sample))) continue;
               // A sheltered board may reach its bearing wall only when the
               // covering roof clears the entire board. Flush intersections
               // keep their shared-edge skip, including abutting roof slabs.
@@ -3665,22 +3680,25 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (plan.neighbourhoodType) fascia.userData.bakePart='fascia';
         }
       }
-      const roofEndWalls = (index,axis,sign,end)=>supportingWalls.filter(({w,l,outward})=>{
+      const roofEndWalls = (index,axis,sign,end)=>supportingWalls.flatMap(row=>{
         const s=sections[index];
+        const {w,l,outward}=row,from=roofPoint(s,w.from,true),to=roofPoint(s,w.to,true);
+        const normal=roofPoint(s,w.from.map((v,k)=>v+outward[k]),true).map((v,k)=>v-from[k]);
         return l.elevation+.5<s.plate && s.plate<=l.elevation+l.ceiling+2
-          && outward[axis]*sign>=.99 && Math.abs(w.from[axis]-w.to[axis])<=1e-5
-          && sign*(w.from[axis]-end)<=1e-5 && w.from[axis]>=s.rect[axis] && w.from[axis]<=s.rect[axis+2];
+          && normal[axis]*sign>=.99 && Math.abs(from[axis]-to[axis])<=1e-5
+          && sign*(from[axis]-end)<=1e-5 && from[axis]>=s.rect[axis]-1e-5 && from[axis]<=s.rect[axis+2]+1e-5
+          ? [{...row,from,to}] : [];
       });
-      const wallCover = (index, axis, sign, end) => roofEndWalls(index,axis,sign,end).flatMap(({ w, l, dx, dy, panels }) => {
-        const along=1-axis,direction = along === 0 ? dx : dy;
+      const wallCover = (index, axis, sign, end) => roofEndWalls(index,axis,sign,end).flatMap(({ from, to, l, panels }) => {
+        const along=1-axis,direction = (to[along]-from[along])/Math.hypot(to[0]-from[0],to[1]-from[1]);
         return panels.filter(([, , ta, tc]) => Math.max(ta, tc) > 1e-5).map(([a, c, ta, tc]) => {
-          const u = w.from[along] + direction * a, v = w.from[along] + direction * c;
+          const u = from[along] + direction * a, v = from[along] + direction * c;
           const poly = [[u, l.elevation], [v, l.elevation], [v, l.elevation + tc], [u, l.elevation + ta]];
           return direction > 0 ? poly : poly.reverse();
         });
       });
       const endOffset=(index,axis,sign,end)=>sign*Math.max(0,...roofEndWalls(index,axis,sign,end)
-        .map(({w})=>sign*(w.from[axis]-end)+(w.footprint?w.thickness/2:0)));
+        .map(({w,from})=>sign*(from[axis]-end)+(w.footprint?w.thickness/2:0)));
       const skirtRunsAt = (index, axis, sign) => {
         const s = sections[index], along = 1 - axis, level = roofLevel(s);
         if (!['gable', 'hip'].includes(s.kind)) return null;
