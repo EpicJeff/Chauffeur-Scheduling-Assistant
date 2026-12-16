@@ -30,7 +30,7 @@ def placed(seed, before):
 def run():
     from tools import demo_capture as capture, demo_seed
     from services.twin_model_bridge import assemble, flatten
-    from services.twin_terrain import pad_error, inside, intersects, crossing_error
+    from services.twin_terrain import pad_error, inside, intersects, crossing_error, wall_top
     from services.twin_grade_marks import grade_mark_error
     from twin_editor_dom import PRELUDE, run_node
 
@@ -114,16 +114,20 @@ const {padEdgeAt}=await import(file('static/twin/pad_surface.js'));
 const {wallTopAt}=await import(file('static/twin/twin_retaining_wall.js'));
 const {buildPadEdge}=await import(file('static/twin/pad_edge_geometry.js'));
 const p=input.plan, upper=p.site.terraces.find(p=>p.id==='demo-ref-upper-lawn');
+const withoutMarks={...p,site:{...p.site,grade_marks:[]}};
 const courses=upper.edges.flatMap((e,i)=>e.wall?.top==='stepped'?[i]:[]);
 let last=Infinity;
 for(const i of courses){
  const top=wallTopAt(p,upper,i,.5);
  assert.ok(top<last);last=top;
- assert.ok(top+2/12>=Math.max(padEdgeAt(upper,i,0).height,padEdgeAt(upper,i,1).height));
+ assert.ok(Math.abs(top-input.wallTops[courses.indexOf(i)])<1e-9,'marked wall top agrees with Python surface');
+ assert.ok(wallTopAt(p,upper,i,.5)+2/12>=Math.max(padEdgeAt(upper,i,0).height,padEdgeAt(upper,i,1).height),
+  'marked wall still reaches the original pad corners');
 }
-assert.ok(groundAt(p,-15,44)<groundAt(p,-15,19)-.95,'one-foot fall over 25 feet away from house');
-assert.ok(groundAt(p,5,42)<groundAt(p,45,42),'walkout on viewer right is lower');
-assert.ok(Math.abs(poolDatum(p,p.site.pool)-(3-.12))<1e-9,'pool sits on raised patio');
+assert.ok(groundAt(p,-15,52)<groundAt(p,-15,40)-.95,'one-foot lower-lawn fall over 12 feet');
+assert.ok(groundAt(p,0,46)<groundAt(p,0,40)&&groundAt(p,0,46)>groundAt(p,0,52),'lower lawn falls toward the mark');
+assert.ok(groundAt(p,5,52)<groundAt(p,45,52),'walkout on viewer right is lower');
+assert.ok(Math.abs(poolDatum(p,p.site.pool)-(3-.12))<1e-9,'marked pool sits at original raised patio height');
 // Run the actual cap and stair builders too: cap tops are flat; record the
 // achievable flight count instead of assuming a three-foot patio has 4 risers.
 for(const i of courses){
@@ -136,8 +140,10 @@ for(const i of courses){
  assert.ok(Math.abs(capHeights[0]-wallTopAt(p,upper,i,.5)-2/12)<1e-5);
 }
 const patio=p.site.terraces.find(p=>p.id==='demo-ref-patio-pad'),stairIndex=patio.edges.findIndex(e=>e.stair);
-const parts=[];buildPadEdge(p,patio,stairIndex,(geometry,part)=>{parts.push(part);geometry.dispose();});
-assert.ok(parts.filter(p=>p==='tread').length>=5);assert.ok(!parts.includes('rail'));
+const parts=[];let stairTop=-Infinity;
+buildPadEdge(p,patio,stairIndex,(geometry,part)=>{parts.push(part);if(part==='tread'){geometry.computeBoundingBox();stairTop=Math.max(stairTop,geometry.boundingBox.max.y);}geometry.dispose();});
+assert.ok(Math.abs(stairTop-(3+.3+.25/12))<1e-5,'marked stairs meet the original patio slab');
+assert.equal(parts.filter(p=>p==='tread').length,6);assert.ok(!parts.includes('rail'));
 console.log('reference stair tread levels including patio top: '+parts.filter(p=>p==='tread').length);
 
 for(const [stage,config] of input.stages){
@@ -166,7 +172,8 @@ assert.ok(groundAt(p,...stand)<groundAt(p,stand[0],35)-.5,'lower lawn falls towa
 assert.ok(Math.abs(eye[1]/.3048-groundAt(p,...stand)-5)<.02,'five-foot eye above local lawn: ground '+groundAt(p,...stand));
 console.log('reference ground, descending wall tops, raised pool and computed cameras pass');
 '''
-    code, output = run_node(driver, dict(root=ROOT.as_posix(), plan=plan, stages=stages, clock=capture.REFERENCE_SLOPE_CLOCK))
+    code, output = run_node(driver, dict(root=ROOT.as_posix(), plan=plan, stages=stages, clock=capture.REFERENCE_SLOPE_CLOCK,
+                                       wallTops=[wall_top(site['terraces'], upper, i, .5, site['grade_marks']) for i in courses]))
     assert code == 0, output
     print(output)
     print('reference seed: real validators, idempotence, separation and shot registration pass')

@@ -16,6 +16,15 @@ const R=await import(file('static/twin/twin_roof.js'));
 const P=await import(file('tests/twin_through_roof_probe.mjs'));
 const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+{
+ const stamp=plan=>keyInputs({plan}).generator;
+ const ordinary={buildings:[],site:{}};
+ assert.equal(stamp(ordinary),'real-windows-1','unmarked plan keeps exact stamp');
+ assert.equal(stamp({...ordinary,site:{grade_marks:[]}}),stamp(ordinary));
+ assert.equal(stamp({...ordinary,site:{grade_marks:[{kind:'point',points:[[0,0]],heights:[4],blends:[10]}]}}),
+  stamp(ordinary)+'+marks-over-pads-1');
+ console.log('PASS marks_only_advance_generator_stamp_when_present');
+}
 const build=async b=>{const o=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await o.ready;return o;};
 function hits(rows,x,y){return rows.flatMap(({tri:[a,b,c],...r})=>{
  const d=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);if(Math.abs(d)<1e-9)return [];
