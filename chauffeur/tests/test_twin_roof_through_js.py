@@ -16,7 +16,7 @@ registerHooks({resolve(spec,ctx,next){
  return next(spec,ctx);
 },load(url,ctx,next){
  if(url.endsWith('?starting'))return {format:'module',source:input.starting[url.includes('twin_generator')?'generator':url.includes('roof_underside')?'underside':'roof'],shortCircuit:true};
- if(!input.cost&&url.endsWith('/twin_generator.js')){const loaded=next(url,ctx);return {...loaded,source:loaded.source.toString().replace('function clipRoofGeometry(', 'export function clipRoofGeometry(').replace('const supportedCoverSections =', 'globalThis.__testRoofClip = clipToRoofs; const supportedCoverSections =')};}
+ if(!input.cost&&url.endsWith('/twin_generator.js')){const loaded=next(url,ctx);return {...loaded,source:loaded.source.toString().replace('function clipRoofGeometry(', 'export function clipRoofGeometry(').replace('const finish = geometry => {', 'const finish = globalThis.__testColumnFinish = geometry => {').replace('const supportedCoverSections =', 'globalThis.__testRoofClip = clipToRoofs; const supportedCoverSections =')};}
  return next(url,ctx);
 }});
 const B=input.starting?await import(file('static/twin/twin_generator.js')+'?starting'):null;
@@ -158,7 +158,8 @@ for(const b of houses){
    const plan={buildings:[next],site:{},materials:{}};
    const full=G.buildTwin(plan,{materials:{}},'low',{viewing:true});await full.ready;
    const context=out.buildings.get(b.id).model.openingRoofContexts.get(b.id);
-   for(const openingRoofContext of [null,context]){
+   const legacy={...context};delete legacy.allRoofLayers;
+   for(const openingRoofContext of [null,context,legacy]){
     const patch=G.buildOpeningPatch(plan,next,['wall'],{materials:{}},'low',{viewing:true,openingRoofContext});await patch.ready;
     assert.deepEqual(P.wallTriangleBuffers(patch,next,'wall'),P.wallTriangleBuffers(full,next,'wall'),'window patch equals full build under supported roof');
     if(openingRoofContext){
@@ -181,6 +182,13 @@ for(const b of houses){
    assert.ok(!out.pieceBounds.has(b.id+':consumed'),'consumed post has no pick/selection bounds');
    const columns=out.buildings.get(b.id).model.postGeometry.get('p').columns(b.porches[0]);
    assert.equal(columns.get('consumed'),null,'consumed post in-place update has no geometry');
+  }
+  if(b.id==='fireplace-post'){
+   const THREE=await import('three');
+   const g=new THREE.BoxGeometry(1,1,1).translate(4,100,-.4);let disposed=false;
+   g.addEventListener('dispose',()=>{disposed=true;});
+   assert.equal(globalThis.__testColumnFinish(g).geometry,null,'fireplace residual consumed by roof returns null');
+   assert.ok(disposed,'zero-vertex fireplace residual is disposed');
   }
   if(b.id==='screens')assert.ok(rows.some(r=>r.part==='porch_sides'),'screen/knee-wall geometry actually drawn');
   if(b.id==='upper-wall'){
