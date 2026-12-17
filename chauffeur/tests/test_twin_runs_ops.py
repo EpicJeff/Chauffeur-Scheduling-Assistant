@@ -19,6 +19,16 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_update_built_in_depths(self):
+        model,_=ops.apply(house(),command('add',kind='built_in',wall='south',at=8,elements=[dict(type='cabinet')]))
+        operation=command('update',run='run:0',elements=[dict(type='cabinet',depth_in=30,upper=dict(type='cabinet',depth_in=18))])
+        after,_=ops.apply(model,operation)
+        self.assertEqual(after['buildings'][0]['runs'][0]['elements'],operation['elements'])
+        self.assertEqual(node(r"""
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+const b=config.before.buildings[0];assert.equal(applyRunOperation(b,config.op),null);assert.deepEqual(b.runs,config.after.buildings[0].runs);
+""",dict(before=bridge.flatten(model),op=operation,after=bridge.flatten(after))),0)
+
     def test_kitchen_details_updates_are_atomic_and_mirrored(self):
         model,_=ops.apply(house(),command('add',wall='south',at=8,elements=[dict(type='base',width_in=36)]))
         cases=[]
@@ -418,7 +428,7 @@ for(const c of config.cases){
         from services.agent_tools_v2 import HouseDesignTool
         prompt=HouseDesignTool.model_fields['edit'].description
         for words in ['oven_tower (oven_micro/double_oven)','fridge (bare/panel)',
-                      'bottom_in 48-60','height_in 12-48','base cabinet at least 36 in wide',
+                      'bottom_in 24-120','height_in 6-96','depth_in 6-36','upper.depth_in 6-24','base cabinet at least 36 in wide',
                       'counts have no hard cap','Room fireplaces have no hard count cap',
                       'stacked|chimney_hood|hutch|niche|floating_shelf', 'backsplash=uppers|full', 'hood and floating shelves default to box']:
             with self.subTest(words=words): self.assertIn(words,prompt)

@@ -375,7 +375,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     return space;
   }
   handles = createHandles({ view, getPlan, getSelection: () => selectionStore.members().length > 1 ? {} : handleSelection(), getTool: () => tool, hasGizmo: (id, building) => !!gizmo?.attachedTo?.(id, building), canEdit, drag, onCommit: (operation, options) => op(operation, { ...options, drag: true, selection }),
-    onPreview: drawDimensions, onClick: handle => {
+    onPreview: (plan,...args)=>{drawDimensions(plan,...args);cards.previewRuns(plan);}, onClick: handle => {
       if (handle.kind === 'room_side') select({kind:'porch_side',pieceId:handle.id,buildingId:handle.building,porch:handle.id,edge:handle.edge});
       else cards.showRoofEdge(handle);
     }, signal });
@@ -383,6 +383,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   gizmo = createGizmo3d({ view, layer: gizmoLayer, getPlan, getSelection: gizmoSelection, getMembers: () => selectionStore.members(), isPickable, getStructuralHandles: () => handles.handles(), getTool: () => tool, getSpace: () => space, canEdit, applyBatch,
     onSelect: select,
     onPreview: plan => {
+      cards.previewRuns(plan);
       delegate?.preview?.(plan);
       for (const s of delegate?.handleSources || []) s?.preview?.(plan);
     },

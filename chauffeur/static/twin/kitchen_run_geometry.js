@@ -99,7 +99,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           const limit=built
             ?(run.top&&typeof run.top==='object'?runTop(building,{...run,top:'ceiling'}).top_in:builtInfo.top_in)*I
             :(level.elevation||0)+(f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling)-floor;
-          region(s.lo_ft,s.hi_ft,!built&&e.upper.type==='stacked'?ub:limit);
+          region(s.lo_ft,s.hi_ft,!built&&e.upper.type==='stacked'?(e.type==='fridge'?72*I:ub):!built&&e.upper.type==='chimney_hood'?66*I:limit);
         }
         for(const o of building.openings||[]){
           if(lost(o))continue;
@@ -111,7 +111,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
             const lowerTopFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[1]:(elementSpec(p,e).top_in??builtInfo.top_in))*I;
             const lowerBotFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0)*I;
             if(sillFt<lowerTopFt-EPS&&headFt>lowerBotFt+EPS)region(a,b,sillFt,headFt);
-          }else if(o.kind==='window'&&kinds.has('sill')&&sillFt<ct+SIZES.counter_thickness_in*I-EPS)region(a,b,sillFt,headFt);
+          }else if(o.kind==='window'&&!built&&e.upper.type==='chimney_hood'&&kinds.has('window'))region(a,b,Math.max(66*I,sillFt),Math.min(ceilingTop,headFt));
+          else if(o.kind==='window'&&kinds.has('sill')&&sillFt<ct+SIZES.counter_thickness_in*I-EPS)region(a,b,sillFt,headFt);
           else if(o.kind!=='window'&&kinds.has('door'))region(a,b,-Infinity,headFt);
         }
         if(kinds.has('fireplace'))for(const o of building.fireplaces||[]){
@@ -479,13 +480,13 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const full=p.backsplash==='full',ut=e.upper.type;
         const splashTop=full&&['none','shelf','floating_shelf','chimney_hood'].includes(ut)?ceilingTop:ut==='hutch'?ct:ut==='chimney_hood'?66*I:ut==='hood'?ub+6*I:ub;
         let rects=[[ba,bb,ct,splashTop]];
-        if(full&&ut==='chimney_hood')for(const side of hoodCanopySides(p,f,s)){
+        if(ut==='chimney_hood')for(const side of hoodCanopySides(p,f,s)){
           if(!side.clear)continue;
           const n=f.elements[side.element],nu=p.elements[side.element].upper.type;
           if(['none','shelf','floating_shelf','chimney_hood'].includes(nu))continue;
           const y0=nu==='hutch'?ct:ub;
-          if(Math.abs(n.hi_ft-a)<EPS)rects.push([a-3*I,a,y0,ceilingTop]);
-          if(Math.abs(n.lo_ft-b)<EPS)rects.push([b,b+3*I,y0,ceilingTop]);
+          if(Math.abs(n.hi_ft-a)<EPS)rects.push([a-3*I,a,y0,full?ceilingTop:66*I]);
+          if(Math.abs(n.lo_ft-b)<EPS)rects.push([b,b+3*I,y0,full?ceilingTop:66*I]);
         }
         for(const o of building.openings||[]){
           if(lost(o)||o.kind!=='window')continue;
@@ -635,7 +636,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(slot==='box')geometry.userData.kitchenCorners=counts.corners;
       if(slot==='counter')geometry.userData.kitchenCounterSpans=counts.counters;
       let finish,ref=null;
-      if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
+      if(ctx.settledFinish)({finish,ref}=ctx.settledFinish(slot,run));
+      else if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
       else{
         const role=roles[slot],kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
@@ -645,7 +647,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       // Keep the new hood/shelf slot one independently editable draw per finish
       // on this level, while sharing its shader and textures with the box finish.
-      if(slot==='hood'){
+      if(slot==='hood'&&!ctx.settledFinish){
         if(!hoodFinishes.has(finish))hoodFinishes.set(finish,cloneMaterial(finish));
         finish=hoodFinishes.get(finish);
       }

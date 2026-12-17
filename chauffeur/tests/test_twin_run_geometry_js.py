@@ -47,6 +47,35 @@ function localTriangles(o,p,s,id='run:0'){
 }
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('  ok '+name);}catch(e){regressions.push(name+': '+e.message);console.log('  FAIL '+name+': '+e.message);}}
+await regression('drag group starts in the settled building frame and restores source buffers',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan(),b=p.buildings[0];b.position=[13,7];b.rotation=37;b.base=2;
+ const o=await build(p);o.root.updateMatrixWorld(true);
+ const rows=o.pickObjects.get('b:run:0').userData.partObjects,expected=new THREE.Box3();
+ for(const row of rows){row.group.updateWorldMatrix(true,false);row.object.geometry.computeBoundingBox();expected.union(row.object.geometry.boundingBox.clone().applyMatrix4(row.group.matrixWorld));}
+ const parts=rows.map(r=>r.object),parent=o.groups.levels['b:L'];
+ const originals=[];parent.traverse(m=>{if(m.isMesh&&m.geometry?.attributes.position)originals.push([m.geometry.attributes.position,m.geometry.attributes.position.array.slice()]);});
+ const drag=createRunDrag({building:b,run:b.runs[0],parent,parts,boxGeometry,tier:'high'});assert.ok(drag);o.root.updateMatrixWorld(true);
+ const actual=new THREE.Box3().setFromObject(drag.group);for(const axis of ['x','y','z']){near(actual.min[axis],expected.min[axis]);near(actual.max[axis],expected.max[axis]);}
+ drag.dispose();for(const [attribute,values] of originals)assert.deepEqual(attribute.array,values,'cancel restores every source vertex');
+});
+await regression('built-in lower and upper depths reach their authored fronts',async()=>{
+ const p=plan([{type:'cabinet',depth_in:30,upper:{type:'cabinet',depth_in:18}}],{kind:'built_in'}),o=await build(p);
+ const fronts=localTriangles(o,p,'doors');
+ near(Math.max(...fronts.filter(t=>t.c[1]<3).flatMap(t=>t.v.map(v=>v[2]))),30/12);
+ near(Math.max(...fronts.filter(t=>t.c[1]>4.5).flatMap(t=>t.v.map(v=>v[2]))),18/12);
+});
+await regression('hood issues colour visible surfaces and uppers mode fills canopy notches',async()=>{
+ const p=plan([{type:'base',width_in:36},{type:'range',width_in:36,upper:{type:'chimney_hood'}},{type:'base',width_in:36}]);
+ let o=await build(p);const tile=localTriangles(o,p,'backsplash');
+ for(const x of [17.1,13.9])assert.ok(tile.some(t=>Math.abs(t.c[0]-x)<.16&&t.c[1]>4.5&&t.c[1]<5.5),'3 in strip');
+ p.buildings[0].levels[0].ceiling=6.5;o=await build(p);
+ assert.ok(localTriangles(o,p,'red').some(t=>t.c[1]>5.5),'short hood ceiling red');
+ p.buildings[0].levels[0].ceiling=9;p.buildings[0].openings=[{id:'w',wall:'south',kind:'window',at:15.5,width:1,sill:5,head:8}];o=await build(p);
+ assert.ok(localTriangles(o,p,'red').some(t=>t.c[1]>5.5&&t.c[0]>15&&t.c[0]<16),'hood window red');
+ const fridge=plan([{type:'fridge',upper:{type:'stacked'}}]);fridge.buildings[0].levels[0].ceiling=7.5;o=await build(fridge);
+ const red=localTriangles(o,fridge,'red');assert.ok(red.length);assert.ok(red.every(t=>t.v.every(v=>v[1]>=6-1e-4)),'red starts above fridge');
+});
 await regression('kitchen details upper parts at High and Low and conditional hood draw',async()=>{
  for(const tier of ['high','low'])for(const type of ['stacked','chimney_hood','hutch','niche','floating_shelf']){
   const p=plan([{type:type==='chimney_hood'?'range':'base',width_in:36,upper:{type}}],{style:{crown:true}}),o=await build(p,tier);
@@ -171,7 +200,10 @@ await regression('hood neighbour clearance, proud mantel, backsplash strips and 
   p.buildings[0].openings=[{id:'w',kind:'window',wall:'south',at:17,width:1,sill:5,head:8}];
   const windowed=await build(p,tier);
   for(const t of localTriangles(windowed,p,'backsplash'))assert.ok(!(t.c[0]>16.5&&t.c[0]<17.5&&t.c[1]>5&&t.c[1]<8),'window cuts added strips');
-  assert.equal(tris(slot(windowed,'hood')),tris(slot(o,'hood')),'window leaves one whole hood');
+  // Fit colouring subdivides the hood at the window; its solid is preserved.
+  const hoodArea=rows=>rows.reduce((sum,t)=>sum+new THREE.Triangle(...t.v.map(v=>new THREE.Vector3(...v))).getArea(),0);
+  const hoodRegion=t=>t.c[1]>=66/12-1e-4&&t.c[0]>=14-1e-4&&t.c[0]<=17+1e-4;
+  near(hoodArea([...localTriangles(windowed,p,'hood'),...localTriangles(windowed,p,'red').filter(hoodRegion)]),hoodArea(localTriangles(o,p,'hood')));
   delete p.buildings[0].runs[0].backsplash;p.buildings[0].openings=[];
   const normal=await build(p,tier),s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[1];
   near(Math.max(...localTriangles(normal,p,'backsplash').filter(t=>t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft).flatMap(t=>t.v.map(v=>v[1]))),66/12);

@@ -14,6 +14,54 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('built-in depth fields save lower and upper depths',async()=>{
+ const p=withRun([{type:'cabinet'}]);p.buildings[0].runs[0].kind='built_in';
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.equal(card().querySelector('[aria-label="Element 1 Depth (in)"]').placeholder,'15');
+  await change('Element 1 Depth (in)',30);await change('Element 1 Upper depth (in)',18);
+  assert.equal(h.ops.at(-1).elements[0].depth_in,30);assert.equal(h.ops.at(-1).elements[0].upper.depth_in,18);
+ }finally{h.dispose();}
+});
+await test('live run drag transforms one group, release settles once and cancel does not settle',async()=>{
+ for(const island of [false,true]){
+  const p=withRun(),b=p.buildings[0],r=b.runs[0];
+  if(island){r.kind='island';r.host={floor:b.rooms[0].id};r.at=[5,5];}
+  const h=await mountRealEditor(p);try{
+   let settles=0;const settle=h.view.settle.bind(h.view);h.view.settle=async(...args)=>{settles++;return settle(...args);};
+   const g=h.view.beginRunDrag('demo','run:0');assert.ok(g?.isGroup);
+   for(let i=1;i<=5;i++){
+    const next=structuredClone(p),nr=next.buildings[0].runs[0];
+    if(island){nr.at=[5+i/12,5];nr.rotation=i*15;}else nr.at+=i/12;
+    await h.view.dragRun(next);assert.equal(settles,0);assert.equal(g.parent!==null,true);
+   }
+   if(island)near(g.rotation.y,75*Math.PI/180);
+   await h.view.endRunDrag({commit:false});assert.equal(settles,0);assert.equal(g.parent,null);
+   h.view.beginRunDrag('demo','run:0');const next=structuredClone(p);if(island)next.buildings[0].runs[0].at[0]+=.25;else next.buildings[0].runs[0].at+=.25;
+   await h.view.dragRun(next);await h.view.endRunDrag({commit:true,plan:next});assert.equal(settles,1);
+  }finally{h.dispose();}
+ }
+});
+await test('run fit preview refreshes the card without replacing its inputs',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ const p=withRun(),b=p.buildings[0],r=b.runs[0],host=document.createElement('div');document.body.append(host);let shelf;
+ try{
+  drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report(){},ownSlot:row=>{if(row.previewRun)shelf=row;}});
+  const width=host.querySelector('[aria-label="Element 1 width (in)"]'),before=host.querySelector('[data-run-fit]').textContent;
+  const next=structuredClone(p);next.buildings[0].runs[0].at=100;shelf.previewRun(next);
+  assert.notEqual(host.querySelector('[data-run-fit]').textContent,before);assert.equal(host.querySelector('[aria-label="Element 1 width (in)"]'),width);
+  shelf.previewRun(p);assert.equal(host.querySelector('[data-run-fit]').textContent,before);
+ }finally{host.remove();}
+});
+await test('shape and host fallback is discarded on cancel without settling',async()=>{
+ const p=withRun([{type:'cabinet'}]);p.buildings[0].runs[0].kind='built_in';p.buildings[0].runs[0].fill=true;
+ const h=await mountRealEditor(p);try{
+  let settles=0;const settle=h.view.settle.bind(h.view);h.view.settle=async(...args)=>{settles++;return settle(...args);};
+  const group=h.view.beginRunDrag('demo','run:0'),next=structuredClone(p);next.buildings[0].runs[0].elements[0].depth_in=30;
+  await h.view.dragRun(next);assert.equal(settles,0);assert.ok(group.children.length);
+  await h.view.endRunDrag({commit:false});assert.equal(settles,0);assert.equal(group.parent,null);assert.deepEqual(h.view.plan,p);
+ }finally{h.dispose();}
+});
 await test('kitchen details options, backsplash and hood material edit through the shared card',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const kind of ['kitchen','built_in','island']){
@@ -291,8 +339,7 @@ await test('slide preview and typed entry match the real server, cancel restores
 await test('Kitchen gizmo slides, commits and restores cancellation',async()=>{
  const {createGizmo3d}=await import(file('static/twin/editor/gizmo3d.js'));
  const h=await mountRealEditor(withRun());let gizmo;try{
-  h.view.previewRun=h.view.previewRoomFireplace.bind(h.view);
-  h.view.previewRoomFireplace=()=>{throw Error('Kitchen must use previewRun');};
+  h.view.previewRoomFireplace=()=>{throw Error('Kitchen must use dragRun');};
   h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');const layer=document.createElement('div');document.body.append(layer);
   gizmo=createGizmo3d({view:h.view,layer,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),getTool:()=> 'move',op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());}});
   gizmo.setSpace('local');gizmo.draw();const handle=gizmo.handles().find(h=>h.kind==='gizmo_move_x');assert.ok(handle);

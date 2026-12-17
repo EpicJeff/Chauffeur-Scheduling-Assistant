@@ -763,7 +763,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   };
   document.addEventListener('chf-plant-mixes-changed', refreshMixes);
   document.addEventListener('chf-plant-species-changed', refreshSpecies);
-  return { draw, queue, remove, loadNames, dispose() {
+  return { draw, queue, remove, loadNames, previewRuns(plan) { for(const row of slots)row.previewRun?.(plan); }, dispose() {
     document.removeEventListener('chf-plant-species-changed', refreshSpecies); document.removeEventListener('chf-plant-mixes-changed', refreshMixes); disposeSlots();
   }, showRoofEdge(handle) {
     const next = { pieceId: handle.id, buildingId: handle.building };

@@ -60,6 +60,48 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_open_uppers_and_built_in_depth_mirrors(self):
+        cases=[]
+        for kind in ['kitchen','built_in','island']:
+            for upper_depth in [False,True]:
+                for depth in [5,6,12,15,24,30,36,37]:
+                    e=dict(type='cabinet' if kind=='built_in' else 'base')
+                    if upper_depth:e['upper']=dict(type='cabinet',depth_in=depth)
+                    else:e['depth_in']=depth
+                    source=dict(record(),kind=kind,elements=[e])
+                    if kind=='island':source.update(host=dict(floor='room'),at=[5,5])
+                    v=copy.deepcopy(source);err=runs.record_error(v)
+                    self.assertEqual(err is None,kind=='built_in' and 6<=depth<=(24 if upper_depth else 36))
+                    if not err:
+                        target=v['elements'][0].get('upper',{}) if upper_depth else v['elements'][0]
+                        self.assertEqual('depth_in' in target,depth!=(12 if upper_depth else 15))
+                    cases.append(dict(source=source,value=v,error=err))
+        for typ,spec in runs.BUILT_IN_TYPES.items():
+            depth=spec['depth_in']
+            if depth is None or depth<6: continue
+            source=dict(record(),kind='built_in',elements=[dict(type=typ,depth_in=depth)])
+            v=copy.deepcopy(source);self.assertIsNone(runs.record_error(v));self.assertNotIn('depth_in',v['elements'][0])
+            cases.append(dict(source=source,value=v,error=None))
+        source=dict(record(),kind='built_in',elements=[dict(type='seat',upper=dict(type='lockers',depth_in=15))])
+        v=copy.deepcopy(source);self.assertIsNone(runs.record_error(v));self.assertNotIn('depth_in',v['elements'][0]['upper'])
+        cases.append(dict(source=source,value=v,error=None))
+        for key,lo,hi in [('bottom_in',24,120),('height_in',6,96)]:
+            for n in [lo-1,lo,hi,hi+1]:
+                source=dict(record(),uppers={key:n});v=copy.deepcopy(source);err=runs.record_error(v)
+                self.assertEqual(err is None,lo<=n<=hi);cases.append(dict(source=source,value=v,error=err))
+        b=building();r=dict(record(at=8),kind='built_in',elements=[dict(type='bookcase',depth_in=36)])
+        self.assertEqual(runs.run_depth(r),36)
+        mirror=[shared_case(b,r)]
+        r=dict(record(at=8),elements=[dict(type='fridge',upper=dict(type='stacked'))])
+        b['rooms'][0]['ceiling']=8
+        self.assertTrue(any(i['kind']=='ceiling' for i in runs.run_fit(b,r)))
+        mirror.append(shared_case(b,r))
+        self.assertEqual(compare_node(mirror),0)
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.recordError(v),c.error);assert.deepEqual(v,c.value);}
+""",dict(cases=cases)),0)
+
     def test_kitchen_details_record_and_mirrors(self):
         cases=[]
         for element,spec in runs.ELEMENT_TYPES.items():
@@ -340,9 +382,10 @@ config.b.fireplaces=[];assert.equal(typeof r.builtInPreset(config.b,'south','lef
 
     def test_built_in_corner_butt_rule(self):
         cases=[]
-        for first_kind,second_kind,depth in [('built_in','built_in',15),('built_in','kitchen',15),('kitchen','built_in',24)]:
+        for first_kind,second_kind,depth in [('built_in','built_in',15),('built_in','kitchen',15),('kitchen','built_in',24),('built_in','built_in',30)]:
             b=building()
             owner=dict(record(at=3.25),kind=first_kind,elements=[dict(type='cabinet' if first_kind=='built_in' else 'base',width_in=36)])
+            if depth==30: owner['elements'][0]['depth_in']=30
             other=dict(record('west',at=15.75),id='run:1',kind=second_kind,elements=[dict(type='bookcase' if second_kind=='built_in' else 'base',width_in=36)])
             b['runs']=[owner,other]
             self.assertEqual(runs.run_corners(b),[])
@@ -807,7 +850,7 @@ assert.equal(defaultRunAt(config.building,'south','left',14),config.expected);
                    ({'elements':[{'type':'base','model':'x'}]}, 'Choose a Library model only for an appliance.'),
                    ({'elements':[{'type':'range','model':''}]}, 'Choose a Library model for the appliance.'),
                    ({'style':{'door':'bad'}}, 'Choose valid kitchen run style settings.'),
-                   ({'uppers':{'height_in':49}}, 'Choose an upper height from 12 to 48 in.'),
+                   ({'uppers':{'height_in':97}}, 'Choose an upper height from 6 to 96 in.'),
                    ({'uppers':{'bad':3}}, 'Choose valid kitchen run upper settings.'),
                    ({'corners':{'bad':'blind'}}, 'Choose blind or lazy_susan for each run corner.'),
                    ({'materials':{'box':{'uv':{'u':2,'v':0,'rot':0}}}}, 'Choose null or a Library material for each kitchen run material slot.')]

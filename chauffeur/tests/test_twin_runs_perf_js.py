@@ -61,6 +61,30 @@ console.log(`200 walls / 10 runs (3 across splits) + 1 island, High geometry: wa
 assert.ok(line<5,`wallFaceLine best ${line} ms exceeds 5 ms`);
 assert.ok(corners<25,`runCorners best ${corners} ms exceeds 25 ms`);
 assert.ok(math<50,`drag frame math best ${math} ms exceeds 50 ms`);
+// The actual shipped demo kitchen and island, using the production drag
+// controller, generator and settled materials (Node has no GPU compiler).
+const {buildTwin,boxGeometry}=await import(file('static/twin/twin_generator.js'));
+const {createRunDrag}=await import(file('static/twin/run_drag.js'));
+for(const tier of ['high','low']){
+ const p=structuredClone(config.demo),demo=p.buildings[0],model=buildTwin(p,config.kit,tier);await model.ready;
+ const settledMaterials=new Set();model.root.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))settledMaterials.add(m);});
+ const partsFor=id=>(model.pickObjects.get(`${demo.id}:${id}`)?.userData.partObjects||[]).map(p=>p.object);
+ for(const id of ['run:0','run:2']){
+  const run=demo.runs.find(r=>r.id===id),island=run.kind==='island';
+  const level=island?demo.rooms.find(r=>r.id===run.host.floor).level:demo.walls.find(w=>w.id===run.host.wall).level;
+  const parent=model.groups.levels[`${demo.id}:${level}`],drag=createRunDrag({building:demo,run,parent,parts:partsFor(id),partsFor,boxGeometry,tier});
+  assert.ok(drag);let frames=0;
+  const preview=structuredClone(demo),r=preview.runs.find(r=>r.id===id);
+  const frame=()=>{const shift=(frames++%20)/120;if(island){r.at=[run.at[0]+shift,run.at[1]];r.rotation=(run.rotation||0)+shift*30;}else r.at=run.at+shift;
+   assert.equal(drag.update(preview,r),true,'demo follows transform path');drag.fit(preview,r);};
+  for(let i=0;i<20;i++)frame();const ms=best(frame,100);
+  let newPrograms=0;drag.group.traverse(o=>{if(o.isMesh&&!settledMaterials.has(o.material))newPrograms++;});
+  assert.equal(newPrograms,0,'every drag material is an already settled program owner');
+  assert.ok(ms<4,`${tier} ${island?'island':'kitchen'} drag ${ms} ms exceeds 4 ms`);
+  console.log(`LIVE_DRAG ${tier} ${island?'island':'kitchen'} ${ms.toFixed(3)} ms/frame; 0 new material/program owners (GPU compilation not available in Node)`);
+  drag.dispose();
+ }
+}
 finish.dispose();
 """
 
@@ -68,4 +92,14 @@ finish.dispose();
 if __name__ == '__main__':
     if not shutil.which('node'):
         raise SystemExit('Node is required for the performance gate.')
-    sys.exit(run(DRIVER))
+    import json
+    import os
+    import tempfile
+    from pathlib import Path
+    os.environ['CHAUFFEUR_DATA_DIR']=tempfile.mkdtemp(prefix='chauffeur_drag_perf_')
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+    from tools.demo_seed import kitchen_demo_model
+    from services.twin_model_bridge import flatten
+    root=Path(__file__).resolve().parents[1]
+    kit=json.loads((root/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
+    sys.exit(run(DRIVER,dict(demo=flatten(kitchen_demo_model()),kit=kit)))

@@ -469,6 +469,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       if(!frame?.room||['ghost','proposal'].includes(piece.state))return false;
       const normal=[0,0,1],start=onPlane(event,building,handle.at,normal);if(!start)return false;
       gesture={handle,source,building,piece,frame,normal,start,event,operation:null};
+      view.beginRunDrag(building.id,piece.id);
       typed.show('length',0,[event.clientX,event.clientY]);return true;
     }
     if(handle.kind.startsWith('room_fireplace_')){
@@ -717,7 +718,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       const at=runSlideAt(piece,g.frame,piece.at+by);
       g.operation=Math.abs(at-piece.at)<1e-8?null:{op:'update_run',building:building.id,run:piece.id,at};
       const local=g.operation&&applyLocal(g.source,g.operation);if(!local)g.operation=null;preview=local?.plan||g.source;
-      view.previewRun(preview).catch(error=>console.error('Kitchen preview failed',error));
+      view.dragRun(preview).catch(error=>console.error('Kitchen preview failed',error));
       showValue('length',at-piece.at);onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;
     }
     if(handle.kind.startsWith('room_fireplace_')){
@@ -1035,8 +1036,8 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
     if(g.handle.kind==='run_middle'){
       const saving=!cancel&&canEdit()&&g.operation;if(saving)preview=released;
-      try{await view.previewRun();if(saving)await onCommit(g.operation,{local:released});}
-      finally{if(preview===released)preview=null;await view.previewRun(getPlan());onPreview?.(plan(),getSelection());refresh();}return;
+      try{await view.endRunDrag({commit:!!saving,plan:released,save:saving?()=>onCommit(g.operation,{local:released}):null});}
+      finally{if(preview===released)preview=null;onPreview?.(plan(),getSelection());refresh();}return;
     }
     if(g.handle.kind.startsWith('room_fireplace_')){
       const saving=!cancel&&canEdit()&&g.operation;if(saving)preview=released;

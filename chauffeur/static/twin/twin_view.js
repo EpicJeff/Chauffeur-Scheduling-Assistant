@@ -1,4 +1,5 @@
 import { kitchenStats } from './kitchen_cost.js';
+import { createRunDrag } from './run_drag.js';
 import { cloneMaterial } from './material_clone.js';
 import { handPlantHit } from './hand_plant_scene.js';
 import { bedPlantRefId, pickBedPlantAt, findBedPlant } from './bed_plants.js';
@@ -143,6 +144,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // the viewer only draws stored lighting. Both use the neutral bake source.
   const editor = !!el.closest?.('.editor-shell');
   const pieceVisibility = createPieceVisibility({levelRoot: () => twin?.groups.roof});
+  let runDrag=null;
   const bakes = bake !== false;
   const probe = document.createElement('canvas').getContext('webgl2');
   if (!probe) throw new Error('This screen needs WebGL 2 to show the house.');
@@ -2232,7 +2234,32 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Fireplace width changes its recess, mantel ends and (Flush) the wall cut.
     // Generate through the ordinary scoped settle path rather than stretching
     // those details. Coalesce pointer frames while a patch is in flight.
-    previewRun(flat = null) { return view.previewRoomFireplace(flat); },
+    beginRunDrag(buildingId,runId){
+      if(runDrag)return runDrag.live?.group;
+      const b=plan.buildings.find(b=>b.id===(buildingId.id||buildingId)),r=b?.runs?.find(r=>r.id===runId);
+      if(!r)return null;
+      const level=r.kind==='island'?b.rooms.find(rm=>rm.id===r.host.floor)?.level:b.walls.find(w=>w.id===r.host.wall)?.level;
+      const parent=twin?.groups.levels[`${b.id}:${level}`],parts=(twin?.pickObjects.get(`${b.id}:${r.id}`)?.userData.partObjects||[]).map(p=>p.object);
+      const partsFor=id=>(twin?.pickObjects.get(`${b.id}:${id}`)?.userData.partObjects||[]).map(p=>p.object);
+      const live=createRunDrag({building:b,run:r,parent,parts,partsFor,boxGeometry,tier});if(!live)return null;
+      runDrag={live,building:b.id,id:r.id,source:plan,next:plan,fallback:false};render();return live.group;
+    },
+    dragRun(flat){
+      const g=runDrag;if(!g)return view.previewRoomFireplace(flat);
+      g.next=flat;const b=flat.buildings.find(b=>b.id===g.building),r=b?.runs?.find(r=>r.id===g.id);
+      if(!g.fallback&&b&&g.live.update(b,r)){render();return Promise.resolve();}
+      g.fallback=true;if(b)g.live.preview(b);render();return Promise.resolve();
+    },
+    async endRunDrag({commit=false,plan:flat=null,save=null}={}){
+      const g=runDrag;if(!g)return;
+      try{
+        if(commit){scene.attach(g.live.group);await view.settle(flat||g.next);}
+      }finally{g.live.dispose();runDrag=null;pieceVisibility.apply(scene);render();}
+      // Install release geometry before the save callback inspects the scene.
+      // Its usual equal-plan settle is then a no-op, with no regeneration.
+      if(commit&&save)await save();
+    },
+    previewRun(flat = null) { return runDrag&&flat?view.dragRun(flat):view.previewRoomFireplace(flat); },
     previewRoomFireplace(flat = null) {
       if(flat)roomFireplacePreviewPlan=flat;
       if(roomFireplacePreviewWork)return roomFireplacePreviewWork;
@@ -3472,6 +3499,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return work.finally(() => { if (rebuildWork === work) rebuildWork = null; });
     },
     dispose() {
+      runDrag?.live.dispose();runDrag=null;
       pieceVisibility?.restore();
       reflections.dispose();
       if (disposed) return;

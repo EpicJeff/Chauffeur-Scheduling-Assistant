@@ -10,7 +10,7 @@ FIELDS = ('kind', 'host', 'at', 'elements', 'style', 'uppers', 'corners', 'mater
           'rotation', 'faces', 'seating', 'ends', 'extension', 'backsplash')
 STYLE_OPTIONS = dict(door=('slab','shaker','raised','glass'), hardware=('bar','knob','cup','none'))
 STYLE_DEFAULTS = dict(door='shaker', hardware='bar', toe_kick=True, crown=False)
-UPPERS = dict(bottom_in=(48,60,54), height_in=(12,48,36))
+UPPERS = dict(bottom_in=(24,120,54), height_in=(6,96,36))
 EXTENSION_RANGE = (12, 72, 36)
 ISLAND_TYPES = ('base', 'sink', 'dishwasher', 'range', 'cooktop', 'filler')
 ISLAND_SLOTS = ('box', 'doors', 'counter', 'hardware', 'appliance')
@@ -198,7 +198,7 @@ def record_error(value):
                         return f'Choose extension end start or end and a length from {lo} to {hi} in.'
                     if ext.get('length_in') == default: del ext['length_in']
     for e in r['elements']:
-        if not isinstance(e, dict) or set(e) - {'type','width_in','variant','upper','model'} or not isinstance(e.get('type'), str):
+        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model'} or not isinstance(e.get('type'), str):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid island element.' if island else 'Choose a valid kitchen run element.'
         if island:
             if e['type'] in _TALL_KITCHEN_TYPES:
@@ -208,6 +208,11 @@ def record_error(value):
         elif e['type'] not in _types(r):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid kitchen run element.'
         spec = element_spec(r,e); name = spec['name']
+        if not built and ('depth_in' in e or isinstance(e.get('upper'),dict) and 'depth_in' in e['upper']):
+            return 'Element and upper depth are for built-ins only.'
+        if 'depth_in' in e:
+            if not porch._number(e['depth_in']) or not 6 <= e['depth_in'] <= 36: return 'Choose a built-in depth from 6 to 36 in.'
+            if e['depth_in'] == spec['depth_in']: del e['depth_in']
         if 'width_in' in e:
             lo, hi, default = spec['width_in']
             if not porch._number(e['width_in']) or not lo <= e['width_in'] <= hi:
@@ -225,9 +230,12 @@ def record_error(value):
             if e['upper'].get('type')=='niche' and e.get('width_in',spec['width_in'][2])<24: return 'A niche needs an upper at least 24 in wide.'
         if 'upper' in e:
             u = e['upper']
-            if not isinstance(u, dict) or set(u) != {'type'} or u['type'] not in spec['uppers']:
+            if not isinstance(u, dict) or set(u) - {'type','depth_in'} or u.get('type') not in spec['uppers']:
                 return "Islands can't have uppers." if island else f'Choose a valid upper for {name}.'
-            if u['type'] == spec['upper']: del e['upper']
+            if 'depth_in' in u:
+                if not porch._number(u['depth_in']) or not 6 <= u['depth_in'] <= 24: return 'Choose a built-in upper depth from 6 to 24 in.'
+                if u['depth_in'] == (15 if u['type']=='lockers' else 12): del u['depth_in']
+            if u['type'] == spec['upper'] and 'depth_in' not in u: del e['upper']
         if 'model' in e:
             if not spec['model']: return 'Choose a Library model only for an appliance.'
             if e['model'] is None: del e['model']
@@ -456,11 +464,27 @@ def _ends(run,frame):
     return dict(start=frame['right_ft'],end=frame['left_ft']) if run['host']['side']=='left' else dict(start=frame['left_ft'],end=frame['right_ft'])
 
 
+def upper_depth_in(e):
+    return e.get('upper',{}).get('depth_in',15 if e.get('upper',{}).get('type')=='lockers' else 12)
+
+
+def element_depth_in(p,e):
+    depth=e.get('depth_in',element_spec(p,e)['depth_in'])
+    if depth is not None: return depth
+    k=next(i for i,n in enumerate(p['elements']) if n is e)
+    def near(step):
+        for j in range(k+step,len(p['elements']) if step>0 else -1,step):
+            n=p['elements'][j];d=n.get('depth_in',element_spec(p,n)['depth_in'])
+            if d is not None: return d
+        return 0
+    return max(near(-1),near(1)) or 15
+
+
 def run_depth(run):
     if run.get('kind')=='island': return SIZES['base_depth_in']*(2 if run.get('faces')=='both' else 1)
     if run.get('kind')!='built_in': return SIZES['base_depth_in']
     p=kitchen_run(run)
-    return max((max(element_spec(p,e)['depth_in'] or 0,15 if e['upper']['type']=='lockers' else 12 if e['upper']['type']!='none' else 0) for e in p['elements']),default=0)
+    return max((max(element_depth_in(p,e),upper_depth_in(e) if e['upper']['type']!='none' else 0) for e in p['elements']),default=0)
 _run_depth = run_depth
 
 
@@ -824,7 +848,7 @@ def run_fit(building,run,corners=None):
                 offset=(f['floor']-(f['level'] or {}).get('elevation',0))*12
                 if e['upper']['type']=='chimney_hood' and o.get('head',math.inf)*12>offset+66 and o['sill']*12<offset+kitchen_ceiling:
                     add(i,'window',overlap*12,'crosses a window by {inches} in.')
-        if not built and e['upper']['type']=='stacked': add(i,'ceiling',parsed['uppers']['bottom_in']+24-kitchen_ceiling,'needs a ceiling {inches} in higher.')
+        if not built and e['upper']['type']=='stacked': add(i,'ceiling',upper_bottom(parsed,e)+24-kitchen_ceiling,'needs a ceiling {inches} in higher.')
         elif not built and e['upper']['type']=='chimney_hood': add(i,'ceiling',83-kitchen_ceiling,'needs a ceiling {inches} in higher.')
         elif ceiling_limit is not None: add(i,'ceiling',max(top,built_top if built and isinstance(run.get('top'),dict) else top)-ceiling_limit,'passes the ceiling by {inches} in.')
         for span in fireplace_spans:
