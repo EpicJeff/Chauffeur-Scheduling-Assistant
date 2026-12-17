@@ -129,6 +129,25 @@ await test('porch_door_add_update_delete_match_cold_builds',async()=>{
   }
  }finally{v.dispose();}
 });
+await test('built_in_add_update_fill_and_delete_match_cold_builds',async()=>{
+ const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+ const p=fixture(),b=p.buildings[0];
+ b.fireplaces=[{id:'fire:0',host:{wall:'w0',side:'left'},at:6,width_ft:3}];
+ const v=await mount(p);
+ try {
+  for(const operation of [
+   {op:'add_run',building:'a',wall:'w0',side:'left',kind:'built_in',preset:'fireplace_alcoves'},
+   {op:'update_fireplace',building:'a',fireplace:'fire:0',at:7},
+   {op:'add_run',building:'a',wall:'w1',side:'left',kind:'built_in',preset:'mudroom_bench'},
+   {op:'update_run',building:'a',run:'run:2',top:{height_in:96},style:{crown:true,face_frame:false}},
+   {op:'delete_run',building:'a',run:'run:1'}]) {
+   const local=applyLocal(v.plan,operation);assert.ok(local,JSON.stringify(operation));
+   await v.settle(local.plan);
+   while(v.yardSettling || v.houseSettling)await new Promise(r=>setTimeout(r,5));
+   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity));
+  }
+ } finally {v.dispose();}
+});
 await test('porch_fireplace_add_update_delete_match_cold_builds',async()=>{
  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
  const p=fixture(),b=p.buildings[0];

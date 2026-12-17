@@ -41,7 +41,7 @@ class RunOps(unittest.TestCase):
             base=house();base['buildings'][0]['fireplaces']=b['fireplaces']
             before=bridge.flatten(base);after,words=ops.apply(base,extra)
             if extra.get('preset')=='bookcase_wall' or extra.get('fill'):
-                # Widest free span on south left (0.25..9.8 with fireplace at 5 width 4 -> 7..9.8 or 0.25..3 -> widest is 7..19.75 on building())
+                # default `at` is the midpoint of the widest free span
                 self.assertEqual(after['buildings'][0]['runs'][0]['kind'],'built_in')
                 spans=runs._free_spans(bridge.flatten(base)['buildings'][0],'south','left')
                 widest=max(spans,key=lambda s:(s[1]-s[0],s[1]))

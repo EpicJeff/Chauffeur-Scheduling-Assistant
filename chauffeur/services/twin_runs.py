@@ -14,6 +14,7 @@ SIZES = dict(counter_top_in=36, counter_thickness_in=1.5, base_depth_in=24,
              counter_depth_in=25.5, upper_depth_in=12, tall_depth_in=24,
              toe_kick_height_in=4, toe_kick_depth_in=3, crown_in=3,
              fridge_height_in=70, fridge_depth_in=30, minimum_upper_width_in=9)
+HOOK_RAIL_BAND_IN = (61.5, 66.5)
 SLOTS = ('box','doors','counter','backsplash','hardware','appliance')
 ELEMENT_TYPES = {}
 for _type, _name, _width, _variants in [
@@ -411,7 +412,7 @@ def run_fit(building,run,corners=None):
         if built:
             lower_top=_spec(parsed,e)['top_in']
             if lower_top is None: lower_top=built_top
-            if e['type']=='hook_rail': lower_top=66.5
+            if e['type']=='hook_rail': lower_top=HOOK_RAIL_BAND_IN[1]
             top=built_top if e['upper']['type']!='none' else lower_top
         for o,span in opening_spans:
             overlap=_overlap(lo,hi,*span)
@@ -420,7 +421,7 @@ def run_fit(building,run,corners=None):
             elif built:
                 sill=o['sill']*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
                 head=o.get('head',math.inf)*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
-                lower_bottom=61.5 if e['type']=='hook_rail' else 0
+                lower_bottom=HOOK_RAIL_BAND_IN[0] if e['type']=='hook_rail' else 0
                 if lower_top>sill+EPS and head>lower_bottom+EPS:
                     if e['type'] in ('tall','bookcase','filler') or e['type']=='laundry' and e['variant']=='stacked': add(i,'window',overlap*12,'crosses a window by {inches} in.')
                     else: add(i,'sill',lower_top-sill,'needs a window sill {inches} in higher.')

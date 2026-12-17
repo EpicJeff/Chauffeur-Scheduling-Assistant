@@ -1,13 +1,14 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, runFrame, runError, runFit, runUpperCuts, runCorners, canOwnCorner, lineSpan, hostSpan, SIZES } from './kitchen_runs.js';
+import { kitchenRun, runFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, lineSpan, hostSpan, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
+import { buildBuiltInParts } from './built_in_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
 
 const EPS=1e-6, I=1/12, gap=I/8;
 const lost=r=>['ghost','proposal'].includes(r.state);
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1];
-const roles={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless'};
+const roles={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
 
 // Convex clipping, including interpolated UVs/normals, keeps the actual surface
 // on each side of a fit boundary. No red overlay or duplicate solid is added.
@@ -23,12 +24,13 @@ function clip(poly,axis,value,sign){
 
 export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePrefix='kitchen-run'}){
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
-    mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,buildApplianceModel}=ctx;
+    mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,whiteAppliance,buildApplianceModel}=ctx;
   let container=null;
-  const corners=runCorners(building),pairs=corners.filter(c=>{
+  const corners=runCorners(building,{butts:true}),pairs=corners.filter(c=>{
+    if(c.butt)return false;
     const owner=building.runs.find(r=>r.id===c.owner),elements=kitchenRun(owner).elements;
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
-  }),high=tier==='high';
+  }),buttPairs=corners.filter(c=>c.butt),high=tier==='high';
   for(const run of runs){
     if(lost(run)||runError(building,run))continue;
     if(!container){
@@ -37,38 +39,62 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Opening patches replace its ranges and retain its existing pick proxies.
       container.userData.kitchenBatch=true;group.add(container);
     }
-    const p=kitchenRun(run),f=runFrame(building,run),floor=f.floor;
+    const p=kitchenRun(run),built=p.kind==='built_in',f=runFrame(building,run),floor=f.floor;
     use({...run,level:level.id},'run',run.id,f.room.id);
     const buckets=new Map(),counts={fronts:0,doors:0,drawers:0,corners:0,counters:0};
     let localTransform=null;
-    const top=(p.uppers.bottom_in+p.uppers.height_in)*I,ub=p.uppers.bottom_in*I;
+    const origin=built?f.start_ft:run.at;
+    const builtInfo=built?runTop(building,run):null;
+    const top=built?builtInfo.top_in*I:(p.uppers.bottom_in+p.uppers.height_in)*I,ub=built?0:p.uppers.bottom_in*I;
     const baseTop=(SIZES.counter_top_in-SIZES.counter_thickness_in)*I,ct=SIZES.counter_top_in*I;
     const depth=SIZES.base_depth_in*I,cd=SIZES.counter_depth_in*I,ud=SIZES.upper_depth_in*I;
     const frame=new THREE.Matrix4().makeBasis(new THREE.Vector3(...[f.along[0],0,-f.along[1]]),
       new THREE.Vector3(0,1,0),new THREE.Vector3(f.inward[0],0,-f.inward[1]))
-      .setPosition(f.face[0]-run.at*f.along[0],floor,-f.face[1]+run.at*f.along[1]);
+      .setPosition(f.face[0]-origin*f.along[0],floor,-f.face[1]+origin*f.along[1]);
     const runPairs=pairs.filter(c=>c.owner===run.id||c.other===run.id).map(c=>{
-      const x=run.at+dot(c.corner.map((v,j)=>v-f.face[j]),f.along);
+      const x=origin+dot(c.corner.map((v,j)=>v-f.face[j]),f.along);
       const end=c.owner===run.id?c.owner_end:c.other_end;
       const sign=(end==='start'?1:-1)*(run.host.side==='left'?-1:1);
       return {...c,x,sign,end};
     });
+    const runButts=buttPairs.filter(c=>c.other===run.id).flatMap(c=>{
+      const owner=building.runs.find(r=>r.id===c.owner),ownerFrame=owner&&runFrame(building,owner);
+      if(!ownerFrame?.room)return [];
+      const x=origin+dot(c.corner.map((v,j)=>v-f.face[j]),f.along);
+      const toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*runDepth(owner)*I;
+      return [{...c,x,toward}];
+    });
     const bad=[];
     const issues=runFit(building,run,corners);
     const region=(x0,x1,y0=-Infinity,y1=Infinity)=>{if(x1>x0+EPS&&y1>y0+EPS)bad.push([x0,x1,y0,y1]);};
+    const fillSpan=built&&run.fill?runSpan(building,run):null;
+    const noFillSpan=built&&run.fill&&issues.some(i=>i.kind==='fill'&&i.overrun_in===0);
+    if(built&&run.fill&&fillSpan&&!noFillSpan&&issues.some(i=>i.kind==='fill'&&i.overrun_in>0)){
+      region(f.left_ft,Math.min(f.right_ft,fillSpan.lo_ft));
+      region(Math.max(f.left_ft,fillSpan.hi_ft),f.right_ft);
+    }
     for(const s of f.elements){
       const kinds=new Set(issues.filter(i=>i.element===s.index).map(i=>i.kind)),e=p.elements[s.index];
       if(kinds.has('wall_end')){region(s.lo_ft,Math.min(s.hi_ft,f.line.start));region(Math.max(s.lo_ft,f.line.end),s.hi_ft);}
+      if(kinds.has('fill')&&!noFillSpan&&!('width_in' in run.elements[s.index]))region(s.lo_ft,s.hi_ft);
       if(kinds.has('ceiling')){
-        const ceiling=f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling;
-        region(s.lo_ft,s.hi_ft,(level.elevation||0)+ceiling-floor);
+        const limit=built
+          ?(run.top&&typeof run.top==='object'?runTop(building,{...run,top:'ceiling'}).top_in:builtInfo.top_in)*I
+          :(level.elevation||0)+(f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling)-floor;
+        region(s.lo_ft,s.hi_ft,limit);
       }
       for(const o of building.openings||[]){
         if(lost(o))continue;
         const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
         const a=Math.max(s.lo_ft,span[0]),b=Math.min(s.hi_ft,span[1]);
-        if(o.kind==='window'&&kinds.has('sill')&&(level.elevation||0)+o.sill-floor<ct+SIZES.counter_thickness_in*I-EPS)region(a,b,(level.elevation||0)+o.sill-floor,(level.elevation||0)+o.head-floor);
-        else if(o.kind!=='window'&&kinds.has('door'))region(a,b,-Infinity,Number.isFinite(o.head)?(level.elevation||0)+o.head-floor:Infinity);
+        const sillFt=(level.elevation||0)+o.sill-floor;
+        const headFt=Number.isFinite(o.head)?(level.elevation||0)+o.head-floor:Infinity;
+        if(o.kind==='window'&&built&&(kinds.has('sill')||kinds.has('window'))){
+          const lowerTopFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[1]:(elementSpec(p,e).top_in??builtInfo.top_in))*I;
+          const lowerBotFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0)*I;
+          if(sillFt<lowerTopFt-EPS&&headFt>lowerBotFt+EPS)region(a,b,sillFt,headFt);
+        }else if(o.kind==='window'&&kinds.has('sill')&&sillFt<ct+SIZES.counter_thickness_in*I-EPS)region(a,b,sillFt,headFt);
+        else if(o.kind!=='window'&&kinds.has('door'))region(a,b,-Infinity,headFt);
       }
       if(kinds.has('fireplace'))for(const o of building.fireplaces||[]){
         if(lost(o))continue;
@@ -79,8 +105,11 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         if(lost(o)||o.id===run.id)continue;
         const g=runFrame(building,o),span=g&&hostSpan(f.line,o,g.left_ft,g.right_ft);if(span)region(Math.max(s.lo_ft,span[0]),Math.min(s.hi_ft,span[1]));
       }
-      if(kinds.has('corner'))for(const c of runPairs.filter(c=>c.other===run.id))region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.sign*depth)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.sign*depth)),0,
-        ['oven_tower','pantry','fridge'].includes(e.type)?Infinity:ct);
+      if(kinds.has('corner')){
+        for(const c of runPairs.filter(c=>c.other===run.id))region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.sign*depth)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.sign*depth)),0,
+          ['oven_tower','pantry','fridge'].includes(e.type)?Infinity:ct);
+        for(const c of runButts)region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.toward)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.toward)));
+      }
       if(issues.some(i=>i.element===s.index&&i.kind==='corner'&&i.overrun_in===0))region(s.lo_ft,s.hi_ft);
     }
     const cuts=[...new Set(bad.flatMap(r=>r.slice(0,2)).filter(Number.isFinite))].map(v=>[0,v]);
@@ -182,6 +211,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       box('appliance',a,b,y0,y1,d-.75*I,d);box('dark',a+3*I,b-3*I,y0+4*I,y1-5*I,d,d+.05*I);
       handle(a+I,b-I,y1-4*I,y1-2*I,d,true,false,1,true);
     };
+    if(built){
+      if(!noFillSpan)buildBuiltInParts({THREE,box,route,front,doors,handle,bakeMatrix,buildApplianceModel},
+        {building,run,p,f,top,high,frame,container,seed,bakePrefix});
+    }else{
     const counterSpans=[];
     const cornerElement=new Map();
     for(const c of runPairs.filter(c=>c.owner===run.id)){
@@ -338,6 +371,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         prism('counter',poly,baseTop,ct);
       }
     }
+    }
     for(const [slot,parts] of buckets){
       const geometry=mergeParts(parts);if(!geometry)continue;
       if(slot==='doors')Object.assign(geometry.userData,{kitchenFronts:counts.fronts,kitchenDoors:counts.doors,kitchenDrawers:counts.drawers});
@@ -345,8 +379,15 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(slot==='counter')geometry.userData.kitchenCounterSpans=counts.counters;
       let finish,ref=null;
       if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
-      else{
-        const role=roles[slot],kind=['cabinet','counter','shower_tile'].includes(role),own=p.materials[slot];
+      else if(built&&slot==='appliance'&&!p.materials[slot]){
+        finish=whiteAppliance?whiteAppliance():(material?material(()=>{
+          const key='appliance#f2f3f5';
+          if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:'appliance',color:'#f2f3f5',roughness:.25,metalness:.05}));
+          return materials.get(key);
+        }):mat('stainless',level));
+      }else{
+        const role=roles[slot],kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
+        const own=p.materials[slot]??(built&&['top','back'].includes(slot)?p.materials.box:null);
         finish=own?material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level))):kind?kindMat(role,{level:level.id}):mat(role,level);
         ref=own?surfaceRef(role,level,own):kind?kindRef(role,{level:level.id}):surfaceRef(role,level);
       }

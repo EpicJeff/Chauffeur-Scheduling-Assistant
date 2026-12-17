@@ -498,15 +498,6 @@ const variants=Object.entries(cases).flatMap(([name,operation])=>(structureCases
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
 if(input.prepare){console.log('PREPARE '+JSON.stringify({plan:corpusFixture(),operation:cases[input.case.replace(/_kept$/,'')]}));process.exit(0);}
-// Task 7 proves the built-in record operation. Task 17 adds its renderer and
-// upgrades this case to the normal live/cold scene comparison below.
-if(input.case==='add_built_in_preset'){
- const before=corpusFixture(),saved=structuredClone(before),local=applyLocal(before,cases[input.case]);
- assert.ok(local);assert.deepEqual(before,saved);
- assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs);
- assert.equal(local.plan.buildings[0].runs[0].kind,'built_in');
- console.log('CORPUS '+JSON.stringify([{case:input.case,op:'add_run',ok:true,path:'record',scope:'record-only; geometry is task 17'}]));process.exit(0);
-}
 const rows=[];
 const yardIdle=async v=>{while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;};
 function assertScreenedCoverage(scene){
@@ -588,6 +579,11 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
+  if(id==='add_built_in_preset'){
+   assert.ok(input.answer,'built-in preset corpus has an authoritative server answer');
+   assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs,'local built-in preset matches server');
+   assert.equal(local.plan.buildings[0].runs[0].kind,'built_in');
+  }
   if(operation.op==='update_chimney'){
    assert.ok(input.answer,'chimney corpus has an authoritative answer');
    assert.deepEqual(local.plan.buildings[0].chimneys,input.answer.buildings[0].chimneys,'local chimneys match server');

@@ -13,6 +13,7 @@ export const UPPERS={bottom_in:[48,60,54],height_in:[12,48,36]};
 export const SIZES={counter_top_in:36,counter_thickness_in:1.5,base_depth_in:24,counter_depth_in:25.5,
   upper_depth_in:12,tall_depth_in:24,toe_kick_height_in:4,toe_kick_depth_in:3,crown_in:3,
   fridge_height_in:70,fridge_depth_in:30,minimum_upper_width_in:9};
+export const HOOK_RAIL_BAND_IN=[61.5,66.5];
 export const SLOTS=['box','doors','counter','backsplash','hardware','appliance'];
 export const ELEMENT_TYPES={};
 for(const [type,name,width,variants] of [
@@ -257,13 +258,13 @@ export function runFit(building,run,corners=null){
     if(p.style.crown&&(tall||e.upper.type!=='none'))top+=SIZES.crown_in;
     if(e.type==='fridge'&&e.variant==='bare')top=Math.max(top,SIZES.fridge_height_in);
     let lowerTop=null;
-    if(built){lowerTop=spec(p,e).top_in??builtTop;if(e.type==='hook_rail')lowerTop=66.5;top=e.upper.type!=='none'?builtTop:lowerTop;}
+    if(built){lowerTop=spec(p,e).top_in??builtTop;if(e.type==='hook_rail')lowerTop=HOOK_RAIL_BAND_IN[1];top=e.upper.type!=='none'?builtTop:lowerTop;}
     for(const [o,span] of openingSpans){
       const hit=overlap(lo,hi,...span);if(hit<=EPS)continue;
       if(o.kind!=='window')add(i,'door',hit*12,'overlaps a door by {inches} in.');
       else if(built){
         const sill=o.sill*12-(f.floor-(f.level?.elevation||0))*12,head=(o.head??Infinity)*12-(f.floor-(f.level?.elevation||0))*12;
-        const lowerBottom=e.type==='hook_rail'?61.5:0;
+        const lowerBottom=e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0;
         if(lowerTop>sill+EPS&&head>lowerBottom+EPS){
           if(['tall','bookcase','filler'].includes(e.type)||e.type==='laundry'&&e.variant==='stacked')add(i,'window',hit*12,'crosses a window by {inches} in.');
           else add(i,'sill',lowerTop-sill,'needs a window sill {inches} in higher.');
