@@ -23,16 +23,58 @@ await test('built-in depth fields save lower and upper depths',async()=>{
   assert.equal(h.ops.at(-1).elements[0].depth_in,30);assert.equal(h.ops.at(-1).elements[0].upper.depth_in,18);
  }finally{h.dispose();}
 });
+await test('hook fields hide depth and fillers inherit the neighbour placeholder',async()=>{
+ const p=withRun([{type:'hook_rail'},{type:'seat',upper:{type:'hooks'}},{type:'desk',depth_in:24},{type:'filler'}]);p.buildings[0].runs[0].kind='built_in';
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.equal(card().querySelector('[aria-label="Element 1 Depth (in)"]'),null);
+  assert.equal(card().querySelector('[aria-label="Element 2 Upper depth (in)"]'),null);
+  assert.equal(card().querySelector('[aria-label="Element 4 Depth (in)"]').placeholder,'24');
+ }finally{h.dispose();}
+});
+await test('low upper bottom shows a card-only neutral hint',async()=>{
+ const p=withRun();p.buildings[0].runs[0].uppers={bottom_in:24};const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const hint=[...card().querySelectorAll('p')].find(p=>p.textContent==='Uppers start below the counter top.');
+  assert.ok(hint);assert.equal(hint.dataset.danger,undefined);assert.equal(hint.dataset.warning,undefined);
+  const {runFit}=await import(file('static/twin/kitchen_runs.js'));assert.ok(!runFit(p.buildings[0],p.buildings[0].runs[0]).some(i=>i.message===hint.textContent));
+ }finally{h.dispose();}
+});
+await test('missing live drag controller still commits exactly once and cancels to the authored plan',async()=>{
+ const {createGizmo3d}=await import(file('static/twin/editor/gizmo3d.js'));
+ for(const mode of ['handles','gizmo']){
+  const h=await mountRealEditor(withRun());let control;try{
+   h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
+   h.view.beginRunDrag=()=>null;
+   const save=async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());};
+   if(mode==='handles')control=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit:save});
+   else{const layer=document.createElement('div');document.body.append(layer);control=createGizmo3d({view:h.view,layer,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),getTool:()=> 'move',op:save});control.setSpace('local');}
+   const begin=()=>{control.draw?.();const handle=control.handles().find(h=>h.kind===(mode==='handles'?'run_middle':'gizmo_move_x'));assert.ok(handle);
+    const [clientX,clientY]=h.view.screenOfFloor(handle.at[0],handle.at[1],'demo:ground',handle.at[2]);const e={clientX,clientY};assert.ok(control.begin(e,handle));return e;};
+   begin();await control.commit(1.25);assert.equal(h.ops.length,1,mode+' one operation');near(h.getPlan().buildings[0].runs[0].at,9.25);
+   const authored=structuredClone(h.getPlan()),e=begin();
+   if(mode==='gizmo'){control.update(e,{free:true,typed:1});await h.view.previewRoomFireplace();assert.notDeepEqual(h.view.plan,authored);await control.pointerUp(e,true);}
+   else{const moved=structuredClone(authored);moved.buildings[0].runs[0].at+=1;await h.view.dragRun(moved);assert.notDeepEqual(h.view.plan,authored);await control.finish(true);}
+   assert.equal(h.ops.length,1);assert.deepEqual(h.view.plan,authored,mode+' cancel restores scene');
+  }finally{control?.dispose?.();h.dispose();}
+ }
+});
+await test('beginRunDrag replaces a stale run controller',async()=>{
+ const p=withRun();p.buildings[0].runs.push({...structuredClone(p.buildings[0].runs[0]),id:'run:1',at:13});const h=await mountRealEditor(p);try{
+  const first=h.view.beginRunDrag('demo','run:0');assert.equal(h.view.beginRunDrag('demo','run:0'),first);
+  const second=h.view.beginRunDrag('demo','run:1');assert.notEqual(first,second);assert.equal(first.parent,null);await h.view.endRunDrag({commit:false});
+ }finally{h.dispose();}
+});
 await test('live run drag transforms one group, release settles once and cancel does not settle',async()=>{
  for(const island of [false,true]){
   const p=withRun(),b=p.buildings[0],r=b.runs[0];
-  if(island){r.kind='island';r.host={floor:b.rooms[0].id};r.at=[5,5];}
+  if(island){r.kind='island';r.host={floor:b.rooms[0].id};r.at=[4.75,8];}
   const h=await mountRealEditor(p);try{
    let settles=0;const settle=h.view.settle.bind(h.view);h.view.settle=async(...args)=>{settles++;return settle(...args);};
    const g=h.view.beginRunDrag('demo','run:0');assert.ok(g?.isGroup);
    for(let i=1;i<=5;i++){
     const next=structuredClone(p),nr=next.buildings[0].runs[0];
-    if(island){nr.at=[5+i/12,5];nr.rotation=i*15;}else nr.at+=i/12;
+    if(island){nr.at=[4.75+i/12,8];nr.rotation=i*15;}else nr.at+=i/12;
     await h.view.dragRun(next);assert.equal(settles,0);assert.equal(g.parent!==null,true);
    }
    if(island)near(g.rotation.y,75*Math.PI/180);

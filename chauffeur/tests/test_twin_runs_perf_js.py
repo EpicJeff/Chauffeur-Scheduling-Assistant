@@ -72,18 +72,38 @@ for(const tier of ['high','low']){
  for(const id of ['run:0','run:2']){
   const run=demo.runs.find(r=>r.id===id),island=run.kind==='island';
   const level=island?demo.rooms.find(r=>r.id===run.host.floor).level:demo.walls.find(w=>w.id===run.host.wall).level;
+  const started=performance.now();
   const parent=model.groups.levels[`${demo.id}:${level}`],drag=createRunDrag({building:demo,run,parent,parts:partsFor(id),partsFor,boxGeometry,tier});
+  const beginMs=performance.now()-started;assert.ok(beginMs<50,`pointer down ${beginMs} ms exceeds 50 ms`);
   assert.ok(drag);let frames=0;
   const preview=structuredClone(demo),r=preview.runs.find(r=>r.id===id);
-  const frame=()=>{const shift=(frames++%20)/120;if(island){r.at=[run.at[0]+shift,run.at[1]];r.rotation=(run.rotation||0)+shift*30;}else r.at=run.at+shift;
+  const frame=()=>{const shift=(frames++%8)/120;if(island){r.at=[run.at[0]+shift,run.at[1]];r.rotation=(run.rotation||0)+shift*30;}else r.at=run.at; // This demo is window-cut: any actual slide requires fallback.
    assert.equal(drag.update(preview,r),true,'demo follows transform path');drag.fit(preview,r);};
   for(let i=0;i<20;i++)frame();const ms=best(frame,100);
   let newPrograms=0;drag.group.traverse(o=>{if(o.isMesh&&!settledMaterials.has(o.material))newPrograms++;});
   assert.equal(newPrograms,0,'every drag material is an already settled program owner');
   assert.ok(ms<4,`${tier} ${island?'island':'kitchen'} drag ${ms} ms exceeds 4 ms`);
   console.log(`LIVE_DRAG ${tier} ${island?'island':'kitchen'} ${ms.toFixed(3)} ms/frame; 0 new material/program owners (GPU compilation not available in Node)`);
+  const fallbackPlan=structuredClone(demo);const fallbackRun=fallbackPlan.runs.find(r=>r.id===id);if(island)fallbackRun.elements[0].width_in=42;else fallbackRun.at+=.25;
+  const fallbackMs=best(()=>drag.preview(fallbackPlan),1);
+  assert.ok(fallbackMs<50,`fallback ${fallbackMs} ms exceeds 50 ms`);
+  assert.equal(drag.update(preview,r),true,'fallback is frame-local');
+  console.log(`DRAG_COST ${tier} ${island?'island':'kitchen'} begin ${beginMs.toFixed(3)} ms; fallback ${fallbackMs.toFixed(3)} ms`);
   drag.dispose();
  }
+ // Also gate actual wall motion with the same demo kitchen translated clear
+ // of the window and corner; the original pose above exercises fallback.
+ const clearPlan=structuredClone(config.demo),clearBuilding=clearPlan.buildings[0];
+ const clearRun=clearBuilding.runs.find(r=>r.id==='run:0');clearRun.at=20;
+ const clearModel=buildTwin(clearPlan,config.kit,tier);await clearModel.ready;
+ const clearParts=id=>(clearModel.pickObjects.get(`${clearBuilding.id}:${id}`)?.userData.partObjects||[]).map(p=>p.object);
+ const clearLevel=clearBuilding.walls.find(w=>w.id===clearRun.host.wall).level;
+ const moving=createRunDrag({building:clearBuilding,run:clearRun,parent:clearModel.groups.levels[`${clearBuilding.id}:${clearLevel}`],parts:clearParts(clearRun.id),partsFor:clearParts,boxGeometry,tier});
+ const moved=structuredClone(clearBuilding),movedRun=moved.runs.find(r=>r.id===clearRun.id);let moves=0;
+ const moveFrame=()=>{movedRun.at=clearRun.at+(moves++%20)/120;assert.equal(moving.update(moved,movedRun),true,'clear-wall kitchen moves by transform');moving.fit(moved,movedRun);};
+ for(let i=0;i<20;i++)moveFrame();const movingMs=best(moveFrame,100);
+ assert.ok(movingMs<4,`${tier} moving kitchen ${movingMs} ms exceeds 4 ms`);
+ console.log(`MOVING_WALL_DRAG ${tier} ${movingMs.toFixed(3)} ms/frame`);moving.dispose();
 }
 finish.dispose();
 """

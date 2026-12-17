@@ -59,6 +59,96 @@ await regression('drag group starts in the settled building frame and restores s
  const actual=new THREE.Box3().setFromObject(drag.group);for(const axis of ['x','y','z']){near(actual.min[axis],expected.min[axis]);near(actual.max[axis],expected.max[axis]);}
  drag.dispose();for(const [attribute,values] of originals)assert.deepEqual(attribute.array,values,'cancel restores every source vertex');
 });
+// Compare visible gesture leaves with source parts in world feet, including
+// building yaw/base and the wall/island pivot (not just the group's transform).
+const visibleMeshes=root=>{const out=[];root.traverseVisible(o=>{if(o.isMesh)out.push(o);});return out;};
+function worldBounds(rows){
+ const out=new THREE.Box3();for(const o of rows){o.updateWorldMatrix(true,false);const p=o.geometry.attributes.position;
+  for(let i=0;i<p.count;i++)out.expandByPoint(new THREE.Vector3().fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld).divideScalar(.3048));}
+ return out;
+}
+function settledBounds(model){
+ const out=new THREE.Box3();for(const row of model.pickObjects.get('b:run:0').userData.partObjects){row.group.updateWorldMatrix(true,false);const p=row.object.geometry.attributes.position;
+  for(let i=0;i<p.count;i++)out.expandByPoint(new THREE.Vector3().fromBufferAttribute(p,i).applyMatrix4(row.group.matrixWorld).divideScalar(.3048));}
+ return out;
+}
+function compareDrag(drag,cold){
+ const rows=visibleMeshes(drag.group),a=worldBounds(rows),b=settledBounds(cold);
+ for(const end of ['min','max'])for(const axis of ['x','y','z'])near(a[end][axis],b[end][axis]);
+ assert.equal(tris(rows),tris(source(cold)),'live/settled triangles');
+}
+await regression('moved south, west and rotated island match cold geometry in a posed building',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const kind of ['south','west','island']){
+  const p=plan([{type:'base',width_in:36}]),b=p.buildings[0],r=b.runs[0];b.position=[13,7];b.rotation=37;b.base=2;
+  if(kind==='west')r.host.wall='west';
+  if(kind==='island'){r.kind='island';r.host={floor:'room'};r.at=[12,12];r.rotation=10;}
+  const o=await build(p),next=structuredClone(p),nr=next.buildings[0].runs[0];
+  if(kind==='island'){nr.at=[14,13];nr.rotation=40;}else nr.at+=kind==='south'?1.75:-2.5;
+  const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{assert.equal(drag.update(next.buildings[0],nr),true,kind+' transform');compareDrag(drag,cold);}finally{drag.dispose();}
+ }
+});
+await regression('window cuts fall back for one frame and return to the cloned transform',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:48}]),b=p.buildings[0],r=b.runs[0];b.position=[13,7];b.rotation=37;b.base=2;
+ b.openings=[{id:'w',kind:'window',wall:'south',at:22,width:2,sill:4,head:7}];
+ const o=await build(p),next=structuredClone(p);next.buildings[0].runs[0].at+=3;
+ const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ try{
+  assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);compareDrag(drag,cold);
+  drag.preview(next.buildings[0]);compareDrag(drag,cold);
+  assert.equal(drag.update(b,r),true);compareDrag(drag,o);
+ }finally{drag.dispose();}
+});
+await regression('corner and fit-kind changes leave the transform path',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const kind of ['corner','fit']){
+  const p=kind==='corner'?cornerPlan('blind'):plan(),b=p.buildings[0],r=b.runs[0],o=await build(p),partsFor=id=>source(o,id);
+  const drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{
+   const next=structuredClone(b),nr=next.runs[0];
+   if(kind==='corner'){nr.at=r.at-.05;assert.equal(drag.update(next,nr),false,'corner stays fixed during a sub-inch slide');}
+   nr.at=kind==='corner'?r.at-1:1;
+   assert.equal(drag.update(next,nr),false,kind+' eligibility changes');
+   drag.preview(next);assert.equal(drag.update(b,r),true,kind+' returns to transform');
+  }finally{drag.dispose();}
+ }
+});
+await regression('authored rotated UVs survive cloning and fallback regeneration',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:36}],{materials:{box:{id:'cabinet',uv:{u:.25,v:.5,rot:90}},doors:{id:'cabinet',uv:{u:.2,v:.1,rot:270}}}}),b=p.buildings[0],o=await build(p);
+ const partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:b.runs[0],parent:o.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'});
+ const uvs=rows=>rows.map(o=>Array.from(o.geometry.attributes.uv.array));
+ try{
+  assert.deepEqual(uvs(visibleMeshes(drag.group)),uvs(source(o)),'cloned UVs are bit exact');
+  const next=structuredClone(p);next.buildings[0].runs[0].elements[0].width_in=42;
+  const cold=await build(next);assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);
+  // Static batching may reindex the source. Compare position/normal/UV
+  // tuples rather than assuming the same vertex traversal order.
+  const attributes=rows=>rows.map(o=>{
+   const a=o.geometry.attributes,indices=o.geometry.index?.array||Array.from({length:a.position.count},(_,i)=>i);
+   return Array.from(indices,i=>JSON.stringify([a.position.getX(i),a.position.getY(i),a.position.getZ(i),a.normal.getX(i),a.normal.getY(i),a.normal.getZ(i),a.uv.getX(i),a.uv.getY(i)].map(x=>Math.round(x*1e5)/1e5))).sort();
+  });
+  assert.deepEqual(attributes(visibleMeshes(drag.group)),attributes(source(cold)),'fallback uses settled UV group centre');
+ }finally{drag.dispose();}
+});
+await regression('fallback borrows shared red and newly introduced dark/glass/hood slots',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:36}]),b=p.buildings[0],o=await build(p),parent=o.groups.levels['b:L'];
+ const local=parent.children.find(g=>g.userData.levelKey==='b:L')||parent,shared=local.userData.runDragMaterials;
+ const partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:b.runs[0],parent,parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'});
+ try{
+  const next=structuredClone(b);next.runs[0].at=1;drag.preview(next);
+  assert.ok(visibleMeshes(drag.group).some(o=>o.material===shared.red),'new error slot uses red');
+  next.runs[0].at=20;next.runs[0].elements=[{type:'base',width_in:36,upper:{type:'glass'}}];drag.preview(next);
+  assert.ok(visibleMeshes(drag.group).some(o=>o.material===shared.glass),'new glass slot');
+  next.runs[0].elements=[{type:'range',width_in:36,upper:{type:'chimney_hood'}}];drag.preview(next);
+  assert.ok(visibleMeshes(drag.group).some(o=>o.material===shared.dark),'new dark slot');
+  assert.ok(visibleMeshes(drag.group).some(o=>o.material===shared.hood),'new hood slot');
+  assert.ok(visibleMeshes(drag.group).every(o=>o.material?.isMaterial&&!o.material.isMeshBasicMaterial));
+ }finally{drag.dispose();}
+});
 await regression('built-in lower and upper depths reach their authored fronts',async()=>{
  const p=plan([{type:'cabinet',depth_in:30,upper:{type:'cabinet',depth_in:18}}],{kind:'built_in'}),o=await build(p);
  const fronts=localTriangles(o,p,'doors');

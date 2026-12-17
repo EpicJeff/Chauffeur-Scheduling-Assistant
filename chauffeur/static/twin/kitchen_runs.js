@@ -170,7 +170,7 @@ export function recordError(value){
     }else if(!Object.hasOwn(types(r),e.type))return built?'Choose a valid built-in element; kitchen elements cannot be used on built-ins.':'Choose a valid kitchen run element.';
     const s=spec(r,e),name=s.name;
     if(!built&&('depth_in' in e||object(e.upper)&&'depth_in' in e.upper))return 'Element and upper depth are for built-ins only.';
-    if('depth_in' in e){if(!Number.isFinite(e.depth_in)||e.depth_in<6||e.depth_in>36)return 'Choose a built-in depth from 6 to 36 in.';if(e.depth_in===s.depth_in)delete e.depth_in;}
+    if('depth_in' in e){if(e.type==='hook_rail')return 'Hook rails have no depth setting.';if(!Number.isFinite(e.depth_in)||e.depth_in<6||e.depth_in>36)return 'Choose a built-in depth from 6 to 36 in.';if(e.depth_in===s.depth_in)delete e.depth_in;}
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(e.width_in)||e.width_in<lo||e.width_in>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(e.width_in===d&&!(built&&r.fill))delete e.width_in;}
     if('variant' in e){if(built&&e.type==='laundry'&&e.variant===null)delete e.variant;else{if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}}
     if(built&&e.type==='laundry'&&(e.variant??'side_by_side')==='side_by_side'&&(e.width_in??s.width_in[2])<54)return 'Choose a side-by-side Laundry width of at least 54 in.';
@@ -178,7 +178,7 @@ export function recordError(value){
     if(!built&&!island&&e.upper?.type==='niche'&&(e.width_in??s.width_in[2])<24)return 'A niche needs an upper at least 24 in wide.';
     if('upper' in e){
       if(!object(e.upper)||Object.keys(e.upper).some(k=>!['type','depth_in'].includes(k))||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;
-      if('depth_in' in e.upper){if(!Number.isFinite(e.upper.depth_in)||e.upper.depth_in<6||e.upper.depth_in>24)return 'Choose a built-in upper depth from 6 to 24 in.';if(e.upper.depth_in===(e.upper.type==='lockers'?15:12))delete e.upper.depth_in;}
+      if('depth_in' in e.upper){if(e.upper.type==='hooks')return 'Hook rails have no depth setting.';if(!Number.isFinite(e.upper.depth_in)||e.upper.depth_in<6||e.upper.depth_in>24)return 'Choose a built-in upper depth from 6 to 24 in.';if(e.upper.depth_in===(e.upper.type==='lockers'?15:12))delete e.upper.depth_in;}
       if(e.upper.type===s.upper&&!('depth_in' in e.upper))delete e.upper;
     }
     if('model' in e){if(!s.model)return 'Choose a Library model only for an appliance.';if(e.model===null)delete e.model;else if(typeof e.model!=='string'||!e.model||e.model.length>200)return 'Choose a Library model for the appliance.';}
@@ -302,6 +302,7 @@ function lineEnds(building,f){
   return [f.line.a_point,f.line.b_point];
 }
 const overlap=(a,b,c,d)=>Math.max(0,Math.min(b,d)-Math.max(a,c));
+export const stackedBottom=(p,e)=>e.type==='fridge'?72:upperBottom(p,e);
 export const upperBottom=(p,e)=>p.kind==='built_in'?(spec(p,e).top_in||0)+(['cabinet','glass','stacked'].includes(e.upper.type)?18:0):e.upper.type==='hutch'?SIZES.counter_top_in:e.type==='fridge'&&e.variant==='bare'?SIZES.fridge_height_in:p.uppers.bottom_in;
 
 // Physical wall sides, independent of the run's element ordering.
@@ -564,7 +565,7 @@ export function runFit(building,run,corners=null){
         if(e.upper.type==='chimney_hood'&&(o.head??Infinity)*12>offset+66&&o.sill*12<offset+kitchenCeiling)add(i,'window',hit*12,'crosses a window by {inches} in.');
       }
     }
-    if(!built&&e.upper.type==='stacked')add(i,'ceiling',upperBottom(p,e)+24-kitchenCeiling,'needs a ceiling {inches} in higher.');
+    if(!built&&e.upper.type==='stacked')add(i,'ceiling',stackedBottom(p,e)+24-kitchenCeiling,'needs a ceiling {inches} in higher.');
     else if(!built&&e.upper.type==='chimney_hood')add(i,'ceiling',83-kitchenCeiling,'needs a ceiling {inches} in higher.');
     else if(ceilingLimit!==null)add(i,'ceiling',Math.max(top,built&&object(run.top)?builtTop:top)-ceilingLimit,'passes the ceiling by {inches} in.');
     for(const span of fireplaceSpans)add(i,'fireplace',overlap(lo,hi,...span)*12,'overlaps a fireplace by {inches} in.');

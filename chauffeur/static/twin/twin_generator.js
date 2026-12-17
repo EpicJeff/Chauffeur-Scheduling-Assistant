@@ -2071,7 +2071,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (data.ghost) markEditorOverlay(object);
       if (retained && data.ghost) object.material = ghost;
       Object.assign(object.userData, data);
-      if (part === 'ceiling' && ref) object.userData.surfaceRef = ref;
+      if ((part === 'ceiling' || data.kind === 'run') && ref) object.userData.surfaceRef = ref;
       if (geometry.userData.partKey) object.userData.partKey = geometry.userData.partKey;
       if(part && !geometry.userData.bakePlaneSurface)object.userData.bakePart=part;
       if (!pieces.has(key)) pieces.set(key, []);
@@ -6088,6 +6088,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // structure patch replaces just one room's kitchen.
         if(!runs.length||openingWalls&&!patch&&!(b.walls||[]).some(w=>openingWalls.has(w.id)&&w.level===level.id)||patch&&!runs.some(r=>patch.owners.has(r.id)))continue;
         const runGroup=local[level.id];if(!runGroup)continue;
+        runGroup.userData.runDragMaterials={red:plain('error',twinDanger),dark:plain('firebox','#161618',{roughness:.95}),glass,hood:kindMat('cabinet',{level:level.id})};
         kitchenBatches.push(buildKitchenRuns({THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
           materialSlot,materialKit,materials,mat,kindMat,kindRef,surfaceRef,batch,
           use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},

@@ -2235,25 +2235,29 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Generate through the ordinary scoped settle path rather than stretching
     // those details. Coalesce pointer frames while a patch is in flight.
     beginRunDrag(buildingId,runId){
-      if(runDrag)return runDrag.live?.group;
+      if(runDrag){if(runDrag.building===(buildingId.id||buildingId)&&runDrag.id===runId)return runDrag.live.group;runDrag.live.dispose();runDrag=null;}
       const b=plan.buildings.find(b=>b.id===(buildingId.id||buildingId)),r=b?.runs?.find(r=>r.id===runId);
       if(!r)return null;
       const level=r.kind==='island'?b.rooms.find(rm=>rm.id===r.host.floor)?.level:b.walls.find(w=>w.id===r.host.wall)?.level;
       const parent=twin?.groups.levels[`${b.id}:${level}`],parts=(twin?.pickObjects.get(`${b.id}:${r.id}`)?.userData.partObjects||[]).map(p=>p.object);
       const partsFor=id=>(twin?.pickObjects.get(`${b.id}:${id}`)?.userData.partObjects||[]).map(p=>p.object);
       const live=createRunDrag({building:b,run:r,parent,parts,partsFor,boxGeometry,tier});if(!live)return null;
-      runDrag={live,building:b.id,id:r.id,source:plan,next:plan,fallback:false};render();return live.group;
+      runDrag={live,building:b.id,id:r.id,source:plan,next:plan};render();return live.group;
     },
     dragRun(flat){
       const g=runDrag;if(!g)return view.previewRoomFireplace(flat);
       g.next=flat;const b=flat.buildings.find(b=>b.id===g.building),r=b?.runs?.find(r=>r.id===g.id);
-      if(!g.fallback&&b&&g.live.update(b,r)){render();return Promise.resolve();}
-      g.fallback=true;if(b)g.live.preview(b);render();return Promise.resolve();
+      if(b&&g.live.update(b,r)){render();return Promise.resolve();}
+      if(b)g.live.preview(b);render();return Promise.resolve();
     },
-    async endRunDrag({commit=false,plan:flat=null,save=null}={}){
-      const g=runDrag;if(!g)return;
+    async endRunDrag({commit=false,plan:flat=null,restore=null,save=null}={}){
+      const g=runDrag;if(!g){
+        if(commit){await view.previewRoomFireplace();if(save)await save();}
+        else if(restore)await view.previewRoomFireplace(restore);
+        return;
+      }
       try{
-        if(commit){scene.attach(g.live.group);await view.settle(flat||g.next);}
+        if(commit){scene.attach(g.live.group);await view.settle(flat||g.next);g.live.group.visible=false;}
       }finally{g.live.dispose();runDrag=null;pieceVisibility.apply(scene);render();}
       // Install release geometry before the save callback inspects the scene.
       // Its usual equal-plan settle is then a no-op, with no regeneration.

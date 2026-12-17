@@ -972,8 +972,8 @@ export function createGizmo3d({
       return false;
     }
 
-    gesture = g;
     if(r.kind==='run')view.beginRunDrag(r.building.id,r.piece.id);
+    gesture = g;
     lastFrameMs = null;
     if (g.mode === 'axis_move' || g.mode === 'axis_scale') {
       const col = g.axis === 'x' ? COLOR_X : g.axis === 'y' ? COLOR_Y : COLOR_Z;
@@ -1241,7 +1241,7 @@ export function createGizmo3d({
           view.rebuildLevel?.(r.building.id, r.level, getPlan(), { openings: [r.piece.id] });
         }
       } else if(['room_fireplace','run'].includes(r.kind)&&r.building&&r.level){
-        if(r.kind==='run')await view.endRunDrag({commit:false});else await view.previewRoomFireplace(getPlan());
+        if(r.kind==='run'){if(!committed)await view.endRunDrag({commit:false,restore:getPlan()});}else await view.previewRoomFireplace(getPlan());
       } else if (['porch_stair','porch_door','porch_fireplace'].includes(r.kind) && r.building && r.level) {
         if (cancel || !committed) view.rebuildLevel?.(r.building.id, r.level, getPlan(), r.kind==='porch_fireplace'?{porch_fireplaces:[r.piece.id]}:r.kind==='porch_door'?{porch_doors:[r.piece.id]}:{ porch_stairs: [r.piece.id] });
       } else if (r.kind === 'porch_post' && r.building && r.level) {

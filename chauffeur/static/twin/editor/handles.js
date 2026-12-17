@@ -1036,7 +1036,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
     if(g.handle.kind==='run_middle'){
       const saving=!cancel&&canEdit()&&g.operation;if(saving)preview=released;
-      try{await view.endRunDrag({commit:!!saving,plan:released,save:saving?()=>onCommit(g.operation,{local:released}):null});}
+      try{await view.endRunDrag({commit:!!saving,plan:released,restore:getPlan(),save:saving?()=>onCommit(g.operation,{local:released}):null});}
       finally{if(preview===released)preview=null;onPreview?.(plan(),getSelection());refresh();}return;
     }
     if(g.handle.kind.startsWith('room_fireplace_')){

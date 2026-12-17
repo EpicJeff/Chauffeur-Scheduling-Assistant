@@ -102,6 +102,31 @@ const r=await import(file('static/twin/kitchen_runs.js'));
 for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.recordError(v),c.error);assert.deepEqual(v,c.value);}
 """,dict(cases=cases)),0)
 
+    def test_hook_depth_refusals_and_stacked_fridge_bottom_mirrors(self):
+        cases=[]
+        for e in [dict(type='hook_rail',depth_in=6),dict(type='seat',upper=dict(type='hooks',depth_in=6))]:
+            source=dict(record(),kind='built_in',elements=[e]);value=copy.deepcopy(source)
+            self.assertEqual(runs.record_error(value),'Hook rails have no depth setting.')
+            cases.append(source)
+        mirror=[]
+        for variant in ['bare','panel']:
+            for bottom in [40,100]:
+                b=building();b['levels'][0]['ceiling']=7.5
+                for room in b['rooms']: room['floor_offset_ft']=0
+                r=dict(record(at=8),elements=[dict(type='fridge',variant=variant,upper=dict(type='stacked'))],uppers=dict(bottom_in=bottom))
+                b['runs']=[r];parsed=runs.kitchen_run(r)
+                self.assertEqual(runs.stacked_bottom(parsed,parsed['elements'][0]),72)
+                issues=[i for i in runs.run_fit(b,r) if i['kind']=='ceiling']
+                self.assertTrue(issues)
+                self.assertEqual(issues[0]['overrun_in'],6)
+                mirror.append(shared_case(b,r))
+        self.assertEqual(compare_node(mirror),0)
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const source of config.cases)assert.equal(r.recordError(structuredClone(source)),'Hook rails have no depth setting.');
+for(const c of config.mirror){const p=r.kitchenRun(c.record);assert.equal(r.stackedBottom(p,p.elements[0]),72);}
+""",dict(cases=cases,mirror=mirror)),0)
+
     def test_kitchen_details_record_and_mirrors(self):
         cases=[]
         for element,spec in runs.ELEMENT_TYPES.items():

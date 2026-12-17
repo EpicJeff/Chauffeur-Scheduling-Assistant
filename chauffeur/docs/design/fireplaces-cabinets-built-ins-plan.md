@@ -390,7 +390,13 @@ All new fields are kitchen-run only (islands take the ones named below); canonic
 
 - **Backsplash per element:** element field `backsplash: "full"` (else the run's setting) runs that column's backsplash to the ceiling, behind any upper that is not a cabinet box (`none`, `shelf`, `floating_shelf`, `hood`, `chimney_hood`); a canopy `hood` floats in front of it. The run's `full` also covers `hood` columns. Card: a Backsplash choice per element row (Run setting / Full height).
 - **Models on every appliance and fixture:** `model` allowed on `cooktop` and `sink` (replaces the basin) as well; a new procedural faucet on every sink (High and Low, appliance slot) with its own `faucet_model`; `upper.model` on `hood` and `chimney_hood`. Each fitted to its box like the existing appliance fit. 5c's new appliances take `model` from the start.
-- Tests: contract, ops, geometry (faucet parts, each model fit, per-element backsplash), editor.
+- **Sink style (owner 2026-12-17):** sink element field `style`: `undermount` (default, dropped in canonical), `apron`, `drop_in`, in both mirrors.
+  - `undermount` (today): counter cut 3 in inside the column on all sides, bowl below, false front on the sink base.
+  - `apron` (farmhouse): the bowl runs to the front. The counter stops at the bowl's back and sides (cut `[l, r] x [3 in, depth]`, no front strip). An apron face 10 in tall from the counter top down sits 0.25 in proud of the door plane, spanning the column minus 1.5 in each side. The sink base's false front and cap rail go; its doors start below the apron. Bowl depth 10 in. Column under 30 in is a fit issue. Allowed on island fronts, not on a back row.
+  - `drop_in`: undermount cut plus a 1 in rim, 0.25 in proud on the counter around the cut.
+  - A sink `model` replaces the bowl (and the apron face for `apron`); the counter cut and base still follow `style`.
+  - Card: Sink style on the sink row (Undermount / Apron front / Drop-in). Cost: apron adds parts to existing slots only; 0 new draws, 0 new programs.
+- Tests: contract, ops, geometry (faucet parts, each model fit, per-element backsplash, each sink style: apron has no front counter strip, apron face proud of the doors, doors below the apron, drop-in rim, under-30 in fit issue), editor, a parity case for a sink style edit.
 
 ### Task 26: land 5b
 

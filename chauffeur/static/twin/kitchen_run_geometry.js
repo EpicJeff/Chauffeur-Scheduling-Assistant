@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, hoodCanopySides, lineSpan, hostSpan, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
+import { kitchenRun, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
 import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { cloneMaterial } from './material_clone.js';
@@ -99,7 +99,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           const limit=built
             ?(run.top&&typeof run.top==='object'?runTop(building,{...run,top:'ceiling'}).top_in:builtInfo.top_in)*I
             :(level.elevation||0)+(f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling)-floor;
-          region(s.lo_ft,s.hi_ft,!built&&e.upper.type==='stacked'?(e.type==='fridge'?72*I:ub):!built&&e.upper.type==='chimney_hood'?66*I:limit);
+          region(s.lo_ft,s.hi_ft,!built&&e.upper.type==='stacked'?stackedBottom(p,e)*I:!built&&e.upper.type==='chimney_hood'?66*I:limit);
         }
         for(const o of building.openings||[]){
           if(lost(o))continue;
@@ -509,7 +509,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         if(Math.abs(b-n.lo_ft)<EPS)b-=3*I;
       }
       if(e.type==='fridge'&&e.variant==='panel')continue;
-      const bottom=e.type==='fridge'?72*I:ub,d=e.type==='fridge'?depth:ud;
+      const bottom=type==='stacked'?stackedBottom(p,e)*I:e.type==='fridge'?72*I:ub,d=e.type==='fridge'?depth:ud;
       if(top<=bottom+1.5*I)continue;
       if(type==='floating_shelf'){
         shelfBoards.push([a,b,bottom]);continue;
