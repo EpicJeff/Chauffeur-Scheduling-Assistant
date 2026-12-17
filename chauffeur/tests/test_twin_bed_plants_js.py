@@ -1016,6 +1016,42 @@ await test('idle_bake_retries_with_backoff_and_stops_after_four_attempts',async(
   mixes.setPlantMixes(Object.values(savedMixes));
  }
 });
+await test('no_ric_fallback_respects_can_prebake_and_rearms_once_on_update',async()=>{
+ const savedRIC=globalThis.requestIdleCallback,savedCIC=globalThis.cancelIdleCallback;
+ const savedSetTimeout=globalThis.setTimeout,savedClearTimeout=globalThis.clearTimeout;
+ delete globalThis.requestIdleCallback;delete globalThis.cancelIdleCallback;
+ const timers=[];let seq=0;
+ globalThis.setTimeout=(fn,ms)=>{const item={id:++seq,fn,ms,cancelled:false};timers.push(item);return item.id;};
+ globalThis.clearTimeout=id=>{const item=timers.find(t=>t.id===id);if(item)item.cancelled=true;};
+ let root=null;
+ try{
+  let allowed=false;
+  root=(await yard.buildYard(plan(),{materials:{}},'high',{viewing:true,canPrebake:()=>allowed})).group;
+  const bed=beds(root)[0];
+  root.scale.setScalar(FT);root.updateMatrixWorld(true);
+  const cam=new THREE.PerspectiveCamera();
+  cam.position.copy(bed.getWorldPosition(new THREE.Vector3()));cam.updateMatrixWorld();
+  assert.equal(timers.length,0,'zero timers armed while canPrebake is false');
+  for(let i=0;i<4;i++)bed.update(cam);
+  assert.equal(timers.length,0,'several update(cam) calls arm zero timers while canPrebake is false');
+  allowed=true;
+  bed.update(cam);
+  assert.equal(timers.length,1,'first update after flipping canPrebake true arms one timer');
+  assert.equal(timers[0].ms,50,'fallback timer uses 50 ms delay');
+  assert.equal(timers[0].cancelled,false,'armed timer is active');
+  for(let i=0;i<4;i++)bed.update(cam);
+  assert.equal(timers.length,1,'more updates add no extra timers while one is armed');
+  releaseRoot(root);root=null;
+  assert.equal(timers[0].cancelled,true,'disposal cancels the pending fallback timer');
+  for(let i=0;i<3;i++)bed.update(cam);
+  assert.equal(timers.length,1,'update after dispose arms no timer');
+ }finally{
+  if(root)releaseRoot(root);
+  if(savedRIC)globalThis.requestIdleCallback=savedRIC;else delete globalThis.requestIdleCallback;
+  if(savedCIC)globalThis.cancelIdleCallback=savedCIC;else delete globalThis.cancelIdleCallback;
+  globalThis.setTimeout=savedSetTimeout;globalThis.clearTimeout=savedClearTimeout;
+ }
+});
 finish();
 """
 

@@ -602,6 +602,82 @@ await test('room_focus_pick_skips_instanced_hand_plants',async()=>{
   assert.equal(v.pick(720,450)?.pieceId,'yard-tree','clearing room focus restores instanced hand plant pick');
  }finally{v.dispose();}
 });
+await test('viewer_navigation_tap_passes_through_instanced_hand_tree',async()=>{
+ const p=fixture(),b0=p.buildings[0];
+ b0.levels=b0.levels.slice(0,1);
+ b0.walls=b0.walls.filter(w=>w.level===b0.levels[0].id);
+ b0.rooms=[{...b0.rooms[0],id:'sitting'}];
+ b0.openings=[];b0.stairs=[];b0.items=[];b0.fixtures=[];
+ const b1=structuredClone(b0);b1.id='annex';b1.name='Annex';b1.position=[50,0];
+ p.buildings.push(b1);
+ p.site={planting:[
+  {id:'yard-tree',preset:'oak',at:[6,-6],height:10,seed:1},
+  {id:'floor-tree',preset:'oak',at:[6,6],height:14,seed:2},
+ ]};
+ const v=await mount(p,false,'high');
+ try{
+  assert.equal(v.levels.snapshot().level,'house');
+  const instanced=[];yard(v).traverse(o=>{if(o.isInstancedMesh&&o.userData.plantInstances)instanced.push(o);});
+  assert.ok(instanced.length>0,'viewer builds instanced hand plants');
+  v.scene.updateMatrixWorld(true);
+  const instanceCenter=pieceId=>{
+   for(const mesh of instanced){
+    const idx=mesh.userData.plantInstances.findIndex(entry=>entry.pieceId===pieceId);
+    if(idx<0)continue;
+    const m=new THREE.Matrix4();mesh.getMatrixAt(idx,m);m.premultiply(mesh.matrixWorld);
+    mesh.geometry.computeBoundingBox();
+    return mesh.geometry.boundingBox.clone().applyMatrix4(m).getCenter(new THREE.Vector3());
+   }
+   return null;
+  };
+  const treeCenter=instanceCenter('yard-tree');assert.ok(treeCenter,'located yard-tree world centre');
+  v.setCameraState({position:[treeCenter.x,treeCenter.y,treeCenter.z+4],target:treeCenter.toArray()});
+  v.levels.draw();
+  const plain=v.pick(720,450);
+  assert.equal(plain?.kind,'planting','plain pick returns the instanced hand plant');
+  assert.equal(plain?.pieceId,'yard-tree');
+  const all=v.pickAll(720,450);
+  assert.equal(all[0]?.pieceId,'yard-tree','pickAll keeps the plant first');
+  assert.ok(all.some(h=>h.building===b0.id),'building sits behind the tree on the same ray');
+  // Multiple hits on the same (object, instanceId) collapse to the nearest before handPlantHit.
+  const hitMesh=instanced.find(m=>m.userData.plantInstances.some(e=>e.pieceId==='yard-tree'));
+  const origRaycast=hitMesh.raycast,origInstances=hitMesh.userData.plantInstances;
+  let handHitCalls=0,pushedHits=0;
+  hitMesh.userData.plantInstances=new Proxy(origInstances,{get(t,k,r){if(/^\d+$/.test(String(k)))handHitCalls++;return Reflect.get(t,k,r);}});
+  hitMesh.raycast=function(raycaster,hits){
+   const before=hits.length;origRaycast.call(this,raycaster,hits);
+   const first=hits[before];assert.ok(first,'ray hits yard-tree instance');
+   hits.splice(before,0,{...first,distance:first.distance+2,point:first.point.clone().add(new THREE.Vector3(0,0,-2))});
+   hits.push({...first,distance:first.distance+4,point:first.point.clone().add(new THREE.Vector3(0,0,-4))});
+   pushedHits=hits.length-before;
+  };
+  try{
+   const deduped=v.pick(720,450);
+   assert.ok(pushedHits>=3,'raycast returned multiple hits on the same instance');
+   assert.equal(handHitCalls,1,'only the nearest hit per (object, instanceId) reaches handPlantHit');
+   assert.ok(Math.abs(deduped.point[2]-plain.point[2])<1e-6,'nearest hit per (object, instanceId) wins');
+  }finally{hitMesh.raycast=origRaycast;hitMesh.userData.plantInstances=origInstances;}
+  // Viewer House tap passes through the tree to enter the building behind it.
+  assert.equal(v.levels.tap({clientX:720,clientY:450}),true,'viewer tap through tree enters building');
+  assert.equal(v.levels.snapshot().building,b0.id);
+  // Floor tap and centre drill-down also pass through a tree over a room.
+  v.levels.go({building:b0.id,floor:b0.levels[0].id},{immediate:true});
+  v.scene.updateMatrixWorld(true);v.camera.updateMatrixWorld(true);
+  const floorTree=instanceCenter('floor-tree');assert.ok(floorTree,'located floor-tree world centre');
+  const proj=floorTree.clone().project(v.camera),rect=v.renderer3.domElement.getBoundingClientRect();
+  const fx=rect.left+(proj.x+1)*rect.width/2,fy=rect.top+(1-proj.y)*rect.height/2;
+  assert.equal(v.pick(fx,fy)?.pieceId,'floor-tree','plain floor pick still returns the tree');
+  const through=v.pick(fx,fy,{skip:['planting']});
+  assert.equal(through?.kind,'room','floor pick skipping planting hits room: '+JSON.stringify({through,all:v.pickAll(fx,fy)}));
+  assert.equal(v.levels.tap({clientX:fx,clientY:fy}),true,'floor tap passes through tree to enter room');
+  assert.equal(v.levels.snapshot().level,'room');
+  assert.equal(v.levels.snapshot().room,'sitting');
+  v.levels.go({building:b0.id,floor:b0.levels[0].id},{immediate:true});
+  assert.equal(v.levels.down([fx,fy]),true,'floor drill-down passes through tree to enter room');
+  assert.equal(v.levels.snapshot().level,'room');
+  assert.equal(v.levels.snapshot().room,'sitting');
+ }finally{v.dispose();}
+});
 finish();
 """
 

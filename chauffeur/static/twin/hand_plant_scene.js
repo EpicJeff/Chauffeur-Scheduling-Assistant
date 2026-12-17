@@ -141,7 +141,7 @@ export async function instanceHandPlants(group, entries, {low, cardFor, mats, ge
       pending=(async()=>{
         if(inflight)await inflight;
         if(!cell.userData.disposed)await buildCards();
-      })().then(()=>{pending=null;},error=>{pending=null;if(!low)failed();throw error;});
+      })().then(()=>{pending=null;},error=>{pending=null;failed();throw error;});
       return pending;
     };
     const schedule=()=>{

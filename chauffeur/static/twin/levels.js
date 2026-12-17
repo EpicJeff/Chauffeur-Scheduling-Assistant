@@ -331,7 +331,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     if (state.level === 'building') return go({building: state.building, floor: floors(building())[0]?.id});
     if (state.level === 'floor') {
       const rect = canvas.getBoundingClientRect(), at = point || [rect.left + rect.width / 2, rect.top + rect.height / 2];
-      const pick = view.pick(...at);
+      const pick = view.pick(...at, {skip: ['planting']});
       if (pick?.kind === 'room' && pick.building === state.building) return go({building: state.building, room: pick.id});
       const local = view.floorAt(...at, `${state.building}:${state.floor}`);
       const room = building()?.rooms?.find(r => r.level === state.floor && local && inside(r.polygon, local));
@@ -553,7 +553,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     const icon = ray.intersectObjects(icons.filter(i => i.sprite.visible).map(i => i.sprite), false)[0]?.object;
     const target = icons.find(i => i.sprite === icon);
     if (target) return go(target.r ? {room: target.r} : {building: target.b, ...(target.f ? {floor: target.f} : {})});
-    const pick = view.pick(event.clientX, event.clientY);
+    const pick = view.pick(event.clientX, event.clientY, {skip: ['planting']});
     if (state.level === 'house' && pick?.building) return go({building: pick.building});
     if (state.level === 'floor' && pick?.kind === 'room' && pick.building === state.building) return go({building: pick.building, room: pick.id});
     return false;

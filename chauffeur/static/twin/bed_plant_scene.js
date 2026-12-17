@@ -250,6 +250,7 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
           ensureCards().catch(() => {});
         }
       } else {
+        // Also re-arms deferred prebake once live updates run.
         scheduleNextIdle();
       }
     };

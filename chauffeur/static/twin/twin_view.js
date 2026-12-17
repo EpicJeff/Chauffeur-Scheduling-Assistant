@@ -765,10 +765,21 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // PICK_LAYER. Each instance resolves to its carrier's normal piece identity
     // for picks, skips and selection focus.
     const rawHits = raycaster.intersectObjects(candidates, false);
-    if (!selectionStyle?.room) {
-      const before = rawHits.length;
-      yardGroup?.traverse(o => { if (o.isInstancedMesh && o.userData.plantInstances && visible(o) && !viewing?.faded(o)) o.raycast(raycaster, rawHits); });
-      if (rawHits.length > before) rawHits.sort((a, b) => a.distance - b.distance);
+    if (!selectionStyle?.room && !skip.includes('planting')) {
+      const plantHits = [];
+      yardGroup?.traverse(o => {
+        if (!o.isInstancedMesh || !o.userData.plantInstances || !visible(o) || viewing?.faded(o)) return;
+        const meshHits = [];
+        o.raycast(raycaster, meshHits);
+        if (!meshHits.length) return;
+        const nearest = new Map();
+        for (const hit of meshHits) {
+          const prev = nearest.get(hit.instanceId);
+          if (!prev || hit.distance < prev.distance) nearest.set(hit.instanceId, hit);
+        }
+        for (const hit of nearest.values()) plantHits.push(hit);
+      });
+      if (plantHits.length) { rawHits.push(...plantHits); rawHits.sort((a, b) => a.distance - b.distance); }
     }
     const hits = rawHits.map(handPlantHit).filter(hit => {
       const { kind, buildingId, pieceId } = hit.object.userData;
