@@ -6,6 +6,7 @@ import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
 import { bedPlantCardFt } from './twin_tiers.js';
 import { seasonHash } from './sky/seasons.js';
 import { centroid } from './levels.js';
+import { bedPlantLook } from './bed_plants.js';
 
 const pick = (bed, plant) => ({kind: 'bed', pieceId: bed.id, bedPlantKey: plant.key});
 export const bedPlantBase = (plan, bed, at) => groundAt(plan, ...at) + BED_SLAB_TOP_FT + (bed.elevation || 0);
@@ -113,6 +114,21 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   }
   const start = performance.now();
   let variantMs = 0;
+  // Warm all three variants for each row on its first High build. A new seed
+  // can choose variants (or rows) absent from the first scatter; it must not
+  // generate trees on that warm rebuild.
+  if (!low) {
+    const variantStart = performance.now();
+    for (const row of mix.rows) {
+      const look = bedPlantLook(row.plant);
+      if (!look || look.asset) continue;
+      for (let v = 0; v < 3; v++) {
+        const source = variant(look, v, mix.revision, mats, makeTree, standardTree);
+        if (source) { variants.add(source); useVariant(source); }
+      }
+    }
+    variantMs += performance.now() - variantStart;
+  }
   if (!low) for (const plant of plants) {
     const variantStart = performance.now();
     const source = variant(plant.look, plant.seed % 3, mix.revision, mats, makeTree, standardTree);

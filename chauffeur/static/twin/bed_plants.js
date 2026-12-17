@@ -43,6 +43,15 @@ export function bedPlantObstacles(plan) {
 }
 
 let memoKey = null, memoRecords = [];
+export function bedPlantLook(ref, species = plantSpeciesMap()) {
+  if (!ref) return null;
+  const record = species[ref.species], preset = record?.base || ref.preset;
+  return ref.asset ? {asset: ref.asset, key: ref.asset} : preset ? {
+    preset, options: record?.options, season: record?.season,
+    seasonKind: plantSeason(preset, undefined, record?.season), key: record ? `${record.id}@${record.revision}` : preset,
+    speciesLook: record ? `${record.id}@${record.revision}` : null,
+  } : null;
+}
 export function bedPlantRecords(plan, mixMap) {
   const obstacles = bedPlantObstacles(plan), species = plantSpeciesMap();
   const beds = (plan.site?.beds || []).filter(b => b.plants?.mix && mixMap?.[b.plants.mix]);
@@ -54,12 +63,7 @@ export function bedPlantRecords(plan, mixMap) {
     const plants = result.plants.flatMap(p => {
       const ref = rows.get(p.row)?.plant;
       if (!ref) return [];
-      const record = species[ref.species], preset = record?.base || ref.preset;
-      const look = ref.asset ? {asset: ref.asset, key: ref.asset} : preset ? {
-        preset, options: record?.options, season: record?.season,
-        seasonKind: plantSeason(preset, undefined, record?.season), key: record ? `${record.id}@${record.revision}` : preset,
-        speciesLook: record ? `${record.id}@${record.revision}` : null,
-      } : null;
+      const look = bedPlantLook(ref, species);
       return look ? [{...p, look}] : [];
     });
     return {bed, mix, plants, truncated: result.truncated};

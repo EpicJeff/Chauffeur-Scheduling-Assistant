@@ -970,8 +970,12 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           if (bedGroup) { bedGroup.userData.bedAppearance = appearance; group.add(bedGroup); }
         }
       };
-      const needsCards = (tier === 'low' && (site.planting || []).some(p => objectShown(p, !viewing) && p.at && p.preset && p.height > 0))
-        || (['low', 'medium'].includes(tier) && bedPlantRecords(plan, plantMixMap()).some(r => r.plants.some(p => !p.look.asset)));
+      const needsCards = (tier === 'low' && (site.planting || []).some(p => {
+        if (!objectShown(p, !viewing) || !p.at || !p.preset || !(p.height > 0)) return false;
+        const look = plantLookKey(p, plantSpeciesMap()), cached = mats.get('plant_card:' + look);
+        return !cached || cached.userData.cardSeed !== undefined && cached.userData.cardSeed !== cardSeeds.get(look);
+      })) || (['low', 'medium'].includes(tier) && bedPlantRecords(plan, plantMixMap())
+        .some(r => r.plants.some(p => !p.look.asset && !mats.has('plant_card:' + p.look.key))));
       if (needsCards) await queuePlantBake(buildPlants);
       else await buildPlants(null);
       stopPlants();

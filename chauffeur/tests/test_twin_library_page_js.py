@@ -44,7 +44,10 @@ async function setup(first=record(),hooks={}){
  return {host,page,calls,alerts,field,action,get saved(){return saved;},set reject(v){rejectPatch=v;},set refuse(v){refuseDelete=v;}};
 }
 await test('param_change_updates_preview_without_fetch',async()=>{
- const c=await setup();await edit(c.field('roughness','checkbox'),'change',{checked:false});
+ const c=await setup();
+ assert.deepEqual(c.host.querySelectorAll('[data-library-tab]').map(el=>[el.dataset.libraryTab,el.textContent]),[['materials','Materials'],['models','Models'],['plants','Plants'],['mixes','Mixes']]);
+ assert.ok(!c.calls.some(call=>call.path==='editor/plant-mixes'),'Mixes mounts lazily');
+ await edit(c.field('roughness','checkbox'),'change',{checked:false});
  c.calls.length=0;const m=drawn.material,version=m.version;
  await edit(c.field('roughness','range'),'input',{value:'0.4'});
  assert.equal(m.roughness,.4);assert.equal(c.calls.length,0);

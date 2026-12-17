@@ -68,7 +68,13 @@
 #material-library .library-browser>[data-action=browse],#material-library .library-browser>[data-action=import-gltf] { width:100%; margin-top:8px; }
 
 /* Header tab strip (Materials | Models), matching editor.css tablist pills. */
-#material-library .library-tabs { display:flex; align-items:center; gap:6px; }
+#material-library .library-tabs { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+#material-library [data-action=new-mix] { background:#119e50; border-color:#119e50; font-weight:600; width:100%; }
+#material-library [data-mix-row] select { width:100%; min-width:0; }
+#material-library [data-mix-row] .library-param { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px; }
+#material-library [data-mix-row] .library-param label { margin:0; min-width:0; }
+#material-library [data-mix-row] input[type=number] { display:block; width:100%; min-width:0; }
+#material-library [data-mix-cost] { display:block; margin-top:10px; font-variant-numeric:tabular-nums; }
 #material-library .library-tabs [role=tab][aria-selected=true] { background:#f4f5f7; color:#111318; border-color:#f4f5f7; font-weight:600; }
 
 /* Models tab: Import primary action, materials palette, level switch, size/LOD inputs and slot rows. */

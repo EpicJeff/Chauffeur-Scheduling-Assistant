@@ -152,7 +152,12 @@ await test('imported_lod_clone_keeps_one_level_for_bed_merge',async()=>{
 await test('mix_watcher_read_change_failure_and_stop',async()=>{
  const {watchPlantMixes}=await import(file('static/twin/plant_mix_watch.js'));let revision=1,fail=false,refresh=0,events=0;
  const changed=()=>events++;document.addEventListener('chf-plant-mixes-changed',changed);
- const view={refreshPlants:async()=>refresh++};const watch=watchPlantMixes(view,{stream:false,api:async path=>{assert.equal(path,'api/house/twin/plant-mixes');if(fail)throw new TypeError('offline');return new Response(JSON.stringify({...input.routeCatalogue,revision,mixes:{'mix-test':{...input.routeCatalogue.mixes['mix-test'],revision}}}));}});
+ const view={refreshPlants:async()=>refresh++};const watch=watchPlantMixes(view,{stream:false,api:async path=>{
+  assert.equal(path,'api/house/twin/plant-mixes');if(fail)throw new TypeError('offline');
+  if(revision===1)return new Response(JSON.stringify(input.routeCatalogue));
+  assert.ok(input.routeCatalogue.mixes['mix-test'],'real route returns mixes keyed by id');
+  return new Response(JSON.stringify({...input.routeCatalogue,revision,mixes:{'mix-test':{...input.routeCatalogue.mixes['mix-test'],revision}}}));
+ }});
  try{await watch.ready;assert.equal(view.plantMixes['mix-test'].revision,1);revision++;await watch.check();assert.equal(refresh,1);assert.equal(events,2);fail=true;await watch.check();assert.deepEqual(mixes.plantMixMap(),{});assert.equal(refresh,2);}
  finally{watch.stop();document.removeEventListener('chf-plant-mixes-changed',changed);}
 });
@@ -176,11 +181,19 @@ await test('imported_rows_load_once_fit_on_bed_and_batch_per_bed',async()=>{
 });
 await test('measured_150_square_foot_bed',async()=>{
  mixes.setPlantMixes([mix]);const p=plan(),start=performance.now(),cold=(await build(p,'high',true)).group,coldMs=performance.now()-start;
- const q=structuredClone(p);q.site.beds[0].plants.seed=2;const warmStart=performance.now(),warm=(await build(q,'high',true,cold)).group,warmMs=performance.now()-warmStart;
+ let warmGenerations=0;const generate=Tree.prototype.generate;
+ Tree.prototype.generate=function(...args){warmGenerations++;return generate.apply(this,args);};
+ const q=structuredClone(p);q.site.beds[0].plants.seed=2;let warm,warmMs;
+ try{const warmStart=performance.now();warm=(await build(q,'high',true,cold)).group;warmMs=performance.now()-warmStart;}
+ finally{Tree.prototype.generate=generate;}
+ assert.equal(warmGenerations,0,'warm seed change reuses variants without generating trees');
  const lod=beds(cold)[0],high=lod.levels[0].object;
  const triangles=meshes(high).reduce((n,m)=>n+(m.geometry.index?.count||m.geometry.attributes.position.count)/3,0);
  await lod.userData.ensureBedPlantCards();
  const far=meshes(lod.levels[1].object);
+ assert.ok(meshes(high).length<=6,'High meshes stay bounded by materials');
+ assert.ok(far.length<=4,'far meshes stay bounded by looks');
+ assert.equal(far.reduce((n,m)=>n+(m.geometry.index?.count||m.geometry.attributes.position.count)/3,0),bedPlantRecords(p,mixes.plantMixMap())[0].plants.length*4,'four triangles per plant at distance');
  console.log('BED_COST '+JSON.stringify({plants:bedPlantRecords(p,mixes.plantMixMap())[0].plants.length,coldYardMs:coldMs,warmYardMs:warmMs,coldHighMs:lod.userData.bedPlantCost.highMs,warmHighMs:beds(warm)[0].userData.bedPlantCost.highMs,triangles,draws:meshes(high).length,farTriangles:far.reduce((n,m)=>n+(m.geometry.index?.count||m.geometry.attributes.position.count)/3,0),farDraws:far.length,...lod.userData.bedPlantCost}));
  // The 300 ms budget is measured in the browser; wall time here swings with machine load, so this only guards gross regressions.
  assert.ok(lod.userData.bedPlantCost.highMs<=1000,'High bed cold build regression guard');
@@ -205,6 +218,19 @@ await test('shared_lazy_renderer_queue_and_completion_notification',async()=>{
  const lowBefore=rendererCost.made;await build(lowPlan,'low');
  assert.ok(rendererCost.made-lowBefore<=2,'Low reuses the plants baker for hand and bed looks, including the neutral yard');
  await new Promise(resolve=>setTimeout(resolve,5));assert.equal(rendererCost.max,1);assert.equal(rendererCost.live,0);
+});
+await test('cached_low_and_medium_rebuilds_create_no_renderer',async()=>{
+ for(const tier of ['low','medium']){
+  const p=plan();if(tier==='low')p.site.planting=[{id:'hand-cached',at:[30,30],preset:'Bush 1',height:3,seed:1}];
+  const first=(await build(p,tier)).group;first.userData.adoptParts();
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const before=rendererCost.made;
+  p.site.beds[0].plants.seed=17;if(p.site.planting)p.site.planting[0].at=[31,30];
+  const next=(await build(p,tier,false,first)).group;
+  assert.ok(meshes(beds(next)[0]).length>0,'seed change actually rebuilds bed cards');
+  assert.equal(rendererCost.made,before,tier+' fully cached rebuild makes no offscreen renderer');
+  assert.equal(rendererCost.live,0);assert.ok(rendererCost.max<=1);
+ }
 });
 await test('preset_material_parity_shared_editor_branches_and_wind_merge',async()=>{
  const {disposeObject}=await import(file('static/twin/twin_library.js'));
