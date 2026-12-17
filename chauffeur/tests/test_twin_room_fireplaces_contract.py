@@ -99,6 +99,23 @@ console.log('Room fireplace Python / JS contract passed');
 
 
 class ReviewContract(unittest.TestCase):
+    def test_band_and_mantel_style(self):
+        records = []
+        for band, style in [(0, 'shelf'), (4, 'full'), (-1, 'full'), (20, 'full')]:
+            raw = fp(band_in=band, mantel={'style': style})
+            value = copy.deepcopy(raw)
+            self.assertIsNone(fires.record_error(value))
+            self.assertEqual(value.get('band_in', 0), max(0, min(12, band)))
+            self.assertEqual(value['mantel'], {} if style == 'shelf' else {'style': 'full'})
+            records.append(dict(raw=raw, canonical=value, parsed=fires.room_fireplace(raw)))
+        bad = fp(mantel={'style': 'columns'})
+        self.assertEqual(fires.record_error(bad), 'Choose shelf or full for the mantel style.')
+        self.assertEqual(run(r"""
+const f=await import(file('static/twin/room_fireplaces.js'));
+for(const c of config.records){const r=structuredClone(c.raw);assert.equal(f.recordError(r),null);assert.deepEqual(r,c.canonical);assert.deepEqual(f.roomFireplace(c.raw),c.parsed);}
+assert.equal(f.recordError({...config.records[0].raw,mantel:{style:'columns'}}),'Choose shelf or full for the mantel style.');
+""", dict(records=records)), 0)
+
     def check_frame(self, b, f, error=None, **expected):
         frame = fires.room_fireplace_frame(b, f)
         self.assertEqual(fires.room_fireplace_error(b, f), error)

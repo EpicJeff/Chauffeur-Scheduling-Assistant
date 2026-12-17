@@ -9,6 +9,7 @@ const EPS = 1e-7;
 
 export function porchFireplaceObstacles(building, room, porch, frame, parsed) {
   const result = { mantel: [], hearth: [] };
+  if(parsed.mantel?.style==='full')result.legs=[];
   const xAxis = [-frame.inward[1], frame.inward[0]];
   const local = p => {
     const dx = p[0] - frame.face[0], dy = p[1] - frame.face[1];
@@ -55,6 +56,10 @@ export function porchFireplaceObstacles(building, room, porch, frame, parsed) {
     ['mantel', parsed.mantel, frame.length / 2, (parsed.mantel?.depth_in || 0) / 12,
       [((parsed.mantel?.height_in || 0) - (parsed.mantel?.thick_in || 0)) / 12,
         (parsed.mantel?.height_in || 0) / 12]],
+    ...(parsed.mantel?.style==='full' ? [['legs', parsed.mantel, frame.length / 2, 2/12,
+      // A hearth clipped by a low rail/knee wall leaves the leg on the floor.
+      [0,
+        (parsed.mantel.height_in-parsed.mantel.thick_in)/12]]] : []),
     ['hearth', parsed.hearth, frame.firebox.width_ft / 2, (parsed.hearth?.depth_in || 0) / 12,
       [0, Math.max(1.5, parsed.hearth?.raise_in || 0) / 12]],
   ]) {

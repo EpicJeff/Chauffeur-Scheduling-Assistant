@@ -168,3 +168,98 @@ Design section "Piece 3". Codex implements, Gemini reviews, the manager commits.
 ## Task 14: land piece 3
 
 `system_capabilities.md` entry, version bump, final review, the manager's look check (a demo kitchen run across a split wall), land with `--piece "Runs across joined walls"`.
+
+# Plan: piece 4, built-ins
+
+Design section "Piece 4". Codex implements, Gemini reviews, the manager commits. It lands in two parts, each usable alone:
+
+- **4a, Fireplace stone band and full mantel** (tasks 15, 16): any room or porch fireplace gets a stone band and a full mantel. Lands as `--piece "Fireplace stone band and full mantel"`.
+- **4b, Built-ins** (tasks 7, 17, 18, 19): the built-in run kind, presets, fill, geometry, tool and card. Lands as `--piece "Built-ins"`.
+
+## Task 15: stone band and full mantel (4a)
+
+- **Record** (both fireplace kinds, through `porch_fireplaces.js` / `twin_porch_fireplaces.py`, which room fireplaces already parse through):
+  - `band_in` 0-12 (0), the design's `surround.border_in`. Dropped from the canonical form at 0.
+  - `mantel.style` `shelf` | `full` (`shelf`), dropped at `shelf`.
+  - `update_fireplace` and the porch fireplace update op accept both; Argyle's prompt line names them.
+- **Band:** with `band_in` > 0 the surround slot draws only a band of that width round the firebox opening (both sides and the top). The rest of the face, up to the top, takes the Upper material. At 0 the output is byte-identical to today.
+- **Full mantel** (mantel slot, real geometry at every tier):
+  - two legs, 6 in wide, standing just outside the band (or the firebox margin when there is no band), from the hearth top (or floor) to the shelf underside, 2 in proud of the face
+  - a frieze between the legs' outer edges, from the band top (or opening top plus margin) to the shelf underside, 1 in proud; skipped when that gap is under 2 in
+  - the shelf as today, overhanging the legs' outer edges by `mantelOverhangFt`; the mantel-ends rule (`fireplaceEnds`) applies to the leg outer edges and the shelf
+  - a full mantel without a `mantel` record uses the mantel defaults
+- **Cost:** no new draws (band and legs reuse the surround, upper and mantel slots), no new programs. Report the triangle delta for a breast room fireplace with band 4 and full mantel.
+- **Bake stamp:** `+fireplace-full-1` only when a settled fireplace (room or porch) has `band_in` > 0 or a full mantel.
+- **Card:** `editor/fireplace_fields.js` (shared by both cards) gains Stone band (in) and Mantel style (Shelf / Full).
+- **Carried nit:** `static/twin/editor/local_ops.js` ~436 `splitWall` uses `pointAt > at + 1e-9`, matching the server's EPS band.
+- **Tests:** `test_twin_porch_fireplaces_contract.py` and `test_twin_room_fireplaces_contract.py` (canonical form, clamps, both mirrors); `test_twin_porch_fireplaces_ops.py`, `test_twin_room_fireplaces_ops.py`; `test_twin_fireplace_body_js.py` (band and full mantel parts, mantel ends on legs); `test_twin_porch_fireplace_geometry_js.py` (all 124 fingerprints unchanged); `test_twin_room_fireplace_geometry_js.py`; `test_twin_room_fireplaces_editor_js.py`, `test_twin_porch_fireplaces_editor_js.py`; `test_twin_gutter_geometry_js.py` (stamp); `test_twin_local_ops_js.py` (the split nit).
+
+## Task 16: land 4a
+
+Caps entry, version bump, demo living-room fireplace with band 4 and a full mantel (seed change, shot recaptured), the manager's look check, final review, `land --piece`.
+
+## Shared record for 4b
+
+A built-in is a run with `kind: "built_in"` in `building.runs[]`, parsed by `kitchen_runs.js` / `twin_runs.py`. New fields: `fill` (bool, false), `top` (`"ceiling"` or `{height_in 48-144}`; default `"ceiling"`), `style.face_frame` (bool, true for built-ins; ignored for kitchens). `uppers` and `corners` are kitchen-only and refused on built-ins. Materials: `box, doors, top, back, seat, hardware, appliance`.
+
+**Lower types** (width range in inches and default; depth; lower top height):
+
+| type | width | variants | depth | top |
+|---|---|---|---|---|
+| `cabinet` | 9-48 (24) | doors, drawers | 15 | 30 |
+| `shelves` | 12-48 (30) | | 12 | 30 |
+| `tall` | 12-36 (24) | | 15 | run top |
+| `bookcase` | 12-48 (30) | | 12 | run top |
+| `desk` | 30-72 (42) | | 24 | 30 |
+| `seat` | 24-96 (48) | cubbies, drawers, doors, open | 18 | 18 |
+| `media` | 36-96 (60) | doors, open | 18 | 24 |
+| `laundry` | 27-66 (60) | side_by_side (needs 54+), stacked | 30 | 40 (side_by_side, counter), 80 (stacked, no counter) |
+| `hook_rail` | 12-96 (36) | | 1 | none |
+| `filler` | 1-6 (3) | | the deeper neighbour | run top |
+
+**Upper types:** `cabinet`, `glass`, `shelf`, `stacked`, `panel`, `cubbies`, `lockers`, `hooks`, `none`. Default per lower: cabinet → cabinet, shelves → shelf, desk → shelf, seat → none, media → panel, laundry (side_by_side) → cabinet, everything else → none. `tall`, `bookcase`, `filler`, `hook_rail` and stacked laundry take only `none`. Depth 12 in, except lockers 15 in.
+
+- **Upper start:** open uppers (`shelf`, `panel`, `cubbies`, `lockers`, `hooks`) start on the lower top. Closed uppers (`cabinet`, `glass`, `stacked`) start 18 in above it; over a `seat` that gap gets a back panel (the nook bench). Every upper ends at the run top. `stacked` splits into a lower tier and a top tier of min(18 in, a third of its height).
+- **Hook rail:** a 5 in board at 64 in (centre) with hooks every 8 in. `hooks` upper: a back board from the lower top to 72 in with the same rail.
+- **Run top:** `"ceiling"` = the room flat ceiling, else the level ceiling; under a vaulted room, the lowest ceiling point over the run, and the card says so. Crown on a ceiling-height run is a scribe crown (no gap). A fixed top over the ceiling is a `ceiling` fit issue.
+- **Fill:** with `fill` on, the run's drawn span is the free span on the face line holding `at`, between the line's clear ends, doors, fireplace bodies (breast width) and other runs, excluding itself. `at` stays the probe point; the drawn start is the span start. Elements without `width_in` share what is left equally; their width may exceed the type maximum. New fit kind `fill`: no free span at `at`, or a shared element below its type minimum (the message names it). Two fill runs in one span overlap: a `run` fit issue. Without `fill`, every element needs `width_in` (the defaults fill it in).
+- **Windows:** uppers cut at a window as in kitchens. A lower whose top is under the sill passes under it. A `tall`, `bookcase`, `filler` or stacked laundry that crosses a window is a `window` fit issue.
+- **Corners:** built-ins never own a corner. At a corner pair involving a built-in, the higher id must start at the lower id's depth (built-in depth = its deepest element) or it's a `corner` fit issue; kitchens keep their own rule between kitchens.
+- **Face frame:** 1.5 in stiles at both run ends and between columns, each to its column's height; a 1.5 in rail under the crown across columns that reach the run top; in the doors slot.
+- **Presets** (`builtInPreset(building, wall, side, name, at?)` / `built_in_preset(...)` returns a list of run records, ids unassigned):
+  - `bookcase_wall`: fill; bookcase, media 60 with panel, bookcase.
+  - `fireplace_alcoves`: two fill runs, one in the free span each side of the nearest fireplace on this face line, each one cabinet (doors) with a shelf upper. Refused with a message when the face has no fireplace.
+  - `mudroom_bench`: seat 48 cubbies with lockers; top 84.
+  - `laundry_wall`: fill; tall, laundry side_by_side 60 with cabinet, tall; crown on.
+  - `nook_bench`: seat 60 drawers with stacked.
+  - `window_seat`: seat 48 drawers, centred under the nearest window on the face if there is one.
+  - `desk`: cabinet drawers 18, desk 42, cabinet drawers 18, all with shelf uppers.
+  - `hook_rail`: hook_rail 36, no face frame.
+
+## Task 7: built-in record, fit, presets, ops, Argyle (4b)
+
+- `kitchen_runs.js` / `twin_runs.py`: the record above, canonical form, `recordError`, `runFit` with fill, the new fit kinds, the window and corner rules. `runSpan(building, run)` / `run_span(...)` returns the drawn span (fill or summed widths) and every element's width; fit, cuts and geometry use it.
+- `builtInPreset` in both mirrors.
+- Ops: `add_run` takes `kind` and an optional `preset` (a preset that makes two runs is one op and one undo step); `update_run`, `delete_run` unchanged in shape. Server and client.
+- Argyle `add_run` with `kind: "built_in"` and `preset`; one prompt line.
+- Tests first: `test_twin_runs_contract.py` (every lower and upper type, refusals, fill share, fill following a moved fireplace, `fill` issue, window issue, corner butt rule, each preset), `test_twin_runs_ops.py` (preset add as one step, fill update), `test_house_tool.py`, `test_twin_edit_parity_js.py` (a built-in case in the corpus).
+
+## Task 17: built-in geometry, bake, cost (4b)
+
+- `kitchen_run_geometry.js` draws built-ins through a new `static/twin/built_in_parts.js` (part builders per type), merged in the same per-level slot batches as kitchens. New slots `top`, `back`, `seat` only; the rest share kitchen slots. Seat defaults to a wood kind, top and back to the box material, appliance to a white appliance finish (no new texture).
+- Procedural front-loaders (box, round door, control strip) or a Library model fitted to the bay.
+- Below High: flat fronts, no pulls, no hooks.
+- Bake stamp `+built-ins-1` only when a settled built-in exists.
+- Cost on the demo at High and Low: draws, triangles, programs; the Kitchen card's cost line covers built-ins too.
+- Tests: `test_twin_run_geometry_js.py` (every type, stacked, nook back, face frame, scribe crown, vaulted top, window rules, fill after a fireplace move, merge count, Low), `test_twin_gutter_geometry_js.py` (stamp), `test_twin_scene_parity_js.py`.
+
+## Task 18: editor and demo (4b)
+
+- **Built-in** tool in the More structure menu: click a wall face, then a preset picker (Fireplace alcoves only when the face has a fireplace).
+- `run_shelf.js` shows built-in types and fields: Fill space, Top (Ceiling or a height), Face frame, the built-in slots. Scene row "Built-in". Handles, delete, multi-delete, lock and visibility as kitchens.
+- Demo (invented data): a living-room fireplace wall with alcove built-ins (band and full mantel from 4a) and a mudroom bench; shots `twin-built-ins` and `twin-mudroom`.
+- Tests: `test_twin_runs_editor_js.py`, `test_demo_capture.py`, `test_twin_editor_shell_js.py`.
+
+## Task 19: land 4b
+
+Caps entry, version bump, the manager's look check (overview, room focus, close-ups at High and Low), final review, `land --piece "Built-ins"`.

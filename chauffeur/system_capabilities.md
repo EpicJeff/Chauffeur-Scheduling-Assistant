@@ -1,6 +1,21 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1164 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1165 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1165 (2026-12-17, node + server tests on invented fixtures and a Chrome look on the invented demo house, NOT device-verified): fireplace stone band and full mantel, piece 4a of fireplaces, cabinets and built-ins.**
+
+Design `docs/design/fireplaces-cabinets-built-ins.md` (piece 4); plan `docs/design/fireplaces-cabinets-built-ins-plan.md` Tasks 15-16.
+
+- **Record.** Room and porch fireplaces take `band_in` (0-12, 0 dropped) and `mantel.style` (`shelf` | `full`, `shelf` dropped), parsed through `porch_fireplaces.js` / `twin_porch_fireplaces.py` in both mirrors. `update_fireplace`, the porch fireplace update op and both Argyle tool lines accept them; a full mantel without a `mantel` record uses the mantel defaults.
+- **Stone band.** With `band_in` > 0 the surround slot draws only a band of that width round the firebox opening (both sides and the top) on a watertight tiled face (sloped ceilings clipped); the rest of the face takes the Upper material. A Library insert keeps its jambs, lintel, recess back and recess floor in the surround slot.
+- **Full mantel** (mantel slot, every tier): two 6 in legs standing just outside the band (or the firebox margin), 2 in proud; a frieze between the legs' inner faces, 1 in proud, skipped under 2 in tall; the shelf overhangs each leg's actual outer edge by 2 in. Under a full mantel the hearth widens to each leg's outer edge plus its 4 in side overhang; a leg not fully on the (obstacle-clipped) hearth stands on the floor. Legs trim only against walls and posts within their own 2 in depth; board-and-batten upper strips stop at legs and frieze. On flush room fireplaces legs and frieze seat on the host face.
+- **Unchanged defaults.** At `band_in` 0 and `shelf` the output is byte-identical (124 porch fingerprints).
+- **Card.** `editor/fireplace_fields.js` (both cards): Stone band (in) after Surround height; Mantel style (Shelf / Full) shown with a mantel; one undo step each.
+- **Bake.** `+fireplace-full-1` stamp only when a settled fireplace has a band or full mantel.
+- **Cost.** No new draws, programs or texture units. Demo fireplace (breast, band 4, full mantel, hearth) 182 triangles vs 98 default; isolated flat +92, vaulted +104 at every tier.
+- **Demo.** The `twin-room-fireplace` shot shows granite surround and hearth with a band 4 and a full wood mantel (`{'id':'floor','color':'#6b4a2f'}`; an untinted kit role draws the kit's light floor fallback when textures are blocked).
+- **Split carry.** `splitWall` in `editor/local_ops.js` uses the server's EPS band (`pointAt > at + 1e-9`).
+- **Tests:** `test_twin_fireplace_body_js.py`, `test_twin_room_fireplace_geometry_js.py`, `test_twin_porch_fireplace_geometry_js.py`, `test_twin_room_fireplaces_contract.py`, `test_twin_porch_fireplaces_contract.py`, `test_twin_room_fireplaces_ops.py`, `test_twin_porch_fireplaces_ops.py`, `test_twin_room_fireplaces_editor_js.py`, `test_twin_porch_fireplaces_editor_js.py`, `test_twin_gutter_geometry_js.py` (stamp), `test_twin_local_ops_js.py` (split). Nothing a person could do before was removed.
 
 **v2.499.1164 (2026-12-17, node + server tests on invented fixtures and a Chrome look on the invented demo house with 1,000 invented plants, NOT device-verified): no plant limits and a cost readout, piece 2 of planting mixes.**
 

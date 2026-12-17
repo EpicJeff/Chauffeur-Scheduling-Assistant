@@ -441,8 +441,9 @@ def room_fireplace_demo_model():
     plan['buildings'] = [plan['buildings'][0]]
     model = assemble(plan)[0]
     return twin_model_ops.apply(model, dict(op='add_fireplace', building='synth-house',
-        wall='w2', side='left', at=18, placement='breast', width_ft=6, depth_ft=2,
-        mantel={}, hearth={}, fire={'on': True}))[0]
+        wall='w2', side='left', at=18, placement='breast', width_ft=6, depth_ft=2, band_in=4,
+        mantel={'style': 'full'}, hearth={}, fire={'on': True},
+        materials={'surround': {'id': 'granite'}, 'mantel': {'id': 'floor', 'color': '#6b4a2f'}, 'hearth': {'id': 'granite'}}))[0]
 
 
 def kitchen_demo_model():
