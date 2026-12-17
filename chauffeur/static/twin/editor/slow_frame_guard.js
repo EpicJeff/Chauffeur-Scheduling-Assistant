@@ -53,15 +53,20 @@ export function estimateLawnDensity({ frameMs, lawnTriangles, totalTriangles, de
   return next <= density * .9 ? next : null;
 }
 
-const countLabel = value => {
-  const n = Number(Number(value || 0).toPrecision(2));
+const countLabel = (value, precision = 2) => {
+  const n = Number(Number(value || 0).toPrecision(precision));
   const unit = n >= 1e6 ? 1e6 : n >= 1e3 ? 1e3 : 1;
-  return `${Number((n / unit).toPrecision(2))}${unit === 1e6 ? 'M' : unit === 1e3 ? 'k' : ''}`;
+  return `${Number((n / unit).toPrecision(precision))}${unit === 1e6 ? 'M' : unit === 1e3 ? 'k' : ''}`;
 };
-export function estimatePlantFill({frameMs, plantTriangles, totalTriangles, fill, targetMs = 1000 / 30}) {
-  if (![frameMs, plantTriangles, totalTriangles, fill, targetMs].every(Number.isFinite)
-      || frameMs <= targetMs || targetMs <= 0 || totalTriangles <= 0 || fill <= .1) return null;
-  const share = Math.min(1, plantTriangles / totalTriangles);
+// Sources qualify by whichever visible cost binds, including Low-tier cards.
+export function costShare(cost, stats) {
+  return Math.max(0, stats?.triangles > 0 ? (cost?.triangles || 0) / stats.triangles : 0,
+    stats?.drawCalls > 0 ? (cost?.draws || 0) / stats.drawCalls : 0);
+}
+export function estimatePlantFill({frameMs, plantTriangles, totalTriangles, plantDraws = 0, totalDrawCalls = 0, fill, targetMs = 1000 / 30}) {
+  if (![frameMs, plantTriangles, totalTriangles, plantDraws, totalDrawCalls, fill, targetMs].every(Number.isFinite)
+      || frameMs <= targetMs || targetMs <= 0 || fill <= .1) return null;
+  const share = Math.min(1, costShare({triangles:plantTriangles, draws:plantDraws}, {triangles:totalTriangles, drawCalls:totalDrawCalls}));
   if (share < .25) return null;
   const estimate = fill * (targetMs / frameMs - (1 - share)) / share;
   const next = Math.max(.1, Math.round(estimate * 20) / 20);
@@ -69,40 +74,45 @@ export function estimatePlantFill({frameMs, plantTriangles, totalTriangles, fill
 }
 
 export function lawnSource({grass, stats, look, tier, frameMs}) {
-  if (!(grass?.drawnNow > 0) || !(stats?.triangles > 0)) return null;
+  if (!(grass?.drawnNow > 0)) return null;
   const density = estimateLawnDensity({frameMs, lawnTriangles:grass.triangles, totalTriangles:stats?.triangles, density:lawnDensity(look)});
-  return {id:'lawn', label:'Lawn', share:grass.triangles / stats?.triangles, draws:grass.draws || 0,
+  return {id:'lawn', label:'Lawn', share:costShare(grass, stats), draws:grass.draws || 0,
     detail:`${countLabel(grass.drawnNow)} blades in view`, key:`lawn:${lawnCostKey(look, tier)}`,
     fixes:[...(density === null ? [] : [{label:`Lower lawn density to ${density}`, op:{op:'set_yard_look', part:'lawn', values:{blades_per_sqft:density}}}]),
       {label:'Open lawn card', select:'lawn'}]};
 }
 export function kitchenSource({kitchens, stats}) {
-  if (!(stats?.triangles > 0)) return null;
-  return kitchens?.draws > 0 ? {id:'kitchens', label:'Kitchens', share:kitchens.triangles / stats?.triangles, draws:kitchens.draws,
+  return kitchens?.draws > 0 ? {id:'kitchens', label:'Kitchens', share:costShare(kitchens, stats), draws:kitchens.draws,
     detail:`${kitchens.draws} draws, ${countLabel(kitchens.triangles)} triangles`, fixes:[]} : null;
 }
 export function plantsSource({plants, plantGroups = [], stats, frameMs, tier}) {
-  if (!(plants?.draws > 0) || !(stats?.triangles > 0)) return null;
+  if (!(plants?.draws > 0)) return null;
   const groups = new Map();
   for (const group of plantGroups) {
     if (!(group.draws > 0)) continue;
     const key = group.kind === 'beds' ? `bed:${group.id}` : `look:${group.look || group.id}`;
-    if (!groups.has(key)) groups.set(key, {...group, triangles:0, draws:0, reducibleTriangles:0, select:[]});
+    if (!groups.has(key)) groups.set(key, {...group, triangles:0, draws:0, reducibleTriangles:0, reducibleDraws:0, select:[]});
     const cost = groups.get(key); cost.triangles += group.triangles; cost.draws += group.draws;
     cost.reducible ||= group.reducible;
-    cost.reducibleTriangles += group.reducibleTriangles ?? (group.reducible ? group.triangles : 0);
+    const reducibleTriangles = group.reducibleTriangles ?? (group.reducible ? group.triangles : 0);
+    cost.reducibleTriangles += reducibleTriangles;
+    // Pinned plants survive fill changes, so only the thinnable fraction counts.
+    cost.reducibleDraws += group.draws * (group.triangles > 0 ? reducibleTriangles / group.triangles : group.reducible ? 1 : 0);
     if (!cost.select.some(ref => ref.pieceId === group.id)) cost.select.push({kind:group.kind === 'beds' ? 'beds' : 'planting', pieceId:group.id});
   }
   const ranked = [...groups.values()].sort((a,b) => b.triangles-a.triangles || b.draws-a.draws);
   const bed = ranked.find(g => g.kind === 'beds' && g.reducible);
-  const fill = bed ? estimatePlantFill({frameMs, plantTriangles:bed.reducibleTriangles, totalTriangles:stats?.triangles, fill:bed.fill}) : null;
+  const fill = bed ? estimatePlantFill({frameMs, plantTriangles:bed.reducibleTriangles, totalTriangles:stats?.triangles,
+    plantDraws:bed.reducibleDraws, totalDrawCalls:stats?.drawCalls ?? 0, fill:bed.fill}) : null;
   const fixes = [];
   if (fill !== null) fixes.push({label:`Lower fill on ${bed.label} to ${Math.round(fill*100)}%`, op:{op:'set_bed_plants', list:'beds', id:bed.id, plants:{fill}}});
   for (const group of ranked.slice(0,3)) fixes.push({label:`Select ${group.label}`, select:group.select});
   const authoredTriangles = plantGroups.reduce((n,g) => n+(g.authoredTriangles || 0),0) || plants.triangles;
   const bucket = authoredTriangles > 0 ? Math.round(Math.log(authoredTriangles) / Math.log(1.1)) : 0;
-  return {id:'plants', label:'Plants', share:plants.triangles / stats?.triangles, draws:plants.draws,
-    detail:`${countLabel(plants.placed)} placed, ${countLabel(plants.drawnNow)} drawn now, ${countLabel(plants.triangles)} triangles, ${plants.draws} draws`,
+  const drawQualified = stats?.drawCalls > 0 && plants.draws / stats.drawCalls >= .25;
+  return {id:'plants', label:'Plants', share:costShare(plants, stats), draws:plants.draws,
+    detail:drawQualified ? `${plants.draws.toLocaleString('en-US')} draws · ${plants.placed.toLocaleString('en-US')} placed · ${countLabel(plants.triangles, 3)} triangles`
+      : `${countLabel(plants.placed)} placed, ${countLabel(plants.drawnNow)} drawn now, ${countLabel(plants.triangles)} triangles, ${plants.draws} draws`,
     key:`plants:${tier}:${plants.placed}:${plants.hand}:${plants.bed}:${bucket}:${JSON.stringify(plantGroups.map(g => [g.id,g.fill,g.placed]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))))}`, fixes};
 }
 export function sceneSource({stats, tier}) {

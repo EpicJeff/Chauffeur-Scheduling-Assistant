@@ -3635,6 +3635,8 @@ def _capture_pages(served, data, token, out, shots):
                 if bed_shot == 'twin-bed-card':
                     page.evaluate("() => document.querySelector('#piece-card [data-bed-plants]')?.scrollIntoView({block: 'nearest'})")
                 _settle(page, bed_shot != 'library-mixes')
+                if bed_shot == 'twin-plant-costs':
+                    page.locator('#house-materials [data-plant-stats]').scroll_into_view_if_needed(timeout=READY_TIMEOUT)
                 _assert_surface(page, bed_shot, final=True)
                 save(page, bed_shot, bed_shot != 'library-mixes')
         if 'twin-bed-mix' in shots:

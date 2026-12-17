@@ -145,6 +145,69 @@ await test('plant_fill_estimate_floor_rounding_and_null_cases',async()=>{
  for(const args of [{frameMs:120,plantTriangles:20,totalTriangles:100,fill:.8},{frameMs:34,plantTriangles:100,totalTriangles:100,fill:.8},
   {frameMs:120,plantTriangles:100,totalTriangles:100,fill:.1},{frameMs:NaN,plantTriangles:100,totalTriangles:100,fill:1}])assert.equal(estimatePlantFill(args),null);
 });
+await test('measured_low_plants_rank_first_and_select_all_thousand_hand_plants',async()=>{
+ const {costSources}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ const measured={drawCalls:2075,triangles:49000,fps:8};
+ const plants={placed:1017,hand:1000,bed:17,drawnNow:1017,triangles:4068,draws:2034};
+ const hands=Array.from({length:1000},(_,i)=>({id:`hand-${i}`,kind:'planting',look:'Bush 1',label:'Bush 1',triangles:4,draws:2}));
+ const groups=[...hands,{id:'bed-a',kind:'beds',label:'Front bed',placed:17,fill:1,reducible:true,triangles:68,draws:34}];
+ const costs=rankCosts(costSources,{stats:measured,plants,plantGroups:groups,frameMs:125,
+  grass:{drawnNow:100,triangles:30000,draws:1},kitchens:{triangles:14000,draws:5}});
+ assert.deepEqual(costs.map(c=>c.id),['plants','lawn','kitchens','scene']);
+ assert.equal(costs[0].share,2034/2075);
+ assert.equal(costs[0].detail,'2,034 draws · 1,017 placed · 4.07k triangles');
+ const expected=hands.map(g=>({kind:'planting',pieceId:g.id}));
+ assert.deepEqual(costs[0].fixes.find(f=>f.label==='Select Bush 1').select,expected);
+ const host=document.createElement('div');document.body.append(host);let timing,paused=false;const selected=[];
+ const view={tier:'low',renderer3:{domElement:{parentElement:host}},stats:()=>measured,grassStats:()=>null,
+  plantStats:()=>plants,plantCostGroups:()=>groups,onFrameTiming:fn=>(timing=fn,()=>{}),
+  pauseRendering(){paused=true;},resumeRendering(){paused=false;}};
+ const guard=mountSlowFrameGuard({view,getPlan:()=>({site:{}}),canEdit:()=>true,select:refs=>selected.push(refs)});
+ try{
+  for(let t=0;t<=3000;t+=125)timing(t,flags);
+  assert.equal(paused,true);assert.match(host.querySelector('li').textContent,/^Plants: 2,034 draws/);
+  const button=host.querySelectorAll('button').find(b=>b.textContent==='Select Bush 1');assert.ok(button);
+  button.dispatchEvent(makeEvent('click'));assert.deepEqual(selected,[expected]);assert.equal(paused,false);
+ }finally{guard.dispose();host.remove();}
+});
+await test('all_sources_use_draw_share_and_triangle_bound_lawn_stays_unchanged',async()=>{
+ const {costSources,lawnSource}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ for(const triangles of [0,1000]){
+  const ranked=rankCosts(costSources,{stats:{triangles,drawCalls:100},grass:{drawnNow:100,triangles:1,draws:25},
+   plants:{placed:1,draws:60,triangles:1},kitchens:{draws:40,triangles:1}});
+  assert.deepEqual(ranked.map(c=>c.id),['plants','kitchens','lawn','scene']);
+  assert.deepEqual(ranked.slice(0,3).map(c=>c.share),[.6,.4,.25]);
+ }
+ const lawnStats={drawCalls:412,triangles:3400000};
+ const lawn=lawnSource({grass,stats:lawnStats,look,tier:'high',frameMs:125});
+ assert.equal(lawn.share,grass.triangles/lawnStats.triangles);assert.equal(lawn.detail,'2.1M blades in view');
+ assert.deepEqual(lawn.fixes,[{label:'Lower lawn density to 100',op:{op:'set_yard_look',part:'lawn',values:{blades_per_sqft:100}}},
+  {label:'Open lawn card',select:'lawn'}]);
+});
+await test('draw_bound_bed_gets_fill_estimate_and_preserves_null_rules',async()=>{
+ const {estimatePlantFill,plantsSource}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ const args={frameMs:120,plantTriangles:4,totalTriangles:1000,plantDraws:80,totalDrawCalls:100,fill:.8};
+ assert.equal(estimatePlantFill(args),.1);
+ assert.equal(estimatePlantFill({...args,plantDraws:100,fill:1}),.3);
+ assert.equal(estimatePlantFill({...args,totalTriangles:0}),.1);
+ for(const extra of [{plantDraws:20},{frameMs:30},{fill:.1},{plantDraws:NaN},{totalDrawCalls:NaN}])
+  assert.equal(estimatePlantFill({...args,...extra}),null);
+ const source=plantsSource({stats:{triangles:1000,drawCalls:100},plants:{draws:80,triangles:4,placed:20},frameMs:120,
+  plantGroups:[{id:'draw-bed',kind:'beds',label:'Draw bed',fill:.8,reducible:true,triangles:4,draws:80}]});
+ assert.deepEqual(source.fixes[0].op,{op:'set_bed_plants',list:'beds',id:'draw-bed',plants:{fill:.1}});
+ const pinned=plantsSource({stats:{triangles:1000,drawCalls:100},plants:{draws:80,triangles:4,placed:20},frameMs:120,
+  plantGroups:[{id:'pinned-bed',kind:'beds',label:'Pinned bed',fill:.8,reducible:true,reducibleTriangles:.4,triangles:4,draws:80}]});
+ assert.ok(pinned.fixes.every(f=>!f.op),'pinned plants do not count toward reducible draws');
+});
+await test('zero_draw_calls_uses_triangles_without_nan_or_infinity',async()=>{
+ const {costSources,estimatePlantFill}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ const context={stats:{triangles:1000,drawCalls:0},grass:{drawnNow:1,triangles:300,draws:50},
+  plants:{placed:1,triangles:400,draws:100},kitchens:{triangles:500,draws:75}};
+ assert.deepEqual(rankCosts(costSources,context).map(c=>c.id),['kitchens','plants','lawn','scene']);
+ assert.ok(rankCosts(costSources,context).every(c=>Number.isFinite(c.share)));
+ assert.equal(estimatePlantFill({frameMs:120,plantTriangles:100,totalTriangles:100,plantDraws:10,totalDrawCalls:0,fill:1}),.3);
+ assert.deepEqual(rankCosts(costSources,{...context,stats:{triangles:0,drawCalls:0}}).map(c=>c.id),['scene']);
+});
 await test('plants_fix_uses_bed_op_and_selects_top_three_groups',async()=>{
  const groups=[{id:'bed-a',kind:'beds',label:'Front bed',fill:.8,reducible:true,triangles:2800000,draws:5},
   {id:'hand-a',kind:'planting',look:'Bush 1',label:'Bush 1',triangles:100000,draws:2},
