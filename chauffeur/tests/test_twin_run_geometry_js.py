@@ -47,6 +47,468 @@ function localTriangles(o,p,s,id='run:0'){
 }
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('  ok '+name);}catch(e){regressions.push(name+': '+e.message);console.log('  FAIL '+name+': '+e.message);}}
+await regression('Task 27 apron stiles close both front slots on walls and islands',async()=>{
+ for(const tier of ['high','low'])for(const island of [false,true]){
+  const e={type:'sink',width_in:36,style:'apron',upper:{type:'none'}};
+  const p=island?islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],rotation:37,elements:[e]}]):plan([e]);
+  const o=await build(p,tier),read=s=>island?islandLocalTriangles(o,p,s):localTriangles(o,p,s);
+  // Reflect the island front back into cabinet-depth coordinates.
+  const rows=s=>read(s).map(t=>({...t,v:t.v.map(v=>[v[0],v[1],island?2-v[2]:v[2]])}));
+  const a=island?0:17,b=a+3,bot=26/12,top=34.5/12;
+  for(const [l,r] of [[a,a+1.5/12],[b-1.5/12,b]]){
+   const faces=rows('doors').filter(t=>t.v.every(v=>Math.abs(v[2]-2)<1e-4&&v[0]>=l-1e-4&&v[0]<=r+1e-4&&v[1]>=bot-1e-4&&v[1]<=top+1e-4));
+   const area=faces.reduce((sum,{v:[u,v,w]})=>sum+Math.abs((v[0]-u[0])*(w[1]-u[1])-(w[0]-u[0])*(v[1]-u[1]))/2,0);
+   near(area,(r-l)*(top-bot)); // Whole front rectangle, with no gap.
+   const back=rows('box').filter(t=>t.v.every(v=>v[0]>=l-1e-4&&v[0]<=r+1e-4&&v[1]>=bot-1e-4&&v[1]<=top+1e-4));
+   assert.ok(back.length,'box stile behind each face');near(Math.min(...back.flatMap(t=>t.v.map(v=>v[2]))),0);near(Math.max(...back.flatMap(t=>t.v.map(v=>v[2]))),23.25/12);
+  }
+  const lower=rows('doors').filter(t=>t.v.every(v=>v[1]<=bot+1e-4&&v[2]>=23.25/12-1e-4));
+  near(Math.min(...lower.flatMap(t=>t.v.map(v=>v[1]))),5/12+(tier==='high'?1/192:0));
+ }
+});
+await regression('Task 27 sink styles and faucets at both tiers',async()=>{
+ for(const tier of ['high','low'])for(const style of ['undermount','apron','drop_in']){
+  const p=plan([{type:'sink',width_in:36,style,upper:{type:'none'}}]),o=await build(p,tier);
+  const sink=localTriangles(o,p,'appliance'),counter=localTriangles(o,p,'counter'),doors=localTriangles(o,p,'doors');
+  assert.ok(sink.some(t=>t.c[1]>3.5),'faucet exists at '+tier);
+  if(style==='apron'){
+   assert.ok(!counter.some(t=>t.c[0]>17.125&&t.c[0]<19.875&&t.c[2]>3/12),'no counter strip in front of apron');
+   assert.ok(sink.some(t=>t.v.every(v=>Math.abs(v[2]-25.5/12)<1e-4)&&t.c[1]<3),'apron face flush with counter');
+   assert.ok(doors.filter(t=>t.c[0]>17.1251&&t.c[0]<19.8749).every(t=>t.v.every(v=>v[1]<=(36-10)/12+.0001)),'doors stop below apron');
+  }else if(style==='drop_in')assert.ok(sink.some(t=>Math.abs(t.c[1]-36.25/12)<1e-4),'drop-in rim');
+  const baseline=await build(plan([{type:'sink',width_in:36,upper:{type:'none'}}]),tier);
+  assert.equal(meshes(o).length,meshes(baseline).length,'sink style adds no draws');
+  if(style==='undermount')for(const slotName of ['box','doors','counter','appliance'])assert.deepEqual(verts(slot(o,slotName)),verts(slot(baseline,slotName)),'default undermount fingerprint unchanged');
+ }
+});
+await regression('Task 27 full backsplash per column and canopy floats in front',async()=>{
+ for(const type of ['none','shelf','floating_shelf','hood','chimney_hood','microwave']){
+  const p=plan([{type:['hood','chimney_hood','microwave'].includes(type)?'range':'base',width_in:30,backsplash:'full',upper:{type}}]),o=await build(p);
+  near(Math.max(...localTriangles(o,p,'backsplash').flatMap(t=>t.v.map(v=>v[1]))),type==='microwave'?54/12:9);
+  if(type==='hood')assert.ok(localTriangles(o,p,'appliance').filter(t=>t.c[1]>5).every(t=>t.v.every(v=>v[2]>=.375/12-.0001)),'hood is in front of backsplash');
+ }
+});
+await regression('Task 27 range hood to microwave adds zero draws at both tiers',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ for(const tier of ['high','low']){
+  const stats=[];
+  // An ordinary kitchen has cabinets already sharing its box/door material.
+  // Keep that context while changing only the fixture above the range.
+  for(const type of ['hood','microwave'])stats.push(kitchenStats((await build(plan([{type:'base',width_in:30},{type:'range',width_in:30,upper:{type}}]),tier)).root,{tier}));
+  assert.equal(stats[1].draws-stats[0].draws,0,'range hood to microwave draw delta');
+  console.log('RANGE_MICROWAVE_COST '+JSON.stringify({tier,hood:stats[0],microwave:stats[1],deltaDraws:stats[1].draws-stats[0].draws}));
+ }
+});
+await regression('Task 27 microwave bottom cabinet and fit red',async()=>{
+ for(const tier of ['high','low']){
+  const p=plan([{type:'range',width_in:30,upper:{type:'microwave'}}]),o=await build(p,tier);
+  const appliance=localTriangles(o,p,'appliance').filter(t=>t.c[1]>4);
+  near(Math.min(...appliance.flatMap(t=>t.v.map(v=>v[1]))),54/12);
+  near(Math.max(...appliance.flatMap(t=>t.v.map(v=>v[1]))),71/12);
+  assert.ok(localTriangles(o,p,'doors').some(t=>t.c[1]>71/12),'cabinet above');
+  for(const [extra,width,y] of [[{bottom_in:48},30,5],[{},36,5],[{height_in:24},30,6.1]]){
+   const bad=plan([{type:'range',width_in:width,upper:{type:'microwave'}}],{uppers:extra}),red=await build(bad,tier);
+   assert.ok(localTriangles(red,bad,'red').some(t=>t.c[1]>y),'microwave issue is red');
+  }
+ }
+});
+await regression('Task 27 cooktop-only microwave adds one appliance draw and no shader or texture',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ for(const tier of ['high','low']){
+  const base=plan([{type:'cooktop',width_in:30,upper:{type:'cabinet'}}],{style:{hardware:'none'}}),p=plan([{type:'cooktop',width_in:30,upper:{type:'microwave'}}],{style:{hardware:'none'}});
+  const old=await build(base,tier),o=await build(p,tier),before=kitchenStats(old.root,{tier}),after=kitchenStats(o.root,{tier});
+  assert.deepEqual(after,{draws:5,triangles:tier==='high'?432:192,tier});
+  assert.equal(after.draws,before.draws+1,'cooktop microwave adds appliance draw');
+  const mats=meshes(o).map(m=>m.material);assert.ok(mats.every(m=>m.isMeshStandardMaterial));assert.equal(mats.flatMap(m=>Object.values(m).filter(v=>v?.isTexture)).length,0);
+  console.log('COOKTOP_MICROWAVE_COST '+JSON.stringify({tier,...after,deltaDraws:after.draws-before.draws,newShaderPrograms:0,newTextureUnits:0}));
+ }
+});
+await regression('Task 27 separate demo apron and microwave is valid and cost pinned',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ assert.ok(config.fixtureDemo.buildings[0].runs.some(r=>r.elements.some(e=>e.type==='sink'&&e.style==='apron')));
+ assert.ok(config.fixtureDemo.buildings[0].runs.some(r=>r.elements.some(e=>e.upper?.type==='microwave')));
+ for(const tier of ['high','low']){
+  const o=await build(config.fixtureDemo,tier),stats=kitchenStats(o.root,{tier});
+  assert.deepEqual(stats,{triangles:tier==='high'?3778:1786,draws:6,tier});
+  console.log('FIXTURE_DEMO_COST '+JSON.stringify(stats));
+ }
+});
+await regression('drag group starts in the settled building frame and restores source buffers',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan(),b=p.buildings[0];b.position=[13,7];b.rotation=37;b.base=2;
+ const o=await build(p);o.root.updateMatrixWorld(true);
+ const rows=o.pickObjects.get('b:run:0').userData.partObjects,expected=new THREE.Box3();
+ for(const row of rows){row.group.updateWorldMatrix(true,false);row.object.geometry.computeBoundingBox();expected.union(row.object.geometry.boundingBox.clone().applyMatrix4(row.group.matrixWorld));}
+ const parts=rows.map(r=>r.object),parent=o.groups.levels['b:L'];
+ const originals=[];parent.traverse(m=>{if(m.isMesh&&m.geometry?.attributes.position)originals.push([m.geometry.attributes.position,m.geometry.attributes.position.array.slice()]);});
+ const drag=createRunDrag({building:b,run:b.runs[0],parent,parts,boxGeometry,tier:'high'});assert.ok(drag);o.root.updateMatrixWorld(true);
+ const actual=new THREE.Box3().setFromObject(drag.group);for(const axis of ['x','y','z']){near(actual.min[axis],expected.min[axis]);near(actual.max[axis],expected.max[axis]);}
+ drag.dispose();for(const [attribute,values] of originals)assert.deepEqual(attribute.array,values,'cancel restores every source vertex');
+});
+// Compare visible gesture leaves with source parts in world feet, including
+// building yaw/base and the wall/island pivot (not just the group's transform).
+const visibleMeshes=root=>{const out=[];root.traverseVisible(o=>{if(o.isMesh)out.push(o);});return out;};
+function worldBounds(rows){
+ const out=new THREE.Box3();for(const o of rows){o.updateWorldMatrix(true,false);const p=o.geometry.attributes.position;
+  for(let i=0;i<p.count;i++)out.expandByPoint(new THREE.Vector3().fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld).divideScalar(.3048));}
+ return out;
+}
+function settledBounds(model){
+ const out=new THREE.Box3();for(const row of model.pickObjects.get('b:run:0').userData.partObjects){row.group.updateWorldMatrix(true,false);const p=row.object.geometry.attributes.position;
+  for(let i=0;i<p.count;i++)out.expandByPoint(new THREE.Vector3().fromBufferAttribute(p,i).applyMatrix4(row.group.matrixWorld).divideScalar(.3048));}
+ return out;
+}
+function compareDrag(drag,cold){
+ const rows=visibleMeshes(drag.group),a=worldBounds(rows),b=settledBounds(cold);
+ for(const end of ['min','max'])for(const axis of ['x','y','z'])near(a[end][axis],b[end][axis]);
+ assert.equal(tris(rows),tris(source(cold)),'live/settled triangles');
+}
+await regression('moved south, west and rotated island match cold geometry in a posed building',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const kind of ['south','west','island']){
+  const p=plan([{type:'base',width_in:36}]),b=p.buildings[0],r=b.runs[0];b.position=[13,7];b.rotation=37;b.base=2;
+  if(kind==='west')r.host.wall='west';
+  if(kind==='island'){r.kind='island';r.host={floor:'room'};r.at=[12,12];r.rotation=10;}
+  const o=await build(p),next=structuredClone(p),nr=next.buildings[0].runs[0];
+  if(kind==='island'){nr.at=[14,13];nr.rotation=40;}else nr.at+=kind==='south'?1.75:-2.5;
+  const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{assert.equal(drag.update(next.buildings[0],nr),true,kind+' transform');compareDrag(drag,cold);}finally{drag.dispose();}
+ }
+});
+await regression('Task 27 apron drop-in and microwave drag fallback match cold geometry',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const tier of ['high','low'])for(const kind of ['apron','drop_in','microwave','island']){
+  const p=plan([{type:'sink',width_in:36,style:kind==='island'?'apron':kind==='microwave'?'undermount':kind,upper:{type:'none'}}]),b=p.buildings[0],r=b.runs[0];
+  if(kind==='microwave')r.elements=[{type:'range',width_in:30,upper:{type:'microwave'}}];
+  if(kind==='island'){r.kind='island';r.host={floor:'room'};r.at=[12,12];r.rotation=37;}
+  const o=await build(p,tier),next=structuredClone(p),nr=next.buildings[0].runs[0];nr.elements[0].width_in+=6;
+  const cold=await build(next,tier),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier});
+  try{assert.equal(drag.update(next.buildings[0],nr),false);drag.preview(next.buildings[0]);compareDrag(drag,cold);}finally{drag.dispose();}
+ }
+});
+await regression('window cuts fall back for one frame and return to the cloned transform',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:48}]),b=p.buildings[0],r=b.runs[0];b.position=[13,7];b.rotation=37;b.base=2;
+ b.openings=[{id:'w',kind:'window',wall:'south',at:22,width:2,sill:4,head:7}];
+ const o=await build(p),next=structuredClone(p);next.buildings[0].runs[0].at+=3;
+ const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ try{
+  assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);compareDrag(drag,cold);
+  drag.preview(next.buildings[0]);compareDrag(drag,cold);
+  assert.equal(drag.update(b,r),true);compareDrag(drag,o);
+ }finally{drag.dispose();}
+});
+await regression('corner and fit-kind changes leave the transform path',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const kind of ['corner','fit']){
+  const p=kind==='corner'?cornerPlan('blind'):plan(),b=p.buildings[0],r=b.runs[0],o=await build(p),partsFor=id=>source(o,id);
+  const drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{
+   const next=structuredClone(b),nr=next.runs[0];
+   if(kind==='corner'){nr.at=r.at-.05;assert.equal(drag.update(next,nr),false,'corner stays fixed during a sub-inch slide');}
+   nr.at=kind==='corner'?r.at-1:1;
+   assert.equal(drag.update(next,nr),false,kind+' eligibility changes');
+   drag.preview(next);assert.equal(drag.update(b,r),true,kind+' returns to transform');
+  }finally{drag.dispose();}
+ }
+});
+await regression('authored rotated UVs survive cloning and fallback regeneration',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:36}],{materials:{box:{id:'cabinet',uv:{u:.25,v:.5,rot:90}},doors:{id:'cabinet',uv:{u:.2,v:.1,rot:270}}}}),b=p.buildings[0],o=await build(p);
+ const partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:b.runs[0],parent:o.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'});
+ const uvs=rows=>rows.map(o=>Array.from(o.geometry.attributes.uv.array));
+ try{
+  assert.deepEqual(uvs(visibleMeshes(drag.group)),uvs(source(o)),'cloned UVs are bit exact');
+  const next=structuredClone(p);next.buildings[0].runs[0].elements[0].width_in=42;
+  const cold=await build(next);assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);
+  // Static batching may reindex the source. Compare position/normal/UV
+  // tuples rather than assuming the same vertex traversal order.
+  const attributes=rows=>rows.map(o=>{
+   const a=o.geometry.attributes,indices=o.geometry.index?.array||Array.from({length:a.position.count},(_,i)=>i);
+   return Array.from(indices,i=>JSON.stringify([a.position.getX(i),a.position.getY(i),a.position.getZ(i),a.normal.getX(i),a.normal.getY(i),a.normal.getZ(i),a.uv.getX(i),a.uv.getY(i)].map(x=>Math.round(x*1e5)/1e5))).sort();
+  });
+  assert.deepEqual(attributes(visibleMeshes(drag.group)),attributes(source(cold)),'fallback uses settled UV group centre');
+ }finally{drag.dispose();}
+});
+await regression('fallback borrows shared red and newly introduced dark/glass/hood slots',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:36}]),b=p.buildings[0],o=await build(p),parent=o.groups.levels['b:L'];
+ const local=parent.children.find(g=>g.userData.levelKey==='b:L')||parent,shared=local.userData.runDragMaterials;
+ const partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:b.runs[0],parent,parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'});
+ try{
+  const next=structuredClone(b);next.runs[0].at=1;drag.preview(next);
+  assert.ok(visibleMeshes(drag.group).some(o=>o.material===shared.red),'new error slot uses red');
+  next.runs[0].at=20;next.runs[0].elements=[{type:'base',width_in:36,upper:{type:'glass'}}];drag.preview(next);
+  assert.ok(visibleMeshes(drag.group).some(o=>o.material===shared.glass),'new glass slot');
+  next.runs[0].elements=[{type:'range',width_in:36,upper:{type:'chimney_hood'}}];drag.preview(next);
+  assert.ok(visibleMeshes(drag.group).some(o=>o.material===shared.dark),'new dark slot');
+  assert.ok(visibleMeshes(drag.group).some(o=>o.material===shared.hood),'new hood slot');
+  assert.ok(visibleMeshes(drag.group).every(o=>o.material?.isMaterial&&!o.material.isMeshBasicMaterial));
+ }finally{drag.dispose();}
+});
+await regression('fallback clears deferred UV work after a material failure',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:36}],{materials:{box:{id:'cabinet',uv:{u:.25,v:.5,rot:90}}}}),b=p.buildings[0],o=await build(p),partsFor=id=>source(o,id);
+ const drag=createRunDrag({building:b,run:b.runs[0],parent:o.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'}),finish=slot(o,'box')[0].material;
+ const tile=finish.userData.tileFt,descriptor=Object.getOwnPropertyDescriptor(finish.userData,'tileFt');
+ try{
+  Object.defineProperty(finish.userData,'tileFt',{configurable:true,get(){throw new Error('invented UV failure');}});
+  const broken=structuredClone(b);broken.runs[0].elements[0].width_in=48;
+  assert.throws(()=>drag.preview(broken),/invented UV failure/);
+  Object.defineProperty(finish.userData,'tileFt',{configurable:true,writable:true,value:tile});
+  const recovered=structuredClone(b);recovered.runs[0].elements[0].width_in=42;drag.preview(recovered);
+  const cold=await build({...p,buildings:[recovered]});compareDrag(drag,cold);
+  const uv=rows=>rows.flatMap(o=>{const a=o.geometry.attributes,ix=o.geometry.index?.array||Array.from({length:a.position.count},(_,i)=>i);return Array.from(ix,i=>JSON.stringify([a.uv.getX(i),a.uv.getY(i)].map(v=>Math.round(v*1e5)/1e5)));}).sort();
+  assert.deepEqual(uv(visibleMeshes(drag.group)),uv(source(cold)),'failed frame contributes no stale UV bounds');
+ }finally{if(descriptor)Object.defineProperty(finish.userData,'tileFt',descriptor);else delete finish.userData.tileFt;drag.dispose();}
+});
+await regression('door red grows from 2 to 8 inches during a 6 inch slide',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan(),b=p.buildings[0],r=b.runs[0];b.openings=[{id:'door',kind:'door',wall:'south',at:21+1/3,width:3,sill:0,head:7}];
+ const {runFit}=await import(file('static/twin/kitchen_runs.js'));assert.equal(runFit(b,r).find(i=>i.kind==='door').overrun_in,2);
+ const o=await build(p),next=structuredClone(p);next.buildings[0].runs[0].at+=.5;
+ assert.equal(runFit(next.buildings[0],next.buildings[0].runs[0]).find(i=>i.kind==='door').overrun_in,8);
+ const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ try{
+  assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);compareDrag(drag,cold);
+  const red=visibleMeshes(drag.group).filter(o=>o.userData.bakePart==='kitchen-run-red');assert.ok(red.length);
+  assert.deepEqual(volumeBounds(red),volumeBounds(slot(cold,'red')),'live red bounds equal cold red bounds');
+ }finally{drag.dispose();}
+});
+await regression('fallback rebuilds only old/new corner neighbours and retains level-wide UV centre',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=cornerPlan('blind'),b=p.buildings[0],r=b.runs[0],uv={u:.25,v:.5,rot:90};
+ for(const run of b.runs)run.materials={box:{id:'cabinet',uv},doors:{id:'cabinet',uv}};
+ b.runs.push({id:'run:2',host:{wall:'south',side:'left'},at:28,elements:[{type:'pantry',width_in:48}],materials:{box:{id:'cabinet',uv},doors:{id:'cabinet',uv}}});
+ const o=await build(p),partsFor=id=>source(o,id),unmoved=partsFor('run:2').map(o=>o.geometry.attributes.position.array.slice());
+ const drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ const attrs=rows=>rows.flatMap(o=>{const a=o.geometry.attributes,ix=o.geometry.index?.array||Array.from({length:a.position.count},(_,i)=>i);return Array.from(ix,i=>JSON.stringify([a.position.getX(i),a.position.getY(i),a.position.getZ(i),a.uv.getX(i),a.uv.getY(i)].map(v=>Math.round(v*1e5)/1e5)));}).sort();
+ try{
+  for(const delta of [-.05,-1,0]){
+   const next=structuredClone(p);next.buildings[0].runs[0].at+=delta;const cold=await build(next);
+   drag.preview(next.buildings[0]);
+   const rows=visibleMeshes(drag.group);assert.deepEqual([...new Set(rows.map(o=>o.userData.pieceId))].sort(),['run:0','run:1']);
+   assert.equal(tris(rows),tris([...source(cold),...source(cold,'run:1')]));
+   assert.deepEqual(attrs(rows),attrs([...source(cold),...source(cold,'run:1')]),'subset attributes match full cold build');
+   partsFor('run:2').forEach((o,i)=>assert.deepEqual(o.geometry.attributes.position.array,unmoved[i],'unrelated run untouched'));
+  }
+ }finally{drag.dispose();}
+});
+await regression('same-line overlap partners match cold red after three and six inch slides',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const shift of [-.25,-.5,.5]){
+  const p=plan(),b=p.buildings[0],r=b.runs[0];r.at=20;
+  b.runs.push({...structuredClone(r),id:'run:1',at:22.5}); // 6 in overlap, no corner pair.
+  const o=await build(p),next=structuredClone(p);next.buildings[0].runs[0].at+=shift;
+  const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{
+   assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);
+   for(const id of ['run:0','run:1']){
+    const red=visibleMeshes(drag.group).filter(o=>o.userData.pieceId===id&&o.userData.bakePart==='kitchen-run-red');
+    if(shift===-.25)assert.ok(tris(red)>0,id+' three inch outward slide stays red');
+    assert.deepEqual(volumeBounds(red),volumeBounds(slot(cold,'red',id)),id+' red bounds');
+    assert.equal(tris(red),tris(slot(cold,'red',id)),id+' red triangles');
+   }
+   assert.ok(visibleMeshes(drag.group).some(o=>o.userData.pieceId==='run:1'),'old/new overlap partner rebuilt');
+   assert.equal(drag.update(b,r),true,'return to original transform');
+  }finally{drag.dispose();}
+ }
+});
+await regression('island overlap partners lose their live red when dragged apart',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const wallRun of [false,true]){
+  const p=plan(),b=p.buildings[0],r=b.runs[0];
+  if(!wallRun){r.kind='island';r.host={floor:'room'};r.at=[12,12];}
+  b.runs.push({id:'run:1',kind:'island',host:{floor:'room'},at:wallRun?[20,2]:[14.5,12],elements:[{type:'base',width_in:36}]});
+  const o=await build(p);assert.ok(slot(o,'red','run:1').length,'initial island overlap is red');
+  const next=structuredClone(p),nr=next.buildings[0].runs[0];if(wallRun)nr.at-=4;else nr.at=[8,12];
+  const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{
+   assert.equal(drag.update(next.buildings[0],nr),false,'dependent red invalidates transform');drag.preview(next.buildings[0]);
+   const partner=visibleMeshes(drag.group).filter(o=>o.userData.pieceId==='run:1');assert.ok(partner.length,'old overlap partner rebuilt');
+   const red=partner.filter(o=>o.userData.bakePart==='kitchen-run-red');assert.equal(red.length,0,'partner no longer red');
+   assert.deepEqual(volumeBounds(red),volumeBounds(slot(cold,'red','run:1')));
+   assert.equal(tris(red),tris(slot(cold,'red','run:1')));assert.equal(tris(partner),tris(source(cold,'run:1')));
+  }finally{drag.dispose();}
+ }
+});
+await regression('flush wall ends and abutting runs slide clear for twenty transform frames',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const fixture of ['start','end','abutting']){
+  const p=plan(),b=p.buildings[0],r=b.runs[0];r.at=fixture==='start'?runFrame(b,r).line.start+3:fixture==='end'?32:20;
+  if(fixture==='abutting')b.runs.push({...structuredClone(r),id:'run:1',at:23});
+  const o=await build(p),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{
+   const next=structuredClone(b);let fallbackFrames=0;
+   for(let i=1;i<=20;i++){next.runs[0].at=r.at+(fixture==='start'?1:-1)*i/120;if(!drag.update(next,next.runs[0])){fallbackFrames++;drag.preview(next);}}
+   assert.equal(fallbackFrames,0,fixture+' fallback frames');
+  }finally{drag.dispose();}
+ }
+});
+await regression('new hood slot borrows own box before another run or shared defaults',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:36}],{materials:{box:{id:'cabinet',uv:{u:.2,v:.3,rot:90}}}}),b=p.buildings[0],o=await build(p),partsFor=id=>source(o,id);
+ const own=slot(o,'box')[0].material,drag=createRunDrag({building:b,run:b.runs[0],parent:o.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'});
+ try{const next=structuredClone(b);next.runs[0].elements=[{type:'range',width_in:36,upper:{type:'chimney_hood'}}];drag.preview(next);assert.ok(visibleMeshes(drag.group).some(o=>o.userData.bakePart==='kitchen-run-hood'&&o.material===own));}finally{drag.dispose();}
+});
+await regression('built-in lower and upper depths reach their authored fronts',async()=>{
+ const p=plan([{type:'cabinet',depth_in:30,upper:{type:'cabinet',depth_in:18}}],{kind:'built_in'}),o=await build(p);
+ const fronts=localTriangles(o,p,'doors');
+ near(Math.max(...fronts.filter(t=>t.c[1]<3).flatMap(t=>t.v.map(v=>v[2]))),30/12);
+ near(Math.max(...fronts.filter(t=>t.c[1]>4.5).flatMap(t=>t.v.map(v=>v[2]))),18/12);
+});
+await regression('hood issues colour visible surfaces and uppers mode fills canopy notches',async()=>{
+ const p=plan([{type:'base',width_in:36},{type:'range',width_in:36,upper:{type:'chimney_hood'}},{type:'base',width_in:36}]);
+ let o=await build(p);const tile=localTriangles(o,p,'backsplash');
+ for(const x of [17.1,13.9])assert.ok(tile.some(t=>Math.abs(t.c[0]-x)<.16&&t.c[1]>4.5&&t.c[1]<5.5),'3 in strip');
+ p.buildings[0].levels[0].ceiling=6.5;o=await build(p);
+ assert.ok(localTriangles(o,p,'red').some(t=>t.c[1]>5.5),'short hood ceiling red');
+ p.buildings[0].levels[0].ceiling=9;p.buildings[0].openings=[{id:'w',wall:'south',kind:'window',at:15.5,width:1,sill:5,head:8}];o=await build(p);
+ assert.ok(localTriangles(o,p,'red').some(t=>t.c[1]>5.5&&t.c[0]>15&&t.c[0]<16),'hood window red');
+ const fridge=plan([{type:'fridge',upper:{type:'stacked'}}]);fridge.buildings[0].levels[0].ceiling=7.5;o=await build(fridge);
+ const red=localTriangles(o,fridge,'red');assert.ok(red.length);assert.ok(red.every(t=>t.v.every(v=>v[1]>=6-1e-4)),'red starts above fridge');
+});
+await regression('kitchen details upper parts at High and Low and conditional hood draw',async()=>{
+ for(const tier of ['high','low'])for(const type of ['stacked','chimney_hood','hutch','niche','floating_shelf']){
+  const p=plan([{type:type==='chimney_hood'?'range':'base',width_in:36,upper:{type}}],{style:{crown:true}}),o=await build(p,tier);
+  assert.ok(source(o).length,type);
+  assert.equal(slot(o,'red').length,0,type+' fits');
+  assert.equal(slot(o,'hood').length,['chimney_hood','floating_shelf'].includes(type)?1:0,type);
+  if(tier==='low')assert.equal(slot(o,'hardware').length,0,type+' no Low hardware');
+  if(type==='stacked'){
+   near(volumeBounds(slot(o,'box'))[1][1],9);assert.equal(countFronts(o),7,'3 lower + 4 upper tier doors');
+   const fronts=localTriangles(o,p,'doors');
+   assert.ok(fronts.some(t=>t.c[1]>7.5),'top tier');assert.ok(fronts.some(t=>t.c[1]>4.5&&t.c[1]<7.5),'lower tier');
+  }
+  if(type==='hutch'){
+   assert.ok(localTriangles(o,p,'doors').some(t=>t.c[1]>36/12&&Math.abs(t.c[2]-15/12)<.08));
+   const panels=localTriangles(o,p,'box').filter(t=>t.v.every(v=>v[1]>=36/12-1e-4)&&t.v.some(v=>v[2]>.5));
+   near(Math.min(...panels.flatMap(t=>t.v.map(v=>v[1]))),36/12);
+   assert.ok(panels.some(t=>Math.abs(t.n[0])>.99&&t.v.some(v=>Math.abs(v[1]-36/12)<1e-4)),'hutch side touches counter');
+  }
+  if(type==='niche')assert.ok(!localTriangles(o,p,'doors').some(t=>t.c[1]>4.5&&t.c[1]<6&&t.c[2]<1.1));
+  if(type==='floating_shelf'){assert.equal(tris(slot(o,'hood')),24);near(volumeBounds(slot(o,'hood'))[2][1]-.25,10/12);}
+ }
+ for(const tier of ['high','low']){
+  const merged=await build(plan([{type:'base',width_in:36,upper:{type:'floating_shelf'}},{type:'base',width_in:36,upper:{type:'floating_shelf'}}]),tier);
+  assert.equal(tris(slot(merged,'hood')),24,'adjacent boards merge');
+  assert.equal(slot(await build(plan(),tier),'hood').length,0);
+ }
+});
+await regression('full backsplash height, hutch neighbour, chimney and window cuts',async()=>{
+ for(const type of ['none','shelf','floating_shelf','chimney_hood','cabinet','glass','stacked','niche','hutch']){
+  const p=plan([{type:type==='chimney_hood'?'range':'base',width_in:36,upper:{type}}],{backsplash:'full'}),o=await build(p);
+  if(type==='hutch')assert.equal(slot(o,'backsplash').length,0);
+  else near(volumeBounds(slot(o,'backsplash'))[1][1],['none','shelf','floating_shelf','chimney_hood'].includes(type)?9:4.5);
+ }
+ const p=plan([{type:'base',width_in:36,upper:{type:'stacked'}},{type:'base',width_in:36,upper:{type:'hutch'}}],{backsplash:'full'});
+ let o=await build(p);assert.ok(localTriangles(o,p,'doors').some(t=>t.c[0]<17&&t.c[1]>8),'hutch next to stack reaches ceiling');
+ const windowPlan=plan([{type:'range',width_in:36,upper:{type:'chimney_hood'}}],{backsplash:'full'});
+ windowPlan.buildings[0].openings=[{id:'w',kind:'window',wall:'south',at:18.5,width:1,sill:4,head:7}];
+ o=await build(windowPlan);
+ for(const t of localTriangles(o,windowPlan,'backsplash'))assert.ok(!(t.c[0]>18&&t.c[0]<19&&t.c[1]>4&&t.c[1]<7),'window empty');
+});
+await regression('chimney dimensions, one liner quad and hood material fallback',async()=>{
+ for(const tier of ['high','low']){
+  const p=plan([{type:'range',width_in:36,upper:{type:'chimney_hood'}}],{materials:{box:{id:'cabinet',color:'#112233'}}}),o=await build(p,tier);
+  const hood=localTriangles(o,p,'hood'),v=hood.flatMap(t=>t.v),ys=v.map(p=>p[1]);
+  near(Math.min(...ys),66/12);near(Math.max(...ys),9);
+  const bottom=v.filter(p=>Math.abs(p[1]-66/12)<1e-4);
+  near(Math.max(...bottom.map(p=>p[0]))-Math.min(...bottom.map(p=>p[0])),36/12);
+  near(Math.max(...bottom.map(p=>p[2])),21/12);
+  for(const y of [78/12,80/12,9-3/12])assert.ok(v.some(p=>Math.abs(p[1]-y)<1e-4),'band at '+y);
+  const liner=localTriangles(o,p,'appliance').filter(t=>t.v.every(p=>Math.abs(p[1]-(66-.05)/12)<1e-4));
+  assert.equal(liner.length,2,'one steel quad');assert.ok(liner.every(t=>t.n[1]<-.99));
+  assert.equal(slot(o,'hood')[0].material.color.getHexString(),'112233');
+  const f=runFrame(p.buildings[0],p.buildings[0].runs[0]);
+  for(const row of slot(o,'hood')){
+   const {position:pos,normal:n,uv}=row.geometry.attributes;
+   for(let i=0;i<pos.count;i++){
+    const dx=pos.getX(i)-f.face[0],dz=-pos.getZ(i)-f.face[1];
+    const x=p.buildings[0].runs[0].at+dx*f.along[0]+dz*f.along[1],z=dx*f.inward[0]+dz*f.inward[1];
+    const nx=n.getX(i)*f.along[0]-n.getZ(i)*f.along[1],ax=Math.abs(nx),ay=Math.abs(n.getY(i)),az=Math.abs(n.getX(i)*f.along[1]+n.getZ(i)*f.along[0]);
+    near(uv.getX(i),ax>=ay&&ax>=az?z:x);near(uv.getY(i),ay>ax&&ay>=az?z:pos.getY(i)-f.floor);
+    if(ax>.5&&ay>.5)assert.ok(Math.abs(uv.getX(i)-uv.getY(i))>1e-6||Math.abs(z-(pos.getY(i)-f.floor))<1e-6,'sloped canopy side has u != v');
+   }
+  }
+  p.buildings[0].runs[0].materials.hood={id:'cabinet',color:'#223344'};
+  assert.equal(slot(await build(p,tier),'hood')[0].material.color.getHexString(),'223344');
+  p.buildings[0].runs[0].elements[0].upper={type:'hood'};
+  assert.equal(slot(await build(p,tier),'hood').length,0,'unused slot adds nothing');
+ }
+});
+await regression('cuttable kitchen detail uppers respect window cuts at both tiers',async()=>{
+ for(const tier of ['high','low'])for(const type of ['stacked','hutch','niche','floating_shelf']){
+  const p=plan([{type:type==='chimney_hood'?'range':'base',width_in:36,upper:{type}}],{backsplash:'full'});
+  p.buildings[0].openings=[{id:'w',kind:'window',wall:'south',at:18.5,width:1,sill:4,head:7}];
+  const o=await build(p,tier);
+  for(const s of ['box','doors','hood','backsplash'])for(const t of localTriangles(o,p,s)){
+   assert.ok(!(t.c[0]>18+1e-4&&t.c[0]<19-1e-4&&t.c[1]>4+1e-4&&t.c[1]<7-1e-4),type+' '+s+' window clear');
+  }
+ }
+});
+await regression('detail uppers clear bare and panel fridge boxes and shelf heights stay separate',async()=>{
+ for(const tier of ['high','low'])for(const variant of ['bare','panel'])for(const type of ['stacked','niche','floating_shelf']){
+  const p=plan([{type:'fridge',width_in:36,variant,upper:{type}}]),o=await build(p,tier);
+  const baseline=await build(plan([{type:'fridge',width_in:36,variant,upper:{type:'none'}}]),tier);
+  const key=t=>JSON.stringify(t.v.map(v=>v.map(n=>Math.round(n*1e4))));
+  for(const s of ['box','doors','hardware','hood']){
+   const prior=new Set(localTriangles(baseline,p,s).map(key)),parts=localTriangles(o,p,s).filter(t=>!prior.has(key(t)));
+   if(variant==='panel')assert.equal(parts.length,0,type+' panel fridge has no added upper');
+   else for(const t of parts){
+    assert.ok(t.v.every(v=>v[1]>=72/12-1e-4),type+' upper starts above fridge');
+    if(s==='box')assert.ok(t.v.every(v=>v[2]<=24/12+1e-4),'fridge-depth upper');
+    const bounds=[0,1,2].map(i=>[Math.min(...t.v.map(v=>v[i])),Math.max(...t.v.map(v=>v[i]))]);
+    const fridge=[[17,20],[0,70/12],[0,30/12]];
+    assert.ok(bounds.some(([lo,hi],i)=>hi<=fridge[i][0]+1e-4||lo>=fridge[i][1]-1e-4),type+' no added part bounds intersect fridge');
+   }
+  }
+ }
+ for(const tier of ['high','low']){
+  const p=plan([{type:'base',width_in:36,upper:{type:'floating_shelf'}},{type:'fridge',width_in:36,upper:{type:'floating_shelf'}},
+   {type:'base',width_in:36,upper:{type:'floating_shelf'}}]),o=await build(p,tier);
+  assert.equal(tris(slot(o,'hood')),72,'three separate pairs of boards at different bottoms');
+  const boards=localTriangles(o,p,'hood');
+  assert.ok(boards.some(t=>Math.abs(t.c[1]-54/12)<1e-4));assert.ok(boards.some(t=>Math.abs(t.c[1]-72/12)<1e-4));
+ }
+});
+await regression('hood neighbour clearance, proud mantel, backsplash strips and low ceilings',async()=>{
+ for(const tier of ['high','low']){
+  for(const neighbour of ['base','sink','pantry','oven_tower','fridge'])for(const side of ['left','right']){
+   const hood={type:'range',width_in:36,upper:{type:'chimney_hood'}},n={type:neighbour,width_in:neighbour==='oven_tower'?30:36,upper:{type:'none'}};
+   const p=plan(side==='left'?[hood,n]:[n,hood]),o=await build(p,tier),r=p.buildings[0].runs[0],s=runFrame(p.buildings[0],r).elements.find(s=>s.type==='range');
+   const v=localTriangles(o,p,'hood').flatMap(t=>t.v).filter(v=>Math.abs(v[1]-66/12)<1e-4);
+   const clear=['base','sink'].includes(neighbour),extra=clear?3/12:0;
+   near(Math.min(...v.map(v=>v[0])),s.lo_ft-(side==='left'?extra:0));near(Math.max(...v.map(v=>v[0])),s.hi_ft+(side==='right'?extra:0));
+  }
+  const p=plan([{type:'base',width_in:36,upper:{type:'stacked'}},{type:'range',width_in:36,upper:{type:'chimney_hood'}},
+   {type:'base',width_in:36,upper:{type:'stacked'}}],{backsplash:'full'}),o=await build(p,tier);
+  const hood=localTriangles(o,p,'hood'),band=hood.flatMap(t=>t.v).filter(v=>v[1]>=78/12-1e-4&&v[1]<=80/12+1e-4);
+  near(Math.max(...band.map(v=>v[2])),12.5/12);
+  const at78=band.filter(v=>Math.abs(v[1]-78/12)<1e-4);
+  near(Math.max(...at78.map(v=>v[0]))-Math.min(...at78.map(v=>v[0])),(42*.6+1)/12);
+  const splash=localTriangles(o,p,'backsplash');
+  for(const [lo,hi] of [[17,17.25],[13.75,14]])assert.ok(splash.some(t=>t.c[0]>lo&&t.c[0]<hi&&t.c[1]>7),'full tile in neighbour strip');
+  p.buildings[0].openings=[{id:'w',kind:'window',wall:'south',at:17,width:1,sill:5,head:8}];
+  const windowed=await build(p,tier);
+  for(const t of localTriangles(windowed,p,'backsplash'))assert.ok(!(t.c[0]>16.5&&t.c[0]<17.5&&t.c[1]>5&&t.c[1]<8),'window cuts added strips');
+  // Fit colouring subdivides the hood at the window; its solid is preserved.
+  const hoodArea=rows=>rows.reduce((sum,t)=>sum+new THREE.Triangle(...t.v.map(v=>new THREE.Vector3(...v))).getArea(),0);
+  const hoodRegion=t=>t.c[1]>=66/12-1e-4&&t.c[0]>=14-1e-4&&t.c[0]<=17+1e-4;
+  near(hoodArea([...localTriangles(windowed,p,'hood'),...localTriangles(windowed,p,'red').filter(hoodRegion)]),hoodArea(localTriangles(o,p,'hood')));
+  delete p.buildings[0].runs[0].backsplash;p.buildings[0].openings=[];
+  const normal=await build(p,tier),s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[1];
+  near(Math.max(...localTriangles(normal,p,'backsplash').filter(t=>t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft).flatMap(t=>t.v.map(v=>v[1]))),66/12);
+  for(const inches of [65,66,82]){
+   const low=plan([{type:'range',width_in:36,upper:{type:'chimney_hood'}}]);low.buildings[0].levels[0].ceiling=inches/12;
+   const drawn=await build(low,tier);
+   assert.ok(!localTriangles(drawn,low,'appliance').some(t=>t.v.every(v=>Math.abs(v[1]-(66-.05)/12)<1e-4))||inches>66,'no liner at or below canopy');
+   if(slot(drawn,'hood').length)assert.ok(volumeBounds(slot(drawn,'hood'))[1][1]<=inches/12+1e-4,'hood clamped to ceiling');
+  }
+  const low=plan([{type:'base',width_in:36,upper:{type:'stacked'}}]);low.buildings[0].levels[0].ceiling=6;
+  assert.ok(tris(slot(await build(low,tier),'red'))>0,'short stack ceiling draws red');
+ }
+});
 await regression('existing single-wall geometry retains pre-change triangle and bound pins',async()=>{
  const o=await build(plan());
  // Captured from HEAD's wall_face, kitchen_runs and kitchen_run_geometry modules.
@@ -94,7 +556,8 @@ await regression('wall-run slot position fingerprints stay identical across kitc
  };
  // Pinned before Task 20 geometry edits.
  const expected={
-  kitchen_high:{appliance:'b901f97572d2b701',backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'1e0528caa467df93',hardware:'2897a3e6615c5e70'},
+  // Faucet triangles move from hardware to appliance; all other defaults stay pinned.
+  kitchen_high:{appliance:'b9d929e2065f2ee4',backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'1e0528caa467df93',hardware:'0495d403711f5fe2'},
   kitchen_low_non_fridge:{backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'44a7c1f612df0e53'},
   lazy_susan_high:{backsplash:'af840e672bfa209f',box:'6e8df07a50b4283d',counter:'de91faeed2899317',doors:'67e783049e1acfd0',hardware:'c1fe689434257ee8'},
   built_in_high:{appliance:'3a8284ad373b6af8',back:'5c130574354d0803',box:'12dfcc996c469571',dark:'ae6331e6fbd25e9f',doors:'7b149ac5b4dd0729',hardware:'38a6fb2656fd2910',seat:'1176d5943ced577a',top:'d8de82215606b5bb'},
@@ -104,7 +567,7 @@ await regression('wall-run slot position fingerprints stay identical across kitc
  };
  assert.deepEqual(await slotHashes(kitchen(),'high'),expected.kitchen_high,'kitchen_high');
   // Separate pin captured from the task-20 head after the intended bare-fridge split fix.
-  const kitchenLowAppliance='b901f97572d2b701';
+ const kitchenLowAppliance='b9d929e2065f2ee4';
   const kLow=await slotHashes(kitchen(),'low');assert.equal(kLow.appliance,kitchenLowAppliance,'Low kitchen appliances');delete kLow.appliance;
  assert.deepEqual(kLow,expected.kitchen_low_non_fridge,'kitchen_low non-appliance');
  assert.deepEqual(await slotHashes(cornerPlan('lazy_susan'),'high'),expected.lazy_susan_high,'lazy_susan_high');
@@ -112,6 +575,30 @@ await regression('wall-run slot position fingerprints stay identical across kitc
  assert.deepEqual(await slotHashes(biFixture(),'low'),expected.built_in_low,'built_in_low');
  assert.deepEqual(await slotHashes(plan(),'high'),expected.single_high,'single_high');
  assert.deepEqual(await slotHashes(plan(),'low'),expected.single_low,'single_low');
+});
+await regression('kitchen details demo-style cost and materials at High and Low',async()=>{
+ const demo=()=>{
+  const p=plan([{type:'base',width_in:18,upper:{type:'stacked'}},{type:'range',width_in:30,upper:{type:'chimney_hood'}},
+   {type:'base',width_in:18,variant:'drawers',upper:{type:'stacked'}},{type:'pantry',width_in:24},{type:'fridge',width_in:36}],{backsplash:'full'});
+  p.buildings[0].runs.push({id:'run:1',host:{wall:'west',side:'left'},at:25.75,elements:[{type:'sink',width_in:36},{type:'dishwasher',width_in:24},
+   {type:'base',width_in:18,variant:'drawers',upper:{type:'floating_shelf'}},{type:'base',width_in:36}]});
+  return p;
+ };
+ for(const tier of ['high','low']){
+  const p=demo(),o=await build(p,tier),rows=meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
+  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+  const stats=kitchenStats(o.root,{tier});
+  assert.deepEqual(stats,{triangles:tier==='high'?3290:1430,draws:6,tier},'kitchen details cost pin (Low faucet +24)');
+  const old=structuredClone(p);for(const r of old.buildings[0].runs){delete r.backsplash;for(const e of r.elements)delete e.upper;}
+  const base=await build(old,tier),baseRows=meshes(base).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
+  assert.equal(stats.draws,baseRows.length+1,'hood slot adds exactly one level draw');
+  assert.equal(slot(o,'red').length,0);assert.equal(slot(o,'red','run:1').length,0);
+  const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
+  assert.equal(textures.size,0);assert.ok(rows.every(x=>x.material.isMeshStandardMaterial));
+  const programs=new Set(rows.map(x=>JSON.stringify([x.material.type,x.material.defines||{},x.material.customProgramCacheKey()])));
+  assert.equal(programs.size,1,'one shared Standard shader configuration');
+  console.log('KITCHEN_DETAILS_COST '+JSON.stringify({...stats,programs:programs.size,newShaderPrograms:0,newTextureUnits:textures.size}));
+ }
 });
 function splitSouth(p){
  const b=p.buildings[0],w=b.walls[0];
@@ -422,7 +909,7 @@ for(const tier of ['high','low']){
  const doorCount=['run:0','run:1'].reduce((n,id)=>n+source(o,id).reduce((s,x)=>s+(x.geometry.userData.kitchenDoors||0),0),0);
  assert.equal(doorCount,20,'invented cost fixture has exactly 20 doors');
  const added=tris(meshes(o))-tris(meshes(base));assert.ok(added<4000,'kitchen triangle budget');
- assert.equal(added,tier==='high'?2940:1212,'kitchen triangle pin unchanged');
+ assert.equal(added,tier==='high'?2940:1236,'kitchen triangle pin (Low faucet +24)');
  // Run materials reuse scene Standard materials; no maps, defines or shader hooks are introduced by this builder.
  const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
  assert.equal(textures.size,0);assert.ok(rows.every(x=>x.material.isMeshStandardMaterial));
@@ -462,6 +949,51 @@ for(const tier of ['high','low']){
  writeWeatherOpen(live.root,createSkyCover(after,live.roofSurfaces));
  assert.deepEqual(diffFingerprints(fingerprintScene(live.root),fingerprintScene(cold.root)),[]);
 }
+await regression('Task 27 real proportion Library fixtures fill their envelopes',async()=>{
+ const savedFetch=globalThis.fetch,savedBase=window.chfBase;
+ globalThis.ProgressEvent ||= class ProgressEvent extends Event {constructor(type,init={}){super(type,init);Object.assign(this,init);}};
+ const sizes={cooktop:[2.5,.3,1.75],cooktop_thin:[2.5,2/12,1.75],cooktop_gas:[2.5,.5,1.75],faucet:[.33,1.33,.75],hood:[2.5,.5,1.67],chimney_hood:[2.5,2.5,1.67],fridge24:[2.5,70/12,2],fridge30:[2.5,70/12,2.5]};
+ const fixtures=new Map();
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ for(const [type,size] of Object.entries(sizes)){
+  const id='kitchen-real-'+type+'-fixture',g=new THREE.BoxGeometry(...size).translate(0,size[1]/2,0).toNonIndexed(),pos=g.attributes.position.array,buf=Buffer.from(pos.buffer);
+  fixtures.set(id,JSON.stringify({asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0}}]}],
+   buffers:[{uri:'data:application/octet-stream;base64,'+buf.toString('base64'),byteLength:buf.byteLength}],bufferViews:[{buffer:0,byteLength:buf.byteLength}],
+   accessors:[{bufferView:0,componentType:5126,count:pos.length/3,type:'VEC3',min:[-size[0]/2,0,-size[2]/2],max:[size[0]/2,size[1],size[2]/2]}]}));
+  config.kit.manifest[id]={kind:'model',files:{[id+'.gltf']:{}},size};rememberImport({id,...config.kit.manifest[id]});g.dispose();
+ }
+ globalThis.fetch=async url=>{const u=typeof url==='string'?url:url?.url||String(url);
+  for(const [id,gltf] of fixtures)if(u.includes(id))return new Response(gltf,{status:200,headers:{'content-type':'model/gltf+json'}});
+  if(u.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected real fixture fetch '+u);};
+ window.chfBase='http://localhost/';
+ try{
+  for(const tier of ['high','low'])for(const type of Object.keys(sizes))for(const island of type.startsWith('cooktop')?[false,true]:[false]){
+   const upper=['hood','chimney_hood'].includes(type),fridge=type.startsWith('fridge'),cooktop=type.startsWith('cooktop');
+   const e={type:upper?'range':fridge?'fridge':cooktop?'cooktop':type==='faucet'?'sink':type,width_in:30,upper:{type:upper?type:'none'}},id='kitchen-real-'+type+'-fixture';
+   if(upper)e.upper.model=id;else if(type==='faucet')e.faucet_model=id;else e.model=id;
+   const p=island?islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],rotation:37,elements:[e]}]):plan([e],upper?{backsplash:'full'}:{});
+   const o=await build(p,tier),v=(island?islandLocalTriangles(o,p,'model'):localTriangles(o,p,'model')).flatMap(t=>t.v).map(v=>[v[0],v[1],island?2-v[2]:v[2]]);
+   assert.ok(v.length,type+' '+tier);const bounds=[0,1,2].map(k=>[Math.min(...v.map(v=>v[k])),Math.max(...v.map(v=>v[k]))]);
+   if(cooktop){
+    assert.ok(bounds[0][1]-bounds[0][0]>=26/12,'real cooktop fills at least 26 in');near(bounds[2][1],23/12);
+    assert.ok(bounds[1][0]>=32/12-1e-4&&bounds[1][1]<=38/12+1e-4,'cooktop height envelope');
+    assert.ok(bounds[1][1]>=(36+.25)/12-1e-4,`${type} ${tier} ${island?'island':'wall'} model top reaches counter + .25 in`);
+    near(bounds[1][1]-bounds[1][0],sizes[type][1]*28/30);
+    if(type==='cooktop_gas')near(bounds[1][0],32/12);else near(bounds[1][1],(36+.25)/12);
+    assert.ok((island?islandLocalTriangles(o,p,'counter'):localTriangles(o,p,'counter')).some(t=>Math.abs(t.c[0]-(island?1.25:18.75))<1&&t.c[1]===3),'counter stays under model');
+   }else if(type==='faucet'){
+    assert.ok(bounds[1][1]-bounds[1][0]>=14/12,'real faucet fills at least 14 in');near(bounds[1][0],3);assert.ok(bounds[2][0]>=.5/12-1e-4&&bounds[2][1]<=10/12+1e-4);
+    const capped=plan([{...e,upper:{type:'cabinet'}}],{uppers:{bottom_in:48}}),co=await build(capped,tier);
+    assert.ok(localTriangles(co,capped,'model').flatMap(t=>t.v).every(v=>v[1]<=4+1e-4),'faucet capped under upper');
+   }else if(upper){
+    assert.ok(bounds[0][1]-bounds[0][0]>=28/12,'real '+type+' fills at least 28 in');
+    assert.ok(bounds[2][0]>=.375/12-1e-4,'hood offset retained');near(bounds[2][1],(type==='hood'?21.375:21)/12);
+   }else{
+    near(bounds[2][1],(type==='fridge24'?24:30)/12);near(bounds[2][0],0);near(bounds[2][1]-bounds[2][0],sizes[type][2]);
+   }
+  }
+ }finally{globalThis.fetch=savedFetch;window.chfBase=savedBase;}
+});
 // Real glTF loading exercises replacement, uniform fit, floor and run ownership.
 {
  const savedFetch=globalThis.fetch,savedBase=window.chfBase;
@@ -478,6 +1010,20 @@ for(const tier of ['high','low']){
   const {rememberImport}=await import(file('static/twin/twin_library.js'));
   config.kit.manifest['kitchen-fridge']={kind:'model',files:{'kitchen-fridge.gltf':{}},size:[1,2,.5]};
   rememberImport({id:'kitchen-fridge',...config.kit.manifest['kitchen-fridge']});
+  for(const tier of ['high','low'])for(const type of ['fridge','dishwasher','range','oven_tower','cooktop','sink','apron','drop_in','hood','chimney_hood','microwave']){
+   const upper=['hood','chimney_hood','microwave'].includes(type),sink=['sink','apron','drop_in'].includes(type);
+   const e={type:upper?'range':sink?'sink':type,width_in:type==='dishwasher'?24:30,upper:{type:upper?type:'none'}};
+   if(sink)e.style=type==='sink'?'undermount':type;
+   if(upper)e.upper.model='kitchen-fridge';else e.model='kitchen-fridge';
+   const p=plan([e]),o=await build(p,tier),v=localTriangles(o,p,'model').flatMap(t=>t.v);assert.ok(v.length,type+' '+tier);
+   const front=type==='fridge'?24:type==='cooktop'?23:sink?type==='apron'?25.5:type==='drop_in'?22:21:type==='hood'?21:type==='chimney_hood'?21:type==='microwave'?15.5:24;
+   near(Math.max(...v.map(v=>v[2])),front/12);
+   if(sink){assert.ok(!localTriangles(o,p,'appliance').some(t=>t.c[1]<3),'model replaces entire basin/rim/apron');assert.ok(localTriangles(o,p,'appliance').some(t=>t.c[1]>3),'faucet retained');}
+   if(upper)assert.ok(localTriangles(o,p,'dark').every(t=>t.c[1]<4),'upper model replaces microwave door too');
+  }
+  const faucetPlan=plan([{type:'sink',model:'kitchen-fridge',faucet_model:'kitchen-fridge',upper:{type:'none'}}]),faucet=await build(faucetPlan);
+  assert.equal(tris(slot(faucet,'model')),24,'basin and faucet models have distinct lifecycle ids');
+  assert.equal(slot(faucet,'appliance').length,0,'faucet model replaces procedural tap');
   const p=plan([{type:'fridge',model:'kitchen-fridge',upper:{type:'none'}}]),o=await build(p);
   assert.equal(slot(o,'appliance').length,0,'Library replaces stainless body');
   assert.equal(slot(o,'hardware').length,0,'Library replaces procedural handles');
@@ -485,8 +1031,13 @@ for(const tier of ['high','low']){
   const v=verts(slot(o,'model')),bounds=[0,1,2].map(k=>[Math.min(...v.map(p=>p[k])),Math.max(...v.map(p=>p[k]))]);
   near(bounds[1][0],0);near(bounds[0][1]-bounds[0][0],(bounds[1][1]-bounds[1][0])/2);
   near(bounds[2][1]-bounds[2][0],(bounds[1][1]-bounds[1][0])/4);
-  near((bounds[0][0]+bounds[0][1])/2,18.5);near((bounds[2][0]+bounds[2][1])/2,.25+15/12);
+  near((bounds[0][0]+bounds[0][1])/2,18.5);near(bounds[2][1],.25+24/12);
   assert.ok(bounds[1][1]<=70/12+1e-4);assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
+  const importedId='import-kitchen-fridge';
+  rememberImport({id:importedId,kind:'furniture',model:'kitchen-fridge.gltf',files:{'kitchen-fridge.gltf':{}},size:[1,2,.5]});
+  const imported=await build(plan([{type:'fridge',model:importedId,upper:{type:'none'}}]));
+  assert.deepEqual(volumeBounds(slot(imported,'model')),volumeBounds(slot(o,'model')),'furniture import uses built-in box fit');
+  assert.equal(tris(slot(imported,'model')),tris(slot(o,'model')));
   const past=plan([{type:'fridge',model:'kitchen-fridge',upper:{type:'none'}}],{at:2}),over=await build(past);
   assert.ok(slot(over,'red').length);assert.ok(verts(slot(over,'red')).every(p=>p[0]<=.25+1e-4));
   const clipped=slot(over,'red').filter(o=>o.geometry.attributes.color);
@@ -511,6 +1062,78 @@ for(const tier of ['high','low']){
   assert.ok(source(lod).every(x=>x.userData.kind==='run'));assert.ok(verts(slot(lod,'red')).every(p=>p[0]<=.25+1e-4));
  }finally{globalThis.fetch=savedFetch;window.chfBase=savedBase;g.dispose();}
 }
+// Real loader/install path, with an optional gate beyond the placeholder timeout.
+async function withDragModels(id,gated,fn){
+ const savedFetch=globalThis.fetch,savedBase=window.chfBase,nativeTimeout=globalThis.setTimeout;
+ const g=new THREE.BoxGeometry(1,2,.5).translate(0,1,0).toNonIndexed(),pos=g.attributes.position.array,buf=Buffer.from(pos.buffer);
+ const gltf=JSON.stringify({asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0}}]}],
+  buffers:[{uri:'data:application/octet-stream;base64,'+buf.toString('base64'),byteLength:buf.byteLength}],bufferViews:[{buffer:0,byteOffset:0,byteLength:buf.byteLength}],
+  accessors:[{bufferView:0,componentType:5126,count:pos.length/3,type:'VEC3',min:[-.5,0,-.25],max:[.5,2,.25]}]});
+ let release;const gate=new Promise(r=>release=r);if(!gated)release();
+ globalThis.fetch=async url=>{const u=typeof url==='string'?url:url?.url||String(url);
+  if(u.includes(id)){await gate;return new Response(gltf,{status:200,headers:{'content-type':'model/gltf+json'}});}
+  if(u.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected drag model fetch '+u);};
+ window.chfBase='http://localhost/';globalThis.setTimeout=(fn,ms,...args)=>nativeTimeout(fn,ms===15000?15:ms,...args);
+ try{
+  const {rememberImport}=await import(file('static/twin/twin_library.js'));
+  config.kit.manifest[id]={kind:'model',model:id+'.gltf',files:{[id+'.gltf']:{}},size:[1,2,.5],
+   ...(gated?{files:{[id+'.gltf']:{},'lod1.glb':{},'lod2.glb':{}},lods:[{name:'lod1.glb',triangles:12},{name:'lod2.glb',triangles:12}]}:{})};
+  rememberImport({id,...config.kit.manifest[id]});
+  await fn({release,nativeTimeout});
+ }finally{release();globalThis.fetch=savedFetch;globalThis.setTimeout=nativeTimeout;window.chfBase=savedBase;g.dispose();}
+}
+await regression('Library fridge and faucet drag bounds match cold builds on transform and fallback',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const id='kitchen-drag-settled';
+ await withDragModels(id,false,async()=>{
+  for(const tier of ['high','low']){
+   const p=plan([{type:'fridge',width_in:36,model:id,upper:{type:'none'}},{type:'sink',width_in:36,faucet_model:id,upper:{type:'none'}}]);
+   const b=p.buildings[0];b.position=[13,7];b.rotation=37;b.base=2;
+   const live=await build(p,tier),models=slot(live,'model');
+   assert.equal(live.buildings.get('b').model.pendingFireplaceModels.size,0,'models settle before drag');assert.equal(models.length,2);
+   const partsFor=id=>source(live,id),drag=createRunDrag({building:b,run:b.runs[0],parent:live.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier});
+   try{
+    const moved=structuredClone(p),mb=moved.buildings[0],r=mb.runs[0];r.at+=1.75;
+    const compare=async label=>{
+     const cold=await build(moved,tier),expected=slot(cold,'model');assert.equal(expected.length,2);
+     const copies=visibleMeshes(drag.group).filter(o=>models.some(m=>m.geometry===o.geometry));assert.equal(copies.length,2,label+' clones both models');
+     models.forEach((model,i)=>{
+      const a=worldBounds(copies.filter(o=>o.geometry===model.geometry)),b=new THREE.Box3();
+      // Static batching retains pick parts detached from the scene; their
+      // registered group still supplies the cold build's world transform.
+      const row=cold.pickObjects.get('b:run:0').userData.partObjects.find(row=>row.object===expected[i]);
+      row.group.updateWorldMatrix(true,false);const positions=row.object.geometry.attributes.position;
+      for(let j=0;j<positions.count;j++)b.expandByPoint(new THREE.Vector3().fromBufferAttribute(positions,j).applyMatrix4(row.group.matrixWorld).divideScalar(.3048));
+      for(const end of ['min','max'])for(const axis of ['x','y','z'])assert.ok(Math.abs(a[end][axis]-b[end][axis])<1e-3,`${tier} ${label} model ${i} ${end}.${axis}: ${a[end][axis]} != ${b[end][axis]}`);
+     });
+    };
+    assert.equal(drag.update(mb,r),true,'plain slide uses transform');await compare('transform');
+    // A window over the sink changes eligibility without moving the fixtures within the run.
+    mb.openings=[{id:'drag-window',kind:'window',wall:'south',at:r.at-4,width:1,height:2,sill:4}];
+    assert.equal(drag.update(mb,r),false,'window cut forces fallback');drag.preview(mb);await compare('fallback');
+   }finally{drag.dispose();}
+  }
+ });
+});
+await regression('Library model loaded mid-drag is masked on the next update and restored on cancel',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const id='import-kitchen-drag-late';
+ await withDragModels(id,true,async({release,nativeTimeout})=>{
+  const p=plan([{type:'fridge',width_in:36,model:id,upper:{type:'none'}}]),b=p.buildings[0],live=await build(p,'high',{viewing:true}),entry=live.buildings.get('b');
+  assert.equal(entry.model.pendingFireplaceModels.size,1);
+  const partsFor=id=>source(live,id),drag=createRunDrag({building:b,run:b.runs[0],parent:live.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'});
+  let models;
+  try{
+   release();for(let i=0;i<50&&entry.model.pendingFireplaceModels.size;i++)await new Promise(r=>nativeTimeout(r,20));
+   assert.equal(entry.model.pendingFireplaceModels.size,0,'gated model installed during drag');
+   models=slot(live,'model').filter(o=>!o.userData.pendingImport);assert.ok(models.length,'late LOD model leaves installed');assert.ok(models.every(o=>o.parent),'new model attached under settled run');
+   const next=structuredClone(b);next.runs[0].at+=1.75;assert.equal(drag.update(next,next.runs[0]),true);
+   assert.ok(models.every(o=>!o.visible),'new settled model is hidden after one update');
+   assert.ok(visibleMeshes(drag.group).length,'drag preview remains visible');
+  }finally{drag.dispose();}
+  assert.ok(models.every(o=>o.visible),'cancel restores late model visibility');
+ });
+});
 // Two late appliances share a run owner, with separate pending identities. A
 // structure patch adopts both jobs and cancels the jobs on the former owner.
 {
@@ -1418,7 +2041,7 @@ await regression('4b follow-up: flat-ceiling built-in stops at eave bevel and Lo
   const sBase=kitchenStats(oBase.root,{tier}),sIsl=kitchenStats(oIsl.root,{tier}),sExt=kitchenStats(oExt.root,{tier});
   assert.equal(sIsl.draws,sBase.draws,tier+' island adds 0 draws when kitchen exists');
   assert.equal(sExt.draws,sBase.draws,tier+' island + extension adds 0 draws when kitchen exists');
-  assert.equal(sIsl.triangles-sBase.triangles,tier==='high'?732:336,tier+' island triangle delta');
+  assert.equal(sIsl.triangles-sBase.triangles,tier==='high'?732:360,tier+' island triangle delta (Low faucet +24)');
   assert.equal(sExt.triangles-sIsl.triangles,58,tier+' extension triangle delta');
   const rowsExt=meshes(oExt).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
    // Material UUIDs differ between builds; compare the complete stable material definitions.
@@ -1503,6 +2126,9 @@ console.log('PASS kitchen and built-in elements, styles, tiers, windows, corners
 """
 
 if __name__ == '__main__':
+    sys.path.insert(0,str(ROOT))
+    from tools.demo_seed import kitchen_fixtures_demo_model
+    from services.twin_model_bridge import flatten
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
-    sys.exit(run(DRIVER, {'kit': kit}))
+    sys.exit(run(DRIVER, {'kit': kit,'fixtureDemo':flatten(kitchen_fixtures_demo_model())}))

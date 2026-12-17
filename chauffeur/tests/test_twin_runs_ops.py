@@ -19,6 +19,53 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_fixture_fields_round_trip(self):
+        model,_=ops.apply(house(),command('add',wall='south',at=8,elements=[dict(type='base')]))
+        cases=[]
+        for elements in [[dict(type='sink',style='apron',model='basin',faucet_model='tap',backsplash='full')],
+                         [dict(type='sink',style='drop_in',faucet_model=None)],
+                         [dict(type='cooktop',model='hob',upper=dict(type='microwave',height_in=18,model='micro'))],
+                         [dict(type='range',upper=dict(type='chimney_hood',model='hood'))]]:
+            op=command('update',run='run:0',elements=elements);after,_=ops.apply(model,op)
+            self.assertEqual(after['buildings'][0]['runs'][0]['elements'],[{k:v for k,v in e.items() if v is not None} for e in elements])
+            cases.append(dict(before=bridge.flatten(model),op=op,after=bridge.flatten(after)));model=after
+        self.assertEqual(node(r"""
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
+""",dict(cases=cases)),0)
+
+    def test_update_built_in_depths(self):
+        model,_=ops.apply(house(),command('add',kind='built_in',wall='south',at=8,elements=[dict(type='cabinet')]))
+        operation=command('update',run='run:0',elements=[dict(type='cabinet',depth_in=30,upper=dict(type='cabinet',depth_in=18))])
+        after,_=ops.apply(model,operation)
+        self.assertEqual(after['buildings'][0]['runs'][0]['elements'],operation['elements'])
+        self.assertEqual(node(r"""
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+const b=config.before.buildings[0];assert.equal(applyRunOperation(b,config.op),null);assert.deepEqual(b.runs,config.after.buildings[0].runs);
+""",dict(before=bridge.flatten(model),op=operation,after=bridge.flatten(after))),0)
+
+    def test_kitchen_details_updates_are_atomic_and_mirrored(self):
+        model,_=ops.apply(house(),command('add',wall='south',at=8,elements=[dict(type='base',width_in=36)]))
+        cases=[]
+        for upper in ['stacked','chimney_hood','hutch','niche','floating_shelf']:
+            op=command('update',run='run:0',elements=[dict(type='range' if upper=='chimney_hood' else 'base',width_in=36,upper=dict(type=upper))])
+            after,_=ops.apply(model,op)
+            self.assertEqual(after['buildings'][0]['runs'][0]['elements'][0]['upper']['type'],upper)
+            cases.append(dict(before=bridge.flatten(model),op=op,after=bridge.flatten(after)))
+        op=command('update',run='run:0',backsplash='full')
+        after,_=ops.apply(model,op);self.assertEqual(after['buildings'][0]['runs'][0]['backsplash'],'full')
+        cases.append(dict(before=bridge.flatten(model),op=op,after=bridge.flatten(after)))
+        for fields in [dict(backsplash='bad'),dict(elements=[dict(type='base',width_in=18,upper=dict(type='niche'))]),dict(elements=[dict(type='sink',upper=dict(type='hutch'))])]:
+            before=copy.deepcopy(model)
+            with self.assertRaises(ValueError):ops.apply(model,command('update',run='run:0',**fields))
+            self.assertEqual(model,before)
+        bad=[command('update',run='run:0',**fields) for fields in [dict(backsplash='bad'),dict(elements=[dict(type='base',width_in=18,upper=dict(type='niche'))]),dict(elements=[dict(type='sink',upper=dict(type='hutch'))])]]
+        self.assertEqual(node(r"""
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
+for(const op of config.bad){const b=structuredClone(config.before.buildings[0]),snapshot=structuredClone(b);assert.equal(typeof applyRunOperation(b,op),'string');assert.deepEqual(b,snapshot);}
+""",dict(cases=cases,bad=bad,before=bridge.flatten(model))),0)
+
     def island_kitchen(self, at=(27, 14)):
         b = building()
         b['joints'] = [dict(id=f'j{i}', level='ground', at=p)
@@ -396,8 +443,9 @@ for(const c of config.cases){
         from services.agent_tools_v2 import HouseDesignTool
         prompt=HouseDesignTool.model_fields['edit'].description
         for words in ['oven_tower (oven_micro/double_oven)','fridge (bare/panel)',
-                      'bottom_in 48-60','height_in 12-48','base cabinet at least 36 in wide',
-                      'counts have no hard cap','Room fireplaces have no hard count cap']:
+                      'bottom_in 24-120','height_in 6-96','depth_in 6-36','upper.depth_in 6-24','base cabinet at least 36 in wide',
+                      'counts have no hard cap','Room fireplaces have no hard count cap',
+                      'stacked|chimney_hood|hutch|niche|floating_shelf', 'backsplash=uppers|full', 'hood and floating shelves default to box']:
             with self.subTest(words=words): self.assertIn(words,prompt)
 
     def test_ops_local_and_bridge(self):

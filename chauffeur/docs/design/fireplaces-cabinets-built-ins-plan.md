@@ -269,7 +269,7 @@ Caps entry, version bump, the manager's look check (overview, room focus, close-
 Design section "Piece 5". It lands in two parts, each usable alone:
 
 - **5a, Islands and peninsulas** (tasks 8, 20, 21, 22): free-standing islands in a room, and a counter extension on legs off a wall run's end. Lands as `--piece "Islands and peninsulas"`.
-- **5b, Kitchen details** (tasks 23, 24, 25, 26): the new element, upper and backsplash types from the design. Lands as `--piece "Kitchen details"`. Detailed before task 23 starts.
+- **5b, Kitchen uppers and hoods** (tasks 23, 26) and **5c, Kitchen appliances and storage** (tasks 25, 28): the design's kitchen details, in two landings. See "Kitchen details (5b and 5c)".
 
 Makers: Codex implements from 18 Dec 00:00, Gemini reviews. Until then Gemini implements and Claude reviews. The manager commits.
 
@@ -341,9 +341,144 @@ The counter continues past that end of the run, along the face line, by `length_
 
 Caps entry, version bump (check main's `config.yaml` first), the manager's look check (overview, kitchen focus, island close-up at High and Low), final review, `land --piece "Islands and peninsulas"`.
 
-## Tasks 23 and 26: kitchen details (5b), outline
+## Kitchen details (5b and 5c)
 
-Task 23 (split into record, geometry and editor jobs when detailed) covers the design's new types: `chimney_hood`, `hutch`, `niche`, `stacked` in kitchens, `rangetop`, pull-forward groups with `fluted` fillers, `farmhouse` sink, `beverage_fridge`, `wine_column`, `appliance_bay`, `floating_shelf`, fridge alcove panels and the `full` backsplash, plus the chimney hood slot and cost. Task 26 lands it. Field names and ranges are set in this plan before task 23 is briefed. (The build page holds at most 20 tasks, so the landed pieces show only their landing tasks.)
+The design's kitchen details land in two parts, each usable alone. Each part is one implementation task (record, both mirrors, geometry, card, Argyle line) and one landing task. The manager runs Tailwind and the demo capture (Codex's sandbox can't).
+
+- **5b, Kitchen uppers and hoods** (task 23, land task 26): stacked uppers to the ceiling, the wood chimney hood, a counter hutch, an appliance niche, floating shelves and the full-height backsplash. Lands as `--piece "Kitchen uppers and hoods"`.
+- **5c, Kitchen appliances and storage** (task 25, land task 28): rangetop, pull-forward section with fluted fillers, farmhouse sink, beverage fridge, wine column, appliance bay and fridge alcove panels. Lands as `--piece "Kitchen appliances and storage"`.
+
+All new fields are kitchen-run only (islands take the ones named below); canonical form drops defaults; Python and JS mirrors agree on shared fixtures.
+
+### Task 23: kitchen uppers and hoods (5b)
+
+**Record.**
+- New upper types on kitchen elements: `stacked`, `chimney_hood`, `hutch`, `niche`, `floating_shelf`.
+  - `stacked`: allowed wherever `cabinet` is. Bottom at `uppers.bottom_in`, top at the room ceiling (`runTop` with `"ceiling"`, so the lowest ceiling over the footprint). Two tiers: the top tier is min(18 in, a third of the height). Crown on it is a scribe crown. A `ceiling` fit issue only if the ceiling is under `uppers.bottom_in + 24 in`.
+  - `chimney_hood`: allowed over `range` and `cooktop` (and `rangetop` in 5c). Default stays `hood`.
+  - `hutch`: allowed over `base` only. Stands on the counter: 15 in deep, from the counter top (36 in, `SIZES.counter_top_in`) to the upper top (`bottom_in + height_in`, or the ceiling when a neighbouring upper is `stacked`). Glass doors when `style.door` is `glass`, otherwise the door style.
+  - `niche`: allowed where `cabinet` is, width 24 in or more (narrower is a refusal with a message). An upper cabinet with an open bay 18 in high at its bottom (the microwave niche), doors above.
+  - `floating_shelf`: allowed where `cabinet` is. Two 2 in thick, 10 in deep boards at `bottom_in` and `bottom_in + 16`, no brackets visible. The board spans the element; adjoining floating shelves merge into one board.
+- New run field `backsplash: "uppers" | "full"` (`"uppers"`), kitchen runs only: islands and built-ins refuse it. `full`: above every element whose upper is `none`, `shelf`, `floating_shelf` or `chimney_hood`, the backsplash runs to the ceiling (`runTop` ceiling); behind a chimney hood it runs round the hood to the ceiling. Behind cabinet, glass, stacked and niche uppers it stops at the upper bottom as today; behind a hutch it stops at the counter. Windows cut it as they cut uppers.
+- New material slot `hood` (kitchen runs only; "Hood and shelves"): the chimney hood body and floating shelves. Default: the box material.
+
+**Geometry** (`kitchen_run_geometry.js`, real geometry at every tier, merged per level per slot):
+- Chimney hood: a flared canopy from 30 in above the counter (66 in), element width plus 3 in each side, 21 in deep at the bottom, 12 in tall; a 2 in mantel band on top of it; then a tapered chimney to the ceiling, 60% of the canopy width, 12 in deep, ending in a 3 in crown band. A steel liner underside in the appliance slot (one quad). The uppers beside it butt to it.
+- Stacked: two door tiers, the door style and hardware per tier (no hardware on the top tier at Low, as Low drops all hardware).
+- Hutch: box, door fronts by style, a top and a crown if `style.crown`.
+- Niche: box with the open bay (back, sides, bottom shelf), doors above.
+- Floating shelf: boards in the `hood` slot.
+- Full backsplash in the backsplash slot, cut at windows.
+- The `hood` slot adds one draw per level only when a chimney hood or floating shelf exists. No new programs or textures.
+- Bake stamp `+kitchen-details-1` only when a settled kitchen uses any of these upper types or `backsplash: "full"`.
+- **Cost** on the demo kitchen with a chimney hood, stacked uppers and full backsplash, at High and Low: draws, triangles, programs. Pin the existing kitchen fingerprints: output is unchanged with none of the new fields.
+
+**Card** (`run_shelf.js`): the new upper types in the element upper list (labels: Stacked to ceiling, Chimney hood, Hutch, Niche, Floating shelves), Backsplash (To uppers / Full height) under Style, and the Hood slot. Argyle: the `add_run`/`update_run` prompt line names the new upper types and `backsplash`.
+
+**Demo:** the demo kitchen's range wall gets a chimney hood, stacked uppers either side and a full backsplash; one run end gets floating shelves. Shot `twin-kitchen` recaptured, plus a close-up shot `twin-kitchen-hood`.
+
+**Tests first:** `test_twin_runs_contract.py` (each upper type allowed and refused, `backsplash` canonical form and refusals, niche width, stacked ceiling fit), `test_twin_runs_ops.py` (update to each), `test_twin_run_geometry_js.py` (fingerprints unchanged at defaults; parts for each type; full backsplash round the hood and cut at a window; hood slot draw only when used; Low), `test_twin_runs_editor_js.py` (the new options and field), `test_twin_gutter_geometry_js.py` (stamp), `test_house_tool.py`, `test_twin_edit_parity_js.py`.
+
+### Task 24: live run drag and open uppers range (5b, owner feedback 2026-12-17)
+
+- **Live drag.** Today a slide handle or gizmo move on a run calls `previewRun`, which runs a full scoped `settle` per frame, so the run lags and jumps. Instead, on gesture start build the dragged run alone into a temporary group (same `kitchen_run_geometry.js` builders, same materials, nothing new compiled) and hide that run's ranges in the merged slot batches (the visibility path runs already use). Each frame only transforms the group: translate along the face line for wall runs, translate and rotate for islands. The card's fit list updates live from `runFit` on the previewed plan (cheap, no geometry). Release or cancel: drop the group, unhide, one settle. Report the drag frame time on the demo kitchen (target under 4 ms per frame, no new programs).
+- **Uppers range.** `uppers.bottom_in` opens to 24-120 and `uppers.height_in` to 6-96 (both mirrors, card, Argyle line); the room ceiling is the only real limit and is already a `ceiling` fit issue. Canonical defaults unchanged.
+- **Built-in depth.** Built-in elements take `depth_in` 6-36 (default the type's depth, dropped in canonical) and `upper.depth_in` 6-24 (default 12, lockers 15). Fit, corner butt, fill, filler and geometry read it. The card gets Depth (in) per element row with the default as placeholder, and Upper depth. Kitchens and islands refuse both (both mirrors). Geometry test: depth drawn; built-in fingerprints unchanged at defaults.
+- Tests: `test_twin_runs_editor_js.py` (drag builds one temporary group, transforms it without a settle per frame, one settle on release, cancel restores), `test_twin_runs_contract.py` (new ranges), `test_twin_runs_ops.py`.
+
+### Task 27: backsplash per element and models on every fixture (5b, owner feedback 2026-12-17)
+
+- **Backsplash per element:** element field `backsplash: "full"` (else the run's setting) runs that column's backsplash to the ceiling, behind any upper that is not a cabinet box (`none`, `shelf`, `floating_shelf`, `hood`, `chimney_hood`); a canopy `hood` floats in front of it. The run's `full` also covers `hood` columns. Card: a Backsplash choice per element row (Run setting / Full height).
+- **Models on every appliance and fixture:** `model` allowed on `cooktop` and `sink` (replaces the basin) as well; a new procedural faucet on every sink (High and Low, appliance slot) with its own `faucet_model`; `upper.model` on `hood` and `chimney_hood`. Each fitted to its box like the existing appliance fit. 5c's new appliances take `model` from the start.
+- **Sink style (owner 2026-12-17):** sink element field `style`: `undermount` (default, dropped in canonical), `apron`, `drop_in`, in both mirrors.
+  - `undermount` (today): counter cut 3 in inside the column on all sides, bowl below, false front on the sink base.
+  - `apron` (farmhouse): with `l = a + 1.5 in`, `r = b - 1.5 in` (column a..b), the counter cut is `[l, r] x [3 in, cd]` (cd = counter front, today 25.5 in), so no counter strip remains in front of the bowl. The bowl's side walls sit at `l` and `r`, its back at 3 in, its floor 10 in below `ct`. The apron face is the box `[l, r] x [ct - 10 in, ct] x [cd - 0.75 in, cd]`: its front is flush with the counter's front edge, so the side counter strips end flush with it, with no step. The sink base's false front and cap rail go; its doors run from the toe kick to `ct - 10 in`. A column under 30 in is a fit issue. Allowed on wall runs and island fronts; refused on an island back row.
+  - `drop_in`: the undermount cut plus a rim box 1 in wide around the cut, from `ct` to `ct + 0.25 in`.
+  - Slots: the bowl, apron face and rim all go in the `appliance` slot. 0 new draws and 0 new programs for every style. All three draw at High and Low.
+  - Model fit box (front flush, see models below): undermount = the cut rect from `ct - 8 in` to `ct`; drop-in = the cut rect plus the rim, from `ct - 8 in` to `ct + 0.25 in`; apron = `[l, r] x [ct - 10 in, ct] x [3 in, cd]`, including the face. A sink `model` replaces the bowl, the rim and the apron face; the counter cut and the base still follow `style`.
+  - Mirror texts (both mirrors, identical): `style` on a non-sink: "Only a sink takes a sink style."; apron on an island back row: "An apron sink goes on the front of an island."; fit issue `{kind: 'sink', element}` with the message "An apron sink needs a sink base 30 in wide or more."
+  - Card: Sink style on the sink row (Undermount / Apron front / Drop-in).
+- **Over-the-range microwave (owner 2026-12-17):** a new upper type `microwave`, allowed only on `range` and `cooktop` columns in kitchens. Islands and built-ins refuse it: "An over-the-range microwave goes over a range or cooktop on a wall run." Any other kitchen column refuses it: "An over-the-range microwave goes over a range or cooktop." Both texts identical in both mirrors. It is set in both mirrors and is a Card upper choice "Microwave, cabinet above".
+  - **Microwave:** a box the column width wide, `height_in` 14-20 (default 17), 15.5 in deep from the wall. Its bottom is the run's upper bottom line (`upperBottom`), so it lines up with the neighbouring uppers. It is drawn in the `appliance` slot. A `dark` glass door panel covers the left 70% of its front and an `appliance` control strip the rest.
+  - **Depth:** the microwave refuses `upper.depth_in`: "An over-the-range microwave is 15.5 in deep."
+  - **Cabinet above:** a cabinet at the run's upper depth (12 in by default; the run setting, not a per-element depth) from the microwave top to the uppers' top line (bottom + height), with a door split like other uppers.
+  - **Fields:** `upper {type: 'microwave', height_in?, model?}`. The `upper.model` replaces the microwave box only, with a front-flush fit to the microwave's own front plane (15.5 in from the wall), not the base door plane.
+  - **Fit issues** (kind `microwave`), both mirrors, with identical messages:
+    - microwave top below 66 in: "An over-the-range microwave needs its top 66 in or more above the floor.";
+    - the cabinet above is under 10 in: "The cabinet over the microwave is under 10 in. Raise the uppers or shorten the microwave.";
+    - the column is not 30 in wide: "Over-the-range microwaves are 30 in wide."
+    - Red: low top and width issues turn the microwave box red; the short-cabinet issue turns the cabinet above red.
+  - **Window over the column:** the microwave and the cabinet above are one upper column, so the existing upper-over-window rule applies to both unchanged (same fit issue and red as a cabinet upper there).
+  - **Low tier:** identical boxes at Low (the glass panel and control strip are plain boxes, about 24 tris). Draws: a range column always brings `appliance` and `dark`, so 0 new draws there; over a cooktop on a level with no range, sink or dishwasher the `appliance` slot can be new (+1 draw), pin that case.
+  - **Cost and tests:** a full backsplash runs behind it. Draws at High and Low; 0 new draws, 0 new programs. Tests: contract, ops, geometry (box at the bottom line, cabinet above, each fit issue, model fit), editor, and a parity case for an upper-type edit to `microwave`.
+- **Model fit is front-flush (owner question 2026-12-17):** every appliance and fixture model is scaled uniformly into its box as today, but placed with its front face at the box's front plane (door plane for appliances, counter front for an apron sink), not centred in depth. A counter-depth fridge model then reads flush with the doors. Existing model fits update; pin a test per type.
+- Tests: contract, ops, geometry (faucet parts, each model fit incl. front-flush, per-element backsplash, each sink style at High and Low: apron has no counter in front of the bowl, apron face flush with the counter front, doors stop below the apron, drop-in rim, under-30 in fit issue), editor, a parity case for a sink style edit.
+
+### Task 26: land 5b
+
+Caps entry, version bump (check main's `config.yaml`), the manager's look check (overview, kitchen focus, hood close-up at High and Low), final review, `land --piece "Kitchen uppers and hoods"`.
+
+### Task 25: kitchen appliances and storage (5c)
+
+Detailed before it is briefed: `rangetop` (24-48, 36; cooktop with drawers under, hood default, model allowed), element `forward_in` 0-3 (0; a contiguous group with the same value stands proud, counter steps with it), filler variant `fluted`, the farmhouse sink is task 27's `style: "apron"`; here the bowl and apron face move from the `appliance` slot to a new `sink` material slot (default white ceramic for apron, stainless otherwise; no new texture), +1 draw only on levels that have a sink, pinned, `beverage_fridge` (15-24, 24; glass door, model allowed), `wine_column` (tall, 18-48, 24; variants `single`/`double`), `appliance_bay` (open lower bay with two bins), fridge `alcove` (bool; a 24 in deep bridge cabinet over the fridge between its side panels). Islands take `rangetop`, `style: "apron"` sinks, `beverage_fridge`, `appliance_bay` and `forward_in`.
+
+**Appliance side panels (owner 2026-12-17).** Every appliance gets a finished panel on each side: full height on a fridge, to the counter on the others, none on a range.
+
+Owner: every appliance gets a finished panel on each side. Fridge panels go full height like the oven tower; the others go to the counter. A range has none (it rises past the counter).
+
+- Record (both mirrors): element `panels` "both"|"left"|"right"|"none" (both); canonical drops it at "both". Allowed on dishwasher, fridge `bare`, beverage_fridge, wine_column, laundry. Refused on range: "A range has no side panels." Not on the panelled fridge (it is already a cabinet with gables), oven tower, pantry or ordinary bases.
+- Geometry: 0.75 in panels INSIDE the element width (the record's widths and fit sums do not change; the appliance or its model fits between the panels, so a 24 in dishwasher element draws a 22.5 in machine). Doors slot (door finish), real at High and Low.
+  - Under-counter (dishwasher, beverage_fridge, laundry side_by_side): floor to the counter underside, run depth; the counter runs over them.
+  - Tall (fridge bare, wine_column, laundry stacked): floor to the run's tall top with the crown, like the oven tower. Depth = max(run depth, appliance depth): 30 in beside a bare fridge, so the panel covers the fridge side.
+  - Islands: dishwasher and beverage_fridge in an island get them too.
+- Fridge `alcove` (task 25) shrinks to just the 24 in deep bridge cabinet over the fridge between the panels (the side panels now come from this rule).
+- Models: the front-flush fit (task 27) uses the width between the panels.
+- Card: "Side panels: Both / Left / Right / None" on those elements.
+- Existing records change look on purpose (panels default on): re-pin the cost and fingerprints that move, name them in the report.
+- Cost: 0 new draws, 0 new programs, about 12 tris per panel at High.
+- Tests: contract both mirrors (default, canonical drop, refusal on range, each allowed type), geometry (panel heights under-counter vs tall, fridge panel depth 30, appliance width narrows 1.5 in, island dishwasher, none/left/right), editor control, parity case, cost pin.
+
+### Task 32: island or table (5c, owner feedback 2026-12-17; replaces the L-extension and the open element)
+
+Owner: a top-level Island | Table selector on islands. Table gives just size and materials. The `extension.out_in/width_in/seating` record change and the `open` element are both DROPPED (the 5a straight extension stays).
+
+- Record (both mirrors): island field `form` "island"|"table" (island; dropped in canonical). With `form: "table"` the record is `{host {floor}, at, rotation, form: "table", length_in 24-192 (72), width_in 18-60 (36), height_in 28-44 (36), legs "corner"|"inset" (corner), materials {top, base}}`. Table refuses `elements`, `faces`, `seating`, `ends`, `back`, uppers and appliances: "A table has no cabinets. Switch it to Island to add them." Switching form keeps the island's fields in the editor session but the saved record holds only the active form's fields.
+- Geometry: top `length_in x width_in`, 1.5 in thick, counter slot, top surface at `height_in`. Legs 3.5 in square, base slot (box finish): `corner` puts them flush at the 4 corners, `inset` 3 in in from each edge. A 4 in x 0.75 in apron between the legs, 0.5 in in from the top's edge on the leg line. No toe kick, no doors. High and Low identical.
+- Fit: room and overlap as islands; a table may BUTT a wall run's counter (shared edge, no gap) without an `overlap` refusal, so it can meet the counter as a peninsula; intersecting by more than 0.25 in is still refused. Walkway 36 in: card hint, as islands.
+- Card: a segmented "Island | Table" at the top of the island card. Table shows Length, Width, Height (with presets Table 30 / Counter 36 / Bar 42), Legs (Corners / Inset), Top and Base materials. Handles: end handle sets length, side handle sets width; the run drag (task 24) moves it.
+- Add menu: "Table" next to "Island" creates `form: "table"` at the defaults.
+- Cost: 0 new draws, 0 new programs; about 70 tris.
+- Tests: contract (form, ranges, refusals, canonical both mirrors), ops, geometry (top, legs corner/inset, aprons, High and Low), fit (butting allowed, intersecting refused), editor (toggle, presets, handles), parity case, cost pin. Demo: a table butting the demo kitchen run as a peninsula; shot it.
+
+### Task 31: island back row and ends (5c, owner feedback 2026-12-17)
+
+## Record changes (both mirrors: kitchen_runs.js, twin_runs.py)
+
+- `back_depth_in` 9-24 (24), only with `faces: "both"`; dropped in canonical at 24 or when one-sided. Back row = shallow doors at that depth; box depth = 24 + back_depth_in.
+- BACK ROW LAYOUT (owner 2026-12-17: today it mirrors the front and puts a panel behind appliances; wrong). The back row no longer follows the front at all.
+  - Default `back.layout: "even"`: the back box length is split into n equal bays, n = ceil(length / 36 in); each bay is a pair of doors when the bay is over 24 in wide, else one door. All doors in the row are the same size. No panels behind appliances.
+  - Optional `back.elements` [...] (the back row's own element list, base-type only: `base` with doors/drawers, `shelves`, `filler`), laid out like a front row; its widths must sum to the box length (fit `overrun`/`underfill` as wall runs). Setting it switches layout to "custom"; clearing it returns to even.
+  - Record shape becomes `back {depth_in 9-24 (24), elements [...]|absent}`; `back` dropped in canonical when one-sided or at defaults. (Replaces `back_depth_in` below.)
+  - Card: Back side section (when Faces = both): Depth, "Even doors" / "Set my own" toggle, element rows like the front when custom.
+- Seating `back` with `faces: "both"` is now allowed: the counter overhangs the back row by `overhang_in`. Remove the refusal "Seating on the back needs a one-sided island." Card hint (not red) when seating back, both faces, overhang < 12 in: "Under 12 in of knee room."
+- `ends.left|right` gain values: `panel` (box depth, as today), `full_panel` (doors slot, floor to counter underside, covering the whole counter depth including front and seating overhangs), `waterfall` (unchanged, already full depth), `legs` (CHANGED: legs stand at the counter's corners on that end, so a seating overhang on the back gets its leg at the overhang corner; apron between; the end still overhangs 5 in), `cabinet` (shallow end cabinet opening to the side: doors, spans the full counter depth under the counter, depth `ends.depth_in`), `shelves` (same box, open shelves, 2 shelves), `none`.
+- `ends.depth_in` 9-18 (12), shared by `cabinet` and `shelves`; dropped in canonical at 12 or when neither end uses it. The island's length grows by it on that end; counter covers it plus 1.5 in.
+- Refusal carried from task 27: a sink with `style: "apron"` in `back.elements`: "An apron sink goes on the front of an island." (both mirrors, identical; back rows are base-type only, so refuse it in that validation path).
+- Refusals: `cabinet`/`shelves` on the end that is the seating side ("Seating on the left needs legs, a panel or nothing on that end.").
+
+## Geometry, fit, card, tests
+
+- Geometry: back row at back_depth_in; full_panel; legs at counter corners; end cabinet/shelves with doors slot faces, box slot carcass; counter footprint grows. No new draws or programs (same slots).
+- Fit (room, overlap, walkway) uses the grown counter footprint; footprint helper shared.
+- Card: Back depth (in) when Faces = both; Ends list with the new values; End depth (in) when an end is cabinet or shelves.
+- Tests: run contract both mirrors (canonical drop, ranges, refusals, seating back + both allowed), geometry (back depth drawn, full_panel covers overhang, legs at overhang corner, end cabinet/shelves, existing island fingerprints unchanged except legs-with-back-seating which moves on purpose), edit parity cases, cost pin.
+- Demo: second island in twin-island with shallow back + seating + cabinet end + full_panel end; shot it.
+
+### Task 28: land 5c
+
+As task 26, `land --piece "Kitchen appliances and storage"`.
+
+(The build page holds at most 20 tasks, so the landed pieces show only their landing tasks.)
 
 # Plan: piece 6, standalone outdoor fireplace (outline)
 

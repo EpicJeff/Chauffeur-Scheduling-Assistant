@@ -702,12 +702,12 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   }
   for(const run of b.runs||[]){
     for(const [slot,ref] of Object.entries(run.materials||{}))if(ref){
-      const role={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'}[slot];
+      const role={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'}[slot];
       if(role)finishes.push(['kitchen-run',run.id,slot,resolved(role,ref)]);
     }
-    for(const [index,e] of (run.elements||[]).entries())if(e.model){
-      const inputs=modelMaterialInputs(e.model,null,kit);
-      if(inputs?.length)finishes.push(['model-parts',run.id,index,inputs]);
+    for(const [index,e] of (run.elements||[]).entries())for(const [part,id] of [['model',e.model],['faucet',e.faucet_model],['upper',e.upper?.model]])if(id){
+      const inputs=modelMaterialInputs(id,null,kit);
+      if(inputs?.length)finishes.push(['model-parts',run.id,index,part,inputs]);
     }
   }
   const slab = b.foundation?.materials?.slab;
@@ -825,7 +825,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     ...(b.openings || []).filter(o => o.model).map(o => o.model),
     ...porchDoorsList.filter(d => d.model).map(d => d.model),
     ...porchFireplacesList.filter(f => f.model).map(f => f.model),
-    ...(b.runs||[]).flatMap(r=>(r.elements||[]).filter(e=>e.model).map(e=>e.model))].map(id => [id, modelAssetKey(id, kit)]);
+    ...(b.runs||[]).flatMap(r=>(r.elements||[]).flatMap(e=>[e.model,e.faucet_model,e.upper?.model].filter(Boolean)))].map(id => [id, modelAssetKey(id, kit)]);
   const editorObjects = !!(b.items?.length || b.fixtures?.length)
     || [...(b.lights || []), ...(b.anchors || [])].some(o => !o.device)
     || (b.openings || []).some(o => o.model)
@@ -2071,7 +2071,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (data.ghost) markEditorOverlay(object);
       if (retained && data.ghost) object.material = ghost;
       Object.assign(object.userData, data);
-      if (part === 'ceiling' && ref) object.userData.surfaceRef = ref;
+      if ((part === 'ceiling' || data.kind === 'run') && ref) object.userData.surfaceRef = ref;
       if (geometry.userData.partKey) object.userData.partKey = geometry.userData.partKey;
       if(part && !geometry.userData.bakePlaneSurface)object.userData.bakePart=part;
       if (!pieces.has(key)) pieces.set(key, []);
@@ -3489,7 +3489,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
     // Hoisted for opening-only kitchens; shared with both fireplace builders.
     // boxFit selects a uniform floor-based fit without changing fireplace fit.
-    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, modelPart='fireplace', modelId='', routeModelGeometry=null }) {
+    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, boxFitFrontMin=null, boxFitTopMin=null, modelPart='fireplace', modelId='', routeModelGeometry=null }) {
       const { hasFirebox, fbW, fbH, fbD, fbBot, fpMatrix } = body;
       if (!parsed.model || !hasFirebox) return;
       const phGeo = boxFit ? bakeMatrix(boxGeometry(fbW,fbH,fbD).translate(0,fbH/2,fbD/2),boxFit)
@@ -3585,7 +3585,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if(boxFit){
           const scale=Math.min(fbW/copySize[0],fbH/copySize[1],fbD/Math.max(.00001,copySize[2]));
           fitted.scale.setScalar(scale);
-          fitted.position.set(-innerBox.getCenter(new THREE.Vector3()).x*scale,-innerBox.min.y*scale,fbD/2-innerBox.getCenter(new THREE.Vector3()).z*scale);
+          // Bare fridges sit flush with the doors when shallow; deeper models
+          // keep their back at the wall. Other fixtures use the box's front.
+          const front=boxFitFrontMin===null?fbD:Math.max(boxFitFrontMin,copySize[2]*scale);
+          const bottom=boxFitTopMin===null?0:Math.max(0,boxFitTopMin-copySize[1]*scale);
+          fitted.position.set(-innerBox.getCenter(new THREE.Vector3()).x*scale,bottom-innerBox.min.y*scale,front-innerBox.max.z*scale);
           fitted.applyMatrix4(boxFit);
         } else if (placed) {
           fitted.scale.set(...placed.feetScale);
@@ -6115,16 +6119,17 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // structure patch replaces just one room's kitchen.
         if(!runs.length||openingWalls&&!patch&&!(b.walls||[]).some(w=>openingWalls.has(w.id)&&w.level===level.id)||patch&&!runs.some(r=>patch.owners.has(r.id)))continue;
         const runGroup=local[level.id];if(!runGroup)continue;
+        runGroup.userData.runDragMaterials={red:plain('error',twinDanger),dark:plain('firebox','#161618',{roughness:.95}),glass,hood:kindMat('cabinet',{level:level.id})};
         kitchenBatches.push(buildKitchenRuns({THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
           materialSlot,materialKit,materials,mat,kindMat,kindRef,surfaceRef,batch,
           use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},
           dark:plain('firebox','#161618',{roughness:.95}),glass,
           red:()=>plain('error',twinDanger),
           whiteAppliance:()=>plain('appliance','#f2f3f5',{roughness:.25,metalness:.05}),
-          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,group,seed,bakePrefix,routeGeometry})=>{
+          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,group,seed,bakePrefix,routeGeometry})=>{
             buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
               parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,
-              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry});
+              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry});
           },
         },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
       }

@@ -1,22 +1,10 @@
 // Built-in run part builders; called from kitchen_run_geometry.js in wall-local feet.
-import { elementSpec, upperBottom, runUpperCuts, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
+import { elementSpec, elementDepthIn, upperDepthIn, upperBottom, runUpperCuts, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
 
 const EPS = 1e-6, I = 1 / 12, T = .75 * I, TOP_THK = 1.5 * I;
 
-function elementDepthIn(p, ordered, k) {
-  const s = elementSpec(p, ordered[k].e);
-  if (s.depth_in != null) return s.depth_in;
-  let left = 0, right = 0;
-  for (let j = k - 1; j >= 0; j--) {
-    const d = elementSpec(p, ordered[j].e).depth_in;
-    if (d != null) { left = d; break; }
-  }
-  for (let j = k + 1; j < ordered.length; j++) {
-    const d = elementSpec(p, ordered[j].e).depth_in;
-    if (d != null) { right = d; break; }
-  }
-  return Math.max(left, right) || 15;
-}
+// Both kitchen and built-in stacked uppers use this same two-tier division.
+export const stackedSplit = (bottom, top) => top - Math.min(18 * I, (top - bottom) / 3);
 
 export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, container, seed, bakePrefix }) {
   const { THREE, box, route, front, doors, bakeMatrix, buildApplianceModel } = ctx;
@@ -50,7 +38,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
   const elementStileSpans = (j, side) => {
     const { s, e } = ordered[j];
     const specE = elementSpec(p, e);
-    const d = elementDepthIn(p, ordered, j) * I;
+    const d = elementDepthIn(p, e) * I;
     const spans = [];
     if (e.type === 'tall' || e.type === 'bookcase') {
       const hTop = colTop - railH;
@@ -74,7 +62,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
         const touches = upperCuts.some(c => c.element === s.index && c.hi_ft - c.lo_ft > EPS && (
           side === 'left' ? Math.abs(c.lo_ft - s.lo_ft) < 1e-4 : Math.abs(c.hi_ft - s.hi_ft) < 1e-4
         ));
-        if (touches) spans.push({ y0: uBot, y1: uTop, d: (ut === 'lockers' ? 15 : 12) * I });
+        if (touches) spans.push({ y0: uBot, y1: uTop, d: upperDepthIn(e) * I });
       }
     }
     return spans;
@@ -186,13 +174,13 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     }
   };
 
-  const hookRail = (ra, rb, zBase, minY = 0, maxY = top, centerIn = (HOOK_RAIL_BAND_IN[0] + HOOK_RAIL_BAND_IN[1]) / 2) => {
+  const hookRail = (ra, rb, zBase, minY = 0, maxY = top, centerIn = (HOOK_RAIL_BAND_IN[0] + HOOK_RAIL_BAND_IN[1]) / 2, boardDepth = I) => {
     if (rb <= ra + EPS) return;
     const half = (HOOK_RAIL_BAND_IN[1] - HOOK_RAIL_BAND_IN[0]) / 2;
     let y1 = Math.min(maxY, (centerIn + half) * I);
     let y0 = Math.max(minY, y1 - (HOOK_RAIL_BAND_IN[1] - HOOK_RAIL_BAND_IN[0]) * I);
     if (y1 <= y0 + EPS) return;
-    const zFront = zBase + 1 * I;
+    const zFront = zBase + boardDepth;
     box('box', ra, rb, y0, y1, zBase, zFront);
     if (!high) return;
     const span = rb - ra, step = 8 * I;
@@ -236,11 +224,11 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
   for (let k = 0; k < ordered.length; k++) {
     const { s, e } = ordered[k];
     const a = s.lo_ft, b = s.hi_ft, w = b - a;
-    const d = elementDepthIn(p, ordered, k) * I;
+    const d = elementDepthIn(p, e) * I;
     const specE = elementSpec(p, e);
 
     if (e.type === 'hook_rail') {
-      hookRail(a, b, 0, 0, top);
+      hookRail(a, b, 0, 0, top, undefined, d);
       continue;
     }
 
@@ -476,11 +464,11 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const hTop = Math.min(top, 72 * I);
       if (hTop <= uBot + EPS) continue;
       box('back', a, b, uBot, hTop, 0, T);
-      hookRail(a, b, T, uBot, hTop);
+      hookRail(a, b, e.upper.depth_in!=null?upperDepthIn(e)*I-I:T, uBot, hTop);
       continue;
     }
 
-    const ud = (type === 'lockers' ? 15 : 12) * I;
+    const ud = upperDepthIn(e) * I;
     const cutLeft = Math.abs(a - s.lo_ft) > 1e-4;
     const cutRight = Math.abs(b - s.hi_ft) > 1e-4;
     const uTop = colTop - railH;
@@ -512,8 +500,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     if (type === 'stacked') {
       const availH = uTop - uBot;
       if (availH <= 4 * T) continue;
-      const topTierH = Math.min(18 * I, availH / 3);
-      const splitY = uTop - topTierH;
+      const splitY = stackedSplit(uBot, uTop);
       const bd = ud - T;
       box('box', a, b, uBot, uBot + T, 0, bd);
       box('box', a, b, splitY - T / 2, splitY + T / 2, 0, bd);

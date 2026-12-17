@@ -1,5 +1,5 @@
 import { twinDanger, twinAttention } from '../palette.js';
-import { kitchenRun, ELEMENT_TYPES, BUILT_IN_TYPES, ISLAND_TYPES, ISLAND_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
+import { kitchenRun, ELEMENT_TYPES, BUILT_IN_TYPES, ISLAND_TYPES, ISLAND_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -7,13 +7,13 @@ import { surfaceDescription } from './material_catalog.js';
 const labels={base:'Base cabinet',sink:'Sink',dishwasher:'Dishwasher',range:'Range',cooktop:'Cooktop',oven_tower:'Oven tower',fridge:'Fridge',pantry:'Pantry',filler:'Filler',
   cabinet:'Cabinet',shelves:'Shelves',tall:'Tall',bookcase:'Bookcase',desk:'Desk',seat:'Seat',media:'Media',laundry:'Laundry',hook_rail:'Hook rail',
   doors:'Doors',drawers:'Drawers',cubbies:'Cubbies',open:'Open',side_by_side:'Side by side',stacked:'Stacked',panel:'Panel',lockers:'Lockers',hooks:'Hooks',
-  oven_micro:'Oven + microwave',double_oven:'Double oven',bare:'Bare',glass:'Glass',shelf:'Shelf',hood:'Hood',none:'None'};
+  oven_micro:'Oven + microwave',double_oven:'Double oven',bare:'Bare',glass:'Glass',shelf:'Shelf',hood:'Hood',chimney_hood:'Chimney hood',microwave:'Microwave, cabinet above',hutch:'Hutch',niche:'Niche',floating_shelf:'Floating shelves',none:'None'};
 const variantLabel=v=>v==='panel'?'Panelled':labels[v];
 const fmtIn=v=>String(Math.round(v*10)/10);
 
 export function drawRunShelf(host,record,options) {
   if(record?.kind!=='run')return;
-  const {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved,kitchenStats}=options;
+  const {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved,kitchenStats,liveRunFit}=options;
   const buildingId=record.building.id,id=record.piece.id;
   const building=()=>getPlan().buildings.find(b=>b.id===buildingId);
   const latest=()=>building()?.runs?.find(r=>r.id===id);
@@ -110,7 +110,12 @@ export function drawRunShelf(host,record,options) {
     if(p.extension)field(extension,'Extension length (in)',p.extension.length_in,value=>change(()=>({extension:{...parsed().extension,length_in:value}})),null,[12,72]);
   }
   const elements=section('Elements'),span=built&&p.fill?runSpan(record.building,record.piece):null;
-  const editElement=(index,edit)=>change(()=>{const elements=structuredClone(latest().elements);edit(elements[index],elements);return {elements};});
+  const editElement=(index,edit)=>change(()=>{
+    const elements=structuredClone(latest().elements);edit(elements[index],elements);
+    const element=elements[index];
+    if(!built&&!island&&element?.upper?.type==='niche'&&(element.width_in??typeMap[element.type].width_in[2])<24)element.upper={type:'none'};
+    return {elements};
+  });
   for(const [index,e] of p.elements.entries()){
     const row=document.createElement('section');row.dataset.runElement=String(index);row.setAttribute('aria-label',`Element ${index+1}`);elements.append(row);
     const spec=elementSpec(p,e),label=part=>`Element ${index+1} ${part}`;
@@ -120,7 +125,10 @@ export function drawRunShelf(host,record,options) {
       else element.width_in=next.width_in[2];
       if(!next.variants.includes(element.variant))delete element.variant;
       if(island||!next.uppers.includes(element.upper?.type))delete element.upper;
+      if(type==='hook_rail')delete element.depth_in;
       delete element.model;
+      delete element.style;delete element.faucet_model;
+      if(['oven_tower','pantry','fridge'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{
       element.variant=value;
@@ -135,10 +143,36 @@ export function drawRunShelf(host,record,options) {
     field(row,label('width (in)'),isAuto?'':e.width_in,value=>editElement(index,element=>{
       if(value===null)delete element.width_in;else element.width_in=value;
     }),null,[minW,spec.width_in[1]],built&&p.fill?{allowEmpty:true,placeholder:isAuto?`Auto (${fmtIn(sharedWidth)} in)`:'Auto'}:{});
-    if(!island&&spec.uppers.length>1)field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,labels[v]]));
-    if(spec.model)drawOpeningModelSlot(row,{...record,piece:e},{...options,report:fail,showParts:false,expectedKind:e.type,generatedLabel:'None (built-in)',
-      acceptModel:entry=>entry.kind==='model'||entry.kind===e.type||entry.kind==='furniture'&&(entry.object_kind===e.type||entry.category===e.type),
-      assign:async model=>{if(await editElement(index,element=>{if(model)element.model=model;else delete element.model;})===false)throw Object.assign(new Error(error.textContent),{shown:true});}});
+    if(!island&&spec.uppers.length>1){
+      const upper=field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,!built&&v==='stacked'?'Stacked to ceiling':labels[v]]));
+      if(!built&&e.width_in<24&&spec.uppers.includes('niche')){
+        [...upper.children].find(o=>o.value==='niche').disabled=true;
+        const reason=document.createElement('small');reason.textContent='A niche needs an upper at least 24 in wide.';row.append(reason);
+      }
+    }
+    if(!built&&!island&&!['oven_tower','pantry','fridge'].includes(e.type))field(row,label('Backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
+      if(value==='full')element.backsplash=value;else delete element.backsplash;
+    }),[['uppers','Run setting'],['full','Full height']]);
+    if(e.type==='sink')field(row,label('Sink style'),e.style??'undermount',value=>editElement(index,element=>{
+      if(value==='undermount')delete element.style;else element.style=value;
+    }),[['undermount','Undermount'],['apron','Apron front'],['drop_in','Drop-in']]);
+    if(e.upper.type==='microwave')field(row,label('Microwave height (in)'),e.upper.height_in??17,value=>editElement(index,element=>{
+      element.upper={...element.upper,height_in:value};
+    }),null,[14,20]);
+    if(built){
+      if(e.type!=='hook_rail')field(row,label('Depth (in)'),record.piece.elements[index].depth_in??'',value=>editElement(index,element=>{if(value===null)delete element.depth_in;else element.depth_in=value;}),null,[6,36],{allowEmpty:true,placeholder:String(elementDepthIn(p,e))});
+      if(!['none','hooks'].includes(e.upper.type))field(row,label('Upper depth (in)'),record.piece.elements[index].upper?.depth_in??'',value=>editElement(index,element=>{element.upper={type:e.upper.type,...element.upper};if(value===null)delete element.upper.depth_in;else element.upper.depth_in=value;}),null,[6,24],{allowEmpty:true,placeholder:String(e.upper.type==='lockers'?15:12)});
+    }
+    const modelSlot=(modelLabel,value,save,subject=null)=>drawOpeningModelSlot(row,{...record,piece:{model:value}},{...options,report:fail,showParts:false,expectedKind:e.type,generatedLabel:'None (built-in)',modelLabel,subject,
+      acceptModel:entry=>!!entry.kind&&!['material','door','window','mix'].includes(entry.kind),
+      rejectedModelReason:entry=>`Pick a 3D model in the Library (${entry.name||entry.id} ${entry.kind?`is ${/^[aeiou]/i.test(entry.kind)?'an':'a'} ${entry.kind}`:'is not a 3D model'})`,
+      assign:async model=>{if(await editElement(index,element=>save(element,model))===false)throw Object.assign(new Error(error.textContent),{shown:true});}});
+    if(spec.model)modelSlot('Model',e.model,(element,model)=>{if(model)element.model=model;else delete element.model;});
+    if(e.type==='sink')modelSlot('Faucet model',e.faucet_model,(element,model)=>{if(model)element.faucet_model=model;else delete element.faucet_model;},'faucet');
+    const fixtureLabel={hood:'Hood',chimney_hood:'Chimney hood',microwave:'Microwave'}[e.upper.type];
+    if(fixtureLabel)modelSlot(`${fixtureLabel} model`,e.upper.model,(element,model)=>{
+      element.upper={type:e.upper.type,...element.upper};if(model)element.upper.model=model;else delete element.upper.model;
+    },fixtureLabel.toLowerCase());
     const move=to=>editElement(index,(_element,elements)=>{const [value]=elements.splice(index,1);elements.splice(to,0,value);});
     button(row,'Move left',()=>move(index-1),index===0);button(row,'Move right',()=>move(index+1),index===p.elements.length-1);
     button(row,'Remove',()=>editElement(index,(_element,elements)=>elements.splice(index,1)),p.elements.length===1);
@@ -148,6 +182,7 @@ export function drawRunShelf(host,record,options) {
   for(const [key,label,choices] of [['door','Door',[['shaker','Shaker'],['slab','Slab'],['raised','Raised panel'],['glass','Glass']]],['hardware','Hardware',[['bar','Bar pull'],['knob','Knob'],['cup','Cup pull'],['none','None']]],['toe_kick','Toe kick'],['crown','Crown'],...(built?[['face_frame','Face frame']]:[])])
     field(style,label,p.style[key],value=>change(()=>({style:{...parsed().style,[key]:value}})),choices);
   if(!built&&!island){
+    field(style,'Backsplash',p.backsplash,value=>change(()=>({backsplash:value})),[['uppers','To uppers'],['full','Full height']]);
     const uppers=section('Uppers');
     for(const [key,label] of [['bottom_in','Bottom height (in)'],['height_in','Height (in)']])field(uppers,label,p.uppers[key],value=>change(()=>({uppers:{...parsed().uppers,[key]:value}})),null,UPPERS[key]);
     const corners=runCorners(record.building).filter(c=>c.owner===id);
@@ -158,9 +193,9 @@ export function drawRunShelf(host,record,options) {
       if(!allowed){[...input.children].find(o=>o.value==='lazy_susan').disabled=true;const reason=document.createElement('small');reason.textContent='Lazy susan needs both arms 36 in or longer.';s.append(reason);}
     }}
   }
-  const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless'};
-  for(const key of (island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
-    resolve:ref=>surfaceDescription(getPlan(),{ref,role:roles[key],building:building(),level:frame()?.level},getKit()),
+  const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless'};
+  for(const key of (island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
+    resolve:ref=>surfaceDescription(getPlan(),{ref:ref??(key==='hood'?parsed()?.materials.box:null),role:roles[key],building:building(),level:frame()?.level},getKit()),
     materialOperation:ref=>operation({materials:{...latest()?.materials,[key]:ref}}),
     onChange:async ref=>{if(await change(()=>({materials:{...latest()?.materials,[key]:ref}}))===false)throw Object.assign(new Error(error.textContent),{shown:true});}
   }));
@@ -169,16 +204,18 @@ export function drawRunShelf(host,record,options) {
   if(island){const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent='The island shows red while it runs outside the room or overlaps something.';fit.append(note);}
   const cost=document.createElement('p');cost.className='editor-yard-look-note';cost.dataset.runCost='';root.append(cost);
   const messages=document.createElement('div');fit.append(messages);
-  const refresh=()=>{
+  const refresh=(preview=null)=>{
     const stats=kitchenStats?.(buildingId,id);cost.hidden=!stats;
     cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} ${stats.draws===1?'draw':'draws'} for all kitchens, islands and built-ins in the house`:'';
-    messages.replaceChildren();const r=latest();if(!r)return;
-    const issues=runFit(building(),r);
-    for(const message of [...issues.map(i=>({text:i.message,danger:i.kind!=='walkway',warning:i.kind==='walkway'})),...(!issues.length?[{text:island?'Fits the room.':'Fits the wall.'}]:[]),...(!island?runUpperMessages(building(),r).map(text=>({text})):[])]){
+    const b=preview?.buildings?.find(b=>b.id===buildingId)||building(),r=b?.runs?.find(r=>r.id===id);
+    messages.replaceChildren();if(!r)return;
+    const issues=(preview&&liveRunFit?.(b,r))??runFit(b,r),pr=kitchenRun(r);
+    const hints=!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in?['Uppers start below the counter top.']:[];
+    for(const message of [...hints.map(text=>({text})),...issues.map(i=>({text:i.message,danger:i.kind!=='walkway',warning:i.kind==='walkway'})),...(!issues.length?[{text:island?'Fits the room.':'Fits the wall.'}]:[]),...(!island?runUpperMessages(b,r).map(text=>({text})):[])]){
       const line=document.createElement('p');line.textContent=message.text;if(message.danger){line.dataset.danger='';line.style.color=twinDanger;}else if(message.warning){line.dataset.warning='';line.style.color=twinAttention;}messages.append(line);
     }
     controls.forEach(input=>{input.disabled=disabledControls.has(input)||!canEdit();});
     root.querySelectorAll('[data-run-disabled]').forEach(b=>{b.disabled=b.dataset.runDisabled==='true'||!canEdit();});
   };
-  refresh();ownSlot?.({refresh,dispose(){root.remove();}});
+  refresh();ownSlot?.({refresh,previewRun:refresh,dispose(){root.remove();}});
 }
