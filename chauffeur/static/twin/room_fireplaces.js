@@ -174,6 +174,20 @@ export function nextId(building){
   const used=new Set((building.fireplaces||[]).map(f=>f.id));let n=0;while(used.has(`fire:${n}`))n++;return `fire:${n}`;
 }
 
+// One wall-local gesture contract for pointer, typed handles and keyboard moves.
+// Refused previews remain at the last valid record, just like the server edit.
+export function roomFireplaceHandleChange(building,fp,kind,delta,free=false,end=1,exact=null){
+  const frame=roomFireplaceFrame(building,fp),parsed=roomFireplace(fp);
+  if(!frame)return {};
+  const snap=v=>free?v:Math.round(v*12)/12;
+  let patch;
+  if(kind.endsWith('_end')){
+    const max=Math.min(12,2*Math.min(fp.at-frame.start,frame.end-fp.at));
+    patch={width_ft:Math.max(3,Math.min(max,exact??snap(parsed.width_ft+2*delta*end)))};
+  }else patch={at:Math.max(frame.start+parsed.width_ft/2,Math.min(frame.end-parsed.width_ft/2,fp.at+(exact??snap(delta))))};
+  return roomFireplaceError(building,{...fp,...patch}) ? kind.endsWith('_end')?{width_ft:parsed.width_ft}:{at:fp.at} : patch;
+}
+
 export function normalizeRoomFireplaces(building){
   for(const record of building.fireplaces||[]){
     const value=Object.fromEntries(Object.entries(record).filter(([k])=>[...FIELDS,'id'].includes(k)));

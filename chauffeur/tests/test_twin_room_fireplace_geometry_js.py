@@ -112,6 +112,41 @@ await regression('fully covered stepped roof chase has a closed riser',async()=>
   assert.equal(ts.filter(t=>t.every(p=>Math.abs(p[0]-10)<1e-4)&&Math.max(...t.map(p=>p[2]))-Math.min(...t.map(p=>p[2]))>1e-5).length,0,'continuous roof has no internal wall');
  }
 });
+await regression('crossing roof caps and one-sided wall-top split have outward closed risers',async()=>{
+ for(const [plate,flat,crossing] of [[9,11,true],[11,10,false]]){
+  const p=plan('flush',true),b=p.buildings[0];smooth(b);
+  b.roof.sections=[
+   {id:'sloped',level:'L',kind:'shed',low_side:'y0',rect:[0,-3,10,16],plate,pitch:12,overhang:0},
+   {id:'flat',level:'L',kind:'flat',rect:[10,-3,20,16],plate:flat,pitch:0,overhang:0}];
+  const ts=triangles(part(await build(p),'outside'));
+  const delta=y=>Math.min(12,plate+y+3-ROOF_THICKNESS*Math.sqrt(2))-(flat-ROOF_THICKNESS);
+  if(crossing)assert.ok(delta(-2)*delta(0)<0,'cap heights cross on their shared edge');
+  const risers=ts.filter(t=>t.every(p=>Math.abs(p[0]-10)<1e-4)&&Math.abs((t[1][1]-t[0][1])*(t[2][2]-t[0][2])-(t[1][2]-t[0][2])*(t[2][1]-t[0][1]))>1e-6);
+  assert.ok(risers.length>=2);
+  const directions=new Set();
+  for(const [a,b,c] of risers){
+   const nx=(b[1]-a[1])*(c[2]-a[2])-(b[2]-a[2])*(c[1]-a[1]),y=(a[1]+b[1]+c[1])/3;
+   assert.ok(nx*delta(y)>0,'riser faces the lower cap');directions.add(Math.sign(nx));
+  }
+  if(crossing)assert.equal(directions.size,2,'both sides of the crossing have an outward riser');
+  else {
+   const clipped=ts.flat().filter(p=>Math.abs(p[0]-10)<1e-4&&Math.abs(p[2]-12)<1e-4&&p[1]<-1e-4&&p[1]>-2+1e-4);
+   assert.ok(clipped.length,'wall top splits the sloped side within the shared seam');
+  }
+  const points=ts.flat(),edges=new Map(),key=p=>p.map(v=>Math.round(v*1e4)).join(',');
+  for(const t of ts)for(let i=0;i<3;i++){
+   const a=t[i],b=t[(i+1)%3],d=b.map((v,k)=>v-a[k]),len2=d.reduce((s,v)=>s+v*v,0);if(len2<1e-12)continue;
+   const cuts=[0,1];for(const p of points){const u=p.reduce((s,v,k)=>s+(v-a[k])*d[k],0)/len2;
+    if(u>1e-5&&u<1-1e-5&&p.every((v,k)=>Math.abs(v-a[k]-u*d[k])<1e-4))cuts.push(u);}
+   const sorted=[...new Set(cuts.map(u=>Math.round(u*1e9)/1e9))].sort((a,b)=>a-b);
+   for(let j=1;j<sorted.length;j++){
+    const c=a.map((v,k)=>v+sorted[j-1]*d[k]),e=a.map((v,k)=>v+sorted[j]*d[k]);
+    const k=[key(c),key(e)].sort().join('|'),row=edges.get(k)||{a:c,b:e,n:0};row.n++;edges.set(k,row);
+   }
+  }
+  for(const {a,b,n} of edges.values())assert.equal(n,Math.abs(a[1])<1e-4&&Math.abs(b[1])<1e-4?1:2,`open crossed/split edge ${key(a)} -> ${key(b)}`);
+ }
+});
 await regression('all flush jamb and lintel triangles use firebox material',async()=>{
  for(const thickness of [.5,.005,0]){
   const p=plan('flush',true);p.buildings[0].walls[0].thickness=thickness;

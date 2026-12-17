@@ -5972,7 +5972,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return [c*x+s*y,-s*x+c*y,p[1]/FT-base-GUTTER.profileIn/12];
         };
         for (const run of slice.runs) {
-          if (run.building && run.building !== b.id) continue;
+          if (run.building != null && run.building !== b.id) continue;
           for (const seg of run.segments || []) {
             if (!seg.a || !seg.b || Math.max(seg.a[1],seg.b[1])/FT-base <= floor+1e-5) continue;
             chaseGutters.push({a:localBottom(seg.a),b:localBottom(seg.b)});

@@ -274,6 +274,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   syncStage(plan);
   scene.add(sky.object);
   let twin = null, disposed = false, revision = 0, bakeSignature = null;
+  let roomFireplacePreviewPlan = null, roomFireplacePreviewWork = null;
   let generatedPorches = new Map(), generatedColumns = new Map();
   const pendingPostCover = new Set();
   const pendingItemPlans = new Map();
@@ -772,7 +773,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Rank actual column and screen surfaces by distance. The slab proxy can
     // surround empty air, so keep its owner directly behind the nearest post.
     const parents = new Map();
-    for (const hit of hits) if (['porch_post','porch_stair','porch_door','porch_fireplace'].includes(hit.object.userData.kind)) {
+    for (const hit of hits) if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(hit.object.userData.kind)) {
       const d = hit.object.userData, key = `${d.buildingId}:${d.parentPieceId}`;
       if (!parents.has(key)) parents.set(key, hit);
     }
@@ -1558,7 +1559,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const { hits, waterHits } = pickIntersections(clientX, clientY, { skip, skipIds, water });
       const wall = ['top', 'ortho-top'].includes(state.camera) && hits[0]?.object.userData.kind !== 'roof'
         && hits.find(h => h.object.userData.kind === 'wall');
-      const post = hits.find(h => ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(h.object.userData.kind));
+      const post = hits.find(h => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(h.object.userData.kind));
       let hit = wall && (!post || wall.distance <= hits[0].distance) ? wall : hits[0];
       if (waterHits[0] && (!hit || waterHits[0].distance < hit.distance)) {
         const water = waterHits[0], { kind, pieceId, part } = water.object.userData;
@@ -2113,6 +2114,21 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         || !!pendingHouseExposure || !!pendingYardExposure && !view.yardSettling || payable;
     },
     fireplaceShedCheck(building,id) { return twin?.buildings.get(building)?.model.fireplaceShedChecks?.get(`${building}:${id}`) || null; },
+    // Fireplace width changes its recess, mantel ends and (Flush) the wall cut.
+    // Generate through the ordinary scoped settle path rather than stretching
+    // those details. Coalesce pointer frames while a patch is in flight.
+    previewRoomFireplace(flat = null) {
+      if(flat)roomFireplacePreviewPlan=flat;
+      if(roomFireplacePreviewWork)return roomFireplacePreviewWork;
+      if(!roomFireplacePreviewPlan)return Promise.resolve();
+      roomFireplacePreviewWork=(async()=>{
+        while(roomFireplacePreviewPlan&&!disposed){
+          const next=roomFireplacePreviewPlan;roomFireplacePreviewPlan=null;
+          await view.settle(next);
+        }
+      })().finally(()=>{roomFireplacePreviewWork=null;});
+      return roomFireplacePreviewWork;
+    },
     rebuildLevel(buildingId, levelId, flat, touched = null, { keep = false, postPreview = false } = {}) {
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
       const before = plan.buildings.find(b => b.id === buildingId), after = flat.buildings.find(b => b.id === buildingId);

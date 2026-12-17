@@ -1,3 +1,4 @@
+import { roomFireplaceFrame } from '../room_fireplaces.js';
 import { porchFireplaces } from '../porch_fireplaces.js';
 import { porchDoors, porchDoor } from '../porch_doors.js';
 import { icon } from './icons.js';
@@ -74,6 +75,7 @@ export function sceneRows(plan) {
       const parent=rooms.get(fireplace.porchId) || porchRows.get(fireplace.porchId) || levels.get(fireplace.porch.level) || building;
       add({...fireplace.piece,id:fireplace.id},'porch_fireplace',parent,b.id,'Fireplace', {piece:fireplace.piece,porchId:fireplace.porchId,level:b.rooms?.find(r=>r.id===fireplace.porchId)?.level || fireplace.porch.level || b.levels?.[0]?.id});
     }
+    for(const piece of b.fireplaces||[]){const f=roomFireplaceFrame(b,piece);add(piece,'room_fireplace',rooms.get(f?.room?.id)||levels.get(f?.wall.level)||building,b.id,'Fireplace',{level:f?.wall.level,parentPieceId:f?.room?.id});}
     for (const p of fixtures.filter(p => p.building === b.id)) {
       assignedFixtures.add(p.id); add(p, p.sceneKind, parentFor(p), b.id, label(p, p.sceneKind === 'effect_fixture' ? 'effect' : 'light'), { piece: p });
     }
@@ -98,7 +100,7 @@ export function sceneRows(plan) {
 
 const searchTypes = {
   light_fixture: 'light fixture lamp', effect_fixture: 'effect fixture', fixture: 'fixture', light: 'light',
-  porch_post: 'post porch', porch_door: 'door porch', porch_fireplace: 'fireplace fire porch', porch_stair: 'stairs stair porch', terraces: 'pad terrace', hardscape: 'path hardscape',
+  room_fireplace:'fireplace fire room', porch_post: 'post porch', porch_door: 'door porch', porch_fireplace: 'fireplace fire porch', porch_stair: 'stairs stair porch', terraces: 'pad terrace', hardscape: 'path hardscape',
   beds: 'bed planting', edges: 'edge', planting: 'plant', yard_rooms: 'yard room', mow_zones: 'mowing zone mower', solar_zone: 'solar',
 };
 // Keep original offsets for labels, including camel-case boundaries. Queries
@@ -200,7 +202,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     if (visibility?.isLocked(r.id, r.visibilityKind || r.kind)) return true;
     for (let p = r.parent; p; p = p.parent) {
       if (['building', 'level', 'group'].includes(p.kind) && visibility?.isLocked(p.id)) return true;
-      if (['porch_post','porch_stair','porch_door','porch_fireplace'].includes(r.kind) && p.id === r.porchId && visibility?.isLocked(p.id, p.visibilityKind || p.kind)) return true;
+      if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(r.kind) && p.id === (r.porchId??r.parentPieceId) && visibility?.isLocked(p.id, p.visibilityKind || p.kind)) return true;
     }
     return false;
   };

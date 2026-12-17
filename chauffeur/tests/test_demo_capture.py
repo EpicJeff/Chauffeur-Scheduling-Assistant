@@ -1621,6 +1621,22 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
 """, {'root': ROOT.as_posix(), 'check': demo_capture.SURFACE_STATE})
         self.assertEqual(code, 0, output)
 
+    def test_room_fireplace_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_room_fireplaces import room_fireplace_frame
+        model = demo_seed.room_fireplace_demo_model()
+        b = model['buildings'][0]
+        fp = b['fireplaces'][0]
+        self.assertEqual(fp['fire'], {'on': True})
+        self.assertIn('mantel', fp); self.assertIn('hearth', fp)
+        self.assertEqual(room_fireplace_frame(b, fp)['room']['name'], 'Living')
+        self.assertIn('twin-room-fireplace', demo.OPT_IN_SHOTS)
+        self.assertEqual(demo._still_names(['twin-room-fireplace']), ['twin-room-fireplace', 'twin-room-fireplace-card'])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-room-fireplace'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-room-fireplace']])
+
     def test_porch_fireplace_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -3225,7 +3241,7 @@ try {
         inventory.remove('twin-grade-marks-close')
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-window-types'), 'twin-shutters')
         at = inventory.index('twin-porch-screened')

@@ -11,6 +11,7 @@ const paths = {
   'add-porch': 'M3 11 12 4l9 7M5 11v9m14-9v9M3 20h18M9 14h6m-3-3v6',
   'split-room': 'M4 4h16v16H4ZM12 4v16',
   'add-door': 'M5 21V4l10-2v19Zm10-17h4v17M11 12h.01',
+  'add-fireplace': 'M4 21V8h16v13M2 8h20M7 21v-7a5 5 0 0 1 10 0v7M9 5V2h6v3',
   'add-window': 'M4 4h16v16H4ZM12 4v16M4 12h16',
   'add-stair': 'M3 20h5v-5h5v-5h5V5h3',
   'add-level': 'm3 8 9-5 9 5-9 5Zm0 8 9 5 9-5M3 12l9 5 9-5',
