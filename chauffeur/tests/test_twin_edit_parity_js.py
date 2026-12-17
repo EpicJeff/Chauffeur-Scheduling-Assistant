@@ -216,6 +216,7 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ add_built_in_preset:{op:'add_run',building:'a',wall:'w0',side:'left',kind:'built_in',preset:'mudroom_bench'},
  update_chimney:{op:'update_chimney',building:'a',chimney:'chimney',at:[5,4],top_ft:4,cap:false},
  move_building:{op:'move_building',building:'a',to:[2,3]},
  rotate_building:{op:'rotate_building',building:'a',rotation:30,about:[6,6]},
@@ -338,9 +339,10 @@ const cases={
  batch:{op:'batch',ops:[{op:'move_hosted',building:'a',id:'door',at:5},{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4]}]},
 };
 const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','utf8').matchAll(/operation\.op === '([^']+)'/g)].map(m=>m[1]);
-for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
+if(input.case!=='add_built_in_preset')for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "add_built_in_preset":true,
   "update_chimney":true,
   "add_porch_fireplace":true,"update_porch_fireplace_width":true,"update_porch_fireplace_placement":true,"update_porch_fireplace_fire":true,"update_porch_fireplace_model_none":true,"delete_porch_fireplace":true,
   "update_porch_fireplace_width_kept":true,"update_porch_fireplace_placement_kept":true,"update_porch_fireplace_fire_kept":true,"update_porch_fireplace_model_none_kept":true,
@@ -496,6 +498,15 @@ const variants=Object.entries(cases).flatMap(([name,operation])=>(structureCases
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
 if(input.prepare){console.log('PREPARE '+JSON.stringify({plan:corpusFixture(),operation:cases[input.case.replace(/_kept$/,'')]}));process.exit(0);}
+// Task 7 proves the built-in record operation. Task 17 adds its renderer and
+// upgrades this case to the normal live/cold scene comparison below.
+if(input.case==='add_built_in_preset'){
+ const before=corpusFixture(),saved=structuredClone(before),local=applyLocal(before,cases[input.case]);
+ assert.ok(local);assert.deepEqual(before,saved);
+ assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs);
+ assert.equal(local.plan.buildings[0].runs[0].kind,'built_in');
+ console.log('CORPUS '+JSON.stringify([{case:input.case,op:'add_run',ok:true,path:'record',scope:'record-only; geometry is task 17'}]));process.exit(0);
+}
 const rows=[];
 const yardIdle=async v=>{while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;};
 function assertScreenedCoverage(scene){
@@ -873,7 +884,7 @@ def run_case(case):
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'update_chimney', 'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
     pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise' or 'grade_mark' in case
-    if structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    if case == 'add_built_in_preset' or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started

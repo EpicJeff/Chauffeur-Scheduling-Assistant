@@ -15,10 +15,53 @@ from twin_live_node_rig import run as node
 
 
 def house(): return twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[building()]))[0]
-def command(kind,**fields): return dict(op=kind+'_run',building='demo',**fields)
+def command(action,**fields): return dict(op=action+'_run',building='demo',**fields)
 
 
 class RunOps(unittest.TestCase):
+    def test_built_in_preset_update_delete_and_batch_parity(self):
+        model=house();b=model['buildings'][0]
+        b['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=5,width_ft=4)]
+        cases=[]
+        for operation in [command('add',kind='built_in',wall='south',preset='fireplace_alcoves'),
+                          command('update',run='run:0',fill=False,top=dict(height_in=84),style=dict(face_frame=False)),
+                          command('update',run='run:0',fill=True),command('delete',run='run:1')]:
+            before=bridge.flatten(model);after,words=ops.apply(model,operation)
+            self.assertEqual(bridge.flatten(model),before)
+            self.assertTrue(all(r['kind']=='built_in' and r.get('state')!='ghost' for r in after['buildings'][0]['runs']))
+            if operation['op']=='add_run':self.assertEqual([r['id'] for r in after['buildings'][0]['runs']],['run:0','run:1'])
+            cases.append(dict(plan=before,op=operation,expected=after['buildings'][0]['runs']))
+            model=after
+        model=house();model['buildings'][0]['fireplaces']=b['fireplaces']
+        operation=dict(op='batch',ops=[command('add',wall='south',kind='built_in',preset='fireplace_alcoves'),command('update',run='run:1',top=dict(height_in=84))])
+        after,_=ops.apply(model,operation)
+        cases.append(dict(plan=bridge.flatten(model),op=operation,expected=after['buildings'][0]['runs']))
+        with self.assertRaises(ops.Refused):ops.apply(house(),command('add',wall='south',kind='built_in',preset='fireplace_alcoves'))
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){const saved=structuredClone(c.plan),result=applyLocal(c.plan,c.op);assert.ok(result,JSON.stringify(c.op));assert.deepEqual(c.plan,saved);assert.deepEqual(result.plan.buildings[0].runs,c.expected);}
+""",dict(cases=cases)),0)
+
+    def test_built_in_preset_http_single_undo_and_argyle_fit(self):
+        from test_twin_house_save_stable import MemoryHouse,TestClient,main
+        from test_twin_model_ops_more import _people
+        from services import twin_store,agent_tools_v2 as agent
+        model=house();model['buildings'][0]['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=5,width_ft=4)]
+        with MemoryHouse(model,persist=True):
+            client=TestClient(main.app);before=copy.deepcopy(twin_store.current_model());prior=twin_store.current_id()
+            operation=command('add',wall='south',kind='built_in',preset='fireplace_alcoves')
+            response=client.post('/api/house/editor/op',headers=_people()['parent'],json={'op':operation})
+            self.assertEqual(response.status_code,200,response.text)
+            after=copy.deepcopy(twin_store.current_model());self.assertEqual(len(after['buildings'][0]['runs']),2)
+            twin_store.revert(prior);self.assertEqual(twin_store.current_model(),before)
+            twin_store.revert(response.json()['round']);self.assertEqual(twin_store.current_model(),after)
+            # Both generated runs' fit messages must survive Argyle's response.
+            result=agent.handle_house_design(dict(action='edit',edit=command('add',wall='south',kind='built_in',preset='fireplace_alcoves',top=dict(height_in=144))),{'id':'tester','role':'parent'})
+            self.assertEqual(result['status'],'ok',result)
+            self.assertGreaterEqual(sum('ceiling' in s for s in result['fit']),2)
+        prompt=agent.HouseDesignTool.model_fields['edit'].description
+        for name in runs.BUILT_IN_PRESETS:self.assertIn(name,prompt)
+
     def test_joined_default_and_slide_server_client(self):
         model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[joined_building()]))[0]
         cases=[]
