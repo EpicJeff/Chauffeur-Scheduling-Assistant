@@ -94,6 +94,8 @@ await test('single_house_rows_revert_failures_and_keep_shared_edits',async()=>{
   await change('Transom',false);assert.equal(o.head,7);assert.equal(o.transom,null);
   const roof=b.roof.sections[0];cards.draw({pieceId:roof.id,buildingId:b.id});
   await change('Gambrel',true);assert.ok(roof.gambrel);
+  const brk=control('Break height (ft)');assert.equal(brk.type,'number');assert.equal(brk.step,'any');assert.equal(brk.min,'1');assert.equal(brk.max,'12');
+  await change('Break height (ft)','3.5');assert.equal(roof.gambrel.break_ft,3.5);
   await change('Break height (ft)','4');assert.equal(roof.gambrel.break_ft,4);
   await change('Lower pitch (/12)','18');assert.equal(roof.gambrel.lower_pitch,18);
   await change('Gambrel',false);assert.equal(roof.gambrel,null);
