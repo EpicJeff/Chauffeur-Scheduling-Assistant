@@ -47,6 +47,48 @@ function localTriangles(o,p,s,id='run:0'){
 }
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('  ok '+name);}catch(e){regressions.push(name+': '+e.message);console.log('  FAIL '+name+': '+e.message);}}
+await regression('existing single-wall geometry retains pre-change triangle and bound pins',async()=>{
+ const o=await build(plan());
+ // Captured from HEAD's wall_face, kitchen_runs and kitchen_run_geometry modules.
+ const pins={box:{triangles:72,bounds:[[17,20],[-4.967053879312289e-9,7.5],[.25,2.1875]]},
+  doors:{triangles:300,bounds:[[17.00520896911621,19.99479103088379],[.421875,7.494791507720947],[1.1875,2.25]]},
+  counter:{triangles:12,bounds:[[17,20],[2.875,3],[.25,2.375]]},
+  backsplash:{triangles:12,bounds:[[17,20],[3,4.5],[.25,.28125]]},
+  hardware:{triangles:60,bounds:[[18.00173568725586,18.99826431274414],[1.7899305820465088,5.08506965637207],[1.25,2.3333332538604736]]}};
+ for(const [s,pin] of Object.entries(pins))assert.deepEqual({triangles:tris(slot(o,s)),bounds:volumeBounds(slot(o,s))},pin,s);
+});
+function splitSouth(p){
+ const b=p.buildings[0],w=b.walls[0];
+ b.walls.splice(0,1,{...w,id:'before',from:[0,0],to:[12,0]},
+  {...w,from:[12,0],to:[16,0]},{...w,id:'after',from:[16,0],to:[32,0]},
+  {...w,id:'far1',from:[12,0],to:[12,-4]},{...w,id:'far2',from:[16,0],to:[16,-4]});
+ b.runs[0].at-=12;return p;
+}
+await regression('joined face preserves single-wall triangles and bounds with one continuous counter',async()=>{
+ const p=plan(Array.from({length:4},()=>({type:'base',width_in:48}))),single=await build(p),joined=await build(splitSouth(structuredClone(p)));
+ assert.equal(slot(joined,'red').length,0);
+ assert.equal(slot(joined,'counter')[0].geometry.userData.kitchenCounterSpans,1);
+ for(const s of ['box','doors','counter','backsplash','hardware']){
+  assert.equal(tris(slot(joined,s)),tris(slot(single,s)),s+' triangle count');
+  assert.deepEqual(volumeBounds(slot(joined,s)),volumeBounds(slot(single,s)),s+' bounds');
+  assert.deepEqual(verts(slot(joined,s)),verts(slot(single,s)),s+' continuous buffers');
+ }
+});
+await regression('neighbour window cuts uppers and backsplash, including opening patch',async()=>{
+ const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
+ const p=plan([{type:'sink',width_in:48}]);
+ p.buildings[0].openings=[{id:'win',kind:'window',wall:'south',at:18,width:2,sill:3.5,head:7}];
+ const single=await build(p),joinedPlan=splitSouth(structuredClone(p)),b=joinedPlan.buildings[0];
+ b.openings[0].wall='after';b.openings[0].at-=16;
+ const joined=await build(joinedPlan);
+ for(const s of ['doors','backsplash','counter'])assert.deepEqual(verts(slot(joined,s)),verts(slot(single,s)),s+' neighbour window');
+ const after=structuredClone(joinedPlan);after.buildings[0].openings[0].at+=1;
+ const cold=await build(after),entry=joined.buildings.get('b');
+ const patch=buildOpeningPatch(after,after.buildings[0],['after'],config.kit,'high',{reuseMaterials:entry.model.materials});await patch.ready;
+ for(const s of ['doors','backsplash'])assert.deepEqual(verts(slot(patch,s)),verts(slot(cold,s)),s+' neighbour patch');
+ installOpeningPatch(entry.model,patch,new Set(['b:after','b:win','b:run:0']),{domains:entry.domains});
+ for(const s of ['doors','backsplash'])assert.deepEqual(verts(slot(entry.model,s)),verts(slot(cold,s)),s+' installed patch');
+});
 await regression('corner owners qualify before emitting any corner geometry',async()=>{
  for(const [type,width] of [['range',30],['filler',6],['base',30],['base',36]]){
   const p=plan([{type,width_in:width,upper:{type:'none'}}],{at:.25+width/12}),b=p.buildings[0];

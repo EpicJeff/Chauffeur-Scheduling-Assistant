@@ -45,6 +45,9 @@ def cases():
         f = fp('south', side); frame = fires.room_fireplace_frame(b, f)
         if side == 'left':
             assert frame['face'] == face and frame['start'] == .25 and frame['end'] == 19.75
+        else:
+            # The return walls are wholly behind the outward-facing side.
+            assert frame['start'] == 0 and frame['end'] == 20
         add(copy.deepcopy(b), f, None if side == 'left' else fires.NO_ROOM)
     # Legacy flat exterior walls without footprints are drawn on the outside face.
     legacy = copy.deepcopy(b)
@@ -56,6 +59,8 @@ def cases():
     w = reversed_wall['walls'][0]; w['from'], w['to'] = w['to'], w['from']
     assert fires.room_fireplace_frame(reversed_wall, fp('south','right'))['face'] == [12, .5]
     add(reversed_wall, fp('south','right'))
+    outside = fires.room_fireplace_frame(reversed_wall, fp('south','left'))
+    assert outside['start'] == 0 and outside['end'] == 20
     add(copy.deepcopy(reversed_wall), fp('south','left'), fires.NO_ROOM)
     add(copy.deepcopy(b), fp('absent'), fires.CHOOSE_WALL)
     ghost = copy.deepcopy(b); ghost['walls'][-1]['state'] = 'ghost'
@@ -132,6 +137,34 @@ assert.deepEqual(JSON.parse(JSON.stringify(frame)),config.frame);
 const f=await import(file('static/twin/room_fireplaces.js'));
 assert.equal(f.defaultRoomFireplaceAt(config.building,null),null);
 """, dict(building=b)), 0)
+
+    def test_far_side_partition_does_not_shorten_fireplace_host(self):
+        b=building()
+        b['walls'][0]['joints'][1]='j4'
+        b['joints'][5]['at']=[10,-6]
+        # The middle partition is behind south's left face: the full ten-foot
+        # host remains available, but a fireplace still cannot span its joint.
+        self.check_frame(b,{**fp('south'),'at':7},end=10,start=.25)
+        self.check_frame(b,{**fp('south'),'at':7.1},fires.DOES_NOT_FIT,end=10,start=.25)
+
+    def test_unsplit_t_wall_through_fireplace_host_end(self):
+        b=building();b['walls'][0]['joints'][1]='j4'
+        b['walls'][-1].pop('joints')
+        b['walls'][-1].update({'from':[10,-4],'to':[10,16]})
+        self.check_frame(b,{**fp('south'),'at':6.8},end=9.8,start=.25)
+        self.check_frame(b,{**fp('south'),'at':7},fires.DOES_NOT_FIT,end=9.8,start=.25)
+
+    def test_flush_chase_clears_far_side_exterior_return(self):
+        b=building()
+        b['walls']=[dict(id='host',level='ground',exterior=True,thickness=.5,footprint=True,
+                         **{'from':[10,16],'to':[10,8]}),
+                    dict(id='return',level='ground',exterior=True,thickness=.5,
+                         **{'from':[10,8],'to':[20,8]})]
+        b['rooms']=[dict(id='L',level='ground',polygon=[[0,0],[20,0],[20,8],[10,8],[10,16],[0,16]])]
+        f={**fp('host','right'),'at':5}
+        self.check_frame(b,f,start=0,end=8)
+        self.check_frame(b,{**f,'placement':'flush'},fires.DOES_NOT_FIT,start=0,end=7.75)
+        self.check_frame(b,{**f,'placement':'flush','at':4.75},start=0,end=7.75)
 
 
 if __name__ == '__main__':

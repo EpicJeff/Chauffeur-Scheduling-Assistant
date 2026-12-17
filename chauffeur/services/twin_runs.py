@@ -2,7 +2,7 @@
 from copy import deepcopy
 import math
 import re
-from services.twin_wall_face import wall_face_frame
+from services.twin_wall_face import wall_face_frame, wall_face_line
 from services import twin_porch_fireplaces as porch
 
 OPS = ('add_run', 'update_run', 'delete_run')
@@ -129,11 +129,12 @@ def run_frame(building, run):
     parsed = kitchen_run(value)
     frame = wall_face_frame(building, value['host'], value['at'])
     if frame is None: return None
+    line = wall_face_line(building, value['host'])
     # The authored end can lie on a room boundary or outside the wall. Prefer
     # the midpoint's room and floor, keeping the face at the authored position.
     width = sum(e['width_in'] for e in parsed['elements'])/12
     direction = -1 if value['host']['side'] == 'left' else 1
-    probe_at = max(frame['start']+EPS, min(frame['end']-EPS, value['at']+direction*width/2))
+    probe_at = max(line['start']+EPS, min(line['end']-EPS, value['at']+direction*width/2))
     probe = wall_face_frame(building, value['host'], probe_at)
     if probe and probe['room'] is not None:
         frame.update(room=probe['room'], floor=probe['floor'])
@@ -142,7 +143,7 @@ def run_frame(building, run):
         end = cursor + direction*e['width_in']/12
         elements.append(dict(index=index,type=e['type'],lo_ft=min(cursor,end),hi_ft=max(cursor,end)))
         cursor = end
-    return {**frame, 'width_ft':width, 'left_ft':min(value['at'],cursor), 'right_ft':max(value['at'],cursor), 'elements':elements}
+    return {**frame, 'line':line, 'width_ft':width, 'left_ft':min(value['at'],cursor), 'right_ft':max(value['at'],cursor), 'elements':elements}
 
 
 def run_error(building, run):
@@ -155,11 +156,20 @@ def run_error(building, run):
 
 def _lost(record): return record.get('state') in ('ghost','proposal')
 def _name(e): return 'Drawers' if e['type'] == 'base' and e.get('variant') == 'drawers' else ELEMENT_TYPES[e['type']]['name']
-def _same_face(a,b):
-    ah=a.get('host'); bh=b.get('host')
-    if not isinstance(ah,dict) or not isinstance(bh,dict): return False
-    return ah.get('wall') == bh.get('wall') and ah.get('side') == bh.get('side')
 def _overlap(a,b,c,d): return max(0, min(b,d)-max(a,c))
+def _line_span(line,wall,lo,hi,side=None):
+    entry=next((e for e in line['walls'] if e['wall']==wall and (side is None or e['side']==side)),None)
+    if entry is None: return None
+    sign=-1 if entry['reversed'] else 1
+    a,b=entry['offset_ft']+sign*lo,entry['offset_ft']+sign*hi
+    return min(a,b),max(a,b)
+
+def _host_span(line,record,lo,hi):
+    host=record.get('host')
+    return _line_span(line,host.get('wall'),lo,hi,host.get('side')) if isinstance(host,dict) and host.get('side') in ('left','right') else None
+
+def _line_ends(building,frame):
+    return frame['line']['a_point'], frame['line']['b_point']
 def _upper_bottom(parsed,e): return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' else parsed['uppers']['bottom_in']
 
 
@@ -171,8 +181,10 @@ def run_upper_cuts(building, run):
         if e['upper']['type']=='none': continue
         intervals=[(span['lo_ft'],span['hi_ft'])]
         for o in building.get('openings',[]):
-            if o.get('wall')!=run['host']['wall'] or _lost(o) or o.get('kind')!='window' or not all(porch._number(o.get(k)) for k in ('at','width','head')) or o['head']*12<=(f['floor']-(f['level'] or {}).get('elevation',0))*12+_upper_bottom(parsed,e): continue
-            lo,hi=o['at']-o['width']/2,o['at']+o['width']/2
+            if _lost(o) or o.get('kind')!='window' or not all(porch._number(o.get(k)) for k in ('at','width','head')) or o['head']*12<=(f['floor']-(f['level'] or {}).get('elevation',0))*12+_upper_bottom(parsed,e): continue
+            opening_span=_line_span(f['line'],o.get('wall'),o['at']-o['width']/2,o['at']+o['width']/2)
+            if opening_span is None: continue
+            lo,hi=opening_span
             remaining=[]
             for a,b in intervals:
                 if hi<=a+EPS or lo>=b-EPS:
@@ -215,7 +227,7 @@ def run_corners(building):
             u=sum((corner[j]-g['face'][j])*g['along'][j] for j in (0,1))
             at_f=owner['at']+t; at_g=other['at']+u
             # Only joining wall ends form a corner (not crossing walls).
-            distance,fi,gi=min((math.dist(p,q),fi,gi) for fi,p in enumerate((f['a'],f['b'])) for gi,q in enumerate((g['a'],g['b'])))
+            distance,fi,gi=min((math.dist(p,q),fi,gi) for fi,p in enumerate(_line_ends(building,f)) for gi,q in enumerate(_line_ends(building,g)))
             if distance>EPS: continue
             # Each wall must extend from the join into the other face's room
             # side. Reflex corners point away from at least one inward vector.
@@ -233,19 +245,42 @@ def run_corners(building):
     return result
 
 
-def run_fit(building,run):
+def run_fit(building,run,corners=None):
     f=run_frame(building,run)
     if f is None or f['room'] is None: return []
     parsed=kitchen_run(run); issues=[]; corner_spans=[]
-    for pair in run_corners(building):
+    corners = run_corners(building) if corners is None else corners
+    corner_owners = {p['owner'] for p in corners if p['other'] == run.get('id')}
+    other_frames = [(other, run_frame(building, other)) for other in building.get('runs', [])
+                    if not _lost(other) and other.get('id') != run.get('id')
+                    and (other.get('id') in corner_owners or _host_span(f['line'], other, 0, 0) is not None)]
+    run_spans = [span for other, g in other_frames if g
+                 and (span := _host_span(f['line'], other, g['left_ft'], g['right_ft'])) is not None]
+    opening_spans = []
+    for o in building.get('openings', []):
+        if _lost(o) or not all(porch._number(o.get(k)) for k in ('at', 'width')):
+            continue
+        if o.get('kind') == 'window' and not porch._number(o.get('sill')):
+            continue
+        span = _line_span(f['line'], o.get('wall'), o['at']-o['width']/2, o['at']+o['width']/2)
+        if span is not None:
+            opening_spans.append((o, span))
+    fireplace_spans = []
+    for other in building.get('fireplaces', []):
+        if _lost(other) or not porch._number(other.get('at')):
+            continue
+        half = porch.porch_fireplace(other)['width_ft']/2
+        span = _host_span(f['line'], other, other['at']-half, other['at']+half)
+        if span is not None:
+            fireplace_spans.append(span)
+    for pair in corners:
         if pair['owner']==run.get('id'):
             index=0 if pair['owner_end']=='start' else len(parsed['elements'])-1
             element=parsed['elements'][index]
             if not (element['type']=='base' and element['width_in']>=36):
                 issues.append(dict(element=index,kind='corner',overrun_in=0,message=f"{_name(element)} can't turn the corner; end the run with a base cabinet 36 in or wider."))
         if pair['other']!=run.get('id'): continue
-        owner=next((r for r in building.get('runs',[]) if r.get('id')==pair['owner'] and not _lost(r)),None)
-        owner_frame=run_frame(building,owner) if owner else None
+        owner, owner_frame = next(((r,g) for r,g in other_frames if r.get('id')==pair['owner']), (None,None))
         if not owner_frame or not owner_frame['room']: continue
         elements=kitchen_run(owner)['elements']
         element=elements[0 if pair['owner_end']=='start' else -1]
@@ -263,45 +298,45 @@ def run_fit(building,run):
     ceiling_in=((f['level'] or {}).get('elevation',0)+ceiling-f['floor'])*12 if porch._number(ceiling) else None
     for e,s in zip(parsed['elements'],f['elements']):
         i=s['index']; lo=s['lo_ft']; hi=s['hi_ft']
-        add(i,'wall_end',max(f['start']-lo,hi-f['end'],0)*12,'runs {inches} in past the wall end.')
+        add(i,'wall_end',max(f['line']['start']-lo,hi-f['line']['end'],0)*12,'runs {inches} in past the wall end.')
         tall=e['type'] in ('oven_tower','pantry') or e['type']=='fridge' and e['variant']=='panel'
         base=e['type'] not in ('oven_tower','pantry','fridge')
         upper_top=parsed['uppers']['bottom_in']+parsed['uppers']['height_in']
         top=upper_top if tall or e['upper']['type']!='none' else SIZES['fridge_height_in'] if e['type']=='fridge' else SIZES['counter_top_in']+SIZES['counter_thickness_in']
         if parsed['style']['crown'] and (tall or e['upper']['type']!='none'): top+=SIZES['crown_in']
         if e['type']=='fridge' and e['variant']=='bare': top=max(top,SIZES['fridge_height_in'])
-        for o in building.get('openings',[]):
-            if o.get('wall')!=run['host']['wall'] or _lost(o) or not all(porch._number(o.get(k)) for k in ('at','width')): continue
-            if o.get('kind')=='window' and not porch._number(o.get('sill')): continue
-            overlap=_overlap(lo,hi,o['at']-o['width']/2,o['at']+o['width']/2)
+        for o,span in opening_spans:
+            overlap=_overlap(lo,hi,*span)
             if overlap<=EPS: continue
             if o.get('kind')!='window': add(i,'door',overlap*12,'overlaps a door by {inches} in.')
             elif o.get('kind')=='window' and base: add(i,'sill',SIZES['counter_top_in']+SIZES['counter_thickness_in']+(f['floor']-(f['level'] or {}).get('elevation',0))*12-o['sill']*12,'needs a window sill {inches} in higher.')
         if ceiling_in is not None: add(i,'ceiling',top-ceiling_in,'passes the ceiling by {inches} in.')
-        for other in building.get('fireplaces',[]):
-            if _lost(other) or not _same_face(run,other) or not porch._number(other.get('at')): continue
-            p=porch.porch_fireplace(other); half=p['width_ft']/2
-            add(i,'fireplace',_overlap(lo,hi,other['at']-half,other['at']+half)*12,'overlaps a fireplace by {inches} in.')
-        for other in building.get('runs',[]):
-            if _lost(other) or other.get('id')==run.get('id') or not _same_face(run,other): continue
-            g=run_frame(building,other)
-            if g: add(i,'run',_overlap(lo,hi,g['left_ft'],g['right_ft'])*12,'overlaps another run by {inches} in.')
+        for span in fireplace_spans:
+            add(i,'fireplace',_overlap(lo,hi,*span)*12,'overlaps a fireplace by {inches} in.')
+        for span in run_spans:
+            add(i,'run',_overlap(lo,hi,*span)*12,'overlaps another run by {inches} in.')
         for a,b in corner_spans:
             add(i,'corner',_overlap(lo,hi,a,b)*12,'overlaps the corner cabinet by {inches} in.')
     return issues
 
 
 def _free_spans(building,wall,side):
-    f=wall_face_frame(building,dict(wall=wall,side=side),0)
+    f=wall_face_line(building,dict(wall=wall,side=side))
     if not f: return []
     blocked=[]
     for o in building.get('openings',[]):
-        if o.get('wall')==wall and not _lost(o) and o.get('kind')!='window' and all(porch._number(o.get(k)) for k in ('at','width')): blocked.append((o['at']-o['width']/2,o['at']+o['width']/2))
+        if not _lost(o) and o.get('kind')!='window' and all(porch._number(o.get(k)) for k in ('at','width')):
+            span=_line_span(f,o.get('wall'),o['at']-o['width']/2,o['at']+o['width']/2)
+            if span is not None: blocked.append(span)
     for o in building.get('fireplaces',[]):
-        if not _lost(o) and _same_face(o,dict(host=dict(wall=wall,side=side))) and porch._number(o.get('at')):
-            half=porch.porch_fireplace(o)['width_ft']/2; blocked.append((o['at']-half,o['at']+half))
+        if not _lost(o) and porch._number(o.get('at')):
+            half=porch.porch_fireplace(o)['width_ft']/2
+            span=_host_span(f,o,o['at']-half,o['at']+half)
+            if span is not None: blocked.append(span)
     for o in building.get('runs',[]):
-        if not _lost(o) and _same_face(o,dict(host=dict(wall=wall,side=side))) and (g:=run_frame(building,o)): blocked.append((g['left_ft'],g['right_ft']))
+        if not _lost(o) and (g:=run_frame(building,o)):
+            span=_host_span(f,o,g['left_ft'],g['right_ft'])
+            if span is not None: blocked.append(span)
     cursor=f['start']; spans=[]
     for a,b in sorted(blocked)+[(f['end'],f['end'])]:
         stop=min(a,f['end'])
@@ -363,7 +398,7 @@ def apply_op(model,op,actor='person'):
             width=sum(e['width_in'] for e in kitchen_run(r)['elements'])/12
             at=default_run_at(b,r['host']['wall'],r['host']['side'],width)
             if at is None:
-                f=wall_face_frame(b,r['host'],0)
+                f=wall_face_line(b,r['host'])
                 at=(f['end'] if r['host']['side']=='left' else f['start']) if f else 0
             r['at']=at
         if error:=run_error(b,r): porch._fail(error)

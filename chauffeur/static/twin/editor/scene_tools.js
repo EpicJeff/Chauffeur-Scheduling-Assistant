@@ -1,3 +1,4 @@
+import { runFrame, runSlideAt } from '../kitchen_runs.js';
 import { roomFireplaceHandleChange } from '../room_fireplaces.js';
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
@@ -1232,7 +1233,9 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if(record.kind==='run'&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
       event.preventDefault();const direction=['ArrowLeft','ArrowDown'].includes(event.key)?-1:1;
       cards.queue(()=>{if(!canEdit())return;const b=getPlan().buildings.find(b=>b.id===record.building.id),p=b?.runs?.find(r=>r.id===record.piece.id);
-        if(p)return op({op:'update_run',building:b.id,run:p.id,at:p.at+direction*(event.shiftKey?1:1/12)});}).catch(report);return;
+        const frame=p&&runFrame(b,p);if(!frame)return;
+        const at=runSlideAt(p,frame,p.at+direction*(event.shiftKey?1:1/12));
+        if(Math.abs(at-p.at)>=1e-8)return op({op:'update_run',building:b.id,run:p.id,at});}).catch(report);return;
     }
     if(record.kind==='room_fireplace'&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
       event.preventDefault();const direction=['ArrowLeft','ArrowDown'].includes(event.key)?-1:1;
