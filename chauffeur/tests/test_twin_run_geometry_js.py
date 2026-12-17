@@ -578,6 +578,24 @@ await regression('built-in every upper type draws at expected depths and heights
    near(Math.max(...upperTris.flatMap(t=>t.v.map(v=>v[2]))),14.25/12);
    const upperDoors=builtInLocalTriangles(o,p,'doors').filter(t=>t.c[1]>2.6);
    near(Math.max(...upperDoors.flatMap(t=>t.v.map(v=>v[2]))),15/12);
+   const hooks=builtInLocalTriangles(o,p,'hardware').filter(t=>t.n[2]>.9&&t.c[1]>4&&t.c[2]>3.7/12&&t.c[2]<3.8/12);
+   const hxs=[];
+   for(const t of hooks){const cx=t.c[0];if(!hxs.some(v=>Math.abs(v-cx)<.1))hxs.push(cx);}
+   assert.equal(hxs.length,4,'36 in lockers (2 bays) has 2 hooks per bay');
+  }
+ }
+ // 48 in mudroom bench lockers (3 bays of ~15 in) gets 2 hooks per locker bay (6 total).
+ {
+  const mp=builtInPlan([{type:'seat',width_in:48,variant:'cubbies',upper:{type:'lockers'}}],{top:{height_in:84}});
+  const mo=await build(mp);
+  const hooks=builtInLocalTriangles(mo,mp,'hardware').filter(t=>t.n[2]>.9&&t.c[1]>4&&t.c[2]>3.7/12&&t.c[2]<3.8/12);
+  const hxs=[];
+  for(const t of hooks){const cx=t.c[0];if(!hxs.some(v=>Math.abs(v-cx)<.1))hxs.push(cx);}
+  hxs.sort((u,v)=>u-v);
+  assert.equal(hxs.length,6,'48 in mudroom lockers (3 bays) has 2 hooks per bay (6 total)');
+  for(let b=0;b<3;b++){
+   const lo=16+1.5/12+b*15/12,hi=lo+15/12;
+   assert.equal(hxs.filter(x=>x>lo&&x<hi).length,2,`locker bay ${b} has 2 hooks`);
   }
  }
 });
@@ -648,17 +666,75 @@ await regression('built-in face frame stiles: 1.5 in ends, 0.75+0.75 equal joint
  const [r0,r1]=xExtent(stiles.filter(t=>t.c[0]>19.5));near(r0,20-1.5/12);near(r1,20);
  const [jl0,jl1]=xExtent(stiles.filter(t=>t.c[0]>17&&t.c[0]<17.5));near(jl0,17.5-.75/12);near(jl1,17.5);
  const [jr0,jr1]=xExtent(stiles.filter(t=>t.c[0]>17.5&&t.c[0]<18));near(jr0,17.5);near(jr1,17.5+.75/12);
- // tall (index 0: [18, 20]) + cabinet with no upper (index 1: [16, 18]): shared 0.75+0.75 below 28.5 in, 1.5 in on tall above 30 in.
+ // Open stepped parts (bookcase + shelves, both 12 in): shared 0.75+0.75 below 28.5 in, 1.5 in on bookcase above 28.5 in.
  {
-  const tc=builtInPlan([{type:'tall',width_in:24},{type:'cabinet',width_in:24,upper:{type:'none'}}],{style:{door:'slab',face_frame:true}});
+  const bs=builtInPlan([{type:'bookcase',width_in:24},{type:'shelves',width_in:24,upper:{type:'none'}}],{style:{face_frame:true}});
+  const obs=await build(bs),fronts=builtInLocalTriangles(obs,bs,'doors').filter(t=>t.n[2]>.9&&t.c[1]<9-1.5/12-1e-4);
+  const atY=(rows,y)=>rows.filter(t=>Math.min(...t.v.map(v=>v[1]))<=y&&Math.max(...t.v.map(v=>v[1]))>=y);
+  const [a0,a1]=xExtent(atY(fronts,3).filter(t=>t.c[0]>18&&Math.min(...t.v.map(v=>v[0]))<18+1e-4));near(a0,18);near(a1,18+1.5/12);
+  const [b0,b1]=xExtent(atY(fronts,1.5).filter(t=>t.c[0]>18&&Math.min(...t.v.map(v=>v[0]))<18+1e-4));near(b0,18);near(b1,18+.75/12);
+  const [s0,s1]=xExtent(atY(fronts,1.5).filter(t=>t.c[0]<18&&Math.max(...t.v.map(v=>v[0]))>18-1e-4));near(s0,18-.75/12);near(s1,18);
+ }
+ // tall ([18, 20]) + cabinet ([16, 18], with and without an upper): tall's lower-tier stile is 1.5 in from toe to mid
+ // so its door meets the stile with gap/2 (no 0.75 in open slot) both below and above 28.5 in.
+ for(const upper of ['none','cabinet']){
+  const tc=builtInPlan([{type:'tall',width_in:24},{type:'cabinet',width_in:24,upper:{type:upper}}],{style:{door:'slab',face_frame:true}});
   const otc=await build(tc),fronts=builtInLocalTriangles(otc,tc,'doors').filter(t=>t.n[2]>.9&&t.c[1]<9-1.5/12-1e-4);
-  const above30=fronts.filter(t=>t.c[1]>2.5&&t.c[0]>18&&Math.min(...t.v.map(v=>v[0]))<18+1e-4);
-  assert.ok(above30.length,'tall edge stile above 30 in');
-  const [a0,a1]=xExtent(above30);near(a0,18);near(a1,18+1.5/12);
-  const belowTall=fronts.filter(t=>t.c[1]>4/12&&t.c[1]<28.5/12-1e-4&&t.c[0]>18&&Math.min(...t.v.map(v=>v[0]))<18+1e-4);
-  const [bt0,bt1]=xExtent(belowTall);near(bt0,18);near(bt1,18+.75/12);
-  const belowCab=fronts.filter(t=>t.c[1]>4/12&&t.c[1]<28.5/12-1e-4&&t.c[0]<18&&Math.max(...t.v.map(v=>v[0]))>18-1e-4);
+  const atY=(rows,y)=>rows.filter(t=>Math.min(...t.v.map(v=>v[1]))<=y&&Math.max(...t.v.map(v=>v[1]))>=y);
+  const halfGap=1/192;
+  for(const ySample of [18/12,32/12]){
+   const slice=atY(fronts,ySample).filter(t=>t.c[0]>18&&t.c[2]>14.5/12);
+   const stile=slice.filter(t=>Math.min(...t.v.map(v=>v[0]))<18+1e-4);
+   const door=slice.filter(t=>Math.min(...t.v.map(v=>v[0]))>18+1e-3&&Math.max(...t.v.map(v=>v[0]))<20-1e-3);
+   assert.ok(stile.length&&door.length,`tall+cabinet(${upper}) stile and lower door at y=${ySample}`);
+   const [st0,st1]=xExtent(stile), [d0]=xExtent(door);
+   near(st0,18);near(st1,18+1.5/12);
+   near(d0,st1+halfGap);
+  }
+  const belowCab=atY(fronts,18/12).filter(t=>t.c[0]<18&&Math.max(...t.v.map(v=>v[0]))>18-1e-4);
   const [bc0,bc1]=xExtent(belowCab);near(bc0,18-.75/12);near(bc1,18);
+ }
+ // cabinet upper ([18, 20], uBot=48 in) beside laundry upper ([13, 18], uBot=58 in):
+ // no gap between stile and door from 58 in to the top on either side of the joint.
+ {
+  const cl=builtInPlan([{type:'cabinet',width_in:24,upper:{type:'cabinet'}},{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:'cabinet'}}],{style:{door:'slab',face_frame:true}});
+  const ocl=await build(cl),uFronts=builtInLocalTriangles(ocl,cl,'doors').filter(t=>t.n[2]>.9&&t.c[2]>11.5/12&&t.c[2]<12.5/12&&t.c[1]<9-1.5/12-1e-4);
+  const atY=(rows,y)=>rows.filter(t=>Math.min(...t.v.map(v=>v[1]))<=y&&Math.max(...t.v.map(v=>v[1]))>=y);
+  const halfGap=1/192;
+  for(const ySample of [53/12,70/12,100/12]){
+   const cabSlice=atY(uFronts,ySample).filter(t=>t.c[0]>18);
+   const stile=cabSlice.filter(t=>Math.min(...t.v.map(v=>v[0]))<18+1e-4);
+   const door=cabSlice.filter(t=>Math.min(...t.v.map(v=>v[0]))>18+1e-3&&Math.max(...t.v.map(v=>v[0]))<20-1e-3);
+   assert.ok(stile.length&&door.length,`cabinet upper stile and door at y=${ySample}`);
+   const [st0,st1]=xExtent(stile), [d0]=xExtent(door);
+   near(st0,18);near(st1,18+1.5/12);
+   near(d0,st1+halfGap);
+  }
+  for(const ySample of [70/12,100/12]){
+   const lauSlice=atY(uFronts,ySample).filter(t=>t.c[0]<18);
+   const stile=lauSlice.filter(t=>Math.max(...t.v.map(v=>v[0]))>18-1e-4);
+   const door=lauSlice.filter(t=>Math.min(...t.v.map(v=>v[0]))>13+1e-3&&Math.max(...t.v.map(v=>v[0]))<18-1e-3);
+   assert.ok(stile.length&&door.length,`laundry upper stile and door at y=${ySample}`);
+   const [st0,st1]=xExtent(stile), [,d1]=xExtent(door);
+   near(st0,18-.75/12);near(st1,18);
+   near(d1,st0-halfGap);
+  }
+ }
+ // media (doors, 18 in, boxTop=22.5 in) beside seat (drawers, 18 in, boxTop=16.5 in): no slot below or above 16.5 in.
+ {
+  const ms=builtInPlan([{type:'media',width_in:36,variant:'doors',upper:{type:'none'}},{type:'seat',width_in:36,variant:'drawers',upper:{type:'none'}}],{style:{door:'slab',face_frame:true}});
+  const oms=await build(ms),fronts=builtInLocalTriangles(oms,ms,'doors').filter(t=>t.n[2]>.9);
+  const atY=(rows,y)=>rows.filter(t=>Math.min(...t.v.map(v=>v[1]))<=y&&Math.max(...t.v.map(v=>v[1]))>=y);
+  const halfGap=1/192;
+  for(const ySample of [10/12,20/12]){
+   const mSlice=atY(fronts,ySample).filter(t=>t.c[0]>17);
+   const stile=mSlice.filter(t=>Math.min(...t.v.map(v=>v[0]))<17+1e-4);
+   const door=mSlice.filter(t=>Math.min(...t.v.map(v=>v[0]))>17+1e-3&&Math.max(...t.v.map(v=>v[0]))<20-1e-3);
+   assert.ok(stile.length&&door.length,`media+seat stile and door at y=${ySample}`);
+   const [st0,st1]=xExtent(stile), [d0]=xExtent(door);
+   near(st0,17);near(st1,17+1.5/12);
+   near(d0,st1+halfGap);
+  }
  }
  // tall ([18, 20]) + laundry ([13, 18]): 1.5 in stile on tall's laundry-facing edge (with both none and cabinet upper).
  for(const upper of ['none','cabinet']){

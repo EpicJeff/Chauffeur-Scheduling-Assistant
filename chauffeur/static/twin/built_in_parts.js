@@ -117,6 +117,19 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     return [ls, rs];
   };
 
+  const tierStileSegments = (segs, tiers) => {
+    if (!ff) return [];
+    const out = [];
+    for (const [y0, y1] of tiers) {
+      if (y1 <= y0 + EPS) continue;
+      const [ls, rs] = stileInset(segs, y0, y1);
+      const prev = out[out.length - 1];
+      if (prev && Math.abs(prev.y1 - y0) < EPS && Math.abs(prev.ls - ls) < EPS && Math.abs(prev.rs - rs) < EPS) prev.y1 = y1;
+      else out.push({ y0, y1, ls, rs });
+    }
+    return out;
+  };
+
   // Built-in crown ends cleanly at `top`: scribe crown (no gap) on ceiling-height
   // runs, and matching `runFit`'s ceiling check on fixed-top runs.
   const builtInCrown = (a, b, z) => {
@@ -144,7 +157,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     const w = b - a;
     if (w <= EPS || y1 <= y0 + EPS) return;
     if (ff && w > 48 * I + EPS) {
-      const pairs = Math.max(2, Math.ceil(w / (42 * I) - EPS));
+      const pairs = Math.max(2, Math.ceil(Math.ceil(w / (21 * I) - EPS) / 2));
       const mw = 1.5 * I;
       const pairW = (w - (pairs - 1) * mw) / pairs;
       if (pairW > 2 * I) {
@@ -173,7 +186,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     box('box', ra, rb, y0, y1, zBase, zFront);
     if (!high) return;
     const span = rb - ra, step = 8 * I;
-    const count = Math.max(1, Math.floor(span / step + EPS));
+    const count = Math.max(1, Math.floor((span - 6 * I) / step + EPS) + 1);
     const startX = (ra + rb) / 2 - (count - 1) * step / 2;
     const hy = (y0 + y1) / 2;
     for (let j = 0; j < count; j++) {
@@ -233,16 +246,17 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const segs = stileSegments(k, a, b, toe, hTop, d);
       box('box', a, b, 0, toe, 0, Math.max(T, d - toeRecess));
       box('box', a, b, toe, colTop, 0, d - T);
-      drawFrameStiles(a, b, segs, d);
       topRail(a, b, d);
       if (hTop - toe > 48 * I) {
         const mid = Math.min(hTop - 18 * I, Math.max(toe + 18 * I, 36 * I));
         const [ls0, rs0] = stileInset(segs, toe, mid);
         const [ls1, rs1] = stileInset(segs, mid, hTop);
+        drawFrameStiles(a, b, tierStileSegments(segs, [[toe, mid], [mid, hTop]]), d);
         multiDoors(a + ls0, b - rs0, toe, mid, d, false);
         multiDoors(a + ls1, b - rs1, mid, hTop, d, true);
       } else {
         const [ls0, rs0] = stileInset(segs, toe, hTop);
+        frameStiles(a, b, ls0, rs0, toe, hTop, d);
         multiDoors(a + ls0, b - rs0, toe, hTop, d, false);
       }
       builtInCrown(a, b, d);
@@ -274,7 +288,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const ia = a + ls, ib = b - rs;
       box('box', a, b, 0, toe, 0, Math.max(T, d - toeRecess));
       box('box', a, b, toe, boxTop, 0, d - T);
-      drawFrameStiles(a, b, segs, d);
+      frameStiles(a, b, ls, rs, toe, boxTop, d);
       if (e.variant === 'drawers') {
         const avail = boxTop - toe;
         const h0 = Math.min(6 * I, avail / 3), hRest = (avail - h0) / 2;
@@ -314,7 +328,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       box('box', b - T, b, 0, boxTop, 0, d - T);
       box('box', a + T, b - T, apronBot, boxTop, 0, d - T);
       box('back', a + T, b - T, toe, apronBot, 0, T);
-      drawFrameStiles(a, b, segs, d);
+      drawFrameStiles(a, b, tierStileSegments(segs, [[0, apronBot], [apronBot, boxTop]]), d);
       front(a + ls, b - rs, apronBot, boxTop, d, true);
       box('top', a, b, boxTop, lt, 0, d);
       continue;
@@ -351,7 +365,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
         } else if (e.variant === 'drawers') {
           box('box', a, b, 0, toe, 0, Math.max(T, d - toeRecess));
           box('box', a, b, toe, boxTop, 0, d - T);
-          drawFrameStiles(a, b, segs, d);
+          frameStiles(a, b, ls, rs, toe, boxTop, d);
           const cols = Math.max(1, Math.round((ib - ia) / (24 * I)));
           for (let c = 0; c < cols; c++) {
             front(ia + (ib - ia) * c / cols, ia + (ib - ia) * (c + 1) / cols, toe, boxTop, d, true);
@@ -360,7 +374,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
           // doors
           box('box', a, b, 0, toe, 0, Math.max(T, d - toeRecess));
           box('box', a, b, toe, boxTop, 0, d - T);
-          drawFrameStiles(a, b, segs, d);
+          frameStiles(a, b, ls, rs, toe, boxTop, d);
           multiDoors(ia, ib, toe, boxTop, d, false);
         }
       }
@@ -374,7 +388,6 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const ia = a + ls, ib = b - rs;
       box('box', a, b, 0, toe, 0, Math.max(T, d - toeRecess));
       box('top', a, b, boxTop, lt, 0, d);
-      drawFrameStiles(a, b, segs, d);
       if (e.variant === 'open') {
         const bd = d - (ff ? T : 0);
         box('box', a, b, toe, toe + T, 0, bd);
@@ -387,8 +400,10 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
           const midX = (ia + ib) / 2;
           box('box', midX - T / 2, midX + T / 2, toe + T, boxTop, T, bd);
         }
+        drawFrameStiles(a, b, segs, d);
       } else {
         box('box', a, b, toe, boxTop, 0, d - T);
+        frameStiles(a, b, ls, rs, toe, boxTop, d);
         multiDoors(ia, ib, toe, boxTop, d, false);
       }
       continue;
@@ -475,7 +490,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
           box('box', a + T, b - T, y, y + T, T, bd);
         }
       }
-      drawFrameStiles(a, b, segs, ud);
+      frameStiles(a, b, ls, rs, uBot, uTop, ud);
       topRail(a, b, ud);
       multiDoors(ua, ub2, uBot, uTop, ud, true, type === 'glass' ? 'glass' : p.style.door);
       builtInCrown(a, b, ud);
@@ -494,7 +509,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       box('box', a, a + T, uBot, colTop, 0, bd);
       box('box', b - T, b, uBot, colTop, 0, bd);
       box('back', a + T, b - T, uBot + T, colTop - T, 0, T);
-      drawFrameStiles(a, b, segs, ud);
+      drawFrameStiles(a, b, tierStileSegments(segs, [[uBot, splitY], [splitY, uTop]]), ud);
       topRail(a, b, ud);
       const [ls0, rs0] = stileInset(segs, uBot, splitY);
       const [ls1, rs1] = stileInset(segs, splitY, uTop);
