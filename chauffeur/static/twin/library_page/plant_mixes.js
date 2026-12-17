@@ -352,16 +352,17 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
   async function refreshCatalogues() {
     const turn = ++catalogueTurn;
     const [species, imports] = await Promise.all([api('editor/plants'), api('models')]);
-    if (stopped || turn !== catalogueTurn) return;
+    if (stopped || turn !== catalogueTurn) return false;
     allPlants = species.species; plants = allPlants.filter(p => !p.archived);
     setPlantSpecies(Object.fromEntries(allPlants.map(p => [p.id, p])));
     allModels = imports.models.filter(m => m.id.startsWith('import-') && m.kind === 'plant');
     allModels.forEach(rememberImport); models = allModels.filter(m => !m.archived);
     pictures.clear();
     if (current) drawControls();
+    return true;
   }
   document.addEventListener('chf-plant-species', () => {
-    refreshCatalogues().then(() => { if (!stopped) schedulePreview(); }).catch(report);
+    refreshCatalogues().then(applied => { if (applied && !stopped) schedulePreview(); }).catch(report);
   }, { signal });
   const ready = (async () => {
     const [catalogue] = await Promise.all([api('editor/plant-mixes'), refreshCatalogues()]);
@@ -376,7 +377,13 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
   return { ready, select, flush, setActive(on) {
     if (active === !!on) return;
     active = !!on; preview.setActive(active);
-    if (active) { refreshCatalogues().then(() => { if (active && !stopped) { ++version; requested = true; return pump(); } }).catch(report); }
+    if (active) {
+      const refresh = refreshCatalogues(), turn = catalogueTurn;
+      const restore = () => { if (active && !stopped && turn === catalogueTurn) { ++version; requested = true; return pump(); } };
+      refresh.then(applied => applied && restore(), failure => {
+        if (active && !stopped && turn === catalogueTurn) { report(failure); return restore(); }
+      }).catch(report);
+    }
     else { ++version; requested = true; clearTimeout(previewTimer); preview.setModel(null, { preserveView: true }); if (!building) { sample?.dispose(); sample = null; } }
   }, stop() {
     if (stopped) return;

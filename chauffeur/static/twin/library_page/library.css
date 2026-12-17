@@ -74,7 +74,7 @@
 #material-library .library-param[data-mix-pair] { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin-top:8px; }
 #material-library .library-param[data-mix-pair=true] { grid-template-columns:repeat(2,minmax(0,1fr)); }
 #material-library .library-param[data-mix-pair]>label { display:block; margin:0; min-width:0; }
-#material-library .library-param[data-mix-pair] input[type=number] { display:block; width:100%; min-width:0; }
+#material-library .library-param[data-mix-pair] input[type=number] { display:block; width:100%; min-width:0; margin-top:4px; }
 #material-library [data-mix-cost] { display:block; margin-top:10px; font-variant-numeric:tabular-nums; }
 #material-library .library-tabs [role=tab][aria-selected=true] { background:#f4f5f7; color:#111318; border-color:#f4f5f7; font-weight:600; }
 

@@ -16,7 +16,8 @@ _EPS = 1e-9
 _CROSS = 'That would cross another wall.'
 _SHORT = 'A wall must be at least 1 ft long.'
 _NARROW = 'That would leave the door narrower than its wall.'
-_SITE_OPS = ('move_site_item', 'delete_site_item', 'add_site_item', 'add_site_shape', 'update_site_shape')
+_BED_OPS = ('set_bed_plants', 'shuffle_bed_plants', 'make_bed_plants_editable')
+_SITE_OPS = (*_BED_OPS, 'move_site_item', 'delete_site_item', 'add_site_item', 'add_site_shape', 'update_site_shape')
 
 
 class Refused(ValueError):
@@ -1028,7 +1029,7 @@ MORE_OPS = twin_room_fireplaces.OPS + twin_house_pieces.OPS + twin_porch_posts.O
             'draw_roof', 'roof_over', 'set_roof_edge', 'move_roof_edge', 'add_dormer',
             'move_dormer', 'add_level', 'move_building', 'rotate_building', 'set',
             'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
-            'move_site_item', 'delete_site_item', 'add_site_item', 'add_site_shape', 'update_site_shape', 'make_yard_room', 'place_device', 'unplace_device', 'set_ha_display',
+            *_BED_OPS, 'move_site_item', 'delete_site_item', 'add_site_item', 'add_site_shape', 'update_site_shape', 'make_yard_room', 'place_device', 'unplace_device', 'set_ha_display',
             'add_pad', 'update_pad', 'delete_pad', 'reorder_pad', 'set_foundation', 'set_porch_foundation',
             'add_grade_mark', 'update_grade_mark', 'delete_grade_mark',
             'add_pool_feature', 'update_pool_feature', 'delete_pool_feature',
@@ -2445,7 +2446,9 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
     # connected wall/roof graph twice for every plant in a selection.
     before = None if _batch_inplace else {'site': deepcopy(model['site'])}
     words = 'Changed the site item.'
-    name = op.get('list')
+    name = op.get('list', 'beds' if op['op'] in _BED_OPS else None)
+    if op['op'] in _BED_OPS and name != 'beds':
+        raise Refused('Choose a planting bed.')
     if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones'):
         raise Refused('Choose a yard item.')
     singleton = name in ('pool', 'fire_pit', 'fence') and not isinstance(model['site'].get(name), list)
@@ -2527,7 +2530,52 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
         index = next((i for i, p in enumerate(pieces) if p.get('id') == op['id']), -1) if op.get('id') else op.get('index', 0 if singleton else None)
         if type(index) is not int or not 0 <= index < len(pieces):
             raise Refused('That site item is missing.')
-        if op['op'] == 'update_site_shape':
+        if op['op'] in _BED_OPS:
+            piece = pieces[index]
+            if op['op'] == 'make_bed_plants_editable':
+                if not piece.get('plants', {}).get('mix'):
+                    raise Refused('Choose a mix for this bed first.')
+                entries = op.get('entries')
+                if not isinstance(entries, list) or len(entries) > 2000:
+                    raise Refused('Send at most 2,000 editable plants from the editor.')
+                for entry in entries:
+                    if not isinstance(entry, dict) or set(entry) - {'id', 'asset', 'at', 'height', 'scale', 'scale_axes', 'rotation', 'seed', 'elevation'}:
+                        raise Refused('Choose plants from the library.')
+                    # Reuse the entire hand-placement validator. Never trust a
+                    # client-supplied preset, species, kind or source marker.
+                    _site_op(model, {**entry, 'op': 'add_site_item', 'list': 'planting'}, actor, _batch_inplace=True)
+                piece.pop('plants')
+                words = f'Made {len(entries)} editable plants. The bed stops filling itself.'
+            else:
+                change = op.get('plants')
+                if op['op'] == 'shuffle_bed_plants':
+                    if not piece.get('plants', {}).get('mix'):
+                        raise Refused('Choose a mix for this bed first.')
+                    import secrets
+                    previous_seed = piece['plants'].get('seed', 1)
+                    change = {'seed': op.get('seed', (previous_seed + 1 + secrets.randbelow(2147483647)) % 2147483648)}
+                if not isinstance(change, dict) or set(change) - {'mix', 'seed', 'holes', 'pins'}:
+                    raise Refused('Choose a mix and a whole-number seed.')
+                if 'seed' in change and (type(change['seed']) is not int or not 0 <= change['seed'] <= 2147483647):
+                    raise Refused('Use a whole-number seed from 0 to 2147483647.')
+                if change.get('mix', False) is None:
+                    piece.pop('plants', None)  # None clears the complete scatter state.
+                else:
+                    candidate = {'plants': {**piece.get('plants', {}), **deepcopy(change)}}
+                    from services import twin_plant_mixes
+                    try:
+                        twin_plant_mixes.get(candidate['plants'].get('mix'))
+                    except (KeyError, ValueError, TypeError):
+                        raise Refused('Choose a planting mix from the library.') from None
+                    notes = []
+                    twin_plan._bed_plants(candidate, notes)
+                    if notes or 'plants' not in candidate:
+                        raise Refused(' '.join(notes) or 'Choose valid bed plants.')
+                    piece['plants'] = candidate['plants']
+                words = 'Changed the bed plants.'
+            if actor == 'person':
+                piece.setdefault('src', {})['person'] = True
+        elif op['op'] == 'update_site_shape':
             from services import twin_site_shapes
             change = {k: v for k, v in op.items() if k not in ('op', 'list', 'id', 'index')}
             try:
@@ -3263,7 +3311,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         except ValueError as exc:
             raise Refused(str(exc)) from exc
         return _site_op(model, {'op': 'add_site_shape', 'list': 'yard_rooms', **values}, actor, _batch_inplace=_batch_inplace)
-    if kind in ('move_site_item', 'delete_site_item', 'add_site_item', 'add_site_shape', 'update_site_shape'):
+    if kind in _SITE_OPS:
         if op.get('list') == 'yard_rooms' and 'ha_area' in op and op['ha_area'] is not None:
             from services import twin_edit
             try:

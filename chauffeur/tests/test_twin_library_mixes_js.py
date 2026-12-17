@@ -144,6 +144,22 @@ await test('inactive_and_stopped_failed_builds_are_quiet',async()=>{
   }finally{h.view.stop();}
  }
 });
+await test('resume_refresh_failure_restores_cached_preview',async()=>{
+ let fail=false,model=null;
+ const h=harness({api:async path=>{if(fail)throw Error('Catalogue offline');if(path==='editor/plant-mixes')return {mixes:[seed]};if(path==='editor/plants')return {species:[]};return {models:[]};},
+ createPreview:()=>({setModel:o=>model=o,setActive(){},captureThumbnail:()=> 'bed',dispose(){}})});
+ try{await h.view.ready;assert.ok(model);h.view.setActive(false);assert.equal(model,null);fail=true;h.view.setActive(true);await pause(30);assert.ok(model,'cached mix preview restored after failed catalogue refresh');assert.match(h.root.querySelector('[data-mix-error]').textContent,/Catalogue offline/);}
+ finally{h.view.stop();}
+});
+await test('superseded_catalogue_does_not_rebuild_preview',async()=>{
+ let hold=false,releases=[],builds=0;
+ const h=harness({api:async path=>{if(path==='editor/plant-mixes')return {mixes:[seed]};if(hold)await new Promise(r=>releases.push(r));return path==='editor/plants'?{species:[]}:{models:[]};},
+ buildSample:async()=>{builds++;return {group:new THREE.Group(),plants:1,triangles:3,area:48,buildMs:1,dispose(){}};}});
+ try{await h.view.ready;hold=true;document.dispatchEvent(new CustomEvent('chf-plant-species'));document.dispatchEvent(new CustomEvent('chf-plant-species'));
+ const baseline=builds;releases.splice(0,2).forEach(r=>r());await pause(140);assert.equal(builds,baseline,'superseded refresh must not schedule a preview');
+ hold=false;releases.splice(0).forEach(r=>r());await pause(140);assert.ok(builds>baseline,'current refresh rebuilds');}
+ finally{releases.forEach(r=>r());h.view.stop();}
+});
 await test('archived_references_registered_and_catalogues_refreshed',async()=>{
  let h,updated=false;
  const archivedPlant={id:'plant-retired',name:'Retired shrub',archived:true,revision:1,base:'Bush 1',kind:'shrub',options:{}};

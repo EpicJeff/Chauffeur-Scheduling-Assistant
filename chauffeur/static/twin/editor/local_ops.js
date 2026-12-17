@@ -1,3 +1,4 @@
+import { plantSpeciesMap } from '../plant_species.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { OPS as ROOM_FIREPLACE_OPS, FIELDS as ROOM_FIREPLACE_FIELDS, roomFireplace, roomFireplaceFrame, roomFireplaceError, recordError as roomFireplaceRecordError, defaultRoomFireplaceAt, nextId as roomFireplaceId, normalizeRoomFireplaces } from '../room_fireplaces.js';
 import { gambrelProblem } from '../house_pieces.js';
@@ -1584,6 +1585,25 @@ function applyOne(plan, operation, mutable = false) {
       || building?.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level
       || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || (!piece.host && piece.level) || building?.levels[0]?.id || null,
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };
+  }
+  if (['set_bed_plants', 'shuffle_bed_plants', 'make_bed_plants_editable'].includes(operation.op)) {
+    if (operation.list && operation.list !== 'beds') return null;
+    if (operation.op === 'shuffle_bed_plants' && operation.seed === undefined) return null; // Server chooses and persists the random seed.
+    const preview = copy(), bed = (preview.site?.beds || []).find(p => p.id === operation.id);
+    if (!bed) throw new LocalMissing(`Missing bed: ${operation.id}`);
+    if (operation.op === 'set_bed_plants' || operation.op === 'shuffle_bed_plants') {
+      if (operation.plants?.mix === null) delete bed.plants;
+      else bed.plants = {...bed.plants, seed:bed.plants?.seed ?? 1, ...structuredClone(operation.op === 'shuffle_bed_plants' ? {seed:operation.seed} : operation.plants)};
+    } else {
+      // Creation identity and reference validation belong to the server. The
+      // op's explicit ids let its local/undo preview preserve those identities.
+      if (!bed.plants?.mix || !Array.isArray(operation.entries) || operation.entries.length > 2000) return null;
+      if (operation.entries.some(p => !p.id)) return null;
+      preview.site.planting ||= [];
+      for (const entry of operation.entries) preview.site.planting.push({...structuredClone(entry), ...(entry.asset?.startsWith('import-') ? {} : entry.asset?.startsWith('plant-') ? {species:entry.asset, preset:plantSpeciesMap()[entry.asset]?.base, kind:plantSpeciesMap()[entry.asset]?.kind} : {preset:entry.asset})});
+      delete bed.plants;
+    }
+    return {plan:preview, building:null, level:null, touched:{site:operation.op !== 'make_bed_plants_editable' ? ['beds'] : ['beds', 'planting']}};
   }
   if (operation.op === 'update_site_shape') {
     if (Object.keys(operation).some(k => !['op', 'list', 'index', 'id', 'polygon', 'points', 'polyline', 'at', 'radius', 'width', 'widths', 'width_blend', 'rotation', 'features'].includes(k))) return null;

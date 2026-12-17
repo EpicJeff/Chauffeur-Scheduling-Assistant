@@ -26,6 +26,19 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_mix_library_and_bed_card_shots(self):
+        from tools import demo_capture as demo
+        for shot in ('library-mixes', 'twin-bed-card'):
+            self.assertIn(shot, demo.OPT_IN_SHOTS)
+            self.assertIn(shot, demo.SURFACE_LABELS)
+            self.assertEqual(demo._still_names([shot]), [shot])
+            self.assertIn("'" + shot + "'", demo.SURFACE_STATE)
+        source = Path(demo.__file__).read_text(encoding='utf-8')
+        self.assertIn("isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')", source)
+        self.assertIn("'house/library?mix=' + mix_id", source)
+        self.assertIn("window.__editor.clickPiece('demo-bed-mix', null)", source)
+        self.assertIn("#piece-card [data-bed-plants]", source)
+
     def test_bed_mix_demo_is_named_guarded_and_idempotent(self):
         source = r'''
 import os
@@ -3325,7 +3338,7 @@ try {
         inventory.extend(demo.FIRE_SHOTS)
         inventory.append('library-plants')
         inventory.append('twin-plant-species')
-        inventory.append('twin-bed-mix')
+        inventory.extend(['twin-bed-mix', 'library-mixes', 'twin-bed-card'])
         inventory.extend(['twin-sound', 'twin-sound-wall'])
         inventory.append('twin-neighbourhood')
         inventory.append('twin-neighbourhood-mix')

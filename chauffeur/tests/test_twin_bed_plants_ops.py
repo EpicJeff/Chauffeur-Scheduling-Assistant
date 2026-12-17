@@ -1,0 +1,95 @@
+"""Bed mix edits use the normal save, validation and undo paths."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from copy import deepcopy
+
+os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='chauffeur_bed_ops_')
+os.environ.pop('HA_BASE_URL', None)
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from services import twin_store as store, twin_edit, twin_model_ops as ops, twin_plant_mixes as mixes
+
+
+class BedOps(unittest.TestCase):
+    def setUp(self):
+        plan = json.loads((Path(__file__).parent / 'fixtures/twin_edit_house.plan.json').read_text(encoding='utf-8'))
+        plan['site']['beds'] = [dict(id='bed-test', polygon=[[0, 0], [10, 0], [10, 10], [0, 10]])]
+        store.push_round(plan, 'build')
+        self.mix = mixes.create(dict(name='Invented border', rows=[dict(plant={'preset': 'Bush 1'})]), 'test')
+
+    def set_mix(self, **change):
+        return dict(op='set_bed_plants', list='beds', id='bed-test', plants=dict(mix=self.mix['id'], seed=7, **change))
+
+    def test_set_actor_preserve_clear_and_refusals(self):
+        original = store.current_model()
+        for actor in ('person', 'agent'):
+            model, _ = ops.apply(original, self.set_mix(holes=[[1, 1, 1]]), actor)
+            bed = model['site']['beds'][0]
+            self.assertEqual(bed['plants']['seed'], 7)
+            changed, _ = ops.apply(model, dict(op='set_bed_plants', list='beds', id='bed-test', plants={'seed': 9}), actor)
+            self.assertEqual(changed['site']['beds'][0]['plants']['holes'], [[1, 1, 1]])
+            cleared, _ = ops.apply(changed, dict(op='set_bed_plants', list='beds', id='bed-test', plants={'mix': None}), actor)
+            self.assertNotIn('plants', cleared['site']['beds'][0])
+            self.assertEqual(bool(bed.get('src', {}).get('person')), actor == 'person')
+        mixes.update(self.mix['id'], {'archived': True}, 'test')
+        ops.apply(original, self.set_mix())
+        for change in ({'mix': 'mix-missing'}, {'seed': -1}, {'seed': True}, {'seed': 2**31}, {'seed': 1.5}, {'holes': [[1, 1, -1]]}):
+            operation = self.set_mix(); operation['plants'].update(change)
+            with self.assertRaises(ValueError): ops.apply(original, operation)
+        operation = self.set_mix(); operation['list'] = 'hardscape'
+        with self.assertRaises(ValueError): ops.apply(original, operation)
+        self.assertEqual(original, store.current_model())
+
+    def test_conversion_validation_atomicity_cap_and_undo(self):
+        original_id = store.current_id()
+        twin_edit.save(self.set_mix(), 'test')
+        mixed_id = store.current_id()
+        before = deepcopy(store.current_model())
+        entry = dict(asset='Bush 1', at=[3, 4], height=2, scale_axes=[1.2, 1, .8], rotation=24, seed=8)
+        operation = dict(op='make_bed_plants_editable', list='beds', id='bed-test', entries=[entry])
+        for actor in ('person', 'agent'):
+            model, _ = ops.apply(before, operation, actor)
+            self.assertNotIn('plants', model['site']['beds'][0])
+            plant = model['site']['planting'][-1]
+            for key in entry: self.assertEqual(plant[key], entry[key])
+        for entries in ([dict(entry, at=[float('nan'), 1])], [dict(entry, asset='unknown')], [dict(entry, height=-2)], [entry, dict(entry, scale_axes=[-1, 1, 1])], [entry]*2001, None):
+            with self.assertRaises(ValueError): ops.apply(before, dict(operation, entries=entries))
+            self.assertEqual(before, store.current_model())
+        capped, _ = ops.apply(before, dict(operation, entries=[entry] * 2000))
+        self.assertEqual(len(capped['site']['planting']), len(before['site'].get('planting', [])) + 2000)
+        empty = deepcopy(before); empty['site']['beds'][0].pop('plants')
+        with self.assertRaises(ValueError): ops.apply(empty, operation)
+        twin_edit.save(operation, 'test')
+        self.assertNotIn('plants', store.current()['site']['beds'][0])
+        store.revert(mixed_id)
+        self.assertEqual(store.current_model()['site'], before['site'])
+        store.revert(original_id)
+        self.assertNotIn('plants', store.current()['site']['beds'][0])
+
+    def test_argyle_list_set_shuffle_and_conversion(self):
+        from services.agent_tools_v2 import handle_house_design
+        actor = {'id': 'parent-test', 'role': 'parent'}
+        def run(edit):
+            return handle_house_design({'action': 'edit', 'edit': edit}, actor=actor)
+        listed = run({'op': 'list_plant_mixes'})
+        self.assertEqual(listed['status'], 'ok')
+        self.assertTrue(any(m['id'] == self.mix['id'] and m['rows'][0]['plant'] == {'preset': 'Bush 1'} for m in listed['mixes']))
+        self.assertEqual(run(self.set_mix())['status'], 'ok')
+        out = run(dict(op='shuffle_bed_plants', list='beds', id='bed-test'))
+        self.assertEqual(out['status'], 'ok')
+        seed = store.current()['site']['beds'][0]['plants']['seed']
+        self.assertTrue(0 <= seed <= 2147483647 and seed != 7)
+        before = store.current_id()
+        out = run(dict(op='make_bed_plants_editable', list='beds', id='bed-test'))
+        self.assertFalse(out['changed'])
+        self.assertIn('Select the bed', out['summary'])
+        self.assertEqual(store.current_id(), before)
+        out = run(dict(op='make_bed_plants_editable', list='beds', id='bed-test', entries=[dict(asset='Bush 1', at=[3, 4], height=2, seed=1)]))
+        self.assertEqual(out['status'], 'ok')
+        self.assertNotIn('plants', store.current()['site']['beds'][0])
+
+
+if __name__ == '__main__': unittest.main()

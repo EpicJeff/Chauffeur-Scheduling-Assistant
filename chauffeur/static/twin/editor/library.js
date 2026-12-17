@@ -1,3 +1,4 @@
+import { plantMixMap } from '../plant_mixes.js';
 import { porchSides } from '../porch_sides.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
@@ -279,7 +280,21 @@ export function surfaceOperation(surface, scope, material) {
   return { op: 'set_material', building: building.id, target, material: { id: material.id } };
 }
 
+export function mixDropOperation(plan, hits, nearer, mix) {
+  const hit = hits.find(hit => hit.kind === 'beds');
+  if (!hit) return null;
+  const owner = nearer?.id || nearer?.pieceId;
+  const ownBed = ['bed', 'beds'].includes(nearer?.kind) && owner === hit.id;
+  if (nearer?.distance < hit.distance && !ownBed) return null;
+  const bed = siteRecord(plan, hit.id);
+  return bed ? itemOperation(bed, mix) : null;
+}
+
 export function itemOperation(surface, item, ground) {
+  if (item.kind === 'mix') {
+    if (surface?.kind !== 'beds') throw new Error('Drop a mix onto a bed.');
+    return {op:'set_bed_plants', list:'beds', id:surface.piece.id, plants:{mix:item.id, seed:surface.piece.plants?.seed ?? 1}};
+  }
   if (cleanerKind(item.id)) {
     if (!surface || surface.kind !== 'room' || surface.surface && surface.surface !== 'floor') throw new Error('Drop this model onto a floor.');
     return {...itemOperation(surface, {...item, id:'placement-proxy', kind:'furniture'}), asset:item.id, object_kind:cleanerKind(item.id)};
@@ -897,6 +912,18 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       });
     }
     if (tab === 'items') {
+      const heading = document.createElement('h3'); heading.textContent = 'Mixes'; grid.append(heading);
+      for (const mix of Object.values(plantMixMap()).filter(m => !m.archived && m.name.toLowerCase().includes(search)).sort((a,b) => a.name.localeCompare(b.name))) {
+        const entry = {...mix, kind:'mix'}, tile = document.createElement('button'); tile.type = 'button';
+        tile.append(svgIcon('sprout'), document.createTextNode(mix.name)); tile.dataset.mix = mix.id; tile.style.touchAction = 'none'; tile.disabled = !canEdit();
+        tile.setAttribute('aria-label', mix.name);
+        listen(tile, 'pointerdown', event => {
+          if (event.button !== 0 || !canEdit()) return;
+          suppressClick = false; onInteract?.(); dismiss(); event.preventDefault(); tile.focus(); tile.setPointerCapture(event.pointerId);
+          drag = {entry, material:false, x:event.clientX, y:event.clientY, pointer:event.pointerId};
+        });
+        grid.append(tile);
+      }
       const hidden = [];
       for (const kind of ['planting', 'furniture']) for (const [index, piece] of (getPlan().site?.[kind] || []).entries())
         if (!objectShown(piece, true)) hidden.push({ piece, id: piece.id || `${kind}:${index}` });
@@ -971,6 +998,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
   listen(window, 'focus', invalidateCatalog);
   listen(document, 'chf-materials-changed', invalidateCatalog);
   listen(document, 'chf-plant-species-changed', invalidateCatalog);
+  listen(document, 'chf-plant-mixes-changed', invalidateCatalog);
   if (dock) {
     host.hidden = false;
     const off = dock.onShow(tab => {
@@ -999,7 +1027,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
   });
   listen(document, 'pointermove', event => {
     if (!drag || drag.pointer !== event.pointerId || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
-    if (!drag.online) updateDragRow(event, asset(drag.entry, drag.material));
+    if (!drag.online && drag.entry.kind !== 'mix') updateDragRow(event, asset(drag.entry, drag.material));
   });
   listen(document, 'pointerup', event => {
     if (!drag || drag.pointer !== event.pointerId) return;
@@ -1007,9 +1035,15 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     suppressClick = Math.hypot(event.clientX - moved.x, event.clientY - moved.y) >= 3;
     try {
       if (!canEdit() || Math.hypot(event.clientX - moved.x, event.clientY - moved.y) < 3) return;
-      const row = !moved.online && updateDragRow(event, asset(moved.entry, moved.material));
+      const row = !moved.online && moved.entry.kind !== 'mix' && updateDragRow(event, asset(moved.entry, moved.material));
       if (row) { sendSlotDrag(row, 'drop', asset(moved.entry, moved.material)); return; }
       if (!canvas.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
+      if (moved.entry?.kind === 'mix') {
+        // Accept the bed's fill and generated plants, but not a roof in front.
+        const operation = mixDropOperation(getPlan(), siteHits(event.clientX, event.clientY), view.pickAll(event.clientX, event.clientY)[0], moved.entry);
+        if (!operation) { el('library-status').textContent = 'Drop a mix onto a bed.'; return; }
+        op(operation).catch(report); return;
+      }
       const surface = surfaceAt(event, { modelParts:!!moved.material });
       if (moved.material) { if (surface) choose(surface, moved.entry, event); return; }
       const at = ground(event); if (!surface && (!at || !contains(getPlan().site?.lot || [], at))) return;
