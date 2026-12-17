@@ -61,16 +61,18 @@ export function bedPlantRecords(plan, mixMap) {
     const mix = mixMap[bed.plants.mix], result = scatterBed(bed, mix, obstacles);
     const rows = new Map(mix.rows.map(r => [r.id, r]));
     const droppedPins = (bed.plants?.pins || []).filter(pin => !rows.has(pin.row)).length;
-    const restorableHoles = (bed.plants?.holes || []).filter(
-      h => !obstacles.circles.some(c => Math.hypot(h[0] - c.at[0], h[1] - c.at[1]) < c.r)
-    ).length;
+    // A hole under a hand plant (from Make editable) stays: it keeps the original from regrowing if that plant moves away.
+    const coveredHoles = (bed.plants?.holes || []).filter(
+      h => obstacles.circles.some(c => Math.hypot(h[0] - c.at[0], h[1] - c.at[1]) < c.r)
+    );
+    const restorableHoles = (bed.plants?.holes?.length || 0) - coveredHoles.length;
     const plants = result.plants.flatMap(p => {
       const ref = rows.get(p.row)?.plant;
       if (!ref) return [];
       const look = bedPlantLook(ref, species);
       return look ? [{...p, look}] : [];
     });
-    return {bed, mix, plants, truncated: result.truncated, droppedPins, restorableHoles};
+    return {bed, mix, plants, truncated: result.truncated, droppedPins, restorableHoles, coveredHoles};
   });
   memoKey = key; memoRecords = records; return records;
 }

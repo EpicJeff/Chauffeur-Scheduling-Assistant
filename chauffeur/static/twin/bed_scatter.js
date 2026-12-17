@@ -94,7 +94,7 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
   const pinFroms = [];
   for (const [index, pin] of (bed.plants?.pins || []).entries()) {
     if (rows.length && !byId.has(pin.row)) continue;
-    if (Array.isArray(pin.from) && pin.from.length >= 3) pinFroms.push(pin.from);
+    if (Array.isArray(pin.from) && pin.from.length === 3) pinFroms.push(pin.from);
     pins.push({key: `pin:${index}`, row: pin.row, at: [...pin.at], size: [...pin.size],
       rotation: pin.rotation, seed: pin.seed, pinned: true});
   }

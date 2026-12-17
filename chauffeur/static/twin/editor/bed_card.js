@@ -97,14 +97,14 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
   actions.append(shuffle);
   const record = bedPlantRecords(getPlan(), mixes).find(r => r.bed.id === bed.id);
   const holeCount = bed.plants?.holes?.length || 0;
-  if (bed.plants?.mix && holeCount > 0) {
-    const restorable = record ? record.restorableHoles : holeCount;
+  const restorable = record ? record.restorableHoles : holeCount;
+  if (bed.plants?.mix && restorable > 0) {
     const restore = document.createElement('button');
     restore.type = 'button';
     restore.dataset.bedPlantRestore = '';
-    restore.textContent = restorable > 0 ? `Restore ${restorable} removed` : 'Clear removed spots';
+    restore.textContent = `Restore ${restorable} removed`;
     restore.disabled = !canEdit();
-    restore.addEventListener('click', () => save({holes: []}));
+    restore.addEventListener('click', () => save({holes: (record?.coveredHoles || []).map(h => [...h])}));
     actions.append(restore);
   }
   section.append(actions);

@@ -203,14 +203,16 @@ await test('restore_removed_plants_count_and_reshape_and_dropped_row_notes',asyn
  const hOne=card({mix:mix.id,seed:1,holes:[[1,1,1]]});await hOne.settle();
  assert.equal(hOne.host.querySelector('[data-bed-plant-restore]').textContent,'Restore 1 removed');
  const hCoveredOnly=card({mix:mix.id,seed:1,holes:[[4,4,1]]},true,[[0,0],[10,0],[10,10],[0,10]],[{id:'hand-1',preset:'Bush 1',at:[4,4],height:4,scale:1}]);await hCoveredOnly.settle();
- assert.equal(hCoveredOnly.host.querySelector('[data-bed-plant-restore]').textContent,'Clear removed spots','holes all covered by hand plant show Clear removed spots');
+ assert.equal(hCoveredOnly.host.querySelector('[data-bed-plant-restore]'),null,'holes all covered by hand plant leave nothing to restore');
  const hMixed=card({mix:mix.id,seed:1,holes:[[4,4,1],[8,8,1]]},true,[[0,0],[10,0],[10,10],[0,10]],[{id:'hand-1',preset:'Bush 1',at:[4,4],height:4,scale:1}]);await hMixed.settle();
  assert.equal(hMixed.host.querySelector('[data-bed-plant-restore]').textContent,'Restore 1 removed','covered hole is excluded from Restore count');
+ await click(hMixed.host.querySelector('[data-bed-plant-restore]'));await hMixed.settle();
+ assert.deepEqual(hMixed.ops.at(-1),{op:'set_bed_plants',list:'beds',id:hMixed.bed.id,plants:{holes:[[4,4,1]]}},'Restore keeps the hole under the hand plant');
  const hFixtureCovered=card({mix:mix.id,seed:1,holes:[[5,5,1]]});
  hFixtureCovered.plan.light_fixtures={'light.path':[{id:'lf-1',ref:'ground',at:[5,5,0]}]};
  const hostFix=new Element();
  drawBedPlants(hostFix,{getPlan:()=>hFixtureCovered.plan,getRecord:()=>({kind:'beds',piece:hFixtureCovered.bed}),getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report(){},onSaved(){},analyse});
- assert.equal(hostFix.querySelector('[data-bed-plant-restore]').textContent,'Clear removed spots','ground fixture circle excludes hole from Restore count');
+ assert.equal(hostFix.querySelector('[data-bed-plant-restore]'),null,'ground fixture circle excludes hole from Restore count');
  const h=card({mix:mix.id,seed:1,holes:[[1,1,1],[3,3,1],[5,5,1]],pins:[{row:'r-gone',at:[4,4],size:[2,2,2],rotation:0,seed:1}]});
  rememberBedPlantNote('bed','Dropped 2 removed or moved plants that were outside the new outline.');
  const host2=new Element(),ops2=[],errors2=[];let pending2=Promise.resolve();
