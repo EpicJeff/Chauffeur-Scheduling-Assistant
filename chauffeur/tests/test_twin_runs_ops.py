@@ -78,6 +78,12 @@ class RunOps(unittest.TestCase):
         moved, _ = ops.apply(split, dict(op='move_wall', building='demo', wall=separator['id'], by=[10, 0]))
         # Matches the local move preview: the host stays and room fit shows it.
         self.assertEqual(moved['buildings'][0]['runs'][0]['host'], b['runs'][0]['host'])
+        self.assertTrue(any(issue['kind'] == 'room' for issue in runs.run_fit(bridge.flatten(moved)['buildings'][0], moved['buildings'][0]['runs'][0])))
+        # Deleting something that is not a wall or corner leaves that red island alone.
+        other, _ = ops.apply(moved, command('add', kind='island', room='kitchen', at=[5, 5]))
+        other_id = other['buildings'][0]['runs'][-1]['id']
+        cleared, _ = ops.apply(other, dict(op='delete', building='demo', id=other_id))
+        self.assertEqual(cleared['buildings'][0]['runs'][0]['host'], b['runs'][0]['host'])
 
     def test_room_drawing_keeps_island_outside_every_room(self):
         before = self.island_kitchen(at=(45, 14))
