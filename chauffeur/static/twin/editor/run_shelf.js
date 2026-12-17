@@ -128,6 +128,7 @@ export function drawRunShelf(host,record,options) {
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;
       delete element.style;delete element.faucet_model;
+      if(['oven_tower','pantry','fridge'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{
       element.variant=value;
@@ -149,7 +150,7 @@ export function drawRunShelf(host,record,options) {
         const reason=document.createElement('small');reason.textContent='A niche needs an upper at least 24 in wide.';row.append(reason);
       }
     }
-    if(!built&&!island)field(row,label('Backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
+    if(!built&&!island&&!['oven_tower','pantry','fridge'].includes(e.type))field(row,label('Backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
       if(value==='full')element.backsplash=value;else delete element.backsplash;
     }),[['uppers','Run setting'],['full','Full height']]);
     if(e.type==='sink')field(row,label('Sink style'),e.style??'undermount',value=>editElement(index,element=>{
@@ -162,15 +163,16 @@ export function drawRunShelf(host,record,options) {
       if(e.type!=='hook_rail')field(row,label('Depth (in)'),record.piece.elements[index].depth_in??'',value=>editElement(index,element=>{if(value===null)delete element.depth_in;else element.depth_in=value;}),null,[6,36],{allowEmpty:true,placeholder:String(elementDepthIn(p,e))});
       if(!['none','hooks'].includes(e.upper.type))field(row,label('Upper depth (in)'),record.piece.elements[index].upper?.depth_in??'',value=>editElement(index,element=>{element.upper={type:e.upper.type,...element.upper};if(value===null)delete element.upper.depth_in;else element.upper.depth_in=value;}),null,[6,24],{allowEmpty:true,placeholder:String(e.upper.type==='lockers'?15:12)});
     }
-    const modelSlot=(modelLabel,value,save)=>drawOpeningModelSlot(row,{...record,piece:{model:value}},{...options,report:fail,showParts:false,expectedKind:e.type,generatedLabel:'None (built-in)',modelLabel,
+    const modelSlot=(modelLabel,value,save,subject=null)=>drawOpeningModelSlot(row,{...record,piece:{model:value}},{...options,report:fail,showParts:false,expectedKind:e.type,generatedLabel:'None (built-in)',modelLabel,subject,
       acceptModel:entry=>!!entry.kind&&!['material','door','window','mix'].includes(entry.kind),
       rejectedModelReason:entry=>`Pick a 3D model in the Library (${entry.name||entry.id} ${entry.kind?`is ${/^[aeiou]/i.test(entry.kind)?'an':'a'} ${entry.kind}`:'is not a 3D model'})`,
       assign:async model=>{if(await editElement(index,element=>save(element,model))===false)throw Object.assign(new Error(error.textContent),{shown:true});}});
     if(spec.model)modelSlot('Model',e.model,(element,model)=>{if(model)element.model=model;else delete element.model;});
-    if(e.type==='sink')modelSlot('Faucet model',e.faucet_model,(element,model)=>{if(model)element.faucet_model=model;else delete element.faucet_model;});
-    if(['hood','chimney_hood','microwave'].includes(e.upper.type))modelSlot(`${labels[e.upper.type]==='Microwave, cabinet above'?'Microwave':labels[e.upper.type]} model`,e.upper.model,(element,model)=>{
+    if(e.type==='sink')modelSlot('Faucet model',e.faucet_model,(element,model)=>{if(model)element.faucet_model=model;else delete element.faucet_model;},'faucet');
+    const fixtureLabel={hood:'Hood',chimney_hood:'Chimney hood',microwave:'Microwave'}[e.upper.type];
+    if(fixtureLabel)modelSlot(`${fixtureLabel} model`,e.upper.model,(element,model)=>{
       element.upper={type:e.upper.type,...element.upper};if(model)element.upper.model=model;else delete element.upper.model;
-    });
+    },fixtureLabel.toLowerCase());
     const move=to=>editElement(index,(_element,elements)=>{const [value]=elements.splice(index,1);elements.splice(to,0,value);});
     button(row,'Move left',()=>move(index-1),index===0);button(row,'Move right',()=>move(index+1),index===p.elements.length-1);
     button(row,'Remove',()=>editElement(index,(_element,elements)=>elements.splice(index,1)),p.elements.length===1);

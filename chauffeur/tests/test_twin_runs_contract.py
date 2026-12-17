@@ -86,6 +86,9 @@ class Contract(unittest.TestCase):
         for field in ['model','faucet_model']:
             for value in [42,'x'*201]:check(dict(type='sink',**{field:value}),'Choose a Library model for the appliance.')
         check(dict(type='base',backsplash='bad'),'Choose uppers or full for backsplash height.')
+        for typ in ['oven_tower','pantry','fridge']:
+            for backsplash in ['uppers','full']:
+                check(dict(type=typ,backsplash=backsplash),'A tall element has no backsplash.')
         check(dict(type='sink',backsplash='full'),kind='island',expected='Backsplash height is for wall kitchens.')
         for typ in ['range','cooktop']:
             for upper in ['hood','chimney_hood','microwave']:

@@ -40,6 +40,16 @@ await test('swatch reveals only on click and refresh draws current asset',async(
  await click(row.element.querySelector('[data-slot-clear]'));assert.equal(calls.at(-1),null);
  current=null;row.refresh();assert.equal(swatch().disabled,true);assert.ok(swatch().classList.contains('editor-slot-empty'));
 });
+await test('model slots can name the assignment subject in every selection state',()=>{
+ const previous=selected;
+ const described=createSlotRow({label:'Faucet model',subject:'faucet model',describeUse:true,accepts:e=>e.kind==='model',
+  rejectedReason:()=> 'Pick a 3D model',current:()=>null,apply(){},library});
+ const use=described.element.querySelector('[data-slot-use]');
+ select(null);assert.equal(use.getAttribute('aria-label'),'Use selected for the faucet model');
+ select({kind:'model',name:'Fixture'});assert.equal(use.getAttribute('aria-label'),'Use Fixture for the faucet model');
+ select(stone);assert.equal(use.getAttribute('aria-label'),'Pick a 3D model for the faucet model');
+ described.dispose();select(previous);
+});
 await test('optional detail preserves provenance and refresh; absent or empty detail keeps the name',()=>{
  let detail='Porch roof metal, set here';
  const described=createSlotRow({label:'Roof',accepts:()=>true,current:()=>stone,detail:()=>detail,apply(){},library});

@@ -27,7 +27,23 @@ await test('Task 27 row controls save sink style backsplash and microwave height
    else if(type==='cooktop'){await save('upper','microwave');assert.equal(ops.at(-1).elements[0].upper.type,'microwave');}
    else{await save('Microwave height (in)','18');assert.equal(ops.at(-1).elements[0].upper.height_in,18);}
    const slots=host.querySelector('[data-run-element]').querySelectorAll('[data-slot-use]');assert.equal(slots.length,2);
+   const row=host.querySelector('[data-run-element]'),names=[...row.querySelectorAll('[aria-label]')].map(el=>el.getAttribute('aria-label'));
+   assert.equal(new Set(names).size,names.length,type+' row aria-labels are unique');
+   assert.ok(names.includes(`Show the ${type==='sink'?'faucet':type==='cooktop'?'hood':'microwave'} model in the Library`));
    fire(slots[1],'click');await flush();assert.equal(type==='sink'?ops.at(-1).elements[0].faucet_model:ops.at(-1).elements[0].upper.model,'import');
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
+await test('tall rows hide backsplash and changing to tall clears its override',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const type of ['oven_tower','pantry','fridge']){
+  const p=withRun([{type:'base',backsplash:'full'}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),owned=[],ops=[];document.body.append(host);
+  const draw=()=>drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>{ops.push(op);Object.assign(r,op);},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+  try{
+   draw();const select=host.querySelector('[aria-label="Element 1 type"]');select.value=type;fire(select,'change');await flush();
+   assert.equal(ops.at(-1).elements[0].type,type);assert.ok(!('backsplash' in ops.at(-1).elements[0]));
+   owned.forEach(s=>s.dispose?.());host.replaceChildren();draw();
+   assert.equal(host.querySelector('[aria-label="Element 1 Backsplash"]'),null);
   }finally{owned.forEach(s=>s.dispose?.());host.remove();}
  }
 });
@@ -43,7 +59,7 @@ await test('appliance and laundry model slots accept furniture imports and expla
    fire(use,'click');await flush();assert.equal(ops.at(-1).elements[0].model,'import-fridge');
    for(const entry of [{id:'import-oak',kind:'material',name:'Oak'},{id:'import-door',kind:'door',name:'Door'},{id:'import-window',kind:'window',name:'Window'},{id:'mix-demo',kind:'mix',name:'Plant mix'}]){
     selected=entry;refresh();assert.equal(use.disabled,true);assert.equal(use.textContent,'Use selected');
-    assert.ok(use.title.includes(`${entry.name} is a ${entry.kind}`));assert.equal(use.getAttribute('aria-label'),use.title);
+    assert.ok(use.title.includes(`${entry.name} is a ${entry.kind}`));assert.equal(use.getAttribute('aria-label'),`${use.title} for the ${type} model`);
     const count=ops.length;fire(use,'click');await flush();assert.equal(ops.length,count,'refusal cannot save');
    }
    selected={id:'builtin-lamp',name:'Floor lamp'};refresh();assert.equal(use.disabled,false,'manifest lamp is a 3D model');

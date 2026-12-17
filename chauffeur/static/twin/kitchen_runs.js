@@ -187,6 +187,7 @@ export function recordError(value){
     }
     if('backsplash' in e){
       if(kind!=='kitchen')return 'Backsplash height is for wall kitchens.';
+      if(TALL_KITCHEN_TYPES.includes(e.type))return 'A tall element has no backsplash.';
       if(!['uppers','full'].includes(e.backsplash))return 'Choose uppers or full for backsplash height.';
       if(e.backsplash==='uppers')delete e.backsplash;
     }

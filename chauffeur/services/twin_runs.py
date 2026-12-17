@@ -227,6 +227,7 @@ def record_error(value):
             if e['style']=='undermount': del e['style']
         if 'backsplash' in e:
             if kind!='kitchen': return 'Backsplash height is for wall kitchens.'
+            if e['type'] in _TALL_KITCHEN_TYPES: return 'A tall element has no backsplash.'
             if e['backsplash'] not in ('uppers','full'): return 'Choose uppers or full for backsplash height.'
             if e['backsplash']=='uppers': del e['backsplash']
         if 'faucet_model' in e:

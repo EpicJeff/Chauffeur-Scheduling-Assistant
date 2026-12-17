@@ -209,7 +209,7 @@ function drawGarageLink(host, record, { canEdit, queue, op, report, devices, get
 // Single and set Properties share the same Library acceptance/reveal path.
 // The set card supplies one assignment that batches all of its per-piece ops.
 export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
-  library = idleLibrary, ownSlot = () => {}, records = [record], assign, showParts = true, generatedLabel = 'Generated', modelLabel = 'Model', expectedKind = null, acceptModel = null, rejectedModelReason = null, getRecord = () => record, getKit = () => ({}) }) {
+  library = idleLibrary, ownSlot = () => {}, records = [record], assign, showParts = true, generatedLabel = 'Generated', modelLabel = 'Model', subject = null, expectedKind = null, acceptModel = null, rejectedModelReason = null, getRecord = () => record, getKit = () => ({}) }) {
   const expected = expectedKind || (record.piece.kind === 'window' ? 'window' : 'door');
   let entries = [], currentId = record.piece.model || null, disposed = false;
   let mixed = records.some(row => (row.piece.model || null) !== currentId);
@@ -227,7 +227,7 @@ export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
     currentId = id; mixed = false;
   };
   const mergedEntry=entry=>({...getKit().manifest?.[entry.id],...entry,...entries.find(row=>row.id===entry.id)});
-  const row = createSlotRow({ label: modelLabel, subject: `${expected} model`, library,
+  const row = createSlotRow({ label: modelLabel, subject: `${subject || expected} model`, describeUse: true, library,
     readOnly: () => !canEdit(), current,
     accepts: entry => acceptModel ? acceptModel(mergedEntry(entry)) : entry.kind === expected || entry.kind === 'furniture' && (entry.object_kind === expected || entry.category === expected),
     rejectedReason: rejectedModelReason ? entry=>rejectedModelReason(mergedEntry(entry)) : null,

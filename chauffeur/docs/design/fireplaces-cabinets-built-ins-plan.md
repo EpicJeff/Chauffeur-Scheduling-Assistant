@@ -463,6 +463,7 @@ Owner: a top-level Island | Table selector on islands. Table gives just size and
 - Seating `back` with `faces: "both"` is now allowed: the counter overhangs the back row by `overhang_in`. Remove the refusal "Seating on the back needs a one-sided island." Card hint (not red) when seating back, both faces, overhang < 12 in: "Under 12 in of knee room."
 - `ends.left|right` gain values: `panel` (box depth, as today), `full_panel` (doors slot, floor to counter underside, covering the whole counter depth including front and seating overhangs), `waterfall` (unchanged, already full depth), `legs` (CHANGED: legs stand at the counter's corners on that end, so a seating overhang on the back gets its leg at the overhang corner; apron between; the end still overhangs 5 in), `cabinet` (shallow end cabinet opening to the side: doors, spans the full counter depth under the counter, depth `ends.depth_in`), `shelves` (same box, open shelves, 2 shelves), `none`.
 - `ends.depth_in` 9-18 (12), shared by `cabinet` and `shelves`; dropped in canonical at 12 or when neither end uses it. The island's length grows by it on that end; counter covers it plus 1.5 in.
+- Refusal carried from task 27: a sink with `style: "apron"` in `back.elements`: "An apron sink goes on the front of an island." (both mirrors, identical; back rows are base-type only, so refuse it in that validation path).
 - Refusals: `cabinet`/`shelves` on the end that is the seating side ("Seating on the left needs legs, a panel or nothing on that end.").
 
 ## Geometry, fit, card, tests
