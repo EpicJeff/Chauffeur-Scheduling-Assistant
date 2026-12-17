@@ -155,6 +155,8 @@ GIZMO_STILLS = (
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
 TWIN_READY_TIMEOUT = 25000
+# The editor's baked-lighting check can run for minutes on a cold demo house.
+LIGHTING_TIMEOUT = 180000
 BAKE_TIMEOUT = 90000
 MODEL_READY_TIMEOUT = 60000
 SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor', 'gutters',
@@ -2107,6 +2109,21 @@ def _assert_household(name, data):
         raise RuntimeError(f'{name}: {error}') from None
 
 
+def _save_island_card(page, save):
+    """The island card from Faces to Fit needs a taller frame than 900 px."""
+    page.set_viewport_size(dict(width=1600, height=1200))
+    try:
+        page.evaluate("""() => {
+          for (const id of ['piece-card', 'properties-content', 'dock-properties', 'editor-sidebar']) {
+            const node = document.getElementById(id);
+            if (node) node.scrollTop = 0;
+          }
+        }""")
+        save(page, 'twin-island-card', True)
+    finally:
+        page.set_viewport_size(dict(width=1600, height=900))
+
+
 def _save_still(page, name, out, data, twin=False, before_shot=None):
     with _shot_stage(name, 'scene' if twin else SURFACE_LABELS[name]):
         _settle(page, twin, dynamic_weather=(name == 'twin-eave-streams'))
@@ -3469,11 +3486,12 @@ def _capture_pages(served, data, token, out, shots):
                     if shot.startswith('twin-awning-'):
                         label = 'Support kind' if shot == 'twin-awning-editor' else 'Ceiling underneath'
                         editor.wait_for_selector(f'[aria-label="{label}"]', state='visible', timeout=READY_TIMEOUT)
-                    if shot == 'twin-island-card':
-                        editor.evaluate('''() => document.querySelector('#piece-card [aria-label="Ends"]').scrollIntoView({block:'start', behavior:'instant'})''')
                     if shot in ('twin-island', 'twin-island-card'):
-                        editor.wait_for_function('''() => { const o = document.querySelector('#twin-bake-controls output'); return !!o && !o.textContent.includes('Checking baked lighting'); }''', timeout=180000)
-                    save(editor, shot, True)
+                        editor.wait_for_function('''() => { const o = document.querySelector('#twin-bake-controls output'); return !!o && !o.textContent.includes('Checking baked lighting'); }''', timeout=LIGHTING_TIMEOUT)
+                    if shot == 'twin-island-card':
+                        _save_island_card(editor, save)
+                    else:
+                        save(editor, shot, True)
                     if shot == 'twin-kitchen':
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                         editor.get_by_label('Element 1 type', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
@@ -3481,8 +3499,7 @@ def _capture_pages(served, data, token, out, shots):
                     if shot == 'twin-island':
                         editor.evaluate("() => window.__editor.clickPiece('run:2','synth-house')")
                         editor.get_by_label('Faces', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
-                        editor.evaluate('''() => document.querySelector('#piece-card [aria-label="Ends"]').scrollIntoView({block:'start', behavior:'instant'})''')
-                        save(editor, 'twin-island-card', True)
+                        _save_island_card(editor, save)
                     if shot == 'twin-built-ins':
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                         editor.get_by_label('Fill space', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)

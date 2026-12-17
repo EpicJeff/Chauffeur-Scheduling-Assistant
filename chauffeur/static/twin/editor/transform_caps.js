@@ -176,7 +176,9 @@ export function transformOperation(plan, ref, delta) {
       if(delta.move){
         if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Move the island on its room floor.');
         if(delta.move.slice(0,2).some(v=>Math.abs(v)>=1e-8))patch.at=r.piece.at.map((v,i)=>v+delta.move[i]);
-        const room=patch.at&&r.building.rooms.find(room=>room.level===r.level&&!['ghost','proposal'].includes(room.state)&&contains(room.polygon,patch.at));
+        const holds=room=>room.level===r.level&&!['ghost','proposal'].includes(room.state)&&contains(room.polygon,patch.at);
+        const host=r.building.rooms.find(room=>room.id===r.piece.host.floor);
+        const room=patch.at&&(host&&holds(host)?host:r.building.rooms.find(holds));
         if(room&&room.id!==r.piece.host.floor)patch.host={floor:room.id};
       }
       if(delta.rotate){

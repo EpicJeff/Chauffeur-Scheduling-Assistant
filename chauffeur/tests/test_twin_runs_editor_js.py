@@ -693,6 +693,13 @@ await test('Island arrow nudge rehosts only to a live room on the same level',as
   assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').parent.id,'right');
   fire(document.body,'keydown',{key:'ArrowLeft',shiftKey:true});await flush();
   assert.deepEqual(h.ops.at(-1).host,{floor:'left'});
+  // Past every room: the host stays and the island shows red.
+  const {runFit}=await import(file('static/twin/kitchen_runs.js'));
+  const maxX=Math.max(...h.getPlan().buildings[0].rooms.flatMap(r=>r.polygon.map(v=>v[0])));
+  for(let i=0;i<Math.ceil(maxX-9.5)+2;i++){fire(document.body,'keydown',{key:'ArrowRight',shiftKey:true});await flush();}
+  const last=h.ops.at(-1),island=h.getPlan().buildings[0].runs[0];
+  assert.ok(last.at[0]>maxX,'nudged past the plan');assert.equal('host' in last,false);
+  assert.ok(runFit(h.getPlan().buildings[0],island).some(i=>i.kind==='room'),JSON.stringify(runFit(h.getPlan().buildings[0],island)));
  }finally{h.dispose();}
 });
 finish();
