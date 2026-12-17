@@ -115,7 +115,7 @@ def wall_face_line(building, host):
     visited = {host['wall']}
     entries = [dict(wall=host['wall'],offset_ft=0,reversed=False,side=host['side'])]
     ends, end_points = [], []
-    lengths = {r['wall'].get('id'): r['length'] for r in resolved}
+    lengths = {r['wall']['id']: r['length'] for r in resolved if isinstance(r['wall'].get('id'), str)}
     for direction in (-1,1):
         current = record
         point = anchor['a'] if direction < 0 else anchor['b']

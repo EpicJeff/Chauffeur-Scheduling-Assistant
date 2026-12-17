@@ -468,7 +468,9 @@ def kitchen_demo_model():
     ]:
         model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house',
                                                 wall=wall, side='left', at=at, elements=elements))[0]
-    return model
+    # Split the range wall behind the run: it must still read as one run
+    # across the joined walls.
+    return twin_model_ops.apply(model, dict(op='split_wall', building='synth-house', wall='w1', at=6))[0]
 
 
 def seed_kitchen():

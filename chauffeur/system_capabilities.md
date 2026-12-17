@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1162 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1163 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1163 (2026-12-17, node + server tests on invented fixtures and a Chrome look on the invented demo house, NOT device-verified): runs across joined walls, piece 3 of fireplaces, cabinets and built-ins.**
+
+Design `docs/design/fireplaces-cabinets-built-ins.md` (piece 3); plan `docs/design/fireplaces-cabinets-built-ins-plan.md` Tasks 13-14.
+
+- **Face line** (`wallFaceLine` in `static/twin/wall_face.js`, `wall_face_line` in `services/twin_wall_face.py`). A straight room face made of several walls end to end (split where partitions meet it from the far side, or split by hand) is one line for kitchen runs. A wall joins the line when it shares an end point, is collinear (|sin| < 1e-3), its face plane matches at both ends within 1/48 ft, it is on the same level, not ghost/proposal and not a separator, and no other wall at that point (including one passing through it unsplit) reaches onto the face's side. Returns `{walls:[{wall, offset_ft, reversed, side}], start, end, a_point, b_point}` in anchor coordinates; joining-wall clearance applies at the true ends only. Walls without a string id never join, and a host without a string wall finds nothing.
+- **Record unchanged.** `host.wall` is the anchor and `at` stays in anchor feet; `at` may now be below 0 or past the anchor's length. Fit (wall end, door, sill, fireplace, run, corner), window upper cuts, free spans and default position, corner pairing at the line's true ends, geometry, the slide handle, gizmo and arrow keys all read the line. Openings, room fireplaces and runs on any wall of the line count, mapped into line coordinates with the matching side. Splitting the wall behind a run keeps it one run.
+- **Far-side walls.** Wall face ends (`wallFaceFrame` / `wall_face_frame`) ignore walls wholly on the far side, so runs and breast room fireplaces use the full face; a flush fireplace's chase cuts the wall and still keeps far-side clearance. Room fireplaces stay on a single wall.
+- **Cost.** Each call resolves walls and joints once (nothing cached between calls; editor ops mutate walls in place); corners are computed once per level and passed into fit. Invented 200-wall house, 10 runs (3 across splits), Node best of rounds: `wallFaceLine` 0.2 ms, `runCorners` 3.6 ms, drag frame math 12 ms, full High drag with geometry about 76 ms (50 meshes / 17,880 triangles). No new draws, programs or texture units; geometry output for single-wall runs is unchanged.
+- **Demo.** `kitchen_demo_model` splits the range wall behind its run; the `twin-kitchen` shot reads as one run.
+- **Tests:** `test_twin_runs_contract.py`, `test_twin_runs_ops.py`, `test_twin_run_geometry_js.py`, `test_twin_runs_editor_js.py`, `test_twin_runs_perf_js.py` (line < 5 ms, corners < 25 ms, frame math < 50 ms), `test_twin_room_fireplaces_contract.py`, `test_twin_room_fireplaces_ops.py`, `test_twin_room_fireplace_geometry_js.py`. Nothing a person could do before was removed.
 
 **v2.499.1162 (2026-12-17, node + server tests on invented fixtures and Chrome looks on the invented demo house, NOT device-verified): beds fill themselves, piece 1 of planting mixes.**
 

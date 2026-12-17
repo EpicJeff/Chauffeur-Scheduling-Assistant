@@ -155,7 +155,19 @@ assert.equal(wallFaceLine(b,{wall:'south',side:'left'}).end,5.75);
 const {wallFaceLine,wallFaceFrame}=await import(file('static/twin/wall_face.js'));
 assert.equal(wallFaceLine(config.building,{wall:null,side:'left'}),null);
 assert.equal(wallFaceFrame(config.building,{wall:null,side:'left'},0),null);
+assert.equal(wallFaceLine(config.building,{side:'left'}),null);
+assert.equal(wallFaceFrame(config.building,{side:'left'},0),null);
 """,dict(building=b)),0)
+        self.assertIsNone(wall_face_line(b,dict(side='left')))
+        c=joined_building();del next(w for w in c['walls'] if w['id']=='after')['id']
+        line=wall_face_line(c,record()['host'])
+        self.assertEqual([w['wall'] for w in line['walls']],['before','south'])
+        self.assertEqual(line['end'],6)
+        self.assertEqual(node(r"""
+const {wallFaceLine}=await import(file('static/twin/wall_face.js'));
+const line=wallFaceLine(config.building,{wall:'south',side:'left'});
+assert.deepEqual(line.walls.map(w=>w.wall),['before','south']);assert.equal(line.end,6);
+""",dict(building=c)),0)
         b['walls']=[dict(id='south',level='ground',thickness=0,**{'from':[0,0],'to':[-6,0]})]
         line=wall_face_line(b,record()['host'])
         import math
