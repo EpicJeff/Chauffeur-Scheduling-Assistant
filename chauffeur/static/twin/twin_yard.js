@@ -1330,7 +1330,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             continue;
           }
           const bedGroup = await buildBedPlantScene(record, {plan, tier, viewing, mats, makeTree: presetTree, standardTree, cardFor, useVariant, deferPrebake: true, canPrebake,
-            cardsReady: holder => { holder.userData.bedPlantWorldBox = null; const owner = yardOwner(holder, root); writeWeatherOpen(holder, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(holder); owner.userData.plantCosts?.refresh(); owner.userData.notify?.(); }});
+            cardsReady: holder => { delete holder.userData.bedPlantWorldBox; const owner = yardOwner(holder, root); writeWeatherOpen(holder, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(holder); owner.userData.plantCosts?.refresh(); owner.userData.notify?.(); }});
           if (bedGroup) {
             bedGroup.userData.bedAppearance = appearance;
             Object.defineProperty(bedGroup.userData, 'bedPlantRecord', {value: record, configurable: true});
@@ -1361,7 +1361,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             else draw(source.clone(true), true);
           }
           for (const bed of beds) {
-            bed.userData.bedPlantWorldBox = null;
+            delete bed.userData.bedPlantWorldBox;
             if (viewing) mergeStatic(bed);
             const owner = yardOwner(bed, root);
             writeWeatherOpen(bed, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(bed);

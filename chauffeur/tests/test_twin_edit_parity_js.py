@@ -20,8 +20,13 @@ const {yardKey}=await import(file('static/twin/twin_yard.js'));
 // Furnishings must have real, asymmetric geometry: missing assets cannot prove a transform.
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
 kit.manifest['test-chair']={model:'model.gltf',files:{'model.gltf':true}};
+const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
+const bedMix={id:'mix-parity',name:'Parity Mix',archived:false,revision:1,fill:1,inset_ft:.5,rows:[{id:'r-parity',plant:{preset:'Bush 1'},height_ft:[2,2],width_ft:[2,2],depth_ft:[2,2],keep_proportions:true,weight:1,clump:[1,1],clump_spread:0,place:'anywhere',edge_band_ft:2,spacing:1,random_facing:false}]};
+setPlantMixes([bedMix]);
 window.location={href:'http://test/house/twin'};globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
- ?new Response(JSON.stringify({revision:0,species:{}})):({ok:false,status:404});
+ ?new Response(JSON.stringify({revision:0,species:{}}))
+ :String(url).endsWith('api/house/twin/plant-mixes')
+ ?new Response(JSON.stringify({revision:1,mixes:{[bedMix.id]:bedMix}})):({ok:false,status:404});
 GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(1,2,3),new T.MeshStandardMaterial({name:'chair'})))});
 const structureCases=new Set(['move_building','rotate_building','move_roof','move_roof_with_dormer','update_stair','set_building_base','set_room_floor_offset','place_device','set_foundation']);
 const structureCase=structureCases.has(input.case?.replace(/_kept$/,''));
@@ -186,6 +191,9 @@ function corpusFixture(){
   hardscape:[{id:'path',kind:'path',points:[[16,0],[16,15]],width:2}],pool:{polygon:square(20,20,10),depth:5,
    features:[{id:'ledge',kind:'ledge',polygon:square(20,20,2),depth_in:10}]},
   furniture:[{id:'chair',asset:'test-chair',at:[30,0]}],look:{lawn:{tint:'#224422',amount:.2}}};
+ if(input.case?.includes('bed_plant')){
+  p.site.beds=[{id:'bed',polygon:square(35,35,8),elevation:2,plants:{mix:'mix-parity',seed:1,pins:[{row:'r-parity',at:[39,39],size:[2,2,2],rotation:0,seed:1,from:[37,37,1]}]}}];
+ }
  if(input.case?.includes('grade_mark'))p.site.grade_marks=[{id:'berm',kind:'line',points:[[40,35],[50,35]],heights:[1,2],blends:[6,8]}];
  if(input.case?.includes('_pad_blend')||input.case?.includes('_pad_zero_rise')||input.case?.includes('_pad_corner')||input.case?.includes('_pad_wall_top'))
   Object.assign(p.site.terraces[0],{rise_ft:[0,1,2,1],blends:[2,4,6,8],edges:Array.from({length:4},()=>({edge:'slope'}))});
@@ -334,6 +342,10 @@ const cases={
  update_porch_post:{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4],size:.75},
  update_site_shape:{op:'update_site_shape',list:'hardscape',id:'path',points:[[16,0],[18,15]]},
  update_site_shape_bed:{op:'update_site_shape',list:'beds',id:'bed',polygon:square(30,30,4)},
+ set_bed_plants:{op:'set_bed_plants',list:'beds',id:'bed',plants:{seed:3,holes:[[36,36,1]]}},
+ shuffle_bed_plants:{op:'shuffle_bed_plants',list:'beds',id:'bed',seed:9},
+ make_bed_plants_editable:{op:'make_bed_plants_editable',list:'beds',id:'bed',entries:[{id:'p-conv-all',asset:'Bush 1',at:[39,39],height:2,seed:1000}]},
+ make_bed_plant_editable:{op:'make_bed_plant_editable',list:'beds',id:'bed',entry:{id:'p-conv-one',asset:'Bush 1',at:[39,39],height:2,seed:1000},pin_index:0},
  move_site_item:{op:'move_site_item',list:'furniture',id:'chair',by:[1,0]},
  batch:{op:'batch',ops:[{op:'move_hosted',building:'a',id:'door',at:5},{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4]}]},
 };
@@ -490,6 +502,7 @@ for(const name of structureCases){expected[name]=true;expected[name+'_kept']=tru
 for(const name of ['move_building','rotate_building','move_roof','move_roof_with_dormer','update_stair','set_building_base','set_foundation'])expected[name+'_kept']=false;
 Object.assign(expected,{set_porch_wrap_pitch:true,set_porch_wrap:true,set_porch_wrap_overhang_zero:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
 Object.assign(expected,{add_grade_mark:true,update_grade_mark:true,delete_grade_mark:true});
+Object.assign(expected,{set_bed_plants:true,shuffle_bed_plants:true,make_bed_plants_editable:true,make_bed_plant_editable:true});
 Object.assign(expected,{move_wall_roof_extension:true,move_wall_roof_extension_kept:true,move_wall_roof_dormer:true,move_wall_roof_dormer_kept:true});
 for(const kind of ['extension','dormer'])for(const kept of [false,true])expected[`move_wall_roof_${kind}_no_roof_item${kept?'_kept':''}`]=true;
 const variants=Object.entries(cases).flatMap(([name,operation])=>(structureCases.has(name)||keptOps.has(operation.op)||name.startsWith('set_roof_')?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
@@ -751,6 +764,8 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    const siteParts={update_pad:['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture'],
     update_pad_under_building:['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture'],
     update_site_shape:['hardscape'],update_site_shape_bed:['hardscape'],move_site_item:['furniture'],set_object_site:['furniture'],
+    set_bed_plants:['plants','furniture'],shuffle_bed_plants:['plants','furniture'],
+    make_bed_plants_editable:['plants','furniture'],make_bed_plant_editable:['plants','furniture'],
     update_pool_feature:['pool'],set_object_site_planting:['plants']};
    const expectedParts=siteParts[id.replace(/_kept$/,'')];
    if(expectedParts)assert.deepEqual(dirty,[...expectedParts].sort(),'site edit rebuilds only its named yard readers');

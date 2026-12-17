@@ -44,18 +44,20 @@ for(const [tool,delta,hostedAt] of [['move',{by:[1,2]},[8,2]],['rotate',{angle:9
  assert.deepEqual(plan,before,'group transform is pure');
 }
 console.log('PASS mixed free/hosted group move, rotate, scale and preview');
-const bedPlan={buildings:[],site:{beds:[{id:'bed-gt',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:'mix-gt',seed:1,holes:[[2,2,1]],pins:[{row:'r-1',at:[3,3],size:[2,2,2],rotation:15,seed:7}]}}],planting:[{id:'p-gt',at:[20,5]}]}};
+const bedPlan={buildings:[],site:{beds:[{id:'bed-gt',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:'mix-gt',seed:1,holes:[[2,2,1]],pins:[{row:'r-1',at:[3,3],size:[2,2,2],rotation:15,seed:7,from:[1.5,2.5,1.25]}]}}],planting:[{id:'p-gt',at:[20,5]}]}};
 const bedRefs=[{kind:'beds',pieceId:'bed-gt'},{kind:'planting',pieceId:'p-gt'}];
 const moveG=groupTransform(bedPlan,bedRefs,'move');
 const moveOps=transformOperations(moveG,{by:[4,-2]});
 const movedBed=applyLocal(bedPlan,{op:'batch',ops:moveOps}).plan.site.beds[0];
 near(movedBed.plants.holes[0][0],6);near(movedBed.plants.holes[0][1],0);near(movedBed.plants.holes[0][2],1);
 near(movedBed.plants.pins[0].at[0],7);near(movedBed.plants.pins[0].at[1],1);near(movedBed.plants.pins[0].rotation,15);
+near(movedBed.plants.pins[0].from[0],5.5);near(movedBed.plants.pins[0].from[1],0.5);near(movedBed.plants.pins[0].from[2],1.25);
 const rotG=groupTransform(bedPlan,[{kind:'beds',pieceId:'bed-gt'}],'rotate');
 const rotOps=transformOperations(rotG,{angle:90});
 const rotBed=applyLocal(bedPlan,{op:'batch',ops:rotOps}).plan.site.beds[0];
 near(rotBed.plants.holes[0][0],8);near(rotBed.plants.holes[0][1],2);
 near(rotBed.plants.pins[0].at[0],7);near(rotBed.plants.pins[0].at[1],3);near(rotBed.plants.pins[0].rotation,105);
+near(rotBed.plants.pins[0].from[0],7.5);near(rotBed.plants.pins[0].from[1],1.5);near(rotBed.plants.pins[0].from[2],1.25);
 console.log('PASS bed holes and pins follow group move and rotate');
 """
 

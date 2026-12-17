@@ -2620,8 +2620,10 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                     pins = list(next_plants.get('pins', []))
                     if type(pin_index) is not int or not 0 <= pin_index < len(pins):
                         raise Refused('That moved plant is missing.')
-                    pins.pop(pin_index)
+                    removed = pins.pop(pin_index)
                     next_plants['pins'] = pins
+                    if removed.get('from') is not None:
+                        next_plants['holes'] = [*next_plants.get('holes', []), deepcopy(removed['from'])]
                 else:
                     next_plants['holes'] = [*next_plants.get('holes', []), deepcopy(op['hole'])]
                 candidate = {'plants': next_plants}
@@ -2649,8 +2651,10 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                 if pin_index is not None:
                     if type(pin_index) is not int or not 0 <= pin_index < len(pins):
                         raise Refused('That moved plant is missing.')
-                    pins.pop(pin_index)
+                    removed = pins.pop(pin_index)
                     next_plants['pins'] = pins
+                    if removed.get('from') is not None:
+                        next_plants['holes'] = [*next_plants.get('holes', []), deepcopy(removed['from'])]
                 else:
                     if 'at' not in op or op.get('at') is None:
                         raise Refused('Choose a point inside this bed.')
@@ -2664,8 +2668,10 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                     ]
                     if matched:
                         matched.sort()
-                        pins.pop(matched[0][1])
+                        removed = pins.pop(matched[0][1])
                         next_plants['pins'] = pins
+                        if removed.get('from') is not None:
+                            next_plants['holes'] = [*next_plants.get('holes', []), deepcopy(removed['from'])]
                     else:
                         radius = op.get('radius', 1.5)
                         if not twin_terrain.number(radius) or not 0.1 <= radius <= 20:
@@ -2739,6 +2745,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                         size = [mid(row.get('width_ft')), mid(row.get('depth_ft')), mid(row.get('height_ft'))]
                     rotation = _number(op['rotation']) if op.get('rotation') is not None else 0
                     seed = op.get('seed', next_plants.get('seed', 1))
+                    new_pin = {'row': row['id'], 'at': to, 'size': size, 'rotation': rotation, 'seed': seed}
                     if op.get('from') is not None:
                         frm = _point(op['from'])
                         if not twin_terrain.inside(piece['polygon'], frm):
@@ -2748,8 +2755,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                         radius = op.get('radius', default_r)
                         if not twin_terrain.number(radius) or not 0.1 <= radius <= 20:
                             raise Refused('Choose a removal radius from 0.1 to 20 feet.')
-                        next_plants['holes'] = [*next_plants.get('holes', []), [frm[0], frm[1], radius]]
-                    pins.append({'row': row['id'], 'at': to, 'size': size, 'rotation': rotation, 'seed': seed})
+                        new_pin['from'] = [frm[0], frm[1], radius]
+                    pins.append(new_pin)
                     next_plants['pins'] = pins
                 candidate = {'plants': next_plants}
                 notes = []
@@ -2828,7 +2835,15 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                     if isinstance(piece['plants'].get('holes'), list):
                         piece['plants']['holes'] = [[h[0] + by[0], h[1] + by[1], h[2]] for h in piece['plants']['holes']]
                     if isinstance(piece['plants'].get('pins'), list):
-                        piece['plants']['pins'] = [{**pin, 'at': [pin['at'][0] + by[0], pin['at'][1] + by[1]]} for pin in piece['plants']['pins']]
+                        piece['plants']['pins'] = [
+                            {
+                                **pin,
+                                'at': [pin['at'][0] + by[0], pin['at'][1] + by[1]],
+                                **({'from': [pin['from'][0] + by[0], pin['from'][1] + by[1], pin['from'][2]]}
+                                   if isinstance(pin.get('from'), list) and len(pin['from']) == 3 else {}),
+                            }
+                            for pin in piece['plants']['pins']
+                        ]
             elif 'at' in piece:
                 piece['at'] = _point(op.get('at'))
             else:

@@ -38,6 +38,7 @@ export function transformShape(piece, { rotation, scale = [1, 1], centre = shape
       ...pin,
       at: placed(pin.at),
       rotation: clean((((pin.rotation || 0) + deltaDeg) % 360 + 360) % 360),
+      ...(Array.isArray(pin.from) && pin.from.length === 3 ? { from: [...placed([pin.from[0], pin.from[1]]), pin.from[2]] } : {}),
     })) } : {}),
   } : null;
   return { ...(key ? { [key]: points } : { at: points[0] }),

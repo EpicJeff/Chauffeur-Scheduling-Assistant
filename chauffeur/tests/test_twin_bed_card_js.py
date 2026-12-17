@@ -201,7 +201,16 @@ await test('restore_removed_plants_count_and_reshape_and_dropped_row_notes',asyn
  const hNone=card({mix:mix.id,seed:1});await hNone.settle();
  assert.equal(hNone.host.querySelector('[data-bed-plant-restore]'),null,'no restore button without holes');
  const hOne=card({mix:mix.id,seed:1,holes:[[1,1,1]]});await hOne.settle();
- assert.equal(hOne.host.querySelector('[data-bed-plant-restore]').textContent,'Restore 1 removed plant');
+ assert.equal(hOne.host.querySelector('[data-bed-plant-restore]').textContent,'Restore 1 removed');
+ const hCoveredOnly=card({mix:mix.id,seed:1,holes:[[4,4,1]]},true,[[0,0],[10,0],[10,10],[0,10]],[{id:'hand-1',preset:'Bush 1',at:[4,4],height:4,scale:1}]);await hCoveredOnly.settle();
+ assert.equal(hCoveredOnly.host.querySelector('[data-bed-plant-restore]').textContent,'Clear removed spots','holes all covered by hand plant show Clear removed spots');
+ const hMixed=card({mix:mix.id,seed:1,holes:[[4,4,1],[8,8,1]]},true,[[0,0],[10,0],[10,10],[0,10]],[{id:'hand-1',preset:'Bush 1',at:[4,4],height:4,scale:1}]);await hMixed.settle();
+ assert.equal(hMixed.host.querySelector('[data-bed-plant-restore]').textContent,'Restore 1 removed','covered hole is excluded from Restore count');
+ const hFixtureCovered=card({mix:mix.id,seed:1,holes:[[5,5,1]]});
+ hFixtureCovered.plan.light_fixtures={'light.path':[{id:'lf-1',ref:'ground',at:[5,5,0]}]};
+ const hostFix=new Element();
+ drawBedPlants(hostFix,{getPlan:()=>hFixtureCovered.plan,getRecord:()=>({kind:'beds',piece:hFixtureCovered.bed}),getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report(){},onSaved(){},analyse});
+ assert.equal(hostFix.querySelector('[data-bed-plant-restore]').textContent,'Clear removed spots','ground fixture circle excludes hole from Restore count');
  const h=card({mix:mix.id,seed:1,holes:[[1,1,1],[3,3,1],[5,5,1]],pins:[{row:'r-gone',at:[4,4],size:[2,2,2],rotation:0,seed:1}]});
  rememberBedPlantNote('bed','Dropped 2 removed or moved plants that were outside the new outline.');
  const host2=new Element(),ops2=[],errors2=[];let pending2=Promise.resolve();
@@ -210,7 +219,7 @@ await test('restore_removed_plants_count_and_reshape_and_dropped_row_notes',asyn
  assert.equal(host2.querySelector('[data-bed-plant-removed]'),null,'count is folded into the Restore button label');
  const shuffleBtn=host2.querySelectorAll('button').find(n=>n.textContent==='Shuffle');
  const restoreBtn=host2.querySelector('[data-bed-plant-restore]');
- assert.equal(restoreBtn.textContent,'Restore 3 removed plants');
+ assert.equal(restoreBtn.textContent,'Restore 3 removed');
  assert.equal(shuffleBtn.parentElement,restoreBtn.parentElement,'Shuffle and Restore share one card row');
  assert.match(shuffleBtn.parentElement.className,/editor-card-row/);
  assert.equal(host2.querySelector('[data-bed-plant-cost]').tagName,'P');
@@ -274,16 +283,20 @@ await test('bed_plant_card_buttons_keys_gizmo_caps_and_local_ops',async()=>{
   assert.equal(handled,true);assert.equal(prevented,true);
  };
  fireKey('ArrowRight');await keyPending;await bedTick();
- assert.equal(curPlan.site.beds[0].plants.holes.length,1,'first nudge adds hole at old spot');
+ assert.equal(curPlan.site.beds[0].plants.holes?.length||0,0,'first nudge writes no hole');
  assert.equal(curPlan.site.beds[0].plants.pins.length,1,'first nudge creates pin');
  assert.deepEqual(curPlan.site.beds[0].plants.pins[0].at,[target.at[0]+1,target.at[1]]);
+ assert.deepEqual(curPlan.site.beds[0].plants.pins[0].from.slice(0,2),target.at,'pin owns its original spot');
  assert.equal(curRef.key,'pin:0','selection transitions to pin:0');
  fireKey('ArrowUp');await keyPending;await bedTick();
  assert.equal(curPlan.site.beds[0].plants.pins.length,1);
- assert.equal(curPlan.site.beds[0].plants.holes.length,1);
+ assert.equal(curPlan.site.beds[0].plants.holes?.length||0,0,'re-move writes no hole');
  assert.deepEqual(curPlan.site.beds[0].plants.pins[0].at,[target.at[0]+1,target.at[1]+1]);
+ assert.deepEqual(curPlan.site.beds[0].plants.pins[0].from.slice(0,2),target.at,'re-move preserves from');
  fireKey('Delete');await keyPending;await bedTick();
  assert.equal(curPlan.site.beds[0].plants.pins.length,0);
+ assert.equal(curPlan.site.beds[0].plants.holes.length,1,'deleting moved pin turns its from into a hole');
+ assert.deepEqual(curPlan.site.beds[0].plants.holes[0].slice(0,2),target.at);
  assert.deepEqual(keySelected.at(-1),{kind:'beds',pieceId:'bed'});
  const caps=transformCaps(plan,ref);
  assert.deepEqual(caps.move,{x:true,y:true,z:false});
@@ -291,15 +304,58 @@ await test('bed_plant_card_buttons_keys_gizmo_caps_and_local_ops',async()=>{
  const insideOp=transformOperation(plan,ref,{move:[0.5,0.5,0]});
  assert.equal(insideOp.op,'set_bed_plants');
  assert.throws(()=>transformOperation(plan,ref,{move:[100,0,0]}),/inside its bed/);
- const carryPlan={buildings:[],site:{beds:[{id:'bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1,holes:[[2,2,1],[8,8,1]],pins:[{row:row.id,at:[3,3],size:[2,2,2],rotation:0,seed:1},{row:row.id,at:[9,9],size:[2,2,2],rotation:0,seed:2}]}}]}};
+ const carryPlan={buildings:[],site:{beds:[{id:'bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1,holes:[[2,2,1],[8,8,1]],pins:[{row:row.id,at:[3,3],size:[2,2,2],rotation:0,seed:1,from:[7,7,1.25]},{row:row.id,at:[9,9],size:[2,2,2],rotation:0,seed:2,from:[1,1,1.25]}]}}]}};
  const reshaped=applyLocal(carryPlan,{op:'update_site_shape',list:'beds',id:'bed',polygon:[[0,0],[5,0],[5,5],[0,5]]});
  assert.equal(reshaped.plan.site.beds[0].plants.holes.length,1);
  assert.equal(reshaped.plan.site.beds[0].plants.pins.length,1);
+ assert.deepEqual(reshaped.plan.site.beds[0].plants.pins[0].from,[7,7,1.25],'kept pin retains its from even when from is outside shrunk outline');
  assert.equal(reshaped.bed_note,'Dropped 2 removed or moved plants that were outside the new outline.');
  const movedLocal=applyLocal(carryPlan,{op:'move_site_item',list:'beds',id:'bed',by:[5,-2]});
  assert.deepEqual(movedLocal.plan.site.beds[0].plants.holes,[[7,0,1],[13,6,1]]);
  assert.deepEqual(movedLocal.plan.site.beds[0].plants.pins.map(p=>p.at),[[8,1],[14,7]]);
+ assert.deepEqual(movedLocal.plan.site.beds[0].plants.pins.map(p=>p.from),[[12,5,1.25],[6,-1,1.25]],'local move_site_item translates pin.from');
  assert.equal(errors.length,0);assert.equal(keyErrors.length,0);
+});
+await test('move_far_then_restore_has_no_duplicate_and_remove_of_moved_pin_is_restorable',async()=>{
+ const bed={id:'bed',name:'Wide bed',polygon:[[0,0],[20,0],[20,12],[0,12]],plants:{mix:mix.id,seed:7}};
+ let plan={buildings:[],site:{beds:[bed],planting:[]}};
+ const before=bedPlantRecords(plan,{[mix.id]:mix})[0].plants;
+ const target=before.find(p=>p.at[0]<=7&&p.at[1]>=2&&p.at[1]<=10);
+ assert.ok(target,'found target plant on left side');
+ const ref={kind:'bed_plant',bedId:bed.id,key:target.key,pieceId:bedPlantRefId(bed.id,target.key)};
+ const moveOp=transformOperation(plan,ref,{move:[8,0,0]});
+ plan=applyLocal(plan,moveOp).plan;
+ assert.equal(plan.site.beds[0].plants.holes?.length||0,0,'lone far move creates no holes');
+ const cardAfterMove=new Element();
+ drawBedPlants(cardAfterMove,{getPlan:()=>plan,getRecord:()=>({kind:'beds',piece:plan.site.beds[0]}),getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>{throw e;},onSaved(){},analyse});
+ assert.equal(cardAfterMove.querySelector('[data-bed-plant-restore]'),null,'Restore count is 0 after a lone Move');
+ // Even if Restore ({holes: []}) runs, the moved pin still owns its original spot and is never duplicated.
+ plan=applyLocal(plan,{op:'set_bed_plants',list:'beds',id:bed.id,plants:{holes:[]}}).plan;
+ const afterRestore=bedPlantRecords(plan,{[mix.id]:mix})[0].plants;
+ assert.equal(afterRestore.find(p=>p.key===target.key),undefined,'original plant stays suppressed after Restore');
+ assert.equal(afterRestore.filter(p=>p.seed===target.seed&&JSON.stringify(p.size)===JSON.stringify(target.size)).length,1,'no duplicate after Restore');
+ // Removing the moved pin turns its from into a hole, and Restore brings the original back.
+ const pinRef={kind:'bed_plant',bedId:bed.id,key:'pin:0',pieceId:bedPlantRefId(bed.id,'pin:0')};
+ const pinCard=new Element();let pPending=Promise.resolve();
+ drawBedPlantCard(pinCard,{getPlan:()=>plan,getRef:()=>pinRef,getKit:()=>({}),canEdit:()=>true,queue:fn=>pPending=pPending.then(fn),op:async o=>{plan=applyLocal(plan,o).plan;},report:e=>{throw e;},analyseOne:(p,b,k,m)=>editableBedPlant(p,b,k,m,{},metrics)});
+ await click(pinCard.querySelectorAll('button').find(n=>n.textContent==='Remove'));await pPending;await bedTick();
+ assert.equal(plan.site.beds[0].plants.pins.length,0);
+ assert.equal(plan.site.beds[0].plants.holes.length,1);
+ assert.equal(bedPlantRecords(plan,{[mix.id]:mix})[0].plants.find(p=>p.key===target.key),undefined,'original stays gone after removing moved pin');
+ const cardAfterRemove=new Element();
+ drawBedPlants(cardAfterRemove,{getPlan:()=>plan,getRecord:()=>({kind:'beds',piece:plan.site.beds[0]}),getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:async o=>{plan=applyLocal(plan,o).plan;},report:e=>{throw e;},onSaved(){},analyse});
+ assert.equal(cardAfterRemove.querySelector('[data-bed-plant-restore]').textContent,'Restore 1 removed');
+ await click(cardAfterRemove.querySelector('[data-bed-plant-restore]'));await bedTick();
+ assert.ok(bedPlantRecords(plan,{[mix.id]:mix})[0].plants.find(p=>p.key===target.key),'Restore brings the original plant back after moved pin removal');
+ // Make editable on a moved pin also turns its from into a hole.
+ plan=applyLocal(plan,moveOp).plan;
+ const pinCard2=new Element();let pPending2=Promise.resolve();
+ drawBedPlantCard(pinCard2,{getPlan:()=>plan,getRef:()=>pinRef,getKit:()=>({}),canEdit:()=>true,queue:fn=>pPending2=pPending2.then(fn),op:async o=>{plan=applyLocal(plan,o).plan;},report:e=>{throw e;},analyseOne:(p,b,k,m)=>editableBedPlant(p,b,k,m,{},metrics)});
+ await click(pinCard2.querySelectorAll('button').find(n=>n.textContent==='Make editable'));await pPending2;await bedTick();
+ assert.equal(plan.site.beds[0].plants.pins.length,0);
+ assert.equal(plan.site.beds[0].plants.holes.length,1,'Make editable on moved pin turns its from into a hole');
+ assert.equal(plan.site.planting.length,1);
+ assert.equal(bedPlantRecords(plan,{[mix.id]:mix})[0].plants.find(p=>p.key===target.key),undefined,'original stays suppressed after Make editable on moved pin');
 });
 await test('bed_card_remove_nudge_and_make_editable_keep_untouched_keys_stable_on_demo_mix',async()=>{
  const demoMix={
@@ -364,16 +420,21 @@ await test('update_site_shape_local_refuses_mix_seed_fill_changes_and_allows_hol
  assert.equal(applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:mix.id,seed:7,fill:0.5}}),null,'fill change refused');
  assert.equal(applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:mix.id,seed:7}}),null,'dropping fill refused');
  assert.equal(applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:null}),null,'clearing plants refused');
- const ok=applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:mix.id,seed:7,fill:0.6,holes:[[3,3,1]],pins:[{row:row.id,at:[4,4],size:[2,2,2],rotation:0,seed:1}]}});
+ const ok=applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:mix.id,seed:7,fill:0.6,holes:[[3,3,1]],pins:[{row:row.id,at:[4,4],size:[2,2,2],rotation:0,seed:1,from:[2,2,1.25]}]}});
  assert.ok(ok,'holes/pins only change succeeds');
  assert.deepEqual(ok.plan.site.beds[0].plants.holes,[[3,3,1]]);
+ assert.deepEqual(ok.plan.site.beds[0].plants.pins[0].from,[2,2,1.25],'update_site_shape keeps valid pin.from');
+ assert.equal(applyLocal(p,{op:'set_bed_plants',list:'beds',id:'bed',plants:{pins:[{row:row.id,at:[4,4],size:[2,2,2],rotation:0,seed:1,from:[2,2,0.01]}]}}),null,'set_bed_plants refuses invalid pin.from radius');
+ const keptFrom=applyLocal(p,{op:'set_bed_plants',list:'beds',id:'bed',plants:{pins:[{row:row.id,at:[4,4],size:[2,2,2],rotation:0,seed:1,from:[2,2,1.25],extra:'strip'}]}});
+ assert.deepEqual(keptFrom.plan.site.beds[0].plants.pins[0],{row:row.id,at:[4,4],size:[2,2,2],rotation:0,seed:1,from:[2,2,1.25]},'set_bed_plants keeps from and strips unknown fields');
 });
 await test('resize_scales_hole_and_pin_positions_not_hole_radii_by_decision',()=>{
- const bed={id:'bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1,holes:[[7,6,1.25]],pins:[{row:row.id,at:[3,8],size:[2,2,2],rotation:15,seed:4}]}};
+ const bed={id:'bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1,holes:[[7,6,1.25]],pins:[{row:row.id,at:[3,8],size:[2,2,2],rotation:15,seed:4,from:[6,4,1.1]}]}};
  assert.deepEqual(shapeCentre(bed),[5,5]);
  const out=transformShape(bed,{scale:[2,1.5]});
  assert.deepEqual(out.plants.holes,[[9,6.5,1.25]],'hole centre scales around centroid, radius stays 1.25 ft');
  assert.deepEqual(out.plants.pins[0].at,[1,9.5],'pin position scales around centroid');
+ assert.deepEqual(out.plants.pins[0].from,[7,3.5,1.1],'pin.from position scales around centroid, radius stays 1.1 ft');
 });
 await test('selecting_preset_or_species_planting_makes_no_models_fetch',async()=>{
  const oldFetch=globalThis.fetch,urls=[];

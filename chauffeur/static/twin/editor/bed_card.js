@@ -95,12 +95,14 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
     if (canEdit() && now?.plants?.mix) await op({op:'shuffle_bed_plants', list:'beds', id:now.id, seed:((now.plants.seed ?? 1) + 1 + Math.floor(Math.random() * 2147483647)) % 2147483648});
   }).catch(report).finally(onSaved));
   actions.append(shuffle);
+  const record = bedPlantRecords(getPlan(), mixes).find(r => r.bed.id === bed.id);
   const holeCount = bed.plants?.holes?.length || 0;
   if (bed.plants?.mix && holeCount > 0) {
+    const restorable = record ? record.restorableHoles : holeCount;
     const restore = document.createElement('button');
     restore.type = 'button';
     restore.dataset.bedPlantRestore = '';
-    restore.textContent = `Restore ${holeCount} removed plant${holeCount === 1 ? '' : 's'}`;
+    restore.textContent = restorable > 0 ? `Restore ${restorable} removed` : 'Clear removed spots';
     restore.disabled = !canEdit();
     restore.addEventListener('click', () => save({holes: []}));
     actions.append(restore);
@@ -109,7 +111,6 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
   const cost = document.createElement('p'); cost.dataset.bedPlantCost = ''; cost.setAttribute('aria-live', 'polite'); section.append(cost);
   const warning = document.createElement('p'); warning.className = 'editor-warning'; warning.hidden = true;
   warning.textContent = 'This bed passes 150,000 triangles on High. It may take longer to draw.'; section.append(warning);
-  const record = bedPlantRecords(getPlan(), mixes).find(r => r.bed.id === bed.id);
   const count = record?.plants.length || 0;
   cost.textContent = `${count.toLocaleString()} plants · ${current ? 'Measuring High triangles…' : '0 triangles on High'}`;
   const reshapeNote = note || bedPlantNote(bed.id);

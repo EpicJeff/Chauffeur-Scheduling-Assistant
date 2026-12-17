@@ -480,14 +480,24 @@ def update(name, piece, change, lot, *, require_inside=False, bed_notes=None):
                     h[2],
                 ] for h in plants['holes']]
             if isinstance(plants.get('pins'), list):
-                plants['pins'] = [{
-                    **pin,
-                    'at': [
-                        round(origin[0]+(pin['at'][0]-origin[0])*math.cos(a)-(pin['at'][1]-origin[1])*math.sin(a), 9),
-                        round(origin[1]+(pin['at'][0]-origin[0])*math.sin(a)+(pin['at'][1]-origin[1])*math.cos(a), 9),
-                    ],
-                    'rotation': round((pin['rotation'] + delta_deg) % 360, 9),
-                } for pin in plants['pins']]
+                def _rot_pin(pin):
+                    out = {
+                        **pin,
+                        'at': [
+                            round(origin[0]+(pin['at'][0]-origin[0])*math.cos(a)-(pin['at'][1]-origin[1])*math.sin(a), 9),
+                            round(origin[1]+(pin['at'][0]-origin[0])*math.sin(a)+(pin['at'][1]-origin[1])*math.cos(a), 9),
+                        ],
+                        'rotation': round((pin['rotation'] + delta_deg) % 360, 9),
+                    }
+                    if isinstance(pin.get('from'), list) and len(pin['from']) == 3:
+                        f = pin['from']
+                        out['from'] = [
+                            round(origin[0]+(f[0]-origin[0])*math.cos(a)-(f[1]-origin[1])*math.sin(a), 9),
+                            round(origin[1]+(f[0]-origin[0])*math.sin(a)+(f[1]-origin[1])*math.cos(a), 9),
+                            f[2],
+                        ]
+                    return out
+                plants['pins'] = [_rot_pin(pin) for pin in plants['pins']]
             change['plants'] = plants
     if name == 'beds' and 'plants' in change:
         cur_plants = piece.get('plants') if isinstance(piece.get('plants'), dict) else None

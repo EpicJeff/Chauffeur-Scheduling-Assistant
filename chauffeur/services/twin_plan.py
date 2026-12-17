@@ -791,7 +791,8 @@ def _bed_plants(bed, notes):
         return (isinstance(value, dict) and isinstance(value.get('row'), str) and bool(value['row'])
                 and point(value.get('at')) and isinstance(value.get('size'), list) and len(value['size']) == 3
                 and all(finite(v) and 0.2 <= v <= 60 for v in value['size'])
-                and finite(value.get('rotation')) and seed(value.get('seed')))
+                and finite(value.get('rotation')) and seed(value.get('seed'))
+                and ('from' not in value or hole(value['from'])))
 
     for key, valid in (('holes', hole), ('pins', pin)):
         if key not in plants:
@@ -805,7 +806,13 @@ def _bed_plants(bed, notes):
         if len(kept) != len(entries):
             notes.append(f'Dropped invalid bed plants {key}.')
         if key == 'pins':
-            kept = [{field: entry[field] for field in ('row', 'at', 'size', 'rotation', 'seed')} for entry in kept]
+            kept = [
+                {
+                    **{field: entry[field] for field in ('row', 'at', 'size', 'rotation', 'seed')},
+                    **({'from': list(entry['from'])} if 'from' in entry else {}),
+                }
+                for entry in kept
+            ]
         clean[key] = kept
     bed['plants'] = clean
 

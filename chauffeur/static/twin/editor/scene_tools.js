@@ -427,6 +427,13 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       roomSelection.clear();
       return;
     }
+    if (item.kind === 'bed_plant') {
+      const found = findBedPlant(getPlan(), item, plantMixMap());
+      if (!found) return;
+      roomSelection.clear();
+      roomSelection.select({ kind: 'bed_plant', id: found.piece.id, bedId: found.bedId, key: found.key });
+      return;
+    }
     const record = findPiece(getPlan(), item.id ?? item.pieceId, item.building ?? item.buildingId);
     if (!record) return;
     if (!record.building) {

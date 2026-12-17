@@ -1613,6 +1613,19 @@ function applyOne(plan, operation, mutable = false) {
       || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || (!piece.host && piece.level) || building?.levels[0]?.id || null,
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };
   }
+  const validBedSeed = v => Number.isInteger(v) && v >= 0 && v <= 2147483647;
+  const validBedHole = v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite) && v[2] >= 0.1 && v[2] <= 20;
+  const validBedPin = v => !!v && typeof v === 'object' && !Array.isArray(v)
+    && typeof v.row === 'string' && v.row.length > 0
+    && Array.isArray(v.at) && v.at.length === 2 && v.at.every(Number.isFinite)
+    && Array.isArray(v.size) && v.size.length === 3 && v.size.every(n => Number.isFinite(n) && n >= 0.2 && n <= 60)
+    && Number.isFinite(v.rotation) && validBedSeed(v.seed)
+    && (!Object.hasOwn(v, 'from') || validBedHole(v.from));
+  const cleanBedPin = p => ({
+    row: p.row, at: [p.at[0], p.at[1]], size: [p.size[0], p.size[1], p.size[2]],
+    rotation: p.rotation, seed: p.seed,
+    ...(Object.hasOwn(p, 'from') ? {from: [p.from[0], p.from[1], p.from[2]]} : {}),
+  });
   if (['set_bed_plants', 'shuffle_bed_plants', 'make_bed_plants_editable', 'make_bed_plant_editable'].includes(operation.op)) {
     if (operation.list && operation.list !== 'beds') return null;
     if (operation.op === 'shuffle_bed_plants' && operation.seed === undefined) return null; // Server chooses and persists the random seed.
@@ -1622,11 +1635,18 @@ function applyOne(plan, operation, mutable = false) {
       if (operation.plants?.mix === null) delete bed.plants;
       else {
         const change = operation.op === 'shuffle_bed_plants' ? {seed:operation.seed} : operation.plants;
-        if (!change || !(change.mix || bed.plants?.mix)) return null;
+        if (!change || typeof change !== 'object' || Array.isArray(change)) return null;
+        if (Object.keys(change).some(k => !['mix', 'seed', 'holes', 'pins', 'fill'].includes(k))) return null;
+        if (!(change.mix || bed.plants?.mix)) return null;
+        if (Object.hasOwn(change, 'seed') && !validBedSeed(change.seed)) return null;
         if (Object.hasOwn(change,'fill') && change.fill !== null && (!Number.isFinite(change.fill) || change.fill < .1 || change.fill > 1)) return null;
+        if (Object.hasOwn(change, 'holes') && (!Array.isArray(change.holes) || !change.holes.every(validBedHole))) return null;
+        if (Object.hasOwn(change, 'pins') && (!Array.isArray(change.pins) || !change.pins.every(validBedPin))) return null;
         const changedMix = Object.hasOwn(change,'mix') && change.mix !== bed.plants?.mix;
-        bed.plants = {...bed.plants, seed:bed.plants?.seed ?? 1, ...structuredClone(change)};
-        if (change.fill === null || changedMix && !Object.hasOwn(change,'fill')) delete bed.plants.fill;
+        const next = {...bed.plants, seed:bed.plants?.seed ?? 1, ...structuredClone(change)};
+        if (Object.hasOwn(change, 'pins')) next.pins = change.pins.map(cleanBedPin);
+        if (change.fill === null || changedMix && !Object.hasOwn(change,'fill')) delete next.fill;
+        bed.plants = next;
       }
     } else if (operation.op === 'make_bed_plant_editable') {
       if (!bed.plants?.mix || !operation.entry?.id) return null;
@@ -1635,11 +1655,17 @@ function applyOne(plan, operation, mutable = false) {
       if (hasPin) {
         const pins = Array.isArray(bed.plants.pins) ? [...bed.plants.pins] : [];
         if (!Number.isInteger(operation.pin_index) || operation.pin_index < 0 || operation.pin_index >= pins.length) return null;
-        pins.splice(operation.pin_index, 1);
-        bed.plants = {...bed.plants, pins};
+        const [removed] = pins.splice(operation.pin_index, 1);
+        bed.plants = {
+          ...bed.plants,
+          pins,
+          ...(Array.isArray(removed?.from) && removed.from.length === 3
+            ? {holes: [...(bed.plants.holes || []), [...removed.from]]}
+            : {}),
+        };
       } else {
         const h = operation.hole;
-        if (!Array.isArray(h) || h.length !== 3 || !h.every(Number.isFinite) || h[2] < 0.1 || h[2] > 20) return null;
+        if (!validBedHole(h)) return null;
         bed.plants = {...bed.plants, holes: [...(bed.plants.holes || []), [...h]]};
       }
       const entry = operation.entry;
@@ -1672,9 +1698,14 @@ function applyOne(plan, operation, mutable = false) {
         if ((next.mix ?? null) !== (cur.mix ?? null)
           || (next.seed ?? 1) !== (cur.seed ?? 1)
           || (next.fill ?? null) !== (cur.fill ?? null)) return null;
+        if (Object.hasOwn(next, 'holes') && (!Array.isArray(next.holes) || !next.holes.every(validBedHole))) return null;
+        if (Object.hasOwn(next, 'pins') && (!Array.isArray(next.pins) || !next.pins.every(validBedPin))) return null;
       }
     }
     for (const [key, value] of Object.entries(operation)) if (!['op', 'list', 'index', 'id'].includes(key)) piece[key] = structuredClone(value);
+    if (operation.list === 'beds' && piece.plants && Array.isArray(piece.plants.pins)) {
+      piece.plants.pins = piece.plants.pins.map(cleanBedPin);
+    }
     if (piece.widths === null) delete piece.widths;
     let bed_note;
     if (operation.list === 'beds' && 'polygon' in operation && piece.plants && Array.isArray(piece.polygon)) {
@@ -1733,7 +1764,11 @@ function applyOne(plan, operation, mutable = false) {
       feature.polygon = feature.polygon.map(by);
     if (name === 'beds' && piece.plants) {
       if (Array.isArray(piece.plants.holes)) piece.plants.holes = piece.plants.holes.map(([x, y, r]) => [x + operation.by[0], y + operation.by[1], r]);
-      if (Array.isArray(piece.plants.pins)) piece.plants.pins = piece.plants.pins.map(pin => ({ ...pin, at: by(pin.at) }));
+      if (Array.isArray(piece.plants.pins)) piece.plants.pins = piece.plants.pins.map(pin => ({
+        ...pin,
+        at: by(pin.at),
+        ...(Array.isArray(pin.from) && pin.from.length === 3 ? { from: [pin.from[0] + operation.by[0], pin.from[1] + operation.by[1], pin.from[2]] } : {}),
+      }));
     }
   } else piece.at = [operation.at[0], operation.at[1]];
   return { plan: preview, building: null, level: null, touched: { site: [name] } };

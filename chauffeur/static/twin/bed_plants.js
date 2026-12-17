@@ -61,13 +61,16 @@ export function bedPlantRecords(plan, mixMap) {
     const mix = mixMap[bed.plants.mix], result = scatterBed(bed, mix, obstacles);
     const rows = new Map(mix.rows.map(r => [r.id, r]));
     const droppedPins = (bed.plants?.pins || []).filter(pin => !rows.has(pin.row)).length;
+    const restorableHoles = (bed.plants?.holes || []).filter(
+      h => !obstacles.circles.some(c => Math.hypot(h[0] - c.at[0], h[1] - c.at[1]) < c.r)
+    ).length;
     const plants = result.plants.flatMap(p => {
       const ref = rows.get(p.row)?.plant;
       if (!ref) return [];
       const look = bedPlantLook(ref, species);
       return look ? [{...p, look}] : [];
     });
-    return {bed, mix, plants, truncated: result.truncated, droppedPins};
+    return {bed, mix, plants, truncated: result.truncated, droppedPins, restorableHoles};
   });
   memoKey = key; memoRecords = records; return records;
 }
@@ -148,8 +151,14 @@ export function removeBedPlantOp(bed, plant, row = null) {
   if (!bed?.plants?.mix || !plant) throw new Error('Choose a mix for this bed first.');
   if (plant.pinned && plant.key.startsWith('pin:')) {
     const idx = Number(plant.key.slice(4));
-    const pins = (bed.plants.pins || []).filter((_, i) => i !== idx);
-    return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants: {pins}};
+    const currentPins = bed.plants.pins || [];
+    const removed = currentPins[idx];
+    const pins = currentPins.filter((_, i) => i !== idx);
+    const plants = {pins};
+    if (Array.isArray(removed?.from) && removed.from.length === 3) {
+      plants.holes = [...(bed.plants.holes || []), [...removed.from]];
+    }
+    return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants};
   }
   const hole = [plant.at[0], plant.at[1], bedPlantFootprintRadius(plant, row)];
   return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants: {holes: [...(bed.plants.holes || []), hole]}};
@@ -166,9 +175,8 @@ export function moveBedPlantOp(bed, plant, to, row = null) {
     const pins = (bed.plants.pins || []).map((pin, i) => i === idx ? {...pin, at: target} : pin);
     return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants: {pins}, nextKey: plant.key};
   }
-  const hole = [plant.at[0], plant.at[1], bedPlantFootprintRadius(plant, row)];
-  const pin = {row: plant.row, at: target, size: [...plant.size], rotation: plant.rotation, seed: plant.seed};
+  const from = [plant.at[0], plant.at[1], bedPlantFootprintRadius(plant, row)];
+  const pin = {row: plant.row, at: target, size: [...plant.size], rotation: plant.rotation, seed: plant.seed, from};
   const pins = [...(bed.plants.pins || []), pin];
-  const holes = [...(bed.plants.holes || []), hole];
-  return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants: {holes, pins}, nextKey: `pin:${pins.length - 1}`};
+  return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants: {pins}, nextKey: `pin:${pins.length - 1}`};
 }

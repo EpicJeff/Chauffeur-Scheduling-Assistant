@@ -133,6 +133,7 @@ await test('lazy_cards_swap_at_world_distance_and_survive_bed_adoption',async()=
  const camera=new THREE.PerspectiveCamera(),at=lod.getWorldPosition(new THREE.Vector3());camera.position.copy(at).add(new THREE.Vector3(0,0,121*FT));camera.updateMatrixWorld();
  lod.update(camera);assert.equal(lod.levels[0].object.visible,true,'near geometry remains until cards finish');
  await Promise.all(beds(next).map(b=>b.userData.ensureBedPlantCards()));lod.update(camera);
+ assert.equal(Object.keys(lod.userData).includes('bedPlantWorldBox'),false,'cardsReady reset never leaves an enumerable bedPlantWorldBox');
  assert.equal(lod.levels[1].object.visible,true);assert.equal(lod.levels[0].object.visible,false);
  camera.position.copy(at);camera.updateMatrixWorld();lod.update(camera);assert.equal(lod.levels[0].object.visible,true);
  assert.ok([...next.userData.materials.keys()].some(k=>k.startsWith('plant_card:')),'adopted yard owns late card materials');
@@ -429,6 +430,7 @@ await test('late_bed_models_batch_once_notify_and_skip_disposed_targets',async()
   const makeSource=()=>new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial());
   let freed=0,materialFreed=0;const source=makeSource();source.geometry.addEventListener('dispose',()=>freed++);source.material.addEventListener('dispose',()=>materialFreed++);
   pending[0](source);assert.equal(meshes(beds(root)[0]).length,1,'one merged bed for all placements');
+  assert.equal(Object.keys(beds(root)[0].userData).includes('bedPlantWorldBox'),false,'late model reset never leaves an enumerable bedPlantWorldBox');
   root.userData.plantCosts.update(camera);const costs=root.userData.plantCosts.stats();
   assert.equal(costs.drawnNow,costs.bed);assert.ok(costs.bed>0);assert.ok(costs.triangles>0);assert.equal(costs.draws,1);
   assert.equal(notified,1,'one completion notification per bed, not per plant');assert.equal(freed,1,'late source geometry released');

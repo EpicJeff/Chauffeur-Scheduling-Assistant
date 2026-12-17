@@ -219,6 +219,24 @@ await test('shuffle and mix edits keep holes empty and pins in place',()=>{
  const gone=scatterBed(b,mRowGone);
  assert.equal(gone.plants.some(p=>p.pinned),false,'pin for deleted row is dropped');
 });
+await test('pin from drops original and clearing holes never duplicates a far-moved pin',()=>{
+ const b=bed(rect(24,16));
+ const m=mix([row('r-1234abcd',{width_ft:[2,2.5],depth_ft:[2,2.5],height_ft:[2,2.5],spacing:1.1})]);
+ const base=scatterBed(b,m).plants;
+ const target=base.find(p=>p.at[0]>=3&&p.at[0]<=10&&p.at[1]>=3&&p.at[1]<=10);
+ assert.ok(target,'found target generated plant');
+ const farDest=[target.at[0]+8,target.at[1]+4];
+ const from=[target.at[0],target.at[1],radius(target,m)];
+ const pin={row:target.row,at:farDest,size:[...target.size],rotation:target.rotation,seed:target.seed,from};
+ const moved=scatterBed({...b,plants:{...b.plants,holes:[],pins:[pin]}},m).plants;
+ assert.equal(moved.find(p=>p.key===target.key),undefined,'pin.from drops the original generated plant');
+ const pinOut=moved.find(p=>p.pinned);
+ assert.ok(pinOut,'pin is present');
+ assert.equal(Object.hasOwn(pinOut,'from'),false,'output pin object omits from');
+ const matching=moved.filter(p=>p.row===target.row&&p.seed===target.seed&&JSON.stringify(p.size)===JSON.stringify(target.size));
+ assert.equal(matching.length,1,'far-moved pin yields exactly one plant with that row, size and seed after holes:[]');
+ assert.deepEqual(matching[0].at,farDest);
+});
 console.log(`${checks-results.length}/${checks} passed`);process.exit(results.length?1:0);
 """
 

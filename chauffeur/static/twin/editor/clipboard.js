@@ -100,7 +100,11 @@ function translated(p, by) {
   for (const k of ['polygon', 'points', 'polyline', 'path']) if (next[k]) next[k] = next[k].map(p => p.map((v, i) => v + (by[i] || 0)));
   if (next.plants) {
     if (Array.isArray(next.plants.holes)) next.plants.holes = next.plants.holes.map(([x, y, r]) => [x + (by[0] || 0), y + (by[1] || 0), r]);
-    if (Array.isArray(next.plants.pins)) next.plants.pins = next.plants.pins.map(pin => ({ ...pin, at: [pin.at[0] + (by[0] || 0), pin.at[1] + (by[1] || 0)] }));
+    if (Array.isArray(next.plants.pins)) next.plants.pins = next.plants.pins.map(pin => ({
+      ...pin,
+      at: [pin.at[0] + (by[0] || 0), pin.at[1] + (by[1] || 0)],
+      ...(Array.isArray(pin.from) && pin.from.length === 3 ? { from: [pin.from[0] + (by[0] || 0), pin.from[1] + (by[1] || 0), pin.from[2]] } : {}),
+    }));
   }
   return next;
 }
