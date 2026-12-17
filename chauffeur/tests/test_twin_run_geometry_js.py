@@ -1350,7 +1350,7 @@ await regression('ceiling-height built-ins stay below the drawn flat bevel and v
   const top=volumeBounds(source(o))[1][1];
   // Clip the actual emitted ceiling triangles to the run footprint, sampling their
   // vertices and edge intersections so a triangle spanning the whole run counts.
-  const depth=runDepth(b.runs[0]);
+  const depth=runDepth(b.runs[0])/12;
   const corners=[[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]].map(([at,d])=>
    f.face.map((v,j)=>v+f.along[j]*(at-f.start_ft)+f.inward[j]*d));
   const lo=[0,1].map(k=>Math.min(...corners.map(p=>p[k]))),hi=[0,1].map(k=>Math.max(...corners.map(p=>p[k])));
