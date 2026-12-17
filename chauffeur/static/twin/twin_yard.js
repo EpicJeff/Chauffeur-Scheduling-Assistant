@@ -156,12 +156,6 @@ async function imagesReady(tree) {
   })));
 }
 
-// EZ-Tree owns module-level bark/leaf textures. Dispose generated geometry and
-// converted materials here, leaving those shared textures for later presets.
-function releasePlant(tree, keepMaterials = new Set()) {
-  tree.traverse(o => { o.geometry?.dispose(); for (const m of o.material ? [].concat(o.material) : []) if (!keepMaterials.has(m)) m.dispose(); });
-}
-
 function saveBakeState(renderer) {
   const clearColor = new THREE.Color();
   renderer.getClearColor(clearColor);
@@ -169,11 +163,17 @@ function saveBakeState(renderer) {
     target: renderer.getRenderTarget(),
     face: renderer.getActiveCubeFace?.() || 0,
     mip: renderer.getActiveMipmapLevel?.() || 0,
+    viewport: renderer.getViewport ? renderer.getViewport(new THREE.Vector4()) : null,
+    currentViewport: renderer.getCurrentViewport ? renderer.getCurrentViewport(new THREE.Vector4()) : null,
+    scissor: renderer.getScissor ? renderer.getScissor(new THREE.Vector4()) : null,
+    scissorTest: renderer.getScissorTest ? renderer.getScissorTest() : undefined,
     clearColor,
     clearAlpha: renderer.getClearAlpha(),
     toneMapping: renderer.toneMapping,
     shadowEnabled: renderer.shadowMap.enabled,
     localClipping: renderer.localClippingEnabled,
+    clippingPlanes: renderer.clippingPlanes,
+    xrEnabled: renderer.xr?.enabled,
     autoClear: renderer.autoClear,
   };
 }
@@ -183,27 +183,114 @@ function applyBakeState(renderer, target) {
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.shadowMap.enabled = false;
   renderer.localClippingEnabled = false;
+  if (renderer.clippingPlanes !== undefined) renderer.clippingPlanes = [];
+  if (renderer.xr) renderer.xr.enabled = false;
   renderer.autoClear = true;
 }
 function restoreBakeState(renderer, saved) {
   renderer.setRenderTarget(saved.target, saved.face, saved.mip);
+  if (!saved.target) {
+    if (saved.viewport) renderer.setViewport?.(saved.viewport);
+    if (saved.scissor) renderer.setScissor?.(saved.scissor);
+    if (saved.scissorTest !== undefined) renderer.setScissorTest?.(saved.scissorTest);
+  } else {
+    if (saved.currentViewport) {
+      if (!saved.target.viewport || !saved.currentViewport.equals(saved.target.viewport)) {
+        renderer.setViewport?.(saved.currentViewport);
+      }
+    } else if (saved.viewport) {
+      renderer.setViewport?.(saved.viewport);
+    }
+    if (saved.scissor && (saved.scissorTest || !saved.target.scissorTest)) {
+      renderer.setScissor?.(saved.scissor);
+    }
+    if (saved.scissorTest !== undefined && (saved.scissorTest || !saved.target.scissorTest)) {
+      renderer.setScissorTest?.(saved.scissorTest);
+    }
+  }
   renderer.setClearColor(saved.clearColor, saved.clearAlpha);
   renderer.toneMapping = saved.toneMapping;
   renderer.shadowMap.enabled = saved.shadowEnabled;
   renderer.localClippingEnabled = saved.localClipping;
+  if (saved.clippingPlanes !== undefined) renderer.clippingPlanes = saved.clippingPlanes;
+  if (renderer.xr && saved.xrEnabled !== undefined) renderer.xr.enabled = saved.xrEnabled;
   renderer.autoClear = saved.autoClear;
 }
 
-const warmedCardShaders = new WeakMap();
-function cardShaderSignatures(root) {
-  const sigs = new Set();
-  root.traverse(o => {
-    if (!o.isMesh) return;
-    for (const m of [].concat(o.material || [])) {
-      sigs.add(JSON.stringify([!!m.map, !!m.normalMap, !!m.alphaMap, m.alphaTest > 0, !!m.flatShading, m.side]));
+const cardBakePools = new WeakMap();
+const hookedCardRenderers = new WeakSet();
+function cardBakePool(renderer) {
+  let pool = cardBakePools.get(renderer);
+  if (!pool) {
+    pool = { materials: new Map(), warmed: new WeakSet(), users: new Set(), chain: Promise.resolve(), disposed: false };
+    cardBakePools.set(renderer, pool);
+    if (typeof renderer.dispose === 'function' && !hookedCardRenderers.has(renderer)) {
+      hookedCardRenderers.add(renderer);
+      const origDispose = renderer.dispose;
+      renderer.dispose = function(...args) {
+        releaseCardBakeMaterials(renderer);
+        return origDispose.apply(this, args);
+      };
     }
-  });
-  return sigs;
+  }
+  return pool;
+}
+export function releaseCardBakeMaterials(renderer) {
+  const pool = renderer && cardBakePools.get(renderer);
+  if (!pool) return;
+  cardBakePools.delete(renderer);
+  pool.disposed = true;
+  for (const list of pool.materials.values()) {
+    for (const m of list) {
+      m.map = m.normalMap = m.alphaMap = null;
+      m.dispose();
+    }
+  }
+  pool.materials.clear();
+  pool.users.clear();
+}
+function cardMaterialSignature(m) {
+  return JSON.stringify([
+    !!m.map, m.map ? (m.map.channel ?? 0) : null,
+    !!m.normalMap, m.normalMap ? (m.normalMap.channel ?? 0) : null,
+    !!m.alphaMap, m.alphaMap ? (m.alphaMap.channel ?? 0) : null,
+    m.alphaTest > 0, !!m.flatShading, m.side, !!m.vertexColors,
+  ]);
+}
+function checkoutCardMaterial(pool, src, usedPerSig) {
+  const sig = cardMaterialSignature(src);
+  const index = usedPerSig.get(sig) || 0;
+  usedPerSig.set(sig, index + 1);
+  let list = pool.materials.get(sig);
+  if (!list) { list = []; pool.materials.set(sig, list); }
+  let retained = list[index];
+  if (!retained) {
+    retained = new THREE.MeshStandardMaterial({
+      name: 'plant card bake: ' + sig,
+      color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
+      map: src.map || null,
+      normalMap: src.normalMap || null,
+      alphaMap: src.alphaMap || null,
+      alphaTest: src.alphaTest || 0,
+      side: src.side,
+      roughness: src.roughness ?? 0.9,
+      flatShading: !!src.flatShading,
+      vertexColors: !!src.vertexColors,
+    });
+    if (src.normalScale) retained.normalScale.copy(src.normalScale);
+    list[index] = retained;
+  } else {
+    if (src.color) retained.color.copy(src.color);
+    else retained.color.setHex(0xffffff);
+    retained.map = src.map || null;
+    retained.normalMap = src.normalMap || null;
+    retained.alphaMap = src.alphaMap || null;
+    retained.alphaTest = src.alphaTest || 0;
+    retained.roughness = src.roughness ?? 0.9;
+    if (src.normalScale) retained.normalScale.copy(src.normalScale);
+    else retained.normalScale.set(1, 1);
+  }
+  return retained;
 }
 
 async function bakePreset(preset, seed, renderer, options, season, { useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null } = {}) {
@@ -211,15 +298,19 @@ async function bakePreset(preset, seed, renderer, options, season, { useRenderTa
   let cpuStart = performance.now();
   if (sourceVariant?.meshes?.length) {
     tree = new THREE.Group();
-    const plainMats = new Map();
+    const plainMats = useRenderTarget ? null : new Map();
     for (const part of sourceVariant.meshes) {
       const m = part.material;
-      if (!plainMats.has(m)) plainMats.set(m, new THREE.MeshStandardMaterial({
-        name: m.name, color: m.color, map: m.map, normalMap: m.normalMap,
-        alphaMap: m.alphaMap, alphaTest: m.alphaTest, side: m.side,
-        roughness: m.roughness ?? 0.9, flatShading: !!m.flatShading,
-      }));
-      const mesh = new THREE.Mesh(part.geometry, plainMats.get(m));
+      let mat = m;
+      if (!useRenderTarget) {
+        if (!plainMats.has(m)) plainMats.set(m, new THREE.MeshStandardMaterial({
+          name: m.name, color: m.color, map: m.map, normalMap: m.normalMap,
+          alphaMap: m.alphaMap, alphaTest: m.alphaTest, side: m.side,
+          roughness: m.roughness ?? 0.9, flatShading: !!m.flatShading,
+        }));
+        mat = plainMats.get(m);
+      }
+      const mesh = new THREE.Mesh(part.geometry, mat);
       mesh.matrixAutoUpdate = false; mesh.matrix.copy(part.matrix);
       tree.add(mesh);
     }
@@ -227,7 +318,7 @@ async function bakePreset(preset, seed, renderer, options, season, { useRenderTa
     await imagesReady(tree);
     cpuStart = performance.now();
     bounds = sourceVariant.bounds; size = sourceVariant.size; leaves = sourceVariant.leaves;
-    cleanup = () => plainMats.forEach(m => m.dispose());
+    cleanup = () => plainMats?.forEach(m => m.dispose());
   } else {
     tree = presetTree(preset, seed, options, season);
     standardTree(tree, null, tree.userData.seasonKind, options ? preset : null);
@@ -236,7 +327,12 @@ async function bakePreset(preset, seed, renderer, options, season, { useRenderTa
     cpuStart = performance.now();
     bounds = new THREE.Box3().setFromObject(tree); size = bounds.getSize(new THREE.Vector3());
     leaves = tree.seasonLeaves;
-    cleanup = () => releasePlant(tree);
+    const tempMaterials = new Set();
+    tree.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) tempMaterials.add(m); });
+    cleanup = () => {
+      tree.traverse(o => { o.geometry?.dispose(); });
+      tempMaterials.forEach(m => m.dispose());
+    };
   }
   const center = bounds.getCenter(new THREE.Vector3());
   const height = Math.max(0.01, size.y), width = Math.max(size.x, size.z, height * 0.2) * 1.08;
@@ -250,34 +346,66 @@ async function bakePreset(preset, seed, renderer, options, season, { useRenderTa
     if (useRenderTarget) {
       // Render directly into a target on the main WebGL context: avoids spinning up
       // a second context (200+ ms), compiling cold shaders, and CPU pixel readback.
-      const msaa = renderer.capabilities?.isWebGL2 ? samples : 0;
-      const target = new THREE.WebGLRenderTarget(256, 512, { samples: msaa, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
-      target.texture.colorSpace = THREE.LinearSRGBColorSpace;
-      if (compileAsync) {
-        let warmed = warmedCardShaders.get(renderer);
-        if (!warmed) { warmed = new Set(); warmedCardShaders.set(renderer, warmed); }
-        const sigs = cardShaderSignatures(tree);
-        if ([...sigs].some(s => !warmed.has(s))) {
+      // Retain renderer-owned plain materials keyed by shader signature so r187
+      // keeps their compiled programs alive across sequential looks.
+      const pool = cardBakePool(renderer);
+      const run = async () => {
+        if (pool.disposed) throw new Error('Card bake renderer disposed');
+        const usedPerSig = new Map(), mapped = new Map(), usedRetained = [];
+        let workMs = 0, segStart = performance.now();
+        tree.traverse(o => {
+          if (!o.isMesh || !o.material) return;
+          const bind = src => {
+            if (!mapped.has(src)) {
+              const retained = checkoutCardMaterial(pool, src, usedPerSig);
+              mapped.set(src, retained);
+              usedRetained.push(retained);
+            }
+            return mapped.get(src);
+          };
+          o.material = Array.isArray(o.material) ? o.material.map(bind) : bind(o.material);
+        });
+        const maxSamples = Number.isFinite(renderer.capabilities?.maxSamples) ? renderer.capabilities.maxSamples : samples;
+        const msaa = renderer.capabilities?.isWebGL2 ? Math.max(0, Math.min(samples, maxSamples)) : 0;
+        let target = null, targetOwned = false;
+        try {
+          target = new THREE.WebGLRenderTarget(256, 512, { samples: msaa, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+          target.texture.colorSpace = THREE.LinearSRGBColorSpace;
+          if (compileAsync && usedRetained.some(m => !pool.warmed.has(m))) {
+            const saved = saveBakeState(renderer);
+            let compiled;
+            try { applyBakeState(renderer, target); compiled = compileAsync(scene, camera); }
+            finally { restoreBakeState(renderer, saved); }
+            workMs += performance.now() - segStart;
+            await compiled;
+            segStart = performance.now();
+            if (pool.disposed) throw new Error('Card bake renderer disposed');
+            for (const m of usedRetained) pool.warmed.add(m);
+          }
           const saved = saveBakeState(renderer);
-          let compiled;
-          try { applyBakeState(renderer, target); compiled = compileAsync(scene, camera); }
+          try { applyBakeState(renderer, target); renderer.clear(); renderer.render(scene, camera); }
           finally { restoreBakeState(renderer, saved); }
-          cpuMs += performance.now() - cpuStart;
-          await compiled;
-          cpuStart = performance.now();
-          for (const s of sigs) warmed.add(s);
+          for (const m of usedRetained) pool.warmed.add(m);
+          let targetDisposed = false;
+          target.texture.addEventListener('dispose', () => {
+            if (targetDisposed) return;
+            targetDisposed = true;
+            target.dispose();
+          });
+          texture = target.texture;
+          targetOwned = true;
+          workMs += performance.now() - segStart;
+          return workMs;
+        } finally {
+          for (const m of usedRetained) { m.map = m.normalMap = m.alphaMap = null; }
+          if (target && !targetOwned) target.dispose();
         }
-      }
-      const saved = saveBakeState(renderer);
-      try { applyBakeState(renderer, target); renderer.clear(); renderer.render(scene, camera); }
-      finally { restoreBakeState(renderer, saved); }
-      let targetDisposed = false;
-      target.texture.addEventListener('dispose', () => {
-        if (targetDisposed) return;
-        targetDisposed = true;
-        target.dispose();
-      });
-      texture = target.texture;
+      };
+      cpuMs += performance.now() - cpuStart;
+      const queued = pool.chain.then(run, run);
+      pool.chain = queued.catch(() => {});
+      cpuMs += await queued;
+      cpuStart = performance.now();
     } else {
       if (renderer.domElement.width !== 256 || renderer.domElement.height !== 512) renderer.setSize(256, 512, false);
       renderer.setClearColor(0, 0); renderer.render(scene, camera);
@@ -569,6 +697,14 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
+  const bakePool = renderer ? cardBakePool(renderer) : null;
+  let bakePoolHeld = false;
+  if (bakePool) { bakePool.users.add(root); bakePoolHeld = true; }
+  const releaseBakePool = () => {
+    if (!bakePool || !bakePoolHeld) return;
+    bakePoolHeld = false;
+    if (bakePool.users.delete(root) && !bakePool.users.size) releaseCardBakeMaterials(renderer);
+  };
   const variants = new Set();
   const useVariant = variant => { variants.add(variant); variant.users.add(root); };
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
@@ -995,7 +1131,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
               const old = mats.get('plant_card:' + look);
               const cached = old && (old.userData.cardSeed === undefined || old.userData.cardSeed === cardSeed) ? old : null;
               const card = cached ? { material: cached, texture: cached.map, aspect: cached.userData.cardAspect }
-                : await bakePreset(preset, cardSeed, renderer || baker, species?.options, species?.season, renderer ? { useRenderTarget: true, samples: 0 } : {});
+                : await bakePreset(preset, cardSeed, renderer || baker, species?.options, species?.season, renderer ? { useRenderTarget: true, samples: 4 } : {});
               Object.assign(card.material.userData, { cardAspect: card.aspect, cardSeed,
                 ...(species ? { plantSpeciesLook: look } : {}) });
               mats.set('plant_card:' + look, card.material); cards.set(look, card);
@@ -1052,7 +1188,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             const reads = bedCardReads.get(cache);
             if (!reads.has(key)) {
               const users = new Set();
-              const bakeOpts = renderer ? { useRenderTarget: true, samples: tier === 'low' ? 0 : 4, compileAsync: tier === 'low' ? null : compileAsync, sourceVariant } : { sourceVariant };
+              const bakeOpts = renderer ? { useRenderTarget: true, samples: 4, compileAsync: tier === 'low' ? null : compileAsync, sourceVariant } : { sourceVariant };
               const bake = r => bakePreset(look.preset, 1000, r, look.options, look.season, bakeOpts);
               const promise = (renderer ? bake(renderer) : baker ? bake(baker) : queuePlantBake(bake)).finally(() => reads.delete(key));
               reads.set(key, {promise, users});
@@ -1328,7 +1464,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       continue;
     }
     const scratch = new THREE.Group();
-    await builders[name](scratch);
+    try { await builders[name](scratch); } catch (error) { releaseBakePool(); throw error; }
     if (name === 'pool') {
       root.userData.waterSurfaces = [];
       scratch.traverse(object => { if (object.isMesh && object.userData.part === 'water') root.userData.waterSurfaces.push(object); });
@@ -1565,13 +1701,14 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     if (!bakeSource) for (const child of root.children) child.userData.scheduleBedPlantCards?.();
   };
   const stopMaterials = part('materials');
-  await Promise.all([...mats.values()].map(m => m.userData.ready));
+  try { await Promise.all([...mats.values()].map(m => m.userData.ready)); } catch (error) { releaseBakePool(); throw error; }
   stopMaterials();
   let triangles = 0;
   for (const object of [root, ...[...reused.values()].flat()]) object.traverse(o => { if (o.isMesh) triangles += (o.geometry.index?.count || o.geometry.attributes.position.count) / 3 * (o.isInstancedMesh ? o.count : 1); });
   // EZ-Tree textures are shared by its module, unlike all other yard resources.
   const releasedMaterials = new Set();
   root.userData.releasePlants = (keepMaterials = new Set()) => {
+    releaseBakePool();
     const keep = expandKeepMaterials(keepMaterials);
     for (const variant of variants) {
       variant.users.delete(root);
@@ -1623,7 +1760,9 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   writeWeatherOpen(root, skyCover, FT);
   if (!bakeSource) captureBakeMaterials(root);
   if (!bakeSource && !modelSource) {
-    const neutral = await buildYard(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, tier, {viewing, stage, skyCover, bakeSource: true, previous: prevNeutral});
+    let neutral;
+    try { neutral = await buildYard(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, tier, {viewing, stage, skyCover, bakeSource: true, previous: prevNeutral}); }
+    catch (error) { releaseBakePool(); throw error; }
     neutralGroup = neutral.group;
     Object.defineProperty(root.userData, 'bakeNeutral', { value: neutralGroup });
     // Keep the neutral bake copy clipped to the same roof drip line whenever

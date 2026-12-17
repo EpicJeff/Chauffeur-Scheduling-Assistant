@@ -169,13 +169,41 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   if (viewing && !low) mergeStatic(high);
   const highMs = performance.now() - start;
   const cost = group.userData.bedPlantCost = {highMs, variantMs, mergeMs: performance.now() - mergeStart, cardMs: null};
-  let ready = false, busy = null, failed = false, bakedMs = 0;
-  let cancelIdle = null, idleLookIndex = 0;
+  const CARD_RETRY_DELAYS_MS = [1000, 5000, 30000];
+  const MAX_CARD_TRIES = 3;
+  let ready = false, busy = null, failed = false, failures = 0, bakedMs = 0;
+  let cancelIdle = null, retryTimer = null, idleLookIndex = 0;
   const stopIdle = () => {
     if (cancelIdle) { const fn = cancelIdle; cancelIdle = null; fn(); }
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  };
+  const clearPartialCards = () => {
+    while (cards.children.length) {
+      const child = cards.children[cards.children.length - 1];
+      cards.remove(child);
+      child.traverse(o => { if (o.isMesh) o.geometry?.dispose(); });
+    }
+  };
+  let scheduleNextIdle = () => {};
+  const recordFailure = error => {
+    if (group.userData.disposed) return;
+    failures++;
+    console.error('Bed plant cards failed:', error);
+    if (failures >= MAX_CARD_TRIES) {
+      failed = true;
+      return;
+    }
+    if (!low && !retryTimer) {
+      const delay = CARD_RETRY_DELAYS_MS[Math.min(failures - 1, CARD_RETRY_DELAYS_MS.length - 1)];
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        scheduleNextIdle();
+      }, delay);
+    }
   };
   Object.defineProperty(group.userData, 'onDispose', {value: stopIdle});
   async function buildCards({yieldBetweenLooks = false} = {}) {
+    clearPartialCards();
     const cardByKey = new Map();
     for (let i = 0; i < uniqueLooks.length; i++) {
       if (group.userData.disposed) return;
@@ -192,9 +220,9 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
     }
     const assembleStart = performance.now();
     for (const plant of plants) {
-      if (group.userData.disposed) return;
+      if (group.userData.disposed) { clearPartialCards(); return; }
       const card = cardByKey.get(plant.look.key), [w, , h] = plant.size;
-      if (!card) return;
+      if (!card) { clearPartialCards(); return; }
       for (const angle of [0, Math.PI / 2]) {
         const geometry = new THREE.PlaneGeometry(w, h).translate(0, h / 2, 0).rotateY(angle + plant.rotation * Math.PI / 180);
         const attr = [];
@@ -212,31 +240,40 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   }
   const ensureCards = opts => {
     stopIdle();
-    return busy ||= buildCards(opts).catch(error => { failed = true; throw error; });
+    if (ready || failed) return Promise.resolve();
+    if (busy) return busy;
+    const run = buildCards(opts).catch(error => {
+      clearPartialCards();
+      if (busy === run) busy = null;
+      if (!low) recordFailure(error);
+      throw error;
+    });
+    busy = run;
+    return run;
   };
   Object.defineProperty(group.userData, 'ensureBedPlantCards', {value: ensureCards});
   if (low) await ensureCards({yieldBetweenLooks: true});
   else {
-    const scheduleNextIdle = () => {
-      if (group.userData.disposed || ready || busy || failed || cancelIdle || !cardFor) return;
+    scheduleNextIdle = () => {
+      if (group.userData.disposed || ready || busy || failed || cancelIdle || retryTimer || !cardFor) return;
       cancelIdle = scheduleIdle(async () => {
         cancelIdle = null;
-        if (group.userData.disposed || ready || busy || failed) return;
+        if (group.userData.disposed || ready || busy || failed || retryTimer) return;
         if (!canPrebake()) { scheduleNextIdle(); return; }
-        try {
-          if (idleLookIndex < uniqueLooks.length) {
-            const look = uniqueLooks[idleLookIndex++];
+        if (idleLookIndex < uniqueLooks.length) {
+          try {
+            const look = uniqueLooks[idleLookIndex];
             const t0 = performance.now();
             const card = await cardFor(look, group, seed0Variants.get(look.key));
             if (group.userData.disposed || !card) return;
+            idleLookIndex++;
             bakedMs += Number.isFinite(card.bakeMs) ? card.bakeMs : performance.now() - t0;
             scheduleNextIdle();
-          } else {
-            await ensureCards();
+          } catch (error) {
+            recordFailure(error);
           }
-        } catch (error) {
-          failed = true;
-          if (!group.userData.disposed) console.error('Bed plant cards failed:', error);
+        } else {
+          ensureCards().catch(() => {});
         }
       });
     };
@@ -247,7 +284,9 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
       update.call(this, camera);
       if (cards.visible && !ready) {
         high.visible = true; cards.visible = false;
-        if (!failed && !group.userData.disposed) ensureCards().catch(error => { if (!group.userData.disposed) console.error('Bed plant cards failed:', error); });
+        if (!failed && !busy && !retryTimer && !group.userData.disposed) {
+          ensureCards().catch(() => {});
+        }
       }
     };
   }

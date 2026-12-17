@@ -454,6 +454,290 @@ await test('low_bed_cards_yield_between_looks',async()=>{
   root.userData.releasePlants();disposeObject(root);
  }finally{rendererCost.onRender=null;globalThis.setTimeout=savedSetTimeout;}
 });
+function makeLiveRenderer({isWebGL2=true,maxSamples=8,pixelRatio=1,onCompile=null,onRender=null}={}){
+ let target=null,face=0,mip=0,clearColor=new THREE.Color('#123456'),clearAlpha=.75,scissorTest=false,currentScissorTest=false;
+ const viewport=new THREE.Vector4(0,0,800,600),currentViewport=new THREE.Vector4(0,0,800,600);
+ const scissor=new THREE.Vector4(0,0,800,600),currentScissor=new THREE.Vector4(0,0,800,600);
+ const seenTargets=new Map(),activePrograms=new Set(),seenMaterials=new Set();
+ const stats={compileCalls:0,compileBuilds:0,renderCalls:0,renderBuilds:0,materialsDisposed:0,bakeTargets:[],seenTargets};
+ const trackTarget=rt=>{
+  if(!rt||seenTargets.has(rt))return;
+  const entry={target:rt,samples:rt.samples,disposals:0};
+  seenTargets.set(rt,entry);
+  rt.addEventListener('dispose',()=>{entry.disposals++;});
+ };
+ const touchMaterials=(scene,phase)=>{
+  scene.traverse(o=>{
+   if(!o.isMesh||!o.material)return;
+   for(const m of [].concat(o.material)){
+    if(!activePrograms.has(m)){
+     activePrograms.add(m);
+     if(phase==='compile')stats.compileBuilds++;else stats.renderBuilds++;
+     if(!seenMaterials.has(m)){
+      seenMaterials.add(m);
+      m.addEventListener('dispose',()=>{activePrograms.delete(m);stats.materialsDisposed++;});
+     }
+    }
+   }
+  });
+ };
+ const renderer={
+  capabilities:{isWebGL2,maxSamples},
+  shadowMap:{enabled:true},
+  toneMapping:THREE.ACESFilmicToneMapping,
+  localClippingEnabled:true,
+  clippingPlanes:[new THREE.Plane(new THREE.Vector3(0,1,0),0)],
+  xr:{enabled:true},
+  autoClear:false,
+  getPixelRatio:()=>pixelRatio,
+  setPixelRatio:v=>{pixelRatio=v;},
+  getRenderTarget:()=>target,
+  getActiveCubeFace:()=>face,
+  getActiveMipmapLevel:()=>mip,
+  setRenderTarget(rt,f=0,m=0){
+   target=rt;face=f;mip=m;
+   if(rt){
+    trackTarget(rt);
+    if(rt.width===256&&rt.height===512&&!stats.bakeTargets.includes(rt))stats.bakeTargets.push(rt);
+    currentViewport.copy(rt.viewport);currentScissor.copy(rt.scissor);currentScissorTest=rt.scissorTest;
+   }else{
+    currentViewport.copy(viewport).multiplyScalar(pixelRatio).floor();
+    currentScissor.copy(scissor).multiplyScalar(pixelRatio).floor();
+    currentScissorTest=scissorTest;
+   }
+  },
+  getViewport:out=>out.copy(viewport),
+  getCurrentViewport:out=>out.copy(currentViewport),
+  setViewport(x,y,w,h){
+   if(x.isVector4)viewport.copy(x);else viewport.set(x,y,w,h);
+   currentViewport.copy(viewport).multiplyScalar(target?1:pixelRatio).round();
+  },
+  getScissor:out=>out.copy(scissor),
+  getCurrentScissor:out=>out.copy(currentScissor),
+  setScissor(x,y,w,h){
+   if(x.isVector4)scissor.copy(x);else scissor.set(x,y,w,h);
+   currentScissor.copy(scissor).multiplyScalar(target?1:pixelRatio).round();
+  },
+  getScissorTest:()=>scissorTest,
+  getCurrentScissorTest:()=>currentScissorTest,
+  setScissorTest(v){scissorTest=!!v;currentScissorTest=!!v;},
+  getClearColor:out=>out.copy(clearColor),
+  getClearAlpha:()=>clearAlpha,
+  setClearColor(c,a=1){clearColor.set(c);clearAlpha=a;},
+  clear(){},
+  async compileAsync(scene,camera){
+   stats.compileCalls++;
+   if(onCompile)await onCompile(scene,camera,target);
+   touchMaterials(scene,'compile');
+  },
+  render(scene,camera){
+   stats.renderCalls++;
+   if(onRender)onRender(scene,camera,target);
+   touchMaterials(scene,'render');
+  },
+  stats,
+  activePrograms,
+  seenMaterials,
+ };
+ return renderer;
+}
+await test('live_renderer_retains_warmed_materials_restores_state_and_disposes_on_release',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedRIC=globalThis.requestIdleCallback,savedCIC=globalThis.cancelIdleCallback;
+ const queue=[];let seq=0;
+ globalThis.requestIdleCallback=fn=>{const id=++seq;queue.push({id,fn,cancelled:false});return id;};
+ globalThis.cancelIdleCallback=id=>{const item=queue.find(q=>q.id===id);if(item)item.cancelled=true;};
+ const savedMixes=mixes.plantMixMap();
+ const twoLookMix={id:'mix-two',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'}),row('b',{preset:'Bush 2'})]};
+ mixes.setPlantMixes([twoLookMix]);
+ try{
+  const r=makeLiveRenderer({isWebGL2:true,maxSamples:8});
+  const callerTarget=new THREE.WebGLRenderTarget(64,64);
+  const callerPlanes=[new THREE.Plane(new THREE.Vector3(1,0,0),2)];
+  r.clippingPlanes=callerPlanes;
+  r.setRenderTarget(callerTarget);
+  r.setViewport(3,5,29,31);
+  r.setScissor(1,2,13,17);
+  r.setScissorTest(true);
+  const p={buildings:[],site:{beds:[{id:'bed-live',polygon:rect(0,0,15,10),elevation:0,plants:{mix:twoLookMix.id,seed:1,pins:[
+   {row:'a',at:[3,5],size:[2,2,2.5],rotation:0,seed:0},
+   {row:'b',at:[9,5],size:[2,2,2.5],rotation:0,seed:0},
+  ]}}]}};
+  const beforeOffscreen=rendererCost.made;
+  const root=(await yard.buildYard(p,{materials:{}},'high',{viewing:true,renderer:r,compileAsync:(s,c)=>r.compileAsync(s,c)})).group;
+  const lod=beds(root)[0];
+  assert.equal(rendererCost.made,beforeOffscreen,'live renderer never spins up an offscreen WebGLRenderer');
+  let guard=0;
+  while(queue.some(q=>!q.cancelled)&&guard++<10){
+   const next=queue.find(q=>!q.cancelled);next.cancelled=true;
+   next.fn({didTimeout:false,timeRemaining:()=>50});
+   await new Promise(res=>setTimeout(res,20));
+  }
+  assert.equal(r.stats.renderCalls,2,'rendered both sequential looks on live renderer');
+  assert.equal(r.stats.compileCalls,1,'second look with identical shader signature skips compileAsync');
+  assert.equal(r.stats.renderBuilds,0,'second look triggers zero synchronous program builds during render');
+  assert.ok(r.activePrograms.size>0,'retained plain bake materials stay alive across looks');
+  assert.equal(r.getRenderTarget(),callerTarget,'caller render target restored');
+  assert.deepEqual(r.getCurrentViewport(new THREE.Vector4()).toArray(),[3,5,29,31],'caller effective viewport restored');
+  assert.deepEqual(r.getViewport(new THREE.Vector4()).toArray(),[3,5,29,31],'caller viewport restored');
+  assert.deepEqual(r.getCurrentScissor(new THREE.Vector4()).toArray(),[1,2,13,17],'caller effective scissor restored');
+  assert.deepEqual(r.getScissor(new THREE.Vector4()).toArray(),[1,2,13,17],'caller scissor restored');
+  assert.equal(r.getCurrentScissorTest(),true,'caller effective scissor test restored');
+  assert.equal(r.getScissorTest(),true,'caller scissor test restored');
+  assert.equal(r.clippingPlanes,callerPlanes,'caller clippingPlanes restored');
+  assert.equal(r.localClippingEnabled,true,'caller localClippingEnabled restored');
+  assert.equal(r.xr.enabled,true,'caller xr.enabled restored');
+  assert.equal(r.toneMapping,THREE.ACESFilmicToneMapping,'caller toneMapping restored');
+  assert.equal(r.shadowMap.enabled,true,'caller shadowMap.enabled restored');
+  assert.equal(r.autoClear,false,'caller autoClear restored');
+  assert.equal(r.stats.bakeTargets.length,2,'two card targets baked');
+  assert.ok(r.stats.bakeTargets.every(rt=>rt.samples===4),'High card targets request 4x MSAA');
+  assert.ok(r.stats.bakeTargets.every(rt=>r.stats.seenTargets.get(rt).disposals===0),'live card targets not disposed yet');
+  const retainedCount=r.seenMaterials.size;
+  root.userData.releasePlants();disposeObject(root);
+  assert.equal(r.stats.materialsDisposed,retainedCount,'retained plain bake materials disposed on yard release');
+  assert.equal(r.activePrograms.size,0,'no retained bake programs remain after release');
+  assert.ok(r.stats.bakeTargets.every(rt=>r.stats.seenTargets.get(rt).disposals===1),'card targets disposed once when card textures release');
+  // Null-target with DPR=2: viewport and scissor stay in logical pixel units (no double-scaling).
+  const rDpr=makeLiveRenderer({isWebGL2:true,maxSamples:8,pixelRatio:2});
+  rDpr.setRenderTarget(null);rDpr.setViewport(3,5,29,31);rDpr.setScissor(1,2,13,17);rDpr.setScissorTest(true);
+  const rootDpr=(await yard.buildYard(p,{materials:{}},'low',{viewing:true,renderer:rDpr})).group;
+  assert.equal(rDpr.getRenderTarget(),null,'null target restored');
+  assert.deepEqual(rDpr.getViewport(new THREE.Vector4()).toArray(),[3,5,29,31],'DPR=2 logical viewport restored');
+  assert.deepEqual(rDpr.getCurrentViewport(new THREE.Vector4()).toArray(),[6,10,58,62],'DPR=2 physical viewport restored without double scaling');
+  assert.deepEqual(rDpr.getScissor(new THREE.Vector4()).toArray(),[1,2,13,17],'DPR=2 logical scissor restored');
+  assert.deepEqual(rDpr.getCurrentScissor(new THREE.Vector4()).toArray(),[2,4,26,34],'DPR=2 physical scissor restored without double scaling');
+  assert.equal(rDpr.getScissorTest(),true,'DPR=2 scissor test restored');
+  rootDpr.userData.releasePlants();disposeObject(rootDpr);
+ }finally{
+  mixes.setPlantMixes(Object.values(savedMixes));
+  if(savedRIC)globalThis.requestIdleCallback=savedRIC;else delete globalThis.requestIdleCallback;
+  if(savedCIC)globalThis.cancelIdleCallback=savedCIC;else delete globalThis.cancelIdleCallback;
+ }
+});
+await test('failed_live_bake_disposes_target_once_and_restores_caller_target',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedMixes=mixes.plantMixMap();
+ const oneLookMix={id:'mix-fail',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'})]};
+ mixes.setPlantMixes([oneLookMix]);
+ const p=()=>({buildings:[],site:{beds:[{id:'bed-fail',polygon:rect(0,0,15,10),elevation:0,plants:{mix:oneLookMix.id,seed:1,pins:[{row:'a',at:[3,5],size:[2,2,2.5],rotation:0,seed:0}]}}]}});
+ const oldError=console.error;console.error=()=>{};
+ try{
+  for(const mode of ['compile_reject','render_throw']){
+   const r=makeLiveRenderer({
+    onCompile:mode==='compile_reject'?async()=>{throw new Error('compile boom');}:null,
+    onRender:mode==='render_throw'?()=>{throw new Error('render boom');}:null,
+   });
+   const callerTarget=new THREE.WebGLRenderTarget(64,64);
+   r.setRenderTarget(callerTarget);r.setViewport(3,5,29,31);r.setScissor(1,2,13,17);r.setScissorTest(true);
+   const root=(await yard.buildYard(p(),{materials:{}},'high',{viewing:true,renderer:r,compileAsync:(s,c)=>r.compileAsync(s,c),canPrebake:()=>false})).group;
+   const lod=beds(root)[0];
+   await assert.rejects(()=>lod.userData.ensureBedPlantCards(),mode==='compile_reject'?/compile boom/:/render boom/);
+   assert.equal(r.stats.bakeTargets.length,1,mode+' created one bake target');
+   assert.equal(r.stats.seenTargets.get(r.stats.bakeTargets[0]).disposals,1,mode+' disposed failed target exactly once');
+   assert.equal(r.getRenderTarget(),callerTarget,mode+' restored caller target');
+   assert.deepEqual(r.getCurrentViewport(new THREE.Vector4()).toArray(),[3,5,29,31],mode+' restored caller viewport');
+   assert.deepEqual(r.getCurrentScissor(new THREE.Vector4()).toArray(),[1,2,13,17],mode+' restored caller scissor');
+   assert.equal(r.getCurrentScissorTest(),true,mode+' restored caller scissor test');
+   root.userData.releasePlants();disposeObject(root);
+   assert.equal(r.stats.seenTargets.get(r.stats.bakeTargets[0]).disposals,1,mode+' never double-disposed target on release');
+  }
+ }finally{console.error=oldError;mixes.setPlantMixes(Object.values(savedMixes));}
+});
+await test('low_tier_cards_request_msaa_clamped_to_max_samples',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedMixes=mixes.plantMixMap();
+ const oneLookMix={id:'mix-low-msaa',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'})]};
+ mixes.setPlantMixes([oneLookMix]);
+ try{
+  for(const [maxSamples,expected] of [[8,4],[2,2]]){
+   const r=makeLiveRenderer({isWebGL2:true,maxSamples});
+   const p={buildings:[],site:{
+    planting:[{id:'hand-low',at:[25,5],preset:'Bush 2',height:3,seed:1}],
+    beds:[{id:'bed-low',polygon:rect(0,0,15,10),elevation:0,plants:{mix:oneLookMix.id,seed:1,pins:[{row:'a',at:[3,5],size:[2,2,2.5],rotation:0,seed:0}]}}]}};
+   const root=(await yard.buildYard(p,{materials:{}},'low',{viewing:true,renderer:r})).group;
+   assert.equal(r.stats.bakeTargets.length,2,'Low baked hand and bed card targets on live renderer');
+   assert.ok(r.stats.bakeTargets.every(rt=>rt.samples===expected),`Low card targets use samples=${expected} for maxSamples=${maxSamples}`);
+   root.userData.releasePlants();disposeObject(root);
+  }
+ }finally{mixes.setPlantMixes(Object.values(savedMixes));}
+});
+await test('idle_bake_retries_with_backoff_and_stops_after_three_throws',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedRIC=globalThis.requestIdleCallback,savedCIC=globalThis.cancelIdleCallback,savedSetTimeout=globalThis.setTimeout,savedClearTimeout=globalThis.clearTimeout,oldError=console.error;
+ const idleQueue=[],timers=[],errors=[];
+ let seq=0,timerId=0;
+ console.error=(...args)=>errors.push(args);
+ globalThis.requestIdleCallback=fn=>{const id=++seq;idleQueue.push({id,fn,cancelled:false});return id;};
+ globalThis.cancelIdleCallback=id=>{const item=idleQueue.find(q=>q.id===id);if(item)item.cancelled=true;};
+ globalThis.setTimeout=(fn,ms,...args)=>{
+  if(ms>=1000){const id=++timerId;timers.push({id,fn,ms,cancelled:false});return id;}
+  return savedSetTimeout(fn,ms,...args);
+ };
+ globalThis.clearTimeout=id=>{
+  const item=timers.find(t=>t.id===id);
+  if(item)item.cancelled=true;else savedClearTimeout(id);
+ };
+ const savedMixes=mixes.plantMixMap();
+ const oneLookMix={id:'mix-retry',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'})]};
+ mixes.setPlantMixes([oneLookMix]);
+ const p=()=>({buildings:[],site:{beds:[{id:'bed-retry',polygon:rect(0,0,15,10),elevation:0,plants:{mix:oneLookMix.id,seed:1,pins:[{row:'a',at:[3,5],size:[2,2,2.5],rotation:0,seed:0}]}}]}});
+ const drainIdle=async()=>{
+  let guard=0;
+  while(idleQueue.some(q=>!q.cancelled)&&guard++<10){
+   const next=idleQueue.find(q=>!q.cancelled);next.cancelled=true;
+   next.fn({didTimeout:false,timeRemaining:()=>50});
+   await new Promise(res=>savedSetTimeout(res,20));
+  }
+ };
+ try{
+  // Case 1: throw once, succeed on retry -> cards appear after retry.
+  let attempts=0;
+  const r1=makeLiveRenderer({onRender:()=>{if(++attempts===1)throw new Error('transient gpu hiccup');}});
+  const root1=(await yard.buildYard(p(),{materials:{}},'high',{viewing:true,renderer:r1,compileAsync:(s,c)=>r1.compileAsync(s,c)})).group;
+  const lod1=beds(root1)[0];
+  await drainIdle();
+  assert.equal(attempts,1,'first idle attempt ran and failed');
+  assert.equal(meshes(lod1.levels[1].object).length,0,'no partial cards after failed try');
+  assert.equal(timers.filter(t=>!t.cancelled).length,1,'backoff retry scheduled');
+  assert.equal(timers[0].ms,1000,'first retry waits 1 s');
+  const firstRetry=timers.shift();firstRetry.fn();
+  await drainIdle();
+  assert.equal(attempts,2,'retry attempt ran and succeeded');
+  assert.ok(meshes(lod1.levels[1].object).length>0,'cards appear after retry');
+  root1.userData.releasePlants();disposeObject(root1);
+  // Case 2: three throws -> no fourth try, High stays visible, no error spam.
+  idleQueue.length=0;timers.length=0;errors.length=0;
+  let failAttempts=0;
+  const r2=makeLiveRenderer({onRender:()=>{failAttempts++;throw new Error('persistent failure');}});
+  const root2=(await yard.buildYard(p(),{materials:{}},'high',{viewing:true,renderer:r2,compileAsync:(s,c)=>r2.compileAsync(s,c)})).group;
+  const lod2=beds(root2)[0];
+  await drainIdle();
+  assert.equal(failAttempts,1);assert.equal(timers.length,1);assert.equal(timers[0].ms,1000);
+  timers.shift().fn();await drainIdle();
+  assert.equal(failAttempts,2);assert.equal(timers.length,1);assert.equal(timers[0].ms,5000);
+  timers.shift().fn();await drainIdle();
+  assert.equal(failAttempts,3,'three total attempts');
+  assert.equal(timers.filter(t=>!t.cancelled).length,0,'no fourth retry scheduled after third throw');
+  assert.equal(errors.length,3,'one error logged per failed attempt');
+  root2.scale.setScalar(FT);root2.updateMatrixWorld(true);
+  const camera=new THREE.PerspectiveCamera(),at=lod2.getWorldPosition(new THREE.Vector3());
+  camera.position.copy(at).add(new THREE.Vector3(0,0,150*FT));camera.updateMatrixWorld();
+  lod2.update(camera);lod2.update(camera);
+  await new Promise(res=>savedSetTimeout(res,20));
+  assert.equal(failAttempts,3,'zooming out after three throws never triggers a fourth try');
+  assert.equal(errors.length,3,'no error spam on subsequent frames');
+  assert.equal(lod2.levels[0].object.visible,true,'High geometry stays visible after exhaustion');
+  assert.equal(lod2.levels[1].object.visible,false,'cards stay hidden after exhaustion');
+  root2.userData.releasePlants();disposeObject(root2);
+ }finally{
+  console.error=oldError;
+  globalThis.setTimeout=savedSetTimeout;globalThis.clearTimeout=savedClearTimeout;
+  if(savedRIC)globalThis.requestIdleCallback=savedRIC;else delete globalThis.requestIdleCallback;
+  if(savedCIC)globalThis.cancelIdleCallback=savedCIC;else delete globalThis.cancelIdleCallback;
+  mixes.setPlantMixes(Object.values(savedMixes));
+ }
+});
 finish();
 """
 
