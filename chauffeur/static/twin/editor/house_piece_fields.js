@@ -8,7 +8,7 @@ export function housePieceFields(record, add, set) {
   const {piece:p, kind, building:b}=record;
   const number=(key,label,value,save,min,max)=>add('house.'+key,label,value,save,{parse:input=>{
     const n=Number(input);if(!String(input).trim()||!Number.isFinite(n)||n<min||n>max)throw new Error(`Choose a number from ${min} to ${max}.`);return n;
-  }});
+  },step:'any',min,max});
   if(kind==='roof' && p.kind==='gable' && p.rect) {
     add('house.gambrel','Gambrel',!!p.gambrel,on=>set('gambrel',on?defaultGambrel(p):null),{type:'checkbox'});
     if(p.gambrel) {

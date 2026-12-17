@@ -276,7 +276,9 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
             .find(row=>row.key===field.key);
           const operations=current?await current.operations(value):[];
           if(operations.length)await applyBatch(operations);
-        }).catch(report).finally(()=>{layout=null;draw();});
+        }).catch(report).finally(()=>{
+          if(selection?.pieceId===piece.id && (selection?.buildingId??null)===(building?.id??null)){layout=null;draw();}
+        });
       });
       label.append(input);host.append(label);
     }
