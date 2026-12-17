@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 const {buildTwin,buildOpeningPatch}=await import(file('static/twin/twin_generator.js'));
 const {buildKitchenRuns}=await import(file('static/twin/kitchen_run_geometry.js'));
-const {runCorners,runFrame,runTop,BUILT_IN_TYPES,BUILT_IN_UPPERS,ELEMENT_TYPES,HOOK_RAIL_BAND_IN}=await import(file('static/twin/kitchen_runs.js'));
+const {runCorners,runFrame,islandFrame,runTop,BUILT_IN_TYPES,BUILT_IN_UPPERS,ELEMENT_TYPES,HOOK_RAIL_BAND_IN}=await import(file('static/twin/kitchen_runs.js'));
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-4,`${a} != ${b}`);
 function plan(elements=[{type:'base',width_in:36}],extra={}) {
@@ -56,6 +56,60 @@ await regression('existing single-wall geometry retains pre-change triangle and 
   backsplash:{triangles:12,bounds:[[17,20],[3,4.5],[.25,.28125]]},
   hardware:{triangles:60,bounds:[[18.00173568725586,18.99826431274414],[1.7899305820465088,5.08506965637207],[1.25,2.3333332538604736]]}};
  for(const [s,pin] of Object.entries(pins))assert.deepEqual({triangles:tris(slot(o,s)),bounds:volumeBounds(slot(o,s))},pin,s);
+});
+await regression('wall-run slot position fingerprints stay identical across kitchen and built-in fixtures',async()=>{
+ const slotHashes=async(p,tier='high')=>{
+  const o=await build(p,tier),bySlot=new Map();
+  for(const r of p.buildings[0].runs){
+   for(const part of source(o,r.id)){
+    const key=part.userData.bakePart;if(!key?.startsWith('kitchen-run-'))continue;
+    const slotName=key.slice('kitchen-run-'.length);
+    if(!bySlot.has(slotName))bySlot.set(slotName,[]);
+    const g=part.geometry.index?part.geometry.toNonIndexed():part.geometry,pos=g.attributes.position;
+    const q=v=>Math.round(v*1e4)||0;
+    for(let i=0;i<pos.count;i+=3){
+     const tri=[0,1,2].map(j=>`${q(pos.getX(i+j))},${q(pos.getY(i+j))},${q(-pos.getZ(i+j))}`).sort().join(';');
+     bySlot.get(slotName).push(`${r.id}:${tri}`);
+    }
+    if(g!==part.geometry)g.dispose();
+   }
+  }
+  const out={};
+  for(const [k,rows] of [...bySlot.entries()].sort((a,b)=>a[0]<b[0]?-1:1)){
+   rows.sort();out[k]=createHash('sha256').update(rows.join('\n')).digest('hex').slice(0,16);
+  }
+  return out;
+ };
+ const biFixture=()=>{
+  const p=plan([],{}),b=p.buildings[0],rect18=[[0,0],[18,0],[18,16],[0,16]];
+  b.levels[0].outline=rect18;b.rooms[0].polygon=rect18;
+  b.walls=[{id:'south',level:'L',from:[0,0],to:[18,0],height:9,thickness:.5},{id:'east',level:'L',from:[18,0],to:[18,16],height:9,thickness:.5},
+   {id:'north',level:'L',from:[18,16],to:[0,16],height:9,thickness:.5},{id:'west',level:'L',from:[0,16],to:[0,0],height:9,thickness:.5}];
+  b.fireplaces=[{id:'fire:0',host:{wall:'south',side:'left'},at:9,width_ft:6,band_in:4,mantel:{style:'full'}}];
+  b.runs=[{id:'run:0',kind:'built_in',host:{wall:'south',side:'left'},at:3,fill:true,elements:[{type:'cabinet',variant:'doors',upper:{type:'shelf'}}]},
+   {id:'run:1',kind:'built_in',host:{wall:'south',side:'left'},at:15,fill:true,elements:[{type:'cabinet',variant:'doors',upper:{type:'shelf'}}]},
+   {id:'run:2',kind:'built_in',host:{wall:'east',side:'left'},at:10,top:{height_in:84},elements:[{type:'seat',width_in:48,variant:'cubbies',upper:{type:'lockers'}}]},
+   {id:'run:3',kind:'built_in',host:{wall:'north',side:'left'},at:9,fill:true,style:{crown:true},elements:[{type:'tall'},{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:'cabinet'}},{type:'tall'}]}];
+  return p;
+ };
+ // Pinned before Task 20 geometry edits.
+ const expected={
+  kitchen_high:{appliance:'b901f97572d2b701',backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'1e0528caa467df93',hardware:'2897a3e6615c5e70'},
+  kitchen_low_non_fridge:{backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'44a7c1f612df0e53'},
+  lazy_susan_high:{backsplash:'af840e672bfa209f',box:'6e8df07a50b4283d',counter:'de91faeed2899317',doors:'67e783049e1acfd0',hardware:'c1fe689434257ee8'},
+  built_in_high:{appliance:'3a8284ad373b6af8',back:'5c130574354d0803',box:'12dfcc996c469571',dark:'ae6331e6fbd25e9f',doors:'7b149ac5b4dd0729',hardware:'38a6fb2656fd2910',seat:'1176d5943ced577a',top:'d8de82215606b5bb'},
+  built_in_low:{appliance:'6ed80d24838be859',back:'5c130574354d0803',box:'7761b11b6b4a12ba',dark:'1c970d84005daebc',doors:'30292271d4ac0577',seat:'1176d5943ced577a',top:'d8de82215606b5bb'},
+  single_high:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'2bc5eb5c64258fd6',hardware:'742213860abd8a20'},
+  single_low:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'e07b966a0c267a57'},
+ };
+ assert.deepEqual(await slotHashes(kitchen(),'high'),expected.kitchen_high,'kitchen_high');
+ const kLow=await slotHashes(kitchen(),'low');delete kLow.appliance;
+ assert.deepEqual(kLow,expected.kitchen_low_non_fridge,'kitchen_low non-appliance');
+ assert.deepEqual(await slotHashes(cornerPlan('lazy_susan'),'high'),expected.lazy_susan_high,'lazy_susan_high');
+ assert.deepEqual(await slotHashes(biFixture(),'high'),expected.built_in_high,'built_in_high');
+ assert.deepEqual(await slotHashes(biFixture(),'low'),expected.built_in_low,'built_in_low');
+ assert.deepEqual(await slotHashes(plan(),'high'),expected.single_high,'single_high');
+ assert.deepEqual(await slotHashes(plan(),'low'),expected.single_low,'single_low');
 });
 function splitSouth(p){
  const b=p.buildings[0],w=b.walls[0];
@@ -983,18 +1037,323 @@ await regression('built-ins share per-level kitchen slot batches and only top/ba
  assert.ok(stamp(bi).includes('+runs-1')&&stamp(bi).includes('+built-ins-1'));
  for(const state of ['ghost','proposal']){bi.buildings[0].runs[0].state=state;assert.ok(!stamp(bi).includes('+built-ins-1'));}
  delete bi.buildings[0].runs[0].state;bi.buildings[0].runs[0].host.wall='lost';assert.ok(!stamp(bi).includes('+built-ins-1'));
- // Settled island alone must not add +runs-1 (Nit 3; task 20 adds +islands-1).
+ // Settled island alone must not add +runs-1, and adds +islands-1.
  const isl=plan();isl.buildings[0].runs=[{id:'run:0',kind:'island',host:{floor:'room'},at:[6,6],elements:[{type:'base',width_in:36}]}];
  assert.ok(!stamp(isl).includes('+runs-1'),'island does not add +runs-1');
  assert.ok(!stamp(isl).includes('+built-ins-1'),'island does not add +built-ins-1');
+ assert.ok(stamp(isl).includes('+islands-1'),'settled island adds +islands-1');
+ for(const state of ['ghost','proposal']){isl.buildings[0].runs[0].state=state;assert.ok(!stamp(isl).includes('+islands-1'),state+' island omits +islands-1');}
+ delete isl.buildings[0].runs[0].state;isl.buildings[0].runs[0].host.floor='missing';assert.ok(!stamp(isl).includes('+islands-1'),'invalid island omits +islands-1');
+ // Settled kitchen run with extension adds +islands-1 (and keeps +runs-1); plain kitchen run omits +islands-1.
+ const extP=plan();assert.ok(!stamp(extP).includes('+islands-1'),'plain kitchen run omits +islands-1');
+ extP.buildings[0].runs[0].extension={end:'end',length_in:36};
+ assert.ok(stamp(extP).includes('+runs-1')&&stamp(extP).includes('+islands-1'),'settled extension adds +islands-1');
+ for(const state of ['ghost','proposal']){extP.buildings[0].runs[0].state=state;assert.ok(!stamp(extP).includes('+islands-1'),state+' extension omits +islands-1');}
+ delete extP.buildings[0].runs[0].state;extP.buildings[0].runs[0].host.wall='lost';assert.ok(!stamp(extP).includes('+islands-1'),'invalid extension omits +islands-1');
 }
-// Islands are skipped cleanly by geometry (task 20 draws them) without throwing or altering wall runs.
+function islandRoom(runs,extra={}){
+ const outline=[[0,0],[20,0],[20,16],[0,16]];
+ return {units:'ft',site:{terraces:[]},materials:{},buildings:[{id:'b',position:[0,0],base:0,materials:{},
+  levels:[{id:'L',elevation:0,ceiling:9,outline}],rooms:[{id:'room',level:'L',polygon:outline,...(extra.room||{})}],
+  walls:[{id:'south',level:'L',from:[0,0],to:[20,0],height:9,thickness:.5},
+   {id:'east',level:'L',from:[20,0],to:[20,16],height:9,thickness:.5},
+   {id:'north',level:'L',from:[20,16],to:[0,16],height:9,thickness:.5},
+   {id:'west',level:'L',from:[0,16],to:[0,0],height:9,thickness:.5}],
+  openings:[],items:[],fixtures:[],stairs:[],runs,roof:{sections:[]}}]};
+}
+function islandLocalTriangles(o,p,s,id='run:0'){
+ const b=p.buildings[0],r=b.runs.find(r=>r.id===id),f=islandFrame(b,r);
+ const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,cx=(loX+hiX)/2,cz=(loZ+hiZ)/2;
+ const ox=f.centre[0]-cx*f.along[0]-cz*f.inward[0],oy=f.centre[1]-cx*f.along[1]-cz*f.inward[1];
+ return slot(o,s,id).flatMap(row=>{
+  const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry;if(!g.attributes.normal)g.computeVertexNormals();const a=g.attributes,out=[];
+  for(let i=0;i<a.position.count;i+=3){
+   const v=[0,1,2].map(j=>{const dx=a.position.getX(i+j)-ox,dy=-a.position.getZ(i+j)-oy;
+    return [dx*f.along[0]+dy*f.along[1],a.position.getY(i+j)-f.floor,dx*f.inward[0]+dy*f.inward[1]];});
+   const n=[a.normal.getX(i),a.normal.getY(i),-a.normal.getZ(i)];
+   out.push({v,n:[n[0]*f.along[0]+n[2]*f.along[1],n[1],n[0]*f.inward[0]+n[2]*f.inward[1]],c:[0,1,2].map(k=>v.reduce((sum,pt)=>sum+pt[k]/3,0))});
+  }if(g!==row.geometry)g.dispose();return out;
+ });
+}
+await regression('island rotation 0 and 90 match islandFrame within 1e-6 and honour floor offset',async()=>{
+ for(const rot of [0,90]){
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],rotation:rot,
+   elements:[{type:'base',width_in:36},{type:'base',width_in:24,variant:'drawers'}]}],{room:{floor_offset_ft:0.5}});
+  const b=p.buildings[0],f=islandFrame(b,b.runs[0]),o=await build(p);
+  assert.ok(source(o).length,'island drawn at rot '+rot);
+  assert.equal(slot(o,'backsplash').length,0,'island has no backsplash');
+  assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
+  assert.equal(o.pickObjects.get('b:run:0').userData.parentPieceId,'room');
+  const cb=volumeBounds(slot(o,'counter'));
+  const fpX=f.footprint.map(pt=>pt[0]),fpY=f.footprint.map(pt=>pt[1]);
+  assert.ok(Math.abs(cb[0][0]-Math.min(...fpX))<1e-6,`rot ${rot} minX`);
+  assert.ok(Math.abs(cb[0][1]-Math.max(...fpX))<1e-6,`rot ${rot} maxX`);
+  assert.ok(Math.abs(cb[2][0]-Math.min(...fpY))<1e-6,`rot ${rot} minY`);
+  assert.ok(Math.abs(cb[2][1]-Math.max(...fpY))<1e-6,`rot ${rot} maxY`);
+  assert.ok(Math.abs(cb[1][0]-(f.floor+34.5/12))<1e-6,`rot ${rot} counter underside`);
+  assert.ok(Math.abs(cb[1][1]-(f.floor+3))<1e-6,`rot ${rot} counter top`);
+  assert.ok(Math.abs(volumeBounds(source(o))[1][0]-f.floor)<1e-6,`rot ${rot} floor offset`);
+ }
+});
+await regression('island faces both has back doors behind base and plain panel behind appliances; one-sided has back panel',async()=>{
+ const one=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],faces:'front',
+  elements:[{type:'base',width_in:36}]}]);
+ const oOne=await build(one);
+ const backOne=islandLocalTriangles(oOne,one,'doors').filter(t=>t.n[2]>.9&&t.c[2]>2-1e-4);
+ assert.ok(backOne.length>0,'one-sided island has finished back panel in doors slot');
+ near(Math.min(...backOne.flatMap(t=>t.v.map(v=>v[1]))),0);
+ near(Math.max(...backOne.flatMap(t=>t.v.map(v=>v[1]))),34.5/12);
+ const both=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],faces:'both',seating:{side:'none'},
+  elements:[{type:'base',width_in:36},{type:'dishwasher',width_in:24},{type:'range',width_in:30}]}]);
+ const oBoth=await build(both);
+ const fBoth=islandFrame(both.buildings[0],both.buildings[0].runs[0]);
+ const boxB=islandLocalTriangles(oBoth,both,'box').flatMap(t=>t.v);
+ near(Math.max(...boxB.map(v=>v[2])),4-0.75/12);
+ const backDoors=islandLocalTriangles(oBoth,both,'doors').filter(t=>t.n[2]>.9&&t.c[2]>4-1e-3);
+ const backBase=backDoors.filter(t=>t.c[0]<3),backApp=backDoors.filter(t=>t.c[0]>3);
+ assert.ok(backBase.length>0&&backApp.length>0,'back doors and appliance back panels present');
+ // Back pulls exist behind the base column (x < 3) but NOT behind appliance columns (x > 3).
+ const backHw=islandLocalTriangles(oBoth,both,'hardware').filter(t=>t.c[2]>4);
+ assert.ok(backHw.some(t=>t.c[0]<3),'back base doors have pulls');
+ assert.ok(!backHw.some(t=>t.c[0]>3),'plain panels behind dishwasher and range have no pulls');
+ // Range on island draws without hood or uppers (nothing above range backguard 40 in = 3.3333 ft).
+ assert.ok(volumeBounds(source(oBoth))[1][1]<=40/12+1e-4,'no uppers or hood on island');
+ assert.equal(slot(oBoth,'backsplash').length,0);
+ assert.ok(Math.abs(volumeBounds(slot(oBoth,'counter'))[2][1]-Math.max(...fBoth.footprint.map(pt=>pt[1])))<1e-6);
+});
+await regression('island ends panel, waterfall, legs and none draw accurately including seating-side legs',async()=>{
+ // Panel left, none right
+ {
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],seating:{side:'none'},ends:{left:'panel',right:'none'},
+   elements:[{type:'base',width_in:36}]}]);
+  const o=await build(p),dt=islandLocalTriangles(o,p,'doors'),bt=islandLocalTriangles(o,p,'box');
+  const leftPanel=dt.filter(t=>t.c[0]<0);assert.ok(leftPanel.length>0,'panel left draws in doors slot');
+  near(Math.min(...leftPanel.flatMap(t=>t.v.map(v=>v[1]))),0);
+  near(Math.max(...leftPanel.flatMap(t=>t.v.map(v=>v[1]))),34.5/12);
+  assert.equal(dt.filter(t=>t.c[0]>3+1e-4).length,0,'none right adds no door panel');
+  assert.equal(bt.filter(t=>t.c[0]>3+1e-4).length,0,'none right adds no legs');
+ }
+ // Waterfall left, legs right (with seating back 12 in)
+ {
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],seating:{side:'back',overhang_in:12},ends:{left:'waterfall',right:'legs'},
+   elements:[{type:'base',width_in:48}]}]);
+  const o=await build(p),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]);
+  const wf=islandLocalTriangles(o,p,'counter').filter(t=>t.c[1]<34.5/12-1e-4);
+  assert.ok(wf.length>0,'waterfall slab draws in counter slot below counter top');
+  near(Math.min(...wf.flatMap(t=>t.v.map(v=>v[1]))),0);
+  near(Math.max(...wf.flatMap(t=>t.v.map(v=>v[1]))),34.5/12);
+  near(Math.min(...wf.flatMap(t=>t.v.map(v=>v[0]))),f.counter.lo[0]);
+  near(Math.max(...wf.flatMap(t=>t.v.map(v=>v[0]))),f.counter.lo[0]+1.5/12);
+  near(Math.min(...wf.flatMap(t=>t.v.map(v=>v[2]))),f.counter.lo[1]);
+  near(Math.max(...wf.flatMap(t=>t.v.map(v=>v[2]))),f.counter.hi[1]);
+  // Legs right: two 3.5 in square legs in box slot under right end corners + 4 in apron between them.
+  const rightLegs=islandLocalTriangles(o,p,'box').filter(t=>t.c[0]>4);
+  assert.ok(rightLegs.length>0,'legs right draw in box slot');
+  near(Math.min(...rightLegs.flatMap(t=>t.v.map(v=>v[1]))),0);
+  near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[0]))),f.counter.hi[0]);
+  near(Math.min(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.lo[1]);
+  near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.hi[1]);
+  // Apron between legs is 4 in tall right under counter underside.
+  const midApron=rightLegs.filter(t=>t.c[1]>2.5&&t.v.some(v=>v[2]<2.2)&&t.v.some(v=>v[2]>2.2));
+  assert.ok(midApron.length>0,'apron spans between legs');
+  near(Math.min(...midApron.flatMap(t=>t.v.map(v=>v[1]))),30.5/12);
+  near(Math.max(...midApron.flatMap(t=>t.v.map(v=>v[1]))),34.5/12);
+ }
+ // Seating left 18 in with legs left: legs stand at overhang's outer corners (x in [-1.5, -1.5+3.5/12]).
+ {
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],seating:{side:'left',overhang_in:18},ends:{left:'legs',right:'none'},
+   elements:[{type:'base',width_in:48}]}]);
+  const o=await build(p),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]);
+  const outerLegs=islandLocalTriangles(o,p,'box').filter(t=>t.c[0]<-1&&t.c[1]<1);
+  assert.ok(outerLegs.length>0,'seating-side legs stand at overhang outer corners');
+  near(Math.min(...outerLegs.flatMap(t=>t.v.map(v=>v[0]))),f.counter.lo[0]);
+  near(Math.max(...outerLegs.flatMap(t=>t.v.map(v=>v[0]))),f.counter.lo[0]+3.5/12);
+  near(Math.min(...outerLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.lo[1]);
+  near(Math.max(...outerLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.hi[1]);
+ }
+});
+await regression('island seating back 12 in and left 18 in match counter overhang from slot bbox, and sink cut-out is clear',async()=>{
+ for(const [seating,axis,expLo,expHi] of [
+  [{side:'back',overhang_in:12},2,1.5/12,12/12],
+  [{side:'left',overhang_in:18},0,18/12,1.5/12],
+ ]){
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],seating,ends:{left:'none',right:'none'},
+   elements:[{type:'sink',width_in:36},{type:'cooktop',width_in:36}]}]);
+  const o=await build(p),cb=volumeBounds(slot(o,'counter')),bb=volumeBounds(slot(o,'box')),fb=volumeBounds([...slot(o,'box'),...slot(o,'doors')]);
+  near((axis===2?fb[axis][0]:bb[axis][0])-cb[axis][0],expLo);
+  near(cb[axis][1]-bb[axis][1],expHi);
+  // Sink cut-out is clear inside [0.25, 2.75] x [0.25, 1.75] in island local coords.
+  const cTris=islandLocalTriangles(o,p,'counter');
+  assert.ok(!cTris.some(t=>t.c[0]>.3&&t.c[0]<2.7&&t.c[2]>.3&&t.c[2]<1.7),'sink cut-out clear in island counter');
+  assert.ok(slot(o,'appliance').length>0,'island sink basin drawn');
+  assert.ok(slot(o,'dark').length>0,'island cooktop drawn');
+  assert.ok(slot(o,'hardware').length>0,'island faucet & pulls drawn at High');
+ }
+});
+await regression('island visibility, lock and selection work with pick kind run',async()=>{
+ const {createPieceVisibility}=await import(file('static/twin/twin_visibility.js'));
+ const {createVisibility,postParentId,existingPostIds}=await import(file('static/twin/editor/visibility.js'));
+ const {createRoomSelection}=await import(file('static/twin/editor/selection.js'));
+ const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],elements:[{type:'base',width_in:36}]}]);
+ const o=await build(p),b=p.buildings[0];
+ assert.equal(postParentId(b,'run:0'),'room');
+ assert.ok(existingPostIds(p).includes('run:0'));
+ const v=createVisibility({storage:null}),pick=o.pickObjects.get('b:run:0').userData;
+ assert.equal(pick.kind,'run');assert.equal(pick.parentPieceId,'room');
+ v.lock('room');assert.equal(v.isPickable(pick),false);v.unlock('room');assert.equal(v.isPickable(pick),true);
+ v.lock('run:0');assert.equal(v.isPickable(pick),false);v.unlock('run:0');assert.equal(v.isPickable(pick),true);
+ const rows=meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run'));
+ const before=rows.map(x=>Array.from(x.geometry.attributes.position.array)),mask=createPieceVisibility();
+ mask.set(['run:0'],[]);mask.apply(o.root);
+ assert.ok(rows.some((x,i)=>JSON.stringify(Array.from(x.geometry.attributes.position.array))!==JSON.stringify(before[i])),'island hidden in shared batch');
+ mask.restore();rows.forEach((x,i)=>assert.deepEqual(Array.from(x.geometry.attributes.position.array),before[i]));
+ const selection=createRoomSelection({view:{setSelection(){}},getPlan:()=>p,getModel:()=>p});
+ selection.select({kind:'run',id:'run:0',building:'b',level:'L'});assert.equal(selection.current().kind,'run');
+ selection.select(null);assert.equal(selection.current().id,'room');
+ selection.focusRoom('room','b');
+ selection.select({kind:'run',id:'run:0',building:'b',level:'L'});assert.equal(selection.current().id,'run:0');
+});
+await regression('kitchen run extension end 36 in draws counter, two 3.5 in legs and 4 in apron, stops backsplash, preserves elements',async()=>{
+ const slotKeys=(o,s,filter=null)=>{
+  const out=[];
+  for(const row of slot(o,s,'run:0')){
+   const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry,v=verts([{geometry:g}]);
+   for(let i=0;i<v.length;i+=3){const t=v.slice(i,i+3);if(filter&&!filter(t))continue;out.push(t.map(p=>p.map(n=>n.toFixed(4)).join(',')).sort().join(';'));}
+   if(g!==row.geometry)g.dispose();
+  }return out.sort();
+ };
+ for(const side of ['left','right']){
+  const els=[{type:'base',width_in:36},{type:'sink',width_in:36}];
+  const base=plan(els,{at:side==='left'?20:12});
+  if(side==='right'){const w=base.buildings[0].walls[0];[w.from,w.to]=[w.to,w.from];base.buildings[0].runs[0].host.side='right';}
+  const withExt=structuredClone(base);withExt.buildings[0].runs[0].extension={end:'end',length_in:36};
+  const oBase=await build(base),oExt=await build(withExt);
+  const fExt=runFrame(withExt.buildings[0],withExt.buildings[0].runs[0]);
+  assert.equal(slot(oExt,'red').length,0,side+' fitting extension has no red');
+  // Counter reaches extension's far end.
+  const cTris=localTriangles(oExt,withExt,'counter');
+  near(Math.min(...cTris.flatMap(t=>t.v.map(v=>v[0]))),fExt.left_ft);
+  near(Math.max(...cTris.flatMap(t=>t.v.map(v=>v[0]))),fExt.right_ft);
+  // Backsplash stops at the last element.
+  const bsTris=localTriangles(oExt,withExt,'backsplash');
+  const eLo=Math.min(...fExt.elements.map(e=>e.lo_ft)),eHi=Math.max(...fExt.elements.map(e=>e.hi_ft));
+  near(Math.min(...bsTris.flatMap(t=>t.v.map(v=>v[0]))),eLo);
+  near(Math.max(...bsTris.flatMap(t=>t.v.map(v=>v[0]))),eHi);
+  // Extension legs and 4 in apron sit under extension in box slot, nothing stands below apron except the two 3.5 in outer legs.
+  const extBoxes=localTriangles(oExt,withExt,'box').filter(t=>t.c[0]>fExt.extension.lo_ft+1e-4&&t.c[0]<fExt.extension.hi_ft-1e-4);
+  assert.ok(extBoxes.length>0,side+' extension legs and apron in box slot');
+  const farX=side==='left'?fExt.extension.lo_ft:fExt.extension.hi_ft;
+  const legTris=extBoxes.filter(t=>t.c[1]<1);
+  assert.ok(legTris.length>0,side+' two legs reach floor');
+  near(Math.min(...legTris.flatMap(t=>t.v.map(v=>v[1]))),0);
+  near(Math.max(...legTris.flatMap(t=>t.v.map(v=>v[0])))-Math.min(...legTris.flatMap(t=>t.v.map(v=>v[0]))),3.5/12);
+  const backLeg=legTris.filter(t=>t.c[2]<1),frontLeg=legTris.filter(t=>t.c[2]>1);
+  assert.ok(backLeg.length>0&&frontLeg.length>0,side+' both back and front legs present');
+  near(Math.max(...backLeg.flatMap(t=>t.v.map(v=>v[2])))-Math.min(...backLeg.flatMap(t=>t.v.map(v=>v[2]))),3.5/12);
+  near(Math.max(...frontLeg.flatMap(t=>t.v.map(v=>v[2])))-Math.min(...frontLeg.flatMap(t=>t.v.map(v=>v[2]))),3.5/12);
+  const midX=(fExt.extension.lo_ft+fExt.extension.hi_ft)/2;
+  const apronMid=extBoxes.filter(t=>t.c[1]>2.5&&t.v.some(v=>v[0]<midX)&&t.v.some(v=>v[0]>midX));
+  assert.ok(apronMid.length>0,side+' front apron present');
+  near(Math.min(...apronMid.flatMap(t=>t.v.map(v=>v[1]))),30.5/12);
+  near(Math.max(...apronMid.flatMap(t=>t.v.map(v=>v[1]))),34.5/12);
+  assert.equal(extBoxes.filter(t=>Math.abs(t.c[0]-farX)>4/12&&t.c[1]<30/12).length,0,side+' open underside under extension');
+  // Element slots are unchanged from the run without the extension.
+  for(const s of ['doors','backsplash','hardware','appliance','dark']){
+   assert.deepEqual(slotKeys(oExt,s),slotKeys(oBase,s),`${side} ${s} unchanged by end extension`);
+  }
+  const fBase=runFrame(base.buildings[0],base.buildings[0].runs[0]);
+  const xs=fBase.elements.flatMap(e=>[fBase.face[0]+(e.lo_ft-fBase.start_ft)*fBase.along[0],fBase.face[0]+(e.hi_ft-fBase.start_ft)*fBase.along[0]]);
+  const loX=Math.min(...xs),hiX=Math.max(...xs);
+  const inElemSpan=t=>{const cx=(t[0][0]+t[1][0]+t[2][0])/3;return cx>=loX-1e-4&&cx<=hiX+1e-4;};
+  assert.deepEqual(slotKeys(oExt,'box',inElemSpan),slotKeys(oBase,'box',inElemSpan),`${side} box element bodies unchanged by end extension`);
+ }
+});
+await regression('red overruns on room/overlap islands and extensions; walkway island is not red',async()=>{
+ // Room overrun island draws red.
+ const pRoom=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[1,8],elements:[{type:'base',width_in:48}]}]);
+ assert.ok(slot(await build(pRoom),'red').length>0,'room overrun island draws red');
+ // Overlap island draws red.
+ const pOv=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],elements:[{type:'base',width_in:48}]},
+  {id:'run:1',kind:'island',host:{floor:'room'},at:[12,8],elements:[{type:'base',width_in:48}]}]);
+ assert.ok(slot(await build(pOv),'red','run:0').length>0,'overlapping island draws red');
+ // Walkway issue island does NOT draw red.
+ const pWalk=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,3.8125],elements:[{type:'base',width_in:48}]}]);
+ assert.equal(slot(await build(pWalk),'red').length,0,'walkway-only island does not draw red');
+ // Extension wall_end overrun draws red only on the overrunning portion.
+ const pExt=plan([{type:'base',width_in:36}],{at:5,extension:{end:'end',length_in:36}});
+ const oExt=await build(pExt),fExt=runFrame(pExt.buildings[0],pExt.buildings[0].runs[0]);
+ assert.ok(slot(oExt,'red').length>0,'extension wall_end draws red');
+ assert.ok(verts(slot(oExt,'red')).every(v=>v[0]<=fExt.line.start+1e-4),'only past wall end is red');
+});
+await regression('island Low tier matches kitchen reductions (no hardware, flat fronts, no reveals)',async()=>{
+ const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],
+  elements:[{type:'sink',width_in:36},{type:'base',width_in:36}],style:{door:'shaker',hardware:'bar'}}]);
+ const hi=await build(p,'high'),lo=await build(p,'low');
+ assert.ok(slot(hi,'hardware').length>0,'High island has pulls and faucet');
+ assert.equal(slot(lo,'hardware').length,0,'Low island omits hardware');
+ assert.ok(tris(slot(hi,'doors'))>tris(slot(lo,'doors')),'Low island flattens shaker fronts');
+ // Slab door reveals drop at Low.
+ const pSlab=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],ends:{left:'none',right:'none'},
+  elements:[{type:'base',width_in:36}],style:{door:'slab'}}]);
+ const sHi=await build(pSlab,'high'),sLo=await build(pSlab,'low');
+ const frontHi=islandLocalTriangles(sHi,pSlab,'doors').filter(t=>t.n[2]<-.9&&t.c[2]<1);
+ const frontLo=islandLocalTriangles(sLo,pSlab,'doors').filter(t=>t.n[2]<-.9&&t.c[2]<1);
+ near(Math.min(...frontHi.flatMap(t=>t.v.map(v=>v[0]))),1/192);
+ near(Math.min(...frontLo.flatMap(t=>t.v.map(v=>v[0]))),0);
+});
+await regression('4b follow-up: flat-ceiling built-in stops at eave bevel and Low bare fridge keeps door split line',async()=>{
+ // Flat ceiling at 10 ft under a 6:12 gable roof with plate 10 ft: eave bevel at y=0.25 dips below 10 ft.
+ const p=builtInPlan([{type:'bookcase',width_in:36}],{at:18}),b=p.buildings[0];
+ b.levels[0].ceiling=10;b.walls.forEach(w=>w.height=10);
+ b.roof.sections=[{id:'r',kind:'gable',ridge:'x',rect:[0,0,32,28],plate:10,pitch:6,overhang:0}];
+ const expected=runTop(b,b.runs[0]).top_in/12;
+ assert.ok(expected<10-1e-3&&expected>9.5,'flat ceiling eave bevel lowers runTop below 10 ft: '+expected);
+ const o=await build(p);
+ near(volumeBounds(source(o))[1][1],expected);
+ assert.equal(slot(o,'red').length,0);
+ const fixedOver=structuredClone(p);fixedOver.buildings[0].runs[0].top={height_in:120};
+ const ov=await build(fixedOver);
+ assert.ok(slot(ov,'red').length>0,'fixed top poking into eave bevel draws red');
+ assert.ok(verts(slot(ov,'red')).every(v=>v[1]>=expected-1e-4),'red starts at bevel height');
+ // Low bare fridge keeps its vertical French-door split line (gap = 1/8 in = 1/96 ft).
+ const fp=plan([{type:'fridge',variant:'bare',width_in:36,upper:{type:'none'}}]);
+ const fHi=await build(fp,'high'),fLo=await build(fp,'low');
+ const splitGap=o=>{
+  const doors=localTriangles(o,fp,'appliance').filter(t=>t.n[2]>.9&&t.c[1]>22/12+1e-3&&t.c[2]>29.5/12);
+  const leftMax=Math.max(...doors.filter(t=>t.c[0]<18.5).flatMap(t=>t.v.map(v=>v[0])));
+  const rightMin=Math.min(...doors.filter(t=>t.c[0]>18.5).flatMap(t=>t.v.map(v=>v[0])));
+  return rightMin-leftMax;
+ };
+ near(splitGap(fHi),1/96);
+ near(splitGap(fLo),1/96);
+});
+// Cost: demo island and 36 in extension in existing kitchen fixture house (0 new draws, 0 new programs).
 {
- const base=plan(),withIsland=structuredClone(base);
- withIsland.buildings[0].runs.push({id:'run:9',kind:'island',host:{floor:'room'},at:[6,6],elements:[{type:'base',width_in:36}]});
- const a=await build(base),b=await build(withIsland);
- assert.equal(tris(meshes(b)),tris(meshes(a)));
- console.log('  ok geometry skips islands without throwing and leaves wall runs unchanged');
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ const demoIsland={id:'run:2',kind:'island',host:{floor:'room'},at:[12,10],
+  seating:{side:'back',overhang_in:12},ends:{left:'waterfall',right:'legs'},
+  elements:[{type:'sink',width_in:36},{type:'dishwasher',width_in:24},{type:'base',width_in:18,variant:'drawers'}]};
+ for(const tier of ['high','low']){
+  const pBase=kitchen(),pIsl=structuredClone(pBase);pIsl.buildings[0].runs.push(structuredClone(demoIsland));
+  const pExt=structuredClone(pIsl);pExt.buildings[0].runs[1].extension={end:'end',length_in:36};
+  const oBase=await build(pBase,tier,{editableLevel:'b:L'});
+  const oIsl=await build(pIsl,tier,{editableLevel:'b:L'});
+  const oExt=await build(pExt,tier,{editableLevel:'b:L'});
+  assert.equal(slot(oIsl,'red','run:2').length,0,tier+' demo island has no red');
+  assert.equal(slot(oExt,'red','run:1').length,0,tier+' demo extension has no red');
+  const sBase=kitchenStats(oBase.root,{tier}),sIsl=kitchenStats(oIsl.root,{tier}),sExt=kitchenStats(oExt.root,{tier});
+  assert.equal(sIsl.draws,sBase.draws,tier+' island adds 0 draws when kitchen exists');
+  assert.equal(sExt.draws,sBase.draws,tier+' island + extension adds 0 draws when kitchen exists');
+  assert.ok(sIsl.triangles>sBase.triangles,tier+' island adds triangles');
+  assert.ok(sExt.triangles>sIsl.triangles,tier+' extension adds triangles');
+  const rowsExt=meshes(oExt).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
+  const textures=new Set(rowsExt.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
+  assert.equal(textures.size,0);assert.ok(rowsExt.every(x=>x.material.isMeshStandardMaterial));
+  console.log('ISLAND_COST '+JSON.stringify({tier,kitchen:{draws:sBase.draws,triangles:sBase.triangles},
+   plusIsland:{draws:sIsl.draws,triangles:sIsl.triangles,deltaTriangles:sIsl.triangles-sBase.triangles},
+   plusExtension:{draws:sExt.draws,triangles:sExt.triangles,deltaTriangles:sExt.triangles-sIsl.triangles},
+   newShaderPrograms:0,newTextureUnits:textures.size}));
+ }
 }
 await regression('start extension keeps the same end-corner counter mitre as without it',async()=>{
  for(const side of ['left','right']){

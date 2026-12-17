@@ -551,6 +551,7 @@ def _island_fit(building, run):
     fp = f['footprint']
     level_id = f['room'].get('level')
     # 1. Room polygon containment
+    has_room_issue = False
     if len(poly) >= 3:
         out_ft = max((0.0 if _poly_dist(poly, p) <= EPS or _inside(poly, p) else _poly_dist(poly, p)) for p in fp)
         if out_ft <= EPS:
@@ -565,6 +566,7 @@ def _island_fit(building, run):
                         if d > out_ft:
                             out_ft = d
         if out_ft * 12 >= .05:
+            has_room_issue = True
             inches = _round_tenth(out_ft * 12)
             issues.append(dict(element=None, kind='room', overrun_in=inches,
                                message=f'Island runs {inches:g} in outside the room.'))
@@ -574,12 +576,13 @@ def _island_fit(building, run):
     wall_bounds = [min(xs) - 10, min(ys) - 10, max(xs) + 10, max(ys) + 10]
     wall_rects = list(wall_face_rects(building, level_id, wall_bounds))
     walkway_obstacles = list(wall_rects)
-    for rect in wall_rects:
-        ov = _sat_overlap_ft(fp, rect) * 12
-        if ov >= .05:
-            inches = _round_tenth(ov)
-            issues.append(dict(element=None, kind='overlap', overrun_in=inches,
-                               message=f'Island overlaps a wall by {inches:g} in.'))
+    if not has_room_issue:
+        for rect in wall_rects:
+            ov = _sat_overlap_ft(fp, rect) * 12
+            if ov >= .05:
+                inches = _round_tenth(ov)
+                issues.append(dict(element=None, kind='overlap', overrun_in=inches,
+                                   message=f'Island overlaps a wall by {inches:g} in.'))
     for other in building.get('runs', []):
         if other is run or (run.get('id') is not None and other.get('id') == run.get('id')) or _lost(other):
             continue
@@ -635,6 +638,7 @@ def _island_fit(building, run):
         if best is None:
             continue
         gap_in = best * 12
+        # _clip_strip_min_v never goes negative (penetration clamps to 0); the SAT pass above reports overlap.
         if 0 <= gap_in <= _PENINSULA_GAP_IN + 1e-4:
             continue
         overrun = _WALKWAY_MIN_IN - gap_in
@@ -849,35 +853,37 @@ def run_top(building,run):
     ceiling=f['room'].get('ceiling') if not vaulted else None
     if not porch._number(ceiling): ceiling=(f['level'] or {}).get('ceiling',9)
     top=((f['level'] or {}).get('elevation',0)+ceiling-f['floor'])*12
-    if vaulted:
-        from services.twin_model_supports import frame_point
-        from services.twin_roof_issues import _planes
-        from services.twin_model_roofs import to_sections
-        sections=(building.get('roof') or {}).get('sections')
-        if sections is None: sections=[s for r in building.get('roofs',[]) if not _lost(r) for s in to_sections(r)]
-        depth=_run_depth(run)/12
-        polygon=[[f['face'][j]+f['along'][j]*(at-_ends(run,f)['start'])+f['inward'][j]*d for j in (0,1)]
-                 for at,d in [(f['left_ft'],0),(f['right_ft'],0),(f['right_ft'],depth),(f['left_ft'],depth)]]
-        heights=[]
-        for section in sections:
-            if _lost(section): continue
-            poly=[frame_point(section,p,inverse=True) for p in polygon]
-            rect=section['rect']
-            # Clip the footprint to each roof, so a low point inside the run
-            # (or a roof ending midway across it) is included exactly.
-            for axis,edge,sign in [(0,rect[0],1),(0,rect[2],-1),(1,rect[1],1),(1,rect[3],-1)]:
-                clipped=[]
-                for a,b in zip(poly,poly[1:]+poly[:1]):
-                    da,db=sign*(a[axis]-edge),sign*(b[axis]-edge)
-                    if da>=-EPS: clipped.append(a)
-                    if (da<0)!=(db<0): clipped.append([a[j]+(b[j]-a[j])*da/(da-db) for j in (0,1)])
-                poly=clipped
-            if not poly: continue
-            planes=_planes({**section,'pitch':section.get('pitch',0)})
-            for p in poly:
-                height=min(a*p[0]+b*p[1]+c for a,b,c in planes)-.25
-                if height>f['floor']+EPS: heights.append(height)
-        if heights: top=(min(heights)-f['floor'])*12
+    from services.twin_model_supports import frame_point
+    from services.twin_roof_issues import _planes
+    from services.twin_model_roofs import to_sections
+    sections=(building.get('roof') or {}).get('sections')
+    if sections is None: sections=[s for r in building.get('roofs',[]) if not _lost(r) for s in to_sections(r)]
+    depth=_run_depth(run)/12
+    polygon=[[f['face'][j]+f['along'][j]*(at-_ends(run,f)['start'])+f['inward'][j]*d for j in (0,1)]
+             for at,d in [(f['left_ft'],0),(f['right_ft'],0),(f['right_ft'],depth),(f['left_ft'],depth)]]
+    heights=[]
+    for section in sections:
+        if _lost(section) or not section.get('rect'): continue
+        poly=[frame_point(section,p,inverse=True) for p in polygon]
+        rect=section['rect']
+        # Clip the footprint to each roof, so a low point inside the run
+        # (including an eave or slope bevel) is included exactly.
+        for axis,edge,sign in [(0,rect[0],1),(0,rect[2],-1),(1,rect[1],1),(1,rect[3],-1)]:
+            clipped=[]
+            for a,b in zip(poly,poly[1:]+poly[:1]):
+                da,db=sign*(a[axis]-edge),sign*(b[axis]-edge)
+                if da>=-EPS: clipped.append(a)
+                if (da<0)!=(db<0): clipped.append([a[j]+(b[j]-a[j])*da/(da-db) for j in (0,1)])
+            poly=clipped
+        area2=abs(sum(p[0]*q[1]-q[0]*p[1] for p,q in zip(poly,poly[1:]+poly[:1]))) if len(poly)>=3 else 0
+        if area2<=EPS: continue
+        planes=_planes({**section,'pitch':section.get('pitch',0)})
+        for p in poly:
+            height=min(a*p[0]+b*p[1]+c-.25*(1 if vaulted else math.hypot(a,b,1)) for a,b,c in planes)
+            if height>f['floor']+EPS: heights.append(height)
+    if heights:
+        roof_top=(min(heights)-f['floor'])*12
+        top=roof_top if vaulted else min(top,roof_top)
     return dict(top_in=top,vaulted=vaulted)
 
 

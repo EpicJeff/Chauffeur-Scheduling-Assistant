@@ -367,6 +367,7 @@ function clipStripMinV(poly,origin,edgeDir,out,length){
 function islandFit(building,run){
   const f=islandFrame(building,run);if(!f)return [];
   const issues=[],poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
+  let hasRoomIssue=false;
   if(poly.length>=3){
     let outFt=Math.max(...fp.map(p=>polyDist(poly,p)<=EPS||contains(poly,p)?0:polyDist(poly,p)));
     if(outFt<=EPS){
@@ -381,6 +382,7 @@ function islandFit(building,run){
       }
     }
     if(outFt*12>=.05){
+      hasRoomIssue=true;
       const inches=roundTenth(outFt*12);
       issues.push({element:null,kind:'room',overrun_in:inches,message:`Island runs ${inches} in outside the room.`});
     }
@@ -388,7 +390,7 @@ function islandFit(building,run){
   const xs=fp.map(p=>p[0]),ys=fp.map(p=>p[1]);
   const wallBounds=[Math.min(...xs)-10,Math.min(...ys)-10,Math.max(...xs)+10,Math.max(...ys)+10];
   const wallRects=wallFaceRects(building,levelId,wallBounds),walkwayObstacles=[...wallRects];
-  for(const rect of wallRects){
+  if(!hasRoomIssue)for(const rect of wallRects){
     const ov=satOverlapFt(fp,rect)*12;
     if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps a wall by ${inches} in.`});}
   }
@@ -418,6 +420,7 @@ function islandFit(building,run){
     let best=null;
     for(const obs of walkwayObstacles){const d=clipStripMinV(obs,origin,edgeDir,out,length);if(d!==null&&(best===null||d<best))best=d;}
     if(best===null)continue;
+    // clipStripMinV never goes negative (penetration clamps to 0); the SAT pass above reports overlap.
     const gapIn=best*12;if(gapIn>=0&&gapIn<=PENINSULA_GAP_IN+1e-4)continue;
     const overrun=WALKWAY_MIN_IN-gapIn;
     if(overrun>=.05){
@@ -552,23 +555,28 @@ export function runTop(building,run){
   if(object(run.top))return {top_in:run.top.height_in,vaulted};
   let ceiling=!vaulted?f.room.ceiling:null;if(!Number.isFinite(ceiling))ceiling=f.level?.ceiling??9;
   let top=((f.level?.elevation||0)+ceiling-f.floor)*12;
-  if(vaulted){
-    const depth=runDepth(run)/12,polygon=[[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]]
-      .map(([at,d])=>f.face.map((v,j)=>v+f.along[j]*(at-ends(run,f).start)+f.inward[j]*d)),heights=[];
-    for(const section of building.roof?.sections||[]){
-      if(lost(section))continue;
-      let poly=polygon.map(p=>roofPoint(section,p,true));const rect=section.rect;
-      for(const [axis,edge,sign] of [[0,rect[0],1],[0,rect[2],-1],[1,rect[1],1],[1,rect[3],-1]]){
-        const clipped=[];
-        poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length],da=sign*(a[axis]-edge),db=sign*(b[axis]-edge);
-          if(da>=-EPS)clipped.push(a);if((da<0)!==(db<0))clipped.push(a.map((v,j)=>v+(b[j]-v)*da/(da-db)));
-        });poly=clipped;
-      }
-      if(!poly.length)continue;
-      const ps=planes({...section,roof_frame:null,pitch:section.pitch??0});
-      for(const p of poly){const height=Math.min(...ps.map(([a,b,c])=>a*p[0]+b*p[1]+c))-.25;if(height>f.floor+EPS)heights.push(height);}
+  const depth=runDepth(run)/12,polygon=[[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]]
+    .map(([at,d])=>f.face.map((v,j)=>v+f.along[j]*(at-ends(run,f).start)+f.inward[j]*d)),heights=[];
+  for(const section of building.roof?.sections||[]){
+    if(lost(section)||!section.rect)continue;
+    let poly=polygon.map(p=>roofPoint(section,p,true));const rect=section.rect;
+    for(const [axis,edge,sign] of [[0,rect[0],1],[0,rect[2],-1],[1,rect[1],1],[1,rect[3],-1]]){
+      const clipped=[];
+      poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length],da=sign*(a[axis]-edge),db=sign*(b[axis]-edge);
+        if(da>=-EPS)clipped.push(a);if((da<0)!==(db<0))clipped.push(a.map((v,j)=>v+(b[j]-v)*da/(da-db)));
+      });poly=clipped;
     }
-    if(heights.length)top=(Math.min(...heights)-f.floor)*12;
+    const area2=poly.length>=3?Math.abs(poly.reduce((acc,p,i)=>{const q=poly[(i+1)%poly.length];return acc+p[0]*q[1]-q[0]*p[1];},0)):0;
+    if(area2<=EPS)continue;
+    const ps=planes({...section,roof_frame:null,pitch:section.pitch??0});
+    for(const p of poly){
+      const height=Math.min(...ps.map(([a,b,c])=>a*p[0]+b*p[1]+c-.25*(vaulted?1:Math.hypot(a,b,1))));
+      if(height>f.floor+EPS)heights.push(height);
+    }
+  }
+  if(heights.length){
+    const roofTop=(Math.min(...heights)-f.floor)*12;
+    top=vaulted?roofTop:Math.min(top,roofTop);
   }
   return {top_in:top,vaulted};
 }

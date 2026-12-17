@@ -144,13 +144,16 @@ function lastMaterials(v){const set=new Set();v.scene.traverse(o=>{for(const m o
 await test('kitchen_window_preview_recuts_all_runs_on_level',async()=>{
  const p=fixture(),b=p.buildings[0];b.openings=[{id:'window',wall:'w0',level:'L1',kind:'window',at:8,width:1,sill:3.5,head:7,state:'settled'}];
  b.runs=[{id:'run:0',host:{wall:'w0',side:'left'},at:10,elements:[{type:'sink',width_in:48}]},
-  {id:'run:1',host:{wall:'w2',side:'left'},at:10,elements:[{type:'fridge',model:'test-opening',upper:{type:'none'}}]}];
- const v=await mount(p),owners=new Set(['a:run:0','a:run:1']);
+  {id:'run:1',host:{wall:'w2',side:'left'},at:10,elements:[{type:'fridge',model:'test-opening',upper:{type:'none'}}]},
+  {id:'run:2',kind:'island',host:{floor:b.rooms[0].id},at:[7,7],elements:[{type:'base',width_in:36}]}];
+ const v=await mount(p),owners=new Set(['a:run:0','a:run:1','a:run:2']);
  try{
   const initial=attributes(v.scene,owners);assert.ok(initial.length);
+  assert.ok(attributes(v.scene,new Set(['a:run:2'])).length,'island present before opening patch');
   for(const at of [7,9,8]){
    const local=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'window',at});
    v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});await check(v,owners);
+   assert.ok(attributes(v.scene,new Set(['a:run:2'])).length,'island survives opening patch');
    if(at!==8)assert.notDeepEqual(attributes(v.scene,owners),initial,'moving window changes upper cut');
   }
  }finally{v.dispose();}

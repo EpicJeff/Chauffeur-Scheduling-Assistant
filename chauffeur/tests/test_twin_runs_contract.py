@@ -1,5 +1,6 @@
 """Kitchen run records, frames and fit rules share fixtures with the browser."""
 import copy
+import math
 import os
 import sys
 import tempfile
@@ -137,6 +138,27 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         self.assertIn('ceiling',[i['kind'] for i in runs.run_fit(b,r)]);cases.append(shared_case(b,r))
         del r['top'];b['rooms'][0]['ceiling']=8
         self.assertEqual(runs.run_top(b,r),dict(top_in=96,vaulted=False));cases.append(shared_case(b,r))
+        # Flat-ceiling eave/slope bevel over the run's footprint lowers run_top below the flat ceiling (4b follow-up).
+        b_bevel=copy.deepcopy(b)
+        b_bevel['rooms'][0]['ceiling']=10;b_bevel['levels'][0]['ceiling']=10
+        # Shed roof sloping down toward +y (low_side='y1'): higher at face (y=0.25), lower at front of run (y=1.5).
+        # At y=12 plate=8, pitch=6 -> slope +0.5 toward y=0 -> at y=1.5 surface = 8 + 0.5*10.5 = 13.25; let's make low_side='y1' plate=4 so at y=1.5 (dist 10.5) surface=9.25, perp thickness=0.25*sqrt(1.25).
+        b_bevel['roof']=dict(sections=[dict(id='roof',kind='shed',rect=[0,0,18,12],plate=4,pitch=6,low_side='y1',overhang=0)])
+        bevel_top=runs.run_top(b_bevel,r)
+        self.assertFalse(bevel_top['vaulted'])
+        expected_bevel_in=(4+0.5*(12-1.5)-0.25*math.hypot(0,-0.5,1))*12
+        self.assertAlmostEqual(bevel_top['top_in'],expected_bevel_in,places=6)
+        self.assertLess(bevel_top['top_in'],(4+0.5*(12-0.25)-0.25*math.hypot(0,-0.5,1))*12)
+        cases.append(shared_case(b_bevel,r))
+        # Flat-ceiling gable eave bevel at wall face (y=0.25): plate=10, pitch=6, flat ceiling=10 -> dips below 120 in.
+        b_eave=copy.deepcopy(b)
+        b_eave['rooms'][0]['ceiling']=10;b_eave['levels'][0]['ceiling']=10
+        b_eave['roof']=dict(sections=[dict(id='roof',kind='gable',ridge='x',rect=[0,0,18,12],plate=10,pitch=6,overhang=0)])
+        eave_top=runs.run_top(b_eave,r)
+        self.assertFalse(eave_top['vaulted'])
+        self.assertAlmostEqual(eave_top['top_in'],(10+0.5*0.25-0.25*math.hypot(0,0.5,1))*12,places=6)
+        self.assertLess(eave_top['top_in'],120)
+        cases.append(shared_case(b_eave,r))
         b['rooms'][0]['flat_ceiling']=False
         b['roof']=dict(sections=[dict(id='roof',kind='shed',rect=[0,0,18,12],plate=9,pitch=6,low_side='x0',overhang=0)])
         # Run covers x=9..11 and y=.25..1.5; the roof underside is 1/4 ft below its surface.
@@ -858,12 +880,14 @@ for(const at of [[NaN,5],[5,Infinity],[true,5]])assert.equal(typeof r.recordErro
         frame_cases.append(dict(building=copy.deepcopy(b), run=r_both, frame=fb, error=runs.run_error(b, r_both), fit=runs.run_fit(b, r_both)))
         # Fit: room overrun (island sticking past west wall x=0 by 6 in)
         # Counter width = 4.25 ft -> half = 2.125 ft; at x = 1.625 -> left edge at -0.5 ft (6 in outside room)
+        # When a room issue already exists, wall overlap is skipped so one mistake shows one line.
         r_out = island(at=[1.625, 8])
         fit_out = runs.run_fit(b, r_out)
         room_issues = [i for i in fit_out if i['kind'] == 'room']
         self.assertEqual(len(room_issues), 1)
         self.assertIsNone(room_issues[0]['element'])
         self.assertEqual(room_issues[0]['overrun_in'], 6)
+        self.assertFalse(any(i['kind'] == 'overlap' for i in fit_out), fit_out)
         frame_cases.append(dict(building=copy.deepcopy(b), run=r_out, frame=runs.island_frame(b, r_out), error=None, fit=fit_out))
         # Fit: walkway on one side (front gap = 24 in -> overrun 12 in)
         # Wide room 20x16 so only front is tight; south wall face at y=0.25.
@@ -1025,22 +1049,22 @@ assert.deepEqual(r.runUpperCuts(config.wb_with,config.wall_run),r.runUpperCuts(c
         self.assertEqual(runs.run_corners(c_corner)[0]['style'], 'blind')
         cases.append(shared_case(c_corner, c_corner['runs'][0]))
         self.assertEqual(compare_node(cases), 0)
-        # Slide clamp with a start extension on left and right sides (Should 1).
+        # Slide clamp with an asymmetric start extension (36 in element + 24 in extension) on left and right sides.
         self.assertEqual(node(r"""
 const {defaultRunAt,runFrame,runSlideAt,runFit}=await import(file('static/twin/kitchen_runs.js'));
 assert.equal(defaultRunAt(config.b,'south','left',3),13.75);
 const b=config.base;
-for(const side of ['left','right']){
+for(const [side,expLo,expHi] of [['left',3.25,13.75],['right',2.25,12.75]]){
   const r={id:'run:0',kind:'kitchen',host:{wall:'middle',side},at:8,
-    elements:[{type:'base',width_in:36}],extension:{end:'start',length_in:36}};
+    elements:[{type:'base',width_in:36}],extension:{end:'start',length_in:24}};
   const f=runFrame(b,r);
-  // middle line is [0.25, 15.75]; elements=3 ft, start extension=3 ft -> below=3, above=3 -> clamp [3.25, 12.75].
-  assert.equal(runSlideAt(r,f,0),3.25,side+' lower clamp allows fitting start-ext position and keeps ext on wall');
-  assert.equal(runSlideAt(r,f,20),12.75,side+' upper clamp keeps start-ext on wall and allows fitting position');
+  // middle line is [0.25, 15.75]; elements=3 ft, start extension=2 ft -> left [3.25, 13.75], right [2.25, 12.75].
+  assert.equal(runSlideAt(r,f,0),expLo,side+' lower clamp tells below from above');
+  assert.equal(runSlideAt(r,f,20),expHi,side+' upper clamp tells below from above');
   assert.equal(runSlideAt(r,f,4),4,side+' position that fits is allowed');
   assert.equal(runSlideAt(r,f,12),12,side+' position near far end that fits is allowed');
-  assert.deepEqual(runFit(b,{...r,at:3.25}),[],side+' lower clamped position fits on wall');
-  assert.deepEqual(runFit(b,{...r,at:12.75}),[],side+' upper clamped position fits on wall');
+  assert.deepEqual(runFit(b,{...r,at:expLo}),[],side+' lower clamped position fits on wall');
+  assert.deepEqual(runFit(b,{...r,at:expHi}),[],side+' upper clamped position fits on wall');
   // End extension keeps clamping correctly too.
   const re={...r,extension:{end:'end',length_in:36}},fe=runFrame(b,re);
   assert.equal(runSlideAt(re,fe,0),side==='left'?6.25:0.25,side+' end-ext lower clamp');
