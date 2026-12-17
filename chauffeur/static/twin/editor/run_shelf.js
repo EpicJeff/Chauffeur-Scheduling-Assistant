@@ -1,5 +1,5 @@
 import { twinDanger } from '../palette.js';
-import { kitchenRun, ELEMENT_TYPES, BUILT_IN_TYPES, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, canOwnCorner, runCorners, runFrame, runSpan, runTop, runFit, runUpperMessages } from '../kitchen_runs.js';
+import { kitchenRun, ELEMENT_TYPES, BUILT_IN_TYPES, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, canOwnCorner, runCorners, runFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -77,7 +77,9 @@ export function drawRunShelf(host,record,options) {
         const w=s?.widths_in?.[i];
         if(Number.isFinite(w))el.width_in=Math.max(minW,Math.min(sp.width_in[1],Math.floor(w*2)/2));
       });
-      const at=cur.host.side==='left'?s.hi_ft:s.lo_ft;
+      const nextParsed=kitchenRun({...cur,fill:false,elements});
+      const widthFt=nextParsed.elements.reduce((n,el)=>n+(el.width_in??elementSpec(nextParsed,el).width_in[2]),0)/12;
+      const at=fillOffAt(building(),cur,widthFt);
       return {fill:false,at,elements};
     }));
     const topInfo=runTop(record.building,record.piece),customTop=typeof record.piece.top==='object'&&record.piece.top!==null;

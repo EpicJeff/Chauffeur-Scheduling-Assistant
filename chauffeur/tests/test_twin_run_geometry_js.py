@@ -984,6 +984,14 @@ await regression('built-ins share per-level kitchen slot batches and only top/ba
  for(const state of ['ghost','proposal']){bi.buildings[0].runs[0].state=state;assert.ok(!stamp(bi).includes('+built-ins-1'));}
  delete bi.buildings[0].runs[0].state;bi.buildings[0].runs[0].host.wall='lost';assert.ok(!stamp(bi).includes('+built-ins-1'));
 }
+// Islands are skipped cleanly by geometry (task 20 draws them) without throwing or altering wall runs.
+{
+ const base=plan(),withIsland=structuredClone(base);
+ withIsland.buildings[0].runs.push({id:'run:9',kind:'island',host:{floor:'room'},at:[6,6],elements:[{type:'base',width_in:36}]});
+ const a=await build(base),b=await build(withIsland);
+ assert.equal(tris(meshes(b)),tris(meshes(a)));
+ console.log('  ok geometry skips islands without throwing and leaves wall runs unchanged');
+}
 assert.deepEqual(regressions,[]);
 console.log('PASS kitchen and built-in elements, styles, tiers, windows, corners, overruns, batching, picks and bake stamp');
 """

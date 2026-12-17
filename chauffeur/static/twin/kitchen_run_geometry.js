@@ -28,11 +28,12 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
   let container=null;
   const corners=runCorners(building,{butts:true}),pairs=corners.filter(c=>{
     if(c.butt)return false;
-    const owner=building.runs.find(r=>r.id===c.owner),elements=kitchenRun(owner).elements;
+    const owner=building.runs.find(r=>r.id===c.owner),parsed=kitchenRun(owner),elements=parsed.elements;
+    if(parsed.extension?.end===c.owner_end)return false;
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
   }),buttPairs=corners.filter(c=>c.butt),high=tier==='high',reveal=high?gap:0;
   for(const run of runs){
-    if(lost(run)||runError(building,run))continue;
+    if(lost(run)||run.kind==='island'||runError(building,run))continue;
     if(!container){
       container=new THREE.Group();container.name=`${building.id}:${level.id}:kitchen`;
       // Keep this domain intact when the enclosing level batches again.
@@ -43,7 +44,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     use({...run,level:level.id},'run',run.id,f.room.id);
     const buckets=new Map(),counts={fronts:0,doors:0,drawers:0,corners:0,counters:0};
     let localTransform=null;
-    const origin=built?f.start_ft:run.at;
+    const origin=f.start_ft;
     const builtInfo=built?runTop(building,run):null;
     const top=built?builtInfo.top_in*I:(p.uppers.bottom_in+p.uppers.height_in)*I,ub=built?0:p.uppers.bottom_in*I;
     const baseTop=(SIZES.counter_top_in-SIZES.counter_thickness_in)*I,ct=SIZES.counter_top_in*I;

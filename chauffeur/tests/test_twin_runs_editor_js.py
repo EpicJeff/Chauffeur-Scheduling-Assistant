@@ -456,6 +456,16 @@ await test('Turning Fill space off writes start at and shared element widths rou
   await change('Fill space',false);
   near(h.ops.at(-1).at,8);
   assert.deepEqual(h.ops.at(-1).elements.map(e=>e.width_in),[12,54]);
+  // Fireplace alcove on the high side (span [11, 15.75]) anchors at the fireplace end (lo=11) when Fill turns off.
+  const alcove=roomPlan();
+  alcove.buildings[0].fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8,width_ft:6}];
+  alcove.buildings[0].runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:13,fill:true,
+   elements:[{type:'cabinet'}]}];
+  await h.setPlan(alcove);h.tools.refresh();h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await change('Fill space',false);
+  // Span is 4.75 ft = 57 in -> clamped to cabinet max 48 in = 4 ft; anchored at lo=11 -> at = 11 + 4 = 15 (covers [11, 15], snug to breast).
+  near(h.ops.at(-1).at,15);
+  assert.deepEqual(h.ops.at(-1).elements.map(e=>e.width_in),[48]);
  }finally{h.dispose();}
 });
 await test('Laundry variant switch drops upper for stacked and raises width to 54 for side_by_side',async()=>{

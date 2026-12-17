@@ -561,8 +561,10 @@ export function structurePatch(before, after, stretched = null) {
   for (const b of [before, after]) {
     for (const run of b.runs || []) {
       const wall=b.walls?.find(w=>w.id===run.host?.wall);
-      if(changedRuns.size||roofs.size||(b.walls||[]).some(w=>walls.has(w.id)&&w.level===wall?.level)
-        ||(b.rooms||[]).some(r=>rooms.has(r.id)&&r.level===wall?.level))owners.add(run.id);
+      const room=b.rooms?.find(r=>r.id===run.host?.floor);
+      const levelId=wall?.level??room?.level;
+      if(changedRuns.size||roofs.size||(b.walls||[]).some(w=>walls.has(w.id)&&w.level===levelId)
+        ||(b.rooms||[]).some(r=>rooms.has(r.id)&&r.level===levelId))owners.add(run.id);
     }
     for (const fp of b.fireplaces || []) {
       const wall = b.walls?.find(w => w.id === fp.host?.wall);

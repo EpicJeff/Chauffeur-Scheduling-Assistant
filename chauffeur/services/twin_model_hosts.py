@@ -229,6 +229,8 @@ def carry_split(building, before):
         for piece in pieces:
             if not isinstance(piece, dict):
                 continue
+            if name == 'runs' and piece.get('kind') == 'island':
+                continue
             host = piece if name == 'openings' else piece.get('host', {})
             if name in ('fireplaces', 'runs') and isinstance(host, dict):
                 # Fireplace and run distances live on the record, not inside host.

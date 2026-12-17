@@ -933,6 +933,8 @@ def _merge_joint(building, joint, before):
     length = math.dist(line['a'], line['b'])
     for name in ('openings', 'anchors', 'items', 'devices', 'fireplaces', 'runs'):
         for piece in building.get(name, []):
+            if name == 'runs' and piece.get('kind') == 'island':
+                continue
             host = hosts._host(piece, name == 'openings')
             if not isinstance(host, dict):
                 continue
@@ -1011,6 +1013,7 @@ def _delete(building, pid, before):
             removed_walls = {w['id'] for w in exclusive}
             building['runs'] = [r for r in building['runs']
                                 if (not isinstance(r.get('host'), dict) or r['host'].get('wall') not in removed_walls)
+                                and not (isinstance(r.get('host'), dict) and r['host'].get('floor') == room['id'])
                                 and not ((frame:=twin_runs.run_frame(building,r)) and (frame['room'] or {}).get('id')==room['id'])]
         building['walls'] = [w for w in building['walls'] if w not in exclusive]
         building['rooms'].remove(room)

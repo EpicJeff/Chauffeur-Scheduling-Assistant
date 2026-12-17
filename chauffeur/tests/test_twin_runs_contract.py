@@ -671,7 +671,7 @@ assert.equal(defaultRunAt(config.building,'south','left',14),config.expected);
                    ({'host':{'wall':'south'}}, 'Choose a wall and side for the kitchen run.'),
                    ({'at':None}, 'Choose a finite kitchen run position.'),
                    ({'id':'bad'}, 'Choose a kitchen run id like run:0.'),
-                   ({'kind':'island'}, 'Choose kitchen or built_in for the run kind.'),
+                   ({'kind':'bad'}, 'Choose kitchen, built_in or island for the run kind.'),
                    ({'elements':[]}, 'Choose at least 1 kitchen run element.'),
                    ({'elements':[{'type':'bad'}]}, 'Choose a valid kitchen run element.'),
                    ({'elements':[{'type':{'toString':None}}]}, 'Choose a valid kitchen run element.'),
@@ -708,6 +708,307 @@ for(const c of config.cases){let value=structuredClone(c.input);assert.equal(r.r
 for(const at of [NaN,Infinity,true])assert.equal(r.recordError({...config.good,at}),'Choose a finite kitchen run position.');
 assert.deepEqual(r.ELEMENT_TYPES,config.types);assert.deepEqual(r.SIZES,config.sizes);
 """,dict(cases=cases,good=record(),types=runs.ELEMENT_TYPES,sizes=runs.SIZES)),0)
+
+    def test_island_record_and_refusals(self):
+        cases = []
+        def check(r, words=None):
+            original = copy.deepcopy(r); error = runs.record_error(r)
+            self.assertEqual(error, words)
+            if error: self.assertEqual(r, original)
+            cases.append(dict(input=original, output=r, error=error))
+        def island(**fields):
+            return {**dict(id='run:0', kind='island', host=dict(floor='left'), at=[5, 8],
+                           elements=[dict(type='base', width_in=36)]), **fields}
+        # Canonical round trip: defaults dropped, all-default sub-objects dropped.
+        r = island(rotation=0, faces='front', seating=dict(side='back', overhang_in=12),
+                   ends=dict(left='panel', right='panel'),
+                   style=dict(door='shaker', hardware='bar', toe_kick=True, crown=False),
+                   materials=dict(box=None))
+        r['elements'][0].update(variant='doors', upper=dict(type='none'))
+        check(r)
+        self.assertEqual(r, island())
+        # Rotation 360 -> dropped; -90 -> 270; 37 kept.
+        r360 = island(rotation=360); check(r360); self.assertNotIn('rotation', r360)
+        rn90 = island(rotation=-90); check(rn90); self.assertEqual(rn90['rotation'], 270)
+        r37 = island(rotation=37, faces='both', seating=dict(side='none', overhang_in=12),
+                     ends=dict(left='waterfall', right='panel'))
+        check(r37)
+        self.assertEqual(r37['seating'], dict(side='none'))
+        self.assertEqual(r37['ends'], dict(left='waterfall'))
+        # kitchenRun() fills island defaults and round-trips through recordError().
+        full = runs.kitchen_run(island())
+        self.assertEqual(full['rotation'], 0)
+        self.assertEqual(full['faces'], 'front')
+        self.assertEqual(full['seating'], dict(side='back', overhang_in=12))
+        self.assertEqual(full['ends'], dict(left='panel', right='panel'))
+        self.assertEqual(full['elements'][0]['upper'], dict(type='none'))
+        self.assertNotIn('uppers', full); self.assertNotIn('corners', full)
+        self.assertIsNone(runs.record_error(full)); self.assertEqual(full, island())
+        # Allowed island types and materials.
+        for typ in runs.ISLAND_TYPES:
+            check(island(elements=[dict(type=typ)]))
+        check(island(materials={k: dict(id='floor', color='#112233') for k in runs.ISLAND_SLOTS}))
+        # Refusals: tall types, built-in types, uppers, forbidden fields, bad host, non-finite at, seating/faces.
+        for typ, label in [('oven_tower', 'oven tower'), ('pantry', 'pantry'), ('fridge', 'fridge')]:
+            check(island(elements=[dict(type=typ)]),
+                  f"Tall elements can't stand in an island; put the {label} on a wall run.")
+        for bad_el in [dict(type='cabinet'), dict(type='bookcase'), dict(type='seat')]:
+            err = runs.record_error(copy.deepcopy(island(elements=[bad_el])))
+            self.assertIsInstance(err, str)
+            check(island(elements=[bad_el]), err)
+        for bad_up in ['cabinet', 'glass', 'shelf', 'hood']:
+            err = runs.record_error(copy.deepcopy(island(elements=[dict(type='range', upper=dict(type=bad_up))])))
+            self.assertIsInstance(err, str)
+            check(island(elements=[dict(type='range', upper=dict(type=bad_up))]), err)
+        for field_patch in [dict(uppers={}), dict(corners={}), dict(fill=True), dict(top='ceiling'),
+                            dict(extension=dict(end='end')), dict(host=dict(wall='south', side='left')),
+                            dict(host=dict(floor=123)), dict(host=dict(floor='left', extra=1)),
+                            dict(at=5), dict(at=[1]), dict(at=[1, 2, 3]),
+                            dict(materials=dict(backsplash=dict(id='floor', color='#112233'))),
+                            dict(faces='bad'), dict(seating=dict(side='front')),
+                            dict(seating=dict(overhang_in=5)), dict(seating=dict(overhang_in=25)),
+                            dict(ends=dict(left='bad'))]:
+            cand = island(**field_patch)
+            err = runs.record_error(copy.deepcopy(cand))
+            self.assertIsInstance(err, str, field_patch)
+            check(cand, err)
+        for at in [[float('nan'), 5], [5, float('inf')], [True, 5]]:
+            self.assertIsInstance(runs.record_error(island(at=at)), str)
+        check(island(faces='both'), 'Seating on the back needs a one-sided island.')
+        check(island(faces='both', seating=dict(side='back')), 'Seating on the back needs a one-sided island.')
+        # Extension canonical form on kitchen, refused on built-in and island.
+        k_ext = record(extension=dict(end='end', length_in=36))
+        check(k_ext); self.assertEqual(k_ext['extension'], dict(end='end'))
+        k_ext_full = runs.kitchen_run(k_ext)
+        self.assertEqual(k_ext_full['extension'], dict(end='end', length_in=36))
+        self.assertIsNone(runs.record_error(k_ext_full)); self.assertEqual(k_ext_full, k_ext)
+        k_ext_48 = record(extension=dict(end='start', length_in=48)); check(k_ext_48)
+        self.assertEqual(k_ext_48['extension'], dict(end='start', length_in=48))
+        k_ext_none = record(extension=None); check(k_ext_none); self.assertNotIn('extension', k_ext_none)
+        for bad_ext in [dict(end='middle'), dict(length_in=24), dict(end='end', length_in=11), dict(end='end', length_in=73)]:
+            err = runs.record_error(copy.deepcopy(record(extension=bad_ext)))
+            self.assertIsInstance(err, str)
+            check(record(extension=bad_ext), err)
+        bi_ext = dict(record(), kind='built_in', elements=[dict(type='cabinet')], extension=dict(end='end'))
+        bi_err = runs.record_error(copy.deepcopy(bi_ext)); self.assertIsInstance(bi_err, str)
+        check(bi_ext, bi_err)
+        for island_field in [dict(rotation=90), dict(faces='both'), dict(seating=dict(side='none')), dict(ends=dict(left='legs'))]:
+            err = runs.record_error(copy.deepcopy(record(**island_field)))
+            self.assertIsInstance(err, str)
+            check(record(**island_field), err)
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+assert.deepEqual(r.ISLAND_TYPES,config.island_types);
+assert.deepEqual(r.ISLAND_SLOTS,config.island_slots);
+assert.deepEqual(r.ISLAND_DEFAULTS,config.island_defaults);
+assert.deepEqual(r.EXTENSION_RANGE,config.extension_range);
+assert.deepEqual(r.FIELDS,config.fields);
+for(const c of config.cases){const v=structuredClone(c.input);assert.equal(r.recordError(v),c.error);assert.deepEqual(v,c.output);}
+for(const at of [[NaN,5],[5,Infinity],[true,5]])assert.equal(typeof r.recordError({...config.good,at}),'string');
+""", dict(cases=cases, good=island(), island_types=list(runs.ISLAND_TYPES), island_slots=list(runs.ISLAND_SLOTS),
+          island_defaults=runs.ISLAND_DEFAULTS, extension_range=list(runs.EXTENSION_RANGE), fields=list(runs.FIELDS))), 0)
+
+    def test_island_frame_fit_and_wall_skip(self):
+        import math
+        b = building()
+        # Room 'left': [0,0]..[10,16], floor = 3 + 0.5 = 3.5.
+        def island(**fields):
+            return {**dict(id='run:0', kind='island', host=dict(floor='left'), at=[5, 8],
+                           elements=[dict(type='base', width_in=48)]), **fields}
+        # Missing / lost room -> islandFrame null, runError "Put the island on a room floor."
+        self.assertIsNone(runs.run_frame(b, island()))
+        self.assertEqual(runs.run_error(b, island(host=dict(floor='missing'))), 'Put the island on a room floor.')
+        b_ghost = copy.deepcopy(b); b_ghost['rooms'][0]['state'] = 'ghost'
+        self.assertIsNone(runs.island_frame(b_ghost, island()))
+        self.assertEqual(runs.run_error(b_ghost, island()), 'Put the island on a room floor.')
+        # Frame at rotation 0, 90, 37 degrees; seating back 12 in, seating left 18 in, faces both.
+        frame_cases = []
+        for rot in (0, 90, 37):
+            r = island(rotation=rot)
+            f = runs.island_frame(b, r)
+            self.assertEqual(f['room']['id'], 'left')
+            self.assertEqual(f['floor'], 3.5)
+            self.assertEqual(f['centre'], [5, 8])
+            self.assertEqual(f['box'], dict(lo=[0, 0], hi=[4, 2]))
+            self.assertEqual(f['counter'], dict(lo=[-0.125, -0.125], hi=[4.125, 3]))
+            rad = math.radians(rot)
+            self.assertAlmostEqual(f['along'][0], math.cos(rad))
+            self.assertAlmostEqual(f['along'][1], math.sin(rad))
+            self.assertAlmostEqual(f['inward'][0], -math.sin(rad))
+            self.assertAlmostEqual(f['inward'][1], math.cos(rad))
+            # Counter footprint centre equals `at`, and winding is CCW.
+            fp = f['footprint']
+            self.assertEqual(len(fp), 4)
+            self.assertAlmostEqual(sum(p[0] for p in fp) / 4, 5)
+            self.assertAlmostEqual(sum(p[1] for p in fp) / 4, 8)
+            area2 = sum(p[0]*q[1] - q[0]*p[1] for p, q in zip(fp, fp[1:] + fp[:1]))
+            self.assertGreater(area2, 0)
+            self.assertAlmostEqual(area2 / 2, 4.25 * 3.125)
+            frame_cases.append(dict(building=copy.deepcopy(b), run=r, frame=f, error=runs.run_error(b, r), fit=runs.run_fit(b, r)))
+        # Seating left 18 in
+        r_left = island(seating=dict(side='left', overhang_in=18))
+        fl = runs.island_frame(b, r_left)
+        self.assertEqual(fl['counter'], dict(lo=[-1.5, -0.125], hi=[4.125, 2.125]))
+        frame_cases.append(dict(building=copy.deepcopy(b), run=r_left, frame=fl, error=runs.run_error(b, r_left), fit=runs.run_fit(b, r_left)))
+        # Faces both -> 48 in box depth
+        r_both = island(faces='both', seating=dict(side='none'))
+        fb = runs.island_frame(b, r_both)
+        self.assertEqual(fb['box'], dict(lo=[0, 0], hi=[4, 4]))
+        self.assertEqual(fb['counter'], dict(lo=[-0.125, -0.125], hi=[4.125, 4.125]))
+        frame_cases.append(dict(building=copy.deepcopy(b), run=r_both, frame=fb, error=runs.run_error(b, r_both), fit=runs.run_fit(b, r_both)))
+        # Fit: room overrun (island sticking past west wall x=0 by 6 in)
+        # Counter width = 4.25 ft -> half = 2.125 ft; at x = 1.625 -> left edge at -0.5 ft (6 in outside room)
+        r_out = island(at=[1.625, 8])
+        fit_out = runs.run_fit(b, r_out)
+        room_issues = [i for i in fit_out if i['kind'] == 'room']
+        self.assertEqual(len(room_issues), 1)
+        self.assertIsNone(room_issues[0]['element'])
+        self.assertEqual(room_issues[0]['overrun_in'], 6)
+        frame_cases.append(dict(building=copy.deepcopy(b), run=r_out, frame=runs.island_frame(b, r_out), error=None, fit=fit_out))
+        # Fit: walkway on one side (front gap = 24 in -> overrun 12 in)
+        # Wide room 20x16 so only front is tight; south wall face at y=0.25.
+        wb = copy.deepcopy(b)
+        wb['walls'] = [w for w in wb['walls'] if w['id'] != 'middle']
+        wb['rooms'] = [dict(id='big', level='ground', state='settled', polygon=[[0,0],[20,0],[20,16],[0,16]])]
+        # Counter depth = 3.125 ft (half = 1.5625); front edge at y = at[1] - 1.5625.
+        # Want gap = 2.0 ft (24 in) from south face y=0.25 -> front at 2.25 -> at[1] = 3.8125.
+        r_walk = island(host=dict(floor='big'), at=[10, 3.8125])
+        fit_walk = runs.run_fit(wb, r_walk)
+        self.assertEqual(fit_walk, [dict(element=None, kind='walkway', overrun_in=12,
+                                         message='Walkway front of the island is 24 in; 36 in is the usual minimum.')])
+        frame_cases.append(dict(building=copy.deepcopy(wb), run=r_walk, frame=runs.island_frame(wb, r_walk), error=None, fit=fit_walk))
+        # Peninsula skip: gap <= 1 in on left side against west wall face (x=0.25) -> no walkway issue on left!
+        # Counter width 4.25 (half 2.125): left edge at 0.25 + 0.5/12 -> at[0] = 0.25 + 0.5/12 + 2.125
+        r_pen = island(host=dict(floor='big'), at=[0.25 + 0.5/12 + 2.125, 8])
+        fit_pen = runs.run_fit(wb, r_pen)
+        self.assertEqual(fit_pen, [])
+        frame_cases.append(dict(building=copy.deepcopy(wb), run=r_pen, frame=runs.island_frame(wb, r_pen), error=None, fit=fit_pen))
+        # Overlap with another island, a wall run (with kitchen counter overhang), and a room fireplace body.
+        wb_ov = copy.deepcopy(wb)
+        other_isl = island(id='run:1', host=dict(floor='big'), at=[13, 8])  # overlaps at=[10,8] by 4.25-3 = 1.25 ft = 15 in
+        wall_run = dict(record('south', 'left', 12), id='run:2')  # x in [9,12], y in [0.25, 2.375]
+        fp = dict(id='fire:0', host=dict(wall='north', side='left'), at=10, width_ft=6, depth_ft=2)  # y in [13.75, 15.75]
+        wb_ov['runs'] = [other_isl, wall_run]
+        wb_ov['fireplaces'] = [fp]
+        # Overlap with other island
+        r_ov_isl = island(host=dict(floor='big'), at=[10, 8])
+        fit_isl = runs.run_fit(wb_ov, r_ov_isl)
+        self.assertTrue(any(i['kind'] == 'overlap' and i['element'] is None and i['overrun_in'] == 15 and 'island' in i['message'].lower() for i in fit_isl), fit_isl)
+        frame_cases.append(dict(building=copy.deepcopy(wb_ov), run=r_ov_isl, frame=runs.island_frame(wb_ov, r_ov_isl), error=None, fit=fit_isl))
+        # Overlap with wall run counter (front edge at y=2.0 vs wall run counter front at 2.375 -> 4.5 in)
+        r_ov_wr = island(host=dict(floor='big'), at=[10, 2.0 + 1.5625])
+        fit_wr = runs.run_fit(wb_ov, r_ov_wr)
+        self.assertTrue(any(i['kind'] == 'overlap' and i['element'] is None and i['overrun_in'] == 4.5 and 'kitchen' in i['message'].lower() for i in fit_wr), fit_wr)
+        frame_cases.append(dict(building=copy.deepcopy(wb_ov), run=r_ov_wr, frame=runs.island_frame(wb_ov, r_ov_wr), error=None, fit=fit_wr))
+        # Overlap with fireplace body (back edge at y=14.25 vs fireplace front at 13.75 -> 6 in)
+        r_ov_fp = island(host=dict(floor='big'), at=[10, 14.25 - 1.5625])
+        fit_fp = runs.run_fit(wb_ov, r_ov_fp)
+        self.assertTrue(any(i['kind'] == 'overlap' and i['element'] is None and i['overrun_in'] == 6 and 'fireplace' in i['message'].lower() for i in fit_fp), fit_fp)
+        frame_cases.append(dict(building=copy.deepcopy(wb_ov), run=r_ov_fp, frame=runs.island_frame(wb_ov, r_ov_fp), error=None, fit=fit_fp))
+        # Wall-face consumers ignore islands completely: identical results with or without an overlapping island!
+        wb_no_isl = copy.deepcopy(wb); wb_no_isl['runs'] = [wall_run]
+        wb_with_isl = copy.deepcopy(wb); wb_with_isl['runs'] = [wall_run, r_ov_wr]
+        self.assertEqual(runs._free_spans(wb_with_isl, 'south', 'left'), runs._free_spans(wb_no_isl, 'south', 'left'))
+        self.assertEqual(runs.default_run_at(wb_with_isl, 'south', 'left', 3), runs.default_run_at(wb_no_isl, 'south', 'left', 3))
+        self.assertEqual(runs.run_corners(wb_with_isl), runs.run_corners(wb_no_isl))
+        self.assertEqual(runs.run_fit(wb_with_isl, wall_run), runs.run_fit(wb_no_isl, wall_run))
+        self.assertEqual(runs.run_upper_cuts(wb_with_isl, wall_run), runs.run_upper_cuts(wb_no_isl, wall_run))
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+assert.equal(r.runFrame(config.b,config.isl),null);
+assert.equal(r.runError(config.b,{...config.isl,host:{floor:'missing'}}),'Put the island on a room floor.');
+assert.equal(r.islandFrame(config.b_ghost,config.isl),null);
+for(const c of config.cases){
+  assert.deepEqual(JSON.parse(JSON.stringify(r.islandFrame(c.building,c.run))),c.frame);
+  assert.equal(r.runError(c.building,c.run),c.error);
+  assert.deepEqual(r.runFit(c.building,c.run),c.fit);
+}
+assert.deepEqual(r.defaultRunAt(config.wb_with,'south','left',3),r.defaultRunAt(config.wb_no,'south','left',3));
+assert.deepEqual(r.runCorners(config.wb_with),r.runCorners(config.wb_no));
+assert.deepEqual(r.runFit(config.wb_with,config.wall_run),r.runFit(config.wb_no,config.wall_run));
+assert.deepEqual(r.runUpperCuts(config.wb_with,config.wall_run),r.runUpperCuts(config.wb_no,config.wall_run));
+""", dict(b=b, b_ghost=b_ghost, isl=island(), cases=frame_cases, wb_with=wb_with_isl, wb_no=wb_no_isl, wall_run=wall_run)), 0)
+
+    def test_extension_span_and_fit(self):
+        b = building(); cases = []
+        # Extension at start and at end on BOTH left and right sides.
+        for side, at, end_choice, exp_ext, exp_lo, exp_hi in [
+            ('left', 8, 'end', dict(lo_ft=2, hi_ft=5), 2, 8),
+            ('left', 8, 'start', dict(lo_ft=8, hi_ft=11), 5, 11),
+            ('right', 8, 'end', dict(lo_ft=11, hi_ft=14), 8, 14),
+            ('right', 8, 'start', dict(lo_ft=5, hi_ft=8), 5, 11),
+        ]:
+            r = record('middle', side, at, extension=dict(end=end_choice, length_in=36))
+            sp = runs.run_span(b, r)
+            f = runs.run_frame(b, r)
+            self.assertEqual((sp['lo_ft'], sp['hi_ft']), (exp_lo, exp_hi))
+            self.assertEqual((f['left_ft'], f['right_ft'], f['width_ft']), (exp_lo, exp_hi, 6))
+            self.assertEqual(f['extension'], exp_ext)
+            # Elements stay unchanged at their authored positions.
+            elem_lo, elem_hi = (at - 3, at) if side == 'left' else (at, at + 3)
+            self.assertEqual(f['elements'], [dict(index=0, type='base', lo_ft=elem_lo, hi_ft=elem_hi)])
+            self.assertEqual(runs.run_fit(b, r), [])
+            cases.append(shared_case(b, r))
+        # Extension past wall end -> wall_end with element: None and "Counter extension ..."
+        r_end = record('south', 'left', 5, extension=dict(end='end', length_in=36))  # elements [2,5], ext [-1,2], line.start=0.25 -> 1.25 ft = 15 in past
+        fit_end = runs.run_fit(b, r_end)
+        self.assertEqual(fit_end, [dict(element=None, kind='wall_end', overrun_in=15,
+                                        message='Counter extension runs 15 in past the wall end.')])
+        cases.append(shared_case(b, r_end))
+        # Extension overlaps a door -> door with element: None
+        c_door = copy.deepcopy(b); c_door['openings'] = [dict(id='d', wall='south', kind='door', at=3, width=2, sill=0, head=7)]
+        r_door = record('south', 'left', 8, extension=dict(end='end', length_in=36))  # elem [5,8], ext [2,5], door [2,4] -> 24 in
+        fit_door = runs.run_fit(c_door, r_door)
+        self.assertEqual(fit_door, [dict(element=None, kind='door', overrun_in=24,
+                                         message='Counter extension overlaps a door by 24 in.')])
+        cases.append(shared_case(c_door, r_door))
+        # Extension blocks another run's free span!
+        c_free = copy.deepcopy(b)
+        c_free['runs'] = [record('south', 'left', 19.75, extension=dict(end='end', length_in=36))]  # occupies [13.75, 19.75]
+        self.assertAlmostEqual(runs.default_run_at(c_free, 'south', 'left', 3), 13.75)
+        self.assertEqual(compare_node(cases), 0)
+        self.assertEqual(node(r"""
+const {defaultRunAt}=await import(file('static/twin/kitchen_runs.js'));
+assert.equal(defaultRunAt(config.b,'south','left',3),13.75);
+""", dict(b=c_free)), 0)
+
+    def test_fill_off_anchor_at_obstacle_end(self):
+        # Fireplace in middle of south wall: [7, 11]. Free spans: [0.25, 7] and [11, 17.75].
+        b = joined_building()  # south line [-5.75, 11.75]
+        b['fireplaces'] = [dict(id='fire:0', host=dict(wall='south', side='left'), at=3, width_ft=4)]  # [1, 5]
+        # Span 1 (low side of fireplace): [-5.75, 1] -> obstacle at hi=1 ONLY.
+        # Span 2 (high side of fireplace): [5, 11.75] -> obstacle at lo=5 ONLY.
+        r_low = dict(record('south', 'left', -2), kind='built_in', fill=True, elements=[dict(type='cabinet')])
+        r_high = dict(record('south', 'left', 8), kind='built_in', fill=True, elements=[dict(type='cabinet')])
+        # On side='left', run of width 3 ft extends [at-3, at]:
+        # - r_low touches obstacle at hi=1 -> anchor at hi=1 -> at = 1 (covers [-2, 1]).
+        # - r_high touches obstacle at lo=5 -> anchor at lo=5 -> at = 5 + 3 = 8 (covers [5, 8], snug to breast!).
+        self.assertAlmostEqual(runs.fill_off_at(b, r_low, 3), 1)
+        self.assertAlmostEqual(runs.fill_off_at(b, r_high, 3), 8)
+        # Same on side='right' (run of width 3 ft extends [at, at+3]):
+        b_r = building()
+        b_r['fireplaces'] = [dict(id='fire:0', host=dict(wall='middle', side='right'), at=8, width_ft=4)]  # [6, 10]
+        rr_low = dict(record('middle', 'right', 3), kind='built_in', fill=True, elements=[dict(type='cabinet')])   # span [0.25, 6], obstacle at hi=6
+        rr_high = dict(record('middle', 'right', 13), kind='built_in', fill=True, elements=[dict(type='cabinet')]) # span [10, 15.75], obstacle at lo=10
+        self.assertAlmostEqual(runs.fill_off_at(b_r, rr_low, 3), 3)    # covers [3, 6], snug to breast!
+        self.assertAlmostEqual(runs.fill_off_at(b_r, rr_high, 3), 10)  # covers [10, 13], snug to breast!
+        # Obstacles at BOTH ends -> keep span start (hi on left, lo on right).
+        b_both = copy.deepcopy(b)
+        b_both['runs'] = [dict(record('south', 'left', 11.75), id='run:1')]  # [8.75, 11.75] -> span [5, 8.75] has fire at 5 AND run at 8.75
+        self.assertAlmostEqual(runs.fill_off_at(b_both, r_high, 2), 8.75)
+        # No obstacles (door or wall ends only) -> keep span start.
+        b_none = joined_building()
+        b_none['openings'] = [dict(id='d', wall='south', kind='door', at=3, width=4, sill=0, head=7)]
+        self.assertAlmostEqual(runs.fill_off_at(b_none, r_high, 3), 11.75)
+        self.assertEqual(node(r"""
+const {fillOffAt}=await import(file('static/twin/kitchen_runs.js'));
+assert.equal(fillOffAt(config.b,config.r_low,3),1);
+assert.equal(fillOffAt(config.b,config.r_high,3),8);
+assert.equal(fillOffAt(config.b_r,config.rr_low,3),3);
+assert.equal(fillOffAt(config.b_r,config.rr_high,3),10);
+assert.equal(fillOffAt(config.b_both,config.r_high,2),8.75);
+assert.equal(fillOffAt(config.b_none,config.r_high,3),11.75);
+""", dict(b=b, r_low=r_low, r_high=r_high, b_r=b_r, rr_low=rr_low, rr_high=rr_high, b_both=b_both, b_none=b_none)), 0)
 
     def test_defaults_and_structural(self):
         b = building()

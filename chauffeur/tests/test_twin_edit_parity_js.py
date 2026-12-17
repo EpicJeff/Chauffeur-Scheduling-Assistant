@@ -217,6 +217,8 @@ function corpusFixture(){
 }
 const cases={
  add_built_in_preset:{op:'add_run',building:'a',wall:'w0',side:'left',kind:'built_in',preset:'mudroom_bench'},
+ add_island:{op:'add_run',building:'a',kind:'island',host:{floor:'room'},at:[6,6]},
+ add_kitchen_extension:{op:'add_run',building:'a',wall:'w0',side:'left',at:8,elements:[{type:'base',width_in:36}],extension:{end:'end',length_in:48}},
  update_chimney:{op:'update_chimney',building:'a',chimney:'chimney',at:[5,4],top_ft:4,cap:false},
  move_building:{op:'move_building',building:'a',to:[2,3]},
  rotate_building:{op:'rotate_building',building:'a',rotation:30,about:[6,6]},
@@ -339,10 +341,12 @@ const cases={
  batch:{op:'batch',ops:[{op:'move_hosted',building:'a',id:'door',at:5},{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4]}]},
 };
 const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','utf8').matchAll(/operation\.op === '([^']+)'/g)].map(m=>m[1]);
-if(input.case!=='add_built_in_preset')for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
+if(!['add_built_in_preset','add_island','add_kitchen_extension'].includes(input.case))for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
   "add_built_in_preset":true,
+  "add_island":true,
+  "add_kitchen_extension":true,
   "update_chimney":true,
   "add_porch_fireplace":true,"update_porch_fireplace_width":true,"update_porch_fireplace_placement":true,"update_porch_fireplace_fire":true,"update_porch_fireplace_model_none":true,"delete_porch_fireplace":true,
   "update_porch_fireplace_width_kept":true,"update_porch_fireplace_placement_kept":true,"update_porch_fireplace_fire_kept":true,"update_porch_fireplace_model_none_kept":true,
@@ -583,6 +587,16 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(input.answer,'built-in preset corpus has an authoritative server answer');
    assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs,'local built-in preset matches server');
    assert.equal(local.plan.buildings[0].runs[0].kind,'built_in');
+  }
+  if(id==='add_island'){
+   assert.ok(input.answer,'island corpus has an authoritative server answer');
+   assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs,'local island matches server');
+   assert.equal(local.plan.buildings[0].runs[0].kind,'island');
+  }
+  if(id==='add_kitchen_extension'){
+   assert.ok(input.answer,'kitchen extension corpus has an authoritative server answer');
+   assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs,'local kitchen extension matches server');
+   assert.deepEqual(local.plan.buildings[0].runs[0].extension,{end:'end',length_in:48});
   }
   if(operation.op==='update_chimney'){
    assert.ok(input.answer,'chimney corpus has an authoritative answer');
@@ -880,7 +894,7 @@ def run_case(case):
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'update_chimney', 'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
     pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise' or 'grade_mark' in case
-    if case == 'add_built_in_preset' or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    if case in ('add_built_in_preset', 'add_island', 'add_kitchen_extension') or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started

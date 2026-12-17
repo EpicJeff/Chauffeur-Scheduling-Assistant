@@ -374,6 +374,143 @@ const s=applyLocal(config.plan,config.op);assert.ok(s);const r=s.plan.buildings[
 const d=applyLocal(config.plan,{op:'delete_run',building:'demo',run:'run:0'});assert.ok(d);assert.deepEqual(d.plan.buildings[0].runs,[]);
 """,dict(plan=bridge.flatten(model),op=operation)),0)
 
+    def test_island_add_rotate_room_delete_kind_refusal_and_extension(self):
+        # Default elements on wide room (short side >= 10 ft) vs narrow room (< 10 ft).
+        model = house()
+        for room in model['buildings'][0]['rooms']:
+            room['name'] = room['id'].title()
+        cases = []
+        # Wide room 'left' is 10x16 (short side = 10 >= 10) -> sink 36, dishwasher 24, base drawers 18; omitted at -> centroid [5, 8].
+        op_wide = command('add', kind='island', host=dict(floor='left'))
+        before = bridge.flatten(model); after, words = ops.apply(model, op_wide)
+        r = after['buildings'][0]['runs'][0]
+        self.assertEqual(r['kind'], 'island')
+        self.assertEqual(r['host'], dict(floor='left'))
+        self.assertEqual(r['at'], [5, 8])
+        self.assertEqual([e['type'] for e in r['elements']], ['sink', 'dishwasher', 'base'])
+        self.assertEqual(r['elements'][2].get('variant'), 'drawers')
+        self.assertTrue(words.startswith('Added the island.'), words)
+        cases.append(dict(plan=before, op=op_wide, expected=after['buildings'][0]['runs']))
+        # Rotate update (90, then 360 drops rotation), faces + seating update.
+        model = after
+        for op_u in [command('update', run='run:0', rotation=90),
+                     command('update', run='run:0', rotation=360, faces='both', seating=dict(side='none'), ends=dict(left='waterfall'))]:
+            before = bridge.flatten(model); after, _ = ops.apply(model, op_u)
+            cases.append(dict(plan=before, op=op_u, expected=after['buildings'][0]['runs']))
+            model = after
+        self.assertNotIn('rotation', model['buildings'][0]['runs'][0])
+        self.assertEqual(model['buildings'][0]['runs'][0]['faces'], 'both')
+        self.assertEqual(model['buildings'][0]['runs'][0]['ends'], dict(left='waterfall'))
+        # Narrow room (< 10 ft short side) -> default base 36.
+        narrow = house()
+        narrow['buildings'][0]['joints'][4]['at'] = [8, 0]
+        narrow['buildings'][0]['joints'][5]['at'] = [8, 16]
+        narrow, _ = twin_model.normalize(narrow)
+        op_narrow = command('add', kind='island', host=dict(floor='left'), at=[4, 8])
+        before_n = bridge.flatten(narrow); after_n, _ = ops.apply(narrow, op_narrow)
+        self.assertEqual(after_n['buildings'][0]['runs'][0]['elements'], [dict(type='base', width_in=36)])
+        cases.append(dict(plan=before_n, op=op_narrow, expected=after_n['buildings'][0]['runs']))
+        # Extension update on a kitchen run (add, resize, remove with None).
+        km = house()
+        for op_k in [command('add', wall='south', at=10, elements=[dict(type='base', width_in=36)]),
+                     command('update', run='run:0', extension=dict(end='end', length_in=48)),
+                     command('update', run='run:0', extension=dict(end='start', length_in=36)),
+                     command('update', run='run:0', extension=None)]:
+            before_k = bridge.flatten(km); after_k, _ = ops.apply(km, op_k)
+            cases.append(dict(plan=before_k, op=op_k, expected=after_k['buildings'][0]['runs']))
+            km = after_k
+        self.assertNotIn('extension', km['buildings'][0]['runs'][0])
+        # Fill-off update_run without explicit `at` anchors at obstacle end on both server and client.
+        fm = house(); fm['buildings'][0]['fireplaces'] = [dict(id='fire:0', host=dict(wall='south', side='left'), at=5, width_ft=4)]
+        fm, _ = ops.apply(fm, command('add', kind='built_in', wall='south', preset='fireplace_alcoves'))
+        op_fo = command('update', run='run:1', fill=False)
+        before_fo = bridge.flatten(fm); after_fo, _ = ops.apply(fm, op_fo)
+        # run:1 is in span [7, 19.75] touching fireplace at lo=7; default cabinet is 2 ft -> at = 7 + 2 = 9.
+        self.assertAlmostEqual(after_fo['buildings'][0]['runs'][1]['at'], 9)
+        cases.append(dict(plan=before_fo, op=op_fo, expected=after_fo['buildings'][0]['runs']))
+        # Kind change refused on an island (and into an island).
+        i_to_k = "An island can't become a kitchen. Delete it and add a kitchen instead."
+        i_to_b = "An island can't become a built-in. Delete it and add a built-in instead."
+        k_to_i = "A kitchen can't become an island. Delete it and add an island instead."
+        with self.assertRaisesRegex(ops.Refused, i_to_k):
+            ops.apply(model, command('update', run='run:0', kind='kitchen', host=dict(wall='south', side='left'), at=5))
+        with self.assertRaisesRegex(ops.Refused, i_to_b):
+            ops.apply(model, command('update', run='run:0', kind='built_in', host=dict(wall='south', side='left'), at=5))
+        with self.assertRaisesRegex(ops.Refused, k_to_i):
+            ops.apply(km, command('update', run='run:0', kind='island', host=dict(floor='left'), at=[5, 8]))
+        # Room delete removes its islands and keeps islands in other rooms; room move leaves island in place; wall split skips islands.
+        rm_model = house()
+        for room in rm_model['buildings'][0]['rooms']:
+            room['name'] = room['id'].title()
+        rm_model, _ = ops.apply(rm_model, command('add', id='run:0', kind='island', host=dict(floor='left'), at=[5, 8]))
+        rm_model, _ = ops.apply(rm_model, command('add', id='run:1', kind='island', host=dict(floor='right'), at=[15, 8]))
+        # Wall split on south skips islands without throwing or mutating island at/host.
+        split_op = dict(op='split_wall', building='demo', wall='south', at=5)
+        split_before = bridge.flatten(rm_model)
+        split_after, _ = ops.apply(rm_model, split_op)
+        self.assertEqual(split_after['buildings'][0]['runs'], rm_model['buildings'][0]['runs'])
+        cases.append(dict(plan=split_before, op=split_op, expected=split_after['buildings'][0]['runs']))
+        # Delete room 'left' removes run:0, keeps run:1.
+        del_after, _ = ops.apply(rm_model, dict(op='delete', building='demo', id='left'))
+        self.assertEqual([r['id'] for r in del_after['buildings'][0]['runs']], ['run:1'])
+        self.assertEqual(del_after['buildings'][0]['runs'][0].get('state', 'settled'), 'settled')
+        # Client parity for every local case + kind refusal + room delete / normalize parity.
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {applyRunOperation,normalizeRuns}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){
+  const saved=structuredClone(c.plan),res=applyLocal(c.plan,c.op);
+  assert.ok(res,JSON.stringify(c.op));
+  assert.deepEqual(c.plan,saved);
+  assert.deepEqual(res.plan.buildings[0].runs,c.expected,JSON.stringify(c.op));
+}
+assert.equal(applyRunOperation(structuredClone(config.isl_plan.buildings[0]),{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',host:{wall:'south',side:'left'},at:5}),config.i_to_k);
+assert.equal(applyRunOperation(structuredClone(config.isl_plan.buildings[0]),{op:'update_run',building:'demo',run:'run:0',kind:'built_in',host:{wall:'south',side:'left'},at:5}),config.i_to_b);
+assert.equal(applyRunOperation(structuredClone(config.k_plan.buildings[0]),{op:'update_run',building:'demo',run:'run:0',kind:'island',host:{floor:'left'},at:[5,8]}),config.k_to_i);
+assert.equal(applyLocal(config.isl_plan,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',host:{wall:'south',side:'left'},at:5}),null);
+// Deleting room delegates topology to server (null); deleting island locally removes it; missing room ghosts on normalizeRuns.
+assert.equal(applyLocal(config.rm_plan,{op:'delete',building:'demo',id:'left'}),null);
+const d=applyLocal(config.rm_plan,{op:'delete_run',building:'demo',run:'run:0'});
+assert.ok(d);assert.deepEqual(d.plan.buildings[0].runs.map(r=>r.id),['run:1']);
+const ghosted=structuredClone(config.rm_plan.buildings[0]);
+ghosted.rooms=ghosted.rooms.filter(r=>r.id!=='left');
+normalizeRuns(ghosted);
+assert.equal(ghosted.runs[0].state,'ghost');assert.equal(ghosted.runs[0].why,'Put the island on a room floor.');
+assert.notEqual(ghosted.runs[1].state,'ghost');
+""", dict(cases=cases, isl_plan=bridge.flatten(model), k_plan=bridge.flatten(km), rm_plan=bridge.flatten(rm_model),
+          i_to_k=i_to_k, i_to_b=i_to_b, k_to_i=k_to_i)), 0)
+
+    def test_argyle_island_and_extension(self):
+        from test_twin_house_save_stable import MemoryHouse
+        from services import agent_tools_v2 as agent
+        m = house()
+        m['buildings'][0]['rooms'][0]['name'] = 'Kitchen'
+        m['buildings'][0]['rooms'][1]['name'] = 'Dining'
+        with MemoryHouse(m, persist=True):
+            # Add island by room name, omitted at -> centroid [5, 8], rotation & ends accepted.
+            res = agent.handle_house_design(dict(action='edit', edit=command('add', kind='island', room='Kitchen', rotation=90, ends=dict(left='waterfall'))), {'id': 'tester', 'role': 'parent'})
+            self.assertEqual(res['status'], 'ok', res)
+            isl = res['model']['buildings'][0]['runs'][0]
+            self.assertEqual(isl['kind'], 'island')
+            self.assertEqual(isl['host'], dict(floor='left'))
+            self.assertEqual(isl['at'], [5, 8])
+            self.assertEqual(isl['rotation'], 90)
+            self.assertEqual(isl['ends'], dict(left='waterfall'))
+            self.assertIsInstance(res['fit'], list)
+            # Move island close to wall -> walkway fit message returned in tool result!
+            res2 = agent.handle_house_design(dict(action='edit', edit=command('update', run='run:0', at=[5, 4], rotation=0)), {'id': 'tester', 'role': 'parent'})
+            self.assertEqual(res2['status'], 'ok', res2)
+            self.assertTrue(any('Walkway' in msg for msg in res2['fit']), res2['fit'])
+            # Add kitchen run + extension update via Argyle.
+            res3 = agent.handle_house_design(dict(action='edit', edit=command('add', wall='south', at=5, elements=[dict(type='base', width_in=36)])), {'id': 'tester', 'role': 'parent'})
+            self.assertEqual(res3['status'], 'ok', res3)
+            res4 = agent.handle_house_design(dict(action='edit', edit=command('update', run='run:1', extension=dict(end='end', length_in=48))), {'id': 'tester', 'role': 'parent'})
+            self.assertEqual(res4['status'], 'ok', res4)
+            self.assertTrue(any('Counter extension' in msg for msg in res4['fit']), res4['fit'])
+        prompt = agent.HouseDesignTool.model_fields['edit'].description
+        self.assertIn('kind=island', prompt)
+        self.assertIn('extension=', prompt)
+
     def test_http_undo_and_argyle(self):
         from test_twin_house_save_stable import MemoryHouse,TestClient,main
         from test_twin_model_ops_more import _people
