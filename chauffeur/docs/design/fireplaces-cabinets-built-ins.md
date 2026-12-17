@@ -1,6 +1,6 @@
 # Room fireplaces, cabinets, islands, built-ins, outdoor fireplaces
 
-Build 52a72a. Owner order (2026-12-16): room fireplaces first, then cabinets, islands, built-ins, outdoor fireplaces. Each piece lands on its own and is usable the day it lands.
+Build 52a72a. Order (updated 2026-12-17 after the owner's reference photos): room fireplaces (landed v2.499.1159), kitchen runs (landed v2.499.1161), built-ins, islands and kitchen details, outdoor fireplace. Each piece lands on its own and is usable the day it lands.
 
 Nothing a person can do today is removed. The legacy `building.fixtures` rect boxes (counter, vanity, fridge) keep drawing as they do.
 
@@ -17,7 +17,7 @@ Nothing a person can do today is removed. The legacy `building.fixtures` rect bo
 
 ### Record
 
-`building.fireplaces[]` (new list, cap 40):
+`building.fireplaces[]` (new list; no count cap, see the owner rule on cost):
 
 ```
 {id: "fire:<n>", host: {wall, side: "left"|"right"}, at, placement: "breast"|"flush",
@@ -73,22 +73,76 @@ Contract (Python and JS mirror), ops, geometry (breast, flush chase and wall cut
 - **Appliances** are procedural stainless by default. A Library model fits the element slot, like the fireplace model fit.
 - **Cost:** door rails, panels and pulls are real geometry, merged per slot across the house. That is about 6 draws for every run together, roughly 3k triangles for a 20-door kitchen. Below High, door rails and pulls drop to flat fronts. No new textures.
 
-## Piece 3: islands
+## Piece 3: built-ins
 
-**What the owner can do once it lands:** add a kitchen island anywhere on a floor.
+**What the owner can do once it lands:** build a whole fireplace wall (a breast to the ceiling with a stone band, a full mantel, and alcove cabinets with shelves above that fill each side), a bookcase wall with a panelled TV bay, a mudroom bench with cubbies and hooks, a laundry wall, a breakfast-nook bench under tall cabinets, a window seat, a desk, or a hook rail on its own. They go on any room wall, in the same styles as the kitchen.
 
-- A floor-hosted run: `{host {floor}, at, rotation, faces: front|both, seating {side, overhang_in}, waterfall {left, right}}`. It uses the same elements, styles and slots as piece 2.
-- The fit check is against room walls and other pieces, keeping a 36 in clear walkway (a warning, not a refusal).
+### Record
 
-## Piece 4: built-ins
+A built-in is a run of kind `built_in` in the same `building.runs[]` list, with the same host, `at`, element list, style, fit check and card as a kitchen run. Each element is a column with a **lower** part and an **upper** part.
 
-**What the owner can do once it lands:** add bookcases, closed cabinets, a desk, a window seat or a bench with lockers to any wall.
+```
+{id "run:<n>", kind "built_in", host {wall, side}, at, fill?,
+ top "ceiling" | {height_in 48-144},
+ elements [{type, width_in?, variant?, upper?, model?}],
+ style {door, hardware, toe_kick, crown, face_frame (true)},
+ materials {box, doors, top, back, seat, hardware, appliance}}
+```
 
-- A run of kind `built_in`, with element types shelves, cabinet, desk, window seat (sits under a window and wraps it) and bench with lockers. It uses the same styles and slots.
+- **Lower types:** `cabinet` (doors or drawers, 30 in top, 15 in deep), `shelves` (open, 12 in deep), `tall` (one closed cabinet floor to top), `bookcase` (open shelves floor to top), `desk` (30 in top over knee space, with a drawer), `seat` (18 in slab seat over cubbies, drawers, doors or open), `media` (24 in console), `laundry` (a bay for a washer and dryer, side by side or stacked, with a counter over or open; procedural front-loaders or Library models), `hook_rail` (a board with hooks at 64 in, no lower), `filler`.
+- **Upper types:** the kitchen's (cabinet, glass, open shelf, none), plus `stacked` (two tiers of doors to the top), `panel` (an open panelled bay for a TV), `cubbies`, `lockers` (open bays with a back panel, top shelf and hooks) and `hooks` (a back board and a hook rail).
+- **Where an upper starts:** right on the lower's top for shelves, panel, cubbies, lockers and hooks. 18 in above a counter-height top (cabinet, desk, laundry) for cabinet, glass and stacked. A seat under `stacked` gets an open 18 in back above the seat first (the nook bench).
+- **Top:** `ceiling` (default) runs to the room's flat ceiling, else the level ceiling. Under a vaulted ceiling it stops at the lowest ceiling point over the run and the card says so. A crown on a ceiling-height run is a scribe crown against the ceiling.
+- **Fill:** with `fill` on, the run's width is the free span on that wall face that holds `at`: between the nearest wall end (less the joining wall), door, fireplace or other run. Elements without a `width_in` share what is left equally. It is worked out from the current walls and pieces, so an alcove run follows the fireplace when the fireplace moves or grows. Fixed widths that add up to more than the span are a fit issue, drawn red as always.
+- **Face frame:** on by default. One frame runs round the whole built-in, with stiles between columns and a rail under the crown, so a laundry wall or bookcase wall reads as one piece of joinery.
+- **Windows:** uppers stop at a window, as in kitchens. A seat or other low lower passes under a sill. A tall lower or bookcase that crosses a window is a `window` fit issue.
+- **Corners:** built-ins don't own corners in this piece. Two that meet at a corner butt; the second must start at the first's depth, or it is a `corner` fit issue.
+- **Materials:** box and doors default to the `cabinet` kind; `top` and `back` (shelf backs, the TV panel) to the box; `seat` to a wood kind, in its own slot so a nook slab can be oak under painted cabinets; hardware to `stainless`; appliance to a white appliance finish.
+
+### Fireplace wall
+
+- **Stone band:** a new `surround.border_in` (0-12, default 0) on room and porch fireplaces. Above 0, the surround material is a band of that width round the firebox, and the rest of the face takes the Upper material (the room's wall finish, or paint). At 0 nothing changes.
+- **Full mantel:** `mantel.style` is `shelf` (today's, the default) or `full`: legs either side of the band, a frieze across the top, and the shelf, all in the mantel slot. It comes through the shared fireplace body, so porch fireplaces get it too. Porch output stays identical at the defaults.
+- **Fireplace alcoves:** a preset that adds two `fill` built-ins, one each side of a fireplace, each a 2-door `cabinet` with a top and `shelves` above to the ceiling.
+
+### Hand path
+
+- A **Built-in** tool in the More structure menu. Click a wall face in a room, then pick a preset: Bookcase wall, Fireplace alcoves (offered when the wall has a fireplace), Mudroom bench, Laundry wall, Nook bench, Window seat, Desk, Hook rail. A preset only fills in the elements; everything stays editable in the card.
+- The card is the kitchen card with the built-in types, plus Fill space, Top (ceiling or a height) and Face frame. The fireplace card gains Stone band and Mantel style.
+- Handles, a Scene row "Built-in" under its room, delete, multi-delete, lock and visibility, as kitchens.
+- Argyle: `add_run` with `kind: "built_in"` and an optional `preset`; `update_run` and `delete_run` as kitchens. `update_fireplace` takes the new fields.
+
+### Geometry, cost and bake
+
+- Built by the kitchen run geometry module, extended with the new types. Stacked doors, panels, cubbies, lockers and hooks are real geometry at High. Below High: flat fronts, no pulls, no hooks.
+- Merged per material slot per level with the kitchens. Built-ins add at most 3 draws per level for all built-ins together (top, back, seat; the rest share kitchen slots), plus the appliance slot if a laundry exists. No new programs or textures. Triangles measured on the demo at High and Low, and shown in the card like the kitchen.
+- Bake stamps: `+built-ins-1` only when a settled built-in exists; `+fireplace-full-1` only when a fireplace uses a band or a full mantel. Other houses don't rebake.
+
+### Tests
+
+Contract and ops for the new kind, presets and fill; geometry for every type, fill following a fireplace, a vaulted ceiling top, the window rules, face frame, stone band and full mantel (porch fingerprints unchanged at defaults); editor card and presets; scene parity; edit parity; demo shots of an invented fireplace wall with alcove built-ins and of a mudroom bench.
+
+## Piece 4: islands and kitchen details
+
+**What the owner can do once it lands:** add an island or a peninsula, and finish a kitchen to the level of the reference photos: stacked uppers to the ceiling, a wood chimney hood, a rangetop with a pull-forward section, a farmhouse sink, beverage and wine columns, an appliance bay, a counter hutch, floating shelves, a fridge alcove and a full-height backsplash.
+
+- **Islands:** a floor-hosted run `{host {floor}, at, rotation, faces front|both, seating {side, overhang_in}, ends {left, right: "panel"|"waterfall"|"legs"}}` with the kitchen elements and styles. The fit check keeps a 36 in walkway (a warning, not a refusal).
+- **Peninsula:** a counter extension off a run's end on timber legs, with an apron and an open underside.
+- **Uppers:** `stacked` (from piece 3) in kitchens; `chimney_hood` (a tapered wood hood, painted or in a Library material) over a range or rangetop; `hutch` (a cabinet with doors standing on the counter); `niche` (an open microwave or appliance niche in an upper).
+- **Cooking:** `rangetop` (a cooktop with drawers under it); a **pull-forward** section, where a group of elements stands 2-3 in proud of the run, with `fluted` fillers at its ends.
+- **Sinks and drinks:** a `farmhouse` sink variant (apron front); `beverage_fridge` (under-counter, glass door); `wine_column` (full height, single or double).
+- **Storage:** `appliance_bay` (an open lower bay with bins); `floating_shelf` uppers; fridge alcove panels (tall side panels and a bridge round a fridge).
+- **Backsplash height:** counter to uppers (today's), or `full` to the ceiling on open wall.
+- Same cost rules: new parts join the existing slots, and a new slot only where the material really differs (the chimney hood). Measured and shown in the card.
 
 ## Piece 5: standalone outdoor fireplace
 
 **What the owner can do once it lands:** place a freestanding masonry fireplace in the yard.
 
 - A yard piece: `{at, rotation, width_ft, depth_ft, height_ft, chimney {height_ft}, hearth?, mantel?, fire, materials}`.
-- It is built by the shared `fireplace_body.js` with a closed back and its own chimney stack and cap. It stands on the ground, using the ground height at its footprint.
+- Built by the shared `fireplace_body.js` with a closed back and its own chimney stack and cap, standing on the ground height at its footprint. It gets the stone band and the full mantel from piece 3.
+
+## Outside this build
+
+Shiplap and wainscot wall finishes, and a bi-fold pass-through window. Both are filed as ideas.
+

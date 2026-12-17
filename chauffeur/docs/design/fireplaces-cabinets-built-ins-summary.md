@@ -1,33 +1,28 @@
-# Approval summary: room fireplaces, cabinets, islands, built-ins, outdoor fireplaces
+# Approval summary: design update after kitchen runs
 
 Full design: `docs/design/fireplaces-cabinets-built-ins.md`.
 
-Five pieces, landed in your order. Each one is usable the day it lands, and nothing that exists today is removed.
+Room fireplaces and kitchen runs have landed. Your photos added a lot, so the last three pieces are rewritten, in this order. Each one is usable the day it lands, and nothing that exists today is removed.
 
-**1. Room fireplaces, plus the mantel corner fix**
-- A Fireplace tool sits beside Door and Window: click a wall face in a room.
-- **Breast** (any wall): the fireplace stands out into the room, from the floor to the ceiling, and follows a vaulted roof underside.
-- **Flush** (outside walls only): the firebox is set into the wall, with an outside chase clad in siding.
-- **Add chimney above** places the existing chimney piece over it.
-- It has the same card as the porch fireplace: firebox, mantel, hearth, Library insert, fire switch and materials. It refuses to overlap doors, windows or another fireplace.
-- **Mantel and hearth ends:** the 2 in side overhang stops wherever a wall, corner post or porch side is within 2 in. This fixes the porch corner bug.
-- **Code:** the porch fireplace builder moves out of the generator into one shared module. Porch output stays identical (its geometry tests guard this), so porch houses don't rebake.
-- **Cost:** the same as a porch fireplace, up to 6 draws each, with no new shaders.
-- Argyle gets add, update and delete. Rebake: only houses with a room fireplace, plus porch houses whose mantel gets trimmed.
+**3. Built-ins (next)**
+- A **Built-in** tool beside Kitchen. Click a room wall, pick a preset: Bookcase wall, Fireplace alcoves, Mudroom bench, Laundry wall, Nook bench, Window seat, Desk, Hook rail. Everything stays editable in the card.
+- Same record, styles and fit check as kitchen runs. Each column has a lower part (cabinet, open shelves, tall cabinet, bookcase, desk, slab seat, media console, washer/dryer bay, hook rail) and an upper part (cabinet, glass, shelves, stacked doors, panelled TV bay, cubbies, lockers, hooks).
+- **To the ceiling** by default, with a scribe crown. Under a vaulted ceiling it stops at the lowest point and says so.
+- **Fill space:** the built-in fills the gap between the wall end and the fireplace (or a door, or another run), and follows the fireplace when it moves or grows.
+- **Face frame** round the whole unit, so a laundry or bookcase wall reads as one piece of joinery.
+- The seat has its own material slot, so the nook slab can be oak under painted cabinets.
+- **Fireplace wall:** a stone band of set width round the firebox, with the rest of the breast in the wall finish, and a **full mantel** (legs, frieze, shelf). Porch fireplaces get both too, and are unchanged at the defaults.
+- **Cost:** shares the kitchen's merged slots; at most 3 extra draws per level for every built-in together, plus 1 for a laundry. No new shaders or textures. Triangles shown in the card.
 
-**2. Kitchen runs on walls**
-- Placed like a door. The run is as wide as its elements add up to.
-- Base elements: base, sink, dishwasher, range, cooktop, oven or microwave tower, fridge, pantry, filler, corner. Each one picks an upper: cabinet, glass, open shelf, hood or none.
-- Continuous counter and backsplash. Uppers stop at windows. Corners between runs are detected and mitred.
-- Styles: slab, shaker, raised panel or glass doors; bar, knob, cup or no hardware; toe kick and crown. Library material slots.
-- Appliances are procedural stainless, or a Library model fitted to the slot.
-- **Cost:** about 6 draws for every run together, roughly 3k triangles for a 20-door kitchen, flat fronts below High, and no new textures.
-- **Fit:** a run that doesn't fit shows its overrun in red and the card says by how much. Nothing shrinks on its own.
+**4. Islands and kitchen details**
+- Islands (one or both faces, seating overhang, panel, waterfall or leg ends, 36 in walkway warning) and a peninsula on timber legs.
+- Stacked uppers to the ceiling, a wood chimney hood, a counter hutch, an open microwave niche.
+- A rangetop and a pull-forward section with fluted fillers.
+- A farmhouse sink, a beverage fridge, single or double wine columns.
+- An appliance bay, floating shelves, fridge alcove panels, and a full-height backsplash.
 
-**3. Islands:** the same elements on a floor piece, with cabinets on one or both faces, a seating overhang and waterfall ends. It warns if the walkway is under 36 in.
+**5. Outdoor fireplace:** freestanding masonry in the yard with its own chimney, from the shared fireplace builder, with the band and full mantel available.
 
-**4. Built-ins:** shelves, closed cabinets, desk, window seat and bench with lockers, in the same styles.
+**Outside this build:** shiplap/wainscot and the bi-fold pass-through window (both filed as ideas).
 
-**5. Outdoor fireplace:** freestanding masonry in the yard, with its own chimney, built by the shared fireplace module.
-
-Approving approves all five pieces. Each one lands as soon as it is reviewed.
+Approving approves pieces 3 to 5. Each one lands as soon as it is reviewed.
