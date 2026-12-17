@@ -804,11 +804,9 @@ def _bed_plants(bed, notes):
         kept = [entry for entry in entries if valid(entry)]
         if len(kept) != len(entries):
             notes.append(f'Dropped invalid bed plants {key}.')
-        if len(kept) > 500:
-            notes.append(f'Kept the first 500 bed plants {key}.')
         if key == 'pins':
-            kept = [{field: entry[field] for field in ('row', 'at', 'size', 'rotation', 'seed')} for entry in kept[:500]]
-        clean[key] = kept[:500]
+            kept = [{field: entry[field] for field in ('row', 'at', 'size', 'rotation', 'seed')} for entry in kept]
+        clean[key] = kept
     bed['plants'] = clean
 
 

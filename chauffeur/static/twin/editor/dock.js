@@ -158,6 +158,7 @@ export function propertyPath(record, state = {}, select = () => {}) {
   if (!record) return { crumbs: [], back: null };
   const { piece, building, kind } = record;
   const pick = id => () => select(id ? { pieceId: id, buildingId: building?.id ?? null } : null);
+  if (kind === 'bed_plant') return { crumbs: ['Yard', record.bed?.name || 'Planting bed', piece.name || 'Plant'], back: () => select({ kind: 'beds', pieceId: record.bed?.id }) };
   if (!building) return { crumbs: ['Yard', ...(record.poolId ? ['Pool'] : []), piece.name || kind.replaceAll('_', ' ')], back: pick(record.poolId || piece.feature?.feature || null) };
   if(kind==='run')return {crumbs:[record.room?.name||record.room?.id||'Room','Kitchen'],back:pick(record.room?.id)};
   if(kind==='room_fireplace')return {crumbs:[record.room?.name||record.room?.id||'Room','Fireplace'],back:pick(record.room?.id)};

@@ -5,8 +5,10 @@ from test_twin_tree_once_js import PREFIX, ROOT
 from twin_editor_dom import run_node
 
 DRIVER = PREFIX + r"""
-const {drawBedPlants,libraryMixHref}=await import(file('static/twin/editor/bed_card.js'));
-const {editableBedPlants}=await import(file('static/twin/editor/bed_plant_entries.js'));
+const {drawBedPlants,drawBedPlantCard,handleBedPlantKey,rememberBedPlantNote,libraryMixHref}=await import(file('static/twin/editor/bed_card.js'));
+const {editableBedPlants,editableBedPlant}=await import(file('static/twin/editor/bed_plant_entries.js'));
+const {bedPlantRefId}=await import(file('static/twin/bed_plants.js'));
+const {transformCaps,transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
 const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const {scatterBed}=await import(file('static/twin/bed_scatter.js'));
@@ -189,6 +191,102 @@ await test('real_import_conversion_keeps_world_size_and_count',async()=>{
  const a=box(before.children.find(o=>o.userData.bedPlantsFor===bed.id)),b=box(after);
  for(const key of ['min','max'])for(const axis of ['x','y','z'])assert.ok(Math.abs(a[key][axis]-b[key][axis])<1e-4,key+axis+': '+a[key][axis]+' vs '+b[key][axis]);
  }finally{globalThis.fetch=oldFetch;window.location=oldLocation;setPlantMixes([mix,archived]);}
+});
+await test('restore_removed_plants_count_and_reshape_and_dropped_row_notes',async()=>{
+ const hNone=card({mix:mix.id,seed:1});await hNone.settle();
+ assert.equal(hNone.button('Restore removed plants'),undefined,'no restore button without holes');
+ const h=card({mix:mix.id,seed:1,holes:[[1,1,1],[3,3,1],[5,5,1]],pins:[{row:'r-gone',at:[4,4],size:[2,2,2],rotation:0,seed:1}]});
+ rememberBedPlantNote('bed','Dropped 2 removed spots / moved plants outside the new outline.');
+ const host2=new Element(),ops2=[],errors2=[];let pending2=Promise.resolve();
+ drawBedPlants(host2,{getPlan:()=>h.plan,getRecord:()=>({kind:'beds',piece:h.bed}),getKit:()=>({}),canEdit:()=>true,queue:fn=>pending2=pending2.then(fn),op:async o=>{ops2.push(o);},report:e=>errors2.push(e),onSaved(){},analyse});
+ await pending2;await bedTick();
+ assert.equal(host2.querySelector('[data-bed-plant-removed]').textContent,'3 removed');
+ assert.match(host2.querySelector('[data-bed-plant-note]').textContent,/Dropped 2 removed spots \/ moved plants outside the new outline\./);
+ assert.match(host2.querySelector('[data-bed-plant-dropped-pins]').textContent,/Dropped 1 moved plant/);
+ await click(host2.querySelectorAll('button').find(n=>n.textContent==='Restore removed plants'));
+ await pending2;await bedTick();
+ assert.deepEqual(ops2[0],{op:'set_bed_plants',list:'beds',id:'bed',plants:{holes:[]}});
+ rememberBedPlantNote('bed','');
+});
+await test('bed_plant_card_buttons_keys_gizmo_caps_and_local_ops',async()=>{
+ const bed={id:'bed',name:'Front border',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:7}};
+ const plan={buildings:[],site:{beds:[bed],planting:[]}};
+ const placed=scatterBed(bed,mix).plants;
+ const target=placed.find(p=>p.at[0]>=2&&p.at[0]<=8&&p.at[1]>=2&&p.at[1]<=8);
+ assert.ok(target,'have an interior generated plant');
+ const ref={kind:'bed_plant',bedId:bed.id,key:target.key,pieceId:bedPlantRefId(bed.id,target.key)};
+ const host=new Element(),ops=[],errors=[],selected=[],tools=[];
+ let pending=Promise.resolve();
+ drawBedPlantCard(host,{
+  getPlan:()=>plan,getRef:()=>ref,getKit:()=>({}),canEdit:()=>true,
+  queue:fn=>pending=pending.then(fn),op:async o=>{ops.push(o);},report:e=>errors.push(e),
+  select:r=>selected.push(r),setTool:t=>tools.push(t),
+  analyseOne:(p,b,k,m)=>editableBedPlant(p,b,k,m,{},metrics),
+ });
+ assert.equal(host.querySelector('[data-bed-plant-summary]').textContent,'Bush 1 in Front border, from Border');
+ assert.match(host.querySelector('[data-bed-plant-details]').textContent,/Row 1/);
+ const btn=text=>host.querySelectorAll('button').find(n=>n.textContent===text);
+ await click(btn('Move'));assert.deepEqual(tools,['move']);
+ await click(btn('Select bed'));assert.deepEqual(selected.at(-1),{kind:'beds',pieceId:'bed'});
+ await click(btn('Remove'));await pending;await bedTick();
+ assert.equal(ops[0].op,'set_bed_plants');
+ assert.equal(ops[0].plants.holes.length,1);
+ assert.deepEqual(ops[0].plants.holes[0].slice(0,2),target.at);
+ assert.deepEqual(selected.at(-1),{kind:'beds',pieceId:'bed'});
+ await click(btn('Make editable'));await pending;await bedTick();
+ const makeOp=ops[1];
+ assert.equal(makeOp.op,'make_bed_plant_editable');
+ assert.equal(makeOp.id,'bed');
+ assert.ok(makeOp.entry.id.startsWith('planting-'));
+ assert.deepEqual(makeOp.hole.slice(0,2),target.at);
+ const localMake=applyLocal(plan,makeOp);
+ assert.equal(localMake.plan.site.planting.length,1);
+ assert.equal(localMake.plan.site.planting[0].id,makeOp.entry.id);
+ assert.equal(localMake.plan.site.beds[0].plants.holes.length,1);
+ assert.deepEqual(selected.at(-1),{kind:'planting',pieceId:makeOp.entry.id});
+ const roHost=new Element();
+ drawBedPlantCard(roHost,{getPlan:()=>plan,getRef:()=>ref,getKit:()=>({}),canEdit:()=>false,queue:fn=>fn(),op:async()=>{},report(){},select(){},setTool(){}});
+ const roBtn=text=>roHost.querySelectorAll('button').find(n=>n.textContent===text);
+ assert.equal(roBtn('Remove').disabled,true);assert.equal(roBtn('Move').disabled,true);assert.equal(roBtn('Make editable').disabled,true);
+ assert.equal(roBtn('Select bed').disabled,false);
+ let curPlan=structuredClone(plan),curRef=ref,keyErrors=[],keySelected=[];
+ let keyPending=Promise.resolve();
+ const fireKey=key=>{
+  let prevented=false;
+  const handled=handleBedPlantKey({key,preventDefault(){prevented=true;}},{
+   getPlan:()=>curPlan,getRef:()=>curRef,canEdit:()=>true,queue:fn=>keyPending=keyPending.then(fn),
+   op:async o=>{curPlan=applyLocal(curPlan,o).plan;ops.push(o);},
+   report:e=>keyErrors.push(e),select:r=>{keySelected.push(r);if(r?.kind==='bed_plant')curRef=r;},
+  });
+  assert.equal(handled,true);assert.equal(prevented,true);
+ };
+ fireKey('ArrowRight');await keyPending;await bedTick();
+ assert.equal(curPlan.site.beds[0].plants.holes.length,1,'first nudge adds hole at old spot');
+ assert.equal(curPlan.site.beds[0].plants.pins.length,1,'first nudge creates pin');
+ assert.deepEqual(curPlan.site.beds[0].plants.pins[0].at,[target.at[0]+1,target.at[1]]);
+ assert.equal(curRef.key,'pin:0','selection transitions to pin:0');
+ fireKey('ArrowUp');await keyPending;await bedTick();
+ assert.equal(curPlan.site.beds[0].plants.pins.length,1);
+ assert.equal(curPlan.site.beds[0].plants.holes.length,1);
+ assert.deepEqual(curPlan.site.beds[0].plants.pins[0].at,[target.at[0]+1,target.at[1]+1]);
+ fireKey('Delete');await keyPending;await bedTick();
+ assert.equal(curPlan.site.beds[0].plants.pins.length,0);
+ assert.deepEqual(keySelected.at(-1),{kind:'beds',pieceId:'bed'});
+ const caps=transformCaps(plan,ref);
+ assert.deepEqual(caps.move,{x:true,y:true,z:false});
+ assert.deepEqual(caps.rotate,{x:false,y:false,z:false});
+ const insideOp=transformOperation(plan,ref,{move:[0.5,0.5,0]});
+ assert.equal(insideOp.op,'set_bed_plants');
+ assert.throws(()=>transformOperation(plan,ref,{move:[100,0,0]}),/inside its bed/);
+ const carryPlan={buildings:[],site:{beds:[{id:'bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1,holes:[[2,2,1],[8,8,1]],pins:[{row:row.id,at:[3,3],size:[2,2,2],rotation:0,seed:1},{row:row.id,at:[9,9],size:[2,2,2],rotation:0,seed:2}]}}]}};
+ const reshaped=applyLocal(carryPlan,{op:'update_site_shape',list:'beds',id:'bed',polygon:[[0,0],[5,0],[5,5],[0,5]]});
+ assert.equal(reshaped.plan.site.beds[0].plants.holes.length,1);
+ assert.equal(reshaped.plan.site.beds[0].plants.pins.length,1);
+ assert.equal(reshaped.note,'Dropped 2 removed spots / moved plants outside the new outline.');
+ const movedLocal=applyLocal(carryPlan,{op:'move_site_item',list:'beds',id:'bed',by:[5,-2]});
+ assert.deepEqual(movedLocal.plan.site.beds[0].plants.holes,[[7,0,1],[13,6,1]]);
+ assert.deepEqual(movedLocal.plan.site.beds[0].plants.pins.map(p=>p.at),[[8,1],[14,7]]);
+ assert.equal(errors.length,0);assert.equal(keyErrors.length,0);
 });
 finish();
 """

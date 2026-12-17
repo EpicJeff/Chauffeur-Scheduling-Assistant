@@ -1,15 +1,39 @@
 import { plantMixMap } from '../plant_mixes.js';
-import { bedPlantRecords } from '../bed_plants.js';
-import { editableBedPlants } from './bed_plant_entries.js';
-import { base } from '../twin_library.js';
+import { plantSpeciesMap } from '../plant_species.js';
+import { bedPlantRecords, findBedPlant, removeBedPlantOp, moveBedPlantOp, bedPlantFootprintRadius, bedPlantRefId } from '../bed_plants.js';
+import { editableBedPlants, editableBedPlant } from './bed_plant_entries.js';
+import { base, cachedModelRecord } from '../twin_library.js';
+import { feetInches } from './selection_fields.js';
 
 export const libraryMixHref = id => base() + 'house/library?mix=' + encodeURIComponent(id);
+
+const bedPlantNotes = new Map();
+export function rememberBedPlantNote(bedId, text) {
+  if (!bedId) return;
+  if (text) bedPlantNotes.set(bedId, text);
+  else bedPlantNotes.delete(bedId);
+}
+export const bedPlantNote = bedId => (bedId && bedPlantNotes.get(bedId)) || '';
+export function extractBedDropNote(words) {
+  const match = typeof words === 'string' && words.match(/Dropped \d+ removed spots \/ moved plants outside the new outline\./);
+  return match ? match[0] : '';
+}
+
+export function bedPlantLookName(ref, species = plantSpeciesMap()) {
+  if (!ref) return 'Plant';
+  if (ref.species) return species[ref.species]?.name || ref.species;
+  if (ref.asset) return cachedModelRecord?.(ref.asset)?.name || ref.asset;
+  return ref.preset || 'Plant';
+}
+
+const randomPlantingId = () => 'planting-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
+
 export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue, op, report, onSaved, ownSlot,
-  analyse = editableBedPlants}) {
+  analyse = editableBedPlants, note = null}) {
   const bed = getRecord()?.piece;
   if (!bed) return;
   let alive = true;
-  ownSlot?.({dispose() { alive = false; }});
+  ownSlot?.({refresh() {}, dispose() { alive = false; }});
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Plants'); section.dataset.bedPlants = '';
   const heading = document.createElement('h3'); heading.textContent = 'Plants'; section.append(heading); host.append(section);
   const mixes = plantMixMap(), current = mixes[bed.plants?.mix];
@@ -23,6 +47,7 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
   const save = plants => queue(async () => {
     if (!canEdit()) return;
     const now = getRecord()?.piece; if (!now) return;
+    rememberBedPlantNote(now.id, '');
     await op({op:'set_bed_plants', list:'beds', id:now.id, plants});
   }).catch(report).finally(onSaved);
   picker.addEventListener('change', () => save({mix:picker.value || null}));
@@ -57,15 +82,36 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
     const now = getRecord()?.piece;
     if (canEdit() && now?.plants?.mix) await op({op:'shuffle_bed_plants', list:'beds', id:now.id, seed:((now.plants.seed ?? 1) + 1 + Math.floor(Math.random() * 2147483647)) % 2147483648});
   }).catch(report).finally(onSaved));
+  const holeCount = bed.plants?.holes?.length || 0;
+  if (bed.plants?.mix && holeCount > 0) {
+    const removed = document.createElement('output');
+    removed.dataset.bedPlantRemoved = '';
+    removed.textContent = `${holeCount} removed`;
+    section.append(removed);
+    const restore = document.createElement('button');
+    restore.type = 'button'; restore.textContent = 'Restore removed plants'; restore.disabled = !canEdit();
+    restore.addEventListener('click', () => save({holes: []}));
+    section.append(restore);
+  }
   const cost = document.createElement('output'); cost.dataset.bedPlantCost = ''; cost.setAttribute('aria-live', 'polite'); section.append(cost);
   const warning = document.createElement('p'); warning.className = 'editor-warning'; warning.hidden = true;
   warning.textContent = 'This bed passes 150,000 triangles on High. It may take longer to draw.'; section.append(warning);
   const record = bedPlantRecords(getPlan(), mixes).find(r => r.bed.id === bed.id);
   const count = record?.plants.length || 0;
   cost.textContent = `${count.toLocaleString()} plants · ${current ? 'Measuring High triangles…' : '0 triangles on High'}`;
+  const reshapeNote = note || bedPlantNote(bed.id);
+  if (reshapeNote) {
+    const noteEl = document.createElement('p'); noteEl.className = 'editor-warning'; noteEl.dataset.bedPlantNote = '';
+    noteEl.textContent = reshapeNote; section.append(noteEl);
+  }
+  if (record?.droppedPins > 0) {
+    const droppedEl = document.createElement('p'); droppedEl.className = 'editor-warning'; droppedEl.dataset.bedPlantDroppedPins = '';
+    droppedEl.textContent = `Dropped ${record.droppedPins} moved plant${record.droppedPins === 1 ? '' : 's'} whose row is no longer in the mix.`;
+    section.append(droppedEl);
+  }
   if (record?.truncated) {
-    const note = document.createElement('p'); note.className = 'editor-warning'; note.dataset.bedPlantTruncated = '';
-    note.textContent = 'The bed reached the scatter limit of 4,000 candidates.'; section.append(note);
+    const noteEl = document.createElement('p'); noteEl.className = 'editor-warning'; noteEl.dataset.bedPlantTruncated = '';
+    noteEl.textContent = 'The bed reached the scatter limit of 4,000 candidates.'; section.append(noteEl);
   }
   if (current) analyse(getPlan(), bed, mixes, getKit()).then(result => {
     if (!alive) return;
@@ -85,10 +131,105 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
         const latest = bedPlantRecords(getPlan(), plantMixMap()).find(r => r.bed.id === now.id);
         if (JSON.stringify(latest?.plants) !== JSON.stringify(record?.plants)) throw new Error('The bed plants changed. Try Make editable plants again.');
         const result = await analyse(getPlan(), now, plantMixMap(), getKit());
-        await op({op:'make_bed_plants_editable', list:'beds', id:now.id, entries:result.entries.map(entry => ({...entry, id:'planting-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}))});
+        await op({op:'make_bed_plants_editable', list:'beds', id:now.id, entries:result.entries.map(entry => ({...entry, id:randomPlantingId()}))});
       });
       onSaved();
     } catch (error) { report(error); }
   });
+}
 
+export function drawBedPlantCard(host, {getPlan, getRef, getKit = () => ({}), canEdit, queue, op, report,
+  onSaved = () => {}, select = () => {}, setTool = () => {}, ownSlot, analyseOne = editableBedPlant}) {
+  const found = findBedPlant(getPlan(), getRef(), plantMixMap());
+  if (!found) return;
+  let alive = true;
+  ownSlot?.({refresh() {}, dispose() { alive = false; }});
+  const section = document.createElement('section');
+  section.setAttribute('aria-label', 'Bed plant');
+  section.dataset.bedPlantCard = '';
+  const lookName = bedPlantLookName(found.row?.plant);
+  const bedName = found.bed.name || 'Planting bed';
+  const summary = document.createElement('p');
+  summary.dataset.bedPlantSummary = '';
+  summary.textContent = `${lookName} in ${bedName}, from ${found.mix.name}`;
+  section.append(summary);
+
+  const [w, d, h] = found.plant.size;
+  const details = document.createElement('p');
+  details.dataset.bedPlantDetails = '';
+  details.textContent = `Row ${found.rowIndex + 1}${found.plant.pinned ? ' (moved)' : ''} · ${feetInches(w)} × ${feetInches(d)} × ${feetInches(h)}`;
+  section.append(details);
+
+  const actions = document.createElement('div');
+  actions.className = 'editor-material-actions editor-card-row';
+  const addButton = (text, run, {alwaysEnabled = false} = {}) => {
+    const node = document.createElement('button');
+    node.type = 'button'; node.textContent = text;
+    node.disabled = !alwaysEnabled && !canEdit();
+    if (alwaysEnabled) node.dataset.selectBed = '';
+    node.addEventListener('click', run);
+    actions.append(node);
+    return node;
+  };
+  addButton('Remove', () => queue(async () => {
+    if (!canEdit()) return;
+    const latest = findBedPlant(getPlan(), getRef(), plantMixMap());
+    if (!latest) return;
+    await op(removeBedPlantOp(latest.bed, latest.plant));
+    select({kind: 'beds', pieceId: latest.bed.id});
+  }).catch(report).finally(() => { if (alive) onSaved(); }));
+
+  addButton('Move', () => {
+    if (!canEdit()) return;
+    setTool('move');
+  });
+
+  addButton('Make editable', () => queue(async () => {
+    if (!canEdit()) return;
+    const latest = findBedPlant(getPlan(), getRef(), plantMixMap());
+    if (!latest) return;
+    const {entry, plant} = await analyseOne(getPlan(), latest.bed, latest.plant.key, plantMixMap(), getKit());
+    const id = randomPlantingId();
+    const removal = plant.pinned && plant.key.startsWith('pin:')
+      ? {pin_index: Number(plant.key.slice(4))}
+      : {hole: [plant.at[0], plant.at[1], bedPlantFootprintRadius(plant)]};
+    await op({op: 'make_bed_plant_editable', list: 'beds', id: latest.bed.id, entry: {...entry, id}, ...removal});
+    select({kind: 'planting', pieceId: id});
+  }).catch(report).finally(() => { if (alive) onSaved(); }));
+
+  addButton('Select bed', () => select({kind: 'beds', pieceId: found.bed.id}), {alwaysEnabled: true});
+  section.append(actions);
+  host.append(section);
+}
+
+export function handleBedPlantKey(event, {getPlan, getRef, canEdit, queue, op, report, select = () => {}, onSaved = () => {}}) {
+  const ref = getRef?.();
+  if (!ref || ref.kind !== 'bed_plant') return false;
+  if (event.key === 'Delete') {
+    event.preventDefault();
+    queue(async () => {
+      if (!canEdit()) return;
+      const latest = findBedPlant(getPlan(), ref, plantMixMap());
+      if (!latest) return;
+      await op(removeBedPlantOp(latest.bed, latest.plant));
+      select({kind: 'beds', pieceId: latest.bed.id});
+    }).catch(report).finally(onSaved);
+    return true;
+  }
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+    event.preventDefault();
+    const by = [{ArrowLeft: -1, ArrowRight: 1}[event.key] || 0, {ArrowDown: -1, ArrowUp: 1}[event.key] || 0];
+    queue(async () => {
+      if (!canEdit()) return;
+      const latest = findBedPlant(getPlan(), ref, plantMixMap());
+      if (!latest) return;
+      const {nextKey, ...operation} = moveBedPlantOp(latest.bed, latest.plant, [latest.plant.at[0] + by[0], latest.plant.at[1] + by[1]]);
+      await op(operation);
+      if (nextKey !== latest.plant.key) {
+        select({kind: 'bed_plant', bedId: latest.bed.id, key: nextKey, pieceId: bedPlantRefId(latest.bed.id, nextKey)});
+      }
+    }).catch(report).finally(onSaved);
+    return true;
+  }
+  return false;
 }

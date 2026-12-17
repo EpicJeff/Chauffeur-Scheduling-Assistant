@@ -90,6 +90,7 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
   }
   for (const circle of circles) occupy(circle.at, circle.r);
   for (const [index, pin] of (bed.plants?.pins || []).entries()) {
+    if (rows.length && !byId.has(pin.row)) continue;
     plants.push({key: `pin:${index}`, row: pin.row, at: [...pin.at], size: [...pin.size],
       rotation: pin.rotation, seed: pin.seed, pinned: true});
     occupy(pin.at, footprint(pin.size, byId.get(pin.row)));

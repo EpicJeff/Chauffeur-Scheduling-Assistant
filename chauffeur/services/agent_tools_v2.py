@@ -8381,8 +8381,10 @@ class HouseDesignTool(BaseModel):
         "move_site_item (list, index, at:[x,y]); delete_site_item (list, index); add_site_item (list, asset, at:[x,y]); "
         "site list is planting|furniture|beds|hardscape|edges|pool|fire_pit|fence; index is 0-based, or use id. "
         "To move a piece between a building and the site (or between buildings) keep its id: send one batch with the delete op first (delete or delete_site_item), then the add op (add_item or add_site_item). "
-        "list_plant_mixes reads id, name and rows; set_bed_plants (list:beds,id,plants:{mix:id|null,seed?:0..2147483647,fill?:0.1..1|null}); fill:null uses the mix fill; changing mix clears the bed fill override. "
-        "shuffle_bed_plants (list:beds,id); make_bed_plants_editable (list:beds,id,entries from editor scatter); "
+        "list_plant_mixes reads id, name and rows (with row id); set_bed_plants (list:beds,id,plants:{mix:id|null,seed?:0..2147483647,fill?:0.1..1|null,holes?:[[x,y,r]],pins?:[{row,at,size,rotation,seed}]}); fill:null uses the mix fill; changing mix clears the bed fill override. "
+        "shuffle_bed_plants (list:beds,id); remove_bed_plant (list:beds,id,at:[x,y],radius?:0.1..20 default 1.5, or key:'pin:N') removes one plant by adding a hole or removing a moved pin; "
+        "move_bed_plant (list:beds,id,to:[x,y],from?:[x,y],row?:row_id,key?:'pin:N',radius?:0.1..20,rotation?:deg) moves a bed plant inside the bed as a pin (adding a hole at from when given; row defaults to the first weighted row and size to row midpoints); "
+        "make_bed_plants_editable (list:beds,id,entries from editor scatter); make_bed_plant_editable (list:beds,id,entry,hole|pin_index from editor); "
         "without entries, explain: select bed in editor, Plants, Make editable plants, confirm; never invent scatter entries. "
         "yard_rooms:add/update_site_shape(name,polygon,ha_area);make_yard_room;host:yard_room,u,v. "
         "Hardscape paths accept update_site_shape with widths:[ft|null per point, 1..30], width_blend:smooth|straight, widths:null to reset; a points change that alters the count must send widths when the path has widths. "
@@ -10631,7 +10633,7 @@ def handle_house_design(args: dict, actor=None) -> dict:
                 catalogue = twin_plant_mixes.catalogue()
                 return {'status': 'ok', 'changed': False, 'mixes': [
                     {'id': mix['id'], 'name': mix['name'], 'rows': [
-                        {'plant': row['plant'], 'weight': row['weight'], 'place': row['place'],
+                        {'id': row['id'], 'plant': row['plant'], 'weight': row['weight'], 'place': row['place'],
                          'height_ft': row['height_ft'], 'width_ft': row['width_ft'], 'depth_ft': row['depth_ft']}
                         for row in mix['rows']]} for mix in catalogue['mixes']]}
             if edit.get('op') == 'make_bed_plants_editable' and edit.get('entries') is None:

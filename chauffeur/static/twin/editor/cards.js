@@ -28,6 +28,9 @@ import { porchFoundationShelf, porchShelfOnGrade } from './porch_foundation_shel
 import { stairShelf } from './stair_shelf.js';
 import { siteShapeKinds, siteShapeLabels, hasHostedTilt } from '../objects.js';
 import { drawSiteShapeShelf, yardRoomFeatures } from './site_shape_shelf.js';
+import { drawBedPlantCard, bedPlantLookName, bedPlantNote } from './bed_card.js';
+import { findBedPlant, removeBedPlantOp } from '../bed_plants.js';
+import { plantMixMap } from '../plant_mixes.js';
 import { propertyPath } from './dock.js';
 import { drawPorchPostShelf, drawPorchPostFooter, drawPorchPostsSection, porchPostTitle } from './porch_post_shelf.js';
 import { drawPorchStairShelf, drawPorchStairFooter } from './porch_stair_shelf.js';
@@ -53,7 +56,7 @@ const labels = { low_side: 'Low side', at: 'Distance along the wall', ridge: 'Ri
   offset: 'Distance from surface', floor_offset_ft: 'Floor height (relative to this floor)', flat_ceiling: 'Flat ceiling', porch_beam: 'Beam' };
 const hostedLabels = { rotation: 'Turn', scale: 'Size' };
 const units = { pitch: 'in 12', rotation: '°', scale: '%' };
-export function createCards({ getPlan, getModel = () => null, getKit = () => ({}), getLabel, getSelection = () => ({}), getFieldLabels = () => ({}), edit, op, addDormer, ask, canEdit, select, library = idleLibrary, haLink, preview, onDrawFeature, splitWall, loadMaterialNames = null, dock, openHouseMaterials, removeSelection, selectionStore, applyBatch = ops => op({ op: 'batch', ops }), visibility, view, chooseDestination, focusRoom, leaveRoom }) {
+export function createCards({ getPlan, getModel = () => null, getKit = () => ({}), getLabel, getSelection = () => ({}), getFieldLabels = () => ({}), edit, op, addDormer, ask, canEdit, select, setTool, library = idleLibrary, haLink, preview, onDrawFeature, splitWall, loadMaterialNames = null, dock, openHouseMaterials, removeSelection, selectionStore, applyBatch = ops => op({ op: 'batch', ops }), visibility, view, chooseDestination, focusRoom, leaveRoom }) {
   let namesAsked = false, namesRead = null;
   function loadNames(onReady) {
     if (!loadMaterialNames) return;
@@ -79,6 +82,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     ? record.building.rooms?.find(room => room.id === record.piece.id) ?? record.piece : record?.piece;
   const title = record => {
     const { kind, piece, building } = record;
+    if (kind === 'bed_plant') return piece.name || 'Bed plant';
     if (kind === 'porch_post') return porchPostTitle(record);
     if(kind==='run')return 'Kitchen';
     if (['porch_fireplace','room_fireplace'].includes(kind)) return 'Fireplace';
@@ -155,7 +159,10 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       return;
     }
     if (next?.pieceId !== selection?.pieceId || next?.buildingId !== selection?.buildingId) edgeIndex = null;
-    let record = next && findPiece(getPlan(), next.pieceId, next.buildingId);
+    let record = next && (next.kind === 'bed_plant' ? findBedPlant(getPlan(), next, plantMixMap()) : findPiece(getPlan(), next.pieceId, next.buildingId));
+    if (record?.kind === 'bed_plant') {
+      record = { ...record, piece: { ...record.piece, name: bedPlantLookName(record.row?.plant) } };
+    }
     if (record && next.kind === 'porch_side') {
       const porch = record.building.porches?.find(p => p.id === record.piece.id) || record.piece;
       record = { ...record, kind:'porch_side', porchId:record.piece.id, porch, room:record.piece, edge:next.edge };
@@ -190,7 +197,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       record.piece.materials?.cladding_split, record.kind === 'chimney' ? record.piece : null];
     const garageLayout = record?.kind === 'opening' && record.piece.kind === 'garage'
       ? JSON.stringify([record.building.devices, haLink?.state()?.devices?.map(d => [d.device_id, d.kind, d.entity_id])]) : '';
-    const nextLayout = JSON.stringify([record?.kind==='run'&&[record.piece,record.building.runs,record.building.openings,record.building.walls,record.building.rooms,record.building.levels],record?.kind === 'stair' && [record.building.levels, record.building.rooms, record.building.stairs, record.building.walls, record.building.openings], houseDetailsLayout, getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : record?.kind === 'porch_fireplace' ? JSON.stringify([record.porchId,record.piece.at,!!record.piece.mantel,!!record.piece.hearth,record.piece.model,record.piece.materials,record.piece.fire?.switch,record.room?.polygon,canEdit()]) : record?.kind === 'porch_door' ? JSON.stringify([record.porchId,record.piece.model,record.piece.materials,record.room?.polygon,canEdit()]) : record?.kind === 'porch_stair' ? JSON.stringify([record.porchId,!!record.piece.rail,record.piece.materials,record.piece.rail?.materials,record.room?.polygon,canEdit()]) : ['solar_zone', 'stair', 'porch_side'].includes(record?.kind)?JSON.stringify([record.piece, record.edge, record.porch?.stairs, record.porch?.doors, record.porch?.fireplaces, record.porch?.sides, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
+    const nextLayout = JSON.stringify([record?.kind==='bed_plant'&&[record.piece,record.mix?.name,record.bed?.name],record?.kind==='beds'&&bedPlantNote(record.piece.id),record?.kind==='run'&&[record.piece,record.building.runs,record.building.openings,record.building.walls,record.building.rooms,record.building.levels],record?.kind === 'stair' && [record.building.levels, record.building.rooms, record.building.stairs, record.building.walls, record.building.openings], houseDetailsLayout, getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : record?.kind === 'porch_fireplace' ? JSON.stringify([record.porchId,record.piece.at,!!record.piece.mantel,!!record.piece.hearth,record.piece.model,record.piece.materials,record.piece.fire?.switch,record.room?.polygon,canEdit()]) : record?.kind === 'porch_door' ? JSON.stringify([record.porchId,record.piece.model,record.piece.materials,record.room?.polygon,canEdit()]) : record?.kind === 'porch_stair' ? JSON.stringify([record.porchId,!!record.piece.rail,record.piece.materials,record.piece.rail?.materials,record.room?.polygon,canEdit()]) : ['solar_zone', 'stair', 'porch_side'].includes(record?.kind)?JSON.stringify([record.piece, record.edge, record.porch?.stairs, record.porch?.doors, record.porch?.fireplaces, record.porch?.sides, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
       roof && [roof.edges, roof.support, roof.host, roof.thickness_ft, roof.fascia, roof.plate, roof.area, roof.roof_frame, roof.ends, roof.gable_ends, roof.underside, record.building.walls], record && [record.piece.gutter, record.building?.porches?.map(p => [p.id, p.gutter]), hasHostedTilt(record)]]);
     host.hidden = !record;
     const speciesName = record?.kind === 'planting' && record.piece.species
@@ -204,7 +211,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       if (speciesLine) speciesLine.textContent = 'Species: ' + speciesName;
       if (pitchNote) pitchNote.hidden = record.piece.pitch_source !== 'photos';
       if (acceptButton) acceptButton.hidden = record.piece.state !== 'ghost' && !flags.length;
-      host.querySelectorAll('button').forEach(b => { if (b.closest('[data-library-slot]')) return; b.disabled = b.dataset.gutterDisabled !== undefined || b.dataset.fixtureLocked !== undefined || b.dataset.postDisabled !== undefined || !canEdit() && b.dataset.fixtureBrowse === undefined && b.dataset.selectPorch === undefined && b.dataset.selectionFocus === undefined && b.getAttribute('aria-label') !== 'Close piece card'; });
+      host.querySelectorAll('button').forEach(b => { if (b.closest('[data-library-slot]')) return; b.disabled = b.dataset.gutterDisabled !== undefined || b.dataset.fixtureLocked !== undefined || b.dataset.postDisabled !== undefined || !canEdit() && b.dataset.fixtureBrowse === undefined && b.dataset.selectPorch === undefined && b.dataset.selectBed === undefined && b.dataset.selectionFocus === undefined && b.getAttribute('aria-label') !== 'Close piece card'; });
       // A save or poll refreshes clean values without replacing anyone's input.
       for (const [field, state] of inputs) {
         const { input } = state;
@@ -230,6 +237,13 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const heading = headingNode = document.createElement('h3'); heading.textContent = title(record);
     const close = button('Close', () => select(null)); close.setAttribute('aria-label', 'Close piece card');
     host.append(heading, close);
+    if (kind === 'bed_plant') {
+      drawBedPlantCard(host, {
+        getPlan, getRef: () => selection, getKit, canEdit, queue, op, report, ownSlot, select, setTool,
+        onSaved: () => { layout = null; draw(); },
+      });
+      return;
+    }
     if (cornerHint) {
       const hint = document.createElement('p');
       hint.textContent = 'Tap + to add a corner. Alt-click a corner to remove it.';
@@ -544,6 +558,15 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       host.querySelector('[role="status"]')?.replaceChildren('Select the porch to delete it.');
       return;
     }
+    if (selection?.kind === 'bed_plant') {
+      if (!canEdit()) return;
+      const found = findBedPlant(getPlan(), selection, plantMixMap());
+      if (!found) return;
+      await pending;
+      await op(removeBedPlantOp(found.bed, found.plant));
+      select({ kind: 'beds', pieceId: found.bed.id });
+      return;
+    }
     const setRemoval = removeSelection?.();
     if (setRemoval) return setRemoval;
     const record = selection && findPiece(getPlan(), selection.pieceId, selection.buildingId);
@@ -736,7 +759,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     if (selection && findPiece(getPlan(), selection.pieceId, selection.buildingId)?.kind === 'planting') draw(selection);
   };
   const refreshMixes = () => {
-    if (selection && findPiece(getPlan(), selection.pieceId, selection.buildingId)?.kind === 'beds') { layout = null; draw(selection); }
+    if (selection && (selection.kind === 'bed_plant' || findPiece(getPlan(), selection.pieceId, selection.buildingId)?.kind === 'beds')) { layout = null; draw(selection); }
   };
   document.addEventListener('chf-plant-mixes-changed', refreshMixes);
   document.addEventListener('chf-plant-species-changed', refreshSpecies);

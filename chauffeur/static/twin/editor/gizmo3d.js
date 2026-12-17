@@ -8,6 +8,7 @@ import { createTypedValue } from './typed_value.js';
 import { applyLocal } from './local_ops.js';
 import { groupTransform, transformOperations, previewTransforms } from './group_transform.js';
 import { transformRecord, transformCaps, transformOperation, transformOrigin } from './transform_caps.js';
+import { bedPlantRefId } from '../bed_plants.js';
 import { GIZMO_LAYER, markGizmoOverlay } from '../view_modes.js';
 import { roofPoint } from '../roof_supports.js';
 import { roomFloor } from '../twin_floors.js';
@@ -151,6 +152,7 @@ export function createGizmo3d({
   typed = createTypedValue(layer),
   canEdit = () => true,
   onPreview,
+  onSelect,
   getSpace,
 }) {
   const canvas = view.renderer3.domElement;
@@ -988,7 +990,10 @@ export function createGizmo3d({
 
   function previewPiece(g, nextPlan) {
     const r = g.record;
-    const nextRec = nextPlan ? transformRecord(nextPlan, r.ref) : null;
+    const nextRef = r.kind === 'bed_plant' && !r.plant.pinned
+      ? { kind: 'bed_plant', bedId: r.bedId, key: `pin:${(r.bed.plants?.pins || []).length}`, pieceId: bedPlantRefId(r.bedId, `pin:${(r.bed.plants?.pins || []).length}`) }
+      : r.ref;
+    const nextRec = nextPlan ? transformRecord(nextPlan, nextRef) : null;
     const next = nextRec?.piece || r.piece;
 
     if (r.kind === 'porch_post' && r.building && r.level) {
@@ -1215,9 +1220,13 @@ export function createGizmo3d({
           await applyBatch(g.operation.ops, { drag: true, local: applyLocal(getPlan(), g.operation)?.plan });
         } else {
           if(g.record.kind==='run')await view.previewRun();else if(g.record.kind==='room_fireplace')await view.previewRoomFireplace();
-          const useLocal = ['update_run', 'update_fireplace', 'move_site_item', 'update_porch_stair', 'update_porch_door', 'update_porch_fireplace', 'move_hosted', 'resize_opening'].includes(g.operation.op);
+          const useLocal = ['update_run', 'update_fireplace', 'move_site_item', 'set_bed_plants', 'update_porch_stair', 'update_porch_door', 'update_porch_fireplace', 'move_hosted', 'resize_opening'].includes(g.operation.op);
           const local = useLocal ? applyLocal(getPlan(), g.operation)?.plan : undefined;
           await op(g.operation, { drag: true, ...(local ? { local } : {}) });
+          if (g.record.kind === 'bed_plant' && !g.record.plant.pinned) {
+            const newKey = `pin:${(g.record.bed.plants?.pins || []).length}`;
+            onSelect?.({ kind: 'bed_plant', bedId: g.record.bedId, key: newKey, pieceId: bedPlantRefId(g.record.bedId, newKey) });
+          }
         }
         committed = true;
       }

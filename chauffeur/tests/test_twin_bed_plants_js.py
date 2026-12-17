@@ -1052,6 +1052,49 @@ await test('no_ric_fallback_respects_can_prebake_and_rearms_once_on_update',asyn
   globalThis.setTimeout=savedSetTimeout;globalThis.clearTimeout=savedClearTimeout;
  }
 });
+await test('bed_plant_pick_maps_hit_point_nearest_centre_and_bed_fill_selects_bed',async()=>{
+ const {bedPlantRecords,pickBedPlantAt,bedPlantRefId}=await import(file('static/twin/bed_plants.js'));
+ const {createLibrary}=await import(file('static/twin/editor/library.js'));
+ const savedMixes=mixes.plantMixMap();
+ const m={id:'mix-pick',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'}),row('b',{preset:'Bush 2'})]};
+ mixes.setPlantMixes([m]);
+ try{
+  const bed={id:'bed-pick',polygon:rect(0,0,20,20),plants:{mix:m.id,seed:1,pins:[
+   {row:'a',at:[4,4],size:[3,3,3],rotation:0,seed:1},
+   {row:'b',at:[6,4],size:[3,3,3],rotation:0,seed:2},
+  ]}};
+  const p={buildings:[],site:{beds:[bed]}};
+  const record=bedPlantRecords(p,mixes.plantMixMap())[0];
+  assert.equal(record.plants.length,2);
+  // Point inside pin:0 footprint only -> pin:0
+  assert.equal(pickBedPlantAt(record,[3.2,4])?.key,'pin:0');
+  // Point inside overlapping footprint closer to pin:1 -> nearest centre wins
+  assert.equal(pickBedPlantAt(record,[5.3,4])?.key,'pin:1');
+  // Point inside overlapping footprint closer to pin:0 -> nearest centre wins
+  assert.equal(pickBedPlantAt(record,[4.7,4])?.key,'pin:0');
+  // Point on empty bed fill (outside all plant footprints) -> null (selects bed instead)
+  assert.equal(pickBedPlantAt(record,[15,15]),null);
+  // Merged bed plant mesh raycast maps hit point to the right plant key
+  const mergedYard=(await yard.buildYard(p,{materials:{}},'high',{viewing:true,canPrebake:()=>false})).group;
+  const scaledRoot=new THREE.Group();scaledRoot.scale.setScalar(.3048);scaledRoot.add(mergedYard);scaledRoot.updateMatrixWorld(true);
+  const bedGroup=beds(mergedYard)[0];
+  const rc=new THREE.Raycaster(new THREE.Vector3(6*.3048,20*.3048,-4*.3048),new THREE.Vector3(0,-1,0));
+  const meshHits=[];
+  bedGroup.traverse(o=>{if(o.isMesh&&o.visible)o.raycast(rc,meshHits);});
+  assert.ok(meshHits.length>0,'ray hits merged bed plant mesh');
+  meshHits.sort((a,b)=>a.distance-b.distance);
+  const hitPt=[meshHits[0].point.x/.3048,-meshHits[0].point.z/.3048];
+  const resolved=pickBedPlantAt(record,hitPt);
+  assert.equal(resolved?.key,'pin:1','merged mesh hit resolves to pin:1');
+  assert.equal(bedPlantRefId(bed.id,resolved.key),'bed_plant:bed-pick:pin%3A1');
+  // Ray on empty bed fill misses bed plant meshes completely
+  const fillRc=new THREE.Raycaster(new THREE.Vector3(15*.3048,20*.3048,-15*.3048),new THREE.Vector3(0,-1,0));
+  const fillHits=[];
+  bedGroup.traverse(o=>{if(o.isMesh&&o.visible)o.raycast(fillRc,fillHits);});
+  assert.equal(fillHits.length,0,'bed fill click does not hit bed plant meshes');
+  releaseRoot(mergedYard);
+ }finally{mixes.setPlantMixes(Object.values(savedMixes));}
+});
 finish();
 """
 

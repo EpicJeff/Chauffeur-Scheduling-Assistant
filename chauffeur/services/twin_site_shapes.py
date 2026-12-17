@@ -413,6 +413,8 @@ def update(name, piece, change, lot, *, require_inside=False):
         allowed |= {'name', 'mower', 'area'}
     if name in ('beds', 'hardscape', 'edges', 'pool'):
         allowed |= {'material'}
+    if name == 'beds':
+        allowed |= {'plants'}
     if name == 'hardscape' and piece.get('kind') == 'path':
         allowed |= {'width', 'corner', 'radius', 'smooth', 'edging', 'pavers', 'widths', 'width_blend'}
     if name == 'pool':
@@ -467,6 +469,45 @@ def update(name, piece, change, lot, *, require_inside=False):
             for feature in change['features']:
                 feature['polygon'] = [[round(origin[0]+(p[0]-origin[0])*math.cos(a)-(p[1]-origin[1])*math.sin(a), 9),
                                        round(origin[1]+(p[0]-origin[0])*math.sin(a)+(p[1]-origin[1])*math.cos(a), 9)] for p in feature['polygon']]
+        if name == 'beds' and isinstance(piece.get('plants'), dict) and 'plants' not in change:
+            from copy import deepcopy
+            plants = deepcopy(piece['plants'])
+            delta_deg = angle - (previous if terrain.number(previous) else 0)
+            if isinstance(plants.get('holes'), list):
+                plants['holes'] = [[
+                    round(origin[0]+(h[0]-origin[0])*math.cos(a)-(h[1]-origin[1])*math.sin(a), 9),
+                    round(origin[1]+(h[0]-origin[0])*math.sin(a)+(h[1]-origin[1])*math.cos(a), 9),
+                    h[2],
+                ] for h in plants['holes']]
+            if isinstance(plants.get('pins'), list):
+                plants['pins'] = [{
+                    **pin,
+                    'at': [
+                        round(origin[0]+(pin['at'][0]-origin[0])*math.cos(a)-(pin['at'][1]-origin[1])*math.sin(a), 9),
+                        round(origin[1]+(pin['at'][0]-origin[0])*math.sin(a)+(pin['at'][1]-origin[1])*math.cos(a), 9),
+                    ],
+                    'rotation': round((pin['rotation'] + delta_deg) % 360, 9),
+                } for pin in plants['pins']]
+            change['plants'] = plants
+    if name == 'beds' and 'plants' in change:
+        if change['plants'] is None:
+            piece.pop('plants', None)
+            change = {k: v for k, v in change.items() if k != 'plants'}
+        else:
+            from copy import deepcopy
+            from services import twin_plan, twin_plant_mixes
+            candidate = {'plants': deepcopy(change['plants'])}
+            mix_id = candidate['plants'].get('mix') if isinstance(candidate['plants'], dict) else None
+            if mix_id != piece.get('plants', {}).get('mix'):
+                try:
+                    twin_plant_mixes.get(mix_id)
+                except (KeyError, ValueError, TypeError):
+                    raise ValueError('Choose a planting mix from the library.') from None
+            plant_notes = []
+            twin_plan._bed_plants(candidate, plant_notes)
+            if plant_notes or 'plants' not in candidate:
+                raise ValueError(' '.join(plant_notes) or 'Choose valid bed plants.')
+            change = {**change, 'plants': candidate['plants']}
     if 'materials' in change:
         change = {**change, 'materials': material_slots(name, change['materials'], piece.get('materials'))}
     if 'pavers' in change and change['pavers'] is not None:
@@ -486,6 +527,21 @@ def update(name, piece, change, lot, *, require_inside=False):
     if name == 'fire_pit' and piece.get('entity') is None:
         piece.pop('entity', None)
     points = validate(name, piece, legacy_height=legacy_height)
+    dropped_note = ''
+    if name == 'beds' and 'polygon' in change and isinstance(piece.get('plants'), dict):
+        poly = piece['polygon']
+        plants = piece['plants']
+        dropped = 0
+        if isinstance(plants.get('holes'), list):
+            kept_holes = [h for h in plants['holes'] if terrain.inside(poly, [h[0], h[1]])]
+            dropped += len(plants['holes']) - len(kept_holes)
+            plants['holes'] = kept_holes
+        if isinstance(plants.get('pins'), list):
+            kept_pins = [pin for pin in plants['pins'] if terrain.inside(poly, pin['at'])]
+            dropped += len(plants['pins']) - len(kept_pins)
+            plants['pins'] = kept_pins
+        if dropped:
+            dropped_note = f' Dropped {dropped} removed spots / moved plants outside the new outline.'
     if name == 'pool' and 'features' in piece:
         piece['features'] = pool_features(piece)
     # Lots need not be rectangular. Check edges too, including a segment
@@ -511,7 +567,7 @@ def update(name, piece, change, lot, *, require_inside=False):
                 outside |= any(not inside(lot, [p[0]+radius*math.cos(a*math.pi/8), p[1]+radius*math.sin(a*math.pi/8)]) for a in range(16))
     if outside and require_inside:
         raise ValueError('The yard shape must stay inside the lot.')
-    return 'Changed the yard shape.' + (' Warning: this shape extends outside the lot.' if outside else '')
+    return 'Changed the yard shape.' + (' Warning: this shape extends outside the lot.' if outside else '') + dropped_note
 
 
 def validate_mower_link(piece, model):

@@ -98,6 +98,10 @@ function translated(p, by) {
   const next = clone(p);
   for (const k of ['at', 'aim']) if (Array.isArray(next[k])) next[k] = next[k].map((v, i) => v + (by[i] || 0));
   for (const k of ['polygon', 'points', 'polyline', 'path']) if (next[k]) next[k] = next[k].map(p => p.map((v, i) => v + (by[i] || 0)));
+  if (next.plants) {
+    if (Array.isArray(next.plants.holes)) next.plants.holes = next.plants.holes.map(([x, y, r]) => [x + (by[0] || 0), y + (by[1] || 0), r]);
+    if (Array.isArray(next.plants.pins)) next.plants.pins = next.plants.pins.map(pin => ({ ...pin, at: [pin.at[0] + (by[0] || 0), pin.at[1] + (by[1] || 0)] }));
+  }
   return next;
 }
 
@@ -324,7 +328,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
     if (shapes.includes(e.kind)) return { ...fields(p, ['rotation', 'elevation']), ...fields(p, e.kind === 'fence' ? ['polyline', 'height', 'style', 'type', 'materials']
       : e.kind === 'fire_pit' ? ['shape', 'polygon', 'at', 'radius', 'fuel', 'body', 'top', 'height_in', 'glass', 'entity', 'materials']
         : p.kind === 'path' ? ['kind', 'points', 'width', 'widths', 'width_blend', 'corner', 'radius', 'smooth', 'material', 'edging', 'preset', 'pavers', 'materials']
-          : e.kind === 'mow_zones' ? ['polygon', 'name', 'mower', 'area'] : ['polygon', 'material', 'materials']), op: 'add_site_shape', list: e.kind, id };
+          : e.kind === 'mow_zones' ? ['polygon', 'name', 'mower', 'area'] : e.kind === 'beds' ? ['polygon', 'material', 'materials', 'plants'] : ['polygon', 'material', 'materials']), op: 'add_site_shape', list: e.kind, id };
     return { ...without(p, ['id', 'src', 'state']), op: 'add_site_item', list: e.kind, id, asset: p.asset || p.preset };
   }
   async function paste({ mode, target, point } = {}) {

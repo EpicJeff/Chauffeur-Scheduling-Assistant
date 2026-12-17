@@ -87,7 +87,7 @@ await test('opening_set_rehosts_order_spacing_mode1_mode2_and_atomic_fit_refusal
 await test('every_free_kind_and_pool_feature_carries_its_recipe',async()=>{
  const samples=[
  ['furniture',{id:'copy-chair',asset:'chair',at:[20,20],object_kind:'decor',scale:1.2,tint:'#abcdef',rotation:25,scale_axes:[2,1,1],casts_shadow:false}],
- ['beds',{id:'copy-bed',polygon:[[20,20],[24,20],[24,24],[20,24]],material:'mulch',elevation:1.5,rotation:15,materials:{fill:{id:'mulch',color:'#123456',uv:{u:.2,v:.3,rot:180}}}}],
+ ['beds',{id:'copy-bed',polygon:[[20,20],[24,20],[24,24],[20,24]],material:'mulch',elevation:1.5,rotation:15,materials:{fill:{id:'mulch',color:'#123456',uv:{u:.2,v:.3,rot:180}}},plants:{mix:input.bedMixId,seed:7,fill:.6,holes:[[21,21,1]],pins:[{row:input.bedRowId,at:[23,23],size:[2,2,2],rotation:30,seed:9}]}}],
  ['hardscape',{id:'copy-path',kind:'path',points:[[20,20],[24,20]],width:3,widths:[3,6],width_blend:'straight',corner:'mitred',smooth:false,edging:'none',material:'paving',joins:['other-path'],pavers:{length_in:12,width_in:6,gap_in:0,layout:'running_bond',rotation:0,edge:'whole',joint:'grass',lay:'ground'}}],
  ['fence',{id:'copy-fence',polyline:[[20,20],[24,20]],height:6,type:'plank',joins:['neighbour']}],
  ['fire_pit',{id:'copy-pit',shape:'round',at:[20,20],radius:2,fuel:'gas',body:'stone',top:'granite',height_in:18,glass:'blue',entity:'switch.fire'}],
@@ -95,7 +95,7 @@ await test('every_free_kind_and_pool_feature_carries_its_recipe',async()=>{
  ];
  for(const [kind,p] of samples){const r=rig();r.plan.site[kind]=[p];r.raw.site[kind]=[structuredClone(p)];const refs=[ref(kind,p.id)];r.selection.set(refs);assert.equal(r.c.copy(refs).ok,true);
   if(kind==='terraces')assert.equal(r.c.canPaste({kind:'room',pieceId:b.rooms[0].id,buildingId:bid}).ok,false);
-  assert.equal((await r.c.paste({mode:1,target:{kind:'ground'},point:[30,30]})).ok,true,r.status());const op=r.posts[0].ops[0];assert.ok(!op.joins);for(const k of ['materials','edges','rise_ft','blends','pavers','widths','width_blend','asset','tint','scale_axes','entity'])if(p[k]!==undefined)assert.deepEqual(op[k],p[k]);packet(r,kind);}
+  assert.equal((await r.c.paste({mode:1,target:{kind:'ground'},point:[30,30]})).ok,true,r.status());const op=r.posts[0].ops[0];assert.ok(!op.joins);for(const k of ['materials','edges','rise_ft','blends','pavers','widths','width_blend','asset','tint','scale_axes','entity'])if(p[k]!==undefined)assert.deepEqual(op[k],p[k]);if(kind==='beds'){assert.equal(op.plants.mix,p.plants.mix);assert.equal(op.plants.seed,p.plants.seed);assert.equal(op.plants.fill,p.plants.fill);assert.deepEqual(op.plants.holes,[[29,29,1]]);assert.deepEqual(op.plants.pins[0].at,[31,31]);assert.equal(op.plants.pins[0].rotation,30);}packet(r,kind);}
  for(const kind of ['spa','ledge','steps']) {const r=rig(),pool=r.plan.site.pool,outline=pool.polygon;const xs=outline.map(p=>p[0]),ys=outline.map(p=>p[1]),x=Math.min(...xs)+2,y=Math.min(...ys)+5;
   const p={id:`copy-${kind}`,kind,polygon:[[x,y],[x+3,y],[x+3,y+3],[x,y+3]],materials:{interior:{id:'black_metal',color:'#abcdef',uv:{u:.3,v:.4,rot:90}}},...(kind==='spa'?{mode:'raised',raise_in:12,depth_in:36,bench_in:18,bench_width_in:18,spillover:false}:kind==='ledge'?{depth_in:8}:{treads:3,entry_edge:0})};
   pool.features=[p];r.raw.site.pool.features=[structuredClone(p)];const refs=[ref(kind,p.id)];r.c.copy(refs);assert.equal((await r.c.paste({mode:3})).ok,true,r.status());assert.deepEqual(r.posts[0].ops[0].materials,p.materials);assert.equal(r.c.canPaste({kind:'ground'}).ok,false);packet(r,kind);}
@@ -238,12 +238,13 @@ def main():
     os.environ.pop('HA_BASE_URL', None)
     with tempfile.TemporaryDirectory(prefix='chauffeur_clipboard_', ignore_cleanup_errors=True) as scratch:
         os.environ['CHAUFFEUR_DATA_DIR'] = scratch
-        from services import twin_store, twin_library
+        from services import twin_store, twin_library, twin_plant_mixes
         from services import twin_imports
         from test_twin_model_ops_more import _client, _people, _enforced
         logging.getLogger('httpx').setLevel(logging.WARNING)
         fixture = json.loads((ROOT/'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf8'))
         twin_store.push_round(fixture, 'build')
+        bed_mix = twin_plant_mixes.create({'name': 'Clipboard border', 'rows': [{'plant': {'preset': 'Bush 1'}}]}, 'test')
         models = {'window': 'import-' + '0' * 32, 'door': 'import-' + '1' * 32}
         # Isolated Library metadata fixtures exercise the real typed-model
         # validator and lookup, without using anybody's household asset files.
@@ -255,6 +256,7 @@ def main():
                 'name': 'Clipboard test ' + kind, 'model': 'test.gltf', 'files': {'test.gltf': True}}), encoding='utf8')
         payload = {'root': ROOT.as_posix(), 'plan': twin_store.current(), 'model': twin_store.current_model(),
                    'kit': twin_library.kit('modern_farmhouse'),
+                   'bedMixId': bed_mix['id'], 'bedRowId': bed_mix['rows'][0]['id'],
                    'objectSchema': json.loads((ROOT/'static/twin/object_schema.json').read_text(encoding='utf8')), 'models': models}
         code, output = run_node(DRIVER.replace("console.log('CASES '", FIX_DRIVER + "console.log('CASES '"), payload, timeout=180)
         print('\n'.join(line for line in output.splitlines() if not line.startswith('CASES ')))
@@ -291,7 +293,7 @@ def main():
                             recipe = op.get('fixture') or op
                             for field in ('asset', 'model', 'width', 'widths', 'width_blend', 'head', 'sill', 'panels', 'glass', 'hinge', 'swing', 'style', 'lites',
                                           'scale', 'scale_axes', 'rotation', 'tint', 'height', 'seed', 'casts_shadow', 'visible_in', 'elevation', 'facing_deg',
-                                          'materials', 'pavers', 'edges', 'power', 'car', 'entity', 'sensor', 'strength'):
+                                          'materials', 'pavers', 'edges', 'power', 'car', 'entity', 'sensor', 'strength', 'plants'):
                                 if field in recipe:
                                     assert saved.get(field) == recipe[field], (case['name'], field, saved.get(field), recipe[field])
                             if op.get('device'):

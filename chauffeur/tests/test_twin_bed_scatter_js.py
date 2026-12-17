@@ -160,6 +160,25 @@ await test('capped sampling reaches the whole outline and exact budget is comple
  const full=bed(rect(200,125));
  assert.deepEqual(scatterBed(full,mix(),{blockers:[full.polygon]}),{plants:[],truncated:false});
 });
+await test('shuffle and mix edits keep holes empty and pins in place',()=>{
+ const b=bed(rect(20,16));
+ const pin={row:'r-1234abcd',at:[10,8],size:[2,2,2.5],rotation:42,seed:123};
+ b.plants.holes=[[5,5,2.5]];
+ b.plants.pins=[pin];
+ const m1=mix([row('r-1234abcd',{width_ft:[1.5,2],depth_ft:[1.5,2]})]);
+ for(const nextSeed of [17,18,999]){
+  const shuffled=scatterBed({...b,plants:{...b.plants,seed:nextSeed}},m1);
+  assert.deepEqual(shuffled.plants.find(p=>p.pinned),{key:'pin:0',...pin,pinned:true},'pin survives shuffle '+nextSeed);
+  assert.ok(shuffled.plants.filter(p=>!p.pinned).every(p=>dist(p.at,[5,5])>=2.5),'hole stays empty on shuffle '+nextSeed);
+ }
+ const mEdited=mix([row('r-1234abcd',{width_ft:[1,1.2],depth_ft:[1,1.2],spacing:.8}),row('r-2222bbbb',{width_ft:[1.5,2],depth_ft:[1.5,2],weight:3})],{fill:.7});
+ const edited=scatterBed(b,mEdited);
+ assert.deepEqual(edited.plants.find(p=>p.pinned),{key:'pin:0',...pin,pinned:true},'pin survives mix edit');
+ assert.ok(edited.plants.filter(p=>!p.pinned).every(p=>dist(p.at,[5,5])>=2.5),'hole stays empty after mix edit');
+ const mRowGone=mix([row('r-2222bbbb',{width_ft:[1.5,2],depth_ft:[1.5,2]})]);
+ const gone=scatterBed(b,mRowGone);
+ assert.equal(gone.plants.some(p=>p.pinned),false,'pin for deleted row is dropped');
+});
 console.log(`${checks-results.length}/${checks} passed`);process.exit(results.length?1:0);
 """
 

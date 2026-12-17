@@ -1610,7 +1610,7 @@ function applyOne(plan, operation, mutable = false) {
       || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || (!piece.host && piece.level) || building?.levels[0]?.id || null,
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };
   }
-  if (['set_bed_plants', 'shuffle_bed_plants', 'make_bed_plants_editable'].includes(operation.op)) {
+  if (['set_bed_plants', 'shuffle_bed_plants', 'make_bed_plants_editable', 'make_bed_plant_editable'].includes(operation.op)) {
     if (operation.list && operation.list !== 'beds') return null;
     if (operation.op === 'shuffle_bed_plants' && operation.seed === undefined) return null; // Server chooses and persists the random seed.
     const preview = copy(), bed = (preview.site?.beds || []).find(p => p.id === operation.id);
@@ -1625,6 +1625,23 @@ function applyOne(plan, operation, mutable = false) {
         bed.plants = {...bed.plants, seed:bed.plants?.seed ?? 1, ...structuredClone(change)};
         if (change.fill === null || changedMix && !Object.hasOwn(change,'fill')) delete bed.plants.fill;
       }
+    } else if (operation.op === 'make_bed_plant_editable') {
+      if (!bed.plants?.mix || !operation.entry?.id) return null;
+      const hasHole = operation.hole != null, hasPin = operation.pin_index != null;
+      if (hasHole === hasPin) return null;
+      if (hasPin) {
+        const pins = Array.isArray(bed.plants.pins) ? [...bed.plants.pins] : [];
+        if (!Number.isInteger(operation.pin_index) || operation.pin_index < 0 || operation.pin_index >= pins.length) return null;
+        pins.splice(operation.pin_index, 1);
+        bed.plants = {...bed.plants, pins};
+      } else {
+        const h = operation.hole;
+        if (!Array.isArray(h) || h.length !== 3 || !h.every(Number.isFinite) || h[2] < 0.1 || h[2] > 20) return null;
+        bed.plants = {...bed.plants, holes: [...(bed.plants.holes || []), [...h]]};
+      }
+      const entry = operation.entry;
+      preview.site.planting ||= [];
+      preview.site.planting.push({...structuredClone(entry), ...(entry.asset?.startsWith('import-') ? {} : entry.asset?.startsWith('plant-') ? {species:entry.asset, preset:plantSpeciesMap()[entry.asset]?.base, kind:plantSpeciesMap()[entry.asset]?.kind} : {preset:entry.asset})});
     } else {
       // Creation identity and reference validation belong to the server. The
       // op's explicit ids let its local/undo preview preserve those identities.
@@ -1634,17 +1651,32 @@ function applyOne(plan, operation, mutable = false) {
       for (const entry of operation.entries) preview.site.planting.push({...structuredClone(entry), ...(entry.asset?.startsWith('import-') ? {} : entry.asset?.startsWith('plant-') ? {species:entry.asset, preset:plantSpeciesMap()[entry.asset]?.base, kind:plantSpeciesMap()[entry.asset]?.kind} : {preset:entry.asset})});
       delete bed.plants;
     }
-    return {plan:preview, building:null, level:null, touched:{site:operation.op !== 'make_bed_plants_editable' ? ['beds'] : ['beds', 'planting']}};
+    return {plan:preview, building:null, level:null, touched:{site:['set_bed_plants', 'shuffle_bed_plants'].includes(operation.op) ? ['beds'] : ['beds', 'planting']}};
   }
   if (operation.op === 'update_site_shape') {
-    if (Object.keys(operation).some(k => !['op', 'list', 'index', 'id', 'polygon', 'points', 'polyline', 'at', 'radius', 'width', 'widths', 'width_blend', 'rotation', 'features'].includes(k))) return null;
+    if (Object.keys(operation).some(k => !['op', 'list', 'index', 'id', 'polygon', 'points', 'polyline', 'at', 'radius', 'width', 'widths', 'width_blend', 'rotation', 'features', 'plants'].includes(k))) return null;
     const preview = copy();
     const pieces = sitePieces(preview.site?.[operation.list]);
     const index = operation.id ? pieces.findIndex(p => p.id === operation.id) : operation.index ?? 0, piece = pieces[index];
     if (!piece) throw new LocalMissing(`Missing site shape: ${operation.id || operation.list}`);
     for (const [key, value] of Object.entries(operation)) if (!['op', 'list', 'index', 'id'].includes(key)) piece[key] = structuredClone(value);
     if (piece.widths === null) delete piece.widths;
-    return { plan: preview, building: null, level: null, touched: { site: [operation.list] } };
+    let note;
+    if (operation.list === 'beds' && 'polygon' in operation && piece.plants && Array.isArray(piece.polygon)) {
+      let dropped = 0;
+      if (Array.isArray(piece.plants.holes)) {
+        const kept = piece.plants.holes.filter(h => inPolygon(piece.polygon, h[0], h[1]));
+        dropped += piece.plants.holes.length - kept.length;
+        piece.plants.holes = kept;
+      }
+      if (Array.isArray(piece.plants.pins)) {
+        const kept = piece.plants.pins.filter(pin => inPolygon(piece.polygon, pin.at[0], pin.at[1]));
+        dropped += piece.plants.pins.length - kept.length;
+        piece.plants.pins = kept;
+      }
+      if (dropped) note = `Dropped ${dropped} removed spots / moved plants outside the new outline.`;
+    }
+    return { plan: preview, building: null, level: null, touched: { site: [operation.list] }, ...(note ? { note } : {}) };
   }
   if (['update_light_fixture', 'update_effect_fixture'].includes(operation.op)) {
     if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'mount_normal', 'size_ft', 'path', 'snap', 'anchor', 'anchors', 'facing'].includes(k))) return null;
@@ -1684,6 +1716,10 @@ function applyOne(plan, operation, mutable = false) {
     }
     if (name === 'pool') for (const feature of piece.features || [])
       feature.polygon = feature.polygon.map(by);
+    if (name === 'beds' && piece.plants) {
+      if (Array.isArray(piece.plants.holes)) piece.plants.holes = piece.plants.holes.map(([x, y, r]) => [x + operation.by[0], y + operation.by[1], r]);
+      if (Array.isArray(piece.plants.pins)) piece.plants.pins = piece.plants.pins.map(pin => ({ ...pin, at: by(pin.at) }));
+    }
   } else piece.at = [operation.at[0], operation.at[1]];
   return { plan: preview, building: null, level: null, touched: { site: [name] } };
 }

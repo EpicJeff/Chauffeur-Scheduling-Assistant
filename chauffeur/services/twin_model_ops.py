@@ -16,7 +16,7 @@ _EPS = 1e-9
 _CROSS = 'That would cross another wall.'
 _SHORT = 'A wall must be at least 1 ft long.'
 _NARROW = 'That would leave the door narrower than its wall.'
-_BED_OPS = ('set_bed_plants', 'shuffle_bed_plants', 'make_bed_plants_editable')
+_BED_OPS = ('set_bed_plants', 'shuffle_bed_plants', 'make_bed_plants_editable', 'make_bed_plant_editable', 'remove_bed_plant', 'move_bed_plant')
 _SITE_OPS = (*_BED_OPS, 'move_site_item', 'delete_site_item', 'add_site_item', 'add_site_shape', 'update_site_shape')
 
 
@@ -2498,7 +2498,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
         if name == 'pool' and pieces:
             raise Refused('A pool already exists. Edit or delete it before drawing another.')
         try:
-            piece, words = twin_site_shapes.create(name, {k: v for k, v in op.items() if k not in ('op', 'list', 'id', 'materials', 'rotation', 'elevation', 'require_inside')}, model['site'].get('lot'), require_inside=op.get('require_inside') is True)
+            skip_create = {'op', 'list', 'id', 'materials', 'rotation', 'elevation', 'require_inside', *(('plants',) if name == 'beds' else ())}
+            piece, words = twin_site_shapes.create(name, {k: v for k, v in op.items() if k not in skip_create}, model['site'].get('lot'), require_inside=op.get('require_inside') is True)
             if 'materials' in op:
                 twin_site_shapes.update(name, piece, {'materials': op['materials']}, model['site'].get('lot'))
             if 'rotation' in op:
@@ -2509,6 +2510,18 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                     **({geometry: piece[geometry]} if geometry else {})}, model['site'].get('lot'))
             if 'elevation' in op:
                 piece['elevation'] = _number(op['elevation'])
+            if name == 'beds' and op.get('plants') is not None:
+                from services import twin_plant_mixes
+                candidate = {'plants': deepcopy(op['plants'])}
+                try:
+                    twin_plant_mixes.get(candidate['plants'].get('mix') if isinstance(candidate['plants'], dict) else None)
+                except (KeyError, ValueError, TypeError):
+                    raise Refused('Choose a planting mix from the library.') from None
+                plant_notes = []
+                twin_plan._bed_plants(candidate, plant_notes)
+                if plant_notes or 'plants' not in candidate:
+                    raise Refused(' '.join(plant_notes) or 'Choose valid bed plants.')
+                piece['plants'] = candidate['plants']
         except ValueError as exc:
             raise Refused(str(exc)) from exc
         if name == 'mow_zones':
@@ -2589,6 +2602,157 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                              _batch_inplace=True, _allow_archived=True)
                 piece.pop('plants')
                 words = f'Made {len(entries)} editable plants. The bed stops filling itself.'
+            elif op['op'] == 'make_bed_plant_editable':
+                if not piece.get('plants', {}).get('mix'):
+                    raise Refused('Choose a mix for this bed first.')
+                entry = op.get('entry')
+                if not isinstance(entry, dict) or set(entry) - {'id', 'asset', 'at', 'height', 'scale', 'scale_axes', 'rotation', 'seed', 'elevation'}:
+                    raise Refused('Choose plants from the library.')
+                has_hole = op.get('hole') is not None
+                has_pin = op.get('pin_index') is not None
+                if has_hole == has_pin:
+                    raise Refused('Choose either a hole or a moved plant to convert.')
+                next_plants = deepcopy(piece['plants'])
+                if has_pin:
+                    pin_index = op['pin_index']
+                    pins = list(next_plants.get('pins', []))
+                    if type(pin_index) is not int or not 0 <= pin_index < len(pins):
+                        raise Refused('That moved plant is missing.')
+                    pins.pop(pin_index)
+                    next_plants['pins'] = pins
+                else:
+                    next_plants['holes'] = [*next_plants.get('holes', []), deepcopy(op['hole'])]
+                candidate = {'plants': next_plants}
+                notes = []
+                twin_plan._bed_plants(candidate, notes)
+                if notes or 'plants' not in candidate:
+                    raise Refused(' '.join(notes) or 'Choose valid bed plants.')
+                _site_op(model, {**entry, 'op': 'add_site_item', 'list': 'planting'}, actor,
+                         _batch_inplace=True, _allow_archived=True)
+                piece['plants'] = candidate['plants']
+                words = 'Made 1 editable plant.'
+            elif op['op'] == 'remove_bed_plant':
+                if not piece.get('plants', {}).get('mix'):
+                    raise Refused('Choose a mix for this bed first.')
+                from services import twin_terrain
+                next_plants = deepcopy(piece['plants'])
+                pins = list(next_plants.get('pins', []))
+                key = op.get('key')
+                pin_index = op.get('pin_index')
+                if pin_index is None and isinstance(key, str) and key.startswith('pin:'):
+                    try:
+                        pin_index = int(key[4:])
+                    except ValueError:
+                        raise Refused('That moved plant is missing.') from None
+                if pin_index is not None:
+                    if type(pin_index) is not int or not 0 <= pin_index < len(pins):
+                        raise Refused('That moved plant is missing.')
+                    pins.pop(pin_index)
+                    next_plants['pins'] = pins
+                else:
+                    if 'at' not in op or op.get('at') is None:
+                        raise Refused('Choose a point inside this bed.')
+                    at = _point(op['at'])
+                    if not twin_terrain.inside(piece['polygon'], at):
+                        raise Refused('Choose a point inside this bed.')
+                    matched = [
+                        (math.dist(at, pin['at']), idx)
+                        for idx, pin in enumerate(pins)
+                        if math.dist(at, pin['at']) <= max(pin['size'][0], pin['size'][1]) / 2 + 1e-6
+                    ]
+                    if matched:
+                        matched.sort()
+                        pins.pop(matched[0][1])
+                        next_plants['pins'] = pins
+                    else:
+                        radius = op.get('radius', 1.5)
+                        if not twin_terrain.number(radius) or not 0.1 <= radius <= 20:
+                            raise Refused('Choose a removal radius from 0.1 to 20 feet.')
+                        next_plants['holes'] = [*next_plants.get('holes', []), [at[0], at[1], radius]]
+                candidate = {'plants': next_plants}
+                notes = []
+                twin_plan._bed_plants(candidate, notes)
+                if notes or 'plants' not in candidate:
+                    raise Refused(' '.join(notes) or 'Choose valid bed plants.')
+                piece['plants'] = candidate['plants']
+                words = 'Removed the plant from the bed.'
+            elif op['op'] == 'move_bed_plant':
+                if not piece.get('plants', {}).get('mix'):
+                    raise Refused('Choose a mix for this bed first.')
+                from services import twin_plant_mixes, twin_terrain
+                try:
+                    mix_record = twin_plant_mixes.get(piece['plants'].get('mix'))
+                except (KeyError, ValueError, TypeError):
+                    raise Refused('Choose a planting mix from the library.') from None
+                if 'to' not in op or op.get('to') is None:
+                    raise Refused('Keep the moved plant inside its bed.')
+                to = _point(op['to'])
+                if not twin_terrain.inside(piece['polygon'], to):
+                    raise Refused('Keep the moved plant inside its bed.')
+                next_plants = deepcopy(piece['plants'])
+                pins = list(next_plants.get('pins', []))
+                key = op.get('key')
+                pin_index = op.get('pin_index')
+                if pin_index is None and isinstance(key, str) and key.startswith('pin:'):
+                    try:
+                        pin_index = int(key[4:])
+                    except ValueError:
+                        raise Refused('That moved plant is missing.') from None
+                if pin_index is None and op.get('from') is not None:
+                    frm = _point(op['from'])
+                    matched = [
+                        (math.dist(frm, pin['at']), idx)
+                        for idx, pin in enumerate(pins)
+                        if math.dist(frm, pin['at']) <= max(pin['size'][0], pin['size'][1]) / 2 + 1e-6
+                    ]
+                    if matched:
+                        matched.sort()
+                        pin_index = matched[0][1]
+                if pin_index is not None:
+                    if type(pin_index) is not int or not 0 <= pin_index < len(pins):
+                        raise Refused('That moved plant is missing.')
+                    pin = {**pins[pin_index], 'at': to}
+                    if op.get('rotation') is not None:
+                        pin['rotation'] = _number(op['rotation'])
+                    pins[pin_index] = pin
+                    next_plants['pins'] = pins
+                else:
+                    rows = mix_record.get('rows') or []
+                    row_id = op.get('row')
+                    if row_id is not None:
+                        row = next((r for r in rows if r.get('id') == row_id), None)
+                        if row is None:
+                            raise Refused("Choose a row from this bed's planting mix.")
+                    else:
+                        row = next((r for r in rows if r.get('weight', 1) > 0), rows[0] if rows else None)
+                        if row is None:
+                            raise Refused('This planting mix has no rows.')
+                    if op.get('size') is not None:
+                        size = deepcopy(op['size'])
+                    else:
+                        def mid(bounds):
+                            return (bounds[0] + bounds[1]) / 2 if isinstance(bounds, list) and len(bounds) == 2 else 2.0
+                        size = [mid(row.get('width_ft')), mid(row.get('depth_ft')), mid(row.get('height_ft'))]
+                    rotation = _number(op['rotation']) if op.get('rotation') is not None else 0
+                    seed = op.get('seed', next_plants.get('seed', 1))
+                    if op.get('from') is not None:
+                        frm = _point(op['from'])
+                        if not twin_terrain.inside(piece['polygon'], frm):
+                            raise Refused('Choose a starting point inside this bed.')
+                        default_r = max(0.1, min(20.0, max(size[0], size[1]) / 2)) if isinstance(size, list) and len(size) == 3 else 1.5
+                        radius = op.get('radius', default_r)
+                        if not twin_terrain.number(radius) or not 0.1 <= radius <= 20:
+                            raise Refused('Choose a removal radius from 0.1 to 20 feet.')
+                        next_plants['holes'] = [*next_plants.get('holes', []), [frm[0], frm[1], radius]]
+                    pins.append({'row': row['id'], 'at': to, 'size': size, 'rotation': rotation, 'seed': seed})
+                    next_plants['pins'] = pins
+                candidate = {'plants': next_plants}
+                notes = []
+                twin_plan._bed_plants(candidate, notes)
+                if notes or 'plants' not in candidate:
+                    raise Refused(' '.join(notes) or 'Choose valid bed plants.')
+                piece['plants'] = candidate['plants']
+                words = 'Moved the plant in the bed.'
             else:
                 change = op.get('plants')
                 if op['op'] == 'shuffle_bed_plants':
@@ -2601,6 +2765,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                     raise Refused('Choose a mix and a whole-number seed.')
                 if 'seed' in change and (type(change['seed']) is not int or not 0 <= change['seed'] <= 2147483647):
                     raise Refused('Use a whole-number seed from 0 to 2147483647.')
+                dropped_note = ''
                 if change.get('mix', False) is None:
                     piece.pop('plants', None)  # None clears the complete scatter state.
                 else:
@@ -2609,15 +2774,22 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                         candidate['plants'].pop('fill', None)
                     from services import twin_plant_mixes
                     try:
-                        twin_plant_mixes.get(candidate['plants'].get('mix'))
+                        mix_record = twin_plant_mixes.get(candidate['plants'].get('mix'))
                     except (KeyError, ValueError, TypeError):
                         raise Refused('Choose a planting mix from the library.') from None
                     notes = []
                     twin_plan._bed_plants(candidate, notes)
                     if notes or 'plants' not in candidate:
                         raise Refused(' '.join(notes) or 'Choose valid bed plants.')
+                    if isinstance(candidate['plants'].get('pins'), list):
+                        row_ids = {r['id'] for r in mix_record.get('rows', [])}
+                        kept_pins = [p for p in candidate['plants']['pins'] if p['row'] in row_ids]
+                        dropped = len(candidate['plants']['pins']) - len(kept_pins)
+                        if dropped:
+                            candidate['plants']['pins'] = kept_pins
+                            dropped_note = f' Dropped {dropped} moved plants whose row is no longer in the mix.'
                     piece['plants'] = candidate['plants']
-                words = 'Changed the bed plants.'
+                words = 'Changed the bed plants.' + dropped_note
             if actor == 'person':
                 piece.setdefault('src', {})['person'] = True
         elif op['op'] == 'update_site_shape':
@@ -2647,6 +2819,11 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                 if name == 'pool':
                     for feature in piece.get('features', []):
                         feature['polygon'] = [[p[i] + by[i] for i in (0, 1)] for p in feature['polygon']]
+                if name == 'beds' and isinstance(piece.get('plants'), dict):
+                    if isinstance(piece['plants'].get('holes'), list):
+                        piece['plants']['holes'] = [[h[0] + by[0], h[1] + by[1], h[2]] for h in piece['plants']['holes']]
+                    if isinstance(piece['plants'].get('pins'), list):
+                        piece['plants']['pins'] = [{**pin, 'at': [pin['at'][0] + by[0], pin['at'][1] + by[1]]} for pin in piece['plants']['pins']]
             elif 'at' in piece:
                 piece['at'] = _point(op.get('at'))
             else:

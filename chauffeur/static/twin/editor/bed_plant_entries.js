@@ -55,6 +55,37 @@ async function measure(look, seed, kit) {
   return pending;
 }
 
+async function plantToEntry(plan, bed, record, plant, kit, measurePlant) {
+  const seed = plant.look.asset ? plant.seed : 1000 + plant.seed % 3;
+  const metric = await measurePlant(plant.look, seed, kit), [w, d, h] = plant.size;
+  const [x, y, z] = metric.size.map(n => Math.max(.01, n));
+  const factors = [w / x, h / y, d / z], angle = plant.rotation * Math.PI / 180;
+  const [cx, , cz] = metric.centre;
+  const dx = cx * factors[0], dz = cz * factors[2];
+  const at = [plant.at[0] - dx * Math.cos(angle) - dz * Math.sin(angle), plant.at[1] - dx * Math.sin(angle) + dz * Math.cos(angle)];
+  const ref = record.mix.rows.find(r => r.id === plant.row).plant;
+  // Hand trees normalize by height and add a seeded yaw. Express the
+  // scatter's dimensions in their existing axes, and cancel that extra yaw.
+  const imported = !!ref.asset, unit = imported ? 1 / .3048 : h / y;
+  return {
+    entry: {asset:ref.asset || ref.species || ref.preset, at,
+      ...(imported ? {} : {height:h}), scale_axes:factors.map(n => n / unit),
+      rotation:((plant.rotation - (imported ? 0 : seed * 2.39996 * 180 / Math.PI)) % 360 + 360) % 360,
+      seed, elevation:(bed.elevation || 0) + BED_SLAB_TOP_FT - (imported ? metric.centre[1] * factors[1] : 0)
+        + groundAt(plan, ...plant.at) - groundAt(plan, ...at)},
+    metric,
+  };
+}
+
+export async function editableBedPlant(plan, bed, plantKey, mixes, kit = {}, measurePlant = measure) {
+  const record = bedPlantRecords(plan, mixes).find(r => r.bed.id === bed.id);
+  if (!record) throw new Error('Choose a mix for this bed first.');
+  const plant = record.plants.find(p => p.key === plantKey);
+  if (!plant) throw new Error('That plant is no longer in the bed.');
+  const { entry } = await plantToEntry(plan, bed, record, plant, kit, measurePlant);
+  return { entry, plant };
+}
+
 export async function editableBedPlants(plan, bed, mixes, kit = {}, measurePlant = measure) {
   const record = bedPlantRecords(plan, mixes).find(r => r.bed.id === bed.id);
   if (!record) throw new Error('Choose a mix for this bed first.');
@@ -62,22 +93,8 @@ export async function editableBedPlants(plan, bed, mixes, kit = {}, measurePlant
   const materials = new Set();
   const entries = [];
   for (const plant of record.plants) {
-    const seed = plant.look.asset ? plant.seed : 1000 + plant.seed % 3;
-    const metric = await measurePlant(plant.look, seed, kit), [w, d, h] = plant.size;
-    const [x, y, z] = metric.size.map(n => Math.max(.01, n));
-    const factors = [w / x, h / y, d / z], angle = plant.rotation * Math.PI / 180;
-    const [cx, , cz] = metric.centre;
-    const dx = cx * factors[0], dz = cz * factors[2];
-    const at = [plant.at[0] - dx * Math.cos(angle) - dz * Math.sin(angle), plant.at[1] - dx * Math.sin(angle) + dz * Math.cos(angle)];
-    const ref = record.mix.rows.find(r => r.id === plant.row).plant;
-    // Hand trees normalize by height and add a seeded yaw. Express the
-    // scatter's dimensions in their existing axes, and cancel that extra yaw.
-    const imported = !!ref.asset, unit = imported ? 1 / .3048 : h / y;
-    entries.push({asset:ref.asset || ref.species || ref.preset, at,
-      ...(imported ? {} : {height:h}), scale_axes:factors.map(n => n / unit),
-      rotation:((plant.rotation - (imported ? 0 : seed * 2.39996 * 180 / Math.PI)) % 360 + 360) % 360,
-      seed, elevation:(bed.elevation || 0) + BED_SLAB_TOP_FT - (imported ? metric.centre[1] * factors[1] : 0)
-        + groundAt(plan, ...plant.at) - groundAt(plan, ...at)});
+    const { entry, metric } = await plantToEntry(plan, bed, record, plant, kit, measurePlant);
+    entries.push(entry);
     triangles += metric.triangles;
     draws += metric.draws || 0;
     for (const material of metric.materials || []) materials.add(material);

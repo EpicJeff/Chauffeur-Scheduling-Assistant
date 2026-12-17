@@ -21,7 +21,7 @@ export function shapeSize(piece) {
 const clean = v => Math.round(v * 1e9) / 1e9;
 const clampWidth = v => Math.max(1, Math.min(30, clean(v)));
 export function transformShape(piece, { rotation, scale = [1, 1], centre = shapeCentre(piece) } = {}) {
-  const origin = shapeCentre(piece), angle = ((rotation ?? piece.rotation ?? 0) - (piece.rotation || 0)) * Math.PI / 180;
+  const origin = shapeCentre(piece), deltaDeg = (rotation ?? piece.rotation ?? 0) - (piece.rotation || 0), angle = deltaDeg * Math.PI / 180;
   const key = shapeKey(piece);
   const placed = p => {
     const x = (p[0] - origin[0]) * scale[0], y = (p[1] - origin[1]) * scale[1];
@@ -29,8 +29,18 @@ export function transformShape(piece, { rotation, scale = [1, 1], centre = shape
   };
   const points = sitePoints(piece).map(placed);
   const uniformPath = piece.kind === 'path' && Math.abs(scale[0] - scale[1]) < 1e-12 && Math.abs(scale[0] - 1) > 1e-12;
+  const nextPlants = piece.plants && (piece.plants.holes?.length || piece.plants.pins?.length) ? {
+    ...structuredClone(piece.plants),
+    ...(Array.isArray(piece.plants.holes) ? { holes: piece.plants.holes.map(([x, y, r]) => [...placed([x, y]), r]) } : {}),
+    ...(Array.isArray(piece.plants.pins) ? { pins: piece.plants.pins.map(pin => ({
+      ...pin,
+      at: placed(pin.at),
+      rotation: clean((((pin.rotation || 0) + deltaDeg) % 360 + 360) % 360),
+    })) } : {}),
+  } : null;
   return { ...(key ? { [key]: points } : { at: points[0] }),
     ...(piece.features ? { features: piece.features.map(f => ({ ...f, polygon: f.polygon.map(placed) })) } : {}),
+    ...(nextPlants ? { plants: nextPlants } : {}),
     ...(uniformPath ? {
       width: clampWidth((piece.width ?? 3) * scale[0]),
       ...(Array.isArray(piece.widths) ? { widths: piece.widths.map(w => w == null ? null : clampWidth(w * scale[0])) } : {}),
