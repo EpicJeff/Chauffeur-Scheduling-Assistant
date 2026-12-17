@@ -788,7 +788,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return renderOnly(fixedStandIn(asset.size, asset.fix, kind || asset.kind));
   }
   const name = lodName || (!source && full?.name) || asset?.model || Object.keys(asset?.files || {}).find(n => /\.(gltf|glb|dae|kmz)$/i.test(n));
-  if (!name) return null;
+  if (!name) { onFailure?.(); return null; }
   const revision = asset?.lods?.find(l => l.name === name)?.revision || 0;
   const { directory, manager } = modelLoadContext(assetId, asset, name, revision);
   const secondary = !source && /^lod[12]\.glb$/.test(name) && revision >= 1;

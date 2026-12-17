@@ -69,6 +69,15 @@ await test('conversion_cap_is_visible_before_confirm',async()=>{
  assert.ok(count>0);assert.match(h.host.querySelector('[data-bed-plant-cap]').textContent,new RegExp(`This bed has ${count} plants and the yard already has 300; a yard holds at most 300 editable plants`));
  await click(h.button('Make editable plants'));await h.settle();assert.equal(h.confirmArgs,undefined);assert.equal(h.ops.length,0);
 });
+await test('local_conversion_cap_counts_existing_hand_plants',()=>{
+ const h=card(),existing={id:'hand-plant',preset:'Bush 1',at:[1000,1000]};h.plan.site.planting=[existing];
+ const before=structuredClone(h.plan),entry={asset:'Bush 1',at:[3,4],height:2,seed:1};
+ const operation=count=>({op:'make_bed_plants_editable',id:'bed',entries:Array.from({length:count},(_,i)=>({...entry,id:'converted-'+i}))});
+ assert.equal(applyLocal(h.plan,operation(EDITABLE_PLANT_CAP)),null,'existing plus entries exceeds cap even when entries alone fit');
+ assert.deepEqual(h.plan,before,'refusal leaves source plan unchanged');
+ const local=applyLocal(h.plan,operation(EDITABLE_PLANT_CAP-1));assert.ok(local);
+ assert.equal(local.plan.site.planting.length,EDITABLE_PLANT_CAP);assert.deepEqual(local.plan.site.planting[0],existing);assert.equal(local.plan.site.beds[0].plants,undefined);
+});
 await test('off_centre_conversion_keeps_world_height_on_a_slope',async()=>{
  const {groundAt}=await import(file('static/twin/twin_ground.js'));
  const h=card({mix:mix.id,seed:1,holes:[[0,0,20]],pins:[{row:row.id,at:[5,5],size:[2,3,4],rotation:31,seed:9}]});
@@ -101,6 +110,26 @@ await test('failed_model_measurement_rejects_promptly_and_card_reports_failure',
  setPlantMixes([m]);const host=new Element(),errors=[];
  drawBedPlants(host,{getPlan:()=>plan,getRecord:()=>({piece:bed}),getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>errors.push(e)});
  await bedTick();assert.match(host.querySelector('[data-bed-plant-cost]').textContent,/High triangles unavailable/);assert.equal(errors.length,1);setPlantMixes([mix,archived]);
+});
+await test('unknown_import_measurement_fails_at_once_and_card_reports_unavailable',async()=>{
+ const {forgetImport}=await import(file('static/twin/twin_library.js'));
+ const asset='import-'+ '9'.repeat(32);forgetImport(asset);
+ const m={...mix,rows:[{...row,plant:{asset}}]},bed={id:'unknown-bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1}},plan={buildings:[],site:{beds:[bed]}};
+ const oldFetch=globalThis.fetch;const requests=[];
+ globalThis.fetch=async request=>{const url=typeof request==='string'?request:request.url;requests.push(url);return new Response(JSON.stringify(url.endsWith('/imports')?[]:{}));};
+ // Bound the real 30 s watchdog so a broken path fails without leaving a long timer.
+ const oldTimeout=globalThis.setTimeout;let watchdogFired=false;
+ globalThis.setTimeout=(fn,ms,...args)=>oldTimeout(ms===30000?()=>{watchdogFired=true;fn(...args);}:fn,ms===30000?100:ms,...args);
+ setPlantMixes([m]);
+ try{
+  await assert.rejects(editableBedPlants(plan,bed,{[m.id]:m}),/plant model could not load/);
+  assert.equal(watchdogFired,false,'missing metadata reports failure before measurement watchdog');
+  const host=new Element(),errors=[];
+  drawBedPlants(host,{getPlan:()=>plan,getRecord:()=>({piece:bed}),getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>errors.push(e)});
+  for(let i=0;i<10&&!errors.length;i++)await bedTick();
+  assert.match(host.querySelector('[data-bed-plant-cost]').textContent,/High triangles unavailable/);assert.equal(errors.length,1);assert.equal(watchdogFired,false);
+  assert.ok(requests.some(url=>url.endsWith('/imports')),'unknown id reads the import catalogue');
+ }finally{globalThis.fetch=oldFetch;globalThis.setTimeout=oldTimeout;setPlantMixes([mix,archived]);}
 });
 await test('real_high_conversion_keeps_world_geometry_and_cost',async()=>{
  const THREE=await import('three');

@@ -101,6 +101,15 @@ Rules (design "Scatter"):
 - Demo: `tools/demo_seed.py` adds an invented mix and a bed using it. `tools/demo_capture.py` adds shots `library-mixes` and `twin-bed-mix`.
 - Tests: the bed card and op tests, the agent tool test, and `tests/test_demo_capture.py`.
 
+### Task 9. No plant limits, plant cost readout (Codex; change 1)
+
+- `services/twin_plan.py`: `planting` and `beds` leave `CAPS`; `normalize()` stops truncating them. Remove every count refusal on plants and beds: `make_bed_plants_editable`, `twin_director.py`, `local_ops.js`, the bed card's disabled button and its cap constant. Update `tests/test_twin_plan.py` and the cap tests to prove 1,000 plants round-trip.
+- `view.plantStats()` in `twin_view.js`: placed (hand + bed), drawn now, near, far, triangles, draws, kept as running counts by the yard build and the distance swap.
+- The plant look card (`editor/yard_look_cards.js`) shows the live plants line like the lawn's blades line.
+- **Make editable plants** confirm shows the cost as a bed and as editable plants.
+- `editor/slow_frame_guard.js` becomes generic: a list of cost sources `{id, label, share, detail, fixes:[{label, op|select}]}` built from live data and ranked by share. Lawn moves into a source with no behaviour change (its tests keep passing). A new Plants source offers *Lower fill on <bed> to N%* (estimated for the frame target like the lawn density) and Select for the three heaviest beds or hand-plant groups. Scene stays the catch-all.
+- Tests: plan normalize, ops, bed card confirm, plantStats counts across the swap, the guard's source ranking, the lawn source unchanged, the plants fill estimate.
+
 ### Task 6. Piece 1: measure, look, review, land (Claude)
 
 - Cost on the demo house, High and Low:
@@ -111,7 +120,22 @@ Rules (design "Scatter"):
 - `system_capabilities.md` entry and version bump.
 - Then `land --piece`.
 
-## Piece 2: Hand edits inside a bed
+## Piece 2: Cheap hand plants (change 1)
+
+### Task 10. Shared, instanced hand plants (Codex)
+
+- `twin_yard.js` hand planting path at High: one generation per (look, seed), shared with bed plant variants (`bed_plant_scene.js` cache and `bed_plant_metrics.js`).
+- Viewer: copies of one generation draw as an `InstancedMesh` per material, with the season hue as a per-instance attribute; seasons (`sky/season_touches.js`) and bake still see each plant. The editor keeps per-plant pickable objects.
+- The 120 ft card swap covers hand plants.
+- New hand plants from the dock, the yard builder and Argyle pick one of their look's 3 shared variant seeds. Existing plants keep their seeds.
+- `plantStats()` counts stay right through instancing.
+- Tests: generation counts (300 plants over 6 looks = at most 18 generations when on shared seeds), draws per material, pick in the editor, seasons and bake parity, existing-seed look unchanged.
+
+### Task 11. Piece 2: measure, look, review, land (Claude)
+
+- 300 hand plants over 6 looks on the demo house at High: build ms, generations, draws, triangles, close up and default overview, before and after. Pictures to the owner. Version bump, `land --piece`.
+
+## Piece 3: Hand edits inside a bed
 
 ### Task 7. Pick, Remove, Move, Make editable (Codex)
 
@@ -123,4 +147,4 @@ Rules (design "Scatter"):
 - Argyle: remove and move a bed plant.
 - Tests: the ops, transform carry-along and card behaviour.
 
-### Task 8. Piece 2: review, look, land (Claude)
+### Task 8. Piece 3: review, look, land (Claude)

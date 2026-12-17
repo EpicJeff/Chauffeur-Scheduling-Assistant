@@ -44,6 +44,7 @@ class BedOps(unittest.TestCase):
         self.assertEqual(original, store.current_model())
 
     def test_conversion_validation_atomicity_cap_and_undo(self):
+        twin_edit.save(dict(op='add_site_item', list='planting', asset='Bush 1', at=[12, 12], height=2, seed=1), 'test')
         original_id = store.current_id()
         twin_edit.save(self.set_mix(), 'test')
         mixed_id = store.current_id()
@@ -59,12 +60,16 @@ class BedOps(unittest.TestCase):
             with self.assertRaises(ValueError): ops.apply(before, dict(operation, entries=entries))
             self.assertEqual(before, store.current_model())
         from services.twin_plan import CAPS
+        existing = deepcopy(before['site']['planting'])
+        self.assertGreater(len(existing), 0)
         available = CAPS['planting'] - len(before['site'].get('planting', []))
+        self.assertLessEqual(available + 1, CAPS['planting'])
         with self.assertRaisesRegex(ValueError, rf'This bed has {available + 1} plants.*at most {CAPS["planting"]}'):
             ops.apply(before, dict(operation, entries=[entry] * (available + 1)))
         self.assertEqual(before, store.current_model())
         twin_edit.save(dict(operation, entries=[entry] * available), 'test')
         self.assertEqual(len(store.current_model()['site']['planting']), CAPS['planting'])
+        self.assertEqual(store.current_model()['site']['planting'][:len(existing)], existing)
         for plant in store.current_model()['site']['planting'][-available:]:
             for key in entry:
                 self.assertEqual(plant[key], entry[key])

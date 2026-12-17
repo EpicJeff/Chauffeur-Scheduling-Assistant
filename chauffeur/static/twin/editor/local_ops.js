@@ -1,4 +1,5 @@
 import { plantSpeciesMap } from '../plant_species.js';
+import { EDITABLE_PLANT_CAP } from './bed_plant_entries.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { OPS as ROOM_FIREPLACE_OPS, FIELDS as ROOM_FIREPLACE_FIELDS, roomFireplace, roomFireplaceFrame, roomFireplaceError, recordError as roomFireplaceRecordError, defaultRoomFireplaceAt, nextId as roomFireplaceId, normalizeRoomFireplaces } from '../room_fireplaces.js';
 import { gambrelProblem } from '../house_pieces.js';
@@ -1597,7 +1598,8 @@ function applyOne(plan, operation, mutable = false) {
     } else {
       // Creation identity and reference validation belong to the server. The
       // op's explicit ids let its local/undo preview preserve those identities.
-      if (!bed.plants?.mix || !Array.isArray(operation.entries) || operation.entries.length > 2000) return null;
+      if (!bed.plants?.mix || !Array.isArray(operation.entries)
+        || (preview.site?.planting?.length || 0) + operation.entries.length > EDITABLE_PLANT_CAP) return null;
       if (operation.entries.some(p => !p.id)) return null;
       preview.site.planting ||= [];
       for (const entry of operation.entries) preview.site.planting.push({...structuredClone(entry), ...(entry.asset?.startsWith('import-') ? {} : entry.asset?.startsWith('plant-') ? {species:entry.asset, preset:plantSpeciesMap()[entry.asset]?.base, kind:plantSpeciesMap()[entry.asset]?.kind} : {preset:entry.asset})});

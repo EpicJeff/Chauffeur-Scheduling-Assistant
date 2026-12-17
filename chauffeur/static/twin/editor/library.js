@@ -1041,9 +1041,18 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         // Only drops raycast visible yard geometry; pointer movement stays cheap.
         ray(event); view.scene.updateMatrixWorld(true);
         const meshes = [];
-        view.scene.traverseVisible(o => { if (o.isMesh && o.userData.kind === 'bed' && o.userData.pieceId) meshes.push(o); });
-        for (const hit of raycaster.intersectObjects(meshes, false)) hits.push({...hit.object.userData, distance:hit.distance});
-        const operation = mixDropOperation(getPlan(), hits, view.pickAll(event.clientX, event.clientY)[0], moved.entry);
+        view.scene.traverseVisible(o => {
+          if (!o.isMesh || o.layers.isEnabled(PICK_LAYER)) return;
+          const ranges = o.userData.snapRanges || o.geometry?.userData?.snapRanges;
+          if (o.userData.kind === 'bed' && o.userData.pieceId || ranges?.some(r => r.kind === 'bed' && r.pieceId)) meshes.push(o);
+        });
+        for (const hit of raycaster.intersectObjects(meshes, false)) {
+          const ranges = hit.object.userData.snapRanges || hit.object.geometry?.userData?.snapRanges;
+          const offset = (hit.faceIndex ?? 0) * 3;
+          const data = ranges?.find(r => offset >= r.start && offset < r.start + r.count) || hit.object.userData;
+          if (data.kind === 'bed' && data.pieceId) hits.push({...data, distance:hit.distance});
+        }
+        const operation = mixDropOperation(getPlan(), hits, view.pickAll(event.clientX, event.clientY, {water:true})[0], moved.entry);
         if (!operation) { el('library-status').textContent = 'Drop a mix onto a bed.'; return; }
         op(operation).catch(report); return;
       }

@@ -1,10 +1,9 @@
 import { plantMixMap } from '../plant_mixes.js';
 import { bedPlantRecords } from '../bed_plants.js';
-import { editableBedPlants } from './bed_plant_entries.js';
+import { editableBedPlants, EDITABLE_PLANT_CAP } from './bed_plant_entries.js';
 import { base } from '../twin_library.js';
 
-// Kept in parity with twin_plan.CAPS['planting'] by the card test.
-export const EDITABLE_PLANT_CAP = 300;
+export { EDITABLE_PLANT_CAP } from './bed_plant_entries.js';
 const capReason = (count, existing) => count + existing > EDITABLE_PLANT_CAP
   ? `This bed has ${count} plants and the yard already has ${existing}; a yard holds at most ${EDITABLE_PLANT_CAP} editable plants. Lower the bed's fill or make the bed smaller.` : '';
 

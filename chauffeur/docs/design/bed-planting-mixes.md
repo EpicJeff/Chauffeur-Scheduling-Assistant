@@ -60,8 +60,8 @@ The revision bumps only on a visual change (rows, fill, inset). Name and archive
 "plants": {
   "mix": "mix-…",
   "seed": 1,
-  "holes": [[x, y, r], …],       // removed spots: no generated plant centre within r ft (piece 2)
-  "pins":  [{"row": "r-…", "at": [x, y], "size": [w, d, h], "rotation": deg, "seed": n}, …]   // moved plants (piece 2)
+  "holes": [[x, y, r], …],       // removed spots: no generated plant centre within r ft (piece 3)
+  "pins":  [{"row": "r-…", "at": [x, y], "size": [w, d, h], "rotation": deg, "seed": n}, …]   // moved plants (piece 3)
 }
 ```
 
@@ -113,6 +113,26 @@ The bed outline is the bed polygon. A bed on a slope or raised (`height`, `eleva
 
 **Cost readout.** The Library mix editor shows triangles, plants and build time per 100 sq ft on High, measured on its sample bed. The bed card shows its plant count and triangles. An amber note appears above 150k triangles per bed on High. It is a warning, never a block. There is no hidden cap.
 
+### No plant limits; show the cost instead (owner rule, change 1)
+
+Performance is a balance of everything in the twin, so no single kind of thing gets a hard count limit. Plants show what they cost, the way the lawn does, and get as cheap as we can make them.
+
+- **No caps on plants or beds.** `planting` and `beds` leave `twin_plan.CAPS`. `normalize()` no longer truncates them, and nothing refuses on count: not Make editable plants, not the yard builder (`twin_director.py`), not the dock. The other lists (walls, rooms, furniture, terraces, roof sections, fireplaces) follow in a separate build, filed as an idea.
+- **Plant cost readout, like the lawn.** `view.plantStats()` returns plants placed (hand and bed), drawn now, near (full geometry) and far (cards), triangles and draws, kept as running counts by the yard build and the distance swap, never by walking the scene per frame.
+  - The yard's plant look card shows `Plants 420 placed · 180 drawn now · 1.2M triangles · 38 draws`, live like the lawn's blades line.
+  - The bed card shows the bed's own count and triangles (piece 1 as built), and **Make editable plants** shows the cost before and after in its confirm: as a bed, then as editable plants.
+  - **The slow-frame guard becomes generic.** Today `editor/slow_frame_guard.js` knows only the lawn, and its one fix is lowering the lawn density. It becomes a list of cost sources. Each source reports from live data: its label, its share of the scene (triangles and draws), a detail line, and zero or more fixes worked out from that data (each a label and an op, or a Select). The guard ranks the sources by share and shows each one's fixes.
+    - **Lawn:** the current behaviour moves into a source unchanged (the density estimate and Open lawn card).
+    - **Plants:** fixes include *Lower fill on <bed> to N%*, worked out for the frame target the way the lawn density is, for the heaviest bed. Also *Select* for the three heaviest beds or hand-plant groups.
+    - **Scene:** stays as the catch-all row.
+    - Other heavy things (lights with shadows, water, imported models) plug in later as sources without touching the guard. That work goes into the idea filed for the other lists.
+- **Make hand plants cheap (piece 2, below).** Hand plants go through the same shared path as bed plants:
+  - One generation per (look, seed), shared by every plant with that look and seed, hand or bed. Plants converted from a bed already use the bed's 3 variant seeds, so converting a bed costs the same as leaving it a bed.
+  - In the viewer, copies of one generation draw as one `InstancedMesh` per material, with the season hue per instance. The editor keeps pickable per-plant objects, as beds do.
+  - The 120 ft card swap applies to hand plants too.
+  - New hand plants pick one of their look's 3 shared variants by default. A plant given its own seed still works, at the cost of its own generation. Existing plants keep their seeds and their look.
+  - Budget to prove: 300 hand plants over 6 looks on the demo house at High, with build time, generations, draws and triangles reported close up and in the default overview, before and after.
+
 **Budget to prove before landing piece 1**, on the demo house at High and Low:
 - A 150 sq ft bed with a 4-row mix: at most 300 ms build on High and 0 extra draws in the viewer.
 - Triangles reported for the close-up and the default overview, with the default overview showing the distance swap.
@@ -130,10 +150,10 @@ The bed outline is the bed polygon. A bed on a slope or raised (`height`, `eleva
   - Seed and **Shuffle**.
   - Plant count and triangles.
   - **Make editable plants**: one undo step. It writes every generated plant as an ordinary `site.planting` entry and clears the bed's mix.
-  - (Piece 2) **Restore removed plants**, which clears the holes.
+  - (Piece 3) **Restore removed plants**, which clears the holes.
 - **Saving a mix** refreshes open editors and views over the shared page stream. Only beds using that mix rebuild.
 
-### Single plants (piece 2)
+### Single plants (piece 3)
 
 - Clicking a generated plant selects it as a bed plant. The outline highlights the plant and its bed.
 - The card says "<plant name> in <bed name>, from <mix name>" and offers:
@@ -148,7 +168,7 @@ The bed outline is the bed polygon. A bed on a slope or raised (`height`, `eleva
 
 Argyle gets the same operations as the card, through the same save path:
 - set a bed's mix and seed, shuffle, and make editable plants
-- remove or move a generated plant (piece 2)
+- remove or move a generated plant (piece 3)
 - list mixes
 
 Creating and editing mixes stays in the Library. Argyle does not edit mixes.
@@ -157,7 +177,10 @@ Creating and editing mixes stays in the Library. Argyle does not edit mixes.
 
 1. **Beds fill themselves.** Mix records and routes, Library > Mixes, scatter, High variants plus distance swap, Low cards, bake key, seasons, bed card (mix, Shuffle, Make editable plants), drag a mix onto a bed, Argyle set mix and shuffle, demo shots.
    - What you can do: build a mix once, drop it on any number of beds, Shuffle each bed, and change the mix to update them all. Convert a bed to ordinary plants when you want full control.
-2. **Hand edits inside a bed.** Pick a generated plant: Remove, Move, Make editable, Restore removed plants. Holes and pins follow bed moves. Argyle remove and move.
+   - Change 1 adds to this piece: no plant or bed caps, the plant cost readout (plant look card, Make editable before and after, slow-frame guard).
+2. **Cheap hand plants.** Shared generations per (look, seed), instanced drawing in the viewer, 120 ft card swap for hand plants, new hand plants on shared variants.
+   - What you can do: fill the yard with hand-placed plants, or convert big beds, without the twin slowing down plant by plant.
+3. **Hand edits inside a bed.** Pick a generated plant: Remove, Move, Make editable, Restore removed plants. Holes and pins follow bed moves. Argyle remove and move.
    - What you can do: fix single plants in a mix-filled bed without giving up live updates.
 
 ## Out of scope (ideas)
@@ -177,6 +200,6 @@ Creating and editing mixes stays in the Library. Argyle does not edit mixes.
   - key stability
 - `test_twin_bed_plants_js.py`: variant cache, merge, distance swap and imported rows. Adapted from `test_twin_plant_species_js.py`.
 - `test_twin_library_mixes_js.py`, `test_house_library_page.py`: the Library tab.
-- Bed card and editor tests: mix assignment, Shuffle, Make editable plants, and (piece 2) Remove and Move with holes and pins following group transforms.
+- Bed card and editor tests: mix assignment, Shuffle, Make editable plants, and (piece 3) Remove and Move with holes and pins following group transforms.
 - Bake key and lighting rev parity (JS and Python).
 - Demo shots `library-mixes` and `twin-bed-mix` (invented demo house, High and Low, close-up and default overview).

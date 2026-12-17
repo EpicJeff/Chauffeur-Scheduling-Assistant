@@ -3,6 +3,9 @@ import { bedPlantRecords } from '../bed_plants.js';
 import { groundAt } from '../twin_ground.js';
 import { bedPlantMetric, rememberBedPlantMetric } from '../bed_plant_metrics.js';
 
+// Kept in parity with twin_plan.CAPS['planting'] by the card test.
+export const EDITABLE_PLANT_CAP = 300;
+
 // Measure each of the scene's three High variants once, rather than generating
 // a new tree for every placement. Measurements own no rendering resources.
 const measurements = new Map();
