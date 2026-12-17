@@ -1089,6 +1089,7 @@ export function disposeObject(root, { keepMaterials = new Set(), keepGeometries 
     // Shared model placements own their subtree's resource lifetime.
     if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials: keep}); return; }
     o.userData.disposed = true;
+    o.userData.onDispose?.();
     if (o.isInstancedMesh) o.dispose();
     if (o.isSkinnedMesh && o.skeleton && (!cachedSkeletons.has(o.skeleton) || cachedSkeletons.get(o.skeleton) === root)) skeletons.add(o.skeleton);
     if (o.geometry && !o.geometry.userData.bedVariant && !keepGeometries.has(o.geometry)) geometries.add(o.geometry);

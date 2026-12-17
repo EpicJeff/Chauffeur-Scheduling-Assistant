@@ -60,6 +60,9 @@ with isolated_data():
     plan=flatten(twin_store.current_model())
     beds=[b for b in plan['site']['beds'] if b['id']=='demo-bed-mix']
     assert len(beds)==1 and beds[0]['plants']['mix']==mid
+    published=flatten(twin_store.published_model())
+    pub_beds=[b for b in published['site']['beds'] if b['id']=='demo-bed-mix']
+    assert len(pub_beds)==1 and pub_beds[0]['plants']['mix']==mid
 '''
         result = subprocess.run([sys.executable, '-B', '-c', source], cwd=ROOT,
                                 capture_output=True, text=True, timeout=60)

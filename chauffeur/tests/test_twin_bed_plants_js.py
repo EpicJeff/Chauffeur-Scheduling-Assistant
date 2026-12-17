@@ -9,10 +9,11 @@ from test_twin_tree_once_js import PREFIX
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PREFIX + r"""
-const rendererCost={live:0,max:0,made:0,disposed:0,lost:0};
+const rendererCost={live:0,max:0,made:0,disposed:0,lost:0,renders:0,onRender:null};
 const BaseRenderer=globalThis.Renderer;
 globalThis.Renderer=class extends BaseRenderer {
  constructor(...args){super(...args);rendererCost.made++;rendererCost.live++;rendererCost.max=Math.max(rendererCost.max,rendererCost.live);}
+ render(...args){rendererCost.renders++;rendererCost.onRender?.();return super.render?.(...args);}
  dispose(){rendererCost.disposed++;super.dispose();}
  forceContextLoss(){rendererCost.lost++;rendererCost.live--;super.forceContextLoss();}
 };
@@ -325,6 +326,133 @@ await test('late_bed_models_batch_once_notify_and_skip_disposed_targets',async()
   callback(late);assert.equal(meshes(target).length,0,'no late placement or merge into disposed bed');assert.equal(released,1,'unused late source disposed');
   dead.userData.releasePlants();disposeObject(dead);const rootLate=makeSource();let rootFreed=0;rootLate.geometry.addEventListener('dispose',()=>rootFreed++);pending.at(-1)(rootLate);assert.equal(rootFreed,1);
  }finally{delete globalThis.bedTestLoadModel;mixes.setPlantMixes([mix]);}
+});
+await test('bed_and_hand_leaf_meshes_match_season_attributes_and_shadow_materials',async()=>{
+ const {installSeasons}=await import(file('static/twin/sky/seasons.js'));
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const compile=(m,kind='standard')=>{const shader={uniforms:{},vertexShader:THREE.ShaderLib[kind].vertexShader,fragmentShader:THREE.ShaderLib[kind].fragmentShader};m.onBeforeCompile(shader,{});return shader;};
+ const savedSpecies=species.plantSpeciesMap(),savedMixes=mixes.plantMixMap();
+ const boxwood={id:'species-boxwood',revision:1,base:'Bush 1',kind:'boxwood',options:{branch:{levels:1},leaves:{count:10}}};
+ const decSpecies={id:'species-dec',revision:1,base:'Bush 1',kind:'shrub',season:'deciduous',options:{branch:{levels:1},leaves:{count:10}}};
+ species.setPlantSpecies({...savedSpecies,[boxwood.id]:boxwood,[decSpecies.id]:decSpecies});
+ const parityMix={id:'mix-parity',revision:1,fill:0,inset_ft:0,rows:[
+  row('p1',{preset:'Bush 1'}),row('p2',{species:decSpecies.id}),row('p3',{species:boxwood.id})]};
+ mixes.setPlantMixes([parityMix]);
+ try{
+  for(const viewing of [false,true]){
+   const p={buildings:[],site:{
+    beds:[{id:'bed-parity',polygon:rect(0,0,15,10),elevation:0,plants:{mix:parityMix.id,seed:1,pins:[
+     {row:'p1',at:[3,5],size:[2,2,2.5],rotation:0,seed:0},
+     {row:'p2',at:[7,5],size:[2,2,2.5],rotation:0,seed:0},
+     {row:'p3',at:[11,5],size:[2,2,2.5],rotation:0,seed:0},
+    ]}}],
+    planting:[
+     {id:'hand-p1',kind:'shrub',preset:'Bush 1',at:[20,5],height:2.5,seed:1000},
+     {id:'hand-p2',kind:'shrub',species:decSpecies.id,preset:'Bush 1',at:[24,5],height:2.5,seed:1000},
+     {id:'hand-p3',kind:'boxwood',species:boxwood.id,preset:'Bush 1',at:[28,5],height:2.5,seed:1000},
+    ]}};
+   const root=(await build(p,'high',viewing)).group,scene=new THREE.Scene();scene.add(root);
+   const seasons=installSeasons(scene);seasons.prepare();
+   const bed=beds(root)[0],bedLeafMeshes=meshes(bed.levels[0].object).filter(m=>m.material?.name==='leaves');
+   assert.equal(bedLeafMeshes.length,3,'one leaf mesh per look on '+viewing);
+   const byKey=list=>new Map(list.map(m=>[m.material.userData.plantSpeciesLook||'preset',m]));
+   const handLeafMeshes=root.children.filter(o=>o.userData.kind==='planting').flatMap(o=>meshes(o).filter(m=>m.material?.name==='leaves'));
+   const handByLook=byKey(handLeafMeshes),bedByLook=byKey(bedLeafMeshes);
+   for(const key of ['preset',`${decSpecies.id}@1`,`${boxwood.id}@1`]){
+    const h=handByLook.get(key),b=bedByLook.get(key);assert.ok(h&&b,key+' leaf mesh present');
+    assert.equal(!!b.material.userData.seasonFoliage,!!h.material.userData.seasonFoliage,key+' seasonFoliage matches hand');
+    assert.equal(b.material.userData.plantWind,h.material.userData.plantWind,key+' plantWind matches hand');
+    assert.equal(b.castShadow,h.castShadow,key+' castShadow matches hand');
+    const ha=h.geometry.attributes.seasonLeaf,ba=b.geometry.attributes.seasonLeaf;
+    assert.ok(ba&&ba.count===b.geometry.attributes.position.count,key+' seasonLeaf covers all vertices');
+    const xs=attr=>[...new Set(Array.from({length:attr.count},(_,i)=>attr.getX(i)))].sort((a,c)=>a-c);
+    assert.deepEqual(xs(ba),xs(ha),key+' per-leaf drop thresholds match hand seed 1000');
+    assert.ok(ba.getY(0)>=0&&ba.getY(0)<1,key+' valid season hue');
+    if(h.material.userData.seasonFoliage){
+     assert.ok(b.customDepthMaterial&&b.customDistanceMaterial,key+' deciduous bed leaves get shadow materials');
+     assert.ok(compile(b.customDepthMaterial,'depth').fragmentShader.includes('vSeasonLeaf.x>=seasonFoliage.x'),key+' depth discard');
+     assert.ok(compile(b.customDistanceMaterial,'distance').fragmentShader.includes('vSeasonLeaf.x>=seasonFoliage.x'),key+' distance discard');
+    }else{
+     assert.equal(b.customDepthMaterial,undefined,key+' evergreen bed leaves keep plain depth material');
+    }
+   }
+   seasons.dispose();root.userData.releasePlants();disposeObject(root);
+  }
+ }finally{species.setPlantSpecies(savedSpecies);mixes.setPlantMixes(Object.values(savedMixes));}
+});
+await test('high_cards_prebake_in_idle_slots_without_crossing_distance',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedRIC=globalThis.requestIdleCallback,savedCIC=globalThis.cancelIdleCallback;
+ const queue=[];let seq=0;
+ globalThis.requestIdleCallback=fn=>{const id=++seq;queue.push({id,fn,cancelled:false});return id;};
+ globalThis.cancelIdleCallback=id=>{const item=queue.find(q=>q.id===id);if(item)item.cancelled=true;};
+ try{
+  let notified=0;
+  const root=(await yard.buildYard(plan(),{materials:{}},'high',{viewing:true,notify:()=>notified++})).group;
+  const lod=beds(root)[0];
+  assert.equal(meshes(lod.levels[1].object).length,0,'High defers card build until idle');
+  assert.ok(queue.some(q=>!q.cancelled),'High schedules idle pre-bake without camera crossing 120 ft');
+  const bakedCards=()=>[...root.userData.materials.keys()].filter(k=>k.startsWith('plant_card:')).length;
+  assert.equal(bakedCards(),0,'no cards baked before first idle slot');
+  const cardsPerSlot=[];
+  let guard=0;
+  while(queue.some(q=>!q.cancelled)&&guard++<20){
+   const next=queue.find(q=>!q.cancelled);next.cancelled=true;
+   const before=bakedCards();
+   next.fn({didTimeout:false,timeRemaining:()=>50});
+   await new Promise(r=>setTimeout(r,20));
+   cardsPerSlot.push(bakedCards()-before);
+  }
+  assert.ok(cardsPerSlot.length>=4,'at least one idle slot per unique look');
+  assert.ok(cardsPerSlot.every(n=>n<=1),'each idle slot bakes at most one look');
+  assert.equal(bakedCards(),4,'all four looks baked across idle slots');
+  assert.ok(meshes(lod.levels[1].object).length>0,'cards built in idle without camera crossing 120 ft');
+  assert.ok(Number.isFinite(lod.userData.bedPlantCost.cardMs),'cardMs recorded after idle pre-bake');
+  assert.ok(notified>=1,'notifies view when idle cards finish');
+  root.userData.releasePlants();disposeObject(root);
+ }finally{
+  if(savedRIC)globalThis.requestIdleCallback=savedRIC;else delete globalThis.requestIdleCallback;
+  if(savedCIC)globalThis.cancelIdleCallback=savedCIC;else delete globalThis.cancelIdleCallback;
+ }
+});
+await test('disposal_cancels_pending_idle_card_prebake',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedRIC=globalThis.requestIdleCallback,savedCIC=globalThis.cancelIdleCallback;
+ const queue=[];let seq=0,cancelled=[];
+ globalThis.requestIdleCallback=fn=>{const id=++seq;queue.push({id,fn});return id;};
+ globalThis.cancelIdleCallback=id=>{cancelled.push(id);};
+ try{
+  const root=(await build(plan(),'high',true)).group,lod=beds(root)[0];
+  assert.ok(queue.length>=1,'idle pre-bake scheduled');
+  const pendingIds=queue.map(q=>q.id);
+  root.userData.releasePlants();disposeObject(root);
+  assert.ok(pendingIds.some(id=>cancelled.includes(id)),'disposal cancels scheduled idle handle');
+  for(const item of queue)item.fn({didTimeout:false,timeRemaining:()=>50});
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal([...root.userData.materials.keys()].filter(k=>k.startsWith('plant_card:')).length,0,'disposed bed bakes no cards');
+  assert.equal(meshes(lod.levels[1].object).length,0,'disposed bed builds no card meshes');
+ }finally{
+  if(savedRIC)globalThis.requestIdleCallback=savedRIC;else delete globalThis.requestIdleCallback;
+  if(savedCIC)globalThis.cancelIdleCallback=savedCIC;else delete globalThis.cancelIdleCallback;
+ }
+});
+await test('low_bed_cards_yield_between_looks',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedSetTimeout=globalThis.setTimeout;
+ let yields=0;
+ const yieldCountsAtRender=[];
+ globalThis.setTimeout=(fn,ms,...args)=>{
+  if(ms===0||ms===undefined)yields++;
+  return savedSetTimeout(fn,ms,...args);
+ };
+ rendererCost.onRender=()=>{yieldCountsAtRender.push(yields);};
+ try{
+  const root=(await build(plan(),'low',true)).group;
+  assert.equal(yieldCountsAtRender.length,4,'baked all four bed looks on Low');
+  for(let i=1;i<yieldCountsAtRender.length;i++)
+   assert.ok(yieldCountsAtRender[i]>yieldCountsAtRender[i-1],`Low yielded between look ${i-1} and ${i}`);
+  root.userData.releasePlants();disposeObject(root);
+ }finally{rendererCost.onRender=null;globalThis.setTimeout=savedSetTimeout;}
 });
 finish();
 """

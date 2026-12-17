@@ -2213,7 +2213,7 @@ def seed_bed_mix():
                    elevation=.2, height=.5, plants={'mix': mix['id'], 'seed': 1})
         site['beds'] = [b for b in site.get('beds', []) if b.get('id') != bed['id']] + [bed]
         return model
-    twin_store.update_model(place, 'edit', note='demo bed planting mix')
+    twin_store.publish(twin_store.update_model(place, 'edit', note='demo bed planting mix'))
     return mix['id']
 
 

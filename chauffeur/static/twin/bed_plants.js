@@ -48,7 +48,7 @@ export function bedPlantLook(ref, species = plantSpeciesMap()) {
   const record = species[ref.species], preset = record?.base || ref.preset;
   return ref.asset ? {asset: ref.asset, key: ref.asset} : preset ? {
     preset, options: record?.options, season: record?.season,
-    seasonKind: plantSeason(preset, undefined, record?.season), key: record ? `${record.id}@${record.revision}` : preset,
+    seasonKind: plantSeason(preset, record?.kind, record?.season), key: record ? `${record.id}@${record.revision}` : preset,
     speciesLook: record ? `${record.id}@${record.revision}` : null,
   } : null;
 }

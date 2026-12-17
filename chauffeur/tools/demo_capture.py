@@ -3596,10 +3596,11 @@ def _capture_pages(served, data, token, out, shots):
                       window.__twin.setCameraState(""" + json.dumps(BED_MIX_CLOSE_CAMERA) + """);
                       window.__editor.clickPiece('demo-bed-mix', null);
                     }""")
-                    page.locator('#piece-card [data-bed-plants]').scroll_into_view_if_needed()
                 page.wait_for_function(
                     '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
                     arg=dict(shot=bed_shot, final=True), timeout=MODEL_READY_TIMEOUT)
+                if bed_shot == 'twin-bed-card':
+                    page.evaluate("() => document.querySelector('#piece-card [data-bed-plants]')?.scrollIntoView({block: 'nearest'})")
                 _settle(page, bed_shot == 'twin-bed-card')
                 _assert_surface(page, bed_shot, final=True)
                 save(page, bed_shot, bed_shot == 'twin-bed-card')

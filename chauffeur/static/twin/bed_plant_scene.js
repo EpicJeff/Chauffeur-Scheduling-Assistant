@@ -99,7 +99,16 @@ function carrier(group, plan, bed, plant, data, size, bounds = null) {
   group.add(o);
 }
 
-export async function buildBedPlantScene(record, {plan, tier, viewing, mats, makeTree, standardTree, cardFor, cardsReady = () => {}, useVariant = () => {}}) {
+function scheduleIdle(fn) {
+  if (typeof globalThis.requestIdleCallback === 'function') {
+    const id = globalThis.requestIdleCallback(fn);
+    return () => globalThis.cancelIdleCallback?.(id);
+  }
+  const id = setTimeout(fn, 50);
+  return () => clearTimeout(id);
+}
+
+export async function buildBedPlantScene(record, {plan, tier, viewing, mats, makeTree, standardTree, cardFor, cardsReady = () => {}, useVariant = () => {}, deferPrebake = false, canPrebake = () => true}) {
   const {bed, mix} = record, plants = record.plants.filter(p => !p.look.asset);
   if (!plants.length) return null;
   const high = new THREE.Group(), cards = new THREE.Group(), low = tier === 'low' || tier === 'medium';
@@ -117,10 +126,20 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   }
   const start = performance.now();
   let variantMs = 0;
+  const seed0Variants = new Map();
+  const uniqueLooks = [], seenLookKeys = new Set();
+  for (const plant of plants) {
+    if (!seenLookKeys.has(plant.look.key)) {
+      seenLookKeys.add(plant.look.key);
+      uniqueLooks.push(plant.look);
+    }
+  }
   if (!low) for (const plant of plants) {
     const variantStart = performance.now();
-    const source = variant(plant.look, plant.seed % 3, mix.revision, mats, makeTree, standardTree);
+    const v = plant.seed % 3;
+    const source = variant(plant.look, v, mix.revision, mats, makeTree, standardTree);
     if (!source) continue;
+    if (v === 0 && !seed0Variants.has(plant.look.key)) seed0Variants.set(plant.look.key, source);
     variants.add(source); useVariant(source);
     variantMs += performance.now() - variantStart;
     const holder = new THREE.Group(), centre = source.bounds.getCenter(new THREE.Vector3()), [w, d, h] = plant.size;
@@ -150,13 +169,32 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   if (viewing && !low) mergeStatic(high);
   const highMs = performance.now() - start;
   const cost = group.userData.bedPlantCost = {highMs, variantMs, mergeMs: performance.now() - mergeStart, cardMs: null};
-  let ready = false, busy = null, failed = false;
-  async function buildCards() {
-    const cardStart = performance.now();
+  let ready = false, busy = null, failed = false, bakedMs = 0;
+  let cancelIdle = null, idleLookIndex = 0;
+  const stopIdle = () => {
+    if (cancelIdle) { const fn = cancelIdle; cancelIdle = null; fn(); }
+  };
+  Object.defineProperty(group.userData, 'onDispose', {value: stopIdle});
+  async function buildCards({yieldBetweenLooks = false} = {}) {
+    const cardByKey = new Map();
+    for (let i = 0; i < uniqueLooks.length; i++) {
+      if (group.userData.disposed) return;
+      if (yieldBetweenLooks && i > 0) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (group.userData.disposed) return;
+      }
+      const look = uniqueLooks[i];
+      const t0 = performance.now();
+      const card = await cardFor(look, group, seed0Variants.get(look.key));
+      if (group.userData.disposed || !card) return;
+      bakedMs += Number.isFinite(card.bakeMs) ? card.bakeMs : performance.now() - t0;
+      cardByKey.set(look.key, card);
+    }
+    const assembleStart = performance.now();
     for (const plant of plants) {
       if (group.userData.disposed) return;
-      const card = await cardFor(plant.look, group), [w, , h] = plant.size;
-      if (group.userData.disposed || !card) return;
+      const card = cardByKey.get(plant.look.key), [w, , h] = plant.size;
+      if (!card) return;
       for (const angle of [0, Math.PI / 2]) {
         const geometry = new THREE.PlaneGeometry(w, h).translate(0, h / 2, 0).rotateY(angle + plant.rotation * Math.PI / 180);
         const attr = [];
@@ -169,13 +207,41 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
       if (low) carrier(group, plan, bed, plant, card.material.seasonLeaves, new THREE.Vector3(card.aspect, 1, card.aspect));
     }
     if (viewing) mergeStatic(cards);
-    cost.cardMs = performance.now() - cardStart; ready = true;
+    cost.cardMs = bakedMs + (performance.now() - assembleStart); ready = true;
     cardsReady(group);
   }
-  const ensureCards = () => busy ||= buildCards().catch(error => { failed = true; throw error; });
+  const ensureCards = opts => {
+    stopIdle();
+    return busy ||= buildCards(opts).catch(error => { failed = true; throw error; });
+  };
   Object.defineProperty(group.userData, 'ensureBedPlantCards', {value: ensureCards});
-  if (low) await ensureCards();
+  if (low) await ensureCards({yieldBetweenLooks: true});
   else {
+    const scheduleNextIdle = () => {
+      if (group.userData.disposed || ready || busy || failed || cancelIdle || !cardFor) return;
+      cancelIdle = scheduleIdle(async () => {
+        cancelIdle = null;
+        if (group.userData.disposed || ready || busy || failed) return;
+        if (!canPrebake()) { scheduleNextIdle(); return; }
+        try {
+          if (idleLookIndex < uniqueLooks.length) {
+            const look = uniqueLooks[idleLookIndex++];
+            const t0 = performance.now();
+            const card = await cardFor(look, group, seed0Variants.get(look.key));
+            if (group.userData.disposed || !card) return;
+            bakedMs += Number.isFinite(card.bakeMs) ? card.bakeMs : performance.now() - t0;
+            scheduleNextIdle();
+          } else {
+            await ensureCards();
+          }
+        } catch (error) {
+          failed = true;
+          if (!group.userData.disposed) console.error('Bed plant cards failed:', error);
+        }
+      });
+    };
+    Object.defineProperty(group.userData, 'scheduleBedPlantCards', {value: scheduleNextIdle});
+    if (!deferPrebake && cardFor) scheduleNextIdle();
     const update = group.update;
     group.update = function(camera) {
       update.call(this, camera);
