@@ -1,6 +1,6 @@
 # Room fireplaces, cabinets, islands, built-ins, outdoor fireplaces
 
-Build 52a72a. Order (updated 2026-12-17 after the owner's reference photos): room fireplaces (landed v2.499.1159), kitchen runs (landed v2.499.1161), built-ins, islands and kitchen details, outdoor fireplace. Each piece lands on its own and is usable the day it lands.
+Build 52a72a. Order (updated 2026-12-17 after the owner's reference photos): room fireplaces (landed v2.499.1159), kitchen runs (landed v2.499.1161), runs across joined walls, built-ins, islands and kitchen details, outdoor fireplace. Each piece lands on its own and is usable the day it lands.
 
 Nothing a person can do today is removed. The legacy `building.fixtures` rect boxes (counter, vanity, fridge) keep drawing as they do.
 
@@ -73,7 +73,43 @@ Contract (Python and JS mirror), ops, geometry (breast, flush chase and wall cut
 - **Appliances** are procedural stainless by default. A Library model fits the element slot, like the fireplace model fit.
 - **Cost:** door rails, panels and pulls are real geometry, merged per slot across the house. That is about 6 draws for every run together, roughly 3k triangles for a 20-door kitchen. Below High, door rails and pulls drop to flat fronts. No new textures.
 
-## Piece 3: built-ins
+## Piece 3: runs across joined walls
+
+**What the owner can do once it lands:** run a kitchen (and, from the next piece, a built-in) along one flat room wall even where the model splits that wall into several walls because rooms behind it divide it.
+
+The owner asked for this on 2026-12-17. In the model, a straight room face is often several walls end to end: a partition meeting from the far side splits the wall there. Today a run stops at its own wall's ends. The end check also pulls a run in by half the thickness of a partition on the far side, though that partition never touches this face.
+
+- **Face line.** `wallFaceLine(building, host)` / `wall_face_line(...)` in `wall_face.js` / `twin_wall_face.py` walks from the host wall both ways through walls that:
+  - share an end point
+  - are collinear within 0.1 degree
+  - put this face in the same plane within 1/4 in (so a change of wall thickness stops it)
+  - have no wall meeting at the shared point on this side
+
+  A wall meeting from the far side doesn't stop the line, and doesn't pull the end in. The result is the ordered list of walls with their offsets along the line, and its clear start and end, where the existing joining-wall rule still applies at the true ends.
+- **Record:** unchanged. `host.wall` is the anchor wall and `at` is still measured from its first joint along the line. `at` may now be below 0 or past the anchor's length, onto the neighbouring walls. Saved runs don't change. Wall split and merge keep carrying runs as they do now.
+- **What uses the line:**
+  - run fit: the wall end, door, sill, fireplace, run and corner checks
+  - window cuts on uppers
+  - the default `at` and free spans (and fill, in the built-ins piece)
+  - the corner pairing, at the line's true ends
+  - the slide handle, which can cross a joint
+  - geometry, which draws the run straight along the line (no change in shape)
+
+  Openings, fireplaces and other runs on every wall in the line are collected in line coordinates.
+- **Edits:** moving or deleting a wall in the line other than the anchor leaves the run in place, and the fit check shows any overrun in red. Deleting the anchor removes the run, as today. A window or door patch on any wall of the line also rebuilds runs that cross it.
+- **Room fireplaces stay on one wall.** A flush fireplace cuts its own wall, and a fireplace straddling a split is rare. This can change later if it is wanted.
+- **Cost:** none. It is frame math only, with no change to draws or triangles. No bake stamp, because geometry changes only for runs that were already overrunning a split.
+- **Tests:** contract cases (both mirrors) for:
+  - a face split by far-side partitions (spans)
+  - a near-side partition (stops)
+  - a thickness change (stops)
+  - a non-collinear joint (stops)
+  - a far-side partition not pulling the end in
+  - an opening on a neighbouring wall seen by fit and window cuts
+
+  Plus ops (a slide across a joint), a geometry check that the drawing is unchanged for single-wall runs, the editor slide, and edit parity.
+
+## Piece 4: built-ins
 
 **What the owner can do once it lands:** build a whole fireplace wall (a breast to the ceiling with a stone band, a full mantel, and alcove cabinets with shelves above that fill each side), a bookcase wall with a panelled TV bay, a mudroom bench with cubbies and hooks, a laundry wall, a breakfast-nook bench under tall cabinets, a window seat, a desk, or a hook rail on its own. They go on any room wall, in the same styles as the kitchen.
 
@@ -93,7 +129,8 @@ A built-in is a run of kind `built_in` in the same `building.runs[]` list, with 
 - **Upper types:** the kitchen's (cabinet, glass, open shelf, none), plus `stacked` (two tiers of doors to the top), `panel` (an open panelled bay for a TV), `cubbies`, `lockers` (open bays with a back panel, top shelf and hooks) and `hooks` (a back board and a hook rail).
 - **Where an upper starts:** right on the lower's top for shelves, panel, cubbies, lockers and hooks. 18 in above a counter-height top (cabinet, desk, laundry) for cabinet, glass and stacked. A seat under `stacked` gets an open 18 in back above the seat first (the nook bench).
 - **Top:** `ceiling` (default) runs to the room's flat ceiling, else the level ceiling. Under a vaulted ceiling it stops at the lowest ceiling point over the run and the card says so. A crown on a ceiling-height run is a scribe crown against the ceiling.
-- **Fill:** with `fill` on, the run's width is the free span on that wall face that holds `at`: between the nearest wall end (less the joining wall), door, fireplace or other run. Elements without a `width_in` share what is left equally. It is worked out from the current walls and pieces, so an alcove run follows the fireplace when the fireplace moves or grows. Fixed widths that add up to more than the span are a fit issue, drawn red as always.
+- **Joined walls:** built-ins use the face line from piece 3, so a bookcase wall, laundry wall or any built-in spans a flat room wall that the model splits into several walls, with the same stops.
+- **Fill:** with `fill` on, the run's width is the free span on the face line that holds `at`, across joints: between the nearest wall end (less the joining wall), door, fireplace or other run. Elements without a `width_in` share what is left equally. It is worked out from the current walls and pieces, so an alcove run follows the fireplace when the fireplace moves or grows. Fixed widths that add up to more than the span are a fit issue, drawn red as always.
 - **Face frame:** on by default. One frame runs round the whole built-in, with stiles between columns and a rail under the crown, so a laundry wall or bookcase wall reads as one piece of joinery.
 - **Windows:** uppers stop at a window, as in kitchens. A seat or other low lower passes under a sill. A tall lower or bookcase that crosses a window is a `window` fit issue.
 - **Corners:** built-ins don't own corners in this piece. Two that meet at a corner butt; the second must start at the first's depth, or it is a `corner` fit issue.
@@ -122,25 +159,25 @@ A built-in is a run of kind `built_in` in the same `building.runs[]` list, with 
 
 Contract and ops for the new kind, presets and fill; geometry for every type, fill following a fireplace, a vaulted ceiling top, the window rules, face frame, stone band and full mantel (porch fingerprints unchanged at defaults); editor card and presets; scene parity; edit parity; demo shots of an invented fireplace wall with alcove built-ins and of a mudroom bench.
 
-## Piece 4: islands and kitchen details
+## Piece 5: islands and kitchen details
 
 **What the owner can do once it lands:** add an island or a peninsula, and finish a kitchen to the level of the reference photos: stacked uppers to the ceiling, a wood chimney hood, a rangetop with a pull-forward section, a farmhouse sink, beverage and wine columns, an appliance bay, a counter hutch, floating shelves, a fridge alcove and a full-height backsplash.
 
 - **Islands:** a floor-hosted run `{host {floor}, at, rotation, faces front|both, seating {side, overhang_in}, ends {left, right: "panel"|"waterfall"|"legs"}}` with the kitchen elements and styles. The fit check keeps a 36 in walkway (a warning, not a refusal).
 - **Peninsula:** a counter extension off a run's end on timber legs, with an apron and an open underside.
-- **Uppers:** `stacked` (from piece 3) in kitchens; `chimney_hood` (a tapered wood hood, painted or in a Library material) over a range or rangetop; `hutch` (a cabinet with doors standing on the counter); `niche` (an open microwave or appliance niche in an upper).
+- **Uppers:** `stacked` (from piece 4) in kitchens; `chimney_hood` (a tapered wood hood, painted or in a Library material) over a range or rangetop; `hutch` (a cabinet with doors standing on the counter); `niche` (an open microwave or appliance niche in an upper).
 - **Cooking:** `rangetop` (a cooktop with drawers under it); a **pull-forward** section, where a group of elements stands 2-3 in proud of the run, with `fluted` fillers at its ends.
 - **Sinks and drinks:** a `farmhouse` sink variant (apron front); `beverage_fridge` (under-counter, glass door); `wine_column` (full height, single or double).
 - **Storage:** `appliance_bay` (an open lower bay with bins); `floating_shelf` uppers; fridge alcove panels (tall side panels and a bridge round a fridge).
 - **Backsplash height:** counter to uppers (today's), or `full` to the ceiling on open wall.
 - Same cost rules: new parts join the existing slots, and a new slot only where the material really differs (the chimney hood). Measured and shown in the card.
 
-## Piece 5: standalone outdoor fireplace
+## Piece 6: standalone outdoor fireplace
 
 **What the owner can do once it lands:** place a freestanding masonry fireplace in the yard.
 
 - A yard piece: `{at, rotation, width_ft, depth_ft, height_ft, chimney {height_ft}, hearth?, mantel?, fire, materials}`.
-- Built by the shared `fireplace_body.js` with a closed back and its own chimney stack and cap, standing on the ground height at its footprint. It gets the stone band and the full mantel from piece 3.
+- Built by the shared `fireplace_body.js` with a closed back and its own chimney stack and cap, standing on the ground height at its footprint. It gets the stone band and the full mantel from piece 4.
 
 ## Outside this build
 
