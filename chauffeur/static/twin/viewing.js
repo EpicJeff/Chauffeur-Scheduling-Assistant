@@ -1,5 +1,6 @@
 import { roomFloor, roomAt, cutHeight } from './twin_floors.js';
 // Viewing LOD uses lot feet (x, y, height). No work here depends on frame rate.
+import { cloneMaterial } from './material_clone.js';
 import * as THREE from 'three';
 import { copyMaterialParams } from './twin_library.js';
 import { sourceMaterialOf } from './objects.js';
@@ -133,8 +134,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
             return source;
           }
           if (!originals.has(source)) {
-            const m = source.clone();
-            if (source.defines) m.defines = { ...m.defines, ...source.defines };
+            const m = cloneMaterial(source);
             // Prepared once: no transparent or clipping-count changes while zooming.
             m.userData.viewingOpaque = !source.transparent;
             m.transparent = true; m.clippingPlanes = [plane];

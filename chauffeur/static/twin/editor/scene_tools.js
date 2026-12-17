@@ -36,6 +36,9 @@ import { contextPoint } from './library.js';
 import { findPost } from '../porch_posts.js';
 import { settledPorch } from '../gutter_presence.js';
 import { findPorchStair, stairSide, stairHandleChange } from '../porch_stairs.js';
+import { findBedPlant, removeBedPlantOp } from '../bed_plants.js';
+import { plantMixMap } from '../plant_mixes.js';
+import { handleBedPlantKey } from './bed_card.js';
 
 const rotatePoint = (p, angle) => {
   const a = angle * Math.PI / 180;
@@ -168,7 +171,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (!selectedRoom || state.building !== roofRoomBuilding || !roofRooms.has(selectedRoom)) {
       roofRooms = new Set(selectedRoom ? [selectedRoom] : []); roofRoomBuilding = state.building;
     }
-    selection = state.id ? { pieceId: state.id, buildingId: state.building, kind: state.kind, room: state.room, ...(state.edge !== undefined ? {edge:state.edge,porch:state.porch} : {}) } : null;
+    selection = state.id ? { pieceId: state.id, buildingId: state.building, kind: state.kind, room: state.room, ...(state.edge !== undefined ? {edge:state.edge,porch:state.porch} : {}), ...(state.bedId !== undefined ? {bedId:state.bedId,key:state.key} : {}) } : null;
     if (!selection) panel.clearSelection();
     if (state.level) levelKey = `${state.building}:${state.level}`;
     if (selectionStore.members().length > 1) {
@@ -299,10 +302,13 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (entity_id !== undefined) ref.entity_id = entity_id;
     if (picked.poolId !== undefined) ref.poolId = picked.poolId;
     if (picked.porchId !== undefined || picked.parentPieceId !== undefined) ref.porchId = picked.porchId ?? picked.parentPieceId;
+    if (picked.bedId !== undefined) ref.bedId = picked.bedId;
+    if (picked.key !== undefined || picked.bedPlantKey !== undefined) ref.key = picked.key ?? picked.bedPlantKey;
     return ref;
   }
   function pieceExists(plan, ref) {
     if (!plan || !ref) return false;
+    if (ref.kind === 'bed_plant') return !!findBedPlant(plan, ref, plantMixMap());
     const id = ref.pieceId ?? ref.id;
     if (!id) return false;
     const buildingId = ref.buildingId ?? ref.building ?? null;
@@ -328,7 +334,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   let linkReadAt = 0;
   const cards = createCards({ getPlan, getModel, getKit, getLabel, getSelection: roomSelection.current, getFieldLabels: () => getSheets().field_labels || {}, edit: change => change.op === 'set' && change.field === 'rotation'
     ? rotate(change.building, change.value - (getPlan().buildings.find(b => b.id === change.building)?.rotation || 0)) : edit(change),
-    dock, op, applyBatch, focusRoom: pick => roomSelection.focusRoom(pick), leaveRoom: () => roomSelection.leaveRoom(), selectionStore, visibility, view, chooseDestination, addDormer, canEdit, select, library, haLink, onDrawFeature, openHouseMaterials, removeSelection: () => selectionStore.members().length > 1 ? removeSelected() : null, splitWall: armSplit, loadMaterialNames: readMaterialNames, preview: plan => view.rebuild(plan, { preserveYard: true }), ask: item => panel.focusSelection(item, getLabel(item)) });
+    dock, op, applyBatch, focusRoom: pick => roomSelection.focusRoom(pick), leaveRoom: () => roomSelection.leaveRoom(), selectionStore, visibility, view, chooseDestination, addDormer, canEdit, select, setTool, library, haLink, onDrawFeature, openHouseMaterials, removeSelection: () => selectionStore.members().length > 1 ? removeSelected() : null, splitWall: armSplit, loadMaterialNames: readMaterialNames, preview: plan => view.rebuild(plan, { preserveYard: true }), ask: item => panel.focusSelection(item, getLabel(item)) });
   signal?.addEventListener('abort', () => cards.dispose(), { once: true });
   const handleSelection = () => isPickable(roomSelection.current()) ? roomSelection.current() : {};
   function gizmoSelection() {
@@ -375,6 +381,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     }, signal });
   const gizmoLayer = document.createElement('div'); gizmoLayer.className = 'editor-handles'; canvas.parentElement.append(gizmoLayer);
   gizmo = createGizmo3d({ view, layer: gizmoLayer, getPlan, getSelection: gizmoSelection, getMembers: () => selectionStore.members(), isPickable, getStructuralHandles: () => handles.handles(), getTool: () => tool, getSpace: () => space, canEdit, applyBatch,
+    onSelect: select,
     onPreview: plan => {
       delegate?.preview?.(plan);
       for (const s of delegate?.handleSources || []) s?.preview?.(plan);
@@ -418,6 +425,13 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (!item) {
       if (seedingDelegate) return;
       roomSelection.clear();
+      return;
+    }
+    if (item.kind === 'bed_plant') {
+      const found = findBedPlant(getPlan(), item, plantMixMap());
+      if (!found) return;
+      roomSelection.clear();
+      roomSelection.select({ kind: 'bed_plant', id: found.piece.id, bedId: found.bedId, key: found.key });
       return;
     }
     const record = findPiece(getPlan(), item.id ?? item.pieceId, item.building ?? item.buildingId);
@@ -573,6 +587,22 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const visibilityActionsForTarget = visibilityActions(target.id, target.visibilityKind || target.kind);
     if (['light_fixture', 'effect_fixture', 'terraces', 'device'].includes(target.kind)) return [...materialActions,
       { label: 'Select', run: () => selectTreeRow(target) }, ...visibilityActionsForTarget];
+    if (target.kind === 'bed_plant') {
+      const found = findBedPlant(getPlan(), target, plantMixMap());
+      if (!found) return [];
+      return [
+        { label: 'Select', run: () => { select(target); } },
+        { label: 'Move', disabled: !canEdit(), run: () => { select(target); setTool('move'); } },
+        { label: 'Remove', disabled: !canEdit(), run: () => cards.queue(async () => {
+          if (!canEdit()) return;
+          const latest = findBedPlant(getPlan(), target, plantMixMap());
+          if (!latest) return;
+          await op(removeBedPlantOp(latest.bed, latest.plant, latest.row));
+          select({ kind: 'beds', pieceId: latest.bed.id });
+        }).catch(report) },
+        { label: 'Select bed', run: () => select({ kind: 'beds', pieceId: found.bed.id }) },
+      ];
+    }
     const record = findPiece(getPlan(), target.id, target.building); if (!record) return [];
     const action = (label, run) => ({ label, disabled: !canEdit(), run: () => {
       if (!canEdit() || !findPiece(getPlan(), target.id, target.building)) return;
@@ -1227,6 +1257,10 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
         if (group) return applyBatch(transformOperations(group, arrows[event.key] ? { by: arrows[event.key] }
           : action === 'rotate' ? { angle: event.shiftKey ? -15 : 15 } : { factor: key === '[' ? 1 / 1.1 : 1.1 }));
       }).catch(report); return;
+    }
+    if (selection?.kind === 'bed_plant') {
+      handleBedPlantKey(event, { getPlan, getRef: () => selection, canEdit, queue: cards.queue, op, report, select, onSaved: () => cards.draw() });
+      return;
     }
     if (selection?.kind === 'porch_side' && event.key === 'Delete') {
       event.preventDefault(); cards.remove().catch(report); return;

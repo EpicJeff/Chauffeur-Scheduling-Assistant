@@ -237,8 +237,8 @@ class Mixes(unittest.TestCase):
         self.assertTrue(any('pins' in n for n in notes))
         for key, entry in (('holes', [1, 2, 1]), ('pins', pin)):
             bed, notes = clean({'mix': 'mix-test', key: [entry] * 502})
-            self.assertEqual(len(bed['plants'][key]), 500)
-            self.assertTrue(any(key in n for n in notes))
+            self.assertEqual(len(bed['plants'][key]), 502)
+            self.assertFalse(any(key in n for n in notes))
             bed, notes = clean({'mix': 'mix-test', key: 'invalid'})
             self.assertEqual(bed['plants'][key], [])
             self.assertTrue(any(key in n for n in notes))

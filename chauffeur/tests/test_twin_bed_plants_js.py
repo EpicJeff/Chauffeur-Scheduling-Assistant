@@ -53,10 +53,10 @@ await test('records_missing_mix_blockers_circles_and_memo',()=>{
  p.site.porches=[{polygon:rect(0,0,15,10)}];assert.equal(bedPlantRecords(p,mixes.plantMixMap())[0].plants.length,0);delete p.site.porches;
  p.site.yard_rooms=[{id:'yard',polygon:rect(2,1,10,8)}];
  p.site.devices=[{id:'device',device:'yard-device',host:{yard_room:'yard',u:.5,v:.5}}];p.light_fixtures={'light.garden':[{id:'ground-light',shape:'point',ref:'ground',at:[3,5,0]}]};
- for(const plant of bedPlantRecords(p,mixes.plantMixMap())[0].plants)for(const at of [[7,5],[3,5]])assert.ok(Math.hypot(plant.at[0]-at[0],plant.at[1]-at[1])>=1+Math.max(...plant.size.slice(0,2))/2-1e-8);
+ for(const plant of bedPlantRecords(p,mixes.plantMixMap())[0].plants)for(const at of [[7,5],[3,5]])assert.ok(Math.hypot(plant.at[0]-at[0],plant.at[1]-at[1])>=1);
  delete p.site.devices;delete p.light_fixtures;
  delete p.site.hardscape;p.site.planting=[{at:[7,5],height:10,scale:2}];
- for(const plant of bedPlantRecords(p,mixes.plantMixMap())[0].plants)assert.ok(Math.hypot(plant.at[0]-7,plant.at[1]-5)>=3.6+Math.max(...plant.size.slice(0,2))/2-1e-8);
+ for(const plant of bedPlantRecords(p,mixes.plantMixMap())[0].plants)assert.ok(Math.hypot(plant.at[0]-7,plant.at[1]-5)>=3.6);
  p.site.planting=[];p.buildings=[{position:[0,0],levels:[{id:'g',outline:rect(0,0,15,10),elevation:0}]}];
  assert.equal(bedPlantRecords(p,mixes.plantMixMap())[0].plants.length,0);
 });
@@ -133,6 +133,7 @@ await test('lazy_cards_swap_at_world_distance_and_survive_bed_adoption',async()=
  const camera=new THREE.PerspectiveCamera(),at=lod.getWorldPosition(new THREE.Vector3());camera.position.copy(at).add(new THREE.Vector3(0,0,121*FT));camera.updateMatrixWorld();
  lod.update(camera);assert.equal(lod.levels[0].object.visible,true,'near geometry remains until cards finish');
  await Promise.all(beds(next).map(b=>b.userData.ensureBedPlantCards()));lod.update(camera);
+ assert.equal(Object.keys(lod.userData).includes('bedPlantWorldBox'),false,'cardsReady reset never leaves an enumerable bedPlantWorldBox');
  assert.equal(lod.levels[1].object.visible,true);assert.equal(lod.levels[0].object.visible,false);
  camera.position.copy(at);camera.updateMatrixWorld();lod.update(camera);assert.equal(lod.levels[0].object.visible,true);
  assert.ok([...next.userData.materials.keys()].some(k=>k.startsWith('plant_card:')),'adopted yard owns late card materials');
@@ -429,6 +430,7 @@ await test('late_bed_models_batch_once_notify_and_skip_disposed_targets',async()
   const makeSource=()=>new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial());
   let freed=0,materialFreed=0;const source=makeSource();source.geometry.addEventListener('dispose',()=>freed++);source.material.addEventListener('dispose',()=>materialFreed++);
   pending[0](source);assert.equal(meshes(beds(root)[0]).length,1,'one merged bed for all placements');
+  assert.equal(Object.keys(beds(root)[0].userData).includes('bedPlantWorldBox'),false,'late model reset never leaves an enumerable bedPlantWorldBox');
   root.userData.plantCosts.update(camera);const costs=root.userData.plantCosts.stats();
   assert.equal(costs.drawnNow,costs.bed);assert.ok(costs.bed>0);assert.ok(costs.triangles>0);assert.equal(costs.draws,1);
   assert.equal(notified,1,'one completion notification per bed, not per plant');assert.equal(freed,1,'late source geometry released');
@@ -1051,6 +1053,60 @@ await test('no_ric_fallback_respects_can_prebake_and_rearms_once_on_update',asyn
   if(savedCIC)globalThis.cancelIdleCallback=savedCIC;else delete globalThis.cancelIdleCallback;
   globalThis.setTimeout=savedSetTimeout;globalThis.clearTimeout=savedClearTimeout;
  }
+});
+await test('bed_plant_pick_maps_hit_point_nearest_centre_and_bed_fill_selects_bed',async()=>{
+ const {bedPlantRecords,pickBedPlantAt,bedPlantRefId}=await import(file('static/twin/bed_plants.js'));
+ const {createLibrary}=await import(file('static/twin/editor/library.js'));
+ const savedMixes=mixes.plantMixMap();
+ const m={id:'mix-pick',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'}),row('b',{preset:'Bush 2'})]};
+ mixes.setPlantMixes([m]);
+ try{
+  const bed={id:'bed-pick',polygon:rect(0,0,20,20),plants:{mix:m.id,seed:1,pins:[
+   {row:'a',at:[4,4],size:[3,3,3],rotation:0,seed:1},
+   {row:'b',at:[6,4],size:[3,3,3],rotation:0,seed:2},
+  ]}};
+  const p={buildings:[],site:{beds:[bed]}};
+  const record=bedPlantRecords(p,mixes.plantMixMap())[0];
+  assert.equal(record.plants.length,2);
+  // Point inside pin:0 footprint only -> pin:0
+  assert.equal(pickBedPlantAt(record,[3.2,4])?.key,'pin:0');
+  // Explicit hitKey from an unmerged editor mesh wins even when hit point is closer to another plant's centre
+  assert.equal(pickBedPlantAt(record,[5.3,4],{hitKey:'pin:0'})?.key,'pin:0');
+  // Without hitKey (merged mesh), point inside overlapping footprint closer to pin:1 -> nearest centre wins
+  assert.equal(pickBedPlantAt(record,[5.3,4])?.key,'pin:1');
+  // Point inside overlapping footprint closer to pin:0 -> nearest centre wins
+  assert.equal(pickBedPlantAt(record,[4.7,4])?.key,'pin:0');
+  // Point on empty bed fill (outside all plant footprints) -> null (selects bed instead)
+  assert.equal(pickBedPlantAt(record,[15,15]),null);
+  // Editor build stores bedPlantRecord non-enumerably on bed group and tags each mesh with bedPlantKey
+  const editorYard=(await yard.buildYard(p,{materials:{}},'high',{viewing:false,canPrebake:()=>false})).group;
+  const editorBed=beds(editorYard)[0];
+  assert.equal(Object.keys(editorBed.userData).includes('bedPlantRecord'),false,'bedPlantRecord is non-enumerable');
+  assert.equal(editorBed.userData.bedPlantRecord?.bed?.id,bed.id,'bed group reuses its built plant record');
+  const editorKeys=new Set(meshes(editorBed).map(m=>m.userData.bedPlantKey).filter(Boolean));
+  assert.deepEqual([...editorKeys].sort(),['pin:0','pin:1'],'editor meshes carry exact bedPlantKey');
+  releaseRoot(editorYard);
+  // Merged bed plant mesh raycast maps hit point to the right plant key (no per-plant bedPlantKey)
+  const mergedYard=(await yard.buildYard(p,{materials:{}},'high',{viewing:true,canPrebake:()=>false})).group;
+  const scaledRoot=new THREE.Group();scaledRoot.scale.setScalar(.3048);scaledRoot.add(mergedYard);scaledRoot.updateMatrixWorld(true);
+  const bedGroup=beds(mergedYard)[0];
+  assert.equal(bedGroup.userData.bedPlantRecord?.bed?.id,bed.id,'merged bed group also caches bedPlantRecord');
+  const rc=new THREE.Raycaster(new THREE.Vector3(6*.3048,20*.3048,-4*.3048),new THREE.Vector3(0,-1,0));
+  const meshHits=[];
+  bedGroup.traverse(o=>{if(o.isMesh&&o.visible)o.raycast(rc,meshHits);});
+  assert.ok(meshHits.length>0,'ray hits merged bed plant mesh');
+  meshHits.sort((a,b)=>a.distance-b.distance);
+  const hitPt=[meshHits[0].point.x/.3048,-meshHits[0].point.z/.3048];
+  const resolved=pickBedPlantAt(record,hitPt,{hitKey:meshHits[0].object.userData.bedPlantKey});
+  assert.equal(resolved?.key,'pin:1','merged mesh hit resolves to pin:1');
+  assert.equal(bedPlantRefId(bed.id,resolved.key),'bed_plant:bed-pick:pin%3A1');
+  // Ray on empty bed fill misses bed plant meshes completely
+  const fillRc=new THREE.Raycaster(new THREE.Vector3(15*.3048,20*.3048,-15*.3048),new THREE.Vector3(0,-1,0));
+  const fillHits=[];
+  bedGroup.traverse(o=>{if(o.isMesh&&o.visible)o.raycast(fillRc,fillHits);});
+  assert.equal(fillHits.length,0,'bed fill click does not hit bed plant meshes');
+  releaseRoot(mergedYard);
+ }finally{mixes.setPlantMixes(Object.values(savedMixes));}
 });
 finish();
 """

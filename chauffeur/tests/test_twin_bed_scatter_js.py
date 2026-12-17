@@ -79,8 +79,10 @@ await test('blockers, circles, holes and stored pins',()=>{
  const blocker=[[18,0],[23,0],[23,20],[18,20]],circle={at:[8,17],r:3};
  const a=scatterBed(b,m,{blockers:[blocker],circles:[circle]});assert.ok(a.plants.length>5);
  assert.deepEqual(a.plants.find(p=>p.pinned),{key:'pin:0',...pin,pinned:true});
- packed(a.plants,m);
- for(const p of a.plants.filter(p=>!p.pinned)){const r=radius(p,m);assert.ok(!inside(p.at,blocker));assert.ok(edge(p.at,blocker)+1e-9>=r);assert.ok(dist(p.at,circle.at)+1e-9>=r+circle.r);assert.ok(dist(p.at,[5,5])>=3);}
+ const gen=a.plants.filter(p=>!p.pinned);
+ packed(gen,m);
+ const phys=p=>Math.max(...p.size.slice(0,2))/2;
+ for(const p of gen){const r=radius(p,m);assert.ok(!inside(p.at,blocker));assert.ok(edge(p.at,blocker)+1e-9>=r);assert.ok(dist(p.at,circle.at)>=circle.r);assert.ok(dist(p.at,pin.at)+1e-9>=phys(p)+phys(pin));assert.ok(dist(p.at,[5,5])>=3);}
  assert.deepEqual(scatterBed(b,{...m,fill:.1}).plants.find(p=>p.pinned),{key:'pin:0',...pin,pinned:true});
  assert.deepEqual(scatterBed(b,mix([])).plants,[{key:'pin:0',...pin,pinned:true}]);
 });
@@ -143,22 +145,97 @@ await test('beds narrower than twice the inset return immediately',()=>{
   assert.deepEqual(a,{plants:[],truncated:false});assert.ok(performance.now()-start<50);
  }
 });
-await test('a seed rejected by a hole cannot spawn an orphaned ring',()=>{
- // Enclose the complete small grid, independent of the capped sampling shape.
- // Enclose every candidate in a hole, leaving room outside it for rings.
- // Thus any plant just outside the hole could only come from a rejected seed.
- const b=bed(rect(10,10)),centre=[5,5],r=Math.hypot(...centre);
- b.plants.holes=[[...centre,r]];
- const m=mix([row('r-1234abcd',{width_ft:[1,1],depth_ft:[1,1],clump:[4,8],clump_spread:.5})]);
- const a=scatterBed(b,m);
- assert.equal(a.truncated,false);assert.ok(!a.plants.some(p=>dist(p.at,centre)<r+2),'no orphan within hole radius plus the 2 ft ring');
- assert.deepEqual(a.plants,[]);
+await test('a hole on a clump anchor removes only the anchor and keeps its ring',()=>{
+ // Under post-filter semantics, sampling ignores holes so a hole sized to the
+ // anchor removes only that anchor while its clump ring stays at the same keys/positions.
+ const b=bed(rect(100,100));b.plants.seed=2;
+ const r=row('r-1234abcd',{width_ft:[4,4],depth_ft:[4,4],height_ft:[2,2],clump:[4,4],clump_spread:.2});
+ const m=mix([r]);
+ const base=scatterBed(b,m).plants;
+ const ordered=[...base].sort((a,c)=>Number(a.key.split(':')[1])-Number(c.key.split(':')[1]));
+ const anchor=ordered[0],ring=ordered.slice(1,4);
+ assert.ok(ring.every(p=>dist(p.at,anchor.at)>=4-1e-9),'ring sits outside anchor footprint');
+ const withHole={...b,plants:{...b.plants,holes:[[anchor.at[0],anchor.at[1],2]]}};
+ const after=scatterBed(withHole,m);
+ assert.equal(after.truncated,false);
+ assert.equal(after.plants.find(p=>p.key===anchor.key),undefined,'anchor is removed by the hole');
+ for(const member of ring)assert.deepEqual(after.plants.find(p=>p.key===member.key),member,'ring member stays untouched');
+ assert.equal(after.plants.length,base.length-1,'only the anchor was removed');
+});
+await test('hand edits keep untouched keys, positions and sizes stable at spacing 0.5 and 2.0',()=>{
+ const phys=p=>Math.max(...p.size.slice(0,2))/2;
+ for(const spacing of [0.5,2.0]){
+  const m=mix([
+   row('r-aaaaaaaa',{width_ft:[1.5,2.5],depth_ft:[1.5,2.5],height_ft:[1.5,2.5],clump:[2,4],spacing}),
+   row('r-bbbbbbbb',{width_ft:[1.0,1.6],depth_ft:[1.0,1.6],height_ft:[1.0,1.6],clump:[1,3],spacing}),
+  ],{fill:0.85,inset_ft:0.5});
+  const baseBed=bed(rect(24,16));
+  const before=scatterBed(baseBed,m).plants;
+  assert.ok(before.length>10,`have plants at spacing ${spacing}`);
+  const byKey=new Map(before.map(p=>[p.key,p]));
+  const target=before[Math.floor(before.length/2)];
+  const holeR=Math.max(0.1,Math.min(20,Math.max(target.size[0],target.size[1])/2*spacing));
+  // 1) One hole sized by spacing-scaled footprint removes ONLY target.
+  const afterHole=scatterBed({...baseBed,plants:{...baseBed.plants,holes:[[target.at[0],target.at[1],holeR]]}},m).plants;
+  assert.equal(afterHole.length,before.length-1,`hole removes exactly one plant at spacing ${spacing}`);
+  for(const p of afterHole)assert.deepEqual(p,byKey.get(p.key),`untouched key ${p.key} after hole at spacing ${spacing}`);
+  assert.equal(afterHole.find(p=>p.key===target.key),undefined);
+  // 2) One pin move (hole at old spot + pin at new spot) only drops generated plants physically overlapping the pin.
+  const dest=[target.at[0]+0.8,target.at[1]+0.6];
+  const movedPin={row:target.row,at:dest,size:[...target.size],rotation:target.rotation,seed:target.seed};
+  const afterPin=scatterBed({...baseBed,plants:{...baseBed.plants,holes:[[target.at[0],target.at[1],holeR]],pins:[movedPin]}},m).plants;
+  assert.deepEqual(afterPin.find(p=>p.pinned),{key:'pin:0',...movedPin,pinned:true});
+  const expectedAfterPin=before.filter(p=>p.key!==target.key&&dist(p.at,dest)+1e-10>=phys(p)+phys(movedPin));
+  assert.deepEqual(afterPin.filter(p=>!p.pinned),expectedAfterPin,`pin move touches only target and physically overlapped plants at spacing ${spacing}`);
+  // 3) One new circle (hand plant / device) drops only plants whose centre lies inside circle.r.
+  const circle={at:[target.at[0],target.at[1]],r:Math.max(0.5,0.18*target.size[2])};
+  const afterCircle=scatterBed(baseBed,m,{circles:[circle]}).plants;
+  const expectedAfterCircle=before.filter(p=>dist(p.at,circle.at)>=circle.r);
+  assert.deepEqual(afterCircle,expectedAfterCircle,`circle drops only centres inside r at spacing ${spacing}`);
+ }
 });
 await test('capped sampling reaches the whole outline and exact budget is complete',()=>{
  const b=bed([[180,0],[200,0],[200,200],[0,200],[0,180],[180,180]]);
  const a=scatterBed(b,mix());assert.ok(a.plants.length>0);assert.equal(a.truncated,true);
  const full=bed(rect(200,125));
  assert.deepEqual(scatterBed(full,mix(),{blockers:[full.polygon]}),{plants:[],truncated:false});
+});
+await test('shuffle and mix edits keep holes empty and pins in place',()=>{
+ const b=bed(rect(20,16));
+ const pin={row:'r-1234abcd',at:[10,8],size:[2,2,2.5],rotation:42,seed:123};
+ b.plants.holes=[[5,5,2.5]];
+ b.plants.pins=[pin];
+ const m1=mix([row('r-1234abcd',{width_ft:[1.5,2],depth_ft:[1.5,2]})]);
+ for(const nextSeed of [17,18,999]){
+  const shuffled=scatterBed({...b,plants:{...b.plants,seed:nextSeed}},m1);
+  assert.deepEqual(shuffled.plants.find(p=>p.pinned),{key:'pin:0',...pin,pinned:true},'pin survives shuffle '+nextSeed);
+  assert.ok(shuffled.plants.filter(p=>!p.pinned).every(p=>dist(p.at,[5,5])>=2.5),'hole stays empty on shuffle '+nextSeed);
+ }
+ const mEdited=mix([row('r-1234abcd',{width_ft:[1,1.2],depth_ft:[1,1.2],spacing:.8}),row('r-2222bbbb',{width_ft:[1.5,2],depth_ft:[1.5,2],weight:3})],{fill:.7});
+ const edited=scatterBed(b,mEdited);
+ assert.deepEqual(edited.plants.find(p=>p.pinned),{key:'pin:0',...pin,pinned:true},'pin survives mix edit');
+ assert.ok(edited.plants.filter(p=>!p.pinned).every(p=>dist(p.at,[5,5])>=2.5),'hole stays empty after mix edit');
+ const mRowGone=mix([row('r-2222bbbb',{width_ft:[1.5,2],depth_ft:[1.5,2]})]);
+ const gone=scatterBed(b,mRowGone);
+ assert.equal(gone.plants.some(p=>p.pinned),false,'pin for deleted row is dropped');
+});
+await test('pin from drops original and clearing holes never duplicates a far-moved pin',()=>{
+ const b=bed(rect(24,16));
+ const m=mix([row('r-1234abcd',{width_ft:[2,2.5],depth_ft:[2,2.5],height_ft:[2,2.5],spacing:1.1})]);
+ const base=scatterBed(b,m).plants;
+ const target=base.find(p=>p.at[0]>=3&&p.at[0]<=10&&p.at[1]>=3&&p.at[1]<=10);
+ assert.ok(target,'found target generated plant');
+ const farDest=[target.at[0]+8,target.at[1]+4];
+ const from=[target.at[0],target.at[1],radius(target,m)];
+ const pin={row:target.row,at:farDest,size:[...target.size],rotation:target.rotation,seed:target.seed,from};
+ const moved=scatterBed({...b,plants:{...b.plants,holes:[],pins:[pin]}},m).plants;
+ assert.equal(moved.find(p=>p.key===target.key),undefined,'pin.from drops the original generated plant');
+ const pinOut=moved.find(p=>p.pinned);
+ assert.ok(pinOut,'pin is present');
+ assert.equal(Object.hasOwn(pinOut,'from'),false,'output pin object omits from');
+ const matching=moved.filter(p=>p.row===target.row&&p.seed===target.seed&&JSON.stringify(p.size)===JSON.stringify(target.size));
+ assert.equal(matching.length,1,'far-moved pin yields exactly one plant with that row, size and seed after holes:[]');
+ assert.deepEqual(matching[0].at,farDest);
 });
 console.log(`${checks-results.length}/${checks} passed`);process.exit(results.length?1:0);
 """

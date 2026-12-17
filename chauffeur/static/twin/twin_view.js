@@ -1,5 +1,10 @@
 import { kitchenStats } from './kitchen_cost.js';
+import { cloneMaterial } from './material_clone.js';
 import { handPlantHit } from './hand_plant_scene.js';
+import { bedPlantRefId, pickBedPlantAt, findBedPlant } from './bed_plants.js';
+import { bedPlantBase } from './bed_plant_scene.js';
+import { plantMixMap } from './plant_mixes.js';
+import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
 import { withDraft } from './draft_mode.js';
 import { fingerprintScene, diffFingerprints, renderRecord } from './scene_parity.js';
 import { gutterPlacement, GUTTER_SITE_FIELDS } from './gutters.js';
@@ -614,6 +619,54 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       return;
     }
+    if (pick.kind === 'bed_plant') {
+      const found = findBedPlant(plan, pick, plantMixMap());
+      if (!found) return;
+      const plantBox = new THREE.Box3();
+      if (yardGroup && visible(yardGroup)) {
+        yardGroup.updateMatrixWorld(true);
+        for (const child of yardGroup.children) {
+          if (child.userData.bedPlantsFor !== found.bedId || !visible(child)) continue;
+          child.traverse(o => {
+            if (!o.isMesh || !visible(o) || o.userData.bedPlantKey !== found.key || !o.geometry) return;
+            if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+            if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
+              plantBox.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld));
+            }
+          });
+        }
+      }
+      if (plantBox.isEmpty()) {
+        const [x, y] = found.plant.at, [w, d, h] = found.plant.size;
+        const z = bedPlantBase(plan, found.bed, found.plant.at);
+        plantBox.expandByPoint(new THREE.Vector3((x - w / 2) * FT, z * FT, -(y + d / 2) * FT));
+        plantBox.expandByPoint(new THREE.Vector3((x + w / 2) * FT, (z + h) * FT, -(y - d / 2) * FT));
+      }
+      const helper = new THREE.Box3Helper(plantBox, accent);
+      Object.assign(helper.material, { depthTest: false, fog: false, transparent: true, opacity: isHover ? .65 : 1 });
+      helper.renderOrder = isHover ? 11 : 10;
+      helper.userData.selectionKey = `:${id}`;
+      Object.assign(helper.userData, { pieceId: id, kind: 'bed_plant', bedId: found.bedId, bedPlantKey: found.key, buildingId: null, isHover });
+      scene.add(markEditorOverlay(helper));
+      selectionLines.push(helper);
+      const poly = found.bed.polygon || [];
+      if (poly.length >= 3) {
+        const points = poly.slice();
+        if (points.length > 1 && points[0][0] === points.at(-1)[0] && points[0][1] === points.at(-1)[1]) points.pop();
+        const loop = points.flatMap((a, i) => groundSamples(plan, a, points[(i + 1) % points.length])
+          .sort((p, q) => Math.hypot(p[0] - a[0], p[1] - a[1]) - Math.hypot(q[0] - a[0], q[1] - a[1])).slice(0, -1))
+          .filter((p, i, all) => !i || p[0] !== all[i - 1][0] || p[1] !== all[i - 1][1]);
+        if (loop.length > 1 && loop[0][0] === loop.at(-1)[0] && loop[0][1] === loop.at(-1)[1]) loop.pop();
+        const geometry = new THREE.BufferGeometry().setFromPoints([...loop, loop[0]].map(p =>
+          new THREE.Vector3(p[0], bedPlantBase(plan, found.bed, p) + .04, -p[1])));
+        const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ fog: false, color: accent, transparent: true, opacity: isHover ? .4 : .75, depthTest: false }));
+        Object.assign(line.userData, { pieceId: found.bedId, kind: 'beds', bedOutlineFor: id, isHover });
+        line.renderOrder = 10;
+        twin.root.add(markEditorOverlay(line));
+        selectionLines.push(line);
+      }
+      return;
+    }
     const yard = !buildingId && [...(plan.site?.yard_rooms || []), ...(plan.site?.mow_zones || [])].find(r => r.id === id);
     if (yard) {
       const points = yard.polygon.slice();
@@ -779,6 +832,40 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         for (const hit of nearest.values()) plantHits.push(hit);
       });
+      if (!viewing && !skip.includes('bed_plant') && yardGroup && visible(yardGroup)) {
+        const nearestBedPlant = new Map();
+        for (const child of yardGroup.children) {
+          const bedId = child.userData.bedPlantsFor;
+          if (!bedId || !visible(child)) continue;
+          const record = child.userData.bedPlantRecord;
+          if (!record?.plants?.length) continue;
+          let cached = child.userData.bedPlantWorldBox;
+          if (!cached || !cached.matrix.equals(child.matrixWorld)) {
+            const box = new THREE.Box3().setFromObject(child);
+            if (box.isEmpty()) continue;
+            cached = { box, matrix: child.matrixWorld.clone() };
+            Object.defineProperty(child.userData, 'bedPlantWorldBox', { value: cached, configurable: true, writable: true });
+          }
+          if (!raycaster.ray.intersectsBox(cached.box)) continue;
+          const meshHits = [];
+          const visitBed = node => {
+            if (!visible(node)) return;
+            if (node.isMesh && !node.layers.isEnabled(PICK_LAYER)) node.raycast(raycaster, meshHits);
+            for (const sub of node.children) visitBed(sub);
+          };
+          visitBed(child);
+          for (const hit of meshHits) {
+            const plant = pickBedPlantAt(record, [hit.point.x / FT, -hit.point.z / FT], { hitKey: hit.object.userData.bedPlantKey });
+            if (!plant) continue;
+            const pieceId = bedPlantRefId(bedId, plant.key);
+            const prev = nearestBedPlant.get(pieceId);
+            if (!prev || hit.distance < prev.distance) {
+              nearestBedPlant.set(pieceId, { ...hit, object: { userData: { kind: 'bed_plant', pieceId, bedId, bedPlantKey: plant.key, buildingId: null } } });
+            }
+          }
+        }
+        for (const hit of nearestBedPlant.values()) plantHits.push(hit);
+      }
       if (plantHits.length) { rawHits.push(...plantHits); rawHits.sort((a, b) => a.distance - b.distance); }
     }
     const hits = rawHits.map(handPlantHit).filter(hit => {
@@ -1575,12 +1662,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const ordered = [...hits];
       for (const hit of waterHits) { const i=ordered.findIndex(h=>h.distance>hit.distance); ordered.splice(i<0?ordered.length:i,0,hit); }
       return ordered.flatMap(hit => {
-        const { kind, pieceId, parentPieceId, buildingId = null, part } = hit.object.userData;
+        const { kind, pieceId, parentPieceId, buildingId = null, part, bedId, bedPlantKey } = hit.object.userData;
         const key = JSON.stringify([buildingId, pieceId]); if (seen.has(key)) return [];
         seen.add(key);
         let level = null;
         for (let p = hit.object; p; p = p.parent) if (p.userData.levelKey) { level = p.userData.levelKey.slice(buildingId.length + 1); break; }
-        return [{ kind, id: pieceId, building: buildingId, pieceId, buildingId, level, distance: hit.distance, part, ...(parentPieceId ? {parentPieceId} : {}), point: hit.point.toArray() }];
+        return [{ kind, id: pieceId, building: buildingId, pieceId, buildingId, level, distance: hit.distance, part, ...(parentPieceId ? {parentPieceId} : {}), ...(bedId ? {bedId, key: bedPlantKey, bedPlantKey} : {}), point: hit.point.toArray() }];
       });
     },
     pick(clientX, clientY, { skip = [], skipIds = [], water = false } = {}) {
@@ -1748,10 +1835,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (!exact && (hosted || hit.object.userData.kind !== 'room')) exact = refineHit(hit);
       const proxy = hit.object;
       if (exact) hit = exact;
-      const { pieceId, parentPieceId, kind, buildingId, part } = hit.object.userData;
+      const { pieceId, parentPieceId, kind, buildingId, part, bedId, bedPlantKey } = hit.object.userData;
       let level = null;
       for (let p = proxy; p; p = p.parent) if (p.userData.levelKey) { level = p.userData.levelKey.slice(buildingId.length + 1); break; }
-      return { kind, id: pieceId, building: buildingId, level, pieceId, buildingId, part, ...(parentPieceId ? {parentPieceId} : {}), point: hit.point.toArray() };
+      return { kind, id: pieceId, building: buildingId, level, pieceId, buildingId, part, ...(parentPieceId ? {parentPieceId} : {}), ...(bedId ? {bedId, key: bedPlantKey, bedPlantKey} : {}), point: hit.point.toArray() };
     },
     worldBox(id, buildingId) {
       const box = pieceBox(id, buildingId); if (!box) return null;
@@ -1769,7 +1856,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!object.material || object.layers.isEnabled(PICK_LAYER)) return;
         faded.set(object, object.material);
         const clone = m => {
-          const next = m.clone();
+          const next = cloneMaterial(m);
           // Only model clones have their transparent variants warmed. Surface
           // fades retain the earlier plain shader behavior and its low cost.
           if (isModelLightMaterial(m)) {

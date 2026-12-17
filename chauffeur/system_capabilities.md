@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1167 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1168 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1168 (2026-12-17, node + server tests on invented fixtures and Chrome looks on the invented demo house, NOT device-verified): hand edits inside a bed, piece 4 of planting mixes.**
+
+Design `docs/design/bed-planting-mixes.md` (piece 4); plan `docs/design/bed-planting-mixes-plan.md` Tasks 7, 8.
+
+- **Pick one bed plant.** In the editor a click on a generated bed plant selects that plant (highlight + its own card) instead of the whole bed. Card: Remove, Move (switches to the move tool to drag it; arrow keys nudge), Make editable (turns it into an ordinary hand plant at the same size and pose), Select bed.
+- **Stored on the bed.** A remove is a hole `[x, y, r]` in `bed.plants.holes`; a move is a pin in `bed.plants.pins` carrying `from: [x, y, r]`, so the original spot stays empty without a hole. Removing a moved plant or making it editable turns its `from` into a hole. No count limit on holes or pins.
+- **One edit touches one plant.** The scatter depends only on outline, inset, mix, seed, fill and static blockers; holes, pins and hand plant, device and fixture circles are a post-filter. Beds that already had hand plants or devices inside re-lay once at this version.
+- **Restore.** The bed card shows "Restore N removed" when removed spots exist; it brings them back and keeps the holes under made-editable hand plants (so the original never regrows under or beside them). Moved plants stay where they were moved.
+- **Holes and pins follow the bed.** Move, rotate and group transforms, Move to and copy/paste carry them along (paste previously dropped bed plant settings); a reshape drops holes and pins outside the new outline and says how many on the card.
+- **Argyle.** `remove_bed_plant` (by point, within a radius) and `move_bed_plant` (needs a `row` when `from` hits no pin); `update_site_shape` on beds may change only holes and pins.
+- **Material clones** go through one `cloneMaterial` helper that keeps `defines` (`material_clone.js`).
+- **Tests:** `test_twin_bed_card_js.py`, `test_twin_bed_scatter_js.py`, `test_twin_bed_plants_js.py`, `test_twin_bed_plants_ops.py`, `test_twin_group_transform_js.py`, `test_twin_clipboard_js.py`, `test_twin_site_shapes.py`, `test_twin_mirror_js.py`, `test_twin_edit_parity_js.py` (bed ops in the corpus). Nothing a person could do before was removed.
 
 **v2.499.1167 (2026-12-17, node + server tests on invented fixtures and a Chrome look on the invented demo house, NOT device-verified): built-ins, piece 4b of fireplaces, cabinets and built-ins.**
 

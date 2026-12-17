@@ -73,7 +73,13 @@ for(const tier of ['low','medium','high'])for(const viewing of [false,true])for(
    if(o.userData.merged||ids.length){ids.forEach(id=>seen.add(id));triangles+=assertWinding(o.geometry,tier+' '+viewing+' '+late+' '+ids.join(','));}
  });
  for(const id of targets)assert.ok(seen.has(id),'built target '+id);
- let yardMeshes=0;yard.traverse(o=>{if(o.isMesh){yardMeshes++;assertWinding(o.geometry,'yard '+tier+' '+viewing+' '+late);}});assert.ok(yardMeshes>=1);
+ const assertMeshWinding=(o,label)=>{
+  if(!o.isInstancedMesh)return assertWinding(o.geometry,label);
+  const m=new THREE.Matrix4();let total=0;
+  for(let i=0;i<o.count;i++){o.getMatrixAt(i,m);const g=o.geometry.clone();g.applyMatrix4(m);total+=assertWinding(g,label+' instance '+i);g.dispose();}
+  return total;
+ };
+ let yardMeshes=0;yard.traverse(o=>{if(o.isMesh){yardMeshes++;assertMeshWinding(o,'yard '+tier+' '+viewing+' '+late);}});assert.ok(yardMeshes>=1);
  console.log('ok '+tier+' viewing='+viewing+' late='+late+' winding '+triangles+' house triangles, '+yardMeshes+' yard meshes');
 }
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
@@ -83,7 +89,11 @@ for(const target of [{building:b.id,id:'mirror-item'},{list:'furniture',index:0}
  const cleared=applyLocal(mirrored,{op:'set_object',...target,properties:{mirror_x:false}}).plan;
  assert.ok(!Object.hasOwn(read(cleared),'mirror_x'));assert.equal(read(cleared).mirror_y,true);
 }
+globalThis.__mirrorLate=false;
 const {drawObjectShelf}=await import(file('static/twin/editor/object_shelf.js'));
+const savedFetch=globalThis.fetch;
+globalThis.fetch=async()=>new Response(JSON.stringify({id:'model',parts:[],parts_version:1}),{status:200,headers:{'content-type':'application/json'}});
+try{
 for(const record of [{kind:'item',building:b,piece:b.items[0]},{kind:'furniture',index:0,piece:plan.site.furniture[0]}]){
  const host=document.createElement('div');document.body.append(host);const ops=[];let pending=Promise.resolve();
  drawObjectShelf(host,record,{canEdit:()=>true,queue:work=>pending=pending.then(work),op:async op=>ops.push(op),report:e=>{throw e;}});
@@ -92,6 +102,7 @@ for(const record of [{kind:'item',building:b,piece:b.items[0]},{kind:'furniture'
    assert.deepEqual(ops.at(-1).properties,{[key]:true});
  } assert.equal(ops.length,2);host.remove();
 }
+}finally{globalThis.fetch=savedFetch;}
 console.log('PASS mirror scales, ray picking, winding, all builders/tiers/viewing/late, local replay and shelf');
 """
 
