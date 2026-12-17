@@ -7,5 +7,7 @@ PRIORITY = "import {setPriority as setTestPriority,constants as testOSConstants}
 
 def run_cases(worker, cases):
     workers = max(1, (os.cpu_count() or 1) // 2)
+    # TWIN_TEST_WORKERS caps parallel Node cases; unset keeps the CPU-based default.
+    workers = min(workers, max(1, int(os.environ.get('TWIN_TEST_WORKERS', workers))))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(worker, cases))

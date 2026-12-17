@@ -291,7 +291,7 @@ export function offsetSurfaceUvs(geometry, material, seedId, offset = null, cent
 
 // A face can be generated as several pieces around openings or terrain cuts.
 // Rotate all of them around the face's one UV centre, before static batching.
-export function offsetSurfaceUvParts(parts) {
+export function offsetSurfaceUvParts(parts, settledBounds = []) {
   const groups = new Map();
   for (const part of parts) {
     const key = part.key;
@@ -300,12 +300,23 @@ export function offsetSurfaceUvParts(parts) {
   }
   for (const rows of groups.values()) {
     let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
-    for (const { geometry } of rows) {
+    // Retain the unrotated bounds for subset rebuilds. Unchanged runs still
+    // contribute to the level-wide centre without regenerating their buffers.
+    for (const { geometry, key } of rows) {
       const uv = geometry.attributes.uv;
+      let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
       for (let i = 0; i < (uv?.count || 0); i++) {
-        u0 = Math.min(u0, uv.getX(i)); u1 = Math.max(u1, uv.getX(i));
-        v0 = Math.min(v0, uv.getY(i)); v1 = Math.max(v1, uv.getY(i));
+        a = Math.min(a, uv.getX(i)); c = Math.max(c, uv.getX(i));
+        b = Math.min(b, uv.getY(i)); d = Math.max(d, uv.getY(i));
       }
+      geometry.userData.surfaceUvBounds = [a,b,c,d];
+      geometry.userData.surfaceUvKey = key;
+      u0 = Math.min(u0, a); u1 = Math.max(u1, c);
+      v0 = Math.min(v0, b); v1 = Math.max(v1, d);
+    }
+    for (const {key, bounds} of settledBounds) if (key === rows[0].key) {
+      u0 = Math.min(u0, bounds[0]); v0 = Math.min(v0, bounds[1]);
+      u1 = Math.max(u1, bounds[2]); v1 = Math.max(v1, bounds[3]);
     }
     const centre = Number.isFinite(u0) ? [(u0+u1)/2, (v0+v1)/2] : [0, 0];
     for (const {geometry, material, seed, offset} of rows) offsetSurfaceUvs(geometry, material, seed, offset, centre);

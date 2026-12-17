@@ -462,13 +462,14 @@ def kitchen_demo_model():
     # Six extra inches on the owner and window keep the sink centred.
     for wall, at, elements in [
         ('w2', 9.75, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
-                      dict(type='base', width_in=18, variant='drawers'), dict(type='base', width_in=36)]),
-        ('w1', 19.75, [dict(type='base', width_in=18), dict(type='range', width_in=30),
-                       dict(type='base', width_in=18, variant='drawers'), dict(type='pantry', width_in=24),
+                      dict(type='base', width_in=18, variant='drawers'), dict(type='base', width_in=36, upper=dict(type='floating_shelf'))]),
+        ('w1', 19.75, [dict(type='base', width_in=18, upper=dict(type='stacked')), dict(type='range', width_in=30, upper=dict(type='chimney_hood')),
+                       dict(type='base', width_in=18, variant='drawers', upper=dict(type='stacked')), dict(type='pantry', width_in=24),
                        dict(type='fridge', width_in=36, variant='bare')]),
     ]:
         model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house',
-                                                wall=wall, side='left', at=at, elements=elements))[0]
+                                                wall=wall, side='left', at=at, elements=elements,
+                                                **(dict(backsplash='full') if wall=='w1' else {})))[0]
     # Split at 17 ft, behind the range: the run spans 9.25-19.75 ft
     # and must still read as one run across the joined walls.
     model = twin_model_ops.apply(model, dict(op='split_wall', building='synth-house', wall='w1', at=17))[0]
@@ -485,6 +486,27 @@ def seed_kitchen():
     _require_demo_storage('demo kitchen seed')
     from services import twin_store
     twin_store.update_model(lambda _: kitchen_demo_model(), 'edit', note='demo L kitchen')
+
+
+def kitchen_fixtures_demo_model():
+    """Separate invented apron/OTR look; preserve the chimney and cost fixtures."""
+    from copy import deepcopy
+    from services import twin_model_ops
+    model = kitchen_demo_model()
+    for run in list(model['buildings'][0]['runs']):
+        if run.get('kind')=='island': continue
+        elements=deepcopy(run['elements'])
+        for element in elements:
+            if element['type']=='sink': element['style']='apron'
+            if element['type']=='range': element['upper']=dict(type='microwave')
+        model=twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run=run['id'],elements=elements))[0]
+    return model
+
+
+def seed_kitchen_fixtures():
+    _require_demo_storage('demo kitchen fixtures seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_fixtures_demo_model(), 'edit', note='demo apron sink and OTR microwave')
 
 
 def built_ins_demo_model():

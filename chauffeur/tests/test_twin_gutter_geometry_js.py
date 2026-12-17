@@ -781,6 +781,37 @@ await test('island_and_extension_bake_stamp_is_conditional', async () => {
   assert.ok(!stamp(make([{...ext, host:{wall:'missing',side:'left'}}])).includes('+islands-1'), 'invalid extension omits stamp');
 });
 
+await test('kitchen_details_bake_stamp_is_conditional', async () => {
+  const b=house().buildings[0],w=b.walls[0],stamp=b=>keyInputs({plan:{buildings:[b]}}).generator;
+  b.rooms=[{id:'kitchen',level:w.level,polygon:b.levels[0].outline}];
+  const basic={id:'run:0',kind:'kitchen',host:{wall:w.id,side:'left'},at:8,elements:[{type:'base',width_in:36}]};
+  const has=r=>stamp({...b,runs:[r]}).includes('+kitchen-details-1');
+  assert.equal(has(basic),false);
+  for(const type of ['stacked','chimney_hood','hutch','niche','floating_shelf']){
+    const r={...basic,elements:[{type:type==='chimney_hood'?'range':'base',width_in:36,upper:{type}}]};
+    assert.equal(has(r),true,type);
+    for(const state of ['ghost','proposal'])assert.equal(has({...r,state}),false);
+  }
+  assert.equal(has({...basic,backsplash:'full'}),true);
+  assert.equal(has({...basic,backsplash:'uppers'}),false);
+  assert.equal(has({...basic,kind:'built_in',elements:[{type:'cabinet',upper:{type:'stacked'}}]}),false);
+  assert.equal(has({...basic,backsplash:'bad'}),false);
+});
+
+await test('kitchen_hood_and_box_finish_revisions_invalidate_bake_key', async () => {
+  for (const slot of ['box','hood']) {
+    const p=house(),b=p.buildings[0],id='invented-run-finish';
+    b.rooms=[{id:'kitchen',level:'L1',polygon:b.levels[0].outline}];
+    b.runs=[{id:'run:0',kind:'kitchen',host:{wall:'w0',side:'left'},at:8,
+      elements:[{type:'range',width_in:36,upper:{type:'chimney_hood'}}],materials:{[slot]:{id}}}];
+    const kit=clone(input.kit);
+    kit.manifest[id]={kind:'material',household:true,revision:1,color:'#888888'};
+    const key=()=>buildingKey(p,b,kit,'high'),before=key();
+    kit.manifest[id].revision=2;
+    assert.notEqual(key(),before,slot+' revision of the same material must invalidate retained bake/atlas geometry');
+  }
+});
+
 await test('room_fireplace_bake_stamp_is_conditional', async () => {
   const stamp=b=>keyInputs({plan:{buildings:[b]}}).generator;
   assert.equal(stamp({}),BAKE_GENERATOR_VERSION);

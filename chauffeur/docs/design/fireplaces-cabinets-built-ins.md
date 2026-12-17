@@ -164,15 +164,85 @@ Contract and ops for the new kind, presets and fill; geometry for every type, fi
 **What the owner can do once it lands:** add an island or a peninsula, and finish a kitchen to the level of the reference photos: stacked uppers to the ceiling, a wood chimney hood, a rangetop with a pull-forward section, a farmhouse sink, beverage and wine columns, an appliance bay, a counter hutch, floating shelves, a fridge alcove and a full-height backsplash.
 
 - **Islands:** a floor-hosted run `{host {floor}, at, rotation, faces front|both, seating {side, overhang_in}, ends {left, right: "panel"|"waterfall"|"legs"}}` with the kitchen elements and styles. The fit check keeps a 36 in walkway (a warning, not a refusal).
+- **Island back and ends (owner, 2026-12-17):** a two-sided island's back row has its own depth (9-24 in) and its own layout: even, equal-size door bays by default, or its own element list; seating can overhang a shallow back. Ends: panel, full panel (covers the overhangs), waterfall, legs at the counter corners, shallow end cabinets or open shelves opening to the side, or none.
 - **Peninsula:** a counter extension off a run's end on timber legs, with an apron and an open underside.
-- **Uppers:** `stacked` (from piece 4) in kitchens; `chimney_hood` (a tapered wood hood, painted or in a Library material) over a range or rangetop; `hutch` (a cabinet with doors standing on the counter); `niche` (an open microwave or appliance niche in an upper).
+- **Island or table (owner, 2026-12-17):** an island has a top-level Island | Table choice. A table is just length, width, height and materials: a top on four legs with an apron, placed anywhere on the floor, and it may butt a counter to read as a peninsula.
+- **Uppers:** `stacked` (from piece 4) in kitchens; `chimney_hood` (a tapered wood hood, painted or in a Library material) over a range or rangetop; `hutch` (a cabinet with doors standing on the counter); `niche` (an open microwave or appliance niche in an upper); `microwave` (an over-the-range microwave on a range or cooktop column, hung at the uppers' bottom line with a short cabinet above it to the uppers' top; it takes a Library model).
 - **Cooking:** `rangetop` (a cooktop with drawers under it); a **pull-forward** section, where a group of elements stands 2-3 in proud of the run, with `fluted` fillers at its ends.
 - **Sinks and drinks:** a `farmhouse` sink variant (apron front); `beverage_fridge` (under-counter, glass door); `wine_column` (full height, single or double).
-- **Storage:** `appliance_bay` (an open lower bay with bins); `floating_shelf` uppers; fridge alcove panels (tall side panels and a bridge round a fridge).
+- **Storage:** `appliance_bay` (an open lower bay with bins); `floating_shelf` uppers; a fridge alcove (a bridge cabinet over the fridge).
+- **Appliance side panels (owner, 2026-12-17):** every appliance except a range has a finished panel on each side, inside its width: full height on a fridge or wine column, to the counter on the others. Per element: both, left, right or none.
 - **Backsplash height:** counter to uppers (today's), or `full` to the ceiling on open wall.
 - Same cost rules: new parts join the existing slots, and a new slot only where the material really differs (the chimney hood). Measured and shown in the card.
 
+## Piece 7: bathrooms
+
+**What the owner can do once it lands:** fit out a bathroom along its walls the way kitchens work today: vanities with sinks and faucets, mirrors with real lights round them, towers and shelves, a toilet, an alcove or drop-in tub, a walk-in or alcove shower with glass and full-height tile, and a freestanding tub on the floor. Every fixture takes a Library model.
+
+It comes before the outdoor fireplace (owner, 2026-12-17). It reuses the run machinery (record, face line, fit, card, slide and live drag, slot batches, materials), so it is mostly new element types, not new systems.
+
+### Record
+
+A bath run is `kind: "bath"` in `building.runs[]`, wall-hosted like kitchens, on the face line, with fill, live drag and fit as runs have.
+
+```
+{id, kind "bath", host {wall, side}, at, fill?,
+ counter_in 30-38 (34), depth_in 16-24 (21),
+ elements [{type, width_in?, variant?, upper?, model?, faucet_model?}],
+ style {door, hardware, toe_kick, face_frame (false)},
+ materials {box, doors, counter, tile, glass, fixture, hardware, mirror}}
+```
+
+**Element types** (width range in inches and default):
+
+| type | width | variants | notes |
+|---|---|---|---|
+| `vanity` | 18-72 (36) | doors, drawers, open, floating | one undermount sink; `double` sink variant from 60 in |
+| `vessel_vanity` | 18-72 (30) | doors, drawers, open, floating | a vessel basin on the counter |
+| `drawers` | 12-36 (18) | | drawer bank under the counter |
+| `tower` | 12-24 (18) | | linen tower on the counter or floor to top |
+| `knee` | 24-48 (30) | | makeup knee space with a drawer |
+| `toilet` | 30-36 (30) | floor, wall_hung | clear width; fit warns under 30 in or 21 in in front |
+| `tub` | 54-72 (60) | alcove, drop_in | 30-32 in deep; alcove gets tile to 84 in on its three walls |
+| `shower` | 32-72 (48) | alcove, walk_in | pan and curb, tile to the ceiling, glass (door or fixed panel), valve and head |
+| `filler` | 1-6 (3) | | |
+
+**Uppers:** `mirror` (framed or frameless, width and height in the card, default the element width less 4 in and 36 in), `medicine` (recessed or surface cabinet with a mirror door), `shelf`, `none`. The uppers range opens as task 24 does for kitchens.
+
+**Lights:** a mirror's card offers **Add lights**: a sconce either side, a bar above, or pendants either side. This adds real light fixtures (the existing light fixture records, positioned at the mirror), so they are lit, switchable and linkable to a Home Assistant light like any fixture, and they still work with no Home Assistant link. Deleting the run asks whether to keep its lights.
+
+**Freestanding tub:** a floor piece, `kind: "bath_floor"`, hosted on a room floor like an island (`at`, `rotation`), one element `freestanding_tub` (54-72, 66; oval or slipper) with a floor-mounted filler. It reuses the island frame, move, rotate and live drag.
+
+**Models:** `model` on every fixture element (sink basin, toilet, tub, shower valve and head, freestanding tub), `faucet_model` on sinks and tub fillers, `upper.model` on mirrors.
+
+### Fit
+
+Same shape and red drawing as runs. Kinds: wall end, door, window (a mirror or tower over a window), run, corner, plus bath clearances as warnings (card only): toilet side clearance (15 in from its centre to a wall or fixture), 21 in in front of a toilet or vanity, and the shower door swing.
+
+### Mirrors
+
+Mirrors use the room's reflection: a box-projected probe captured for each room that has a mirror, refreshed with the bake (the same box projection the pool and wet surfaces use). Cheap (no extra scene render per frame) and right for a mirror seen at an angle; close-up it shows the room, not a live mirror image. A true planar mirror (a second scene render per mirror) is out of this build. Cost: one probe per mirrored room, measured in texture units against the 16-unit budget, with no new unit when the probe slot is already bound.
+
+### Geometry and cost
+
+Built by the run geometry module with new bath part builders, merged per slot per level with the kitchens. New slots only where the material really differs: `tile` (shower and tub walls), `glass` (shower glass, shared glass material), `fixture` (white vitreous china for sinks, toilet and tubs, no new texture), `mirror`. Each adds a draw only when used. Below High: flat fronts, no hardware, simpler fixture shapes. Bake stamp `+bath-1` only when a bath run exists. Triangles measured on the demo at High and Low and shown in the card.
+
+### Hand path
+
+A **Bathroom** tool in the More structure menu: click a wall face, then a preset (Single vanity, Double vanity, Vanity and tower, Toilet, Alcove tub, Walk-in shower, Tub and shower combo); and a **Freestanding tub** tool that clicks a floor. The card is the run card with the bath types. Scene rows "Bathroom" and "Tub". Argyle: `add_run` with `kind: "bath"` and `preset`.
+
+### Pieces
+
+- **7a, Vanities and mirrors:** the bath run with vanity, vessel vanity, drawers, tower, knee, filler; mirror, medicine, shelf; lights; faucets; models. Usable alone: a full vanity wall.
+- **7b, Toilets, tubs and showers:** toilet, tub, shower, freestanding tub, tile and glass slots, clearances.
+
+### Tests
+
+Contract and ops (mirrors, refusals, fit, clearances, presets, lights add and keep), geometry (each type, fingerprints of kitchens and built-ins unchanged, slots only when used, Low), editor (tool, presets, card, lights), scene and edit parity, demo shots of an invented bathroom.
+
 ## Piece 6: standalone outdoor fireplace
+
+Comes after piece 7.
 
 **What the owner can do once it lands:** place a freestanding masonry fireplace in the yard.
 

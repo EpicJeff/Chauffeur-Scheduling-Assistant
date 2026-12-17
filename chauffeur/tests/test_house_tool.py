@@ -275,6 +275,12 @@ def voice(level, member=None):
 
 
 class HouseToolTests(unittest.TestCase):
+    def test_run_prompt_has_open_uppers_and_built_in_depths(self):
+        text=agent_tools_v2.HouseDesignTool.model_fields['edit'].description
+        self.assertIn('bottom_in 24-120, height_in 6-96',text)
+        self.assertIn('depth_in 6-36',text)
+        self.assertIn('upper.depth_in 6-24',text)
+
     def test_media_catalogue_excludes_hidden_twin_players(self):
         from unittest.mock import patch
         hidden = [{'entity_id': 'media_player.hidden', 'state': 'playing',
