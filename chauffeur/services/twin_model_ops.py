@@ -3684,7 +3684,9 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             _move(building, move, before, wall_ids)
     if not preserves_room_geometry(op):
         notes.extend(twin_model.derive(building, previous=previous if kind in _ROOM_MOVES else None))
-        if kind in ('add_wall', 'draw_room', 'split_room', 'split_wall', *_ROOM_MOVES):
+        # Only server-only edits that create or drop room ids rehost; room
+        # moves keep the host (and show red) to match their local previews.
+        if kind in ('add_wall', 'draw_room', 'split_room', 'delete'):
             hosts.rehost_islands(building, before)
     if kind in twin_porch_posts.FOLLOW_OPS:
         twin_porch_posts.follow_posts(posts_previous, building)

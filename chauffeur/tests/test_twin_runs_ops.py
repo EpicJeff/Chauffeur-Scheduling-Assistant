@@ -56,6 +56,29 @@ class RunOps(unittest.TestCase):
         self.assertEqual(after['buildings'][0]['runs'], before['buildings'][0]['runs'])
         self.assertFalse(any(issue['kind'] == 'room' for issue in runs.run_fit(bridge.flatten(after)['buildings'][0], after['buildings'][0]['runs'][0])))
 
+    def test_deleting_split_wall_rehosts_island_to_merged_room(self):
+        start = self.island_kitchen()
+        split, _ = ops.apply(start, dict(op='split_room', building='demo', room='kitchen',
+                                        **{'from': [20, 0], 'to': [20, 22]}))
+        b = split['buildings'][0]
+        self.assertNotEqual(b['runs'][0]['host'], dict(floor='kitchen'))
+        separator = next(w for w in b['walls'] if w.get('kind') == 'separator')
+        merged, _ = ops.apply(split, dict(op='delete', building='demo', id=separator['id']))
+        island = merged['buildings'][0]['runs'][0]
+        self.assertEqual(island['host'], dict(floor='kitchen'))
+        self.assertNotIn('state', island)
+        self.assertEqual(island['at'], [27, 14])
+        self.assertFalse(any(issue['kind'] == 'room' for issue in runs.run_fit(bridge.flatten(merged)['buildings'][0], island)))
+
+    def test_room_moves_keep_island_host(self):
+        split, _ = ops.apply(self.island_kitchen(), dict(op='split_room', building='demo', room='kitchen',
+                                                        **{'from': [20, 0], 'to': [20, 22]}))
+        b = split['buildings'][0]
+        separator = next(w for w in b['walls'] if w.get('kind') == 'separator')
+        moved, _ = ops.apply(split, dict(op='move_wall', building='demo', wall=separator['id'], by=[10, 0]))
+        # Matches the local move preview: the host stays and room fit shows it.
+        self.assertEqual(moved['buildings'][0]['runs'][0]['host'], b['runs'][0]['host'])
+
     def test_room_drawing_keeps_island_outside_every_room(self):
         before = self.island_kitchen(at=(45, 14))
         after, _ = ops.apply(before, dict(op='add_wall', building='demo', level='ground',
@@ -108,6 +131,11 @@ class RunOps(unittest.TestCase):
                 hosts.rehost_islands(b, before)
                 self.assertEqual(b['runs'][0]['host'], dict(floor='first-live'))
                 self.assertEqual(b['runs'][0]['at'], [27, 14])
+        # A host the snapshot never saw (it was a ghost) falls back to its own level.
+        b['runs'][0]['host'] = dict(floor='kitchen')
+        b['rooms'] = candidates + [dict(original, state='ghost')]
+        hosts.rehost_islands(b, {'rooms': {}})
+        self.assertEqual(b['runs'][0]['host'], dict(floor='first-live'))
 
     def test_room_drawing_keeps_invalid_island_editable(self):
         for patch in (dict(at=[27, 14, 0]), dict(host=dict(floor=[]))):
