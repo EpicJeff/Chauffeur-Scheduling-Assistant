@@ -1418,8 +1418,8 @@ await regression('4b follow-up: flat-ceiling built-in stops at eave bevel and Lo
   const sBase=kitchenStats(oBase.root,{tier}),sIsl=kitchenStats(oIsl.root,{tier}),sExt=kitchenStats(oExt.root,{tier});
   assert.equal(sIsl.draws,sBase.draws,tier+' island adds 0 draws when kitchen exists');
   assert.equal(sExt.draws,sBase.draws,tier+' island + extension adds 0 draws when kitchen exists');
-  assert.ok(sIsl.triangles>sBase.triangles,tier+' island adds triangles');
-  assert.ok(sExt.triangles>sIsl.triangles,tier+' extension adds triangles');
+  assert.equal(sIsl.triangles-sBase.triangles,tier==='high'?732:336,tier+' island triangle delta');
+  assert.equal(sExt.triangles-sIsl.triangles,58,tier+' extension triangle delta');
   const rowsExt=meshes(oExt).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
    // Material UUIDs differ between builds; compare the complete stable material definitions.
    const materialSet=o=>[...new Set(meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run').map(x=>{
@@ -1429,6 +1429,7 @@ await regression('4b follow-up: flat-ceiling built-in stops at eave bevel and Lo
    assert.deepEqual(islandMaterials,baseMaterials,tier+' island uses the same materials/programs');
    assert.deepEqual(extensionMaterials,baseMaterials,tier+' extension uses the same materials/programs');
    const newShaderPrograms=islandMaterials.filter(m=>!baseMaterials.includes(m)).length;
+   assert.equal(newShaderPrograms,0,tier+' island adds 0 programs');
   const textures=new Set(rowsExt.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   assert.equal(textures.size,0);assert.ok(rowsExt.every(x=>x.material.isMeshStandardMaterial));
   console.log('ISLAND_COST '+JSON.stringify({tier,kitchen:{draws:sBase.draws,triangles:sBase.triangles},

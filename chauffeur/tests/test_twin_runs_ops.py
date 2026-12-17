@@ -19,6 +19,108 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def island_kitchen(self, at=(27, 14)):
+        b = building()
+        b['joints'] = [dict(id=f'j{i}', level='ground', at=p)
+                       for i, p in enumerate([[0, 0], [36, 0], [36, 22], [0, 22]])]
+        b['walls'] = b['walls'][:4]
+        b['rooms'] = [dict(id='kitchen', level='ground', joints=['j0', 'j1', 'j2', 'j3'],
+                           polygon=[[0, 0], [36, 0], [36, 22], [0, 22]])]
+        model = twin_model.normalize(dict(schema=twin_model.SCHEMA, units='ft', site={}, buildings=[b]))[0]
+        return ops.apply(model, command('add', kind='island', room='kitchen', at=list(at)))[0]
+
+    def test_room_drawing_rehosts_island_without_moving_it(self):
+        operations = [
+            dict(op='split_room', room='kitchen', **{'from': [20, 0], 'to': [20, 22]}),
+            dict(op='add_wall', level='ground', **{'from': [20, 0], 'to': [20, 22]}),
+            dict(op='draw_room', level='ground', polygon=[[20, 0], [36, 0], [36, 22], [20, 22]]),
+        ]
+        for operation in operations:
+            with self.subTest(op=operation['op']):
+                before = self.island_kitchen()
+                after, _ = ops.apply(before, dict(building='demo', **operation))
+                b = after['buildings'][0]
+                old_room = next(r for r in b['rooms'] if r['id'] == 'kitchen')
+                self.assertEqual(max(p[0] for p in old_room['polygon']), 20)
+                right_room = next(r for r in b['rooms'] if min(p[0] for p in r['polygon']) == 20)
+                island = b['runs'][0]
+                self.assertEqual(island['host'], dict(floor=right_room['id']))
+                self.assertEqual(island, dict(before['buildings'][0]['runs'][0], host=dict(floor=right_room['id'])))
+                self.assertFalse(any(issue['kind'] == 'room' for issue in runs.run_fit(bridge.flatten(after)['buildings'][0], island)))
+                self.assertEqual(before['buildings'][0]['runs'][0]['host'], dict(floor='kitchen'))
+
+    def test_room_split_keeps_island_on_surviving_host(self):
+        before = self.island_kitchen()
+        after, _ = ops.apply(before, dict(op='split_room', building='demo', room='kitchen',
+                                         **{'from': [0, 11], 'to': [36, 11]}))
+        self.assertEqual(after['buildings'][0]['runs'], before['buildings'][0]['runs'])
+        self.assertFalse(any(issue['kind'] == 'room' for issue in runs.run_fit(bridge.flatten(after)['buildings'][0], after['buildings'][0]['runs'][0])))
+
+    def test_room_drawing_keeps_island_outside_every_room(self):
+        before = self.island_kitchen(at=(45, 14))
+        after, _ = ops.apply(before, dict(op='add_wall', building='demo', level='ground',
+                                         **{'from': [20, 0], 'to': [20, 22]}))
+        self.assertEqual(after['buildings'][0]['runs'], before['buildings'][0]['runs'])
+        self.assertTrue(any(issue['kind'] == 'room' for issue in runs.run_fit(bridge.flatten(after)['buildings'][0], after['buildings'][0]['runs'][0])))
+
+    def test_update_island_room_by_id_name_and_ambiguous_name(self):
+        model = house()
+        model['buildings'][0]['rooms'][1]['name'] = 'Dining'
+        model, _ = ops.apply(model, command('add', kind='island', room='left', at=[5, 8]))
+        for ref in ('right', 'Dining'):
+            for position in (None, [15, 8]):
+                with self.subTest(room=ref, at=position):
+                    operation = command('update', run='run:0', room=ref, **({} if position is None else dict(at=position)))
+                    after, words = ops.apply(model, operation)
+                    island = after['buildings'][0]['runs'][0]
+                    self.assertEqual(island['host'], dict(floor='right'))
+                    self.assertEqual(island['at'], [5, 8] if position is None else position)
+                    issues = runs.run_fit(bridge.flatten(after)['buildings'][0], island)
+                    self.assertEqual(any(issue['kind'] == 'room' for issue in issues), position is None)
+                    if position is None:
+                        self.assertIn('outside the room', words)
+                    self.assertEqual(model['buildings'][0]['runs'][0]['host'], dict(floor='left'))
+        model['buildings'][0]['rooms'][0]['name'] = 'Dining'
+        saved = copy.deepcopy(model)
+        with self.assertRaises(ops.Refused) as refused:
+            ops.apply(model, command('update', run='run:0', room='Dining'))
+        self.assertEqual(str(refused.exception), 'More than one room is named Dining; use its room id.')
+        self.assertEqual(model, saved)
+
+    def test_island_rehost_uses_old_level_and_first_live_room(self):
+        from services import twin_model_hosts as hosts
+        b = self.island_kitchen()['buildings'][0]
+        before = hosts.snapshot(b)
+        original = copy.deepcopy(b['rooms'][0])
+        candidates = [dict(original, id='other-level', level='upstairs'),
+                      dict(original, id='ghost', state='ghost'),
+                      dict(original, id='proposal', state='proposal'),
+                      dict(original, id='first-live'), dict(original, id='second-live')]
+        # A containing current host wins even over an earlier matching room.
+        b['rooms'] = candidates + [original]
+        hosts.rehost_islands(b, before)
+        self.assertEqual(b['runs'][0]['host'], dict(floor='kitchen'))
+        # A missing, ghost or proposed host uses its pre-derive level.
+        for state in (None, 'ghost', 'proposal'):
+            with self.subTest(old_host_state=state):
+                b['runs'][0]['host'] = dict(floor='kitchen')
+                b['rooms'] = candidates + ([] if state is None else [dict(original, state=state)])
+                hosts.rehost_islands(b, before)
+                self.assertEqual(b['runs'][0]['host'], dict(floor='first-live'))
+                self.assertEqual(b['runs'][0]['at'], [27, 14])
+
+    def test_room_drawing_keeps_invalid_island_editable(self):
+        for patch in (dict(at=[27, 14, 0]), dict(host=dict(floor=[]))):
+            with self.subTest(patch=patch):
+                before = self.island_kitchen()
+                before['buildings'][0]['runs'][0].update(patch)
+                after, _ = ops.apply(before, dict(op='add_wall', building='demo', level='ground',
+                                                 **{'from': [20, 0], 'to': [20, 22]}))
+                island = after['buildings'][0]['runs'][0]
+                self.assertEqual(island['state'], 'ghost')
+                for field, value in patch.items():
+                    self.assertEqual(island[field], value)
+
     def test_built_in_preset_update_delete_and_batch_parity(self):
         model=house();b=model['buildings'][0]
         b['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=5,width_ft=4)]
@@ -509,6 +611,16 @@ assert.notEqual(ghosted.runs[1].state,'ghost');
             res2 = agent.handle_house_design(dict(action='edit', edit=command('update', run='run:0', at=[5, 4], rotation=0)), {'id': 'tester', 'role': 'parent'})
             self.assertEqual(res2['status'], 'ok', res2)
             self.assertTrue(any('Walkway' in msg for msg in res2['fit']), res2['fit'])
+            # Argyle forwards room rehosts, with or without a new plan position.
+            for room_ref, extra, expected_at in [('Dining', dict(at=[15, 8]), [15, 8]),
+                                                ('left', {}, [15, 8])]:
+                rehosted = agent.handle_house_design(dict(action='edit', edit=command('update', run='run:0', room=room_ref, **extra)), {'id': 'tester', 'role': 'parent'})
+                self.assertEqual(rehosted['status'], 'ok', rehosted)
+                moved = rehosted['model']['buildings'][0]['runs'][0]
+                self.assertEqual(moved['host'], dict(floor='right' if room_ref == 'Dining' else 'left'))
+                self.assertEqual(moved['at'], expected_at)
+                if not extra:
+                    self.assertTrue(any('outside the room' in msg for msg in rehosted['fit']), rehosted['fit'])
             # Add kitchen run + extension update via Argyle.
             res3 = agent.handle_house_design(dict(action='edit', edit=command('add', wall='south', at=5, elements=[dict(type='base', width_in=36)])), {'id': 'tester', 'role': 'parent'})
             self.assertEqual(res3['status'], 'ok', res3)
