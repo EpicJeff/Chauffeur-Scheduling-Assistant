@@ -148,6 +148,9 @@ if(!input.baseline){
  assert.ok(weatherMeshes[0].geometry.attributes.weatherOpen.array.every(x=>x===0),'sheltered copy remains dry');
  assert.ok(weatherMeshes[1].geometry.attributes.weatherOpen.array.every(x=>x===1),'outside copy remains exposed');
  assert.notEqual(weatherMeshes[0].geometry.attributes.weatherOpen,weatherMeshes[1].geometry.attributes.weatherOpen);
+ const openVersion=weatherMeshes[1].geometry.attributes.weatherOpen.version;
+ writeWeatherOpen(weatherRoot,createSkyCover({}));
+ assert.equal(weatherMeshes[1].geometry.attributes.weatherOpen.version,openVersion,'already-open geometry skips redundant needsUpdate');
  weatherMeshes[1].parent.position.x=0;writeWeatherOpen(weatherRoot,sheltered);
  assert.ok(weatherMeshes[1].geometry.attributes.weatherOpen.array.every(x=>x===0),'moving an exposed copy beneath cover resamples');
  disposeTestPlant(weatherRoot);source.dispose();
@@ -197,6 +200,37 @@ if(!input.baseline){
   const failing=await setup(async()=>{attempts++;throw Error('card failure');});failing.cell.userData.scheduleBedPlantCards();await slot();
   for(const delay of [1000,5000,30000]){const timer=timers.find(t=>!t.cancelled);assert.ok(timer);assert.equal(timer.ms,delay);timer.cancelled=true;timer.fn();await slot();}
   assert.equal(attempts,4);assert.equal(timers.filter(t=>!t.cancelled).length,0);failing.cleanup();
+  // Joining an in-flight failing idle bake counts one failure and preserves the 4-attempt budget.
+  idle.length=0;timers.length=0;let joinCalls=0,rejectInFlight=null;
+  const joining=await setup(()=>{
+   joinCalls++;
+   if(joinCalls===1)return new Promise((_,reject)=>{rejectInFlight=reject;});
+   return Promise.reject(Error('retry hand failure'));
+  });
+  joining.cell.userData.scheduleBedPlantCards();await slot();
+  assert.equal(joinCalls,1,'idle bake started');assert.equal(typeof rejectInFlight,'function');
+  const joined=joining.cell.userData.ensureBedPlantCards();
+  await flush();assert.equal(joinCalls,1,'ensure joined in-flight idle bake without starting a parallel bake');
+  rejectInFlight(Error('in-flight hand failure'));
+  await assert.rejects(joined,/in-flight hand failure/);
+  await flush();
+  assert.equal(timers.filter(t=>!t.cancelled).length,1,'single failure schedules one retry timer');
+  assert.equal(timers.find(t=>!t.cancelled).ms,1000,'first retry delay stays 1 s (full 4-attempt budget kept)');
+  for(const delay of [1000,5000,30000]){const timer=timers.find(t=>!t.cancelled);assert.ok(timer);assert.equal(timer.ms,delay);timer.cancelled=true;timer.fn();await slot();}
+  assert.equal(joinCalls,4,'all four attempts ran before exhaustion');
+  assert.equal(timers.filter(t=>!t.cancelled).length,0,'no fifth retry scheduled after exhaustion');
+  const farCam=new THREE.PerspectiveCamera();farCam.position.set(0,0,200);farCam.updateMatrixWorld();
+  joining.cell.update(farCam);await flush();assert.equal(joinCalls,4,'exhausted cell does not retry on update');
+  joining.cleanup();
+  // Low-tier card bake failure schedules zero retry timers.
+  idle.length=0;timers.length=0;
+  const lowGroup=new THREE.Group(),lowMat=new THREE.MeshStandardMaterial(),lowGeom=new THREE.BoxGeometry(),lowCarrier=new THREE.Object3D();
+  lowGroup.add(lowCarrier);
+  try{
+   await assert.rejects(()=>instanceHandPlants(lowGroup,[{p:{height:3},at:[0,0],id:'low0',index:0,look:{key:'low-look',seasonKind:'deciduous'},seed:1000,hue:.3,carrier:lowCarrier,position:new THREE.Vector3(),matrix:new THREE.Matrix4(),meshes:[{geometry:lowGeom,material:lowMat,matrix:new THREE.Matrix4()}]}],
+    {low:true,cardFor:async()=>{throw Error('low card failure');},mats:new Map(),cardsReady:()=>{},useVariant:()=>{}}),/low card failure/);
+   assert.equal(timers.length,0,'Low build card bake rejection schedules zero timers');
+  }finally{disposeTestPlant(lowGroup);lowGeom.dispose();lowMat.dispose();}
   idle.length=0;timers.length=0;let resolve,lateCalls=0;
   const late=await setup(()=>{lateCalls++;return new Promise(r=>resolve=r);});late.cell.userData.scheduleBedPlantCards();await slot();assert.equal(lateCalls,1);
   late.cleanup();resolve({aspect:1,material});await flush();

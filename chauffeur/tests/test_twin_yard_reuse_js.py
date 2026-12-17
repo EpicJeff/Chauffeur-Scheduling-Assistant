@@ -583,6 +583,25 @@ await test('built-in mower models render, pick and bound in yard and building',a
  // Preview disposal and building batching cannot retire the permanent source.
  assert.ok(builtInModel('mower').children[0].geometry.attributes.position.count>0);
 });
+await test('room_focus_pick_skips_instanced_hand_plants',async()=>{
+ const p=fixture(),b=p.buildings[0];
+ p.site={planting:[{id:'yard-tree',preset:'oak',at:[80,80],height:10,seed:1}]};
+ const v=await mount(p,false,'high');
+ try{
+  const instanced=[];yard(v).traverse(o=>{if(o.isInstancedMesh&&o.userData.plantInstances)instanced.push(o);});
+  assert.ok(instanced.length>0,'viewer builds instanced hand plants');
+  v.scene.updateMatrixWorld(true);
+  const target=new THREE.Box3().setFromObject(instanced[0]).getCenter(new THREE.Vector3());
+  v.setCameraState({position:[target.x,target.y,target.z+5],target:target.toArray()});
+  assert.equal(v.pick(720,450)?.pieceId,'yard-tree','instanced hand plant picks normally without room focus');
+  assert.ok(v.pickAll(720,450).some(h=>h.kind==='planting'&&h.pieceId==='yard-tree'));
+  v.setSelection({room:{building:b.id,level:b.levels[0].id,allowed:[b.rooms[0].id]}});
+  assert.equal(v.pick(720,450),null,'room-focused pick ignores instanced hand plant');
+  assert.ok(v.pickAll(720,450).every(h=>h.kind!=='planting'),'room-focused pickAll returns no plant');
+  v.setSelection({});
+  assert.equal(v.pick(720,450)?.pieceId,'yard-tree','clearing room focus restores instanced hand plant pick');
+ }finally{v.dispose();}
+});
 finish();
 """
 

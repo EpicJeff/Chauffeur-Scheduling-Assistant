@@ -131,7 +131,7 @@ export async function instanceHandPlants(group, entries, {low, cardFor, mats, ge
     const failed=()=>{
       if(cell.userData.disposed)return;
       failures++;
-      if(failures<4&&!timer)timer=setTimeout(()=>{timer=null;if(!cell.userData.disposed)schedule();},[1000,5000,30000][failures-1]);
+      if(!low&&failures<4&&!timer)timer=setTimeout(()=>{timer=null;if(!cell.userData.disposed)schedule();},[1000,5000,30000][failures-1]);
     };
     const ensure=()=>{
       stopIdle();
@@ -141,7 +141,7 @@ export async function instanceHandPlants(group, entries, {low, cardFor, mats, ge
       pending=(async()=>{
         if(inflight)await inflight;
         if(!cell.userData.disposed)await buildCards();
-      })().then(()=>{pending=null;},error=>{pending=null;failed();throw error;});
+      })().then(()=>{pending=null;},error=>{pending=null;if(!low)failed();throw error;});
       return pending;
     };
     const schedule=()=>{

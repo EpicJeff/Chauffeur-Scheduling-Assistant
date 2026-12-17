@@ -1600,11 +1600,12 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       const box=g.boundingBox.clone().applyMatrix4(effective);
       plantSlabBoxes ||= coverStates.get(cover).fixedParts.filter(([key])=>key.startsWith('outlineSlab')).map(([,box])=>box);
       fullyOpen=!intersects(box,plantSlabBoxes) && [...box.min.toArray(),...box.max.toArray()].every(Number.isFinite)
-        && (box.min.y>=cb.top-EPS || box.max.x<cb.x0-EDGE || box.min.x>cb.x1+EDGE
+        && (box.min.y>=cb.top || box.max.x<cb.x0-EDGE || box.min.x>cb.x1+EDGE
           || box.max.z<cb.z0-EDGE || box.min.z>cb.z1+EDGE);
     }
     if(fullyOpen){
-      base.fill(1);faces.fill(0);attribute.array.fill(1);updated=true;
+      base.fill(1);faces.fill(0);
+      for(let i=0;i<count;i++)if(attribute.array[i]!==1){attribute.array[i]=1;updated=true;}
     }else for(let i=0;i<count;i++) {
       // A merged grass/terrain batch can itself cost hundreds of milliseconds.
       // Retain the exact loop state and arithmetic, yielding between short

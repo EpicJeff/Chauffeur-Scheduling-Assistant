@@ -761,10 +761,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       return true;
     });
-    // Hand plants have no structural proxies. Each instance resolves to its
-    // carrier's normal piece identity for picks, skips and selection focus.
-    if (!selectionStyle?.room) yardGroup?.traverse(o => { if (o.isInstancedMesh && o.userData.plantInstances && visible(o) && !viewing?.faded(o)) candidates.push(o); });
-    const hits = raycaster.intersectObjects(candidates, false).map(handPlantHit).filter(hit => {
+    // Hand plants have no structural proxies and live on layer 0 rather than
+    // PICK_LAYER. Each instance resolves to its carrier's normal piece identity
+    // for picks, skips and selection focus.
+    const rawHits = raycaster.intersectObjects(candidates, false);
+    if (!selectionStyle?.room) {
+      const before = rawHits.length;
+      yardGroup?.traverse(o => { if (o.isInstancedMesh && o.userData.plantInstances && visible(o) && !viewing?.faded(o)) o.raycast(raycaster, rawHits); });
+      if (rawHits.length > before) rawHits.sort((a, b) => a.distance - b.distance);
+    }
+    const hits = rawHits.map(handPlantHit).filter(hit => {
       const { kind, buildingId, pieceId } = hit.object.userData;
       if (skipIds.includes(pieceId) || skipIds.includes(`${buildingId}:${pieceId}`) || skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(kind) && skip.includes('room')) return false;
       if (viewing && hit.point.y > viewing.cutAt(hit.object) + .02) return false;

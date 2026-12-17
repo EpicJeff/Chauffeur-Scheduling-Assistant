@@ -41,11 +41,12 @@ function carrier(group, plan, bed, plant, data, size, bounds = null) {
   group.add(o);
 }
 
-function scheduleIdle(fn) {
+function scheduleIdle(fn, canPrebake) {
   if (typeof globalThis.requestIdleCallback === 'function') {
     const id = globalThis.requestIdleCallback(fn);
     return () => globalThis.cancelIdleCallback?.(id);
   }
+  if (!canPrebake()) return null;
   const id = setTimeout(fn, 50);
   return () => clearTimeout(id);
 }
@@ -235,18 +236,21 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
         } else {
           ensureCards().catch(() => {});
         }
-      });
+      }, canPrebake);
     };
     Object.defineProperty(group.userData, 'scheduleBedPlantCards', {value: scheduleNextIdle});
     if (!deferPrebake && cardFor) scheduleNextIdle();
     const update = group.update;
     group.update = function(camera) {
+      if (group.userData.disposed) return;
       update.call(this, camera);
       if (cards.visible && !ready) {
         high.visible = true; cards.visible = false;
         if (!failed && !busy && !retryTimer && !group.userData.disposed) {
           ensureCards().catch(() => {});
         }
+      } else {
+        scheduleNextIdle();
       }
     };
   }
