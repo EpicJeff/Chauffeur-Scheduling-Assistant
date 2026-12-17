@@ -8,7 +8,7 @@ DRIVER = r"""
 const {performance}=await import('node:perf_hooks');
 const {mergeGeometries}=await import('three/addons/utils/BufferGeometryUtils.js');
 const {wallFaceLine}=await import(file('static/twin/wall_face.js'));
-const {normalizeRuns,runFit,runCorners}=await import(file('static/twin/kitchen_runs.js'));
+const {normalizeRuns,runFit,runCorners,runOverlapNeighbours}=await import(file('static/twin/kitchen_runs.js'));
 const {buildKitchenRuns}=await import(file('static/twin/kitchen_run_geometry.js'));
 const b={id:'synthetic',levels:[{id:'L',elevation:0,ceiling:9}],joints:[],walls:[],runs:[],openings:[],fireplaces:[],
  rooms:[{id:'room',level:'L',polygon:[[-1,0],[400,0],[400,20],[-1,20]]}]};
@@ -100,6 +100,7 @@ overlapIsland.at=[7,2.4];overlapIsland.rotation=0;
 assert.ok(runFit(overlapBuilding,overlapIsland).some(i=>i.kind==='overlap'),'benchmark island overlaps the dragged wall run');
 buildKitchenRuns(syntheticCtx,{building:overlapBuilding,runs:overlapBuilding.runs,level:overlapBuilding.levels[0],group:syntheticParent,tier:'high'});
 const overlapRun=overlapBuilding.runs[0],overlapDrag=createRunDrag({building:overlapBuilding,run:overlapRun,parent:syntheticParent,parts:syntheticParts.get(overlapRun.id),partsFor:id=>syntheticParts.get(id)||[],boxGeometry,tier:'high'});
+assert.ok(runOverlapNeighbours(overlapBuilding,overlapRun).includes(overlapIsland.id));
 try{
  const preview=structuredClone(overlapBuilding),moved=preview.runs[0];let step=0;
  const frame=()=>{moved.at=overlapRun.at+(step++%20)/1200;assert.equal(overlapDrag.update(preview,moved),true,'overlapping island follows transform path');overlapDrag.fit(preview,moved);};

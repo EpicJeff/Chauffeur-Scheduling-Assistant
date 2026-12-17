@@ -29,6 +29,15 @@ SIZES = dict(counter_top_in=36, counter_thickness_in=1.5, base_depth_in=24,
              toe_kick_height_in=4, toe_kick_depth_in=3, crown_in=3,
              fridge_height_in=70, fridge_depth_in=30, minimum_upper_width_in=9)
 HOOK_RAIL_BAND_IN = (61.5, 66.5)
+MICROWAVE_MESSAGES = (
+    'An over-the-range microwave needs its top 66 in or more above the floor.',
+    'The cabinet over the microwave is under 10 in. Raise the uppers or shorten the microwave.',
+    'Over-the-range microwaves are 30 in wide.')
+
+def _sink_issues(parsed):
+    return [dict(kind='sink',element=i,message='An apron sink needs a sink base 30 in wide or more.')
+            for i,e in enumerate(parsed['elements']) if e['type']=='sink' and e.get('style')=='apron' and e['width_in']<30]
+
 SLOTS = ('box','doors','counter','backsplash','hardware','appliance','hood')
 ELEMENT_TYPES = {}
 for _type, _name, _width, _variants in [
@@ -39,8 +48,8 @@ for _type, _name, _width, _variants in [
     ('filler','Filler',(1,6,3),())]:
     _upper = 'hood' if _type in ('range','cooktop') else 'none' if _type in ('oven_tower','pantry') else 'cabinet'
     ELEMENT_TYPES[_type] = dict(name=_name, width_in=_width, variants=_variants, upper=_upper,
-        uppers=('none',) if _type in ('oven_tower','pantry') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hutch',) if _type=='base' else ()) + (('hood','chimney_hood') if _type in ('range','cooktop') else ()),
-        model=_type in ('dishwasher','range','oven_tower','fridge'))
+        uppers=('none',) if _type in ('oven_tower','pantry') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hutch',) if _type=='base' else ()) + (('hood','chimney_hood','microwave') if _type in ('range','cooktop') else ()),
+        model=_type in ('dishwasher','range','oven_tower','fridge','cooktop','sink'))
 EPS = 1e-6
 BUILT_IN_SLOTS = ('box','doors','top','back','seat','hardware','appliance')
 BUILT_IN_PRESETS = ('bookcase_wall','fireplace_alcoves','mudroom_bench','laundry_wall','nook_bench','window_seat','desk','hook_rail')
@@ -198,7 +207,7 @@ def record_error(value):
                         return f'Choose extension end start or end and a length from {lo} to {hi} in.'
                     if ext.get('length_in') == default: del ext['length_in']
     for e in r['elements']:
-        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model'} or not isinstance(e.get('type'), str):
+        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model'} or not isinstance(e.get('type'), str):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid island element.' if island else 'Choose a valid kitchen run element.'
         if island:
             if e['type'] in _TALL_KITCHEN_TYPES:
@@ -208,6 +217,22 @@ def record_error(value):
         elif e['type'] not in _types(r):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid kitchen run element.'
         spec = element_spec(r,e); name = spec['name']
+        if isinstance(e.get('upper'),dict) and e['upper'].get('type')=='microwave':
+            if built or island: return 'An over-the-range microwave goes over a range or cooktop on a wall run.'
+            if e['type'] not in ('range','cooktop'): return 'An over-the-range microwave goes over a range or cooktop.'
+            if 'depth_in' in e['upper']: return 'An over-the-range microwave is 15.5 in deep.'
+        if 'style' in e:
+            if e['type']!='sink': return 'Only a sink takes a sink style.'
+            if e['style'] not in ('undermount','apron','drop_in'): return 'Choose undermount, apron or drop_in for the sink style.'
+            if e['style']=='undermount': del e['style']
+        if 'backsplash' in e:
+            if kind!='kitchen': return 'Backsplash height is for wall kitchens.'
+            if e['backsplash'] not in ('uppers','full'): return 'Choose uppers or full for backsplash height.'
+            if e['backsplash']=='uppers': del e['backsplash']
+        if 'faucet_model' in e:
+            if e['type']!='sink': return 'Only a sink takes a faucet model.'
+            if e['faucet_model'] is None: del e['faucet_model']
+            elif not isinstance(e['faucet_model'],str) or not e['faucet_model'] or len(e['faucet_model'])>200: return 'Choose a Library model for the appliance.'
         if not built and ('depth_in' in e or isinstance(e.get('upper'),dict) and 'depth_in' in e['upper']):
             return 'Element and upper depth are for built-ins only.'
         if 'depth_in' in e:
@@ -231,13 +256,20 @@ def record_error(value):
             if e['upper'].get('type')=='niche' and e.get('width_in',spec['width_in'][2])<24: return 'A niche needs an upper at least 24 in wide.'
         if 'upper' in e:
             u = e['upper']
-            if not isinstance(u, dict) or set(u) - {'type','depth_in'} or u.get('type') not in spec['uppers']:
+            if not isinstance(u, dict) or set(u) - {'type','depth_in','height_in','model'} or u.get('type') not in spec['uppers']:
                 return "Islands can't have uppers." if island else f'Choose a valid upper for {name}.'
+            if 'height_in' in u:
+                if u['type']!='microwave' or not porch._number(u['height_in']) or not 14<=u['height_in']<=20: return 'Choose a microwave height from 14 to 20 in.'
+                if u['height_in']==17: del u['height_in']
+            if 'model' in u:
+                if u['type'] not in ('hood','chimney_hood','microwave'): return 'Choose a Library model only for an appliance.'
+                if u['model'] is None: del u['model']
+                elif not isinstance(u['model'],str) or not u['model'] or len(u['model'])>200: return 'Choose a Library model for the appliance.'
             if 'depth_in' in u:
                 if u['type']=='hooks': return 'Hook rails have no depth setting.'
                 if not porch._number(u['depth_in']) or not 6 <= u['depth_in'] <= 24: return 'Choose a built-in upper depth from 6 to 24 in.'
                 if u['depth_in'] == (15 if u['type']=='lockers' else 12): del u['depth_in']
-            if u['type'] == spec['upper'] and 'depth_in' not in u: del e['upper']
+            if u['type'] == spec['upper'] and len(u)==1: del e['upper']
         if 'model' in e:
             if not spec['model']: return 'Choose a Library model only for an appliance.'
             if e['model'] is None: del e['model']
@@ -593,7 +625,7 @@ def _island_fit(building, run):
     f = island_frame(building, run)
     if f is None:
         return []
-    issues = []
+    issues = _sink_issues(kitchen_run(run))
     poly = f['room'].get('polygon') or []
     fp = f['footprint']
     level_id = f['room'].get('level')
@@ -744,7 +776,7 @@ def run_fit(building,run,corners=None):
     if run.get('kind')=='island': return _island_fit(building,run)
     f=run_frame(building,run)
     if f is None or f['room'] is None: return []
-    parsed=kitchen_run(run); issues=[]; corner_spans=[]
+    parsed=kitchen_run(run); issues=_sink_issues(parsed); corner_spans=[]
     if corners is None:
         corners = run_corners(building, butts=True)
     elif any(r.get('kind')=='built_in' and not _lost(r) for r in building.get('runs',[])) and not any(p.get('butt') for p in corners):
@@ -815,6 +847,11 @@ def run_fit(building,run,corners=None):
                 add(s['index'],'fill',minimum-(s['hi_ft']-s['lo_ft'])*12,'needs {inches} in more width to reach its minimum.')
     for e,s in zip(parsed['elements'],f['elements']):
         i=s['index']; lo=s['lo_ft']; hi=s['hi_ft']
+        if e['upper']['type']=='microwave':
+            height=e['upper'].get('height_in',17)
+            for bad,message in zip((parsed['uppers']['bottom_in']+height<66,
+                                    parsed['uppers']['height_in']-height<10,abs(e['width_in']-30)>EPS),MICROWAVE_MESSAGES):
+                if bad: issues.append(dict(kind='microwave',element=i,message=message))
         add(i,'wall_end',max(f['line']['start']-lo,hi-f['line']['end'],0)*12,'runs {inches} in past the wall end.')
         tall=e['type'] in ('oven_tower','pantry') or e['type']=='fridge' and e['variant']=='panel'
         base=e['type'] not in ('oven_tower','pantry','fridge')

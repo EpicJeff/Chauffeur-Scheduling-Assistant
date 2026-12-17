@@ -14,6 +14,23 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('Task 27 row controls save sink style backsplash and microwave height',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const type of ['sink','cooktop','range']){
+  const p=withRun([{type}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),owned=[],ops=[];document.body.append(host);
+  if(type==='range')r.elements[0].upper={type:'microwave'};
+  try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>{ops.push(op);Object.assign(r,op);},report:e=>{throw e;},ownSlot:s=>owned.push(s),library:{selected:()=>({id:'import',kind:'furniture',name:'Fixture'}),onSelect:()=>()=>{},reveal:async()=>{}}});
+   const save=async(label,value)=>{const el=host.querySelector(`[aria-label="Element 1 ${label}"]`);assert.ok(el,label);el.value=value;fire(el,'change');await flush();};
+   await save('Backsplash','full');assert.equal(ops.at(-1).elements[0].backsplash,'full');
+   if(type==='sink'){await save('Sink style','apron');assert.equal(ops.at(-1).elements[0].style,'apron');}
+   else if(type==='cooktop'){await save('upper','microwave');assert.equal(ops.at(-1).elements[0].upper.type,'microwave');}
+   else{await save('Microwave height (in)','18');assert.equal(ops.at(-1).elements[0].upper.height_in,18);}
+   const slots=host.querySelector('[data-run-element]').querySelectorAll('[data-slot-use]');assert.equal(slots.length,2);
+   fire(slots[1],'click');await flush();assert.equal(type==='sink'?ops.at(-1).elements[0].faucet_model:ops.at(-1).elements[0].upper.model,'import');
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
 await test('appliance and laundry model slots accept furniture imports and explain refused selections',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const type of ['fridge','laundry']){

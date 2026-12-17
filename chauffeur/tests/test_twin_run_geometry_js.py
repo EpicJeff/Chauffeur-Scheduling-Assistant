@@ -47,6 +47,62 @@ function localTriangles(o,p,s,id='run:0'){
 }
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('  ok '+name);}catch(e){regressions.push(name+': '+e.message);console.log('  FAIL '+name+': '+e.message);}}
+await regression('Task 27 sink styles and faucets at both tiers',async()=>{
+ for(const tier of ['high','low'])for(const style of ['undermount','apron','drop_in']){
+  const p=plan([{type:'sink',width_in:36,style,upper:{type:'none'}}]),o=await build(p,tier);
+  const sink=localTriangles(o,p,'appliance'),counter=localTriangles(o,p,'counter'),doors=localTriangles(o,p,'doors');
+  assert.ok(sink.some(t=>t.c[1]>3.5),'faucet exists at '+tier);
+  if(style==='apron'){
+   assert.ok(!counter.some(t=>t.c[0]>17.125&&t.c[0]<19.875&&t.c[2]>3/12),'no counter strip in front of apron');
+   assert.ok(sink.some(t=>t.v.every(v=>Math.abs(v[2]-25.5/12)<1e-4)&&t.c[1]<3),'apron face flush with counter');
+   assert.ok(doors.every(t=>t.v.every(v=>v[1]<=(36-10)/12+.0001)),'doors stop below apron');
+  }else if(style==='drop_in')assert.ok(sink.some(t=>Math.abs(t.c[1]-36.25/12)<1e-4),'drop-in rim');
+  const baseline=await build(plan([{type:'sink',width_in:36,upper:{type:'none'}}]),tier);
+  assert.equal(meshes(o).length,meshes(baseline).length,'sink style adds no draws');
+  if(style==='undermount')for(const slotName of ['box','doors','counter','appliance'])assert.deepEqual(verts(slot(o,slotName)),verts(slot(baseline,slotName)),'default undermount fingerprint unchanged');
+ }
+});
+await regression('Task 27 full backsplash per column and canopy floats in front',async()=>{
+ for(const type of ['none','shelf','floating_shelf','hood','chimney_hood','microwave']){
+  const p=plan([{type:['hood','chimney_hood','microwave'].includes(type)?'range':'base',width_in:30,backsplash:'full',upper:{type}}]),o=await build(p);
+  near(Math.max(...localTriangles(o,p,'backsplash').flatMap(t=>t.v.map(v=>v[1]))),9);
+  if(type==='hood')assert.ok(localTriangles(o,p,'appliance').filter(t=>t.c[1]>5).every(t=>t.v.every(v=>v[2]>=.375/12-.0001)),'hood is in front of backsplash');
+ }
+});
+await regression('Task 27 microwave bottom cabinet and fit red',async()=>{
+ for(const tier of ['high','low']){
+  const p=plan([{type:'range',width_in:30,upper:{type:'microwave'}}]),o=await build(p,tier);
+  const appliance=localTriangles(o,p,'appliance').filter(t=>t.c[1]>4);
+  near(Math.min(...appliance.flatMap(t=>t.v.map(v=>v[1]))),54/12);
+  near(Math.max(...appliance.flatMap(t=>t.v.map(v=>v[1]))),71/12);
+  assert.ok(localTriangles(o,p,'doors').some(t=>t.c[1]>71/12),'cabinet above');
+  for(const [extra,width,y] of [[{bottom_in:48},30,5],[{},36,5],[{height_in:24},30,6.1]]){
+   const bad=plan([{type:'range',width_in:width,upper:{type:'microwave'}}],{uppers:extra}),red=await build(bad,tier);
+   assert.ok(localTriangles(red,bad,'red').some(t=>t.c[1]>y),'microwave issue is red');
+  }
+ }
+});
+await regression('Task 27 cooktop-only microwave adds one appliance draw and no shader or texture',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ for(const tier of ['high','low']){
+  const base=plan([{type:'cooktop',width_in:30,upper:{type:'cabinet'}}],{style:{hardware:'none'}}),p=plan([{type:'cooktop',width_in:30,upper:{type:'microwave'}}],{style:{hardware:'none'}});
+  const old=await build(base,tier),o=await build(p,tier),before=kitchenStats(old.root,{tier}),after=kitchenStats(o.root,{tier});
+  assert.deepEqual(after,{draws:5,triangles:tier==='high'?432:192,tier});
+  assert.equal(after.draws,before.draws+1,'cooktop microwave adds appliance draw');
+  const mats=meshes(o).map(m=>m.material);assert.ok(mats.every(m=>m.isMeshStandardMaterial));assert.equal(mats.flatMap(m=>Object.values(m).filter(v=>v?.isTexture)).length,0);
+  console.log('COOKTOP_MICROWAVE_COST '+JSON.stringify({tier,...after,deltaDraws:after.draws-before.draws,newShaderPrograms:0,newTextureUnits:0}));
+ }
+});
+await regression('Task 27 separate demo apron and microwave is valid and cost pinned',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ assert.ok(config.fixtureDemo.buildings[0].runs.some(r=>r.elements.some(e=>e.type==='sink'&&e.style==='apron')));
+ assert.ok(config.fixtureDemo.buildings[0].runs.some(r=>r.elements.some(e=>e.upper?.type==='microwave')));
+ for(const tier of ['high','low']){
+  const o=await build(config.fixtureDemo,tier),stats=kitchenStats(o.root,{tier});
+  assert.deepEqual(stats,{triangles:tier==='high'?3730:1738,draws:6,tier});
+  console.log('FIXTURE_DEMO_COST '+JSON.stringify(stats));
+ }
+});
 await regression('drag group starts in the settled building frame and restores source buffers',async()=>{
  const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
  const p=plan(),b=p.buildings[0];b.position=[13,7];b.rotation=37;b.base=2;
@@ -87,6 +143,17 @@ await regression('moved south, west and rotated island match cold geometry in a 
   if(kind==='island'){nr.at=[14,13];nr.rotation=40;}else nr.at+=kind==='south'?1.75:-2.5;
   const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
   try{assert.equal(drag.update(next.buildings[0],nr),true,kind+' transform');compareDrag(drag,cold);}finally{drag.dispose();}
+ }
+});
+await regression('Task 27 apron drop-in and microwave drag fallback match cold geometry',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const tier of ['high','low'])for(const kind of ['apron','drop_in','microwave','island']){
+  const p=plan([{type:'sink',width_in:36,style:kind==='island'?'apron':kind==='microwave'?'undermount':kind,upper:{type:'none'}}]),b=p.buildings[0],r=b.runs[0];
+  if(kind==='microwave')r.elements=[{type:'range',width_in:30,upper:{type:'microwave'}}];
+  if(kind==='island'){r.kind='island';r.host={floor:'room'};r.at=[12,12];r.rotation=37;}
+  const o=await build(p,tier),next=structuredClone(p),nr=next.buildings[0].runs[0];nr.elements[0].width_in+=6;
+  const cold=await build(next,tier),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier});
+  try{assert.equal(drag.update(next.buildings[0],nr),false);drag.preview(next.buildings[0]);compareDrag(drag,cold);}finally{drag.dispose();}
  }
 });
 await regression('window cuts fall back for one frame and return to the cloned transform',async()=>{
@@ -459,7 +526,8 @@ await regression('wall-run slot position fingerprints stay identical across kitc
  };
  // Pinned before Task 20 geometry edits.
  const expected={
-  kitchen_high:{appliance:'b901f97572d2b701',backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'1e0528caa467df93',hardware:'2897a3e6615c5e70'},
+  // Faucet triangles move from hardware to appliance; all other defaults stay pinned.
+  kitchen_high:{appliance:'b9d929e2065f2ee4',backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'1e0528caa467df93',hardware:'0495d403711f5fe2'},
   kitchen_low_non_fridge:{backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'44a7c1f612df0e53'},
   lazy_susan_high:{backsplash:'af840e672bfa209f',box:'6e8df07a50b4283d',counter:'de91faeed2899317',doors:'67e783049e1acfd0',hardware:'c1fe689434257ee8'},
   built_in_high:{appliance:'3a8284ad373b6af8',back:'5c130574354d0803',box:'12dfcc996c469571',dark:'ae6331e6fbd25e9f',doors:'7b149ac5b4dd0729',hardware:'38a6fb2656fd2910',seat:'1176d5943ced577a',top:'d8de82215606b5bb'},
@@ -469,7 +537,7 @@ await regression('wall-run slot position fingerprints stay identical across kitc
  };
  assert.deepEqual(await slotHashes(kitchen(),'high'),expected.kitchen_high,'kitchen_high');
   // Separate pin captured from the task-20 head after the intended bare-fridge split fix.
-  const kitchenLowAppliance='b901f97572d2b701';
+ const kitchenLowAppliance='b9d929e2065f2ee4';
   const kLow=await slotHashes(kitchen(),'low');assert.equal(kLow.appliance,kitchenLowAppliance,'Low kitchen appliances');delete kLow.appliance;
  assert.deepEqual(kLow,expected.kitchen_low_non_fridge,'kitchen_low non-appliance');
  assert.deepEqual(await slotHashes(cornerPlan('lazy_susan'),'high'),expected.lazy_susan_high,'lazy_susan_high');
@@ -490,7 +558,7 @@ await regression('kitchen details demo-style cost and materials at High and Low'
   const p=demo(),o=await build(p,tier),rows=meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
   const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
   const stats=kitchenStats(o.root,{tier});
-  assert.deepEqual(stats,{triangles:tier==='high'?3290:1406,draws:6,tier},'kitchen details cost pin');
+  assert.deepEqual(stats,{triangles:tier==='high'?3290:1430,draws:6,tier},'kitchen details cost pin (Low faucet +24)');
   const old=structuredClone(p);for(const r of old.buildings[0].runs){delete r.backsplash;for(const e of r.elements)delete e.upper;}
   const base=await build(old,tier),baseRows=meshes(base).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
   assert.equal(stats.draws,baseRows.length+1,'hood slot adds exactly one level draw');
@@ -811,7 +879,7 @@ for(const tier of ['high','low']){
  const doorCount=['run:0','run:1'].reduce((n,id)=>n+source(o,id).reduce((s,x)=>s+(x.geometry.userData.kitchenDoors||0),0),0);
  assert.equal(doorCount,20,'invented cost fixture has exactly 20 doors');
  const added=tris(meshes(o))-tris(meshes(base));assert.ok(added<4000,'kitchen triangle budget');
- assert.equal(added,tier==='high'?2940:1212,'kitchen triangle pin unchanged');
+ assert.equal(added,tier==='high'?2940:1236,'kitchen triangle pin (Low faucet +24)');
  // Run materials reuse scene Standard materials; no maps, defines or shader hooks are introduced by this builder.
  const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
  assert.equal(textures.size,0);assert.ok(rows.every(x=>x.material.isMeshStandardMaterial));
@@ -867,6 +935,20 @@ for(const tier of ['high','low']){
   const {rememberImport}=await import(file('static/twin/twin_library.js'));
   config.kit.manifest['kitchen-fridge']={kind:'model',files:{'kitchen-fridge.gltf':{}},size:[1,2,.5]};
   rememberImport({id:'kitchen-fridge',...config.kit.manifest['kitchen-fridge']});
+  for(const tier of ['high','low'])for(const type of ['fridge','dishwasher','range','oven_tower','cooktop','sink','apron','drop_in','hood','chimney_hood','microwave']){
+   const upper=['hood','chimney_hood','microwave'].includes(type),sink=['sink','apron','drop_in'].includes(type);
+   const e={type:upper?'range':sink?'sink':type,width_in:type==='dishwasher'?24:30,upper:{type:upper?type:'none'}};
+   if(sink)e.style=type==='sink'?'undermount':type;
+   if(upper)e.upper.model='kitchen-fridge';else e.model='kitchen-fridge';
+   const p=plan([e]),o=await build(p,tier),v=localTriangles(o,p,'model').flatMap(t=>t.v);assert.ok(v.length,type+' '+tier);
+   const front=type==='fridge'?30:type==='cooktop'?22:sink?type==='apron'?25.5:type==='drop_in'?22:21:type==='hood'?12:type==='chimney_hood'?21:type==='microwave'?15.5:24;
+   near(Math.max(...v.map(v=>v[2])),front/12);
+   if(sink){assert.ok(!localTriangles(o,p,'appliance').some(t=>t.c[1]<3),'model replaces entire basin/rim/apron');assert.ok(localTriangles(o,p,'appliance').some(t=>t.c[1]>3),'faucet retained');}
+   if(upper)assert.ok(localTriangles(o,p,'dark').every(t=>t.c[1]<4),'upper model replaces microwave door too');
+  }
+  const faucetPlan=plan([{type:'sink',model:'kitchen-fridge',faucet_model:'kitchen-fridge',upper:{type:'none'}}]),faucet=await build(faucetPlan);
+  assert.equal(tris(slot(faucet,'model')),24,'basin and faucet models have distinct lifecycle ids');
+  assert.equal(slot(faucet,'appliance').length,0,'faucet model replaces procedural tap');
   const p=plan([{type:'fridge',model:'kitchen-fridge',upper:{type:'none'}}]),o=await build(p);
   assert.equal(slot(o,'appliance').length,0,'Library replaces stainless body');
   assert.equal(slot(o,'hardware').length,0,'Library replaces procedural handles');
@@ -874,7 +956,7 @@ for(const tier of ['high','low']){
   const v=verts(slot(o,'model')),bounds=[0,1,2].map(k=>[Math.min(...v.map(p=>p[k])),Math.max(...v.map(p=>p[k]))]);
   near(bounds[1][0],0);near(bounds[0][1]-bounds[0][0],(bounds[1][1]-bounds[1][0])/2);
   near(bounds[2][1]-bounds[2][0],(bounds[1][1]-bounds[1][0])/4);
-  near((bounds[0][0]+bounds[0][1])/2,18.5);near((bounds[2][0]+bounds[2][1])/2,.25+15/12);
+  near((bounds[0][0]+bounds[0][1])/2,18.5);near(bounds[2][1],.25+30/12);
   assert.ok(bounds[1][1]<=70/12+1e-4);assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
   const importedId='import-kitchen-fridge';
   rememberImport({id:importedId,kind:'furniture',model:'kitchen-fridge.gltf',files:{'kitchen-fridge.gltf':{}},size:[1,2,.5]});
@@ -1812,7 +1894,7 @@ await regression('4b follow-up: flat-ceiling built-in stops at eave bevel and Lo
   const sBase=kitchenStats(oBase.root,{tier}),sIsl=kitchenStats(oIsl.root,{tier}),sExt=kitchenStats(oExt.root,{tier});
   assert.equal(sIsl.draws,sBase.draws,tier+' island adds 0 draws when kitchen exists');
   assert.equal(sExt.draws,sBase.draws,tier+' island + extension adds 0 draws when kitchen exists');
-  assert.equal(sIsl.triangles-sBase.triangles,tier==='high'?732:336,tier+' island triangle delta');
+  assert.equal(sIsl.triangles-sBase.triangles,tier==='high'?732:360,tier+' island triangle delta (Low faucet +24)');
   assert.equal(sExt.triangles-sIsl.triangles,58,tier+' extension triangle delta');
   const rowsExt=meshes(oExt).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
    // Material UUIDs differ between builds; compare the complete stable material definitions.
@@ -1897,6 +1979,9 @@ console.log('PASS kitchen and built-in elements, styles, tiers, windows, corners
 """
 
 if __name__ == '__main__':
+    sys.path.insert(0,str(ROOT))
+    from tools.demo_seed import kitchen_fixtures_demo_model
+    from services.twin_model_bridge import flatten
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
-    sys.exit(run(DRIVER, {'kit': kit}))
+    sys.exit(run(DRIVER, {'kit': kit,'fixtureDemo':flatten(kitchen_fixtures_demo_model())}))

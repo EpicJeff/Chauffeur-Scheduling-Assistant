@@ -488,6 +488,27 @@ def seed_kitchen():
     twin_store.update_model(lambda _: kitchen_demo_model(), 'edit', note='demo L kitchen')
 
 
+def kitchen_fixtures_demo_model():
+    """Separate invented apron/OTR look; preserve the chimney and cost fixtures."""
+    from copy import deepcopy
+    from services import twin_model_ops
+    model = kitchen_demo_model()
+    for run in list(model['buildings'][0]['runs']):
+        if run.get('kind')=='island': continue
+        elements=deepcopy(run['elements'])
+        for element in elements:
+            if element['type']=='sink': element['style']='apron'
+            if element['type']=='range': element['upper']=dict(type='microwave')
+        model=twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run=run['id'],elements=elements))[0]
+    return model
+
+
+def seed_kitchen_fixtures():
+    _require_demo_storage('demo kitchen fixtures seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_fixtures_demo_model(), 'edit', note='demo apron sink and OTR microwave')
+
+
 def built_ins_demo_model():
     """Invented living-room fireplace wall with alcove built-ins and a mudroom bench."""
     from services.twin_model_bridge import assemble

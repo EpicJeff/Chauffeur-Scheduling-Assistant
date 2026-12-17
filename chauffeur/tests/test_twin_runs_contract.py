@@ -60,6 +60,63 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_fixture_fields_and_microwave_mirrors(self):
+        cases=[]
+        def check(e, expected=None, kind='kitchen', **fields):
+            source=dict(record(),kind=kind,elements=[e],**fields)
+            if kind=='island': source.update(host=dict(floor='room'),at=[5,5])
+            value=copy.deepcopy(source);error=runs.record_error(value)
+            self.assertEqual(error,expected,source)
+            cases.append(dict(source=source,value=value,error=error))
+            return value['elements'][0]
+        for style in ['undermount','apron','drop_in']:
+            e=check(dict(type='sink',style=style,model='basin',faucet_model='tap',backsplash='full'))
+            self.assertEqual(e.get('style'),None if style=='undermount' else style)
+        self.assertNotIn('faucet_model',check(dict(type='sink',faucet_model=None)))
+        for typ in ['sink','cooktop']:
+            self.assertNotIn('model',check(dict(type=typ,model=None)))
+        self.assertNotIn('upper',check(dict(type='range',upper=dict(type='hood',model=None))))
+        self.assertEqual(check(dict(type='range',upper=dict(type='microwave',height_in=17,model=None)))['upper'],dict(type='microwave'))
+        self.assertNotIn('backsplash',check(dict(type='base',backsplash='uppers')))
+        check(dict(type='base',style='apron'),'Only a sink takes a sink style.')
+        check(dict(type='sink',style='bad'),'Choose undermount, apron or drop_in for the sink style.')
+        check(dict(type='sink',style='apron'),kind='island',faces='both',seating=dict(side='none'))
+        check(dict(type='base',faucet_model='tap'),'Only a sink takes a faucet model.')
+        check(dict(type='sink',faucet_model=''),'Choose a Library model for the appliance.')
+        for field in ['model','faucet_model']:
+            for value in [42,'x'*201]:check(dict(type='sink',**{field:value}),'Choose a Library model for the appliance.')
+        check(dict(type='base',backsplash='bad'),'Choose uppers or full for backsplash height.')
+        check(dict(type='sink',backsplash='full'),kind='island',expected='Backsplash height is for wall kitchens.')
+        for typ in ['range','cooktop']:
+            for upper in ['hood','chimney_hood','microwave']:
+                check(dict(type=typ,model='fixture',upper=dict(type=upper,model='upper')))
+            for height in [14,17,20]:
+                e=check(dict(type=typ,upper=dict(type='microwave',height_in=height)))
+                self.assertEqual(e['upper'].get('height_in'),None if height==17 else height)
+        for height in [13,21,None]:
+            check(dict(type='range',upper=dict(type='microwave',height_in=height)),'Choose a microwave height from 14 to 20 in.')
+        check(dict(type='range',upper=dict(type='microwave',depth_in=12)),'An over-the-range microwave is 15.5 in deep.')
+        check(dict(type='sink',upper=dict(type='microwave')),'An over-the-range microwave goes over a range or cooktop.')
+        for kind,typ in [('island','range'),('built_in','cabinet')]:
+            check(dict(type=typ,upper=dict(type='microwave')),kind=kind,expected='An over-the-range microwave goes over a range or cooktop on a wall run.')
+        check(dict(type='base',upper=dict(type='cabinet',model='x')),'Choose a Library model only for an appliance.')
+        for value in ['',42,'x'*201]:check(dict(type='range',upper=dict(type='microwave',model=value)),'Choose a Library model for the appliance.')
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.recordError(v),c.error);assert.deepEqual(v,c.value);}
+""",dict(cases=cases)),0)
+        mirror=[]
+        messages=['An over-the-range microwave needs its top 66 in or more above the floor.',
+                  'The cabinet over the microwave is under 10 in. Raise the uppers or shorten the microwave.',
+                  'Over-the-range microwaves are 30 in wide.']
+        for bottom,height,width,expected in [(48,17,30,[messages[0]]),(54,17,30,[]),(54,20,36,[messages[2]]),(54,17,30,[messages[1]])]:
+            b=building();r=dict(record(at=8),elements=[dict(type='range',width_in=width,upper=dict(type='microwave',height_in=height))],uppers=dict(bottom_in=bottom,height_in=24 if expected==[messages[1]] else 36))
+            self.assertEqual([i['message'] for i in runs.run_fit(b,r) if i['kind']=='microwave'],expected)
+            mirror.append(shared_case(b,r))
+        b=building();r=dict(record(at=8),elements=[dict(type='sink',style='apron',width_in=24)])
+        self.assertIn(dict(kind='sink',element=0,message='An apron sink needs a sink base 30 in wide or more.'),runs.run_fit(b,r))
+        mirror.append(shared_case(b,r));self.assertEqual(compare_node(mirror),0)
+
     def test_appliance_import_model_ids_match_client(self):
         cases=[]
         for kind,element in [('kitchen','fridge'),('built_in','laundry')]:

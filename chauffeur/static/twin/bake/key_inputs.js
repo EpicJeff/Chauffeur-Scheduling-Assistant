@@ -58,6 +58,7 @@ const generatorStamp = plan => {
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='built_in'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+built-ins-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&(r.kind==='island'||!!r.extension)&&runError(b,r)===null)) ? '+islands-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>(r.kind??'kitchen')==='kitchen'&&!['ghost','proposal'].includes(r.state)&&(r.backsplash==='full'||r.elements?.some(e=>KITCHEN_DETAIL_UPPERS.includes(e.upper?.type)))&&runError(b,r)===null)) ? '+kitchen-details-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='sink'||e.model||e.faucet_model||e.upper?.model||e.upper?.type==='microwave'||e.backsplash==='full')&&runError(b,r)===null)) ? '+kitchen-fixtures-1' : '')
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
     + (cutEnds ? '+mantel-ends-1' : '')

@@ -705,9 +705,9 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       const role={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'}[slot];
       if(role)finishes.push(['kitchen-run',run.id,slot,resolved(role,ref)]);
     }
-    for(const [index,e] of (run.elements||[]).entries())if(e.model){
-      const inputs=modelMaterialInputs(e.model,null,kit);
-      if(inputs?.length)finishes.push(['model-parts',run.id,index,inputs]);
+    for(const [index,e] of (run.elements||[]).entries())for(const [part,id] of [['model',e.model],['faucet',e.faucet_model],['upper',e.upper?.model]])if(id){
+      const inputs=modelMaterialInputs(id,null,kit);
+      if(inputs?.length)finishes.push(['model-parts',run.id,index,part,inputs]);
     }
   }
   const slab = b.foundation?.materials?.slab;
@@ -825,7 +825,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     ...(b.openings || []).filter(o => o.model).map(o => o.model),
     ...porchDoorsList.filter(d => d.model).map(d => d.model),
     ...porchFireplacesList.filter(f => f.model).map(f => f.model),
-    ...(b.runs||[]).flatMap(r=>(r.elements||[]).filter(e=>e.model).map(e=>e.model))].map(id => [id, modelAssetKey(id, kit)]);
+    ...(b.runs||[]).flatMap(r=>(r.elements||[]).flatMap(e=>[e.model,e.faucet_model,e.upper?.model].filter(Boolean)))].map(id => [id, modelAssetKey(id, kit)]);
   const editorObjects = !!(b.items?.length || b.fixtures?.length)
     || [...(b.lights || []), ...(b.anchors || [])].some(o => !o.device)
     || (b.openings || []).some(o => o.model)
@@ -3558,7 +3558,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if(boxFit){
           const scale=Math.min(fbW/copySize[0],fbH/copySize[1],fbD/Math.max(.00001,copySize[2]));
           fitted.scale.setScalar(scale);
-          fitted.position.set(-innerBox.getCenter(new THREE.Vector3()).x*scale,-innerBox.min.y*scale,fbD/2-innerBox.getCenter(new THREE.Vector3()).z*scale);
+          fitted.position.set(-innerBox.getCenter(new THREE.Vector3()).x*scale,-innerBox.min.y*scale,fbD-innerBox.max.z*scale);
           fitted.applyMatrix4(boxFit);
         } else if (placed) {
           fitted.scale.set(...placed.feetScale);
