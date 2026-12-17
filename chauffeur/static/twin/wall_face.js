@@ -45,6 +45,7 @@ function contains(polygon,p){
 export function wallFaceFrame(building,host,at,includeFarSide=false){
   host=host||{};
   if(!['left','right'].includes(host.side)||!Number.isFinite(at))return null;
+  if(typeof host.wall!=='string')return null;
   const resolved=resolvedWalls(building),record=resolved.find(r=>r.wall.id===host.wall);
   return record?frame(building,record,host.side,at,resolved,true,includeFarSide):null;
 }
@@ -70,7 +71,7 @@ function frame(building,record,side,at,resolved,clearEnds=false,includeFarSide=f
 }
 
 export function wallFaceLine(building,host){
-  if(!host||!['left','right'].includes(host.side))return null;
+  if(!host||!['left','right'].includes(host.side)||typeof host.wall!=='string')return null;
   let resolved=resolvedWalls(building);const record=resolved.find(r=>r.wall.id===host.wall);if(!record)return null;
   resolved=resolved.filter(r=>r.wall.level===record.wall.level);
   const anchor=frame(building,record,host.side,0,resolved);
@@ -82,7 +83,7 @@ export function wallFaceLine(building,host){
     while(true){
       let found=null;
       for(const candidate of resolved){
-        if(visited.has(candidate.wall.id)||Math.min(distance(point,candidate.a),distance(point,candidate.b))>EPS)continue;
+        if(typeof candidate.wall.id!=='string'||visited.has(candidate.wall.id)||Math.min(distance(point,candidate.a),distance(point,candidate.b))>EPS)continue;
         const far=distance(point,candidate.a)>distance(point,candidate.b)?candidate.a:candidate.b;
         if(direction*(coordinate(far)-coordinate(point))<=EPS)continue;
         if(Math.abs(anchor.along[0]*candidate.along[1]-anchor.along[1]*candidate.along[0])>=1e-3)continue;

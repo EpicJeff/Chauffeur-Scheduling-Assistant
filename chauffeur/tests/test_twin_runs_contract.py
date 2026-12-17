@@ -149,6 +149,13 @@ assert.equal(wallFaceLine(b,{wall:'south',side:'left'}).end,5.75);
     def test_missing_wall_id_and_positive_zero(self):
         b=joined_building();b['walls'].append(dict(level='ground',**{'from':[99,0],'to':[100,0]}))
         self.assertEqual(wall_face_line(b,record()['host'])['start'],-5.75)
+        self.assertIsNone(wall_face_line(b,dict(wall=None,side='left')))
+        self.assertIsNone(wall_face_frame(b,dict(wall=None,side='left'),0))
+        self.assertEqual(node(r"""
+const {wallFaceLine,wallFaceFrame}=await import(file('static/twin/wall_face.js'));
+assert.equal(wallFaceLine(config.building,{wall:null,side:'left'}),null);
+assert.equal(wallFaceFrame(config.building,{wall:null,side:'left'},0),null);
+""",dict(building=b)),0)
         b['walls']=[dict(id='south',level='ground',thickness=0,**{'from':[0,0],'to':[-6,0]})]
         line=wall_face_line(b,record()['host'])
         import math

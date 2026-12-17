@@ -59,6 +59,8 @@ def wall_face_frame(building, host, at, include_far_side=False):
         return None
     if host.get('side') not in ('left', 'right') or not porch._number(at):
         return None
+    if not isinstance(host.get('wall'), str):
+        return None
     resolved = _resolved(building)
     record = next((r for r in resolved if r['wall'].get('id') == host.get('wall')), None)
     if record is None:
@@ -100,6 +102,8 @@ def wall_face_line(building, host):
     """Walk a continuous room face, retaining coordinates of the anchor axis."""
     if not isinstance(host, dict) or host.get('side') not in ('left', 'right'):
         return None
+    if not isinstance(host.get('wall'), str):
+        return None
     resolved = _resolved(building)
     record = next((r for r in resolved if r['wall'].get('id') == host.get('wall')), None)
     if record is None:
@@ -119,7 +123,7 @@ def wall_face_line(building, host):
             found = None
             for candidate in resolved:
                 wall = candidate['wall']
-                if wall.get('id') in visited or min(math.dist(point,candidate['a']),math.dist(point,candidate['b'])) > EPS:
+                if not isinstance(wall.get('id'), str) or wall.get('id') in visited or min(math.dist(point,candidate['a']),math.dist(point,candidate['b'])) > EPS:
                     continue
                 far = max((candidate['a'],candidate['b']),key=lambda p:math.dist(point,p))
                 if direction*(coordinate(far)-coordinate(point)) <= EPS:
