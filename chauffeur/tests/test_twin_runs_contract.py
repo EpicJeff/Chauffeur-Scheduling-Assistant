@@ -134,8 +134,8 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
                 parsed=runs.kitchen_run(r)
                 self.assertEqual(runs.upper_bottom(parsed,parsed['elements'][0]),70 if variant=='bare' else 54)
                 if upper=='floating_shelf' and variant=='bare':
-                    b['rooms'][0]['ceiling']=7.5  # 84 in above the raised room floor
-                    self.assertTrue(any(i['kind']=='ceiling' and i['overrun_in']==4 for i in runs.run_fit(b,r)))
+                    b['rooms'][0]['ceiling']=7.5  # 84 in above the raised room floor; boards reach 90 in over a bare fridge
+                    self.assertTrue(any(i['kind']=='ceiling' and i['overrun_in']==6 for i in runs.run_fit(b,r)))
                 cases.append(shared_case(b,r))
         for neighbour in [None,'base','sink','pantry','oven_tower','fridge']:
             for reverse in [False,True]:

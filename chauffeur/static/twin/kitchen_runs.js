@@ -530,7 +530,7 @@ export function runFit(building,run,corners=null){
     if(e.type==='fridge'&&e.variant==='bare')top=Math.max(top,SIZES.fridge_height_in);
     if(!built){
       if(e.upper.type==='chimney_hood'||e.upper.type==='hutch'&&[p.elements[i-1],p.elements[i+1]].some(e=>e?.upper.type==='stacked'))top=kitchenCeiling;
-      if(e.upper.type==='floating_shelf')top=upperBottom(p,e)+18;
+      if(e.upper.type==='floating_shelf')top=upperBottom(p,e)+18+(e.type==='fridge'?2:0);
       if(e.upper.type==='chimney_hood')for(const side of hoodCanopySides(p,f,s))if(!side.clear)
         issues.push({element:i,kind:side.element===null?'run':'corner',overrun_in:3,message:'The hood canopy needs 3 in beside it.'});
     }

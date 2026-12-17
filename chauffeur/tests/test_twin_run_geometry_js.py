@@ -105,8 +105,9 @@ await regression('chimney dimensions, one liner quad and hood material fallback'
    for(let i=0;i<pos.count;i++){
     const dx=pos.getX(i)-f.face[0],dz=-pos.getZ(i)-f.face[1];
     const x=p.buildings[0].runs[0].at+dx*f.along[0]+dz*f.along[1],z=dx*f.inward[0]+dz*f.inward[1];
-    const nx=n.getX(i)*f.along[0]-n.getZ(i)*f.along[1];
-    near(uv.getX(i),Math.abs(nx)>.5?z:x);near(uv.getY(i),Math.abs(n.getY(i))>.5?z:pos.getY(i)-f.floor);
+    const nx=n.getX(i)*f.along[0]-n.getZ(i)*f.along[1],ax=Math.abs(nx),ay=Math.abs(n.getY(i)),az=Math.abs(n.getX(i)*f.along[1]+n.getZ(i)*f.along[0]);
+    near(uv.getX(i),ax>=ay&&ax>=az?z:x);near(uv.getY(i),ay>ax&&ay>=az?z:pos.getY(i)-f.floor);
+    if(ax>.5&&ay>.5)assert.ok(Math.abs(uv.getX(i)-uv.getY(i))>1e-6||Math.abs(z-(pos.getY(i)-f.floor))<1e-6,'sloped canopy side has u != v');
    }
   }
   p.buildings[0].runs[0].materials.hood={id:'cabinet',color:'#223344'};

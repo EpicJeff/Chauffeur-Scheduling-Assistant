@@ -3168,7 +3168,7 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-kitchen-hood':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              v.setCameraState({position:[7.45,1.75,-5.78],target:[10.85,1.98,-5.18]});v.render();
+                              v.setCameraState({position:[6.95,1.88,-5.40],target:[10.90,1.88,-5.22]});v.render();
                             }""")
                         elif shot == 'twin-kitchen':
                             editor.evaluate("""() => {

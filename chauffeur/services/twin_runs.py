@@ -797,7 +797,7 @@ def run_fit(building,run,corners=None):
             neighbours=parsed['elements'][max(0,i-1):i]+parsed['elements'][i+1:i+2]
             if e['upper']['type']=='chimney_hood' or e['upper']['type']=='hutch' and any(n['upper']['type']=='stacked' for n in neighbours):
                 top=kitchen_ceiling
-            if e['upper']['type']=='floating_shelf': top=upper_bottom(parsed,e)+18
+            if e['upper']['type']=='floating_shelf': top=upper_bottom(parsed,e)+18+(2 if e['type']=='fridge' else 0)
             if e['upper']['type']=='chimney_hood':
                 for side in hood_canopy_sides(parsed,f,s):
                     if not side['clear']:

@@ -545,7 +545,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           for(let i=0;i<pos.count;i++)if(pos.getY(i)>0){pos.setX(i,pos.getX(i)*w1/w0);pos.setZ(i,(pos.getZ(i)+d0/2)*d1/d0-d0/2);}
           g.computeVertexNormals();g.translate(mid,(y0+y1)/2,d0/2);
           const n=g.attributes.normal,uv=g.attributes.uv;
-          for(let i=0;i<pos.count;i++)uv.setXY(i,Math.abs(n.getX(i))>.5?pos.getZ(i):pos.getX(i),Math.abs(n.getY(i))>.5?pos.getZ(i):pos.getY(i));
+          for(let i=0;i<pos.count;i++){const ax=Math.abs(n.getX(i)),ay=Math.abs(n.getY(i)),az=Math.abs(n.getZ(i));uv.setXY(i,ax>=ay&&ax>=az?pos.getZ(i):pos.getX(i),ay>ax&&ay>=az?pos.getZ(i):pos.getY(i));}
           route(g,'hood');
         };
         taper(low,Math.min(canopyTop,ceilingTop),w,neck,21*I,12*I);
