@@ -28,6 +28,16 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
   const colTop = Math.max(0, top - crownH);
   const ff = !!p.style.face_frame;
   const railH = ff ? 1.5 * I : 0;
+  const isCeiling = typeof run.top !== 'object' || run.top === null;
+  const ceilingTopPanel = (a, b, minY, uTopY, bd) => {
+    if (!isCeiling) return colTop - T;
+    const bot = Math.min(top - 2.25 * I, uTopY);
+    if (bot < colTop - T - EPS && bot > minY + T) {
+      box('box', a + T, b - T, bot, colTop - T, T, bd);
+      return bot;
+    }
+    return colTop - T;
+  };
 
   const ordered = f.elements
     .map(s => ({ s, e: p.elements[s.index] }))
@@ -269,6 +279,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       box('box', a, b, 0, toe, 0, Math.max(T, d - toeRecess));
       box('box', a, b, toe, toe + T, 0, bd);
       box('box', a, b, colTop - T, colTop, 0, bd);
+      ceilingTopPanel(a, b, toe + T, hTop, bd);
       box('box', a, a + T, toe, colTop, 0, bd);
       box('box', b - T, b, toe, colTop, 0, bd);
       box('back', a + T, b - T, toe + T, colTop - T, 0, T);
@@ -482,6 +493,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const bd = ud - T;
       box('box', a, b, uBot, uBot + T, 0, bd);
       box('box', a, b, colTop - T, colTop, 0, bd);
+      ceilingTopPanel(a, b, uBot + T, uTop, bd);
       box('box', a, a + T, uBot, colTop, 0, bd);
       box('box', b - T, b, uBot, colTop, 0, bd);
       box('back', a + T, b - T, uBot + T, colTop - T, 0, T);
@@ -506,6 +518,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       box('box', a, b, uBot, uBot + T, 0, bd);
       box('box', a, b, splitY - T / 2, splitY + T / 2, 0, bd);
       box('box', a, b, colTop - T, colTop, 0, bd);
+      ceilingTopPanel(a, b, splitY + T / 2, uTop, bd);
       box('box', a, a + T, uBot, colTop, 0, bd);
       box('box', b - T, b, uBot, colTop, 0, bd);
       box('back', a + T, b - T, uBot + T, colTop - T, 0, T);
@@ -524,6 +537,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       box('box', a, a + T, uBot, colTop, 0, bd);
       box('box', b - T, b, uBot, colTop, 0, bd);
       box('box', a, b, colTop - T, colTop, 0, bd);
+      ceilingTopPanel(a, b, uBot, uTop, bd);
       box('back', a + T, b - T, uBot, colTop - T, 0, T);
       for (let y = uBot + 12 * I; y + T < uTop - 4 * I; y += 12 * I) {
         box('box', a + T, b - T, y, y + T, T, bd);
@@ -539,13 +553,14 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       box('box', a, a + T, uBot, colTop, 0, bd);
       box('box', b - T, b, uBot, colTop, 0, bd);
       box('box', a, b, colTop - T, colTop, 0, bd);
+      const capY = ceilingTopPanel(a, b, uBot, uTop, bd);
       box('back', a + T, b - T, uBot, colTop - T, 0, T);
-      if (high && b - a > 8 * I && uTop - uBot > 8 * I) {
+      if (high && b - a > 8 * I && capY - uBot > 8 * I) {
         const bw = 2 * I;
-        box('back', a + T, a + T + bw, uBot, colTop - T, T, T + .25 * I);
-        box('back', b - T - bw, b - T, uBot, colTop - T, T, T + .25 * I);
+        box('back', a + T, a + T + bw, uBot, capY, T, T + .25 * I);
+        box('back', b - T - bw, b - T, uBot, capY, T, T + .25 * I);
         box('back', a + T + bw, b - T - bw, uBot, uBot + bw, T, T + .25 * I);
-        box('back', a + T + bw, b - T - bw, colTop - T - bw, colTop - T, T, T + .25 * I);
+        box('back', a + T + bw, b - T - bw, capY - bw, capY, T, T + .25 * I);
       }
       drawFrameStiles(a, b, segs, ud);
       topRail(a, b, ud);
@@ -557,6 +572,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const bd = ud - (ff ? T : 0);
       box('box', a, b, uBot, uBot + T, 0, bd);
       box('box', a, b, colTop - T, colTop, 0, bd);
+      const capY = ceilingTopPanel(a, b, uBot + T, uTop, bd);
       box('box', a, a + T, uBot, colTop, 0, bd);
       box('box', b - T, b, uBot, colTop, 0, bd);
       box('back', a + T, b - T, uBot + T, colTop - T, 0, T);
@@ -564,7 +580,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const rows = Math.max(1, Math.round((uTop - uBot) / (15 * I)));
       for (let c = 1; c < cols; c++) {
         const x = ua + (ub2 - ua) * c / cols;
-        box('box', x - T / 2, x + T / 2, uBot + T, colTop - T, T, bd);
+        box('box', x - T / 2, x + T / 2, uBot + T, capY, T, bd);
       }
       for (let r = 1; r < rows; r++) {
         const y = uBot + (uTop - uBot) * r / rows;
@@ -581,6 +597,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       box('box', a, a + T, uBot, colTop, 0, bd);
       box('box', b - T, b, uBot, colTop, 0, bd);
       box('box', a, b, colTop - T, colTop, 0, bd);
+      const capY = ceilingTopPanel(a, b, uBot, uTop, bd);
       box('back', a + T, b - T, uBot, colTop - T, 0, T);
       const cols = Math.max(1, Math.round((ub2 - ua) / (16 * I)));
       const shelfY = uTop - Math.min(14 * I, (uTop - uBot) * .28);
@@ -589,7 +606,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       }
       for (let c = 1; c < cols; c++) {
         const x = ua + (ub2 - ua) * c / cols;
-        box('box', x - T / 2, x + T / 2, uBot, colTop - T, T, bd);
+        box('box', x - T / 2, x + T / 2, uBot, capY, T, bd);
       }
       const railMaxY = shelfY > uBot + 8 * I ? shelfY - 1 * I : uTop - 1 * I;
       for (let c = 0; c < cols; c++) {

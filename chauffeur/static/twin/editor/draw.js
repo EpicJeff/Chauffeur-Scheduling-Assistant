@@ -1,4 +1,4 @@
-import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset, elementSpec, lineSpan } from '../kitchen_runs.js';
+import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset, elementSpec, faceWindows } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceError, defaultRoomFireplaceAt } from '../room_fireplaces.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
@@ -360,10 +360,9 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
             if(Array.isArray(candidate)&&candidate.length){
               const first=candidate[0],f=!first.fill&&runFrame(curBuilding,first);
               if(f){
-                const centred=preset==='window_seat'&&(curBuilding.openings||[]).some(
-                  o=>!['ghost','proposal'].includes(o.state)&&o.kind==='window'&&Number.isFinite(o.at)&&lineSpan(f.line,o.wall,o.at,o.at));
+                const centred=preset==='window_seat'&&faceWindows(f.line,curBuilding).length>0;
                 if(centred){
-                  place={};
+                  place={at};
                 }else{
                   first.at=runSlideAt(first,f,at);
                   const width=first.elements.reduce((n,e)=>n+(e.width_in??elementSpec(first,e).width_in[2]),0)/12;
@@ -465,6 +464,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   document.addEventListener('pointerdown', event => {
     if (!presetPicker || presetPicker.contains(event.target)) return;
     dismissedPickerEvent = event;
+    queueMicrotask(() => { if (dismissedPickerEvent === event) dismissedPickerEvent = null; });
     closePresetPicker();
     if (tool === 'add-built-in') note('Click a wall inside a room where the built-in goes.');
   }, { capture: true, signal });

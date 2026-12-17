@@ -30,7 +30,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     if(c.butt)return false;
     const owner=building.runs.find(r=>r.id===c.owner),elements=kitchenRun(owner).elements;
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
-  }),buttPairs=corners.filter(c=>c.butt),high=tier==='high';
+  }),buttPairs=corners.filter(c=>c.butt),high=tier==='high',reveal=high?gap:0;
   for(const run of runs){
     if(lost(run)||runError(building,run))continue;
     if(!container){
@@ -178,7 +178,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }else box('hardware',x-.5*I,x+.5*I,y-.5*I,y+.5*I,z,z+I);
     };
     const front=(a,b,y0,y1,z,drawer=false,upper=false,style=p.style.door,latch=1)=>{
-      a+=gap/2;b-=gap/2;y0+=gap/2;y1-=gap/2;if(b<=a||y1<=y0)return;counts.fronts++;counts[drawer?'drawers':'doors']++;
+      a+=reveal/2;b-=reveal/2;y0+=reveal/2;y1-=reveal/2;if(b<=a||y1<=y0)return;counts.fronts++;counts[drawer?'drawers':'doors']++;
       if(!high)style='slab';if(style==='glass'&&!upper)style='shaker';
       if(style==='slab')box('doors',a,b,y0,y1,z-.75*I,z);
       else{
@@ -270,7 +270,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           if(corner?.style==='blind'){
             const panel=Math.min(6*I,(cb-ca)/3);
             const da=corner.sign>0?ca+panel:ca,db=corner.sign>0?cb:cb-panel;
-            box('doors',corner.sign>0?ca:cb-panel,corner.sign>0?ca+panel:cb,toe+gap/2,baseTop-gap/2,depth-.75*I,depth);
+            box('doors',corner.sign>0?ca:cb-panel,corner.sign>0?ca+panel:cb,toe+reveal/2,baseTop-reveal/2,depth-.75*I,depth);
             doors(da,db,toe,baseTop,depth);
           }else if(e.type==='filler')box('doors',ca,cb,toe,baseTop,depth-.75*I,depth);
           else if(e.type==='base'&&e.variant==='drawers'){
@@ -295,7 +295,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }else if(e.type==='fridge'&&e.variant==='bare'){
         const d=SIZES.fridge_depth_in*I,h=SIZES.fridge_height_in*I;
         box('appliance',a,b,0,h,0,d-I);box('appliance',a,b,0,22*I,d-I,d);
-        const mid=(a+b)/2;box('appliance',a,mid-gap/2,22*I,h,d-I,d);box('appliance',mid+gap/2,b,22*I,h,d-I,d);
+        const mid=(a+b)/2;box('appliance',a,mid-reveal/2,22*I,h,d-I,d);box('appliance',mid+reveal/2,b,22*I,h,d-I,d);
         handle(a,b,12*I,14*I,d,true,false,1,true);handle(a,mid,22*I,h,d,false,false,1,true);handle(mid,b,22*I,h,d,false,false,-1,true);
       }
       if(e.type==='pantry'||e.type==='fridge'&&e.variant==='panel'&&!model){doors(a,b,toe,top/2,depth);doors(a,b,top/2,top,depth,true);}

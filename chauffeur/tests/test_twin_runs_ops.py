@@ -109,12 +109,25 @@ for(const c of config.cases){const saved=structuredClone(c.plan),result=applyLoc
         self.assertEqual(k_same['buildings'][0]['runs'][0]['at'],6)
         b_same,_=ops.apply(built_in,command('update',run='run:0',kind='built_in',top=dict(height_in=84)))
         self.assertEqual(b_same['buildings'][0]['runs'][0]['top'],dict(height_in=84))
+        # Two windows on a face: window_seat with at near the second window centres under that window in both mirrors.
+        two_win=house();two_win['buildings'][0]['openings']=[
+            dict(id='win:0',wall='south',kind='window',at=3,width=2,sill=2,head=7),
+            dict(id='win:1',wall='south',kind='window',at=8,width=2,sill=2,head=7),
+        ]
+        ws_op=command('add',wall='south',kind='built_in',preset='window_seat',at=7.5)
+        ws_after,_=ops.apply(two_win,ws_op)
+        self.assertAlmostEqual(ws_after['buildings'][0]['runs'][0]['at'],10.0)
         self.assertEqual(node(r"""
 const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
 const {applyLocal,LocalMissing}=await import(file('static/twin/editor/local_ops.js'));
 const kb=structuredClone(config.kitchen.buildings[0]);
 assert.equal(applyRunOperation(kb,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',elements:[{type:'cabinet'}]}),config.k_to_b);
 assert.equal(applyLocal(config.kitchen,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',elements:[{type:'cabinet'}]}),null);
+// Falsy stored kind ('') matches Python's `or 'kitchen'` default.
+const kbEmpty=structuredClone(config.kitchen.buildings[0]);kbEmpty.runs[0].kind='';
+assert.equal(applyRunOperation(kbEmpty,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',at:6}),null);
+const kbEmpty2=structuredClone(config.kitchen.buildings[0]);kbEmpty2.runs[0].kind='';
+assert.equal(applyRunOperation(kbEmpty2,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',elements:[{type:'cabinet'}]}),config.k_to_b);
 const bb=structuredClone(config.built_in.buildings[0]);
 assert.equal(applyRunOperation(bb,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',elements:[{type:'base'}]}),config.b_to_k);
 assert.equal(applyLocal(config.built_in,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',elements:[{type:'base'}]}),null);
@@ -124,7 +137,9 @@ const ks=applyLocal(config.kitchen,{op:'update_run',building:'demo',run:'run:0',
 assert.ok(ks);assert.equal(ks.plan.buildings[0].runs[0].at,6);
 const bs=applyLocal(config.built_in,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',top:{height_in:84}});
 assert.ok(bs);assert.deepEqual(bs.plan.buildings[0].runs[0].top,{height_in:84});
-""",dict(kitchen=bridge.flatten(kitchen),built_in=bridge.flatten(built_in),empty=bridge.flatten(house()),k_to_b=k_to_b,b_to_k=b_to_k)),0)
+const ws=applyLocal(config.two_win,config.ws_op);
+assert.ok(ws);assert.equal(ws.plan.buildings[0].runs[0].at,10);
+""",dict(kitchen=bridge.flatten(kitchen),built_in=bridge.flatten(built_in),empty=bridge.flatten(house()),two_win=bridge.flatten(two_win),ws_op=ws_op,k_to_b=k_to_b,b_to_k=b_to_k)),0)
 
     def test_joined_default_and_slide_server_client(self):
         model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[joined_building()]))[0]

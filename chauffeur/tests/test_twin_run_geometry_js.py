@@ -868,7 +868,7 @@ await regression('built-in butt-corner overrun draws red on overlapping arm only
  const ok=await build(p);
  assert.equal(slot(ok,'red','run:1').length,0,'clear butt corner has no red');
 });
-await regression('built-in Low tier flattens fronts, removes pulls and hooks, keeps rail board',async()=>{
+await regression('built-in Low tier flattens fronts, removes pulls and hooks, keeps rail board and drops front reveals',async()=>{
  const p=builtInPlan([{type:'cabinet',width_in:30,upper:{type:'cabinet'}},{type:'hook_rail',width_in:36}],{style:{door:'shaker',hardware:'bar'}});
  const hi=await build(p,'high'),lo=await build(p,'low');
  assert.ok(slot(hi,'hardware').length>0,'High has pulls and hooks');
@@ -877,6 +877,35 @@ await regression('built-in Low tier flattens fronts, removes pulls and hooks, ke
  // Hook rail board stays at Low.
  const loHookBoxes=builtInLocalTriangles(lo,p,'box').filter(t=>t.c[0]<17.5&&t.c[1]>5&&t.c[1]<5.6);
  assert.ok(loHookBoxes.length>0,'hook rail board stays at Low');
+ // Low fronts drop the 1/8 in reveal so door edges meet toe/top/stiles cleanly (kitchens and built-ins alike).
+ const kPlan=plan([{type:'base',width_in:36,upper:{type:'none'}}],{style:{door:'slab'}});
+ const kHi=await build(kPlan,'high'),kLo=await build(kPlan,'low');
+ const kHiBounds=volumeBounds(slot(kHi,'doors')),kLoBounds=volumeBounds(slot(kLo,'doors'));
+ near(kHiBounds[0][0],17+1/192);near(kHiBounds[0][1],20-1/192);
+ near(kLoBounds[0][0],17);near(kLoBounds[0][1],20);
+ const biSlab=builtInPlan([{type:'cabinet',width_in:36,upper:{type:'none'}}],{style:{door:'slab',face_frame:false}});
+ const biHi=await build(biSlab,'high'),biLo=await build(biSlab,'low');
+ const biHiBounds=volumeBounds(slot(biHi,'doors')),biLoBounds=volumeBounds(slot(biLo,'doors'));
+ near(biHiBounds[0][0],17+1/192);near(biHiBounds[0][1],20-1/192);
+ near(biLoBounds[0][0],17);near(biLoBounds[0][1],20);
+});
+await regression('ceiling-height built-in adds a carcass top panel closing the top bay without extra draws',async()=>{
+ const ceilP=builtInPlan([{type:'cabinet',width_in:36,upper:{type:'shelf'}}],{style:{face_frame:true}});
+ const ceilO=await build(ceilP,'high',{editableLevel:'b:L'});
+ const ceilBoxes=builtInLocalTriangles(ceilO,ceilP,'box');
+ // Ceiling-height shelf upper at 9 ft has a closed carcass top deck at 9 - 2.25/12 ft = 8.8125 ft.
+ const topDeck=ceilBoxes.filter(t=>t.n[1]<-.9&&Math.abs(t.c[1]-(9-2.25/12))<1e-4&&t.c[2]>1/12&&t.c[2]<11.25/12);
+ assert.ok(topDeck.length>0,'ceiling-height alcove has carcass top panel underside at top - 2.25 in');
+ // Crown ceiling-height built-in puts the carcass top panel flush with the top rail under the crown.
+ const crownP=builtInPlan([{type:'cabinet',width_in:36,upper:{type:'shelf'}}],{style:{crown:true,face_frame:true}});
+ const crownO=await build(crownP,'high',{editableLevel:'b:L'});
+ const crownDeck=builtInLocalTriangles(crownO,crownP,'box').filter(t=>t.n[1]<-.9&&Math.abs(t.c[1]-(9-4.5/12))<1e-4);
+ assert.ok(crownDeck.length>0,'crowned ceiling-height alcove closes flush under the top rail');
+ // Fixed-height built-in does not add the ceiling top panel.
+ const fixedP=builtInPlan([{type:'cabinet',width_in:36,upper:{type:'shelf'}}],{top:{height_in:84},style:{face_frame:true}});
+ const fixedO=await build(fixedP,'high',{editableLevel:'b:L'});
+ const fixedDeck=builtInLocalTriangles(fixedO,fixedP,'box').filter(t=>t.n[1]<-.9&&Math.abs(t.c[1]-(7-2.25/12))<1e-4);
+ assert.equal(fixedDeck.length,0,'fixed-height built-in omits ceiling top panel');
 });
 await regression('built-in Library laundry model fits bay cleanly',async()=>{
  const {mergeGeometries}=await import('three/addons/utils/BufferGeometryUtils.js');

@@ -75,9 +75,10 @@ export function drawRunShelf(host,record,options) {
         const pe=curParsed.elements[i],sp=elementSpec(curParsed,pe);
         const minW=pe.type==='laundry'&&pe.variant==='side_by_side'?54:sp.width_in[0];
         const w=s?.widths_in?.[i];
-        if(Number.isFinite(w))el.width_in=Math.max(minW,Math.min(sp.width_in[1],Math.round(w*2)/2));
+        if(Number.isFinite(w))el.width_in=Math.max(minW,Math.min(sp.width_in[1],Math.floor(w*2)/2));
       });
-      return {fill:false,elements};
+      const at=cur.host.side==='left'?s.hi_ft:s.lo_ft;
+      return {fill:false,at,elements};
     }));
     const topInfo=runTop(record.building,record.piece),customTop=typeof record.piece.top==='object'&&record.piece.top!==null;
     field(layout,'Top',customTop?'custom':'ceiling',value=>change(()=>({top:value==='ceiling'?'ceiling':{height_in:Math.max(48,Math.min(144,Math.round(topInfo?.top_in||84)))}})),[['ceiling','Ceiling'],['custom','Fixed height']]);

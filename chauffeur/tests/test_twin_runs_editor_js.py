@@ -336,14 +336,29 @@ await test('Built-in tool clamps non-fill presets to the face and preserves wind
    await pickPreset('Mudroom bench');
    assert.equal('at' in h.ops.at(-1),false,'blocked non-fill preset drops at');
    assert.deepEqual(runFit(h.getPlan().buildings[0],h.getPlan().buildings[0].runs[1]),[]);
-   // Window seat with a window on the face omits at so builtInPreset centres it under the window.
+   // Window seat with a window on the face passes raw click at so builtInPreset centres under the clicked window.
    const withWin=roomPlan();
    withWin.buildings[0].openings=[{id:'win:0',wall:'middle',kind:'window',at:8,width:4,sill:2,head:7}];
    await h.setPlan(withWin);h.tools.refresh();
    point=[10,side==='left'?1.25:14.75,4];
    await pickPreset('Window seat');
-   assert.equal('at' in h.ops.at(-1),false,'window seat omits click when centring under window');
+   near(h.ops.at(-1).at,point[1]);
    near(h.getPlan().buildings[0].runs[0].at,side==='left'?10:6);
+   // Two windows on the face: clicking near the second window seats the run under that window.
+   const twoWin=roomPlan();
+   twoWin.buildings[0].openings=[
+    {id:'win:0',wall:'middle',kind:'window',at:4,width:3,sill:2,head:7},
+    {id:'win:1',wall:'middle',kind:'window',at:12,width:3,sill:2,head:7},
+   ];
+   await h.setPlan(twoWin);h.tools.refresh();
+   point=[10,13.5,4];
+   await pickPreset('Window seat');
+   near(h.ops.at(-1).at,13.5);
+   near(h.getPlan().buildings[0].runs[0].at,side==='left'?14:10);
+   point=[10,2.5,4];
+   await pickPreset('Window seat');
+   near(h.ops.at(-1).at,2.5);
+   near(h.getPlan().buildings[0].runs[1].at,side==='left'?6:2);
   }finally{draw?.cancel();h.dispose();}
  }
 });
@@ -389,25 +404,49 @@ await test('Built-in card shows built-in types, Auto width, Top, vaulted note, F
   assert.ok(card().textContent.includes('Top follows the roof here'));
  }finally{h.dispose();}
 });
-await test('Turning Fill space off writes shared element widths rounded to 0.5 in and clamped',async()=>{
- // Span [0.25, 10.97] = 10.72 ft = 128.64 in; media 60 in -> shared bookcases 34.32 in -> rounded to 34.5 in.
+await test('Turning Fill space off writes start at and shared element widths rounded down to 0.5 in and clamped',async()=>{
+ const {runSpan,runFit}=await import(file('static/twin/kitchen_runs.js'));
+ // Span [0.25, 10.97] = 10.72 ft = 128.64 in; media 60 in -> shared bookcases 34.32 in -> rounded down to 34 in.
  const p=roomPlan(),b=p.buildings[0];
  b.openings=[{id:'d:0',wall:'middle',kind:'door',at:12.47,width:3,sill:0,head:7}];
  b.runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:5,fill:true,
   elements:[{type:'bookcase'},{type:'media',width_in:60,upper:{type:'panel'}},{type:'bookcase'}]}];
+ const origSpan=runSpan(b,b.runs[0]);
  const h=await mountRealEditor(p);try{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});
   await change('Fill space',false);
   const op=h.ops.at(-1);
   assert.equal(op.op,'update_run');assert.equal(op.fill,false);
-  assert.deepEqual(op.elements.map(e=>e.width_in),[34.5,60,34.5]);
+  near(op.at,origSpan.hi_ft);
+  assert.deepEqual(op.elements.map(e=>e.width_in),[34,60,34]);
+  const afterB=h.getPlan().buildings[0],afterRun=afterB.runs[0],afterSpan=runSpan(afterB,afterRun);
+  assert.deepEqual(runFit(afterB,afterRun),[],'fill off produces no fit issues');
+  assert.ok(afterSpan.lo_ft>=origSpan.lo_ft-1e-6&&afterSpan.hi_ft<=origSpan.hi_ft+1e-6,'covered span sits inside original filled span');
+  // Right-side fill off uses lo_ft as start at and keeps covered span inside the original filled span.
+  const rightP=roomPlan(),rb=rightP.buildings[0];
+  rb.openings=[{id:'d:0',wall:'middle',kind:'door',at:12.47,width:3,sill:0,head:7}];
+  rb.runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'right'},at:5,fill:true,
+   elements:[{type:'bookcase'},{type:'media',width_in:60,upper:{type:'panel'}},{type:'bookcase'}]}];
+  const rightOrig=runSpan(rb,rb.runs[0]);
+  await h.setPlan(rightP);h.tools.refresh();h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await change('Fill space',false);
+  near(h.ops.at(-1).at,rightOrig.lo_ft);
+  assert.deepEqual(h.ops.at(-1).elements.map(e=>e.width_in),[34,60,34]);
+  const rAfterB=h.getPlan().buildings[0],rAfterSpan=runSpan(rAfterB,rAfterB.runs[0]);
+  assert.deepEqual(runFit(rAfterB,rAfterB.runs[0]),[],'right-side fill off produces no fit issues');
+  assert.ok(rAfterSpan.lo_ft>=rightOrig.lo_ft-1e-6&&rAfterSpan.hi_ft<=rightOrig.hi_ft+1e-6);
   // Full 15.5 ft span (186 in) -> shared bookcases 63 in -> clamped to bookcase max 48 in.
   const wide=roomPlan();
   wide.buildings[0].runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:8,fill:true,
    elements:[{type:'bookcase'},{type:'media',width_in:60,upper:{type:'panel'}},{type:'bookcase'}]}];
+  const wideOrig=runSpan(wide.buildings[0],wide.buildings[0].runs[0]);
   await h.setPlan(wide);h.tools.refresh();h.tools.select({pieceId:'run:0',buildingId:'demo'});
   await change('Fill space',false);
+  near(h.ops.at(-1).at,wideOrig.hi_ft);
   assert.deepEqual(h.ops.at(-1).elements.map(e=>e.width_in),[48,60,48]);
+  const wideAfterB=h.getPlan().buildings[0],wideAfterSpan=runSpan(wideAfterB,wideAfterB.runs[0]);
+  assert.deepEqual(runFit(wideAfterB,wideAfterB.runs[0]),[]);
+  assert.ok(wideAfterSpan.lo_ft>=wideOrig.lo_ft-1e-6&&wideAfterSpan.hi_ft<=wideOrig.hi_ft+1e-6);
   // Tiny span clamps shared elements to their minimums, including 54 in for side_by_side laundry.
   const tight=roomPlan();
   tight.buildings[0].fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8,width_ft:6}];
@@ -415,6 +454,7 @@ await test('Turning Fill space off writes shared element widths rounded to 0.5 i
    elements:[{type:'bookcase'},{type:'laundry',variant:'side_by_side'}]}];
   await h.setPlan(tight);h.tools.refresh();h.tools.select({pieceId:'run:0',buildingId:'demo'});
   await change('Fill space',false);
+  near(h.ops.at(-1).at,8);
   assert.deepEqual(h.ops.at(-1).elements.map(e=>e.width_in),[12,54]);
  }finally{h.dispose();}
 });

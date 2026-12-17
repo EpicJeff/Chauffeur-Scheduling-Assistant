@@ -150,6 +150,9 @@ export function lineSpan(line,wall,lo,hi,side=null){
   const sign=e.reversed?-1:1,a=e.offset_ft+sign*lo,b=e.offset_ft+sign*hi;return [Math.min(a,b),Math.max(a,b)];
 }
 export const hostSpan=(line,r,lo,hi)=>object(r.host)&&['left','right'].includes(r.host.side)?lineSpan(line,r.host.wall,lo,hi,r.host.side):null;
+export function faceWindows(line,building){
+  return (building.openings||[]).filter(o=>!lost(o)&&o.kind==='window'&&Number.isFinite(o.at)).flatMap(o=>{const s=lineSpan(line,o.wall,o.at,o.at);return s?[s[0]]:[];});
+}
 function lineEnds(building,f){
   return [f.line.a_point,f.line.b_point];
 }
@@ -343,8 +346,8 @@ export function builtInPreset(building,wall,side,name,at=null){
   const width=elements.reduce((n,e)=>n+(e.width_in??BUILT_IN_TYPES[e.type].width_in[2]),0)/12;
   if(at===null)r.at=r.fill?defaultFillAt(building,wall,side,line):defaultRunAt(building,wall,side,width)??(side==='left'?line.end:line.start);
   if(name==='window_seat'){
-    const windows=(building.openings||[]).filter(o=>!lost(o)&&o.kind==='window'&&Number.isFinite(o.at)).flatMap(o=>{const s=lineSpan(line,o.wall,o.at,o.at);return s?[s]:[];});
-    windows.sort((a,b)=>Math.abs(a[0]-probe)-Math.abs(b[0]-probe));if(windows.length)r.at=windows[0][0]+(side==='left'?width/2:-width/2);
+    const windows=faceWindows(line,building);
+    windows.sort((a,b)=>Math.abs(a-probe)-Math.abs(b-probe));if(windows.length)r.at=windows[0]+(side==='left'?width/2:-width/2);
   }
   return [r];
 }
@@ -387,7 +390,7 @@ export function applyRunOperation(building,op){
     if(!adding&&!FIELDS.some(k=>k in op))return 'Choose kitchen run settings to change.';
     const previous=adding?{}:records[index],r=Object.fromEntries(Object.entries(previous).filter(([k])=>[...FIELDS,'id'].includes(k)));
     if(!adding&&'kind' in op&&['kitchen','built_in'].includes(op.kind)){
-      const currentKind=previous.kind??'kitchen';
+      const currentKind=previous.kind||'kitchen';
       if(op.kind!==currentKind)return currentKind==='kitchen'
         ?"A kitchen can't become a built-in. Delete it and add a built-in instead."
         :"A built-in can't become a kitchen. Delete it and add a kitchen instead.";
