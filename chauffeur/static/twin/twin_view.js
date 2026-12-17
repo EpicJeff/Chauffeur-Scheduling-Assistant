@@ -25,6 +25,7 @@ import { applyWaterLook } from './effects/water_surface.js';
 import { base, disposeObject, manifest, materialSlot, kitMaterial, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
 import { watchMaterialCatalogue } from './material_watch.js';
 import { watchPlantSpecies } from './plant_watch.js';
+import { watchPlantMixes } from './plant_mix_watch.js';
 import { watchTwinPlan } from './plan_watch.js';
 import { grassLawn } from './yard_grass.js';
 import { TIERS, pickTier, rendererName } from './twin_tiers.js';
@@ -3226,7 +3227,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         stopBatch();
         if (!reuseYard && !yardLater) {
           const stopYard = editSpan(detail, 'yard');
-          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover }); next.groups.site.add(yard.group);
+          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, canPrebake: () => !disposed && view.ready && !compiling, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
           stopYard();
           next.yardGroup = yard.group;
         }
@@ -3366,6 +3367,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.gridDebug?.stop();
       view.materialWatcher?.stop();
       view.plantWatcher?.stop();
+      view.plantMixWatcher?.stop();
       view.planWatcher?.stop();
       view.neighbourhoodControl?.stop();
       void neighbourhoodSwitch?.stop(); view.neighbourhoodDrawer?.stop();
@@ -3436,7 +3438,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       let group;
       try {
         const stop = editSpan(timing?.detail, 'yard');
-        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover })); }
+        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, canPrebake: () => !disposed && view.ready && !compiling, notify: () => { if (!disposed) render(); } })); }
         finally { stop(); }
         // Even a completely reused yard resolves in microtasks. Its live and
         // neutral exposure/adoption must have their own task after building.
@@ -3812,7 +3814,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   resize();
   try {
     view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates });
-    await view.plantWatcher.ready;
+    view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates });
+    await Promise.all([view.plantWatcher.ready, view.plantMixWatcher.ready]);
     if (disposed) return view;
     await view.rebuild(plan);
     // Independent of the house root: full rebuilds and bake copies cannot

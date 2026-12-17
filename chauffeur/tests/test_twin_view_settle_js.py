@@ -506,6 +506,17 @@ await test('deform_cancels_older_candidate_and_restores_ready',async()=>{
   assert.equal(result.path,'patch');assert.equal(v.ready,true);assert.equal(v.plan,p);assert.equal(bakeStarts,1);
  }finally{v.dispose();}
 });
+await test('yard_async_completion_requests_a_frame_after_build_and_settle',async()=>{
+ const v=await mount();let draws=0;
+ const render=v.renderer3.render;v.renderer3.render=function(...args){draws++;return render.apply(this,args);};
+ try{
+  let before=draws;yard(v).userData.notify();assert.ok(draws>before,'initial yard completion renders');
+  const old=yard(v),p=structuredClone(v.plan);p.site.fence=[{polyline:[[0,0],[10,0]],height:4}];
+  await v.settle(p);for(let i=0;i<30&&yard(v)===old;i++)await new Promise(r=>setTimeout(r,5));
+  assert.notEqual(yard(v),old);before=draws;yard(v).userData.notify();assert.ok(draws>before,'settled yard completion renders');
+  const notify=yard(v).userData.notify;v.dispose();before=draws;notify();assert.equal(draws,before,'disposed view ignores completion');
+ }finally{v.dispose();}
+});
 finish();
 """
 

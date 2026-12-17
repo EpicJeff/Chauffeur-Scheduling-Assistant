@@ -3,6 +3,7 @@
 // placement belong to each light's key, never the atlas.
 import { vaultedCeilingSlot } from '../ceiling_slots.js';
 import { plantSpeciesRevisions } from '../plant_species.js';
+import { plantMixRevisions } from '../plant_mixes.js';
 
 const renderMetadata = new Set(['tier', 'lod', 'lods', 'src', 'name', 'label', 'notes', 'plane_edges', 'gutter_ack']);
 const finishes = new Set(['materials', 'model_materials', 'material', 'plane_materials', 'floor_material', 'ceiling_material', 'wall_material', 'tint']);
@@ -51,6 +52,7 @@ export function authoredGeometry(plan) {
   const species = plantSpeciesRevisions(plan);
   return JSON.stringify(canonical({ generatorVersion: plan.generatorVersion, materials: plan.materials,
     ...(Object.keys(species).length ? { plant_species: species } : {}),
+    ...plantMixRevisions(plan),
     site: plan.site && Object.fromEntries(siteFields.filter(k => k in plan.site && (k !== 'planting' || planting?.length))
       .map(k => [k, k === 'planting' ? planting : plan.site[k]])),
     buildings: plan.buildings?.map(b => Object.fromEntries(fields.filter(k => k in b).map(k => [k, b[k]]))) }));

@@ -168,7 +168,8 @@ export function createSeasonTouches(scene,{tier='high',random=Math.random}={}) {
       const data=o.seasonLeaves;if(o.userData.seasonKind!=='deciduous'||!data?.count||!data.texture)return;
       for(let p=o;p;p=p.parent)if(!p.visible)return;
       const at=o.getWorldPosition(new THREE.Vector3()),p=plan.site?.planting?.[o.userData.yardPlantIndex];
-      const height=Math.max(.5,finite(p?.height,15)*FT*finite(p?.scale,1)*finite(p?.scale_axes?.[1],1));
+      const height=Math.max(.5,(o.userData.yardPlantIndex === undefined
+        ? finite(o.userData.plantHeight,15) : finite(p?.height,15)*finite(p?.scale,1)*finite(p?.scale_axes?.[1],1))*FT);
       const centre=at.clone();centre.y+=height*.6;
       // One measure for every plant: the world footprint of its own leaf positions. The
       // stored canopyArea differed by build path (owner 2026-11-19: three agent-built

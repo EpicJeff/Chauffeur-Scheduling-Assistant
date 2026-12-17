@@ -44,7 +44,10 @@ async function setup(first=record(),hooks={}){
  return {host,page,calls,alerts,field,action,get saved(){return saved;},set reject(v){rejectPatch=v;},set refuse(v){refuseDelete=v;}};
 }
 await test('param_change_updates_preview_without_fetch',async()=>{
- const c=await setup();await edit(c.field('roughness','checkbox'),'change',{checked:false});
+ const c=await setup();
+ assert.deepEqual(c.host.querySelectorAll('[data-library-tab]').map(el=>[el.dataset.libraryTab,el.textContent]),[['materials','Materials'],['models','Models'],['plants','Plants'],['mixes','Mixes']]);
+ assert.ok(!c.calls.some(call=>call.path==='editor/plant-mixes'),'Mixes mounts lazily');
+ await edit(c.field('roughness','checkbox'),'change',{checked:false});
  c.calls.length=0;const m=drawn.material,version=m.version;
  await edit(c.field('roughness','range'),'input',{value:'0.4'});
  assert.equal(m.roughness,.4);assert.equal(c.calls.length,0);
@@ -134,6 +137,21 @@ await test('preview_shapes_light_scale_and_dispose',async()=>{
  assert.ok(Math.abs(new THREE.Box3().setFromObject(figure).getSize(new THREE.Vector3()).y-6*.3048)<1e-6);
  const m=drawn.material;let disposed=0;m.addEventListener('dispose',()=>disposed++);
  p.setLight('sun');p.setLight('studio');p.dispose();assert.equal(disposed,1);
+});
+await test('detaching_inactive_model_preserves_orbit_and_zoom_limits',async()=>{
+ const p=createPreview(document.createElement('canvas'));
+ try{
+  const model=new THREE.Mesh(new THREE.BoxGeometry(20,20,20),new THREE.MeshStandardMaterial());
+  p.setModel(model,{refit:true});
+  const {camera,controls}=p.gizmoView,position=camera.position.clone(),target=controls.target.clone();
+  const min=controls.minDistance,max=controls.maxDistance;assert.ok(max>15);
+  p.setActive(false);p.setModel(null,{preserveView:true});
+  assert.equal(controls.minDistance,min);assert.equal(controls.maxDistance,max);
+  p.setActive(true);p.setModel(model,{refit:false});
+  assert.deepEqual(camera.position,position);assert.deepEqual(controls.target,target);
+  p.setModel(null);assert.equal(controls.maxDistance,15,'ordinary detach keeps its existing reset behavior');
+  model.geometry.dispose();model.material.dispose();
+ }finally{p.dispose();}
 });
 await test('slow_patch_keeps_newer_preview_and_serializes_writes',async()=>{
  let release;const gate=new Promise(r=>{release=r;});let count=0;
