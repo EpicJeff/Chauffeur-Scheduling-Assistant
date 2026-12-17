@@ -269,14 +269,15 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     };
     // All fixture fits share the same roomward front plane, even on the
     // reflected island front. The model matrix itself stays right handed.
-    const fitted=(model,index,a,b,y0,y1,z0,z1,frontMin=null)=>{
+    const fitted=(model,index,a,b,y0,y1,z0,z1,frontMin=null,topMin=null)=>{
       if(!model||!buildApplianceModel||y1<=y0+EPS)return;
       const transform=frame.clone();if(localTransform)transform.multiply(localTransform);
       const outward=new THREE.Vector3(0,0,1).transformDirection(transform),up=new THREE.Vector3(0,1,0);
       const matrix=new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up,outward),up,outward);
       matrix.setPosition(new THREE.Vector3((a+b)/2,y0,z0).applyMatrix4(transform));
+      // Callers use run-local planes; model fit minima are relative to the box origin.
       buildApplianceModel({element:{model},index,run,frame:f,width:b-a,height:y1-y0,depth:z1-z0,
-        matrix,frontMin,group:container,seed,bakePrefix,
+        matrix,frontMin:frontMin===null?null:frontMin-z0,topMin:topMin===null?null:topMin-y0,group:container,seed,bakePrefix,
         routeGeometry:(g,emit)=>{
           bakeMatrix(g,frame.clone().invert());const previous=localTransform;localTransform=null;
           try{route(g,'appliance',emit);}finally{localTransform=previous;}
@@ -346,7 +347,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           else{front(a,b,baseTop-6*I,baseTop,depth,true);doors(a,b,toe+I,baseTop-6*I,depth);}
         }
         if(model){
-          if(e.type==='cooktop')fitted(e.model,index,a+I,b-I,ct-4*I,ct+2*I,I,depth-I);
+          if(e.type==='cooktop')fitted(e.model,index,a+I,b-I,ct-4*I,ct+2*I,I,depth-I,null,ct+.25*I);
           else if(e.type!=='sink')fitted(e.model,index,a,b,0,e.type==='range'?ct:baseTop,0,depth);
         }else if(e.type==='dishwasher'){
           box('appliance',a,b,0,baseTop,0,depth);handle(a,b,baseTop-4*I,baseTop-2*I,depth,true,false,1,true);
@@ -491,7 +492,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(model){
         const bottom=e.type==='oven_tower'?24*I:0;
         const h=e.type==='fridge'?(e.variant==='panel'?top:SIZES.fridge_height_in*I):e.type==='oven_tower'?Math.min(top,(e.variant==='double_oven'?84:72)*I)-bottom:e.type==='range'?ct:baseTop;
-        if(e.type==='cooktop')fitted(e.model,s.index,a+I,b-I,ct-4*I,ct+2*I,I,depth-I);
+        if(e.type==='cooktop')fitted(e.model,s.index,a+I,b-I,ct-4*I,ct+2*I,I,depth-I,null,ct+.25*I);
         else if(e.type!=='sink')fitted(e.model,s.index,a,b,bottom,bottom+h,0,
           e.type==='fridge'&&e.variant==='bare'?SIZES.fridge_depth_in*I:depth,
           e.type==='fridge'&&e.variant==='bare'?depth:null);

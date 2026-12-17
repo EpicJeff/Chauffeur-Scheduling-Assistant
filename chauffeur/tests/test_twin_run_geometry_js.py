@@ -96,7 +96,7 @@ await regression('Task 27 range hood to microwave adds zero draws at both tiers'
   // Keep that context while changing only the fixture above the range.
   for(const type of ['hood','microwave'])stats.push(kitchenStats((await build(plan([{type:'base',width_in:30},{type:'range',width_in:30,upper:{type}}]),tier)).root,{tier}));
   assert.equal(stats[1].draws-stats[0].draws,0,'range hood to microwave draw delta');
-  console.log('RANGE_MICROWAVE_COST '+JSON.stringify({tier,hood:stats[0],microwave:stats[1],deltaDraws:0}));
+  console.log('RANGE_MICROWAVE_COST '+JSON.stringify({tier,hood:stats[0],microwave:stats[1],deltaDraws:stats[1].draws-stats[0].draws}));
  }
 });
 await regression('Task 27 microwave bottom cabinet and fit red',async()=>{
@@ -952,11 +952,11 @@ for(const tier of ['high','low']){
 await regression('Task 27 real proportion Library fixtures fill their envelopes',async()=>{
  const savedFetch=globalThis.fetch,savedBase=window.chfBase;
  globalThis.ProgressEvent ||= class ProgressEvent extends Event {constructor(type,init={}){super(type,init);Object.assign(this,init);}};
- const sizes={cooktop:[2.5,.3,1.75],faucet:[.33,1.33,.75],hood:[2.5,.5,1.67],chimney_hood:[2.5,2.5,1.67],fridge24:[2.5,70/12,2],fridge30:[2.5,70/12,2.5]};
+ const sizes={cooktop:[2.5,.3,1.75],cooktop_thin:[2.5,2/12,1.75],cooktop_gas:[2.5,.5,1.75],faucet:[.33,1.33,.75],hood:[2.5,.5,1.67],chimney_hood:[2.5,2.5,1.67],fridge24:[2.5,70/12,2],fridge30:[2.5,70/12,2.5]};
  const fixtures=new Map();
  const {rememberImport}=await import(file('static/twin/twin_library.js'));
  for(const [type,size] of Object.entries(sizes)){
-  const id='kitchen-real-'+type,g=new THREE.BoxGeometry(...size).translate(0,size[1]/2,0).toNonIndexed(),pos=g.attributes.position.array,buf=Buffer.from(pos.buffer);
+  const id='kitchen-real-'+type+'-fixture',g=new THREE.BoxGeometry(...size).translate(0,size[1]/2,0).toNonIndexed(),pos=g.attributes.position.array,buf=Buffer.from(pos.buffer);
   fixtures.set(id,JSON.stringify({asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0}}]}],
    buffers:[{uri:'data:application/octet-stream;base64,'+buf.toString('base64'),byteLength:buf.byteLength}],bufferViews:[{buffer:0,byteLength:buf.byteLength}],
    accessors:[{bufferView:0,componentType:5126,count:pos.length/3,type:'VEC3',min:[-size[0]/2,0,-size[2]/2],max:[size[0]/2,size[1],size[2]/2]}]}));
@@ -967,16 +967,19 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
   if(u.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected real fixture fetch '+u);};
  window.chfBase='http://localhost/';
  try{
-  for(const tier of ['high','low'])for(const type of Object.keys(sizes))for(const island of type==='cooktop'?[false,true]:[false]){
-   const upper=['hood','chimney_hood'].includes(type),fridge=type.startsWith('fridge');
-   const e={type:upper?'range':fridge?'fridge':type==='faucet'?'sink':type,width_in:30,upper:{type:upper?type:'none'}},id='kitchen-real-'+type;
+  for(const tier of ['high','low'])for(const type of Object.keys(sizes))for(const island of type.startsWith('cooktop')?[false,true]:[false]){
+   const upper=['hood','chimney_hood'].includes(type),fridge=type.startsWith('fridge'),cooktop=type.startsWith('cooktop');
+   const e={type:upper?'range':fridge?'fridge':cooktop?'cooktop':type==='faucet'?'sink':type,width_in:30,upper:{type:upper?type:'none'}},id='kitchen-real-'+type+'-fixture';
    if(upper)e.upper.model=id;else if(type==='faucet')e.faucet_model=id;else e.model=id;
    const p=island?islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],rotation:37,elements:[e]}]):plan([e],upper?{backsplash:'full'}:{});
    const o=await build(p,tier),v=(island?islandLocalTriangles(o,p,'model'):localTriangles(o,p,'model')).flatMap(t=>t.v).map(v=>[v[0],v[1],island?2-v[2]:v[2]]);
    assert.ok(v.length,type+' '+tier);const bounds=[0,1,2].map(k=>[Math.min(...v.map(v=>v[k])),Math.max(...v.map(v=>v[k]))]);
-   if(type==='cooktop'){
+   if(cooktop){
     assert.ok(bounds[0][1]-bounds[0][0]>=26/12,'real cooktop fills at least 26 in');near(bounds[2][1],23/12);
     assert.ok(bounds[1][0]>=32/12-1e-4&&bounds[1][1]<=38/12+1e-4,'cooktop height envelope');
+    assert.ok(bounds[1][1]>=(36+.25)/12-1e-4,`${type} ${tier} ${island?'island':'wall'} model top reaches counter + .25 in`);
+    near(bounds[1][1]-bounds[1][0],sizes[type][1]*28/30);
+    if(type==='cooktop_gas')near(bounds[1][0],32/12);else near(bounds[1][1],(36+.25)/12);
     assert.ok((island?islandLocalTriangles(o,p,'counter'):localTriangles(o,p,'counter')).some(t=>Math.abs(t.c[0]-(island?1.25:18.75))<1&&t.c[1]===3),'counter stays under model');
    }else if(type==='faucet'){
     assert.ok(bounds[1][1]-bounds[1][0]>=14/12,'real faucet fills at least 14 in');near(bounds[1][0],3);assert.ok(bounds[2][0]>=.5/12-1e-4&&bounds[2][1]<=10/12+1e-4);
