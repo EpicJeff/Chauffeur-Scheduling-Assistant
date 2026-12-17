@@ -45,6 +45,20 @@ async function check(v,owners,{pending=false}={}){
  finally{disposeObject(cold.root,{keepMaterials:new Set(lastMaterials(v))});}
 }
 function lastMaterials(v){const set=new Set();v.scene.traverse(o=>{for(const m of [].concat(o.material||[]))set.add(m);});return set;}
+await test('kitchen_window_preview_recuts_all_runs_on_level',async()=>{
+ const p=fixture(),b=p.buildings[0];b.openings=[{id:'window',wall:'w0',level:'L1',kind:'window',at:8,width:1,sill:3.5,head:7,state:'settled'}];
+ b.runs=[{id:'run:0',host:{wall:'w0',side:'left'},at:10,elements:[{type:'sink',width_in:48}]},
+  {id:'run:1',host:{wall:'w2',side:'left'},at:10,elements:[{type:'fridge',model:'test-opening',upper:{type:'none'}}]}];
+ const v=await mount(p),owners=new Set(['a:run:0','a:run:1']);
+ try{
+  const initial=attributes(v.scene,owners);assert.ok(initial.length);
+  for(const at of [7,9,8]){
+   const local=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'window',at});
+   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});await check(v,owners);
+   if(at!==8)assert.notDeepEqual(attributes(v.scene,owners),initial,'moving window changes upper cut');
+  }
+ }finally{v.dispose();}
+});
 await test('batched_window_move_resize_rehost_preserves_neighbours_and_cold_uvs',async()=>{
  const p=fixture(),b=p.buildings[0];
  b.openings.push({id:'window',wall:'w1',level:'L1',kind:'window',at:6,width:3,sill:2,head:6,panels:2,split:'double_hung',state:'settled'});

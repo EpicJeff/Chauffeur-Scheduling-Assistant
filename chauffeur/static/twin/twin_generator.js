@@ -1453,8 +1453,8 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
   return parts;
 }
 
-// Use the cold wall builder, including its imported opening jobs, without
-// generating roofs, rooms, porches or unrelated wall segments.
+// Use the cold wall builder and the touched levels' kitchens, including their
+// imported model jobs, without generating roofs, rooms or unrelated walls.
 export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}) {
   return generateTwin({ ...plan, buildings: [building] }, kit, tier, { ...options, openingWalls: new Set(walls) });
 }
@@ -3381,6 +3381,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
       }
     };
+    const mergeParts = parts => {
+      if (!parts.length) return null;
+      const plain = parts.map(g => g.index ? g.toNonIndexed() : g);
+      const result = mergeGeometries(plain);
+      for (const g of new Set([...parts, ...plain])) g.dispose();
+      return result;
+    };
     if (openingWalls && !patch) {
       if (gableSections?.size) {
         const patchPorchEdges = porchRoofEdges(b, allSections);
@@ -3396,10 +3403,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           mat('floor', levels[step.level], step.room.floor_material), null, null,
           surfaceRef('floor', levels[step.level], step.room.floor_material));
       }
+      buildKitchens();
       registerRecords();
+      for(const kitchen of kitchenBatches)kitchen.merge();
       for (const g of mergeGroups) batch(g, { perPiece: !!editableLevel && g.userData.levelKey === editableLevel });
       materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
-      return { root, groups, pieces, pieceBounds, pickObjects, materials, openingRoofContexts,
+      return { root, groups, pieces, pieceBounds, pickObjects, materials, openingRoofContexts, pendingFireplaceModels,
         ready: Promise.all(pendingModels).then(() => Promise.all([...materials.values()].map(m => m.userData.ready))) };
     }
     // Retain the actual envelope geometry for diagnostics after it is merged.
@@ -3431,16 +3440,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
       && (r.level === (po.level || first.id)) && (r.id === po.id
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
-    const mergeParts = parts => {
-      if (!parts.length) return null;
-      const plain = parts.map(g => g.index ? g.toNonIndexed() : g);
-      const result = mergeGeometries(plain);
-      for (const g of new Set([...parts, ...plain])) g.dispose();
-      return result;
-    };
-    // Kitchen appliances share the loading, replacement, late adoption and
-    // normalised model fit path. boxFit selects a uniform floor-based fit.
-    const buildFireplaceModel = ({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, modelPart='fireplace', modelId='', routeModelGeometry=null }) => {
+    // Hoisted for opening-only kitchens; shared with both fireplace builders.
+    // boxFit selects a uniform floor-based fit without changing fireplace fit.
+    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, modelPart='fireplace', modelId='', routeModelGeometry=null }) {
       const { hasFirebox, fbW, fbH, fbD, fbBot, fpMatrix } = body;
       if (!parsed.model || !hasFirebox) return;
       const phGeo = boxFit ? bakeMatrix(boxGeometry(fbW,fbH,fbD).translate(0,fbH/2,fbD/2),boxFit)
@@ -3641,7 +3643,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), {
         tier: modelTier, editor: !viewing, onFailure: onModelFailure,
       }).then(source => install(source), () => { clearPending(); }));
-    };
+    }
     for (const [index, po] of porches.entries()) {
       if (porchSides(po).type === 'open') continue;
       const pid = po.id || (po === b.porch ? 'porch' : `porch:${index}`);
@@ -6058,23 +6060,26 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       });
       if(body)buildFireplaceModel({body,parsed,fp,frame,floor,fpSeed,fpGroup:local[level.id],bakePrefix:'room-fireplace',fireboxMat});
     }
-    for(const level of b.levels||[]){
-      const runs=kitchenRuns.filter(r=>runFrame(b,r)?.wall.level===level.id);
-      // Material ranges must include every run on a level, including when a
-      // structure patch replaces just one room's kitchen.
-      if(!runs.length||openingWalls&&!patch||patch&&!runs.some(r=>patch.owners.has(r.id)))continue;
-      const runGroup=local[level.id];if(!runGroup)continue;
-      kitchenBatches.push(buildKitchenRuns({THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
-        materialSlot,materialKit,materials,mat,kindMat,kindRef,surfaceRef,batch,
-        use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},
-        dark:plain('firebox','#161618',{roughness:.95}),glass,
-        red:()=>plain('error',twinDanger),
-        buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,group,seed,bakePrefix,routeGeometry})=>{
-          buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
-            parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,
-            bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry});
-        },
-      },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
+    buildKitchens();
+    function buildKitchens(){
+      for(const level of b.levels||[]){
+        const runs=kitchenRuns.filter(r=>runFrame(b,r)?.wall.level===level.id);
+        // Material ranges must include every run on a level, including when a
+        // structure patch replaces just one room's kitchen.
+        if(!runs.length||openingWalls&&!patch&&!(b.walls||[]).some(w=>openingWalls.has(w.id)&&w.level===level.id)||patch&&!runs.some(r=>patch.owners.has(r.id)))continue;
+        const runGroup=local[level.id];if(!runGroup)continue;
+        kitchenBatches.push(buildKitchenRuns({THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
+          materialSlot,materialKit,materials,mat,kindMat,kindRef,surfaceRef,batch,
+          use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},
+          dark:plain('firebox','#161618',{roughness:.95}),glass,
+          red:()=>plain('error',twinDanger),
+          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,group,seed,bakePrefix,routeGeometry})=>{
+            buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
+              parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,
+              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry});
+          },
+        },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
+      }
     }
     for (const [index, s] of (b.stairs || []).entries()) {
       if (patch && !patch.owners.has(s.id || `stair:${index}`)) continue;

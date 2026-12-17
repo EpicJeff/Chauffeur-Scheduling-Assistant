@@ -6,7 +6,7 @@ from twin_live_node_rig import run
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
-const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+const {buildTwin,buildOpeningPatch}=await import(file('static/twin/twin_generator.js'));
 const {buildKitchenRuns}=await import(file('static/twin/kitchen_run_geometry.js'));
 const {runCorners,runFrame,ELEMENT_TYPES}=await import(file('static/twin/kitchen_runs.js'));
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
@@ -23,11 +23,141 @@ function plan(elements=[{type:'base',width_in:36}],extra={}) {
 async function build(p,tier='high',opts={}){const o=buildTwin(p,config.kit,tier,opts);await o.ready;return o;}
 const source=(o,id='run:0')=>(o.pickObjects.get('b:'+id)?.userData.partObjects||[]).map(r=>r.object);
 const slot=(o,s,id)=>source(o,id).filter(x=>x.userData.bakePart==='kitchen-run-'+s);
-const verts=rows=>rows.flatMap(o=>{const p=o.geometry.attributes.position;return Array.from({length:p.count},(_,i)=>[p.getX(i),p.getY(i),-p.getZ(i)]);});
+const verts=rows=>rows.flatMap(o=>{const p=o.geometry.attributes.position;let lod=false;for(let a=o.parent;a;a=a.parent)lod ||= !!a.isLOD;
+ if(lod)o.updateWorldMatrix(true,false);
+ return Array.from({length:p.count},(_,i)=>{const v=new THREE.Vector3().fromBufferAttribute(p,i);
+  // Retained LOD leaves keep model-local buffers; the other parts are baked
+  // in building feet. Compare both in the same frame (world uses metres).
+  if(lod)v.applyMatrix4(o.matrixWorld).divideScalar(.3048);return [v.x,v.y,-v.z];});});
 const tris=rows=>rows.reduce((s,o)=>s+(o.geometry.index?.count??o.geometry.attributes.position.count)/3,0);
 const meshes=o=>{const rows=[];o.root.traverse(x=>{if(x.isMesh&&!x.layers.isEnabled(31))rows.push(x);});return rows;};
 const countFronts=o=>source(o).reduce((n,x)=>n+(x.geometry.userData.kitchenFronts||0),0);
 const volumeBounds=rows=>{const v=verts(rows);return [0,1,2].map(k=>[Math.min(...v.map(p=>p[k])),Math.max(...v.map(p=>p[k]))]);};
+// Inspect emitted triangles in wall-local feet, including their outward normals.
+function localTriangles(o,p,s,id='run:0'){
+ const b=p.buildings[0],r=b.runs.find(r=>r.id===id),f=runFrame(b,r);
+ return slot(o,s,id).flatMap(row=>{
+  const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry;if(!g.attributes.normal)g.computeVertexNormals();const a=g.attributes,out=[];
+  for(let i=0;i<a.position.count;i+=3){
+   const v=[0,1,2].map(j=>{const x=a.position.getX(i+j)-f.face[0],z=-a.position.getZ(i+j)-f.face[1];return [r.at+x*f.along[0]+z*f.along[1],a.position.getY(i+j)-f.floor,x*f.inward[0]+z*f.inward[1]];});
+   const n=[a.normal.getX(i),a.normal.getY(i),-a.normal.getZ(i)];
+   out.push({v,n:[n[0]*f.along[0]+n[2]*f.along[1],n[1],n[0]*f.inward[0]+n[2]*f.inward[1]],c:[0,1,2].map(k=>v.reduce((s,p)=>s+p[k]/3,0))});
+  }if(g!==row.geometry)g.dispose();return out;
+ });
+}
+const regressions=[];
+async function regression(name,fn){try{await fn();console.log('  ok '+name);}catch(e){regressions.push(name+': '+e.message);console.log('  FAIL '+name+': '+e.message);}}
+function cornerPlan(style,end='end',side='left',toe=true){
+ const p=plan([{type:'base',width_in:48,upper:{type:'none'}}],{at:4.25,corners:{[end]:style},style:{door:'slab',hardware:'bar',toe_kick:toe}}),b=p.buildings[0];
+ b.runs.push({id:'run:1',host:{wall:'west',side:'left'},at:25.75,elements:[{type:'base',width_in:48,upper:{type:'none'}}]});
+ if(end==='start'){b.runs[0].host.wall='west';b.runs[0].at=27.75;b.runs[1].host.wall='south';b.runs[1].at=6.25;}
+ if(side==='right')for(const r of b.runs){const w=b.walls.find(w=>w.id===r.host.wall);r.at=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1])-r.at;r.host.side='right';}
+ if(side==='right')for(const w of b.walls)[w.from,w.to]=[w.to,w.from];
+ return p;
+}
+await regression('1 sink interior is clear for eight inches',async()=>{
+ const p=plan([{type:'sink',width_in:48,upper:{type:'none'}}]),o=await build(p);
+ assert.ok(!localTriangles(o,p,'box').some(({c:[x,y,z]})=>x>16.25&&x<19.75&&z>.25&&z<1.75&&y>3-8/12+1e-4&&y<3),'carcass plugs basin');
+});
+await regression('2/17 corner fronts face the room on both sides and ends, without a toe hole',async()=>{
+ for(const style of ['blind','lazy_susan'])for(const end of ['start','end'])for(const side of ['left','right'])for(const toe of [false,true]){
+  const p=cornerPlan(style,end,side,toe),b=p.buildings[0],pair=runCorners(b)[0];assert.ok(pair,`${style}/${end}/${side}`);
+  const o=await build(p),f=runFrame(b,b.runs[0]),cx=b.runs[0].at+(pair.corner[0]-f.face[0])*f.along[0]+(pair.corner[1]-f.face[1])*f.along[1];
+  const sign=(end==='start'?1:-1)*(side==='left'?-1:1),a=Math.min(cx,cx+sign*2),bb=Math.max(cx,cx+sign*2),ts=localTriangles(o,p,'doors');
+  if(style==='lazy_susan'){
+   const diagonal=ts.filter(t=>t.c[0]>a&&t.c[0]<bb&&t.n[0]*sign>.6&&t.n[2]>.6);
+   assert.ok(diagonal.length,`${end}/${side}: diagonal faces room`);near(Math.min(...diagonal.flatMap(t=>t.v.map(v=>v[1]))),(toe?4/12:0)+1/192);
+   assert.ok(!localTriangles(o,p,'box').some(t=>t.c[0]>a+.1&&t.c[0]<bb-.1&&t.c[2]>2-sign*(t.c[0]-cx)+.01&&t.c[1]>.1&&t.c[1]<2.7),'no square enclosing diagonal');
+  }else{
+   const fronts=ts.filter(t=>t.n[2]>.9&&t.c[1]<2.8);assert.ok(fronts.length);
+   assert.ok(fronts.every(t=>sign*(t.c[0]-cx)>=2-1e-4),'blind door and panel on exposed owner face');
+   near(Math.min(...fronts.flatMap(t=>t.v.map(v=>v[1]))),(toe?4/12:0)+1/192);
+  }
+ }
+});
+await regression('3 Library fits are right handed and oven models occupy only the cavity',async()=>{
+ const {mergeGeometries}=await import('three/addons/utils/BufferGeometryUtils.js');
+ for(const side of ['left','right'])for(const type of ['oven_tower','fridge']){
+  const p=plan([{type,model:'invented',...(type==='fridge'?{variant:'panel'}:{})}],{style:{door:'slab'}}),b=p.buildings[0];
+  if(side==='right'){const w=b.walls[0];[w.from,w.to]=[w.to,w.from];b.runs[0].host.side=side;b.runs[0].at=12;}
+  const calls=[],parts=[],finish=new THREE.MeshStandardMaterial(),group=new THREE.Group();
+  buildKitchenRuns({THREE,boxGeometry:(...d)=>new THREE.BoxGeometry(...d),bakeMatrix:(g,m)=>g.applyMatrix4(m),
+   mergeParts:gs=>mergeGeometries(gs.map(g=>g.index?g.toNonIndexed():g)),
+   mesh:(parent,geometry,material,a,s,r,part)=>{const o=new THREE.Mesh(geometry,material);o.userData.bakePart=part;parent.add(o);parts.push(o);return o;},tagPart:o=>o,
+   mat:()=>finish,kindMat:()=>finish,kindRef:()=>null,surfaceRef:()=>null,use(){},batch(){},dark:finish,glass:finish,red:()=>finish,
+   buildApplianceModel:call=>calls.push(call)}, {building:b,runs:b.runs,level:b.levels[0],group,tier:'high'});
+  assert.equal(calls.length,1);const c=calls[0];near(c.matrix.determinant(),1);
+  if(type==='oven_tower'){
+   near(c.height,4);near(c.matrix.elements[13],2);
+   const fake={pickObjects:new Map([['b:run:0',{userData:{partObjects:parts.map(object=>({object}))}}]])};
+   assert.ok(!localTriangles(fake,p,'doors').some(t=>t.c[1]>2&&t.c[1]<6),'no cabinet doors through cavity');
+   assert.ok(!localTriangles(fake,p,'box').some(t=>t.c[1]>2&&t.c[1]<6),'no carcass through model');
+  }else assert.equal(parts.filter(o=>o.userData.bakePart==='kitchen-run-box').length,0,'model replaces panel fridge carcass');
+ }
+});
+await regression('4 safe boundary gable retains its material',async()=>{
+ const p=plan([{type:'base',width_in:24},{type:'base',width_in:24}],{at:2.25}),o=await build(p);
+ const boundary=localTriangles(o,p,'box').filter(t=>t.v.every(v=>Math.abs(v[0]-.25)<1e-4)&&t.n[0]<-.9);
+ assert.ok(boundary.length,'safe element end face is not red');
+ assert.ok(!localTriangles(o,p,'red').some(t=>t.v.every(v=>Math.abs(v[0]-.25)<1e-4)&&t.n[0]<-.9),'safe face is never red');
+});
+await regression('5 vertical pulls fit inside their door with one inch margin',async()=>{
+ const p=plan([{type:'base',width_in:21}],{style:{door:'slab',hardware:'bar'}}),o=await build(p);
+ const handles=localTriangles(o,p,'hardware').filter(t=>t.c[1]<2.375-6/12);
+ assert.ok(handles.length);assert.ok(handles.flatMap(t=>t.v).every(v=>v[1]>=5/12+1/192+1/12-1e-4&&v[1]<=2.375-6/12-1/192-1/12+1e-4));
+});
+await regression('6 cup pull back touches drawer face',async()=>{
+ const p=plan([{type:'base',variant:'drawers',upper:{type:'none'}}],{style:{door:'slab',hardware:'cup'}}),o=await build(p);
+ near(Math.min(...localTriangles(o,p,'hardware').flatMap(t=>t.v.map(v=>v[2]))),2);
+});
+await regression('7 panel fridge has toe, bottom and back',async()=>{
+ const p=plan([{type:'fridge',variant:'panel',upper:{type:'none'}}]),o=await build(p),ts=localTriangles(o,p,'box');
+ assert.ok(ts.some(t=>t.c[0]>17.1&&t.c[0]<19.9&&Math.abs(t.c[1]-4/12)<1e-4),'bottom at toe height');
+ assert.ok(ts.some(t=>Math.abs(t.c[2]-1.75)<1e-4&&t.c[1]<4/12),'recessed toe front');
+ assert.ok(ts.some(t=>t.c[0]>17.1&&t.c[0]<19.9&&t.c[1]>1&&t.c[1]<6&&Math.abs(t.c[2]-.75/12)<1e-4),'back');
+});
+await regression('9 no floating fridge bridge or crown at or below 72 inches',async()=>{
+ for(const height of [12,24]){const p=plan([{type:'fridge'}],{uppers:{bottom_in:48,height_in:height},style:{crown:true}}),o=await build(p);
+ assert.equal(slot(o,'box').length,0);assert.equal(slot(o,'doors').length,0);}
+});
+await regression('10 corner overlap colours counter and full tall height',async()=>{
+ for(const type of ['base','pantry']){const p=cornerPlan('blind'),b=p.buildings[0];b.runs[1].at=27.75;b.runs[1].elements=[{type,width_in:48,upper:{type:'none'}}];if(type==='pantry')b.runs[1].elements=[{type,width_in:36,upper:{type:'none'}}];
+ const o=await build(p),v=verts(slot(o,'red','run:1'));assert.ok(v.length);near(Math.max(...v.map(v=>v[1])),type==='base'?3:7.5);}
+});
+await regression('11 tall and upper doors align with base; upper tower pulls are low',async()=>{
+ for(const type of ['pantry','oven_tower','fridge','base']){const p=plan([{type,...(type==='fridge'?{variant:'panel'}:{})}],{style:{door:'slab'}}),o=await build(p);
+ const ts=localTriangles(o,p,'doors').filter(t=>t.n[2]>.9);assert.ok(ts.length);near(Math.max(...ts.flatMap(t=>t.v.map(v=>v[2]))),2);
+ if(type==='base')near(Math.max(...ts.filter(t=>t.c[1]>4.5).flatMap(t=>t.v.map(v=>v[2]))),1);
+ if(['pantry','oven_tower'].includes(type)){const cut=type==='pantry'?3.75:6,handles=localTriangles(o,p,'hardware').filter(t=>t.c[1]>cut);assert.ok(handles.length);assert.ok(handles.every(t=>t.c[1]<cut+1));}}
+});
+await regression('12 hood has no wooden crown',async()=>{
+ const p=plan([{type:'range'}],{style:{crown:true}}),o=await build(p);assert.equal(slot(o,'box').length,0);
+});
+await regression('13 corner backsplashes butt without overlap',async()=>{
+ for(const end of ['start','end'])for(const side of ['left','right']){
+ const p=cornerPlan('blind',end,side),o=await build(p),b=p.buildings[0],pair=runCorners(b)[0],f=runFrame(b,b.runs[1]),cx=b.runs[1].at+(pair.corner[0]-f.face[0])*f.along[0]+(pair.corner[1]-f.face[1])*f.along[1],sign=(pair.other_end==='start'?1:-1)*(side==='left'?-1:1);
+ assert.ok(localTriangles(o,p,'backsplash','run:1').flatMap(t=>t.v).every(v=>sign*(v[0]-cx)>=.375/12-1e-4));}
+});
+await regression('16 opening patch regenerates upper cuts and installs without duplicate runs',async()=>{
+ const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
+ const {fingerprintScene,diffFingerprints}=await import(file('static/twin/scene_parity.js'));
+ const before=plan([{type:'sink',width_in:48}]);before.buildings[0].openings=[{id:'win',kind:'window',wall:'south',at:17,width:1,sill:3.5,head:7}];
+ const after=structuredClone(before);after.buildings[0].openings[0].at=19;
+ const live=await build(before),cold=await build(after),entry=live.buildings.get('b');
+ const patch=buildOpeningPatch(after,after.buildings[0],['south'],config.kit,'high',{reuseMaterials:entry.model.materials});await patch.ready;
+ assert.ok(slot(patch,'doors').length,'patch contains kitchen');
+ assert.deepEqual(verts(slot(patch,'doors')),verts(slot(cold,'doors')),'patched upper cut matches moved window');
+ const owners=new Set(['b:south','b:win','b:run:0']);installOpeningPatch(entry.model,patch,owners,{domains:entry.domains});
+ const {createSkyCover,writeWeatherOpen}=await import(file('static/twin/sky/sky_cover.js'));
+ writeWeatherOpen(live.root,createSkyCover(after,live.roofSurfaces));
+ const sig=root=>new Map([...fingerprintScene(root)].filter(([,v])=>v.owner==='b:run:0'));
+ assert.deepEqual(diffFingerprints(sig(live.root),sig(cold.root)),[]);
+});
+await regression('14 high second window is not marked as a low sill',async()=>{
+ const p=plan([{type:'sink',width_in:48}]),b=p.buildings[0];b.openings=[{id:'low',kind:'window',wall:'south',at:16.75,width:1,sill:2.5,head:7},{id:'high',kind:'window',wall:'south',at:19.25,width:1,sill:4,head:7}];
+ const o=await build(p);assert.ok(slot(o,'red').length);assert.ok(verts(slot(o,'red')).every(v=>v[0]<17.251));
+});
+assert.deepEqual(regressions,[]);
 for(const [type,spec] of Object.entries(ELEMENT_TYPES))for(const variant of spec.variants.length?spec.variants:[null]){
  const o=await build(plan([{type,...(variant?{variant}:{})}]));
  assert.ok(source(o).length,`${type}/${variant} drawn`);
@@ -98,7 +228,7 @@ for(const style of ['blind','lazy_susan']){
  const pair=runCorners(b)[0];assert.ok(pair);const o=await build(p);
  assert.equal(slot(o,'box')[0].geometry.userData.kitchenCorners,1);assert.equal(slot(o,'box','run:1')[0].geometry.userData.kitchenCorners||0,0);
  const [cx,cy]=pair.corner;
- near(Math.min(...verts(slot(o,'backsplash','run:1')).map(p=>p[2])),cy);
+ near(Math.min(...verts(slot(o,'backsplash','run:1')).map(p=>p[2])),cy+.375/12);
  for(const [id,sign] of [['run:0',1],['run:1',-1]]){
   const v=verts(slot(o,'counter',id));assert.ok(v.length);
   assert.ok(v.every(([x,y,z])=>sign*((x-cx)-(z-cy))>=-1e-4),'counter stays on its diagonal half');
@@ -124,16 +254,17 @@ for(const style of ['blind','lazy_susan']){
 // The generator's material batch retains precise per-run picks at both tiers.
 function kitchen(){
  const p=plan([{type:'base',width_in:21,upper:{type:'none'}},{type:'sink',width_in:36},{type:'dishwasher',upper:{type:'none'}},
-  {type:'range'},{type:'base',variant:'drawers',width_in:24,upper:{type:'none'}},{type:'base',width_in:24,upper:{type:'none'}}],{at:13.5}),b=p.buildings[0];
+  {type:'range'},{type:'base',variant:'drawers',width_in:24,upper:{type:'none'}},{type:'base',width_in:48,upper:{type:'none'}}],{at:15.5}),b=p.buildings[0];
  b.runs.push({id:'run:1',host:{wall:'west',side:'left'},at:25.75,
   elements:[{type:'base',width_in:24},{type:'fridge'},{type:'oven_tower'},{type:'pantry',width_in:24},{type:'base',width_in:24,upper:{type:'none'}}]});
- b.openings=[{id:'win',kind:'window',wall:'south',at:10.25,width:3,sill:3.5,head:7}];return p;
+ b.openings=[{id:'win',kind:'window',wall:'south',at:12.25,width:3,sill:3.5,head:7}];return p;
 }
 for(const tier of ['high','low']){
  const p=kitchen(),o=await build(p,tier,{editableLevel:'b:L'}),bare=structuredClone(p);bare.buildings[0].runs=[];
  const base=await build(bare,tier,{editableLevel:'b:L'});
  const rows=meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
  assert.ok(rows.length<=7,'six slots plus dark');
+ assert.equal(rows.length,5,'20-door kitchen stays at five draws');
  for(const id of ['run:0','run:1'])assert.ok(source(o,id).length);
  const doorCount=['run:0','run:1'].reduce((n,id)=>n+source(o,id).reduce((s,x)=>s+(x.geometry.userData.kitchenDoors||0),0),0);
  assert.equal(doorCount,20,'invented cost fixture has exactly 20 doors');
@@ -181,10 +312,10 @@ for(const tier of ['high','low']){
 {
  const savedFetch=globalThis.fetch,savedBase=window.chfBase;
  globalThis.ProgressEvent ||= class ProgressEvent extends Event {constructor(type,init={}){super(type,init);Object.assign(this,init);}};
- const g=new THREE.BoxGeometry(1,2,.5).translate(0,1,0).toNonIndexed(),pos=g.attributes.position.array,buf=Buffer.from(pos.buffer);
+ const g=new THREE.BoxGeometry(1,2,.5).translate(0,1,0).toNonIndexed(),pos=g.attributes.position.array,colors=new Float32Array(pos.length).fill(.4),buf=Buffer.concat([Buffer.from(pos.buffer),Buffer.from(colors.buffer)]);
  const gltf=JSON.stringify({asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],
-  meshes:[{primitives:[{attributes:{POSITION:0}}]}],buffers:[{uri:'data:application/octet-stream;base64,'+buf.toString('base64'),byteLength:buf.byteLength}],
-  bufferViews:[{buffer:0,byteOffset:0,byteLength:buf.byteLength}],accessors:[{bufferView:0,componentType:5126,count:pos.length/3,type:'VEC3',min:[-.5,0,-.25],max:[.5,2,.25]}]});
+  meshes:[{primitives:[{attributes:{POSITION:0,COLOR_0:1}}]}],buffers:[{uri:'data:application/octet-stream;base64,'+buf.toString('base64'),byteLength:buf.byteLength}],
+  bufferViews:[{buffer:0,byteOffset:0,byteLength:pos.byteLength},{buffer:0,byteOffset:pos.byteLength,byteLength:colors.byteLength}],accessors:[{bufferView:0,componentType:5126,count:pos.length/3,type:'VEC3',min:[-.5,0,-.25],max:[.5,2,.25]},{bufferView:1,componentType:5126,count:pos.length/3,type:'VEC3'}]});
  globalThis.fetch=async url=>{const u=typeof url==='string'?url:url?.url||String(url);
   if(u.includes('kitchen-fridge')||u.includes('kitchen-lod'))return new Response(gltf,{status:200,headers:{'content-type':'model/gltf+json'}});
   if(u.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected appliance test fetch '+u);};
@@ -204,11 +335,24 @@ for(const tier of ['high','low']){
   assert.ok(bounds[1][1]<=70/12+1e-4);assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
   const past=plan([{type:'fridge',model:'kitchen-fridge',upper:{type:'none'}}],{at:2}),over=await build(past);
   assert.ok(slot(over,'red').length);assert.ok(verts(slot(over,'red')).every(p=>p[0]<=.25+1e-4));
+  const clipped=slot(over,'red').filter(o=>o.geometry.attributes.color);
+  assert.ok(clipped.length,'15 clipped Library model retains vertex colour');
+  for(const row of clipped){assert.equal(row.geometry.attributes.color.count,row.geometry.attributes.position.count);assert.ok(Array.from(row.geometry.attributes.color.array).every(v=>Math.abs(v-.4)<1e-5));}
+  for(const side of ['left','right'])for(const type of ['oven_tower','fridge']){
+   const p=plan([{type,model:'kitchen-fridge',...(type==='fridge'?{variant:'panel'}:{})}]);
+   if(side==='right'){const w=p.buildings[0].walls[0];[w.from,w.to]=[w.to,w.from];p.buildings[0].runs[0].host.side=side;p.buildings[0].runs[0].at=12;}
+   const o=await build(p),v=localTriangles(o,p,'model').flatMap(t=>t.v);assert.ok(v.length);
+   if(type==='oven_tower'){
+    near(Math.min(...v.map(v=>v[1])),2);near(Math.max(...v.map(v=>v[1])),6);
+    assert.ok(localTriangles(o,p,'doors').every(t=>t.v.every(v=>v[1]<=2.0001)||t.v.every(v=>v[1]>=5.9999)),'loaded oven clears doors');
+   }else assert.equal(slot(o,'box').length,0,'loaded panel fridge replaces box');
+  }
   const lodId='import-kitchen-lod',record={kind:'model',model:'model.gltf',files:{'model.gltf':{},'lod1.glb':{},'lod2.glb':{}},
    size:[1,2,.5],lods:[{name:'lod1.glb',triangles:12},{name:'lod2.glb',triangles:12}]};
   config.kit.manifest[lodId]=record;rememberImport({id:lodId,...record});
   const lodPlan=plan([{type:'fridge',model:lodId,upper:{type:'none'}}],{at:2}),lod=await build(lodPlan,'high',{viewing:true});
   let hasLod=false;lod.root.traverse(x=>{if(x.isLOD)hasLod=true;});assert.ok(hasLod,'Library LOD hierarchy retained');
+  lod.root.traverse(x=>{if(x.isLOD||x.isMesh&&x.userData.kind==='run'){x.updateWorldMatrix(true,false);assert.ok(x.matrixWorld.determinant()>0,'LOD fit is right handed');}});
   assert.ok(slot(lod,'model').length);assert.ok(slot(lod,'red').length);
   assert.ok(source(lod).every(x=>x.userData.kind==='run'));assert.ok(verts(slot(lod,'red')).every(p=>p[0]<=.25+1e-4));
  }finally{globalThis.fetch=savedFetch;window.chfBase=savedBase;g.dispose();}

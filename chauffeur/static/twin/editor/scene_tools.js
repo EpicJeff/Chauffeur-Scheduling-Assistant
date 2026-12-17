@@ -274,7 +274,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       }
       if (record.poolId !== undefined) ref.poolId = record.poolId;
       if (record.porchId !== undefined) ref.porchId = record.porchId;
-      if(record.kind==='room_fireplace')ref.porchId=record.room?.id;
+      if(['room_fireplace','run'].includes(record.kind))ref.porchId=record.room?.id;
       return ref;
     }
     const plan = getPlan();

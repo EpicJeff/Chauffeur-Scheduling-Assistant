@@ -2182,6 +2182,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (openingWalls.has(o.wall) || gableSections.has(o.section)) regenerated.add(o.id);
       const openingChildren = new Set((after.anchors || []).filter(p => openingWalls.has(p.host?.wall)).map(p => p.id));
       for (const id of openingChildren) regenerated.add(id);
+      // Kitchens share material batches across their level. Replace every run
+      // in that batch when an opening changes, including a former/removed run.
+      const kitchenLevels=new Set((after.walls||[]).filter(w=>openingWalls.has(w.id)).map(w=>w.level));
+      for(const b of [before,after])for(const r of b.runs||[])
+        if(kitchenLevels.has(b.walls?.find(w=>w.id===r.host?.wall)?.level))regenerated.add(r.id);
       if (openingWalls.size || gableSections.size) {
         // Live frames use the plain patch. Ghost batching (including its dashed
         // lines and animation closure) is restored once input stops.
@@ -2208,11 +2213,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (gableSections.size) pendingGableSections.set(buildingId, gableSections);
         const keys = new Set([...regenerated].map(id => `${buildingId}:${id}`));
         const gableOnly = gableSections.size ? new Set([...gableSections].map(id => `${buildingId}:${id}`)) : null;
-        const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model);
+        const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model)
+          || (after.runs||[]).some(r=>regenerated.has(r.id)&&r.elements?.some(e=>e.model));
         const install = () => {
           if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
             if (imported) { pieceVisibility?.restore({ keepHiddenPads: true }); restoreSelection(); focusStyle.restore(); restoreMode(); }
-            const patched = installOpeningPatch(model, patch, keys, gableOnly ? { domains: entry.domains, gableOnly } : {});
+            const patched = installOpeningPatch(model, patch, keys, { domains: entry.domains, gableOnly });
             pendingOpeningWalls.delete(buildingId);
             pendingGableSections.delete(buildingId);
             for (const [name, material] of patch.materials) { model.materials.set(name, material); twin.materials.set(name, material); }
