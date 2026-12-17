@@ -15,10 +15,132 @@ from twin_live_node_rig import run as node
 
 
 def house(): return twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[building()]))[0]
-def command(kind,**fields): return dict(op=kind+'_run',building='demo',**fields)
+def command(action,**fields): return dict(op=action+'_run',building='demo',**fields)
 
 
 class RunOps(unittest.TestCase):
+    def test_built_in_preset_update_delete_and_batch_parity(self):
+        model=house();b=model['buildings'][0]
+        b['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=5,width_ft=4)]
+        cases=[]
+        for operation in [command('add',kind='built_in',wall='south',preset='fireplace_alcoves'),
+                          command('update',run='run:0',fill=False,top=dict(height_in=84),style=dict(face_frame=False)),
+                          command('update',run='run:0',fill=True),command('delete',run='run:1')]:
+            before=bridge.flatten(model);after,words=ops.apply(model,operation)
+            self.assertEqual(bridge.flatten(model),before)
+            self.assertTrue(all(r['kind']=='built_in' and r.get('state')!='ghost' for r in after['buildings'][0]['runs']))
+            if operation['op']=='add_run':self.assertEqual([r['id'] for r in after['buildings'][0]['runs']],['run:0','run:1'])
+            if operation['op']=='delete_run':self.assertEqual(words,'Removed the built-in.')
+            cases.append(dict(plan=before,op=operation,expected=after['buildings'][0]['runs']))
+            model=after
+        # Null = omitted parity: preset=None, side=None, host=None, kind=None, and default fill at midpoint.
+        for extra in [command('add',wall='south',side=None,preset='bookcase_wall',kind=None),
+                      command('add',wall='south',host=None,side=None,preset='bookcase_wall'),
+                      command('add',wall='south',preset=None),
+                      command('add',wall='south',kind='built_in',fill=True,elements=[dict(type='bookcase')])]:
+            base=house();base['buildings'][0]['fireplaces']=b['fireplaces']
+            before=bridge.flatten(base);after,words=ops.apply(base,extra)
+            if extra.get('preset')=='bookcase_wall' or extra.get('fill'):
+                # default `at` is the midpoint of the widest free span
+                self.assertEqual(after['buildings'][0]['runs'][0]['kind'],'built_in')
+                spans=runs._free_spans(bridge.flatten(base)['buildings'][0],'south','left')
+                widest=max(spans,key=lambda s:(s[1]-s[0],s[1]))
+                self.assertAlmostEqual(after['buildings'][0]['runs'][0]['at'],(widest[0]+widest[1])/2)
+            else:
+                self.assertEqual(after['buildings'][0]['runs'][0]['kind'],'kitchen')
+            cases.append(dict(plan=before,op=extra,expected=after['buildings'][0]['runs']))
+        # Fill add_run with no free span defaults to midpoint of the face line in both mirrors.
+        blocked=house();blocked['buildings'][0]['openings']=[dict(id='d',wall='south',kind='door',at=5,width=20,head=7,sill=0)]
+        op_blocked=command('add',wall='south',kind='built_in',fill=True,elements=[dict(type='bookcase')])
+        before_b=bridge.flatten(blocked);after_b,_=ops.apply(blocked,op_blocked)
+        line_b=runs.wall_face_line(before_b['buildings'][0],dict(wall='south',side='left'))
+        self.assertAlmostEqual(after_b['buildings'][0]['runs'][0]['at'],(line_b['start']+line_b['end'])/2)
+        cases.append(dict(plan=before_b,op=op_blocked,expected=after_b['buildings'][0]['runs']))
+        model=house();model['buildings'][0]['fireplaces']=b['fireplaces']
+        operation=dict(op='batch',ops=[command('add',wall='south',kind='built_in',preset='fireplace_alcoves'),command('update',run='run:1',top=dict(height_in=84))])
+        after,_=ops.apply(model,operation)
+        cases.append(dict(plan=bridge.flatten(model),op=operation,expected=after['buildings'][0]['runs']))
+        with self.assertRaises(ops.Refused):ops.apply(house(),command('add',wall='south',kind='built_in',preset='fireplace_alcoves'))
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){const saved=structuredClone(c.plan),result=applyLocal(c.plan,c.op);assert.ok(result,JSON.stringify(c.op));assert.deepEqual(c.plan,saved);assert.deepEqual(result.plan.buildings[0].runs,c.expected);}
+""",dict(cases=cases)),0)
+
+    def test_built_in_preset_http_single_undo_and_argyle_fit(self):
+        from test_twin_house_save_stable import MemoryHouse,TestClient,main
+        from test_twin_model_ops_more import _people
+        from services import twin_store,agent_tools_v2 as agent
+        model=house();model['buildings'][0]['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=5,width_ft=4)]
+        with MemoryHouse(model,persist=True):
+            client=TestClient(main.app);before=copy.deepcopy(twin_store.current_model());prior=twin_store.current_id()
+            operation=command('add',wall='south',kind='built_in',preset='fireplace_alcoves')
+            response=client.post('/api/house/editor/op',headers=_people()['parent'],json={'op':operation})
+            self.assertEqual(response.status_code,200,response.text)
+            after=copy.deepcopy(twin_store.current_model());self.assertEqual(len(after['buildings'][0]['runs']),2)
+            twin_store.revert(prior);self.assertEqual(twin_store.current_model(),before)
+            twin_store.revert(response.json()['round']);self.assertEqual(twin_store.current_model(),after)
+            # Both generated runs' fit messages must survive Argyle's response.
+            result=agent.handle_house_design(dict(action='edit',edit=command('add',wall='south',kind='built_in',preset='fireplace_alcoves',top=dict(height_in=144))),{'id':'tester','role':'parent'})
+            self.assertEqual(result['status'],'ok',result)
+            self.assertGreaterEqual(sum('ceiling' in s for s in result['fit']),2)
+        prompt=agent.HouseDesignTool.model_fields['edit'].description
+        for name in runs.BUILT_IN_PRESETS:self.assertIn(name,prompt)
+        self.assertIn('fill?,top?',prompt)
+        self.assertNotIn('including kind=kitchen|built_in',prompt)
+        self.assertIn('update_run(building,run,...same fields including host={wall,side}, at, fill and top)',prompt)
+        # Argyle preset guard when current_model() is None.
+        with patch('services.twin_store.current_model',return_value=None), patch('services.twin_edit.save',return_value=dict(model=house())):
+            res=agent.handle_house_design(dict(action='edit',edit=command('add',wall='south',kind='built_in',preset='bookcase_wall')),{'id':'tester','role':'parent'})
+        self.assertEqual(res['status'],'ok',res)
+
+    def test_update_run_kind_change_refused_and_missing_message(self):
+        kitchen,_=ops.apply(house(),command('add',wall='south',at=8,elements=[dict(type='base',width_in=24)]))
+        built_in,_=ops.apply(house(),command('add',wall='south',kind='built_in',at=8,elements=[dict(type='cabinet',width_in=24)]))
+        k_to_b="A kitchen can't become a built-in. Delete it and add a built-in instead."
+        b_to_k="A built-in can't become a kitchen. Delete it and add a kitchen instead."
+        with self.assertRaisesRegex(ops.Refused,k_to_b):
+            ops.apply(kitchen,command('update',run='run:0',kind='built_in',elements=[dict(type='cabinet')]))
+        with self.assertRaisesRegex(ops.Refused,b_to_k):
+            ops.apply(built_in,command('update',run='run:0',kind='kitchen',elements=[dict(type='base')]))
+        with self.assertRaisesRegex(ops.Refused,'That kitchen or built-in is missing.'):
+            ops.apply(house(),command('update',run='run:99',at=4))
+        # Passing the same kind is accepted both ways.
+        k_same,_=ops.apply(kitchen,command('update',run='run:0',kind='kitchen',at=6))
+        self.assertEqual(k_same['buildings'][0]['runs'][0]['at'],6)
+        b_same,_=ops.apply(built_in,command('update',run='run:0',kind='built_in',top=dict(height_in=84)))
+        self.assertEqual(b_same['buildings'][0]['runs'][0]['top'],dict(height_in=84))
+        # Two windows on a face: window_seat with at near the second window centres under that window in both mirrors.
+        two_win=house();two_win['buildings'][0]['openings']=[
+            dict(id='win:0',wall='south',kind='window',at=3,width=2,sill=2,head=7),
+            dict(id='win:1',wall='south',kind='window',at=8,width=2,sill=2,head=7),
+        ]
+        ws_op=command('add',wall='south',kind='built_in',preset='window_seat',at=7.5)
+        ws_after,_=ops.apply(two_win,ws_op)
+        self.assertAlmostEqual(ws_after['buildings'][0]['runs'][0]['at'],10.0)
+        self.assertEqual(node(r"""
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+const {applyLocal,LocalMissing}=await import(file('static/twin/editor/local_ops.js'));
+const kb=structuredClone(config.kitchen.buildings[0]);
+assert.equal(applyRunOperation(kb,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',elements:[{type:'cabinet'}]}),config.k_to_b);
+assert.equal(applyLocal(config.kitchen,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',elements:[{type:'cabinet'}]}),null);
+// Falsy stored kind ('') matches Python's `or 'kitchen'` default.
+const kbEmpty=structuredClone(config.kitchen.buildings[0]);kbEmpty.runs[0].kind='';
+assert.equal(applyRunOperation(kbEmpty,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',at:6}),null);
+const kbEmpty2=structuredClone(config.kitchen.buildings[0]);kbEmpty2.runs[0].kind='';
+assert.equal(applyRunOperation(kbEmpty2,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',elements:[{type:'cabinet'}]}),config.k_to_b);
+const bb=structuredClone(config.built_in.buildings[0]);
+assert.equal(applyRunOperation(bb,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',elements:[{type:'base'}]}),config.b_to_k);
+assert.equal(applyLocal(config.built_in,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',elements:[{type:'base'}]}),null);
+assert.equal(applyRunOperation(structuredClone(config.empty.buildings[0]),{op:'update_run',building:'demo',run:'run:99',at:4}),'That kitchen or built-in is missing.');
+assert.throws(()=>applyLocal(config.empty,{op:'update_run',building:'demo',run:'run:99',at:4}),err=>err instanceof LocalMissing&&err.message==='That kitchen or built-in is missing.');
+const ks=applyLocal(config.kitchen,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',at:6});
+assert.ok(ks);assert.equal(ks.plan.buildings[0].runs[0].at,6);
+const bs=applyLocal(config.built_in,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',top:{height_in:84}});
+assert.ok(bs);assert.deepEqual(bs.plan.buildings[0].runs[0].top,{height_in:84});
+const ws=applyLocal(config.two_win,config.ws_op);
+assert.ok(ws);assert.equal(ws.plan.buildings[0].runs[0].at,10);
+""",dict(kitchen=bridge.flatten(kitchen),built_in=bridge.flatten(built_in),empty=bridge.flatten(house()),two_win=bridge.flatten(two_win),ws_op=ws_op,k_to_b=k_to_b,b_to_k=b_to_k)),0)
+
     def test_joined_default_and_slide_server_client(self):
         model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[joined_building()]))[0]
         cases=[]
@@ -157,6 +279,8 @@ for(const c of config.cases){
             if operation.get('at')==2:
                 self.assertIn('past the wall end',words)
                 self.assertNotEqual(after['buildings'][0]['runs'][0].get('state'),'ghost')
+            if operation['op']=='delete_run':
+                self.assertEqual(words,'Removed the kitchen run.')
             cases.append(dict(plan=bridge.flatten(model),op=operation,expected=after['buildings'][0]['runs']))
             rebuilt,_=bridge.assemble(bridge.flatten(after),previous=after)
             self.assertEqual(rebuilt['buildings'][0]['runs'],after['buildings'][0]['runs'])

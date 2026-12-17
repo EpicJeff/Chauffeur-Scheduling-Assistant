@@ -199,7 +199,8 @@ await endCase('post five inches forward trims shelf without trimming legs',async
  // Local x=1.55..1.75 and nearest depth=5 in.
  const {rows}=await fullParts(fp,{columns:[{at:[6.35,-6+5/12+.1],size:.2}]});
  const m=rows('mantel'),legs=m.filter(v=>Math.abs(v[2]-2/12)<1e-4);
- near(Math.max(...legs.map(v=>v[0])),2);near(Math.max(...m.map(v=>v[0])),2);
+ const shelf=m.filter(v=>v[1]>3+46/12+1e-4);
+ near(Math.max(...legs.map(v=>v[0])),2);near(Math.max(...shelf.map(v=>v[0])),1.55);
 });
 for(const band_in of [4,6])await endCase(`battens clear full mantel legs and frieze band ${band_in}`,async()=>{
  const fp={at:[8,-8],width_ft:6,band_in,mantel:{style:'full'},hearth:{}};
