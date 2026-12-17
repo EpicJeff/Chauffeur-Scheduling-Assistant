@@ -1021,7 +1021,7 @@ function applyOne(plan, operation, mutable = false) {
   if (RUN_OPS.includes(operation.op)) {
     const preview=copy(),building=preview.buildings.find(b=>b.id===operation.building);
     if(!building)throw new LocalMissing('That building is missing.');
-    if(operation.op!=='add_run'&&!building.runs?.some(r=>r.id===operation.run))throw new LocalMissing('That kitchen run is missing.');
+    if(operation.op!=='add_run'&&!building.runs?.some(r=>r.id===operation.run))throw new LocalMissing('That kitchen or built-in is missing.');
     const prior=building.runs?.find(r=>r.id===operation.run);
     const oldLevel=prior?runFrame(building,prior)?.level?.id:null;
     if(applyRunOperation(building,operation))return null;

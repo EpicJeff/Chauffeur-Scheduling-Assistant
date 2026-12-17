@@ -120,10 +120,13 @@ def _batch_preflight(model, members):
                 if kind in ('add_run', 'delete_run'):
                     detail = post_details.setdefault((scope, 'runs'), deepcopy(target))
                 if kind == 'add_run':
+                    count = twin_runs.preset_count(member.get('preset'))
                     ref = member.get('id') if member.get('id') is not None else twin_runs.next_id(detail)
-                    if isinstance(ref, str):
-                        detail.setdefault('runs', []).append({'id': ref})
-                        added_posts.add((scope, 'runs', ref))
+                    for n in range(count):
+                        if n: ref = twin_runs.next_id(detail)
+                        if isinstance(ref, str):
+                            detail.setdefault('runs', []).append({'id': ref})
+                            added_posts.add((scope, 'runs', ref))
                 elif (not isinstance(member.get('run'), str)
                       or (scope, 'runs', member['run']) not in added_posts):
                     twin_runs.validate_target(model, member)

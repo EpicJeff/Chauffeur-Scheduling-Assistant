@@ -680,6 +680,14 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
    (aria-haspopup already announces the submenu). */
 #editor-context-menu [aria-haspopup="menu"]::after { content: '\25b8'; content: '\25b8' / ''; float: right; margin-left: 12px; }
 #editor-context-menu button:hover, #editor-context-menu button:focus-visible { background: var(--twinHover); }
+.editor-preset-picker { position: fixed; z-index: 110; display: flex; flex-direction: column; gap: 4px;
+  min-width: 210px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto;
+  padding: 8px; border: 1px solid var(--editor-line); border-radius: 12px;
+  background: var(--twinGlassStrong); backdrop-filter: blur(16px); }
+.editor-preset-picker .editor-preset-title { padding: 4px 10px 6px; font-size: 11px; font-weight: 600;
+  color: var(--editor-muted); border-bottom: 1px solid var(--editor-line); margin-bottom: 2px; }
+.editor-preset-picker button { text-align: left; border: 0; background: transparent; }
+.editor-preset-picker button:hover, .editor-preset-picker button:focus-visible { background: var(--twinHover); }
 /* Scene/Layers use the existing dock glass, selected pill and row hover.
    Fixed 36px rows give virtual scrolling the same geometry as real rows. */
 .editor-scene-tree { width: 100%; min-width: 0; box-sizing: border-box; max-height: 100%; height: 280px; overflow: auto; }

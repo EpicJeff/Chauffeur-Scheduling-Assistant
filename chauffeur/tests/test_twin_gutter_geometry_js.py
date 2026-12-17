@@ -740,6 +740,24 @@ await test('fireplace_full_stamp_only_for_settled_options',async()=>{
  }
 });
 
+await test('built_in_bake_stamp_is_conditional', async () => {
+  const stamp = b => keyInputs({plan:{buildings:[b]}}).generator;
+  const outline = rect(0, 0, 20, 16);
+  const make = (runs = []) => ({
+    id: 'b', levels: [{id: 'L1', elevation: 0, ceiling: 9, outline}],
+    rooms: [{id: 'room', level: 'L1', polygon: outline}],
+    walls: [{id: 'w0', level: 'L1', from: [0, 0], to: [20, 0], height: 9, thickness: 0.5}],
+    runs,
+  });
+  assert.ok(!stamp(make()).includes('+built-ins-1'), 'absent without runs');
+  assert.ok(!stamp(make([{id:'run:0',kind:'kitchen',host:{wall:'w0',side:'left'},at:10,elements:[{type:'base',width_in:36}]}])).includes('+built-ins-1'), 'kitchen-only omits +built-ins-1');
+  const bi = {id:'run:0',kind:'built_in',host:{wall:'w0',side:'left'},at:10,elements:[{type:'cabinet'}]};
+  assert.ok(stamp(make([bi])).includes('+built-ins-1'), 'settled built-in adds +built-ins-1');
+  assert.ok(stamp(make([bi])).includes('+runs-1'), 'settled built-in keeps +runs-1');
+  for (const state of ['ghost', 'proposal']) assert.ok(!stamp(make([{...bi, state}])).includes('+built-ins-1'), state + ' built-in omits stamp');
+  assert.ok(!stamp(make([{...bi, host:{wall:'missing',side:'left'}}])).includes('+built-ins-1'), 'invalid built-in omits stamp');
+});
+
 await test('room_fireplace_bake_stamp_is_conditional', async () => {
   const stamp=b=>keyInputs({plan:{buildings:[b]}}).generator;
   assert.equal(stamp({}),BAKE_GENERATOR_VERSION);

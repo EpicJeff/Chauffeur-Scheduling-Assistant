@@ -480,6 +480,53 @@ def seed_kitchen():
     twin_store.update_model(lambda _: kitchen_demo_model(), 'edit', note='demo L kitchen')
 
 
+def built_ins_demo_model():
+    """Invented living-room fireplace wall with alcove built-ins and a mudroom bench."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan = synthetic_plan(gutters_on=False)
+    building = plan['buildings'][0]
+    plan['buildings'] = [building]
+    for opening in building['openings']:
+        if opening['id'] == 'win1':
+            opening['at'] = 31
+    model = assemble(plan)[0]
+    model = twin_model_ops.apply(model, dict(op='add_fireplace', building='synth-house',
+        wall='w2', side='left', at=18, placement='breast', width_ft=6, depth_ft=2, band_in=4,
+        mantel={'style': 'full'}, hearth={}, fire={'on': True},
+        materials={'surround': {'id': 'granite'}, 'mantel': {'id': 'floor', 'color': '#6b4a2f'}, 'hearth': {'id': 'granite'}}))[0]
+    for x in (10, 26):
+        model = twin_model_ops.apply(model, dict(op='add_wall', building='synth-house', level='L1',
+            **{'from': [x, 0], 'to': [x, 22]}))[0]
+    b = model['buildings'][0]
+    joints = {j['id']: j['at'] for j in b['joints']}
+    for room in b['rooms']:
+        if room.get('kind') == 'porch':
+            continue
+        mid_x = sum(joints[j][0] for j in room['joints']) / len(room['joints'])
+        room['name'] = 'Mudroom' if mid_x < 10 else 'Living' if mid_x < 26 else 'Study'
+    fp = b['fireplaces'][0]
+    model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house',
+        wall=fp['host']['wall'], side=fp['host']['side'], kind='built_in', preset='fireplace_alcoves'))[0]
+    b = model['buildings'][0]
+    joints = {j['id']: j['at'] for j in b['joints']}
+    mud_wall = next(w for w in b['walls']
+                    if abs(joints[w['joints'][0]][1] - 22) < 1e-6 and abs(joints[w['joints'][1]][1] - 22) < 1e-6
+                    and max(joints[w['joints'][0]][0], joints[w['joints'][1]][0]) <= 10 + 1e-6)
+    p0, p1 = joints[mud_wall['joints'][0]], joints[mud_wall['joints'][1]]
+    mud_side = 'left' if p1[0] < p0[0] else 'right'
+    mud_at = 7.0 if mud_side == 'left' else 3.0
+    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house',
+        wall=mud_wall['id'], side=mud_side, kind='built_in', preset='mudroom_bench', at=mud_at,
+        materials={'seat': {'id': 'floor', 'color': '#8b6342'}}))[0]
+
+
+def seed_built_ins():
+    _require_demo_storage('demo built-ins seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: built_ins_demo_model(), 'edit', note='demo fireplace alcoves and mudroom bench')
+
+
 def seed_room_fireplace():
     _require_demo_storage('demo room fireplace seed')
     from services import twin_store
