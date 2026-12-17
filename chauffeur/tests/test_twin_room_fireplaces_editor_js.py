@@ -119,6 +119,11 @@ await test('room fireplace card, scene, visibility, lock and delete',async()=>{
   h.tools.select({pieceId:'fire:0',buildingId:b.id});
   const card=document.getElementById('piece-card');
   for(const label of ['Placement','Width (ft)','Depth (ft)','Surround height (ft)','Firebox width (in)','Firebox height (in)','Mantel','Hearth','Fire on','Fire switch'])assert.ok(card.querySelector(`[aria-label="${label}"]`),label);
+  for(const [label,value,key] of [['Stone band (in)','4','band_in'],['Mantel style','full','mantel']]) {
+   const input=card.querySelector(`[aria-label="${label}"]`);assert.ok(input,label);const before=h.ops.length;
+   input.value=value;fire(input,'change');fire(input,'keydown',{key:'Enter',preventDefault(){}});await flush();
+   assert.equal(h.ops.length,before+1,'one operation per field edit');assert.deepEqual(h.ops.at(-1)[key],key==='mantel'?{style:'full'}:4);
+  }
   const flushOption=[...card.querySelector('[aria-label="Placement"]').children].find(o=>o.value==='flush');assert.ok(flushOption.disabled);
   assert.ok(card.textContent.includes('Flush needs an outside wall.'));
   assert.ok(!card.querySelector('[data-material-slot="Outside"]'));

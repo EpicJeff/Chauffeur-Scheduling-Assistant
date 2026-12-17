@@ -9,11 +9,13 @@ import re
 from services.twin_porch_stairs import stair_side, porch_stair_frame, _fail, room_side, side_handle_edges, open_spans
 
 OPS = ('add_porch_fireplace', 'update_porch_fireplace', 'delete_porch_fireplace')
-FIELDS = ('at', 'placement', 'width_ft', 'depth_ft', 'surround_ft', 'firebox', 'mantel', 'hearth',
+FIELDS = ('at', 'placement', 'width_ft', 'depth_ft', 'surround_ft', 'band_in', 'firebox', 'mantel', 'hearth',
           'model', 'fire', 'materials')
 PLACEMENTS = ('inset', 'bump_out')
 WIDTH_FT = (3, 12, 6)
 DEPTH_FT = (1, 4, 2)
+BAND_IN = (0, 12, 0)
+MANTEL_STYLES = ('shelf', 'full')
 SURROUND_FT = (2.5, 20, 4.5)
 FIREBOX = {'width_in': (18, 72, 36), 'height_in': (18, 48, 30)}
 MANTEL = {'height_in': (30, 96, 54), 'depth_in': (4, 16, 8), 'thick_in': (4, 12, 8)}
@@ -71,9 +73,10 @@ def porch_fireplace(fp):
     return {**fp,
             'placement': fp.get('placement') if fp.get('placement') in PLACEMENTS else 'inset',
             'width_ft': _clamp(fp.get('width_ft'), WIDTH_FT), 'depth_ft': _clamp(fp.get('depth_ft'), DEPTH_FT),
+            'band_in': _clamp(fp.get('band_in'), BAND_IN),
             'surround_ft': _clamp(fp.get('surround_ft'), SURROUND_FT),
             'firebox': _pick(fp.get('firebox'), FIREBOX),
-            'mantel': _pick(fp['mantel'], MANTEL) if isinstance(fp.get('mantel'), dict) else None,
+            'mantel': {**_pick(fp['mantel'], MANTEL), 'style': fp['mantel'].get('style') if fp['mantel'].get('style') in MANTEL_STYLES else 'shelf'} if isinstance(fp.get('mantel'), dict) else None,
             'hearth': _pick(fp['hearth'], HEARTH) if isinstance(fp.get('hearth'), dict) else None,
             'model': fp['model'] if isinstance(fp.get('model'), str) and fp['model'] else None,
             'fire': {'switch': switch if isinstance(switch, str) and switch else None, 'on': fire.get('on') is True},
@@ -201,6 +204,20 @@ def record_error(value):
                 return f'Choose a fireplace {label} from {low:g} to {high:g} ft.'
             if value[field] == default:
                 value.pop(field)
+    if 'band_in' in value:
+        if not _number(value['band_in']):
+            return 'Choose a stone band width from 0 to 12 in.'
+        value['band_in'] = _clamp(value['band_in'], BAND_IN)
+        if value['band_in'] == 0:
+            value.pop('band_in')
+    if isinstance(value.get('mantel'), dict) and 'style' in value['mantel']:
+        style = value['mantel'].pop('style')
+        if style not in MANTEL_STYLES:
+            return 'Choose shelf or full for the mantel style.'
+        # Validate numeric fields separately; full is retained after validation.
+        mantel_style = style
+    else:
+        mantel_style = 'shelf'
     if 'firebox' in value:
         if (words := _range_error(value['firebox'], FIREBOX, 'Choose a valid firebox size.')):
             return words
@@ -213,6 +230,8 @@ def record_error(value):
                 value.pop(field)
             elif (err := _range_error(value[field], ranges, words)):
                 return err
+    if mantel_style == 'full':
+        value['mantel']['style'] = 'full'
     if 'model' in value:
         if value['model'] is None:
             value.pop('model')

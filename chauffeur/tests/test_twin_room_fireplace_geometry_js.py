@@ -34,9 +34,133 @@ const openingFace=t=>{
  const inside=x>=8.5-1e-4&&x<=11.5+1e-4&&y>=-.834&&y<=.516&&z>=3.125-1e-4&&z<=5.625+1e-4;
  return inside&&(t.every(p=>Math.abs(p[0]-8.5)<1e-4)||t.every(p=>Math.abs(p[0]-11.5)<1e-4)||t.every(p=>Math.abs(p[2]-5.625)<1e-4));
 };
+
+// Options reuse the existing slots at every tier. Inspect triangles in plan XYZ.
+async function checkFullOptions(tier,vaulted=false) {
+ const p=plan('breast',false,vaulted),fp=p.buildings[0].fireplaces[0];fp.fire.on=false;
+ const buildTier=async p=>{const o=buildTwin(p,config.kit,tier,{editableLevel:'b:L'});await o.ready;return o;};
+ const baseline=await buildTier(p);
+ fp.band_in=4;fp.mantel={style:'full'};
+ const out=await buildTier(p),frame=roomFireplaceFrame(p.buildings[0],fp);
+ const faceY=frame.face[1]+frame.depth_ft,floor=frame.floor,fbBot=floor+.125,fbTop=fbBot+2.5,bandTop=fbTop+4/12;
+ const faces=slot=>triangles(part(out,slot)).filter(t=>t.every(v=>Math.abs(v[1]-faceY)<1e-4));
+ const surround=faces('surround');assert.ok(surround.length);
+ for(const t of surround){const x=t.reduce((a,v)=>a+v[0]/3,0),z=t.reduce((a,v)=>a+v[2]/3,0);
+  assert.ok(z>=fbBot-1e-4 && z<=bandTop+1e-4);
+  assert.ok(Math.abs(x-10)<=1.5+4/12+1e-4);
+  assert.ok(z>=fbTop-1e-4 || Math.abs(x-10)>=1.5-1e-4);
+ }
+ const upper=faces('upper');assert.ok(upper.some(t=>t.every(v=>v[2]<=fbBot+1e-4)),'upper reaches floor');
+ assert.ok(upper.some(t=>t.some(v=>v[2]>bandTop+1)),'upper reaches ceiling');
+ // Every material-boundary edge has the same endpoints on both sides: no T junctions.
+ const ts=[...surround,...upper],edges=[];
+ for(const t of ts)for(let i=0;i<3;i++)edges.push([t[i],t[(i+1)%3]]);
+ for(const [a,b] of edges)for(const v of ts.flat()){
+  const dx=b[0]-a[0],dz=b[2]-a[2],len=dx*dx+dz*dz;if(len<1e-10)continue;
+  const u=((v[0]-a[0])*dx+(v[2]-a[2])*dz)/len;
+  if(u>1e-4 && u<1-1e-4)assert.ok(Math.abs(dx*(v[2]-a[2])-dz*(v[0]-a[0]))>1e-5,'no face vertex inside an unsplit edge');
+ }
+ const mantel=vertices(part(out,'mantel')),mBot=floor+46/12;
+ assert.ok(mantel.some(v=>Math.abs(v[2]-fbBot)<1e-4 && Math.abs(v[1]-faceY-2/12)<1e-4),'legs rise from hearth');
+ assert.ok(mantel.some(v=>Math.abs(v[2]-bandTop)<1e-4 && Math.abs(v[1]-faceY-1/12)<1e-4),'frieze starts at band top');
+ assert.ok(mantel.some(v=>Math.abs(v[2]-mBot)<1e-4),'legs end under shelf');
+ const count=o=>objects(o).reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
+ assert.equal(objects(out).length,objects(baseline).length,'options reuse draws');
+ console.log(`FIREPLACE_TRIANGLES ${tier} vaulted=${vaulted}: default=${count(baseline)} full=${count(out)} delta=${count(out)-count(baseline)}`);
+ for(const height of [45,30]){
+  fp.mantel.height_in=height;const low=await buildTier(p);
+  assert.ok(!vertices(part(low,'mantel')).some(v=>Math.abs(v[1]-faceY-1/12)<1e-4),'short or negative frieze skipped');
+ }
+}
+for(const tier of ['high','medium','low','max'])for(const vaulted of [false,true])await checkFullOptions(tier,vaulted);
+
+
+// Each option also works alone; with no hearth the legs start on the floor.
+for(const band_in of [0,4]){
+ const p=plan(),fp=p.buildings[0].fireplaces[0];delete fp.hearth;fp.band_in=band_in;fp.mantel={style:'full'};
+ const o=await build(p),v=vertices(part(o,'mantel')),f=roomFireplaceFrame(p.buildings[0],fp),face=f.face[1]+f.depth_ft;
+ near(Math.min(...v.map(p=>p[2])),f.floor);
+ assert.ok(v.some(p=>Math.abs(p[1]-face-1/12)<1e-4&&Math.abs(p[2]-f.floor-2.5-(band_in||4)/12)<1e-4),'full frieze uses band or opening margin');
+ fp.mantel={};const shelf=await build(p);
+ assert.ok(!vertices(part(shelf,'mantel')).some(p=>p[2]<f.floor+46/12-1e-4),'shelf style has no legs');
+}
+for(const height of [2,9]){
+ const p=plan(),b=p.buildings[0],fp=b.fireplaces[0];fp.width_ft=3;fp.band_in=4;fp.mantel={style:'full'};delete fp.hearth;
+ b.walls.push({id:'tee',level:'L',from:[8.2,0],to:[8.2,8],height,thickness:.5});
+ const o=await build(p),f=roomFireplaceFrame(b,fp),face=f.face[1]+f.depth_ft;
+ const legs=vertices(part(o,'mantel')).filter(p=>p[2]<f.floor+46/12-1e-4&&Math.abs(p[1]-face-2/12)<1e-4);
+ near(Math.min(...legs.map(p=>p[0])),8.45);
+}
+console.log('PASS independent band/full options, no hearth, and leg trimming at low/high wall within 2 in');
+
+// A Library insert retains its surround-lined opening when the face is banded.
+{
+ const p=plan(),fp=p.buildings[0].fireplaces[0];fp.band_in=4;fp.model='missing-demo-insert';
+ const o=await build(p),f=roomFireplaceFrame(p.buildings[0],fp),v=triangles(part(o,'surround'));
+ const jambs=v.filter(t=>t.every(p=>Math.abs(p[0]-8.5)<1e-4)&&t.some(p=>p[2]>3.125+1e-4)&&t.some(p=>p[1]<f.face[1]+f.depth_ft-1e-4));
+ assert.ok(jambs.length,'insert opening keeps surround-lined jambs');
+}
+
+
 // Review regressions run independently so a red geometry case cannot mask another.
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){console.log('FAIL '+name+': '+e.message);regressions.push(name+': '+e.stack);}}
+for(const raise_in of [0,18])await regression(`full mantel hearth supports both entire legs ${raise_in}`,async()=>{
+ const p=plan(),b=p.buildings[0],fp=b.fireplaces[0];Object.assign(fp,{band_in:4,mantel:{style:'full'},hearth:{raise_in}});
+ const o=await build(p),f=roomFireplaceFrame(b,fp),face=f.face[1]+f.depth_ft;
+ const legs=vertices(part(o,'mantel')).filter(v=>Math.abs(v[1]-face-2/12)<1e-4);
+ const hearth=vertices(part(o,'hearth')),inner=1.5+4/12,outer=inner+6/12;
+ near(Math.min(...legs.map(v=>v[2])),f.floor+Math.max(1.5,raise_in)/12);
+ near(Math.min(...hearth.map(v=>v[0])),10-outer-4/12);
+ near(Math.max(...hearth.map(v=>v[0])),10+outer+4/12);
+ assert.ok(legs.every(v=>v[0]>=Math.min(...hearth.map(v=>v[0]))&&v[0]<=Math.max(...hearth.map(v=>v[0]))));
+});
+await regression('frieze ends meet the inner leg faces',async()=>{
+ const p=plan(),b=p.buildings[0],fp=b.fireplaces[0];Object.assign(fp,{band_in:4,mantel:{style:'full'}});
+ const o=await build(p),f=roomFireplaceFrame(b,fp),face=f.face[1]+f.depth_ft;
+ const frieze=vertices(part(o,'mantel')).filter(v=>Math.abs(v[1]-face-1/12)<1e-4);
+ assert.ok(frieze.length);assert.ok(frieze.every(v=>Math.abs(v[0]-10)<=1.5+4/12+1e-4));
+});
+await regression('shelf overhang follows the leg trimmed by a low half wall',async()=>{
+ const p=plan(),b=p.buildings[0],fp=b.fireplaces[0];Object.assign(fp,{width_ft:3,band_in:4,mantel:{style:'full'}});delete fp.hearth;
+ b.walls.push({id:'half',level:'L',from:[8.2,0],to:[8.2,8],height:2,thickness:.5});
+ const o=await build(p),f=roomFireplaceFrame(b,fp),face=f.face[1]+f.depth_ft,m=vertices(part(o,'mantel'));
+ const legs=m.filter(v=>Math.abs(v[1]-face-2/12)<1e-4),shelf=m.filter(v=>Math.abs(v[2]-f.floor-54/12)<1e-4);
+ near(Math.min(...legs.map(v=>v[0]))-Math.min(...shelf.map(v=>v[0])),2/12);
+ near(Math.max(...shelf.map(v=>v[0]))-Math.max(...legs.map(v=>v[0])),2/12);
+});
+await regression('low wall below raised hearth still constrains an otherwise unsupported leg',async()=>{
+ const p=plan(),b=p.buildings[0],fp=b.fireplaces[0];Object.assign(fp,{width_ft:3,band_in:4,mantel:{style:'full'},hearth:{raise_in:18}});
+ b.walls.push({id:'low',level:'L',from:[8.2,0],to:[8.2,8],height:1,thickness:.5});
+ const o=await build(p),f=roomFireplaceFrame(b,fp),face=f.face[1]+f.depth_ft;
+ const legs=vertices(part(o,'mantel')).filter(v=>Math.abs(v[1]-face-2/12)<1e-4);
+ near(Math.min(...legs.map(v=>v[0])),8.45);near(Math.min(...legs.map(v=>v[2])),f.floor+18/12);
+});
+await regression('flush full mantel legs and frieze seat against the host wall',async()=>{
+ const p=plan('flush',true),b=p.buildings[0],fp=b.fireplaces[0];Object.assign(fp,{width_ft:3,band_in:4,mantel:{style:'full'}});
+ const o=await build(p),f=roomFireplaceFrame(b,fp),v=vertices(part(o,'mantel')),mBot=f.floor+46/12;
+ const legs=v.filter(v=>v[2]<mBot-1e-4&&Math.abs(v[0]-10)>1.5+1e-4);
+ const frieze=triangles(part(o,'mantel')).filter(t=>t.every(v=>Math.abs(v[0]-10)<=1.5+1e-4&&v[2]>=f.floor+2.625+4/12-1e-4&&v[2]<=mBot+1e-4));
+ assert.ok(legs.length&&frieze.length);near(Math.min(...legs.map(v=>v[1])),f.face[1]);
+ near(Math.min(...frieze.flat().map(v=>v[1])),f.face[1]);
+});
+for(const placement of ['breast','flush'])await regression(`banded Library insert keeps recess back and entire floor in surround ${placement}`,async()=>{
+ const p=plan(placement,placement==='flush'),b=p.buildings[0],fp=b.fireplaces[0];fp.band_in=4;fp.model='missing-demo-insert';
+ const o=await build(p),f=roomFireplaceFrame(b,fp),face=f.face[1]+f.depth_ft,bot=f.floor+.125,top=bot+2.5,back=face-16/12;
+ const recess=t=>{
+  const c=t.reduce((a,v)=>a.map((x,i)=>x+v[i]/3),[0,0,0]);
+  return c[0]>8.5+1e-4&&c[0]<11.5-1e-4&&c[1]>=back-1e-4&&c[1]<face-1e-4
+   &&(t.every(v=>Math.abs(v[2]-bot)<1e-4)||c[2]>bot&&c[2]<top&&t.every(v=>Math.abs(v[1]-back)<1e-4));
+ };
+ const lining=triangles(part(o,'surround')).filter(recess);assert.ok(lining.length>=4,'back and floor present');
+ assert.equal(triangles(part(o,'upper')).filter(recess).length,0,'no upper material in recess');
+ for(const t of lining)assert.ok(t.every(v=>v[2]>=bot-1e-4&&v[2]<=top+1e-4));
+ const floors=lining.filter(t=>t.every(v=>Math.abs(v[2]-bot)<1e-4));
+ const area=t=>Math.abs((t[1][0]-t[0][0])*(t[2][1]-t[0][1])-(t[1][1]-t[0][1])*(t[2][0]-t[0][0]))/2;
+ near(floors.reduce((n,t)=>n+area(t),0),3*(16/12+(placement==='flush'?.015:0)));
+ for(const t of floors)for(const v of t)assert.ok(v[0]>=8.5-1e-4&&v[0]<=11.5+1e-4&&v[1]>=back-1e-4&&v[1]<=face+.015+1e-4,'floor is confined to the opening, including chase');
+ const backs=lining.filter(t=>t.every(v=>Math.abs(v[1]-back)<1e-4));assert.equal(backs.length,2,'entire recess back is surround');
+});
 await regression('upper storey chase ignores gutters below its floor',async()=>{
  const p=plan('flush',true),b=p.buildings[0];smooth(b);
  const lower=structuredClone(b.levels[0]);lower.id='lower';lower.elevation=0;

@@ -23,6 +23,21 @@ def command(kind, **fields):
 
 
 class RoomFireplaces(unittest.TestCase):
+    def test_band_and_full_mantel_ops(self):
+        model = house(); cases = []
+        for operation in [command('add', wall='east', band_in=4, mantel={'style':'full'}),
+                          command('update', fireplace='fire:0', band_in=8, mantel={'style':'full'}),
+                          command('update', fireplace='fire:0', band_in=0, mantel={'style':'shelf'})]:
+            after, _ = ops.apply(model, operation)
+            record = after['buildings'][0]['fireplaces'][0]
+            self.assertEqual(record.get('band_in',0),operation['band_in'])
+            self.assertEqual(record['mantel'], {} if operation['band_in']==0 else {'style':'full'})
+            cases.append(dict(plan=bridge.flatten(model), op=operation, expected=record)); model=after
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){const r=applyLocal(c.plan,c.op);assert.ok(r);assert.deepEqual(r.plan.buildings[0].fireplaces,[c.expected]);}
+""", dict(cases=cases)),0)
+
     def test_split_carried_set_contains_only_real_hosts(self):
         from services import twin_model_hosts as hosts
         b = building()
@@ -127,7 +142,7 @@ assert.equal(b.fireplaces[0].at,4);assert.equal(b.fireplaces[0].state??'settled'
         from services import twin_room_fireplaces as fires
         model, _ = ops.apply(house(), command('add', wall='east'))
         members = [command('delete', fireplace='fire:0'), command('add', wall='east'),
-                   command('update', fireplace='fire:0', fire={'on': True})]
+                   command('update', fireplace='fire:0', fire={'on': True}, band_in=4, mantel={'style':'full'})]
         predicted = []
         original_next_id = fires.next_id
         def mint(detail):
@@ -211,7 +226,7 @@ const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const after=applyLocal(config.plan,config.op);assert.ok(after);assert.equal(after.plan.buildings[0].fireplaces.length,41);
 """,dict(plan=bridge.flatten(model),op=command('add',wall='east'))),0)
         model,_=ops.apply(house(),dict(op='batch',ops=[command('add',wall='east',at=5,width_ft=3),
-                            command('update',fireplace='fire:0',fire={'on':True}),command('add',wall='east',at=12,width_ft=3)]))
+                            command('update',fireplace='fire:0',fire={'on':True},band_in=4,mantel={'style':'full'}),command('add',wall='east',at=12,width_ft=3)]))
         model,_=ops.apply(model,command('delete',fireplace='fire:0'))
         model,_=ops.apply(model,command('add',wall='east',at=5,width_ft=3))
         refs=[f['id'] for f in model['buildings'][0]['fireplaces']]
@@ -248,7 +263,7 @@ const after=applyLocal(config.plan,config.op);assert.ok(after);assert.equal(afte
         from services import twin_store, agent_tools_v2 as agent
         with MemoryHouse(house(),persist=True):
             client=TestClient(main.app)
-            for operation in [command('add',wall='east'),command('update',fireplace='fire:0',fire={'on':True}),command('delete',fireplace='fire:0')]:
+            for operation in [command('add',wall='east'),command('update',fireplace='fire:0',fire={'on':True},band_in=4,mantel={'style':'full'}),command('delete',fireplace='fire:0')]:
                 before=copy.deepcopy(twin_store.current_model()); prior=twin_store.current_id()
                 response=client.post('/api/house/editor/op',headers=_people()['parent'],json={'op':operation})
                 self.assertEqual(response.status_code,200,response.text)

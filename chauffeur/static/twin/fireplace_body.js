@@ -443,18 +443,31 @@ export function buildFireplaceBody(ctx, input) {
   const fbTop = Math.min(surroundTop, fbBot + frame.firebox.height_ft);
   const fbW = frame.firebox.width_ft, fbH = fbTop - fbBot, fbD = frame.firebox.depth_ft;
   const hasFirebox = fbW > 1e-4 && fbH > 1e-4 && fbD > 1e-4;
+  const band = hasFirebox ? (parsed.band_in || 0) / 12 : 0;
+  const bandHalf = Math.min(halfW, fbW / 2 + band), bandTop = fbTop + band;
 
   const surroundParts = [], upperParts = [], outsideParts = [], fireboxParts = [], mantelParts = [], hearthParts = [];
   // Route whole inner box faces: portions behind the back or above the
   // jambs are buried. This preserves geometry/UVs without extra draws.
   // Model inserts keep their existing surround-lined opening.
   const bodyRouter = (nx, ny, nz, lx, ly, lz) => {
-    if (hasFirebox && !parsed.model && lz <= front + 1e-4 && lz >= -D - 1e-4) {
+    // With a band the complete front is tiled below, across both material
+    // slots. Remove the old front faces, retaining the opening's recess.
+    if (band && nz > .5 && Math.abs(lz - front) < 1e-4) return false;
+    if (hasFirebox && (!parsed.model || band) && lz <= front + 1e-4 && lz >= -D - 1e-4) {
+      if (parsed.model && band) {
+        // The base box's wide top is buried except inside the opening. Emit
+        // that exposed floor separately below, with the chase lining material.
+        if (ny > .5 && Math.abs(ly - fbBot) < 1e-4) return false;
+        if (nz > .5 && Math.abs(lz + fbD) < 1e-4
+            && Math.abs(lx) <= fbW / 2 + 1e-4 && ly >= fbBot - 1e-4 && ly <= fbTop + 1e-4)
+          return surroundParts;
+      }
       const jamb = ly >= fbBot - 1e-4 && ly <= fbTop + 1e-4
         && ((nx > .5 && Math.abs(lx + fbW / 2) < 1e-4)
           || (nx < -.5 && Math.abs(lx - fbW / 2) < 1e-4));
       const lintel = ny < -.5 && Math.abs(ly - fbTop) < 1e-4;
-      if (jamb || lintel) return fireboxParts;
+      if (jamb || lintel) return parsed.model ? surroundParts : fireboxParts;
     }
     // Room firebox lining belongs to its interior slot. Its rear is buried in
     // the host/chase; only the separate exterior prism receives Outside.
@@ -465,12 +478,17 @@ export function buildFireplaceBody(ctx, input) {
     return null;
   };
   const bodyBox = (bucket, x0, x1, y0, y1, z0, z1, options = {}) =>
-    addFpBox(bucket, x0, x1, y0, y1, z0, z1 === 0 ? front : z1, { ...options, router: bodyRouter });
+    addFpBox(band && bucket === surroundParts ? upperParts : bucket, x0, x1, y0, y1, z0, z1 === 0 ? front : z1, { ...options, router: bodyRouter });
   if (!hasFirebox) {
     bodyBox(surroundParts, -halfW, halfW, zBot, surroundTop, bodyRear, 0, { skipBottom: isBumpOut });
   } else {
     const hasBaseBand = fbBot > zBot + 1e-4;
     if (hasBaseBand) bodyBox(surroundParts, -halfW, halfW, zBot, fbBot, bodyRear, 0, { skipBottom: isBumpOut });
+    if (hasBaseBand && parsed.model && band) {
+      const rear = Math.max(bodyRear, -fbD);
+      addFpQuad(surroundParts, [-fbW/2,fbBot,rear], [-fbW/2,fbBot,front],
+        [fbW/2,fbBot,front], [fbW/2,fbBot,rear], [0,rear],[0,front],[fbW,front],[fbW,rear]);
+    }
     const skipAtFbBot = isBumpOut && !hasBaseBand;
     bodyBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, bodyRear, 0, { skipBottom: skipAtFbBot });
     bodyBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, bodyRear, 0, { skipBottom: skipAtFbBot });
@@ -527,7 +545,7 @@ export function buildFireplaceBody(ctx, input) {
     } else if (surroundLevel > surroundTop + 1e-4) {
       const surroundCells = capCellsAtZ(cellItems, surroundLevel);
       for (const item of surroundCells) {
-        addFpPrism(surroundParts, item.poly, surroundTop, item.poly.map(p => evalPlane(item.plane, p)), bodyRouter);
+        addFpPrism(band ? upperParts : surroundParts, item.poly, surroundTop, item.poly.map(p => evalPlane(item.plane, p)), bodyRouter);
       }
       if (maxTop > surroundLevel + 1e-4) {
         for (const item of cellItems) {
@@ -548,12 +566,72 @@ export function buildFireplaceBody(ctx, input) {
     }
   }
 
+  if (band) {
+    // Tile the whole face with a common X/Y grid. Every material boundary
+    // shares its vertices; roof-cell boundaries and opening edges also split
+    // the neighbouring rectangles, including the sloped ceiling tips.
+    const spans = [];
+    for (const item of cellItems) {
+      const xs = item.poly.filter(p => Math.abs(p[1] - front) < 1e-5).map(p => p[0]);
+      if (xs.length >= 2) spans.push({lo:Math.min(...xs),hi:Math.max(...xs),plane:item.plane});
+    }
+    const ys = [...new Set([zBot, fbBot, fbTop, bandTop, surroundTop, minTop, maxTop])].sort((a,b)=>a-b);
+    const xs = [-halfW, -bandHalf, -fbW/2, fbW/2, bandHalf, halfW, ...spans.flatMap(s=>[s.lo,s.hi])];
+    for (const s of spans) if (Math.abs(s.plane.a) > 1e-8) for (const y of ys) {
+      const x = (y - s.plane.b * front - s.plane.c) / s.plane.a;
+      if (x > s.lo && x < s.hi) xs.push(x);
+    }
+    const cuts = [...new Set(xs)].sort((a,b)=>a-b);
+    for (let i=1;i<cuts.length;i++) for (let j=1;j<ys.length;j++) {
+      const x0=cuts[i-1],x1=cuts[i],y0=ys[j-1],y1=ys[j],x=(x0+x1)/2,y=(y0+y1)/2;
+      if (x1-x0 < 1e-5 || y1-y0 < 1e-5 || hasFirebox && Math.abs(x)<fbW/2 && y>fbBot && y<fbTop) continue;
+      const s=spans.find(s=>x>s.lo-1e-6&&x<s.hi+1e-6);if(!s)continue;
+      let poly=[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+      poly=clipPolyHalfPlane(poly,-s.plane.a,1,s.plane.b*front+s.plane.c);
+      if(poly.length<3 || polyArea2D(poly)<1e-8)continue;
+      const bucket=y>=fbBot && y<bandTop && Math.abs(x)<bandHalf ? surroundParts : upperParts;
+      const pos=[],uv=[];
+      for(let k=1;k+1<poly.length;k++)for(const p of [poly[0],poly[k],poly[k+1]]){pos.push(p[0],p[1],front);uv.push(...p);}
+      const g=new THREE.BufferGeometry();
+      g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+      g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.computeVertexNormals();
+      routeFpGeometry(g,bucket,()=>bucket);
+    }
+  }
+
+  const hearthEnds = fireplaceEnds(fbW / 2, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);
+  let fullMantel = null;
   if (parsed.mantel) {
     const mTop = floor + parsed.mantel.height_in / 12;
     const mBot = mTop - parsed.mantel.thick_in / 12;
-    const ends = fireplaceEnds(halfW, PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel);
     const mD = parsed.mantel.depth_in / 12;
-    addFpBox(mantelParts, -(halfW + ends.left), halfW + ends.right, mBot, mTop, 0, mD);
+    if (parsed.mantel.style === 'full') {
+      const inner = Math.min(halfW, fbW / 2 + (band || PORCH_FIREPLACE.fireboxMarginFt));
+      const desired = inner + 6/12;
+      const legEnds = fireplaceEnds(halfW, Math.max(0, desired-halfW), obstacles.legs);
+      const left = Math.min(desired, halfW+legEnds.left), right = Math.min(desired, halfW+legEnds.right);
+      if (parsed.hearth) {
+        hearthEnds.left = fireplaceEnds(fbW/2, Math.max(fbW/2,left)-fbW/2+PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth).left;
+        hearthEnds.right = fireplaceEnds(fbW/2, Math.max(fbW/2,right)-fbW/2+PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth).right;
+      }
+      // A clipped hearth may leave just one leg unsupported. That leg seats
+      // on the floor; partial overlap is not enough to raise its whole base.
+      const hearthTop = parsed.hearth ? floor+Math.max(1.5,parsed.hearth.raise_in)/12 : floor;
+      const leftBottom = left <= fbW/2+hearthEnds.left+1e-7 ? hearthTop : floor;
+      const rightBottom = right <= fbW/2+hearthEnds.right+1e-7 ? hearthTop : floor;
+      addFpBox(mantelParts,-left,-inner,leftBottom,mBot,0,front+2/12);
+      addFpBox(mantelParts,inner,right,rightBottom,mBot,0,front+2/12);
+      const friezeBottom = fbTop + (band || PORCH_FIREPLACE.fireboxMarginFt);
+      const hasFrieze = mBot-friezeBottom >= 2/12-1e-9;
+      if (hasFrieze) addFpBox(mantelParts,-inner,inner,friezeBottom,mBot,0,front+1/12);
+      fullMantel = { inner, left, right, leftBottom, rightBottom, mBot, friezeBottom, hasFrieze };
+      const shelfLeft = fireplaceEnds(halfW, Math.max(halfW,left)-halfW+PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel).left;
+      const shelfRight = fireplaceEnds(halfW, Math.max(halfW,right)-halfW+PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel).right;
+      addFpBox(mantelParts,-halfW-shelfLeft,halfW+shelfRight,mBot,mTop,0,mD);
+    } else {
+      const ends = fireplaceEnds(halfW, PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel);
+      addFpBox(mantelParts, -(halfW + ends.left), halfW + ends.right, mBot, mTop, 0, mD);
+    }
   }
   if (roomChase) {
     const footprint = [[-halfW, -roomChase.depth], [halfW, -roomChase.depth],
@@ -648,7 +726,6 @@ export function buildFireplaceBody(ctx, input) {
       }
     }
   }
-  const hearthEnds = fireplaceEnds(fbW / 2, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);
   if (parsed.hearth) {
     const hTop = floor + Math.max(1.5, parsed.hearth.raise_in) / 12;
     const hHalfW = fbW / 2;
@@ -725,9 +802,16 @@ export function buildFireplaceBody(ctx, input) {
         const bands = [];
         if (nz > 0) {
           if (hasFirebox && left < fbW / 2 && right > -fbW / 2) bands.push([fbBot, fbTop]);
+          if (band && left < bandHalf && right > -bandHalf) bands.push([fbBot, bandTop]);
           if (parsed.mantel) {
             const top = floor + parsed.mantel.height_in / 12;
             bands.push([top - parsed.mantel.thick_in / 12, top]);
+          }
+          if (fullMantel) {
+            const m = fullMantel;
+            if (left < -m.inner && right > -m.left) bands.push([m.leftBottom, m.mBot]);
+            if (left < m.right && right > m.inner) bands.push([m.rightBottom, m.mBot]);
+            if (m.hasFrieze && left < m.inner && right > -m.inner) bands.push([m.friezeBottom, m.mBot]);
           }
           if (parsed.hearth && left < fbW / 2 + hearthEnds.right && right > -fbW / 2 - hearthEnds.left)
             bands.push([floor, floor + Math.max(1.5, parsed.hearth.raise_in) / 12]);
