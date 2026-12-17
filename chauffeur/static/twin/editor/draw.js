@@ -1,4 +1,4 @@
-import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements } from '../kitchen_runs.js';
+import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceError, defaultRoomFireplaceAt } from '../room_fireplaces.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
@@ -17,7 +17,11 @@ import { mowerEntries } from '../live/mower_models.js';
 import { chimneyPlacement } from './place.js';
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
+const BUILT_IN_PRESET_LABELS = {
+  bookcase_wall: 'Bookcase wall', fireplace_alcoves: 'Fireplace alcoves', mudroom_bench: 'Mudroom bench',
+  laundry_wall: 'Laundry wall', nook_bench: 'Nook bench', window_seat: 'Window seat', desk: 'Desk', hook_rail: 'Hook rail',
+};
+const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
 
 export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, visibility, cancelOtherDrawing }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
@@ -30,7 +34,8 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   const robotTool = () => mowerTool() || cleanerTool();
   const mowerTool = () => tool === 'add-mower' || tool === 'add-mower-dock';
   let stair = null, stairFields = null, lastStairClick = null;
-  let porchRoof = 'shed', porchOptions = null;
+  let porchRoof = 'shed', porchOptions = null, presetPicker = null;
+  const closePresetPicker = () => { presetPicker?.remove(); presetPicker = null; };
   let saving = Promise.resolve(), inbox = Promise.resolve(), run = 0;
   // A click that places something on a wall or a room waits until the changes
   // before it are saved, so it sees the walls they made and is never dropped.
@@ -52,6 +57,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     if (canvas.hasPointerCapture(previous.id)) canvas.releasePointerCapture(previous.id);
   }
   function cancel() {
+    closePresetPicker();
     porchOptions?.remove(); porchOptions = null;
     dock?.properties.clear(tool === 'add-stair' ? el('piece-card') : el('draw-options'));
     if (tool === 'add-stair') { delete el('piece-card').dataset.stairDraft; el('piece-card').hidden = true; stair = null; stairFields = null; lastStairClick = null; }
@@ -210,6 +216,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       'draw-wall': 'Click wall corners. Escape or a double click ends the chain.',
       'split-room': 'Click two walls of this room to draw the split.',
       'add-run':'Click a wall inside a room where the kitchen goes.',
+      'add-built-in':'Click a wall inside a room where the built-in goes.',
       'add-fireplace':'Click a wall inside a room where the fireplace goes.',
       'add-anchor': 'Click a wall or a room surface. Lights and fans go on its ceiling.' })[name]
       || `Click a wall where the ${name === 'add-door' ? 'door' : 'window'} goes. It starts 3 feet wide.`);
@@ -317,6 +324,54 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
           finish();if(added){visibility?.show?.(added.id);visibility?.unlock?.(added.id);tools.select({pieceId:added.id,buildingId:b.id});}
         }).catch(error=>{note(error.message);report(error);});return;
       }
+      if(tool==='add-built-in'){
+        closePresetPicker();
+        const b=hit&&getPlan().buildings.find(b=>b.id===hit.building)||building;
+        const wall=hit?.wall&&b.walls.find(w=>w.id===hit.wall)||target?.wall;
+        if(!wall){note('Click a wall inside a room where the built-in goes.');return;}
+        const d=wall.to.map((v,i)=>v-wall.from[i]),length=Math.hypot(...d),point=hit?.point||p;
+        const side=hit?.side||((d[0]*(p[1]-wall.from[1])-d[1]*(p[0]-wall.from[0]))>=0?'left':'right');
+        const at=point.reduce((n,v,i)=>n+(v-wall.from[i])*d[i]/length,0);
+        const sample=builtInPreset(b,wall.id,side,'bookcase_wall',at);
+        if(typeof sample==='string'){note(sample);return;}
+        const reason=runError(b,sample[0]);if(reason){note(reason);return;}
+        const available=BUILT_IN_PRESETS.filter(preset=>preset!=='fireplace_alcoves'||typeof builtInPreset(b,wall.id,side,preset,at)!=='string');
+        const menu=document.createElement('div');
+        menu.id='built-in-preset-picker';menu.className='editor-preset-picker';
+        menu.setAttribute('role','menu');menu.setAttribute('aria-label','Choose a built-in');
+        const heading=document.createElement('div');heading.className='editor-preset-title';heading.textContent='Choose a built-in';menu.append(heading);
+        for(const preset of available){
+          const btn=document.createElement('button');btn.type='button';btn.setAttribute('role','menuitem');
+          btn.dataset.builtInPreset=preset;btn.textContent=BUILT_IN_PRESET_LABELS[preset];
+          btn.addEventListener('click',()=>{
+            closePresetPicker();
+            const curBuilding=getPlan().buildings.find(x=>x.id===b.id);
+            const before=new Set((curBuilding?.runs||[]).map(r=>r.id)),finish=done();
+            save({op:'add_run',building:b.id,wall:wall.id,side,kind:'built_in',preset,at}).then(()=>{
+              const added=(getPlan().buildings.find(x=>x.id===b.id)?.runs||[]).filter(r=>!before.has(r.id));
+              finish();
+              for(const item of added){visibility?.show?.(item.id);visibility?.unlock?.(item.id);}
+              if(added[0])tools.select({pieceId:added[0].id,buildingId:b.id});
+            }).catch(error=>{note(error.message);report(error);});
+          });
+          menu.append(btn);
+        }
+        (document.querySelector('.editor-shell')||document.body).append(menu);
+        const box=menu.getBoundingClientRect?.()||{width:220,height:320};
+        const x=screen?.x??Math.round((window.innerWidth||1280)/2),y=screen?.y??Math.round((window.innerHeight||800)/2);
+        menu.style.left=`${Math.max(8,Math.min(x,(window.innerWidth||1280)-(box.width||220)-8))}px`;
+        menu.style.top=`${Math.max(8,Math.min(y,(window.innerHeight||800)-(box.height||320)-8))}px`;
+        menu.addEventListener('keydown',ev=>{
+          if(!['ArrowDown','ArrowUp','Home','End'].includes(ev.key))return;
+          ev.preventDefault();ev.stopPropagation();
+          const buttons=[...menu.querySelectorAll('button')];const idx=buttons.indexOf(document.activeElement);
+          const next=ev.key==='Home'?0:ev.key==='End'?buttons.length-1:(idx+(ev.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length;
+          buttons[next]?.focus();
+        });
+        presetPicker=menu;note('Choose a built-in preset, or press Escape to cancel.');
+        menu.querySelector('button')?.focus?.();
+        return;
+      }
       if(tool==='add-fireplace'){
         const b=hit&&getPlan().buildings.find(b=>b.id===hit.building)||building;
         const wall=hit?.wall&&b.walls.find(w=>w.id===hit.wall)||target?.wall;
@@ -377,7 +432,9 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       || document.querySelector('#cc-input-modal:not(.hidden), #cc-choice-modal:not(.hidden), #cc-confirm-modal:not(.hidden)')) return;
     if (event.key==='Enter' && tool!=='add-stair') return;
     event.preventDefault(); event.stopImmediatePropagation();
-    if (event.key==='Enter') enqueue(finishStair);else cancel();
+    if (event.key==='Enter') enqueue(finishStair);
+    else if (presetPicker) { closePresetPicker(); note('Click a wall inside a room where the built-in goes.'); }
+    else cancel();
   }, { capture: true, signal });
   canvas.addEventListener('dblclick', event => {
     if (!tool) return;
@@ -385,11 +442,12 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     if (tool === 'draw-wall') cancel();
     else if (tool === 'add-stair') enqueue(finishStair);
   }, { capture: true, signal });
-  signal.addEventListener('abort', release, { once: true });
+  signal.addEventListener('abort', () => { closePresetPicker(); release(); }, { once: true });
   return {
     cancel, floorChanged: cancel,
     pointerDown(event) {
       if (!tool || !canEdit()) return false;
+      if (presetPicker) closePresetPicker();
       if (['draw-wall', 'draw-room', 'add-porch', 'split-room'].includes(tool) && /^ortho-(front|back|left|right)$/.test(view.state?.camera || '')) {
         cancel(); refuseSideDrawing(view); return false;
       }
@@ -492,7 +550,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
             enqueue(()=>save({op:'add_equipment',building:b.id,kind:tool==='add-meter'?'meter':tool==='add-charger'?'charger':'electric_panel',host}).then(done()));
           }return true;
         }
-        const hit = ['add-door', 'add-window', 'add-fireplace', 'add-run'].includes(tool) ? wallHit(event) : null;
+        const hit = ['add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in'].includes(tool) ? wallHit(event) : null;
         const screen = {x:event.clientX,y:event.clientY,at:Date.now()};
         enqueue(() => click(p, hit, screen));
       }

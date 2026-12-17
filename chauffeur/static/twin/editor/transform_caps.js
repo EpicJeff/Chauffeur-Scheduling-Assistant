@@ -155,7 +155,7 @@ export function transformOperation(plan, ref, delta) {
   if (!c) throw new Error('Choose a piece to transform.');
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
   if(r.kind==='run'){
-    if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Slide the kitchen along its wall.');
+    if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error(`Slide the ${r.piece.kind==='built_in'?'built-in':'kitchen'} along its wall.`);
     const f=runFrame(r.building,r.piece),by=delta.move.reduce((n,v,i)=>n+v*(f.along[i]||0),0);
     if(Math.abs(by)<1e-8)return null;
     const at=runSlideAt(r.piece,f,r.piece.at+by);if(Math.abs(at-r.piece.at)<1e-8)return null;

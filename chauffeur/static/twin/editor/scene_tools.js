@@ -112,7 +112,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const label = getSheets().piece_labels?.find(p => p.piece === item.pieceId && p.building === item.buildingId)?.label;
     const record = findPiece(getPlan(), item.pieceId, item.buildingId);
     if (record?.kind === 'porch_post') return `Post ${record.index + 1}`;
-    if(record?.kind==='run')return 'Kitchen';
+    if(record?.kind==='run')return record.piece.kind==='built_in'?'Built-in':'Kitchen';
     if (['porch_fireplace','room_fireplace'].includes(record?.kind)) return 'Fireplace';
     if (record?.kind === 'porch_door') return record.piece.width_ft>4?'Double door':'Door';
     if (record?.kind === 'porch_stair') return `Stairs ${record.index + 1}`;
@@ -521,7 +521,8 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       || !!(nearest.level && visibility.isLocked(nearest.level)));
     if (!locked) { delete status.dataset.lockedHint; return; }
     if (picked && (picked.id ?? picked.pieceId) === nearestId) return;
-    status.textContent = `${LOCKED_WORDS[nearest.kind] || 'This piece'} ${nearest.kind === 'porch_stair' ? 'are' : 'is'} locked. Unlock it in Layers or the Scene tree to select it here.`;
+    const lockedLabel = nearest.kind === 'run' && rec?.piece?.kind === 'built_in' ? 'This built-in' : (LOCKED_WORDS[nearest.kind] || 'This piece');
+    status.textContent = `${lockedLabel} ${nearest.kind === 'porch_stair' ? 'are' : 'is'} locked. Unlock it in Layers or the Scene tree to select it here.`;
     status.dataset.lockedHint = nearestId;
   }
   // Context actions use the same ranked picker, but retain the actual piece
@@ -659,7 +660,10 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const allFireplaces=refs.every(r=>['porch_fireplace','room_fireplace'].includes(r.kind));
     const allDoors = refs.every(r => r.kind === 'porch_door');
     const allStairs = refs.every(r => r.kind === 'porch_stair');
-    if (!await window.promptConfirm(`Delete ${refs.length} selected ${refs.every(r=>r.kind==='run') ? 'kitchens' : allFireplaces ? 'fireplaces' : allDoors ? 'doors' : allStairs ? 'stairs' : allPosts ? 'posts' : 'pieces'}?`,
+    const allRuns = refs.every(r => r.kind === 'run');
+    const runKinds = allRuns ? new Set(refs.map(r => findPiece(getPlan(), r.pieceId, r.buildingId)?.piece?.kind === 'built_in' ? 'built_in' : 'kitchen')) : null;
+    const runWord = allRuns ? (runKinds.size === 1 ? (runKinds.has('built_in') ? 'built-ins' : 'kitchens') : 'pieces') : null;
+    if (!await window.promptConfirm(`Delete ${refs.length} selected ${runWord || (allFireplaces ? 'fireplaces' : allDoors ? 'doors' : allStairs ? 'stairs' : allPosts ? 'posts' : 'pieces')}?`,
       allHosted ? 'Undo restores the whole selection.' : 'Attached doors or windows may also be removed. Undo restores the whole selection.', 'Delete', 'Cancel')) return;
     const postPorches = allHosted
       ? new Set(refs.map(r => {
@@ -705,8 +709,8 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     cancelSplit();
     if (name !== 'select') haLink.cancelPlacement();
     tool = name; onInteract?.();
-    for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
-    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-run','add-fireplace','add-chimney'].includes(name)));
+    for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
+    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-run','add-built-in','add-fireplace','add-chimney'].includes(name)));
     gizmo.draw(); handles.refresh();
     for (const source of delegate?.handleSources || []) source.draw?.();
     canvas.style.cursor = name === 'move' ? 'grab' : name === 'select' ? '' : 'crosshair';
@@ -1328,7 +1332,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   // Cancel the owner before a card's capture listener can close it or change
   // selection. Idle Escape stays in bubble, after the card's own close action.
   listen(document, 'keydown', event => {
-    if (isSceneSearchTarget(event.target) || document.querySelector('#editor-dialog:not([hidden]), #editor-context-menu:not([hidden])')) return;
+    if (isSceneSearchTarget(event.target) || document.querySelector('#editor-dialog:not([hidden]), #editor-context-menu:not([hidden]), #built-in-preset-picker:not([hidden])')) return;
     if (measure.active() && canEscape(event)) {
       setTool('select'); event.preventDefault(); event.stopImmediatePropagation(); return;
     }

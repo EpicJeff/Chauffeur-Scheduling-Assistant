@@ -253,6 +253,164 @@ await test('Kitchen gizmo slides, commits and restores cancellation',async()=>{
   gizmo.draw();const again=gizmo.handles().find(h=>h.kind==='gizmo_move_x'),e=event(again);gizmo.begin(e,again);gizmo.update(e,{free:true,typed:1});await gizmo.pointerUp(e,true);assert.equal(h.ops.length,1);near(h.getPlan().buildings[0].runs[0].at,9.25);
  }finally{gizmo?.dispose();h.dispose();}
 });
+await test('Built-in tool offers alcoves only with a fireplace, adds preset as one undo step and Escape cancels picker',async()=>{
+ const p=roomPlan();
+ const h=await mountRealEditor(p);let draw;try{
+  const menu=document.createElement('details');menu.id='editor-structure-menu';const summary=document.createElement('summary');
+  menu.append(summary,document.getElementById('rail-add-built-in'));document.body.append(menu);
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
+  const wall=()=>h.getPlan().buildings[0].walls.find(w=>w.id==='middle');
+  draw=createDraw({view:h.view,tools:h.tools,getPlan:h.getPlan,canEdit:()=>true,signal:h.abort.signal,visibility:h.visibility,
+   panel:{message(){}},gesture:fn=>fn(),
+   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();},
+   surfaceAt:()=>({kind:'wall',piece:wall(),building:h.getPlan().buildings[0],side:'left',point:[10,8,4]})});
+  const clickWall=async()=>{
+   document.getElementById('rail-add-built-in').click();await flush();
+   assert.equal(summary.getAttribute('aria-pressed'),'true');
+   const [clientX,clientY]=h.view.screenOfFloor(10,8,'demo:ground');
+   draw.pointerDown({pointerId:9,clientX,clientY});draw.pointerUp({pointerId:9,clientX,clientY},false);await flush();
+  };
+  await clickWall();
+  const picker=()=>document.querySelector('#built-in-preset-picker');
+  assert.ok(picker(),'preset picker opens');
+  const names=()=>[...picker().querySelectorAll('button')].map(b=>b.textContent);
+  assert.deepEqual(names(),['Bookcase wall','Mudroom bench','Laundry wall','Nook bench','Window seat','Desk','Hook rail']);
+  fire(document.body,'keydown',{key:'Escape'});await flush();
+  assert.equal(picker(),null,'Escape cancels the picker');assert.equal(h.ops.length,0);
+  // Add a fireplace on the face: Fireplace alcoves now appears and adds two runs in one op.
+  const withFp=roomPlan();withFp.buildings[0].fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8}];
+  await h.setPlan(withFp);h.tools.refresh();
+  await clickWall();
+  assert.deepEqual(names(),['Bookcase wall','Fireplace alcoves','Mudroom bench','Laundry wall','Nook bench','Window seat','Desk','Hook rail']);
+  await press('Fireplace alcoves',picker());
+  assert.equal(picker(),null);assert.equal(h.ops.length,1,'single undo step for two runs');
+  assert.equal(h.ops[0].op,'add_run');assert.equal(h.ops[0].kind,'built_in');assert.equal(h.ops[0].preset,'fireplace_alcoves');
+  assert.equal(h.getPlan().buildings[0].runs.length,2);
+  assert.equal(h.tools.selected().pieceId,'run:0','selects the first added run');
+ }finally{draw?.cancel();h.dispose();}
+});
+await test('Built-in card shows built-in types, Auto width, Top, vaulted note, Face frame, slots and cost wording',async()=>{
+ const {runSpan}=await import(file('static/twin/kitchen_runs.js'));
+ const p=roomPlan(),b=p.buildings[0];
+ b.runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:8,fill:true,
+  elements:[{type:'bookcase'},{type:'media',width_in:60,upper:{type:'panel'}},{type:'bookcase'}]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.equal(card().querySelector('section').getAttribute('aria-label'),'Built-in');
+  assert.equal(card().querySelector('h3').textContent,'Built-in');
+  assert.equal(card().querySelector('[aria-label="Uppers"]'),null);
+  assert.equal(card().querySelector('[aria-label="Corner"]'),null);
+  const fill=card().querySelector('[aria-label="Fill space"]');assert.ok(fill&&fill.checked);
+  assert.ok(card().querySelector('[aria-label="Top"]').value==='ceiling');
+  assert.ok(card().querySelector('[aria-label="Face frame"]').checked);
+  for(const slot of ['Box','Doors','Top','Back','Seat','Hardware','Appliance'])
+   assert.ok(card().querySelector(`[data-material-slot="${slot}"]`),slot);
+  assert.equal(card().querySelector('[data-material-slot="Counter"]'),null);
+  const cost=card().querySelector('[data-run-cost]');
+  assert.ok(cost.textContent.includes('for all kitchens and built-ins in the house'),cost.textContent);
+  // Bookcase has only none upper -> upper control hidden; media has upper control with built-in uppers.
+  assert.equal(card().querySelector('[aria-label="Element 1 upper"]'),null);
+  const mediaUpper=card().querySelector('[aria-label="Element 2 upper"]');
+  assert.ok(mediaUpper);assert.ok([...mediaUpper.children].some(o=>o.value==='lockers')&&[...mediaUpper.children].some(o=>o.value==='stacked'));
+  // Element 1 has no width_in -> Auto with placeholder from runSpan.
+  const span=runSpan(h.getPlan().buildings[0],h.getPlan().buildings[0].runs[0]);
+  const w1=card().querySelector('[aria-label="Element 1 width (in)"]');
+  assert.equal(w1.value,'');assert.ok(w1.placeholder.includes(String(Math.round(span.widths_in[0]*10)/10)),w1.placeholder);
+  assert.ok(card().querySelector('[data-run-element="0"]').textContent.includes('Auto'));
+  // Typing a width sets it; clearing it returns it to shared.
+  await change('Element 1 width (in)','30');assert.equal(h.ops.at(-1).elements[0].width_in,30);
+  await change('Element 1 width (in)','');assert.equal('width_in' in h.ops.at(-1).elements[0],false);
+  // Top switch to fixed height and Face frame toggle.
+  await change('Top','custom');assert.equal(typeof h.ops.at(-1).top,'object');
+  await change('Top height (in)',84);assert.equal(h.ops.at(-1).top.height_in,84);
+  await change('Face frame',false);assert.equal(h.ops.at(-1).style.face_frame,false);
+  // Vaulted room adds "Top follows the roof here" when Top is ceiling.
+  await change('Top','ceiling');
+  const vaulted=structuredClone(h.getPlan());vaulted.buildings[0].rooms.find(r=>r.id==='left').flat_ceiling=false;
+  await h.setPlan(vaulted);h.tools.refresh();
+  assert.ok(card().textContent.includes('Top follows the roof here'));
+ }finally{h.dispose();}
+});
+await test('Laundry variant switch drops upper for stacked and raises width to 54 for side_by_side',async()=>{
+ const p=roomPlan(),b=p.buildings[0];
+ b.runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:10,
+  elements:[{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:'cabinet'}}]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.ok(card().querySelector('[aria-label="Element 1 upper"]'));
+  await change('Element 1 variant','stacked');
+  assert.equal(h.ops.at(-1).elements[0].variant,'stacked');
+  assert.equal(h.ops.at(-1).elements[0].upper?.type??'none','none');
+  assert.equal(card().querySelector('[aria-label="Element 1 upper"]'),null);
+  await change('Element 1 width (in)',30);assert.equal(h.ops.at(-1).elements[0].width_in,30);
+  await change('Element 1 variant','side_by_side');
+  assert.equal(h.ops.at(-1).elements[0].variant,'side_by_side');
+  assert.equal(h.ops.at(-1).elements[0].width_in,54);
+ }finally{h.dispose();}
+});
+await test('Scene Built-in row, search, crumbs, locked hint, single and multi-delete wording',async()=>{
+ const p=roomPlan(),b=p.buildings[0];
+ b.runs=[
+  {id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:6,elements:[{type:'bookcase',width_in:30}]},
+  {id:'run:1',kind:'built_in',host:{wall:'middle',side:'left'},at:12,elements:[{type:'seat',width_in:48}]},
+ ];
+ const h=await mountRealEditor(p);try{
+  const {propertyPath}=await import(file('static/twin/editor/dock.js'));
+  assert.deepEqual(propertyPath(findPiece(h.getPlan(),'run:0','demo')).crumbs,['left','Built-in']);
+  const rows=sceneRows(h.getPlan()),row=rows.find(r=>r.id==='run:0');
+  assert.equal(row.name,'Built-in');assert.equal(row.parent.id,'left');
+  const {sceneSearch}=await import(file('static/twin/editor/scene_tree.js'));
+  for(const word of ['built-in','bookcase','bench','shelves','laundry','desk'])
+   assert.ok(sceneSearch(rows,word).matches.has(row.key),word);
+  h.visibility.lock('left');h.view.pickAll=()=>[{id:'run:0',kind:'run',building:'demo'}];h.view.pick=()=>null;
+  h.clickCanvas(400,400);await flush();
+  assert.match(document.getElementById('editor-status').textContent,/This built-in is locked/);
+  h.visibility.unlock('left');
+  // Multi-delete two built-ins says "built-ins".
+  h.tools.selectionStore.set(b.runs.map(r=>({pieceId:r.id,buildingId:'demo',kind:'run'})));
+  fire(document.body,'keydown',{key:'Delete'});await flush();
+  assert.equal(h.confirms.at(-1)[0],'Delete 2 selected built-ins?');
+  // Multi-delete mix of kitchen and built-in says "pieces".
+  const mix=roomPlan();
+  mix.buildings[0].runs=[
+   {id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:6,elements:[{type:'bookcase',width_in:30}]},
+   {id:'run:1',kind:'kitchen',host:{wall:'middle',side:'left'},at:12,elements:[{type:'base',width_in:24}]},
+  ];
+  await h.setPlan(mix);h.tools.refresh();
+  h.tools.selectionStore.set(mix.buildings[0].runs.map(r=>({pieceId:r.id,buildingId:'demo',kind:'run'})));
+  fire(document.body,'keydown',{key:'Delete'});await flush();
+  assert.equal(h.confirms.at(-1)[0],'Delete 2 selected pieces?');
+  // Single delete built-in wording.
+  const single=roomPlan();
+  single.buildings[0].runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:6,elements:[{type:'bookcase',width_in:30}]}];
+  await h.setPlan(single);h.tools.refresh();
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await press('Delete');
+  assert.deepEqual(h.confirms.at(-1),['Delete this built-in?','Undo restores the built-in.','Delete','Cancel']);
+ }finally{h.dispose();}
+});
+await test('Fill run with no free span draws nothing but is selectable from scene tree and shows fill issue',async()=>{
+ const p=roomPlan(),b=p.buildings[0];
+ b.fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8,width_ft:6}];
+ b.runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:8,fill:true,elements:[{type:'cabinet'}]}];
+ const h=await mountRealEditor(p);try{
+  const stats=h.view.kitchenStats('demo','run:0');
+  assert.equal(stats.triangles,0,'unpickable fill run draws nothing');
+  // Expand tree to the Built-in row and click it.
+  const tree=document.getElementById('scene-tree');
+  const expand=id=>{const row=tree.querySelector(`[data-scene-id="${id}"]`);const btn=row?.querySelector('[data-row-disclosure]');if(btn&&btn.getAttribute('aria-expanded')==='false')fire(btn,'click');};
+  expand('demo');expand('ground');expand('left');
+  const runRow=tree.querySelector('[data-scene-id="run:0"]');assert.ok(runRow,'fill run row exists in tree');
+  assert.equal(runRow.getAttribute('aria-label'),'Built-in');
+  fire(runRow.querySelector('[data-scene-select]'),'click');await flush();
+  assert.equal(h.tools.selected().pieceId,'run:0');
+  const fit=card().querySelector('[data-run-fit]');
+  assert.ok(fit.textContent.includes('No free span'),fit.textContent);
+  assert.ok(fit.querySelector('[data-danger]'));
+  // Owner can delete it from the card.
+  await press('Delete');assert.equal(h.getPlan().buildings[0].runs.length,0);
+ }finally{h.dispose();}
+});
 finish();
 """
 
