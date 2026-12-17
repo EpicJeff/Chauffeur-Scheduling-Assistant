@@ -6,6 +6,9 @@ import { reflectionMaterial } from './reflection_probes.js';
 import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_cover.js';
 import { plantSeason, seasonHash } from './sky/seasons.js';
 import { cleanOptions, plantSpecies, plantLookKey, plantSpeciesMap, plantSpeciesRevisions } from './plant_species.js';
+import { plantMixMap, plantMixRevisions } from './plant_mixes.js';
+import { bedPlantRecords, bedPlantObstacles } from './bed_plants.js';
+import { buildBedPlantScene, bedPlantBase, cloneBedAsset } from './bed_plant_scene.js';
 import * as EZTree from '@dgreenheck/ez-tree';
 const { Tree } = EZTree;
 
@@ -340,6 +343,9 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
   const spaHoles = (site.pool?.features || []).filter(f => f.kind === 'spa').map(f => f.polygon);
   const own = yardSiteInputs(site);
   const speciesRevisions = plantSpeciesRevisions(plan);
+  const mixBeds = (site.beds || []).filter(b => b.plants).map(b => fields(b, 'id polygon elevation height plants'));
+  const mixInputs = mixBeds.length ? [mixBeds, plantMixRevisions(plan), bedPlantObstacles(plan)] : [];
+  const mixAssets = mixBeds.length ? [...new Set(bedPlantRecords(plan, plantMixMap()).flatMap(r => r.plants.map(p => p.look.asset).filter(Boolean)))] : [];
   const finishes = names => yardMaterialInputs({ ...plan, site: Object.fromEntries(names.map(n => [n, site[n]])) }, kit);
   const key = (...inputs) => JSON.stringify(inputs);
   const ripples = rippleSources(plan);
@@ -362,7 +368,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // plants: tier/viewing; ground grade; planting object fields (see
     // objectFields), including preset/height/seed and applyObject appearance.
     plants: bakeSource ? key(null) : key(tier, viewing, grade, own[8],
-      ...(Object.keys(speciesRevisions).length ? [speciesRevisions] : [])),
+      ...(Object.keys(speciesRevisions).length ? [speciesRevisions] : []), ...mixInputs),
     // fences: tier; ground grade; polyline/height/elevation/type and boards/posts/
     // rails slots; resolved fence role/slot refs, aliases and manifest revisions.
     fences: key(tier, grade, own[7], finishes(['fence'])),
@@ -393,7 +399,8 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // floor_offset_ft. These place models on porches, never shape lawn.
     furniture: bakeSource ? key(null) : key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => fields(p, objectFields)),
       buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : []),
-      ...(modelGlows.length ? [modelGlows] : [])),
+      ...(modelGlows.length ? [modelGlows] : []), ...mixInputs,
+      ...(mixAssets.length ? [mixAssets.map(id => [id, modelAssetKey(id, kit)])] : [])),
     // Field positions come from the GPU lattice and lawn texture. Density and
     // seed and distance radii update the retained field (no yard/raster rebuild);
     // lot/grade/cover geometry, lawn identity
@@ -414,7 +421,12 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
 export const yardKey = (plan, kit, tier, options) => JSON.stringify(yardPartKeys(plan, kit, tier, options));
 
 const neutralHandoffs = new WeakMap();
+const bedCardReads = new WeakMap();
 const yieldMacrotask = () => new Promise(resolve => setTimeout(resolve, 0));
+function yardOwner(object, fallback) {
+  while (object.parent && object.name !== 'yard') object = object.parent;
+  return object.name === 'yard' ? object : fallback;
+}
 
 export async function buildYard(plan, kit, tier, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier } = {}) {
   const glowPartsByHost = hostedGlowPartsByHost(plan);
@@ -892,6 +904,44 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           // Let loading/status controls paint while full presets are generated.
           if (index % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
         }
+        const cardFor = async (look, bedGroup) => {
+          const currentRoot = () => yardOwner(bedGroup, root);
+          const key = 'plant_card:' + look.key;
+          const cache = currentRoot().userData.materials;
+          let material = cache.get(key);
+          if (!material) {
+            if (!bedCardReads.has(cache)) bedCardReads.set(cache, new Map());
+            const reads = bedCardReads.get(cache);
+            if (!reads.has(key)) {
+              const users = new Set();
+              const promise = (async () => {
+                const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+                try { return await bakePreset(look.preset, 1000, renderer, look.options, look.season); }
+                finally { renderer.dispose(); renderer.forceContextLoss(); }
+              })().finally(() => reads.delete(key));
+              reads.set(key, {promise, users});
+            }
+            const pending = reads.get(key); pending.users.add(bedGroup);
+            const card = await pending.promise;
+            if ([...pending.users].every(g => g.userData.disposed)) {
+              card.texture.dispose(); card.material.dispose(); throw new Error('Bed plant build was released.');
+            }
+            material = card.material;
+            Object.assign(material.userData, {cardAspect: card.aspect, plantSpeciesLook: look.key});
+            if (!bedGroup.userData.disposed) currentRoot().userData.materials.set(key, material);
+          }
+          material.userData.seasonFoliage = look.seasonKind === 'deciduous';
+          return {material, aspect: material.userData.cardAspect};
+        };
+        for (const record of bedPlantRecords(plan, plantMixMap())) {
+          const appearance = JSON.stringify([tier, viewing, record.bed, record.mix.revision, record.plants,
+            record.plants.map(p => bedPlantBase(plan, record.bed, p.at))]);
+          const kept = previous?.children.find(o => o.userData.yardPart === 'plants' && o.userData.bedPlantsFor === record.bed.id && o.userData.bedAppearance === appearance);
+          if (kept) { reused.set('bed:plants:' + record.bed.id, [kept]); continue; }
+          const bedGroup = await buildBedPlantScene(record, {plan, tier, viewing, mats, makeTree: presetTree, standardTree, cardFor,
+            cardsReady: holder => { writeWeatherOpen(holder, skyCover, yardOwner(holder, root).parent ? 1 : FT); captureBakeMaterials(holder); }});
+          if (bedGroup) { bedGroup.userData.bedAppearance = appearance; group.add(bedGroup); }
+        }
       } finally { if (baker) { baker.dispose(); baker.forceContextLoss(); } }
       stopPlants();
     },
@@ -931,8 +981,9 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         if (!models.has(assetId)) {
           latePlacements.set(assetId, []);
           models.set(assetId, loadModel(assetId, modelKit, source => {
-            if (root.userData.disposed) { disposeObject(source); return; }
-            for (const draw of latePlacements.get(assetId)) draw(source.clone(true), true);
+            const active = latePlacements.get(assetId).filter(draw => !root.userData.disposed || draw.bedPlantGroup && !draw.bedPlantGroup.userData.disposed);
+            if (!active.length) { disposeObject(source); return; }
+            for (const draw of active) draw(source.clone(true), true);
           }, { tier: modelTier, editor: !viewing }));
         }
         latePlacements.get(assetId).push(place);
@@ -940,6 +991,50 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         return source ? place(source.clone(true)) : null;
       }));
       placements.filter(Boolean).forEach(model => group.add(model));
+      for (const record of bedPlantRecords(plan, plantMixMap())) {
+        const imported = record.plants.filter(p => p.look.asset);
+        if (!imported.length) continue;
+        const appearance = JSON.stringify([tier, viewing, record.bed, record.mix.revision, imported,
+          imported.map(p => [bedPlantBase(plan, record.bed, p.at), modelAssetKey(p.look.asset, kit)])]);
+        const kept = previous?.children.find(o => o.userData.yardPart === 'furniture' && o.userData.bedPlantsFor === record.bed.id && o.userData.bedAppearance === appearance);
+        if (kept) { reused.set('bed:furniture:' + record.bed.id, [kept]); continue; }
+        const bedGroup = new THREE.Group();
+        Object.assign(bedGroup.userData, {bedPlantsFor: record.bed.id, viewingTree: true, bedAppearance: appearance});
+        group.add(bedGroup);
+        for (const plant of imported) {
+          const id = plant.look.asset;
+          const place = source => {
+            if (bedGroup.userData.disposed) return;
+            const model = cloneBedAsset(source, modelTier), bounds = new THREE.Box3().setFromObject(model), size = bounds.getSize(new THREE.Vector3());
+            const centre = bounds.getCenter(new THREE.Vector3()), [w, d, h] = plant.size;
+            const holder = new THREE.Group();
+            holder.add(model); model.position.sub(new THREE.Vector3(centre.x, bounds.min.y, centre.z));
+            holder.scale.set(w / Math.max(.01, size.x), h / Math.max(.01, size.y), d / Math.max(.01, size.z));
+            holder.rotation.y = plant.rotation * Math.PI / 180;
+            holder.position.set(plant.at[0], bedPlantBase(plan, record.bed, plant.at), -plant.at[1]);
+            holder.traverse(o => {
+              Object.assign(o.userData, {kind: 'bed', pieceId: record.bed.id, bedPlantKey: plant.key});
+              if (o.isMesh) o.geometry = o.geometry.clone();
+            });
+            cacheModelMaterials(holder, 'bed-model:' + id + ':' + model.userData.modelMaterialKey + ':' + modelAssetKey(id, kit), yardOwner(bedGroup, root).userData.materials); bedGroup.add(holder);
+            return holder;
+          };
+          if (!models.has(id)) {
+            latePlacements.set(id, []);
+            models.set(id, loadModel(id, modelKit, source => {
+              for (const draw of latePlacements.get(id)) draw(source.clone(true), true);
+            }, {tier: modelTier, editor: !viewing}));
+          }
+          const late = source => {
+            place(source);
+            if (viewing) mergeStatic(bedGroup);
+            writeWeatherOpen(bedGroup, skyCover, yardOwner(bedGroup, root).parent ? 1 : FT);
+          };
+          late.bedPlantGroup = bedGroup; latePlacements.get(id).push(late);
+          const source = await models.get(id); if (source) place(source);
+        }
+        if (viewing) mergeStatic(bedGroup);
+      }
       stopModels();
     },
     grass: async group => {
@@ -1285,7 +1380,14 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       for (let cur = m; cur && !used.has(cur); cur = sourceMaterialOf(cur)) used.add(cur);
     };
     root.traverse(o => { for (const m of o.material ? [].concat(bakeAuthoredMaterial(root, o) || o.material) : []) retain(m); });
-    const plantLooks = new Set((site.planting || []).map(p => plantLookKey(p, plantSpeciesMap())));
+    const plantLooks = new Set([...(site.planting || []).map(p => plantLookKey(p, plantSpeciesMap())),
+      ...bedPlantRecords(plan, plantMixMap()).flatMap(r => r.plants.map(p => p.look.key))]);
+    const variantKeys = new Set(bedPlantRecords(plan, plantMixMap()).flatMap(r => r.plants.filter(p => !p.look.asset)
+      .flatMap(p => [0, 1, 2].map(v => 'tree:bed-variant:' + JSON.stringify([p.look.key, v, r.mix.revision])))));
+    for (const [key, material] of mats) if (key.startsWith('tree:bed-variant:') && !variantKeys.has(key)) {
+      const variant = material.bedVariants?.get(key);
+      variant?.dispose(); mats.delete(key);
+    }
     for (const [key, material] of [...mats]) if (!used.has(material) &&
       (material.userData.plantSpeciesLook && !plantLooks.has(material.userData.plantSpeciesLook) ||
        !key.startsWith('tree:') && !key.startsWith('plant_card:'))) mats.delete(key);

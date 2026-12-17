@@ -89,9 +89,15 @@ def lighting_fingerprint(model) -> str:
         for mix_id in mix_ids:
             try:
                 record = twin_plant_mixes.get(mix_id)
+                if not isinstance(record, dict):
+                    mix_revisions[mix_id] = None
+                    continue
                 mix_revisions[mix_id] = record['revision']
-                mix_species.update(row['plant']['species'] for row in record['rows']
-                                   if isinstance(row.get('plant', {}).get('species'), str))
+                rows = record.get('rows')
+                if isinstance(rows, list):
+                    mix_species.update(row['plant']['species'] for row in rows
+                                       if isinstance(row, dict) and isinstance(row.get('plant'), dict)
+                                       and isinstance(row['plant'].get('species'), str))
             except (KeyError, ValueError):
                 mix_revisions[mix_id] = None
         species_revisions = {}

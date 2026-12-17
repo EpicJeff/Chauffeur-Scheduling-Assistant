@@ -24,6 +24,7 @@ import { applyWaterLook } from './effects/water_surface.js';
 import { base, disposeObject, manifest, materialSlot, kitMaterial, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
 import { watchMaterialCatalogue } from './material_watch.js';
 import { watchPlantSpecies } from './plant_watch.js';
+import { watchPlantMixes } from './plant_mix_watch.js';
 import { watchTwinPlan } from './plan_watch.js';
 import { grassLawn } from './yard_grass.js';
 import { TIERS, pickTier, rendererName } from './twin_tiers.js';
@@ -3341,6 +3342,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.gridDebug?.stop();
       view.materialWatcher?.stop();
       view.plantWatcher?.stop();
+      view.plantMixWatcher?.stop();
       view.planWatcher?.stop();
       view.neighbourhoodControl?.stop();
       void neighbourhoodSwitch?.stop(); view.neighbourhoodDrawer?.stop();
@@ -3787,7 +3789,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   resize();
   try {
     view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates });
-    await view.plantWatcher.ready;
+    view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates });
+    await Promise.all([view.plantWatcher.ready, view.plantMixWatcher.ready]);
     if (disposed) return view;
     await view.rebuild(plan);
     // Independent of the house root: full rebuilds and bake copies cannot
@@ -3988,7 +3991,7 @@ async function boot() {
     sync(); status.hidden = true;
     const hud = document.getElementById('twin-hud');
     const hudTimer = hud ? setInterval(() => {
-      const stats = view.stats(); hud.textContent = `${stats.fps.toFixed(1)} fps · ${stats.drawCalls} draw calls`;
+      const stats = view.stats(); hud.textContent = `${stats.fps.toFixed(1)} fps Â· ${stats.drawCalls} draw calls`;
     }, 500) : null;
     // The live layer comes up on its own: a slow or absent Home Assistant never delays the
     // probe below, and a layer that fails never reaches this page's status line. The keeper

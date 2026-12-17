@@ -144,15 +144,21 @@ await test('beds narrower than twice the inset return immediately',()=>{
  }
 });
 await test('a seed rejected by a hole cannot spawn an orphaned ring',()=>{
- // The capped grid covers a 633 by 632 cell window in this huge bed.
+ // Enclose the complete small grid, independent of the capped sampling shape.
  // Enclose every candidate in a hole, leaving room outside it for rings.
  // Thus any plant just outside the hole could only come from a rejected seed.
- const b=bed(rect(1000,1000)),centre=[633*.25/2,632*.25/2],r=Math.hypot(...centre);
+ const b=bed(rect(10,10)),centre=[5,5],r=Math.hypot(...centre);
  b.plants.holes=[[...centre,r]];
  const m=mix([row('r-1234abcd',{width_ft:[1,1],depth_ft:[1,1],clump:[4,8],clump_spread:.5})]);
  const a=scatterBed(b,m);
- assert.equal(a.truncated,true);assert.ok(!a.plants.some(p=>dist(p.at,centre)<r+2),'no orphan within hole radius plus the 2 ft ring');
+ assert.equal(a.truncated,false);assert.ok(!a.plants.some(p=>dist(p.at,centre)<r+2),'no orphan within hole radius plus the 2 ft ring');
  assert.deepEqual(a.plants,[]);
+});
+await test('capped sampling reaches the whole outline and exact budget is complete',()=>{
+ const b=bed([[180,0],[200,0],[200,200],[0,200],[0,180],[180,180]]);
+ const a=scatterBed(b,mix());assert.ok(a.plants.length>0);assert.equal(a.truncated,true);
+ const full=bed(rect(200,125));
+ assert.deepEqual(scatterBed(full,mix(),{blockers:[full.polygon]}),{plants:[],truncated:false});
 });
 console.log(`${checks-results.length}/${checks} passed`);process.exit(results.length?1:0);
 """

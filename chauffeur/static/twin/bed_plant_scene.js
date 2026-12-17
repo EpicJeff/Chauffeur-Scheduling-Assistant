@@ -1,0 +1,145 @@
+// Bed-local scene assembly. Uses the hand planting generators and material cache.
+import * as THREE from 'three';
+import { mergeStatic, FT } from './twin_generator.js';
+import { groundAt } from './twin_ground.js';
+import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
+import { bedPlantCardFt } from './twin_tiers.js';
+import { seasonHash } from './sky/seasons.js';
+import { centroid } from './levels.js';
+
+const pick = (bed, plant) => ({kind: 'bed', pieceId: bed.id, bedPlantKey: plant.key});
+export const bedPlantBase = (plan, bed, at) => groundAt(plan, ...at) + BED_SLAB_TOP_FT + (bed.elevation || 0);
+
+// Imported beds batch one tier's geometry, never several nested model LODs.
+export function cloneBedAsset(source, tier) {
+  const copy = source.isLOD ? new THREE.Group() : source.clone(false);
+  if (source.isLOD) THREE.Object3D.prototype.copy.call(copy, source, false);
+  delete copy.userData.modelLod;
+  const level = tier === 'low' ? source.levels?.at(-1) : tier === 'medium' ? source.levels?.[1] || source.levels?.[0] : source.levels?.[0];
+  for (const child of source.isLOD ? [level?.object].filter(Boolean) : source.children) copy.add(cloneBedAsset(child, tier));
+  return copy;
+}
+
+// Variants live as long as their owning cached material. Their geometry is never
+// mounted, mutated or handed to the scene disposer; instances own private copies.
+function variant(look, v, revision, mats, makeTree, standardTree) {
+  const key = 'tree:bed-variant:' + JSON.stringify([look.key, v, revision]);
+  const cached = mats.get(key)?.bedVariants?.get(key);
+  if (cached) return cached;
+  const tree = makeTree(look.preset, 1000 + v, look.options, look.season);
+  standardTree(tree, mats, look.seasonKind, look.key);
+  tree.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(tree), size = bounds.getSize(new THREE.Vector3());
+  const meshes = [];
+  tree.traverse(o => { if (o.isMesh) meshes.push({geometry: o.geometry, matrix: o.matrixWorld.clone(), material: o.material}); });
+  const result = {bounds, size, meshes, leaves: tree.seasonLeaves};
+  const owner = meshes[0].material;
+  if (!owner.bedVariants) Object.defineProperty(owner, 'bedVariants', {value: new Map()});
+  owner.bedVariants.set(key, result); mats.set(key, owner);
+  result.dispose = () => {
+    if (!owner.bedVariants.delete(key)) return;
+    owner.removeEventListener('dispose', result.dispose);
+    meshes.forEach(m => m.geometry.dispose());
+  };
+  owner.addEventListener('dispose', result.dispose);
+  return result;
+}
+
+function carrier(group, plan, bed, plant, data, size, bounds = null) {
+  if (plant.look.seasonKind !== 'deciduous' || !data) return;
+  const o = new THREE.Object3D(), [w, d, h] = plant.size;
+  const sx = w / Math.max(.01, size.x), sy = h / Math.max(.01, size.y), sz = d / Math.max(.01, size.z);
+  const centre = bounds?.getCenter(new THREE.Vector3()) || new THREE.Vector3();
+  const positions = data.positions.slice(), sizes = data.sizes.slice();
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] = (positions[i] - centre.x) * sx;
+    positions[i + 1] = (positions[i + 1] - (bounds?.min.y || 0)) * sy;
+    positions[i + 2] = (positions[i + 2] - centre.z) * sz;
+  }
+  for (let i = 0; i < sizes.length; i += 2) { sizes[i] *= Math.max(sx, sz); sizes[i + 1] *= sy; }
+  o.seasonLeaves = {...data, positions, sizes, canopyArea: data.canopyArea * sx * sz};
+  o.position.set(plant.at[0] - group.position.x, bedPlantBase(plan, bed, plant.at), -plant.at[1] - group.position.z);
+  o.rotation.y = plant.rotation * Math.PI / 180;
+  Object.assign(o.userData, {seasonKind: plant.look.seasonKind, seasonPreset: plant.look.preset,
+    seasonHue: seasonHash('hue:' + bed.id + ':' + plant.key), plantHeight: h});
+  group.add(o);
+}
+
+export async function buildBedPlantScene(record, {plan, tier, viewing, mats, makeTree, standardTree, cardFor, cardsReady = () => {}}) {
+  const {bed, mix} = record, plants = record.plants.filter(p => !p.look.asset);
+  if (!plants.length) return null;
+  const high = new THREE.Group(), cards = new THREE.Group(), low = tier === 'low' || tier === 'medium';
+  const group = low ? cards : new THREE.LOD();
+  group.userData.bedPlantsFor = bed.id; group.userData.yardPart = 'plants';
+  group.userData.truncated = record.truncated;
+  // A bed is its own merge/fade domain, including both independent LOD levels.
+  group.userData.viewingTree = viewing;
+  if (!low) {
+    const centre = centroid(bed.polygon);
+    group.position.set(centre[0], 0, -centre[1]);
+    group.addLevel(high, 0); group.addLevel(cards, bedPlantCardFt * FT, .1); cards.visible = false;
+  }
+  const start = performance.now();
+  let variantMs = 0;
+  if (!low) for (const plant of plants) {
+    const variantStart = performance.now();
+    const source = variant(plant.look, plant.seed % 3, mix.revision, mats, makeTree, standardTree);
+    variantMs += performance.now() - variantStart;
+    const holder = new THREE.Group(), centre = source.bounds.getCenter(new THREE.Vector3()), [w, d, h] = plant.size;
+    Object.assign(holder.userData, pick(bed, plant));
+    holder.position.set(plant.at[0] - group.position.x, bedPlantBase(plan, bed, plant.at), -plant.at[1] - group.position.z);
+    const hue = seasonHash('hue:' + bed.id + ':' + plant.key);
+    const transform = new THREE.Matrix4().makeRotationY(plant.rotation * Math.PI / 180)
+      .multiply(new THREE.Matrix4().makeScale(w / Math.max(.01, source.size.x), h / Math.max(.01, source.size.y), d / Math.max(.01, source.size.z)))
+      .multiply(new THREE.Matrix4().makeTranslation(-centre.x, -source.bounds.min.y, -centre.z));
+    for (const mesh of source.meshes) {
+      const geometry = mesh.geometry.clone();
+      const attr = geometry.attributes.seasonLeaf;
+      if (attr) for (let i = 0; i < attr.count; i++) attr.setY(i, hue);
+      const copy = new THREE.Mesh(geometry, mesh.material); copy.castShadow = copy.receiveShadow = true;
+      copy.matrixAutoUpdate = false; copy.matrix.copy(transform).multiply(mesh.matrix);
+      Object.assign(copy.userData, pick(bed, plant)); holder.add(copy);
+    }
+    high.add(holder); carrier(group, plan, bed, plant, source.leaves, source.size, source.bounds);
+  }
+  const mergeStart = performance.now();
+  if (viewing && !low) mergeStatic(high);
+  const highMs = performance.now() - start;
+  const cost = group.userData.bedPlantCost = {highMs, variantMs, mergeMs: performance.now() - mergeStart, cardMs: null};
+  let ready = false, busy = null, failed = false;
+  async function buildCards() {
+    const cardStart = performance.now();
+    for (const plant of plants) {
+      if (group.userData.disposed) return;
+      const card = await cardFor(plant.look, group), [w, , h] = plant.size;
+      if (group.userData.disposed) return;
+      for (const angle of [0, Math.PI / 2]) {
+        const geometry = new THREE.PlaneGeometry(w, h).translate(0, h / 2, 0).rotateY(angle + plant.rotation * Math.PI / 180);
+        const attr = [];
+        for (let i = 0; i < geometry.attributes.position.count; i++) attr.push(seasonHash(plant.key + ':card:' + angle), seasonHash('hue:' + bed.id + ':' + plant.key));
+        geometry.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute(attr, 2));
+        const mesh = new THREE.Mesh(geometry, card.material);
+        mesh.position.set(plant.at[0] - group.position.x, bedPlantBase(plan, bed, plant.at), -plant.at[1] - group.position.z);
+        mesh.castShadow = mesh.receiveShadow = true; Object.assign(mesh.userData, pick(bed, plant)); cards.add(mesh);
+      }
+      if (low) carrier(group, plan, bed, plant, card.material.seasonLeaves, new THREE.Vector3(card.aspect, 1, card.aspect));
+    }
+    if (viewing) mergeStatic(cards);
+    cardsReady(group);
+    cost.cardMs = performance.now() - cardStart; ready = true;
+  }
+  const ensureCards = () => busy ||= buildCards().catch(error => { failed = true; throw error; });
+  Object.defineProperty(group.userData, 'ensureBedPlantCards', {value: ensureCards});
+  if (low) await ensureCards();
+  else {
+    const update = group.update;
+    group.update = function(camera) {
+      update.call(this, camera);
+      if (cards.visible && !ready) {
+        high.visible = true; cards.visible = false;
+        if (!failed && !group.userData.disposed) ensureCards().catch(error => console.error('Bed plant cards failed:', error));
+      }
+    };
+  }
+  return group;
+}

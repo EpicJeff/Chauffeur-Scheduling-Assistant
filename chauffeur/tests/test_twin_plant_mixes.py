@@ -264,6 +264,17 @@ class Mixes(unittest.TestCase):
         self.assertEqual(lighting_fingerprint(model), lighting_fingerprint(deepcopy(model)))
         self.assertEqual(model, before)
 
+    def test_lighting_malformed_mix_records(self):
+        record = self.create()
+        model = {'site': {'beds': [{'plants': {'mix': record['id']}}]}}
+        path = mixes.root() / (record['id'] + '.json')
+        for bad in (None, [], {**record, 'rows': None}, {**record, 'rows': {}},
+                    {**record, 'rows': [None, [], {'plant': None}, {'plant': []},
+                                                  {'plant': {'species': 12}}]}):
+            with self.subTest(bad=bad):
+                path.write_text(json.dumps(bad), encoding='utf8')
+                self.assertEqual(lighting_fingerprint(model), lighting_fingerprint(model))
+
     def test_lighting_mix_species_revisions(self):
         species = twin_plants.create({'name': 'Test oak', 'kind': 'tree', 'season': 'deciduous',
                                       'base': 'Oak Medium'}, 'parent-test')

@@ -147,13 +147,16 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
     }
   }
   // Fixed jittered cells and their order depend only on bed geometry/id/seed.
-  // Bound allocation even for enormous outlines; the capped window grows in
-  // both axes so a very wide bed does not spend its entire budget on one edge.
+  // Stratify the bounded sample across the entire grid, including far edges.
+  // Geometry/id/seed alone determine the cells and their order, never the mix.
   const nx = Math.ceil(width / GRID_STEP), ny = Math.ceil(depth / GRID_STEP);
-  const total = nx * ny, length = Math.min(total, CELL_LIMIT);
-  const columns = total <= CELL_LIMIT ? nx : Math.min(nx, Math.max(Math.ceil(Math.sqrt(CELL_LIMIT)), Math.ceil(CELL_LIMIT / ny)));
+  const total = nx * ny;
+  const columns = total <= CELL_LIMIT ? nx : Math.min(nx, CELL_LIMIT, Math.max(1, Math.floor(Math.sqrt(CELL_LIMIT * nx / ny))));
+  const rowsToVisit = total <= CELL_LIMIT ? ny : Math.min(ny, Math.floor(CELL_LIMIT / columns));
+  const length = columns * rowsToVisit;
   const cells = Array.from({length}, (_, i) => {
-    const ix = i % columns, iy = Math.floor(i / columns);
+    const ix = Math.floor((i % columns + 0.5) * nx / columns);
+    const iy = Math.floor((Math.floor(i / columns) + 0.5) * ny / rowsToVisit);
     return {ix, iy, order: hash(`${prefix}|${ix}|${iy}|order`)};
   });
   cells.sort((a, b) => a.order - b.order || a.iy - b.iy || a.ix - b.ix);
@@ -165,5 +168,5 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
     // its chosen seed collides. Row B's occupancy must not steer row A's draws.
     if (inBed(point)) clump(point);
   }
-  return finish(plants.length >= PLANT_LIMIT || total >= CELL_LIMIT);
+  return finish(plants.length >= PLANT_LIMIT || total > CELL_LIMIT);
 }

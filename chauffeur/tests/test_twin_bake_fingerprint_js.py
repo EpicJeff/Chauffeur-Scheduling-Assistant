@@ -43,6 +43,14 @@ const plan={generatorVersion:'test',materials:{},buildings:[building],site:{
 const options={room:{density:1,page:256,gutter:2}};
 const lamp={device:'lamp',building:'house',level:'L1',room:'room',at:[6,6,6]};
 const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
+const {setPlantMixes,plantMixRevisions}=await import(file('static/twin/plant_mixes.js'));
+const mixPlan={site:{beds:[{id:'bed',polygon:rect,plants:{mix:'mix-test'}}]}};
+setPlantMixes([{id:'mix-test',revision:1,rows:[]}]);
+const mixKey=authoredGeometry(mixPlan);
+assert.deepEqual(plantMixRevisions(mixPlan),{plant_mixes:{'mix-test':1},mix_species:{}});
+assert.deepEqual(JSON.parse(mixKey).plant_mixes,{'mix-test':1});
+setPlantMixes([{id:'mix-test',revision:2,rows:[]}]);assert.notEqual(authoredGeometry(mixPlan),mixKey);
+setPlantMixes([]);
 const {placedCopies,occluderHash}=await import(file('static/twin/bake/model_occluders.js'));
 const ref={id:'wood_floor',color:'#224466',uv:{u:.25,v:.5,rot:90}};
 for(const edit of [p=>p.materials.wall=ref,p=>p.buildings[0].materials={roof:ref},

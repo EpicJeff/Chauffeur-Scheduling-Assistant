@@ -26,6 +26,32 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_bed_mix_demo_is_named_guarded_and_idempotent(self):
+        source = r'''
+import os
+from tools.demo_capture import isolated_data, OPT_IN_SHOTS, BED_MIX_STILLS
+from tools.demo_seed import seed_bed_mix, seed
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try: seed_bed_mix()
+except RuntimeError: pass
+else: raise AssertionError('normal storage accepted')
+assert 'twin-bed-mix' in OPT_IN_SHOTS and len(BED_MIX_STILLS)==4
+with isolated_data():
+    seed()
+    from services import twin_store, twin_plant_mixes
+    from services.twin_model_bridge import flatten
+    mid=seed_bed_mix()
+    record=twin_plant_mixes.get(mid)
+    assert len(record['rows'])==4 and record['rows'][2]['plant'].get('species')
+    assert seed_bed_mix()==mid
+    plan=flatten(twin_store.current_model())
+    beds=[b for b in plan['site']['beds'] if b['id']=='demo-bed-mix']
+    assert len(beds)==1 and beds[0]['plants']['mix']==mid
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', source], cwd=ROOT,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_shutter_shot_and_invented_five_style_seed(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed
@@ -3255,6 +3281,7 @@ try {
         inventory.extend(demo.FIRE_SHOTS)
         inventory.append('library-plants')
         inventory.append('twin-plant-species')
+        inventory.append('twin-bed-mix')
         inventory.extend(['twin-sound', 'twin-sound-wall'])
         inventory.append('twin-neighbourhood')
         inventory.append('twin-neighbourhood-mix')

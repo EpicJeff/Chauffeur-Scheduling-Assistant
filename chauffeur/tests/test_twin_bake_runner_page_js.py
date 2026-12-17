@@ -238,15 +238,16 @@ for(const force of [false,true]) await test(`production boot waits for house and
 await test('real catalogue watchers skip streams on runner and retain defaults',async()=>{
  const {watchMaterialCatalogue}=await import(pathToFileURL(process.cwd()+'/static/twin/material_watch.js'));
  const {watchPlantSpecies}=await import(pathToFileURL(process.cwd()+'/static/twin/plant_watch.js'));
+ const {watchPlantMixes}=await import(pathToFileURL(process.cwd()+'/static/twin/plant_mix_watch.js'));
  globalThis.window=Object.assign(new EventTarget(),{chfBase:'../../'});globalThis.document=new EventTarget();location.search='';
  let streams=0;globalThis.EventSource=class{constructor(){streams++;}close(){}};
- const api=async()=>response({revision:1,entries:{},species:{}});
+ const api=async()=>response({revision:1,entries:{},species:{},mixes:[]});
  for(const stream of [false,undefined]){
   const view={materialManifest:{},refreshMaterials:async()=>{},refreshPlants:async()=>{},render(){}};
   const options={api,...(stream===false?{stream}: {})};
-  const material=watchMaterialCatalogue(view,options),plants=watchPlantSpecies(view,options);
-  try{await material.check();await plants.ready;assert.equal(streams,stream===false?0:1);}
-  finally{material.stop();plants.stop();}
+  const material=watchMaterialCatalogue(view,options),plants=watchPlantSpecies(view,options),mixes=watchPlantMixes(view,options);
+  try{await material.check();await Promise.all([plants.ready,mixes.ready]);assert.equal(streams,stream===false?0:1);assert.deepEqual(view.plantMixes,{});}
+  finally{material.stop();plants.stop();mixes.stop();}
  }
 });
 console.log(`${passed}/${ran} passed`);process.exitCode=passed===ran?0:1;
