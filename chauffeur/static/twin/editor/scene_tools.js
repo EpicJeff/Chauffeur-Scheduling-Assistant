@@ -1233,7 +1233,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       cards.queue(()=>{if(!canEdit())return;const b=getPlan().buildings.find(b=>b.id===record.building.id),p=b?.fireplaces?.find(f=>f.id===record.piece.id);
         if(!b||!p)return;
         const patch=roomFireplaceHandleChange(b,p,'room_fireplace_middle',direction*(event.shiftKey?1:1/12),true);
-        if(patch.at!==p.at)return op({op:'update_fireplace',building:b.id,fireplace:p.id,...patch});}).catch(report);return;
+        if(patch.at!==undefined&&patch.at!==p.at)return op({op:'update_fireplace',building:b.id,fireplace:p.id,...patch});}).catch(report);return;
     }
     if (record.kind === 'porch_fireplace' && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
       event.preventDefault();

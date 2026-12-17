@@ -213,7 +213,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     if (level != null) ref.level = level;
     if (r.piece?.entity_id !== undefined) ref.entity_id = r.piece.entity_id;
     if (r.poolId !== undefined) ref.poolId = r.poolId;
-    if (r.porchId !== undefined) ref.porchId = r.porchId;
+    if (r.porchId !== undefined || r.parentPieceId !== undefined) ref.porchId = r.porchId ?? r.parentPieceId;
     return ref;
   };
   const primarySelection = () => selection?.primary?.() || getSelection?.() || null;
