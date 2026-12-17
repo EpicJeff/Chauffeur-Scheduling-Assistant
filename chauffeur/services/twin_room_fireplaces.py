@@ -50,7 +50,7 @@ def record_error(value):
 
 def room_fireplace_frame(building, fp):
     from services.twin_wall_face import wall_face_frame
-    frame = wall_face_frame(building, fp.get('host'), fp.get('at'))
+    frame = wall_face_frame(building, fp.get('host'), fp.get('at'), include_far_side=fp.get('placement') == 'flush')
     if frame is None:
         return None
     parsed = room_fireplace(fp)

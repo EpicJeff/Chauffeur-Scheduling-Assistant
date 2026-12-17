@@ -58,7 +58,8 @@ class Contract(unittest.TestCase):
         r['elements']=[dict(type='base',width_in=48) for _ in range(4)]
         expected=dict(walls=[dict(wall='before',offset_ft=-6,reversed=False,side='left'),
                             dict(wall='south',offset_ft=0,reversed=False,side='left'),
-                            dict(wall='after',offset_ft=6,reversed=False,side='left')],start=-5.75,end=11.75)
+                            dict(wall='after',offset_ft=6,reversed=False,side='left')],start=-5.75,end=11.75,
+                      a_point=[0,0],b_point=[18,0])
         self.assertEqual(wall_face_line(b,r['host']),expected)
         self.assertEqual(runs.run_fit(b,r),[])
         self.assertEqual(runs.default_run_at(b,'south','left',16),11.75)
@@ -89,6 +90,75 @@ class Contract(unittest.TestCase):
         self.assertEqual(wall_face_line(c,r['host'])['start'],0)
         cases.append(shared_case(c,record(at=6)))
         self.assertEqual(compare_node(cases),0)
+
+    def test_unsplit_t_wall_blocks_joint_on_this_face(self):
+        b=joined_building()
+        b['walls']=[w for w in b['walls'] if w['id']!='far1']
+        b['walls'].append(dict(id='through',level='ground',**{'from':[6,-4],'to':[6,4]},thickness=.8))
+        cases=[]
+        for wall,start,end in [('south',.4,11.75),('before',.25,5.6)]:
+            r=record(wall,at=5)
+            line=wall_face_line(b,r['host'])
+            self.assertEqual((line['start'],line['end']),(start,end))
+            self.assertNotIn('before' if wall=='south' else 'south',[e['wall'] for e in line['walls']])
+            cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+        # A through-wall in the middle of an unsplit host is deliberately ignored.
+        b['walls']=[w for w in b['walls'] if w['id'] in ('before','through')]
+        b['walls'][0]['joints']=['j0','j2']
+        self.assertEqual(wall_face_line(b,record('before')['host'])['end'],12)
+
+    def test_plane_rejection_is_independent_of_neighbour_direction(self):
+        cases=[]
+        for reverse in (False,True):
+            b=joined_building()
+            b['walls']=[w for w in b['walls'] if w['id'] in ('before','south')]
+            w=b['walls'][1];w.pop('joints')
+            a,z=[6,0],[36,30*.0009]
+            w.update({'from':z if reverse else a,'to':a if reverse else z})
+            r=record('before',at=4)
+            self.assertEqual([e['wall'] for e in wall_face_line(b,r['host'])['walls']],['before'])
+            cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
+    def test_oversized_slide_and_precomputed_corners(self):
+        b=joined_building();r=record(at=-2.75)
+        b['runs']=[r,dict(record('west',at=11.75),id='run:1')]
+        self.assertEqual(len(runs.run_corners(b)),1)
+        for value in b['runs']:
+            self.assertEqual(runs.run_fit(b,value,runs.run_corners(b)),runs.run_fit(b,value))
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+const corners=r.runCorners(config.building);
+assert.equal(corners.length,1);
+for(const run of config.building.runs)assert.deepEqual(r.runFit(config.building,run,corners),r.runFit(config.building,run));
+for(const side of ['left','right']){
+ const run={host:{side}},f={line:{start:0,end:6},width_ft:9};
+ const positions=side==='left'?[6,6.5,7,8,8.5,9]:[-3,-2.5,-2,-1,-.5,0];
+ for(const sequence of [positions,[...positions].reverse()])for(const at of sequence)assert.equal(r.runSlideAt(run,f,at),at);
+ assert.equal(r.runSlideAt(run,f,-100),positions[0]);assert.equal(r.runSlideAt(run,f,100),positions.at(-1));
+}
+// Every call sees current joint coordinates and ids, even with reused arrays.
+const b=config.building,wall=b.walls.find(w=>w.id==='after');
+const {wallFaceLine}=await import(file('static/twin/wall_face.js'));
+assert.equal(wallFaceLine(b,{wall:'south',side:'left'}).end,11.75);
+b.joints.find(j=>j.id==='j3').at[1]=1;
+assert.equal(wallFaceLine(b,{wall:'south',side:'left'}).end,5.75);
+""",dict(building=b)),0)
+
+    def test_missing_wall_id_and_positive_zero(self):
+        b=joined_building();b['walls'].append(dict(level='ground',**{'from':[99,0],'to':[100,0]}))
+        self.assertEqual(wall_face_line(b,record()['host'])['start'],-5.75)
+        b['walls']=[dict(id='south',level='ground',thickness=0,**{'from':[0,0],'to':[-6,0]})]
+        line=wall_face_line(b,record()['host'])
+        import math
+        self.assertEqual(math.copysign(1,line['start']),1)
+        self.assertEqual(compare_node([shared_case(b,record())]),0)
+        self.assertEqual(node(r"""
+const {wallFaceLine,wallFaceFrame}=await import(file('static/twin/wall_face.js'));
+const host={wall:'south',side:'left'},line=wallFaceLine(config.building,host),frame=wallFaceFrame(config.building,host,0);
+for(const v of [line.start,line.end,frame.start,frame.end,...line.walls.map(w=>w.offset_ft)])assert.ok(!Object.is(v,-0));
+""",dict(building=b)),0)
 
     def test_neighbour_obstacles_and_reversed_mapping(self):
         cases=[]
@@ -378,7 +448,7 @@ assert.deepEqual(r.ELEMENT_TYPES,config.types);assert.deepEqual(r.SIZES,config.s
     def test_defaults_and_structural(self):
         b = building()
         self.assertEqual(runs.default_run_at(b,'south','left',6.5),19.75)
-        self.assertEqual(runs.default_run_at(b,'middle','right',3),0)
+        self.assertEqual(runs.default_run_at(b,'middle','right',3),.25)
         self.assertIsNone(runs.default_run_at(b,'south','right',3))
         b['openings'] = [dict(id='d',wall='south',at=10,width=4,kind='door',sill=0,head=7)]
         self.assertEqual(runs.default_run_at(b,'south','left',3),19.75)
@@ -390,7 +460,7 @@ assert.deepEqual(r.ELEMENT_TYPES,config.types);assert.deepEqual(r.SIZES,config.s
         self.assertEqual(node(r"""
 const r=await import(file('static/twin/kitchen_runs.js'));
 assert.equal(r.defaultRunAt(config.b,'south','left',6.5),19.75);
-assert.equal(r.defaultRunAt(config.b,'middle','right',3),0);
+assert.equal(r.defaultRunAt(config.b,'middle','right',3),.25);
 assert.equal(r.defaultRunAt(config.b,'south','right',3),null);
 assert.deepEqual(r.defaultRunElements(6.5),config.long);assert.deepEqual(r.defaultRunElements(6),config.short);
 """,dict(b=building(),long=runs.default_run_elements(6.5),short=runs.default_run_elements(6))),0)

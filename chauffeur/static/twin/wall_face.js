@@ -2,9 +2,36 @@
 const EPS=1e-6;
 const lost=v=>['ghost','proposal'].includes(v?.state);
 const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
-function line(building,wall){
-  if(wall.joints?.length===2){const points=new Map((building.joints||[]).map(j=>[j.id,j.at]));if(wall.joints.every(j=>points.has(j)))return wall.joints.map(j=>points.get(j));}
+function line(wall,points){
+  if(wall.joints?.length===2&&wall.joints.every(j=>points.has(j)))return wall.joints.map(j=>points.get(j));
   return [wall.from,wall.to];
+}
+function resolvedWalls(building){
+  // Call-local only: editor operations can mutate walls and joints in place.
+  const points=new Map((building.joints||[]).map(j=>[j.id,j.at])),result=[];
+  for(const wall of building.walls||[]){
+    if(lost(wall)||wall.kind==='separator')continue;
+    const [a,b]=line(wall,points);if(!a||!b)continue;
+    const length=distance(a,b);if(length<=EPS)continue;
+    result.push({wall,a,b,length,along:[(b[0]-a[0])/length,(b[1]-a[1])/length]});
+  }
+  return result;
+}
+function segDist(p,a,b){
+  const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)));
+  return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);
+}
+function clearance(record,point,inward,resolved,includeFarSide=false){
+  let width=0;
+  for(const other of resolved){
+    if(other===record||other.wall.level!==record.wall.level)continue;
+    const {a:c,b:d,along}=other;
+    if(segDist(point,c,d)>EPS)continue;
+    if(!includeFarSide&&Math.max((c[0]-point[0])*inward[0]+(c[1]-point[1])*inward[1],(d[0]-point[0])*inward[0]+(d[1]-point[1])*inward[1])<=EPS)continue;
+    if(Math.abs(record.along[0]*along[1]-record.along[1]*along[0])<=1e-4)continue;
+    width=Math.max(width,(other.wall.thickness||0)/2);
+  }
+  return width;
 }
 function contains(polygon,p){
   let hit=false;
@@ -15,13 +42,14 @@ function contains(polygon,p){
   return polygon.length>=3&&hit;
 }
 
-export function wallFaceFrame(building,host,at){
+export function wallFaceFrame(building,host,at,includeFarSide=false){
   host=host||{};
-  const wall=(building.walls||[]).find(w=>w.id===host.wall&&!lost(w)&&w.kind!=='separator');
-  if(!wall||!['left','right'].includes(host.side)||!Number.isFinite(at))return null;
-  const [a,b]=line(building,wall);if(!a||!b)return null;
-  const length=distance(a,b);if(length<=EPS)return null;
-  const along=a.map((v,i)=>(b[i]-v)/length),normal=[-along[1]+0,along[0]+0],sign=host.side==='left'?1:-1;
+  if(!['left','right'].includes(host.side)||!Number.isFinite(at))return null;
+  const resolved=resolvedWalls(building),record=resolved.find(r=>r.wall.id===host.wall);
+  return record?frame(building,record,host.side,at,resolved,true,includeFarSide):null;
+}
+function frame(building,record,side,at,resolved,clearEnds=false,includeFarSide=false){
+  const {wall,a,b,length,along}=record,normal=[-along[1]+0,along[0]+0],sign=side==='left'?1:-1;
   const inward=normal.map(v=>v*sign+0),thickness=wall.thickness||0;
   let offset=0;
   if(wall.exterior&&!wall.footprint&&!wall.joints){
@@ -35,49 +63,41 @@ export function wallFaceFrame(building,host,at){
   const probe=face.map((v,i)=>v+inward[i]*.25);
   const room=(building.rooms||[]).find(r=>r.level===wall.level&&!lost(r)&&contains(r.polygon||[],probe))||null;
   const level=(building.levels||[]).find(l=>l.id===wall.level)||null;
-  const clear=point=>Math.max(0,...(building.walls||[]).filter(w=>w!==wall&&w.level===wall.level&&!lost(w)&&w.kind!=='separator').map(w=>{
-    const [c,d]=line(building,w);
-    if(!c||!d||Math.min(distance(point,c),distance(point,d))>EPS)return 0;
-    const length=distance(c,d);
-    if(Math.max(...[c,d].map(p=>p.reduce((n,v,i)=>n+(v-point[i])*inward[i],0)))<=EPS)return 0;
-    if(length<=EPS||Math.abs(along[0]*(d[1]-c[1])-along[1]*(d[0]-c[0]))/length<=1e-4)return 0;
-    return (w.thickness||0)/2;
-  }));
   return {wall,room,level,a:[...a],b:[...b],along,inward,normal,face,length,
-    floor:(level?.elevation||0)+(room?.floor_offset_ft||0),exterior:wall.exterior||false,start:clear(a),end:length-clear(b)};
+    floor:(level?.elevation||0)+(room?.floor_offset_ft||0),exterior:wall.exterior||false,
+    start:(clearEnds?clearance(record,a,inward,resolved,includeFarSide):0)+0,
+    end:length-(clearEnds?clearance(record,b,inward,resolved,includeFarSide):0)+0};
 }
 
 export function wallFaceLine(building,host){
-  const anchor=wallFaceFrame(building,host,0);if(!anchor)return null;
+  if(!host||!['left','right'].includes(host.side))return null;
+  let resolved=resolvedWalls(building);const record=resolved.find(r=>r.wall.id===host.wall);if(!record)return null;
+  resolved=resolved.filter(r=>r.wall.level===record.wall.level);
+  const anchor=frame(building,record,host.side,0,resolved);
   const dot=(a,b)=>a[0]*b[0]+a[1]*b[1],coordinate=p=>dot(p.map((v,i)=>v-anchor.a[i]),anchor.along);
-  const frames=[];
-  for(const wall of building.walls||[]){
-    if(wall.level!==anchor.wall.level)continue;
-    let f=wallFaceFrame(building,{wall:wall.id,side:host.side},0);if(!f)continue;
-    const reversed=dot(f.along,anchor.along)<0,side=reversed?(host.side==='left'?'right':'left'):host.side;
-    if(reversed)f=wallFaceFrame(building,{wall:wall.id,side},0);
-    frames.push([f,{wall:wall.id,offset_ft:coordinate(f.a),reversed,side}]);
-  }
-  const visited=new Set([host.wall]),walls=[{wall:host.wall,offset_ft:0,reversed:false,side:host.side}],ends=[];
+  const visited=new Set([host.wall]),walls=[{wall:host.wall,offset_ft:0,reversed:false,side:host.side}],ends=[],endPoints=[];
+  const lengths=new Map(resolved.map(r=>[r.wall.id,r.length]));
   for(const direction of [-1,1]){
-    let current=anchor,point=direction<0?anchor.a:anchor.b;
+    let current=record,point=direction<0?anchor.a:anchor.b;
     while(true){
       let found=null;
-      for(const [f,entry] of frames){
-        if(visited.has(entry.wall)||Math.min(distance(point,f.a),distance(point,f.b))>EPS)continue;
-        const far=distance(point,f.a)>distance(point,f.b)?f.a:f.b;
+      for(const candidate of resolved){
+        if(visited.has(candidate.wall.id)||Math.min(distance(point,candidate.a),distance(point,candidate.b))>EPS)continue;
+        const far=distance(point,candidate.a)>distance(point,candidate.b)?candidate.a:candidate.b;
         if(direction*(coordinate(far)-coordinate(point))<=EPS)continue;
-        if(Math.abs(anchor.along[0]*f.along[1]-anchor.along[1]*f.along[0])>=1e-3)continue;
-        if(Math.abs(dot(f.face.map((v,i)=>v-anchor.face[i]),anchor.inward))>1/48)continue;
-        const blocked=frames.some(([other])=>![current.wall.id,entry.wall].includes(other.wall.id)&&
-          Math.min(distance(point,other.a),distance(point,other.b))<=EPS&&
+        if(Math.abs(anchor.along[0]*candidate.along[1]-anchor.along[1]*candidate.along[0])>=1e-3)continue;
+        const reversed=dot(candidate.along,anchor.along)<0,side=reversed?(host.side==='left'?'right':'left'):host.side;
+        const f=frame(building,candidate,side,0,resolved);
+        if([0,f.length].some(at=>Math.abs(dot(f.face.map((v,i)=>v+f.along[i]*at-anchor.face[i]),anchor.inward))>1/48))continue;
+        const blocked=resolved.some(other=>other!==current&&other!==candidate&&
+          segDist(point,other.a,other.b)<=EPS&&
           Math.max(...[other.a,other.b].map(p=>dot(p.map((v,i)=>v-point[i]),anchor.inward)))>EPS);
-        if(!blocked){found=[f,entry,far];break;}
+        if(!blocked){found=[candidate,{wall:candidate.wall.id,offset_ft:coordinate(f.a)+0,reversed,side},far];break;}
       }
-      if(!found){const clearance=distance(point,current.a)<=EPS?current.start:current.length-current.end;ends.push(coordinate(point)-direction*clearance);break;}
+      if(!found){ends.push(coordinate(point)-direction*clearance(current,point,anchor.inward,resolved)+0);endPoints.push([...point]);break;}
       const [f,entry,far]=found;current=f;point=far;visited.add(entry.wall);walls.push(entry);
     }
   }
-  const low=e=>Math.min(e.offset_ft,e.offset_ft+(e.reversed?-1:1)*frames.find(([,v])=>v.wall===e.wall)[0].length);
-  walls.sort((a,b)=>low(a)-low(b));return {walls,start:ends[0],end:ends[1]};
+  const low=e=>Math.min(e.offset_ft,e.offset_ft+(e.reversed?-1:1)*lengths.get(e.wall));
+  walls.sort((a,b)=>low(a)-low(b));return {walls,start:ends[0],end:ends[1],a_point:endPoints[0],b_point:endPoints[1]};
 }

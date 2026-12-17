@@ -98,7 +98,7 @@ export function runError(building,run){
 }
 export function runSlideAt(run,frame,at){
   const left=run.host.side==='left',lo=frame.line.start+(left?frame.width_ft:0),hi=frame.line.end-(left?0:frame.width_ft);
-  return lo<=hi?Math.max(lo,Math.min(hi,at)):(left?frame.line.end:frame.line.start);
+  return Math.max(Math.min(lo,hi),Math.min(Math.max(lo,hi),at));
 }
 const name=e=>e.type==='base'&&e.variant==='drawers'?'Drawers':ELEMENT_TYPES[e.type].name;
 // All consumers, including drawing, map intervals through the same face line.
@@ -108,8 +108,7 @@ export function lineSpan(line,wall,lo,hi,side=null){
 }
 export const hostSpan=(line,r,lo,hi)=>object(r.host)&&['left','right'].includes(r.host.side)?lineSpan(line,r.host.wall,lo,hi,r.host.side):null;
 function lineEnds(building,f){
-  const points=f.line.walls.flatMap(e=>{const g=wallFaceFrame(building,{wall:e.wall,side:e.side},0);return [[e.offset_ft,g.a],[e.offset_ft+(e.reversed?-1:1)*g.length,g.b]];}).sort((a,b)=>a[0]-b[0]);
-  return [points[0][1],points.at(-1)[1]];
+  return [f.line.a_point,f.line.b_point];
 }
 const overlap=(a,b,c,d)=>Math.max(0,Math.min(b,d)-Math.max(a,c));
 const upperBottom=(p,e)=>e.type==='fridge'&&e.variant==='bare'?SIZES.fridge_height_in:p.uppers.bottom_in;
@@ -159,17 +158,30 @@ export function runCorners(building){
   }
   return out;
 }
-export function runFit(building,run){
+export function runFit(building,run,corners=null){
   const f=runFrame(building,run);if(!f?.room)return [];
   const p=kitchenRun(run),issues=[],cornerSpans=[];
-  for(const pair of runCorners(building)){
+  corners??=runCorners(building);
+  const cornerOwners=new Set(corners.filter(c=>c.other===run.id).map(c=>c.owner));
+  const otherFrames=(building.runs||[]).filter(r=>!lost(r)&&r.id!==run.id&&(cornerOwners.has(r.id)||hostSpan(f.line,r,0,0))).map(r=>[r,runFrame(building,r)]);
+  const runSpans=otherFrames.flatMap(([r,g])=>{const span=g&&hostSpan(f.line,r,g.left_ft,g.right_ft);return span?[span]:[];});
+  const openingSpans=[];
+  for(const o of building.openings||[]){
+    if(lost(o)||!['at','width'].every(k=>Number.isFinite(o[k]))||o.kind==='window'&&!Number.isFinite(o.sill))continue;
+    const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(span)openingSpans.push([o,span]);
+  }
+  const fireplaceSpans=[];
+  for(const other of building.fireplaces||[]){
+    if(lost(other)||!Number.isFinite(other.at))continue;
+    const half=porchFireplace(other).width_ft/2,span=hostSpan(f.line,other,other.at-half,other.at+half);if(span)fireplaceSpans.push(span);
+  }
+  for(const pair of corners){
     if(pair.owner===run.id){
       const element=pair.owner_end==='start'?0:p.elements.length-1;
       if(!canOwnCorner(p.elements[element]))issues.push({element,kind:'corner',overrun_in:0,message:`${name(p.elements[element])} can't turn the corner; end the run with a base cabinet 36 in or wider.`});
     }
     if(pair.other!==run.id)continue;
-    const owner=(building.runs||[]).find(r=>r.id===pair.owner&&!lost(r));
-    const ownerFrame=owner&&runFrame(building,owner);if(!ownerFrame?.room)continue;
+    const [owner,ownerFrame]=otherFrames.find(([r])=>r.id===pair.owner)||[];if(!ownerFrame?.room)continue;
     const elements=kitchenRun(owner).elements;
     if(!canOwnCorner(elements[pair.owner_end==='start'?0:elements.length-1]))continue;
     const at=run.at+dot(pair.corner.map((v,j)=>v-f.face[j]),f.along),toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*SIZES.base_depth_in/12;
@@ -185,24 +197,14 @@ export function runFit(building,run){
     let top=tall||e.upper.type!=='none'?p.uppers.bottom_in+p.uppers.height_in:e.type==='fridge'?SIZES.fridge_height_in:SIZES.counter_top_in+SIZES.counter_thickness_in;
     if(p.style.crown&&(tall||e.upper.type!=='none'))top+=SIZES.crown_in;
     if(e.type==='fridge'&&e.variant==='bare')top=Math.max(top,SIZES.fridge_height_in);
-    for(const o of building.openings||[]){
-      if(lost(o)||!['at','width'].every(k=>Number.isFinite(o[k])))continue;
-      if(o.kind==='window'&&!Number.isFinite(o.sill))continue;
-      const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
+    for(const [o,span] of openingSpans){
       const hit=overlap(lo,hi,...span);if(hit<=EPS)continue;
       if(o.kind!=='window')add(i,'door',hit*12,'overlaps a door by {inches} in.');
       else if(o.kind==='window'&&base)add(i,'sill',SIZES.counter_top_in+SIZES.counter_thickness_in+(f.floor-(f.level?.elevation||0))*12-o.sill*12,'needs a window sill {inches} in higher.');
     }
     if(ceilingIn!==null)add(i,'ceiling',top-ceilingIn,'passes the ceiling by {inches} in.');
-    for(const other of building.fireplaces||[]){
-      if(lost(other)||!Number.isFinite(other.at))continue;
-      const half=porchFireplace(other).width_ft/2,span=hostSpan(f.line,other,other.at-half,other.at+half);
-      if(span)add(i,'fireplace',overlap(lo,hi,...span)*12,'overlaps a fireplace by {inches} in.');
-    }
-    for(const other of building.runs||[]){
-      if(lost(other)||other.id===run.id)continue;
-      const g=runFrame(building,other),span=g&&hostSpan(f.line,other,g.left_ft,g.right_ft);if(span)add(i,'run',overlap(lo,hi,...span)*12,'overlaps another run by {inches} in.');
-    }
+    for(const span of fireplaceSpans)add(i,'fireplace',overlap(lo,hi,...span)*12,'overlaps a fireplace by {inches} in.');
+    for(const span of runSpans)add(i,'run',overlap(lo,hi,...span)*12,'overlaps another run by {inches} in.');
     for(const [a,b] of cornerSpans)add(i,'corner',overlap(lo,hi,a,b)*12,'overlaps the corner cabinet by {inches} in.');
   }
   return issues;

@@ -25,7 +25,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,buildApplianceModel}=ctx;
   let container=null;
-  const pairs=runCorners(building).filter(c=>{
+  const corners=runCorners(building),pairs=corners.filter(c=>{
     const owner=building.runs.find(r=>r.id===c.owner),elements=kitchenRun(owner).elements;
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
   }),high=tier==='high';
@@ -54,7 +54,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       return {...c,x,sign,end};
     });
     const bad=[];
-    const issues=runFit(building,run);
+    const issues=runFit(building,run,corners);
     const region=(x0,x1,y0=-Infinity,y1=Infinity)=>{if(x1>x0+EPS&&y1>y0+EPS)bad.push([x0,x1,y0,y1]);};
     for(const s of f.elements){
       const kinds=new Set(issues.filter(i=>i.element===s.index).map(i=>i.kind)),e=p.elements[s.index];
