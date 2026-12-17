@@ -23,6 +23,7 @@ DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
+    'Demo Border Shrub', 'Demo Border Mix', 'Demo border',
     'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough', 'Demo firebox', 'Demo side firebox', 'Fire',
     'Front lawn', 'Back lawn',
     'Avery', 'Jordan', 'Pip', 'Milo', 'Avery demo calendar', 'Jordan demo calendar',
@@ -2214,6 +2215,38 @@ def seed_library_plants():
     record = (twin_plants.update(existing['id'], dict(fields, archived=False), 'demo') if existing
               else twin_plants.create(fields, 'demo'))
     return record['id']
+
+
+def seed_bed_mix():
+    """An invented 150 sq ft bed and four-row mix, only in isolated demo storage."""
+    from pathlib import Path
+    root = _require_demo_storage('demo bed mix seed')
+    from services import twin_plant_mixes, twin_plants, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo bed mix seed refused non-demo twin store')
+    species_fields = dict(name='Demo Border Shrub', kind='shrub', season='deciduous', base='Bush 1',
+                          options={'branch': {'levels': 1}, 'leaves': {'count': 10}})
+    old = next((r for r in twin_plants.catalogue(include_archived=True)['species']
+                if r['name'] == species_fields['name']), None)
+    species = (twin_plants.update(old['id'], dict(species_fields, archived=False), 'demo') if old
+               else twin_plants.create(species_fields, 'demo'))
+    rows = [dict(id='r-' + digit * 8, plant=plant, height_ft=[2, 3], width_ft=[2, 3], depth_ft=[2, 3])
+            for digit, plant in zip('abcd', ({'preset': 'Bush 1'}, {'preset': 'Bush 2'},
+                                            {'species': species['id']}, {'preset': 'Bush 3'}))]
+    fields = dict(name='Demo Border Mix', fill=.8, inset_ft=.5, rows=rows)
+    old = next((r for r in twin_plant_mixes.catalogue(include_archived=True)['mixes']
+                if r['name'] == fields['name']), None)
+    mix = (twin_plant_mixes.update(old['id'], dict(fields, archived=False), 'demo') if old
+           else twin_plant_mixes.create(fields, 'demo'))
+    def place(before):
+        model = copy.deepcopy(before)
+        site = model.setdefault('site', {})
+        bed = dict(id='demo-bed-mix', name='Demo border', polygon=[[10, -36], [25, -36], [25, -26], [10, -26]],
+                   elevation=.2, height=.5, plants={'mix': mix['id'], 'seed': 1})
+        site['beds'] = [b for b in site.get('beds', []) if b.get('id') != bed['id']] + [bed]
+        return model
+    twin_store.publish(twin_store.update_model(place, 'edit', note='demo bed planting mix'))
+    return mix['id']
 
 
 DEMO_SPECIES_PLANTING = 'demo-species-maple'

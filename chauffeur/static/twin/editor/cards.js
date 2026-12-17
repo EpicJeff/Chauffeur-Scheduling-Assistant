@@ -735,9 +735,13 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   const refreshSpecies = () => {
     if (selection && findPiece(getPlan(), selection.pieceId, selection.buildingId)?.kind === 'planting') draw(selection);
   };
+  const refreshMixes = () => {
+    if (selection && findPiece(getPlan(), selection.pieceId, selection.buildingId)?.kind === 'beds') { layout = null; draw(selection); }
+  };
+  document.addEventListener('chf-plant-mixes-changed', refreshMixes);
   document.addEventListener('chf-plant-species-changed', refreshSpecies);
   return { draw, queue, remove, loadNames, dispose() {
-    document.removeEventListener('chf-plant-species-changed', refreshSpecies); disposeSlots();
+    document.removeEventListener('chf-plant-species-changed', refreshSpecies); document.removeEventListener('chf-plant-mixes-changed', refreshMixes); disposeSlots();
   }, showRoofEdge(handle) {
     const next = { pieceId: handle.id, buildingId: handle.building };
     selection = next; edgeIndex = handle.edge; layout = null; draw(next);

@@ -10149,6 +10149,41 @@ def house_twin_plants():
     return {'revision': catalogue['revision'], 'species': {row['id']: row for row in catalogue['species']}}
 
 
+@app.get('/api/house/editor/plant-mixes')
+def house_editor_plant_mixes(request: Request):
+    from services import twin_plant_mixes
+    require_parent_token(request.headers.get('x-member-token') or request.query_params.get('member_token'))
+    try:
+        return twin_plant_mixes.catalogue(include_archived=True)
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+
+
+@app.post('/api/house/editor/plant-mixes')
+def house_editor_plant_mix_create(request: Request, body: dict = Body(default={})):
+    from services import twin_plant_mixes
+    return _house_plant_write(request, twin_plant_mixes.create, body)
+
+
+@app.patch('/api/house/editor/plant-mixes/{mix_id}')
+def house_editor_plant_mix_update(mix_id: str, request: Request, body: dict = Body(default={})):
+    from services import twin_plant_mixes
+    return _house_plant_write(request, twin_plant_mixes.update, mix_id, body)
+
+
+@app.post('/api/house/editor/plant-mixes/{mix_id}/duplicate')
+def house_editor_plant_mix_duplicate(mix_id: str, request: Request):
+    from services import twin_plant_mixes
+    return _house_plant_write(request, twin_plant_mixes.duplicate, mix_id)
+
+
+@app.get('/api/house/twin/plant-mixes')
+def house_twin_plant_mixes():
+    from services import twin_plant_mixes
+    catalogue = twin_plant_mixes.catalogue(include_archived=True)
+    return {'revision': catalogue['revision'], 'mixes': {row['id']: row for row in catalogue['mixes']}}
+
+
 @app.post('/api/house/editor/op')
 def house_editor_op(request: Request, body: dict = Body(default={})):
     from contextlib import ExitStack

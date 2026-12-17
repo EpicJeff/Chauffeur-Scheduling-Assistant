@@ -2,10 +2,12 @@ import * as THREE from '../../vendor/three-r187/three.module.js';
 import { buildAtlas } from './atlas.js';
 import { geometryFrom, covered, packAtlas, buffers } from './atlas_transport.js';
 import { setPlantSpecies } from '../plant_species.js';
+import { setPlantMixes } from '../plant_mixes.js';
 
 self.onmessage = event => {
   try {
     setPlantSpecies(event.data.plantSpecies || {});
+    setPlantMixes(event.data.plantMixes || {});
     const { meshes, plan, layout } = event.data, root = new THREE.Group();
     for (const m of meshes) {
       const mesh = new THREE.Mesh(geometryFrom(m.geometry), new THREE.MeshStandardMaterial({ name: m.name }));

@@ -788,7 +788,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return renderOnly(fixedStandIn(asset.size, asset.fix, kind || asset.kind));
   }
   const name = lodName || (!source && full?.name) || asset?.model || Object.keys(asset?.files || {}).find(n => /\.(gltf|glb|dae|kmz)$/i.test(n));
-  if (!name) return null;
+  if (!name) { onFailure?.(); return null; }
   const revision = asset?.lods?.find(l => l.name === name)?.revision || 0;
   const { directory, manager } = modelLoadContext(assetId, asset, name, revision);
   const secondary = !source && /^lod[12]\.glb$/.test(name) && revision >= 1;
@@ -1089,9 +1089,10 @@ export function disposeObject(root, { keepMaterials = new Set(), keepGeometries 
     // Shared model placements own their subtree's resource lifetime.
     if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials: keep}); return; }
     o.userData.disposed = true;
+    o.userData.onDispose?.();
     if (o.isInstancedMesh) o.dispose();
     if (o.isSkinnedMesh && o.skeleton && (!cachedSkeletons.has(o.skeleton) || cachedSkeletons.get(o.skeleton) === root)) skeletons.add(o.skeleton);
-    if (o.geometry && !keepGeometries.has(o.geometry)) geometries.add(o.geometry);
+    if (o.geometry && !o.geometry.userData.bedVariant && !keepGeometries.has(o.geometry)) geometries.add(o.geometry);
     for (const m of o.material ? [].concat(o.material) : []) {
       if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
       if (skipMaterials?.has(m)) continue;

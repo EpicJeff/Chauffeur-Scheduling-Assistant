@@ -1,3 +1,4 @@
+import { drawBedPlants } from './bed_card.js';
 import { drawMowZoneArea } from './mow_zone_area.js';
 import { objectReferenceChoices, sitePoints, siteRecords } from '../objects.js';
 import { editVertex } from './polygon_handles.js';
@@ -110,6 +111,7 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
   }
   const { piece, kind } = record, centre = shapeCentre(piece), size = shapeSize(piece);
   if (['pool', 'spa'].includes(kind)) drawWaterDrive(section, {getRecord, canEdit, queue, op, report, onSaved, shapeOperation});
+  if (kind === 'beds') drawBedPlants(section, {getPlan, getRecord, getKit, canEdit, queue, op, report, onSaved, ownSlot});
   const poolFeature = ['ledge', 'steps', 'spa'].includes(kind);
   const path = piece.kind === 'path';
   if (!poolFeature && !['yard_rooms', 'mow_zones'].includes(kind))

@@ -1,4 +1,6 @@
 // Renderer settings and deterministic selection, shared by the page and embeds.
+// Yard geometry is in feet; the mounted yard root supplies the FT scene scale.
+export const bedPlantCardFt = 120;
 export const TIERS = {
   low: { occlusion: false, bakedRects: 2, pixelRatio: 1, antialias: false, shadows: false, shadowSize: 0, plantCards: true, edgeGrass: false, lawnBlades: 0, lawnSpacing: 0, realLights: {point: 4, spot: 1, area: 2, shadows: 0} },
   medium: { occlusion: true, bakedRects: 4, pixelRatio: 1, antialias: true, shadows: true, shadowSize: 2048, plantCards: true, edgeGrass: false, lawnBlades: 60000, lawnSpacing: .43, realLights: {point: 8, spot: 2, area: 4, shadows: 1} },

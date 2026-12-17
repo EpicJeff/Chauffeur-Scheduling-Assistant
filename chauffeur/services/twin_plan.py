@@ -749,6 +749,63 @@ def _surface_slots(building, notes):
             roof.pop('plane_materials')
 
 
+def _bed_plants(bed, notes):
+    """Recover optional scatter settings without losing a usable bed outline."""
+    if 'plants' not in bed:
+        return
+    plants = bed['plants']
+    if (not isinstance(plants, dict) or not isinstance(plants.get('mix'), str)
+            or not re.fullmatch(r'mix-[A-Za-z0-9_-]+', plants['mix'])):
+        bed.pop('plants')
+        notes.append('Dropped bed plants: choose a valid planting mix.')
+        return
+
+    def seed(value):
+        return type(value) is int and 0 <= value <= 2147483647
+
+    def finite(value):
+        try:
+            return _number(value) and isfinite(value)
+        except OverflowError:
+            return False
+
+    def point(value):
+        return _point(value) and all(finite(v) for v in value)
+
+    clean = {'mix': plants['mix'], 'seed': plants.get('seed', 1)}
+    if not seed(clean['seed']):
+        clean['seed'] = 1
+        notes.append('Reset bed plants seed: use a whole number from 0 to 2147483647.')
+
+    def hole(value):
+        return (isinstance(value, list) and len(value) == 3 and all(finite(v) for v in value)
+                and 0.1 <= value[2] <= 20)
+
+    def pin(value):
+        return (isinstance(value, dict) and isinstance(value.get('row'), str) and bool(value['row'])
+                and point(value.get('at')) and isinstance(value.get('size'), list) and len(value['size']) == 3
+                and all(finite(v) and 0.2 <= v <= 60 for v in value['size'])
+                and finite(value.get('rotation')) and seed(value.get('seed')))
+
+    for key, valid in (('holes', hole), ('pins', pin)):
+        if key not in plants:
+            continue
+        entries = plants[key]
+        if not isinstance(entries, list):
+            clean[key] = []
+            notes.append(f'Dropped bed plants {key}: expected a list.')
+            continue
+        kept = [entry for entry in entries if valid(entry)]
+        if len(kept) != len(entries):
+            notes.append(f'Dropped invalid bed plants {key}.')
+        if len(kept) > 500:
+            notes.append(f'Kept the first 500 bed plants {key}.')
+        if key == 'pins':
+            kept = [{field: entry[field] for field in ('row', 'at', 'size', 'rotation', 'seed')} for entry in kept[:500]]
+        clean[key] = kept[:500]
+    bed['plants'] = clean
+
+
 def _site(site, notes):
     from services import twin_terrain
     if site.get('lot') is not None and not _polygon(site['lot']):
@@ -857,6 +914,8 @@ def _site(site, notes):
                         valid = False
                 else:
                     valid = _polygon(item.get('polygon')) and _numeric_fields(item, ('height', 'elevation'))
+                if valid and name == 'beds':
+                    _bed_plants(item, notes)
             elif valid and name == 'edges':
                 points = item.get('polygon', item.get('points', item.get('polyline')))
                 valid = (isinstance(points, list) and len(points) >= (3 if 'polygon' in item else 2) and all(_point(p) for p in points)

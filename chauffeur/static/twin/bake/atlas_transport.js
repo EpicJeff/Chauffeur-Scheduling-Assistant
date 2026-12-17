@@ -1,7 +1,8 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
 import { packBanks, fingerprint, atlasMesh, heightfieldExtent, prepareReceivers } from './atlas.js';
 import { authoredGeometry } from './geometry_key.js';
-import { plantSpeciesRevisions } from '../plant_species.js';
+import { plantSpeciesRevisions, plantSpeciesMap } from '../plant_species.js';
+import { plantMixMap, plantMixRevisions } from '../plant_mixes.js';
 import { bakeSource, bakeReceiverRoots } from './source.js';
 import { bindReceivers } from './bindings.js';
 import { ATLAS_WORKER_VERSION } from './key_inputs.js';
@@ -56,8 +57,11 @@ export function atlasJob(root, plan, layout) {
   // it: uvKey says which base uv that geometry holds (see loadAtlas).
   const terrainStep=Math.max(1,...meshes.filter(m=>m.geometry.userData?.bakeHeightfield)
     .map(m=>m.geometry.userData.bakeTerrainStep || 1));
-  const plantSpecies = Object.fromEntries(Object.entries(plantSpeciesRevisions(plan)).map(([id, revision]) => [id, {id, revision}]));
-  return { meshes, plan, layout, plantSpecies, terrainStep, cacheKey: hash.key(), uvKey: neutral?'neutral-surface-topology':uvs.key() };
+  const mixRevisions = plantMixRevisions(plan);
+  const plantSpecies = Object.fromEntries(Object.entries({...plantSpeciesRevisions(plan), ...mixRevisions.mix_species})
+    .filter(([id]) => plantSpeciesMap()[id]).map(([id, revision]) => [id, {id, revision}]));
+  const plantMixes = Object.fromEntries(Object.keys(mixRevisions.plant_mixes || {}).filter(id => plantMixMap()[id]).map(id => [id, plantMixMap()[id]]));
+  return { meshes, plan, layout, plantSpecies, plantMixes, terrainStep, cacheKey: hash.key(), uvKey: neutral?'neutral-surface-topology':uvs.key() };
 }
 export function packAtlas(atlas, meshes) {
   if (atlas.sourceRoot) meshes=atlas.transportMeshes || covered(atlas.sourceRoot);

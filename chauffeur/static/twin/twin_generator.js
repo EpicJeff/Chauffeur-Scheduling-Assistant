@@ -138,7 +138,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       if (!count) { empty.push(o); g.dispose(); return; }
       if (g.attributes.position.itemSize !== 3 || count % 3) { g.dispose(); return; }
       // Every mesh on fire logs / fire log ends / fire embers materials must carry emberData.
-      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
+      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'plantBranch', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
       if (!g.attributes.weatherOpen) g.setAttribute('weatherOpen', new THREE.Float32BufferAttribute(new Float32Array(count).fill(1), 1));
       if (g.attributes.normal?.count !== count || g.attributes.normal.itemSize !== 3) {
         g.deleteAttribute('normal'); g.computeVertexNormals();
@@ -251,7 +251,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     group.add(mesh);
   }
   const retained = new Set(); group.traverse(o => { if (o.geometry) retained.add(o.geometry); });
-  old.forEach(g => { if (!retained.has(g)) g.dispose(); });
+  old.forEach(g => { if (!retained.has(g) && !g.userData.bedVariant) g.dispose(); });
 }
 
 // BoxGeometry's face UVs span 0..1; the kit repeats every 4 (or 8) feet.
