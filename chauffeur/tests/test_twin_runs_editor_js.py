@@ -14,6 +14,46 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('slide handle and gizmo cross both joints and clamp at true ends',async()=>{
+ const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+ const p=structuredClone(input.joinedPlan),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'south',side:'left'},at:5,elements:[{type:'base',width_in:36}]}];
+ const h=await mountRealEditor(p);try{
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
+  const selection={kind:'run',id:'run:0',building:'demo'};
+  const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>selection,canEdit:()=>true,drag:{},signal:h.abort.signal,
+   onCommit:async(op,{local})=>{h.ops.push(op);h.setPlanOnly(local);await h.view.settle(local);}});
+  const event=at=>{const [clientX,clientY]=h.view.screenOfFloor(...at.slice(0,2),'demo:ground',at[2]);return{clientX,clientY};};
+  for(const [by,at] of [[-6,-1],[11,10],[20,11.75],[-50,-2.75]]){
+   const middle=handles.handles().find(x=>x.kind==='run_middle');assert.ok(middle);
+   assert.ok(handles.begin(event(middle.at),middle));await handles.commit(by);near(h.ops.at(-1).at,at);
+   assert.equal(h.getPlan().buildings[0].runs[0].host.wall,'south');
+  }
+  near(transformOperation(h.getPlan(),selection,{move:[12,0,0]}).at,9.25);
+  near(transformOperation(h.getPlan(),selection,{move:[50,0,0]}).at,11.75);
+  const right=structuredClone(p);right.buildings[0].runs[0].host.side='right';
+  const wall=right.buildings[0].walls.find(w=>w.id==='south');[wall.from,wall.to]=[wall.to,wall.from];wall.joints?.reverse();
+  near(transformOperation(right,selection,{move:[50,0,0]}).at,-5.75);
+  near(transformOperation(right,selection,{move:[-50,0,0]}).at,8.75);
+ }finally{h.dispose();}
+});
+await test('arrow keys cross split joints and stop without an op at true ends',async()=>{
+ const p=structuredClone(input.joinedPlan);p.buildings[0].runs=[{id:'run:0',host:{wall:'south',side:'left'},at:5.5,elements:[{type:'base',width_in:36}]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const key=async(key,shiftKey=false)=>{fire(document.body,'keydown',{key,shiftKey});await flush();};
+  await key('ArrowRight');near(h.ops.at(-1).at,5.5+1/12);
+  await key('ArrowUp',true);near(h.ops.at(-1).at,6.5+1/12);
+  assert.equal(h.getPlan().buildings[0].runs[0].host.wall,'south');
+  for(let i=0;i<6;i++)await key('ArrowRight',true);
+  near(h.ops.at(-1).at,11.75);let count=h.ops.length;
+  await key('ArrowUp');await key('ArrowRight',true);assert.equal(h.ops.length,count);
+  for(let i=0;i<15;i++)await key('ArrowDown',true);
+  near(h.ops.at(-1).at,-2.75);count=h.ops.length;
+  await key('ArrowLeft');await key('ArrowDown',true);assert.equal(h.ops.length,count);
+  await key('ArrowUp');near(h.ops.at(-1).at,-2.75+1/12);
+  await key('ArrowLeft');near(h.ops.at(-1).at,-2.75);
+ }finally{h.dispose();}
+});
 await test('appliance type changes discard Library model; tall uppers are hidden',async()=>{
  const h=await mountRealEditor(withRun([{type:'fridge',model:'old'}]));try{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Element 1 type','dishwasher');
@@ -121,6 +161,19 @@ await test('Kitchen tool uses clicked wall face, side, left end, default and ref
   }finally{draw?.cancel();h.dispose();}
  }
 });
+await test('Kitchen add preserves clicked end across a joint on a short anchor',async()=>{
+ const h=await mountRealEditor(structuredClone(input.joinedPlan));let draw;try{
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
+  draw=createDraw({view:h.view,tools:h.tools,getPlan:h.getPlan,canEdit:()=>true,signal:h.abort.signal,panel:{message(){}},gesture:fn=>fn(),
+   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();},
+   surfaceAt:()=>({kind:'wall',piece:h.getPlan().buildings[0].walls.find(w=>w.id==='south'),building:h.getPlan().buildings[0],side:'left',point:[8,0,1]})});
+  document.getElementById('rail-add-run').click();await flush();
+  const [clientX,clientY]=h.view.screenOfFloor(8,0,'demo:ground');
+  draw.pointerDown({pointerId:9,clientX,clientY});draw.pointerUp({pointerId:9,clientX,clientY},false);await flush();
+  assert.equal(h.ops.length,1);near(h.ops[0].at,2);assert.equal(h.ops[0].elements.length,3);
+  near(h.getPlan().buildings[0].runs[0].at,2);
+ }finally{draw?.cancel();h.dispose();}
+});
 await test('element rows reset type defaults and emit whole arrays for every action',async()=>{
  const h=await mountRealEditor(withRun([{type:'fridge',variant:'panel',width_in:48,upper:{type:'glass'},model:'old'},{type:'sink'}]));try{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.equal(card().querySelectorAll('[data-run-element]').length,2);
@@ -204,14 +257,16 @@ finish();
 """
 
 if __name__ == '__main__':
+    from test_twin_runs_contract import joined_building
     from test_twin_room_fireplaces_contract import building
     from services import twin_model, twin_model_bridge as bridge, twin_model_ops
     model = twin_model.normalize(dict(schema=twin_model.SCHEMA, units='ft', site={}, buildings=[building()]))[0]
     plan = bridge.flatten(model)
+    joined_plan=bridge.flatten(twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[joined_building()]))[0])
     model = twin_model_ops.apply(model, dict(op='add_run', building='demo', wall='middle', side='left', at=8, elements=[dict(type='base')]))[0]
     server_plan = bridge.flatten(twin_model_ops.apply(model, dict(op='update_run', building='demo', run='run:0', at=9.125))[0])
     kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8')); kit['manifest'] = {}
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(),roomPlan=plan,serverPlan=server_plan,patioPlan=plan,household={},kit=kit), timeout=180)
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(),roomPlan=plan,joinedPlan=joined_plan,serverPlan=server_plan,patioPlan=plan,household={},kit=kit), timeout=180)
     if code:
         print(output)
     else:

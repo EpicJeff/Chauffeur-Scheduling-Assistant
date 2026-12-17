@@ -79,7 +79,7 @@ export function recordError(value) {
 }
 
 export function roomFireplaceFrame(building,fp){
-  const frame=wallFaceFrame(building,fp.host,fp.at);if(!frame)return null;
+  const frame=wallFaceFrame(building,fp.host,fp.at,fp.placement==='flush');if(!frame)return null;
   delete frame.normal;
   const parsed=roomFireplace(fp);
   return {...frame,depth_ft:parsed.placement==='breast'?parsed.depth_ft:0,placement:parsed.placement};

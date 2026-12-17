@@ -468,7 +468,9 @@ def kitchen_demo_model():
     ]:
         model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house',
                                                 wall=wall, side='left', at=at, elements=elements))[0]
-    return model
+    # Split at 17 ft, behind the range: the run spans 9.25-19.75 ft
+    # and must still read as one run across the joined walls.
+    return twin_model_ops.apply(model, dict(op='split_wall', building='synth-house', wall='w1', at=17))[0]
 
 
 def seed_kitchen():

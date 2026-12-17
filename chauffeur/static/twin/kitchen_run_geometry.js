@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, runFrame, runError, runFit, runUpperCuts, runCorners, canOwnCorner, SIZES } from './kitchen_runs.js';
+import { kitchenRun, runFrame, runError, runFit, runUpperCuts, runCorners, canOwnCorner, lineSpan, hostSpan, SIZES } from './kitchen_runs.js';
 import { porchFireplace } from './porch_fireplaces.js';
 
 const EPS=1e-6, I=1/12, gap=I/8;
@@ -25,7 +25,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,buildApplianceModel}=ctx;
   let container=null;
-  const pairs=runCorners(building).filter(c=>{
+  const corners=runCorners(building),pairs=corners.filter(c=>{
     const owner=building.runs.find(r=>r.id===c.owner),elements=kitchenRun(owner).elements;
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
   }),high=tier==='high';
@@ -54,28 +54,30 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       return {...c,x,sign,end};
     });
     const bad=[];
-    const issues=runFit(building,run);
+    const issues=runFit(building,run,corners);
     const region=(x0,x1,y0=-Infinity,y1=Infinity)=>{if(x1>x0+EPS&&y1>y0+EPS)bad.push([x0,x1,y0,y1]);};
     for(const s of f.elements){
       const kinds=new Set(issues.filter(i=>i.element===s.index).map(i=>i.kind)),e=p.elements[s.index];
-      if(kinds.has('wall_end')){region(s.lo_ft,Math.min(s.hi_ft,f.start));region(Math.max(s.lo_ft,f.end),s.hi_ft);}
+      if(kinds.has('wall_end')){region(s.lo_ft,Math.min(s.hi_ft,f.line.start));region(Math.max(s.lo_ft,f.line.end),s.hi_ft);}
       if(kinds.has('ceiling')){
         const ceiling=f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling;
         region(s.lo_ft,s.hi_ft,(level.elevation||0)+ceiling-floor);
       }
       for(const o of building.openings||[]){
-        if(lost(o)||o.wall!==run.host.wall)continue;
-        const a=Math.max(s.lo_ft,o.at-o.width/2),b=Math.min(s.hi_ft,o.at+o.width/2);
+        if(lost(o))continue;
+        const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
+        const a=Math.max(s.lo_ft,span[0]),b=Math.min(s.hi_ft,span[1]);
         if(o.kind==='window'&&kinds.has('sill')&&(level.elevation||0)+o.sill-floor<ct+SIZES.counter_thickness_in*I-EPS)region(a,b,(level.elevation||0)+o.sill-floor,(level.elevation||0)+o.head-floor);
         else if(o.kind!=='window'&&kinds.has('door'))region(a,b,-Infinity,Number.isFinite(o.head)?(level.elevation||0)+o.head-floor:Infinity);
       }
       if(kinds.has('fireplace'))for(const o of building.fireplaces||[]){
-        if(lost(o)||o.host?.wall!==run.host.wall||o.host?.side!==run.host.side)continue;
-        const half=porchFireplace(o).width_ft/2;region(Math.max(s.lo_ft,o.at-half),Math.min(s.hi_ft,o.at+half));
+        if(lost(o))continue;
+        const half=porchFireplace(o).width_ft/2,span=hostSpan(f.line,o,o.at-half,o.at+half);
+        if(span)region(Math.max(s.lo_ft,span[0]),Math.min(s.hi_ft,span[1]));
       }
       if(kinds.has('run'))for(const o of building.runs||[]){
-        if(lost(o)||o.id===run.id||o.host?.wall!==run.host.wall||o.host?.side!==run.host.side)continue;
-        const g=runFrame(building,o);if(g)region(Math.max(s.lo_ft,g.left_ft),Math.min(s.hi_ft,g.right_ft));
+        if(lost(o)||o.id===run.id)continue;
+        const g=runFrame(building,o),span=g&&hostSpan(f.line,o,g.left_ft,g.right_ft);if(span)region(Math.max(s.lo_ft,span[0]),Math.min(s.hi_ft,span[1]));
       }
       if(kinds.has('corner'))for(const c of runPairs.filter(c=>c.other===run.id))region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.sign*depth)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.sign*depth)),0,
         ['oven_tower','pantry','fridge'].includes(e.type)?Infinity:ct);
@@ -289,8 +291,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         }
         let rects=[[ba,bb,ct,e.upper.type==='hood'?ub+6*I:ub]];
         for(const o of building.openings||[]){
-          if(lost(o)||o.kind!=='window'||o.wall!==run.host.wall)continue;
-          const l=o.at-o.width/2,r=o.at+o.width/2,bot=(level.elevation||0)+o.sill-floor,t=(level.elevation||0)+o.head-floor;
+          if(lost(o)||o.kind!=='window')continue;
+          const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
+          const [l,r]=span,bot=(level.elevation||0)+o.sill-floor,t=(level.elevation||0)+o.head-floor;
           rects=rects.flatMap(([x0,x1,y0,y1])=>r<=x0||l>=x1||t<=y0||bot>=y1?[[x0,x1,y0,y1]]:
             [[x0,Math.max(x0,l),y0,y1],[Math.min(x1,r),x1,y0,y1],[Math.max(x0,l),Math.min(x1,r),y0,Math.max(y0,bot)],[Math.max(x0,l),Math.min(x1,r),Math.min(y1,t),y1]]);
         }

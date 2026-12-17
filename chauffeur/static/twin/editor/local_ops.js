@@ -430,7 +430,10 @@ function splitWall(plan, operation) {
   for (const name of ['openings', 'items', 'anchors', 'devices', 'fireplaces', 'runs']) for (const piece of b[name] || []) {
     const host = name === 'openings' ? piece : piece.host;
     const position = ['fireplaces','runs'].includes(name) ? piece : host;
-    if (host?.wall === wall.id && position.at > at) { host.wall = second.id; position.at -= at; }
+    // Runs may extend beyond either old endpoint. Choose the part at that
+    // endpoint while retaining the original distance in the part's direction.
+    const pointAt = name === 'runs' ? Math.max(0, Math.min(length, position.at)) : position?.at;
+    if (host?.wall === wall.id && pointAt > at) { host.wall = second.id; position.at -= at; }
   }
   if (Object.hasOwn(operation, 'to')) {
     if (!Array.isArray(operation.to) || operation.to.length !== 2 || !operation.to.every(Number.isFinite)) return null;

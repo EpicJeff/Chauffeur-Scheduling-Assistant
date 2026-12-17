@@ -1,4 +1,4 @@
-import { runFrame, runError, runFit, defaultRunAt, defaultRunElements } from '../kitchen_runs.js';
+import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceError, defaultRoomFireplaceAt } from '../room_fireplaces.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
@@ -308,9 +308,9 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         // clamp the clicked left end. A blocked clicked spot leaves at to the op.
         const defaultAt=defaultRunAt(b,wall,side,6.5),elements=defaultRunElements(defaultAt===null?0:6.5);
         const r={host,at,elements},f=runFrame(b,r),width=elements.reduce((n,e)=>n+e.width_in,0)/12;
-        if(f)r.at=side==='left'?Math.max(f.start+width,Math.min(f.end,at)):Math.max(f.start,Math.min(f.end-width,at));
+        if(f)r.at=runSlideAt(r,f,at);
         const reason=runError(b,r);if(reason){note(reason);return;}
-        const fits=f.end-f.start>=width&&!runFit(b,r).some(i=>['wall_end','door','fireplace','run'].includes(i.kind));
+        const fits=f.line.end-f.line.start>=width&&!runFit(b,r).some(i=>['wall_end','door','fireplace','run'].includes(i.kind));
         const before=new Set((b.runs||[]).map(r=>r.id)),finish=done();
         save({op:'add_run',building:b.id,wall:wall.id,side,elements,...(fits?{at:r.at}:{})}).then(()=>{
           const added=getPlan().buildings.find(x=>x.id===b.id)?.runs?.find(r=>!before.has(r.id));

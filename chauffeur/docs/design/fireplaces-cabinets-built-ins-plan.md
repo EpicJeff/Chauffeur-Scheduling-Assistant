@@ -123,3 +123,48 @@ Messages name the element and the inches, e.g. "Dishwasher runs 4 in past the wa
 ## Task 12: land piece 2
 
 `system_capabilities.md` entry, version bump, final review, the manager's look check (default overview, kitchen room focus, close-up at High and Low), land with `--piece "Kitchen runs"`.
+
+# Plan: piece 3, runs across joined walls
+
+Design section "Piece 3". Codex implements, Gemini reviews, the manager commits. Task ids: 13 (face line), 14 (land).
+
+## Task 13: face line, runs on it
+
+- `wallFaceLine(building, host)` in `static/twin/wall_face.js`, mirrored by `wall_face_line` in `services/twin_wall_face.py`. It returns `{walls: [{wall, offset_ft, reversed, side}], start, end}` in anchor coordinates, or null.
+  - It walks both ways from the anchor through walls that pass every link rule (below).
+  - `offset_ft` is the anchor coordinate of the wall's first joint. `reversed` means the wall runs against the anchor. `side` is the matching face side, flipped when the wall is reversed.
+  - `start` and `end` are the line's clear ends: the existing joining-wall rule, applied only at the true ends and only for walls on this side.
+- **Link rules:**
+  - shared end point (EPS)
+  - collinear (sin of the angle under 1e-3)
+  - same face plane within 1/48 ft (the half-thickness offsets agree)
+  - same level, not lost, not a separator
+  - no other wall at that point with any part on this face's side
+- **`wallFaceFrame`'s `start` and `end` change too:** they ignore walls wholly on the far side. Room fireplaces get this, and their contract fixtures may move by half a partition thickness; update them on purpose and list them.
+- **`runFrame` / `run_frame`:** clamp the room probe to the line, not the wall. Add `line` to the frame.
+- **Fit, cuts and spans:** `runFit`, `runUpperCuts`, `freeSpans`/`defaultRunAt` and corners read the line, not the anchor wall.
+  - Openings, fireplaces and runs on any wall of the line count. Map each one into anchor coordinates (`offset ± at`).
+  - "Same face" becomes "same face line" (the other's wall is in the line, and its side matches the line's side for that wall).
+  - The wall-end check uses `line.start`/`line.end`.
+  - Corner pairing tests the line's true end points, not the anchor wall's `a`/`b`.
+- **Geometry** (`kitchen_run_geometry.js`) already draws from the frame. Check it reads no anchor-wall length, or openings by `host.wall`. If it does, move that onto the line too.
+- **Editor:** the slide handle and gizmo (`handles.js`, `transform_caps.js`) clamp to the line. The card's fit list follows from `runFit`.
+- **Tests first:**
+  - Contract cases in `tests/test_twin_runs_contract.py` (shared fixtures, both mirrors equal):
+    - a face split twice by far-side partitions, the run spanning all three walls, no fit issue
+    - a near-side partition stops the line (`wall_end`)
+    - a thickness change stops it
+    - a bent joint stops it
+    - a reversed neighbour wall
+    - a door on a neighbour wall gives `door`
+    - a window on a neighbour wall cuts the upper
+    - a fireplace and a run on a neighbour wall overlap
+    - the far-side partition no longer pulls `start`/`end`
+  - `tests/test_twin_runs_ops.py`: an `update_run` slide across a joint is accepted. Default `at` picks the full joined span.
+  - `tests/test_twin_run_geometry_js.py`: a spanning run draws one continuous counter. Single-wall run output is unchanged.
+  - `tests/test_twin_runs_editor_js.py`: the slide handle crosses a joint.
+- Gate: those four, plus `test_twin_room_fireplaces_contract.py`, `test_twin_room_fireplaces_ops.py`, `test_twin_room_fireplace_geometry_js.py`, `test_twin_edit_parity_js.py`.
+
+## Task 14: land piece 3
+
+`system_capabilities.md` entry, version bump, final review, the manager's look check (a demo kitchen run across a split wall), land with `--piece "Runs across joined walls"`.

@@ -1,4 +1,4 @@
-import { runFrame } from '../kitchen_runs.js';
+import { runFrame, runSlideAt } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceHandleChange } from '../room_fireplaces.js';
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
@@ -714,10 +714,11 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     if(handle.kind==='run_middle'){
       const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*g.frame.along[i],0);
       const by=exact??(free?delta:Math.round(delta*12)/12);
-      g.operation=Math.abs(by)<1e-8?null:{op:'update_run',building:building.id,run:piece.id,at:piece.at+by};
+      const at=runSlideAt(piece,g.frame,piece.at+by);
+      g.operation=Math.abs(at-piece.at)<1e-8?null:{op:'update_run',building:building.id,run:piece.id,at};
       const local=g.operation&&applyLocal(g.source,g.operation);if(!local)g.operation=null;preview=local?.plan||g.source;
       view.previewRun(preview).catch(error=>console.error('Kitchen preview failed',error));
-      showValue('length',by);onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;
+      showValue('length',at-piece.at);onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;
     }
     if(handle.kind.startsWith('room_fireplace_')){
       const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*g.frame.along[i],0);
