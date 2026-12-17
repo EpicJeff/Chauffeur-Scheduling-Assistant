@@ -44,7 +44,7 @@ const generatorStamp = plan => {
       return frame && hasCutFireplaceEnds(frame, parsed, porchFireplaceObstacles(b, room, p, frame, parsed));
     });
   }));
-  const shutters = (plan?.buildings || []).some(b => b.openings?.some(o => o.kind === 'window' && o.shutters));
+  const shutters = (plan?.buildings || []).some(b => b.openings?.some(o => o.state !== 'ghost' && o.kind === 'window' && o.shutters));
   return BAKE_GENERATOR_VERSION + (openDormers ? '+dormer-open-1' : '')
     + (flatDormers ? '+dormer-flat-1' : '')
     + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')

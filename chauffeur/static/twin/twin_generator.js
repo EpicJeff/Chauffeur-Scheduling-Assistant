@@ -45,7 +45,7 @@ import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildDoorLeaf, leafHinges } from './door_leaf.js';
-import { buildWindowUnit } from './window_unit.js';
+import { buildWindowUnit, windowGrilleColumns } from './window_unit.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/fireplace_fixtures.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -2546,11 +2546,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             kindRef(object.userData.part, h), object.userData.part), object.userData.part);
         } else if (h.kind === 'window') {
           const units = Math.max(1, Math.trunc(Number(h.panels)) || 1);
-          for (let i = 1; i < units; i++) openingBox('window_frame', h.u0 + width * i / units, cv, fw, height, 0.22);
+          const widths = h.unit_widths, transom = h.transom, transomHeight = transom?.height_ft || 0;
+          const boundaries = widths ? [0] : null;
+          if (widths) for (const w of widths) boundaries.push(boundaries.at(-1) + w);
+          for (let i = 1; i < units; i++) openingBox('window_frame', h.u0 + (widths ? boundaries[i] : width * i / units), cv, fw, height, 0.22);
           for (let i = 0; i < units; i++) {
-            const centre = h.u0 + width * (i + .5) / units;
-            const unit = buildWindowUnit({ width: width / units - fw, height: height - fw,
-              type: h.window_type || 'double_hung', grille: h.grille,
+            const centre = h.u0 + (widths ? boundaries[i] + widths[i] / 2 : width * (i + .5) / units);
+            const unitWidth = (widths ? widths[i] : width / units) - fw, unitHeight = height - transomHeight - fw;
+            const type = h.unit_types?.[i] || h.window_type || 'double_hung';
+            const unit = buildWindowUnit({ width: unitWidth, height: unitHeight,
+              type, grille: h.grille,
               grilleRows: h.grille_rows, grilleCols: h.grille_cols, tier,
               material: part => kindMat(part, h) });
             const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre, h.v0 + fw / 2, offset))
@@ -2559,6 +2564,20 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               const part = object.userData.part;
               tagPart(mesh(group, bakeMatrix(object.geometry, placement), kindMat(part, h), null, null,
                 kindRef(part, h), part), part);
+            }
+            if (transom) {
+              openingBox('window_frame', centre, h.v1 - transomHeight, unitWidth, fw, 0.22);
+              const match = transom.grille === 'match', colonial = transom.grille === 'colonial' || match && h.grille === 'colonial';
+              const light = buildWindowUnit({type:'fixed',width:unitWidth,height:transomHeight-fw,
+                grille:colonial?'colonial':'none',grilleRows:1,
+                grilleCols:match && colonial ? windowGrilleColumns({width:unitWidth,height:unitHeight,type,grilleCols:h.grille_cols}) : null,
+                tier,material:part=>kindMat(part,h)});
+              const lightPlacement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre,h.v1-transomHeight+fw/2,offset))
+                .multiply(new THREE.Matrix4().makeScale(1,1,sign));
+              for (const object of light.children) {
+                const part=object.userData.part;
+                tagPart(mesh(group,bakeMatrix(object.geometry,lightPlacement),kindMat(part,h),null,null,kindRef(part,h),part),part);
+              }
             }
           }
         } else {

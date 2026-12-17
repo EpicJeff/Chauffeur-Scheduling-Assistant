@@ -3,6 +3,21 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const WINDOW_TYPES = ['double_hung', 'single_hung', 'casement', 'slider', 'awning', 'fixed', 'picture'];
 export const GRILLES = ['none', 'colonial', 'prairie', 'top_only'];
+const lites = (value, size) => Math.max(1, Math.trunc(Number(value)) || Math.round(size / (10 / 12)));
+
+// The transom's Match option shares the exact sash glass width and auto count.
+export function windowGrilleColumns({width, height, type = 'double_hung', grilleCols = null}) {
+  let glassWidth;
+  if (type === 'fixed' || type === 'picture') {
+    const stop = Math.min((type === 'picture' ? .5 : .75) / 12, width / 4, height / 4);
+    glassWidth = width - 2 * stop;
+  } else {
+    const sashWidth = type === 'slider' ? width / 2 + Math.min(1 / 12, height / 8, width / 8) : width;
+    glassWidth = sashWidth - Math.min(2.25 / 12, sashWidth / 4)
+      - Math.min((type === 'slider' ? 1.5 : 2.25) / 12, sashWidth / 4);
+  }
+  return (type === 'slider' ? 2 : 1) * lites(grilleCols, glassWidth);
+}
 
 // Unit-local feet: bottom y=0, centred on x, exterior toward +z. Only the
 // panes enter the receiver atlas; the frame parts use the model lighting grid.
@@ -33,7 +48,6 @@ export function buildWindowUnit({ width, height, type = 'double_hung', grille = 
     box('window_frame', x + (left - right) / 2, y + bottom / 2, w - left - right, bottom, d, z, joinedX);
     box('window_frame', x + (left - right) / 2, y + h - top / 2, w - left - right, top, d, z, joinedX);
   };
-  const lites = (value, size) => Math.max(1, Math.trunc(Number(value)) || Math.round(size / (10 / 12)));
   const glass = (x, y, w, h, z, upper = false) => {
     box('pane', x, y + h / 2, w, h, .025, z);
     if (tier === 'low' || grille === 'none' || grille === 'top_only' && type.endsWith('_hung') && !upper) return;
