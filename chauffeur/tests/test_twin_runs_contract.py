@@ -14,16 +14,119 @@ def record(wall='south', side='left', at=3, **fields):
                 elements=[dict(type='base', width_in=36)], **fields)
 
 
+def shared_case(b, r):
+    return copy.deepcopy(dict(building=b, record=r, frame=runs.run_frame(b, r),
+                error=runs.run_error(b, r), fit=runs.run_fit(b, r), cuts=runs.run_upper_cuts(b, r),
+                messages=runs.run_upper_messages(b, r), corners=runs.run_corners(b), parsed=runs.kitchen_run(r)))
+
+
+def compare_node(cases):
+    return node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){
+ assert.deepEqual(r.kitchenRun(c.record),c.parsed);
+ assert.deepEqual(JSON.parse(JSON.stringify(r.runFrame(c.building,c.record))),c.frame);
+ assert.equal(r.runError(c.building,c.record),c.error);
+ assert.deepEqual(r.runFit(c.building,c.record),c.fit);
+ assert.deepEqual(r.runUpperCuts(c.building,c.record),c.cuts);
+ assert.deepEqual(r.runUpperMessages(c.building,c.record),c.messages);
+ assert.deepEqual(r.runCorners(c.building),c.corners);
+}
+""", dict(cases=cases))
+
+
 class Contract(unittest.TestCase):
+    def test_nearest_corner_ends(self):
+        b=building()
+        # Reverse west so the short other run ends, rather than starts, at north.
+        b['walls'][3]['joints']=['j0','j3']
+        owner=record('north',at=19.75+1/12)
+        owner['elements']=[dict(type='filler',width_in=1)]
+        other=dict(record('west','right',13.75),id='run:1')
+        other['elements']=[dict(type='base',width_in=24)]
+        b['runs']=[owner,other]
+        self.assertEqual([(p['owner_end'],p['other_end']) for p in runs.run_corners(b)],[('end','end')])
+        self.assertEqual(compare_node([shared_case(b,r) for r in b['runs']]),0)
+
+    def test_corner_room_side_and_orientation(self):
+        cases=[]
+        for at,width,expected in [(16.5,12,3),(17.8,24,0),(18,24,None)]:
+            with self.subTest(at=at):
+                b=building(); owner=record(at=3.25)
+                other=dict(record('west',at=at),id='run:1')
+                other['elements']=[dict(type='base',width_in=width)]
+                b['runs']=[owner,other]
+                hits=[i['overrun_in'] for i in runs.run_fit(b,other) if i['kind']=='corner']
+                self.assertEqual(hits,[expected] if expected else [])
+                self.assertEqual(len(runs.run_corners(b)),0 if expected is None else 1)
+                cases.extend(shared_case(b,r) for r in b['runs'])
+        self.assertEqual(compare_node(cases),0)
+
+    def test_reflex_and_different_room_corners(self):
+        b=building()
+        b['joints']=[dict(id=f'p{i}',level='ground',at=p) for i,p in enumerate([[10,16],[10,8],[20,8]])]
+        b['walls']=[dict(id='a',joints=['p0','p1'],level='ground',thickness=.5),
+                    dict(id='b',joints=['p1','p2'],level='ground',thickness=.5)]
+        b['rooms']=[dict(id='L',level='ground',polygon=[[0,0],[20,0],[20,8],[10,8],[10,16],[0,16]])]
+        b['runs']=[record('a','right',8.25),dict(record('b','right',.25),id='run:1')]
+        self.assertEqual(runs.run_corners(b),[])
+        cases=[shared_case(b,r) for r in b['runs']]
+        b=building(); b['rooms'][0]['polygon']=[[0,0],[20,16],[0,16]]
+        b['rooms'][1]['polygon']=[[0,0],[20,0],[20,16]]
+        b['runs']=[record(at=3.25),dict(record('west',at=15.75),id='run:1')]
+        self.assertNotEqual(*(runs.run_frame(b,r)['room']['id'] for r in b['runs']))
+        self.assertEqual(runs.run_corners(b),[])
+        cases.extend(shared_case(b,r) for r in b['runs'])
+        self.assertEqual(compare_node(cases),0)
+
+    def test_midpoint_room_floor_and_fallback(self):
+        b=building(); cases=[]
+        for at,room,floor in [(10,'left',3.5),(3,'left',3.5),(21,'right',3)]:
+            with self.subTest(at=at):
+                r=record(at=at); f=runs.run_frame(b,r)
+                self.assertEqual((f['room']['id'],f['floor']),(room,floor))
+                self.assertEqual(f['face'],[at,.25])
+                cases.append(shared_case(b,r))
+        # No room at the midpoint: retain the authored endpoint's room and floor.
+        b['rooms'][0]['polygon']=[[4,0],[10,0],[10,16],[4,16]]
+        r=record(at=4.5);f=runs.run_frame(b,r)
+        self.assertEqual((f['room']['id'],f['floor']),('left',3.5))
+        cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
+    def test_fit_rounding_and_fridge_height(self):
+        cases=[]
+        for overrun,expected in [(.04,[]),(.051,[.1]),(.151,[.2])]:
+            with self.subTest(overrun=overrun):
+                b=building();r=record(at=3.25-overrun/12)
+                self.assertEqual([i['overrun_in'] for i in runs.run_fit(b,r)],expected)
+                cases.append(shared_case(b,r))
+        b=building();b['rooms'][0]['ceiling']=6
+        r=record(at=5,uppers=dict(bottom_in=48,height_in=12));r['elements']=[dict(type='fridge')]
+        self.assertEqual(runs.run_fit(b,r),[dict(element=0,kind='ceiling',overrun_in=4,message='Fridge passes the ceiling by 4 in.')])
+        cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
+    def test_door_without_sill(self):
+        b=building();b['openings']=[dict(id='d',kind='door',wall='south',at=2,width=1)]
+        r=record(at=4)
+        self.assertEqual(runs.run_fit(b,r),[dict(element=0,kind='door',overrun_in=12,message='Base overlaps a door by 12 in.')])
+        cases=[shared_case(b,r)]
+        self.assertEqual(compare_node(cases),0)
+
+    def test_same_face_fields(self):
+        b=building();r=record(at=4)
+        b['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left',legacy=True),at=5,width_ft=3)]
+        self.assertEqual([i['kind'] for i in runs.run_fit(b,r)],['fireplace'])
+        self.assertEqual(compare_node([shared_case(b,r)]),0)
+
     def test_shared_contract(self):
         cases = []
         def check(b, r, expected=None):
             fit = runs.run_fit(b, r)
             if expected is not None:
                 self.assertEqual(fit, expected)
-            cases.append(dict(building=copy.deepcopy(b), record=copy.deepcopy(r), frame=runs.run_frame(b, r),
-                              error=runs.run_error(b, r), fit=fit, cuts=runs.run_upper_cuts(b, r),
-                              corners=runs.run_corners(b), parsed=runs.kitchen_run(r)))
+            cases.append(shared_case(b,r))
         b = building()
         for side, at, lo, hi in [('left', 8, 5, 8), ('right', 8, 8, 11)]:
             r = record('middle', side, at)
@@ -77,17 +180,7 @@ class Contract(unittest.TestCase):
         r=record(at=5);r['elements']=[dict(type='filler')]
         self.assertEqual(runs.run_upper_cuts(c,r),[dict(element=0,lo_ft=4.75,hi_ft=5)])
         check(c,r,[])
-        self.assertEqual(node(r"""
-const r=await import(file('static/twin/kitchen_runs.js'));
-for(const c of config.cases){
- assert.deepEqual(r.kitchenRun(c.record),c.parsed);
- assert.deepEqual(JSON.parse(JSON.stringify(r.runFrame(c.building,c.record))),c.frame);
- assert.equal(r.runError(c.building,c.record),c.error);
- assert.deepEqual(r.runFit(c.building,c.record),c.fit);
- assert.deepEqual(r.runUpperCuts(c.building,c.record),c.cuts);
- assert.deepEqual(r.runCorners(c.building),c.corners);
-}
-""", dict(cases=cases)), 0)
+        self.assertEqual(compare_node(cases),0)
 
     def test_records(self):
         cases = []

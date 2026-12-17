@@ -86,7 +86,8 @@ export function runFrame(building,run){
   if(recordError(value))return null;
   const p=kitchenRun(value),f=wallFaceFrame(building,value.host,value.at);if(!f)return null;
   const width=p.elements.reduce((n,e)=>n+e.width_in,0)/12,direction=value.host.side==='left'?-1:1;
-  if(!f.room){const at=Math.max(f.start+EPS,Math.min(f.end-EPS,value.at+direction*width/2)),probe=wallFaceFrame(building,value.host,at);f.room=probe.room;f.floor=probe.floor;}
+  const at=Math.max(f.start+EPS,Math.min(f.end-EPS,value.at+direction*width/2)),probe=wallFaceFrame(building,value.host,at);
+  if(probe?.room){f.room=probe.room;f.floor=probe.floor;}
   let cursor=value.at;
   const elements=p.elements.map((e,index)=>{const end=cursor+direction*e.width_in/12,s={index,type:e.type,lo_ft:Math.min(cursor,end),hi_ft:Math.max(cursor,end)};cursor=end;return s;});
   return {...f,width_ft:width,left_ft:Math.min(value.at,cursor),right_ft:Math.max(value.at,cursor),elements};
@@ -130,9 +131,14 @@ export function runCorners(building){
     if(f.wall.id===g.wall.id||f.room.id!==g.room.id||f.wall.level!==g.wall.level||Math.abs(cross(f.along,g.along))<1e-4)continue;
     const d=g.face.map((v,j)=>v-f.face[j]),t=cross(d,g.along)/cross(f.along,g.along),corner=f.face.map((v,j)=>v+t*f.along[j]);
     const u=dot(corner.map((v,j)=>v-g.face[j]),g.along),af=owner.at+t,ag=other.at+u;
-    if(Math.min(...[f.a,f.b].flatMap(p=>[g.a,g.b].map(q=>Math.hypot(p[0]-q[0],p[1]-q[1]))))>EPS)continue;
-    const ef=Object.entries(ends(owner,f)).find(([,at])=>Math.abs(at-af)<=1/12+EPS)?.[0],eg=Object.entries(ends(other,g)).find(([,at])=>Math.abs(at-ag)<=SIZES.base_depth_in/12+1/12+EPS)?.[0];
-    if(!ef||!eg)continue;
+    const [distance,fi,gi]=[f.a,f.b].flatMap((p,fi)=>[g.a,g.b].map((q,gi)=>[Math.hypot(p[0]-q[0],p[1]-q[1]),fi,gi])).sort((a,b)=>a[0]-b[0])[0];
+    if(distance>EPS)continue;
+    const interiorF=f.along.map(v=>v*(fi===0?1:-1)),interiorG=g.along.map(v=>v*(gi===0?1:-1));
+    if(dot(f.inward,interiorG)<=EPS||dot(g.inward,interiorF)<=EPS)continue;
+    const [ef,of]=Object.entries(ends(owner,f)).sort((a,b)=>Math.abs(a[1]-af)-Math.abs(b[1]-af))[0],
+      [eg,og]=Object.entries(ends(other,g)).sort((a,b)=>Math.abs(a[1]-ag)-Math.abs(b[1]-ag))[0],
+      roomward=(og-ag)*(dot(f.inward,g.along)>0?1:-1);
+    if(Math.abs(of-af)>1/12+EPS||roomward<-1/12-EPS||roomward>SIZES.base_depth_in/12+1/12+EPS)continue;
     let style=kitchenRun(owner).corners[ef];if(style==='lazy_susan'&&Math.min(f.width_ft,g.width_ft)<3-EPS)style='blind';
     out.push({owner:owner.id,owner_end:ef,other:other.id,other_end:eg,corner,style});
   }
@@ -141,7 +147,7 @@ export function runCorners(building){
 export function runFit(building,run){
   const f=runFrame(building,run);if(!f?.room)return [];
   const p=kitchenRun(run),issues=[],pairs=runCorners(building);
-  const add=(element,kind,inches,words)=>{if(inches<=EPS)return;inches=Math.round(inches*10)/10;issues.push({element,kind,overrun_in:inches,message:`${name(p.elements[element])} ${words.replace('{inches}',String(inches))}`});};
+  const add=(element,kind,inches,words)=>{if(inches<.05)return;inches=Math.round(inches*10)/10;issues.push({element,kind,overrun_in:inches,message:`${name(p.elements[element])} ${words.replace('{inches}',String(inches))}`});};
   let ceiling=f.room.flat_ceiling!==false?f.room.ceiling:null;if(!Number.isFinite(ceiling))ceiling=f.level?.ceiling;
   const ceilingIn=Number.isFinite(ceiling)?((f.level?.elevation||0)+ceiling-f.floor)*12:null;
   for(const s of f.elements){
@@ -150,8 +156,10 @@ export function runFit(building,run){
     const tall=['oven_tower','pantry'].includes(e.type)||e.type==='fridge'&&e.variant==='panel',base=!['oven_tower','pantry','fridge'].includes(e.type);
     let top=tall||e.upper.type!=='none'?p.uppers.bottom_in+p.uppers.height_in:e.type==='fridge'?SIZES.fridge_height_in:SIZES.counter_top_in+SIZES.counter_thickness_in;
     if(p.style.crown&&(tall||e.upper.type!=='none'))top+=SIZES.crown_in;
+    if(e.type==='fridge'&&e.variant==='bare')top=Math.max(top,SIZES.fridge_height_in);
     for(const o of building.openings||[]){
-      if(o.wall!==run.host.wall||lost(o)||!['at','width','sill'].every(k=>Number.isFinite(o[k])))continue;
+      if(o.wall!==run.host.wall||lost(o)||!['at','width'].every(k=>Number.isFinite(o[k])))continue;
+      if(o.kind==='window'&&!Number.isFinite(o.sill))continue;
       const hit=overlap(lo,hi,o.at-o.width/2,o.at+o.width/2);if(hit<=EPS)continue;
       if(o.kind!=='window')add(i,'door',hit*12,'overlaps a door by {inches} in.');
       else if(o.kind==='window'&&base)add(i,'sill',SIZES.counter_top_in+SIZES.counter_thickness_in+(f.floor-(f.level?.elevation||0))*12-o.sill*12,'needs a window sill {inches} in higher.');
@@ -167,7 +175,8 @@ export function runFit(building,run){
     }
     for(const pair of pairs){
       if(pair.other!==run.id)continue;
-      const at=run.at+dot(pair.corner.map((v,j)=>v-f.face[j]),f.along),toward=((lo+hi)/2>=at?1:-1)*SIZES.base_depth_in/12;
+      const ownerFrame=runFrame(building,building.runs.find(r=>r.id===pair.owner));
+      const at=run.at+dot(pair.corner.map((v,j)=>v-f.face[j]),f.along),toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*SIZES.base_depth_in/12;
       add(i,'corner',overlap(lo,hi,Math.min(at,at+toward),Math.max(at,at+toward))*12,'overlaps the corner cabinet by {inches} in.');
     }
   }

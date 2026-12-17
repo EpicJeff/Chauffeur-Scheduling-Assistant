@@ -1003,10 +1003,12 @@ def _delete(building, pid, before):
                                  for other in building['rooms'] if other is not room)]
         if not exclusive:
             raise Refused('This room shares every wall; delete a wall to merge it.')
-        building['walls'] = [w for w in building['walls'] if w not in exclusive]
         if 'runs' in building:
             removed_walls = {w['id'] for w in exclusive}
-            building['runs'] = [r for r in building['runs'] if not isinstance(r.get('host'), dict) or r['host'].get('wall') not in removed_walls]
+            building['runs'] = [r for r in building['runs']
+                                if (not isinstance(r.get('host'), dict) or r['host'].get('wall') not in removed_walls)
+                                and not ((frame:=twin_runs.run_frame(building,r)) and (frame['room'] or {}).get('id')==room['id'])]
+        building['walls'] = [w for w in building['walls'] if w not in exclusive]
         building['rooms'].remove(room)
         was_porch = _drop_porch_records(building, pid)
         if room.get('kind') == 'porch' or was_porch:

@@ -19,6 +19,54 @@ def command(kind,**fields): return dict(op=kind+'_run',building='demo',**fields)
 
 
 class RunOps(unittest.TestCase):
+    def test_delete_room_removes_only_its_runs(self):
+        model=house()
+        for room in model['buildings'][0]['rooms']: room['name']=room['id'].title()
+        for fields in [dict(id='run:0',wall='west',at=8),
+                       dict(id='run:1',wall='middle',side='left',at=8),
+                       dict(id='run:2',wall='middle',side='right',at=8),
+                       dict(id='run:3',wall='east',at=8)]:
+            model,_=ops.apply(model,command('add',**fields))
+        before=copy.deepcopy(model)
+        after,_=ops.apply(model,dict(op='delete',building='demo',id='left'))
+        self.assertEqual(model,before)
+        kept=after['buildings'][0]['runs']
+        self.assertEqual([r['id'] for r in kept],['run:2','run:3'])
+        self.assertTrue(all(r.get('state','settled')=='settled' for r in kept))
+        flat=bridge.flatten(after)['buildings'][0]
+        self.assertTrue(all(runs.run_frame(flat,r)['room']['id']=='right' for r in kept))
+
+    def test_argyle_add_id_and_update_run_lookup(self):
+        from test_twin_house_save_stable import MemoryHouse
+        from services import agent_tools_v2 as agent
+        with MemoryHouse(house(),persist=True):
+            for stray in [None,'run:99']:
+                with self.subTest(stray=stray):
+                    result=agent.handle_house_design(dict(action='edit',edit=command('add',id='run:5',run=stray,wall='east',at=1)),{'id':'tester','role':'parent'})
+                    self.assertEqual(result['status'],'ok',result)
+                    self.assertTrue(any('wall end' in s for s in result['fit']),result)
+                    agent.handle_house_design(dict(action='edit',edit=command('delete',run='run:5')),{'id':'tester','role':'parent'})
+            result=agent.handle_house_design(dict(action='edit',edit=command('add',wall='east',at=1)),{'id':'tester','role':'parent'})
+            self.assertTrue(result['fit'],result)
+            result=agent.handle_house_design(dict(action='edit',edit=command('update',run='run:0',id='run:99',at=2)),{'id':'tester','role':'parent'})
+            self.assertEqual(result['status'],'ok',result)
+            self.assertTrue(any('wall end' in s for s in result['fit']),result)
+
+    def test_argyle_empty_run_fallback(self):
+        from services import agent_tools_v2 as agent
+        from test_twin_house_save_stable import MemoryHouse
+        with MemoryHouse(house(),persist=True), patch('services.twin_edit.save',return_value=dict(model=house())):
+            result=agent.handle_house_design(dict(action='edit',edit=command('add',wall='east')),{'id':'tester','role':'parent'})
+        self.assertEqual(result['status'],'ok',result)
+        self.assertEqual(result['fit'],[])
+
+    def test_argyle_kitchen_prompt_contract(self):
+        from services.agent_tools_v2 import HouseDesignTool
+        prompt=HouseDesignTool.model_fields['edit'].description
+        for words in ['oven_tower (oven_micro/double_oven)','fridge (bare/panel)',
+                      'bottom_in 48-60','height_in 12-48']:
+            with self.subTest(words=words): self.assertIn(words,prompt)
+
     def test_ops_local_and_bridge(self):
         model=house(); cases=[]
         for operation in [command('add',wall='south'),

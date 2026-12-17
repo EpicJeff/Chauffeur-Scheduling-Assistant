@@ -131,13 +131,13 @@ def run_frame(building, run):
     parsed = kitchen_run(value)
     frame = wall_face_frame(building, value['host'], value['at'])
     if frame is None: return None
-    # Fit errors may put the left end outside a room. Resolve the room from a
-    # point on the span, while keeping the face at the authored position.
+    # The authored end can lie on a room boundary or outside the wall. Prefer
+    # the midpoint's room and floor, keeping the face at the authored position.
     width = sum(e['width_in'] for e in parsed['elements'])/12
     direction = -1 if value['host']['side'] == 'left' else 1
-    if frame['room'] is None:
-        probe_at = max(frame['start']+EPS, min(frame['end']-EPS, value['at']+direction*width/2))
-        probe = wall_face_frame(building, value['host'], probe_at)
+    probe_at = max(frame['start']+EPS, min(frame['end']-EPS, value['at']+direction*width/2))
+    probe = wall_face_frame(building, value['host'], probe_at)
+    if probe and probe['room'] is not None:
         frame.update(room=probe['room'], floor=probe['floor'])
     cursor = value['at']; elements = []
     for index,e in enumerate(parsed['elements']):
@@ -157,7 +157,9 @@ def run_error(building, run):
 
 def _lost(record): return record.get('state') in ('ghost','proposal')
 def _name(e): return 'Drawers' if e['type'] == 'base' and e.get('variant') == 'drawers' else ELEMENT_TYPES[e['type']]['name']
-def _same_face(a,b): return a.get('host') == b.get('host')
+def _same_face(a,b):
+    ah=a.get('host') or {}; bh=b.get('host') or {}
+    return ah.get('wall') == bh.get('wall') and ah.get('side') == bh.get('side')
 def _overlap(a,b,c,d): return max(0, min(b,d)-max(a,c))
 def _upper_bottom(parsed,e): return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' else parsed['uppers']['bottom_in']
 
@@ -214,10 +216,18 @@ def run_corners(building):
             u=sum((corner[j]-g['face'][j])*g['along'][j] for j in (0,1))
             at_f=owner['at']+t; at_g=other['at']+u
             # Only joining wall ends form a corner (not crossing walls).
-            if min(math.dist(p,q) for p in (f['a'],f['b']) for q in (g['a'],g['b']))>EPS: continue
-            ef=next((end for end,at in _ends(owner,f).items() if abs(at-at_f)<=1/12+EPS),None)
-            eg=next((end for end,at in _ends(other,g).items() if abs(at-at_g)<=SIZES['base_depth_in']/12+1/12+EPS),None)
-            if ef is None or eg is None: continue
+            distance,fi,gi=min((math.dist(p,q),fi,gi) for fi,p in enumerate((f['a'],f['b'])) for gi,q in enumerate((g['a'],g['b'])))
+            if distance>EPS: continue
+            # Each wall must extend from the join into the other face's room
+            # side. Reflex corners point away from at least one inward vector.
+            dot=lambda a,b:sum(a[j]*b[j] for j in (0,1))
+            interior_f=[v*(1 if fi==0 else -1) for v in f['along']]
+            interior_g=[v*(1 if gi==0 else -1) for v in g['along']]
+            if dot(f['inward'],interior_g)<=EPS or dot(g['inward'],interior_f)<=EPS: continue
+            ef,af=min(_ends(owner,f).items(),key=lambda item:abs(item[1]-at_f))
+            eg,ag=min(_ends(other,g).items(),key=lambda item:abs(item[1]-at_g))
+            roomward=(ag-at_g)*(1 if dot(f['inward'],g['along'])>0 else -1)
+            if abs(af-at_f)>1/12+EPS or not -1/12-EPS<=roomward<=SIZES['base_depth_in']/12+1/12+EPS: continue
             style=kitchen_run(owner)['corners'][ef]
             if style=='lazy_susan' and min(f['width_ft'],g['width_ft'])<3-EPS: style='blind'
             result.append(dict(owner=owner['id'],owner_end=ef,other=other['id'],other_end=eg,corner=corner,style=style))
@@ -229,7 +239,7 @@ def run_fit(building,run):
     if f is None or f['room'] is None: return []
     parsed=kitchen_run(run); issues=[]; pairs=run_corners(building)
     def add(index,kind,inches,words):
-        if inches<=EPS: return
+        if inches<.05: return
         inches=math.floor(inches*10+.5)/10
         name=_name(parsed['elements'][index])
         issues.append(dict(element=index,kind=kind,overrun_in=inches,message=f'{name} {words.format(inches=f"{inches:g}")}'))
@@ -244,8 +254,10 @@ def run_fit(building,run):
         upper_top=parsed['uppers']['bottom_in']+parsed['uppers']['height_in']
         top=upper_top if tall or e['upper']['type']!='none' else SIZES['fridge_height_in'] if e['type']=='fridge' else SIZES['counter_top_in']+SIZES['counter_thickness_in']
         if parsed['style']['crown'] and (tall or e['upper']['type']!='none'): top+=SIZES['crown_in']
+        if e['type']=='fridge' and e['variant']=='bare': top=max(top,SIZES['fridge_height_in'])
         for o in building.get('openings',[]):
-            if o.get('wall')!=run['host']['wall'] or _lost(o) or not all(porch._number(o.get(k)) for k in ('at','width','sill')): continue
+            if o.get('wall')!=run['host']['wall'] or _lost(o) or not all(porch._number(o.get(k)) for k in ('at','width')): continue
+            if o.get('kind')=='window' and not porch._number(o.get('sill')): continue
             overlap=_overlap(lo,hi,o['at']-o['width']/2,o['at']+o['width']/2)
             if overlap<=EPS: continue
             if o.get('kind')!='window': add(i,'door',overlap*12,'overlaps a door by {inches} in.')
@@ -262,7 +274,9 @@ def run_fit(building,run):
         for pair in pairs:
             if pair['other']!=run.get('id'): continue
             at=run['at']+sum((pair['corner'][j]-f['face'][j])*f['along'][j] for j in (0,1))
-            toward=(1 if (lo+hi)/2>=at else -1)*SIZES['base_depth_in']/12
+            owner=next(r for r in building['runs'] if r.get('id')==pair['owner'])
+            owner_frame=run_frame(building,owner)
+            toward=(1 if sum(owner_frame['inward'][j]*f['along'][j] for j in (0,1))>0 else -1)*SIZES['base_depth_in']/12
             add(i,'corner',_overlap(lo,hi,min(at,at+toward),max(at,at+toward))*12,'overlaps the corner cabinet by {inches} in.')
     return issues
 
