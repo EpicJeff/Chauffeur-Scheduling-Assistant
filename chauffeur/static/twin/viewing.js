@@ -134,6 +134,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
           }
           if (!originals.has(source)) {
             const m = source.clone();
+            if (source.defines) m.defines = { ...m.defines, ...source.defines };
             // Prepared once: no transparent or clipping-count changes while zooming.
             m.userData.viewingOpaque = !source.transparent;
             m.transparent = true; m.clippingPlanes = [plane];

@@ -2531,12 +2531,14 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
         if op.get('require_inside') is True and model['site'].get('lot') and not twin_terrain.inside(model['site']['lot'], piece['at']):
             raise Refused('The yard item must stay inside the lot.')
         if name == 'planting' and not asset.startswith('import-'):
+            import hashlib
+            shared_seed = 1000 + int.from_bytes(hashlib.sha256(piece['id'].encode()).digest()[:4], 'big') % 3
             from services import twin_library
             kit = twin_library.kit('modern_farmhouse')
             if asset in kit['shrubs']:
-                piece.update(preset=asset, kind='shrub', height=4, seed=1)
+                piece.update(preset=asset, kind='shrub', height=4, seed=shared_seed)
             elif asset in kit['backdrop_trees'] + kit['specimen_trees']:
-                piece.update(preset=asset, kind='tree', height=25, seed=1)
+                piece.update(preset=asset, kind='tree', height=25, seed=shared_seed)
             else:
                 from services import twin_plants
                 try:
@@ -2546,7 +2548,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                 if species['archived'] and not _allow_archived:
                     raise Refused('Choose a plant from the library.')
                 piece.update(species=asset, preset=species['base'], kind=species['kind'],
-                             height=25 if species['kind'] == 'tree' else 4, seed=1)
+                             height=25 if species['kind'] == 'tree' else 4, seed=shared_seed)
         if actor == 'person':
             piece['src'] = {'person': True}
         from services import twin_objects, twin_imports

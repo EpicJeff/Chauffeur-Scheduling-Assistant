@@ -1,4 +1,5 @@
 import { kitchenStats } from './kitchen_cost.js';
+import { handPlantHit } from './hand_plant_scene.js';
 import { withDraft } from './draft_mode.js';
 import { fingerprintScene, diffFingerprints, renderRecord } from './scene_parity.js';
 import { gutterPlacement, GUTTER_SITE_FIELDS } from './gutters.js';
@@ -760,7 +761,27 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       return true;
     });
-    const hits = raycaster.intersectObjects(candidates, false).filter(hit => {
+    // Hand plants have no structural proxies and live on layer 0 rather than
+    // PICK_LAYER. Each instance resolves to its carrier's normal piece identity
+    // for picks, skips and selection focus.
+    const rawHits = raycaster.intersectObjects(candidates, false);
+    if (!selectionStyle?.room && !skip.includes('planting')) {
+      const plantHits = [];
+      yardGroup?.traverse(o => {
+        if (!o.isInstancedMesh || !o.userData.plantInstances || !visible(o) || viewing?.faded(o)) return;
+        const meshHits = [];
+        o.raycast(raycaster, meshHits);
+        if (!meshHits.length) return;
+        const nearest = new Map();
+        for (const hit of meshHits) {
+          const prev = nearest.get(hit.instanceId);
+          if (!prev || hit.distance < prev.distance) nearest.set(hit.instanceId, hit);
+        }
+        for (const hit of nearest.values()) plantHits.push(hit);
+      });
+      if (plantHits.length) { rawHits.push(...plantHits); rawHits.sort((a, b) => a.distance - b.distance); }
+    }
+    const hits = rawHits.map(handPlantHit).filter(hit => {
       const { kind, buildingId, pieceId } = hit.object.userData;
       if (skipIds.includes(pieceId) || skipIds.includes(`${buildingId}:${pieceId}`) || skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(kind) && skip.includes('room')) return false;
       if (viewing && hit.point.y > viewing.cutAt(hit.object) + .02) return false;

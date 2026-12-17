@@ -203,8 +203,9 @@ class Plants(unittest.TestCase):
             model, _ = twin_model_ops.apply(model, {'op': 'add_site_item', 'list': 'planting',
                                                    'asset': row['id'], 'at': [1, 2]})
             piece = model['site']['planting'][-1]
-            self.assertEqual({k: piece[k] for k in ('species', 'preset', 'kind', 'height', 'seed')},
-                             dict(species=row['id'], preset=row['base'], kind=row['kind'], height=height, seed=1))
+            self.assertEqual({k: piece[k] for k in ('species', 'preset', 'kind', 'height')},
+                             dict(species=row['id'], preset=row['base'], kind=row['kind'], height=height))
+            self.assertIn(piece['seed'], (1000, 1001, 1002))
         original = deepcopy(model)
         twin_plants.update(tree['id'], {'archived': True}, 'parent-test')
         for asset in (tree['id'], 'plant-000000000000', 'unknown'):

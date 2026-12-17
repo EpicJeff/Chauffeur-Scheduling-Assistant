@@ -160,11 +160,11 @@ await test('real oak, shrub, pine, evergreen kind, branches and imported materia
  const records=[];let foliage=0,branches=0;
  for(const plant of group.children){
   plant.traverse(o=>{
-   if(!o.isMesh)return;const m=o.material,shader=compile(m),deciduous=plant.userData.seasonKind==='deciduous'&&m.userData.plantWind==='leaves';
+   if(!o.isMesh)return;const m=o.material,shader=compile(m),deciduous=(o.userData.plantInstances?.[0]||plant.userData).seasonKind==='deciduous'&&m.userData.plantWind==='leaves';
    assert.equal(!!shader.uniforms.seasonFoliage,deciduous);
-   if(m.userData.plantWind==='branches'){branches++;assert.ok(!shader.fragmentShader.includes('vSeasonLeaf'));}
+   if(m.userData.plantWind==='branches'){branches+=o.count||1;assert.ok(!shader.fragmentShader.includes('vSeasonLeaf'));}
    if(deciduous){
-    foliage++;assert.ok(shader.fragmentShader.includes('vSeasonLeaf.x>=seasonFoliage.x'));assert.ok(shader.vertexShader.includes('plantHeight'));
+    foliage+=o.count||1;assert.ok(shader.fragmentShader.includes('vSeasonLeaf.x>=seasonFoliage.x'));assert.ok(shader.vertexShader.includes('plantHeight'));
     assert.equal(shader.uniforms.weatherSurface,snow.uniforms.weatherSurface);
     assert.ok(o.customDepthMaterial&&o.customDistanceMaterial,'winter shadows drop the same leaves');
     for(const [shadow,kind]of [[o.customDepthMaterial,'depth'],[o.customDistanceMaterial,'distance']])assert.ok(compile(shadow,kind).fragmentShader.includes('vSeasonLeaf.x>=seasonFoliage.x'));
@@ -175,7 +175,7 @@ await test('real oak, shrub, pine, evergreen kind, branches and imported materia
   });
  }
  assert.equal(foliage,3);assert.equal(branches,5);assert.ok(!compile(imported).uniforms.seasonFoliage);
- const hue=id=>{const p=group.children.find(o=>o.userData.pieceId===id);let result;p.traverse(o=>{if(o.material?.userData.plantWind==='leaves')result=o.geometry.attributes.seasonLeaf.getY(0);});return result;};
+ const hue=id=>{let result;group.traverse(o=>{if(o.material?.userData.plantWind==='leaves'){const i=o.userData.plantInstances?.findIndex(p=>p.pieceId===id);if(i>=0)result=o.geometry.attributes.plantSeason.getX(i);}});return result;};
  assert.notEqual(hue('oak-a'),hue('oak-b'),'same seed, distinct stable per-tree autumn hue');
  for(const preview of ['spring','summer','autumn','winter']){
   seasons.update(S.seasonState(new Date('2026-07-15'),40,{}, {preview}));
@@ -188,14 +188,20 @@ await test('low cards retain one per-card threshold and hue after batching; no w
  const plan={buildings:[],site:{planting:[{id:'a',preset:'Oak Small',height:10,at:[0,0],seed:7},{id:'b',preset:'Pine Small',height:10,at:[20,0],seed:8}]}};
  const {group}=await buildYard(plan,{materials:{}},'low',{viewing:true}),scene=new THREE.Scene();scene.add(group);
  const seasons=S.installSeasons(scene),wind=installPlantWind(scene,{tier:'low'});seasons.prepare();wind.prepare();
- for(const plant of group.children){
-  const meshes=[];plant.traverse(o=>{if(o.isMesh)meshes.push(o);});assert.equal(meshes.length,1,'existing card batching retained');
-  const mesh=meshes[0],attr=mesh.geometry.attributes.seasonLeaf;assert.equal(attr.count,mesh.geometry.attributes.position.count);
-  assert.equal(new Set(Array.from({length:attr.count},(_,i)=>attr.getX(i))).size,2,'crossed cards have separate thresholds');
-  const shader=compile(mesh.material);assert.equal(!!shader.uniforms.seasonFoliage,plant.userData.seasonKind==='deciduous');assert.ok(!shader.uniforms.plantWind);
-  const data=plant.seasonLeaves;assert.ok(data.count>0);assert.equal(data.positions.length,data.count*3);assert.ok(data.canopyArea>0);
-  assert.ok(data.texture?.isTexture);assert.notEqual(data.texture,mesh.material.map,'falling leaf map is the actual preset leaf, not a whole-tree billboard');
-  assert.ok(Number.isFinite(plant.userData.seasonHue));
+ const cards=[];group.traverse(o=>{if(o.isInstancedMesh)cards.push(o);});assert.equal(cards.length,2,'one draw per card look');
+ for(const mesh of cards){
+  const attr=mesh.geometry.attributes.seasonLeaf,instance=mesh.geometry.attributes.plantSeason;
+  assert.equal(attr.count,mesh.geometry.attributes.position.count);assert.equal(new Set(Array.from({length:attr.count},(_,i)=>attr.getX(i))).size,2,'crossed cards identify their two thresholds');
+  const shader=compile(mesh.material);assert.ok(!shader.uniforms.plantWind);
+  for(const [i,owner] of mesh.userData.plantInstances.entries()){
+   const plant=group.children.find(o=>o.userData.pieceId===owner.pieceId);
+   assert.equal(!!shader.uniforms.seasonFoliage,owner.seasonKind==='deciduous');
+   assert.ok(Math.abs(instance.getX(i)-owner.seasonHue)<1e-6);
+   assert.ok(Math.abs(instance.getY(i)-S.seasonHash(owner.pieceId+':card:0'))<1e-6);
+   assert.ok(Math.abs(instance.getZ(i)-S.seasonHash(owner.pieceId+':card:'+Math.PI/2))<1e-6);
+   const data=plant.seasonLeaves;assert.ok(data.count>0);assert.equal(data.positions.length,data.count*3);assert.ok(data.canopyArea>0);
+   assert.ok(data.texture?.isTexture);assert.notEqual(data.texture,mesh.material.map,'falling leaves retain actual leaf maps');
+  }
  }
  dispose(group);seasons.dispose();wind.dispose();
 });

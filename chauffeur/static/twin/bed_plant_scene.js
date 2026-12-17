@@ -6,35 +6,10 @@ import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
 import { bedPlantCardFt } from './twin_tiers.js';
 import { seasonHash } from './sky/seasons.js';
 import { centroid } from './levels.js';
-import { rememberBedPlantMetric, bedPlantMaterialKey } from './bed_plant_metrics.js';
+import { plantGeneration, branchInstance } from './plant_generations.js';
 
 const pick = (bed, plant) => ({kind: 'bed', pieceId: bed.id, bedPlantKey: plant.key});
 export const bedPlantBase = (plan, bed, at) => groundAt(plan, ...at) + BED_SLAB_TOP_FT + (bed.elevation || 0);
-
-function branchInstance(source, variant) {
-  const geometry = new THREE.BufferGeometry();
-  geometry.index = source.index; geometry.attributes = {...source.attributes};
-  delete geometry.attributes.weatherOpen;
-  geometry.boundingBox = source.boundingBox?.clone() || null;
-  geometry.boundingSphere = source.boundingSphere?.clone() || null;
-  variant.branchInstances.add(geometry);
-  geometry.dispose = () => {
-    if (!variant.branchInstances.delete(geometry)) return;
-    // THREE deletes every attribute's GPU buffer on geometry disposal. Release
-    // only private exposure data while another plant still uses shared buffers.
-    // Retain one retired shell per source to release those buffers at final use.
-    const previous = variant.retiredBranches.get(source);
-    if (previous) {
-      const attributes = previous.attributes, index = previous.index;
-      previous.attributes = Object.fromEntries(Object.entries(attributes).filter(([key, attr]) => attr !== source.attributes[key]));
-      previous.index = index === source.index ? null : index;
-      try { THREE.BufferGeometry.prototype.dispose.call(previous); }
-      finally { previous.attributes = attributes; previous.index = index; }
-    }
-    variant.retiredBranches.set(source, geometry);
-  };
-  return geometry;
-}
 
 // Imported beds batch one tier's geometry, never several nested model LODs.
 export function cloneBedAsset(source, tier) {
@@ -44,41 +19,6 @@ export function cloneBedAsset(source, tier) {
   const level = tier === 'low' ? source.levels?.at(-1) : tier === 'medium' ? source.levels?.[1] || source.levels?.[0] : source.levels?.[0];
   for (const child of source.isLOD ? [level?.object].filter(Boolean) : source.children) copy.add(cloneBedAsset(child, tier));
   return copy;
-}
-
-// Variant branches are shared; only leaves need private per-plant hue buffers.
-// Both the material and the yards using a variant participate in its lifetime.
-function variant(look, v, revision, mats, makeTree, standardTree) {
-  const key = 'tree:bed-variant:' + JSON.stringify([look.key, v, revision]);
-  const cachedOwner = mats.get(key) || [...new Set(mats.values())].find(m => m.bedVariants?.has(key));
-  const cached = cachedOwner?.bedVariants?.get(key);
-  if (cached) { mats.set(key, cachedOwner); return cached; }
-  const tree = makeTree(look.preset, 1000 + v, look.options, look.season);
-  standardTree(tree, mats, look.seasonKind, look.speciesLook);
-  tree.updateMatrixWorld(true);
-  const bounds = new THREE.Box3().setFromObject(tree), size = bounds.getSize(new THREE.Vector3());
-  const meshes = [];
-  tree.traverse(o => { if (o.isMesh) meshes.push({geometry: o.geometry, matrix: o.matrixWorld.clone(), material: o.material}); });
-  const centre = bounds.getCenter(new THREE.Vector3());
-  rememberBedPlantMetric(look, 1000 + v, {size:size.toArray(), centre:[centre.x, bounds.min.y, centre.z],
-    draws:meshes.reduce((n,m) => n + (Array.isArray(m.material) ? m.geometry.groups.length : 1), 0),
-    materials:meshes.flatMap(m => [m.material].flat().map(material => bedPlantMaterialKey(material, look))),
-    triangles:meshes.reduce((n, m) => n + (m.geometry.index?.count || m.geometry.attributes.position?.count || 0) / 3, 0)});
-  if (!meshes.length) return null;
-  const result = {bounds, size, meshes, leaves: tree.seasonLeaves, users: new Set(), branchInstances: new Set(), retiredBranches: new Map()};
-  for (const mesh of meshes) if (!mesh.geometry.attributes.seasonLeaf) mesh.geometry.userData.bedVariant = true;
-  const owner = meshes[0].material;
-  if (!owner.bedVariants) Object.defineProperty(owner, 'bedVariants', {value: new Map()});
-  owner.bedVariants.set(key, result); mats.set(key, owner);
-  result.dispose = () => {
-    if (!owner.bedVariants.delete(key)) return;
-    owner.removeEventListener('dispose', result.dispose);
-    for (const geometry of [...result.branchInstances, ...result.retiredBranches.values()]) THREE.BufferGeometry.prototype.dispose.call(geometry);
-    result.branchInstances.clear(); result.retiredBranches.clear();
-    meshes.forEach(m => m.geometry.dispose());
-  };
-  owner.addEventListener('dispose', result.dispose);
-  return result;
 }
 
 function carrier(group, plan, bed, plant, data, size, bounds = null) {
@@ -101,11 +41,12 @@ function carrier(group, plan, bed, plant, data, size, bounds = null) {
   group.add(o);
 }
 
-function scheduleIdle(fn) {
+function scheduleIdle(fn, canPrebake) {
   if (typeof globalThis.requestIdleCallback === 'function') {
     const id = globalThis.requestIdleCallback(fn);
     return () => globalThis.cancelIdleCallback?.(id);
   }
+  if (!canPrebake()) return null;
   const id = setTimeout(fn, 50);
   return () => clearTimeout(id);
 }
@@ -139,7 +80,7 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   if (!low) for (const plant of plants) {
     const variantStart = performance.now();
     const v = plant.seed % 3;
-    const source = variant(plant.look, v, mix.revision, mats, makeTree, standardTree);
+    const source = plantGeneration(plant.look, 1000 + v, mats, makeTree, standardTree);
     if (!source) continue;
     if (v === 0 && !seed0Variants.has(plant.look.key)) seed0Variants.set(plant.look.key, source);
     variants.add(source); useVariant(source);
@@ -295,18 +236,22 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
         } else {
           ensureCards().catch(() => {});
         }
-      });
+      }, canPrebake);
     };
     Object.defineProperty(group.userData, 'scheduleBedPlantCards', {value: scheduleNextIdle});
     if (!deferPrebake && cardFor) scheduleNextIdle();
     const update = group.update;
     group.update = function(camera) {
+      if (group.userData.disposed) return;
       update.call(this, camera);
       if (cards.visible && !ready) {
         high.visible = true; cards.visible = false;
         if (!failed && !busy && !retryTimer && !group.userData.disposed) {
           ensureCards().catch(() => {});
         }
+      } else {
+        // Also re-arms deferred prebake once live updates run.
+        scheduleNextIdle();
       }
     };
   }
