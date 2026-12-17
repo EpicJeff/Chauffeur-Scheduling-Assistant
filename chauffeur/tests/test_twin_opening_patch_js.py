@@ -8,6 +8,102 @@ from test_twin_scene_parity_js import PREFIX
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+await test('package_card_patches_are_atomic_and_resize_scales_units',async()=>{
+ const {openingPatch,transomPatch}=await import(file('static/twin/editor/window_package_patch.js'));
+ const p={id:'package',kind:'window',width:8,panels:3,sill:2,head:7,unit_widths:[2,4,2]};
+ assert.deepEqual(transomPatch(p,{height_ft:1.25,grille:'colonial'}),{head:8.25,transom:{height_ft:1.25,grille:'colonial'}});
+ assert.deepEqual(transomPatch({...p,head:8.25,transom:{height_ft:1.25,grille:'none'}},null),{head:7,transom:null});
+ assert.deepEqual(transomPatch({...p,transom:{height_ft:1.25,grille:'none'}},{height_ft:1.5,grille:'match'}).head,7.25);
+ assert.deepEqual(openingPatch(p,{width:6}).unit_widths,[1.5,3,1.5]);
+ assert.equal(openingPatch(p,{width:3}).unit_widths,null);
+ const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
+ window.twinObjectSchema=JSON.parse(readFileSync(new URL(file('static/twin/object_schema.json'))));
+ const plan=fixture(),b=plan.buildings[0];b.openings=[{...p,wall:'w0',at:6}];
+ const fields=()=>selectionFields(plan,[{kind:'opening',building:'a',id:p.id}]);
+ const op=fields().find(r=>r.key==='house.transom').operations(true)[0];
+ assert.equal(op.op,'set_object');assert.equal(op.properties.head,8.25);assert.equal(op.properties.transom.height_ft,1.25);
+ const resized=applyLocal(plan,{op:'resize_opening',building:'a',id:p.id,width:6});
+ assert.deepEqual(resized.plan.buildings[0].openings[0].unit_widths,[1.5,3,1.5]);
+ const widthOp=fields().find(r=>r.key==='width').operations(6)[0];
+ assert.deepEqual(widthOp.properties,{width:6,unit_widths:[1.5,3,1.5]});
+ const layout=fields().find(r=>r.key==='house.layout');assert.equal(layout.value,'wide');
+ assert.deepEqual(layout.operations('equal')[0].properties,{unit_widths:null,unit_types:null});
+ const centre=fields().find(r=>r.key==='house.centre_width');assert.throws(()=>centre.parse('7'),/1.*6/);
+ const centreType=fields().find(r=>r.key==='house.centre_type');
+ assert.deepEqual(centreType.operations('picture')[0].properties.unit_types,[null,'picture',null]);
+ b.openings[0].unit_widths=[1,3,4];assert.equal(fields().find(r=>r.key==='house.layout').value,'custom');
+ assert.ok(!fields().some(r=>r.key==='house.centre_width'));
+ b.openings.push({...p,id:'other-package',wall:'w1',at:6,head:6});
+ const batch=selectionFields(plan,b.openings.map(o=>({kind:'opening',building:'a',id:o.id})));
+ const toggles=batch.find(r=>r.key==='house.transom').operations(true);
+ assert.deepEqual(toggles.map(op=>op.properties.head),[8.25,7.25]);
+ assert.ok(toggles.every(op=>op.op==='set_object'&&op.properties.transom.height_ft===1.25));
+});
+await test('wide_centre_rounding_keeps_entered_centre_and_visible_rows',async()=>{
+ const {centreWidths,wideCentre,openingPatch}=await import(file('static/twin/editor/window_package_patch.js'));
+ const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
+ for(const [width,panels,centre,expected] of [[9,5,2.7,[1.58,1.58,2.7,1.58,1.56]],[6,3,1.5,[2.25,1.5,2.25]],[3,3,1,[1,1,1]]]){
+  const p=fixture(),b=p.buildings[0],o={id:'package',wall:'w0',kind:'window',at:6,width,panels,sill:2,head:7};b.openings=[o];
+  const fields=()=>selectionFields(p,[{kind:'opening',building:'a',id:o.id}]);
+  Object.assign(o,fields().find(f=>f.key==='house.layout').operations('wide')[0].properties);
+  assert.ok(wideCentre(o),'default wide layout');
+  Object.assign(o,fields().find(f=>f.key==='house.centre_width').operations(centre)[0]?.properties || {});
+  assert.deepEqual(centreWidths(o,centre),expected);
+  assert.deepEqual(o.unit_widths,expected);assert.ok(wideCentre(o));
+  assert.equal(fields().find(f=>f.key==='house.layout').value,'wide');
+  assert.equal(fields().find(f=>f.key==='house.centre_width').value,centre);
+  o.unit_types=Array.from({length:panels},(_,i)=>i===Math.floor(panels/2)?'picture':null);
+  assert.equal(fields().find(f=>f.key==='house.centre_type').operations('')[0].properties.unit_types,null);
+ }
+ assert.deepEqual(openingPatch({width:10,panels:3,unit_widths:[2.5,5,2.5]},{width:4.5}).unit_widths,[1.13,2.25,1.12]);
+ assert.equal(openingPatch({}, {unit_types:[null,null,null]}).unit_types,null);
+ assert.equal(wideCentre({panels:5,unit_widths:[1.5,1.5,3,1.5,1.54]}),false,'custom sides outside tolerance');
+});
+await test('single_house_rows_revert_failures_and_keep_shared_edits',async()=>{
+ const {createCards}=await import(file('static/twin/editor/cards.js'));
+ const p=fixture(),b=p.buildings[0],o={id:'package',wall:'w0',kind:'window',at:6,width:8,panels:3,sill:2,head:7,unit_widths:[1,3,4],shutters:{style:'panel'}};b.openings=[o];
+ const host=document.getElementById('piece-card'),saves=[],errors=[];
+ const oldAlert=window.showGlobalAlert,oldFetch=globalThis.fetch;window.showGlobalAlert=message=>errors.push(message);
+ globalThis.fetch=async url=>new Response(JSON.stringify(String(url).endsWith('/imports')?[]:{materials:[],items:[],imports:[]}));
+ let refuse=false;
+ const cards=createCards({getPlan:()=>p,getLabel:()=>'',canEdit:()=>true,select(){},edit(){},op:async()=>{},
+  applyBatch:async ops=>{if(refuse)throw new Error('No room for a transom');saves.push(...ops);for(const op of ops){
+   const target=[o,...b.walls,...b.roof.sections].find(p=>p.id===(op.id||op.piece));
+   if(op.properties)Object.assign(target,op.properties);else target[op.field]=op.value;
+  }}});
+ const redraw=()=>cards.draw({kind:'opening',pieceId:o.id,buildingId:b.id});
+ const control=label=>host.querySelector(`[aria-label="${label}"]`);
+ const change=async(label,value)=>{const n=control(label);assert.ok(n,label);if(n.type==='checkbox')n.checked=value;else n.value=value;
+  await fire(n,'change');await new Promise(r=>setTimeout(r,0));await cards.queue(async()=>{});await new Promise(r=>setTimeout(r,0));};
+ try{
+  redraw();assert.equal([...control('Layout').children].find(o=>o.value==='custom').disabled,true);
+  refuse=true;await change('Transom',true);assert.equal(control('Transom').checked,false);assert.equal(o.transom,undefined);assert.ok(errors.some(e=>/No room/.test(e)),errors.join('; '));
+  o.width=2.5;o.unit_widths=null;redraw();await change('Layout','wide');assert.equal(control('Layout').value,'equal');assert.ok(errors.some(e=>/at least 3 ft/.test(e)),errors.join('; '));
+  o.width=6;o.unit_widths=[1.5,3,1.5];redraw();
+  const number=control('Centre width (ft)');assert.equal(number.type,'number');assert.equal(number.step,'any');assert.equal(number.min,'1');assert.equal(number.max,'4');
+  await change('Centre width (ft)','9');assert.equal(Number(control('Centre width (ft)').value),3);assert.deepEqual(o.unit_widths,[1.5,3,1.5]);
+  refuse=false;await change('Centre width (ft)','1.5');assert.deepEqual(o.unit_widths,[2.25,1.5,2.25]);
+  await change('Centre type','picture');assert.deepEqual(o.unit_types,[null,'picture',null]);
+  await change('Centre type','');assert.equal(o.unit_types,null);
+  await change('Shutter width (ft)','1.25');assert.equal(saves.at(-1).value.width_ft,1.25);
+  await change('Shutter dogs',true);assert.equal(saves.at(-1).value.dogs,true);
+  await change('Shutters','bahama');assert.equal(o.shutters.style,'bahama');assert.equal(control('Shutter width (ft)'),null);
+  await change('Transom',true);assert.equal(o.head,8.25);assert.equal(control('Transom height (ft)').type,'number');
+  await change('Transom height (ft)','1.5');assert.equal(o.head,8.5);
+  await change('Transom grille','match');assert.equal(o.transom.grille,'match');
+  await change('Transom',false);assert.equal(o.head,7);assert.equal(o.transom,null);
+  const roof=b.roof.sections[0];cards.draw({pieceId:roof.id,buildingId:b.id});
+  await change('Gambrel',true);assert.ok(roof.gambrel);
+  const brk=control('Break height (ft)');assert.equal(brk.type,'number');assert.equal(brk.step,'any');assert.equal(brk.min,'1');assert.equal(brk.max,'12');
+  await change('Break height (ft)','3.5');assert.equal(roof.gambrel.break_ft,3.5);
+  await change('Break height (ft)','4');assert.equal(roof.gambrel.break_ft,4);
+  await change('Lower pitch (/12)','18');assert.equal(roof.gambrel.lower_pitch,18);
+  await change('Gambrel',false);assert.equal(roof.gambrel,null);
+  const wall=b.walls[0];wall.cladding_split={height_ft:3,material:{id:'porch_brick'}};
+  cards.draw({pieceId:wall.id,buildingId:b.id});await change('Lower cladding height (ft)','4');
+  assert.equal(wall.cladding_split.height_ft,4);assert.equal(wall.cladding_split.material.id,'porch_brick');
+ }finally{cards.dispose();window.showGlobalAlert=oldAlert;globalThis.fetch=oldFetch;}
+});
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
 window.location={href:'http://test/house/twin'};globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
  ?new Response(JSON.stringify({revision:0,species:{}})):({ok:false,status:404});
@@ -45,6 +141,20 @@ async function check(v,owners,{pending=false}={}){
  finally{disposeObject(cold.root,{keepMaterials:new Set(lastMaterials(v))});}
 }
 function lastMaterials(v){const set=new Set();v.scene.traverse(o=>{for(const m of [].concat(o.material||[]))set.add(m);});return set;}
+await test('package_resize_with_transom_recuts_to_cold_geometry',async()=>{
+ const p=fixture(),b=p.buildings[0];
+ b.openings=[{id:'package',wall:'w0',level:'L1',kind:'window',at:6,width:8,sill:2,head:8,
+  panels:3,unit_widths:[2,4,2],unit_types:[null,'picture',null],transom:{height_ft:1.25,grille:'colonial'},state:'settled'}];
+ const v=await mount(p);
+ try{
+  for(const width of [6,3]){
+   const local=applyLocal(v.plan,{op:'resize_opening',building:'a',id:'package',width});
+   assert.deepEqual(local.plan.buildings[0].openings[0].unit_widths,width===6?[1.5,3,1.5]:null);
+   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+   await check(v,new Set(['a:w0','a:package']));
+  }
+ }finally{v.dispose();}
+});
 await test('batched_window_move_resize_rehost_preserves_neighbours_and_cold_uvs',async()=>{
  const p=fixture(),b=p.buildings[0];
  b.openings.push({id:'window',wall:'w1',level:'L1',kind:'window',at:6,width:3,sill:2,head:6,panels:2,split:'double_hung',state:'settled'});

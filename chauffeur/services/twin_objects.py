@@ -77,7 +77,10 @@ def validate(field, value, spec):
         return None
     t = spec['type']
     valid = False
-    if t == 'text':
+    if t in ('unit_widths', 'unit_types', 'transom'):
+        # Shape and cross-field constraints use the complete candidate below.
+        valid = isinstance(value, dict if t == 'transom' else list)
+    elif t == 'text':
         valid = isinstance(value, str) and len(value) <= spec['max']
     elif t == 'number':
         valid = (number(value) and spec['min'] <= value <= spec['max']
@@ -170,7 +173,7 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
         # edit, independently of property order. Old saved doors still load.
         opening_panels(candidate, changes.get('panels', candidate.get('panels', 1)))
         if candidate['kind'] != 'window':
-            for field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols'):
+            for field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols', 'unit_widths', 'unit_types', 'transom'):
                 candidate.pop(field, None)
     if 'object_kind' in changes:
         if not isinstance(changes['object_kind'], str) or changes['object_kind'] not in SCHEMA['kinds']:
@@ -180,6 +183,11 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
         candidate.pop('skip_rooms', None)
     schema = SCHEMA['opening'] if opening else fields(candidate, collection)
     for field, value in changes.items():
+        if opening and field in ('width', 'head', 'sill', 'at'):
+            from services.twin_edit import _number
+            candidate[field] = _number(value, field, positive=field in ('width', 'head'),
+                                       minimum=0 if field in ('sill', 'at') else None)
+            continue
         if not opening and kind(candidate, collection) in CLEANER_KINDS and field == 'skip_rooms':
             continue
         if opening and field == 'kind':
@@ -215,6 +223,9 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             candidate[field] %= 360
     if opening and candidate.get('kind') == 'door' and 'door_style' in changes:
         candidate.pop('glass', None)
+    if opening:
+        from services.twin_window_packages import reconcile
+        reconcile(candidate, piece, changes)
     if 'species' in changes and candidate.get('species') is not None:
         from services import twin_plants
         candidate['preset'] = twin_plants.get(candidate['species'])['base']

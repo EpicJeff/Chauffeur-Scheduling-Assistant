@@ -50,6 +50,9 @@
     "other": {}
   },
   "opening": {
+    "unit_widths": {"type":"unit_widths", "kind":"window", "label":"Unit widths", "nullable":true, "default":null, "shelf":false},
+    "unit_types": {"type":"unit_types", "kind":"window", "label":"Unit types", "nullable":true, "default":null, "shelf":false},
+    "transom": {"type":"transom", "kind":"window", "label":"Transom", "nullable":true, "default":null, "shelf":false},
     "entity": {"type":"ha_entity", "kind":"garage", "label":"Open/closed from", "domains":["cover","binary_sensor"], "default":null},
     "model_materials": {"type":"object", "default":{}},
     "door_style": {"type":"choice","kind":"door","label":"Door style","choices":["six_panel","two_panel","three_panel","four_panel","five_panel","flush","full_lite","half_lite","fifteen_lite","louvered"],"labels":{"six_panel":"Six panel","two_panel":"Two panel","three_panel":"Three panel","four_panel":"Four panel","five_panel":"Five panel shaker","flush":"Flush","full_lite":"Full glass","half_lite":"Half glass","fifteen_lite":"Fifteen lite","louvered":"Louvered"},"default":"six_panel"},

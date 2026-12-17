@@ -85,10 +85,13 @@ for(const style of ['louvred','panel','flat_panel','board_batten','bahama']) {
         near((bounds.min.x+bounds.max.x)/2,arm===0?sample.u0-.165:sample.u1+.165);
       }
     }
-    // Box UVs measure physical feet on every axis-aligned face, including Low.
-    if(tier==='low') {
+    // Box UVs measure physical feet on all tiers, including tilted louvres.
+    // Raised-panel bevels intentionally use planar projected UVs.
+    {
       const uv=g.attributes.uv;
       for(let i=0;i<pos.count;i+=3)for(const j of [1,2]) {
+        const nz=Math.abs(g.attributes.normal.getZ(i));
+        if(style==='panel' && nz>1e-5 && nz<.99999)continue;
         const a=new THREE.Vector3().fromBufferAttribute(pos,i),b=new THREE.Vector3().fromBufferAttribute(pos,i+j);
         near(a.distanceTo(b),Math.hypot(uv.getX(i+j)-uv.getX(i),uv.getY(i+j)-uv.getY(i)),'box UV density');
       }
@@ -103,6 +106,8 @@ for(const panels of [1,3]) {
   const boxes=detail.shutterBoxes({...h,panels,shutters:{style:'panel',width_ft:3}});
   for(const box of boxes)near(box.w,panels===1?3:4/3);
 }
+const packageBoxes=detail.shutterBoxes({...h,u1:12,panels:3,unit_widths:[1.5,4,2.5],shutters:{style:'panel',width_ft:4}});
+assert.deepEqual(packageBoxes.map(b=>b.w),[1.5,2.5]);
 const p=house(),b=p.buildings[0];
 
 b.openings=[6,20,34].map((at,i)=>({id:'win'+i,kind:'window',wall:'w0',at,width:3,sill:2,head:7,shutters:{style:'panel',width_ft:1.25,dogs:true}}));
@@ -119,6 +124,8 @@ const plainStamp=keyInputs({plan:house()}).generator;
 assert.equal(keyInputs({plan:p}).generator,plainStamp+'+shutters-1');
 const nonWindow=house();nonWindow.buildings[0].openings=[{kind:'door',shutters:{style:'panel'}}];
 assert.equal(keyInputs({plan:nonWindow}).generator,plainStamp);
+const ghostWindow=structuredClone(p);ghostWindow.buildings[0].openings.forEach(o=>o.state='ghost');
+assert.equal(keyInputs({plan:ghostWindow}).generator,plainStamp);
 let receiverBaseline;
 for(const tier of ['high','medium','low']) {
   const fixture=house();
@@ -145,6 +152,8 @@ for(const tier of ['high','medium','low']) {
 // triangle winding agrees with their normals, and their lower edge sits out.
 for(const style of ['louvred','bahama']) {
   const fixture=house();
+  const reversed=fixture.buildings[0].walls.find(w=>w.id==='w2');
+  [reversed.from,reversed.to]=[reversed.to,reversed.from];
   fixture.buildings[0].openings=['w0','w2'].map((wall,i)=>
     ({id:'slope'+i,kind:'window',wall,at:10,width:3,sill:2,head:7,shutters:{style}}));
   const built=buildTwin(fixture,kit,'medium',{viewing:true});await built.ready;
@@ -154,7 +163,7 @@ for(const style of ['louvred','bahama']) {
     for(const m of new Set(built.pieces.get('b:'+o.id))) {
       const {position:pos,normal:n}=m.geometry.attributes;
       for(const r of m.userData.snapRanges||[])if(r.pieceId===o.id&&r.part==='shutter')for(let k=r.start;k<r.start+r.count;k+=3) {
-        if(Math.abs(n.getY(k)-expectedY)>1e-5||sign*n.getZ(k)<.6)continue;
+        if(Math.abs(n.getY(k)-expectedY)>1e-5)continue;
         slats++;assert.ok(sign*n.getZ(k)>.6,'outward on either wall');
         const pts=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(pos,k+j));
         assert.ok(pts[1].clone().sub(pts[0]).cross(pts[2].clone().sub(pts[0])).dot(new THREE.Vector3().fromBufferAttribute(n,k))>0,'front winding');
@@ -203,6 +212,7 @@ const widthInput=[...card.querySelectorAll('input')].find(n=>n.step==='any'&&n.m
 assert.ok(widthInput);assert.equal(widthInput.type,'number');assert.equal(widthInput.value,'1.25');
 const bahamaPlan=structuredClone(p);bahamaPlan.buildings[0].openings.forEach(o=>o.shutters.style='bahama');
 assert.ok(!selectionFields(bahamaPlan,b.openings.map(o=>({kind:'opening',buildingId:'b',pieceId:o.id}))).some(r=>r.key==='house.shutter_dogs'));
+assert.ok(!selectionFields(bahamaPlan,b.openings.map(o=>({kind:'opening',buildingId:'b',pieceId:o.id}))).some(r=>r.key==='house.shutter_width'));
 b.openings.forEach((o,i)=>{o.shutters.width_ft=1+i/4;o.shutters.dogs=i!==1;});
 const mixed=selectionFields(p,b.openings.map(o=>({kind:'opening',buildingId:'b',pieceId:o.id})));
 for(const op of mixed.find(r=>r.key==='house.shutters').operations('board_batten')) {
@@ -212,7 +222,7 @@ for(const op of mixed.find(r=>r.key==='house.shutters').operations('board_batten
 const {housePieceFields}=await import(file('static/twin/editor/house_piece_fields.js'));
 for(const shutters of [null,undefined]) {
  const rows=[];housePieceFields({kind:'opening',building:b,piece:{kind:'window',shutters}},(...args)=>rows.push(args),()=>{});
- assert.deepEqual(rows.map(r=>r[0]),['house.shutters']);
+ assert.deepEqual(rows.map(r=>r[0]),['house.transom','house.shutters']);
 }
 const bounded=house(),bb=bounded.buildings[0];
 bb.openings=[{id:'edge',kind:'window',wall:'w2',at:2.4,width:4,sill:2,head:7,shutters:{style:'panel'}},

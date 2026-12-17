@@ -11,7 +11,7 @@ from services.twin_model_supports import CHOICE_FIELDS, carry_fields, edge_pairs
 
 EDITABLE = {
     'wall': ('height', 'thickness', 'exterior', 'cladding_split'),
-    'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at', 'shutters'),
+    'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at', 'shutters', 'unit_widths', 'unit_types', 'transom'),
     'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling', 'porch_beam'),
     'porch': ('flat_ceiling', 'porch_beam'),
     'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends', 'gable_ends', 'gambrel'),
@@ -185,7 +185,13 @@ def _ha_area(value, ha_catalogue=None):
 def _set(kind, piece, building, field, value, ha_catalogue=None):
     if kind not in EDITABLE or field not in EDITABLE[kind]:
         raise ValueError(f'Cannot set {field} on a {kind}.')
-    if field in ('gambrel', 'cladding_split', 'shutters'):
+    previous = deepcopy(piece) if kind == 'opening' else None
+    if kind == 'opening' and field in ('unit_widths', 'unit_types', 'transom'):
+        from services.twin_window_packages import validate
+        candidate = {**piece, field: deepcopy(value)}
+        validate(candidate)
+        value = candidate[field]
+    elif field in ('gambrel', 'cladding_split', 'shutters'):
         from services import twin_house_pieces as details
         if field == 'gambrel':
             details.gambrel({**piece, field: value})
@@ -313,10 +319,12 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
             from services.twin_objects import opening_panels
             opening_panels(piece, piece['panels'])
         if field == 'kind' and value != 'window':
-            for window_field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols'):
+            for window_field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols', 'unit_widths', 'unit_types', 'transom'):
                 piece.pop(window_field, None)
         from services.twin_house_pieces import shutters
         shutters(piece)
+        from services.twin_window_packages import reconcile
+        reconcile(piece, previous, {field: value})
         _opening_valid(building, piece)
     elif kind == 'wall':
         for opening in building['openings']:
@@ -456,6 +464,8 @@ def _register(plan, edit):
                 piece['at'] = _number(sum((centres[id(piece)][i] - wall['from'][i]) * unit[i]
                                          for i in (0, 1)), 'Opening at')
             piece['width'] = _number(piece['width'] * scale, 'Opening width', positive=True)
+            from services.twin_window_packages import rescale
+            rescale(piece, original['width'])
             _opening_valid(building, piece)
             if piece != original or id(piece) in moved_openings:
                 _mark(piece)
@@ -476,6 +486,21 @@ def _detail_summary(kind, piece, building, field, value):
 
 
 def _value_words(field, value):
+    if field == 'unit_widths':
+        if value is None:
+            return 'Equal units'
+        mid = len(value) // 2
+        sides = [v for i, v in enumerate(value) if i != mid]
+        if len(value) >= 3 and len(value) % 2 and max(sides) - min(sides) <= .006 * (len(value) - 1) + .005:
+            return f'Wide centre, {value[mid]:g} ft'
+        return 'Custom unit widths'
+    if field == 'unit_types':
+        from services.twin_objects import SCHEMA
+        if value and len(value) % 2 and value[len(value) // 2] and all(v is None for i, v in enumerate(value) if i != len(value) // 2):
+            return SCHEMA['opening']['window_type']['labels'][value[len(value) // 2]] + ' centre'
+        return 'Custom unit types' if value and any(value) else 'Same window types'
+    if field == 'transom':
+        return f"Transom {value['height_ft']:g} ft, {value['grille']}" if value else 'No transom'
     if field == 'cladding_split':
         if value == {'inherit': True}:
             return 'Lower cladding: floor default'
@@ -617,7 +642,7 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
             value = piece.get(field, True) if field in ('flat_ceiling', 'porch_beam') else piece.get(field, {}) if field == 'gable_ends' else piece.get('materials', {}).get(field) if field == 'cladding_split' and kind == 'level' else piece.get(field)
             if field == 'cladding_split' and kind == 'wall' and field not in piece:
                 value = {'inherit': True}
-            summary = (_detail_summary(kind, piece, building, field, value) if field in ('gambrel', 'cladding_split', 'shutters')
+            summary = (_detail_summary(kind, piece, building, field, value) if field in ('gambrel', 'cladding_split', 'shutters', 'unit_widths', 'unit_types', 'transom')
                        else f'Set {label}\'s {field_label} to {_value_words(field, value)}')
             if removed_shutters:
                 summary += ' (shutters removed)'

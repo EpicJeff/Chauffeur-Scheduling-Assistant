@@ -169,7 +169,8 @@ export function drawSelectionCard(host, options) {
         input.replaceChildren();
         if (field.mixed) { const option = document.createElement('option'); option.value = ''; option.textContent = 'Mixed'; input.append(option); }
         for (const choice of field.choices || []) {
-          const option = document.createElement('option'); option.value = String(choice.value ?? choice); option.textContent = choice.label ?? choice; input.append(option);
+          const option = document.createElement('option'); option.value = String(choice.value ?? choice); option.textContent = choice.label ?? choice;
+          option.disabled = !!field.disabledChoices?.includes(choice.value); input.append(option);
         }
         input.value = field.mixed ? '' : String(field.value ?? '');
       } else if (field.type === 'checkbox') {

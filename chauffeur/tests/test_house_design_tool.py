@@ -123,7 +123,9 @@ def scenario_tool_documents_gutter_controls():
 def scenario_tool_documents_window_types_and_grilles():
     description = agent_tools_v2.TOOL_SCHEMAS['house_design']['properties']['edit']['description']
     for text in ('window_type (double_hung|single_hung|casement|slider|awning|fixed|picture)',
-                 'grille (none|colonial|prairie|top_only)', 'grille_rows/grille_cols 0-12 (0 = auto)'):
+                 'grille (none|colonial|prairie|top_only)', 'grille_rows/grille_cols 0-12 (0 = auto)',
+                 'unit_widths:null', 'unit_types:null', 'transom:null',
+                 'Setting transom alone does not move the head', 'include head in the same set_object properties'):
         check(text in description, 'window edit contract is missing: ' + text)
 
 
