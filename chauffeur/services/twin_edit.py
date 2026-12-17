@@ -109,6 +109,8 @@ def _floor_name(level, building):
 
 def _label(kind, piece, building=None):
     """Plain identity shared by edit summaries and the editor's About prompt."""
+    if kind == 'run' and piece.get('kind') == 'island':
+        return 'an island'
     if piece.get('name'):
         return f'the {piece["name"]}'
     building = building or {}

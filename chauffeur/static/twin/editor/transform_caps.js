@@ -1,4 +1,4 @@
-import { runFrame, runError, runSlideAt } from '../kitchen_runs.js';
+import { runFrame, islandFrame, runError, runSlideAt } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceError } from '../room_fireplaces.js';
 import { findPorchFireplace, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { chimneyTop } from '../house_pieces.js';
@@ -83,7 +83,8 @@ function capsFor(r) {
   if (r.kind === 'bed_plant') return caps('xy');
   if (r.kind === 'building') return caps('xyz', 'z');
   if (r.kind === 'chimney') return caps('xy');
-  if(['room_fireplace','run'].includes(r.kind))return caps('xy');
+  if(r.kind==='run')return caps('xy',p.kind==='island'?'z':'');
+  if(r.kind==='room_fireplace')return caps('xy');
   if (r.kind === 'room' || r.kind === 'roof') return caps('xyz');
   if (r.kind === 'wall') return caps('y');
   if (r.kind === 'opening') return caps('xz', '', 'x');
@@ -111,8 +112,8 @@ export function transformRecord(plan, ref) {
   }
   const id = ref.pieceId ?? ref.id, bid = ref.buildingId ?? ref.building;
   if(ref.kind==='run'){
-    const building=plan.buildings?.find(b=>b.id===bid),piece=building?.runs?.find(p=>p.id===id),f=piece&&runFrame(building,piece);
-    return f?.room&&!['ghost','proposal'].includes(piece.state)?{kind:'run',building,piece,ref,level:f.wall.level,room:f.room}:null;
+    const building=plan.buildings?.find(b=>b.id===bid),piece=building?.runs?.find(p=>p.id===id),f=piece&&(piece.kind==='island'?islandFrame(building,piece):runFrame(building,piece));
+    return f?.room&&!['ghost','proposal'].includes(piece.state)?{kind:'run',building,piece,ref,level:piece.kind==='island'?f.room.level:f.wall.level,room:f.room}:null;
   }
   if(ref.kind==='room_fireplace'){
     const building=plan.buildings?.find(b=>b.id===bid),piece=building?.fireplaces?.find(p=>p.id===id),f=piece&&roomFireplaceFrame(building,piece);
@@ -148,7 +149,7 @@ export function transformRecord(plan, ref) {
 export function transformCaps(plan, ref) {
   const r = transformRecord(plan, ref); if (!r) return null;
   const c = capsFor(r); if (!c) return null;
-  if(r.kind==='run'){const f=runFrame(r.building,r.piece);return {kind:r.kind,frame:{origin:transformOrigin(plan,r),yaw:Math.atan2(f.along[1],f.along[0])*180/Math.PI,building:r.building.id},...c};}
+  if(r.kind==='run'){const f=r.piece.kind==='island'?islandFrame(r.building,r.piece):runFrame(r.building,r.piece);return {kind:r.kind,frame:{origin:transformOrigin(plan,r),yaw:Math.atan2(f.along[1],f.along[0])*180/Math.PI,building:r.building.id},...c};}
   if(r.kind==='room_fireplace'){const f=roomFireplaceFrame(r.building,r.piece);return {kind:r.kind,frame:{origin:[...f.face,f.floor],yaw:Math.atan2(f.along[1],f.along[0])*180/Math.PI,building:r.building.id},...c};}
   const tilt = !r.fixture && c.rotate.x ? { pitch: r.piece.pitch || 0, roll: r.piece.roll || 0 } : {};
   return { kind: r.kind, frame: { origin: transformOrigin(plan, r), yaw: transformYaw(r), ...tilt, building: r.building?.id ?? null }, ...c };
@@ -170,6 +171,25 @@ export function transformOperation(plan, ref, delta) {
     return operation;
   }
   if(r.kind==='run'){
+    if(r.piece.kind==='island'){
+      const patch={};
+      if(delta.move){
+        if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Move the island on its room floor.');
+        if(delta.move.slice(0,2).some(v=>Math.abs(v)>=1e-8))patch.at=r.piece.at.map((v,i)=>v+delta.move[i]);
+        const holds=room=>room.level===r.level&&!['ghost','proposal'].includes(room.state)&&contains(room.polygon,patch.at);
+        const host=r.building.rooms.find(room=>room.id===r.piece.host.floor);
+        const room=patch.at&&(host&&holds(host)?host:r.building.rooms.find(holds));
+        if(room&&room.id!==r.piece.host.floor)patch.host={floor:room.id};
+      }
+      if(delta.rotate){
+        if(delta.rotate.axis!=='z'||!Number.isFinite(delta.rotate.deg))throw new Error('Turn the island about its vertical axis.');
+        if(wrap(delta.rotate.deg))patch.rotation=wrap((r.piece.rotation||0)+delta.rotate.deg);
+      }
+      if(delta.scale)throw new Error('Change island widths in its card.');
+      if(!Object.keys(patch).length)return null;
+      const reason=runError(r.building,{...r.piece,...patch});if(reason)throw new Error(reason);
+      return {op:'update_run',building:r.building.id,run:r.piece.id,...patch};
+    }
     if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error(`Slide the ${r.piece.kind==='built_in'?'built-in':'kitchen'} along its wall.`);
     const f=runFrame(r.building,r.piece),by=delta.move.reduce((n,v,i)=>n+v*(f.along[i]||0),0);
     if(Math.abs(by)<1e-8)return null;
@@ -318,7 +338,7 @@ export function transformOperation(plan, ref, delta) {
 // old gizmo's centre() returned for the same piece.
 export function transformOrigin(plan, r) {
   if (r.kind === 'bed_plant') return [r.plant.at[0], r.plant.at[1], bedPlantBase(plan, r.bed, r.plant.at)];
-  if(r.kind==='run'){const f=runFrame(r.building,r.piece);return [...f.face.map((v,i)=>v+f.along[i]*(r.piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor];}
+  if(r.kind==='run'){if(r.piece.kind==='island'){const f=islandFrame(r.building,r.piece);return [...f.centre,f.floor];}const f=runFrame(r.building,r.piece);return [...f.face.map((v,i)=>v+f.along[i]*(r.piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor];}
   if(r.kind==='room_fireplace'){const f=roomFireplaceFrame(r.building,r.piece);return [...f.face,f.floor];}
   const p = r.piece;
   if(r.kind==='chimney')return [...p.at,chimneyTop(p,r.building.roof?.sections || [],r.building)];

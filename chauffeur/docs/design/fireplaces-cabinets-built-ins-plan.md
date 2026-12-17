@@ -263,3 +263,88 @@ A built-in is a run with `kind: "built_in"` in `building.runs[]`, parsed by `kit
 ## Task 19: land 4b
 
 Caps entry, version bump, the manager's look check (overview, room focus, close-ups at High and Low), final review, `land --piece "Built-ins"`.
+
+# Plan: piece 5, islands and kitchen details
+
+Design section "Piece 5". It lands in two parts, each usable alone:
+
+- **5a, Islands and peninsulas** (tasks 8, 20, 21, 22): free-standing islands in a room, and a counter extension on legs off a wall run's end. Lands as `--piece "Islands and peninsulas"`.
+- **5b, Kitchen details** (tasks 23, 24, 25, 26): the new element, upper and backsplash types from the design. Lands as `--piece "Kitchen details"`. Detailed before task 23 starts.
+
+Makers: Codex implements from 18 Dec 00:00, Gemini reviews. Until then Gemini implements and Claude reviews. The manager commits.
+
+## Shared record for 5a
+
+**Island.** A run of `kind: "island"` in `building.runs[]`, parsed by `kitchen_runs.js` / `twin_runs.py`, so it shares the card, slots, ops, scene row and geometry module with kitchens.
+
+```
+{id "run:<n>", kind "island", host {floor: <room id>}, at [x, y],
+ rotation 0-360 (0), faces "front"|"both" ("front"),
+ seating {side "back"|"left"|"right"|"none" ("back"), overhang_in 6-24 (12)},
+ ends {left, right: "panel"|"waterfall"|"legs"|"none" ("panel")},
+ elements [...], style {...}, materials {box, doors, counter, hardware, appliance}}
+```
+
+- `at` is the island's plan centre in feet (the counter footprint's centre). `rotation` is degrees, counter-clockwise in plan. At 0 the front faces -y: the elements run left to right along +x as seen by a person standing in front.
+- **Elements** use the kitchen types except the tall ones: `base`, `sink`, `dishwasher`, `range`, `cooktop`, `filler`. `oven_tower`, `pantry` and `fridge` are refused on an island with a message. Uppers are refused (every element's upper is `none`, dropped in the canonical form). `uppers`, `corners`, `fill`, `top` and `host.wall` are refused.
+- **Box:** base depth 24 in from the front. `faces: "both"` adds a second row of `base` doors behind, back to back, one per front column at the same width, 24 in deep (so the box is 48 in). Behind an appliance column the back row is a plain panel.
+- **Counter:** covers the box plus 1.5 in overhang on every side, except the seating side, which overhangs `overhang_in`. Seating on `back` with `faces: "both"` is refused ("Seating on the back needs a one-sided island."). `seating.side: "none"` overhangs 1.5 in all round.
+- **Ends:** `panel` is a full-depth end panel from the floor to the counter underside (doors slot, like the panelled fridge sides). `waterfall` is a counter-thickness slab in the counter slot from the counter down to the floor, covering the counter depth. `legs` is a furniture-style end: the counter overhangs that end by 5 in (3.5 in leg + 1.5 in), and two 3.5 in square legs (box slot) stand just outside the box end, flush with the box front and back, with a 4 in apron under the counter between them; where the seating side is that end, the legs stand at the overhang's outer corners instead. `none` leaves the box end bare.
+- **Fit** (`runFit` on islands, same `{element, kind, overrun_in, message}` shape):
+  - `room`: any part of the counter footprint outside the host room's polygon. Drawn red, as other overruns.
+  - `walkway`: the clear distance from the counter edge to a wall face, a wall run's counter or front, or another island's counter is under 36 in. One issue per side with the shortest gap in the message ("Walkway behind the island is 30 in; 36 in is the usual minimum."). Not drawn red: card only. Sides that touch a wall or a run within 1 in are a peninsula and are skipped.
+  - `overlap`: the counter footprint overlaps another island, a wall run's footprint or a room fireplace body. Drawn red.
+- Islands are not on any wall face: every wall-face consumer (`freeSpans`, `runCorners`, fit of wall runs, `faceWindows`, `wallFaceLine` users, slide handles) skips `kind: "island"`. A wall run's walkway is not checked (only islands report it).
+- **Room edits:** deleting the host room deletes its islands, as wall deletion deletes runs. Moving or reshaping the room leaves the island where it is; fit shows any overrun. `at` must be a finite plan point.
+- `islandFrame(building, run)` / `island_frame(...)`: `{room, level, floor, centre, along, inward, footprint [4 points], box {lo, hi} in island coordinates, counter {lo, hi}}`. Geometry and fit both read it. The floor height comes from the room's level elevation plus its floor offset, as the model floor host does.
+
+**Peninsula (counter extension on a wall run).** A new optional field on kitchen runs only:
+
+```
+extension {end "start"|"end", length_in 12-72 (36)}
+```
+
+The counter continues past that end of the run, along the face line, by `length_in`, over an open underside, with a 4 in apron under it and two 3.5 in legs at its outer corners (box slot). It counts in the run's span for fit (wall end, door, fireplace, run, corner), but not for elements; nothing stands under it. The backsplash stops at the last element. Refused on built-ins and islands.
+
+## Task 8: island and extension record, fit, ops, Argyle (5a)
+
+- `kitchen_runs.js` / `twin_runs.py`: the record above, canonical form, `recordError` refusals, `islandFrame`, island `runFit`, `runError` (no room), `extension` on kitchen runs (`runSpan` and `runFrame` include it; `runFrame` gains `extension {lo_ft, hi_ft}`), and the wall-face consumers skipping islands.
+- Ops: `add_run` with `kind: "island"` takes `host.floor` and `at`; default elements `sink 36, dishwasher 24, base drawers 18`, or `base 36` when the room's short side is under 10 ft. `update_run` and `delete_run` unchanged in shape; `kind` stays fixed. Room deletion removes its islands (server and client). Batch preflight as for runs.
+- Argyle: `add_run` with `kind: "island"`, `room`, `at` (omitted: the room's centre), and the island fields; one prompt line.
+- 4b follow-up: **Fill off** anchors at the obstacle end, not the face start, so a single alcove keeps its gap away from the chimney breast. Contract case for it.
+- Tests first: `test_twin_runs_contract.py` (island canonical form, refusals, every fit kind, the peninsula skip, frame at 0/90/37 degrees, extension span and fit, islands skipped by wall-face consumers, fill-off anchor), `test_twin_runs_ops.py` (add island, rotate, room delete removes it, extension update), `test_house_tool.py`, `test_twin_edit_parity_js.py` (an island case and an extension case in the corpus).
+
+## Task 20: island and extension geometry, bake, cost (5a)
+
+- `kitchen_run_geometry.js` draws islands and extensions in the same per-level slot batches as kitchens; no new slots.
+  - First pin the current wall run output: a fingerprint test over the existing geometry fixtures (positions per slot). Any refactor that lets elements be drawn in an island frame must keep those fingerprints identical.
+  - The island frame is a matrix from `islandFrame` (front-left of the box at the floor, x along, z inward), so the element part builders draw island columns as they draw wall columns.
+  - Back row (`faces: "both"`): base doors facing the back, a plain panel behind appliances. One-sided islands: a finished back panel in the doors slot.
+  - Counter with per-side overhangs and the sink cut-out, ends (`panel`, `waterfall`, `legs` with apron), extension counter, apron and legs.
+  - Overrun red for `room` and `overlap` and for the extension's wall-run fit kinds.
+- Pick kind stays `run`; selection, focus, visibility and lock work for islands.
+- Bake stamp `+islands-1` only when a settled island or extension exists.
+- 4b follow-ups: `runTop` uses the lowest ceiling over the built-in's footprint (eave bevel), and the Low bare fridge gets its door split line.
+- Cost on a demo island (sink, dishwasher, drawers, seating back, waterfall left, legs right) at High and Low: draws, triangles, programs. Target: no new draws when a kitchen already exists, 0 new programs.
+- Tests: `test_twin_run_geometry_js.py` (wall run fingerprints unchanged, island at 0 and 90 degrees, both faces, each end, seating overhang, extension legs and apron, red for room and overlap, Low), `test_twin_gutter_geometry_js.py` (stamp), `test_twin_scene_parity_js.py`.
+
+## Task 21: editor and demo (5a)
+
+- **Island** tool in the More structure menu: click a room floor to add an island centred on the click.
+- Card (`run_shelf.js`): the kitchen element rows (tall types hidden), Faces, Seating side and overhang, Ends left and right, Rotation, the kitchen style and slots, the fit list (walkway lines as warnings, not red). The kitchen card gains **Counter extension** (none, start, end) and its length.
+- Handles: move in plan and rotate (the model gizmo's move and rotate, snapped to 15 degrees, Shift for free). Scene row "Island" under its room. Delete, multi-delete, lock and visibility as kitchens.
+- 4b follow-up: a regression test that a picker dismissal still swallows the closing canvas press.
+- Demo (invented data): an island in the demo kitchen, and an extension on one run; shot `twin-island`.
+- Tests: `test_twin_runs_editor_js.py`, `test_demo_capture.py`, `test_twin_editor_shell_js.py`.
+
+## Task 22: land 5a
+
+Caps entry, version bump (check main's `config.yaml` first), the manager's look check (overview, kitchen focus, island close-up at High and Low), final review, `land --piece "Islands and peninsulas"`.
+
+## Tasks 23 and 26: kitchen details (5b), outline
+
+Task 23 (split into record, geometry and editor jobs when detailed) covers the design's new types: `chimney_hood`, `hutch`, `niche`, `stacked` in kitchens, `rangetop`, pull-forward groups with `fluted` fillers, `farmhouse` sink, `beverage_fridge`, `wine_column`, `appliance_bay`, `floating_shelf`, fridge alcove panels and the `full` backsplash, plus the chimney hood slot and cost. Task 26 lands it. Field names and ranges are set in this plan before task 23 is briefed. (The build page holds at most 20 tasks, so the landed pieces show only their landing tasks.)
+
+# Plan: piece 6, standalone outdoor fireplace (outline)
+
+Task 9 (yard record, ops, Argyle; geometry through `fireplace_body.js` with a closed back, chimney stack and cap at ground height; tool, card and demo), task 29 (land). Detailed before task 9 is briefed.

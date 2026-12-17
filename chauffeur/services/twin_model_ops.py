@@ -935,6 +935,8 @@ def _merge_joint(building, joint, before):
     length = math.dist(line['a'], line['b'])
     for name in ('openings', 'anchors', 'items', 'devices', 'fireplaces', 'runs'):
         for piece in building.get(name, []):
+            if name == 'runs' and piece.get('kind') == 'island':
+                continue
             host = hosts._host(piece, name == 'openings')
             if not isinstance(host, dict):
                 continue
@@ -1013,6 +1015,7 @@ def _delete(building, pid, before):
             removed_walls = {w['id'] for w in exclusive}
             building['runs'] = [r for r in building['runs']
                                 if (not isinstance(r.get('host'), dict) or r['host'].get('wall') not in removed_walls)
+                                and not (isinstance(r.get('host'), dict) and r['host'].get('floor') == room['id'])
                                 and not ((frame:=twin_runs.run_frame(building,r)) and (frame['room'] or {}).get('id')==room['id'])]
         building['walls'] = [w for w in building['walls'] if w not in exclusive]
         building['rooms'].remove(room)
@@ -3681,6 +3684,12 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             _move(building, move, before, wall_ids)
     if not preserves_room_geometry(op):
         notes.extend(twin_model.derive(building, previous=previous if kind in _ROOM_MOVES else None))
+        # Only server-only edits that create or drop room ids rehost (a delete
+        # only when a wall or corner goes, merging rooms); room moves keep the
+        # host (and show red) to match their local previews.
+        if kind in ('add_wall', 'draw_room', 'split_room') or kind == 'delete' and any(
+                piece.get('id') == op.get('id') for piece in (*previous.get('walls', []), *previous.get('joints', []))):
+            hosts.rehost_islands(building, before)
     if kind in twin_porch_posts.FOLLOW_OPS:
         twin_porch_posts.follow_posts(posts_previous, building)
     if kind in (*_ROOM_MOVES, 'delete') or kind == 'split_wall' and 'to' in op:

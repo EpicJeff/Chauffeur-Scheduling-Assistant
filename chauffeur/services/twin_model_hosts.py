@@ -195,6 +195,34 @@ def _at(host, old_line, new_line, width, clearance=MIN_CLEAR):
     return max(lo, min(hi, at))
 
 
+def rehost_islands(building, before):
+    """Keep islands in place when derived rooms change their floor hosts."""
+    from services.twin_wall_face import _inside
+
+    rooms = building.get('rooms', [])
+    for run in building.get('runs', []):
+        if run.get('kind') != 'island' or not _xy(run.get('at')) or len(run['at']) != 2:
+            continue
+        host = run.get('host', {})
+        if not isinstance(host, dict) or not isinstance(host.get('floor'), str):
+            continue
+        current = next((room for room in rooms if room['id'] == host['floor']), None)
+        old = before.get('rooms', {}).get(host['floor'], current)
+        if old is None:
+            continue
+
+        def holds(room):
+            return (room.get('level') == old.get('level')
+                    and room.get('state') not in ('ghost', 'proposal')
+                    and _inside(room.get('polygon', []), run['at']))
+
+        if current is not None and holds(current):
+            continue
+        room = next((room for room in rooms if holds(room)), None)
+        if room is not None:
+            host['floor'] = room['id']
+
+
 def carry_split(building, before):
     """Rehost split-wall pieces at their old centres; return carried host identities."""
     current = snapshot({'joints': building.get('joints', []),
@@ -228,6 +256,8 @@ def carry_split(building, before):
             continue
         for piece in pieces:
             if not isinstance(piece, dict):
+                continue
+            if name == 'runs' and piece.get('kind') == 'island':
                 continue
             host = piece if name == 'openings' else piece.get('host', {})
             if name in ('fireplaces', 'runs') and isinstance(host, dict):

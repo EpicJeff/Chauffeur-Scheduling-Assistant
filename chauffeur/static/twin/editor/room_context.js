@@ -1,4 +1,4 @@
-import { runFrame } from '../kitchen_runs.js';
+import { runFrame, islandFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
 import { findPorchFireplace } from '../porch_fireplaces.js';
 import { findPorchDoor } from '../porch_doors.js';
@@ -17,7 +17,7 @@ export function roomInQuestion(plan, selected = {}, host = null, { host: include
     : selected.kind === 'porch_fireplace' ? findPorchFireplace(building,selected.id ?? selected.pieceId) : selected.kind === 'porch_door' ? findPorchDoor(building,selected.id ?? selected.pieceId) : selected.kind === 'porch_stair' ? findPorchStair(building,selected.id ?? selected.pieceId) : null);
   const roomFireplace=selected.kind==='room_fireplace'&&building?.fireplaces?.find(f=>f.id===(selected.id??selected.pieceId));
   const run=selected.kind==='run'&&building?.runs?.find(r=>r.id===(selected.id??selected.pieceId));
-  const id = (run&&runFrame(building,run)?.room?.id) || (roomFireplace&&roomFireplaceFrame(building,roomFireplace)?.room?.id) || post?.porchId || (['room', 'porch', 'porch_side'].includes(selected.kind) ? selected.id ?? selected.pieceId : null);
+  const id = (run&&(run.kind==='island'?islandFrame(building,run):runFrame(building,run))?.room?.id) || (roomFireplace&&roomFireplaceFrame(building,roomFireplace)?.room?.id) || post?.porchId || (['room', 'porch', 'porch_side'].includes(selected.kind) ? selected.id ?? selected.pieceId : null);
   const rooms = [...(building?.rooms || []), ...allPorches(building || {})];
   for (const candidate of [id, selected.focusKind !== 'level' ? selected.room : null]) {
     const room = rooms.find(r => candidate && r.id === candidate && r.state !== 'ghost');

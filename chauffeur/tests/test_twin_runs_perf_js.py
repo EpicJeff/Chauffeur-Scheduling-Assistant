@@ -26,7 +26,9 @@ for(let i=0;i<10;i++){
   elements:Array.from({length:4},()=>({type:'base',width_in:48}))});
 }
 while(b.walls.length<200){const n=b.walls.length;wall([1000+n*3,40],[1000+n*3,50]);}
-assert.equal(b.walls.length,200);assert.equal(b.runs.length,10);
+b.runs.push({id:'run:10',kind:'island',host:{floor:'room'},at:[10,10],rotation:37,
+ elements:[{type:'sink',width_in:36},{type:'dishwasher',width_in:24},{type:'base',width_in:18,variant:'drawers'}]});
+assert.equal(b.walls.length,200);assert.equal(b.runs.length,11);
 for(const r of b.runs.slice(0,3))assert.equal(wallFaceLine(b,r.host).walls.length,3);
 const finish=new THREE.MeshStandardMaterial();
 const ctx={THREE,boxGeometry:(...d)=>new THREE.BoxGeometry(...d),bakeMatrix:(g,m)=>g.applyMatrix4(m),
@@ -55,7 +57,7 @@ const corners=best(()=>runCorners(b),10);
 const math=best(frameMath,5);
 const drag=best(dragFrame,3);
 assert.ok(meshes>0&&triangles>0,'benchmark must build actual kitchen meshes');
-console.log(`200 walls / 10 runs (3 across splits), High geometry: wallFaceLine ${line.toFixed(3)} ms; runCorners ${corners.toFixed(3)} ms; frame math ${math.toFixed(3)} ms; drag frame (reported) ${drag.toFixed(3)} ms; ${meshes} meshes / ${triangles} triangles`);
+console.log(`200 walls / 10 runs (3 across splits) + 1 island, High geometry: wallFaceLine ${line.toFixed(3)} ms; runCorners ${corners.toFixed(3)} ms; frame math ${math.toFixed(3)} ms; drag frame (reported) ${drag.toFixed(3)} ms; ${meshes} meshes / ${triangles} triangles`);
 assert.ok(line<5,`wallFaceLine best ${line} ms exceeds 5 ms`);
 assert.ok(corners<25,`runCorners best ${corners} ms exceeds 25 ms`);
 assert.ok(math<50,`drag frame math best ${math} ms exceeds 50 ms`);

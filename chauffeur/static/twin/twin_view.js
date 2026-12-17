@@ -2301,8 +2301,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Kitchens share material batches across their level. Replace every run
       // in that batch when an opening changes, including a former/removed run.
       const kitchenLevels=new Set((after.walls||[]).filter(w=>openingWalls.has(w.id)).map(w=>w.level));
-      for(const b of [before,after])for(const r of b.runs||[])
-        if(kitchenLevels.has(b.walls?.find(w=>w.id===r.host?.wall)?.level))regenerated.add(r.id);
+      for(const b of [before,after])for(const r of b.runs||[]){
+        const levelId=b.walls?.find(w=>w.id===r.host?.wall)?.level??b.rooms?.find(rm=>rm.id===r.host?.floor)?.level;
+        if(kitchenLevels.has(levelId))regenerated.add(r.id);
+      }
       if (openingWalls.size || gableSections.size) {
         // Live frames use the plain patch. Ghost batching (including its dashed
         // lines and animation closure) is restored once input stops.

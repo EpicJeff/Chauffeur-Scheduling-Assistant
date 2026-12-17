@@ -303,7 +303,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       } catch { /* Lost hosts are represented by their existing flags. */ }
     }
     if(selected.kind==='run'){
-      const piece=building.runs?.find(r=>r.id===selected.id),f=piece&&runFrame(building,piece);
+      const piece=building.runs?.find(r=>r.id===selected.id),f=piece&&piece.kind!=='island'&&runFrame(building,piece);
       if(f?.room&&!['ghost','proposal'].includes(piece.state))add('run_middle',piece.id,[...f.face.map((v,i)=>v+f.along[i]*(piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor],f.wall.level);
     }
     if(selected.kind==='room_fireplace'){
@@ -465,7 +465,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       return true;
     }
     if(handle.kind==='run_middle'){
-      const piece=building.runs?.find(r=>r.id===handle.id),frame=piece&&runFrame(building,piece);
+      const piece=building.runs?.find(r=>r.id===handle.id),frame=piece&&piece.kind!=='island'&&runFrame(building,piece);
       if(!frame?.room||['ghost','proposal'].includes(piece.state))return false;
       const normal=[0,0,1],start=onPlane(event,building,handle.at,normal);if(!start)return false;
       gesture={handle,source,building,piece,frame,normal,start,event,operation:null};

@@ -13,6 +13,7 @@ const paths = {
   'add-door': 'M5 21V4l10-2v19Zm10-17h4v17M11 12h.01',
   'add-run': 'M3 10h18v11H3ZM3 14h18M9 14v7m6-7v7M5 10V5h5m0 0v3',
   'add-built-in': 'M4 3h16v18H4ZM4 9h16M4 15h16M12 15v6',
+  'add-island': 'M3 7h18v4H3ZM5 11v10m14-10v10M5 17h14M9 11v6m6-6v6',
   'add-fireplace': 'M4 21V8h16v13M2 8h20M7 21v-7a5 5 0 0 1 10 0v7M9 5V2h6v3',
   'add-window': 'M4 4h16v16H4ZM12 4v16M4 12h16',
   'add-stair': 'M3 20h5v-5h5v-5h5V5h3',

@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, runFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, lineSpan, hostSpan, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
+import { kitchenRun, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, lineSpan, hostSpan, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
 import { buildBuiltInParts } from './built_in_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
 
@@ -28,7 +28,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
   let container=null;
   const corners=runCorners(building,{butts:true}),pairs=corners.filter(c=>{
     if(c.butt)return false;
-    const owner=building.runs.find(r=>r.id===c.owner),elements=kitchenRun(owner).elements;
+    const owner=building.runs.find(r=>r.id===c.owner),parsed=kitchenRun(owner),elements=parsed.elements;
+    if(parsed.extension?.end===c.owner_end)return false;
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
   }),buttPairs=corners.filter(c=>c.butt),high=tier==='high',reveal=high?gap:0;
   for(const run of runs){
@@ -39,78 +40,115 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Opening patches replace its ranges and retain its existing pick proxies.
       container.userData.kitchenBatch=true;group.add(container);
     }
-    const p=kitchenRun(run),built=p.kind==='built_in',f=runFrame(building,run),floor=f.floor;
+    const p=kitchenRun(run),island=p.kind==='island',built=p.kind==='built_in';
+    const f=island?islandFrame(building,run):runFrame(building,run),floor=f.floor;
     use({...run,level:level.id},'run',run.id,f.room.id);
     const buckets=new Map(),counts={fronts:0,doors:0,drawers:0,corners:0,counters:0};
     let localTransform=null;
-    const origin=built?f.start_ft:run.at;
-    const builtInfo=built?runTop(building,run):null;
-    const top=built?builtInfo.top_in*I:(p.uppers.bottom_in+p.uppers.height_in)*I,ub=built?0:p.uppers.bottom_in*I;
     const baseTop=(SIZES.counter_top_in-SIZES.counter_thickness_in)*I,ct=SIZES.counter_top_in*I;
     const depth=SIZES.base_depth_in*I,cd=SIZES.counter_depth_in*I,ud=SIZES.upper_depth_in*I;
-    const frame=new THREE.Matrix4().makeBasis(new THREE.Vector3(...[f.along[0],0,-f.along[1]]),
-      new THREE.Vector3(0,1,0),new THREE.Vector3(f.inward[0],0,-f.inward[1]))
-      .setPosition(f.face[0]-origin*f.along[0],floor,-f.face[1]+origin*f.along[1]);
-    const runPairs=pairs.filter(c=>c.owner===run.id||c.other===run.id).map(c=>{
-      const x=origin+dot(c.corner.map((v,j)=>v-f.face[j]),f.along);
-      const end=c.owner===run.id?c.owner_end:c.other_end;
-      const sign=(end==='start'?1:-1)*(run.host.side==='left'?-1:1);
-      return {...c,x,sign,end};
-    });
-    const runButts=buttPairs.filter(c=>c.other===run.id).flatMap(c=>{
-      const owner=building.runs.find(r=>r.id===c.owner),ownerFrame=owner&&runFrame(building,owner);
-      if(!ownerFrame?.room)return [];
-      const x=origin+dot(c.corner.map((v,j)=>v-f.face[j]),f.along);
-      const toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*runDepth(owner)*I;
-      return [{...c,x,toward}];
-    });
+    let origin=0,builtInfo=null,top=0,ub=0,frame=null,runPairs=[],runButts=[],noFillSpan=false,islandRed=false;
     const bad=[];
-    const issues=runFit(building,run,corners);
-    const region=(x0,x1,y0=-Infinity,y1=Infinity)=>{if(x1>x0+EPS&&y1>y0+EPS)bad.push([x0,x1,y0,y1]);};
-    const fillSpan=built&&run.fill?runSpan(building,run):null;
-    const noFillSpan=built&&run.fill&&issues.some(i=>i.kind==='fill'&&i.overrun_in===0);
-    if(built&&run.fill&&fillSpan&&!noFillSpan&&issues.some(i=>i.kind==='fill'&&i.overrun_in>0)){
-      region(f.left_ft,Math.min(f.right_ft,fillSpan.lo_ft));
-      region(Math.max(f.left_ft,fillSpan.hi_ft),f.right_ft);
-    }
-    for(const s of f.elements){
-      const kinds=new Set(issues.filter(i=>i.element===s.index).map(i=>i.kind)),e=p.elements[s.index];
-      if(kinds.has('wall_end')){region(s.lo_ft,Math.min(s.hi_ft,f.line.start));region(Math.max(s.lo_ft,f.line.end),s.hi_ft);}
-      if(kinds.has('fill')&&!noFillSpan&&!('width_in' in run.elements[s.index]))region(s.lo_ft,s.hi_ft);
-      if(kinds.has('ceiling')){
-        const limit=built
-          ?(run.top&&typeof run.top==='object'?runTop(building,{...run,top:'ceiling'}).top_in:builtInfo.top_in)*I
-          :(level.elevation||0)+(f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling)-floor;
-        region(s.lo_ft,s.hi_ft,limit);
+    if(island){
+      const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,cx=(loX+hiX)/2,cz=(loZ+hiZ)/2;
+      const ox=f.centre[0]-cx*f.along[0]-cz*f.inward[0],oy=f.centre[1]-cx*f.along[1]-cz*f.inward[1];
+      frame=new THREE.Matrix4().makeBasis(new THREE.Vector3(f.along[0],0,-f.along[1]),
+        new THREE.Vector3(0,1,0),new THREE.Vector3(f.inward[0],0,-f.inward[1]))
+        .setPosition(ox,floor,-oy);
+      const issues=runFit(building,run);
+      islandRed=issues.some(i=>i.kind==='room'||i.kind==='overlap');
+    }else{
+      origin=f.start_ft;
+      builtInfo=built?runTop(building,run):null;
+      top=built?builtInfo.top_in*I:(p.uppers.bottom_in+p.uppers.height_in)*I;
+      ub=built?0:p.uppers.bottom_in*I;
+      frame=new THREE.Matrix4().makeBasis(new THREE.Vector3(...[f.along[0],0,-f.along[1]]),
+        new THREE.Vector3(0,1,0),new THREE.Vector3(f.inward[0],0,-f.inward[1]))
+        .setPosition(f.face[0]-origin*f.along[0],floor,-f.face[1]+origin*f.along[1]);
+      runPairs=pairs.filter(c=>c.owner===run.id||c.other===run.id).map(c=>{
+        const x=origin+dot(c.corner.map((v,j)=>v-f.face[j]),f.along);
+        const end=c.owner===run.id?c.owner_end:c.other_end;
+        const sign=(end==='start'?1:-1)*(run.host.side==='left'?-1:1);
+        return {...c,x,sign,end};
+      });
+      runButts=buttPairs.filter(c=>c.other===run.id).flatMap(c=>{
+        const owner=building.runs.find(r=>r.id===c.owner),ownerFrame=owner&&runFrame(building,owner);
+        if(!ownerFrame?.room)return [];
+        const x=origin+dot(c.corner.map((v,j)=>v-f.face[j]),f.along);
+        const toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*runDepth(owner)*I;
+        return [{...c,x,toward}];
+      });
+      const issues=runFit(building,run,corners);
+      const region=(x0,x1,y0=-Infinity,y1=Infinity)=>{if(x1>x0+EPS&&y1>y0+EPS)bad.push([x0,x1,y0,y1]);};
+      const fillSpan=built&&run.fill?runSpan(building,run):null;
+      noFillSpan=built&&run.fill&&issues.some(i=>i.kind==='fill'&&i.overrun_in===0);
+      if(built&&run.fill&&fillSpan&&!noFillSpan&&issues.some(i=>i.kind==='fill'&&i.overrun_in>0)){
+        region(f.left_ft,Math.min(f.right_ft,fillSpan.lo_ft));
+        region(Math.max(f.left_ft,fillSpan.hi_ft),f.right_ft);
       }
-      for(const o of building.openings||[]){
-        if(lost(o))continue;
-        const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
-        const a=Math.max(s.lo_ft,span[0]),b=Math.min(s.hi_ft,span[1]);
-        const sillFt=(level.elevation||0)+o.sill-floor;
-        const headFt=Number.isFinite(o.head)?(level.elevation||0)+o.head-floor:Infinity;
-        if(o.kind==='window'&&built&&(kinds.has('sill')||kinds.has('window'))){
-          const lowerTopFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[1]:(elementSpec(p,e).top_in??builtInfo.top_in))*I;
-          const lowerBotFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0)*I;
-          if(sillFt<lowerTopFt-EPS&&headFt>lowerBotFt+EPS)region(a,b,sillFt,headFt);
-        }else if(o.kind==='window'&&kinds.has('sill')&&sillFt<ct+SIZES.counter_thickness_in*I-EPS)region(a,b,sillFt,headFt);
-        else if(o.kind!=='window'&&kinds.has('door'))region(a,b,-Infinity,headFt);
+      for(const s of f.elements){
+        const kinds=new Set(issues.filter(i=>i.element===s.index).map(i=>i.kind)),e=p.elements[s.index];
+        if(kinds.has('wall_end')){region(s.lo_ft,Math.min(s.hi_ft,f.line.start));region(Math.max(s.lo_ft,f.line.end),s.hi_ft);}
+        if(kinds.has('fill')&&!noFillSpan&&!('width_in' in run.elements[s.index]))region(s.lo_ft,s.hi_ft);
+        if(kinds.has('ceiling')){
+          const limit=built
+            ?(run.top&&typeof run.top==='object'?runTop(building,{...run,top:'ceiling'}).top_in:builtInfo.top_in)*I
+            :(level.elevation||0)+(f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling)-floor;
+          region(s.lo_ft,s.hi_ft,limit);
+        }
+        for(const o of building.openings||[]){
+          if(lost(o))continue;
+          const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
+          const a=Math.max(s.lo_ft,span[0]),b=Math.min(s.hi_ft,span[1]);
+          const sillFt=(level.elevation||0)+o.sill-floor;
+          const headFt=Number.isFinite(o.head)?(level.elevation||0)+o.head-floor:Infinity;
+          if(o.kind==='window'&&built&&(kinds.has('sill')||kinds.has('window'))){
+            const lowerTopFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[1]:(elementSpec(p,e).top_in??builtInfo.top_in))*I;
+            const lowerBotFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0)*I;
+            if(sillFt<lowerTopFt-EPS&&headFt>lowerBotFt+EPS)region(a,b,sillFt,headFt);
+          }else if(o.kind==='window'&&kinds.has('sill')&&sillFt<ct+SIZES.counter_thickness_in*I-EPS)region(a,b,sillFt,headFt);
+          else if(o.kind!=='window'&&kinds.has('door'))region(a,b,-Infinity,headFt);
+        }
+        if(kinds.has('fireplace'))for(const o of building.fireplaces||[]){
+          if(lost(o))continue;
+          const half=porchFireplace(o).width_ft/2,span=hostSpan(f.line,o,o.at-half,o.at+half);
+          if(span)region(Math.max(s.lo_ft,span[0]),Math.min(s.hi_ft,span[1]));
+        }
+        if(kinds.has('run'))for(const o of building.runs||[]){
+          if(lost(o)||o.id===run.id)continue;
+          const g=runFrame(building,o),span=g&&hostSpan(f.line,o,g.left_ft,g.right_ft);if(span)region(Math.max(s.lo_ft,span[0]),Math.min(s.hi_ft,span[1]));
+        }
+        if(kinds.has('corner')){
+          for(const c of runPairs.filter(c=>c.other===run.id))region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.sign*depth)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.sign*depth)),0,
+            ['oven_tower','pantry','fridge'].includes(e.type)?Infinity:ct);
+          for(const c of runButts)region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.toward)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.toward)));
+        }
+        if(issues.some(i=>i.element===s.index&&i.kind==='corner'&&i.overrun_in===0))region(s.lo_ft,s.hi_ft);
       }
-      if(kinds.has('fireplace'))for(const o of building.fireplaces||[]){
-        if(lost(o))continue;
-        const half=porchFireplace(o).width_ft/2,span=hostSpan(f.line,o,o.at-half,o.at+half);
-        if(span)region(Math.max(s.lo_ft,span[0]),Math.min(s.hi_ft,span[1]));
+      if(f.extension){
+        const ext=f.extension,kinds=new Set(issues.filter(i=>i.element===null).map(i=>i.kind));
+        if(kinds.has('wall_end')){region(ext.lo_ft,Math.min(ext.hi_ft,f.line.start));region(Math.max(ext.lo_ft,f.line.end),ext.hi_ft);}
+        if(kinds.has('door'))for(const o of building.openings||[]){
+          if(lost(o)||o.kind==='window')continue;
+          const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
+          const headFt=Number.isFinite(o.head)?(level.elevation||0)+o.head-floor:Infinity;
+          region(Math.max(ext.lo_ft,span[0]),Math.min(ext.hi_ft,span[1]),-Infinity,headFt);
+        }
+        if(kinds.has('fireplace'))for(const o of building.fireplaces||[]){
+          if(lost(o))continue;
+          const half=porchFireplace(o).width_ft/2,span=hostSpan(f.line,o,o.at-half,o.at+half);
+          if(span)region(Math.max(ext.lo_ft,span[0]),Math.min(ext.hi_ft,span[1]));
+        }
+        if(kinds.has('run'))for(const o of building.runs||[]){
+          if(lost(o)||o.id===run.id)continue;
+          const g=runFrame(building,o),span=g&&hostSpan(f.line,o,g.left_ft,g.right_ft);if(span)region(Math.max(ext.lo_ft,span[0]),Math.min(ext.hi_ft,span[1]));
+        }
+        if(kinds.has('corner')){
+          for(const c of runPairs.filter(c=>c.other===run.id))region(Math.max(ext.lo_ft,Math.min(c.x,c.x+c.sign*depth)),Math.min(ext.hi_ft,Math.max(c.x,c.x+c.sign*depth)),0,ct);
+          for(const c of runButts)region(Math.max(ext.lo_ft,Math.min(c.x,c.x+c.toward)),Math.min(ext.hi_ft,Math.max(c.x,c.x+c.toward)));
+        }
+        if(issues.some(i=>i.element===null&&i.kind==='corner'&&i.overrun_in===0))region(ext.lo_ft,ext.hi_ft);
       }
-      if(kinds.has('run'))for(const o of building.runs||[]){
-        if(lost(o)||o.id===run.id)continue;
-        const g=runFrame(building,o),span=g&&hostSpan(f.line,o,g.left_ft,g.right_ft);if(span)region(Math.max(s.lo_ft,span[0]),Math.min(s.hi_ft,span[1]));
-      }
-      if(kinds.has('corner')){
-        for(const c of runPairs.filter(c=>c.other===run.id))region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.sign*depth)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.sign*depth)),0,
-          ['oven_tower','pantry','fridge'].includes(e.type)?Infinity:ct);
-        for(const c of runButts)region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.toward)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.toward)));
-      }
-      if(issues.some(i=>i.element===s.index&&i.kind==='corner'&&i.overrun_in===0))region(s.lo_ft,s.hi_ft);
     }
     const cuts=[...new Set(bad.flatMap(r=>r.slice(0,2)).filter(Number.isFinite))].map(v=>[0,v]);
     cuts.push(...[...new Set(bad.flatMap(r=>r.slice(2)).filter(Number.isFinite))].map(v=>[1,v]));
@@ -118,6 +156,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     const route=(g,slot,emit=null)=>{
       if(localTransform)bakeMatrix(g,localTransform);
       const put=(part,key)=>{bakeMatrix(part,frame);if(emit)emit(part,key);else bucket(key).push(part);};
+      if(islandRed){put(g,'red');return;}
       if(!bad.length){put(g,slot);return;}
       if(!g.attributes.normal)g.computeVertexNormals();
       if(!g.attributes.uv)g.setAttribute('uv',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count*2),2));
@@ -214,6 +253,116 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     if(built){
       if(!noFillSpan)buildBuiltInParts({THREE,box,route,front,doors,handle,bakeMatrix,buildApplianceModel},
         {building,run,p,f,top,high,frame,container,seed,bakePrefix});
+    }else if(island){
+      const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,bw=f.box.hi[0],bd=f.box.hi[1];
+      const toe=p.style.toe_kick?SIZES.toe_kick_height_in*I:0;
+      const frontTransform=new THREE.Matrix4().makeTranslation(0,0,depth).multiply(new THREE.Matrix4().makeScale(1,1,-1));
+      const columns=[];
+      let cursor=0;
+      for(let index=0;index<p.elements.length;index++){
+        const e=p.elements[index],a=cursor,b=cursor+e.width_in*I;cursor=b;
+        columns.push({index,e,a,b});
+      }
+      localTransform=frontTransform;
+      for(const {index,e,a,b} of columns){
+        const model=!!e.model&&!!buildApplianceModel;
+        if(!['range','dishwasher'].includes(e.type)){
+          box('box',a,b,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
+          box('box',a,b,toe,e.type==='sink'?ct-8*I:baseTop,0,depth-.75*I);
+          if(e.type==='sink'&&b>a+EPS){
+            const cap=ct-8*I,d=depth-.75*I,gable=Math.min(.75*I,(b-a)/2);
+            box('box',a,a+gable,cap,baseTop,0,d);box('box',b-gable,b,cap,baseTop,0,d);
+            box('box',a+gable,b-gable,cap,baseTop,0,.75*I);
+          }
+          if(e.type==='filler')box('doors',a,b,toe,baseTop,depth-.75*I,depth);
+          else if(e.type==='base'&&e.variant==='drawers'){
+            let y=baseTop;for(const h of [6,10.5,10.5]){front(a,b,y-h*I,y,depth,true);y-=h*I;}
+          }else{front(a,b,baseTop-6*I,baseTop,depth,true);doors(a,b,toe+I,baseTop-6*I,depth);}
+        }
+        if(model){
+          const h=e.type==='range'?ct:baseTop;
+          const outward=new THREE.Vector3(-f.inward[0],0,f.inward[1]),up=new THREE.Vector3(0,1,0);
+          const matrix=new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up,outward),up,outward);
+          const center=new THREE.Vector3((a+b)/2,0,depth).applyMatrix4(frame);matrix.setPosition(center);
+          buildApplianceModel({element:e,index,run,frame:f,width:b-a,height:h,depth,
+            matrix,group:container,seed,bakePrefix,
+            routeGeometry:(g,emit)=>{bakeMatrix(g,frame.clone().invert());const prev=localTransform;localTransform=null;route(g,'appliance',emit);localTransform=prev;}});
+        }else if(e.type==='dishwasher'){
+          box('appliance',a,b,0,baseTop,0,depth);handle(a,b,baseTop-4*I,baseTop-2*I,depth,true,false,1,true);
+        }else if(e.type==='range'){
+          box('appliance',a,b,0,ct-I,0,depth);box('dark',a,b,ct-I,ct,0,depth);
+          applianceFront(a,b,4*I,baseTop-3*I,depth+.25*I);box('appliance',a,b,ct,ct+4*I,0,2*I);
+        }
+        if(e.type==='cooktop')box('dark',a+2*I,b-2*I,ct,ct+.25*I,2*I,depth-2*I);
+        if(e.type==='sink'){
+          const l=a+3*I,r=b-3*I,back=3*I,fnt=depth-3*I,bot=ct-8*I;
+          box('appliance',l,r,bot,bot+.25*I,back,fnt);
+          box('appliance',l,l+.25*I,bot,ct,back,fnt);box('appliance',r-.25*I,r,bot,ct,back,fnt);
+          box('appliance',l,r,bot,ct,back,back+.25*I);box('appliance',l,r,bot,ct,fnt-.25*I,fnt);
+          if(high){const x=(a+b)/2;box('hardware',x-.4*I,x+.4*I,ct,ct+8*I,I,2*I);box('hardware',x-.4*I,x+.4*I,ct+7*I,ct+8*I,I,6*I);}
+        }
+      }
+      if(p.faces==='both'){
+        localTransform=new THREE.Matrix4().makeTranslation(0,0,depth);
+        for(const {e,a,b} of columns){
+          box('box',a,b,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
+          box('box',a,b,toe,baseTop,0,depth-.75*I);
+          if(['dishwasher','range','filler'].includes(e.type))box('doors',a,b,toe,baseTop,depth-.75*I,depth);
+          else doors(a,b,toe,baseTop,depth);
+        }
+        localTransform=null;
+      }else{
+        localTransform=null;
+        box('doors',0,bw,0,baseTop,depth,depth+.75*I);
+      }
+      // Counter slab with per-side overhangs, minus sink basin and range cut-outs.
+      const subRect=(list,l,r,zb,zt)=>list.flatMap(([x0,x1,z0,z1])=>
+        r<=x0+EPS||l>=x1-EPS||zt<=z0+EPS||zb>=z1-EPS?[[x0,x1,z0,z1]]:
+        [[x0,Math.max(x0,l),z0,z1],[Math.min(x1,r),x1,z0,z1],
+         [Math.max(x0,l),Math.min(x1,r),z0,Math.max(z0,zb)],
+         [Math.max(x0,l),Math.min(x1,r),Math.min(z1,zt),z1]]
+          .filter(([a0,b0,c0,d0])=>b0-a0>EPS&&d0-c0>EPS));
+      let rects=[[loX,hiX,loZ,hiZ]];
+      for(const {e,a,b} of columns){
+        if(e.type==='sink')rects=subRect(rects,a+3*I,b-3*I,3*I,depth-3*I);
+        else if(e.type==='range')rects=subRect(rects,a,b,loZ,depth);
+      }
+      counts.counters=rects.length?1:0;
+      for(const [l,r,z0,z1] of rects)prism('counter',[[l,z0],[r,z0],[r,z1],[l,z1]],baseTop,ct);
+      // Ends: panel, waterfall, legs (+ 4 in apron), or none.
+      const backPanelZ=p.faces==='front'?.75*I:0,leg=3.5*I,apronH=4*I,apronT=1.5*I,thk=SIZES.counter_thickness_in*I;
+      for(const side of ['left','right']){
+        const kind=p.ends[side];
+        if(kind==='panel'){
+          if(side==='left')box('doors',-.75*I,0,0,baseTop,0,bd+backPanelZ);
+          else box('doors',bw,bw+.75*I,0,baseTop,0,bd+backPanelZ);
+        }else if(kind==='waterfall'){
+          if(side==='left')box('counter',loX,loX+thk,0,baseTop,loZ,hiZ);
+          else box('counter',hiX-thk,hiX,0,baseTop,loZ,hiZ);
+        }else if(kind==='legs'){
+          if(p.seating.side!==side){
+            // Furniture end: legs stand outside the box, with 1.5 in of counter beyond them.
+            const [lx0,lx1]=side==='left'?[-leg,0]:[bw,bw+leg];
+            box('box',lx0,lx1,0,baseTop,0,leg);
+            box('box',lx0,lx1,0,baseTop,bd+backPanelZ-leg,bd+backPanelZ);
+            const [ax0,ax1]=side==='left'?[-leg,-leg+apronT]:[bw+leg-apronT,bw+leg];
+            box('box',ax0,ax1,baseTop-apronH,baseTop,leg,bd+backPanelZ-leg);
+            continue;
+          }
+          const [lx0,lx1]=side==='left'?[loX,loX+leg]:[hiX-leg,hiX];
+          box('box',lx0,lx1,0,baseTop,loZ,loZ+leg);
+          box('box',lx0,lx1,0,baseTop,hiZ-leg,hiZ);
+          const [ax0,ax1]=side==='left'?[loX,loX+apronT]:[hiX-apronT,hiX];
+          box('box',ax0,ax1,baseTop-apronH,baseTop,loZ+leg,hiZ-leg);
+          if(side==='left'&&lx1<-EPS){
+            box('box',lx1,0,baseTop-apronH,baseTop,loZ,loZ+apronT);
+            box('box',lx1,0,baseTop-apronH,baseTop,hiZ-apronT,hiZ);
+          }else if(side==='right'&&lx0>bw+EPS){
+            box('box',bw,lx0,baseTop-apronH,baseTop,loZ,loZ+apronT);
+            box('box',bw,lx0,baseTop-apronH,baseTop,hiZ-apronT,hiZ);
+          }
+        }
+      }
     }else{
     const counterSpans=[];
     const cornerElement=new Map();
@@ -295,7 +444,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }else if(e.type==='fridge'&&e.variant==='bare'){
         const d=SIZES.fridge_depth_in*I,h=SIZES.fridge_height_in*I;
         box('appliance',a,b,0,h,0,d-I);box('appliance',a,b,0,22*I,d-I,d);
-        const mid=(a+b)/2;box('appliance',a,mid-reveal/2,22*I,h,d-I,d);box('appliance',mid+reveal/2,b,22*I,h,d-I,d);
+        const mid=(a+b)/2;box('appliance',a,mid-gap/2,22*I,h,d-I,d);box('appliance',mid+gap/2,b,22*I,h,d-I,d);
         handle(a,b,12*I,14*I,d,true,false,1,true);handle(a,mid,22*I,h,d,false,false,1,true);handle(mid,b,22*I,h,d,false,false,-1,true);
       }
       if(e.type==='pantry'||e.type==='fridge'&&e.variant==='panel'&&!model){doors(a,b,toe,top/2,depth);doors(a,b,top/2,top,depth,true);}
@@ -349,8 +498,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     counterSpans.sort((a,b)=>a[0]-b[0]);const continuous=[];
     for(const s of counterSpans){const last=continuous.at(-1);if(last&&s[0]<=last[1]+EPS)last[1]=Math.max(last[1],s[1]);else continuous.push([...s]);}
     counts.counters=continuous.length;
+    const elemEnd=run.host.side==='left'?f.elements.at(-1).lo_ft:f.elements.at(-1).hi_ft;
     for(let [a,b] of continuous){
-      const cs=runPairs.filter(c=>c.end==='start'?Math.abs((run.host.side==='left'?b:a)-run.at)<EPS:Math.abs((run.host.side==='left'?a:b)-(run.at+(run.host.side==='left'?-1:1)*f.width_ft))<EPS);
+      const cs=runPairs.filter(c=>c.end==='start'?Math.abs((run.host.side==='left'?b:a)-run.at)<EPS:Math.abs((run.host.side==='left'?a:b)-elemEnd)<EPS);
       for(const c of cs){a=Math.min(a,c.x);b=Math.max(b,c.x);}
       let rects=[[a,b,0,cd]];
       for(const s of f.elements.filter(s=>p.elements[s.index].type==='sink')){
@@ -369,6 +519,39 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           }poly=out;
         }
         prism('counter',poly,baseTop,ct);
+      }
+    }
+    if(f.extension){
+      const {lo_ft:ea,hi_ft:eb}=f.extension,leg=3.5*I,apronH=4*I,apronT=1.5*I;
+      const farIsLo=(p.extension.end==='end')===(run.host.side==='left');
+      prism('counter',[[ea,0],[eb,0],[eb,cd],[ea,cd]],baseTop,ct);
+      const [lx0,lx1]=farIsLo?[ea,ea+leg]:[eb-leg,eb];
+      box('box',lx0,lx1,0,baseTop,0,leg);
+      box('box',lx0,lx1,0,baseTop,depth-leg,depth);
+      const [ax0,ax1]=farIsLo?[ea,ea+apronT]:[eb-apronT,eb];
+      box('box',ax0,ax1,baseTop-apronH,baseTop,leg,depth-leg);
+      const [fx0,fx1]=farIsLo?[lx1,eb]:[ea,lx0],attachX=farIsLo?eb:ea;
+      if(fx1-fx0>EPS){
+        const raw=boxGeometry(fx1-fx0,apronH,apronT).translate((fx0+fx1)/2,baseTop-apronH/2,depth-apronT/2);
+        const pos=raw.attributes.position,n=raw.attributes.normal,uv=raw.attributes.uv;
+        for(let i=0;i<pos.count;i++)uv.setXY(i,Math.abs(n.getX(i))>.5?pos.getZ(i):pos.getX(i),Math.abs(n.getY(i))>.5?pos.getZ(i):pos.getY(i));
+        // Omit the hidden end cap mating against the end cabinet face.
+        const ni=raw.index?raw.toNonIndexed():raw,pA=ni.attributes.position,nA=ni.attributes.normal,uA=ni.attributes.uv;
+        const pOut=[],nOut=[],uOut=[];
+        for(let i=0;i<pA.count;i+=3){
+          if([0,1,2].every(j=>Math.abs(pA.getX(i+j)-attachX)<EPS))continue;
+          for(let j=0;j<3;j++){
+            pOut.push(pA.getX(i+j),pA.getY(i+j),pA.getZ(i+j));
+            nOut.push(nA.getX(i+j),nA.getY(i+j),nA.getZ(i+j));
+            uOut.push(uA.getX(i+j),uA.getY(i+j));
+          }
+        }
+        if(ni!==raw)ni.dispose();raw.dispose();
+        const g=new THREE.BufferGeometry();
+        g.setAttribute('position',new THREE.Float32BufferAttribute(pOut,3));
+        g.setAttribute('normal',new THREE.Float32BufferAttribute(nOut,3));
+        g.setAttribute('uv',new THREE.Float32BufferAttribute(uOut,2));
+        route(g,'box');
       }
     }
     }

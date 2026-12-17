@@ -21,7 +21,7 @@ const BUILT_IN_PRESET_LABELS = {
   bookcase_wall: 'Bookcase wall', fireplace_alcoves: 'Fireplace alcoves', mudroom_bench: 'Mudroom bench',
   laundry_wall: 'Laundry wall', nook_bench: 'Nook bench', window_seat: 'Window seat', desk: 'Desk', hook_rail: 'Hook rail',
 };
-const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
+const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-island', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
 
 export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, visibility, cancelOtherDrawing }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
@@ -226,6 +226,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       'split-room': 'Click two walls of this room to draw the split.',
       'add-run':'Click a wall inside a room where the kitchen goes.',
       'add-built-in':'Click a wall inside a room where the built-in goes.',
+      'add-island':'Click a room floor where the island goes.',
       'add-fireplace':'Click a wall inside a room where the fireplace goes.',
       'add-anchor': 'Click a wall or a room surface. Lights and fans go on its ceiling.' })[name]
       || `Click a wall where the ${name === 'add-door' ? 'door' : 'window'} goes. It starts 3 feet wide.`);
@@ -542,6 +543,17 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         }
       } else if (['draw-room', 'add-porch', 'draw-wall'].includes(tool)) click(p);
       else {
+        if(tool==='add-island'){
+          const surface=surfaceAt?.(event),b=surface?.building,room=surface?.piece;
+          if(surface?.kind!=='room'||surface.surface&&surface.surface!=='floor'||!b||!room||['ghost','proposal'].includes(room.state)||!contains(room.polygon,surface.point)){
+            note('Click a room floor where the island goes.');return true;
+          }
+          const at=surface.point.slice(0,2),before=new Set((b.runs||[]).map(r=>r.id)),finish=done();
+          enqueue(()=>save({op:'add_run',building:b.id,kind:'island',host:{floor:room.id},at,rotation:0}).then(()=>{
+            const added=getPlan().buildings.find(x=>x.id===b.id)?.runs?.find(r=>!before.has(r.id));
+            finish();if(added){visibility?.show?.(added.id);visibility?.unlock?.(added.id);tools.select({pieceId:added.id,buildingId:b.id});}
+          }).catch(error=>{note(error.message);report(error);}));return true;
+        }
         if(['add-chimney','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock','add-robot-vacuum','add-robot-mop','add-cleaner-dock'].includes(tool)){
           if(robotTool()){
             const surface=surfaceAt?.(event);
