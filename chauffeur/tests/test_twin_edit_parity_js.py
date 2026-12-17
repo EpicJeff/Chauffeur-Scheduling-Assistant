@@ -936,7 +936,9 @@ if __name__ == '__main__':
     for r in rows:
         refresh = '-' if r['refresh_ms'] is None else f"{r['refresh_ms']:.1f}"
         print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {r['preview_ms']:.1f} | {r['release_ms']:.1f} | {refresh} | {r['largest_step_ms']:.1f} |")
-    proven = sorted(key for key in {r['key'] for r in rows} if key != 'set' and all(r['ok'] for r in rows if r['key'] == key))
+    # Run cases prove one preset, not every run variant: runs keep the safety refresh.
+    run_cases = ('add_built_in_preset', 'add_island', 'add_kitchen_extension')
+    proven = sorted(key for key in {r['key'] for r in rows if not r['case'].startswith(run_cases)} if key != 'set' and all(r['ok'] for r in rows if r['key'] == key))
     # Exact membership is derived across every variant, never a single happy path.
     source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')
     declared = json.loads(re.search(r'PARITY_PROVEN = new Set\((\[.*?\])\)', source).group(1))
