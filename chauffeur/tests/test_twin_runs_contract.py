@@ -110,7 +110,8 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         for upper in ['stacked','chimney_hood','hutch','niche','floating_shelf']:
             b=building();r=dict(record(at=8),elements=[dict(type='range' if upper=='chimney_hood' else 'base',width_in=36,upper=dict(type=upper))])
             b['openings']=[dict(id='win',wall='south',kind='window',at=6.5,width=1,sill=3.5,head=4.4 if upper=='hutch' else 7)]
-            self.assertEqual(len(runs.run_upper_cuts(b,r)),2,upper)
+            self.assertEqual(len(runs.run_upper_cuts(b,r)),1 if upper=='chimney_hood' else 2,upper)
+            if upper=='chimney_hood': self.assertTrue(any(i['kind']=='window' for i in runs.run_fit(b,r)))
             cases.append(shared_case(b,r))
         b=building();r=dict(record(at=8),elements=[dict(type='base',width_in=36,upper=dict(type='stacked'))])
         for ceiling,issue in [(9,False),(6.5,False),(6,True)]:
@@ -122,6 +123,36 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         b['roof']=dict(sections=[dict(id='roof',kind='shed',rect=[0,0,18,12],plate=5.5,pitch=0,low_side='y1',overhang=0)])
         self.assertTrue(any(i['kind']=='ceiling' for i in runs.run_fit(b,r)))
         cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
+    def test_kitchen_detail_fridges_and_hood_clearance_mirrors(self):
+        cases=[]
+        for variant in ['bare','panel']:
+            for upper in ['stacked','niche','floating_shelf']:
+                b=building();r=dict(record(at=8),elements=[dict(type='fridge',variant=variant,width_in=36,upper=dict(type=upper))])
+                self.assertIsNone(runs.record_error(copy.deepcopy(r)))
+                parsed=runs.kitchen_run(r)
+                self.assertEqual(runs.upper_bottom(parsed,parsed['elements'][0]),70 if variant=='bare' else 54)
+                if upper=='floating_shelf' and variant=='bare':
+                    b['rooms'][0]['ceiling']=7.5  # 84 in above the raised room floor
+                    self.assertTrue(any(i['kind']=='ceiling' and i['overrun_in']==4 for i in runs.run_fit(b,r)))
+                cases.append(shared_case(b,r))
+        for neighbour in [None,'base','sink','pantry','oven_tower','fridge']:
+            for reverse in [False,True]:
+                elements=[dict(type='range',upper=dict(type='chimney_hood'))]
+                if neighbour: elements.append(dict(type=neighbour,upper=dict(type='none')))
+                if reverse: elements.reverse()
+                b=building();r=dict(record(at=9),elements=elements)
+                issues=[i for i in runs.run_fit(b,r) if i['message']=='The hood canopy needs 3 in beside it.']
+                self.assertTrue(any(i['kind']=='run' for i in issues))
+                self.assertEqual(any(i['kind']=='corner' for i in issues),neighbour in ['pantry','oven_tower','fridge'])
+                self.assertEqual(len(issues),2 if neighbour is None or neighbour in ['pantry','oven_tower','fridge'] else 1)
+                cases.append(shared_case(b,r))
+        for inches in [65,66,82,83]:
+            b=building();b['rooms'][0]['ceiling']=inches/12+.5
+            r=dict(record(at=8),elements=[dict(type='range',upper=dict(type='chimney_hood'))])
+            self.assertEqual(any(i['kind']=='ceiling' for i in runs.run_fit(b,r)),inches<83)
+            cases.append(shared_case(b,r))
         self.assertEqual(compare_node(cases),0)
 
     def test_built_in_record_types_and_refusals(self):

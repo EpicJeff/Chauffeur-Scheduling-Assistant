@@ -40,6 +40,21 @@ await test('kitchen details options, backsplash and hood material edit through t
   assert.equal([...host.querySelector('[aria-label="Element 1 upper"]').children].find(o=>o.value==='chimney_hood')?.textContent,'Chimney hood');
  }finally{host.remove();}
 });
+await test('niche width reason and width or type edits remove an undersized niche',async()=>{
+ const h=await mountRealEditor(withRun([{type:'base',width_in:18}]));try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  let upper=card().querySelector('[aria-label="Element 1 upper"]');
+  assert.equal([...upper.children].find(o=>o.value==='niche').disabled,true);
+  assert.ok(card().textContent.includes('A niche needs an upper at least 24 in wide.'));
+  await change('Element 1 width (in)',30);
+  upper=card().querySelector('[aria-label="Element 1 upper"]');
+  assert.ok(![...upper.children].find(o=>o.value==='niche').disabled);
+  await change('Element 1 upper','niche');assert.equal(h.ops.at(-1).elements[0].upper.type,'niche');
+  await change('Element 1 width (in)',23);assert.equal(h.ops.at(-1).elements[0].upper.type,'none');
+  await change('Element 1 width (in)',30);await change('Element 1 upper','niche');
+  await change('Element 1 type','sink');await change('Element 1 type','base');assert.equal(h.ops.at(-1).elements[0].upper.type,'none');
+ }finally{h.dispose();}
+});
 await test('slide handle and gizmo cross both joints and clamp at true ends',async()=>{
  const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
  const p=structuredClone(input.joinedPlan),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'south',side:'left'},at:5,elements:[{type:'base',width_in:36}]}];

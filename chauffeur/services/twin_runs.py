@@ -407,9 +407,15 @@ def _line_ends(building,frame):
 def upper_bottom(parsed,e):
     if parsed.get('kind')=='built_in':
         return (element_spec(parsed,e)['top_in'] or 0)+(18 if e['upper']['type'] in ('cabinet','glass','stacked') else 0)
-    if e['upper']['type']=='hutch': return 37.5
-    return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' and e['upper']['type'] not in ('stacked','chimney_hood','hutch','niche','floating_shelf') else parsed['uppers']['bottom_in']
+    if e['upper']['type']=='hutch': return SIZES['counter_top_in']
+    return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' else parsed['uppers']['bottom_in']
 _upper_bottom = upper_bottom
+
+def hood_canopy_sides(parsed,frame,span):
+    neighbours=[next((n for n in frame['elements'] if abs(n['hi_ft']-span['lo_ft'])<EPS),None),
+                next((n for n in frame['elements'] if abs(n['lo_ft']-span['hi_ft'])<EPS),None)]
+    return [dict(element=n['index'] if n is not None else None,
+                 clear=n is not None and parsed['elements'][n['index']]['type'] not in ('oven_tower','pantry','fridge')) for n in neighbours]
 
 
 def run_upper_cuts(building, run):
@@ -419,6 +425,8 @@ def run_upper_cuts(building, run):
     for e,span in zip(parsed['elements'],f['elements']):
         if e['upper']['type']=='none': continue
         intervals=[(span['lo_ft'],span['hi_ft'])]
+        if parsed['kind']=='kitchen' and e['upper']['type']=='chimney_hood':
+            out.append(dict(element=span['index'],lo_ft=span['lo_ft'],hi_ft=span['hi_ft'])); continue
         for o in building.get('openings',[]):
             if _lost(o) or o.get('kind')!='window' or not all(porch._number(o.get(k)) for k in ('at','width','head')) or o['head']*12<=(f['floor']-(f['level'] or {}).get('elevation',0))*12+_upper_bottom(parsed,e): continue
             opening_span=_line_span(f['line'],o.get('wall'),o['at']-o['width']/2,o['at']+o['width']/2)
@@ -789,7 +797,11 @@ def run_fit(building,run,corners=None):
             neighbours=parsed['elements'][max(0,i-1):i]+parsed['elements'][i+1:i+2]
             if e['upper']['type']=='chimney_hood' or e['upper']['type']=='hutch' and any(n['upper']['type']=='stacked' for n in neighbours):
                 top=kitchen_ceiling
-            if e['upper']['type']=='floating_shelf': top=max(SIZES['fridge_height_in'] if e['type']=='fridge' else 0,parsed['uppers']['bottom_in']+18)
+            if e['upper']['type']=='floating_shelf': top=upper_bottom(parsed,e)+18
+            if e['upper']['type']=='chimney_hood':
+                for side in hood_canopy_sides(parsed,f,s):
+                    if not side['clear']:
+                        issues.append(dict(element=i,kind='run' if side['element'] is None else 'corner',overrun_in=3,message='The hood canopy needs 3 in beside it.'))
         lower_top=None
         if built:
             lower_top=_spec(parsed,e)['top_in']
@@ -807,8 +819,13 @@ def run_fit(building,run,corners=None):
                 if lower_top>sill+EPS and head>lower_bottom+EPS:
                     if e['type'] in ('tall','bookcase','filler') or e['type']=='laundry' and e['variant']=='stacked': add(i,'window',overlap*12,'crosses a window by {inches} in.')
                     else: add(i,'sill',lower_top-sill,'needs a window sill {inches} in higher.')
-            elif base: add(i,'sill',SIZES['counter_top_in']+SIZES['counter_thickness_in']+(f['floor']-(f['level'] or {}).get('elevation',0))*12-o['sill']*12,'needs a window sill {inches} in higher.')
+            else:
+                if base: add(i,'sill',SIZES['counter_top_in']+SIZES['counter_thickness_in']+(f['floor']-(f['level'] or {}).get('elevation',0))*12-o['sill']*12,'needs a window sill {inches} in higher.')
+                offset=(f['floor']-(f['level'] or {}).get('elevation',0))*12
+                if e['upper']['type']=='chimney_hood' and o.get('head',math.inf)*12>offset+66 and o['sill']*12<offset+kitchen_ceiling:
+                    add(i,'window',overlap*12,'crosses a window by {inches} in.')
         if not built and e['upper']['type']=='stacked': add(i,'ceiling',parsed['uppers']['bottom_in']+24-kitchen_ceiling,'needs a ceiling {inches} in higher.')
+        elif not built and e['upper']['type']=='chimney_hood': add(i,'ceiling',83-kitchen_ceiling,'needs a ceiling {inches} in higher.')
         elif ceiling_limit is not None: add(i,'ceiling',max(top,built_top if built and isinstance(run.get('top'),dict) else top)-ceiling_limit,'passes the ceiling by {inches} in.')
         for span in fireplace_spans:
             add(i,'fireplace',_overlap(lo,hi,*span)*12,'overlaps a fireplace by {inches} in.')

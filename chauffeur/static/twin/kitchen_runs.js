@@ -290,7 +290,13 @@ function lineEnds(building,f){
   return [f.line.a_point,f.line.b_point];
 }
 const overlap=(a,b,c,d)=>Math.max(0,Math.min(b,d)-Math.max(a,c));
-export const upperBottom=(p,e)=>p.kind==='built_in'?(spec(p,e).top_in||0)+(['cabinet','glass','stacked'].includes(e.upper.type)?18:0):e.upper.type==='hutch'?37.5:e.type==='fridge'&&e.variant==='bare'&&!KITCHEN_DETAIL_UPPERS.includes(e.upper.type)?SIZES.fridge_height_in:p.uppers.bottom_in;
+export const upperBottom=(p,e)=>p.kind==='built_in'?(spec(p,e).top_in||0)+(['cabinet','glass','stacked'].includes(e.upper.type)?18:0):e.upper.type==='hutch'?SIZES.counter_top_in:e.type==='fridge'&&e.variant==='bare'?SIZES.fridge_height_in:p.uppers.bottom_in;
+
+// Physical wall sides, independent of the run's element ordering.
+export function hoodCanopySides(p,f,s){
+  return [f.elements.find(n=>Math.abs(n.hi_ft-s.lo_ft)<EPS),f.elements.find(n=>Math.abs(n.lo_ft-s.hi_ft)<EPS)]
+    .map(n=>({element:n?.index??null,clear:!!n&&!TALL_KITCHEN_TYPES.includes(p.elements[n.index].type)}));
+}
 
 export function runUpperCuts(building,run){
   const f=runFrame(building,run);if(!f)return [];
@@ -298,6 +304,7 @@ export function runUpperCuts(building,run){
   for(const s of f.elements){
     const e=p.elements[s.index];if(e.upper.type==='none')continue;
     let intervals=[[s.lo_ft,s.hi_ft]];
+    if(p.kind==='kitchen'&&e.upper.type==='chimney_hood'){out.push({element:s.index,lo_ft:s.lo_ft,hi_ft:s.hi_ft});continue;}
     for(const o of building.openings||[]){
       if(lost(o)||o.kind!=='window'||!['at','width','head'].every(k=>Number.isFinite(o[k]))||o.head*12<=(f.floor-(f.level?.elevation||0))*12+upperBottom(p,e))continue;
       const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
@@ -523,7 +530,9 @@ export function runFit(building,run,corners=null){
     if(e.type==='fridge'&&e.variant==='bare')top=Math.max(top,SIZES.fridge_height_in);
     if(!built){
       if(e.upper.type==='chimney_hood'||e.upper.type==='hutch'&&[p.elements[i-1],p.elements[i+1]].some(e=>e?.upper.type==='stacked'))top=kitchenCeiling;
-      if(e.upper.type==='floating_shelf')top=Math.max(e.type==='fridge'?SIZES.fridge_height_in:0,p.uppers.bottom_in+18);
+      if(e.upper.type==='floating_shelf')top=upperBottom(p,e)+18;
+      if(e.upper.type==='chimney_hood')for(const side of hoodCanopySides(p,f,s))if(!side.clear)
+        issues.push({element:i,kind:side.element===null?'run':'corner',overrun_in:3,message:'The hood canopy needs 3 in beside it.'});
     }
     let lowerTop=null;
     if(built){lowerTop=spec(p,e).top_in??builtTop;if(e.type==='hook_rail')lowerTop=HOOK_RAIL_BAND_IN[1];top=e.upper.type!=='none'?builtTop:lowerTop;}
@@ -537,9 +546,14 @@ export function runFit(building,run,corners=null){
           if(['tall','bookcase','filler'].includes(e.type)||e.type==='laundry'&&e.variant==='stacked')add(i,'window',hit*12,'crosses a window by {inches} in.');
           else add(i,'sill',lowerTop-sill,'needs a window sill {inches} in higher.');
         }
-      }else if(base)add(i,'sill',SIZES.counter_top_in+SIZES.counter_thickness_in+(f.floor-(f.level?.elevation||0))*12-o.sill*12,'needs a window sill {inches} in higher.');
+      }else{
+        if(base)add(i,'sill',SIZES.counter_top_in+SIZES.counter_thickness_in+(f.floor-(f.level?.elevation||0))*12-o.sill*12,'needs a window sill {inches} in higher.');
+        const offset=(f.floor-(f.level?.elevation||0))*12;
+        if(e.upper.type==='chimney_hood'&&(o.head??Infinity)*12>offset+66&&o.sill*12<offset+kitchenCeiling)add(i,'window',hit*12,'crosses a window by {inches} in.');
+      }
     }
     if(!built&&e.upper.type==='stacked')add(i,'ceiling',p.uppers.bottom_in+24-kitchenCeiling,'needs a ceiling {inches} in higher.');
+    else if(!built&&e.upper.type==='chimney_hood')add(i,'ceiling',83-kitchenCeiling,'needs a ceiling {inches} in higher.');
     else if(ceilingLimit!==null)add(i,'ceiling',Math.max(top,built&&object(run.top)?builtTop:top)-ceilingLimit,'passes the ceiling by {inches} in.');
     for(const span of fireplaceSpans)add(i,'fireplace',overlap(lo,hi,...span)*12,'overlaps a fireplace by {inches} in.');
     for(const span of runSpans)add(i,'run',overlap(lo,hi,...span)*12,'overlaps another run by {inches} in.');

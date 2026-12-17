@@ -59,7 +59,12 @@ await regression('kitchen details upper parts at High and Low and conditional ho
    const fronts=localTriangles(o,p,'doors');
    assert.ok(fronts.some(t=>t.c[1]>7.5),'top tier');assert.ok(fronts.some(t=>t.c[1]>4.5&&t.c[1]<7.5),'lower tier');
   }
-  if(type==='hutch')assert.ok(localTriangles(o,p,'doors').some(t=>t.c[1]>37.5/12&&Math.abs(t.c[2]-15/12)<.08));
+  if(type==='hutch'){
+   assert.ok(localTriangles(o,p,'doors').some(t=>t.c[1]>36/12&&Math.abs(t.c[2]-15/12)<.08));
+   const panels=localTriangles(o,p,'box').filter(t=>t.v.every(v=>v[1]>=36/12-1e-4)&&t.v.some(v=>v[2]>.5));
+   near(Math.min(...panels.flatMap(t=>t.v.map(v=>v[1]))),36/12);
+   assert.ok(panels.some(t=>Math.abs(t.n[0])>.99&&t.v.some(v=>Math.abs(v[1]-36/12)<1e-4)),'hutch side touches counter');
+  }
   if(type==='niche')assert.ok(!localTriangles(o,p,'doors').some(t=>t.c[1]>4.5&&t.c[1]<6&&t.c[2]<1.1));
   if(type==='floating_shelf'){assert.equal(tris(slot(o,'hood')),24);near(volumeBounds(slot(o,'hood'))[2][1]-.25,10/12);}
  }
@@ -88,26 +93,95 @@ await regression('chimney dimensions, one liner quad and hood material fallback'
   const hood=localTriangles(o,p,'hood'),v=hood.flatMap(t=>t.v),ys=v.map(p=>p[1]);
   near(Math.min(...ys),66/12);near(Math.max(...ys),9);
   const bottom=v.filter(p=>Math.abs(p[1]-66/12)<1e-4);
-  near(Math.max(...bottom.map(p=>p[0]))-Math.min(...bottom.map(p=>p[0])),42/12);
+  near(Math.max(...bottom.map(p=>p[0]))-Math.min(...bottom.map(p=>p[0])),36/12);
   near(Math.max(...bottom.map(p=>p[2])),21/12);
   for(const y of [78/12,80/12,9-3/12])assert.ok(v.some(p=>Math.abs(p[1]-y)<1e-4),'band at '+y);
-  const liner=localTriangles(o,p,'appliance').filter(t=>t.v.every(p=>Math.abs(p[1]-(66-.01)/12)<1e-4));
+  const liner=localTriangles(o,p,'appliance').filter(t=>t.v.every(p=>Math.abs(p[1]-(66-.05)/12)<1e-4));
   assert.equal(liner.length,2,'one steel quad');assert.ok(liner.every(t=>t.n[1]<-.99));
   assert.equal(slot(o,'hood')[0].material.color.getHexString(),'112233');
+  const f=runFrame(p.buildings[0],p.buildings[0].runs[0]);
+  for(const row of slot(o,'hood')){
+   const {position:pos,normal:n,uv}=row.geometry.attributes;
+   for(let i=0;i<pos.count;i++){
+    const dx=pos.getX(i)-f.face[0],dz=-pos.getZ(i)-f.face[1];
+    const x=p.buildings[0].runs[0].at+dx*f.along[0]+dz*f.along[1],z=dx*f.inward[0]+dz*f.inward[1];
+    const nx=n.getX(i)*f.along[0]-n.getZ(i)*f.along[1];
+    near(uv.getX(i),Math.abs(nx)>.5?z:x);near(uv.getY(i),Math.abs(n.getY(i))>.5?z:pos.getY(i)-f.floor);
+   }
+  }
   p.buildings[0].runs[0].materials.hood={id:'cabinet',color:'#223344'};
   assert.equal(slot(await build(p,tier),'hood')[0].material.color.getHexString(),'223344');
   p.buildings[0].runs[0].elements[0].upper={type:'hood'};
   assert.equal(slot(await build(p,tier),'hood').length,0,'unused slot adds nothing');
  }
 });
-await regression('every kitchen detail upper respects window cuts at both tiers',async()=>{
- for(const tier of ['high','low'])for(const type of ['stacked','chimney_hood','hutch','niche','floating_shelf']){
+await regression('cuttable kitchen detail uppers respect window cuts at both tiers',async()=>{
+ for(const tier of ['high','low'])for(const type of ['stacked','hutch','niche','floating_shelf']){
   const p=plan([{type:type==='chimney_hood'?'range':'base',width_in:36,upper:{type}}],{backsplash:'full'});
   p.buildings[0].openings=[{id:'w',kind:'window',wall:'south',at:18.5,width:1,sill:4,head:7}];
   const o=await build(p,tier);
   for(const s of ['box','doors','hood','backsplash'])for(const t of localTriangles(o,p,s)){
    assert.ok(!(t.c[0]>18+1e-4&&t.c[0]<19-1e-4&&t.c[1]>4+1e-4&&t.c[1]<7-1e-4),type+' '+s+' window clear');
   }
+ }
+});
+await regression('detail uppers clear bare and panel fridge boxes and shelf heights stay separate',async()=>{
+ for(const tier of ['high','low'])for(const variant of ['bare','panel'])for(const type of ['stacked','niche','floating_shelf']){
+  const p=plan([{type:'fridge',width_in:36,variant,upper:{type}}]),o=await build(p,tier);
+  const baseline=await build(plan([{type:'fridge',width_in:36,variant,upper:{type:'none'}}]),tier);
+  const key=t=>JSON.stringify(t.v.map(v=>v.map(n=>Math.round(n*1e4))));
+  for(const s of ['box','doors','hardware','hood']){
+   const prior=new Set(localTriangles(baseline,p,s).map(key)),parts=localTriangles(o,p,s).filter(t=>!prior.has(key(t)));
+   if(variant==='panel')assert.equal(parts.length,0,type+' panel fridge has no added upper');
+   else for(const t of parts){
+    assert.ok(t.v.every(v=>v[1]>=72/12-1e-4),type+' upper starts above fridge');
+    if(s==='box')assert.ok(t.v.every(v=>v[2]<=24/12+1e-4),'fridge-depth upper');
+    const bounds=[0,1,2].map(i=>[Math.min(...t.v.map(v=>v[i])),Math.max(...t.v.map(v=>v[i]))]);
+    const fridge=[[17,20],[0,70/12],[0,30/12]];
+    assert.ok(bounds.some(([lo,hi],i)=>hi<=fridge[i][0]+1e-4||lo>=fridge[i][1]-1e-4),type+' no added part bounds intersect fridge');
+   }
+  }
+ }
+ for(const tier of ['high','low']){
+  const p=plan([{type:'base',width_in:36,upper:{type:'floating_shelf'}},{type:'fridge',width_in:36,upper:{type:'floating_shelf'}},
+   {type:'base',width_in:36,upper:{type:'floating_shelf'}}]),o=await build(p,tier);
+  assert.equal(tris(slot(o,'hood')),72,'three separate pairs of boards at different bottoms');
+  const boards=localTriangles(o,p,'hood');
+  assert.ok(boards.some(t=>Math.abs(t.c[1]-54/12)<1e-4));assert.ok(boards.some(t=>Math.abs(t.c[1]-72/12)<1e-4));
+ }
+});
+await regression('hood neighbour clearance, proud mantel, backsplash strips and low ceilings',async()=>{
+ for(const tier of ['high','low']){
+  for(const neighbour of ['base','sink','pantry','oven_tower','fridge'])for(const side of ['left','right']){
+   const hood={type:'range',width_in:36,upper:{type:'chimney_hood'}},n={type:neighbour,width_in:neighbour==='oven_tower'?30:36,upper:{type:'none'}};
+   const p=plan(side==='left'?[hood,n]:[n,hood]),o=await build(p,tier),r=p.buildings[0].runs[0],s=runFrame(p.buildings[0],r).elements.find(s=>s.type==='range');
+   const v=localTriangles(o,p,'hood').flatMap(t=>t.v).filter(v=>Math.abs(v[1]-66/12)<1e-4);
+   const clear=['base','sink'].includes(neighbour),extra=clear?3/12:0;
+   near(Math.min(...v.map(v=>v[0])),s.lo_ft-(side==='left'?extra:0));near(Math.max(...v.map(v=>v[0])),s.hi_ft+(side==='right'?extra:0));
+  }
+  const p=plan([{type:'base',width_in:36,upper:{type:'stacked'}},{type:'range',width_in:36,upper:{type:'chimney_hood'}},
+   {type:'base',width_in:36,upper:{type:'stacked'}}],{backsplash:'full'}),o=await build(p,tier);
+  const hood=localTriangles(o,p,'hood'),band=hood.flatMap(t=>t.v).filter(v=>v[1]>=78/12-1e-4&&v[1]<=80/12+1e-4);
+  near(Math.max(...band.map(v=>v[2])),12.5/12);
+  const at78=band.filter(v=>Math.abs(v[1]-78/12)<1e-4);
+  near(Math.max(...at78.map(v=>v[0]))-Math.min(...at78.map(v=>v[0])),(42*.6+1)/12);
+  const splash=localTriangles(o,p,'backsplash');
+  for(const [lo,hi] of [[17,17.25],[13.75,14]])assert.ok(splash.some(t=>t.c[0]>lo&&t.c[0]<hi&&t.c[1]>7),'full tile in neighbour strip');
+  p.buildings[0].openings=[{id:'w',kind:'window',wall:'south',at:17,width:1,sill:5,head:8}];
+  const windowed=await build(p,tier);
+  for(const t of localTriangles(windowed,p,'backsplash'))assert.ok(!(t.c[0]>16.5&&t.c[0]<17.5&&t.c[1]>5&&t.c[1]<8),'window cuts added strips');
+  assert.equal(tris(slot(windowed,'hood')),tris(slot(o,'hood')),'window leaves one whole hood');
+  delete p.buildings[0].runs[0].backsplash;p.buildings[0].openings=[];
+  const normal=await build(p,tier),s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[1];
+  near(Math.max(...localTriangles(normal,p,'backsplash').filter(t=>t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft).flatMap(t=>t.v.map(v=>v[1]))),66/12);
+  for(const inches of [65,66,82]){
+   const low=plan([{type:'range',width_in:36,upper:{type:'chimney_hood'}}]);low.buildings[0].levels[0].ceiling=inches/12;
+   const drawn=await build(low,tier);
+   assert.ok(!localTriangles(drawn,low,'appliance').some(t=>t.v.every(v=>Math.abs(v[1]-(66-.05)/12)<1e-4))||inches>66,'no liner at or below canopy');
+   if(slot(drawn,'hood').length)assert.ok(volumeBounds(slot(drawn,'hood'))[1][1]<=inches/12+1e-4,'hood clamped to ceiling');
+  }
+  const low=plan([{type:'base',width_in:36,upper:{type:'stacked'}}]);low.buildings[0].levels[0].ceiling=6;
+  assert.ok(tris(slot(await build(low,tier),'red'))>0,'short stack ceiling draws red');
  }
 });
 await regression('existing single-wall geometry retains pre-change triangle and bound pins',async()=>{
@@ -188,7 +262,7 @@ await regression('kitchen details demo-style cost and materials at High and Low'
   const p=demo(),o=await build(p,tier),rows=meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
   const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
   const stats=kitchenStats(o.root,{tier});
-  assert.deepEqual(stats,{triangles:tier==='high'?3266:1382,draws:6,tier},'kitchen details cost pin');
+  assert.deepEqual(stats,{triangles:tier==='high'?3290:1406,draws:6,tier},'kitchen details cost pin');
   const old=structuredClone(p);for(const r of old.buildings[0].runs){delete r.backsplash;for(const e of r.elements)delete e.upper;}
   const base=await build(old,tier),baseRows=meshes(base).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
   assert.equal(stats.draws,baseRows.length+1,'hood slot adds exactly one level draw');
