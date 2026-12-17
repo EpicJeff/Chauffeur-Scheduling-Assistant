@@ -108,6 +108,12 @@ def test_lit():
 
 
 def test_record_error():
+    for band, style in [(0, 'shelf'), (4, 'full'), (-1, 'full'), (20, 'full')]:
+        record = dict(at=[0, 0], band_in=band, mantel={'style': style})
+        assert fires.record_error(record) is None, record
+        assert record.get('band_in', 0) == max(0, min(12, band))
+        assert record['mantel'] == ({} if style == 'shelf' else {'style': 'full'})
+    assert fires.record_error(dict(at=[0, 0], mantel={'style': 'columns'})) == 'Choose shelf or full for the mantel style.'
     ok = {'at': (8, -6), 'placement': 'inset', 'width_ft': 6, 'depth_ft': 2, 'surround_ft': 4.5,
           'firebox': {'width_in': 36, 'height_in': 30}, 'mantel': None, 'model': None,
           'fire': {'switch': None, 'on': False}, 'materials': {'surround': None}}
@@ -197,7 +203,11 @@ assert.ok(m.PORCH_FIREPLACE.slots.includes('outside'));
 assert.equal(d.materials.outside, null);
 assert.deepEqual(m.porchFireplace({at:[0,0],materials:{outside:{id:'siding',color:'#aabbcc'}}}).materials.outside,{id:'siding',color:'#aabbcc'});
 assert.deepEqual([d.placement, d.mantel, d.hearth, d.model, d.fire], ['inset', null, null, null, { switch: null, on: false }]);
-assert.deepEqual(m.porchFireplace({ at: [0, 0], mantel: {} }).mantel, { height_in: 54, depth_in: 8, thick_in: 8 });
+assert.deepEqual(m.porchFireplace({ at: [0, 0], mantel: {} }).mantel, { height_in: 54, depth_in: 8, thick_in: 8, style:'shelf' });
+for(const [band,expected] of [[-2,0],[4,4],[20,12]]) {
+ const d=m.porchFireplace({band_in:band,mantel:{style:'full'}});
+ assert.equal(d.band_in,expected);assert.deepEqual(d.mantel,{height_in:54,depth_in:8,thick_in:8,style:'full'});
+}
 const linked = { at: [0, 0], fire: { switch: 'switch.porch_fire', on: true } };
 assert.equal(m.fireplaceLit({ at: [0, 0] }), false);
 assert.equal(m.fireplaceLit({ at: [0, 0], fire: { on: true } }), true);

@@ -728,6 +728,18 @@ await test('test_mantel_ends_porch_only_room_fallback', async () => {
   }
 });
 
+
+await test('fireplace_full_stamp_only_for_settled_options',async()=>{
+ const stamp=b=>keyInputs({plan:{buildings:[b]}}).generator.includes('+fireplace-full-1');
+ for(const collection of ['room','porches','porches_detail'])for(const options of [{band_in:4},{mantel:{style:'full'}}]){
+  const make=fp=>collection==='room'?{fireplaces:[fp]}:{[collection]:[{fireplaces:[fp]}]};
+  assert.ok(stamp(make(options)));
+  for(const state of ['ghost','proposal'])assert.ok(!stamp(make({...options,state})));
+  for(const defaults of [{},{band_in:0},{mantel:{style:'shelf'}}])assert.ok(!stamp(make(defaults)));
+  if(collection!=='room')for(const state of ['ghost','proposal'])assert.ok(!stamp({[collection]:[{state,fireplaces:[options]}]}));
+ }
+});
+
 await test('room_fireplace_bake_stamp_is_conditional', async () => {
   const stamp=b=>keyInputs({plan:{buildings:[b]}}).generator;
   assert.equal(stamp({}),BAKE_GENERATOR_VERSION);
