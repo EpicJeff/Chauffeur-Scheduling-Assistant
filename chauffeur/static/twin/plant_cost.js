@@ -18,6 +18,18 @@ export function createPlantCosts(root, plan, records, tier) {
   const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4(), relative = new THREE.Matrix4();
   const inverse = new THREE.Matrix4(), box = new THREE.Box3(), point = new THREE.Vector3();
   const drawnMeshes = new Set(), drawnPlants = new Set();
+  const updatedLods = new Set(), instanceVisibility = new WeakMap();
+  function activeInstances(mesh) {
+    const attr=mesh.instanceMatrix;
+    let cached=instanceVisibility.get(mesh);
+    if(cached?.version===attr.version&&cached.count===mesh.count)return cached.active;
+    const active=new Set(),array=attr.array;
+    for(let i=0;i<mesh.count;i++) {
+      const a=i*16;
+      if(array[a]||array[a+1]||array[a+2]||array[a+4]||array[a+5]||array[a+6]||array[a+8]||array[a+9]||array[a+10])active.add(i);
+    }
+    instanceVisibility.set(mesh,{version:attr.version,count:mesh.count,active});return active;
+  }
   let revision = 0, cachedRevision = -1, cachedFrame;
   const cachedCamera = new THREE.Matrix4(), cachedProjection = new THREE.Matrix4(), cachedRoot = new THREE.Matrix4();
   function refresh() {
@@ -28,6 +40,31 @@ export function createPlantCosts(root, plan, records, tier) {
     const planting = new Map((plan.site?.planting || []).map(p => [p.id,p]));
     const bedRecords = new Map(records.map(r => [r.bed.id,r]));
     for (const object of root.children) {
+      if (object.userData.handPlantCell) {
+        const owned = new Map(object.userData.handPlantEntries.map(p => [p.index,
+          {object, bedId:null, piece:p.p, record:null, meshes:[], spheres:[], lods:object.isLOD ? [object] : []}]));
+        object.traverse(mesh => {
+          if (!mesh.isInstancedMesh || !mesh.userData.plantInstances) return;
+          if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+          if (!mesh.boundingSphere) mesh.computeBoundingSphere();
+          const frame=relative.multiplyMatrices(inverse,mesh.matrixWorld).clone();
+          const sphere=mesh.boundingSphere.clone().applyMatrix4(frame);
+          const transform=new THREE.Matrix4();
+          mesh.userData.plantInstances.forEach((owner,i) => {
+            const entry=owned.get(owner.yardPlantIndex);if(!entry)return;
+            mesh.getMatrixAt(i,transform);
+            const bounds=mesh.geometry.boundingSphere.clone().applyMatrix4(transform.premultiply(frame));
+            entry.spheres.push(bounds);
+            entry.meshes.push({object:mesh,sphere,triangles:(mesh.geometry.index?.count ?? mesh.geometry.attributes.position.count)/3,
+              draws:1,instanceIndex:i});
+          });
+        });
+        for (const entry of owned.values()) {
+          const bounds=new THREE.Sphere().makeEmpty();entry.spheres.forEach(s=>bounds.union(s));entry.spheres=[bounds];
+          if(entry.meshes.length)entries.push(entry);
+        }
+        continue;
+      }
       // Imported hand plants can share a furniture material batch. Ownership
       // ranges preserve their cost without splitting that existing draw call.
       const ranges = object.userData.snapRanges?.filter(r => r.kind === 'planting') || [];
@@ -93,16 +130,19 @@ export function createPlantCosts(root, plan, records, tier) {
         && cachedProjection.equals(camera.projectionMatrix) && cachedRoot.equals(root.matrixWorld)) return;
     cachedFrame = frame;cachedRevision = revision;cachedCamera.copy(camera.matrixWorld);cachedProjection.copy(camera.projectionMatrix);cachedRoot.copy(root.matrixWorld);
     current = {...empty(), hand, bed, placed:hand+bed};
-    drawnMeshes.clear();drawnPlants.clear();
+    drawnMeshes.clear();drawnPlants.clear();updatedLods.clear();
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(root.matrixWorld));
     for (const entry of entries) {
       const {object, bedId} = entry;
       entry.cost.triangles = entry.cost.draws = entry.cost.reducibleTriangles = 0;
       if (!shown(object)) continue;
-      for (const lod of entry.lods) if (lod.autoUpdate) { lod.updateWorldMatrix(true, false); lod.update(camera); }
-      let triangles = 0, draws = 0;
+      for (const lod of entry.lods) if (lod.autoUpdate && !updatedLods.has(lod)) { lod.updateWorldMatrix(true, false); lod.update(camera);updatedLods.add(lod); }
+      let triangles = 0, draws = 0, costDraws = 0;
       for (const mesh of entry.meshes) if (shown(mesh.object) && frustum.intersectsSphere(mesh.sphere)) {
+        const active=mesh.instanceIndex===undefined?null:activeInstances(mesh.object);
+        if(active&&!active.has(mesh.instanceIndex))continue;
         triangles += mesh.triangles; draws += mesh.draws;
+        costDraws += active ? mesh.draws/active.size : mesh.draws;
         if (!drawnMeshes.has(mesh.object)) { current.draws += mesh.draws; drawnMeshes.add(mesh.object); }
       }
       if (!draws) continue;
@@ -112,10 +152,10 @@ export function createPlantCosts(root, plan, records, tier) {
         if (drawnPlants.has(entry.piece.id)) visible = 0;
         else if (visible) drawnPlants.add(entry.piece.id);
       }
-      const far = !!bedId && object.isLOD ? object.levels.at(-1).object.visible : object.userData.yardPart === 'plants' && (tier === 'low' || !!bedId && tier === 'medium');
+      const far = (bedId || object.userData.handPlantCell) && object.isLOD ? object.levels.at(-1).object.visible : object.userData.yardPart === 'plants' && (tier === 'low' || !!bedId && tier === 'medium');
       current[far ? 'far' : 'near'] += visible;
       current.triangles += triangles;
-      entry.cost.triangles = triangles; entry.cost.draws = draws;
+      entry.cost.triangles = triangles; entry.cost.draws = costDraws;
       entry.cost.reducibleTriangles = triangles * entry.reducibleFraction;
     }
     current.drawnNow = current.near + current.far;

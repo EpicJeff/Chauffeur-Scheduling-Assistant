@@ -62,16 +62,23 @@ const planted=()=>({buildings:[],materials:{},site:{
   {id:'b',preset:'pine',at:[2,2],height:9,seed:2,scale:1.2,scale_axes:[.8,1.3,1.1],pitch:4,rotation:25,roll:3,tint:'#789abc'},
   {id:'c',preset:'birch',at:[4,4],height:7,seed:3,casts_shadow:false}
  ]}});
-const plantObjects=g=>g.children.filter(o=>o.userData.yardPart==='plants');
-const plantSnapshot=g=>plantObjects(g).map(plant=>{
+const plantObjects=g=>g.children.filter(o=>o.userData.yardPart==='plants'&&o.userData.kind==='planting');
+const plantSnapshot=g=>{g.updateMatrixWorld(true);return plantObjects(g).map(plant=>{
  const meshes=[];plant.traverse(o=>{if(o.isMesh)meshes.push({
   position:o.position.toArray(),rotation:o.rotation.toArray(),scale:o.scale.toArray(),
   vertices:Array.from(o.geometry.attributes.position.array),castShadow:o.castShadow,receiveShadow:o.receiveShadow,
   materials:[].concat(o.material).map(m=>({name:m.name,color:m.color?.getHex(),roughness:m.roughness,
    side:m.side,alphaTest:m.alphaTest,opacity:m.opacity,emissive:m.emissive?.getHex(),userData:m.userData}))
  });});
+ g.traverse(o=>{
+  const index=o.userData.plantInstances?.findIndex(p=>p.pieceId===plant.userData.pieceId);
+  if(!(index>=0))return;for(let p=o;p;p=p.parent)if(!p.visible)return;
+  const matrix=new THREE.Matrix4();o.getMatrixAt(index,matrix);matrix.premultiply(o.matrixWorld);
+  meshes.push({matrix:matrix.toArray(),vertices:Array.from(o.geometry.attributes.position.array),castShadow:o.castShadow,receiveShadow:o.receiveShadow,
+   materials:[].concat(o.material).map(m=>({name:m.name,color:m.color?.getHex(),roughness:m.roughness,side:m.side,alphaTest:m.alphaTest,opacity:m.opacity,emissive:m.emissive?.getHex(),userData:m.userData}))});
+ });
  return {name:plant.name,position:plant.position.toArray(),rotation:plant.rotation.toArray(),scale:plant.scale.toArray(),meshes};
-});
+});};
 const buildPlants=(p,previous=null,tier='high',viewing=false)=>buildYard(p,{materials:{}},tier,
  {previous,viewing,materials:previous?new Map(previous.userData.materials):null});
 await test('moving_one_plant_generates_no_trees',async()=>{
@@ -127,18 +134,18 @@ await test('plant_appearance_changes_regenerate_only_the_changed_plant',async()=
  const edits=[p=>p.seed++,p=>p.height++,p=>p.scale=.7,p=>p.scale_axes=[.5,2,1],p=>p.rotation=70,
   p=>p.pitch=10,p=>p.roll=15,p=>p.tint='#123456',p=>p.casts_shadow=false,p=>p.kind='shrub',
   p=>p.id='renamed',p=>p.object_kind='lamp',p=>p.visible_in=['editor'],p=>p.custom={future:'field'}];
- for(const edit of edits){
+ for(const [editIndex,edit] of edits.entries()){
   const plan=planted(),first=(await buildPlants(plan)).group,before=plantObjects(first);
   edit(plan.site.planting[0]);plan.site.planting[0].at=[2,3];globalThis.__plantGenerations=0;
   const next=(await buildPlants(plan,first)).group;next.userData.adoptParts();
-  assert.equal(globalThis.__plantGenerations,1,String(edit));
+  assert.equal(globalThis.__plantGenerations,editIndex===0?1:0,'only the seed edit changes a generation: '+String(edit));
   const after=plantObjects(next);assert.notEqual(after[0],before[0]);assert.equal(after[1],before[1]);assert.equal(after[2],before[2]);
   assert.deepEqual(plantSnapshot(next),plantSnapshot((await buildPlants(plan)).group));
  }
  for(const [tier,viewing] of [['medium',false],['high',true]]){
   const plan=planted(),first=(await buildPlants(plan)).group;globalThis.__plantGenerations=0;
   const next=(await buildPlants(plan,first,tier,viewing)).group;next.userData.adoptParts();
-  assert.equal(globalThis.__plantGenerations,3,'tier/viewing form part of the appearance');
+  assert.equal(globalThis.__plantGenerations,0,'tier/viewing rebuild presentation while sharing generation sources');
  }
 });
 await test('low_cards_follow_the_first_seed_for_a_shared_preset',async()=>{
@@ -182,12 +189,12 @@ await test('plant_order_removal_visibility_and_cancellation_preserve_ownership',
  assert.equal(globalThis.__plantGenerations,0,'id-based plants survive reorder');
  assert.deepEqual(plantObjects(next),[...before].reverse());
  assert.deepEqual(plantSnapshot(next),plantSnapshot((await buildPlants(plan,null,'high',true)).group));
- let removed=0;before[1].traverse(o=>o.geometry?.addEventListener('dispose',()=>removed++));
+ let removed=0;next.traverse(o=>{if(o.userData.plantInstances?.some(p=>p.pieceId===before[1].userData.pieceId))o.geometry.addEventListener('retire',()=>removed++);});
  plan.site.planting.splice(1,1);plan.site.planting[0].visible_in=['editor'];
  const last=(await buildPlants(plan,next,'high',true)).group;last.userData.adoptParts();
  assert.deepEqual(plantObjects(last),[before[0]],'removed and hidden plants stay in the previous yard');
  const retained=new Set(last.userData.materials.values());next.userData.releasePlants(retained);disposeObject(next,{keepMaterials:retained});
- assert.ok(removed>0,'removed geometry is released');assert.equal(before[0].userData.disposed,undefined);
+ assert.ok(removed>0,'removed instance shells retire while shared source buffers retain their owners');assert.equal(before[0].userData.disposed,undefined);
 });
 await test('stair_edit_keeps_neighbour_and_only_changed_footprints_invalidate_grass',async()=>{
  const plan={buildings:[],materials:{},site:{terraces:[0,20].map((x,i)=>({id:'pad'+i,polygon:square(x,0,10),height:3,blend:0,
@@ -575,6 +582,101 @@ await test('built-in mower models render, pick and bound in yard and building',a
  } finally {view.dispose();}
  // Preview disposal and building batching cannot retire the permanent source.
  assert.ok(builtInModel('mower').children[0].geometry.attributes.position.count>0);
+});
+await test('room_focus_pick_skips_instanced_hand_plants',async()=>{
+ const p=fixture(),b=p.buildings[0];
+ p.site={planting:[{id:'yard-tree',preset:'oak',at:[80,80],height:10,seed:1}]};
+ const v=await mount(p,false,'high');
+ try{
+  const instanced=[];yard(v).traverse(o=>{if(o.isInstancedMesh&&o.userData.plantInstances)instanced.push(o);});
+  assert.ok(instanced.length>0,'viewer builds instanced hand plants');
+  v.scene.updateMatrixWorld(true);
+  const target=new THREE.Box3().setFromObject(instanced[0]).getCenter(new THREE.Vector3());
+  v.setCameraState({position:[target.x,target.y,target.z+5],target:target.toArray()});
+  assert.equal(v.pick(720,450)?.pieceId,'yard-tree','instanced hand plant picks normally without room focus');
+  assert.ok(v.pickAll(720,450).some(h=>h.kind==='planting'&&h.pieceId==='yard-tree'));
+  v.setSelection({room:{building:b.id,level:b.levels[0].id,allowed:[b.rooms[0].id]}});
+  assert.equal(v.pick(720,450),null,'room-focused pick ignores instanced hand plant');
+  assert.ok(v.pickAll(720,450).every(h=>h.kind!=='planting'),'room-focused pickAll returns no plant');
+  v.setSelection({});
+  assert.equal(v.pick(720,450)?.pieceId,'yard-tree','clearing room focus restores instanced hand plant pick');
+ }finally{v.dispose();}
+});
+await test('viewer_navigation_tap_passes_through_instanced_hand_tree',async()=>{
+ const p=fixture(),b0=p.buildings[0];
+ b0.levels=b0.levels.slice(0,1);
+ b0.walls=b0.walls.filter(w=>w.level===b0.levels[0].id);
+ b0.rooms=[{...b0.rooms[0],id:'sitting'}];
+ b0.openings=[];b0.stairs=[];b0.items=[];b0.fixtures=[];
+ const b1=structuredClone(b0);b1.id='annex';b1.name='Annex';b1.position=[50,0];
+ p.buildings.push(b1);
+ p.site={planting:[
+  {id:'yard-tree',preset:'oak',at:[6,-6],height:10,seed:1},
+  {id:'floor-tree',preset:'oak',at:[6,6],height:14,seed:2},
+ ]};
+ const v=await mount(p,false,'high');
+ try{
+  assert.equal(v.levels.snapshot().level,'house');
+  const instanced=[];yard(v).traverse(o=>{if(o.isInstancedMesh&&o.userData.plantInstances)instanced.push(o);});
+  assert.ok(instanced.length>0,'viewer builds instanced hand plants');
+  v.scene.updateMatrixWorld(true);
+  const instanceCenter=pieceId=>{
+   for(const mesh of instanced){
+    const idx=mesh.userData.plantInstances.findIndex(entry=>entry.pieceId===pieceId);
+    if(idx<0)continue;
+    const m=new THREE.Matrix4();mesh.getMatrixAt(idx,m);m.premultiply(mesh.matrixWorld);
+    mesh.geometry.computeBoundingBox();
+    return mesh.geometry.boundingBox.clone().applyMatrix4(m).getCenter(new THREE.Vector3());
+   }
+   return null;
+  };
+  const treeCenter=instanceCenter('yard-tree');assert.ok(treeCenter,'located yard-tree world centre');
+  v.setCameraState({position:[treeCenter.x,treeCenter.y,treeCenter.z+4],target:treeCenter.toArray()});
+  v.levels.draw();
+  const plain=v.pick(720,450);
+  assert.equal(plain?.kind,'planting','plain pick returns the instanced hand plant');
+  assert.equal(plain?.pieceId,'yard-tree');
+  const all=v.pickAll(720,450);
+  assert.equal(all[0]?.pieceId,'yard-tree','pickAll keeps the plant first');
+  assert.ok(all.some(h=>h.building===b0.id),'building sits behind the tree on the same ray');
+  // Multiple hits on the same (object, instanceId) collapse to the nearest before handPlantHit.
+  const hitMesh=instanced.find(m=>m.userData.plantInstances.some(e=>e.pieceId==='yard-tree'));
+  const origRaycast=hitMesh.raycast,origInstances=hitMesh.userData.plantInstances;
+  let handHitCalls=0,pushedHits=0;
+  hitMesh.userData.plantInstances=new Proxy(origInstances,{get(t,k,r){if(/^\d+$/.test(String(k)))handHitCalls++;return Reflect.get(t,k,r);}});
+  hitMesh.raycast=function(raycaster,hits){
+   const before=hits.length;origRaycast.call(this,raycaster,hits);
+   const first=hits[before];assert.ok(first,'ray hits yard-tree instance');
+   hits.splice(before,0,{...first,distance:first.distance+2,point:first.point.clone().add(new THREE.Vector3(0,0,-2))});
+   hits.push({...first,distance:first.distance+4,point:first.point.clone().add(new THREE.Vector3(0,0,-4))});
+   pushedHits=hits.length-before;
+  };
+  try{
+   const deduped=v.pick(720,450);
+   assert.ok(pushedHits>=3,'raycast returned multiple hits on the same instance');
+   assert.equal(handHitCalls,1,'only the nearest hit per (object, instanceId) reaches handPlantHit');
+   assert.ok(Math.abs(deduped.point[2]-plain.point[2])<1e-6,'nearest hit per (object, instanceId) wins');
+  }finally{hitMesh.raycast=origRaycast;hitMesh.userData.plantInstances=origInstances;}
+  // Viewer House tap passes through the tree to enter the building behind it.
+  assert.equal(v.levels.tap({clientX:720,clientY:450}),true,'viewer tap through tree enters building');
+  assert.equal(v.levels.snapshot().building,b0.id);
+  // Floor tap and centre drill-down also pass through a tree over a room.
+  v.levels.go({building:b0.id,floor:b0.levels[0].id},{immediate:true});
+  v.scene.updateMatrixWorld(true);v.camera.updateMatrixWorld(true);
+  const floorTree=instanceCenter('floor-tree');assert.ok(floorTree,'located floor-tree world centre');
+  const proj=floorTree.clone().project(v.camera),rect=v.renderer3.domElement.getBoundingClientRect();
+  const fx=rect.left+(proj.x+1)*rect.width/2,fy=rect.top+(1-proj.y)*rect.height/2;
+  assert.equal(v.pick(fx,fy)?.pieceId,'floor-tree','plain floor pick still returns the tree');
+  const through=v.pick(fx,fy,{skip:['planting']});
+  assert.equal(through?.kind,'room','floor pick skipping planting hits room: '+JSON.stringify({through,all:v.pickAll(fx,fy)}));
+  assert.equal(v.levels.tap({clientX:fx,clientY:fy}),true,'floor tap passes through tree to enter room');
+  assert.equal(v.levels.snapshot().level,'room');
+  assert.equal(v.levels.snapshot().room,'sitting');
+  v.levels.go({building:b0.id,floor:b0.levels[0].id},{immediate:true});
+  assert.equal(v.levels.down([fx,fy]),true,'floor drill-down passes through tree to enter room');
+  assert.equal(v.levels.snapshot().level,'room');
+  assert.equal(v.levels.snapshot().room,'sitting');
+ }finally{v.dispose();}
 });
 finish();
 """

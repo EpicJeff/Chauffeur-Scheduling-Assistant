@@ -767,7 +767,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       else tapRoom(hit.userData.room.building, hit.userData.room.room);
     } else {
       closeFan();
-      const room = view.pick(event.clientX, event.clientY);
+      const room = view.pick(event.clientX, event.clientY, {skip: ['planting']});
       if (room?.kind === 'room' && (!view.levels || view.levels.snapshot().level === 'room')) openRoom(room.building, room.id);
       else { closeSheet(); roomPanel?.close(); }
     }

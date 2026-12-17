@@ -121,8 +121,15 @@ vec3 seasonLawn(vec3 green) {
 }
 `;
 const foliagePatch=shader=>{
-  shader.vertexShader='attribute vec2 seasonLeaf; varying vec2 vSeasonLeaf;\n'+shader.vertexShader;
-  shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvSeasonLeaf=seasonLeaf;');
+  shader.vertexShader='attribute vec2 seasonLeaf; varying vec2 vSeasonLeaf;\n#ifdef USE_INSTANCING\nattribute vec3 plantSeason;\n#endif\n'+shader.vertexShader;
+  shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+vSeasonLeaf=seasonLeaf;
+#ifdef USE_INSTANCING
+vSeasonLeaf.y=plantSeason.x;
+#ifdef PLANT_CARD_INSTANCING
+vSeasonLeaf.x=mix(plantSeason.y,plantSeason.z,seasonLeaf.x);
+#endif
+#endif`);
   shader.fragmentShader='uniform vec3 seasonFoliage; varying vec2 vSeasonLeaf;\n'+shader.fragmentShader;
   shader.fragmentShader=shader.fragmentShader.replace('#include <alphatest_fragment>',`#include <alphatest_fragment>
 if(vSeasonLeaf.x>=seasonFoliage.x)discard;`);
@@ -172,7 +179,7 @@ export function installSeasons(scene) {
       for(const material of [].concat(object.material||[])){
         if(material.userData.seasonFoliage){
           const bare=material.userData.seasonFoliage==='bare';
-          const patch=bare?bareFoliagePatch:foliagePatch,key=bare?'season-foliage-bare-1':'season-foliage-1';
+          const patch=bare?bareFoliagePatch:foliagePatch,key=bare?'season-foliage-bare-2':'season-foliage-2';
           bindEnvironmentMaterial(material,key,foliage,patch);
           // Three builds shadow programs from independent materials. Install
           // their leaf test once too, rather than leaving a summer shadow.
@@ -180,16 +187,18 @@ export function installSeasons(scene) {
             const options={map:material.map,alphaMap:material.alphaMap,alphaTest:material.alphaTest,side:material.side};
             const depth=new THREE.MeshDepthMaterial({...options,depthPacking:THREE.RGBADepthPacking});
             const distance=new THREE.MeshDistanceMaterial(options);
+            for(const shadow of [depth,distance])shadow.defines={...shadow.defines,...material.defines};
             object.customDepthMaterial=depth;object.customDistanceMaterial=distance;
             // Plant materials can outlive many seed/appearance rebuilds in
             // the yard cache. Retiring geometry must release its shadow pair
             // immediately, without waiting for that shared material to retire.
             const geometry=object.geometry;
             const release=()=>{
-              material.removeEventListener('dispose',release);geometry.removeEventListener('dispose',release);
+              material.removeEventListener('dispose',release);geometry.removeEventListener('dispose',release);geometry.removeEventListener('retire',release);
               depth.dispose();distance.dispose();
             };
             material.addEventListener('dispose',release);geometry.addEventListener('dispose',release);
+            geometry.addEventListener('retire',release);
           }
           for(const shadow of [object.customDepthMaterial,object.customDistanceMaterial])
             if(shadow)bindEnvironmentMaterial(shadow,key,foliage,patch);

@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1165 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1166 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1166 (2026-12-17, node tests on invented fixtures and Chrome measurements on the invented demo house with 300 and 1,000 invented plants, NOT device-verified): cheap hand plants, piece 3 of planting mixes.**
+
+Design `docs/design/bed-planting-mixes.md` (piece 3); plan `docs/design/bed-planting-mixes-plan.md` Tasks 10, 11.
+
+- **Shared generations** (`static/twin/plant_generations.js`). One plant generation per (look key, seed), shared by hand plants and bed plants. New hand plants added in the editor or by Argyle default to seed 1000 + hash(id) % 3; composed yards draw 1000-1002 from their own seeded stream. These are the same three variant seeds beds use; existing plants keep their seeds.
+- **Viewer instancing** (`static/twin/hand_plant_scene.js`). Viewer hand plants are instanced per 40 ft cell in a `THREE.LOD`, swapping to cards past 120 ft from the cell centre; Low hand plants are instanced cards per look, seed and tint. Per-instance season hue and season thresholds ride on instance attributes (`PLANT_CARD_INSTANCING`). Material clones in `viewing.js` and `objects.js` keep `source.defines`, so the instanced card shader survives faint and tinted copies.
+- **Editor.** Editor plants stay one pickable object each, built from the shared generation (shared leaf buffers, time-budget yields).
+- **Picking.** Plants stay selectable; viewer navigation taps (live room open, levels drill-down) pass through plants.
+- **Card bakes.** One card bake per (look, seed) for hand and bed plants, paced in idle time.
+- **Measured (Chrome, invented demo house).** Low, 1,000 hand plants + a 17-plant bed: 7 plant draws (2,034 at v2.499.1164), 4,068 triangles, render about 2 ms CPU, load about 5 s. High, 1,000 plants of shared looks: 78 plant draws close, 31 at the far pose, render 5-10 ms CPU. High, 300 plants over 6 looks: 18 generations (300 before), 86-155 plant draws. Node, High viewer, 300 plants: build 9.2 s to 0.64 s. Programs and samplers are unchanged (High close-up 2 programs / 5 samplers).
+- **Seasons unchanged.** Deciduous Low cards still disappear in winter (v2.499.945 rule), so a deciduous-only bed is empty on Low in December.
+- **Tests:** `test_twin_hand_plant_instancing_js.py`, `test_twin_bed_plants_js.py`, `test_twin_yard_reuse_js.py`, `test_twin_slow_frame_guard_js.py`, `test_twin_viewing_js.py`, `test_twin_object_material_refresh_js.py`, `test_twin_seasons_js.py`, `test_twin_frame_matrices_js.py`. Nothing a person could do before was removed.
 
 **v2.499.1165 (2026-12-17, node + server tests on invented fixtures and a Chrome look on the invented demo house, NOT device-verified): fireplace stone band and full mantel, piece 4a of fireplaces, cabinets and built-ins.**
 

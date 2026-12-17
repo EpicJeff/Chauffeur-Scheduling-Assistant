@@ -89,7 +89,7 @@ for(const tier of ['high','low'])await test(tier+'_shares_and_rebuilds_only_chan
  if(tier==='high'){
   assert.equal(meshes(before[0])[1].material,meshes(before[1])[1].material,'one leaf material');
   assert.equal(meshes(before[0])[0].material.color.getHex(),options.bark.tint,'bark tint survives standard conversion');
- }else {assert.equal([...first.userData.materials.keys()].filter(k=>k==='plant_card:A@1').length,1,'one card for A');assert.equal(cardBakes,3,'one bake each for A, B, preset');}
+ }else {assert.equal([...first.userData.materials.keys()].filter(k=>k==='plant_card:'+JSON.stringify(['A@1',p.site.planting[0].seed??1])).length,1,'one card for A');assert.equal(cardBakes,3,'one bake each for A, B, preset');}
  const baked=cardBakes;
  species.setPlantSpecies(registry(2));const next=(await build(p,tier,first)).group;next.userData.adoptParts();const after=objects(next);
  assert.notEqual(after[0],before[0]);assert.notEqual(after[1],before[1]);

@@ -20,6 +20,18 @@ class BedOps(unittest.TestCase):
         store.push_round(plan, 'build')
         self.mix = mixes.create(dict(name='Invented border', rows=[dict(plant={'preset': 'Bush 1'})]), 'test')
 
+    def test_shared_default_seeds_for_person_and_argyle(self):
+        for actor in ('person', 'agent'):
+            original = store.current_model()
+            operation = dict(op='add_site_item', list='planting', asset='Bush 1', at=[12, 12])
+            first, _ = ops.apply(original, operation, actor)
+            second, _ = ops.apply(original, operation, actor)
+            a, b = first['site']['planting'][-1], second['site']['planting'][-1]
+            self.assertIn(a['seed'], (1000, 1001, 1002))
+            self.assertEqual((a['id'], a['seed']), (b['id'], b['seed']))
+            explicit, _ = ops.apply(original, dict(operation, seed=7), actor)
+            self.assertEqual(explicit['site']['planting'][-1]['seed'], 7)
+
     def set_mix(self, **change):
         return dict(op='set_bed_plants', list='beds', id='bed-test', plants=dict(mix=self.mix['id'], seed=7, **change))
 

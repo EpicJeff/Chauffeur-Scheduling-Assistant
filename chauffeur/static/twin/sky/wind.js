@@ -27,9 +27,13 @@ float plantWeight=${leaf?'1.0':'plantBranch'};
 float plantWave=sin(plantWind.z*.8+position.y*.7)+.35*sin(plantWind.z*1.3+position.x*.9);
 vec2 plantWorldWind=plantWind.xy;
 // Inverse model yaw/scale, including the yard's feet-to-metres transform.
-vec2 plantX=modelMatrix[0].xz,plantZ=modelMatrix[2].xz;
+mat4 plantFrame=modelMatrix;
+#ifdef USE_INSTANCING
+plantFrame=modelMatrix*instanceMatrix;
+#endif
+vec2 plantX=plantFrame[0].xz,plantZ=plantFrame[2].xz;
 transformed.xz+=vec2(dot(plantX,plantWorldWind)/max(dot(plantX,plantX),1e-6),
- dot(plantZ,plantWorldWind)/max(dot(plantZ,plantZ),1e-6))*plantHeight*length(modelMatrix[1].xyz)*${leaf?'.008':'.0015'}*plantWeight*plantWave;`);
+ dot(plantZ,plantWorldWind)/max(dot(plantZ,plantZ),1e-6))*plantHeight*length(plantFrame[1].xyz)*${leaf?'.008':'.0015'}*plantWeight*plantWave;`);
   };
   const leafPatch=patch(true),branchPatch=patch(false);
   function prepare(root) {
@@ -37,7 +41,7 @@ transformed.xz+=vec2(dot(plantX,plantWorldWind)/max(dot(plantX,plantX),1e-6),
     for(const object of frameObjects(root ?? scene,{fresh:root !== undefined})){
       for(const material of [].concat(object.material || [])){
         if(!material.userData.plantWind)continue;
-        bindEnvironmentMaterial(material,'plant-wind-'+material.userData.plantWind+'-1',uniforms,material.userData.plantWind==='leaves'?leafPatch:branchPatch);
+        bindEnvironmentMaterial(material,'plant-wind-'+material.userData.plantWind+'-2',uniforms,material.userData.plantWind==='leaves'?leafPatch:branchPatch);
       }
     }
   }
