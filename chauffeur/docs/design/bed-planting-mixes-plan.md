@@ -101,14 +101,11 @@ Rules (design "Scatter"):
 - Demo: `tools/demo_seed.py` adds an invented mix and a bed using it. `tools/demo_capture.py` adds shots `library-mixes` and `twin-bed-mix`.
 - Tests: the bed card and op tests, the agent tool test, and `tests/test_demo_capture.py`.
 
-### Task 9. No plant limits, plant cost readout (Codex; change 1)
+### Task 12. Piece 1 look and hitch fixes (Gemini)
 
-- `services/twin_plan.py`: `planting` and `beds` leave `CAPS`; `normalize()` stops truncating them. Remove every count refusal on plants and beds: `make_bed_plants_editable`, `twin_director.py`, `local_ops.js`, the bed card's disabled button and its cap constant. Update `tests/test_twin_plan.py` and the cap tests to prove 1,000 plants round-trip.
-- `view.plantStats()` in `twin_view.js`: placed (hand + bed), drawn now, near, far, triangles, draws, kept as running counts by the yard build and the distance swap.
-- The plant look card (`editor/yard_look_cards.js`) shows the live plants line like the lawn's blades line.
-- **Make editable plants** confirm shows the cost as a bed and as editable plants.
-- `editor/slow_frame_guard.js` becomes generic: a list of cost sources `{id, label, share, detail, fixes:[{label, op|select}]}` built from live data and ranked by share. Lawn moves into a source with no behaviour change (its tests keep passing). A new Plants source offers *Lower fill on <bed> to N%* (estimated for the frame target like the lawn density) and Select for the three heaviest beds or hand-plant groups. Scene stays the catch-all.
-- Tests: plan normalize, ops, bed card confirm, plantStats counts across the swap, the guard's source ranking, the lawn source unchanged, the plants fill estimate.
+- Found in the task 6 browser check. Bed plants close up on High render as bare twigs while their shadows look leafy; match hand-placed plants of the same look.
+- Card bake stalls one frame for 0.5-0.8 s (Low at load, High on first zoom-out past 120 ft); spread it over idle frames.
+- `demo_seed.seed_bed_mix` publishes, so the viewer shot shows the bed; the `twin-bed-card` shot waits for the card instead of racing its re-render.
 
 ### Task 6. Piece 1: measure, look, review, land (Claude)
 
@@ -120,7 +117,22 @@ Rules (design "Scatter"):
 - `system_capabilities.md` entry and version bump.
 - Then `land --piece`.
 
-## Piece 2: Cheap hand plants (change 1)
+## Piece 2: No plant limits, plant cost readout (change 1)
+
+### Task 9. No plant limits, plant cost readout (Codex; change 1)
+
+- `services/twin_plan.py`: `planting` and `beds` leave `CAPS`; `normalize()` stops truncating them. Remove every count refusal on plants and beds: `make_bed_plants_editable`, `twin_director.py`, `local_ops.js`, the bed card's disabled button and its cap constant. Update `tests/test_twin_plan.py` and the cap tests to prove 1,000 plants round-trip.
+- `view.plantStats()` in `twin_view.js`: placed (hand + bed), drawn now, near, far, triangles, draws, kept as running counts by the yard build and the distance swap.
+- The plant look card (`editor/yard_look_cards.js`) shows the live plants line like the lawn's blades line.
+- **Make editable plants** confirm shows the cost as a bed and as editable plants.
+- `editor/slow_frame_guard.js` becomes generic: a list of cost sources `{id, label, share, detail, fixes:[{label, op|select}]}` built from live data and ranked by share. Lawn moves into a source with no behaviour change (its tests keep passing). A new Plants source offers *Lower fill on <bed> to N%* (estimated for the frame target like the lawn density) and Select for the three heaviest beds or hand-plant groups. Scene stays the catch-all.
+- Tests: plan normalize, ops, bed card confirm, plantStats counts across the swap, the guard's source ranking, the lawn source unchanged, the plants fill estimate.
+
+### Task 13. Piece 2: measure, look, review, land (Claude)
+
+- Plant cost line and guard seen in the browser with a 1,000-plant yard. Version bump, `land --piece`.
+
+## Piece 3: Cheap hand plants (change 1)
 
 ### Task 10. Shared, instanced hand plants (Codex)
 
@@ -131,11 +143,11 @@ Rules (design "Scatter"):
 - `plantStats()` counts stay right through instancing.
 - Tests: generation counts (300 plants over 6 looks = at most 18 generations when on shared seeds), draws per material, pick in the editor, seasons and bake parity, existing-seed look unchanged.
 
-### Task 11. Piece 2: measure, look, review, land (Claude)
+### Task 11. Piece 3: measure, look, review, land (Claude)
 
 - 300 hand plants over 6 looks on the demo house at High: build ms, generations, draws, triangles, close up and default overview, before and after. Pictures to the owner. Version bump, `land --piece`.
 
-## Piece 3: Hand edits inside a bed
+## Piece 4: Hand edits inside a bed
 
 ### Task 7. Pick, Remove, Move, Make editable (Codex)
 
@@ -147,4 +159,4 @@ Rules (design "Scatter"):
 - Argyle: remove and move a bed plant.
 - Tests: the ops, transform carry-along and card behaviour.
 
-### Task 8. Piece 3: review, look, land (Claude)
+### Task 8. Piece 4: review, look, land (Claude)

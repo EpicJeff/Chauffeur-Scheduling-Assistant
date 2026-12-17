@@ -177,10 +177,12 @@ Creating and editing mixes stays in the Library. Argyle does not edit mixes.
 
 1. **Beds fill themselves.** Mix records and routes, Library > Mixes, scatter, High variants plus distance swap, Low cards, bake key, seasons, bed card (mix, Shuffle, Make editable plants), drag a mix onto a bed, Argyle set mix and shuffle, demo shots.
    - What you can do: build a mix once, drop it on any number of beds, Shuffle each bed, and change the mix to update them all. Convert a bed to ordinary plants when you want full control.
-   - Change 1 adds to this piece: no plant or bed caps, the plant cost readout (plant look card, Make editable before and after, slow-frame guard).
-2. **Cheap hand plants.** Shared generations per (look, seed), instanced drawing in the viewer, 120 ft card swap for hand plants, new hand plants on shared variants.
+   - Lands with today's 300-plant limit: converting a bed that would pass it refuses with the reason.
+2. **No plant limits, with a cost readout (change 1).** Plant and bed caps removed; the plant look card shows the live plants line; Make editable shows the cost before and after; the slow-frame guard becomes a list of cost sources with a Plants source.
+   - What you can do: place as many plants as you like and see what they cost, with one-tap fixes when frames slow.
+3. **Cheap hand plants.** Shared generations per (look, seed), instanced drawing in the viewer, 120 ft card swap for hand plants, new hand plants on shared variants.
    - What you can do: fill the yard with hand-placed plants, or convert big beds, without the twin slowing down plant by plant.
-3. **Hand edits inside a bed.** Pick a generated plant: Remove, Move, Make editable, Restore removed plants. Holes and pins follow bed moves. Argyle remove and move.
+4. **Hand edits inside a bed.** Pick a generated plant: Remove, Move, Make editable, Restore removed plants. Holes and pins follow bed moves. Argyle remove and move.
    - What you can do: fix single plants in a mix-filled bed without giving up live updates.
 
 ## Out of scope (ideas)
