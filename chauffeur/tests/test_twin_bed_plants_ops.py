@@ -88,6 +88,37 @@ class BedOps(unittest.TestCase):
         for value in (0, 1.1, True, float('nan')):
             with self.assertRaises(ValueError): ops.apply(original, self.set_mix(fill=value))
 
+    def test_argyle_fill_reset_mix_change_normalize_and_undo(self):
+        from services.agent_tools_v2 import handle_house_design
+        from services.twin_plan import normalize
+        from services.twin_model_bridge import flatten
+        from services.twin_lighting_rev import lighting_fingerprint
+        actor = {'id': 'parent-test', 'role': 'parent'}
+        def run(plants):
+            result = handle_house_design({'action': 'edit', 'edit': dict(op='set_bed_plants', list='beds', id='bed-test', plants=plants)}, actor=actor)
+            self.assertEqual(result['status'], 'ok', result)
+        twin_edit.save(self.set_mix(), 'test')
+        before = store.current_id()
+        fingerprint = lighting_fingerprint(store.current_model())
+        run({'fill': .4})
+        filled = store.current_id()
+        self.assertEqual(store.current_model()['site']['beds'][0]['plants']['fill'], .4)
+        self.assertNotEqual(lighting_fingerprint(store.current_model()), fingerprint)
+        run({'fill': None})
+        self.assertNotIn('fill', store.current_model()['site']['beds'][0]['plants'])
+        store.revert(filled)
+        other = mixes.create(dict(name='Other border', rows=[dict(plant={'preset': 'Bush 2'})]), 'test')
+        run({'mix': other['id']})
+        self.assertNotIn('fill', store.current_model()['site']['beds'][0]['plants'])
+        raw = flatten(store.current_model()); raw['site']['beds'][0]['plants']['fill'] = None
+        clean, notes = normalize(raw)
+        self.assertNotIn('fill', clean['site']['beds'][0]['plants'])
+        self.assertFalse(any('fill' in note for note in notes))
+        store.revert(filled)
+        self.assertEqual(store.current_model()['site']['beds'][0]['plants']['fill'], .4)
+        store.revert(before)
+        self.assertNotIn('fill', store.current_model()['site']['beds'][0]['plants'])
+
     def test_archived_species_conversion_only(self):
         from services import twin_plants
         species = twin_plants.create(dict(name='Invented shrub', base='Bush 1', kind='shrub', season='evergreen'), 'test')

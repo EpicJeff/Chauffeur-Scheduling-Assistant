@@ -1604,7 +1604,14 @@ function applyOne(plan, operation, mutable = false) {
     if (!bed) throw new LocalMissing(`Missing bed: ${operation.id}`);
     if (operation.op === 'set_bed_plants' || operation.op === 'shuffle_bed_plants') {
       if (operation.plants?.mix === null) delete bed.plants;
-      else bed.plants = {...bed.plants, seed:bed.plants?.seed ?? 1, ...structuredClone(operation.op === 'shuffle_bed_plants' ? {seed:operation.seed} : operation.plants)};
+      else {
+        const change = operation.op === 'shuffle_bed_plants' ? {seed:operation.seed} : operation.plants;
+        if (!change || !(change.mix || bed.plants?.mix)) return null;
+        if (Object.hasOwn(change,'fill') && change.fill !== null && (!Number.isFinite(change.fill) || change.fill < .1 || change.fill > 1)) return null;
+        const changedMix = Object.hasOwn(change,'mix') && change.mix !== bed.plants?.mix;
+        bed.plants = {...bed.plants, seed:bed.plants?.seed ?? 1, ...structuredClone(change)};
+        if (change.fill === null || changedMix && !Object.hasOwn(change,'fill')) delete bed.plants.fill;
+      }
     } else {
       // Creation identity and reference validation belong to the server. The
       // op's explicit ids let its local/undo preview preserve those identities.

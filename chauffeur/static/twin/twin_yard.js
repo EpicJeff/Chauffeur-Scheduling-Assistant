@@ -1826,6 +1826,6 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     if (!reused.has('grass') && root.userData.grass?.tiles?.length) await yieldMacrotask();
   }
   if (!bakeSource && !previous) for (const child of root.children) child.userData.scheduleBedPlantCards?.();
-  root.userData.plantCosts = createPlantCosts(root, plan, bedPlantRecords(plan, plantMixMap()), tier);
+  if (!bakeSource) root.userData.plantCosts = createPlantCosts(root, plan, bedPlantRecords(plan, plantMixMap()), tier);
   return { group: root, triangles };
 }

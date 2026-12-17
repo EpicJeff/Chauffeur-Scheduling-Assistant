@@ -777,7 +777,7 @@ def _bed_plants(bed, notes):
         clean['seed'] = 1
         notes.append('Reset bed plants seed: use a whole number from 0 to 2147483647.')
 
-    if 'fill' in plants:
+    if 'fill' in plants and plants['fill'] is not None:
         if finite(plants['fill']) and .1 <= plants['fill'] <= 1:
             clean['fill'] = plants['fill']
         else:

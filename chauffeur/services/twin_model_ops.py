@@ -2603,6 +2603,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                     piece.pop('plants', None)  # None clears the complete scatter state.
                 else:
                     candidate = {'plants': {**piece.get('plants', {}), **deepcopy(change)}}
+                    if 'mix' in change and change['mix'] != piece.get('plants', {}).get('mix') and 'fill' not in change:
+                        candidate['plants'].pop('fill', None)
                     from services import twin_plant_mixes
                     try:
                         twin_plant_mixes.get(candidate['plants'].get('mix'))

@@ -30,6 +30,13 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
     const link = document.createElement('a'); link.textContent = 'Edit mix'; link.href = libraryMixHref(bed.plants.mix); section.append(link);
   }
   if (current) {
+    const effective = document.createElement('output');
+    effective.textContent = `${Math.round((bed.plants?.fill ?? current.fill ?? 1) * 100)}% (${bed.plants?.fill != null ? 'this bed' : 'mix'})`;
+    section.append(effective);
+    if (bed.plants?.fill != null) {
+      const reset = document.createElement('button');reset.type = 'button';reset.textContent = 'Use mix fill';reset.disabled = !canEdit();
+      reset.addEventListener('click', () => save({fill:null}));section.append(reset);
+    }
     const fill = label('Fill (%)', document.createElement('input'));
     fill.type = 'number'; fill.min = '10'; fill.max = '100'; fill.step = '5';
     fill.value = String(Math.round((bed.plants?.fill ?? current.fill ?? 1) * 100)); fill.disabled = !canEdit();
@@ -71,7 +78,7 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
       const measured = await analyse(getPlan(), bed, plantMixMap(), getKit());
       const number = n => Math.round(n || 0).toLocaleString();
       const comparison = `As a bed: ${number(measured.count)} plants \u00b7 ${number(measured.triangles)} triangles \u00b7 ${number(measured.bedDraws)} draws\nAs editable plants: ${number(measured.count)} plants \u00b7 ${number(measured.triangles)} triangles \u00b7 ${number(measured.draws)} draws`;
-      if (!await window.promptConfirm('Make editable plants?', `${comparison}\n${count.toLocaleString()} plants will be created. The bed stops filling itself.`, 'Make editable plants', 'Cancel')) return;
+      if (!await window.promptConfirm('Make editable plants?', `${comparison}\n${number(measured.count)} plants will be created. The bed stops filling itself.`, 'Make editable plants', 'Cancel')) return;
       await queue(async () => {
         if (!canEdit()) return;
         const now = getRecord()?.piece; if (!now?.plants?.mix) return;

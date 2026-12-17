@@ -8381,7 +8381,7 @@ class HouseDesignTool(BaseModel):
         "move_site_item (list, index, at:[x,y]); delete_site_item (list, index); add_site_item (list, asset, at:[x,y]); "
         "site list is planting|furniture|beds|hardscape|edges|pool|fire_pit|fence; index is 0-based, or use id. "
         "To move a piece between a building and the site (or between buildings) keep its id: send one batch with the delete op first (delete or delete_site_item), then the add op (add_item or add_site_item). "
-        "list_plant_mixes reads id, name and rows; set_bed_plants (list:beds,id,plants:{mix:id|null,seed?:0..2147483647}); "
+        "list_plant_mixes reads id, name and rows; set_bed_plants (list:beds,id,plants:{mix:id|null,seed?:0..2147483647,fill?:0.1..1|null}); fill:null uses the mix fill; changing mix clears the bed fill override. "
         "shuffle_bed_plants (list:beds,id); make_bed_plants_editable (list:beds,id,entries from editor scatter); "
         "without entries, explain: select bed in editor, Plants, Make editable plants, confirm; never invent scatter entries. "
         "yard_rooms:add/update_site_shape(name,polygon,ha_area);make_yard_room;host:yard_room,u,v. "

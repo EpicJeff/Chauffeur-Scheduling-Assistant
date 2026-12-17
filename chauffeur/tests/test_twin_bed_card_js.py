@@ -83,6 +83,19 @@ await test('bed_fill_manual_control_uses_same_op_as_guard',async()=>{
  assert.deepEqual(h.ops[0],{op:'set_bed_plants',list:'beds',id:'bed',plants:{fill:.35}});
  assert.equal(applyLocal(h.plan,h.ops[0]).plan.site.beds[0].plants.fill,.35);
 });
+await test('fill_reset_mix_change_and_local_validation',async()=>{
+ const h=card({mix:mix.id,seed:7,fill:.4,holes:[[1,1,1]]});await h.settle();
+ assert.match(h.host.textContent,/40% \(this bed\)/);await click(h.button('Use mix fill'));await h.settle();
+ assert.deepEqual(h.ops[0].plants,{fill:null});
+ const reset=applyLocal(h.plan,h.ops[0]);assert.equal(reset.plan.site.beds[0].plants.fill,undefined);
+ h.field('Mix').value=archived.id;await fire(h.field('Mix'),'change');await h.settle();
+ const changed=applyLocal(h.plan,h.ops.at(-1));
+ assert.equal(changed.plan.site.beds[0].plants.fill,undefined);assert.deepEqual(changed.plan.site.beds[0].plants.holes,[[1,1,1]]);
+ assert.match(card(changed.plan.site.beds[0].plants).host.textContent,/100% \(mix\)/);
+ const normal=card();assert.match(normal.host.textContent,/100% \(mix\)/);assert.equal(normal.button('Use mix fill'),undefined);
+ for(const fill of [0,1.1,NaN,Infinity,true,'0.5'])assert.equal(applyLocal(h.plan,{op:'set_bed_plants',id:'bed',plants:{fill}}),null);
+ assert.equal(applyLocal(card(null).plan,{op:'set_bed_plants',id:'bed',plants:{fill:.4}}),null);
+});
 await test('off_centre_conversion_keeps_world_height_on_a_slope',async()=>{
  const {groundAt}=await import(file('static/twin/twin_ground.js'));
  const h=card({mix:mix.id,seed:1,holes:[[0,0,20]],pins:[{row:row.id,at:[5,5],size:[2,3,4],rotation:31,seed:9}]});
@@ -152,6 +165,9 @@ await test('real_high_conversion_keeps_world_geometry_and_cost',async()=>{
  const beforeBox=box(bedGroup.levels[0].object),afterBox=box(after.children.find(o=>o.userData.yardPart==='plants'));
  for(const key of ['min','max'])for(const axis of ['x','y','z'])assert.ok(Math.abs(beforeBox[key][axis]-afterBox[key][axis])<1e-4,key+axis+': '+beforeBox[key][axis]+' vs '+afterBox[key][axis]);
  let triangles=0;bedGroup.levels[0].object.traverse(o=>{if(o.isMesh)triangles+=(o.geometry.index?.count||o.geometry.attributes.position.count)/3;});assert.equal(result.triangles,triangles);
+ const draws=root=>{let n=0;root.traverse(o=>{if(o.isMesh)n+=Array.isArray(o.material)?o.geometry.groups.length:1;});return n;};
+ assert.equal(result.bedDraws,draws(bedGroup.levels[0].object));
+ assert.equal(result.draws,draws(after.children.find(o=>o.userData.kind==='planting')));
  before.userData.releasePlants();after.userData.releasePlants();
 });
 await test('real_import_conversion_keeps_world_size_and_count',async()=>{

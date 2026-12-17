@@ -1433,7 +1433,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     drawMaterialsList(host, options) { return drawMaterialsList(host, { getPlan, getKit, selectionStore, applyBatch, canEdit, library, queue: cards.queue, loadNames: cards.loadNames, report, view, visibility, ...options }); },
     select, focusRoom: pick => roomSelection.focusRoom(pick), pick, selected: () => selection, selection: roomSelection.current,
     focusDownspout,
-    selectionStore, selectedMembers: () => selectionStore.members(),
+    selectionStore, toSelectionRef, selectedMembers: () => selectionStore.members(),
     dragPiece, rotateBuilding: rotate, floor, chooseFloor, drawFloors, sheet, setTool, space: () => space, setSpace,
     gizmo, handles: () => [...handles.handles(), ...gizmo.handles()],
     selectedRooms: () => roofRooms.size ? [...roofRooms] : null,

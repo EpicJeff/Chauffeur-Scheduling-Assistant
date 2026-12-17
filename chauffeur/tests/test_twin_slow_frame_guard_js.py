@@ -155,6 +155,10 @@ await test('plants_fix_uses_bed_op_and_selects_top_three_groups',async()=>{
  const source=plantsSource({plants:{placed:1000,drawnNow:900,triangles:3000000,draws:11},plantGroups:groups,stats,frameMs:125});
  assert.deepEqual(source.fixes.map(f=>f.label),['Lower fill on Front bed to 10%','Select Front bed','Select Bush 1','Select Side bed']);
  assert.deepEqual(source.fixes[2].select,[{kind:'planting',pieceId:'hand-a'},{kind:'planting',pieceId:'hand-b'}]);
+ const {groupRecord}=await import(file('static/twin/editor/group_transform.js'));
+ const {createSelection}=await import(file('static/twin/editor/selection.js'));
+ const selection=createSelection();selection.set(source.fixes[1].select);
+ assert.ok(groupRecord({site:{beds:[{id:'bed-a'}]}},selection.primary()));
  const host=document.createElement('div');document.body.append(host);let timing,paused=false;const selected=[],ops=[];
  const view={tier:'high',renderer3:{domElement:{parentElement:host}},stats:()=>stats,grassStats:()=>null,
   plantStats:()=>({placed:1000,drawnNow:900,triangles:3000000,draws:11}),plantCostGroups:()=>groups,
@@ -170,12 +174,48 @@ await test('plants_fix_uses_bed_op_and_selects_top_three_groups',async()=>{
  const pinned=plantsSource({plants:{placed:100,drawnNow:100,triangles:3000000,draws:1},plantGroups:[{...groups[0],reducible:false}],stats,frameMs:125});
  assert.ok(pinned.fixes.every(f=>!f.op));
 });
+await test('zero_scene_triangles_never_qualify_cost_sources',async()=>{
+ const {costSources}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ assert.deepEqual(rankCosts(costSources,{stats:{triangles:0},grass:{drawnNow:1,triangles:100},plants:{draws:1,triangles:100},kitchens:{draws:1,triangles:100}}).map(c=>c.id),['scene']);
+});
+await test('plants_resume_survives_small_camera_nudge',async()=>{
+ const m=fixture(true,null),groups=[{id:'bed-a',kind:'beds',label:'Bed',fill:.8,reducible:true,triangles:3000000,draws:5,placed:100}];
+ m.plan.site.beds=[{id:'bed-a',plants:{fill:.8}}];
+ m.view.plantStats=()=>({placed:100,hand:0,bed:100,drawnNow:90,triangles:groups[0].triangles,draws:5});m.view.plantCostGroups=()=>groups;
+ try{m.frames(0,3000);await m.click('Resume');groups[0].triangles-=1000;groups[0].draws--;m.frames(3125,10000);assert.equal(m.counts().pauses,1);}
+ finally{m.guard.dispose();m.host.remove();}
+});
 console.log('PASS guard detector, estimates, costs, keys, actions, suppression and cleanup');
 finish();
 """
 
 VIEW_DRIVER = BASE_DRIVER.replace('setAnimationLoop(fn){this.loop=fn;},',
     'setAnimationLoop(fn){this.loop=fn;}, compileAsync(){return globalThis.__slowCompile || Promise.resolve();},') + r"""
+await test('plantStats_1200_plants_lazy_cached_by_frame_camera_and_refresh',async()=>{
+ const {createPlantCosts}=await import(file('static/twin/plant_cost.js'));
+ const yard=view.scene.getObjectByName('yard'),saved=yard.userData.plantCosts,root=new THREE.Group();yard.add(root);
+ const geometry=new THREE.BoxGeometry(1,2,1),material=new THREE.MeshBasicMaterial(),planting=[];
+ for(let i=0;i<1000;i++){
+  const piece={id:'hand-'+i,preset:'Bush 1',at:[i%40,Math.floor(i/40)]};planting.push(piece);
+  const mesh=new THREE.Mesh(geometry,material);mesh.position.set(...[piece.at[0],1,-piece.at[1]]);Object.assign(mesh.userData,{kind:'planting',pieceId:piece.id,yardPart:'plants'});root.add(mesh);
+ }
+ const bed={id:'bench-bed',name:'Benchmark bed',plants:{fill:.6}},holder=new THREE.Group();Object.assign(holder.userData,{bedPlantsFor:bed.id,yardPart:'plants'});root.add(holder);
+ const plants=Array.from({length:200},(_,i)=>({at:[i%20,Math.floor(i/20)],size:[1,1,2],look:{preset:'Bush 1'},pinned:false}));
+ for(const p of plants){const mesh=new THREE.Mesh(geometry,material);mesh.position.set(p.at[0],1,-p.at[1]);holder.add(mesh);}
+ const p={site:{planting,beds:[bed]}},costs=createPlantCosts(root,p,[{bed,mix:{fill:1},plants}],'high');yard.userData.plantCosts=costs;
+ const savedPosition=view.camera.position.clone(),savedQuaternion=view.camera.quaternion.clone();
+ const original=THREE.Frustum.prototype.intersectsSphere;let checks=0;
+ THREE.Frustum.prototype.intersectsSphere=function(...args){checks++;return original.apply(this,args);};
+ try{
+  view.camera.position.set(6,60,-4);view.camera.lookAt(6,0,-4);
+  const start=realNow(),s=view.plantStats(),ms=realNow()-start;
+  console.log('PLANT_STATS_1200_MS '+ms.toFixed(3));assert.ok(ms<250,`plantStats took ${ms} ms`);assert.equal(s.placed,1200);assert.equal(s.drawnNow,1200);
+  const first=checks;assert.ok(first>0);view.plantStats();view.plantCostGroups();assert.equal(checks,first,'one pass per frame');
+  view.render();assert.equal(checks,first,'render never measures plants');view.plantStats();assert.ok(checks>first);
+  const second=checks;view.camera.position.x+=.01;view.plantStats();assert.ok(checks>second,'camera change invalidates same-frame cache');
+  const third=checks;costs.refresh();view.plantStats();assert.ok(checks>third,'late arrivals invalidate same-frame cache');
+ }finally{THREE.Frustum.prototype.intersectsSphere=original;yard.userData.plantCosts=saved;root.removeFromParent();geometry.dispose();material.dispose();view.camera.position.copy(savedPosition);view.camera.quaternion.copy(savedQuaternion);}
+});
 await test('viewer_and_wall_panel_ignore_pause',async()=>{
  for(const search of ['?test=1','?panel=true&kiosk=true']) {
   location.search=search;const savedClock=clock;clock=null;

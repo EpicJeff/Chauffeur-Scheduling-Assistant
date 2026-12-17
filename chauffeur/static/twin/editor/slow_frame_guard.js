@@ -69,7 +69,7 @@ export function estimatePlantFill({frameMs, plantTriangles, totalTriangles, fill
 }
 
 export function lawnSource({grass, stats, look, tier, frameMs}) {
-  if (!(grass?.drawnNow > 0)) return null;
+  if (!(grass?.drawnNow > 0) || !(stats?.triangles > 0)) return null;
   const density = estimateLawnDensity({frameMs, lawnTriangles:grass.triangles, totalTriangles:stats?.triangles, density:lawnDensity(look)});
   return {id:'lawn', label:'Lawn', share:grass.triangles / stats?.triangles, draws:grass.draws || 0,
     detail:`${countLabel(grass.drawnNow)} blades in view`, key:`lawn:${lawnCostKey(look, tier)}`,
@@ -77,18 +77,21 @@ export function lawnSource({grass, stats, look, tier, frameMs}) {
       {label:'Open lawn card', select:'lawn'}]};
 }
 export function kitchenSource({kitchens, stats}) {
+  if (!(stats?.triangles > 0)) return null;
   return kitchens?.draws > 0 ? {id:'kitchens', label:'Kitchens', share:kitchens.triangles / stats?.triangles, draws:kitchens.draws,
     detail:`${kitchens.draws} draws, ${countLabel(kitchens.triangles)} triangles`, fixes:[]} : null;
 }
-export function plantsSource({plants, plantGroups = [], stats, frameMs}) {
-  if (!(plants?.draws > 0)) return null;
+export function plantsSource({plants, plantGroups = [], stats, frameMs, tier}) {
+  if (!(plants?.draws > 0) || !(stats?.triangles > 0)) return null;
   const groups = new Map();
   for (const group of plantGroups) {
+    if (!(group.draws > 0)) continue;
     const key = group.kind === 'beds' ? `bed:${group.id}` : `look:${group.look || group.id}`;
     if (!groups.has(key)) groups.set(key, {...group, triangles:0, draws:0, reducibleTriangles:0, select:[]});
     const cost = groups.get(key); cost.triangles += group.triangles; cost.draws += group.draws;
+    cost.reducible ||= group.reducible;
     cost.reducibleTriangles += group.reducibleTriangles ?? (group.reducible ? group.triangles : 0);
-    if (!cost.select.some(ref => ref.pieceId === group.id)) cost.select.push({kind:group.kind === 'beds' ? 'bed' : 'planting', pieceId:group.id});
+    if (!cost.select.some(ref => ref.pieceId === group.id)) cost.select.push({kind:group.kind === 'beds' ? 'beds' : 'planting', pieceId:group.id});
   }
   const ranked = [...groups.values()].sort((a,b) => b.triangles-a.triangles || b.draws-a.draws);
   const bed = ranked.find(g => g.kind === 'beds' && g.reducible);
@@ -96,9 +99,11 @@ export function plantsSource({plants, plantGroups = [], stats, frameMs}) {
   const fixes = [];
   if (fill !== null) fixes.push({label:`Lower fill on ${bed.label} to ${Math.round(fill*100)}%`, op:{op:'set_bed_plants', list:'beds', id:bed.id, plants:{fill}}});
   for (const group of ranked.slice(0,3)) fixes.push({label:`Select ${group.label}`, select:group.select});
+  const authoredTriangles = plantGroups.reduce((n,g) => n+(g.authoredTriangles || 0),0) || plants.triangles;
+  const bucket = authoredTriangles > 0 ? Math.round(Math.log(authoredTriangles) / Math.log(1.1)) : 0;
   return {id:'plants', label:'Plants', share:plants.triangles / stats?.triangles, draws:plants.draws,
     detail:`${countLabel(plants.placed)} placed, ${countLabel(plants.drawnNow)} drawn now, ${countLabel(plants.triangles)} triangles, ${plants.draws} draws`,
-    key:`plants:${JSON.stringify(plantGroups.map(g => [g.id,g.fill,g.triangles,g.draws]))}`, fixes};
+    key:`plants:${tier}:${plants.placed}:${plants.hand}:${plants.bed}:${bucket}:${JSON.stringify(plantGroups.map(g => [g.id,g.fill,g.placed]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))))}`, fixes};
 }
 export function sceneSource({stats, tier}) {
   const bucket = stats?.triangles > 0 ? Math.round(Math.log(stats.triangles) / Math.log(1.1)) : 0;

@@ -1081,7 +1081,7 @@ export async function boot() {
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
     mountSlowFrameGuard({ view, getPlan: shownPlan, op: applyOp, canEdit, signal: lifecycle.signal,
-      select: refs => refs === 'lawn' ? openHouseMaterials(undefined, {lawn:true}) : tools?.selectionStore?.set(refs),
+      select: refs => refs === 'lawn' ? openHouseMaterials(undefined, {lawn:true}) : tools?.selectionStore?.set(refs.map(ref => tools.toSelectionRef(ref)).filter(Boolean)),
       openLawnCard: () => openHouseMaterials(undefined, { lawn: true }) });
     view.isGestureActive = gestureActive;
     const hiddenState = visibility.snapshot(); view.setHiddenPieces?.(hiddenState.hidden, hiddenState.hiddenKinds);

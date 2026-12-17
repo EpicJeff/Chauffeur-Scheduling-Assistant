@@ -880,10 +880,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     return snapshot ? (snapshot.level === 'room' && snapshot.building == null ? 'house' : snapshot.level ?? null)
       : (state.view === 'ext' ? 'house' : 'floor');
   }
+  let plantCostFrame = 0;
   function render() {
     if (!disposed && twin && selectionStyle?.room && selectionPiecesRevision !== twin.pieces.revision) { paintSelection(); return; }
     if (disposed) return;
     if (compiling && performance.now() - holdSince < HOLD_MS) return;
+    plantCostFrame++;
     // Precipitation's volume is centred on the eye, which sits outside the
     // scene sphere in editor orthographic views. Its bounded volume would rain
     // beside the house instead of over it; keep surface weather, skip particles.
@@ -931,7 +933,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       sunDirection: sun.position.clone().sub(sun.target.position).normalize(),
       weather: view.weather, plan: view.plan, states: view.live?.peek?.() || {}, stale: view.live?.stale?.() ?? true,
     });
-    yardGroup?.userData.plantCosts?.update(camera);
     yardGroup?.userData.grass?.update(performance.now() / 1000,view.weather,site.front_bearing_deg ?? 180,camera);
     const weatherNow = performance.now() / 1000;
     const surfaceWeather = hideWeatherFx ? neutralWeather() : view.weather;
@@ -1191,8 +1192,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     previewYardLook(previewPlan) { restoreMode(); applyYardLook(yardGroup, previewPlan); applyWaterLook(yardGroup, previewPlan); render(); },
     kitchenStats(building=null,run=null,{visibleOnly=false}={}) { return kitchenStats(twin?.root,{building,run,tier,visibleOnly}); },
-    plantStats() { return yardGroup?.userData.plantCosts?.stats() || {placed:0, hand:0, bed:0, drawnNow:0, near:0, far:0, triangles:0, draws:0}; },
-    plantCostGroups() { return yardGroup?.userData.plantCosts?.groups() || []; },
+    plantStats() { const costs = yardGroup?.userData.plantCosts; costs?.update(camera, plantCostFrame); return costs?.stats() || {placed:0, hand:0, bed:0, drawnNow:0, near:0, far:0, triangles:0, draws:0}; },
+    plantCostGroups() { const costs = yardGroup?.userData.plantCosts; costs?.update(camera, plantCostFrame); return costs?.groups(view.plan) || []; },
     grassStats() {
       const grass = yardGroup?.userData.grass;
       if (!grass?.animated || !grass.tiles?.length) return null;
