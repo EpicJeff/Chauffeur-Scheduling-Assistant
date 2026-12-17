@@ -146,8 +146,9 @@ export function shutterBoxes(opening, {start=0,end=Infinity,neighbours=[]}={}) {
     return [{u:(opening.u0+opening.u1)/2,v:opening.v1+SHUTTER_CLEARANCE-h/2,w:width+2*SHUTTER_CLEARANCE,h,d:1.25/12}];
   }
   const panels=Math.max(1,Math.trunc(opening.panels)||1);
-  const chosen=Math.min(opening.shutters.width_ft??width/2,panels>1?width/panels:Infinity);
   return [-1,1].flatMap(side=>{
+    const outer=opening.unit_widths?.[side<0?0:panels-1]??width/panels;
+    const chosen=Math.min(opening.shutters.width_ft??width/2,panels>1?outer:Infinity);
     const edge=side<0?opening.u0-SHUTTER_CLEARANCE:opening.u1+SHUTTER_CLEARANCE;
     let limit=side<0?start:end;
     for(const other of neighbours) {

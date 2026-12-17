@@ -98,6 +98,8 @@ def validate_building(building):
             level['materials']['cladding_split'] = cladding(level['materials']['cladding_split'])
     for opening in building.get('openings', []):
         shutters(opening)
+        from services.twin_window_packages import validate
+        validate(opening)
     for section in building.get('roof', {}).get('sections', []):
         gambrel(section)
     if 'chimneys' in building:

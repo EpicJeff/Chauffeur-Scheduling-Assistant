@@ -8,7 +8,8 @@ from test_twin_untouched_house_js import COMMON, ROOT, run_node
 DRIVER = COMMON.replace('const G=await import', r"""
 registerHooks({load(url,ctx,next){const result=next(url,ctx);
  if(url===file('static/twin/window_unit.js'))return {...result,source:String(result.source).replace(
-  'g.translate(x, y, z);', 'g.translate(x, y, z); globalThis.captureWindow?.(part, g);')};
+  'g.translate(x, y, z);', 'g.translate(x, y, z); globalThis.captureWindow?.(part, g);').replace(
+  'if (!WINDOW_TYPES.includes(type))', 'globalThis.captureUnit?.({width,height,type,grille,grilleRows,grilleCols}); if (!WINDOW_TYPES.includes(type))')};
  return result;
 }});
 const G=await import""") + r"""
@@ -106,6 +107,61 @@ const windowPlan=(extra={})=>{const p=fixture(),b=p.buildings[0];p.buildings=[b]
  b.openings=[{id:'units',wall:'L1w0',kind:'window',at:10,width:9,sill:2,head:7,panels:3,state:'settled',...extra}];return p;};
 const generate=async(p,tier='high',module=G)=>{const out=module.buildTwin(p,kit(),tier);await out.ready;out.root.updateMatrixWorld(true);return out;};
 const parts=out=>out.pickObjects.get('a:units').userData.partObjects.map(p=>p.object);
+await test('package_centres_types_transom_grid_and_budget',async()=>{
+ for(const tier of tiers){
+  const baseline=await generate(windowPlan({width:8}),tier);
+  const equalNull=await generate(windowPlan({width:8,unit_widths:null,unit_types:null,transom:null}),tier);
+  assert.deepEqual(parts(baseline).map(o=>[hash(o.geometry.attributes.position),hash(o.geometry.index)]),
+   parts(equalNull).map(o=>[hash(o.geometry.attributes.position),hash(o.geometry.index)]),'absent and null packages preserve geometry');
+  const calls=[];globalThis.captureUnit=o=>calls.push(o);
+  let out;
+  try{out=await generate(windowPlan({width:8,unit_widths:[2,4,2],unit_types:[null,'picture',null],
+   grille:'colonial',transom:{height_ft:1.25,grille:'match'}}),tier);}finally{delete globalThis.captureUnit;}
+  assert.equal(calls.length,6);
+  const main=calls.filter(o=>o.type!=='fixed'),lights=calls.filter(o=>o.type==='fixed');
+  assert.deepEqual(main.map(o=>o.type),['double_hung','picture','double_hung']);
+  for(const [i,o] of main.entries()){near(o.width,[2,4,2][i]-.16);near(o.height,5-1.25-.16);}
+  assert.deepEqual(lights.map(o=>o.grilleCols),[2,5,2]);
+  assert.ok(lights.every(o=>o.grille==='colonial'&&o.grilleRows===1),'match uses one colonial row');
+  for(const o of lights)near(o.height,1.25-.16);
+  const objects=parts(out),ps=objects.filter(o=>o.userData.part==='pane');assert.equal(ps.length,6);
+  assert.deepEqual(ps.map(o=>{o.geometry.computeBoundingBox();return Math.round(centre(o.geometry.boundingBox).x*100)/100;}),[7,7,10,10,13,13]);
+  const frames=objects.filter(o=>o.userData.part==='window_frame');
+  for(const x of [8,12])assert.ok(frames.some(o=>{o.geometry.computeBoundingBox();const b=o.geometry.boundingBox;return Math.abs(centre(b).x-x)<1e-5&&Math.abs(size(b).y-5)<1e-5;}),'full-height mullion at '+x);
+  const segments=frames.filter(o=>{o.geometry.computeBoundingBox();const b=o.geometry.boundingBox;return Math.abs(centre(b).y-(windowPlan().buildings[0].base+7-1.25))<1e-5&&Math.abs(size(b).y-.16)<1e-5&&Math.abs(size(b).z-.22)<1e-5;});
+  assert.equal(segments.length,3,'one transom bar per unit');
+  segments.sort((a,b)=>centre(a.geometry.boundingBox).x-centre(b.geometry.boundingBox).x);
+  for(const [i,o] of segments.entries()){
+   near(centre(o.geometry.boundingBox).x,[7,10,13][i]);near(size(o.geometry.boundingBox).x,[2,4,2][i]-.16);
+   near(o.geometry.boundingBox.min.x,[6.08,8.08,12.08][i]);near(o.geometry.boundingBox.max.x,[7.92,11.92,13.92][i]);
+  }
+  assert.equal(rendered(out).length,rendered(baseline).length,'transom adds no draws');
+  const packageOut=await generate(windowPlan({width:8,unit_widths:[2,4,2],transom:{height_ft:1.25,grille:'colonial'}}),tier);
+  const tris=out=>rendered(out).reduce((n,o)=>n+(o.geometry.index?.count??o.geometry.attributes.position.count)/3,0);
+  const windowTris=out=>parts(out).reduce((n,o)=>n+(o.geometry.index?.count??o.geometry.attributes.position.count)/3,0);
+  console.log('PACKAGE_BUDGET '+JSON.stringify({tier,baseline:{draws:rendered(baseline).length,triangles:tris(baseline),windowTriangles:windowTris(baseline)},package:{draws:rendered(packageOut).length,triangles:tris(packageOut),windowTriangles:windowTris(packageOut)}}));
+ }
+ for(const grille of ['none','prairie','top_only']){
+  const calls=[];globalThis.captureUnit=o=>calls.push(o);
+  try{await generate(windowPlan({grille,transom:{height_ft:1.25,grille:'match'}}));}finally{delete globalThis.captureUnit;}
+  assert.ok(calls.filter(o=>o.type==='fixed').every(o=>o.grille==='none'),'no match on non-colonial units');
+ }
+});
+await test('slider_match_counts_both_sashes',async()=>{
+ assert.equal(W.windowGrilleColumns({width:3.84,height:3.59,type:'slider'}),4);
+ assert.equal(W.windowGrilleColumns({width:3.84,height:3.59,type:'slider',grilleCols:3}),6);
+ const calls=[];globalThis.captureUnit=o=>calls.push(o);
+ try{await generate(windowPlan({panels:1,width:4,window_type:'slider',grille:'colonial',transom:{height_ft:1.25,grille:'match'}}));}finally{delete globalThis.captureUnit;}
+ assert.equal(calls.find(o=>o.type==='fixed').grilleCols,4);
+});
+await test('package_fields_change_geometry_key_but_window_grilles_do_not',async()=>{
+ const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
+ const base=authoredGeometry(windowPlan());
+ for(const field of [{unit_widths:[2,5,2]},{unit_types:[null,'picture',null]},{transom:{height_ft:1.25,grille:'none'}}])
+  assert.notEqual(authoredGeometry(windowPlan(field)),base);
+ assert.equal(authoredGeometry(windowPlan({grille:'colonial',grille_rows:2,grille_cols:3})),base);
+ assert.notEqual(authoredGeometry(windowPlan({transom:{height_ft:1.25,grille:'none'}})),authoredGeometry(windowPlan({transom:{height_ft:1.25,grille:'colonial'}})));
+});
 await test('reversed_wall_keeps_upper_sash_exterior_and_outward_winding',async()=>{
  const p=windowPlan({panels:1,width:3}),wall=p.buildings[0].walls.find(w=>w.id==='L1w0');
  [wall.from,wall.to]=[wall.to,wall.from];
