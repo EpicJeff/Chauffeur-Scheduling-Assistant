@@ -105,12 +105,97 @@ await test('preview_supersede_dispose_seed_shape_cost_and_amber_threshold',async
  assert.equal(seen.at(-1).shape,'kidney');await h.view.flush();assert.ok(h.calls.filter(c=>c.method==='PATCH').slice(n).every(c=>!('seed' in c.body)&&!('shape' in c.body)));
  }finally{h.view.stop();}
 });
+await test('failed_archive_and_rename_never_enter_the_draft_or_later_patch',async()=>{
+ const h=harness();try{await h.view.ready;h.fail=true;
+ await click(action(h,'archive-mix'));assert.equal(action(h,'archive-mix').textContent,'Archive');
+ assert.match(h.root.querySelector('[data-mix-error]').textContent,/offline test/);
+ h.fail=false;await change(field(h,'fill'),.5);await h.view.flush();
+ assert.deepEqual(h.calls.at(-1).body,{fill:.5});assert.equal(h.records.get(seed.id).archived,false);
+ h.fail=true;await change(h.root.querySelector('[data-mix-name]'),'Retry this name');await click(action(h,'rename-mix'));
+ assert.equal(h.root.querySelector('[data-mix-name]').value,'Retry this name');
+ h.fail=false;await change(field(h,'fill'),.6);await h.view.flush();
+ assert.deepEqual(h.calls.at(-1).body,{fill:.6});assert.equal(h.records.get(seed.id).name,seed.name);
+ await click(action(h,'rename-mix'));assert.equal(h.records.get(seed.id).name,'Retry this name');
+ }finally{h.view.stop();}
+});
+await test('stale_failed_build_continues_latest_request_without_error',async()=>{
+ let reject,hold=false;const seen=[];
+ const h=harness({buildSample:async mix=>{seen.push(mix.fill);if(hold)await new Promise((_,r)=>reject=r);return {group:new THREE.Group(),plants:1,triangles:4,area:48,buildMs:1,dispose(){}};}});
+ try{await h.view.ready;hold=true;await change(field(h,'fill'),.3);await pause(130);assert.ok(reject);
+ await change(field(h,'fill'),.4);await pause(130);hold=false;reject(Error('stale failure'));await pause(20);
+ assert.equal(seen.at(-1),.4);assert.equal(h.root.querySelector('[data-mix-error]').textContent,'');
+ }finally{h.view.stop();}
+});
+await test('inactive_live_preview_released_and_resume_preserves_orbit',async()=>{
+ const freed=[],fits=[];let model,detachOptions;
+ const h=harness({createPreview:()=>({setModel(o,opts){model=o;if(o&&opts)fits.push(opts.refit);if(!o)detachOptions=opts;},setActive(){},captureThumbnail(){return 'bed';},dispose(){}}),
+ buildSample:async mix=>({group:new THREE.Group(),plants:1,triangles:4,area:48,buildMs:1,dispose(){freed.push(mix.fill);}})});
+ try{await h.view.ready;h.view.setActive(false);assert.equal(model,null);assert.ok(freed.includes(seed.fill));assert.equal(detachOptions.preserveView,true);
+ h.view.setActive(true);await pause(30);assert.ok(model);assert.equal(fits.at(-1),false);
+ }finally{h.view.stop();}
+});
+await test('inactive_and_stopped_failed_builds_are_quiet',async()=>{
+ for(const mode of ['inactive','stopped']){
+  let reject,hold=false;
+  const h=harness({buildSample:async()=>{if(hold)await new Promise((_,r)=>reject=r);return {group:new THREE.Group(),plants:1,triangles:4,area:48,buildMs:1,dispose(){}};}});
+  try{await h.view.ready;hold=true;await change(field(h,'fill'),.3);await pause(130);assert.ok(reject);
+   if(mode==='inactive')h.view.setActive(false);else h.view.stop();
+   reject(Error('abandoned build'));await pause(20);assert.equal(h.root.querySelector('[data-mix-error]').textContent,'');assert.equal(h.current,null);
+  }finally{h.view.stop();}
+ }
+});
+await test('archived_references_registered_and_catalogues_refreshed',async()=>{
+ let h,updated=false;
+ const archivedPlant={id:'plant-retired',name:'Retired shrub',archived:true,revision:1,base:'Bush 1',kind:'shrub',options:{}};
+ const archivedModel={id:'import-retired',name:'Retired model',archived:true,kind:'plant',size:[2,2,2],model:'plant.glb'};
+ h=harness({api:async(...args)=>{
+  await pause(0);
+  if(args[0]==='editor/plants')return {species:[archivedPlant,...(updated?[{...archivedPlant,id:'plant-new',name:'New shrub',archived:false}]:[])]};
+  if(args[0]==='models')return {models:[archivedModel,...(updated?[{...archivedModel,id:'import-new',name:'New model',archived:false}]:[])]};
+  return h.api(...args);
+ }});
+ h.records.get(seed.id).rows=[{...row(),plant:{species:archivedPlant.id}},{...row(),id:'r-87654321',plant:{asset:archivedModel.id}}];
+ try{await h.view.ready;
+ const options=()=>h.root.querySelectorAll('[data-mix-plant] option').map(e=>e.textContent);
+ assert.ok(options().includes('Retired shrub (archived)'));assert.ok(options().includes('Retired model (archived)'));
+ const {cachedModelRecord}=await import(file('static/twin/twin_library.js'));assert.equal(cachedModelRecord('import-retired',kit).name,'Retired model');
+ updated=true;h.view.setActive(false);h.view.setActive(true);await pause(30);assert.ok(options().includes('New model'));assert.ok(options().includes('New shrub'));
+ updated=false;document.dispatchEvent(new CustomEvent('chf-plant-species'));await pause(30);assert.ok(!options().includes('New shrub'));
+ }finally{h.view.stop();}
+});
+await test('field_structure_and_truncation_notice',async()=>{
+ const h=harness({buildSample:async()=>({group:new THREE.Group(),truncated:true,plants:1,triangles:4,area:48,buildMs:1,dispose(){}})});
+ try{await h.view.ready;
+ for(const f of [...table.mix_fields,...table.row_fields]){
+  const el=field(h,f.path),wrapper=el.parentElement.parentElement;
+  assert.equal(wrapper.dataset.mixPair,f.pair?'true':'false');
+  if(f.bool)assert.equal(el.parentElement.childNodes[0],el,'checkbox precedes text');
+ }
+ assert.equal(h.root.querySelector('[data-mix-truncated]').hidden,false);
+ }finally{h.view.stop();}
+});
+await test('real_species_swap_and_supersession_isolate_material_ownership',async()=>{
+ const {setPlantSpecies}=await import(file('static/twin/plant_species.js'));
+ setPlantSpecies(Object.fromEntries(['plant-a','plant-b'].map(id=>[id,{id,revision:1,base:'Bush 1',kind:'shrub',options:{}}])));
+ const sampleFor=id=>({...clone(seed),rows:[{...row(),plant:{species:id}}]});
+ const a=await buildMixSample(sampleFor('plant-a'),{kit});
+ const original=new Map(a.group.userData.materials),owned=new Set(original.values());
+ const textures=new Set([...owned].flatMap(m=>Object.values(m).filter(v=>v?.isTexture)));let textureDisposals=0;
+ textures.forEach(t=>t.addEventListener('dispose',()=>textureDisposals++));assert.ok(textures.size);
+ const b=await buildMixSample(sampleFor('plant-b'),{kit,previous:a});
+ assert.notEqual(a.group.userData.materials,b.group.userData.materials);assert.deepEqual(a.group.userData.materials,original);
+ const fresh=[...new Set(b.group.userData.materials.values())].filter(m=>!owned.has(m));let freed=0;
+ fresh.forEach(m=>m.addEventListener('dispose',()=>freed++));assert.ok(fresh.length);
+ b.dispose(owned);assert.equal(freed,fresh.length,'superseded build releases its own materials');assert.equal(textureDisposals,0);
+ const c=await buildMixSample(sampleFor('plant-b'),{kit,previous:a});a.dispose(new Set(c.group.userData.materials.values()));
+ assert.equal(textureDisposals,0,'species swap preserves EZ-Tree singleton textures');c.dispose();assert.equal(textureDisposals,0);
+});
 await test('inactive_or_stopped_pending_preview_is_disposed_and_resumed_edit_is_drawn',async()=>{
  let hold=false,release;const freed=[],seen=[];
- const h=harness({buildSample:async(mix)=>{seen.push(mix.fill);if(hold)await new Promise(r=>release=r);return {group:new THREE.Group(),area:48,plants:1,triangles:4,buildMs:1,dispose(){freed.push(mix.fill);}};}});
+ const h=harness({buildSample:async(mix)=>{seen.push(mix.fill);if(hold)await new Promise(r=>release=r);const group=new THREE.Group();group.userData.fill=mix.fill;return {group,area:48,plants:1,triangles:4,buildMs:1,dispose(){freed.push(mix.fill);}};}});
  await h.view.ready;hold=true;await change(field(h,'fill'),.3);await pause(130);assert.ok(release);
- h.view.setActive(false);hold=false;release();await pause(10);assert.ok(freed.includes(.3),'inactive result disposed');
- h.view.setActive(true);await pause(20);assert.equal(seen.at(-1),.3,'resume redraws the latest draft');
+ h.view.setActive(false);hold=false;release();await pause(10);assert.ok(freed.includes(.3),'inactive result disposed');assert.ok(freed.includes(seed.fill),'live sample disposed after pending build');
+ h.view.setActive(true);await pause(20);assert.equal(h.current.userData.fill,.3,'resume redraws the latest draft');
  hold=true;release=null;await change(field(h,'fill'),.4);await pause(130);assert.ok(release);
  h.view.stop();hold=false;release();await pause(10);assert.ok(freed.includes(.4),'stopped result disposed');assert.equal(h.disposed,1);
 });

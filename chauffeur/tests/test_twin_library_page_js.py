@@ -138,6 +138,21 @@ await test('preview_shapes_light_scale_and_dispose',async()=>{
  const m=drawn.material;let disposed=0;m.addEventListener('dispose',()=>disposed++);
  p.setLight('sun');p.setLight('studio');p.dispose();assert.equal(disposed,1);
 });
+await test('detaching_inactive_model_preserves_orbit_and_zoom_limits',async()=>{
+ const p=createPreview(document.createElement('canvas'));
+ try{
+  const model=new THREE.Mesh(new THREE.BoxGeometry(20,20,20),new THREE.MeshStandardMaterial());
+  p.setModel(model,{refit:true});
+  const {camera,controls}=p.gizmoView,position=camera.position.clone(),target=controls.target.clone();
+  const min=controls.minDistance,max=controls.maxDistance;assert.ok(max>15);
+  p.setActive(false);p.setModel(null,{preserveView:true});
+  assert.equal(controls.minDistance,min);assert.equal(controls.maxDistance,max);
+  p.setActive(true);p.setModel(model,{refit:false});
+  assert.deepEqual(camera.position,position);assert.deepEqual(controls.target,target);
+  p.setModel(null);assert.equal(controls.maxDistance,15,'ordinary detach keeps its existing reset behavior');
+  model.geometry.dispose();model.material.dispose();
+ }finally{p.dispose();}
+});
 await test('slow_patch_keeps_newer_preview_and_serializes_writes',async()=>{
  let release;const gate=new Promise(r=>{release=r;});let count=0;
  const c=await setup(record(),{patch:async()=>{if(++count===1)await gate;}});

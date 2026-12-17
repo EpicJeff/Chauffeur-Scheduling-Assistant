@@ -41,7 +41,7 @@ export async function buildMixSample(mix, { shape = 'rectangle', seed = 1, kit =
       .then(model => { if (model) done(model); }).catch(failure => { if (!settled) { settled = true; clearTimeout(timer); reject(failure); } });
   });
   const { group } = await buildYard(plan, kit, 'high', {
-    viewing: true, materials: previous?.group.userData.materials,
+    viewing: true, materials: previous ? new Map(previous.group.userData.materials) : null,
   });
   group.userData.adoptParts();
   let triangles = 0;
@@ -51,7 +51,8 @@ export async function buildMixSample(mix, { shape = 'rectangle', seed = 1, kit =
   }
   group.scale.setScalar(.3048);
   let disposed = false;
-  return { group, triangles, plants: bedPlantRecords(plan, { [mix.id]: mix })[0]?.plants.length || 0,
+  const record = bedPlantRecords(plan, { [mix.id]: mix })[0];
+  return { group, triangles, plants: record?.plants.length || 0, truncated: Boolean(record?.truncated),
     area: areaOf(bed.polygon), buildMs: performance.now() - start,
     dispose(keep = new Set()) {
       if (disposed) return;
@@ -69,6 +70,7 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
   const abort = new AbortController(), { signal } = abort;
   let stopped = false, active = true, busy = false, current = null, mixes = [], plants = [], models = [], presets = [];
   let selectTurn = 0, controlsAbort, gridAbort, saveTimer, previewTimer, version = 0;
+  let catalogueTurn = 0, allPlants = [], allModels = [];
   let sample = null, building = false, requested = false, seed = 1, shape = 'rectangle', refit = true;
   const pictures = new Map(), pictureKey = row => JSON.stringify([row.id, row.fill, row.inset_ft, row.rows]);
   const plantThumbs = createThumbnails(kit);
@@ -87,7 +89,7 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
     try { await task(); } catch (failure) { report(failure); }
     finally { busy = false; if (!stopped) syncActions(); }
   };
-  const label = (host, text, input) => { const wrapper = node('label', text); input.setAttribute('aria-label', text); wrapper.append(input); host.append(wrapper); };
+  const label = (host, text, input) => { const wrapper = node('label', text); input.setAttribute('aria-label', text); if (input.type === 'checkbox') wrapper.prepend(input); else wrapper.append(input); host.append(wrapper); };
   const choice = values => { const select = node('select'); for (const value of values) { const option = node('option', value); option.value = value; select.append(option); } return select; };
   const validName = value => { const name = value.trim(); if (!name || name.length > 60) throw new Error('Give the mix a name from 1 to 60 characters.'); return name; };
   const newButton = button('New mix', 'new-mix', () => { if (!busy) { newForm.hidden = false; newName.value = ''; newName.focus(); } }, signal);
@@ -118,7 +120,7 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
   }, { signal });
   const cost = node('output'); cost.dataset.mixCost = ''; cost.setAttribute('aria-live', 'polite');
   const warning = node('p', 'A 150 sq ft bed with this mix would pass 150,000 triangles on High. It may take longer to draw.', 'library-anchor-warning'); warning.dataset.mixWarning = ''; warning.hidden = true;
-  const truncated = node('p', 'The sample reached the scatter limit of 4,000 candidates.', 'library-anchor-warning'); truncated.hidden = true;
+  const truncated = node('p', 'The sample reached the scatter limit of 4,000 candidates.', 'library-anchor-warning'); truncated.dataset.mixTruncated = ''; truncated.hidden = true;
   centre.append(canvas, cost, warning, truncated, node('p', '6 ft scale figure · Drag to orbit · Scroll or pinch to zoom', 'place-muted'), previewActions);
 
   const actions = node('div', null, 'editor-actions'), identity = node('div'), mixControls = node('div'), rowsHost = node('div');
@@ -178,7 +180,13 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
     await ctx.inflight;
     if (ctx === current && Object.keys(ctx.pending).length) return flush();
   }
-  async function mutate(patch) { Object.assign(current.draft, patch); Object.assign(current.pending, patch); await flush(); nameInput.value = current.draft.name; syncActions(); }
+  async function mutate(patch) {
+    const ctx = current; await flush();
+    const record = await api(endpoint(ctx), 'PATCH', patch);
+    if (stopped) return;
+    ctx.draft = { ...record, ...ctx.pending }; updateRow(record); publish();
+    if (ctx === current) { nameInput.value = ctx.draft.name; syncActions(); status.textContent = Object.keys(ctx.pending).length ? 'Unsaved changes' : 'Saved'; }
+  }
   function drawGrid() {
     if (stopped) return;
     gridAbort?.abort(); gridAbort = new AbortController(); grid.replaceChildren();
@@ -193,6 +201,7 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
   }
   function drawField(host, field, target, key, signal, rowId = '') {
     const wrapper = node('div', null, 'library-param'); host.append(wrapper);
+    wrapper.dataset.mixPair = String(!!field.pair);
     const inputs = [];
     for (let i = 0; i < (field.pair ? 2 : 1); i++) {
       const input = field.enum ? choice(field.enum) : node('input'); input.dataset.mixField = field.path;
@@ -232,7 +241,8 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
       }
       const selected = JSON.stringify(row.plant);
       if (!Array.from(picker.querySelectorAll('option')).some(o => o.value === selected)) {
-        const missing = node('option', 'Unavailable plant (choose a replacement)'); missing.value = selected; picker.append(missing);
+        const known = row.plant.species ? allPlants.find(p => p.id === row.plant.species) : allModels.find(p => p.id === row.plant.asset);
+        const missing = node('option', known?.archived ? `${known.name} (archived)` : 'Unavailable plant (choose a replacement)'); missing.value = selected; picker.append(missing);
       }
       picker.value = selected; label(section, 'Plant', picker);
       picker.addEventListener('change', () => {
@@ -301,7 +311,11 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
         const turn = version, key = pictureKey(row), snapshot = copy(row);
         let next;
         try { next = await buildSample(snapshot, { shape: selected ? shape : 'rectangle', seed: selected ? seed : 1, kit, previous: selected ? sample : null }); }
-        catch (failure) { if (selected) throw failure; pictures.set(key, null); continue; }
+        catch (failure) {
+          if (stopped || !active || turn !== version) continue;
+          if (selected) throw failure;
+          pictures.set(key, null); continue;
+        }
         if (stopped || !active || turn !== version) { next.dispose(materialsOf(sample)); continue; }
         if (selected) {
           const old = sample; sample = next; preview.setModel(next.group, { refit }); refit = false;
@@ -310,7 +324,7 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
           Object.assign(cost.dataset, { plants: String(plants), triangles: String(triangles), buildMs: String(next.buildMs), buildMsPer100: String(next.buildMs / next.area * 100) });
           cost.textContent = `${Math.round(plants).toLocaleString()} plants · ${Math.round(triangles).toLocaleString()} triangles · ${(next.buildMs / next.area * 100).toFixed(1)} ms per 100 sq ft on High`;
           warning.hidden = triangles * 1.5 <= 150000;
-          truncated.hidden = !next.group.children.some(o => o.userData.truncated);
+          truncated.hidden = !next.truncated;
         } else preview.setModel(next.group);
         // Capture on the existing preview context; thumbnails and edits share
         // this same serialized build queue and never allocate another renderer.
@@ -323,7 +337,7 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
       }
     } finally {
       building = false;
-      if (stopped) { sample?.dispose(); sample = null; }
+      if (stopped || !active) { if (!stopped) preview.setModel(null, { preserveView: true }); sample?.dispose(); sample = null; }
     }
   }
   async function select(id) {
@@ -335,12 +349,24 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
     status.textContent = 'Saved'; error.textContent = ''; drawControls(); drawGrid();
     ++version; requested = true; await pump();
   }
+  async function refreshCatalogues() {
+    const turn = ++catalogueTurn;
+    const [species, imports] = await Promise.all([api('editor/plants'), api('models')]);
+    if (stopped || turn !== catalogueTurn) return;
+    allPlants = species.species; plants = allPlants.filter(p => !p.archived);
+    setPlantSpecies(Object.fromEntries(allPlants.map(p => [p.id, p])));
+    allModels = imports.models.filter(m => m.id.startsWith('import-') && m.kind === 'plant');
+    allModels.forEach(rememberImport); models = allModels.filter(m => !m.archived);
+    pictures.clear();
+    if (current) drawControls();
+  }
+  document.addEventListener('chf-plant-species', () => {
+    refreshCatalogues().then(() => { if (!stopped) schedulePreview(); }).catch(report);
+  }, { signal });
   const ready = (async () => {
-    const [catalogue, species, imports] = await Promise.all([api('editor/plant-mixes'), api('editor/plants'), api('models')]);
+    const [catalogue] = await Promise.all([api('editor/plant-mixes'), refreshCatalogues()]);
     if (stopped) return;
-    mixes = catalogue.mixes; plants = species.species.filter(p => !p.archived);
-    setPlantSpecies(Object.fromEntries(species.species.map(p => [p.id, p])));
-    models = imports.models.filter(m => m.id.startsWith('import-') && m.kind === 'plant' && !m.archived); models.forEach(rememberImport);
+    mixes = catalogue.mixes;
     presets = [...new Set([...(kit.shrubs || []), ...(kit.backdrop_trees || []), ...(kit.specimen_trees || [])])];
     if (initialMixId && mixes.find(r => r.id === initialMixId)?.archived) archived.checked = true;
     const id = initialMixId || mixes.find(r => !r.archived)?.id;
@@ -350,8 +376,8 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
   return { ready, select, flush, setActive(on) {
     if (active === !!on) return;
     active = !!on; preview.setActive(active);
-    if (active) { requested = true; pump().catch(report); }
-    else { ++version; requested = true; clearTimeout(previewTimer); }
+    if (active) { refreshCatalogues().then(() => { if (active && !stopped) { ++version; requested = true; return pump(); } }).catch(report); }
+    else { ++version; requested = true; clearTimeout(previewTimer); preview.setModel(null, { preserveView: true }); if (!building) { sample?.dispose(); sample = null; } }
   }, stop() {
     if (stopped) return;
     stopped = true; ++version; abort.abort(); controlsAbort?.abort(); gridAbort?.abort(); clearTimeout(saveTimer); clearTimeout(previewTimer);

@@ -180,13 +180,19 @@ await test('imported_rows_load_once_fit_on_bed_and_batch_per_bed',async()=>{
  }finally{globalThis.fetch=oldFetch;mixes.setPlantMixes([mix]);}
 });
 await test('measured_150_square_foot_bed',async()=>{
- mixes.setPlantMixes([mix]);const p=plan(),start=performance.now(),cold=(await build(p,'high',true)).group,coldMs=performance.now()-start;
- let warmGenerations=0;const generate=Tree.prototype.generate;
- Tree.prototype.generate=function(...args){warmGenerations++;return generate.apply(this,args);};
- const q=structuredClone(p);q.site.beds[0].plants.seed=2;let warm,warmMs;
- try{const warmStart=performance.now();warm=(await build(q,'high',true,cold)).group;warmMs=performance.now()-warmStart;}
+ mixes.setPlantMixes([mix]);const p=plan(),q=structuredClone(p);q.site.beds[0].plants.seed=2;
+ const pairs=p=>new Set(bedPlantRecords(p,mixes.plantMixMap())[0].plants.map(p=>JSON.stringify([p.look.key,p.seed%3])));
+ const first=pairs(p),second=pairs(q);let generations=0,cold,warm,coldMs,warmMs;
+ const generate=Tree.prototype.generate;
+ Tree.prototype.generate=function(...args){generations++;return generate.apply(this,args);};
+ try{
+  const start=performance.now();cold=(await build(p,'high',true)).group;coldMs=performance.now()-start;
+  assert.equal(generations,first.size,'cold build generates only placed look/variant pairs');generations=0;
+  const warmStart=performance.now();warm=(await build(q,'high',true,cold)).group;warmMs=performance.now()-warmStart;
+  assert.equal(generations,[...second].filter(key=>!first.has(key)).length,'seed 2 generates only previously unseen pairs');generations=0;
+  await build(p,'high',true,warm);assert.equal(generations,0,'seed 1 reuses all its cached pairs');
+ }
  finally{Tree.prototype.generate=generate;}
- assert.equal(warmGenerations,0,'warm seed change reuses variants without generating trees');
  const lod=beds(cold)[0],high=lod.levels[0].object;
  const triangles=meshes(high).reduce((n,m)=>n+(m.geometry.index?.count||m.geometry.attributes.position.count)/3,0);
  await lod.userData.ensureBedPlantCards();
