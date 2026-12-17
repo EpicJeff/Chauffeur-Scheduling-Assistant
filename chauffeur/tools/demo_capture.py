@@ -844,7 +844,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-island' || shot === 'twin-island-card') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
-    if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Faces"]') && window.__editor.selected()?.pieceId === 'run:2';
+    const lighting = document.querySelector('#twin-bake-controls output');
+    if (final) ready = ready && !!lighting && !lighting.textContent.includes('Checking baked lighting');
+    if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Left end"]')
+      && seen('#piece-card [aria-label="Right end"]') && seen('#piece-card [data-run-fit]') && window.__editor.selected()?.pieceId === 'run:2';
   }
   if (shot === 'twin-built-ins' || shot === 'twin-built-ins-card' || shot === 'twin-built-ins-picker' || shot === 'twin-mudroom') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -3150,7 +3153,7 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot in ('twin-island', 'twin-island-card'):
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              v.setCameraState({position:[5.1,3.0,-1.1],target:[8.55,0.9,-4.9]});v.render();
+                              v.setCameraState({position:[4.57,1.9,-1.07],target:[8.84,0.5,-3.96]});v.render();
                             }""")
                             if shot == 'twin-island-card':
                                 editor.evaluate("() => window.__editor.clickPiece('run:2','synth-house')")
@@ -3466,6 +3469,10 @@ def _capture_pages(served, data, token, out, shots):
                     if shot.startswith('twin-awning-'):
                         label = 'Support kind' if shot == 'twin-awning-editor' else 'Ceiling underneath'
                         editor.wait_for_selector(f'[aria-label="{label}"]', state='visible', timeout=READY_TIMEOUT)
+                    if shot == 'twin-island-card':
+                        editor.evaluate('''() => document.querySelector('#piece-card [aria-label="Ends"]').scrollIntoView({block:'start', behavior:'instant'})''')
+                    if shot in ('twin-island', 'twin-island-card'):
+                        editor.wait_for_function('''() => { const o = document.querySelector('#twin-bake-controls output'); return !!o && !o.textContent.includes('Checking baked lighting'); }''', timeout=180000)
                     save(editor, shot, True)
                     if shot == 'twin-kitchen':
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
@@ -3474,6 +3481,7 @@ def _capture_pages(served, data, token, out, shots):
                     if shot == 'twin-island':
                         editor.evaluate("() => window.__editor.clickPiece('run:2','synth-house')")
                         editor.get_by_label('Faces', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
+                        editor.evaluate('''() => document.querySelector('#piece-card [aria-label="Ends"]').scrollIntoView({block:'start', behavior:'instant'})''')
                         save(editor, 'twin-island-card', True)
                     if shot == 'twin-built-ins':
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")

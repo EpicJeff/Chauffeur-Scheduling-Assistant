@@ -545,7 +545,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       else {
         if(tool==='add-island'){
           const surface=surfaceAt?.(event),b=surface?.building,room=surface?.piece;
-          if(surface?.kind!=='room'||surface.surface==='ceiling'||!b||!room||['ghost','proposal'].includes(room.state)||!contains(room.polygon,surface.point)){
+          if(surface?.kind!=='room'||surface.surface&&surface.surface!=='floor'||!b||!room||['ghost','proposal'].includes(room.state)||!contains(room.polygon,surface.point)){
             note('Click a room floor where the island goes.');return true;
           }
           const at=surface.point.slice(0,2),before=new Set((b.runs||[]).map(r=>r.id)),finish=done();

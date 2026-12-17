@@ -1783,6 +1783,28 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
             demo.capture(out, ['twin-overview', 'twin-kitchen'])
             self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-kitchen']])
 
+    def test_island_capture_waits_for_lighting_and_end_controls(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r'''
+location.pathname='/house/editor';
+window.__twin={ready:true,stats:()=>({triangles:1}),plan:{buildings:[{id:'synth-house'}]}};
+window.__editor={ready:true,selected:()=>({pieceId:'run:2'})};document.body.append(new Element('canvas'));
+const check=eval('('+input.check+')'),overview={shot:'twin-island',final:true},card={shot:'twin-island-card',final:true};
+assert.equal(check(overview).ready,false,'wait for lighting status to mount');
+const controls=new Element('div');controls.id='twin-bake-controls';document.body.append(controls);
+const status=new Element('output');controls.append(status);status.textContent='Checking baked lighting…';
+assert.equal(check(overview).ready,false);status.textContent='Lighting is up to date';assert.equal(check(overview).ready,true);
+assert.equal(check(card).ready,false);
+const piece=new Element('div');piece.id='piece-card';document.body.append(piece);
+for(const label of ['Left end','Right end']){const select=new Element('select');select.setAttribute('aria-label',label);piece.append(select);}
+assert.equal(check(card).ready,false,'Fit must also be visible');
+const fit=new Element('section');fit.dataset.runFit='';piece.append(fit);assert.equal(check(card).ready,true);
+piece.querySelector('[aria-label="Right end"]').hidden=true;assert.equal(check(card).ready,false);
+''', {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
     def test_island_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -1796,7 +1818,8 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
         parsed = twin_runs.kitchen_run(island)
         self.assertEqual(parsed['seating']['side'], 'back')
         self.assertEqual(parsed['ends'], {'left': 'waterfall', 'right': 'legs'})
-        self.assertEqual(twin_runs.kitchen_run(building['runs'][1])['extension'], {'end': 'end', 'length_in': 36})
+        self.assertEqual(parsed['rotation'], 180)
+        self.assertEqual(twin_runs.kitchen_run(building['runs'][0])['extension'], {'end': 'start', 'length_in': 36})
         self.assertFalse(twin_runs.run_fit(building, island))
         self.assertIn('twin-island', demo.OPT_IN_SHOTS)
         self.assertIn('twin-island-card', demo.OPT_IN_SHOTS)

@@ -96,7 +96,11 @@ export function drawRunShelf(host,record,options) {
       [...side.children].find(o=>o.value==='back').disabled=true;
       const reason=document.createElement('small');reason.textContent='Seating on the back needs a one-sided island.';seating.append(reason);
     }
-    field(seating,'Seating overhang (in)',p.seating.overhang_in,value=>change(()=>({seating:{...parsed().seating,overhang_in:value}})),null,[6,24]);
+    const overhang=field(seating,'Seating overhang (in)',p.seating.overhang_in,value=>change(()=>({seating:{...parsed().seating,overhang_in:value}})),null,[6,24]);
+    if(p.seating.side==='none'){
+      disabledControls.add(overhang);
+      const reason=document.createElement('small');reason.textContent='Choose a seating side to set its overhang.';seating.append(reason);
+    }
     const ends=section('Ends');
     for(const key of ['left','right'])field(ends,key==='left'?'Left end':'Right end',p.ends[key],value=>change(()=>({ends:{...parsed().ends,[key]:value}})),[['panel','Panel'],['waterfall','Waterfall'],['legs','Legs'],['none','None']]);
     field(layout,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
@@ -161,12 +165,13 @@ export function drawRunShelf(host,record,options) {
     onChange:async ref=>{if(await change(()=>({materials:{...latest()?.materials,[key]:ref}}))===false)throw Object.assign(new Error(error.textContent),{shown:true});}
   }));
   const fit=section('Fit');fit.dataset.runFit='';
+  if(island)root.insertBefore(fit,elements);
   if(island){const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent='The island shows red while it runs outside the room or overlaps something.';fit.append(note);}
   const cost=document.createElement('p');cost.className='editor-yard-look-note';cost.dataset.runCost='';root.append(cost);
   const messages=document.createElement('div');fit.append(messages);
   const refresh=()=>{
     const stats=kitchenStats?.(buildingId,id);cost.hidden=!stats;
-    cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} ${stats.draws===1?'draw':'draws'} for all kitchens and built-ins in the house`:'';
+    cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} ${stats.draws===1?'draw':'draws'} for all kitchens, islands and built-ins in the house`:'';
     messages.replaceChildren();const r=latest();if(!r)return;
     const issues=runFit(building(),r);
     for(const message of [...issues.map(i=>({text:i.message,danger:i.kind!=='walkway',warning:i.kind==='walkway'})),...(!issues.length?[{text:island?'Fits the room.':'Fits the wall.'}]:[]),...(!island?runUpperMessages(building(),r).map(text=>({text})):[])]){

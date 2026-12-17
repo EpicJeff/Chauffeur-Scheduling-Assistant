@@ -395,7 +395,7 @@ await test('Built-in card shows built-in types, Auto width, Top, vaulted note, F
    assert.ok(card().querySelector(`[data-material-slot="${slot}"]`),slot);
   assert.equal(card().querySelector('[data-material-slot="Counter"]'),null);
   const cost=card().querySelector('[data-run-cost]');
-  assert.ok(cost.textContent.includes('for all kitchens and built-ins in the house'),cost.textContent);
+  assert.ok(cost.textContent.includes('for all kitchens, islands and built-ins in the house'),cost.textContent);
   // Bookcase has only none upper -> upper control hidden; media has upper control with built-in uppers.
   assert.equal(card().querySelector('[aria-label="Element 1 upper"]'),null);
   const mediaUpper=card().querySelector('[aria-label="Element 2 upper"]');
@@ -570,15 +570,21 @@ const withIsland=()=>{const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'
 await test('Island tool places on a room floor only, selects and opens its card',async()=>{
  const h=await mountRealEditor(roomPlan());let draw;try{
   h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
-  let surface=null;
+  const surfaceAt=(event,options)=>h.library.surfaceAt(event,{...options,modelParts:false});
   draw=createDraw({view:h.view,tools:h.tools,getPlan:h.getPlan,canEdit:()=>true,signal:h.abort.signal,visibility:h.visibility,panel:{message(){}},gesture:fn=>fn(),
-   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();},surfaceAt:()=>surface});
+   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();},surfaceAt});
   document.getElementById('rail-add-island').click();await flush();
   assert.equal(document.getElementById('draw-note').textContent,'Click a room floor where the island goes.');
-  const place=async()=>{const [clientX,clientY]=h.view.screenOfFloor(5,8,'demo:ground');draw.pointerDown({pointerId:9,clientX,clientY});draw.pointerUp({pointerId:9,clientX,clientY},false);await flush();};
-  await place();assert.equal(h.ops.length,0,'empty scenery is not a floor');
-  const b=h.getPlan().buildings[0];surface={kind:'room',piece:b.rooms.find(r=>r.id==='left'),building:b,point:[5,8,0]};
-  await place();assert.equal(h.ops.length,1);assert.deepEqual(h.ops[0],{op:'add_run',building:'demo',kind:'island',host:{floor:'left'},at:[5,8],rotation:0});
+  const event=(x,y,height=.5)=>{const [clientX,clientY]=h.view.screenOfFloor(x,y,'demo:ground',height);return {pointerId:9,clientX,clientY};};
+  const place=async ev=>{draw.pointerDown(ev);draw.pointerUp(ev,false);await flush();};
+  const outside=event(-5,8);assert.equal(surfaceAt(outside),null);
+  await place(outside);assert.equal(h.ops.length,0,'outside the room is not a floor');
+  h.view.setCameraState({position:[5*.3048,7*.3048,-8*.3048],target:[5*.3048,12*.3048,-8*.3048]});
+  const ceiling=event(5,8,9);assert.equal(surfaceAt(ceiling)?.surface,'ceiling');
+  await place(ceiling);assert.equal(h.ops.length,0,'a real ceiling hit is refused');
+  h.view.setPlanCamera('demo:ground');
+  const floor=event(5,8),hit=surfaceAt(floor);assert.equal(hit?.kind,'room');assert.equal(hit.surface,'floor');near(hit.point[0],5);near(hit.point[1],8);
+  await place(floor);assert.equal(h.ops.length,1);assert.equal(h.ops[0].kind,'island');assert.deepEqual(h.ops[0].host,{floor:'left'});near(h.ops[0].at[0],5);near(h.ops[0].at[1],8);assert.equal(h.ops[0].rotation,0);
   assert.equal(h.tools.selected().pieceId,'run:0');assert.equal(card().querySelector('h3').textContent,'Island');assert.ok(card().querySelector('[aria-label="Faces"]'));
  }finally{draw?.cancel();h.dispose();}
 });
@@ -591,7 +597,10 @@ await test('Island card fields, elements, slots and fit warnings use island ops'
   for(const label of ['Box','Doors','Counter','Hardware','Appliance'])assert.ok(card().querySelector(`[data-material-slot="${label}"]`),label);
   assert.equal(card().querySelector('[data-material-slot="Backsplash"]'),null);
   await change('Faces','both');assert.equal(h.ops.at(-1).faces,'both');assert.equal(h.ops.at(-1).seating.side,'none');
+  assert.ok(card().querySelector('[aria-label="Seating overhang (in)"]').disabled);
+  assert.ok([...card().querySelectorAll('small')].some(s=>s.textContent==='Choose a seating side to set its overhang.'));
   await change('Seating side','left');
+  assert.equal(card().querySelector('[aria-label="Seating overhang (in)"]').disabled,false);
   const back=[...card().querySelector('[aria-label="Seating side"]').children].find(o=>o.value==='back');assert.ok(back.disabled);
   assert.ok([...card().querySelectorAll('small')].some(s=>s.textContent==='Seating on the back needs a one-sided island.'));
   await change('Seating overhang (in)',20);assert.deepEqual(h.ops.at(-1).seating,{side:'left',overhang_in:20});
@@ -651,12 +660,18 @@ await test('Island scene row, search, crumbs, lock, visibility and single/batch 
 await test('Island gizmo moves and rotates with 15 degree snap and Shift for free yaw',async()=>{
  const {createGizmo3d}=await import(file('static/twin/editor/gizmo3d.js'));
  const h=await mountRealEditor(withIsland());let gizmo,tool='move';try{
-  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');const layer=document.createElement('div');document.body.append(layer);
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');h.tools.select({pieceId:'run:0',buildingId:'demo'});const layer=document.createElement('div');document.body.append(layer);
   gizmo=createGizmo3d({view:h.view,layer,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),getTool:()=>tool,
-   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());}});
+   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();h.tools.revealSelection();}});
+  const treeIds=()=>[...document.getElementById('scene-tree').querySelectorAll('[data-scene-id]')].map(r=>r.dataset.sceneId);
+  assert.ok(treeIds().indexOf('run:0')<treeIds().indexOf('right'),'island starts under left room');
   const event=at=>{const [clientX,clientY]=h.view.screenOfFloor(...at.slice(0,2),'demo:ground',at[2]);return {clientX,clientY};};
   const handle=kind=>{gizmo.draw();const found=gizmo.handles().find(h=>h.kind===kind);assert.ok(found,kind);return found;};
   let m=handle('gizmo_move_x');assert.ok(gizmo.begin(event(m.at),m));await gizmo.commit(1.25);assert.deepEqual(h.ops.at(-1).at,[6.25,8]);
+  m=handle('gizmo_move_x');assert.ok(gizmo.begin(event(m.at),m));await gizmo.commit(8.75);
+  assert.deepEqual(h.ops.at(-1).host,{floor:'right'});assert.equal(h.getPlan().buildings[0].runs[0].host.floor,'right');
+  assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').parent.id,'right');
+  assert.ok(treeIds().indexOf('run:0')>treeIds().indexOf('right'),'mounted scene row moves under right room');
   tool='rotate';
   for(const [shiftKey,expected] of [[false,45],[true,95]]){
    const r=handle('gizmo_turn'),a=50*Math.PI/180,d=r.at.map((v,i)=>v-r.centre[i]);
@@ -665,6 +680,20 @@ await test('Island gizmo moves and rotates with 15 degree snap and Shift for fre
    assert.equal(h.ops.at(-1).op,'update_run');near(h.ops.at(-1).rotation,expected,shiftKey ? .01 : 1e-4);
   }
  }finally{gizmo?.dispose();h.dispose();}
+});
+await test('Island arrow nudge rehosts only to a live room on the same level',async()=>{
+ const p=withIsland(),b=p.buildings[0];b.runs[0].at=[9.5,8];
+ b.rooms.unshift({...structuredClone(b.rooms[1]),id:'ghost-room',state:'ghost'},
+  {...structuredClone(b.rooms[1]),id:'proposal-room',state:'proposal'},
+  {...structuredClone(b.rooms[1]),id:'other-level',level:'upper'});
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  fire(document.body,'keydown',{key:'ArrowRight',shiftKey:true});await flush();
+  assert.deepEqual(h.ops.at(-1).host,{floor:'right'});assert.deepEqual(h.ops.at(-1).at,[10.5,8]);
+  assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').parent.id,'right');
+  fire(document.body,'keydown',{key:'ArrowLeft',shiftKey:true});await flush();
+  assert.deepEqual(h.ops.at(-1).host,{floor:'left'});
+ }finally{h.dispose();}
 });
 finish();
 """

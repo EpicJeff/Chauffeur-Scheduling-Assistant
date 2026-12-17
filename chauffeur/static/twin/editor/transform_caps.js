@@ -113,7 +113,7 @@ export function transformRecord(plan, ref) {
   const id = ref.pieceId ?? ref.id, bid = ref.buildingId ?? ref.building;
   if(ref.kind==='run'){
     const building=plan.buildings?.find(b=>b.id===bid),piece=building?.runs?.find(p=>p.id===id),f=piece&&(piece.kind==='island'?islandFrame(building,piece):runFrame(building,piece));
-    return f?.room&&!['ghost','proposal'].includes(piece.state)?{kind:'run',building,piece,ref,level:f.room.level,room:f.room}:null;
+    return f?.room&&!['ghost','proposal'].includes(piece.state)?{kind:'run',building,piece,ref,level:piece.kind==='island'?f.room.level:f.wall.level,room:f.room}:null;
   }
   if(ref.kind==='room_fireplace'){
     const building=plan.buildings?.find(b=>b.id===bid),piece=building?.fireplaces?.find(p=>p.id===id),f=piece&&roomFireplaceFrame(building,piece);
@@ -176,6 +176,8 @@ export function transformOperation(plan, ref, delta) {
       if(delta.move){
         if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Move the island on its room floor.');
         if(delta.move.slice(0,2).some(v=>Math.abs(v)>=1e-8))patch.at=r.piece.at.map((v,i)=>v+delta.move[i]);
+        const room=patch.at&&r.building.rooms.find(room=>room.level===r.level&&!['ghost','proposal'].includes(room.state)&&contains(room.polygon,patch.at));
+        if(room&&room.id!==r.piece.host.floor)patch.host={floor:room.id};
       }
       if(delta.rotate){
         if(delta.rotate.axis!=='z'||!Number.isFinite(delta.rotate.deg))throw new Error('Turn the island about its vertical axis.');
