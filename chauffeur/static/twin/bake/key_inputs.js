@@ -54,7 +54,7 @@ const generatorStamp = plan => {
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
     + (roomFireplaces.length ? '+room-fireplaces-1' : '')
-    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind!=='island'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='built_in'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+built-ins-1' : '')
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')

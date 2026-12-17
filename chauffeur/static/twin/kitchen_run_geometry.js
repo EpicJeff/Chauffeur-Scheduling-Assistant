@@ -350,8 +350,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     counterSpans.sort((a,b)=>a[0]-b[0]);const continuous=[];
     for(const s of counterSpans){const last=continuous.at(-1);if(last&&s[0]<=last[1]+EPS)last[1]=Math.max(last[1],s[1]);else continuous.push([...s]);}
     counts.counters=continuous.length;
+    const elemEnd=run.host.side==='left'?f.elements.at(-1).lo_ft:f.elements.at(-1).hi_ft;
     for(let [a,b] of continuous){
-      const cs=runPairs.filter(c=>c.end==='start'?Math.abs((run.host.side==='left'?b:a)-run.at)<EPS:Math.abs((run.host.side==='left'?a:b)-(run.at+(run.host.side==='left'?-1:1)*f.width_ft))<EPS);
+      const cs=runPairs.filter(c=>c.end==='start'?Math.abs((run.host.side==='left'?b:a)-run.at)<EPS:Math.abs((run.host.side==='left'?a:b)-elemEnd)<EPS);
       for(const c of cs){a=Math.min(a,c.x);b=Math.max(b,c.x);}
       let rects=[[a,b,0,cd]];
       for(const s of f.elements.filter(s=>p.elements[s.index].type==='sink')){

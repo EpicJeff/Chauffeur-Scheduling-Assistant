@@ -983,6 +983,10 @@ await regression('built-ins share per-level kitchen slot batches and only top/ba
  assert.ok(stamp(bi).includes('+runs-1')&&stamp(bi).includes('+built-ins-1'));
  for(const state of ['ghost','proposal']){bi.buildings[0].runs[0].state=state;assert.ok(!stamp(bi).includes('+built-ins-1'));}
  delete bi.buildings[0].runs[0].state;bi.buildings[0].runs[0].host.wall='lost';assert.ok(!stamp(bi).includes('+built-ins-1'));
+ // Settled island alone must not add +runs-1 (Nit 3; task 20 adds +islands-1).
+ const isl=plan();isl.buildings[0].runs=[{id:'run:0',kind:'island',host:{floor:'room'},at:[6,6],elements:[{type:'base',width_in:36}]}];
+ assert.ok(!stamp(isl).includes('+runs-1'),'island does not add +runs-1');
+ assert.ok(!stamp(isl).includes('+built-ins-1'),'island does not add +built-ins-1');
 }
 // Islands are skipped cleanly by geometry (task 20 draws them) without throwing or altering wall runs.
 {
@@ -992,6 +996,66 @@ await regression('built-ins share per-level kitchen slot batches and only top/ba
  assert.equal(tris(meshes(b)),tris(meshes(a)));
  console.log('  ok geometry skips islands without throwing and leaves wall runs unchanged');
 }
+await regression('start extension keeps the same end-corner counter mitre as without it',async()=>{
+ for(const side of ['left','right']){
+  const base=cornerPlan('blind','end',side),withExt=structuredClone(base);
+  withExt.buildings[0].runs[0].extension={end:'start',length_in:24};
+  const pair=runCorners(withExt.buildings[0])[0];assert.ok(pair,side+' corner paired');
+  const [cx,cy]=pair.corner;
+  const oBase=await build(base),oExt=await build(withExt);
+  const cornerMitre=o=>{
+   const rows=slot(o,'counter','run:0'),out=[];
+   for(const row of rows){
+    const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry,v=verts([{geometry:g}]);
+    for(let i=0;i<v.length;i+=3){
+     const t=v.slice(i,i+3);
+     if(t.some(p=>p[0]<=cx+2.125+1e-4&&p[2]<=cy+2.125+1e-4))
+      out.push(t.map(p=>p.map(n=>n.toFixed(4)).join(',')).sort().join(';'));
+    }
+    if(g!==row.geometry)g.dispose();
+   }
+   return out.sort();
+  };
+  const extVerts=verts(slot(oExt,'counter','run:0'));
+  assert.ok(extVerts.every(([x,,z])=>(x-cx)-(z-cy)>=-1e-4),side+' counter stays on its 45 deg diagonal half');
+  assert.deepEqual(cornerMitre(oExt),cornerMitre(oBase),side+' corner counter mitre matches without extension');
+ }
+});
+await regression('elements stay put with a start extension (element-slot fingerprints identical)',async()=>{
+ const slotKeys=(o,s,filter=null)=>{
+  const out=[];
+  for(const row of slot(o,s,'run:0')){
+   const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry,v=verts([{geometry:g}]);
+   for(let i=0;i<v.length;i+=3){
+    const t=v.slice(i,i+3);
+    if(filter&&!filter(t))continue;
+    out.push(t.map(p=>p.map(n=>n.toFixed(4)).join(',')).sort().join(';'));
+   }
+   if(g!==row.geometry)g.dispose();
+  }
+  return out.sort();
+ };
+ for(const side of ['left','right']){
+  const els=[{type:'base',width_in:36},{type:'sink',width_in:36},{type:'range',width_in:30}];
+  const base=plan(els,{at:20});
+  if(side==='right'){
+   const w=base.buildings[0].walls[0];[w.from,w.to]=[w.to,w.from];
+   base.buildings[0].runs[0].host.side='right';base.buildings[0].runs[0].at=12;
+  }
+  const withExt=structuredClone(base);
+  withExt.buildings[0].runs[0].extension={end:'start',length_in:24};
+  const oBase=await build(base),oExt=await build(withExt);
+  for(const s of ['doors','backsplash','hardware','appliance','dark']){
+   assert.deepEqual(slotKeys(oExt,s),slotKeys(oBase,s),`${side} ${s} slot unchanged by start extension`);
+  }
+  // Element carcass in box slot stays identical inside the element x-range (allowing extension apron/legs outside it in task 20).
+  const fBase=runFrame(base.buildings[0],base.buildings[0].runs[0]);
+  const xs=fBase.elements.flatMap(e=>[fBase.face[0]+(e.lo_ft-fBase.start_ft)*fBase.along[0],fBase.face[0]+(e.hi_ft-fBase.start_ft)*fBase.along[0]]);
+  const loX=Math.min(...xs),hiX=Math.max(...xs);
+  const inElemSpan=t=>{const cx=(t[0][0]+t[1][0]+t[2][0])/3;return cx>=loX-1e-4&&cx<=hiX+1e-4;};
+  assert.deepEqual(slotKeys(oExt,'box',inElemSpan),slotKeys(oBase,'box',inElemSpan),`${side} box element bodies unchanged by start extension`);
+ }
+});
 assert.deepEqual(regressions,[]);
 console.log('PASS kitchen and built-in elements, styles, tiers, windows, corners, overruns, batching, picks and bake stamp');
 """

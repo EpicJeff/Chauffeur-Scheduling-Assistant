@@ -439,6 +439,14 @@ const d=applyLocal(config.plan,{op:'delete_run',building:'demo',run:'run:0'});as
         with self.assertRaisesRegex(ops.Refused, k_to_i):
             ops.apply(km, command('update', run='run:0', kind='island', host=dict(floor='left'), at=[5, 8]))
         # Room delete removes its islands and keeps islands in other rooms; room move leaves island in place; wall split skips islands.
+        # Room name match uses lower() in Python to match JS toLowerCase() (Nit 7: 'Straße' matches 'straße', not 'strasse').
+        eszett = house(); eszett['buildings'][0]['rooms'][0]['name'] = 'Straße'
+        op_es_ok = command('add', kind='island', room='straße', at=[5, 8])
+        after_es, _ = ops.apply(eszett, op_es_ok)
+        self.assertEqual(after_es['buildings'][0]['runs'][0]['host'], dict(floor='left'))
+        cases.append(dict(plan=bridge.flatten(eszett), op=op_es_ok, expected=after_es['buildings'][0]['runs']))
+        with self.assertRaisesRegex(ops.Refused, 'Put the island on a room floor.'):
+            ops.apply(eszett, command('add', kind='island', room='strasse', at=[5, 8]))
         rm_model = house()
         for room in rm_model['buildings'][0]['rooms']:
             room['name'] = room['id'].title()

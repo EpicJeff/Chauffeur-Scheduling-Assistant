@@ -23,6 +23,7 @@ _ISLAND_ENDS = ('panel', 'waterfall', 'legs', 'none')
 _TALL_KITCHEN_TYPES = ('oven_tower', 'pantry', 'fridge')
 _WALKWAY_MIN_IN = 36
 _PENINSULA_GAP_IN = 1
+_WALKWAY_SIDES = dict(front='in front of', back='behind', left='left of', right='right of')
 SIZES = dict(counter_top_in=36, counter_thickness_in=1.5, base_depth_in=24,
              counter_depth_in=25.5, upper_depth_in=12, tall_depth_in=24,
              toe_kick_height_in=4, toe_kick_depth_in=3, crown_in=3,
@@ -568,7 +569,17 @@ def _island_fit(building, run):
             issues.append(dict(element=None, kind='room', overrun_in=inches,
                                message=f'Island runs {inches:g} in outside the room.'))
     # Collect level obstacles for overlap and walkway checks.
-    walkway_obstacles = list(wall_face_rects(building, level_id))
+    xs = [p[0] for p in fp]
+    ys = [p[1] for p in fp]
+    wall_bounds = [min(xs) - 10, min(ys) - 10, max(xs) + 10, max(ys) + 10]
+    wall_rects = list(wall_face_rects(building, level_id, wall_bounds))
+    walkway_obstacles = list(wall_rects)
+    for rect in wall_rects:
+        ov = _sat_overlap_ft(fp, rect) * 12
+        if ov >= .05:
+            inches = _round_tenth(ov)
+            issues.append(dict(element=None, kind='overlap', overrun_in=inches,
+                               message=f'Island overlaps a wall by {inches:g} in.'))
     for other in building.get('runs', []):
         if other is run or (run.get('id') is not None and other.get('id') == run.get('id')) or _lost(other):
             continue
@@ -624,14 +635,14 @@ def _island_fit(building, run):
         if best is None:
             continue
         gap_in = best * 12
-        if gap_in <= _PENINSULA_GAP_IN + 1e-4:
+        if 0 <= gap_in <= _PENINSULA_GAP_IN + 1e-4:
             continue
         overrun = _WALKWAY_MIN_IN - gap_in
         if overrun >= .05:
             overrun_r = _round_tenth(overrun)
             gap_r = _round_tenth(_WALKWAY_MIN_IN - overrun_r)
             issues.append(dict(element=None, kind='walkway', overrun_in=overrun_r,
-                               message=f'Walkway {side_name} of the island is {gap_r:g} in; {_WALKWAY_MIN_IN} in is the usual minimum.'))
+                               message=f'Walkway {_WALKWAY_SIDES[side_name]} the island is {gap_r:g} in; {_WALKWAY_MIN_IN} in is the usual minimum.'))
     return issues
 
 
@@ -669,7 +680,8 @@ def _corner_pairs(building,include_butts=False):
                 if include_butts: result.append(dict(owner=owner['id'],owner_end=ef,other=other['id'],other_end=eg,corner=corner,butt=True))
                 continue
             style=kitchen_run(owner)['corners'][ef]
-            if style=='lazy_susan' and min(f['width_ft'],g['width_ft'])<3-EPS: style='blind'
+            elem_w=lambda fr:sum(s['hi_ft']-s['lo_ft'] for s in fr['elements'])
+            if style=='lazy_susan' and min(elem_w(f),elem_w(g))<3-EPS: style='blind'
             result.append(dict(owner=owner['id'],owner_end=ef,other=other['id'],other_end=eg,corner=corner,style=style))
     return result
 
@@ -1003,7 +1015,7 @@ def _resolve_room(building, ref):
     rooms = [rm for rm in building.get('rooms', []) if not _lost(rm)]
     if any(rm.get('id') == ref for rm in rooms):
         return ref
-    matches = [rm for rm in rooms if (rm.get('name') or '').casefold() == ref.casefold()]
+    matches = [rm for rm in rooms if (rm.get('name') or '').lower() == ref.lower()]
     if len(matches) == 1:
         return matches[0]['id']
     if len(matches) > 1:

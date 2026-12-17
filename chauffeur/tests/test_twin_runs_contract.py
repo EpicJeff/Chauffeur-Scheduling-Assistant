@@ -875,8 +875,50 @@ for(const at of [[NaN,5],[5,Infinity],[true,5]])assert.equal(typeof r.recordErro
         r_walk = island(host=dict(floor='big'), at=[10, 3.8125])
         fit_walk = runs.run_fit(wb, r_walk)
         self.assertEqual(fit_walk, [dict(element=None, kind='walkway', overrun_in=12,
-                                         message='Walkway front of the island is 24 in; 36 in is the usual minimum.')])
+                                         message='Walkway in front of the island is 24 in; 36 in is the usual minimum.')])
         frame_cases.append(dict(building=copy.deepcopy(wb), run=r_walk, frame=runs.island_frame(wb, r_walk), error=None, fit=fit_walk))
+        # Walkway wording for back, left and right sides as well.
+        for side_label, pos in [('behind', [10, 15.75 - 2.5 - 1.5625]),
+                                ('left of', [0.25 + 2.0 + 2.125, 8]),
+                                ('right of', [19.75 - 2.0 - 2.125, 8])]:
+            r_side = island(host=dict(floor='big'), at=pos)
+            fit_side = runs.run_fit(wb, r_side)
+            self.assertTrue(any(i['kind'] == 'walkway' and f'Walkway {side_label} the island' in i['message'] for i in fit_side), (side_label, fit_side))
+            frame_cases.append(dict(building=copy.deepcopy(wb), run=r_side, frame=runs.island_frame(wb, r_side), error=None, fit=fit_side))
+        # Island inside a wall body (Should 3): 20x16 box with 0.5 ft walls (south inner face y = 0.25).
+        # Front edge at y = 0.10 (1.8 in inside wall) and y = 0.24 (0.1 in inside wall) report overlap; y = 0.26 is a peninsula (skipped).
+        for front_y, expected_fit in [
+            (0.10, [dict(element=None, kind='overlap', overrun_in=1.8, message='Island overlaps a wall by 1.8 in.')]),
+            (0.24, [dict(element=None, kind='overlap', overrun_in=0.1, message='Island overlaps a wall by 0.1 in.')]),
+            (0.26, []),
+        ]:
+            r_wall = island(host=dict(floor='big'), at=[10, front_y + 1.5625])
+            fit_wall = runs.run_fit(wb, r_wall)
+            self.assertEqual(fit_wall, expected_fit, f'front_y={front_y}')
+            frame_cases.append(dict(building=copy.deepcopy(wb), run=r_wall, frame=runs.island_frame(wb, r_wall), error=None, fit=fit_wall))
+        # Rotated island coverage (Should 4): seating right/left, faces both, rotated walkways and rotated room overrun.
+        for extra in [
+            dict(rotation=37, seating=dict(side='right', overhang_in=18)),
+            dict(rotation=37, seating=dict(side='left', overhang_in=9)),
+            dict(rotation=90, seating=dict(side='right', overhang_in=24)),
+            dict(rotation=217, faces='both', seating=dict(side='none')),
+        ]:
+            r_rot = island(**extra)
+            frame_cases.append(dict(building=copy.deepcopy(b), run=r_rot, frame=runs.island_frame(b, r_rot),
+                                    error=runs.run_error(b, r_rot), fit=runs.run_fit(b, r_rot)))
+        # Walkway at rotation 37 near south wall and east wall on 20x16 box.
+        r_rot_walk = island(host=dict(floor='big'), at=[16.5, 3.0], rotation=37)
+        fit_rot_walk = runs.run_fit(wb, r_rot_walk)
+        self.assertGreaterEqual(sum(i['kind'] == 'walkway' for i in fit_rot_walk), 2, fit_rot_walk)
+        self.assertFalse(any(i['kind'] in ('room', 'overlap') for i in fit_rot_walk), fit_rot_walk)
+        frame_cases.append(dict(building=copy.deepcopy(wb), run=r_rot_walk, frame=runs.island_frame(wb, r_rot_walk),
+                                error=None, fit=fit_rot_walk))
+        # Room overrun at rotation -15.
+        r_rot_room = island(at=[1.8, 8], rotation=-15)
+        fit_rot_room = runs.run_fit(b, r_rot_room)
+        self.assertTrue(any(i['kind'] == 'room' for i in fit_rot_room), fit_rot_room)
+        frame_cases.append(dict(building=copy.deepcopy(b), run=r_rot_room, frame=runs.island_frame(b, r_rot_room),
+                                error=None, fit=fit_rot_room))
         # Peninsula skip: gap <= 1 in on left side against west wall face (x=0.25) -> no walkway issue on left!
         # Counter width 4.25 (half 2.125): left edge at 0.25 + 0.5/12 -> at[0] = 0.25 + 0.5/12 + 2.125
         r_pen = island(host=dict(floor='big'), at=[0.25 + 0.5/12 + 2.125, 8])
@@ -919,7 +961,14 @@ assert.equal(r.runFrame(config.b,config.isl),null);
 assert.equal(r.runError(config.b,{...config.isl,host:{floor:'missing'}}),'Put the island on a room floor.');
 assert.equal(r.islandFrame(config.b_ghost,config.isl),null);
 for(const c of config.cases){
-  assert.deepEqual(JSON.parse(JSON.stringify(r.islandFrame(c.building,c.run))),c.frame);
+  const got=JSON.parse(JSON.stringify(r.islandFrame(c.building,c.run)));
+  const near=(a,b,p='frame')=>{
+    if(typeof a==='number'&&typeof b==='number'){assert.ok(Math.abs(a-b)<1e-12,`${p}: ${a} != ${b}`);return;}
+    if(Array.isArray(a)&&Array.isArray(b)){assert.equal(a.length,b.length,p);a.forEach((v,i)=>near(v,b[i],`${p}[${i}]`));return;}
+    if(a&&b&&typeof a==='object'&&typeof b==='object'){assert.deepEqual(Object.keys(a).sort(),Object.keys(b).sort(),p);for(const k of Object.keys(a))near(a[k],b[k],`${p}.${k}`);return;}
+    assert.deepEqual(a,b,p);
+  };
+  near(got,c.frame);
   assert.equal(r.runError(c.building,c.run),c.error);
   assert.deepEqual(r.runFit(c.building,c.run),c.fit);
 }
@@ -966,11 +1015,42 @@ assert.deepEqual(r.runUpperCuts(config.wb_with,config.wall_run),r.runUpperCuts(c
         c_free = copy.deepcopy(b)
         c_free['runs'] = [record('south', 'left', 19.75, extension=dict(end='end', length_in=36))]  # occupies [13.75, 19.75]
         self.assertAlmostEqual(runs.default_run_at(c_free, 'south', 'left', 3), 13.75)
+        # Corner lazy_susan gate uses element width, not extended width_ft (Nit 5).
+        c_corner = copy.deepcopy(b)
+        c_corner['runs'] = [
+            record('south', 'left', 3.25, corners=dict(end='lazy_susan')),  # 36 in base owning end corner
+            dict(record('west', 'left', 13.75, extension=dict(end='end', length_in=12)), id='run:1',
+                 elements=[dict(type='base', width_in=24)]),  # 24 in base + 12 in ext = 3 ft total, 2 ft elements
+        ]
+        self.assertEqual(runs.run_corners(c_corner)[0]['style'], 'blind')
+        cases.append(shared_case(c_corner, c_corner['runs'][0]))
         self.assertEqual(compare_node(cases), 0)
+        # Slide clamp with a start extension on left and right sides (Should 1).
         self.assertEqual(node(r"""
-const {defaultRunAt}=await import(file('static/twin/kitchen_runs.js'));
+const {defaultRunAt,runFrame,runSlideAt,runFit}=await import(file('static/twin/kitchen_runs.js'));
 assert.equal(defaultRunAt(config.b,'south','left',3),13.75);
-""", dict(b=c_free)), 0)
+const b=config.base;
+for(const side of ['left','right']){
+  const r={id:'run:0',kind:'kitchen',host:{wall:'middle',side},at:8,
+    elements:[{type:'base',width_in:36}],extension:{end:'start',length_in:36}};
+  const f=runFrame(b,r);
+  // middle line is [0.25, 15.75]; elements=3 ft, start extension=3 ft -> below=3, above=3 -> clamp [3.25, 12.75].
+  assert.equal(runSlideAt(r,f,0),3.25,side+' lower clamp allows fitting start-ext position and keeps ext on wall');
+  assert.equal(runSlideAt(r,f,20),12.75,side+' upper clamp keeps start-ext on wall and allows fitting position');
+  assert.equal(runSlideAt(r,f,4),4,side+' position that fits is allowed');
+  assert.equal(runSlideAt(r,f,12),12,side+' position near far end that fits is allowed');
+  assert.deepEqual(runFit(b,{...r,at:3.25}),[],side+' lower clamped position fits on wall');
+  assert.deepEqual(runFit(b,{...r,at:12.75}),[],side+' upper clamped position fits on wall');
+  // End extension keeps clamping correctly too.
+  const re={...r,extension:{end:'end',length_in:36}},fe=runFrame(b,re);
+  assert.equal(runSlideAt(re,fe,0),side==='left'?6.25:0.25,side+' end-ext lower clamp');
+  assert.equal(runSlideAt(re,fe,20),side==='left'?15.75:9.75,side+' end-ext upper clamp');
+  // Fill built-in branch stays unchanged ([line.start, line.end]).
+  const rf={id:'run:0',kind:'built_in',host:{wall:'middle',side},at:8,fill:true,elements:[{type:'cabinet'}]},ff=runFrame(b,rf);
+  assert.equal(runSlideAt(rf,ff,-5),0.25,side+' fill lower clamp');
+  assert.equal(runSlideAt(rf,ff,25),15.75,side+' fill upper clamp');
+}
+""", dict(b=c_free, base=b)), 0)
 
     def test_fill_off_anchor_at_obstacle_end(self):
         # Fireplace in middle of south wall: [7, 11]. Free spans: [0.25, 7] and [11, 17.75].

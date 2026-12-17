@@ -17,7 +17,7 @@ export const ISLAND_SLOTS=['box','doors','counter','hardware','appliance'];
 export const ISLAND_DEFAULTS={rotation:0,faces:'front',seating:{side:'back',overhang_in:12},ends:{left:'panel',right:'panel'}};
 const ISLAND_FACES=['front','both'],SEATING_SIDES=['back','left','right','none'],SEATING_OVERHANG=[6,24,12];
 const ISLAND_ENDS=['panel','waterfall','legs','none'],TALL_KITCHEN_TYPES=['oven_tower','pantry','fridge'];
-const WALKWAY_MIN_IN=36,PENINSULA_GAP_IN=1;
+const WALKWAY_MIN_IN=36,PENINSULA_GAP_IN=1,WALKWAY_SIDES={front:'in front of',back:'behind',left:'left of',right:'right of'};
 export const SIZES={counter_top_in:36,counter_thickness_in:1.5,base_depth_in:24,counter_depth_in:25.5,
   upper_depth_in:12,tall_depth_in:24,toe_kick_height_in:4,toe_kick_depth_in:3,crown_in:3,
   fridge_height_in:70,fridge_depth_in:30,minimum_upper_width_in:9};
@@ -260,7 +260,10 @@ export function runError(building,run){
 }
 export function runSlideAt(run,frame,at){
   const fill=run.kind==='built_in'&&run.fill,left=run.host.side==='left';
-  const lo=frame.line.start+(fill||!left?0:frame.width_ft),hi=frame.line.end-(fill||left?0:frame.width_ft);
+  const hasSpan=!fill&&Number.isFinite(run.at)&&Number.isFinite(frame.left_ft)&&Number.isFinite(frame.right_ft);
+  const below=fill?0:hasSpan?run.at-frame.left_ft:(left?frame.width_ft:0);
+  const above=fill?0:hasSpan?frame.right_ft-run.at:(left?0:frame.width_ft);
+  const lo=frame.line.start+below,hi=frame.line.end-above;
   return Math.max(Math.min(lo,hi),Math.min(Math.max(lo,hi),at));
 }
 const name=e=>e.type==='base'&&e.variant==='drawers'?'Drawers':(ELEMENT_TYPES[e.type]||BUILT_IN_TYPES[e.type]).name;
@@ -382,7 +385,13 @@ function islandFit(building,run){
       issues.push({element:null,kind:'room',overrun_in:inches,message:`Island runs ${inches} in outside the room.`});
     }
   }
-  const walkwayObstacles=[...wallFaceRects(building,levelId)];
+  const xs=fp.map(p=>p[0]),ys=fp.map(p=>p[1]);
+  const wallBounds=[Math.min(...xs)-10,Math.min(...ys)-10,Math.max(...xs)+10,Math.max(...ys)+10];
+  const wallRects=wallFaceRects(building,levelId,wallBounds),walkwayObstacles=[...wallRects];
+  for(const rect of wallRects){
+    const ov=satOverlapFt(fp,rect)*12;
+    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps a wall by ${inches} in.`});}
+  }
   for(const other of building.runs||[]){
     if(other===run||(run.id!=null&&other.id===run.id)||lost(other))continue;
     if(other.kind==='island'){
@@ -409,11 +418,11 @@ function islandFit(building,run){
     let best=null;
     for(const obs of walkwayObstacles){const d=clipStripMinV(obs,origin,edgeDir,out,length);if(d!==null&&(best===null||d<best))best=d;}
     if(best===null)continue;
-    const gapIn=best*12;if(gapIn<=PENINSULA_GAP_IN+1e-4)continue;
+    const gapIn=best*12;if(gapIn>=0&&gapIn<=PENINSULA_GAP_IN+1e-4)continue;
     const overrun=WALKWAY_MIN_IN-gapIn;
     if(overrun>=.05){
       const overrunR=roundTenth(overrun),gapR=roundTenth(WALKWAY_MIN_IN-overrunR);
-      issues.push({element:null,kind:'walkway',overrun_in:overrunR,message:`Walkway ${sideName} of the island is ${gapR} in; ${WALKWAY_MIN_IN} in is the usual minimum.`});
+      issues.push({element:null,kind:'walkway',overrun_in:overrunR,message:`Walkway ${WALKWAY_SIDES[sideName]} the island is ${gapR} in; ${WALKWAY_MIN_IN} in is the usual minimum.`});
     }
   }
   return issues;
@@ -436,7 +445,8 @@ function cornerPairs(building,includeButts=false){
     if(owner.kind==='built_in'||other.kind==='built_in'){
       if(includeButts)out.push({owner:owner.id,owner_end:ef,other:other.id,other_end:eg,corner,butt:true});continue;
     }
-    let style=kitchenRun(owner).corners[ef];if(style==='lazy_susan'&&Math.min(f.width_ft,g.width_ft)<3-EPS)style='blind';
+    const elemW=fr=>fr.elements.reduce((n,s)=>n+s.hi_ft-s.lo_ft,0);
+    let style=kitchenRun(owner).corners[ef];if(style==='lazy_susan'&&Math.min(elemW(f),elemW(g))<3-EPS)style='blind';
     out.push({owner:owner.id,owner_end:ef,other:other.id,other_end:eg,corner,style});
   }
   return out;

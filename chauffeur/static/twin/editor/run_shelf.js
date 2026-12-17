@@ -130,7 +130,7 @@ export function drawRunShelf(host,record,options) {
     for(const [key,label] of [['bottom_in','Bottom height (in)'],['height_in','Height (in)']])field(uppers,label,p.uppers[key],value=>change(()=>({uppers:{...parsed().uppers,[key]:value}})),null,UPPERS[key]);
     const corners=runCorners(record.building).filter(c=>c.owner===id);
     if(corners.length){const s=section('Corner');for(const pair of corners){
-      const other=record.building.runs.find(r=>r.id===pair.other),allowed=Math.min(runFrame(record.building,record.piece).width_ft,runFrame(record.building,other).width_ft)>=3-1e-6;
+      const other=record.building.runs.find(r=>r.id===pair.other),elemW=fr=>fr.elements.reduce((n,s)=>n+s.hi_ft-s.lo_ft,0),allowed=Math.min(elemW(runFrame(record.building,record.piece)),elemW(runFrame(record.building,other)))>=3-1e-6;
       const input=field(s,pair.owner_end==='start'?'Left corner':'Right corner',pair.style,value=>change(()=>({corners:{...parsed().corners,[pair.owner_end]:value}})),[['blind','Blind'],['lazy_susan','Lazy susan']]);
       if(!canOwnCorner(p.elements[pair.owner_end==='start'?0:p.elements.length-1])){disabledControls.add(input);const reason=document.createElement('small');reason.textContent='The end cabinet must be a base 36 in or wider.';s.append(reason);}
       if(!allowed){[...input.children].find(o=>o.value==='lazy_susan').disabled=true;const reason=document.createElement('small');reason.textContent='Lazy susan needs both arms 36 in or longer.';s.append(reason);}

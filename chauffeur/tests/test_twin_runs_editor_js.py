@@ -203,7 +203,14 @@ await test('corner controls belong to owner and explain short arms',async()=>{
  const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:.25,corners:{start:'lazy_susan'},elements:[{type:'base',width_in:24}]},{id:'run:1',host:{wall:'south',side:'left'},at:9.8,elements:[{type:'base',width_in:24}]}];
  const {runCorners}=await import(file('static/twin/kitchen_runs.js'));assert.equal(runCorners(b)[0].owner,'run:0');
  const h=await mountRealEditor(p);try{h.tools.select({pieceId:'run:0',buildingId:'demo'});const section=card().querySelector('[aria-label="Corner"]');assert.ok(section);assert.equal(section.querySelector('select').value,'blind');assert.ok(section.textContent.includes('Lazy susan needs both arms 36 in or longer.'));assert.ok([...section.querySelector('select').children].find(o=>o.value==='lazy_susan').disabled);h.tools.select({pieceId:'run:1',buildingId:'demo'});assert.ok(!card().querySelector('[aria-label="Corner"]'));
- const long=structuredClone(p);long.buildings[0].runs.forEach(r=>{r.elements=[{type:'base',width_in:36}];delete r.corners;});await h.setPlan(long);h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Left corner','lazy_susan');assert.equal(h.ops.at(-1).corners.start,'lazy_susan');}finally{h.dispose();}
+ const long=structuredClone(p);long.buildings[0].runs.forEach(r=>{r.elements=[{type:'base',width_in:36}];delete r.corners;});await h.setPlan(long);h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Left corner','lazy_susan');assert.equal(h.ops.at(-1).corners.start,'lazy_susan');
+ // A 24 in arm with a 12 in extension (total width_ft 3 ft, element width 2 ft) still fails the 36 in lazy_susan gate (Nit 5).
+ const shortWithExt=structuredClone(long);shortWithExt.buildings[0].runs[1].elements=[{type:'base',width_in:24}];shortWithExt.buildings[0].runs[1].extension={end:'end',length_in:12};
+ await h.setPlan(shortWithExt);h.tools.select({pieceId:'run:0',buildingId:'demo'});
+ const extSec=card().querySelector('[aria-label="Corner"]');assert.ok(extSec);
+ assert.ok(extSec.textContent.includes('Lazy susan needs both arms 36 in or longer.'));
+ assert.ok([...extSec.querySelector('select').children].find(o=>o.value==='lazy_susan').disabled);
+ }finally{h.dispose();}
 });
 await test('corner style is disabled when the owner end is a 30 in range',async()=>{
  const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:.25,elements:[{type:'range',width_in:30},{type:'base',width_in:36}]},{id:'run:1',host:{wall:'south',side:'left'},at:9.8,elements:[{type:'base',width_in:48}]}];
