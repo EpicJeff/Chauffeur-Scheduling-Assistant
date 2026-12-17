@@ -153,7 +153,8 @@ export function drawRunShelf(host,record,options) {
       if(!['none','hooks'].includes(e.upper.type))field(row,label('Upper depth (in)'),record.piece.elements[index].upper?.depth_in??'',value=>editElement(index,element=>{element.upper={type:e.upper.type,...element.upper};if(value===null)delete element.upper.depth_in;else element.upper.depth_in=value;}),null,[6,24],{allowEmpty:true,placeholder:String(e.upper.type==='lockers'?15:12)});
     }
     if(spec.model)drawOpeningModelSlot(row,{...record,piece:e},{...options,report:fail,showParts:false,expectedKind:e.type,generatedLabel:'None (built-in)',
-      acceptModel:entry=>entry.kind==='model'||entry.kind===e.type||entry.kind==='furniture'&&(entry.object_kind===e.type||entry.category===e.type),
+      acceptModel:entry=>!['material','door','window'].includes(entry.kind)&&(['model','furniture',e.type].includes(entry.kind)||entry.id?.startsWith('import-')),
+      rejectedModelReason:entry=>`Pick a 3D model in the Library (${entry.name||entry.id} is a ${entry.kind||'non-model entry'})`,
       assign:async model=>{if(await editElement(index,element=>{if(model)element.model=model;else delete element.model;})===false)throw Object.assign(new Error(error.textContent),{shown:true});}});
     const move=to=>editElement(index,(_element,elements)=>{const [value]=elements.splice(index,1);elements.splice(to,0,value);});
     button(row,'Move left',()=>move(index-1),index===0);button(row,'Move right',()=>move(index+1),index===p.elements.length-1);
@@ -192,7 +193,7 @@ export function drawRunShelf(host,record,options) {
     const b=preview?.buildings?.find(b=>b.id===buildingId)||building(),r=b?.runs?.find(r=>r.id===id);
     messages.replaceChildren();if(!r)return;
     const issues=runFit(b,r),pr=kitchenRun(r);
-    const hints=!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in+SIZES.counter_thickness_in?['Uppers start below the counter top.']:[];
+    const hints=!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in?['Uppers start below the counter top.']:[];
     for(const message of [...hints.map(text=>({text})),...issues.map(i=>({text:i.message,danger:i.kind!=='walkway',warning:i.kind==='walkway'})),...(!issues.length?[{text:island?'Fits the room.':'Fits the wall.'}]:[]),...(!island?runUpperMessages(b,r).map(text=>({text})):[])]){
       const line=document.createElement('p');line.textContent=message.text;if(message.danger){line.dataset.danger='';line.style.color=twinDanger;}else if(message.warning){line.dataset.warning='';line.style.color=twinAttention;}messages.append(line);
     }

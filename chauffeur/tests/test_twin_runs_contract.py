@@ -60,6 +60,17 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_appliance_import_model_ids_match_client(self):
+        cases=[]
+        for kind,element in [('kitchen','fridge'),('built_in','laundry')]:
+            b=building()
+            r=dict(id='run:0',kind=kind,host=dict(wall='middle',side='left'),at=8,
+                   elements=[dict(type=element,model='import-unclassified-furniture')])
+            b['runs']=[r]
+            self.assertIsNone(runs.run_error(b,r))
+            cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
     def test_open_uppers_and_built_in_depth_mirrors(self):
         cases=[]
         for kind in ['kitchen','built_in','island']:

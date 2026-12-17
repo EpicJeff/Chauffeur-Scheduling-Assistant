@@ -460,10 +460,11 @@ function islandFit(building,run){
   }
   return issues;
 }
-function cornerPairs(building,includeButts=false){
-  const frames=(building.runs||[]).filter(r=>!lost(r)&&r.kind!=='island'&&typeof r.id==='string'&&/^run:[0-9]+$/.test(r.id)).map(r=>[r,runFrame(building,r)]).filter(([,f])=>f?.room).sort(([a],[b])=>Number(a.id.split(':')[1])-Number(b.id.split(':')[1])),out=[];
+function cornerPairs(building,includeButts=false,involving=null,settledFrames=null){
+  const frames=(building.runs||[]).filter(r=>!lost(r)&&r.kind!=='island'&&typeof r.id==='string'&&/^run:[0-9]+$/.test(r.id)).map(r=>[r,settledFrames?.get(r.id)||runFrame(building,r)]).filter(([,f])=>f?.room).sort(([a],[b])=>Number(a.id.split(':')[1])-Number(b.id.split(':')[1])),out=[];
   for(let i=0;i<frames.length;i++)for(const [other,g] of frames.slice(i+1)){
     const [owner,f]=frames[i];
+    if(involving&&owner.id!==involving&&other.id!==involving)continue;
     if(f.wall.id===g.wall.id||f.room.id!==g.room.id||f.wall.level!==g.wall.level||Math.abs(cross(f.along,g.along))<1e-4)continue;
     const d=g.face.map((v,j)=>v-f.face[j]),t=cross(d,g.along)/cross(f.along,g.along),corner=f.face.map((v,j)=>v+t*f.along[j]);
     const u=dot(corner.map((v,j)=>v-g.face[j]),g.along),af=ends(owner,f).start+t,ag=ends(other,g).start+u;
@@ -484,13 +485,13 @@ function cornerPairs(building,includeButts=false){
   }
   return out;
 }
-export function runCorners(building,{butts=false}={}){return cornerPairs(building,Boolean(butts));}
-export function runFit(building,run,corners=null){
+export function runCorners(building,{butts=false,involving=null,settledFrames=null}={}){return cornerPairs(building,Boolean(butts),involving,settledFrames);}
+export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   if(run.kind==='island')return islandFit(building,run);
   const f=runFrame(building,run);if(!f?.room)return [];
   const p=kitchenRun(run),issues=[],cornerSpans=[];
   if(corners==null)corners=runCorners(building,{butts:true});
-  else if((building.runs||[]).some(r=>r.kind==='built_in'&&!lost(r))&&!corners.some(p=>p.butt))corners=[...corners,...cornerPairs(building,true).filter(p=>p.butt)];
+  else if(!buttsIncluded&&(building.runs||[]).some(r=>r.kind==='built_in'&&!lost(r))&&!corners.some(p=>p.butt))corners=[...corners,...cornerPairs(building,true).filter(p=>p.butt)];
   const cornerOwners=new Set(corners.filter(c=>c.other===run.id).map(c=>c.owner));
   const otherFrames=(building.runs||[]).filter(r=>!lost(r)&&r.kind!=='island'&&r.id!==run.id&&(cornerOwners.has(r.id)||hostSpan(f.line,r,0,0))).map(r=>[r,runFrame(building,r)]);
   const runSpans=otherFrames.flatMap(([r,g])=>{const span=g&&hostSpan(f.line,r,g.left_ft,g.right_ft);return span?[span]:[];});

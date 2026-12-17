@@ -65,6 +65,19 @@ assert.ok(math<50,`drag frame math best ${math} ms exceeds 50 ms`);
 // controller, generator and settled materials (Node has no GPU compiler).
 const {buildTwin,boxGeometry}=await import(file('static/twin/twin_generator.js'));
 const {createRunDrag}=await import(file('static/twin/run_drag.js'));
+// Production eligibility on the same 200-wall fixture: unrelated corner
+// frames/pairs are cached, while the dragged run is evaluated at every pose.
+const syntheticParent=new THREE.Group(),syntheticParts=new Map();let syntheticId;
+const syntheticCtx={...ctx,boxGeometry,use:r=>{syntheticId=r.id;},
+ mesh:(parent,geometry,material,_x,_seed,_ref,part)=>{const o=new THREE.Mesh(geometry,material);o.userData={pieceId:syntheticId,bakePart:part};parent.add(o);if(!syntheticParts.has(syntheticId))syntheticParts.set(syntheticId,[]);syntheticParts.get(syntheticId).push(o);return o;}};
+buildKitchenRuns(syntheticCtx,{building:b,runs:b.runs,level:b.levels[0],group:syntheticParent,tier:'high'});
+const guardRun=b.runs[0],guardDrag=createRunDrag({building:b,run:guardRun,parent:syntheticParent,parts:syntheticParts.get(guardRun.id),partsFor:id=>syntheticParts.get(id)||[],boxGeometry,tier:'high'});
+const guardBuilding=structuredClone(b),guardMoved=guardBuilding.runs[0];let guardStep=0;
+const guardFrame=()=>{guardMoved.at=guardRun.at+(guardStep++%20)/120;assert.equal(guardDrag.update(guardBuilding,guardMoved),true);guardDrag.fit(guardBuilding,guardMoved);};
+for(let i=0;i<20;i++)guardFrame();const guardMs=best(guardFrame,100);
+console.log(`200_WALL_LIVE_DRAG high ${guardMs.toFixed(3)} ms/frame`);
+assert.ok(guardMs<4,`200-wall production drag ${guardMs} ms exceeds 4 ms`);guardDrag.dispose();
+syntheticParent.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
 for(const tier of ['high','low']){
  const p=structuredClone(config.demo),demo=p.buildings[0],model=buildTwin(p,config.kit,tier);await model.ready;
  const settledMaterials=new Set();model.root.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))settledMaterials.add(m);});
@@ -83,12 +96,20 @@ for(const tier of ['high','low']){
   let newPrograms=0;drag.group.traverse(o=>{if(o.isMesh&&!settledMaterials.has(o.material))newPrograms++;});
   assert.equal(newPrograms,0,'every drag material is an already settled program owner');
   assert.ok(ms<4,`${tier} ${island?'island':'kitchen'} drag ${ms} ms exceeds 4 ms`);
-  console.log(`LIVE_DRAG ${tier} ${island?'island':'kitchen'} ${ms.toFixed(3)} ms/frame; 0 new material/program owners (GPU compilation not available in Node)`);
+  console.log(`${island?'LIVE_DRAG':'LIVE_DRAG_UNCHANGED_POSE'} ${tier} ${island?'island':'kitchen'} ${ms.toFixed(3)} ms/frame; 0 new material/program owners (GPU compilation not available in Node)`);
   const fallbackPlan=structuredClone(demo);const fallbackRun=fallbackPlan.runs.find(r=>r.id===id);if(island)fallbackRun.elements[0].width_in=42;else fallbackRun.at+=.25;
   const fallbackMs=best(()=>drag.preview(fallbackPlan),1);
-  assert.ok(fallbackMs<50,`fallback ${fallbackMs} ms exceeds 50 ms`);
+  assert.ok(fallbackMs<12,`fallback ${fallbackMs} ms exceeds 12 ms`);
   assert.equal(drag.update(preview,r),true,'fallback is frame-local');
   console.log(`DRAG_COST ${tier} ${island?'island':'kitchen'} begin ${beginMs.toFixed(3)} ms; fallback ${fallbackMs.toFixed(3)} ms`);
+  if(!island){
+   let step=0;
+   const slide=()=>{r.at=run.at+(++step%20+1)/120;assert.equal(drag.update(preview,r),false,'demo slide needs fallback');drag.preview(preview);drag.fit(preview,r);};
+   for(let i=0;i<20;i++)slide();
+   const slideMs=best(slide,20);
+   console.log(`DEMO_SLIDE ${tier} ${slideMs.toFixed(3)} ms/frame (20 real window/corner slide steps)`);
+   assert.ok(slideMs<12,`demo slide ${slideMs} ms exceeds 12 ms`);
+  }
   drag.dispose();
  }
  // Also gate actual wall motion with the same demo kitchen translated clear

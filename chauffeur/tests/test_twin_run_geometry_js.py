@@ -149,6 +149,60 @@ await regression('fallback borrows shared red and newly introduced dark/glass/ho
   assert.ok(visibleMeshes(drag.group).every(o=>o.material?.isMaterial&&!o.material.isMeshBasicMaterial));
  }finally{drag.dispose();}
 });
+await regression('fallback clears deferred UV work after a material failure',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:36}],{materials:{box:{id:'cabinet',uv:{u:.25,v:.5,rot:90}}}}),b=p.buildings[0],o=await build(p),partsFor=id=>source(o,id);
+ const drag=createRunDrag({building:b,run:b.runs[0],parent:o.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'}),finish=slot(o,'box')[0].material;
+ const tile=finish.userData.tileFt,descriptor=Object.getOwnPropertyDescriptor(finish.userData,'tileFt');
+ try{
+  Object.defineProperty(finish.userData,'tileFt',{configurable:true,get(){throw new Error('invented UV failure');}});
+  const broken=structuredClone(b);broken.runs[0].elements[0].width_in=48;
+  assert.throws(()=>drag.preview(broken),/invented UV failure/);
+  Object.defineProperty(finish.userData,'tileFt',{configurable:true,writable:true,value:tile});
+  const recovered=structuredClone(b);recovered.runs[0].elements[0].width_in=42;drag.preview(recovered);
+  const cold=await build({...p,buildings:[recovered]});compareDrag(drag,cold);
+  const uv=rows=>rows.flatMap(o=>{const a=o.geometry.attributes,ix=o.geometry.index?.array||Array.from({length:a.position.count},(_,i)=>i);return Array.from(ix,i=>JSON.stringify([a.uv.getX(i),a.uv.getY(i)].map(v=>Math.round(v*1e5)/1e5)));}).sort();
+  assert.deepEqual(uv(visibleMeshes(drag.group)),uv(source(cold)),'failed frame contributes no stale UV bounds');
+ }finally{if(descriptor)Object.defineProperty(finish.userData,'tileFt',descriptor);else delete finish.userData.tileFt;drag.dispose();}
+});
+await regression('door red grows from 2 to 8 inches during a 6 inch slide',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan(),b=p.buildings[0],r=b.runs[0];b.openings=[{id:'door',kind:'door',wall:'south',at:21+1/3,width:3,sill:0,head:7}];
+ const {runFit}=await import(file('static/twin/kitchen_runs.js'));assert.equal(runFit(b,r).find(i=>i.kind==='door').overrun_in,2);
+ const o=await build(p),next=structuredClone(p);next.buildings[0].runs[0].at+=.5;
+ assert.equal(runFit(next.buildings[0],next.buildings[0].runs[0]).find(i=>i.kind==='door').overrun_in,8);
+ const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ try{
+  assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);compareDrag(drag,cold);
+  const red=visibleMeshes(drag.group).filter(o=>o.userData.bakePart==='kitchen-run-red');assert.ok(red.length);
+  assert.deepEqual(volumeBounds(red),volumeBounds(slot(cold,'red')),'live red bounds equal cold red bounds');
+ }finally{drag.dispose();}
+});
+await regression('fallback rebuilds only old/new corner neighbours and retains level-wide UV centre',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=cornerPlan('blind'),b=p.buildings[0],r=b.runs[0],uv={u:.25,v:.5,rot:90};
+ for(const run of b.runs)run.materials={box:{id:'cabinet',uv},doors:{id:'cabinet',uv}};
+ b.runs.push({id:'run:2',host:{wall:'south',side:'left'},at:28,elements:[{type:'pantry',width_in:48}],materials:{box:{id:'cabinet',uv},doors:{id:'cabinet',uv}}});
+ const o=await build(p),partsFor=id=>source(o,id),unmoved=partsFor('run:2').map(o=>o.geometry.attributes.position.array.slice());
+ const drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ const attrs=rows=>rows.flatMap(o=>{const a=o.geometry.attributes,ix=o.geometry.index?.array||Array.from({length:a.position.count},(_,i)=>i);return Array.from(ix,i=>JSON.stringify([a.position.getX(i),a.position.getY(i),a.position.getZ(i),a.uv.getX(i),a.uv.getY(i)].map(v=>Math.round(v*1e5)/1e5)));}).sort();
+ try{
+  for(const delta of [-.05,-1,0]){
+   const next=structuredClone(p);next.buildings[0].runs[0].at+=delta;const cold=await build(next);
+   drag.preview(next.buildings[0]);
+   const rows=visibleMeshes(drag.group);assert.deepEqual([...new Set(rows.map(o=>o.userData.pieceId))].sort(),['run:0','run:1']);
+   assert.equal(tris(rows),tris([...source(cold),...source(cold,'run:1')]));
+   assert.deepEqual(attrs(rows),attrs([...source(cold),...source(cold,'run:1')]),'subset attributes match full cold build');
+   partsFor('run:2').forEach((o,i)=>assert.deepEqual(o.geometry.attributes.position.array,unmoved[i],'unrelated run untouched'));
+  }
+ }finally{drag.dispose();}
+});
+await regression('new hood slot borrows own box before another run or shared defaults',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const p=plan([{type:'base',width_in:36}],{materials:{box:{id:'cabinet',uv:{u:.2,v:.3,rot:90}}}}),b=p.buildings[0],o=await build(p),partsFor=id=>source(o,id);
+ const own=slot(o,'box')[0].material,drag=createRunDrag({building:b,run:b.runs[0],parent:o.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'});
+ try{const next=structuredClone(b);next.runs[0].elements=[{type:'range',width_in:36,upper:{type:'chimney_hood'}}];drag.preview(next);assert.ok(visibleMeshes(drag.group).some(o=>o.userData.bakePart==='kitchen-run-hood'&&o.material===own));}finally{drag.dispose();}
+});
 await regression('built-in lower and upper depths reach their authored fronts',async()=>{
  const p=plan([{type:'cabinet',depth_in:30,upper:{type:'cabinet',depth_in:18}}],{kind:'built_in'}),o=await build(p);
  const fronts=localTriangles(o,p,'doors');
@@ -771,6 +825,11 @@ for(const tier of ['high','low']){
   near(bounds[2][1]-bounds[2][0],(bounds[1][1]-bounds[1][0])/4);
   near((bounds[0][0]+bounds[0][1])/2,18.5);near((bounds[2][0]+bounds[2][1])/2,.25+15/12);
   assert.ok(bounds[1][1]<=70/12+1e-4);assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
+  const importedId='import-kitchen-fridge';
+  rememberImport({id:importedId,kind:'furniture',model:'kitchen-fridge.gltf',files:{'kitchen-fridge.gltf':{}},size:[1,2,.5]});
+  const imported=await build(plan([{type:'fridge',model:importedId,upper:{type:'none'}}]));
+  assert.deepEqual(volumeBounds(slot(imported,'model')),volumeBounds(slot(o,'model')),'furniture import uses built-in box fit');
+  assert.equal(tris(slot(imported,'model')),tris(slot(o,'model')));
   const past=plan([{type:'fridge',model:'kitchen-fridge',upper:{type:'none'}}],{at:2}),over=await build(past);
   assert.ok(slot(over,'red').length);assert.ok(verts(slot(over,'red')).every(p=>p[0]<=.25+1e-4));
   const clipped=slot(over,'red').filter(o=>o.geometry.attributes.color);

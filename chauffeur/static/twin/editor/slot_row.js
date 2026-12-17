@@ -13,7 +13,7 @@ export function sendSlotDrag(row, phase, entry) {
 }
 
 // A DOM component only. The owner keeps the domain operation and undo step.
-export function createSlotRow({ label, subject = `${label.toLowerCase()} material`, accepts, current, detail, inherited, apply, clear, reset, tint, offset, texture, library, materialSurface, readOnly = false }) {
+export function createSlotRow({ label, subject = `${label.toLowerCase()} material`, accepts, rejectedReason, current, detail, inherited, apply, clear, reset, tint, offset, texture, library, materialSurface, readOnly = false }) {
   const element = document.createElement('section'), row = document.createElement('div');
   element.dataset.librarySlot = label; row.className = 'editor-material-line editor-slot-line'; element.append(row);
   const controller = new AbortController(), { signal } = controller;
@@ -157,7 +157,9 @@ export function createSlotRow({ label, subject = `${label.toLowerCase()} materia
     swatch.replaceChildren(); swatch.style.backgroundColor = entry?.color || '';
     if (entry?.thumb) { const image = document.createElement('img'); image.src = entry.thumb; image.alt = ''; swatch.append(image); }
     use.disabled = busy || locked() || !valid; use.textContent = valid ? `Use ${selected.name}` : 'Use selected';
-    use.setAttribute('aria-label', use.textContent);
+    const reason = selected && !valid ? rejectedReason?.(selected) : '';
+    use.title = reason || '';
+    use.setAttribute('aria-label', reason || use.textContent);
     if (remove) {
       if (clearEnabled) {
         const showClear = !!clearEnabled();

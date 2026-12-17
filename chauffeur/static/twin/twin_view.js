@@ -2235,7 +2235,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Generate through the ordinary scoped settle path rather than stretching
     // those details. Coalesce pointer frames while a patch is in flight.
     beginRunDrag(buildingId,runId){
-      if(runDrag){if(runDrag.building===(buildingId.id||buildingId)&&runDrag.id===runId)return runDrag.live.group;runDrag.live.dispose();runDrag=null;}
+      if(runDrag){if(runDrag.building===(buildingId.id||buildingId)&&runDrag.id===runId)return runDrag.live.group;runDrag.live.dispose();runDrag=null;pieceVisibility.apply(scene);}
       const b=plan.buildings.find(b=>b.id===(buildingId.id||buildingId)),r=b?.runs?.find(r=>r.id===runId);
       if(!r)return null;
       const level=r.kind==='island'?b.rooms.find(rm=>rm.id===r.host.floor)?.level:b.walls.find(w=>w.id===r.host.wall)?.level;
@@ -2244,7 +2244,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const live=createRunDrag({building:b,run:r,parent,parts,partsFor,boxGeometry,tier});if(!live)return null;
       runDrag={live,building:b.id,id:r.id,source:plan,next:plan};render();return live.group;
     },
-    dragRun(flat){
+    async dragRun(flat){
       const g=runDrag;if(!g)return view.previewRoomFireplace(flat);
       g.next=flat;const b=flat.buildings.find(b=>b.id===g.building),r=b?.runs?.find(r=>r.id===g.id);
       if(b&&g.live.update(b,r)){render();return Promise.resolve();}

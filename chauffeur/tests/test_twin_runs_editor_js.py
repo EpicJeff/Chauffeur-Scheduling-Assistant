@@ -14,6 +14,26 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('appliance and laundry model slots accept furniture imports and explain refused selections',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const type of ['fridge','laundry']){
+  const p=withRun([{type}]),b=p.buildings[0],r=b.runs[0];if(type==='laundry')r.kind='built_in';
+  let selected={id:'import-fridge',kind:'furniture',name:'Imported fridge'};const listeners=new Set(),refresh=()=>listeners.forEach(fn=>fn());const host=document.createElement('div'),ops=[],owned=[];
+  document.body.append(host);
+  try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>ops.push(op),report(){},ownSlot:slot=>owned.push(slot),library:{selected:()=>selected,onSelect:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},reveal:async()=>{}}});
+   const use=host.querySelector('[data-slot-use]');assert.equal(use.disabled,false);assert.equal(use.textContent,'Use Imported fridge');
+   fire(use,'click');await flush();assert.equal(ops.at(-1).elements[0].model,'import-fridge');
+   for(const entry of [{id:'import-oak',kind:'material',name:'Oak'},{id:'import-door',kind:'door',name:'Door'},{id:'import-window',kind:'window',name:'Window'}]){
+    selected=entry;refresh();assert.equal(use.disabled,true);assert.equal(use.textContent,'Use selected');
+    assert.ok(use.title.includes(`${entry.name} is a ${entry.kind}`));assert.equal(use.getAttribute('aria-label'),use.title);
+    const count=ops.length;fire(use,'click');await flush();assert.equal(ops.length,count,'refusal cannot save');
+   }
+   selected={id:'import-other',kind:'decor',name:'Other import'};refresh();assert.equal(use.disabled,false);
+   fire(use,'click');await flush();assert.equal(ops.at(-1).elements[0].model,'import-other');
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
 await test('built-in depth fields save lower and upper depths',async()=>{
  const p=withRun([{type:'cabinet'}]);p.buildings[0].runs[0].kind='built_in';
  const h=await mountRealEditor(p);try{
@@ -38,6 +58,11 @@ await test('low upper bottom shows a card-only neutral hint',async()=>{
   const hint=[...card().querySelectorAll('p')].find(p=>p.textContent==='Uppers start below the counter top.');
   assert.ok(hint);assert.equal(hint.dataset.danger,undefined);assert.equal(hint.dataset.warning,undefined);
   const {runFit}=await import(file('static/twin/kitchen_runs.js'));assert.ok(!runFit(p.buildings[0],p.buildings[0].runs[0]).some(i=>i.message===hint.textContent));
+ }finally{h.dispose();}
+});
+await test('upper hint stops at the 36 inch counter surface',async()=>{
+ const p=withRun();p.buildings[0].runs[0].uppers={bottom_in:36};const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.ok(!card().textContent.includes('Uppers start below the counter top.'));
  }finally{h.dispose();}
 });
 await test('missing live drag controller still commits exactly once and cancels to the authored plan',async()=>{
@@ -83,6 +108,15 @@ await test('live run drag transforms one group, release settles once and cancel 
    await h.view.dragRun(next);await h.view.endRunDrag({commit:true,plan:next});assert.equal(settles,1);
   }finally{h.dispose();}
  }
+});
+await test('dragRun exposes synchronous preview failures to promise catch',async()=>{
+ const h=await mountRealEditor(withRun());try{
+  h.view.beginRunDrag('demo','run:0');const next=structuredClone(h.getPlan());
+  Object.defineProperty(next.buildings[0].runs[0],'elements',{get(){throw new Error('invented preview failure');}});
+  let caught=false;const result=h.view.dragRun(next);assert.equal(typeof result.catch,'function');
+  await result.catch(e=>{assert.match(e.message,/invented preview failure/);caught=true;});assert.equal(caught,true);
+  await h.view.endRunDrag({commit:false});
+ }finally{h.dispose();}
 });
 await test('run fit preview refreshes the card without replacing its inputs',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));

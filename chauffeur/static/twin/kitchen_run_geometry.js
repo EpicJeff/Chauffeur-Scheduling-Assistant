@@ -23,12 +23,12 @@ function clip(poly,axis,value,sign){
   return out;
 }
 
-export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePrefix='kitchen-run'}){
+export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePrefix='kitchen-run',corners=runCorners(building,{butts:true})}){
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,whiteAppliance,buildApplianceModel}=ctx;
   let container=null;
   const hoodFinishes=new Map();
-  const corners=runCorners(building,{butts:true}),pairs=corners.filter(c=>{
+  const pairs=corners.filter(c=>{
     if(c.butt)return false;
     const owner=building.runs.find(r=>r.id===c.owner),parsed=kitchenRun(owner),elements=parsed.elements;
     if(parsed.extension?.end===c.owner_end)return false;
@@ -83,7 +83,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*runDepth(owner)*I;
         return [{...c,x,toward}];
       });
-      const issues=runFit(building,run,corners);
+      const issues=runFit(building,run,corners,{buttsIncluded:true});
       const region=(x0,x1,y0=-Infinity,y1=Infinity)=>{if(x1>x0+EPS&&y1>y0+EPS)bad.push([x0,x1,y0,y1]);};
       const fillSpan=built&&run.fill?runSpan(building,run):null;
       noFillSpan=built&&run.fill&&issues.some(i=>i.kind==='fill'&&i.overrun_in===0);
@@ -166,6 +166,11 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(!bad.length){put(g,slot);return;}
       if(!g.attributes.normal)g.computeVertexNormals();
       if(!g.attributes.uv)g.setAttribute('uv',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count*2),2));
+      // Most parts lie clear of a fit region. Avoid triangle clipping and
+      // attribute allocation for those parts during every fallback frame.
+      g.computeBoundingBox();
+      const {min,max}=g.boundingBox;
+      if(!bad.some(([a,b,c,d])=>max.x>=a-EPS&&min.x<=b+EPS&&max.y>=c-EPS&&min.y<=d+EPS)){put(g,slot);return;}
       const metadata={...g.userData},ni=g.index?g.toNonIndexed():g,a=ni.attributes,rows=new Map();
       const layout=[];let stride=0;
       for(const name of ['position','normal','uv',...Object.keys(a).filter(n=>!['position','normal','uv'].includes(n))]){

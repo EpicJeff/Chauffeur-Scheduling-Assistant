@@ -398,6 +398,15 @@ All new fields are kitchen-run only (islands take the ones named below); canonic
   - Model fit box (front flush, see models below): undermount = the cut rect from `ct - 8 in` to `ct`; drop-in = the cut rect plus the rim, from `ct - 8 in` to `ct + 0.25 in`; apron = `[l, r] x [ct - 10 in, ct] x [3 in, cd]`, including the face. A sink `model` replaces the bowl, the rim and the apron face; the counter cut and the base still follow `style`.
   - Mirror texts (both mirrors, identical): `style` on a non-sink: "Only a sink takes a sink style."; apron on an island back row: "An apron sink goes on the front of an island."; fit issue `{kind: 'sink', element}` with the message "An apron sink needs a sink base 30 in wide or more."
   - Card: Sink style on the sink row (Undermount / Apron front / Drop-in).
+- **Over-the-range microwave (owner 2026-12-17):** a new upper type `microwave`, allowed only on `range` and `cooktop` columns in kitchens. Islands and built-ins refuse it: "An over-the-range microwave goes over a range or cooktop on a wall run." It is set in both mirrors and is a Card upper choice "Microwave, cabinet above".
+  - **Microwave:** a box the column width wide, `height_in` 14-20 (default 17), 15.5 in deep from the wall. Its bottom is the run's upper bottom line (`upperBottom`), so it lines up with the neighbouring uppers. It is drawn in the `appliance` slot. A `dark` glass door panel covers the left 70% of its front and an `appliance` control strip the rest.
+  - **Cabinet above:** a cabinet at the upper depth (12 in) from the microwave top to the uppers' top line (bottom + height), with a door split like other uppers.
+  - **Fields:** `upper {type: 'microwave', height_in?, model?}`. The `upper.model` replaces the microwave box only, with a front-flush fit.
+  - **Fit issues** (kind `microwave`), both mirrors, with identical messages:
+    - microwave top below 66 in: "An over-the-range microwave needs its top 66 in or more above the floor.";
+    - the cabinet above is under 10 in: "The cabinet over the microwave is under 10 in. Raise the uppers or shorten the microwave.";
+    - the column is not 30 in wide: "Over-the-range microwaves are 30 in wide."
+  - **Cost and tests:** a full backsplash runs behind it. Draws at High and Low; 0 new draws, 0 new programs. Tests: contract, ops, geometry (box at the bottom line, cabinet above, each fit issue, model fit), editor.
 - **Model fit is front-flush (owner question 2026-12-17):** every appliance and fixture model is scaled uniformly into its box as today, but placed with its front face at the box's front plane (door plane for appliances, counter front for an apron sink), not centred in depth. A counter-depth fridge model then reads flush with the doors. Existing model fits update; pin a test per type.
 - Tests: contract, ops, geometry (faucet parts, each model fit incl. front-flush, per-element backsplash, each sink style at High and Low: apron has no counter in front of the bowl, apron face flush with the counter front, doors stop below the apron, drop-in rim, under-30 in fit issue), editor, a parity case for a sink style edit.
 
@@ -407,7 +416,22 @@ Caps entry, version bump (check main's `config.yaml`), the manager's look check 
 
 ### Task 25: kitchen appliances and storage (5c)
 
-Detailed before it is briefed: `rangetop` (24-48, 36; cooktop with drawers under, hood default, model allowed), element `forward_in` 0-3 (0; a contiguous group with the same value stands proud, counter steps with it), filler variant `fluted`, sink variant `farmhouse` (apron front in a white ceramic finish, no new texture), `beverage_fridge` (15-24, 24; glass door, model allowed), `wine_column` (tall, 18-48, 24; variants `single`/`double`), `appliance_bay` (open lower bay with two bins), fridge `alcove` (bool; side panels inside the element width and a 24 in deep bridge cabinet). Islands take `rangetop`, `farmhouse`, `beverage_fridge`, `appliance_bay` and `forward_in`.
+Detailed before it is briefed: `rangetop` (24-48, 36; cooktop with drawers under, hood default, model allowed), element `forward_in` 0-3 (0; a contiguous group with the same value stands proud, counter steps with it), filler variant `fluted`, the farmhouse sink is task 27's `style: "apron"` (its apron face takes a white ceramic finish here, no new texture), `beverage_fridge` (15-24, 24; glass door, model allowed), `wine_column` (tall, 18-48, 24; variants `single`/`double`), `appliance_bay` (open lower bay with two bins), fridge `alcove` (bool; side panels inside the element width and a 24 in deep bridge cabinet). Islands take `rangetop`, `farmhouse`, `beverage_fridge`, `appliance_bay` and `forward_in`.
+
+### Task 32: peninsula turns out from the wall (5c, owner feedback 2026-12-17)
+
+The 5a extension runs only along the face line. The owner's peninsula (a counter-height table on legs, as in the sink-run photo) turns 90 degrees and runs out into the room. Record change, both mirrors:
+
+```
+extension {end "start"|"end", length_in 12-72 (36), out_in 0 | 24-144 (0), width_in 18-48 (30), seating "none"|"both"|"left"|"right" (both)}
+```
+
+- `out_in` 0 is today's straight extension; canonical drops `out_in`, `width_in` and `seating` then. The card's Counter extension gains "Direction: Along the wall / Out into the room" (Out sets `out_in` 72).
+- With `out_in` > 0 the counter is an L: the along part runs `length_in` past the run's end at the run's counter depth. The out part's outer edge is flush with the along part's far end. It runs from the wall out `out_in`, `width_in` wide, at counter height, so the inside corner sits at the counter front. One continuous counter, split into rect pieces (no overlap).
+- **Structure:** an open underside with a 4 in apron (stringer) under every free edge, inset by the overhang. Legs 3.5 in square: two at the out part's far corners, and one at the inside corner where the along part meets the counter front (as in the photo). Seating overhang 12 in on the sides named by `seating`; the legs and apron sit inside it. Box slot for legs and apron, counter slot for the top; 0 new draws, 0 new programs; drawn at High and Low.
+- **Fit** (new kinds on the out part, both mirrors, identical text): `room` "The peninsula runs past the room." (footprint must stay in the host room polygon), `overlap` against islands and other runs' footprints, `door` when the footprint crosses a door's swing rectangle. Walkway 36 in: card hint only, as islands.
+- **Drag/handles:** the end handle on the out part sets `out_in`; the side handle sets `width_in`. The run drag (task 24) carries the extension in the temporary group.
+- **Tests:** contract (record, canonical, refusals, each fit kind), ops, geometry (L counter pieces with no overlap, legs at the 3 positions, aprons, seating overhang, High and Low, cost pinned), editor (direction toggle, handles), and a parity case.
 
 ### Task 31: island back row and ends (5c, owner feedback 2026-12-17)
 
