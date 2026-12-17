@@ -1,3 +1,4 @@
+import { cloneMaterial } from './material_clone.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { twinGlass, twinText } from './palette.js';
@@ -378,8 +379,7 @@ export function applyObjectMaterials(model, piece, { id = piece.id, record = mod
       const bucket = lightsUp ? glowCopies : copies;
       const copyKey = own ? `${source.uuid}:${own.emitter}` : source;
       if (!bucket.has(copyKey)) {
-        const material = own ? emissiveCopy(source) : source.clone();
-        if (source.defines) material.defines = { ...material.defines, ...source.defines };
+        const material = own ? cloneMaterial(source, emissiveCopy(source)) : cloneMaterial(source);
         for (const hook of ['onBeforeCompile', 'customProgramCacheKey'])
           if (Object.hasOwn(source, hook)) material[hook] = source[hook];
         const sourceId = source.userData?.materialId;

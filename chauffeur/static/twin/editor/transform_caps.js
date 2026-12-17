@@ -15,6 +15,9 @@ import { roofPoint } from '../roof_supports.js';
 import { findPorchStair, stairSide, porchStairFrame } from '../porch_stairs.js';
 import { moveStairPath } from '../stair_path.js';
 import { applyLocal, moveGesture, movePreview, moveProblem, stairProblem, roofPlate } from './local_ops.js';
+import { findBedPlant, moveBedPlantOp } from '../bed_plants.js';
+import { bedPlantBase } from '../bed_plant_scene.js';
+import { plantMixMap } from '../plant_mixes.js';
 
 const clamp = v => Math.max(.05, Math.min(20, v));
 const wrap = v => (v % 360 + 360) % 360;
@@ -77,6 +80,7 @@ const caps = (move, rotate = '', scale = '') => {
 // Keep the design in step.
 function capsFor(r) {
   const p = r.piece;
+  if (r.kind === 'bed_plant') return caps('xy');
   if (r.kind === 'building') return caps('xyz', 'z');
   if (r.kind === 'chimney') return caps('xy');
   if(['room_fireplace','run'].includes(r.kind))return caps('xy');
@@ -101,6 +105,10 @@ function capsFor(r) {
 
 export function transformRecord(plan, ref) {
   if (!plan || !ref) return null;
+  if (ref.kind === 'bed_plant') {
+    const found = findBedPlant(plan, ref, plantMixMap());
+    return found ? { ...found, ref } : null;
+  }
   const id = ref.pieceId ?? ref.id, bid = ref.buildingId ?? ref.building;
   if(ref.kind==='run'){
     const building=plan.buildings?.find(b=>b.id===bid),piece=building?.runs?.find(p=>p.id===id),f=piece&&runFrame(building,piece);
@@ -154,6 +162,13 @@ export function transformOperation(plan, ref, delta) {
   const r = transformRecord(plan, ref), c = r && capsFor(r);
   if (!c) throw new Error('Choose a piece to transform.');
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
+  if (r.kind === 'bed_plant') {
+    if (!Array.isArray(delta.move) || delta.move.length !== 3 || !delta.move.every(Number.isFinite) || delta.move[2])
+      throw new Error('Move the plant inside its bed.');
+    if (Math.abs(delta.move[0]) < 1e-8 && Math.abs(delta.move[1]) < 1e-8) return null;
+    const { nextKey, ...operation } = moveBedPlantOp(r.bed, r.plant, [r.plant.at[0] + delta.move[0], r.plant.at[1] + delta.move[1]], r.row);
+    return operation;
+  }
   if(r.kind==='run'){
     if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error(`Slide the ${r.piece.kind==='built_in'?'built-in':'kitchen'} along its wall.`);
     const f=runFrame(r.building,r.piece),by=delta.move.reduce((n,v,i)=>n+v*(f.along[i]||0),0);
@@ -302,6 +317,7 @@ export function transformOperation(plan, ref, delta) {
 // The gizmo's anchor point, matching what the
 // old gizmo's centre() returned for the same piece.
 export function transformOrigin(plan, r) {
+  if (r.kind === 'bed_plant') return [r.plant.at[0], r.plant.at[1], bedPlantBase(plan, r.bed, r.plant.at)];
   if(r.kind==='run'){const f=runFrame(r.building,r.piece);return [...f.face.map((v,i)=>v+f.along[i]*(r.piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor];}
   if(r.kind==='room_fireplace'){const f=roomFireplaceFrame(r.building,r.piece);return [...f.face,f.floor];}
   const p = r.piece;

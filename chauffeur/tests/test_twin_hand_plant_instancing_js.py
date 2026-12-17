@@ -250,7 +250,8 @@ if(!input.baseline){
  // preserve PLANT_CARD_INSTANCING so Low instanced cards keep both crossed planes
  // in summer and read per-instance thresholds instead of raw 0/1 plane indices.
  const {createViewing}=await import(file('static/twin/viewing.js'));
- const {installSeasons}=await import(file('static/twin/sky/seasons.js'));
+ const {installSeasons,seasonState}=await import(file('static/twin/sky/seasons.js'));
+ const {cloneMaterial}=await import(file('static/twin/material_clone.js'));
  const lowSeasonPlan={buildings:[],site:{planting:[
   {id:'dec-plain',preset:'Bush 1',height:3,seed:1000,at:[0,0]},
   {id:'dec-tinted',preset:'Bush 1',height:3,seed:1000,at:[5,0],tint:'#c0d0b0'},
@@ -263,25 +264,31 @@ if(!input.baseline){
  const lowView={plan:lowSeasonPlan,scene:lowScene,camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()}};
  const lowViewing=createViewing(lowView,lowModel,()=>0,()=>{});
  const lowSeasons=installSeasons(lowScene);lowSeasons.prepare();
+ const summer=seasonState(new Date('2026-07-15T12:00:00Z')),december=seasonState(new Date('2026-12-17T12:00:00Z'));
+ assert.equal(summer.presence,1,'July presence is 1');
+ assert.equal(december.presence,0,'December presence is 0');
  const lowCards=meshes(lowYard).filter(m=>m.isInstancedMesh&&m.userData.plantInstances);
  assert.equal(lowCards.length,3,'plain deciduous, tinted deciduous and evergreen draw separately');
  for(const mesh of lowCards){
   assert.ok(mesh.material.map?.isTexture,'Low viewer card retains its baked map after viewing clone');
   assert.equal(mesh.material.defines?.PLANT_CARD_INSTANCING,1,'Low viewer card retains PLANT_CARD_INSTANCING after viewing/applyObject clones');
+  const cloned=cloneMaterial(mesh.material);
+  assert.equal(cloned.defines?.PLANT_CARD_INSTANCING,1,'shared cloneMaterial preserves PLANT_CARD_INSTANCING');
+  cloned.dispose();
   const owner=mesh.userData.plantInstances[0],deciduous=owner.seasonKind==='deciduous';
   assert.equal(!!mesh.material.userData.seasonFoliage,deciduous);
   const ps=mesh.geometry.attributes.plantSeason,sl=mesh.geometry.attributes.seasonLeaf;
   assert.ok(ps&&sl,'instanced card carries plantSeason and seasonLeaf attributes');
-  const threshold=planeIndex=>mesh.material.defines?.PLANT_CARD_INSTANCING
-   ? ps.getY(0)+(ps.getZ(0)-ps.getY(0))*planeIndex : planeIndex;
   if(deciduous){
    assert.ok(mesh.customDepthMaterial?.defines?.PLANT_CARD_INSTANCING===1,'shadow depth material inherits PLANT_CARD_INSTANCING');
    assert.ok(mesh.customDistanceMaterial?.defines?.PLANT_CARD_INSTANCING===1,'shadow distance material inherits PLANT_CARD_INSTANCING');
-   // In-leaf (summer presence=1): both crossed planes stay strictly below 1 (neither discards).
+   // Shader computes vSeasonLeaf.x = mix(plantSeason.y, plantSeason.z, seasonLeaf.x)
+   // and discards when vSeasonLeaf.x >= seasonFoliage.x.
+   const thresholds=[ps.getY(0),ps.getZ(0)];
    for(const plane of [0,1]){
-    const t=threshold(plane);
-    assert.ok(t>=0&&t<1,'in-leaf plane '+plane+' threshold stays strictly below 1: '+t);
-    assert.ok(t>=0,'December deciduous plane '+plane+' discards at presence=0 (matching bed twins)');
+    const t=thresholds[plane];
+    assert.ok(t<summer.presence,'summer plane '+plane+' stays visible (threshold < presence 1): '+t);
+    assert.ok(t>=december.presence,'December plane '+plane+' discards (threshold >= presence 0): '+t);
    }
   }
  }

@@ -1,6 +1,7 @@
 import { Box3, Matrix4, Vector3 } from 'three';
 import { PICK_LAYER } from '../twin_generator.js';
 import { SOURCE_LAYER } from '../fixture_models.js';
+import { parseBedPlantRefId } from '../bed_plants.js';
 
 // Single bounds source for marquee selection and view outlines:
 // structural proxies already retain their boxes; yard batches and instanced
@@ -255,6 +256,24 @@ function visitSubtree(object, inherited, visible, onBox, targetId = null) {
 // without traversing the full scene or cloning boxes for unrelated pieces.
 export function selectionBoxFor({ yard, scene, plan, visible = () => true, pieceId, buildingId = null, kind = null } = {}) {
   if (!pieceId) return null;
+  if (kind === 'bed_plant') {
+    const parsed = parseBedPlantRefId(pieceId);
+    if (!parsed || !yard || !visible(yard)) return null;
+    yard.updateMatrixWorld(true);
+    const box = new Box3();
+    for (const child of yard.children) {
+      if (child.userData.bedPlantsFor !== parsed.bedId || !visible(child)) continue;
+      child.traverse(o => {
+        if (!o.isMesh || !visible(o) || o.userData.bedPlantKey !== parsed.key || !o.geometry) return;
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
+          _box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+          box.union(_box);
+        }
+      });
+    }
+    return box.isEmpty() ? null : { kind: 'bed_plant', pieceId, bedId: parsed.bedId, key: parsed.key, box };
+  }
   const ghostYardIds = ghostYardIdsFor(plan);
   let matchedRef = null, box = null;
   const collect = (rawRef, itemBox) => {

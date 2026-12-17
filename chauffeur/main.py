@@ -10210,6 +10210,7 @@ def house_editor_op(request: Request, body: dict = Body(default={})):
             plan = twin_model_bridge.flatten(model)
             twin_store.prime_reads(result['round'], model, plan, result['normalized'])
         return twin_timing.response(_house_fixture_response({'round': result['round'], 'words': result['summary'],
+                                     **({'bed_note': result['bed_note']} if result.get('bed_note') else {}),
                                      'lighting': twin_store.round_lighting(result['round']),
                                      'plan': plan, 'model': model}), timing)
 

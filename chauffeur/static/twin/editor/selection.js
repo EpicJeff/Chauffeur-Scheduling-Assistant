@@ -33,6 +33,8 @@ function normalizeRef(ref) {
   if (ref.entity_id !== undefined) out.entity_id = ref.entity_id;
   if (ref.poolId !== undefined) out.poolId = ref.poolId;
   if (ref.porchId !== undefined || ref.parentPieceId !== undefined) out.porchId = ref.porchId ?? ref.parentPieceId;
+  if (ref.bedId !== undefined) out.bedId = ref.bedId;
+  if (ref.key !== undefined || ref.bedPlantKey !== undefined) out.key = ref.key ?? ref.bedPlantKey;
   return out;
 }
 
@@ -188,6 +190,8 @@ function toViewPick(ref) {
   if (ref.entity_id !== undefined) out.entity_id = ref.entity_id;
   if (ref.poolId !== undefined) out.poolId = ref.poolId;
   if (ref.porchId !== undefined || ref.parentPieceId !== undefined) out.porchId = ref.porchId ?? ref.parentPieceId;
+  if (ref.bedId !== undefined) out.bedId = ref.bedId;
+  if (ref.key !== undefined || ref.bedPlantKey !== undefined) { out.key = ref.key ?? ref.bedPlantKey; out.bedPlantKey = out.key; }
   return out;
 }
 
@@ -203,6 +207,8 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     level: pick.level ?? null,
     ...(pick.edge !== undefined ? {edge:pick.edge,porch:pick.porch} : {}),
     ...(pick.porchId !== undefined || pick.parentPieceId !== undefined ? { porchId: pick.porchId ?? pick.parentPieceId } : {}),
+    ...(pick.bedId !== undefined ? { bedId: pick.bedId } : {}),
+    ...(pick.key !== undefined || pick.bedPlantKey !== undefined ? { key: pick.key ?? pick.bedPlantKey } : {}),
   };
   const building = id => getModel?.()?.buildings?.find(b => b.id === id) || getPlan?.()?.buildings?.find(b => b.id === id);
 
@@ -270,6 +276,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
   function current() {
     return {
       ...(selected?.edge !== undefined ? {edge:selected.edge,porch:selected.porch} : {}),
+      ...(selected?.bedId !== undefined ? {bedId:selected.bedId,key:selected.key} : {}),
       kind: selected?.kind ?? null,
       id: selected?.id ?? null,
       pieceId: selected?.id ?? null,
