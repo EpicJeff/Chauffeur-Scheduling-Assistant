@@ -197,17 +197,18 @@ await regression('fallback rebuilds only old/new corner neighbours and retains l
   }
  }finally{drag.dispose();}
 });
-await regression('same-line overlap partners match cold red after a six inch slide',async()=>{
+await regression('same-line overlap partners match cold red after three and six inch slides',async()=>{
  const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
- for(const direction of [-1,1]){
+ for(const shift of [-.25,-.5,.5]){
   const p=plan(),b=p.buildings[0],r=b.runs[0];r.at=20;
   b.runs.push({...structuredClone(r),id:'run:1',at:22.5}); // 6 in overlap, no corner pair.
-  const o=await build(p),next=structuredClone(p);next.buildings[0].runs[0].at+=direction*.5;
+  const o=await build(p),next=structuredClone(p);next.buildings[0].runs[0].at+=shift;
   const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
   try{
    assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);
    for(const id of ['run:0','run:1']){
     const red=visibleMeshes(drag.group).filter(o=>o.userData.pieceId===id&&o.userData.bakePart==='kitchen-run-red');
+    if(shift===-.25)assert.ok(tris(red)>0,id+' three inch outward slide stays red');
     assert.deepEqual(volumeBounds(red),volumeBounds(slot(cold,'red',id)),id+' red bounds');
     assert.equal(tris(red),tris(slot(cold,'red',id)),id+' red triangles');
    }

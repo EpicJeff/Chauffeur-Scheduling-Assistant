@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
-import { runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours } from './kitchen_runs.js';
+import { runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours, satOverlapFt, wallRunFootprint } from './kitchen_runs.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { offsetSurfaceUvs, offsetSurfaceUvParts } from './twin_library.js';
@@ -124,8 +124,10 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
     // A wall run has no island issue of its own, but can change an island's
     // red geometry. Include those dependants in transform eligibility too.
     lastNeighbours=runOverlapNeighbours(b,r,frame,settledFrames);
+    let fp=null;const footprint=()=>fp||=(r.kind==='island'?islandFrame(b,r).footprint:wallRunFootprint(r,frame));
     const islands=lastNeighbours.flatMap(id=>{
-      const other=b.runs.find(o=>o.id===id);return other.kind==='island'?[[id,runFit(b,other).filter(i=>i.kind!=='walkway')]]:[];
+      const other=b.runs.find(o=>o.id===id);if(other.kind!=='island')return [];
+      const g=settledFrames.get(id)||islandFrame(b,other);return [[id,satOverlapFt(footprint(),g.footprint)*12>=.05]];
     });
     return JSON.stringify({islands,cuts:r.kind==='island'?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
       corners:corners.filter(c=>c.owner===r.id||c.other===r.id).map(c=>({...c,relative_ft:round(c.corner.reduce((n,v,i)=>n+(v-frame.face[i])*frame.along[i],0))})),

@@ -343,7 +343,7 @@ function ccw(poly){
   let area2=0;for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length];area2+=a[0]*b[1]-b[0]*a[1];}
   return area2<0?[...poly].reverse():poly;
 }
-function wallRunFootprint(run,f){
+export function wallRunFootprint(run,f){
   const depth=(runDepth(run)+((run.kind??'kitchen')==='kitchen'?SIZES.counter_depth_in-SIZES.base_depth_in:0))/12;
   return ccw([[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]]
     .map(([at,d])=>[f.face[0]+f.along[0]*(at-f.start_ft)+f.inward[0]*d,f.face[1]+f.along[1]*(at-f.start_ft)+f.inward[1]*d]));
@@ -376,7 +376,7 @@ function fireplaceFootprint(building,fp){
     .map(([u,d])=>[f.face[0]+f.along[0]*u+f.inward[0]*d,f.face[1]+f.along[1]*u+f.inward[1]*d]);
   return [f.wall.level,ccw(pts)];
 }
-function satOverlapFt(polyA,polyB){
+export function satOverlapFt(polyA,polyB){
   let minOv=Infinity;
   for(const poly of [polyA,polyB])for(let i=0;i<poly.length;i++){
     const a=poly[i],b=poly[(i+1)%poly.length],ex=b[0]-a[0],ey=b[1]-a[1],len=Math.hypot(ex,ey);
