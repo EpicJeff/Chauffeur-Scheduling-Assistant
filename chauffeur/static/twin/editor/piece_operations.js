@@ -1,4 +1,4 @@
-import { runFrame } from '../kitchen_runs.js';
+import { runFrame, islandFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
 import { findPorchFireplace } from '../porch_fireplaces.js';
 import { findPorchDoor } from '../porch_doors.js';
@@ -32,7 +32,7 @@ export function findPiece(plan, pieceId, buildingId) {
   if (building.id === pieceId) return { piece: building, building, kind: 'building' };
   for (const [list, kind] of [['chimneys', 'chimney'], ['solar_zones', 'solar_zone'], ['levels', 'level'], ['walls', 'wall'], ['openings', 'opening'], ['rooms', 'room'], ['stairs', 'stair'], ['fireplaces', 'room_fireplace'], ['runs', 'run'], ['anchors', 'anchor'], ['items', 'item'], ['fixtures', 'fixture'], ['lights', 'light']]) {
     const piece = building[list]?.find(p => p.id === pieceId);
-    if (piece) return { piece, building, kind, ...(kind==='run'?{room:runFrame(building,piece)?.room}:{}), ...(kind==='room_fireplace'?{room:roomFireplaceFrame(building,piece)?.room}: {}) };
+    if (piece) return { piece, building, kind, ...(kind==='run'?{room:(piece.kind==='island'?islandFrame(building,piece):runFrame(building,piece))?.room}:{}), ...(kind==='room_fireplace'?{room:roomFireplaceFrame(building,piece)?.room}: {}) };
   }
   const porch = allPorches(building).find(p => p.id === pieceId);
   if (porch) return { piece: porch, building, kind: 'porch' };

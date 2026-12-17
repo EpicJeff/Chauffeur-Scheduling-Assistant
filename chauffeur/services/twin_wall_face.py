@@ -157,3 +157,25 @@ def wall_face_line(building, host):
     entries.sort(key=lambda e: min(e['offset_ft'],e['offset_ft']+(-1 if e['reversed'] else 1)*lengths[e['wall']]))
     return dict(walls=entries,start=ends[0],end=ends[1],a_point=end_points[0],b_point=end_points[1])
 
+
+def wall_face_rects(building, level, bounds=None):
+    """Solid wall rectangles between left and right faces on one level."""
+    resolved = [r for r in _resolved(building) if r['wall'].get('level') == level]
+    rects = []
+    for record in resolved:
+        if bounds is not None:
+            a, b = record['a'], record['b']
+            t = record['wall'].get('thickness') or 0
+            if (max(a[0], b[0]) + t < bounds[0] or min(a[0], b[0]) - t > bounds[2]
+                    or max(a[1], b[1]) + t < bounds[1] or min(a[1], b[1]) - t > bounds[3]):
+                continue
+        lf = _frame(building, record, 'left', 0, resolved)
+        rf = _frame(building, record, 'right', 0, resolved)
+        ax, ay = lf['along']
+        length = lf['length']
+        la, ra = lf['face'], rf['face']
+        lb = [la[0] + ax * length, la[1] + ay * length]
+        rb = [ra[0] + ax * length, ra[1] + ay * length]
+        rects.append([ra, rb, lb, la])
+    return rects
+

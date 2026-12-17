@@ -758,6 +758,29 @@ await test('built_in_bake_stamp_is_conditional', async () => {
   assert.ok(!stamp(make([{...bi, host:{wall:'missing',side:'left'}}])).includes('+built-ins-1'), 'invalid built-in omits stamp');
 });
 
+await test('island_and_extension_bake_stamp_is_conditional', async () => {
+  const stamp = b => keyInputs({plan:{buildings:[b]}}).generator;
+  const outline = rect(0, 0, 20, 16);
+  const make = (runs = []) => ({
+    id: 'b', levels: [{id: 'L1', elevation: 0, ceiling: 9, outline}],
+    rooms: [{id: 'room', level: 'L1', polygon: outline}],
+    walls: [{id: 'w0', level: 'L1', from: [0, 0], to: [20, 0], height: 9, thickness: 0.5}],
+    runs,
+  });
+  assert.ok(!stamp(make()).includes('+islands-1'), 'absent without runs');
+  const kr = {id:'run:0',kind:'kitchen',host:{wall:'w0',side:'left'},at:10,elements:[{type:'base',width_in:36}]};
+  assert.ok(!stamp(make([kr])).includes('+islands-1'), 'plain kitchen omits +islands-1');
+  const isl = {id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],elements:[{type:'base',width_in:36}]};
+  assert.ok(stamp(make([isl])).includes('+islands-1'), 'settled island adds +islands-1');
+  assert.ok(!stamp(make([isl])).includes('+runs-1'), 'settled island omits +runs-1');
+  for (const state of ['ghost', 'proposal']) assert.ok(!stamp(make([{...isl, state}])).includes('+islands-1'), state + ' island omits stamp');
+  assert.ok(!stamp(make([{...isl, host:{floor:'missing'}}])).includes('+islands-1'), 'invalid island omits stamp');
+  const ext = {...kr, extension:{end:'end',length_in:36}};
+  assert.ok(stamp(make([ext])).includes('+islands-1') && stamp(make([ext])).includes('+runs-1'), 'settled extension adds +islands-1 and +runs-1');
+  for (const state of ['ghost', 'proposal']) assert.ok(!stamp(make([{...ext, state}])).includes('+islands-1'), state + ' extension omits stamp');
+  assert.ok(!stamp(make([{...ext, host:{wall:'missing',side:'left'}}])).includes('+islands-1'), 'invalid extension omits stamp');
+});
+
 await test('room_fireplace_bake_stamp_is_conditional', async () => {
   const stamp=b=>keyInputs({plan:{buildings:[b]}}).generator;
   assert.equal(stamp({}),BAKE_GENERATOR_VERSION);

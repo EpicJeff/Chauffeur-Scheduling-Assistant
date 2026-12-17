@@ -1,4 +1,4 @@
-import { runFrame } from '../kitchen_runs.js';
+import { runFrame, islandFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
 import { porchFireplaces, fireplaceRef } from '../porch_fireplaces.js';
 import { porchDoors, doorRef } from '../porch_doors.js';
@@ -218,7 +218,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
       const ids = new Set([pick.id, ...(view?.levelFocusMembers?.(b.id, pick.id) || [])]);
       for (const list of ['walls', 'rooms', 'joints', 'fixtures', 'lights', 'stairs', 'awnings', 'porches', 'solar_zones'])
         for (const p of b[list] || []) if (p.level === pick.id) ids.add(p.id);
-      for(const r of b.runs||[])if(runFrame(b,r)?.wall.level===pick.id)ids.add(r.id);
+      for(const r of b.runs||[])if((r.kind==='island'?islandFrame(b,r)?.room?.level:runFrame(b,r)?.wall.level)===pick.id)ids.add(r.id);
       for(const fp of b.fireplaces||[])if(roomFireplaceFrame(b,fp)?.wall.level===pick.id)ids.add(fp.id);
       for (const post of [...porchPosts(b), ...porchStairs(b), ...porchDoors(b), ...porchFireplaces(b)]) if ((b.rooms?.find(r=>r.id===post.porchId)?.level || post.porch.level || b.levels[0]?.id) === pick.id) ids.add(post.id);
       for (const detail of b.porches_detail || []) if ((b.rooms?.find(r=>r.id===detail.id)?.level || detail.level || b.levels[0]?.id) === pick.id)
@@ -240,7 +240,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     for (const collection of ['openings', 'anchors', 'items']) for (const piece of b[collection] || []) {
       if (ids.has(piece.wall) || belongs(piece.host)) ids.add(piece.id);
     }
-    for(const run of b.runs||[])if(runFrame(b,run)?.room?.id===r.id)ids.add(run.id);
+    for(const run of b.runs||[])if((run.kind==='island'?islandFrame(b,run):runFrame(b,run))?.room?.id===r.id)ids.add(run.id);
     for(const fp of b.fireplaces||[])if(roomFireplaceFrame(b,fp)?.room?.id===r.id)ids.add(fp.id);
     const sources = [getModel?.()?.buildings?.find(x => x.id === pick.building), getPlan?.()?.buildings?.find(x => x.id === pick.building)].filter(Boolean);
     for (const src of sources) {
@@ -324,8 +324,8 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     hovered = null;
     if (room && selected?.id !== room.id) { selected = { ...room }; changed(true); }
     else if(!room&&['room_fireplace','run'].includes(selected?.kind)){
-      const b=building(selected.building),fp=(selected.kind==='run'?b?.runs:b?.fireplaces)?.find(f=>f.id===selected.id),frame=fp&&(selected.kind==='run'?runFrame(b,fp):roomFireplaceFrame(b,fp));
-      if(frame?.room){selected={kind:'room',id:frame.room.id,building:b.id,level:frame.wall.level};changed(true);}
+      const b=building(selected.building),fp=(selected.kind==='run'?b?.runs:b?.fireplaces)?.find(f=>f.id===selected.id),frame=fp&&(selected.kind==='run'?(fp.kind==='island'?islandFrame(b,fp):runFrame(b,fp)):roomFireplaceFrame(b,fp));
+      if(frame?.room){selected={kind:'room',id:frame.room.id,building:b.id,level:frame.wall?.level??frame.room.level};changed(true);}
       else clear();
     }else clear();
   }

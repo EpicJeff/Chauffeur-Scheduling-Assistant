@@ -29,6 +29,8 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-tv-glow --timeout 360 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-editor-light-preview --timeout 360 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-sky-orbit --timeout 300 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-island --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-island-card --timeout 240 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -109,7 +111,7 @@ OPT_IN_SHOTS += ('twin-window-types', 'twin-shutters')
 OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
 OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before')
 OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
-OPT_IN_SHOTS += ('twin-dormer-interior', 'twin-room-fireplace', 'twin-kitchen', 'twin-built-ins', 'twin-mudroom')
+OPT_IN_SHOTS += ('twin-dormer-interior', 'twin-room-fireplace', 'twin-kitchen', 'twin-island', 'twin-island-card', 'twin-built-ins', 'twin-mudroom')
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -155,6 +157,8 @@ GIZMO_STILLS = (
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
 TWIN_READY_TIMEOUT = 25000
+# The editor's baked-lighting check can run for minutes on a cold demo house.
+LIGHTING_TIMEOUT = 180000
 BAKE_TIMEOUT = 90000
 MODEL_READY_TIMEOUT = 60000
 SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor', 'gutters',
@@ -186,6 +190,8 @@ SURFACE_LABELS['twin-room-fireplace'] = 'living room fireplace with stone band a
 SURFACE_LABELS['twin-room-fireplace-card'] = 'room fireplace card'
 SURFACE_LABELS['twin-kitchen'] = 'L kitchen, window and blind corner'
 SURFACE_LABELS['twin-kitchen-card'] = 'Kitchen element and style card'
+SURFACE_LABELS['twin-island'] = 'Kitchen island with seating, waterfall and leg ends, and a counter extension'
+SURFACE_LABELS['twin-island-card'] = 'Island card: faces, seating, ends and rotation'
 SURFACE_LABELS['twin-built-ins'] = 'Living room fireplace with stone band, full mantel and alcove built-ins'
 SURFACE_LABELS['twin-built-ins-card'] = 'Built-in alcove layout, elements and style card'
 SURFACE_LABELS['twin-built-ins-picker'] = 'Built-in preset picker on the fireplace wall'
@@ -840,6 +846,13 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Element 1 type"]') && window.__editor.selected()?.kind === 'run';
   }
+  if (shot === 'twin-island' || shot === 'twin-island-card') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    const lighting = document.querySelector('#twin-bake-controls output');
+    if (final) ready = ready && !!lighting && !lighting.textContent.includes('Checking baked lighting');
+    if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Left end"]')
+      && seen('#piece-card [aria-label="Right end"]') && seen('#piece-card [data-run-fit]') && window.__editor.selected()?.pieceId === 'run:2';
+  }
   if (shot === 'twin-built-ins' || shot === 'twin-built-ins-card' || shot === 'twin-built-ins-picker' || shot === 'twin-mudroom') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final && shot === 'twin-built-ins-card') ready = ready && seen('#piece-card [aria-label="Fill space"]') && window.__editor.selected()?.kind === 'run';
@@ -1420,7 +1433,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake')
         isolated += ('config-bake-runner',)
         isolated += ('twin-bake-runner',)
-        isolated += ('twin-window-types', 'twin-shutters', 'twin-room-fireplace', 'twin-kitchen', 'twin-built-ins', 'twin-mudroom')
+        isolated += ('twin-window-types', 'twin-shutters', 'twin-room-fireplace', 'twin-kitchen', 'twin-island', 'twin-island-card', 'twin-built-ins', 'twin-mudroom')
         isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
         isolated += ('twin-plant-costs',)
         isolated += ('twin-robot-mower',)
@@ -1901,7 +1914,7 @@ def _capture_sound(page, save, goto_surface, out, autoplay='gesture'):
 
 
 def _still_names(shots):
-    return [name for shot in shots for name in (('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
+    return [name for shot in shots for name in (('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-island', 'twin-island-card') if shot == 'twin-island' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
             PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
@@ -2096,6 +2109,21 @@ def _assert_household(name, data):
         assert_household(storage, root)
     except RuntimeError as error:
         raise RuntimeError(f'{name}: {error}') from None
+
+
+def _save_island_card(page, save):
+    """The island card from Faces to Fit needs a taller frame than 900 px."""
+    page.set_viewport_size(dict(width=1600, height=1200))
+    try:
+        page.evaluate("""() => {
+          for (const id of ['piece-card', 'properties-content', 'dock-properties', 'editor-sidebar']) {
+            const node = document.getElementById(id);
+            if (node) node.scrollTop = 0;
+          }
+        }""")
+        save(page, 'twin-island-card', True)
+    finally:
+        page.set_viewport_size(dict(width=1600, height=900))
 
 
 def _save_still(page, name, out, data, twin=False, before_shot=None):
@@ -2924,7 +2952,7 @@ def _capture_pages(served, data, token, out, shots):
             goto_surface(desktop, 'wall-board', 'home?panel=true&kiosk=true')
             save(desktop, 'wall-board')
         _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
-        editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-built-ins', 'twin-mudroom', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-island', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
         if 'twin-shutters' in shots:
@@ -3141,6 +3169,14 @@ def _capture_pages(served, data, token, out, shots):
                               const v=window.__twin;v.setView('synth-house:L1');
                               v.setCameraState({position:[5.49,1.68,-2.44],target:[9.45,1.22,-5.49]});v.render();
                             }""")
+                        elif shot in ('twin-island', 'twin-island-card'):
+                            editor.evaluate("""() => {
+                              const v=window.__twin;v.setView('synth-house:L1');
+                              v.setCameraState({position:[4.57,1.9,-1.07],target:[8.84,0.5,-3.96]});v.render();
+                            }""")
+                            if shot == 'twin-island-card':
+                                editor.evaluate("() => window.__editor.clickPiece('run:2','synth-house')")
+                                editor.get_by_label('Faces', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         elif shot == 'twin-built-ins':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
@@ -3452,11 +3488,20 @@ def _capture_pages(served, data, token, out, shots):
                     if shot.startswith('twin-awning-'):
                         label = 'Support kind' if shot == 'twin-awning-editor' else 'Ceiling underneath'
                         editor.wait_for_selector(f'[aria-label="{label}"]', state='visible', timeout=READY_TIMEOUT)
-                    save(editor, shot, True)
+                    if shot in ('twin-island', 'twin-island-card'):
+                        editor.wait_for_function('''() => { const o = document.querySelector('#twin-bake-controls output'); return !!o && !o.textContent.includes('Checking baked lighting'); }''', timeout=LIGHTING_TIMEOUT)
+                    if shot == 'twin-island-card':
+                        _save_island_card(editor, save)
+                    else:
+                        save(editor, shot, True)
                     if shot == 'twin-kitchen':
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                         editor.get_by_label('Element 1 type', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         save(editor, 'twin-kitchen-card', True)
+                    if shot == 'twin-island':
+                        editor.evaluate("() => window.__editor.clickPiece('run:2','synth-house')")
+                        editor.get_by_label('Faces', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
+                        _save_island_card(editor, save)
                     if shot == 'twin-built-ins':
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                         editor.get_by_label('Fill space', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
@@ -4525,7 +4570,7 @@ def _run_worker(out, shots, now, guard):
         if 'twin-porch-door' in shots:
             from tools.demo_seed import seed_porch_door
             seed_porch_door()
-        if 'twin-kitchen' in shots:
+        if any(shot in shots for shot in ('twin-kitchen', 'twin-island', 'twin-island-card')):
             from tools.demo_seed import seed_kitchen
             seed_kitchen()
         if 'twin-built-ins' in shots or 'twin-mudroom' in shots:

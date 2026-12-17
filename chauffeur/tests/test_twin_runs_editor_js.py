@@ -203,7 +203,14 @@ await test('corner controls belong to owner and explain short arms',async()=>{
  const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:.25,corners:{start:'lazy_susan'},elements:[{type:'base',width_in:24}]},{id:'run:1',host:{wall:'south',side:'left'},at:9.8,elements:[{type:'base',width_in:24}]}];
  const {runCorners}=await import(file('static/twin/kitchen_runs.js'));assert.equal(runCorners(b)[0].owner,'run:0');
  const h=await mountRealEditor(p);try{h.tools.select({pieceId:'run:0',buildingId:'demo'});const section=card().querySelector('[aria-label="Corner"]');assert.ok(section);assert.equal(section.querySelector('select').value,'blind');assert.ok(section.textContent.includes('Lazy susan needs both arms 36 in or longer.'));assert.ok([...section.querySelector('select').children].find(o=>o.value==='lazy_susan').disabled);h.tools.select({pieceId:'run:1',buildingId:'demo'});assert.ok(!card().querySelector('[aria-label="Corner"]'));
- const long=structuredClone(p);long.buildings[0].runs.forEach(r=>{r.elements=[{type:'base',width_in:36}];delete r.corners;});await h.setPlan(long);h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Left corner','lazy_susan');assert.equal(h.ops.at(-1).corners.start,'lazy_susan');}finally{h.dispose();}
+ const long=structuredClone(p);long.buildings[0].runs.forEach(r=>{r.elements=[{type:'base',width_in:36}];delete r.corners;});await h.setPlan(long);h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Left corner','lazy_susan');assert.equal(h.ops.at(-1).corners.start,'lazy_susan');
+ // A 24 in arm with a 12 in extension (total width_ft 3 ft, element width 2 ft) still fails the 36 in lazy_susan gate (Nit 5).
+ const shortWithExt=structuredClone(long);shortWithExt.buildings[0].runs[1].elements=[{type:'base',width_in:24}];shortWithExt.buildings[0].runs[1].extension={end:'end',length_in:12};
+ await h.setPlan(shortWithExt);h.tools.select({pieceId:'run:0',buildingId:'demo'});
+ const extSec=card().querySelector('[aria-label="Corner"]');assert.ok(extSec);
+ assert.ok(extSec.textContent.includes('Lazy susan needs both arms 36 in or longer.'));
+ assert.ok([...extSec.querySelector('select').children].find(o=>o.value==='lazy_susan').disabled);
+ }finally{h.dispose();}
 });
 await test('corner style is disabled when the owner end is a 30 in range',async()=>{
  const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:.25,elements:[{type:'range',width_in:30},{type:'base',width_in:36}]},{id:'run:1',host:{wall:'south',side:'left'},at:9.8,elements:[{type:'base',width_in:48}]}];
@@ -297,6 +304,14 @@ await test('Built-in tool offers alcoves only with a fireplace, adds preset as o
   draw.pointerDown({pointerId:12,clientX:cx,clientY:cy});draw.pointerUp({pointerId:12,clientX:cx,clientY:cy},false);await flush();
   assert.equal(picker(),null,'canvas pointerDown dismisses picker without reopening');
   assert.equal(h.ops.length,0);
+  // Trusted events run a microtask checkpoint between document capture and
+  // the canvas listener. The closing press must still be swallowed then.
+  await clickWall();assert.ok(picker());
+  const closing=makeEvent('pointerdown',{pointerId:13,clientX:cx,clientY:cy});
+  document.body.dispatchEvent(closing);await Promise.resolve();
+  assert.equal(picker(),null);
+  draw.pointerDown(closing);draw.pointerUp({...closing,type:'pointerup'},false);await flush();
+  assert.equal(picker(),null,'microtasks cannot clear the dismissed-press marker');assert.equal(h.ops.length,0);
   // Add a fireplace on the face: Fireplace alcoves now appears and adds two runs in one op.
   const withFp=roomPlan();withFp.buildings[0].fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8}];
   await h.setPlan(withFp);h.tools.refresh();
@@ -380,7 +395,7 @@ await test('Built-in card shows built-in types, Auto width, Top, vaulted note, F
    assert.ok(card().querySelector(`[data-material-slot="${slot}"]`),slot);
   assert.equal(card().querySelector('[data-material-slot="Counter"]'),null);
   const cost=card().querySelector('[data-run-cost]');
-  assert.ok(cost.textContent.includes('for all kitchens and built-ins in the house'),cost.textContent);
+  assert.ok(cost.textContent.includes('for all kitchens, islands and built-ins in the house'),cost.textContent);
   // Bookcase has only none upper -> upper control hidden; media has upper control with built-in uppers.
   assert.equal(card().querySelector('[aria-label="Element 1 upper"]'),null);
   const mediaUpper=card().querySelector('[aria-label="Element 2 upper"]');
@@ -456,6 +471,16 @@ await test('Turning Fill space off writes start at and shared element widths rou
   await change('Fill space',false);
   near(h.ops.at(-1).at,8);
   assert.deepEqual(h.ops.at(-1).elements.map(e=>e.width_in),[12,54]);
+  // Fireplace alcove on the high side (span [11, 15.75]) anchors at the fireplace end (lo=11) when Fill turns off.
+  const alcove=roomPlan();
+  alcove.buildings[0].fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8,width_ft:6}];
+  alcove.buildings[0].runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:13,fill:true,
+   elements:[{type:'cabinet'}]}];
+  await h.setPlan(alcove);h.tools.refresh();h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await change('Fill space',false);
+  // Span is 4.75 ft = 57 in -> clamped to cabinet max 48 in = 4 ft; anchored at lo=11 -> at = 11 + 4 = 15 (covers [11, 15], snug to breast).
+  near(h.ops.at(-1).at,15);
+  assert.deepEqual(h.ops.at(-1).elements.map(e=>e.width_in),[48]);
  }finally{h.dispose();}
 });
 await test('Laundry variant switch drops upper for stacked and raises width to 54 for side_by_side',async()=>{
@@ -539,6 +564,142 @@ await test('Fill run with no free span draws nothing but is selectable from scen
   assert.ok(fit.querySelector('[data-danger]'));
   // Owner can delete it from the card.
   await press('Delete');assert.equal(h.getPlan().buildings[0].runs.length,0);
+ }finally{h.dispose();}
+});
+const withIsland=()=>{const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'island',host:{floor:'left'},at:[5,8],rotation:0,elements:[{type:'sink',width_in:36},{type:'dishwasher',width_in:24},{type:'base',width_in:18,variant:'drawers'}]}];return p;};
+await test('Island tool places on a room floor only, selects and opens its card',async()=>{
+ const h=await mountRealEditor(roomPlan());let draw;try{
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
+  const surfaceAt=(event,options)=>h.library.surfaceAt(event,{...options,modelParts:false});
+  draw=createDraw({view:h.view,tools:h.tools,getPlan:h.getPlan,canEdit:()=>true,signal:h.abort.signal,visibility:h.visibility,panel:{message(){}},gesture:fn=>fn(),
+   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();},surfaceAt});
+  document.getElementById('rail-add-island').click();await flush();
+  assert.equal(document.getElementById('draw-note').textContent,'Click a room floor where the island goes.');
+  const event=(x,y,height=.5)=>{const [clientX,clientY]=h.view.screenOfFloor(x,y,'demo:ground',height);return {pointerId:9,clientX,clientY};};
+  const place=async ev=>{draw.pointerDown(ev);draw.pointerUp(ev,false);await flush();};
+  const outside=event(-5,8);assert.equal(surfaceAt(outside),null);
+  await place(outside);assert.equal(h.ops.length,0,'outside the room is not a floor');
+  h.view.setCameraState({position:[5*.3048,7*.3048,-8*.3048],target:[5*.3048,12*.3048,-8*.3048]});
+  const ceiling=event(5,8,9);assert.equal(surfaceAt(ceiling)?.surface,'ceiling');
+  await place(ceiling);assert.equal(h.ops.length,0,'a real ceiling hit is refused');
+  h.view.setPlanCamera('demo:ground');
+  const floor=event(5,8),hit=surfaceAt(floor);assert.equal(hit?.kind,'room');assert.equal(hit.surface,'floor');near(hit.point[0],5);near(hit.point[1],8);
+  await place(floor);assert.equal(h.ops.length,1);assert.equal(h.ops[0].kind,'island');assert.deepEqual(h.ops[0].host,{floor:'left'});near(h.ops[0].at[0],5);near(h.ops[0].at[1],8);assert.equal(h.ops[0].rotation,0);
+  assert.equal(h.tools.selected().pieceId,'run:0');assert.equal(card().querySelector('h3').textContent,'Island');assert.ok(card().querySelector('[aria-label="Faces"]'));
+ }finally{draw?.cancel();h.dispose();}
+});
+await test('Island card fields, elements, slots and fit warnings use island ops',async()=>{
+ const h=await mountRealEditor(withIsland());try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const types=[...card().querySelector('[aria-label="Element 1 type"]').children].map(o=>o.value);
+  assert.deepEqual(types,['base','sink','dishwasher','range','cooktop','filler']);
+  for(const label of ['Uppers','Corner','Fill space','Top','Element 1 upper','Counter extension'])assert.equal(card().querySelector(`[aria-label="${label}"]`),null,label);
+  for(const label of ['Box','Doors','Counter','Hardware','Appliance'])assert.ok(card().querySelector(`[data-material-slot="${label}"]`),label);
+  assert.equal(card().querySelector('[data-material-slot="Backsplash"]'),null);
+  await change('Faces','both');assert.equal(h.ops.at(-1).faces,'both');assert.equal(h.ops.at(-1).seating.side,'none');
+  assert.ok(card().querySelector('[aria-label="Seating overhang (in)"]').disabled);
+  assert.ok([...card().querySelectorAll('small')].some(s=>s.textContent==='Choose a seating side to set its overhang.'));
+  await change('Seating side','left');
+  assert.equal(card().querySelector('[aria-label="Seating overhang (in)"]').disabled,false);
+  const back=[...card().querySelector('[aria-label="Seating side"]').children].find(o=>o.value==='back');assert.ok(back.disabled);
+  assert.ok([...card().querySelectorAll('small')].some(s=>s.textContent==='Seating on the back needs a one-sided island.'));
+  await change('Seating overhang (in)',20);assert.deepEqual(h.ops.at(-1).seating,{side:'left',overhang_in:20});
+  await change('Left end','waterfall');await change('Right end','legs');assert.deepEqual(h.ops.at(-1).ends,{left:'waterfall',right:'legs'});
+  await change('Rotation (degrees)',370);assert.equal(h.ops.at(-1).rotation,10);
+  await change('Door','slab');assert.equal(h.ops.at(-1).style.door,'slab');
+  await change('Element 1 type','base');await change('Element 1 variant','drawers');await change('Element 1 width (in)',24);assert.equal(h.ops.at(-1).elements[0].width_in,24);
+  await press('Move right',card().querySelector('[data-run-element="0"]'));assert.equal(h.ops.at(-1).elements[1].variant,'drawers');
+  await press('Remove',card().querySelector('[data-run-element="1"]'));await press('Add element');assert.equal(h.ops.at(-1).elements.at(-1).type,'base');
+  const p=withIsland();p.buildings[0].runs[0].at=[5,8];await h.setPlan(p);h.tools.refresh();
+  const fit=card().querySelector('[data-run-fit]');assert.ok(fit.textContent.includes('Walkway'));assert.ok(fit.querySelectorAll('[data-warning]').length>0);assert.ok([...fit.querySelectorAll('[data-warning]')].every(l=>!l.hasAttribute('data-danger')));
+  assert.ok(card().textContent.includes('The island shows red while it runs outside the room or overlaps something.'));
+  assert.deepEqual(h.alerts,[]);
+ }finally{h.dispose();}
+});
+await test('Counter extension is kitchen only and sends null when removed',async()=>{
+ const h=await mountRealEditor(withRun());try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Counter extension','start');assert.deepEqual(h.ops.at(-1).extension,{end:'start',length_in:36});
+  await change('Extension length (in)',72);assert.deepEqual(h.ops.at(-1).extension,{end:'start',length_in:72});
+  await change('Counter extension','end');assert.deepEqual(h.ops.at(-1).extension,{end:'end',length_in:72});
+  await change('Counter extension','none');assert.equal(h.ops.at(-1).extension,null);
+  const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:8,elements:[{type:'bookcase'}]}];
+  await h.setPlan(p);h.tools.refresh();assert.equal(card().querySelector('[aria-label="Counter extension"]'),null);
+ }finally{h.dispose();}
+});
+await test('Island transform caps, move, normalised yaw and no wall slide handles',async()=>{
+ const {transformCaps,transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+ const p=withIsland(),ref={kind:'run',id:'run:0',building:'demo'},c=transformCaps(p,ref);
+ assert.deepEqual(c.move,{x:true,y:true,z:false});assert.deepEqual(c.rotate,{x:false,y:false,z:true});assert.deepEqual(c.frame.origin,[5,8,3.5]);
+ assert.deepEqual(transformOperation(p,ref,{move:[2,-1,0]}),{op:'update_run',building:'demo',run:'run:0',at:[7,7]});
+ assert.equal(transformOperation(p,ref,{rotate:{axis:'z',deg:-15}}).rotation,345);
+ assert.throws(()=>transformOperation(p,ref,{move:[0,0,1]}),/island/);
+ const missing=structuredClone(p);missing.buildings[0].rooms=[];assert.equal(transformCaps(missing,ref),null);
+ const h=await mountRealEditor(p);try{
+  const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>ref,canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit(){}});
+  assert.equal(handles.handles().filter(x=>x.kind.startsWith('run_')).length,0);
+ }finally{h.dispose();}
+});
+await test('Island scene row, search, crumbs, lock, visibility and single/batch delete',async()=>{
+ const p=withIsland(),h=await mountRealEditor(p);try{
+  const {propertyPath}=await import(file('static/twin/editor/dock.js'));
+  const {selectionSummary}=await import(file('static/twin/editor/selection_card.js'));
+  const {sceneSearch}=await import(file('static/twin/editor/scene_tree.js'));
+  assert.deepEqual(propertyPath(findPiece(h.getPlan(),'run:0','demo')).crumbs,['left','Island']);
+  const summary=selectionSummary(h.getPlan(),[{pieceId:'run:0',buildingId:'demo'}])[0];assert.equal(summary.kind,'island');assert.equal(summary.label,'island');
+  const rows=sceneRows(h.getPlan()),row=rows.find(r=>r.id==='run:0');assert.equal(row.name,'Island');assert.equal(row.parent.id,'left');
+  for(const word of ['island','kitchen','counter','seating'])assert.ok(sceneSearch(rows,word).matches.has(row.key),word);
+  h.visibility.hide('left');assert.equal(h.visibility.isPickable({id:'run:0',kind:'run',parentPieceId:'left'}),false);h.visibility.show('left');
+  h.visibility.lock('left');h.view.pickAll=()=>[{id:'run:0',kind:'run',building:'demo'}];h.view.pick=()=>null;h.clickCanvas(400,400);await flush();
+  assert.match(document.getElementById('editor-status').textContent,/This island is locked/);h.visibility.unlock('left');
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});await press('Delete');assert.deepEqual(h.confirms.at(-1),['Delete this island?','Undo restores the island.','Delete','Cancel']);assert.equal(h.ops.at(-1).op,'delete_run');
+  const two=withIsland();two.buildings[0].runs.push({...structuredClone(two.buildings[0].runs[0]),id:'run:1',at:[5,13]});await h.setPlan(two);h.tools.refresh();
+  h.tools.selectionStore.set(two.buildings[0].runs.map(r=>({pieceId:r.id,buildingId:'demo',kind:'run'})));fire(document.body,'keydown',{key:'Delete'});await flush();
+  assert.equal(h.confirms.at(-1)[0],'Delete 2 selected islands?');assert.equal(h.ops.at(-1).op,'batch');assert.equal(h.ops.at(-1).ops.length,2);assert.equal(h.getPlan().buildings[0].runs.length,0);
+ }finally{h.dispose();}
+});
+await test('Island gizmo moves and rotates with 15 degree snap and Shift for free yaw',async()=>{
+ const {createGizmo3d}=await import(file('static/twin/editor/gizmo3d.js'));
+ const h=await mountRealEditor(withIsland());let gizmo,tool='move';try{
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');h.tools.select({pieceId:'run:0',buildingId:'demo'});const layer=document.createElement('div');document.body.append(layer);
+  gizmo=createGizmo3d({view:h.view,layer,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),getTool:()=>tool,
+   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();h.tools.revealSelection();}});
+  const treeIds=()=>[...document.getElementById('scene-tree').querySelectorAll('[data-scene-id]')].map(r=>r.dataset.sceneId);
+  assert.ok(treeIds().indexOf('run:0')<treeIds().indexOf('right'),'island starts under left room');
+  const event=at=>{const [clientX,clientY]=h.view.screenOfFloor(...at.slice(0,2),'demo:ground',at[2]);return {clientX,clientY};};
+  const handle=kind=>{gizmo.draw();const found=gizmo.handles().find(h=>h.kind===kind);assert.ok(found,kind);return found;};
+  let m=handle('gizmo_move_x');assert.ok(gizmo.begin(event(m.at),m));await gizmo.commit(1.25);assert.deepEqual(h.ops.at(-1).at,[6.25,8]);
+  m=handle('gizmo_move_x');assert.ok(gizmo.begin(event(m.at),m));await gizmo.commit(8.75);
+  assert.deepEqual(h.ops.at(-1).host,{floor:'right'});assert.equal(h.getPlan().buildings[0].runs[0].host.floor,'right');
+  assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').parent.id,'right');
+  assert.ok(treeIds().indexOf('run:0')>treeIds().indexOf('right'),'mounted scene row moves under right room');
+  tool='rotate';
+  for(const [shiftKey,expected] of [[false,45],[true,95]]){
+   const r=handle('gizmo_turn'),a=50*Math.PI/180,d=r.at.map((v,i)=>v-r.centre[i]);
+   const target=[r.centre[0]+d[0]*Math.cos(a)-d[1]*Math.sin(a),r.centre[1]+d[0]*Math.sin(a)+d[1]*Math.cos(a),r.at[2]];
+   assert.ok(gizmo.begin(event(r.at),r));gizmo.update({...event(target),shiftKey});await gizmo.pointerUp(event(target),false);
+   assert.equal(h.ops.at(-1).op,'update_run');near(h.ops.at(-1).rotation,expected,shiftKey ? .01 : 1e-4);
+  }
+ }finally{gizmo?.dispose();h.dispose();}
+});
+await test('Island arrow nudge rehosts only to a live room on the same level',async()=>{
+ const p=withIsland(),b=p.buildings[0];b.runs[0].at=[9.5,8];
+ b.rooms.unshift({...structuredClone(b.rooms[1]),id:'ghost-room',state:'ghost'},
+  {...structuredClone(b.rooms[1]),id:'proposal-room',state:'proposal'},
+  {...structuredClone(b.rooms[1]),id:'other-level',level:'upper'});
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  fire(document.body,'keydown',{key:'ArrowRight',shiftKey:true});await flush();
+  assert.deepEqual(h.ops.at(-1).host,{floor:'right'});assert.deepEqual(h.ops.at(-1).at,[10.5,8]);
+  assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').parent.id,'right');
+  fire(document.body,'keydown',{key:'ArrowLeft',shiftKey:true});await flush();
+  assert.deepEqual(h.ops.at(-1).host,{floor:'left'});
+  // Past every room: the host stays and the island shows red.
+  const {runFit}=await import(file('static/twin/kitchen_runs.js'));
+  const maxX=Math.max(...h.getPlan().buildings[0].rooms.flatMap(r=>r.polygon.map(v=>v[0])));
+  for(let i=0;i<Math.ceil(maxX-9.5)+2;i++){fire(document.body,'keydown',{key:'ArrowRight',shiftKey:true});await flush();}
+  const last=h.ops.at(-1),island=h.getPlan().buildings[0].runs[0];
+  assert.ok(last.at[0]>maxX,'nudged past the plan');assert.equal('host' in last,false);
+  assert.ok(runFit(h.getPlan().buildings[0],island).some(i=>i.kind==='room'),JSON.stringify(runFit(h.getPlan().buildings[0],island)));
  }finally{h.dispose();}
 });
 finish();

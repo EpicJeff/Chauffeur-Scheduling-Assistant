@@ -17,7 +17,7 @@ function resolvedWalls(building){
   }
   return result;
 }
-function segDist(p,a,b){
+export function segDist(p,a,b){
   const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)));
   return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);
 }
@@ -33,7 +33,7 @@ function clearance(record,point,inward,resolved,includeFarSide=false){
   }
   return width;
 }
-function contains(polygon,p){
+export function contains(polygon,p){
   let hit=false;
   for(let i=0;i<polygon.length;i++){
     const a=polygon[i],b=polygon[(i+1)%polygon.length];
@@ -101,4 +101,19 @@ export function wallFaceLine(building,host){
   }
   const low=e=>Math.min(e.offset_ft,e.offset_ft+(e.reversed?-1:1)*lengths.get(e.wall));
   walls.sort((a,b)=>low(a)-low(b));return {walls,start:ends[0],end:ends[1],a_point:endPoints[0],b_point:endPoints[1]};
+}
+
+export function wallFaceRects(building,level,bounds=null){
+  const resolved=resolvedWalls(building).filter(r=>r.wall.level===level),rects=[];
+  for(const record of resolved){
+    if(bounds){
+      const {a,b}=record,t=record.wall.thickness||0;
+      if(Math.max(a[0],b[0])+t<bounds[0]||Math.min(a[0],b[0])-t>bounds[2]
+        ||Math.max(a[1],b[1])+t<bounds[1]||Math.min(a[1],b[1])-t>bounds[3])continue;
+    }
+    const lf=frame(building,record,'left',0,resolved),rf=frame(building,record,'right',0,resolved);
+    const [ax,ay]=lf.along,len=lf.length,la=lf.face,ra=rf.face;
+    rects.push([ra,[ra[0]+ax*len,ra[1]+ay*len],[la[0]+ax*len,la[1]+ay*len],la]);
+  }
+  return rects;
 }

@@ -1,5 +1,5 @@
 import { plantSpeciesMap } from '../plant_species.js';
-import { OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame } from '../kitchen_runs.js';
+import { OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { OPS as ROOM_FIREPLACE_OPS, FIELDS as ROOM_FIREPLACE_FIELDS, roomFireplace, roomFireplaceFrame, roomFireplaceError, recordError as roomFireplaceRecordError, defaultRoomFireplaceAt, nextId as roomFireplaceId, normalizeRoomFireplaces } from '../room_fireplaces.js';
 import { gambrelProblem } from '../house_pieces.js';
@@ -427,6 +427,7 @@ function splitWall(plan, operation) {
     room.polygon = room.joints.map(id => [...b.joints.find(j => j.id === id).at]);
   }
   for (const name of ['openings', 'items', 'anchors', 'devices', 'fireplaces', 'runs']) for (const piece of b[name] || []) {
+    if (name === 'runs' && piece.kind === 'island') continue;
     const host = name === 'openings' ? piece : piece.host;
     const position = ['fireplaces','runs'].includes(name) ? piece : host;
     // Runs may extend beyond either old endpoint. Choose the part at that
@@ -1023,10 +1024,11 @@ function applyOne(plan, operation, mutable = false) {
     if(!building)throw new LocalMissing('That building is missing.');
     if(operation.op!=='add_run'&&!building.runs?.some(r=>r.id===operation.run))throw new LocalMissing('That kitchen or built-in is missing.');
     const prior=building.runs?.find(r=>r.id===operation.run);
-    const oldLevel=prior?runFrame(building,prior)?.level?.id:null;
+    const frameOf=r=>r?(r.kind==='island'?islandFrame(building,r):runFrame(building,r)):null;
+    const oldLevel=frameOf(prior)?.level?.id??null;
     if(applyRunOperation(building,operation))return null;
     const current=operation.op==='add_run'?building.runs.at(-1):building.runs.find(r=>r.id===operation.run);
-    return {plan:preview,building:building.id,level:current?runFrame(building,current)?.level?.id??null:oldLevel,touched:null};
+    return {plan:preview,building:building.id,level:current?frameOf(current)?.level?.id??null:oldLevel,touched:null};
   }
   if (ROOM_FIREPLACE_OPS.includes(operation.op)) {
     const preview=copy(),building=preview.buildings.find(b=>b.id===operation.building);
