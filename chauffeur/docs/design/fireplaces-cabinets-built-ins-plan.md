@@ -269,7 +269,7 @@ Caps entry, version bump, the manager's look check (overview, room focus, close-
 Design section "Piece 5". It lands in two parts, each usable alone:
 
 - **5a, Islands and peninsulas** (tasks 8, 20, 21, 22): free-standing islands in a room, and a counter extension on legs off a wall run's end. Lands as `--piece "Islands and peninsulas"`.
-- **5b, Kitchen details** (tasks 23, 24, 25, 26): the new element, upper and backsplash types from the design. Lands as `--piece "Kitchen details"`. Detailed before task 23 starts.
+- **5b, Kitchen uppers and hoods** (tasks 23, 26) and **5c, Kitchen appliances and storage** (tasks 25, 28): the design's kitchen details, in two landings. See "Kitchen details (5b and 5c)".
 
 Makers: Codex implements from 18 Dec 00:00, Gemini reviews. Until then Gemini implements and Claude reviews. The manager commits.
 
@@ -341,9 +341,57 @@ The counter continues past that end of the run, along the face line, by `length_
 
 Caps entry, version bump (check main's `config.yaml` first), the manager's look check (overview, kitchen focus, island close-up at High and Low), final review, `land --piece "Islands and peninsulas"`.
 
-## Tasks 23 and 26: kitchen details (5b), outline
+## Kitchen details (5b and 5c)
 
-Task 23 (split into record, geometry and editor jobs when detailed) covers the design's new types: `chimney_hood`, `hutch`, `niche`, `stacked` in kitchens, `rangetop`, pull-forward groups with `fluted` fillers, `farmhouse` sink, `beverage_fridge`, `wine_column`, `appliance_bay`, `floating_shelf`, fridge alcove panels and the `full` backsplash, plus the chimney hood slot and cost. Task 26 lands it. Field names and ranges are set in this plan before task 23 is briefed. (The build page holds at most 20 tasks, so the landed pieces show only their landing tasks.)
+The design's kitchen details land in two parts, each usable alone. Each part is one implementation task (record, both mirrors, geometry, card, Argyle line) and one landing task. The manager runs Tailwind and the demo capture (Codex's sandbox can't).
+
+- **5b, Kitchen uppers and hoods** (task 23, land task 26): stacked uppers to the ceiling, the wood chimney hood, a counter hutch, an appliance niche, floating shelves and the full-height backsplash. Lands as `--piece "Kitchen uppers and hoods"`.
+- **5c, Kitchen appliances and storage** (task 25, land task 28): rangetop, pull-forward section with fluted fillers, farmhouse sink, beverage fridge, wine column, appliance bay and fridge alcove panels. Lands as `--piece "Kitchen appliances and storage"`.
+
+All new fields are kitchen-run only (islands take the ones named below); canonical form drops defaults; Python and JS mirrors agree on shared fixtures.
+
+### Task 23: kitchen uppers and hoods (5b)
+
+**Record.**
+- New upper types on kitchen elements: `stacked`, `chimney_hood`, `hutch`, `niche`, `floating_shelf`.
+  - `stacked`: allowed wherever `cabinet` is. Bottom at `uppers.bottom_in`, top at the room ceiling (`runTop` with `"ceiling"`, so the lowest ceiling over the footprint). Two tiers: the top tier is min(18 in, a third of the height). Crown on it is a scribe crown. A `ceiling` fit issue only if the ceiling is under `uppers.bottom_in + 24 in`.
+  - `chimney_hood`: allowed over `range` and `cooktop` (and `rangetop` in 5c). Default stays `hood`.
+  - `hutch`: allowed over `base` only. Stands on the counter: 15 in deep, from the counter top (37.5 in) to the upper top (`bottom_in + height_in`, or the ceiling when a neighbouring upper is `stacked`). Glass doors when `style.door` is `glass`, otherwise the door style.
+  - `niche`: allowed where `cabinet` is, width 24 in or more (narrower is a refusal with a message). An upper cabinet with an open bay 18 in high at its bottom (the microwave niche), doors above.
+  - `floating_shelf`: allowed where `cabinet` is. Two 2 in thick, 10 in deep boards at `bottom_in` and `bottom_in + 16`, no brackets visible. The board spans the element; adjoining floating shelves merge into one board.
+- New run field `backsplash: "uppers" | "full"` (`"uppers"`), kitchen runs only: islands and built-ins refuse it. `full`: above every element whose upper is `none`, `shelf`, `floating_shelf` or `chimney_hood`, the backsplash runs to the ceiling (`runTop` ceiling); behind a chimney hood it runs round the hood to the ceiling. Behind cabinet, glass, stacked and niche uppers it stops at the upper bottom as today; behind a hutch it stops at the counter. Windows cut it as they cut uppers.
+- New material slot `hood` (kitchen runs only; "Hood and shelves"): the chimney hood body and floating shelves. Default: the box material.
+
+**Geometry** (`kitchen_run_geometry.js`, real geometry at every tier, merged per level per slot):
+- Chimney hood: a flared canopy from 30 in above the counter (66 in), element width plus 3 in each side, 21 in deep at the bottom, 12 in tall; a 2 in mantel band on top of it; then a tapered chimney to the ceiling, 60% of the canopy width, 12 in deep, ending in a 3 in crown band. A steel liner underside in the appliance slot (one quad). The uppers beside it butt to it.
+- Stacked: two door tiers, the door style and hardware per tier (no hardware on the top tier at Low, as Low drops all hardware).
+- Hutch: box, door fronts by style, a top and a crown if `style.crown`.
+- Niche: box with the open bay (back, sides, bottom shelf), doors above.
+- Floating shelf: boards in the `hood` slot.
+- Full backsplash in the backsplash slot, cut at windows.
+- The `hood` slot adds one draw per level only when a chimney hood or floating shelf exists. No new programs or textures.
+- Bake stamp `+kitchen-details-1` only when a settled kitchen uses any of these upper types or `backsplash: "full"`.
+- **Cost** on the demo kitchen with a chimney hood, stacked uppers and full backsplash, at High and Low: draws, triangles, programs. Pin the existing kitchen fingerprints: output is unchanged with none of the new fields.
+
+**Card** (`run_shelf.js`): the new upper types in the element upper list (labels: Stacked to ceiling, Chimney hood, Hutch, Niche, Floating shelves), Backsplash (To uppers / Full height) under Style, and the Hood slot. Argyle: the `add_run`/`update_run` prompt line names the new upper types and `backsplash`.
+
+**Demo:** the demo kitchen's range wall gets a chimney hood, stacked uppers either side and a full backsplash; one run end gets floating shelves. Shot `twin-kitchen` recaptured, plus a close-up shot `twin-kitchen-hood`.
+
+**Tests first:** `test_twin_runs_contract.py` (each upper type allowed and refused, `backsplash` canonical form and refusals, niche width, stacked ceiling fit), `test_twin_runs_ops.py` (update to each), `test_twin_run_geometry_js.py` (fingerprints unchanged at defaults; parts for each type; full backsplash round the hood and cut at a window; hood slot draw only when used; Low), `test_twin_runs_editor_js.py` (the new options and field), `test_twin_gutter_geometry_js.py` (stamp), `test_house_tool.py`, `test_twin_edit_parity_js.py`.
+
+### Task 26: land 5b
+
+Caps entry, version bump (check main's `config.yaml`), the manager's look check (overview, kitchen focus, hood close-up at High and Low), final review, `land --piece "Kitchen uppers and hoods"`.
+
+### Task 25: kitchen appliances and storage (5c)
+
+Detailed before it is briefed: `rangetop` (24-48, 36; cooktop with drawers under, hood default, model allowed), element `forward_in` 0-3 (0; a contiguous group with the same value stands proud, counter steps with it), filler variant `fluted`, sink variant `farmhouse` (apron front in a white ceramic finish, no new texture), `beverage_fridge` (15-24, 24; glass door, model allowed), `wine_column` (tall, 18-48, 24; variants `single`/`double`), `appliance_bay` (open lower bay with two bins), fridge `alcove` (bool; side panels inside the element width and a 24 in deep bridge cabinet). Islands take `rangetop`, `farmhouse`, `beverage_fridge`, `appliance_bay` and `forward_in`.
+
+### Task 28: land 5c
+
+As task 26, `land --piece "Kitchen appliances and storage"`.
+
+(The build page holds at most 20 tasks, so the landed pieces show only their landing tasks.)
 
 # Plan: piece 6, standalone outdoor fireplace (outline)
 
