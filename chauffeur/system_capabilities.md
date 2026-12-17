@@ -6,8 +6,8 @@
 
 Design `docs/design/bed-planting-mixes.md` (piece 3); plan `docs/design/bed-planting-mixes-plan.md` Tasks 10, 11.
 
-- **Shared generations** (`static/twin/plant_generations.js`). One plant generation per (look key, seed), shared by hand plants and bed plants. New hand plants (editor, local ops, compose, Argyle) default to seed 1000 + hash(id) % 3, the same three variant seeds beds use; existing plants keep their seeds.
-- **Viewer instancing** (`static/twin/hand_plant_scene.js`). Viewer hand plants are instanced per 40 ft cell in a `THREE.LOD`, swapping to cards past 120 ft from the cell centre; Low hand plants are instanced cards per look. Per-instance season hue and season thresholds ride on instance attributes (`PLANT_CARD_INSTANCING`). Material clones in `viewing.js` and `objects.js` keep `source.defines`, so the instanced card shader survives faint and tinted copies.
+- **Shared generations** (`static/twin/plant_generations.js`). One plant generation per (look key, seed), shared by hand plants and bed plants. New hand plants added in the editor or by Argyle default to seed 1000 + hash(id) % 3; composed yards draw 1000-1002 from their own seeded stream. These are the same three variant seeds beds use; existing plants keep their seeds.
+- **Viewer instancing** (`static/twin/hand_plant_scene.js`). Viewer hand plants are instanced per 40 ft cell in a `THREE.LOD`, swapping to cards past 120 ft from the cell centre; Low hand plants are instanced cards per look, seed and tint. Per-instance season hue and season thresholds ride on instance attributes (`PLANT_CARD_INSTANCING`). Material clones in `viewing.js` and `objects.js` keep `source.defines`, so the instanced card shader survives faint and tinted copies.
 - **Editor.** Editor plants stay one pickable object each, built from the shared generation (shared leaf buffers, time-budget yields).
 - **Picking.** Plants stay selectable; viewer navigation taps (live room open, levels drill-down) pass through plants.
 - **Card bakes.** One card bake per (look, seed) for hand and bed plants, paced in idle time.
