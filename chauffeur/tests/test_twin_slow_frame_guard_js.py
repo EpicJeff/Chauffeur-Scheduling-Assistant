@@ -130,6 +130,46 @@ m=fixture(true,null);m.frames(0,3000);
 await m.click('Resume');m.frames(3125,10000);assert.equal(m.counts().pauses,1);
 stats.triangles*=2;m.frames(10125,14000);assert.equal(m.counts().pauses,2);m.guard.dispose();
 assert.equal(m.view.renderingPaused,false,'dispose releases the pause');m.host.remove();
+await test('generic_sources_rank_shares_then_draws_and_keep_scene_last',async()=>{
+ const {costSources,rankCosts}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ const ranked=rankCosts(costSources,{stats:{triangles:1000,drawCalls:40},grass:{drawnNow:100,triangles:300,draws:2},
+  plants:{placed:30,drawnNow:20,triangles:400,draws:8},kitchens:{triangles:300,draws:5},look:{},tier:'high'});
+ assert.deepEqual(ranked.map(c=>c.id),['plants','kitchens','lawn','scene']);assert.ok(ranked.every(c=>Array.isArray(c.fixes)));
+ const custom=()=>({id:'future',label:'Future',share:.9,draws:1,detail:'Future cost',fixes:[]});
+ assert.equal(rankCosts([...costSources,custom],{stats:{triangles:1000}})[0].id,'future');
+});
+await test('plant_fill_estimate_floor_rounding_and_null_cases',async()=>{
+ const {estimatePlantFill}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ assert.equal(estimatePlantFill({frameMs:120,plantTriangles:100,totalTriangles:100,fill:1}),.3);
+ assert.equal(estimatePlantFill({frameMs:120,plantTriangles:80,totalTriangles:100,fill:.8}),.1);
+ for(const args of [{frameMs:120,plantTriangles:20,totalTriangles:100,fill:.8},{frameMs:34,plantTriangles:100,totalTriangles:100,fill:.8},
+  {frameMs:120,plantTriangles:100,totalTriangles:100,fill:.1},{frameMs:NaN,plantTriangles:100,totalTriangles:100,fill:1}])assert.equal(estimatePlantFill(args),null);
+});
+await test('plants_fix_uses_bed_op_and_selects_top_three_groups',async()=>{
+ const groups=[{id:'bed-a',kind:'beds',label:'Front bed',fill:.8,reducible:true,triangles:2800000,draws:5},
+  {id:'hand-a',kind:'planting',look:'Bush 1',label:'Bush 1',triangles:100000,draws:2},
+  {id:'hand-b',kind:'planting',look:'Bush 1',label:'Bush 1',triangles:50000,draws:2},
+  {id:'bed-b',kind:'beds',label:'Side bed',fill:.5,reducible:true,triangles:40000,draws:1},
+  {id:'bed-c',kind:'beds',label:'Back bed',fill:.5,reducible:true,triangles:10000,draws:1}];
+ const {plantsSource}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ const source=plantsSource({plants:{placed:1000,drawnNow:900,triangles:3000000,draws:11},plantGroups:groups,stats,frameMs:125});
+ assert.deepEqual(source.fixes.map(f=>f.label),['Lower fill on Front bed to 10%','Select Front bed','Select Bush 1','Select Side bed']);
+ assert.deepEqual(source.fixes[2].select,[{kind:'planting',pieceId:'hand-a'},{kind:'planting',pieceId:'hand-b'}]);
+ const host=document.createElement('div');document.body.append(host);let timing,paused=false;const selected=[],ops=[];
+ const view={tier:'high',renderer3:{domElement:{parentElement:host}},stats:()=>stats,grassStats:()=>null,
+  plantStats:()=>({placed:1000,drawnNow:900,triangles:3000000,draws:11}),plantCostGroups:()=>groups,
+  onFrameTiming:fn=>(timing=fn,()=>{}),pauseRendering(){paused=true;},resumeRendering(){paused=false;}};
+ const guard=mountSlowFrameGuard({view,getPlan:()=>({site:{}}),canEdit:()=>true,op:async o=>ops.push(o),select:refs=>selected.push(refs)});
+ const frames=()=>{for(let t=0;t<=3000;t+=125)timing(t,flags);};
+ const click=async label=>{const control=host.querySelectorAll('button').find(b=>b.textContent===label);assert.ok(control,label);const event=makeEvent('click');control.dispatchEvent(event);await Promise.all(event._promises);};
+ try{frames();assert.ok(paused);await click('Select Bush 1');assert.deepEqual(selected[0],source.fixes[2].select);assert.equal(paused,false);}
+ finally{guard.dispose();host.remove();}
+ const m=fixture(true,null);m.view.plantStats=view.plantStats;m.view.plantCostGroups=view.plantCostGroups;
+ try{m.frames(0,3000);await m.click('Lower fill on Front bed');assert.deepEqual(m.ops[0],{op:'set_bed_plants',list:'beds',id:'bed-a',plants:{fill:.1}});}
+ finally{m.guard.dispose();m.host.remove();m.origin.remove();}
+ const pinned=plantsSource({plants:{placed:100,drawnNow:100,triangles:3000000,draws:1},plantGroups:[{...groups[0],reducible:false}],stats,frameMs:125});
+ assert.ok(pinned.fixes.every(f=>!f.op));
+});
 console.log('PASS guard detector, estimates, costs, keys, actions, suppression and cleanup');
 finish();
 """

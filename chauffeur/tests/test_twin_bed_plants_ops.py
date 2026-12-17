@@ -43,7 +43,7 @@ class BedOps(unittest.TestCase):
         with self.assertRaises(ValueError): ops.apply(original, operation)
         self.assertEqual(original, store.current_model())
 
-    def test_conversion_validation_atomicity_cap_and_undo(self):
+    def test_conversion_validation_atomicity_large_conversion_and_undo(self):
         twin_edit.save(dict(op='add_site_item', list='planting', asset='Bush 1', at=[12, 12], height=2, seed=1), 'test')
         original_id = store.current_id()
         twin_edit.save(self.set_mix(), 'test')
@@ -56,19 +56,13 @@ class BedOps(unittest.TestCase):
             self.assertNotIn('plants', model['site']['beds'][0])
             plant = model['site']['planting'][-1]
             for key in entry: self.assertEqual(plant[key], entry[key])
-        for entries in ([dict(entry, at=[float('nan'), 1])], [dict(entry, asset='unknown')], [dict(entry, height=-2)], [entry, dict(entry, scale_axes=[-1, 1, 1])], [entry]*2001, None):
+        for entries in ([dict(entry, at=[float('nan'), 1])], [dict(entry, asset='unknown')], [dict(entry, height=-2)], [entry, dict(entry, scale_axes=[-1, 1, 1])], None):
             with self.assertRaises(ValueError): ops.apply(before, dict(operation, entries=entries))
             self.assertEqual(before, store.current_model())
-        from services.twin_plan import CAPS
         existing = deepcopy(before['site']['planting'])
-        self.assertGreater(len(existing), 0)
-        available = CAPS['planting'] - len(before['site'].get('planting', []))
-        self.assertLessEqual(available + 1, CAPS['planting'])
-        with self.assertRaisesRegex(ValueError, rf'This bed has {available + 1} plants.*at most {CAPS["planting"]}'):
-            ops.apply(before, dict(operation, entries=[entry] * (available + 1)))
-        self.assertEqual(before, store.current_model())
+        available = 1001
         twin_edit.save(dict(operation, entries=[entry] * available), 'test')
-        self.assertEqual(len(store.current_model()['site']['planting']), CAPS['planting'])
+        self.assertEqual(len(store.current_model()['site']['planting']), len(existing) + available)
         self.assertEqual(store.current_model()['site']['planting'][:len(existing)], existing)
         for plant in store.current_model()['site']['planting'][-available:]:
             for key in entry:
@@ -82,6 +76,17 @@ class BedOps(unittest.TestCase):
         self.assertEqual(store.current_model()['site'], before['site'])
         store.revert(original_id)
         self.assertNotIn('plants', store.current()['site']['beds'][0])
+
+    def test_per_bed_fill_keeps_shared_mix_and_validates(self):
+        original = store.current_model()
+        model, _ = ops.apply(original, self.set_mix(fill=.35))
+        self.assertEqual(model['site']['beds'][0]['plants']['fill'], .35)
+        from services.twin_model_bridge import flatten
+        from services.twin_plan import normalize
+        self.assertEqual(normalize(flatten(model))[0]['site']['beds'][0]['plants']['fill'], .35)
+        self.assertEqual(mixes.get(self.mix['id'])['fill'], self.mix['fill'])
+        for value in (0, 1.1, True, float('nan')):
+            with self.assertRaises(ValueError): ops.apply(original, self.set_mix(fill=value))
 
     def test_archived_species_conversion_only(self):
         from services import twin_plants

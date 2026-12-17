@@ -28,7 +28,7 @@ NAMES.append('twin-grade-marks-close')
 class DemoCaptureTests(unittest.TestCase):
     def test_mix_library_and_bed_card_shots(self):
         from tools import demo_capture as demo
-        for shot in ('library-mixes', 'twin-bed-card'):
+        for shot in ('library-mixes', 'twin-bed-card', 'twin-plant-costs'):
             self.assertIn(shot, demo.OPT_IN_SHOTS)
             self.assertIn(shot, demo.SURFACE_LABELS)
             self.assertEqual(demo._still_names([shot]), [shot])
@@ -43,11 +43,14 @@ class DemoCaptureTests(unittest.TestCase):
         source = r'''
 import os
 from tools.demo_capture import isolated_data, OPT_IN_SHOTS, BED_MIX_STILLS
-from tools.demo_seed import seed_bed_mix, seed
+from tools.demo_seed import seed_bed_mix, seed_plant_costs, seed
 os.environ.pop('CHAUFFEUR_DATA_DIR',None)
 try: seed_bed_mix()
 except RuntimeError: pass
 else: raise AssertionError('normal storage accepted')
+try: seed_plant_costs()
+except RuntimeError: pass
+else: raise AssertionError('plant cost seed accepted normal storage')
 assert 'twin-bed-mix' in OPT_IN_SHOTS and len(BED_MIX_STILLS)==4
 with isolated_data():
     seed()
@@ -63,6 +66,9 @@ with isolated_data():
     published=flatten(twin_store.published_model())
     pub_beds=[b for b in published['site']['beds'] if b['id']=='demo-bed-mix']
     assert len(pub_beds)==1 and pub_beds[0]['plants']['mix']==mid
+    assert seed_plant_costs()==mid and seed_plant_costs()==mid
+    costs=flatten(twin_store.published_model())
+    assert len([p for p in costs['site']['planting'] if p['id'].startswith('demo-cost-')])==1000
 '''
         result = subprocess.run([sys.executable, '-B', '-c', source], cwd=ROOT,
                                 capture_output=True, text=True, timeout=60)

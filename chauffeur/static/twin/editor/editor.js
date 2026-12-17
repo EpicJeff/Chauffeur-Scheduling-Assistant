@@ -294,7 +294,7 @@ export async function boot() {
       disposeMaterialSlots(); host.replaceChildren(); materialBuilding = building.id;
       houseMaterialsShelf(host, building, { library: slotLibrary, ownSlot: row => materialSlots.push(row), getPlan: shownPlan, getKit: () => houseKit, canEdit,
         op: applyOp, report, previewYardLook: plan => view?.previewYardLook?.(plan),
-        getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.(), grassStats: () => view?.grassStats?.() });
+        getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.(), grassStats: () => view?.grassStats?.(), plantStats: () => view?.plantStats?.() });
     }
     for (const row of materialSlots) row.refresh?.();
     dock.properties.render(host, { crumbs: [building.name || building.id, 'House materials'], back: () => dock.properties.clear(host),
@@ -1081,6 +1081,7 @@ export async function boot() {
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
     mountSlowFrameGuard({ view, getPlan: shownPlan, op: applyOp, canEdit, signal: lifecycle.signal,
+      select: refs => refs === 'lawn' ? openHouseMaterials(undefined, {lawn:true}) : tools?.selectionStore?.set(refs),
       openLawnCard: () => openHouseMaterials(undefined, { lawn: true }) });
     view.isGestureActive = gestureActive;
     const hiddenState = visibility.snapshot(); view.setHiddenPieces?.(hiddenState.hidden, hiddenState.hiddenKinds);

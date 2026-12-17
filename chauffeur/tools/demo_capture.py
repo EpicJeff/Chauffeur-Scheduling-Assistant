@@ -92,7 +92,7 @@ FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
               'twin-fire-fireplace-close', 'twin-fire-effect-close', 'twin-fire-smoke-close')
 OPT_IN_SHOTS += FIRE_SHOTS
 OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
-OPT_IN_SHOTS += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
+OPT_IN_SHOTS += ('twin-bed-mix', 'library-mixes', 'twin-bed-card', 'twin-plant-costs')
 OPT_IN_SHOTS += ('twin-sound',)
 OPT_IN_SHOTS += ('twin-neighbourhood', 'twin-neighbourhood-mix')
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
@@ -257,6 +257,7 @@ PLANT_SPECIES_CLOSE_CAMERA = dict(position=[6.7, 2.6, 27], target=[6.7, 3.6, 11]
 SURFACE_LABELS['twin-bed-mix'] = 'Invented 150 sq ft bed filled by a reusable four-row planting mix'
 SURFACE_LABELS['library-mixes'] = 'Library Mixes with the invented Demo Border Mix and settled preview'
 SURFACE_LABELS['twin-bed-card'] = 'Demo bed selected in the editor with Plants controls and High cost'
+SURFACE_LABELS['twin-plant-costs'] = 'Live Plants cost card with a thousand invented plants on Low'
 BED_MIX_STILLS = tuple(f'twin-bed-mix-{tier}-{frame}' for tier in ('high', 'low') for frame in ('overview', 'close'))
 BED_MIX_CLOSE_CAMERA = dict(position=[5.3, 6, 17], target=[5.3, .4, 9.4])
 SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
@@ -988,6 +989,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && document.querySelector('[data-mix-name]')?.value === 'Demo Border Mix'
       && Number(document.querySelector('[data-mix-cost]')?.dataset.triangles) > 0;
   }
+  if (shot === 'twin-plant-costs') {
+    ready = path.endsWith('/house/editor') && twin;
+    if (final) ready = ready && seen('#house-materials [data-plant-stats]')
+      && view.plantStats().placed >= 1000
+      && /Plants .*placed/.test(document.querySelector('[data-plant-stats]')?.textContent || '');
+  }
   if (shot === 'twin-bed-card') {
     ready = path.endsWith('/house/editor') && twin;
     if (final) ready = ready && seen('#piece-card [data-bed-plants]')
@@ -1406,6 +1413,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('twin-bake-runner',)
         isolated += ('twin-window-types', 'twin-shutters', 'twin-room-fireplace', 'twin-kitchen')
         isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
+        isolated += ('twin-plant-costs',)
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -3590,11 +3598,15 @@ def _capture_pages(served, data, token, out, shots):
                         arg=dict(shot='library-plants', final=True), timeout=MODEL_READY_TIMEOUT)
                     _assert_surface(page, 'library-plants', final=True)
                 save(page, 'library-plants', False)
-        for bed_shot in ('library-mixes', 'twin-bed-card'):
+        for bed_shot in ('library-mixes', 'twin-bed-card', 'twin-plant-costs'):
             if bed_shot not in shots:
                 continue
             from tools.demo_seed import seed_bed_mix
-            mix_id = seed_bed_mix()
+            if bed_shot == 'twin-plant-costs':
+                from tools.demo_seed import seed_plant_costs
+                mix_id = seed_plant_costs()
+            else:
+                mix_id = seed_bed_mix()
             with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as bed_context:
@@ -3602,6 +3614,12 @@ def _capture_pages(served, data, token, out, shots):
                 setup_page(page)
                 if bed_shot == 'library-mixes':
                     goto_surface(page, bed_shot, 'house/library?mix=' + mix_id)
+                elif bed_shot == 'twin-plant-costs':
+                    goto_surface(page, bed_shot, 'house/editor?tier=low&test=1')
+                    if page.locator('#editor-dialog #place-view').is_visible():
+                        page.locator('#place-close').click()
+                    page.locator('#properties-house-materials').click(timeout=READY_TIMEOUT)
+                    page.locator('#house-materials [data-yard-look=plants]').scroll_into_view_if_needed(timeout=READY_TIMEOUT)
                 else:
                     goto_surface(page, bed_shot, 'house/editor?tier=high&test=1')
                     if page.locator('#editor-dialog #place-view').is_visible():
@@ -3616,9 +3634,9 @@ def _capture_pages(served, data, token, out, shots):
                     arg=dict(shot=bed_shot, final=True), timeout=MODEL_READY_TIMEOUT)
                 if bed_shot == 'twin-bed-card':
                     page.evaluate("() => document.querySelector('#piece-card [data-bed-plants]')?.scrollIntoView({block: 'nearest'})")
-                _settle(page, bed_shot == 'twin-bed-card')
+                _settle(page, bed_shot != 'library-mixes')
                 _assert_surface(page, bed_shot, final=True)
-                save(page, bed_shot, bed_shot == 'twin-bed-card')
+                save(page, bed_shot, bed_shot != 'library-mixes')
         if 'twin-bed-mix' in shots:
             from tools.demo_seed import seed_bed_mix
             seed_bed_mix()

@@ -5,7 +5,7 @@ from test_twin_tree_once_js import PREFIX, ROOT
 from twin_editor_dom import run_node
 
 DRIVER = PREFIX + r"""
-const {drawBedPlants,libraryMixHref,EDITABLE_PLANT_CAP}=await import(file('static/twin/editor/bed_card.js'));
+const {drawBedPlants,libraryMixHref}=await import(file('static/twin/editor/bed_card.js'));
 const {editableBedPlants}=await import(file('static/twin/editor/bed_plant_entries.js'));
 const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
@@ -16,7 +16,7 @@ const mix={id:'mix-demo',name:'Border',fill:1,inset_ft:0,rows:[row]};
 const archived={...mix,id:'mix-old',name:'Old border',archived:true};
 setPlantMixes([mix,archived]);
 const bedTick=()=>new Promise(r=>setTimeout(r,0));
-const metrics=async()=>({size:[2,4,2],centre:[0,0,0],triangles:20000});
+const metrics=async()=>({size:[2,4,2],centre:[0,0,0],triangles:20000,draws:2,materials:['branches','leaves']});
 const analyse=(plan,bed,mixes)=>editableBedPlants(plan,bed,mixes,{},metrics);
 function card(plants={mix:mix.id,seed:1},editable=true,polygon=[[0,0],[10,0],[10,10],[0,10]],planting=[]){
  const bed={id:'bed',polygon,...(plants?{plants}: {})},plan={buildings:[],site:{beds:[bed],planting}},host=new Element(),ops=[],errors=[];
@@ -61,22 +61,27 @@ await test('conversion_keeps_size_variant_rotation_and_bed_top',async()=>{
  const h=card();const result=await analyse(h.plan,h.bed,{[mix.id]:mix}),scatter=scatterBed(h.bed,mix).plants;
  result.entries.forEach((p,i)=>{assert.equal(p.height,scatter[i].size[2]);assert.deepEqual(p.at,scatter[i].at);assert.equal(p.seed,1000+scatter[i].seed%3);assert.equal(p.elevation,.12);assert.ok(Math.abs(p.scale_axes[0]*(p.height/4)*2-scatter[i].size[0])<1e-10);});
 });
-await test('conversion_cap_is_visible_before_confirm',async()=>{
- assert.equal(EDITABLE_PLANT_CAP,input.plantingCap);
- const h=card(undefined,true,undefined,Array.from({length:300},(_,i)=>({id:'p-'+i,at:[1000+i,1000]})));await h.settle();
- assert.equal(h.button('Make editable plants').disabled,true);
- const count=(await analyse(h.plan,h.bed,{[mix.id]:mix})).count;
- assert.ok(count>0);assert.match(h.host.querySelector('[data-bed-plant-cap]').textContent,new RegExp(`This bed has ${count} plants and the yard already has 300; a yard holds at most 300 editable plants`));
- await click(h.button('Make editable plants'));await h.settle();assert.equal(h.confirmArgs,undefined);assert.equal(h.ops.length,0);
+await test('conversion_over_1000_is_enabled_and_costs_shown',async()=>{
+ const h=card(undefined,true,[[0,0],[100,0],[100,100],[0,100]],Array.from({length:1000},(_,i)=>({id:'p-'+i,at:[1000+i,1000]})));await h.settle();
+ assert.equal(h.button('Make editable plants').disabled,false);
+ const result=await analyse(h.plan,h.bed,{[mix.id]:mix});assert.ok(result.count>1000);
+ await click(h.button('Make editable plants'));await h.settle();assert.equal(h.ops.length,1);
+ const number=n=>Math.round(n).toLocaleString();
+ assert.ok(h.confirmArgs[1].includes(`As a bed: ${number(result.count)} plants \u00b7 ${number(result.triangles)} triangles \u00b7 2 draws`));
+ assert.ok(h.confirmArgs[1].includes(`As editable plants: ${number(result.count)} plants \u00b7 ${number(result.triangles)} triangles \u00b7 ${number(result.count*2)} draws`));
+ const local=applyLocal(h.plan,h.ops[0]);assert.equal(local.plan.site.planting.length,1000+result.count);
 });
-await test('local_conversion_cap_counts_existing_hand_plants',()=>{
+await test('local_conversion_over_1000_keeps_existing_hand_plants',()=>{
  const h=card(),existing={id:'hand-plant',preset:'Bush 1',at:[1000,1000]};h.plan.site.planting=[existing];
  const before=structuredClone(h.plan),entry={asset:'Bush 1',at:[3,4],height:2,seed:1};
- const operation=count=>({op:'make_bed_plants_editable',id:'bed',entries:Array.from({length:count},(_,i)=>({...entry,id:'converted-'+i}))});
- assert.equal(applyLocal(h.plan,operation(EDITABLE_PLANT_CAP)),null,'existing plus entries exceeds cap even when entries alone fit');
- assert.deepEqual(h.plan,before,'refusal leaves source plan unchanged');
- const local=applyLocal(h.plan,operation(EDITABLE_PLANT_CAP-1));assert.ok(local);
- assert.equal(local.plan.site.planting.length,EDITABLE_PLANT_CAP);assert.deepEqual(local.plan.site.planting[0],existing);assert.equal(local.plan.site.beds[0].plants,undefined);
+ const local=applyLocal(h.plan,{op:'make_bed_plants_editable',id:'bed',entries:Array.from({length:1001},(_,i)=>({...entry,id:'converted-'+i}))});
+ assert.ok(local);assert.equal(local.plan.site.planting.length,1002);assert.deepEqual(local.plan.site.planting[0],existing);
+ assert.equal(local.plan.site.beds[0].plants,undefined);assert.deepEqual(h.plan,before);
+});
+await test('bed_fill_manual_control_uses_same_op_as_guard',async()=>{
+ const h=card();h.field('Fill (%)').value='35';await fire(h.field('Fill (%)'),'change');await h.settle();
+ assert.deepEqual(h.ops[0],{op:'set_bed_plants',list:'beds',id:'bed',plants:{fill:.35}});
+ assert.equal(applyLocal(h.plan,h.ops[0]).plan.site.beds[0].plants.fill,.35);
 });
 await test('off_centre_conversion_keeps_world_height_on_a_slope',async()=>{
  const {groundAt}=await import(file('static/twin/twin_ground.js'));
@@ -174,8 +179,7 @@ finish();
 
 if __name__ == '__main__':
     sys.path.insert(0, str(ROOT))
-    from services.twin_plan import CAPS
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'flat': {}, 'kit': kit, 'plantingCap': CAPS['planting']}, timeout=180)
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'flat': {}, 'kit': kit}, timeout=180)
     print(output)
     sys.exit(code or 0)

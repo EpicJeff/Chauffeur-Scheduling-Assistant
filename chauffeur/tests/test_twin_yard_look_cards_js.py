@@ -296,6 +296,16 @@ await test('focused number output slider and default action reconcile typed edit
   assert.equal(document.activeElement,number);assert.equal(number.value,'3');assert.deepEqual(errors,['Not saved']);
  }finally{owned.forEach(row=>row.dispose());}
 });
+await test('plant_card_shares_number_format_poll_cadence_and_disposal',async()=>{
+ let stats={placed:420,drawnNow:180,triangles:1200000,draws:38};
+ const {yardLookCard}=await import(file('static/twin/editor/yard_look_cards.js'));
+ const host=new Element(),owned=[],before=new Set(timers.keys());
+ const c=yardLookCard(host,'plants',{getPlan:()=>({site:{}}),canEdit:()=>false,ownSlot:r=>owned.push(r),plantStats:()=>stats});
+ const line=c.querySelector('[data-plant-stats]');assert.equal(textOf(line),'Plants 420 placed \u00b7 180 drawn now \u00b7 1.2 M triangles \u00b7 38 draws');
+ const ids=[...timers.keys()].filter(id=>!before.has(id));assert.equal(ids.length,1);assert.equal(timers.get(ids[0]).ms,500);
+ stats={placed:1001,drawnNow:0,triangles:0,draws:0};timers.get(ids[0]).fn();assert.equal(textOf(line),'Plants 1 k placed \u00b7 0 drawn now \u00b7 0 triangles \u00b7 0 draws');
+ assert.equal(c.querySelectorAll('button').length,0);owned.forEach(r=>r.dispose());assert.ok(!timers.has(ids[0]));
+});
 await test('blade counts format refresh hide and clear their own timer',()=>{
  let stats={placed:1840000,drawnNow:612000,triangles:1100000};const before=new Set(timers.keys());
  const m=make({stats:()=>stats}),line=card(m,'lawn').querySelector('[data-grass-stats]');

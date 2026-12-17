@@ -1,10 +1,7 @@
 import { BED_SLAB_TOP_FT } from '../yard_surface_constants.js';
 import { bedPlantRecords } from '../bed_plants.js';
 import { groundAt } from '../twin_ground.js';
-import { bedPlantMetric, rememberBedPlantMetric } from '../bed_plant_metrics.js';
-
-// Kept in parity with twin_plan.CAPS['planting'] by the card test.
-export const EDITABLE_PLANT_CAP = 300;
+import { bedPlantMetric, rememberBedPlantMetric, bedPlantMaterialKey } from '../bed_plant_metrics.js';
 
 // Measure each of the scene's three High variants once, rather than generating
 // a new tree for every placement. Measurements own no rendering resources.
@@ -39,10 +36,11 @@ async function measure(look, seed, kit) {
       const measured = look.asset ? cloneBedAsset(source, 'high') : source;
       measured.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(measured), size = bounds.getSize(new THREE.Vector3()), centre = bounds.getCenter(new THREE.Vector3());
-      let triangles = 0;
+      let triangles = 0, draws = 0;
+      const materialIds = new Set();
       const high = measured;
-      high.traverse(o => { if (o.isMesh) triangles += (o.geometry.index?.count || o.geometry.attributes.position?.count || 0) / 3; });
-      const metric = {size:[size.x, size.y, size.z], centre:[centre.x, bounds.min.y, centre.z], triangles};
+      high.traverse(o => { if (o.isMesh) { triangles += (o.geometry.index?.count || o.geometry.attributes.position?.count || 0) / 3; draws += Array.isArray(o.material) ? o.geometry.groups.length : 1; for (const material of [o.material].flat()) materialIds.add(bedPlantMaterialKey(material, look)); } });
+      const metric = {size:[size.x, size.y, size.z], centre:[centre.x, bounds.min.y, centre.z], triangles, draws, materials:[...materialIds]};
       return look.asset ? metric : rememberBedPlantMetric(look, seed, metric);
     } finally {
       if (look.asset) disposeObject(source);
@@ -60,7 +58,8 @@ async function measure(look, seed, kit) {
 export async function editableBedPlants(plan, bed, mixes, kit = {}, measurePlant = measure) {
   const record = bedPlantRecords(plan, mixes).find(r => r.bed.id === bed.id);
   if (!record) throw new Error('Choose a mix for this bed first.');
-  let triangles = 0;
+  let triangles = 0, draws = 0;
+  const materials = new Set();
   const entries = [];
   for (const plant of record.plants) {
     const seed = plant.look.asset ? plant.seed : 1000 + plant.seed % 3;
@@ -80,6 +79,8 @@ export async function editableBedPlants(plan, bed, mixes, kit = {}, measurePlant
       seed, elevation:(bed.elevation || 0) + BED_SLAB_TOP_FT - (imported ? metric.centre[1] * factors[1] : 0)
         + groundAt(plan, ...plant.at) - groundAt(plan, ...at)});
     triangles += metric.triangles;
+    draws += metric.draws || 0;
+    for (const material of metric.materials || []) materials.add(material);
   }
-  return {entries, count:entries.length, triangles, truncated:record.truncated};
+  return {entries, count:entries.length, triangles, draws, bedDraws:materials.size, truncated:record.truncated};
 }

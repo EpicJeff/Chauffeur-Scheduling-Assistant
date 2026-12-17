@@ -931,6 +931,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       sunDirection: sun.position.clone().sub(sun.target.position).normalize(),
       weather: view.weather, plan: view.plan, states: view.live?.peek?.() || {}, stale: view.live?.stale?.() ?? true,
     });
+    yardGroup?.userData.plantCosts?.update(camera);
     yardGroup?.userData.grass?.update(performance.now() / 1000,view.weather,site.front_bearing_deg ?? 180,camera);
     const weatherNow = performance.now() / 1000;
     const surfaceWeather = hideWeatherFx ? neutralWeather() : view.weather;
@@ -1190,6 +1191,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     previewYardLook(previewPlan) { restoreMode(); applyYardLook(yardGroup, previewPlan); applyWaterLook(yardGroup, previewPlan); render(); },
     kitchenStats(building=null,run=null,{visibleOnly=false}={}) { return kitchenStats(twin?.root,{building,run,tier,visibleOnly}); },
+    plantStats() { return yardGroup?.userData.plantCosts?.stats() || {placed:0, hand:0, bed:0, drawnNow:0, near:0, far:0, triangles:0, draws:0}; },
+    plantCostGroups() { return yardGroup?.userData.plantCosts?.groups() || []; },
     grassStats() {
       const grass = yardGroup?.userData.grass;
       if (!grass?.animated || !grass.tiles?.length) return null;

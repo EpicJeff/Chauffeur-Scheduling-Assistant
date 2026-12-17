@@ -124,6 +124,7 @@ Performance is a balance of everything in the twin, so no single kind of thing g
   - **The slow-frame guard becomes generic.** Today `editor/slow_frame_guard.js` knows only the lawn, and its one fix is lowering the lawn density. It becomes a list of cost sources. Each source reports from live data: its label, its share of the scene (triangles and draws), a detail line, and zero or more fixes worked out from that data (each a label and an op, or a Select). The guard ranks the sources by share and shows each one's fixes.
     - **Lawn:** the current behaviour moves into a source unchanged (the density estimate and Open lawn card).
     - **Plants:** fixes include *Lower fill on <bed> to N%*, worked out for the frame target the way the lawn density is, for the heaviest bed. Also *Select* for the three heaviest beds or hand-plant groups.
+    - A bed may override the shared mix fill with `plants.fill` (0.1-1) through `set_bed_plants`. The bed card exposes Fill (%) and the guard uses the same operation; lowering one bed never changes other beds using its mix. Pinned plants stay in place.
     - **Scene:** stays as the catch-all row.
     - Other heavy things (lights with shadows, water, imported models) plug in later as sources without touching the guard. That work goes into the idea filed for the other lists.
 - **Make hand plants cheap (piece 2, below).** Hand plants go through the same shared path as bed plants:
