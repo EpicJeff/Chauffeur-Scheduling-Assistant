@@ -12,7 +12,7 @@ from services import twin_plan
 
 SCHEMA = 'chauffeur.twin.plan/3'
 CAPS = {'walls': 400, 'joints': 800, 'openings': 400, 'rooms': 120,
-        'solar_zones': 200, 'roofs': 40, 'anchors': 400, 'items': 600, 'fireplaces': 40}
+        'solar_zones': 200, 'roofs': 40, 'anchors': 400, 'items': 600, 'fireplaces': 40, 'runs': 60}
 NOT_CLOSED = "This room isn't closed: a wall is missing here."
 _EPS = 1e-9
 
@@ -503,6 +503,8 @@ def _pieces(building, notes):
             _note(opening, 'Opening', reason, notes)
     from services import twin_room_fireplaces
     twin_room_fireplaces.normalize(building, notes)
+    from services import twin_runs
+    twin_runs.normalize_runs(building, notes)
     from services import twin_solar
     zones = _list(building, 'solar_zones', notes, 'solar_zone')
     for zone in zones:

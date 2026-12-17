@@ -52,7 +52,7 @@ def _entries(plan):
         yield 'building', building, building, plan['buildings']
         for name, kind in (('levels', 'level'), ('walls', 'wall'),
                            ('openings', 'opening'), ('rooms', 'room'),
-                           ('stairs', 'stair'), ('fireplaces', 'room_fireplace'), ('fixtures', 'fixture'),
+                           ('stairs', 'stair'), ('fireplaces', 'room_fireplace'), ('runs', 'run'), ('fixtures', 'fixture'),
                            ('lights', 'light'), ('chimneys', 'chimney')):
             for piece in building.get(name, []):
                 if name == 'lights' and piece.get('surface'):
@@ -139,7 +139,7 @@ def _label(kind, piece, building=None):
                 'passage': 'open passage'}.get(piece.get('kind'), piece.get('kind', 'opening'))
         return f'a {floor} {name}'
     return {'roof': 'a roof section', 'building': 'the house', 'level': 'the floor',
-            'room': 'a room', 'stair': 'a staircase', 'room_fireplace': 'a fireplace',
+            'room': 'a room', 'stair': 'a staircase', 'room_fireplace': 'a fireplace', 'run': 'a kitchen run',
             'fixture': 'a fixture', 'light': 'a light'}.get(kind, 'a piece')
 
 
@@ -755,6 +755,10 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
             return result, summary
         if op in ('add_wall', 'add_opening') or op == 'set' and (kind != 'roof' or edit.get('field') == 'gambrel'):
             result, _ = ops.apply(model, translated, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace)
+            return result, summary
+        if op == 'delete' and kind == 'run':
+            result, _ = ops.apply(model, dict(op='delete_run', building=bid, run=pid),
+                                  _normalized=_normalized, _batch_inplace=_batch_inplace)
             return result, summary
         if op == 'delete' and kind == 'room_fireplace':
             result, _ = ops.apply(model, dict(op='delete_fireplace', building=bid, fireplace=pid),

@@ -1,0 +1,142 @@
+"""Run editing through model, local preview, history and Argyle entry points."""
+import copy
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+os.environ.pop('HA_BASE_URL',None)
+os.environ['CHAUFFEUR_DATA_DIR']=tempfile.mkdtemp(prefix='chauffeur_runs_')
+sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parent)]
+from test_twin_runs_contract import building,record
+from services import twin_model, twin_model_ops as ops, twin_model_bridge as bridge, twin_runs as runs
+from twin_live_node_rig import run as node
+
+
+def house(): return twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[building()]))[0]
+def command(kind,**fields): return dict(op=kind+'_run',building='demo',**fields)
+
+
+class RunOps(unittest.TestCase):
+    def test_ops_local_and_bridge(self):
+        model=house(); cases=[]
+        for operation in [command('add',wall='south'),
+                          command('update',run='run:0',at=2,style=dict(crown=True)),
+                          command('update',run='run:0',host=dict(wall='middle',side='right'),at=8),
+                          command('delete',run='run:0')]:
+            before=copy.deepcopy(model); after,words=ops.apply(model,operation)
+            self.assertEqual(model,before)
+            if operation['op']=='add_run':
+                r=after['buildings'][0]['runs'][0]
+                self.assertEqual(r['at'],9.8)
+                self.assertEqual([e['type'] for e in r['elements']],['sink','dishwasher','base'])
+            if operation.get('at')==2:
+                self.assertIn('past the wall end',words)
+                self.assertNotEqual(after['buildings'][0]['runs'][0].get('state'),'ghost')
+            cases.append(dict(plan=bridge.flatten(model),op=operation,expected=after['buildings'][0]['runs']))
+            rebuilt,_=bridge.assemble(bridge.flatten(after),previous=after)
+            self.assertEqual(rebuilt['buildings'][0]['runs'],after['buildings'][0]['runs'])
+            model=after
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.plan,c.op);assert.ok(r,JSON.stringify(c.op));assert.deepEqual(c.plan,saved);assert.deepEqual(r.plan.buildings[0].runs,c.expected);}
+""",dict(cases=cases)),0)
+
+    def test_normalize_and_refusals(self):
+        model=house(); b=model['buildings'][0]
+        b['runs']=[record('absent')]
+        normalized,_=twin_model.normalize(model)
+        r=normalized['buildings'][0]['runs'][0]
+        self.assertEqual(r['state'],'ghost')
+        r['host']['wall']='south'; r['at']=1
+        normalized,_=twin_model.normalize(normalized)
+        self.assertEqual(normalized['buildings'][0]['runs'][0]['state'],'settled')
+        self.assertTrue(runs.run_fit(bridge.flatten(normalized)['buildings'][0],normalized['buildings'][0]['runs'][0]))
+        for operation in [command('add',wall='bad'),command('update',run='missing',at=2),command('add',wall='south',elements=[])]:
+            with self.assertRaises(ops.Refused): ops.apply(house(),operation)
+        model['buildings'][0]['runs']=[dict(record(),id=f'run:{i}') for i in range(60)]
+        with self.assertRaisesRegex(ops.Refused,'60'): ops.apply(model,command('add',wall='south'))
+
+    def test_batch_and_atomic_refusal(self):
+        members=[command('add',wall='east'),command('update',run='run:0',at=1),
+                 command('delete',run='run:0'),command('add',wall='east'),command('update',run='run:0',at=4)]
+        result,_=ops.apply(house(),dict(op='batch',ops=members))
+        self.assertEqual(result['buildings'][0]['runs'][0]['at'],4)
+        before=house()
+        with self.assertRaises(ops.Refused): ops.apply(before,dict(op='batch',ops=[members[0],command('update',run='run:0',elements=[])]))
+        self.assertNotIn('runs',before['buildings'][0])
+        self.assertTrue(ops.preserves_room_geometry(members[0]))
+        self.assertEqual(ops.normalization_buildings(members[0],before),{'demo'})
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const after=applyLocal(config.plan,{op:'batch',ops:config.members});assert.ok(after);assert.deepEqual(after.plan.buildings[0].runs,config.expected);
+const saved=structuredClone(config.plan);assert.equal(applyLocal(config.plan,{op:'batch',ops:[config.members[0],{op:'update_run',building:'demo',run:'run:0',elements:[]}]}),null);assert.deepEqual(config.plan,saved);
+""",dict(plan=bridge.flatten(before),members=members,expected=result['buildings'][0]['runs'])),0)
+
+    def test_reverse_merge_and_legacy_delete(self):
+        from services import twin_edit
+        b=building();b['joints'].append(dict(id='split',level='ground',at=[20,8]))
+        wall=next(w for w in b['walls'] if w['id']=='east');wall['joints']=['j1','split']
+        b['walls'].append(dict(wall,id='east~1',joints=['j2','split']))
+        model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[b]))[0]
+        model,_=ops.apply(model,command('add',wall='east~1',side='right',at=3,elements=[dict(type='base',width_in=24)]))
+        old=runs.run_frame(bridge.flatten(model)['buildings'][0],model['buildings'][0]['runs'][0])
+        merged,_=ops.apply(model,dict(op='delete',building='demo',id='split'))
+        r=merged['buildings'][0]['runs'][0];self.assertEqual(r['host']['side'],'left')
+        new=runs.run_frame(bridge.flatten(merged)['buildings'][0],r)
+        self.assertEqual(new['face'],old['face']);self.assertEqual(new['room']['id'],old['room']['id'])
+        deleted,_=twin_edit.apply_model(merged,dict(op='delete',building='demo',piece='run:0'))
+        self.assertEqual(deleted['buildings'][0]['runs'],[])
+        self.assertEqual(node(r"""
+const {deleteOperation,findPiece}=await import(file('static/twin/editor/piece_operations.js'));
+const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+const rec=findPiece(config.plan,'run:0','demo');assert.equal(rec.kind,'run');assert.ok(rec.room);
+assert.deepEqual(deleteOperation(config.plan,{kind:'run',id:'run:0',building:'demo'}),{op:'delete_run',building:'demo',run:'run:0'});
+const before=config.plan.buildings[0],after=structuredClone(before);after.runs=[];
+assert.ok(structurePatch(before,after).owners.has('run:0'));
+""",dict(plan=bridge.flatten(merged))),0)
+
+    def test_split_merge_move_delete(self):
+        b=building();b['walls']=b['walls'][:4];b['joints']=b['joints'][:4]
+        b['rooms']=[dict(id='room',level='ground',joints=['j0','j1','j2','j3'])]
+        model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[b]))[0]
+        model,_=ops.apply(model,command('add',wall='south',at=12))
+        operation=dict(op='split_wall',building='demo',wall='south',at=8)
+        split,_=ops.apply(model,operation)
+        r=split['buildings'][0]['runs'][0]
+        self.assertTrue(r['host']['wall'].startswith('south~')); self.assertEqual(r['at'],4)
+        j=next(j for j in split['buildings'][0]['joints'] if j['at']==[8,0])
+        merged,_=ops.apply(split,dict(op='delete',building='demo',id=j['id']))
+        self.assertEqual(merged['buildings'][0]['runs'][0]['at'],12)
+        moved,_=ops.apply(merged,dict(op='move_wall',building='demo',wall='south',by=[0,-1]))
+        self.assertEqual(moved['buildings'][0]['runs'][0]['at'],12)
+        deleted,_=ops.apply(moved,dict(op='delete',building='demo',id='south'))
+        self.assertEqual(deleted['buildings'][0]['runs'],[])
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const s=applyLocal(config.plan,config.op);assert.ok(s);const r=s.plan.buildings[0].runs[0];assert.ok(r.host.wall.startsWith('south~'));assert.equal(r.at,4);
+// Wall deletion follows the existing server topology path; run deletes preview locally.
+const d=applyLocal(config.plan,{op:'delete_run',building:'demo',run:'run:0'});assert.ok(d);assert.deepEqual(d.plan.buildings[0].runs,[]);
+""",dict(plan=bridge.flatten(model),op=operation)),0)
+
+    def test_http_undo_and_argyle(self):
+        from test_twin_house_save_stable import MemoryHouse,TestClient,main
+        from test_twin_model_ops_more import _people
+        from services import twin_store,agent_tools_v2 as agent
+        with MemoryHouse(house(),persist=True):
+            client=TestClient(main.app)
+            for operation in [command('add',wall='east'),command('update',run='run:0',at=1),command('delete',run='run:0')]:
+                before=copy.deepcopy(twin_store.current_model()); prior=twin_store.current_id()
+                response=client.post('/api/house/editor/op',headers=_people()['parent'],json={'op':operation})
+                self.assertEqual(response.status_code,200,response.text)
+                after=copy.deepcopy(twin_store.current_model())
+                twin_store.revert(prior);self.assertEqual(twin_store.current_model(),before)
+                twin_store.revert(response.json()['round']);self.assertEqual(twin_store.current_model(),after)
+            for operation in [command('add',wall='east',at=1),command('update',run='run:0',at=2),command('delete',run='run:0')]:
+                result=agent.handle_house_design(dict(action='edit',edit=operation),{'id':'tester','role':'parent'})
+                self.assertEqual(result['status'],'ok',result)
+                if operation['op']!='delete_run': self.assertTrue(any('wall end' in s for s in result['fit']),result)
+
+
+if __name__=='__main__': unittest.main()
