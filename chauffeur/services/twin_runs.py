@@ -158,7 +158,8 @@ def run_error(building, run):
 def _lost(record): return record.get('state') in ('ghost','proposal')
 def _name(e): return 'Drawers' if e['type'] == 'base' and e.get('variant') == 'drawers' else ELEMENT_TYPES[e['type']]['name']
 def _same_face(a,b):
-    ah=a.get('host') or {}; bh=b.get('host') or {}
+    ah=a.get('host'); bh=b.get('host')
+    if not isinstance(ah,dict) or not isinstance(bh,dict): return False
     return ah.get('wall') == bh.get('wall') and ah.get('side') == bh.get('side')
 def _overlap(a,b,c,d): return max(0, min(b,d)-max(a,c))
 def _upper_bottom(parsed,e): return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' else parsed['uppers']['bottom_in']
@@ -237,7 +238,15 @@ def run_corners(building):
 def run_fit(building,run):
     f=run_frame(building,run)
     if f is None or f['room'] is None: return []
-    parsed=kitchen_run(run); issues=[]; pairs=run_corners(building)
+    parsed=kitchen_run(run); issues=[]; corner_spans=[]
+    for pair in run_corners(building):
+        if pair['other']!=run.get('id'): continue
+        owner=next((r for r in building.get('runs',[]) if r.get('id')==pair['owner'] and not _lost(r)),None)
+        owner_frame=run_frame(building,owner) if owner else None
+        if not owner_frame or not owner_frame['room']: continue
+        at=run['at']+sum((pair['corner'][j]-f['face'][j])*f['along'][j] for j in (0,1))
+        toward=(1 if sum(owner_frame['inward'][j]*f['along'][j] for j in (0,1))>0 else -1)*SIZES['base_depth_in']/12
+        corner_spans.append((min(at,at+toward),max(at,at+toward)))
     def add(index,kind,inches,words):
         if inches<.05: return
         inches=math.floor(inches*10+.5)/10
@@ -271,13 +280,8 @@ def run_fit(building,run):
             if _lost(other) or other.get('id')==run.get('id') or not _same_face(run,other): continue
             g=run_frame(building,other)
             if g: add(i,'run',_overlap(lo,hi,g['left_ft'],g['right_ft'])*12,'overlaps another run by {inches} in.')
-        for pair in pairs:
-            if pair['other']!=run.get('id'): continue
-            at=run['at']+sum((pair['corner'][j]-f['face'][j])*f['along'][j] for j in (0,1))
-            owner=next(r for r in building['runs'] if r.get('id')==pair['owner'])
-            owner_frame=run_frame(building,owner)
-            toward=(1 if sum(owner_frame['inward'][j]*f['along'][j] for j in (0,1))>0 else -1)*SIZES['base_depth_in']/12
-            add(i,'corner',_overlap(lo,hi,min(at,at+toward),max(at,at+toward))*12,'overlaps the corner cabinet by {inches} in.')
+        for a,b in corner_spans:
+            add(i,'corner',_overlap(lo,hi,a,b)*12,'overlaps the corner cabinet by {inches} in.')
     return issues
 
 
@@ -288,10 +292,10 @@ def _free_spans(building,wall,side):
     for o in building.get('openings',[]):
         if o.get('wall')==wall and not _lost(o) and o.get('kind')!='window' and all(porch._number(o.get(k)) for k in ('at','width')): blocked.append((o['at']-o['width']/2,o['at']+o['width']/2))
     for o in building.get('fireplaces',[]):
-        if not _lost(o) and o.get('host')==dict(wall=wall,side=side) and porch._number(o.get('at')):
+        if not _lost(o) and _same_face(o,dict(host=dict(wall=wall,side=side))) and porch._number(o.get('at')):
             half=porch.porch_fireplace(o)['width_ft']/2; blocked.append((o['at']-half,o['at']+half))
     for o in building.get('runs',[]):
-        if not _lost(o) and o.get('host')==dict(wall=wall,side=side) and (g:=run_frame(building,o)): blocked.append((g['left_ft'],g['right_ft']))
+        if not _lost(o) and _same_face(o,dict(host=dict(wall=wall,side=side))) and (g:=run_frame(building,o)): blocked.append((g['left_ft'],g['right_ft']))
     cursor=f['start']; spans=[]
     for a,b in sorted(blocked)+[(f['end'],f['end'])]:
         stop=min(a,f['end'])

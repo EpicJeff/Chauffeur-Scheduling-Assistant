@@ -146,7 +146,14 @@ export function runCorners(building){
 }
 export function runFit(building,run){
   const f=runFrame(building,run);if(!f?.room)return [];
-  const p=kitchenRun(run),issues=[],pairs=runCorners(building);
+  const p=kitchenRun(run),issues=[],cornerSpans=[];
+  for(const pair of runCorners(building)){
+    if(pair.other!==run.id)continue;
+    const owner=(building.runs||[]).find(r=>r.id===pair.owner&&!lost(r));
+    const ownerFrame=owner&&runFrame(building,owner);if(!ownerFrame?.room)continue;
+    const at=run.at+dot(pair.corner.map((v,j)=>v-f.face[j]),f.along),toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*SIZES.base_depth_in/12;
+    cornerSpans.push([Math.min(at,at+toward),Math.max(at,at+toward)]);
+  }
   const add=(element,kind,inches,words)=>{if(inches<.05)return;inches=Math.round(inches*10)/10;issues.push({element,kind,overrun_in:inches,message:`${name(p.elements[element])} ${words.replace('{inches}',String(inches))}`});};
   let ceiling=f.room.flat_ceiling!==false?f.room.ceiling:null;if(!Number.isFinite(ceiling))ceiling=f.level?.ceiling;
   const ceilingIn=Number.isFinite(ceiling)?((f.level?.elevation||0)+ceiling-f.floor)*12:null;
@@ -173,12 +180,7 @@ export function runFit(building,run){
       if(lost(other)||other.id===run.id||!sameFace(run,other))continue;
       const g=runFrame(building,other);if(g)add(i,'run',overlap(lo,hi,g.left_ft,g.right_ft)*12,'overlaps another run by {inches} in.');
     }
-    for(const pair of pairs){
-      if(pair.other!==run.id)continue;
-      const ownerFrame=runFrame(building,building.runs.find(r=>r.id===pair.owner));
-      const at=run.at+dot(pair.corner.map((v,j)=>v-f.face[j]),f.along),toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*SIZES.base_depth_in/12;
-      add(i,'corner',overlap(lo,hi,Math.min(at,at+toward),Math.max(at,at+toward))*12,'overlaps the corner cabinet by {inches} in.');
-    }
+    for(const [a,b] of cornerSpans)add(i,'corner',overlap(lo,hi,a,b)*12,'overlaps the corner cabinet by {inches} in.');
   }
   return issues;
 }

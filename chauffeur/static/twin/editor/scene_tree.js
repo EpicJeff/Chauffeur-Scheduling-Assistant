@@ -202,7 +202,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     if (visibility?.isLocked(r.id, r.visibilityKind || r.kind)) return true;
     for (let p = r.parent; p; p = p.parent) {
       if (['building', 'level', 'group'].includes(p.kind) && visibility?.isLocked(p.id)) return true;
-      if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(r.kind) && p.id === (r.porchId??r.parentPieceId) && visibility?.isLocked(p.id, p.visibilityKind || p.kind)) return true;
+      if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(r.kind) && p.id === (r.porchId??r.parentPieceId) && visibility?.isLocked(p.id, p.visibilityKind || p.kind)) return true;
     }
     return false;
   };

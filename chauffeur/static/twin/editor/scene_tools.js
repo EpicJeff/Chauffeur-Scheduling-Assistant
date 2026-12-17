@@ -463,12 +463,12 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       const hits = view.pickAll(x, y).filter(Boolean).map(item => {
         const id = item.id ?? item.pieceId, building = item.building ?? item.buildingId ?? null;
         const norm = { ...item, id, pieceId: id, building, buildingId: building };
-        if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(norm.kind) && (norm.parentPieceId || norm.porchId)) norm.porchId = norm.porchId ?? norm.parentPieceId;
+        if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(norm.kind) && (norm.parentPieceId || norm.porchId)) norm.porchId = norm.porchId ?? norm.parentPieceId;
         return norm;
       }).filter(isPickable);
       const postDist = new Map();
       return hits.map(item => {
-        if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(item.kind) && item.porchId && Number.isFinite(item.distance)) {
+        if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(item.kind) && item.porchId && Number.isFinite(item.distance)) {
           const k = JSON.stringify([item.building ?? null, item.porchId]);
           if (!postDist.has(k)) postDist.set(k, item.distance);
           return sceneCandidate(item);
@@ -509,7 +509,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       return !visibility.isHidden?.(id, hit.kind) && (!parent || !visibility.isHidden?.(parent));
     });
     const nearestId = nearest?.id ?? nearest?.pieceId;
-    const rec = ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(nearest?.kind)
+    const rec = ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(nearest?.kind)
       ? findPiece(getPlan(), nearestId, nearest.building ?? nearest.buildingId) : null;
     const parentId = nearest?.parentPieceId ?? nearest?.porchId
       ?? rec?.porchId ?? rec?.room?.id ?? null;
@@ -653,7 +653,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const refs = selectionStore.members();
     if (refs.length < 2) return cards.remove();
     const allPosts = refs.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(r.kind));
-    const allHosted = refs.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(r.kind));
+    const allHosted = refs.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(r.kind));
     const allFireplaces=refs.every(r=>['porch_fireplace','room_fireplace'].includes(r.kind));
     const allDoors = refs.every(r => r.kind === 'porch_door');
     const allStairs = refs.every(r => r.kind === 'porch_stair');
@@ -1139,7 +1139,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           let nearest = null;
           try { nearest = picker.at(event.clientX, event.clientY)[0] || null; }
           finally { contextPicking = false; }
-          if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(nearest?.kind)) {
+          if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(nearest?.kind)) {
             roofRooms.clear();
             const ref = toSelectionRef(nearest);
             if (ref) selectionStore.toggle(ref);
@@ -1226,7 +1226,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       event.preventDefault(); cards.remove().catch(report); return;
     }
     const record = selection && findPiece(getPlan(), selection.pieceId, selection.buildingId);
-    if (!record || !isObject(record) && record.kind !== 'opening' && !['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(record.kind) && record.building) return;
+    if (!record || !isObject(record) && record.kind !== 'opening' && !['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(record.kind) && record.building) return;
     if (event.key === 'Delete') { event.preventDefault(); cards.remove().catch(report); return; }
     if(record.kind==='room_fireplace'&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
       event.preventDefault();const direction=['ArrowLeft','ArrowDown'].includes(event.key)?-1:1;
@@ -1444,7 +1444,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       const surviving = currentMembers.filter(ref => pieceExists(plan, ref));
       if (surviving.length !== currentMembers.length) {
         if (!surviving.length) {
-          const postPorches = currentMembers.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(r.kind))
+          const postPorches = currentMembers.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(r.kind))
             ? new Set(currentMembers.map(r => JSON.stringify([r.buildingId ?? null, r.porchId ?? null])))
             : null;
           if (postPorches?.size === 1) {

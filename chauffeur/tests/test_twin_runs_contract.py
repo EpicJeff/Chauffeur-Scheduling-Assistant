@@ -119,6 +119,15 @@ class Contract(unittest.TestCase):
         b['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left',legacy=True),at=5,width_ft=3)]
         self.assertEqual([i['kind'] for i in runs.run_fit(b,r)],['fireplace'])
         self.assertEqual(compare_node([shared_case(b,r)]),0)
+        expected=runs.default_run_at(b,'south','left',14)
+        self.assertIsNone(expected)  # Neither side of the fireplace holds 14 ft.
+        self.assertEqual(node(r"""
+const {defaultRunAt}=await import(file('static/twin/kitchen_runs.js'));
+assert.equal(defaultRunAt(config.building,'south','left',14),config.expected);
+""",dict(building=b,expected=expected)),0)
+        for host in [None, 'south', [], 7]:
+            b['fireplaces'][0]['host']=host
+            self.assertFalse(runs._same_face(r,b['fireplaces'][0]))
 
     def test_shared_contract(self):
         cases = []
