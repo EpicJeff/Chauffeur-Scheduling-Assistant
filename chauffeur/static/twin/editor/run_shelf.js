@@ -66,7 +66,19 @@ export function drawRunShelf(host,record,options) {
   function button(parent,text,fn,disabled=false){const b=document.createElement('button');b.type='button';b.textContent=text;b.dataset.runDisabled=String(disabled);b.disabled=disabled||!canEdit();b.addEventListener('click',()=>{if(canEdit()&&!disabled)fn();});parent.append(b);return b;}
   if(built){
     const layout=section('Layout');
-    field(layout,'Fill space',!!p.fill,value=>change(()=>({fill:value})));
+    field(layout,'Fill space',!!p.fill,value=>change(()=>{
+      if(value)return {fill:true};
+      const cur=latest(),s=runSpan(building(),cur),curParsed=kitchenRun(cur);
+      const elements=structuredClone(cur.elements);
+      elements.forEach((el,i)=>{
+        if('width_in' in el)return;
+        const pe=curParsed.elements[i],sp=elementSpec(curParsed,pe);
+        const minW=pe.type==='laundry'&&pe.variant==='side_by_side'?54:sp.width_in[0];
+        const w=s?.widths_in?.[i];
+        if(Number.isFinite(w))el.width_in=Math.max(minW,Math.min(sp.width_in[1],Math.round(w*2)/2));
+      });
+      return {fill:false,elements};
+    }));
     const topInfo=runTop(record.building,record.piece),customTop=typeof record.piece.top==='object'&&record.piece.top!==null;
     field(layout,'Top',customTop?'custom':'ceiling',value=>change(()=>({top:value==='ceiling'?'ceiling':{height_in:Math.max(48,Math.min(144,Math.round(topInfo?.top_in||84)))}})),[['ceiling','Ceiling'],['custom','Fixed height']]);
     if(customTop)field(layout,'Top height (in)',record.piece.top.height_in,value=>change(()=>({top:{height_in:value}})),null,[48,144]);
@@ -95,10 +107,9 @@ export function drawRunShelf(host,record,options) {
     const isAuto=built&&p.fill&&!('width_in' in record.piece.elements[index]);
     const sharedWidth=span?span.widths_in[index]:e.width_in;
     const minW=built&&e.type==='laundry'&&e.variant==='side_by_side'?54:spec.width_in[0];
-    const widthInput=field(row,label('width (in)'),isAuto?'':e.width_in,value=>editElement(index,element=>{
+    field(row,label('width (in)'),isAuto?'':e.width_in,value=>editElement(index,element=>{
       if(value===null)delete element.width_in;else element.width_in=value;
     }),null,[minW,spec.width_in[1]],built&&p.fill?{allowEmpty:true,placeholder:isAuto?`Auto (${fmtIn(sharedWidth)} in)`:'Auto'}:{});
-    if(isAuto){const tag=document.createElement('small');tag.dataset.runAuto='';tag.textContent=`Auto (${fmtIn(sharedWidth)} in)`;widthInput.parentElement.append(tag);}
     if(spec.uppers.length>1)field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,labels[v]]));
     if(spec.model)drawOpeningModelSlot(row,{...record,piece:e},{...options,report:fail,showParts:false,expectedKind:e.type,generatedLabel:'None (built-in)',
       acceptModel:entry=>entry.kind==='model'||entry.kind===e.type||entry.kind==='furniture'&&(entry.object_kind===e.type||entry.category===e.type),

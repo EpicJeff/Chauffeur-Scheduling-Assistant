@@ -1,4 +1,4 @@
-import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset } from '../kitchen_runs.js';
+import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset, elementSpec, lineSpan } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceError, defaultRoomFireplaceAt } from '../room_fireplaces.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
@@ -34,8 +34,16 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   const robotTool = () => mowerTool() || cleanerTool();
   const mowerTool = () => tool === 'add-mower' || tool === 'add-mower-dock';
   let stair = null, stairFields = null, lastStairClick = null;
-  let porchRoof = 'shed', porchOptions = null, presetPicker = null;
-  const closePresetPicker = () => { presetPicker?.remove(); presetPicker = null; };
+  let porchRoof = 'shed', porchOptions = null, presetPicker = null, dismissedPickerEvent = null;
+  const closePresetPicker = (restoreFocus = false) => {
+    if (!presetPicker) return;
+    presetPicker.remove(); presetPicker = null;
+    if (restoreFocus) {
+      const button = el('rail-add-built-in');
+      button?.focus?.();
+      if (button && document.activeElement !== button) button.closest?.('details')?.querySelector('summary')?.focus?.();
+    }
+  };
   let saving = Promise.resolve(), inbox = Promise.resolve(), run = 0;
   // A click that places something on a wall or a room waits until the changes
   // before it are saved, so it sees the walls they made and is never dropped.
@@ -57,6 +65,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     if (canvas.hasPointerCapture(previous.id)) canvas.releasePointerCapture(previous.id);
   }
   function cancel() {
+    dismissedPickerEvent = null;
     closePresetPicker();
     porchOptions?.remove(); porchOptions = null;
     dock?.properties.clear(tool === 'add-stair' ? el('piece-card') : el('draw-options'));
@@ -338,16 +347,33 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         const available=BUILT_IN_PRESETS.filter(preset=>preset!=='fireplace_alcoves'||typeof builtInPreset(b,wall.id,side,preset,at)!=='string');
         const menu=document.createElement('div');
         menu.id='built-in-preset-picker';menu.className='editor-preset-picker';
-        menu.setAttribute('role','menu');menu.setAttribute('aria-label','Choose a built-in');
-        const heading=document.createElement('div');heading.className='editor-preset-title';heading.textContent='Choose a built-in';menu.append(heading);
+        menu.setAttribute('role','menu');menu.setAttribute('aria-labelledby','built-in-preset-title');
+        const heading=document.createElement('div');heading.id='built-in-preset-title';heading.className='editor-preset-title';heading.setAttribute('role','presentation');heading.textContent='Choose a built-in';menu.append(heading);
         for(const preset of available){
           const btn=document.createElement('button');btn.type='button';btn.setAttribute('role','menuitem');
           btn.dataset.builtInPreset=preset;btn.textContent=BUILT_IN_PRESET_LABELS[preset];
           btn.addEventListener('click',()=>{
-            closePresetPicker();
-            const curBuilding=getPlan().buildings.find(x=>x.id===b.id);
+            closePresetPicker(true);
+            const curBuilding=getPlan().buildings.find(x=>x.id===b.id)||b;
+            let place={at};
+            const candidate=builtInPreset(curBuilding,wall.id,side,preset,at);
+            if(Array.isArray(candidate)&&candidate.length){
+              const first=candidate[0],f=!first.fill&&runFrame(curBuilding,first);
+              if(f){
+                const centred=preset==='window_seat'&&(curBuilding.openings||[]).some(
+                  o=>!['ghost','proposal'].includes(o.state)&&o.kind==='window'&&Number.isFinite(o.at)&&lineSpan(f.line,o.wall,o.at,o.at));
+                if(centred){
+                  place={};
+                }else{
+                  first.at=runSlideAt(first,f,at);
+                  const width=first.elements.reduce((n,e)=>n+(e.width_in??elementSpec(first,e).width_in[2]),0)/12;
+                  const fits=f.line.end-f.line.start>=width&&!runFit(curBuilding,first).some(i=>['wall_end','door','fireplace','run'].includes(i.kind));
+                  place=fits?{at:first.at}:{};
+                }
+              }
+            }
             const before=new Set((curBuilding?.runs||[]).map(r=>r.id)),finish=done();
-            save({op:'add_run',building:b.id,wall:wall.id,side,kind:'built_in',preset,at}).then(()=>{
+            save({op:'add_run',building:b.id,wall:wall.id,side,kind:'built_in',preset,...place}).then(()=>{
               const added=(getPlan().buildings.find(x=>x.id===b.id)?.runs||[]).filter(r=>!before.has(r.id));
               finish();
               for(const item of added){visibility?.show?.(item.id);visibility?.unlock?.(item.id);}
@@ -433,8 +459,14 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     if (event.key==='Enter' && tool!=='add-stair') return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (event.key==='Enter') enqueue(finishStair);
-    else if (presetPicker) { closePresetPicker(); note('Click a wall inside a room where the built-in goes.'); }
+    else if (presetPicker) { closePresetPicker(true); note('Click a wall inside a room where the built-in goes.'); }
     else cancel();
+  }, { capture: true, signal });
+  document.addEventListener('pointerdown', event => {
+    if (!presetPicker || presetPicker.contains(event.target)) return;
+    dismissedPickerEvent = event;
+    closePresetPicker();
+    if (tool === 'add-built-in') note('Click a wall inside a room where the built-in goes.');
   }, { capture: true, signal });
   canvas.addEventListener('dblclick', event => {
     if (!tool) return;
@@ -447,7 +479,12 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     cancel, floorChanged: cancel,
     pointerDown(event) {
       if (!tool || !canEdit()) return false;
-      if (presetPicker) closePresetPicker();
+      if (dismissedPickerEvent === event) { dismissedPickerEvent = null; return true; }
+      if (presetPicker) {
+        closePresetPicker();
+        if (tool === 'add-built-in') note('Click a wall inside a room where the built-in goes.');
+        return true;
+      }
       if (['draw-wall', 'draw-room', 'add-porch', 'split-room'].includes(tool) && /^ortho-(front|back|left|right)$/.test(view.state?.camera || '')) {
         cancel(); refuseSideDrawing(view); return false;
       }

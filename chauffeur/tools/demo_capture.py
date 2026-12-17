@@ -187,6 +187,8 @@ SURFACE_LABELS['twin-room-fireplace-card'] = 'room fireplace card'
 SURFACE_LABELS['twin-kitchen'] = 'L kitchen, window and blind corner'
 SURFACE_LABELS['twin-kitchen-card'] = 'Kitchen element and style card'
 SURFACE_LABELS['twin-built-ins'] = 'Living room fireplace with stone band, full mantel and alcove built-ins'
+SURFACE_LABELS['twin-built-ins-card'] = 'Built-in alcove layout, elements and style card'
+SURFACE_LABELS['twin-built-ins-picker'] = 'Built-in preset picker on the fireplace wall'
 SURFACE_LABELS['twin-mudroom'] = 'Mudroom bench built-in with cubbies and lockers'
 SURFACE_LABELS['twin-ortho-views'] = 'orthographic Camera menu'
 SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORTHO_VIEW_STILLS[1:]})
@@ -838,8 +840,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Element 1 type"]') && window.__editor.selected()?.kind === 'run';
   }
-  if (shot === 'twin-built-ins' || shot === 'twin-mudroom') {
+  if (shot === 'twin-built-ins' || shot === 'twin-built-ins-card' || shot === 'twin-built-ins-picker' || shot === 'twin-mudroom') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final && shot === 'twin-built-ins-card') ready = ready && seen('#piece-card [aria-label="Fill space"]') && window.__editor.selected()?.kind === 'run';
+    if (final && shot === 'twin-built-ins-picker') ready = ready && seen('#built-in-preset-picker [data-built-in-preset="fireplace_alcoves"]');
   }
   if (shot === 'twin-room-fireplace' || shot === 'twin-room-fireplace-card') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1897,7 +1901,7 @@ def _capture_sound(page, save, goto_surface, out, autoplay='gesture'):
 
 
 def _still_names(shots):
-    return [name for shot in shots for name in (('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
+    return [name for shot in shots for name in (('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
             PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
@@ -3453,6 +3457,24 @@ def _capture_pages(served, data, token, out, shots):
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                         editor.get_by_label('Element 1 type', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         save(editor, 'twin-kitchen-card', True)
+                    if shot == 'twin-built-ins':
+                        editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
+                        editor.get_by_label('Fill space', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
+                        editor.evaluate("""() => {
+                          for (const id of ['piece-card', 'properties-content', 'dock-properties', 'editor-sidebar']) {
+                            const node = document.getElementById(id);
+                            if (node) node.scrollTop = 0;
+                          }
+                        }""")
+                        save(editor, 'twin-built-ins-card', True)
+                        editor.locator('#editor-structure-menu > summary').click(timeout=READY_TIMEOUT)
+                        editor.locator('#rail-add-built-in').click(timeout=READY_TIMEOUT)
+                        pt = editor.evaluate("() => window.__twin.screenOfFloor(18, 21.75, 'synth-house:L1', 5)")
+                        editor.mouse.click(pt[0], pt[1])
+                        editor.locator('#built-in-preset-picker [data-built-in-preset="fireplace_alcoves"]').wait_for(state='visible', timeout=READY_TIMEOUT)
+                        save(editor, 'twin-built-ins-picker', True)
+                        editor.keyboard.press('Escape')
+                        editor.keyboard.press('Escape')
                     if shot == 'twin-room-fireplace':
                         editor.evaluate("() => window.__editor.clickPiece('fire:0','synth-house')")
                         editor.get_by_label('Placement', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)

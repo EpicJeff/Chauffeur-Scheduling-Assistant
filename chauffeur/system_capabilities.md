@@ -1,6 +1,20 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1166 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1167 (2026-12-17).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1167 (2026-12-17, node + server tests on invented fixtures and a Chrome look on the invented demo house, NOT device-verified): built-ins, piece 4b of fireplaces, cabinets and built-ins.**
+
+Design `docs/design/fireplaces-cabinets-built-ins.md` (piece 4); plan `docs/design/fireplaces-cabinets-built-ins-plan.md` "Shared record for 4b", Tasks 7, 17-19.
+
+- **Record.** A built-in is a run with `kind: "built_in"` in `building.runs[]` (`kitchen_runs.js` / `twin_runs.py`), with `fill`, `top` (`"ceiling"` or `{height_in 48-144}`) and `style.face_frame` (default on); `uppers` and `corners` stay kitchen-only. Lower types cabinet, shelves, tall, bookcase, desk, seat, media, laundry (side_by_side / stacked), hook_rail, filler; uppers cabinet, glass, shelf, stacked, panel, cubbies, lockers, hooks, none, with per-type limits. Materials box, doors, top, back, seat, hardware, appliance.
+- **Fill.** With Fill on, the run fills the free span on the face line at its probe point (between clear ends, doors, fireplace breasts and other runs); elements without a width share it and follow a moved fireplace. New fit kinds `fill` and `window`; built-ins never own a corner (butt rule); a fixed top over the ceiling is a `ceiling` issue. Fit issues are reported, never refused.
+- **Presets.** Bookcase wall, Fireplace alcoves (two runs, one each side of the nearest fireplace; offered only when the face has one), Mudroom bench, Laundry wall, Nook bench, Window seat, Desk, Hook rail. `add_run` with `preset` is one op and one undo step.
+- **Kind is fixed.** `update_run` refuses changing a run between kitchen and built-in (delete and add the other).
+- **Geometry** (`built_in_parts.js`, in the per-level kitchen batches): face frame with per-tier joint stiles that meet inset doors, mullions between door pairs over 48 in, scribe crown on ceiling-height runs, vaulted tops follow the roof, nook and laundry back panels under closed uppers, procedural white front-loaders, hook rails with hooks every 8 in (two per locker bay). Below High: flat fronts, no pulls, no hooks. New slots top, back, seat. Bake stamp `+built-ins-1` only when a settled built-in exists.
+- **Cost.** Kitchens unchanged (High 5 draws / 2,940 triangles, Low 5 / 1,212). Built-in test room High 5 / 3,688, Low 4 / 1,636; no new programs or texture units. The card's cost line covers kitchens and built-ins; no count caps.
+- **Editor.** Built-in tool in More structure: click a wall face, pick a preset from an in-page list (Escape or an outside click cancels; fixed-width presets slide onto the face). Card: element rows, Fill space with "Auto (N in)" shared widths (clearing a width returns it to shared; turning Fill off keeps the current widths), Top (Ceiling / height, roof note under vaults), Face frame, style, material slots, red fit list, laundry variant switch. Scene row "Built-in"; slide handle, delete, multi-delete, lock and visibility as kitchens; a fill run with no free span stays reachable from its row.
+- **Argyle.** `add_run(kind=built_in, preset=...)` and the built-in fields in the house tool prompt.
+- **Demo.** Invented living-room fireplace wall with alcove built-ins and a mudroom bench: opt-in shots `twin-built-ins`, `twin-built-ins-card`, `twin-built-ins-picker`, `twin-mudroom`.
 
 **v2.499.1166 (2026-12-17, node tests on invented fixtures and Chrome measurements on the invented demo house with 300 and 1,000 invented plants, NOT device-verified): cheap hand plants, piece 3 of planting mixes.**
 

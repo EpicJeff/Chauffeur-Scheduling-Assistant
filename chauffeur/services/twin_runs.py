@@ -592,7 +592,7 @@ def validate_target(model,op):
     index=None
     if op['op']!=OPS[0]:
         index=next((i for i,r in enumerate(b.get('runs',[])) if r.get('id')==op.get('run')),None)
-        if index is None: porch._fail('That kitchen run is missing.')
+        if index is None: porch._fail('That kitchen or built-in is missing.')
     return b,index
 
 
@@ -616,6 +616,14 @@ def apply_op(model,op,actor='person'):
     if op['op']==OPS[2]: r=records.pop(index)
     else:
         if not adding and not any(k in op for k in FIELDS): porch._fail('Choose kitchen run settings to change.')
+        if not adding and 'kind' in op and op['kind'] in ('kitchen','built_in'):
+            current_kind=records[index].get('kind') or 'kitchen'
+            if op['kind']!=current_kind:
+                porch._fail(
+                    "A kitchen can't become a built-in. Delete it and add a built-in instead."
+                    if current_kind=='kitchen'
+                    else "A built-in can't become a kitchen. Delete it and add a kitchen instead."
+                )
         r={} if adding else {k:deepcopy(v) for k,v in records[index].items() if k in (*FIELDS,'id')}
         r.update({k:deepcopy(op[k]) for k in FIELDS if k in op})
         if adding:

@@ -381,11 +381,17 @@ export function applyRunOperation(building,op){
     }
     building.runs=trial.runs;return null;
   }
-  if(!adding&&index<0)return 'That kitchen run is missing.';
+  if(!adding&&index<0)return 'That kitchen or built-in is missing.';
   if(op.op===OPS[2])records.splice(index,1);
   else{
     if(!adding&&!FIELDS.some(k=>k in op))return 'Choose kitchen run settings to change.';
     const previous=adding?{}:records[index],r=Object.fromEntries(Object.entries(previous).filter(([k])=>[...FIELDS,'id'].includes(k)));
+    if(!adding&&'kind' in op&&['kitchen','built_in'].includes(op.kind)){
+      const currentKind=previous.kind??'kitchen';
+      if(op.kind!==currentKind)return currentKind==='kitchen'
+        ?"A kitchen can't become a built-in. Delete it and add a built-in instead."
+        :"A built-in can't become a kitchen. Delete it and add a kitchen instead.";
+    }
     for(const k of FIELDS)if(k in op)r[k]=structuredClone(op[k]);
     if(adding){
       r.id=op.id??nextId(building);r.host=structuredClone(op.host??{wall:op.wall,side:op.side??'left'});

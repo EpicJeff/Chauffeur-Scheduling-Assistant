@@ -109,7 +109,7 @@ await test('scene_only_panel_offers_resume_only',()=>{
 });
 await test('kitchen_costs_reach_the_paused_panel',()=>{
  const m=fixture(true,null,null,{draws:5,triangles:1000000});try{
-  m.frames(0,3000);assert.match(m.host.textContent,/Kitchens: 5 draws, 1M triangles/);
+  m.frames(0,3000);assert.match(m.host.textContent,/Kitchens and built-ins: 5 draws, 1M triangles/);
   assert.deepEqual(m.buttons().map(b=>b.textContent),['Resume']);
  }finally{m.guard.dispose();m.host.remove();m.origin.remove();}
 });

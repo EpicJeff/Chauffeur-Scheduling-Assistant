@@ -1807,7 +1807,11 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
         for shot in ('twin-built-ins', 'twin-mudroom'):
             self.assertIn(shot, demo.OPT_IN_SHOTS)
             self.assertIn(shot, demo.SURFACE_LABELS)
-            self.assertEqual(demo._still_names([shot]), [shot])
+        self.assertEqual(demo._still_names(['twin-built-ins']),
+                         ['twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker'])
+        self.assertEqual(demo._still_names(['twin-mudroom']), ['twin-mudroom'])
+        for still in ('twin-built-ins-card', 'twin-built-ins-picker'):
+            self.assertIn(still, demo.SURFACE_LABELS)
         with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
             demo.capture(out, ['twin-overview', 'twin-built-ins', 'twin-mudroom'])
             self.assertEqual([call.args[1] for call in worker.call_args_list],
@@ -3417,7 +3421,7 @@ try {
         inventory.remove('twin-grade-marks-close')
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-kitchen', 'twin-kitchen-card', 'twin-built-ins', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-kitchen', 'twin-kitchen-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-window-types'), 'twin-shutters')
         at = inventory.index('twin-porch-screened')

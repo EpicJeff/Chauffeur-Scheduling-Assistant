@@ -86,10 +86,45 @@ for(const c of config.cases){const saved=structuredClone(c.plan),result=applyLoc
         prompt=agent.HouseDesignTool.model_fields['edit'].description
         for name in runs.BUILT_IN_PRESETS:self.assertIn(name,prompt)
         self.assertIn('fill?,top?',prompt)
+        self.assertNotIn('including kind=kitchen|built_in',prompt)
+        self.assertIn('update_run(building,run,...same fields including host={wall,side}, at, fill and top)',prompt)
         # Argyle preset guard when current_model() is None.
         with patch('services.twin_store.current_model',return_value=None), patch('services.twin_edit.save',return_value=dict(model=house())):
             res=agent.handle_house_design(dict(action='edit',edit=command('add',wall='south',kind='built_in',preset='bookcase_wall')),{'id':'tester','role':'parent'})
         self.assertEqual(res['status'],'ok',res)
+
+    def test_update_run_kind_change_refused_and_missing_message(self):
+        kitchen,_=ops.apply(house(),command('add',wall='south',at=8,elements=[dict(type='base',width_in=24)]))
+        built_in,_=ops.apply(house(),command('add',wall='south',kind='built_in',at=8,elements=[dict(type='cabinet',width_in=24)]))
+        k_to_b="A kitchen can't become a built-in. Delete it and add a built-in instead."
+        b_to_k="A built-in can't become a kitchen. Delete it and add a kitchen instead."
+        with self.assertRaisesRegex(ops.Refused,k_to_b):
+            ops.apply(kitchen,command('update',run='run:0',kind='built_in',elements=[dict(type='cabinet')]))
+        with self.assertRaisesRegex(ops.Refused,b_to_k):
+            ops.apply(built_in,command('update',run='run:0',kind='kitchen',elements=[dict(type='base')]))
+        with self.assertRaisesRegex(ops.Refused,'That kitchen or built-in is missing.'):
+            ops.apply(house(),command('update',run='run:99',at=4))
+        # Passing the same kind is accepted both ways.
+        k_same,_=ops.apply(kitchen,command('update',run='run:0',kind='kitchen',at=6))
+        self.assertEqual(k_same['buildings'][0]['runs'][0]['at'],6)
+        b_same,_=ops.apply(built_in,command('update',run='run:0',kind='built_in',top=dict(height_in=84)))
+        self.assertEqual(b_same['buildings'][0]['runs'][0]['top'],dict(height_in=84))
+        self.assertEqual(node(r"""
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+const {applyLocal,LocalMissing}=await import(file('static/twin/editor/local_ops.js'));
+const kb=structuredClone(config.kitchen.buildings[0]);
+assert.equal(applyRunOperation(kb,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',elements:[{type:'cabinet'}]}),config.k_to_b);
+assert.equal(applyLocal(config.kitchen,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',elements:[{type:'cabinet'}]}),null);
+const bb=structuredClone(config.built_in.buildings[0]);
+assert.equal(applyRunOperation(bb,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',elements:[{type:'base'}]}),config.b_to_k);
+assert.equal(applyLocal(config.built_in,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',elements:[{type:'base'}]}),null);
+assert.equal(applyRunOperation(structuredClone(config.empty.buildings[0]),{op:'update_run',building:'demo',run:'run:99',at:4}),'That kitchen or built-in is missing.');
+assert.throws(()=>applyLocal(config.empty,{op:'update_run',building:'demo',run:'run:99',at:4}),err=>err instanceof LocalMissing&&err.message==='That kitchen or built-in is missing.');
+const ks=applyLocal(config.kitchen,{op:'update_run',building:'demo',run:'run:0',kind:'kitchen',at:6});
+assert.ok(ks);assert.equal(ks.plan.buildings[0].runs[0].at,6);
+const bs=applyLocal(config.built_in,{op:'update_run',building:'demo',run:'run:0',kind:'built_in',top:{height_in:84}});
+assert.ok(bs);assert.deepEqual(bs.plan.buildings[0].runs[0].top,{height_in:84});
+""",dict(kitchen=bridge.flatten(kitchen),built_in=bridge.flatten(built_in),empty=bridge.flatten(house()),k_to_b=k_to_b,b_to_k=b_to_k)),0)
 
     def test_joined_default_and_slide_server_client(self):
         model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[joined_building()]))[0]
