@@ -57,7 +57,8 @@ export function porchFireplaceObstacles(building, room, porch, frame, parsed) {
       [((parsed.mantel?.height_in || 0) - (parsed.mantel?.thick_in || 0)) / 12,
         (parsed.mantel?.height_in || 0) / 12]],
     ...(parsed.mantel?.style==='full' ? [['legs', parsed.mantel, frame.length / 2, 2/12,
-      [parsed.hearth ? Math.max(1.5,parsed.hearth.raise_in)/12 : 0,
+      // A hearth clipped by a low rail/knee wall leaves the leg on the floor.
+      [0,
         (parsed.mantel.height_in-parsed.mantel.thick_in)/12]]] : []),
     ['hearth', parsed.hearth, frame.firebox.width_ft / 2, (parsed.hearth?.depth_in || 0) / 12,
       [0, Math.max(1.5, parsed.hearth?.raise_in || 0) / 12]],

@@ -45,7 +45,9 @@ export function roomFireplaceObstacles(building, frame, parsed) {
     for (const [slot, halfWidth] of [['mantel', frame.length / 2], ['hearth', frame.firebox.width_ft / 2], ...(parsed.mantel?.style==='full' ? [['legs',frame.length/2]] : [])]) {
       const config = parsed[slot==='legs'?'mantel':slot];
       if (!config) continue;
-      const bottom = slot === 'mantel' ? (config.height_in - config.thick_in) / 12 : slot==='legs'&&parsed.hearth ? Math.max(1.5,parsed.hearth.raise_in)/12 : 0;
+      // Legs can reach the floor when this wall clips their hearth support.
+      // Include low walls too; the body resolves each leg's supported bottom.
+      const bottom = slot === 'mantel' ? (config.height_in - config.thick_in) / 12 : 0;
       if (Number.isFinite(wall.height) && (frame.level?.elevation || 0) + wall.height <= frame.floor + bottom) continue;
       const depth = slot==='legs' ? 2/12 : config.depth_in / 12;
       let clipped = clipRoomFireplacePoly(poly.map(local), 0, -1, 0);

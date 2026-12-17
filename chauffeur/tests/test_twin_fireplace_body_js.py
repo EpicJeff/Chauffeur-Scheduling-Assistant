@@ -132,7 +132,8 @@ await checkEnds({columns:[],fireplaces:[fireplace([16,-5])]},[2/12,0]);
 // The narrow body forces the full mantel's legs outside its old shelf width.
 // Measure every projection against the existing wall/post gap rule.
 for(const [label,options,gap] of [
- ['post',{columns:[{at:[-.15,-5.5],size:.5}]},.02],
+ // This post intersects the two-inch leg depth (the shelf-only post below does not).
+ ['post',{columns:[{at:[-.15,-5.75],size:.5}]},.02],
  ['open boundary',{columns:[]},.12],
  ['house wall',{columns:[],houseSide:true},0],
 ]) {
@@ -174,6 +175,43 @@ raisedHearth.hearth={raise_in:0};
 await endCase('flush hearth below knee wall',()=>checkEnds({columns:[],sides:{type:'screened',lower:'knee_wall',rail_in:36},fireplaces:[raisedHearth]},[2/12,.12-1.5/24]));
 await endCase('bump out beside house wall',()=>checkEnds({columns:[],houseSide:true,fireplaces:[fireplace([3,-8],'bump_out')]},[2/12,0]));
 await endCase('bump out beside open edge',()=>checkEnds({columns:[],fireplaces:[fireplace([3,-8],'bump_out')]},[2/12,2/12]));
+// Inspect the actual emitted vertices in fireplace-local feet.
+async function fullParts(fp,options={}) {
+ const p=makePlan({columns:[],...options,fireplaces:[fp]}),b=p.buildings[0],f=porchFireplaceFrame(b,b.rooms[0],fp);
+ const o=buildTwin(p,kit,'low',{editableLevel:'b:L1'});await o.ready;
+ const axis=[-f.inward[1],f.inward[0]],rows=slot=>fireplacePartObjects(o).filter(m=>m.userData.bakePart==='porch-fireplace-'+slot).flatMap(m=>{
+  const a=m.geometry.attributes.position;
+  return Array.from({length:a.count},(_,i)=>{const dx=a.getX(i)-f.face[0],dy=-a.getZ(i)-f.face[1];return [dx*axis[0]+dy*axis[1],a.getY(i),dx*f.inward[0]+dy*f.inward[1]];});
+ });
+ return {rows,f};
+}
+await endCase('hearth clipped beyond leg depth drops only the unsupported leg to floor',async()=>{
+ const fp={at:[8,-8],width_ft:6,band_in:4,mantel:{style:'full'},hearth:{raise_in:18}};
+ // Local x=2.1..2.3, depth=.4.. .6: hits hearth, clear of two-inch legs.
+ const {rows}=await fullParts(fp,{columns:[{at:[5.8,-5.5],size:.2}]});
+ const h=rows('hearth'),m=rows('mantel'),legs=m.filter(v=>Math.abs(v[2]-2/12)<1e-4);
+ near(Math.max(...h.map(v=>v[0])),2.1);
+ near(Math.min(...legs.filter(v=>v[0]>0).map(v=>v[1])),3);
+ near(Math.min(...legs.filter(v=>v[0]<0).map(v=>v[1])),4.5);
+});
+await endCase('post five inches forward trims shelf without trimming legs',async()=>{
+ const fp={at:[8,-8],width_ft:3,band_in:4,mantel:{style:'full'}};
+ // Local x=1.55..1.75 and nearest depth=5 in.
+ const {rows}=await fullParts(fp,{columns:[{at:[6.35,-6+5/12+.1],size:.2}]});
+ const m=rows('mantel'),legs=m.filter(v=>Math.abs(v[2]-2/12)<1e-4);
+ near(Math.max(...legs.map(v=>v[0])),2);near(Math.max(...m.map(v=>v[0])),2);
+});
+for(const band_in of [4,6])await endCase(`battens clear full mantel legs and frieze band ${band_in}`,async()=>{
+ const fp={at:[8,-8],width_ft:6,band_in,mantel:{style:'full'},hearth:{}};
+ const {rows}=await fullParts(fp),v=rows('upper'),inner=1.5+band_in/12,outer=inner+.5,bot=3.125,mBot=3+46/12,friezeBot=5.625+band_in/12;
+ const battens=v.filter(p=>p[2]>.01&&p[2]<.1);assert.ok(battens.length,'real upper battens');
+ const boxes=[[-outer,-inner,bot,mBot],[inner,outer,bot,mBot],[-inner,inner,friezeBot,mBot]];
+ for(const [x0,x1,y0,y1] of boxes)assert.ok(!battens.some(([x,y])=>x>x0+1e-4&&x<x1-1e-4&&y>y0+1e-4&&y<y1-1e-4),'no batten vertex inside a mantel box');
+ // Each front batten triangle must also avoid crossing a box between vertices.
+ const all=rows('upper');for(let i=0;i<all.length;i+=3){const t=all.slice(i,i+3);if(!t.every(p=>p[2]>.01&&p[2]<.1))continue;
+  for(const [x0,x1,y0,y1] of boxes)assert.ok(Math.min(...t.map(v=>v[0]))>=x1-1e-4||Math.max(...t.map(v=>v[0]))<=x0+1e-4||Math.min(...t.map(v=>v[1]))>=y1-1e-4||Math.max(...t.map(v=>v[1]))<=y0+1e-4,'no batten triangle crossing a mantel box');
+ }
+});
 assert.deepEqual(endFailures,[],'reviewed fireplace end regressions');
 """
 

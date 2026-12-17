@@ -455,6 +455,14 @@ export function buildFireplaceBody(ctx, input) {
     // slots. Remove the old front faces, retaining the opening's recess.
     if (band && nz > .5 && Math.abs(lz - front) < 1e-4) return false;
     if (hasFirebox && (!parsed.model || band) && lz <= front + 1e-4 && lz >= -D - 1e-4) {
+      if (parsed.model && band) {
+        // The base box's wide top is buried except inside the opening. Emit
+        // that exposed floor separately below, with the chase lining material.
+        if (ny > .5 && Math.abs(ly - fbBot) < 1e-4) return false;
+        if (nz > .5 && Math.abs(lz + fbD) < 1e-4
+            && Math.abs(lx) <= fbW / 2 + 1e-4 && ly >= fbBot - 1e-4 && ly <= fbTop + 1e-4)
+          return surroundParts;
+      }
       const jamb = ly >= fbBot - 1e-4 && ly <= fbTop + 1e-4
         && ((nx > .5 && Math.abs(lx + fbW / 2) < 1e-4)
           || (nx < -.5 && Math.abs(lx - fbW / 2) < 1e-4));
@@ -476,6 +484,11 @@ export function buildFireplaceBody(ctx, input) {
   } else {
     const hasBaseBand = fbBot > zBot + 1e-4;
     if (hasBaseBand) bodyBox(surroundParts, -halfW, halfW, zBot, fbBot, bodyRear, 0, { skipBottom: isBumpOut });
+    if (hasBaseBand && parsed.model && band) {
+      const rear = Math.max(bodyRear, -fbD);
+      addFpQuad(surroundParts, [-fbW/2,fbBot,rear], [-fbW/2,fbBot,front],
+        [fbW/2,fbBot,front], [fbW/2,fbBot,rear], [0,rear],[0,front],[fbW,front],[fbW,rear]);
+    }
     const skipAtFbBot = isBumpOut && !hasBaseBand;
     bodyBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, bodyRear, 0, { skipBottom: skipAtFbBot });
     bodyBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, bodyRear, 0, { skipBottom: skipAtFbBot });
@@ -586,26 +599,37 @@ export function buildFireplaceBody(ctx, input) {
     }
   }
 
+  const hearthEnds = fireplaceEnds(fbW / 2, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);
+  let fullMantel = null;
   if (parsed.mantel) {
     const mTop = floor + parsed.mantel.height_in / 12;
     const mBot = mTop - parsed.mantel.thick_in / 12;
-    const ends = fireplaceEnds(halfW, PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel);
     const mD = parsed.mantel.depth_in / 12;
     if (parsed.mantel.style === 'full') {
       const inner = Math.min(halfW, fbW / 2 + (band || PORCH_FIREPLACE.fireboxMarginFt));
       const desired = inner + 6/12;
-      const legEnds = fireplaceEnds(halfW, Math.max(0, desired-halfW), [...(obstacles.mantel || []), ...(obstacles.legs || [])]);
+      const legEnds = fireplaceEnds(halfW, Math.max(0, desired-halfW), obstacles.legs);
       const left = Math.min(desired, halfW+legEnds.left), right = Math.min(desired, halfW+legEnds.right);
-      const bottom = parsed.hearth ? floor+Math.max(1.5,parsed.hearth.raise_in)/12 : floor;
-      addFpBox(mantelParts,-left,-inner,bottom,mBot,front,front+2/12);
-      addFpBox(mantelParts,inner,right,bottom,mBot,front,front+2/12);
+      if (parsed.hearth) {
+        hearthEnds.left = fireplaceEnds(fbW/2, Math.max(fbW/2,left)-fbW/2+PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth).left;
+        hearthEnds.right = fireplaceEnds(fbW/2, Math.max(fbW/2,right)-fbW/2+PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth).right;
+      }
+      // A clipped hearth may leave just one leg unsupported. That leg seats
+      // on the floor; partial overlap is not enough to raise its whole base.
+      const hearthTop = parsed.hearth ? floor+Math.max(1.5,parsed.hearth.raise_in)/12 : floor;
+      const leftBottom = left <= fbW/2+hearthEnds.left+1e-7 ? hearthTop : floor;
+      const rightBottom = right <= fbW/2+hearthEnds.right+1e-7 ? hearthTop : floor;
+      addFpBox(mantelParts,-left,-inner,leftBottom,mBot,0,front+2/12);
+      addFpBox(mantelParts,inner,right,rightBottom,mBot,0,front+2/12);
       const friezeBottom = fbTop + (band || PORCH_FIREPLACE.fireboxMarginFt);
-      if (mBot-friezeBottom >= 2/12-1e-9)
-        addFpBox(mantelParts,-left,right,friezeBottom,mBot,front,front+1/12);
-      const shelfHalf = Math.max(halfW,desired);
-      const shelfEnds = fireplaceEnds(halfW, shelfHalf-halfW+PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel);
-      addFpBox(mantelParts,-halfW-shelfEnds.left,halfW+shelfEnds.right,mBot,mTop,0,mD);
+      const hasFrieze = mBot-friezeBottom >= 2/12-1e-9;
+      if (hasFrieze) addFpBox(mantelParts,-inner,inner,friezeBottom,mBot,0,front+1/12);
+      fullMantel = { inner, left, right, leftBottom, rightBottom, mBot, friezeBottom, hasFrieze };
+      const shelfLeft = fireplaceEnds(halfW, Math.max(halfW,left)-halfW+PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel).left;
+      const shelfRight = fireplaceEnds(halfW, Math.max(halfW,right)-halfW+PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel).right;
+      addFpBox(mantelParts,-halfW-shelfLeft,halfW+shelfRight,mBot,mTop,0,mD);
     } else {
+      const ends = fireplaceEnds(halfW, PORCH_FIREPLACE.mantelOverhangFt, obstacles.mantel);
       addFpBox(mantelParts, -(halfW + ends.left), halfW + ends.right, mBot, mTop, 0, mD);
     }
   }
@@ -702,7 +726,6 @@ export function buildFireplaceBody(ctx, input) {
       }
     }
   }
-  const hearthEnds = fireplaceEnds(fbW / 2, PORCH_FIREPLACE.hearthOverhangFt, obstacles.hearth);
   if (parsed.hearth) {
     const hTop = floor + Math.max(1.5, parsed.hearth.raise_in) / 12;
     const hHalfW = fbW / 2;
@@ -783,6 +806,12 @@ export function buildFireplaceBody(ctx, input) {
           if (parsed.mantel) {
             const top = floor + parsed.mantel.height_in / 12;
             bands.push([top - parsed.mantel.thick_in / 12, top]);
+          }
+          if (fullMantel) {
+            const m = fullMantel;
+            if (left < -m.inner && right > -m.left) bands.push([m.leftBottom, m.mBot]);
+            if (left < m.right && right > m.inner) bands.push([m.rightBottom, m.mBot]);
+            if (m.hasFrieze && left < m.inner && right > -m.inner) bands.push([m.friezeBottom, m.mBot]);
           }
           if (parsed.hearth && left < fbW / 2 + hearthEnds.right && right > -fbW / 2 - hearthEnds.left)
             bands.push([floor, floor + Math.max(1.5, parsed.hearth.raise_in) / 12]);
