@@ -248,7 +248,7 @@ export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
 // part map out of the schema's generic fields; each save reads the latest copy.
 function drawModelParts(host, record, { canEdit, queue, op, report, getRecord = () => record, getKit, library, ownSlot }) {
   const asset = (record.kind === 'opening' ? record.piece.model : record.piece.asset)?.replace(/^polyhaven:/, '');
-  if (!asset) return;
+  if (!asset || (record.kind === 'planting' && !asset.startsWith('import-'))) return;
   let disposed = false, reported = false, model = null, materials = record.piece.model_materials || {}, signature = null;
   const rows = [], section = document.createElement('section');
   const readModel = () => canEdit() ? prepareModelParts(asset, getKit()) : modelRecord(asset);

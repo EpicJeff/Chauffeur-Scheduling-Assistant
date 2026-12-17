@@ -717,7 +717,7 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
 
 
 @_edit_timed('apply')
-def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=None, _batch_inplace=False, _column_changes=None):
+def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=None, _batch_inplace=False, _column_changes=None, _bed_notes=None):
     """Translate the old editor vocabulary at the connected-model boundary."""
     from services import twin_model_ops as ops, twin_model_bridge as bridge
     from services import twin_model_hosts as hosts, twin_model_roofs as roofs, twin_model, twin_objects
@@ -727,7 +727,7 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
     op = edit.get('op')
     if op == 'batch':
         return ops.apply_batch(model, edit, ha_catalogue=ha_catalogue,
-                               _normalized=_normalized, apply_member=apply_model, _column_changes=_column_changes)
+                               _normalized=_normalized, apply_member=apply_model, _column_changes=_column_changes, _bed_notes=_bed_notes)
     if (op == 'set' and edit.get('field') == 'ha_area' or op == 'place_device'
             or edit.get('list') == 'yard_rooms' and 'ha_area' in edit) and ha_catalogue is None:
         from services import twin_ha
@@ -743,7 +743,7 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
                                 or op == 'add_opening' and ('panels' in edit or any(field in edit for field in twin_objects.SCHEMA['opening'])))
             or op in ('move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall', 'draw_room', 'split_room')
             or op == 'delete' and 'id' in edit):
-        return ops.apply(model, edit, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace)
+        return ops.apply(model, edit, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace, _bed_notes=_bed_notes)
 
     flat = bridge.flatten(model)
     checked = deepcopy(edit)
@@ -1067,7 +1067,8 @@ def save(edit, actor_id, reason=''):
         normalized = ((deepcopy(current), []) if twin_store.current_is_normalized()
                       else twin_model.normalize(current, preserve_room_polygons=preserve_polygons, building_ids=building_ids))
         column_changes = []
-        model, summary = apply_model(current, edit, ha_catalogue=ha_catalogue, _normalized=normalized, _column_changes=column_changes)
+        bed_notes = []
+        model, summary = apply_model(current, edit, ha_catalogue=ha_catalogue, _normalized=normalized, _column_changes=column_changes, _bed_notes=bed_notes)
         if model == current and (edit.get('op') == 'set_roof_support' or twin_model_ops.roof_support_noop(current, edit)
                                  or edit.get('op') in ('pin_mower_gps', 'pin_cleaner_map') and edit.get('auto') is True):
             round_id = twin_store._state()['current']
@@ -1161,4 +1162,5 @@ def save(edit, actor_id, reason=''):
                 member['reg']['source'] = 'person'
                 twin_store.set_registration(member['source'], member['page'], member['level'], member['reg'])
         return {'round': round_id, 'lighting': twin_store.round_lighting(round_id),
-                'summary': summary, 'model': written_model, 'normalized': published_normalized}
+                'summary': summary, 'model': written_model, 'normalized': published_normalized,
+                **({'bed_note': ' '.join(bed_notes)} if bed_notes else {})}

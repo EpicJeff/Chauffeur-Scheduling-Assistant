@@ -10,6 +10,8 @@ import { runDirector } from '../twin_director.js';
 import { request, createPolling, idleInterval, buildInterval, checkpoint, plain, report, active, session } from './api.js';
 import * as api from './api.js';
 import { createPanel } from './panel.js';
+import { parseBedPlantRefId } from '../bed_plants.js';
+import { rememberBedPlantNote } from './bed_card.js';
 import { createSceneTools } from './scene_tools.js';
 import { createDraw } from './draw.js';
 import { createHistory } from './history.js';
@@ -197,6 +199,10 @@ export async function boot() {
   }
   const isPickable = candidate => {
     const id = candidate?.id ?? candidate?.pieceId;
+    if (candidate?.kind === 'bed_plant') {
+      const bedId = candidate.bedId || parseBedPlantRefId(id)?.bedId;
+      return visibility.isPickable({ ...candidate, parentPieceId: bedId, visibilityKind: 'planting' });
+    }
     const building = candidate?.building ?? candidate?.buildingId;
     const owner = shownPlan()?.buildings?.find(b => b.id === building);
     const piece = [...(owner?.anchors || []), ...(owner?.items || []), ...(shownPlan()?.site?.furniture || []), ...(shownPlan()?.site?.planting || [])].find(p => p.id === id);
@@ -568,6 +574,18 @@ export async function boot() {
     timing.refresh_in_settle = refreshInLane > 0;
     Object.assign(step, { before: info.before, after: info.after });
     saved?.(result);
+    const dropNote = result?.bed_note || '';
+    if (operation.op === 'update_site_shape' && operation.list === 'beds') {
+      const bedId = operation.id || shownPlan()?.site?.beds?.[operation.index]?.id;
+      if (bedId) rememberBedPlantNote(bedId, dropNote);
+    } else if (operation.op === 'batch' && dropNote) {
+      for (const member of operation.ops || []) {
+        if (member.op === 'update_site_shape' && member.list === 'beds') {
+          const bedId = member.id || shownPlan()?.site?.beds?.[member.index]?.id;
+          if (bedId) rememberBedPlantNote(bedId, dropNote);
+        }
+      }
+    }
     // The card shows the saved change at once (a device reads Placed); the
     // scene rebuild below can take seconds on a large house.
     tools?.refreshCard();

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PICK_LAYER } from './twin_generator.js';
 import { SOURCE_LAYER } from './fixture_models.js';
+import { cloneMaterial } from './material_clone.js';
 import { scaleStyledFadeAlpha } from './twin_library.js';
 
 // Presentation owns materials and draw groups, never receiving topology. Geometry
@@ -35,7 +36,7 @@ export function createSelectionFocus({ compile, render, failed, warmState = () =
     }
     const cache = variants.get(source), key = `${mode}:${color}`;
     if (cache.has(key)) return cache.get(key);
-    const next = source.clone();
+    const next = cloneMaterial(source);
     next.onBeforeCompile = source.onBeforeCompile;
     next.customProgramCacheKey = source.customProgramCacheKey;
     next.defaultAttributeValues = source.defaultAttributeValues;
