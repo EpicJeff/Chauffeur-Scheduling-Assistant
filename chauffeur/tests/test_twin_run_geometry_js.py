@@ -366,6 +366,7 @@ for(const tier of ['high','low']){
  const doorCount=['run:0','run:1'].reduce((n,id)=>n+source(o,id).reduce((s,x)=>s+(x.geometry.userData.kitchenDoors||0),0),0);
  assert.equal(doorCount,20,'invented cost fixture has exactly 20 doors');
  const added=tris(meshes(o))-tris(meshes(base));assert.ok(added<4000,'kitchen triangle budget');
+ assert.equal(added,tier==='high'?2940:1212,'kitchen triangle pin unchanged');
  // Run materials reuse scene Standard materials; no maps, defines or shader hooks are introduced by this builder.
  const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
  assert.equal(textures.size,0);assert.ok(rows.every(x=>x.material.isMeshStandardMaterial));
@@ -505,12 +506,23 @@ function builtInLocalTriangles(o,p,s,id='run:0'){
  });
 }
 await regression('built-in every lower type and variant draws with expected slots and dimensions',async()=>{
+ const specDepths={cabinet:15,shelves:12,desk:24,seat:18,media:18,laundry:30,hook_rail:1,tall:15,bookcase:12,filler:24};
  for(const [type,spec] of Object.entries(BUILT_IN_TYPES))for(const variant of spec.variants.length?spec.variants:[null]){
   const els=type==='filler'?[{type:'desk',width_in:42,upper:{type:'none'}},{type:'filler',width_in:3}]:[{type,...(variant?{variant}:{}),upper:{type:'none'}}];
   const p=builtInPlan(els),o=await build(p);
   assert.ok(source(o).length,`${type}/${variant} drawn`);
   assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
   assert.equal(o.pickObjects.get('b:run:0').userData.parentPieceId,'room');
+  const expectedDepthIn=specDepths[type];
+  const ownFilter=t=>type!=='filler'||t.c[0]<16.5;
+  const bodyTris=['box','doors','top','seat','appliance','dark'].flatMap(s=>builtInLocalTriangles(o,p,s)).filter(ownFilter);
+  assert.ok(bodyTris.length,`${type}/${variant} body triangles`);
+  near(Math.max(...bodyTris.flatMap(t=>t.v.map(v=>v[2]))),expectedDepthIn/12);
+  const boxTris=builtInLocalTriangles(o,p,'box').filter(ownFilter);
+  if(type==='hook_rail')near(Math.max(...boxTris.flatMap(t=>t.v.map(v=>v[2]))),1/12);
+  else if(type==='filler')near(Math.max(...boxTris.flatMap(t=>t.v.map(v=>v[2]))),(expectedDepthIn-3)/12);
+  else if(type==='laundry'&&variant==='stacked')assert.equal(boxTris.length,0,'stacked laundry has no box carcass');
+  else near(Math.max(...boxTris.flatMap(t=>t.v.map(v=>v[2]))),(expectedDepthIn-.75)/12);
   if(type==='seat'){
    assert.ok(slot(o,'seat').length,'seat uses seat wood slot');
    assert.equal(slot(o,'seat')[0].material.color.getHexString(),'a4835f','seat defaults to wood floor kind');
@@ -527,6 +539,12 @@ await regression('built-in every lower type and variant draws with expected slot
    const b=volumeBounds(slot(o,'box'));
    near(b[1][0],HOOK_RAIL_BAND_IN[0]/12);near(b[1][1],HOOK_RAIL_BAND_IN[1]/12);
    assert.ok(slot(o,'hardware').length>0,'hook_rail has hooks at High');
+   const hw=builtInLocalTriangles(o,p,'hardware').filter(t=>t.n[2]>.9&&t.c[2]>2.9/12);
+   const xs=[];
+   for(const t of hw){const cx=t.c[0];if(!xs.some(v=>Math.abs(v-cx)<.1))xs.push(cx);}
+   xs.sort((u,v)=>u-v);
+   assert.equal(xs.length,4,'36 in hook rail has 4 hooks');
+   for(let j=1;j<xs.length;j++)near(xs[j]-xs[j-1],8/12);
   }
   if(type==='filler'){
    // Filler beside 24 in desk takes deeper neighbour depth (24 in = 2 ft) and reaches run top (9 ft).
@@ -583,7 +601,7 @@ await regression('built-in stacked upper splits top tier to min(18 in, a third)'
   near(Math.max(...topTier.flatMap(t=>t.v.map(v=>v[1])))-Math.min(...topTier.flatMap(t=>t.v.map(v=>v[1]))),8/12-1/96);
  }
 });
-await regression('built-in nook back panel fills closed-upper gap over seat only',async()=>{
+await regression('built-in nook back panel fills closed-upper gap over seat and side-by-side laundry only',async()=>{
  for(const upper of ['cabinet','glass','stacked']){
   const p=builtInPlan([{type:'seat',width_in:60,variant:'drawers',upper:{type:upper}}]);
   const o=await build(p),backs=builtInLocalTriangles(o,p,'back').filter(t=>t.c[1]>1.5&&t.c[1]<3);
@@ -591,11 +609,27 @@ await regression('built-in nook back panel fills closed-upper gap over seat only
   near(Math.min(...backs.flatMap(t=>t.v.map(v=>v[1]))),1.5);
   near(Math.max(...backs.flatMap(t=>t.v.map(v=>v[1]))),3);
  }
+ // Side-by-side laundry with closed upper gets back panel from 40 in to 58 in across laundry width; absent with none and for stacked.
+ for(const upper of ['cabinet','glass','stacked']){
+  const p=builtInPlan([{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:upper}}]);
+  const o=await build(p),backs=builtInLocalTriangles(o,p,'back').filter(t=>t.c[1]>40/12&&t.c[1]<58/12);
+  assert.ok(backs.length,'side_by_side laundry + '+upper+' draws back panel in 40..58 in gap');
+  near(Math.min(...backs.flatMap(t=>t.v.map(v=>v[1]))),40/12);
+  near(Math.max(...backs.flatMap(t=>t.v.map(v=>v[1]))),58/12);
+  near(Math.min(...backs.flatMap(t=>t.v.map(v=>v[0]))),15);
+  near(Math.max(...backs.flatMap(t=>t.v.map(v=>v[0]))),20);
+ }
+ {
+  const noUp=builtInPlan([{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:'none'}}]);
+  assert.equal(slot(await build(noUp),'back').length,0,'side_by_side laundry with none upper has no back panel');
+  const stk=builtInPlan([{type:'laundry',width_in:30,variant:'stacked',upper:{type:'none'}}]);
+  assert.equal(slot(await build(stk),'back').length,0,'stacked laundry has no back panel');
+ }
  const cab=builtInPlan([{type:'cabinet',width_in:36,upper:{type:'cabinet'}}]);
  const co=await build(cab);
  assert.equal(builtInLocalTriangles(co,cab,'back').filter(t=>t.c[1]>2.5&&t.c[1]<4).length,0,'cabinet + cabinet has no nook back panel');
 });
-await regression('built-in face frame on/off toggles stiles and top rail in doors slot',async()=>{
+await regression('built-in face frame stiles: 1.5 in ends, 0.75+0.75 equal joint, 1.5 in above lower and beside laundry',async()=>{
  const on=builtInPlan([{type:'bookcase',width_in:30},{type:'bookcase',width_in:30}],{style:{face_frame:true}});
  const off=builtInPlan([{type:'bookcase',width_in:30},{type:'bookcase',width_in:30}],{style:{face_frame:false}});
  const oOn=await build(on),oOff=await build(off);
@@ -607,6 +641,67 @@ await regression('built-in face frame on/off toggles stiles and top rail in door
  assert.ok(rail.length,'top rail present across run top');
  near(Math.min(...rail.flatMap(t=>t.v.map(v=>v[1]))),9-1.5/12);
  near(Math.max(...rail.flatMap(t=>t.v.map(v=>v[1]))),9);
+ const stiles=dt.filter(t=>t.n[2]>.9&&t.c[1]<9-1.5/12-1e-4);
+ const xExtent=rows=>[Math.min(...rows.flatMap(t=>t.v.map(v=>v[0]))),Math.max(...rows.flatMap(t=>t.v.map(v=>v[0])))];
+ // Equal-height bookcase+bookcase on [15, 20], joint at 17.5: 1.5 in ends, 0.75 + 0.75 joint.
+ const [l0,l1]=xExtent(stiles.filter(t=>t.c[0]<15.5));near(l0,15);near(l1,15+1.5/12);
+ const [r0,r1]=xExtent(stiles.filter(t=>t.c[0]>19.5));near(r0,20-1.5/12);near(r1,20);
+ const [jl0,jl1]=xExtent(stiles.filter(t=>t.c[0]>17&&t.c[0]<17.5));near(jl0,17.5-.75/12);near(jl1,17.5);
+ const [jr0,jr1]=xExtent(stiles.filter(t=>t.c[0]>17.5&&t.c[0]<18));near(jr0,17.5);near(jr1,17.5+.75/12);
+ // tall (index 0: [18, 20]) + cabinet with no upper (index 1: [16, 18]): shared 0.75+0.75 below 28.5 in, 1.5 in on tall above 30 in.
+ {
+  const tc=builtInPlan([{type:'tall',width_in:24},{type:'cabinet',width_in:24,upper:{type:'none'}}],{style:{door:'slab',face_frame:true}});
+  const otc=await build(tc),fronts=builtInLocalTriangles(otc,tc,'doors').filter(t=>t.n[2]>.9&&t.c[1]<9-1.5/12-1e-4);
+  const above30=fronts.filter(t=>t.c[1]>2.5&&t.c[0]>18&&Math.min(...t.v.map(v=>v[0]))<18+1e-4);
+  assert.ok(above30.length,'tall edge stile above 30 in');
+  const [a0,a1]=xExtent(above30);near(a0,18);near(a1,18+1.5/12);
+  const belowTall=fronts.filter(t=>t.c[1]>4/12&&t.c[1]<28.5/12-1e-4&&t.c[0]>18&&Math.min(...t.v.map(v=>v[0]))<18+1e-4);
+  const [bt0,bt1]=xExtent(belowTall);near(bt0,18);near(bt1,18+.75/12);
+  const belowCab=fronts.filter(t=>t.c[1]>4/12&&t.c[1]<28.5/12-1e-4&&t.c[0]<18&&Math.max(...t.v.map(v=>v[0]))>18-1e-4);
+  const [bc0,bc1]=xExtent(belowCab);near(bc0,18-.75/12);near(bc1,18);
+ }
+ // tall ([18, 20]) + laundry ([13, 18]): 1.5 in stile on tall's laundry-facing edge (with both none and cabinet upper).
+ for(const upper of ['none','cabinet']){
+  const tl=builtInPlan([{type:'tall',width_in:24},{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:upper}}],{style:{door:'slab',face_frame:true}});
+  const otl=await build(tl),fronts=builtInLocalTriangles(otl,tl,'doors').filter(t=>t.n[2]>.9&&t.c[2]>14.5/12&&t.c[1]<9-1.5/12-1e-4);
+  const edge=fronts.filter(t=>t.c[0]>18&&Math.min(...t.v.map(v=>v[0]))<18+1e-4);
+  assert.ok(edge.length,'tall laundry-facing stile with upper '+upper);
+  const [e0,e1]=xExtent(edge);near(e0,18);near(e1,18+1.5/12);
+  const hiEdge=edge.filter(t=>t.c[1]>5);assert.ok(hiEdge.length);
+  const [h0,h1]=xExtent(hiEdge);near(h0,18);near(h1,18+1.5/12);
+ }
+});
+await regression('built-in 75 in shared tall tier gets 4 doors and 1 mullion with face frame, 4 doors and no mullion without',async()=>{
+ for(const face_frame of [true,false]){
+  const p=builtInPlan([{type:'tall'}],{at:3,fill:true,style:{door:'slab',face_frame}});
+  // Clear span [0.25, 6.5] = 6.25 ft = 75 in.
+  p.buildings[0].fireplaces=[{id:'fire:0',host:{wall:'south',side:'left'},at:8.5,width_ft:4}];
+  const o=await build(p);
+  assert.equal(slot(o,'doors')[0].geometry.userData.kitchenDoors,8,'75 in tall has 4 lower + 4 upper doors');
+  const midX=3.375;
+  const fronts=builtInLocalTriangles(o,p,'doors').filter(t=>t.n[2]>.9&&t.c[1]>3.1&&t.c[1]<9-1.5/12-1e-4);
+  const center=fronts.filter(t=>Math.min(...t.v.map(v=>v[0]))<midX&&Math.max(...t.v.map(v=>v[0]))>midX);
+  if(face_frame){
+   assert.ok(center.length>0,'face-frame 75 in tier has 1 center mullion');
+   near(Math.min(...center.flatMap(t=>t.v.map(v=>v[0]))),midX-.75/12);
+   near(Math.max(...center.flatMap(t=>t.v.map(v=>v[0]))),midX+.75/12);
+   // 2 outer stiles + 1 mullion + 4 doors = 7 distinct x-bands on the upper tier.
+   const bands=[];
+   for(const t of fronts){
+    const lo=Math.min(...t.v.map(v=>v[0])),hi=Math.max(...t.v.map(v=>v[0]));
+    if(!bands.some(([a,b])=>Math.abs(a-lo)<1e-3&&Math.abs(b-hi)<1e-3))bands.push([lo,hi]);
+   }
+   assert.equal(bands.length,7,'2 stiles + 1 mullion + 4 doors on upper tier');
+  }else{
+   assert.equal(center.length,0,'no mullion when face_frame is off');
+   const bands=[];
+   for(const t of fronts){
+    const lo=Math.min(...t.v.map(v=>v[0])),hi=Math.max(...t.v.map(v=>v[0]));
+    if(!bands.some(([a,b])=>Math.abs(a-lo)<1e-3&&Math.abs(b-hi)<1e-3))bands.push([lo,hi]);
+   }
+   assert.equal(bands.length,4,'4 doors and no stiles/mullion when face_frame is off');
+  }
+ }
 });
 await regression('built-in scribe crown meets ceiling with no gap and fixed top agrees with runFit',async()=>{
  // Ceiling-height run with crown: scribe crown ends flush at 9 ft (0 gap), top rail sits directly under it.

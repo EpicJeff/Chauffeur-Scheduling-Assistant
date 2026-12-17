@@ -379,13 +379,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(slot==='counter')geometry.userData.kitchenCounterSpans=counts.counters;
       let finish,ref=null;
       if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
-      else if(built&&slot==='appliance'&&!p.materials[slot]){
-        finish=whiteAppliance?whiteAppliance():(material?material(()=>{
-          const key='appliance#f2f3f5';
-          if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:'appliance',color:'#f2f3f5',roughness:.25,metalness:.05}));
-          return materials.get(key);
-        }):mat('stainless',level));
-      }else{
+      else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
+      else{
         const role=roles[slot],kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
         const own=p.materials[slot]??(built&&['top','back'].includes(slot)?p.materials.box:null);
         finish=own?material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level))):kind?kindMat(role,{level:level.id}):mat(role,level);
