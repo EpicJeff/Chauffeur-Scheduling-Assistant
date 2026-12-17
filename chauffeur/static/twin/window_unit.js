@@ -16,7 +16,7 @@ export function windowGrilleColumns({width, height, type = 'double_hung', grille
     glassWidth = sashWidth - Math.min(2.25 / 12, sashWidth / 4)
       - Math.min((type === 'slider' ? 1.5 : 2.25) / 12, sashWidth / 4);
   }
-  return lites(grilleCols, glassWidth);
+  return (type === 'slider' ? 2 : 1) * lites(grilleCols, glassWidth);
 }
 
 // Unit-local feet: bottom y=0, centred on x, exterior toward +z. Only the

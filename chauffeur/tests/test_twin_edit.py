@@ -1110,6 +1110,47 @@ def scenario_window_packages():
         check(twin_edit._value_words(field, value) == expected, expected)
 
 
+def scenario_window_package_review_regressions():
+    from services import twin_model_bridge, twin_model_ops, twin_objects
+    from services.twin_window_packages import rescale
+    setup = house()
+    b = setup['buildings'][0]
+    w = next(o for o in b['openings'] if o['kind'] == 'window')
+    for width, panels, widths, expected in [
+        (9, 5, [1.58, 1.58, 2.7, 1.58, 1.56], 'Wide centre, 2.7 ft'),
+        (6, 3, [2.25, 1.5, 2.25], 'Wide centre, 1.5 ft'),
+        (3, 3, [1, 1, 1], 'Wide centre, 1 ft'),
+        (9.04, 5, [1.5, 1.5, 3, 1.5, 1.54], 'Custom unit widths'),
+        (8, 3, [2.004, 3.992, 2.004], 'Wide centre, 3.99 ft'),
+    ]:
+        w.update(width=width, panels=panels, unit_widths=None, unit_types=None)
+        for apply, target in [(twin_edit.apply, 'piece'), (lambda p, op: twin_model_ops.apply(twin_model_bridge.assemble(p)[0], op), 'id')]:
+            changed, words = apply(setup, dict(op='set', building=b['id'], **{target:w['id']}, field='unit_widths', value=widths))
+            flat = twin_model_bridge.flatten(changed) if target == 'id' else changed
+            check(expected in words, words)
+            check(twin_edit._value_words('unit_widths', piece(flat, w['id'])['unit_widths']) == expected, expected)
+    w.update(width=6, panels=3, unit_widths=[1.5, 3, 1.5], unit_types=[None, 'picture', None])
+    twin_objects.update(w, {'unit_types': [None, None, None]}, opening=True)
+    check(w['unit_types'] is None, 'all-null unit types normalize to null')
+    for value in [None, [None, None, None]]:
+        check(twin_edit._value_words('unit_types', value) == 'Same window types', value)
+    w['unit_types'] = [None, 'picture', None]
+    for apply, target in [(twin_edit.apply, 'piece'), (lambda p, op: twin_model_ops.apply(twin_model_bridge.assemble(p)[0], op), 'id')]:
+        _, words = apply(setup, dict(op='set', building=b['id'], **{target:w['id']}, field='unit_types', value=[None, None, None]))
+        check('Same window types' in words, words)
+    rounding = {'width': 4.5, 'unit_widths': [2.5, 5, 2.5]}
+    rescale(rounding, 10)
+    check(rounding['unit_widths'] == [1.13, 2.25, 1.12], rounding)
+    from twin_editor_dom import PRELUDE, run_node
+    code, output = run_node(PRELUDE + """
+const {scaledUnitWidths}=await import(file('static/twin/editor/window_package_patch.js'));
+console.log(JSON.stringify(scaledUnitWidths(input.piece,4.5)));
+""", {'root': os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+       'piece': {'width': 10, 'unit_widths': [2.5, 5, 2.5]}})
+    check(code == 0, output)
+    check(json.loads(output) == rounding['unit_widths'], 'JS and Python agree at half-cent ties')
+
+
 def scenario_transom_atomic_head_and_undo():
     from services import twin_model_bridge, twin_model_ops
     setup = house()
@@ -1145,6 +1186,7 @@ def scenario_transom_atomic_head_and_undo():
 
 if __name__ == '__main__':
     scenario_window_packages()
+    scenario_window_package_review_regressions()
     scenario_transom_atomic_head_and_undo()
     scenario_accept_invalid_door_names_kind_and_plain_reason()
     scenario_ridge_x_gable_moves_and_deletes()

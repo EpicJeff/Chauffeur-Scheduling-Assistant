@@ -1690,8 +1690,6 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         extra = {k: op[k] for k in twin_objects.SCHEMA['opening'] if k in op}
         if extra:
             twin_objects.update(piece, extra, opening=True, new_copy=True)
-        if 'panels' in op:
-            piece['panels'] = twin_objects.opening_panels(piece, op['panels'])
         building['openings'].append(piece)
         noun = {'slider': 'sliding door', 'bifold': 'folding door', 'garage': 'garage door',
                 'passage': 'passage'}.get(op['kind'], op['kind'])
@@ -2044,7 +2042,13 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         from services import twin_edit, twin_model_bridge
         flat = twin_model_bridge.flatten({'buildings': [building]})
         piece_kind, piece, flat_building, _ = twin_edit._find(flat, op.get('id'), building['id'])
-        return twin_edit._detail_summary(piece_kind, piece, flat_building, op['field'], op.get('value')) + '.'
+        value = piece.get(op['field'])
+        if op['field'] == 'cladding_split':
+            if piece_kind == 'level':
+                value = piece.get('materials', {}).get('cladding_split')
+            elif piece_kind == 'wall' and 'cladding_split' not in piece:
+                value = {'inherit': True}
+        return twin_edit._detail_summary(piece_kind, piece, flat_building, op['field'], value) + '.'
     if kind == 'set_roof_support':
         parts = []
         if any(k in op for k in ('support','at','host','thickness_ft','fascia')): parts.append('the roof supports')

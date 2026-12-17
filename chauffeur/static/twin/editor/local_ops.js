@@ -14,7 +14,7 @@ import { migrateLawnLook } from '../grass_field.js';
 import { isSupported } from '../roof_supports.js';
 import { rectangleEdgeIndices } from '../twin_roof.js';
 import { openingFloor } from '../twin_floors.js';
-import { openingPatch } from './opening_patch.js';
+import { openingPatch } from './window_package_patch.js';
 import { padSlopeError } from '../pad_surface.js';
 import { gradeMarkError, gradeMarkBounds } from '../grade_marks.js';
 import { buildingFootprint, inPolygon, segmentIntersection } from '../twin_ground.js';

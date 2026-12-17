@@ -2529,7 +2529,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const boundaries = widths ? [0] : null;
           if (widths) for (const w of widths) boundaries.push(boundaries.at(-1) + w);
           for (let i = 1; i < units; i++) openingBox('window_frame', h.u0 + (widths ? boundaries[i] : width * i / units), cv, fw, height, 0.22);
-          if (transom) openingBox('window_frame', cu, h.v1 - transomHeight, width, fw, 0.22);
           for (let i = 0; i < units; i++) {
             const centre = h.u0 + (widths ? boundaries[i] + widths[i] / 2 : width * (i + .5) / units);
             const unitWidth = (widths ? widths[i] : width / units) - fw, unitHeight = height - transomHeight - fw;
@@ -2546,6 +2545,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 kindRef(part, h), part), part);
             }
             if (transom) {
+              openingBox('window_frame', centre, h.v1 - transomHeight, unitWidth, fw, 0.22);
               const match = transom.grille === 'match', colonial = transom.grille === 'colonial' || match && h.grille === 'colonial';
               const light = buildWindowUnit({type:'fixed',width:unitWidth,height:transomHeight-fw,
                 grille:colonial?'colonial':'none',grilleRows:1,

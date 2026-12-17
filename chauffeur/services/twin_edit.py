@@ -489,14 +489,15 @@ def _value_words(field, value):
         if value is None:
             return 'Equal units'
         mid = len(value) // 2
-        if len(value) >= 3 and len(value) % 2 and value[mid] > value[0] and all(abs(v - value[0]) < .011 for i, v in enumerate(value) if i != mid):
+        sides = [v for i, v in enumerate(value) if i != mid]
+        if len(value) >= 3 and len(value) % 2 and max(sides) - min(sides) <= .006 * (len(value) - 1) + .005:
             return f'Wide centre, {value[mid]:g} ft'
         return 'Custom unit widths'
     if field == 'unit_types':
         from services.twin_objects import SCHEMA
         if value and len(value) % 2 and value[len(value) // 2] and all(v is None for i, v in enumerate(value) if i != len(value) // 2):
             return SCHEMA['opening']['window_type']['labels'][value[len(value) // 2]] + ' centre'
-        return 'Custom unit types' if value else 'Same window types'
+        return 'Custom unit types' if value and any(value) else 'Same window types'
     if field == 'transom':
         return f"Transom {value['height_ft']:g} ft, {value['grille']}" if value else 'No transom'
     if field == 'cladding_split':

@@ -2,7 +2,7 @@ import { materialName, describeMaterial } from './material_catalog.js';
 import { defaultGambrel, lowerCladding } from '../house_pieces.js';
 import { schema } from '../objects.js';
 import { createSlotRow } from './slot_row.js';
-import { transomPatch, wideCentre, centreWidths } from './opening_patch.js';
+import { transomPatch, wideCentre, centreWidths } from './window_package_patch.js';
 
 export function housePieceFields(record, add, set) {
   const {piece:p, kind, building:b}=record;
@@ -32,7 +32,7 @@ export function housePieceFields(record, add, set) {
           }});
         const types=schema()?.opening?.window_type;
         add('house.centre_type','Centre type',p.unit_types?.[mid]||'',v=>set({unit_types:
-          Array.from({length:panels},(_,i)=>i===mid?(v||null):null)}),
+          v ? Array.from({length:panels},(_,i)=>i===mid?v:null) : null}),
           {type:'select',choices:[['','Same as window'],...(types?.choices||[]).map(v=>[v,types.labels[v]])]});
       }
     }

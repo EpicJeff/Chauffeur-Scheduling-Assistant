@@ -259,20 +259,22 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       .filter(row=>row.key.startsWith('house.'))) {
       const label=document.createElement('label');label.textContent=field.label;
       const input=document.createElement(field.type==='select'?'select':'input');
-      if(field.type==='select')for(const c of field.choices){const o=document.createElement('option');o.value=c.value;o.textContent=c.label;input.append(o);}
-      else input.type=field.type==='checkbox'?'checkbox':'text';
+      if(field.type==='select')for(const c of field.choices){const o=document.createElement('option');o.value=c.value;o.textContent=c.label;o.disabled=!!field.disabledChoices?.includes(c.value);input.append(o);}
+      else {
+        input.type=field.type==='checkbox'?'checkbox':field.type==='number'?'number':'text';
+        for(const attr of ['step','min','max'])if(field[attr]!=null)input[attr]=String(field[attr]);
+      }
       input.value=field.value;input.checked=!!field.value;input.disabled=!canEdit();input.setAttribute('aria-label',field.label);
       input.addEventListener('change',()=>{
         let value;
-        try {value=field.parse(field.type==='checkbox'?input.checked:input.value);} catch(error){report(error);return;}
+        try {value=field.parse(field.type==='checkbox'?input.checked:input.value);} catch(error){report(error);layout=null;draw();return;}
         queue(async()=>{
           if(!canEdit())return;
           const current=selectionFields(getPlan(),[{kind,pieceId:piece.id,buildingId:building?.id}],{getModel,canEdit})
             .find(row=>row.key===field.key);
           const operations=current?await current.operations(value):[];
           if(operations.length)await applyBatch(operations);
-          layout=null;draw();
-        }).catch(report);
+        }).catch(report).finally(()=>{layout=null;draw();});
       });
       label.append(input);host.append(label);
     }

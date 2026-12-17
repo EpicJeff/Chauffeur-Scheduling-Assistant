@@ -1,6 +1,6 @@
 """Window package validation and resize rules shared by every editing path."""
 import math
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 FIELDS = ('unit_widths', 'unit_types', 'transom')
 
@@ -10,7 +10,7 @@ def finite(value):
 
 
 def rounded_widths(values, width):
-    result = [round(v, 2) for v in values]
+    result = [float(Decimal(str(v)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)) for v in values]
     # Decimal feet avoid turning a valid 1 ft last unit into 0.9999999999999996.
     result[-1] = float(Decimal(str(width)) - sum(Decimal(str(v)) for v in result[:-1]))
     return result
@@ -60,6 +60,8 @@ def validate(piece):
     if types is not None and (type(panels) is not int or panels < 2 or not isinstance(types, list) or len(types) != panels
             or any(v is not None and (not isinstance(v, str) or v not in SCHEMA['opening']['window_type']['choices']) for v in types)):
         raise ValueError('Choose one valid window type per unit, or Same as window; use at least two units.')
+    if types is not None and all(v is None for v in types):
+        piece['unit_types'] = None
     if transom is not None:
         if (not isinstance(transom, dict) or set(transom) != {'height_ft', 'grille'}
                 or not finite(transom['height_ft']) or not .75 <= transom['height_ft'] <= 3

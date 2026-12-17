@@ -15,6 +15,7 @@ export function openingPatch(piece, changes) {
   } else if ('width' in patch && piece.unit_widths && !('unit_widths' in patch)) {
     patch.unit_widths = scaledUnitWidths(piece, patch.width);
   }
+  if (Array.isArray(patch.unit_types) && patch.unit_types.every(v => v === null)) patch.unit_types = null;
   return patch;
 }
 
@@ -24,8 +25,9 @@ export function transomPatch(piece, transom) {
 
 export function wideCentre(piece) {
   const widths = piece.unit_widths, n = piece.panels || 1, mid = Math.floor(n / 2);
-  return n >= 3 && n % 2 && widths?.length === n && widths[mid] > widths[0]
-    && widths.every((v, i) => i === mid || Math.abs(v - widths[0]) < .011);
+  if (n < 3 || n % 2 === 0 || widths?.length !== n) return false;
+  const sides = widths.filter((_, i) => i !== mid);
+  return Math.max(...sides) - Math.min(...sides) <= .006 * (n - 1) + .005;
 }
 
 export function centreWidths(piece, centre) {

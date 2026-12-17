@@ -128,7 +128,13 @@ await test('package_centres_types_transom_grid_and_budget',async()=>{
   assert.deepEqual(ps.map(o=>{o.geometry.computeBoundingBox();return Math.round(centre(o.geometry.boundingBox).x*100)/100;}),[7,7,10,10,13,13]);
   const frames=objects.filter(o=>o.userData.part==='window_frame');
   for(const x of [8,12])assert.ok(frames.some(o=>{o.geometry.computeBoundingBox();const b=o.geometry.boundingBox;return Math.abs(centre(b).x-x)<1e-5&&Math.abs(size(b).y-5)<1e-5;}),'full-height mullion at '+x);
-  assert.ok(frames.some(o=>{o.geometry.computeBoundingBox();const b=o.geometry.boundingBox;return Math.abs(centre(b).y-(windowPlan().buildings[0].base+7-1.25))<1e-5&&Math.abs(size(b).x-8)<1e-5&&Math.abs(size(b).y-.16)<1e-5;}),'transom boundary bar');
+  const segments=frames.filter(o=>{o.geometry.computeBoundingBox();const b=o.geometry.boundingBox;return Math.abs(centre(b).y-(windowPlan().buildings[0].base+7-1.25))<1e-5&&Math.abs(size(b).y-.16)<1e-5&&Math.abs(size(b).z-.22)<1e-5;});
+  assert.equal(segments.length,3,'one transom bar per unit');
+  segments.sort((a,b)=>centre(a.geometry.boundingBox).x-centre(b.geometry.boundingBox).x);
+  for(const [i,o] of segments.entries()){
+   near(centre(o.geometry.boundingBox).x,[7,10,13][i]);near(size(o.geometry.boundingBox).x,[2,4,2][i]-.16);
+   near(o.geometry.boundingBox.min.x,[6.08,8.08,12.08][i]);near(o.geometry.boundingBox.max.x,[7.92,11.92,13.92][i]);
+  }
   assert.equal(rendered(out).length,rendered(baseline).length,'transom adds no draws');
   const packageOut=await generate(windowPlan({width:8,unit_widths:[2,4,2],transom:{height_ft:1.25,grille:'colonial'}}),tier);
   const tris=out=>rendered(out).reduce((n,o)=>n+(o.geometry.index?.count??o.geometry.attributes.position.count)/3,0);
@@ -140,6 +146,13 @@ await test('package_centres_types_transom_grid_and_budget',async()=>{
   try{await generate(windowPlan({grille,transom:{height_ft:1.25,grille:'match'}}));}finally{delete globalThis.captureUnit;}
   assert.ok(calls.filter(o=>o.type==='fixed').every(o=>o.grille==='none'),'no match on non-colonial units');
  }
+});
+await test('slider_match_counts_both_sashes',async()=>{
+ assert.equal(W.windowGrilleColumns({width:3.84,height:3.59,type:'slider'}),4);
+ assert.equal(W.windowGrilleColumns({width:3.84,height:3.59,type:'slider',grilleCols:3}),6);
+ const calls=[];globalThis.captureUnit=o=>calls.push(o);
+ try{await generate(windowPlan({panels:1,width:4,window_type:'slider',grille:'colonial',transom:{height_ft:1.25,grille:'match'}}));}finally{delete globalThis.captureUnit;}
+ assert.equal(calls.find(o=>o.type==='fixed').grilleCols,4);
 });
 await test('package_fields_change_geometry_key_but_window_grilles_do_not',async()=>{
  const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));

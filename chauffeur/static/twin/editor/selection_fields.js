@@ -15,7 +15,7 @@ import { facingNormal } from '../live/fixture_geometry.js';
 import { waterDriveFields } from './water_drive.js';
 import { housePieceFields } from './house_piece_fields.js';
 import { stairClearanceField } from './stair_shelf.js';
-import { openingPatch } from './opening_patch.js';
+import { openingPatch } from './window_package_patch.js';
 
 // Shared with the ordinary Properties card: set fields accept the same units.
 export function feetInches(value) {
