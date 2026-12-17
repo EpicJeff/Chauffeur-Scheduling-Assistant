@@ -82,7 +82,7 @@ export function lawnSource({grass, stats, look, tier, frameMs}) {
       {label:'Open lawn card', select:'lawn'}]};
 }
 export function kitchenSource({kitchens, stats}) {
-  return kitchens?.draws > 0 ? {id:'kitchens', label:'Kitchens', share:costShare(kitchens, stats), draws:kitchens.draws,
+  return kitchens?.draws > 0 ? {id:'kitchens', label:'Kitchens and built-ins', share:costShare(kitchens, stats), draws:kitchens.draws,
     detail:`${kitchens.draws} draws, ${countLabel(kitchens.triangles)} triangles`, fixes:[]} : null;
 }
 export function plantsSource({plants, plantGroups = [], stats, frameMs, tier}) {

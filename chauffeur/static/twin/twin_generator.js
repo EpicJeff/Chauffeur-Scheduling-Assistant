@@ -702,7 +702,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   }
   for(const run of b.runs||[]){
     for(const [slot,ref] of Object.entries(run.materials||{}))if(ref){
-      const role={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless'}[slot];
+      const role={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'}[slot];
       if(role)finishes.push(['kitchen-run',run.id,slot,resolved(role,ref)]);
     }
     for(const [index,e] of (run.elements||[]).entries())if(e.model){
@@ -6093,6 +6093,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},
           dark:plain('firebox','#161618',{roughness:.95}),glass,
           red:()=>plain('error',twinDanger),
+          whiteAppliance:()=>plain('appliance','#f2f3f5',{roughness:.25,metalness:.05}),
           buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,group,seed,bakePrefix,routeGeometry})=>{
             buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
               parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,

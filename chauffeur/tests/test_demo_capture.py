@@ -1782,6 +1782,41 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
             demo.capture(out, ['twin-overview', 'twin-kitchen'])
             self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-kitchen']])
 
+    def test_built_ins_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services import twin_runs
+        from services.twin_model_bridge import flatten
+        model = demo_seed.built_ins_demo_model()
+        building = flatten(model)['buildings'][0]
+        self.assertEqual(len(building['fireplaces']), 1)
+        fp = building['fireplaces'][0]
+        self.assertEqual(fp.get('band_in'), 4)
+        self.assertEqual(fp.get('mantel', {}).get('style'), 'full')
+        runs = building['runs']
+        self.assertEqual(len(runs), 3)
+        self.assertTrue(all(r.get('kind') == 'built_in' for r in runs))
+        alcoves = [r for r in runs if r.get('fill')]
+        benches = [r for r in runs if not r.get('fill')]
+        self.assertEqual(len(alcoves), 2)
+        self.assertEqual(len(benches), 1)
+        self.assertEqual(benches[0]['elements'][0]['type'], 'seat')
+        self.assertEqual(benches[0]['elements'][0]['upper']['type'], 'lockers')
+        for r in runs:
+            self.assertFalse(twin_runs.run_fit(building, r), r)
+        for shot in ('twin-built-ins', 'twin-mudroom'):
+            self.assertIn(shot, demo.OPT_IN_SHOTS)
+            self.assertIn(shot, demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['twin-built-ins']),
+                         ['twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker'])
+        self.assertEqual(demo._still_names(['twin-mudroom']), ['twin-mudroom'])
+        for still in ('twin-built-ins-card', 'twin-built-ins-picker'):
+            self.assertIn(still, demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-built-ins', 'twin-mudroom'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list],
+                             [['twin-overview'], ['twin-built-ins'], ['twin-mudroom']])
+
     def test_porch_fireplace_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -3386,7 +3421,7 @@ try {
         inventory.remove('twin-grade-marks-close')
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-kitchen', 'twin-kitchen-card', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-kitchen', 'twin-kitchen-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-window-types'), 'twin-shutters')
         at = inventory.index('twin-porch-screened')
