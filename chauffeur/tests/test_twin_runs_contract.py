@@ -60,6 +60,70 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_kitchen_details_record_and_mirrors(self):
+        cases=[]
+        for element,spec in runs.ELEMENT_TYPES.items():
+            for upper in ['stacked','chimney_hood','hutch','niche','floating_shelf']:
+                e=dict(type=element,upper=dict(type=upper))
+                if spec['width_in'][1]>=24: e['width_in']=max(24,spec['width_in'][2])
+                source=dict(record(),elements=[e]); value=copy.deepcopy(source)
+                allowed=(upper=='chimney_hood' and element in ('range','cooktop') or
+                         upper=='hutch' and element=='base' or
+                         upper in ('stacked','niche','floating_shelf') and 'cabinet' in spec['uppers'])
+                allowed=allowed and not (upper=='niche' and spec['width_in'][1]<24)
+                err=runs.record_error(value)
+                self.assertEqual(err is None,allowed,(element,upper,err))
+                if err:self.assertEqual(value,source)
+                cases.append(dict(source=source,value=value,error=err))
+        for kind in ['kitchen','island','built_in']:
+            for backsplash in ['uppers','full','bad',None]:
+                source=dict(record(),kind=kind,backsplash=backsplash)
+                if kind=='island':source.update(host=dict(floor='room'),at=[5,5])
+                if kind=='built_in':source['elements']=[dict(type='cabinet')]
+                value=copy.deepcopy(source);err=runs.record_error(value)
+                self.assertEqual(err is None,kind=='kitchen' and backsplash in ('uppers','full'))
+                if not err:self.assertEqual('backsplash' in value,backsplash=='full')
+                cases.append(dict(source=source,value=value,error=err))
+        for kind in ['island','built_in']:
+            for upper in ['stacked','chimney_hood','hutch','niche','floating_shelf']:
+                source=dict(record(),kind=kind,elements=[dict(type='cabinet' if kind=='built_in' else 'base',width_in=36,upper=dict(type=upper))])
+                if kind=='island':source.update(host=dict(floor='left'),at=[5,5])
+                value=copy.deepcopy(source);err=runs.record_error(value)
+                self.assertEqual(err is None,kind=='built_in' and upper=='stacked')
+                cases.append(dict(source=source,value=value,error=err))
+            source=dict(record(),kind=kind,materials=dict(hood=dict(id='cabinet')))
+            if kind=='island':source.update(host=dict(floor='left'),at=[5,5])
+            else:source['elements']=[dict(type='cabinet')]
+            value=copy.deepcopy(source);err=runs.record_error(value);self.assertIsInstance(err,str)
+            cases.append(dict(source=source,value=value,error=err))
+        narrow=dict(record(),elements=[dict(type='base',width_in=23,upper=dict(type='niche'))])
+        self.assertEqual(runs.record_error(narrow),'A niche needs an upper at least 24 in wide.')
+        self.assertEqual(runs.record_error(dict(record(),elements=[dict(type='sink',upper=dict(type='hutch'))])), 'A hutch stands on a base cabinet.')
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+assert.deepEqual(r.ELEMENT_TYPES,config.types);
+for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.recordError(v),c.error);assert.deepEqual(v,c.value);}
+""",dict(cases=cases,types=runs.ELEMENT_TYPES)),0)
+
+    def test_kitchen_details_ceiling_and_window_mirrors(self):
+        cases=[]
+        for upper in ['stacked','chimney_hood','hutch','niche','floating_shelf']:
+            b=building();r=dict(record(at=8),elements=[dict(type='range' if upper=='chimney_hood' else 'base',width_in=36,upper=dict(type=upper))])
+            b['openings']=[dict(id='win',wall='south',kind='window',at=6.5,width=1,sill=3.5,head=4.4 if upper=='hutch' else 7)]
+            self.assertEqual(len(runs.run_upper_cuts(b,r)),2,upper)
+            cases.append(shared_case(b,r))
+        b=building();r=dict(record(at=8),elements=[dict(type='base',width_in=36,upper=dict(type='stacked'))])
+        for ceiling,issue in [(9,False),(6.5,False),(6,True)]:
+            b['rooms'][0]['ceiling']=ceiling+.5  # room floor is half a foot above the level
+            self.assertEqual(any(i['kind']=='ceiling' for i in runs.run_fit(b,r)),issue)
+            cases.append(shared_case(b,r))
+        # Stacked uses the same low eave lookup as built-ins, not just level.ceiling.
+        b=joined_building();b['rooms'][0]['flat_ceiling']=False
+        b['roof']=dict(sections=[dict(id='roof',kind='shed',rect=[0,0,18,12],plate=5.5,pitch=0,low_side='y1',overhang=0)])
+        self.assertTrue(any(i['kind']=='ceiling' for i in runs.run_fit(b,r)))
+        cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
     def test_built_in_record_types_and_refusals(self):
         cases=[]
         for kind, specs in [('kitchen',runs.ELEMENT_TYPES),('built_in',runs.BUILT_IN_TYPES)]:
@@ -73,9 +137,13 @@ class Contract(unittest.TestCase):
                     self.assertEqual(parsed['elements'][0]['upper']['type'], 'none' if type_=='laundry' and variant=='stacked' else spec['upper'])
                     for upper in allowed:
                         value=copy.deepcopy(p);value['elements'][0]['upper']=dict(type=upper)
+                        if kind=='kitchen' and upper=='niche':
+                            if spec['width_in'][1]<24: continue
+                            value['elements'][0]['width_in']=max(24,spec['width_in'][2])
+                        source=copy.deepcopy(value)
                         error=runs.record_error(value);self.assertIsNone(error)
                         again=copy.deepcopy(value);self.assertIsNone(runs.record_error(again));self.assertEqual(again,value)
-                        cases.append(dict(source=copy.deepcopy(p)|dict(elements=[e|dict(upper=dict(type=upper))]),canonical=value,error=None))
+                        cases.append(dict(source=source,canonical=value,error=None))
         good=dict(record(),kind='built_in',fill=False,top='ceiling',style=dict(face_frame=True),elements=[dict(type='cabinet',width_in=24)])
         canonical=copy.deepcopy(good);self.assertIsNone(runs.record_error(canonical))
         self.assertEqual(canonical,dict(record(),kind='built_in',elements=[dict(type='cabinet')]))
@@ -721,7 +789,12 @@ assert.equal(defaultRunAt(config.building,'south','left',14),config.expected);
             for variant in spec['variants']:
                 check(dict(record(),elements=[dict(type=typ,variant=variant)]))
             for upper in spec['uppers']:
-                check(dict(record(),elements=[dict(type=typ,upper=dict(type=upper))]))
+                e=dict(type=typ,upper=dict(type=upper))
+                if upper=='niche':
+                    if spec['width_in'][1]<24:
+                        check(dict(record(),elements=[e]),'A niche needs an upper at least 24 in wide.');continue
+                    e['width_in']=max(24,spec['width_in'][2])
+                check(dict(record(),elements=[e]))
             if spec['model']:
                 check(dict(record(),elements=[dict(type=typ,model='invented-model')]))
         full=runs.kitchen_run(record())

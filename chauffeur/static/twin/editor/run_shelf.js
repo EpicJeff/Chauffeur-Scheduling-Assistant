@@ -7,7 +7,7 @@ import { surfaceDescription } from './material_catalog.js';
 const labels={base:'Base cabinet',sink:'Sink',dishwasher:'Dishwasher',range:'Range',cooktop:'Cooktop',oven_tower:'Oven tower',fridge:'Fridge',pantry:'Pantry',filler:'Filler',
   cabinet:'Cabinet',shelves:'Shelves',tall:'Tall',bookcase:'Bookcase',desk:'Desk',seat:'Seat',media:'Media',laundry:'Laundry',hook_rail:'Hook rail',
   doors:'Doors',drawers:'Drawers',cubbies:'Cubbies',open:'Open',side_by_side:'Side by side',stacked:'Stacked',panel:'Panel',lockers:'Lockers',hooks:'Hooks',
-  oven_micro:'Oven + microwave',double_oven:'Double oven',bare:'Bare',glass:'Glass',shelf:'Shelf',hood:'Hood',none:'None'};
+  oven_micro:'Oven + microwave',double_oven:'Double oven',bare:'Bare',glass:'Glass',shelf:'Shelf',hood:'Hood',chimney_hood:'Chimney hood',hutch:'Hutch',niche:'Niche',floating_shelf:'Floating shelves',none:'None'};
 const variantLabel=v=>v==='panel'?'Panelled':labels[v];
 const fmtIn=v=>String(Math.round(v*10)/10);
 
@@ -135,7 +135,7 @@ export function drawRunShelf(host,record,options) {
     field(row,label('width (in)'),isAuto?'':e.width_in,value=>editElement(index,element=>{
       if(value===null)delete element.width_in;else element.width_in=value;
     }),null,[minW,spec.width_in[1]],built&&p.fill?{allowEmpty:true,placeholder:isAuto?`Auto (${fmtIn(sharedWidth)} in)`:'Auto'}:{});
-    if(!island&&spec.uppers.length>1)field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,labels[v]]));
+    if(!island&&spec.uppers.length>1)field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,!built&&v==='stacked'?'Stacked to ceiling':labels[v]]));
     if(spec.model)drawOpeningModelSlot(row,{...record,piece:e},{...options,report:fail,showParts:false,expectedKind:e.type,generatedLabel:'None (built-in)',
       acceptModel:entry=>entry.kind==='model'||entry.kind===e.type||entry.kind==='furniture'&&(entry.object_kind===e.type||entry.category===e.type),
       assign:async model=>{if(await editElement(index,element=>{if(model)element.model=model;else delete element.model;})===false)throw Object.assign(new Error(error.textContent),{shown:true});}});
@@ -148,6 +148,7 @@ export function drawRunShelf(host,record,options) {
   for(const [key,label,choices] of [['door','Door',[['shaker','Shaker'],['slab','Slab'],['raised','Raised panel'],['glass','Glass']]],['hardware','Hardware',[['bar','Bar pull'],['knob','Knob'],['cup','Cup pull'],['none','None']]],['toe_kick','Toe kick'],['crown','Crown'],...(built?[['face_frame','Face frame']]:[])])
     field(style,label,p.style[key],value=>change(()=>({style:{...parsed().style,[key]:value}})),choices);
   if(!built&&!island){
+    field(style,'Backsplash',p.backsplash,value=>change({backsplash:value}),[['uppers','To uppers'],['full','Full height']]);
     const uppers=section('Uppers');
     for(const [key,label] of [['bottom_in','Bottom height (in)'],['height_in','Height (in)']])field(uppers,label,p.uppers[key],value=>change(()=>({uppers:{...parsed().uppers,[key]:value}})),null,UPPERS[key]);
     const corners=runCorners(record.building).filter(c=>c.owner===id);
@@ -158,9 +159,9 @@ export function drawRunShelf(host,record,options) {
       if(!allowed){[...input.children].find(o=>o.value==='lazy_susan').disabled=true;const reason=document.createElement('small');reason.textContent='Lazy susan needs both arms 36 in or longer.';s.append(reason);}
     }}
   }
-  const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless'};
-  for(const key of (island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
-    resolve:ref=>surfaceDescription(getPlan(),{ref,role:roles[key],building:building(),level:frame()?.level},getKit()),
+  const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless'};
+  for(const key of (island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
+    resolve:ref=>surfaceDescription(getPlan(),{ref:ref??(key==='hood'?parsed()?.materials.box:null),role:roles[key],building:building(),level:frame()?.level},getKit()),
     materialOperation:ref=>operation({materials:{...latest()?.materials,[key]:ref}}),
     onChange:async ref=>{if(await change(()=>({materials:{...latest()?.materials,[key]:ref}}))===false)throw Object.assign(new Error(error.textContent),{shown:true});}
   }));

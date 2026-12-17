@@ -462,13 +462,14 @@ def kitchen_demo_model():
     # Six extra inches on the owner and window keep the sink centred.
     for wall, at, elements in [
         ('w2', 9.75, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
-                      dict(type='base', width_in=18, variant='drawers'), dict(type='base', width_in=36)]),
-        ('w1', 19.75, [dict(type='base', width_in=18), dict(type='range', width_in=30),
-                       dict(type='base', width_in=18, variant='drawers'), dict(type='pantry', width_in=24),
+                      dict(type='base', width_in=18, variant='drawers'), dict(type='base', width_in=36, upper=dict(type='floating_shelf'))]),
+        ('w1', 19.75, [dict(type='base', width_in=18, upper=dict(type='stacked')), dict(type='range', width_in=30, upper=dict(type='chimney_hood')),
+                       dict(type='base', width_in=18, variant='drawers', upper=dict(type='stacked')), dict(type='pantry', width_in=24),
                        dict(type='fridge', width_in=36, variant='bare')]),
     ]:
         model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house',
-                                                wall=wall, side='left', at=at, elements=elements))[0]
+                                                wall=wall, side='left', at=at, elements=elements,
+                                                **(dict(backsplash='full') if wall=='w1' else {})))[0]
     # Split at 17 ft, behind the range: the run spans 9.25-19.75 ft
     # and must still read as one run across the joined walls.
     model = twin_model_ops.apply(model, dict(op='split_wall', building='synth-house', wall='w1', at=17))[0]

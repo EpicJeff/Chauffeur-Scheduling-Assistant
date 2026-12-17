@@ -2,13 +2,14 @@
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
 import { kitchenRun, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, lineSpan, hostSpan, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
-import { buildBuiltInParts } from './built_in_parts.js';
+import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
+import { cloneMaterial } from './material_clone.js';
 
 const EPS=1e-6, I=1/12, gap=I/8;
 const lost=r=>['ghost','proposal'].includes(r.state);
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1];
-const roles={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
+const roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
 
 // Convex clipping, including interpolated UVs/normals, keeps the actual surface
 // on each side of a fit boundary. No red overlay or duplicate solid is added.
@@ -26,6 +27,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,whiteAppliance,buildApplianceModel}=ctx;
   let container=null;
+  const hoodFinishes=new Map();
   const corners=runCorners(building,{butts:true}),pairs=corners.filter(c=>{
     if(c.butt)return false;
     const owner=building.runs.find(r=>r.id===c.owner),parsed=kitchenRun(owner),elements=parsed.elements;
@@ -41,6 +43,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       container.userData.kitchenBatch=true;group.add(container);
     }
     const p=kitchenRun(run),island=p.kind==='island',built=p.kind==='built_in';
+    // Only detail runs consult the ceiling, preserving the existing default buffers.
+    const details=!island&&!built&&(p.backsplash==='full'||p.elements.some(e=>['stacked','chimney_hood','hutch','niche','floating_shelf'].includes(e.upper.type)));
+    const ceilingTop=details?runTop(building,{...run,top:'ceiling'}).top_in*I:0;
     const f=island?islandFrame(building,run):runFrame(building,run),floor=f.floor;
     use({...run,level:level.id},'run',run.id,f.room.id);
     const buckets=new Map(),counts={fronts:0,doors:0,drawers:0,corners:0,counters:0};
@@ -471,7 +476,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           const edge=c.x+c.sign*.375*I;
           if(c.sign>0)ba=edge;else bb=edge;
         }
-        let rects=[[ba,bb,ct,e.upper.type==='hood'?ub+6*I:ub]];
+        const full=p.backsplash==='full',ut=e.upper.type;
+        const splashTop=full&&['none','shelf','floating_shelf','chimney_hood'].includes(ut)?ceilingTop:ut==='hutch'?ct:e.upper.type==='hood'?ub+6*I:ub;
+        let rects=[[ba,bb,ct,splashTop]];
         for(const o of building.openings||[]){
           if(lost(o)||o.kind!=='window')continue;
           const span=lineSpan(f.line,o.wall,o.at-o.width/2,o.at+o.width/2);if(!span)continue;
@@ -482,12 +489,62 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         for(const [l,r,y0,y1] of rects)box('backsplash',l,r,y0,y1,0,.375*I);
       }
     }
+    const shelfBoards=[];
     for(const s of runUpperCuts(building,run)){
-      const e=p.elements[s.element],a=s.lo_ft,b=s.hi_ft,type=e.upper.type;
-      if(e.type==='fridge'&&e.variant==='panel')continue;
-      const bottom=e.type==='fridge'?72*I:ub,d=e.type==='fridge'?depth:ud;
+      const e=p.elements[s.element],type=e.upper.type;
+      let a=s.lo_ft,b=s.hi_ft;
+      // A chimney canopy extends 3 in into its neighbours; their uppers butt to it.
+      if(details&&type!=='chimney_hood')for(const n of f.elements){
+        if(p.elements[n.index].upper.type!=='chimney_hood')continue;
+        if(Math.abs(a-n.hi_ft)<EPS)a+=3*I;
+        if(Math.abs(b-n.lo_ft)<EPS)b-=3*I;
+      }
+      const detail=['stacked','chimney_hood','hutch','niche','floating_shelf'].includes(type);
+      if(e.type==='fridge'&&e.variant==='panel'&&!detail)continue;
+      const bottom=e.type==='fridge'&&!detail?72*I:ub,d=e.type==='fridge'&&!detail?depth:ud;
       if(top<=bottom+1.5*I)continue;
-      if(type==='hood'){
+      if(type==='floating_shelf'){
+        shelfBoards.push([a,b]);continue;
+      }else if(type==='stacked'){
+        const split=stackedSplit(bottom,ceilingTop);
+        cabinet(a,b,bottom,split,d,true);cabinet(a,b,split,ceilingTop,d,true);
+        if(p.style.crown)box('box',a,b,Math.max(bottom,ceilingTop-3*I),ceilingTop,d-.75*I,d+.5*I);
+        continue;
+      }else if(type==='hutch'){
+        const besideStack=[p.elements[s.element-1],p.elements[s.element+1]].some(e=>e?.upper.type==='stacked');
+        const ht=besideStack?ceilingTop:top,hd=15*I;
+        cabinet(a,b,37.5*I,ht,hd,true);
+        if(p.style.crown){
+          const cy=besideStack?ht-3*I:ht;
+          box('box',a,b,cy,cy+3*I,0,hd+.5*I);
+        }
+        continue;
+      }else if(type==='niche'){
+        const bayTop=bottom+18*I,dd=d-.75*I;
+        box('box',a,b,bottom,bottom+.75*I,0,dd);
+        box('box',a,a+.75*I,bottom,Math.min(top,bayTop),0,dd);
+        box('box',b-.75*I,b,bottom,Math.min(top,bayTop),0,dd);
+        box('box',a,b,bottom,Math.min(top,bayTop),0,.75*I);
+        cabinet(a,b,bayTop,top,d,true);crown(a,b,d);continue;
+      }else if(type==='chimney_hood'){
+        const original=f.elements[s.element];
+        if(Math.abs(a-original.lo_ft)<EPS)a-=3*I;
+        if(Math.abs(b-original.hi_ft)<EPS)b+=3*I;
+        const mid=(a+b)/2,w=b-a,low=66*I,canopyTop=78*I,bandTop=80*I,neck=w*.6;
+        const taper=(y0,y1,w0,w1,d0,d1)=>{
+          if(y1<=y0+EPS||w<=EPS)return;
+          const g=boxGeometry(w0,y1-y0,d0),pos=g.attributes.position;
+          for(let i=0;i<pos.count;i++)if(pos.getY(i)>0){pos.setX(i,pos.getX(i)*w1/w0);pos.setZ(i,(pos.getZ(i)+d0/2)*d1/d0-d0/2);}
+          g.computeVertexNormals();g.translate(mid,(y0+y1)/2,d0/2);route(g,'hood');
+        };
+        taper(low,Math.min(canopyTop,ceilingTop),w,neck,21*I,12*I);
+        box('hood',mid-neck/2,mid+neck/2,canopyTop,Math.min(bandTop,ceilingTop),0,12*I);
+        taper(bandTop,ceilingTop-3*I,neck,neck*.8,12*I,12*I);
+        box('hood',mid-neck*.4-.5*I,mid+neck*.4+.5*I,Math.max(bandTop,ceilingTop-3*I),ceilingTop,0,12.5*I);
+        // The steel liner is one downward-facing quad, not another closed box.
+        const g=new THREE.PlaneGeometry(Math.max(EPS,w-2*I),19*I);
+        g.rotateX(Math.PI/2).translate(mid,low-.01*I,10.5*I);route(g,'appliance');continue;
+      }else if(type==='hood'){
         const low=bottom+6*I,high=Math.min(low+12*I,top),g=boxGeometry(b-a,high-low,ud),pos=g.attributes.position;
         for(let i=0;i<pos.count;i++)if(pos.getY(i)>0){pos.setX(i,pos.getX(i)*.5);pos.setZ(i,pos.getZ(i)*.6);}
         g.computeVertexNormals();g.translate((a+b)/2,(low+high)/2,ud/2);route(g,'appliance');
@@ -495,6 +552,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }else cabinet(a,b,bottom,top,d,true,type);
       if(type!=='hood')crown(a,b,d);
     }
+    shelfBoards.sort((a,b)=>a[0]-b[0]);const shelves=[];
+    for(const [a,b] of shelfBoards){const last=shelves.at(-1);if(last&&a<=last[1]+EPS)last[1]=Math.max(last[1],b);else shelves.push([a,b]);}
+    for(const [a,b] of shelves)for(const y of [ub,ub+16*I])box('hood',a,b,y,y+2*I,0,10*I);
     counterSpans.sort((a,b)=>a[0]-b[0]);const continuous=[];
     for(const s of counterSpans){const last=continuous.at(-1);if(last&&s[0]<=last[1]+EPS)last[1]=Math.max(last[1],s[1]);else continuous.push([...s]);}
     counts.counters=continuous.length;
@@ -565,9 +625,15 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
       else{
         const role=roles[slot],kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
-        const own=p.materials[slot]??(built&&['top','back'].includes(slot)?p.materials.box:null);
+        const own=p.materials[slot]??(slot==='hood'||built&&['top','back'].includes(slot)?p.materials.box:null);
         finish=own?material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level))):kind?kindMat(role,{level:level.id}):mat(role,level);
         ref=own?surfaceRef(role,level,own):kind?kindRef(role,{level:level.id}):surfaceRef(role,level);
+      }
+      // Keep the new hood/shelf slot one independently editable draw per finish
+      // on this level, while sharing its shader and textures with the box finish.
+      if(slot==='hood'){
+        if(!hoodFinishes.has(finish))hoodFinishes.set(finish,cloneMaterial(finish));
+        finish=hoodFinishes.get(finish);
       }
       tagPart(mesh(container,geometry,finish,null,seed,ref,`${bakePrefix}-${slot}`),'run');
     }

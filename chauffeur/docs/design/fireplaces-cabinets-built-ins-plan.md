@@ -379,6 +379,18 @@ All new fields are kitchen-run only (islands take the ones named below); canonic
 
 **Tests first:** `test_twin_runs_contract.py` (each upper type allowed and refused, `backsplash` canonical form and refusals, niche width, stacked ceiling fit), `test_twin_runs_ops.py` (update to each), `test_twin_run_geometry_js.py` (fingerprints unchanged at defaults; parts for each type; full backsplash round the hood and cut at a window; hood slot draw only when used; Low), `test_twin_runs_editor_js.py` (the new options and field), `test_twin_gutter_geometry_js.py` (stamp), `test_house_tool.py`, `test_twin_edit_parity_js.py`.
 
+### Task 24: live run drag and open uppers range (5b, owner feedback 2026-12-17)
+
+- **Live drag.** Today a slide handle or gizmo move on a run calls `previewRun`, which runs a full scoped `settle` per frame, so the run lags and jumps. Instead, on gesture start build the dragged run alone into a temporary group (same `kitchen_run_geometry.js` builders, same materials, nothing new compiled) and hide that run's ranges in the merged slot batches (the visibility path runs already use). Each frame only transforms the group: translate along the face line for wall runs, translate and rotate for islands. The card's fit list updates live from `runFit` on the previewed plan (cheap, no geometry). Release or cancel: drop the group, unhide, one settle. Report the drag frame time on the demo kitchen (target under 4 ms per frame, no new programs).
+- **Uppers range.** `uppers.bottom_in` opens to 24-120 and `uppers.height_in` to 6-96 (both mirrors, card, Argyle line); the room ceiling is the only real limit and is already a `ceiling` fit issue. Canonical defaults unchanged.
+- Tests: `test_twin_runs_editor_js.py` (drag builds one temporary group, transforms it without a settle per frame, one settle on release, cancel restores), `test_twin_runs_contract.py` (new ranges), `test_twin_runs_ops.py`.
+
+### Task 27: backsplash per element and models on every fixture (5b, owner feedback 2026-12-17)
+
+- **Backsplash per element:** element field `backsplash: "full"` (else the run's setting) runs that column's backsplash to the ceiling, behind any upper that is not a cabinet box (`none`, `shelf`, `floating_shelf`, `hood`, `chimney_hood`); a canopy `hood` floats in front of it. The run's `full` also covers `hood` columns. Card: a Backsplash choice per element row (Run setting / Full height).
+- **Models on every appliance and fixture:** `model` allowed on `cooktop` and `sink` (replaces the basin) as well; a new procedural faucet on every sink (High and Low, appliance slot) with its own `faucet_model`; `upper.model` on `hood` and `chimney_hood`. Each fitted to its box like the existing appliance fit. 5c's new appliances take `model` from the start.
+- Tests: contract, ops, geometry (faucet parts, each model fit, per-element backsplash), editor.
+
 ### Task 26: land 5b
 
 Caps entry, version bump (check main's `config.yaml`), the manager's look check (overview, kitchen focus, hood close-up at High and Low), final review, `land --piece "Kitchen uppers and hoods"`.

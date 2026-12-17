@@ -14,6 +14,32 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('kitchen details options, backsplash and hood material edit through the shared card',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const kind of ['kitchen','built_in','island']){
+  const p=withRun([{type:kind==='built_in'?'cabinet':'base',width_in:36}]),b=p.buildings[0],r=b.runs[0];r.kind=kind;
+  if(kind==='island'){r.host={floor:b.rooms[0].id};r.at=[5,5];}
+  const host=document.createElement('div'),ops=[];document.body.append(host);
+  try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>ops.push(o),report(){},ownSlot(){}});
+   const splash=host.querySelector('[aria-label="Backsplash"]');
+   assert.equal(!!splash,kind==='kitchen');
+   assert.equal(!!host.querySelector('[data-material-slot="Hood and shelves"]'),kind==='kitchen');
+   if(kind==='kitchen'){
+    const select=host.querySelector('[aria-label="Element 1 upper"]');
+    for(const [v,label] of [['stacked','Stacked to ceiling'],['hutch','Hutch'],['niche','Niche'],['floating_shelf','Floating shelves']])assert.equal([...select.children].find(o=>o.value===v)?.textContent,label);
+    assert.ok(![...select.children].some(o=>o.value==='chimney_hood'),'hood only on cooking elements');
+    select.value='stacked';fire(select,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.type,'stacked');
+    splash.value='full';fire(splash,'change');await flush();assert.equal(ops.at(-1).backsplash,'full');
+   }
+  }finally{host.remove();}
+ }
+ const p=withRun([{type:'range'}]),host=document.createElement('div');document.body.append(host);
+ try{
+  drawRunShelf(host,{kind:'run',piece:p.buildings[0].runs[0],building:p.buildings[0]}, {getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report(){},ownSlot(){}});
+  assert.equal([...host.querySelector('[aria-label="Element 1 upper"]').children].find(o=>o.value==='chimney_hood')?.textContent,'Chimney hood');
+ }finally{host.remove();}
+});
 await test('slide handle and gizmo cross both joints and clamp at true ends',async()=>{
  const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
  const p=structuredClone(input.joinedPlan),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'south',side:'left'},at:5,elements:[{type:'base',width_in:36}]}];

@@ -7,7 +7,7 @@ from services import twin_porch_fireplaces as porch
 
 OPS = ('add_run', 'update_run', 'delete_run')
 FIELDS = ('kind', 'host', 'at', 'elements', 'style', 'uppers', 'corners', 'materials', 'fill', 'top',
-          'rotation', 'faces', 'seating', 'ends', 'extension')
+          'rotation', 'faces', 'seating', 'ends', 'extension', 'backsplash')
 STYLE_OPTIONS = dict(door=('slab','shaker','raised','glass'), hardware=('bar','knob','cup','none'))
 STYLE_DEFAULTS = dict(door='shaker', hardware='bar', toe_kick=True, crown=False)
 UPPERS = dict(bottom_in=(48,60,54), height_in=(12,48,36))
@@ -29,7 +29,7 @@ SIZES = dict(counter_top_in=36, counter_thickness_in=1.5, base_depth_in=24,
              toe_kick_height_in=4, toe_kick_depth_in=3, crown_in=3,
              fridge_height_in=70, fridge_depth_in=30, minimum_upper_width_in=9)
 HOOK_RAIL_BAND_IN = (61.5, 66.5)
-SLOTS = ('box','doors','counter','backsplash','hardware','appliance')
+SLOTS = ('box','doors','counter','backsplash','hardware','appliance','hood')
 ELEMENT_TYPES = {}
 for _type, _name, _width, _variants in [
     ('base','Base',(9,48,18),('doors','drawers')), ('sink','Sink',(24,48,36),()),
@@ -39,7 +39,7 @@ for _type, _name, _width, _variants in [
     ('filler','Filler',(1,6,3),())]:
     _upper = 'hood' if _type in ('range','cooktop') else 'none' if _type in ('oven_tower','pantry') else 'cabinet'
     ELEMENT_TYPES[_type] = dict(name=_name, width_in=_width, variants=_variants, upper=_upper,
-        uppers=('none',) if _type in ('oven_tower','pantry') else ('cabinet','glass','shelf','none') + (('hood',) if _type in ('range','cooktop') else ()),
+        uppers=('none',) if _type in ('oven_tower','pantry') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hutch',) if _type=='base' else ()) + (('hood','chimney_hood') if _type in ('range','cooktop') else ()),
         model=_type in ('dishwasher','range','oven_tower','fridge'))
 EPS = 1e-6
 BUILT_IN_SLOTS = ('box','doors','top','back','seat','hardware','appliance')
@@ -81,6 +81,7 @@ def kitchen_run(run):
         r.setdefault('fill',False); r.setdefault('top','ceiling')
     else: r['style'].pop('face_frame',None)
     if r['kind']=='kitchen':
+        r.setdefault('backsplash','uppers')
         r['uppers'] = {**{k:v[2] for k,v in UPPERS.items()}, **r.get('uppers', {})}
         r['corners'] = {**dict(start='blind', end='blind'), **r.get('corners', {})}
         if isinstance(r.get('extension'), dict):
@@ -128,6 +129,10 @@ def record_error(value):
         return 'Choose at least 1 kitchen run element.'
     r = deepcopy(value)
     r['kind'] = kind
+    if 'backsplash' in r:
+        if kind!='kitchen': return 'Backsplash height is for wall kitchens.'
+        if r['backsplash'] not in ('uppers','full'): return 'Choose uppers or full for backsplash height.'
+        if r['backsplash']=='uppers': del r['backsplash']
     if island:
         r['at'] = [r['at'][0] + 0, r['at'][1] + 0]
         if 'uppers' in r: return "Islands don't have uppers; remove uppers settings."
@@ -215,6 +220,9 @@ def record_error(value):
                 if e['variant'] == spec['variants'][0]: del e['variant']
         if built and e['type']=='laundry' and e.get('variant','side_by_side')=='side_by_side' and e.get('width_in',spec['width_in'][2])<54:
             return 'Choose a side-by-side Laundry width of at least 54 in.'
+        if not built and not island and isinstance(e.get('upper'),dict):
+            if e['upper'].get('type')=='hutch' and e['type']!='base': return 'A hutch stands on a base cabinet.'
+            if e['upper'].get('type')=='niche' and e.get('width_in',spec['width_in'][2])<24: return 'A niche needs an upper at least 24 in wide.'
         if 'upper' in e:
             u = e['upper']
             if not isinstance(u, dict) or set(u) != {'type'} or u['type'] not in spec['uppers']:
@@ -399,7 +407,8 @@ def _line_ends(building,frame):
 def upper_bottom(parsed,e):
     if parsed.get('kind')=='built_in':
         return (element_spec(parsed,e)['top_in'] or 0)+(18 if e['upper']['type'] in ('cabinet','glass','stacked') else 0)
-    return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' else parsed['uppers']['bottom_in']
+    if e['upper']['type']=='hutch': return 37.5
+    return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' and e['upper']['type'] not in ('stacked','chimney_hood','hutch','niche','floating_shelf') else parsed['uppers']['bottom_in']
 _upper_bottom = upper_bottom
 
 
@@ -755,6 +764,7 @@ def run_fit(building,run,corners=None):
     ceiling_in=((f['level'] or {}).get('elevation',0)+ceiling-f['floor'])*12 if porch._number(ceiling) else None
     built=parsed['kind']=='built_in'
     built_top=run_top(building,run)['top_in'] if built else None
+    kitchen_ceiling=run_top(building,{**run,'top':'ceiling'})['top_in'] if not built and any(e['upper']['type'] in ('stacked','chimney_hood') for e in parsed['elements']) else None
     ceiling_limit=(run_top(building,{**run,'top':'ceiling'})['top_in'] if isinstance(run.get('top'),dict) else built_top) if built else ceiling_in
     if built and run.get('fill'):
         spans=_free_spans(building,run['host']['wall'],run['host']['side'],exclude=run,ignore_fill=True)
@@ -775,6 +785,11 @@ def run_fit(building,run,corners=None):
         top=upper_top if tall or e['upper']['type']!='none' else SIZES['fridge_height_in'] if e['type']=='fridge' else SIZES['counter_top_in']+SIZES['counter_thickness_in']
         if parsed['style']['crown'] and (tall or e['upper']['type']!='none'): top+=SIZES['crown_in']
         if e['type']=='fridge' and e['variant']=='bare': top=max(top,SIZES['fridge_height_in'])
+        if not built:
+            neighbours=parsed['elements'][max(0,i-1):i]+parsed['elements'][i+1:i+2]
+            if e['upper']['type']=='chimney_hood' or e['upper']['type']=='hutch' and any(n['upper']['type']=='stacked' for n in neighbours):
+                top=kitchen_ceiling
+            if e['upper']['type']=='floating_shelf': top=max(SIZES['fridge_height_in'] if e['type']=='fridge' else 0,parsed['uppers']['bottom_in']+18)
         lower_top=None
         if built:
             lower_top=_spec(parsed,e)['top_in']
@@ -793,7 +808,8 @@ def run_fit(building,run,corners=None):
                     if e['type'] in ('tall','bookcase','filler') or e['type']=='laundry' and e['variant']=='stacked': add(i,'window',overlap*12,'crosses a window by {inches} in.')
                     else: add(i,'sill',lower_top-sill,'needs a window sill {inches} in higher.')
             elif base: add(i,'sill',SIZES['counter_top_in']+SIZES['counter_thickness_in']+(f['floor']-(f['level'] or {}).get('elevation',0))*12-o['sill']*12,'needs a window sill {inches} in higher.')
-        if ceiling_limit is not None: add(i,'ceiling',max(top,built_top if built and isinstance(run.get('top'),dict) else top)-ceiling_limit,'passes the ceiling by {inches} in.')
+        if not built and e['upper']['type']=='stacked': add(i,'ceiling',parsed['uppers']['bottom_in']+24-kitchen_ceiling,'needs a ceiling {inches} in higher.')
+        elif ceiling_limit is not None: add(i,'ceiling',max(top,built_top if built and isinstance(run.get('top'),dict) else top)-ceiling_limit,'passes the ceiling by {inches} in.')
         for span in fireplace_spans:
             add(i,'fireplace',_overlap(lo,hi,*span)*12,'overlaps a fireplace by {inches} in.')
         for span in run_spans:

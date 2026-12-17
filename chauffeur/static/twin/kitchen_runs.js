@@ -7,7 +7,7 @@ import { roofPoint, isSupported } from './roof_supports.js';
 
 export const OPS=['add_run','update_run','delete_run'];
 export const FIELDS=['kind','host','at','elements','style','uppers','corners','materials','fill','top',
-  'rotation','faces','seating','ends','extension'];
+  'rotation','faces','seating','ends','extension','backsplash'];
 export const STYLE_OPTIONS={door:['slab','shaker','raised','glass'],hardware:['bar','knob','cup','none']};
 export const STYLE_DEFAULTS={door:'shaker',hardware:'bar',toe_kick:true,crown:false};
 export const UPPERS={bottom_in:[48,60,54],height_in:[12,48,36]};
@@ -22,7 +22,8 @@ export const SIZES={counter_top_in:36,counter_thickness_in:1.5,base_depth_in:24,
   upper_depth_in:12,tall_depth_in:24,toe_kick_height_in:4,toe_kick_depth_in:3,crown_in:3,
   fridge_height_in:70,fridge_depth_in:30,minimum_upper_width_in:9};
 export const HOOK_RAIL_BAND_IN=[61.5,66.5];
-export const SLOTS=['box','doors','counter','backsplash','hardware','appliance'];
+export const SLOTS=['box','doors','counter','backsplash','hardware','appliance','hood'];
+export const KITCHEN_DETAIL_UPPERS=['stacked','chimney_hood','hutch','niche','floating_shelf'];
 export const ELEMENT_TYPES={};
 for(const [type,name,width,variants] of [
   ['base','Base',[9,48,18],['doors','drawers']],['sink','Sink',[24,48,36],[]],
@@ -31,7 +32,7 @@ for(const [type,name,width,variants] of [
   ['fridge','Fridge',[24,48,36],['bare','panel']],['pantry','Pantry',[12,36,24],[]],['filler','Filler',[1,6,3],[]]]){
   const hood=['range','cooktop'].includes(type),tall=['oven_tower','pantry'].includes(type);
   ELEMENT_TYPES[type]={name,width_in:width,variants,upper:hood?'hood':tall?'none':'cabinet',
-    uppers:tall?['none']:['cabinet','glass','shelf','none',...(hood?['hood']:[])],model:['dishwasher','range','oven_tower','fridge'].includes(type)};
+    uppers:tall?['none']:['cabinet','glass','shelf','none','stacked','niche','floating_shelf',...(type==='base'?['hutch']:[]),...(hood?['hood','chimney_hood']:[])],model:['dishwasher','range','oven_tower','fridge'].includes(type)};
 }
 export const BUILT_IN_SLOTS=['box','doors','top','back','seat','hardware','appliance'];
 export const BUILT_IN_PRESETS=['bookcase_wall','fireplace_alcoves','mudroom_bench','laundry_wall','nook_bench','window_seat','desk','hook_rail'];
@@ -64,6 +65,7 @@ export function kitchenRun(run){
   r.kind??='kitchen';r.style={...STYLE_DEFAULTS,...r.style};
   if(r.kind==='built_in'){r.style.face_frame??=true;r.fill??=false;r.top??='ceiling';}else delete r.style.face_frame;
   if(r.kind==='kitchen'){
+    r.backsplash??='uppers';
     r.uppers={...Object.fromEntries(Object.entries(UPPERS).map(([k,v])=>[k,v[2]])),...r.uppers};
     r.corners={start:'blind',end:'blind',...r.corners};
     if(object(r.extension))r.extension={length_in:EXTENSION_RANGE[2],...r.extension};
@@ -92,6 +94,11 @@ export function recordError(value){
   }
   if(!Array.isArray(value.elements)||value.elements.length<1)return 'Choose at least 1 kitchen run element.';
   const r=structuredClone(value);r.kind=kind;
+  if('backsplash' in r){
+    if(kind!=='kitchen')return 'Backsplash height is for wall kitchens.';
+    if(!['uppers','full'].includes(r.backsplash))return 'Choose uppers or full for backsplash height.';
+    if(r.backsplash==='uppers')delete r.backsplash;
+  }
   if(island){
     r.at=[r.at[0]+0,r.at[1]+0];
     if('uppers' in r)return "Islands don't have uppers; remove uppers settings.";
@@ -159,6 +166,8 @@ export function recordError(value){
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(e.width_in)||e.width_in<lo||e.width_in>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(e.width_in===d&&!(built&&r.fill))delete e.width_in;}
     if('variant' in e){if(built&&e.type==='laundry'&&e.variant===null)delete e.variant;else{if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}}
     if(built&&e.type==='laundry'&&(e.variant??'side_by_side')==='side_by_side'&&(e.width_in??s.width_in[2])<54)return 'Choose a side-by-side Laundry width of at least 54 in.';
+    if(!built&&!island&&e.upper?.type==='hutch'&&e.type!=='base')return 'A hutch stands on a base cabinet.';
+    if(!built&&!island&&e.upper?.type==='niche'&&(e.width_in??s.width_in[2])<24)return 'A niche needs an upper at least 24 in wide.';
     if('upper' in e){if(!object(e.upper)||Object.keys(e.upper).join(',')!=='type'||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;if(e.upper.type===s.upper)delete e.upper;}
     if('model' in e){if(!s.model)return 'Choose a Library model only for an appliance.';if(e.model===null)delete e.model;else if(typeof e.model!=='string'||!e.model||e.model.length>200)return 'Choose a Library model for the appliance.';}
   }
@@ -281,7 +290,7 @@ function lineEnds(building,f){
   return [f.line.a_point,f.line.b_point];
 }
 const overlap=(a,b,c,d)=>Math.max(0,Math.min(b,d)-Math.max(a,c));
-export const upperBottom=(p,e)=>p.kind==='built_in'?(spec(p,e).top_in||0)+(['cabinet','glass','stacked'].includes(e.upper.type)?18:0):e.type==='fridge'&&e.variant==='bare'?SIZES.fridge_height_in:p.uppers.bottom_in;
+export const upperBottom=(p,e)=>p.kind==='built_in'?(spec(p,e).top_in||0)+(['cabinet','glass','stacked'].includes(e.upper.type)?18:0):e.upper.type==='hutch'?37.5:e.type==='fridge'&&e.variant==='bare'&&!KITCHEN_DETAIL_UPPERS.includes(e.upper.type)?SIZES.fridge_height_in:p.uppers.bottom_in;
 
 export function runUpperCuts(building,run){
   const f=runFrame(building,run);if(!f)return [];
@@ -494,6 +503,7 @@ export function runFit(building,run,corners=null){
   let ceiling=f.room.flat_ceiling!==false?f.room.ceiling:null;if(!Number.isFinite(ceiling))ceiling=f.level?.ceiling;
   const ceilingIn=Number.isFinite(ceiling)?((f.level?.elevation||0)+ceiling-f.floor)*12:null;
   const built=p.kind==='built_in',builtTop=built?runTop(building,run).top_in:null;
+  const kitchenCeiling=!built&&p.elements.some(e=>['stacked','chimney_hood'].includes(e.upper.type))?runTop(building,{...run,top:'ceiling'}).top_in:null;
   const ceilingLimit=built?(object(run.top)?runTop(building,{...run,top:'ceiling'}).top_in:builtTop):ceilingIn;
   if(built&&run.fill){
     const free=freeSpans(building,run.host.wall,run.host.side,run,true).find(([a,b])=>run.at>=a-EPS&&run.at<=b+EPS);
@@ -511,6 +521,10 @@ export function runFit(building,run,corners=null){
     let top=tall||e.upper.type!=='none'?(built?builtTop:p.uppers.bottom_in+p.uppers.height_in):e.type==='fridge'?SIZES.fridge_height_in:SIZES.counter_top_in+SIZES.counter_thickness_in;
     if(p.style.crown&&(tall||e.upper.type!=='none'))top+=SIZES.crown_in;
     if(e.type==='fridge'&&e.variant==='bare')top=Math.max(top,SIZES.fridge_height_in);
+    if(!built){
+      if(e.upper.type==='chimney_hood'||e.upper.type==='hutch'&&[p.elements[i-1],p.elements[i+1]].some(e=>e?.upper.type==='stacked'))top=kitchenCeiling;
+      if(e.upper.type==='floating_shelf')top=Math.max(e.type==='fridge'?SIZES.fridge_height_in:0,p.uppers.bottom_in+18);
+    }
     let lowerTop=null;
     if(built){lowerTop=spec(p,e).top_in??builtTop;if(e.type==='hook_rail')lowerTop=HOOK_RAIL_BAND_IN[1];top=e.upper.type!=='none'?builtTop:lowerTop;}
     for(const [o,span] of openingSpans){
@@ -525,7 +539,8 @@ export function runFit(building,run,corners=null){
         }
       }else if(base)add(i,'sill',SIZES.counter_top_in+SIZES.counter_thickness_in+(f.floor-(f.level?.elevation||0))*12-o.sill*12,'needs a window sill {inches} in higher.');
     }
-    if(ceilingLimit!==null)add(i,'ceiling',Math.max(top,built&&object(run.top)?builtTop:top)-ceilingLimit,'passes the ceiling by {inches} in.');
+    if(!built&&e.upper.type==='stacked')add(i,'ceiling',p.uppers.bottom_in+24-kitchenCeiling,'needs a ceiling {inches} in higher.');
+    else if(ceilingLimit!==null)add(i,'ceiling',Math.max(top,built&&object(run.top)?builtTop:top)-ceilingLimit,'passes the ceiling by {inches} in.');
     for(const span of fireplaceSpans)add(i,'fireplace',overlap(lo,hi,...span)*12,'overlaps a fireplace by {inches} in.');
     for(const span of runSpans)add(i,'run',overlap(lo,hi,...span)*12,'overlaps another run by {inches} in.');
     for(const [a,b,butt] of cornerSpans)add(i,'corner',overlap(lo,hi,a,b)*12,butt?'overlaps the corner run by {inches} in.':'overlaps the corner cabinet by {inches} in.');

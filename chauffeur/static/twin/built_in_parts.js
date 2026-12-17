@@ -3,6 +3,9 @@ import { elementSpec, upperBottom, runUpperCuts, SIZES, HOOK_RAIL_BAND_IN } from
 
 const EPS = 1e-6, I = 1 / 12, T = .75 * I, TOP_THK = 1.5 * I;
 
+// Both kitchen and built-in stacked uppers use this same two-tier division.
+export const stackedSplit = (bottom, top) => top - Math.min(18 * I, (top - bottom) / 3);
+
 function elementDepthIn(p, ordered, k) {
   const s = elementSpec(p, ordered[k].e);
   if (s.depth_in != null) return s.depth_in;
@@ -512,8 +515,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     if (type === 'stacked') {
       const availH = uTop - uBot;
       if (availH <= 4 * T) continue;
-      const topTierH = Math.min(18 * I, availH / 3);
-      const splitY = uTop - topTierH;
+      const splitY = stackedSplit(uBot, uTop);
       const bd = ud - T;
       box('box', a, b, uBot, uBot + T, 0, bd);
       box('box', a, b, splitY - T / 2, splitY + T / 2, 0, bd);
