@@ -1,4 +1,4 @@
-import { runFrame, runError } from '../kitchen_runs.js';
+import { runFrame, runError, runSlideAt } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceError } from '../room_fireplaces.js';
 import { findPorchFireplace, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { chimneyTop } from '../house_pieces.js';
@@ -158,7 +158,8 @@ export function transformOperation(plan, ref, delta) {
     if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Slide the kitchen along its wall.');
     const f=runFrame(r.building,r.piece),by=delta.move.reduce((n,v,i)=>n+v*(f.along[i]||0),0);
     if(Math.abs(by)<1e-8)return null;
-    const at=r.piece.at+by,reason=runError(r.building,{...r.piece,at});if(reason)throw new Error(reason);
+    const at=runSlideAt(r.piece,f,r.piece.at+by);if(Math.abs(at-r.piece.at)<1e-8)return null;
+    const reason=runError(r.building,{...r.piece,at});if(reason)throw new Error(reason);
     return {op:'update_run',building:r.building.id,run:r.piece.id,at};
   }
   if(r.kind==='room_fireplace'){

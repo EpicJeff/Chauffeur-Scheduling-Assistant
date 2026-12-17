@@ -41,7 +41,7 @@ export function drawRunShelf(host,record,options) {
         if(!input.value.trim()||!Number.isFinite(next)){input.value=baseline;input.setAttribute('aria-invalid','true');fail(new Error('Choose a finite number.'));return;}
         next=Math.max(range[0],Math.min(range[1],next));input.value=String(next);
       }
-      const raw=input.type==='checkbox'?input.checked:input.value;if(raw===baseline)return;
+      const raw=input.type==='checkbox'?input.checked:input.value;if(raw===baseline){input.setAttribute('aria-invalid','false');return;}
       const previous=baseline;baseline=raw;
       input.setAttribute('aria-invalid','false');
       Promise.resolve(save(next)).then(saved=>{if(saved===false&&baseline===raw){
