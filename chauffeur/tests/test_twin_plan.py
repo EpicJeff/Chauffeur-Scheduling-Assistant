@@ -119,15 +119,18 @@ def scenario_roof_pitch_is_bounded():
 
 
 def scenario_caps_stop_runaway_lists():
-    check(tp.CAPS == {'walls': 400, 'openings': 400, 'rooms': 120, 'planting': 300,
-                      'furniture': 120, 'beds': 60, 'roof_sections': 40, 'terraces': 40}, tp.CAPS)
+    check(tp.CAPS == {'walls': 400, 'openings': 400, 'rooms': 120,
+                      'furniture': 120, 'roof_sections': 40, 'terraces': 40}, tp.CAPS)
     raw = _fixture()
-    raw['site']['planting'] = [{'kind': 'shrub', 'preset': 'Bush 1', 'at': [50 + i % 20, -50 - i // 20],
-                                'height': 3, 'seed': i} for i in range(500)]
+    raw['site']['planting'] = [{'id': f'p-{i}', 'kind': 'shrub', 'preset': 'Bush 1', 'at': [50 + i % 20, -50 - i // 20],
+                                'height': 3, 'seed': i} for i in range(1000)]
+    raw['site']['beds'] = [{'id': f'bed-{i}', 'polygon': [[i,0],[i+1,0],[i+1,1],[i,1]]} for i in range(100)]
     plan, notes = tp.normalize(raw)
-    check(len(plan['site']['planting']) == 300, len(plan['site']['planting']))
-    capped = [n for n in notes if 'planting' in n and '300' in n]
-    check(len(capped) == 1, f'one note naming the cap: {notes}')
+    check(len(plan['site']['planting']) == 1000, 'all hand plants survive')
+    check(len(plan['site']['beds']) == 100, 'all beds survive')
+    check(not any('Dropped' in n and ('planting' in n or 'beds' in n) for n in notes), notes)
+    again, notes = tp.normalize(plan)
+    check(again == plan and not notes, f'lossless round trip: {notes}')
 
 
 def scenario_units_must_be_feet():

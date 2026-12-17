@@ -1,11 +1,7 @@
 import { plantMixMap } from '../plant_mixes.js';
 import { bedPlantRecords } from '../bed_plants.js';
-import { editableBedPlants, EDITABLE_PLANT_CAP } from './bed_plant_entries.js';
+import { editableBedPlants } from './bed_plant_entries.js';
 import { base } from '../twin_library.js';
-
-export { EDITABLE_PLANT_CAP } from './bed_plant_entries.js';
-const capReason = (count, existing) => count + existing > EDITABLE_PLANT_CAP
-  ? `This bed has ${count} plants and the yard already has ${existing}; a yard holds at most ${EDITABLE_PLANT_CAP} editable plants. Lower the bed's fill or make the bed smaller.` : '';
 
 export const libraryMixHref = id => base() + 'house/library?mix=' + encodeURIComponent(id);
 export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue, op, report, onSaved, ownSlot,
@@ -33,6 +29,23 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
   if (bed.plants?.mix) {
     const link = document.createElement('a'); link.textContent = 'Edit mix'; link.href = libraryMixHref(bed.plants.mix); section.append(link);
   }
+  if (current) {
+    const effective = document.createElement('output');
+    effective.textContent = `${Math.round((bed.plants?.fill ?? current.fill ?? 1) * 100)}% (${bed.plants?.fill != null ? 'this bed' : 'mix'})`;
+    section.append(effective);
+    if (bed.plants?.fill != null) {
+      const reset = document.createElement('button');reset.type = 'button';reset.textContent = 'Use mix fill';reset.disabled = !canEdit();
+      reset.addEventListener('click', () => save({fill:null}));section.append(reset);
+    }
+    const fill = label('Fill (%)', document.createElement('input'));
+    fill.type = 'number'; fill.min = '10'; fill.max = '100'; fill.step = '5';
+    fill.value = String(Math.round((bed.plants?.fill ?? current.fill ?? 1) * 100)); fill.disabled = !canEdit();
+    fill.addEventListener('change', () => {
+      const value = Number(fill.value);
+      if (!fill.value.trim() || !Number.isFinite(value) || value < 10 || value > 100) { report(new Error('Choose fill from 10 to 100 percent.')); return; }
+      save({fill:value / 100});
+    });
+  }
   const seed = label('Seed', document.createElement('input')); seed.type = 'number'; seed.step = '1'; seed.min = '0'; seed.max = '2147483647'; seed.value = String(bed.plants?.seed ?? 1); seed.disabled = !canEdit() || !bed.plants?.mix;
   seed.addEventListener('change', () => {
     const value = Number(seed.value);
@@ -59,17 +72,17 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
     cost.textContent = `${result.count.toLocaleString()} plants · ${Math.round(result.triangles).toLocaleString()} triangles on High`;
     warning.hidden = result.triangles <= 150000;
   }).catch(error => { if (!alive) return; cost.textContent = `${count.toLocaleString()} plants · High triangles unavailable`; report(error); });
-  const reason = capReason(count, getPlan().site?.planting?.length || 0);
-  const convert = button('Make editable plants', async () => {
-    if (!canEdit() || reason) return;
+  button('Make editable plants', async () => {
+    if (!canEdit()) return;
     try {
-      if (!await window.promptConfirm('Make editable plants?', `${count.toLocaleString()} plants will be created. The bed stops filling itself.`, 'Make editable plants', 'Cancel')) return;
+      const measured = await analyse(getPlan(), bed, plantMixMap(), getKit());
+      const number = n => Math.round(n || 0).toLocaleString();
+      const comparison = `As a bed: ${number(measured.count)} plants \u00b7 ${number(measured.triangles)} triangles \u00b7 ${number(measured.bedDraws)} draws\nAs editable plants: ${number(measured.count)} plants \u00b7 ${number(measured.triangles)} triangles \u00b7 ${number(measured.draws)} draws`;
+      if (!await window.promptConfirm('Make editable plants?', `${comparison}\n${number(measured.count)} plants will be created. The bed stops filling itself.`, 'Make editable plants', 'Cancel')) return;
       await queue(async () => {
         if (!canEdit()) return;
         const now = getRecord()?.piece; if (!now?.plants?.mix) return;
         const latest = bedPlantRecords(getPlan(), plantMixMap()).find(r => r.bed.id === now.id);
-        const latestReason = capReason(latest?.plants.length || 0, getPlan().site?.planting?.length || 0);
-        if (latestReason) throw new Error(latestReason);
         if (JSON.stringify(latest?.plants) !== JSON.stringify(record?.plants)) throw new Error('The bed plants changed. Try Make editable plants again.');
         const result = await analyse(getPlan(), now, plantMixMap(), getKit());
         await op({op:'make_bed_plants_editable', list:'beds', id:now.id, entries:result.entries.map(entry => ({...entry, id:'planting-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}))});
@@ -77,6 +90,5 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
       onSaved();
     } catch (error) { report(error); }
   });
-  convert.disabled ||= !!reason;
-  const capNote = document.createElement('p'); capNote.dataset.bedPlantCap = ''; capNote.textContent = reason; capNote.hidden = !reason; section.append(capNote);
+
 }

@@ -487,8 +487,20 @@ def scenario_new_piece_id_cannot_steal_another_lists_identity():
     check(result['notes'], 'duplicate identity is explained')
 
 
+def scenario_adds_plants_past_former_cap():
+    _, plan = _fresh()
+    plan['site']['planting'] = [dict(id=f'plant-{i}', preset='Bush 1', kind='shrub', at=[i+1000,1000], height=3, seed=i) for i in range(1000)]
+    proposed = copy.deepcopy(plan)
+    proposed['site']['planting'].append(dict(id='new-plant', preset='Bush 1', kind='shrub', at=[100,-80], height=3, seed=1))
+    notes = []
+    revised = tdir._enforce_kit(proposed, plan, KIT, notes)
+    check(len(revised['site']['planting']) == 1001, notes)
+    check(not any('collection is full' in note for note in notes), notes)
+
+
 if __name__ == '__main__':
-    for fn in (scenario_a_round_changes_only_site_and_materials,
+    for fn in (scenario_adds_plants_past_former_cap,
+               scenario_a_round_changes_only_site_and_materials,
                scenario_the_call_carries_brief_photos_and_renders,
                scenario_director_rounds_do_not_rerun_compose,
                scenario_assets_outside_the_kit_are_refused,

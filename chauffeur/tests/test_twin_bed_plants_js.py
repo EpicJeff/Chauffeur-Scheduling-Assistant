@@ -128,6 +128,89 @@ await test('lazy_cards_swap_at_world_distance_and_survive_bed_adoption',async()=
  camera.position.copy(at);camera.updateMatrixWorld();lod.update(camera);assert.equal(lod.levels[0].object.visible,true);
  assert.ok([...next.userData.materials.keys()].some(k=>k.startsWith('plant_card:')),'adopted yard owns late card materials');
 });
+await test('plant_stats_hand_and_bed_frustum_distance_swap_and_reuse',async()=>{
+ const p=plan();p.site.planting=[{id:'hand',preset:'Bush 1',height:3,seed:1,at:[20,5]}];
+ const root=(await build(p,'high',true)).group;
+ const parent=new THREE.Group();parent.scale.setScalar(FT);parent.position.set(0,200,0);parent.add(root);
+ const lod=beds(root)[0];
+ const beforeCards=root.userData.plantCosts.groups().reduce((n,g)=>n+g.authoredTriangles,0);
+ await lod.userData.ensureBedPlantCards();
+ assert.ok(root.userData.plantCosts.groups().reduce((n,g)=>n+g.authoredTriangles,0)>beforeCards,'late cards refresh the cost index');
+ const costs=root.userData.plantCosts,camera=new THREE.PerspectiveCamera(90,1,.01,1000);
+ const point=new THREE.Vector3(10,2,-5).multiplyScalar(FT).add(parent.position);
+ const aim=distance=>{camera.position.copy(point).add(new THREE.Vector3(0,distance*FT,0));camera.up.set(0,0,-1);camera.lookAt(point);camera.updateMatrixWorld();};
+ aim(30);costs.update(camera);const close=costs.stats();
+ const n=bedPlantRecords(p,mixes.plantMixMap())[0].plants.length;
+ assert.equal(close.placed,n+1);assert.equal(close.hand,1);assert.equal(close.bed,n);
+ assert.equal(close.drawnNow,n+1);assert.equal(close.near,n+1);assert.equal(close.far,0);assert.ok(close.triangles>1000);
+ aim(160);const traverse=root.traverse;root.traverse=()=>{throw Error('frame traversed scene');};
+ try{costs.update(camera);}finally{root.traverse=traverse;}
+ const far=costs.stats();assert.equal(far.placed,n+1);assert.equal(far.near,1);assert.equal(far.far,n);assert.equal(far.drawnNow,n+1);
+ assert.ok(far.triangles<close.triangles);assert.ok(far.draws<close.draws);
+ camera.lookAt(camera.position.clone().add(new THREE.Vector3(0,10,0)));camera.updateMatrixWorld();costs.update(camera);
+ assert.equal(costs.stats().drawnNow,0);assert.equal(costs.stats().triangles,0);
+ aim(30);costs.update(camera);assert.deepEqual(costs.stats(),close);
+ const next=(await build(p,'high',true,root)).group;next.userData.adoptParts();parent.add(next);
+ next.userData.plantCosts.update(camera);assert.deepEqual(next.userData.plantCosts.stats(),close);
+ const bedMeshes=meshes(beds(next)[0]);for(const mesh of bedMeshes)mesh.visible=false;
+ next.userData.plantCosts.update(camera);const hidden=next.userData.plantCosts.stats();
+ assert.equal(hidden.drawnNow,1);assert.equal(hidden.near,1);assert.equal(hidden.far,0);
+ const handCosts=next.userData.plantCosts.groups().filter(g=>g.kind==='planting');
+ assert.equal(hidden.triangles,handCosts.reduce((n,g)=>n+g.triangles,0));assert.equal(hidden.draws,handCosts.reduce((n,g)=>n+g.draws,0));
+ console.log('PLANT_STATS '+JSON.stringify({close,far}));
+ next.userData.releasePlants();
+});
+await test('imported_hand_costs_keep_shared_furniture_batches_and_low_geometry_near',async()=>{
+ const {createPlantCosts}=await import(file('static/twin/plant_cost.js'));
+ const {mergeStatic}=await import(file('static/twin/twin_generator.js'));
+ const root=new THREE.Group(),material=new THREE.MeshBasicMaterial();
+ for(const [i,kind] of ['planting','planting','furniture'].entries()){
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),material);mesh.position.x=i*2;
+  Object.assign(mesh.userData,{kind,pieceId:'import-'+i});root.add(mesh);
+ }
+ mergeStatic(root);assert.equal(meshes(root).length,1);
+ const p={site:{planting:[{id:'import-0',asset:'import-demo'},{id:'import-1',asset:'import-demo'}]}};
+ const cost=createPlantCosts(root,p,[],'low'),camera=new THREE.PerspectiveCamera(90,1,.01,1000);
+ camera.position.set(2,5,5);camera.lookAt(2,0,0);camera.updateMatrixWorld();cost.update(camera);
+ assert.deepEqual(cost.stats(),{placed:2,hand:2,bed:0,drawnNow:2,near:2,far:0,triangles:24,draws:1});
+ assert.equal(cost.groups().length,2);assert.deepEqual(cost.groups().map(g=>g.id),['import-0','import-1']);
+ root.add(root.children[0].clone());cost.refresh();cost.update(camera);
+ assert.equal(cost.stats().near,2);assert.equal(cost.stats().draws,2);assert.equal(cost.stats().triangles,48);
+});
+await test('hidden_bed_costs_exclude_all_visible_counts',async()=>{
+ const root=(await build(plan(),'high',false)).group,camera=new THREE.PerspectiveCamera(90,1,.01,1000);
+ camera.position.set(10,30,-5);camera.lookAt(10,0,-5);
+ for(const mesh of meshes(beds(root)[0]))mesh.visible=false;
+ root.userData.plantCosts.update(camera);const s=root.userData.plantCosts.stats();
+ for(const key of ['drawnNow','near','far','triangles','draws'])assert.equal(s[key],0,key);
+ root.userData.releasePlants();
+});
+await test('part_cost_reduction_labels_live_names_and_import_lod',async()=>{
+ const {createPlantCosts}=await import(file('static/twin/plant_cost.js'));
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ const saved=species.plantSpeciesMap();species.setPlantSpecies({...saved,'plant-display':{id:'plant-display',name:'Winter shrub'}});
+ rememberImport({id:'import-display',name:'Small maple'});
+ const root=new THREE.Group(),geometry=new THREE.BoxGeometry(),material=new THREE.MeshBasicMaterial();
+ const bed={id:'bed-parts',name:'Original',plants:{fill:.5}},plants=[{at:[0,0],size:[1,1,1],look:{preset:'Bush 1'},pinned:false},{at:[1,0],size:[1,1,1],look:{asset:'import-display'},pinned:true}];
+ for(const yardPart of ['plants','furniture']){const o=new THREE.Group();Object.assign(o.userData,{bedPlantsFor:bed.id,yardPart});o.add(new THREE.Mesh(geometry,material));root.add(o);}
+ const planting=[{id:'species-hand',species:'plant-display'},{id:'model-hand',asset:'import-display'}];
+ for(const p of planting){const lod=new THREE.LOD();lod.addLevel(new THREE.Mesh(geometry,material),0);lod.addLevel(new THREE.Mesh(geometry,material),1);Object.assign(lod.userData,{kind:'planting',pieceId:p.id,yardPart:'furniture'});root.add(lod);}
+ const p={site:{beds:[bed],planting}},costs=createPlantCosts(root,p,[{bed,plants,mix:{fill:1}}],'high'),camera=new THREE.PerspectiveCamera(90,1,.01,1000);
+ camera.position.set(0,10,10);camera.lookAt(0,0,0);costs.update(camera);
+ const groups=costs.groups({...p,site:{...p.site,beds:[{...bed,name:'Renamed'}]}}),parts=groups.filter(g=>g.kind==='beds');
+ assert.deepEqual(parts.map(g=>g.reducible),[true,false]);assert.ok(parts.every(g=>g.label==='Renamed'));
+ assert.deepEqual(groups.filter(g=>g.kind==='planting').map(g=>g.label),['Winter shrub','Small maple']);assert.equal(costs.stats().far,0);
+ species.setPlantSpecies(saved);geometry.dispose();material.dispose();
+ const bake=(await yard.buildYard(plan(),{materials:{}},'high',{bakeSource:true})).group;assert.equal(bake.userData.plantCosts,undefined);bake.userData.releasePlants();
+});
+await test('bed_fill_override_thins_one_bed_without_changing_shared_mix',()=>{
+ const p=plan();p.site.beds.push({...structuredClone(p.site.beds[0]),id:'untouched',polygon:rect(30,0,15,10)});
+ const before=bedPlantRecords(p,mixes.plantMixMap()),key=authoredGeometry(p);p.site.beds[0].plants.fill=.1;
+ assert.notEqual(authoredGeometry(p),key);
+ const after=bedPlantRecords(p,mixes.plantMixMap());
+ assert.ok(after[0].plants.length<before[0].plants.length);assert.deepEqual(after[1].plants,before[1].plants);
+ assert.equal(mixes.plantMixMap()[mix.id].fill,mix.fill);
+});
 await test('mix_worker_bake_key_parity_including_unresolved_species',async()=>{
  const {atlasJob}=await import(file('static/twin/bake/atlas_transport.js'));
  const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
@@ -314,9 +397,13 @@ await test('late_bed_models_batch_once_notify_and_skip_disposed_targets',async()
   let notified=0;const old=(await yard.buildYard(plan(),{materials:{}},'high',{viewing:true,notify:()=>{throw new Error('disposed owner notified');}})).group;
   const root=(await yard.buildYard(plan(),{materials:{}},'high',{viewing:true,previous:old,notify:()=>notified++})).group;
   root.userData.adoptParts();const keep=new Set(root.userData.materials.values());old.userData.releasePlants(keep);disposeObject(old,{keepMaterials:keep});
+  const camera=new THREE.PerspectiveCamera(90,1,.01,1000);camera.position.set(10,30,-5);camera.lookAt(10,0,-5);
+  root.userData.plantCosts.update(camera);assert.equal(root.userData.plantCosts.stats().drawnNow,0);
   const makeSource=()=>new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial());
   let freed=0,materialFreed=0;const source=makeSource();source.geometry.addEventListener('dispose',()=>freed++);source.material.addEventListener('dispose',()=>materialFreed++);
   pending[0](source);assert.equal(meshes(beds(root)[0]).length,1,'one merged bed for all placements');
+  root.userData.plantCosts.update(camera);const costs=root.userData.plantCosts.stats();
+  assert.equal(costs.drawnNow,costs.bed);assert.ok(costs.bed>0);assert.ok(costs.triangles>0);assert.equal(costs.draws,1);
   assert.equal(notified,1,'one completion notification per bed, not per plant');assert.equal(freed,1,'late source geometry released');
   assert.equal(materialFreed,0,'adopted bed retains the late source material');
   const {bakeAuthoredMaterial}=await import(file('static/twin/bake/source.js'));
