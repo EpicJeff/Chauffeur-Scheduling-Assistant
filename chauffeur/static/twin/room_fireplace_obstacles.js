@@ -19,6 +19,7 @@ export function clipRoomFireplacePoly(poly, nx, ny, d) {
 
 export function roomFireplaceObstacles(building, frame, parsed) {
   const result = { mantel: [], hearth: [] };
+  if(parsed.mantel?.style==='full')result.legs=[];
   const axis = [-frame.inward[1], frame.inward[0]];
   const local = p => [0, 1].map(k => (p[0] - frame.face[0]) * [axis, frame.inward][k][0]
     + (p[1] - frame.face[1]) * [axis, frame.inward][k][1]);
@@ -41,12 +42,12 @@ export function roomFireplaceObstacles(building, frame, parsed) {
     const offset = wallFrame ? wallFrame.face.map((v,i)=>v-wallFrame.inward[i]*half-(a[i]+b[i])/2) : [0,0];
     const point = (p,sign) => p.map((v,i)=>v+offset[i]+sign*n[i]*half);
     const poly = wall.footprint || [point(a,1),point(b,1),point(b,-1),point(a,-1)];
-    for (const [slot, halfWidth] of [['mantel', frame.length / 2], ['hearth', frame.firebox.width_ft / 2]]) {
-      const config = parsed[slot];
+    for (const [slot, halfWidth] of [['mantel', frame.length / 2], ['hearth', frame.firebox.width_ft / 2], ...(parsed.mantel?.style==='full' ? [['legs',frame.length/2]] : [])]) {
+      const config = parsed[slot==='legs'?'mantel':slot];
       if (!config) continue;
-      const bottom = slot === 'mantel' ? (config.height_in - config.thick_in) / 12 : 0;
+      const bottom = slot === 'mantel' ? (config.height_in - config.thick_in) / 12 : slot==='legs'&&parsed.hearth ? Math.max(1.5,parsed.hearth.raise_in)/12 : 0;
       if (Number.isFinite(wall.height) && (frame.level?.elevation || 0) + wall.height <= frame.floor + bottom) continue;
-      const depth = config.depth_in / 12;
+      const depth = slot==='legs' ? 2/12 : config.depth_in / 12;
       let clipped = clipRoomFireplacePoly(poly.map(local), 0, -1, 0);
       clipped = clipRoomFireplacePoly(clipped, 0, 1, depth);
       if (clipped.length < 3 || Math.max(...clipped.map(p=>p[1])) < 1e-6) continue;

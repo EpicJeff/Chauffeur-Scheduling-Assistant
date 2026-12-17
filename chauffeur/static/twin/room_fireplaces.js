@@ -10,7 +10,7 @@ export const DOES_NOT_FIT = 'The fireplace does not fit on this wall.';
 export const OPENING = 'The fireplace overlaps a door or window.';
 export const OTHER_FIREPLACE = 'The fireplace overlaps another fireplace.';
 export const OPS = ['add_fireplace', 'update_fireplace', 'delete_fireplace'];
-export const FIELDS = ['host','at','placement','width_ft','depth_ft','surround_ft','firebox','mantel','hearth','model','fire','materials'];
+export const FIELDS = ['host','at','placement','width_ft','depth_ft','surround_ft','band_in','firebox','mantel','hearth','model','fire','materials'];
 const EPS = 1e-6;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const lost = v => ['ghost','proposal'].includes(v?.state);
@@ -42,11 +42,21 @@ export function recordError(value) {
     if(!Number.isFinite(r[k])||r[k]<range.min||r[k]>range.max)return `Choose a fireplace ${label} from ${range.min} to ${range.max} ft.`;
     if(r[k]===range.fallback)delete r[k];
   }
+  if('band_in' in r){
+    if(!Number.isFinite(r.band_in))return 'Choose a stone band width from 0 to 12 in.';
+    r.band_in=Math.max(0,Math.min(12,r.band_in));if(!r.band_in)delete r.band_in;
+  }
+  let mantelStyle='shelf';
+  if(object(r.mantel)&&'style' in r.mantel){
+    mantelStyle=r.mantel.style;if(!P.mantelStyles.includes(mantelStyle))return 'Choose shelf or full for the mantel style.';
+    delete r.mantel.style;
+  }
   for(const [key,words] of [['firebox','Choose a valid firebox size.'],['mantel','Choose a valid mantel.'],['hearth','Choose a valid hearth.']])if(key in r){
     if(r[key]===null&&key!=='firebox'){delete r[key];continue;}
     const error=rangeError(r[key],P[key],words);if(error)return error;
     if(key==='firebox'&&!Object.keys(r[key]).length)delete r[key];
   }
+  if(mantelStyle==='full')r.mantel.style='full';
   if(r.model===null)delete r.model;
   if('model' in r&&(typeof r.model!=='string'||!r.model||r.model.length>200))return 'Choose a Library model for the firebox.';
   if('fire' in r){

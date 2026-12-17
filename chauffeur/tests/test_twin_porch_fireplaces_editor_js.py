@@ -60,6 +60,8 @@ await test('side add, fireplace controls, materials, Scene and delete',async()=>
   const add=[...card.querySelectorAll('button')].find(b=>b.textContent==='Add fireplace');assert.ok(add);
   fire(add,'click');await flush();assert.equal(h.ops[0].op,'add_porch_fireplace');assert.equal(h.ops[0].edge,0);
   const id=h.tools.selected().pieceId;assert.equal(h.tools.selected().kind,'porch_fireplace');
+  const band=card.querySelector('[aria-label="Stone band (in)"]');assert.ok(band);band.value='4';const beforeBand=h.ops.length;
+  fire(band,'change');fire(band,'keydown',{key:'Enter',preventDefault(){}});await flush();assert.equal(h.ops.length,beforeBand+1);assert.equal(h.ops.at(-1).band_in,4);
   for(const [label,value,key,expected] of [['Width (ft)',8,'width_ft',8],['Depth (ft)',3,'depth_ft',3],['Placement','bump_out','placement','bump_out'],['Surround height (ft)',5,'surround_ft',5]]){
    const input=card.querySelector(`[aria-label="${label}"]`);assert.ok(input,label);input.value=String(value);fire(input,'change');await flush();
    assert.equal(h.ops.at(-1).op,'update_porch_fireplace');assert.equal(h.ops.at(-1).fireplace,id);assert.equal(h.ops.at(-1)[key],expected);
@@ -67,6 +69,9 @@ await test('side add, fireplace controls, materials, Scene and delete',async()=>
   for(const [label,key] of [['Mantel','mantel'],['Hearth','hearth']]){
    const input=card.querySelector(`[aria-label="${label}"]`);input.checked=true;fire(input,'change');await flush();assert.deepEqual(h.ops.at(-1)[key],{});
   }
+  const style=card.querySelector('[aria-label="Mantel style"]');assert.ok(style);style.value='full';const beforeStyle=h.ops.length;
+  fire(style,'change');fire(style,'keydown',{key:'Enter',preventDefault(){}});await flush();assert.equal(h.ops.length,beforeStyle+1);assert.deepEqual(h.ops.at(-1).mantel,{style:'full'});
+
   for(const label of ['Firebox width (in)','Firebox height (in)','Mantel height (in)','Mantel depth (in)','Mantel thickness (in)','Hearth depth (in)','Hearth raise (in)'])assert.ok(card.querySelector(`[aria-label="${label}"]`),label);
   for(const [label,value,key,field] of [['Firebox width (in)',40,'firebox','width_in'],['Firebox height (in)',32,'firebox','height_in'],['Mantel height (in)',60,'mantel','height_in'],['Mantel depth (in)',10,'mantel','depth_in'],['Mantel thickness (in)',6,'mantel','thick_in'],['Hearth depth (in)',24,'hearth','depth_in'],['Hearth raise (in)',4,'hearth','raise_in']]){
    const input=card.querySelector(`[aria-label="${label}"]`);input.value=String(value);fire(input,'change');await flush();assert.equal(h.ops.at(-1)[key][field],value);

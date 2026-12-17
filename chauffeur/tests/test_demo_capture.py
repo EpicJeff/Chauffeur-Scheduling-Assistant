@@ -1671,9 +1671,12 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
         b = model['buildings'][0]
         fp = b['fireplaces'][0]
         self.assertEqual(fp['fire'], {'on': True})
+        self.assertEqual(fp['band_in'], 4)
+        self.assertEqual(fp['mantel'], {'style': 'full'})
         self.assertIn('mantel', fp); self.assertIn('hearth', fp)
         self.assertEqual(room_fireplace_frame(b, fp)['room']['name'], 'Living')
         self.assertIn('twin-room-fireplace', demo.OPT_IN_SHOTS)
+        self.assertIn('full mantel', demo.SURFACE_LABELS['twin-room-fireplace'])
         self.assertEqual(demo._still_names(['twin-room-fireplace']), ['twin-room-fireplace', 'twin-room-fireplace-card'])
         with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
             demo.capture(out, ['twin-overview', 'twin-room-fireplace'])

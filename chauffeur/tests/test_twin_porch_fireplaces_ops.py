@@ -18,6 +18,20 @@ def command(kind, **kw):
 
 
 class Fireplaces(unittest.TestCase):
+    def test_band_and_full_mantel_ops(self):
+        model=house(); cases=[]
+        for operation in [command('add', band_in=4, mantel={'style':'full'}),
+                          command('update', fireplace='pfire:patio:0', band_in=8, mantel={'style':'full'}),
+                          command('update', fireplace='pfire:patio:0', band_in=0, mantel={'style':'shelf'})]:
+            after,_=ops.apply(model,operation); record=detail(after)['fireplaces'][0]
+            self.assertEqual(record.get('band_in',0),operation['band_in'])
+            self.assertEqual(record['mantel'],{} if operation['band_in']==0 else {'style':'full'})
+            cases.append(dict(plan=bridge.flatten(model),op=operation,expected=record)); model=after
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){const r=applyLocal(c.plan,c.op);assert.ok(r);for(const key of ['porches','porches_detail'])assert.deepEqual(r.plan.buildings[0][key][0].fireplaces,[c.expected]);}
+""",dict(cases=cases)),0)
+
     def test_outside_material_round_trip_and_preview(self):
         model = house(); cases = []
         ref = {'id': 'siding', 'color': '#aabbcc', 'uv': {'u': .25, 'v': .5, 'rot': 90}}
@@ -108,7 +122,7 @@ for(const c of config.cases){const r=applyLocal(c.plan,c.op);assert.ok(r);assert
     def test_updates_delete_and_preview_parity(self):
         model = house(); cases = []
         for operation in [command('add'), command('update', fireplace='pfire:patio:0', width_ft=8, placement='bump_out', mantel={}, hearth={}),
-                          command('update', fireplace='pfire:patio:0', fire={'on': True}),
+                          command('update', fireplace='pfire:patio:0', fire={'on': True}, band_in=4, mantel={'style':'full'}),
                           command('update', fireplace='pfire:patio:0', fire={'on': True, 'switch': 'switch.demo'}),
                           command('update', fireplace='pfire:patio:0', fire={'on': False, 'switch': None}, model=None),
                           command('delete', fireplace='pfire:patio:0')]:
@@ -121,7 +135,7 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
 """, dict(cases=cases)), 0)
 
     def test_batch_mints_and_normalize_keeps_lost(self):
-        added, _ = ops.apply(house(), dict(op='batch', ops=[command('add'), command('update', fireplace='pfire:patio:0', fire={'on': True})]))
+        added, _ = ops.apply(house(), dict(op='batch', ops=[command('add'), command('update', fireplace='pfire:patio:0', fire={'on': True}, band_in=4, mantel={'style':'full'})]))
         self.assertEqual(detail(added)['fireplaces'][0]['fire'], {'on': True})
         model = house(); detail(model)['fireplaces'] = [dict(at=[3, 0], width_ft=3), dict(at=[12, 0], width_ft=3)]
         after, _ = ops.apply(model, dict(op='batch', ops=[command('delete', fireplace='pfire:patio:0'), command('update', fireplace='pfire:patio:1', fire={'on': True})]))
@@ -144,7 +158,7 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
         from services import twin_store, agent_tools_v2 as agent
         with MemoryHouse(house(), persist=True):
             client = TestClient(main.app)
-            for operation in [command('add'), command('update', fireplace='pfire:patio:0', fire={'on': True}), command('delete', fireplace='pfire:patio:0')]:
+            for operation in [command('add'), command('update', fireplace='pfire:patio:0', fire={'on': True}, band_in=4, mantel={'style':'full'}), command('delete', fireplace='pfire:patio:0')]:
                 before = copy.deepcopy(twin_store.current_model()); prior = twin_store.current_id()
                 response = client.post('/api/house/editor/op', headers=_people()['parent'], json={'op': operation})
                 self.assertEqual(response.status_code, 200, response.text)

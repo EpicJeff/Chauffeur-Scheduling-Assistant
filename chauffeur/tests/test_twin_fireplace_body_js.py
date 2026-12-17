@@ -128,6 +128,32 @@ await checkEnds({columns:[{at:[-.15,-7.75],size:.5}],fireplaces:[fireplace([3.12
 await checkEnds({columns:[{at:[6,-5.5],size:.5}],fireplaces:[fireplace([8,-8])]},[2/12,2/12],[4/12,.25]);
 // Perpendicular fireplace uses the same local x rule.
 await checkEnds({columns:[],fireplaces:[fireplace([16,-5])]},[2/12,0]);
+
+// The narrow body forces the full mantel's legs outside its old shelf width.
+// Measure every projection against the existing wall/post gap rule.
+for(const [label,options,gap] of [
+ ['post',{columns:[{at:[-.15,-5.5],size:.5}]},.02],
+ ['open boundary',{columns:[]},.12],
+ ['house wall',{columns:[],houseSide:true},0],
+]) {
+ const fp={at:[options.houseSide ? 1.5 : 1.62,-8],width_ft:3,band_in:4,mantel:{style:'full'}};
+ const p=makePlan({...options,fireplaces:[fp]}),b=p.buildings[0];
+ if(options.houseSide)b.walls.push({id:'side-wall',level:'L1',from:[0,0],to:[0,-8],height:9,thickness:.5,exterior:true});
+ const f=porchFireplaceFrame(b,b.rooms[0],fp),o=buildTwin(p,kit,'low',{editableLevel:'b:L1'});await o.ready;
+ const axis=[-f.inward[1],f.inward[0]],parts=fireplacePartObjects(o);
+ const m=parts.find(m=>m.userData.bakePart==='porch-fireplace-mantel').geometry.attributes.position;
+ const rows=Array.from({length:m.count},(_,i)=>({x:(m.getX(i)-f.face[0])*axis[0]+(-m.getZ(i)-f.face[1])*axis[1],y:m.getY(i),d:(m.getX(i)-f.face[0])*f.inward[0]+(-m.getZ(i)-f.face[1])*f.inward[1]}));
+ const legs=rows.filter(v=>v.y<3+46/12-1e-4 && Math.abs(v.d-2/12)<1e-4);
+ assert.ok(legs.length,label+' has real legs');
+ if(gap)near(Math.max(...legs.map(v=>v.x)),1.5+gap,1e-4,label+' leg obeys ends');
+ else {assert.ok(legs.every(v=>v.x<=-1.5+1e-4),'no room for right leg: omit clamped zero-width leg');near(Math.max(...rows.map(v=>v.x)),1.5,1e-4,'shelf ends at wall');}
+ near(Math.min(...legs.map(v=>v.x)),-2,1e-4,'unobstructed leg retains six inch width');
+ near(Math.min(...rows.map(v=>v.x)),-2-2/12,1e-4,'shelf grows and overhangs full leg');
+ const band=parts.find(m=>m.userData.bakePart==='porch-fireplace-surround').geometry.attributes.position;
+ assert.ok(Array.from({length:band.count},(_,i)=>band.getY(i)).every(y=>y>=3-1e-4&&y<=3+2.5+4/12+1e-4),'band spans opening sides and top');
+}
+console.log('PASS full mantel legs at post, house wall and open boundary; band extents; growing shelf');
+
 console.log('PASS fireplace ends: post gap, screen, open edge, mid-side, right side, perpendicular frame, hearth, depth bands');
 
 // Keep these independent so the red run reports every reviewed scenario.

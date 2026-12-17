@@ -433,7 +433,7 @@ function splitWall(plan, operation) {
     // Runs may extend beyond either old endpoint. Choose the part at that
     // endpoint while retaining the original distance in the part's direction.
     const pointAt = name === 'runs' ? Math.max(0, Math.min(length, position.at)) : position?.at;
-    if (host?.wall === wall.id && pointAt > at) { host.wall = second.id; position.at -= at; }
+    if (host?.wall === wall.id && pointAt > at + 1e-9) { host.wall = second.id; position.at -= at; }
   }
   if (Object.hasOwn(operation, 'to')) {
     if (!Array.isArray(operation.to) || operation.to.length !== 2 || !operation.to.every(Number.isFinite)) return null;
@@ -604,7 +604,7 @@ function porchOverlapProblem(plan, buildingId, before) {
   return null;
 }
 const FIREPLACE_OPS = ['add_porch_fireplace','update_porch_fireplace','delete_porch_fireplace'];
-const FIREPLACE_FIELDS = ['at','placement','width_ft','depth_ft','surround_ft','firebox','mantel','hearth','model','fire','materials'];
+const FIREPLACE_FIELDS = ['at','placement','width_ft','depth_ft','surround_ft','band_in','firebox','mantel','hearth','model','fire','materials'];
 function validFireplace(record) {
   if(!Array.isArray(record.at)||record.at.length!==2||!record.at.every(Number.isFinite)
     ||typeof record.id!=='string'||!record.id.startsWith('pfire:')||[...record.id].length>120) return false;
@@ -622,11 +622,21 @@ function validFireplace(record) {
   const fields=Object.fromEntries(Object.keys(top).filter(k=>k in record).map(k=>[k,record[k]]));
   if(!numbers(fields,top))return false;
   for(const k of Object.keys(top)){delete record[k];if(k in fields)record[k]=fields[k];}
+  if('band_in' in record){
+    if(!Number.isFinite(record.band_in))return false;
+    record.band_in=Math.max(0,Math.min(12,record.band_in));if(!record.band_in)delete record.band_in;
+  }
+  let mantelStyle='shelf';
+  if(record.mantel&&typeof record.mantel==='object'&&'style' in record.mantel){
+    mantelStyle=record.mantel.style;if(!PORCH_FIREPLACE.mantelStyles.includes(mantelStyle))return false;
+    delete record.mantel.style;
+  }
   for(const k of ['firebox','mantel','hearth'])if(k in record){
     if(record[k]===null&&k!=='firebox'){delete record[k];continue;}
     if(!numbers(record[k],PORCH_FIREPLACE[k]))return false;
     if(k==='firebox'&&!Object.keys(record[k]).length)delete record[k];
   }
+  if(mantelStyle==='full')record.mantel.style='full';
   if(record.model===null)delete record.model;
   if('model' in record&&(typeof record.model!=='string'||!record.model||record.model.length>200))return false;
   if('fire' in record){

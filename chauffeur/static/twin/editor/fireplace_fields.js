@@ -46,12 +46,14 @@ export function drawFireplaceFields(section,record,{getPlan,getKit,canEdit,queue
   const level=record.building.levels?.find(l=>l.id===record.room?.level)||record.building.levels?.[0];
   const wallHeight=level?.ceiling||20;
   num('Surround height (ft)',fireplace.surround_ft,{min:2.5,max:Math.min(20,wallHeight)},surround_ft=>change({surround_ft}),p=>p.surround_ft);
+  num('Stone band (in)',fireplace.band_in,PORCH_FIREPLACE.band_in,band_in=>change({band_in}),p=>p.band_in);
   function nested(group,key,label) {
     const ranges=PORCH_FIREPLACE[group];
     return num(label,(fireplace[group]||Object.fromEntries(Object.entries(ranges).map(([k,r])=>[k,r.fallback])))[key],ranges[key],value=>change({[group]:{...latest()?.[group],[key]:value}}),p=>p[group]?.[key]??ranges[key].fallback);
   }
   nested('firebox','width_in','Firebox width (in)');nested('firebox','height_in','Firebox height (in)');
   toggle('Mantel',!!fireplace.mantel,on=>change({mantel:on?{}:null}),p=>!!p.mantel);
+  if(fireplace.mantel)pick('Mantel style',fireplace.mantel.style,style=>change({mantel:{...latest()?.mantel,style}}),[['shelf','Shelf'],['full','Full']],p=>p.mantel?.style??'shelf');
   if(fireplace.mantel)for(const [key,label] of [['height_in','Mantel height (in)'],['depth_in','Mantel depth (in)'],['thick_in','Mantel thickness (in)']])nested('mantel',key,label);
   toggle('Hearth',!!fireplace.hearth,on=>change({hearth:on?{}:null}),p=>!!p.hearth);
   if(fireplace.hearth){nested('hearth','depth_in','Hearth depth (in)');nested('hearth','raise_in','Hearth raise (in)');}

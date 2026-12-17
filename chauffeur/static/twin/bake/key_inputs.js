@@ -58,6 +58,7 @@ const generatorStamp = plan => {
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
     + (cutEnds ? '+mantel-ends-1' : '')
+    + ([...fireplaces,...roomFireplaces].some(fp => !['ghost','proposal'].includes(fp.state) && (porchFireplace(fp).band_in > 0 || fp.mantel?.style === 'full')) ? '+fireplace-full-1' : '')
     + (lineCorners ? '+line-corners-1' : '')
     + (shutters ? '+shutters-1' : '')
     + (plan?.site?.grade_marks?.length ? '+marks-over-pads-1' : '');
