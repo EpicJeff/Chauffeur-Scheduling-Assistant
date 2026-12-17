@@ -197,6 +197,56 @@ await regression('fallback rebuilds only old/new corner neighbours and retains l
   }
  }finally{drag.dispose();}
 });
+await regression('same-line overlap partners match cold red after a six inch slide',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const direction of [-1,1]){
+  const p=plan(),b=p.buildings[0],r=b.runs[0];r.at=20;
+  b.runs.push({...structuredClone(r),id:'run:1',at:22.5}); // 6 in overlap, no corner pair.
+  const o=await build(p),next=structuredClone(p);next.buildings[0].runs[0].at+=direction*.5;
+  const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{
+   assert.equal(drag.update(next.buildings[0],next.buildings[0].runs[0]),false);drag.preview(next.buildings[0]);
+   for(const id of ['run:0','run:1']){
+    const red=visibleMeshes(drag.group).filter(o=>o.userData.pieceId===id&&o.userData.bakePart==='kitchen-run-red');
+    assert.deepEqual(volumeBounds(red),volumeBounds(slot(cold,'red',id)),id+' red bounds');
+    assert.equal(tris(red),tris(slot(cold,'red',id)),id+' red triangles');
+   }
+   assert.ok(visibleMeshes(drag.group).some(o=>o.userData.pieceId==='run:1'),'old/new overlap partner rebuilt');
+   assert.equal(drag.update(b,r),true,'return to original transform');
+  }finally{drag.dispose();}
+ }
+});
+await regression('island overlap partners lose their live red when dragged apart',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const wallRun of [false,true]){
+  const p=plan(),b=p.buildings[0],r=b.runs[0];
+  if(!wallRun){r.kind='island';r.host={floor:'room'};r.at=[12,12];}
+  b.runs.push({id:'run:1',kind:'island',host:{floor:'room'},at:wallRun?[20,2]:[14.5,12],elements:[{type:'base',width_in:36}]});
+  const o=await build(p);assert.ok(slot(o,'red','run:1').length,'initial island overlap is red');
+  const next=structuredClone(p),nr=next.buildings[0].runs[0];if(wallRun)nr.at-=4;else nr.at=[8,12];
+  const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{
+   assert.equal(drag.update(next.buildings[0],nr),false,'dependent red invalidates transform');drag.preview(next.buildings[0]);
+   const partner=visibleMeshes(drag.group).filter(o=>o.userData.pieceId==='run:1');assert.ok(partner.length,'old overlap partner rebuilt');
+   const red=partner.filter(o=>o.userData.bakePart==='kitchen-run-red');assert.equal(red.length,0,'partner no longer red');
+   assert.deepEqual(volumeBounds(red),volumeBounds(slot(cold,'red','run:1')));
+   assert.equal(tris(red),tris(slot(cold,'red','run:1')));assert.equal(tris(partner),tris(source(cold,'run:1')));
+  }finally{drag.dispose();}
+ }
+});
+await regression('flush wall ends and abutting runs slide clear for twenty transform frames',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const fixture of ['start','end','abutting']){
+  const p=plan(),b=p.buildings[0],r=b.runs[0];r.at=fixture==='start'?runFrame(b,r).line.start+3:fixture==='end'?32:20;
+  if(fixture==='abutting')b.runs.push({...structuredClone(r),id:'run:1',at:23});
+  const o=await build(p),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+  try{
+   const next=structuredClone(b);let fallbackFrames=0;
+   for(let i=1;i<=20;i++){next.runs[0].at=r.at+(fixture==='start'?1:-1)*i/120;if(!drag.update(next,next.runs[0])){fallbackFrames++;drag.preview(next);}}
+   assert.equal(fallbackFrames,0,fixture+' fallback frames');
+  }finally{drag.dispose();}
+ }
+});
 await regression('new hood slot borrows own box before another run or shared defaults',async()=>{
  const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
  const p=plan([{type:'base',width_in:36}],{materials:{box:{id:'cabinet',uv:{u:.2,v:.3,rot:90}}}}),b=p.buildings[0],o=await build(p),partsFor=id=>source(o,id);

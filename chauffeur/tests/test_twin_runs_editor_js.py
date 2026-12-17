@@ -21,18 +21,48 @@ await test('appliance and laundry model slots accept furniture imports and expla
   let selected={id:'import-fridge',kind:'furniture',name:'Imported fridge'};const listeners=new Set(),refresh=()=>listeners.forEach(fn=>fn());const host=document.createElement('div'),ops=[],owned=[];
   document.body.append(host);
   try{
-   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>ops.push(op),report(){},ownSlot:slot=>owned.push(slot),library:{selected:()=>selected,onSelect:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},reveal:async()=>{}}});
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:()=>({...kit(),manifest:{'builtin-lamp':{kind:'lamp',name:'Floor lamp'},'builtin-oak':{kind:'material',name:'Oak'}}}),canEdit:()=>true,queue:fn=>fn(),op:async op=>ops.push(op),report(){},ownSlot:slot=>owned.push(slot),library:{selected:()=>selected,onSelect:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},reveal:async()=>{}}});
    const use=host.querySelector('[data-slot-use]');assert.equal(use.disabled,false);assert.equal(use.textContent,'Use Imported fridge');
    fire(use,'click');await flush();assert.equal(ops.at(-1).elements[0].model,'import-fridge');
-   for(const entry of [{id:'import-oak',kind:'material',name:'Oak'},{id:'import-door',kind:'door',name:'Door'},{id:'import-window',kind:'window',name:'Window'}]){
+   for(const entry of [{id:'import-oak',kind:'material',name:'Oak'},{id:'import-door',kind:'door',name:'Door'},{id:'import-window',kind:'window',name:'Window'},{id:'mix-demo',kind:'mix',name:'Plant mix'}]){
     selected=entry;refresh();assert.equal(use.disabled,true);assert.equal(use.textContent,'Use selected');
     assert.ok(use.title.includes(`${entry.name} is a ${entry.kind}`));assert.equal(use.getAttribute('aria-label'),use.title);
     const count=ops.length;fire(use,'click');await flush();assert.equal(ops.length,count,'refusal cannot save');
    }
+   selected={id:'builtin-lamp',name:'Floor lamp'};refresh();assert.equal(use.disabled,false,'manifest lamp is a 3D model');
+   fire(use,'click');await flush();assert.equal(ops.at(-1).elements[0].model,'builtin-lamp');
+   selected={id:'builtin-oak'};refresh();assert.equal(use.disabled,true);
+   assert.equal(use.title,'Pick a 3D model in the Library (Oak is a material)','reason uses merged manifest record');
+   selected={id:'missing-kind',name:'Unknown'};refresh();assert.equal(use.disabled,true);
+   assert.equal(use.title,'Pick a 3D model in the Library (Unknown is not a 3D model)');
    selected={id:'import-other',kind:'decor',name:'Other import'};refresh();assert.equal(use.disabled,false);
    fire(use,'click');await flush();assert.equal(ops.at(-1).elements[0].model,'import-other');
   }finally{owned.forEach(s=>s.dispose?.());host.remove();}
  }
+});
+await test('firebox slot accepts furniture imports without widening mount suggestions',async()=>{
+ const {drawRoomFireplaceShelf}=await import(file('static/twin/editor/room_fireplace_shelf.js'));
+ const {fitsFirebox}=await import(file('static/twin/model_anchors.js'));
+ const p=roomPlan(),b=p.buildings[0],fp={id:'fire:0',host:{wall:'middle',side:'left'},at:8};b.fireplaces=[fp];
+ let selected={id:'import-plain',kind:'furniture',name:'Plain import'};const listeners=new Set(),slots=[],ops=[],host=document.createElement('div');
+ try{
+  drawRoomFireplaceShelf(host,{kind:'room_fireplace',building:b,piece:fp,room:b.rooms[0]},
+   {getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>ops.push(op),report:e=>{throw e;},ownSlot:s=>slots.push(s),library:{selected:()=>selected,onSelect:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},reveal:async()=>{}}});
+  const use=host.querySelector('[data-slot-use]');assert.equal(use.disabled,false);assert.equal(fitsFirebox(selected),false,'Library mount rule stays strict');
+  fire(use,'click');await flush();assert.equal(ops.at(-1).model,'import-plain');
+  for(const kind of ['material','door','window']){
+   selected={id:'import-'+kind,kind,name:kind,anchors:[{kind:'effect',effect:'fire'}]};listeners.forEach(fn=>fn());assert.equal(use.disabled,true,kind+' refused even with fire anchor');
+  }
+ }finally{slots.forEach(s=>s.dispose?.());host.remove();}
+});
+await test('card preview uses live fit and settled refresh keeps the ordinary fit path',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ const p=withRun(),b=p.buildings[0],r=b.runs[0],host=document.createElement('div');let shelf,calls=0;
+ try{
+  drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report(){},ownSlot:s=>{if(s.previewRun)shelf=s;},liveRunFit:(building,run)=>{calls++;assert.equal(building.id,b.id);assert.equal(run.id,r.id);return [{kind:'run',message:'Cached live fit'}];}});
+  assert.equal(calls,0);shelf.previewRun(p);assert.equal(calls,1);assert.match(host.querySelector('[data-run-fit]').textContent,/Cached live fit/);
+  shelf.refresh();assert.equal(calls,1);assert.ok(!host.querySelector('[data-run-fit]').textContent.includes('Cached live fit'));
+ }finally{host.remove();}
 });
 await test('built-in depth fields save lower and upper depths',async()=>{
  const p=withRun([{type:'cabinet'}]);p.buildings[0].runs[0].kind='built_in';
@@ -101,6 +131,7 @@ await test('live run drag transforms one group, release settles once and cancel 
     const next=structuredClone(p),nr=next.buildings[0].runs[0];
     if(island){nr.at=[4.75+i/12,8];nr.rotation=i*15;}else nr.at+=i/12;
     await h.view.dragRun(next);assert.equal(settles,0);assert.equal(g.parent!==null,true);
+    const {runFit}=await import(file('static/twin/kitchen_runs.js'));assert.deepEqual(h.view.liveRunFit(next.buildings[0],nr),runFit(next.buildings[0],nr));
    }
    if(island)near(g.rotation.y,75*Math.PI/180);
    await h.view.endRunDrag({commit:false});assert.equal(settles,0);assert.equal(g.parent,null);
@@ -255,7 +286,7 @@ await test('cleared and non-finite card numbers restore baseline without saving'
  const p=withRun(),host=document.createElement('div'),ops=[],errors=[];document.body.append(host);
  try{
   drawRunShelf(host,{kind:'run',piece:p.buildings[0].runs[0],building:p.buildings[0]},
-   {getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>ops.push(op),report:err=>errors.push(err.message),ownSlot(){}});
+   {getPlan:()=>p,getKit:()=>({...kit(),manifest:{'builtin-lamp':{kind:'lamp',name:'Floor lamp'},'builtin-oak':{kind:'material',name:'Oak'}}}),canEdit:()=>true,queue:fn=>fn(),op:async op=>ops.push(op),report:err=>errors.push(err.message),ownSlot(){}});
   const el=host.querySelector('[aria-label="Element 1 width (in)"]');
   for(const value of ['', '1e309']){
    el.value=value;fire(el,'change');await flush();

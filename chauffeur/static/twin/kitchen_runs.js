@@ -61,7 +61,7 @@ export function elementDepthIn(p,e){
   return Math.max(near(-1),near(1))||15;
 }
 const EPS=1e-6, object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
-const lost=r=>['ghost','proposal'].includes(r.state);
+export const lost=r=>['ghost','proposal'].includes(r.state);
 export const CHOOSE_WALL='Choose a wall for the kitchen run.';
 export const NO_ROOM='Put the kitchen run on a wall inside a room.';
 export const NO_ISLAND_ROOM='Put the island on a room floor.';
@@ -347,6 +347,24 @@ function wallRunFootprint(run,f){
   const depth=(runDepth(run)+((run.kind??'kitchen')==='kitchen'?SIZES.counter_depth_in-SIZES.base_depth_in:0))/12;
   return ccw([[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]]
     .map(([at,d])=>[f.face[0]+f.along[0]*(at-f.start_ft)+f.inward[0]*d,f.face[1]+f.along[1]*(at-f.start_ft)+f.inward[1]*d]));
+}
+// Runs whose rendered fit can depend on this run's pose. Use the same host
+// spans and counter footprints as runFit, including split wall face lines.
+export function runOverlapNeighbours(building,run,frame=null,settledFrames=null){
+  const island=run.kind==='island',f=frame||(island?islandFrame(building,run):runFrame(building,run));
+  if(!f?.room)return [];
+  const footprint=island?f.footprint:wallRunFootprint(run,f),out=[];
+  for(const other of building.runs||[]){
+    if(other.id===run.id||lost(other))continue;
+    if(other.kind==='island'){
+      const g=settledFrames?.get(other.id)||islandFrame(building,other);
+      if(g?.room.level===f.room.level&&satOverlapFt(footprint,g.footprint)>EPS)out.push(other.id);
+    }else if(!island&&hostSpan(f.line,other,0,0)){
+      const g=settledFrames?.get(other.id)||runFrame(building,other),span=g&&hostSpan(f.line,other,g.left_ft,g.right_ft);
+      if(span&&span[1]>=f.left_ft-EPS&&span[0]<=f.right_ft+EPS)out.push(other.id);
+    }
+  }
+  return out;
 }
 function fireplaceFootprint(building,fp){
   if(lost(fp)||!Number.isFinite(fp.at))return null;

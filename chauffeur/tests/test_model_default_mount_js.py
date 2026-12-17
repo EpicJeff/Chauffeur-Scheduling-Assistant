@@ -44,10 +44,10 @@ await test('zero-anchor firebox offers one copy-back mount and saves it through 
   }finally{c.cleanup(page);}
  }
 });
-await test('fitsFirebox shares the opening acceptance rule',async()=>{
- for(const rec of [{kind:'firebox'},{kind:'fireplace'},{id:'import-plain',kind:'furniture'},{kind:'decor',anchors:[{kind:'effect',effect:'fire'}]}])
+await test('fitsFirebox keeps the fire-bearing mount classification',async()=>{
+ for(const rec of [{kind:'firebox'},{kind:'fireplace'},{kind:'decor',anchors:[{kind:'effect',effect:'fire'}]}])
   assert.equal(fitsFirebox(rec),true);
- for(const rec of [null,{}, {id:'import-door',kind:'door'},{id:'import-oak',kind:'material'},{id:'import-window',kind:'window'}, {kind:'lamp'}, {kind:'tree'}, {kind:'lamp',anchors:[{kind:'light',effect:'fire'}]},
+ for(const rec of [null,{}, {id:'import-plain',kind:'furniture'}, {id:'import-door',kind:'door'},{id:'import-oak',kind:'material'},{id:'import-window',kind:'window'}, {kind:'lamp'}, {kind:'tree'}, {kind:'lamp',anchors:[{kind:'light',effect:'fire'}]},
   {kind:'decor',anchors:[{kind:'effect',effect:'smoke'}]}]) assert.equal(fitsFirebox(rec),false);
 });
 await test('default marker follows displayed turn and size, is inert, and becomes a selected saved mount',async()=>{

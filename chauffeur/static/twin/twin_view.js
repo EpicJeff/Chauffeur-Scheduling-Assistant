@@ -2244,6 +2244,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const live=createRunDrag({building:b,run:r,parent,parts,partsFor,boxGeometry,tier});if(!live)return null;
       runDrag={live,building:b.id,id:r.id,source:plan,next:plan};render();return live.group;
     },
+    liveRunFit(building,run){
+      return runDrag?.building===building.id&&runDrag.id===run.id?runDrag.live.fit(building,run):null;
+    },
     async dragRun(flat){
       const g=runDrag;if(!g)return view.previewRoomFireplace(flat);
       g.next=flat;const b=flat.buildings.find(b=>b.id===g.building),r=b?.runs?.find(r=>r.id===g.id);

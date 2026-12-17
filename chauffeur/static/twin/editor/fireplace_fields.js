@@ -73,7 +73,8 @@ export function drawFireplaceFields(section,record,{getPlan,getKit,canEdit,queue
   const warn=()=>{warning.textContent=warningText();warning.hidden=!warning.textContent;};
   warn();
   drawOpeningModelSlot(section,record,{canEdit,queue,op,report:fail,library,ownSlot,getKit,
-    showParts:false,expectedKind:'firebox',acceptModel:fitsFirebox,generatedLabel:'None (built-in)',assign:async model=>{
+    showParts:false,expectedKind:'firebox',acceptModel:record=>!!record&&!['material','door','window'].includes(record.kind)
+      &&(fitsFirebox(record)||(record.kind==='furniture'&&String(record.id||'').startsWith('import-'))),generatedLabel:'None (built-in)',assign:async model=>{
       const saved=await change({model});
       if(saved===false) throw Object.assign(new Error(error.textContent),{shown:true});
     }});

@@ -113,9 +113,8 @@ export function copyBackMount(frame) {
 
 export const anchorsOf = (frame, kind) => (frame?.anchors || []).filter(a => a.kind === kind);
 // Models accepted by an opening's firebox slot, including fire-bearing decor.
-export const fitsFirebox = record => !!record && !['material','door','window'].includes(record.kind)
-  && (['firebox','fireplace','furniture'].includes(record.kind)
-    || anchorsOf(record, 'effect').some(a => a.effect === 'fire'));
+export const fitsFirebox = record => ['firebox', 'fireplace'].includes(record?.kind)
+  || anchorsOf(record, 'effect').some(a => a.effect === 'fire');
 export const mountOf = (frame, fallback = DEFAULT_MOUNT) => anchorsOf(frame, 'mount')[0]
   || (fallback === DEFAULT_WALL_MOUNT ? defaultWallMount(frame) : fallback);
 export const lotToWorld = p => new THREE.Vector3(p[0] * FT, p[2] * FT, -p[1] * FT);

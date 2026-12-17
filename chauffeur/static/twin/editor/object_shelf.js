@@ -226,10 +226,11 @@ export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
     else await queue(() => canEdit() && op(objectOperation(record, { model: id })));
     currentId = id; mixed = false;
   };
+  const mergedEntry=entry=>({...getKit().manifest?.[entry.id],...entry,...entries.find(row=>row.id===entry.id)});
   const row = createSlotRow({ label: 'Model', subject: `${expected} model`, library,
     readOnly: () => !canEdit(), current,
-    accepts: entry => acceptModel ? acceptModel({...getKit().manifest?.[entry.id],...entry,...entries.find(row=>row.id===entry.id)}) : entry.kind === expected || entry.kind === 'furniture' && (entry.object_kind === expected || entry.category === expected),
-    rejectedReason: rejectedModelReason,
+    accepts: entry => acceptModel ? acceptModel(mergedEntry(entry)) : entry.kind === expected || entry.kind === 'furniture' && (entry.object_kind === expected || entry.category === expected),
+    rejectedReason: rejectedModelReason ? entry=>rejectedModelReason(mergedEntry(entry)) : null,
     apply: entry => {
       const previous = entries.find(row => row.id === entry.id) || window.twinManifest?.[entry.id];
       entries = [...entries.filter(row => row.id !== entry.id), { ...previous, ...entry }];

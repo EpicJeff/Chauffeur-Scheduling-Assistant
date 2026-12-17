@@ -166,10 +166,12 @@ Contract and ops for the new kind, presets and fill; geometry for every type, fi
 - **Islands:** a floor-hosted run `{host {floor}, at, rotation, faces front|both, seating {side, overhang_in}, ends {left, right: "panel"|"waterfall"|"legs"}}` with the kitchen elements and styles. The fit check keeps a 36 in walkway (a warning, not a refusal).
 - **Island back and ends (owner, 2026-12-17):** a two-sided island's back row has its own depth (9-24 in) and its own layout: even, equal-size door bays by default, or its own element list; seating can overhang a shallow back. Ends: panel, full panel (covers the overhangs), waterfall, legs at the counter corners, shallow end cabinets or open shelves opening to the side, or none.
 - **Peninsula:** a counter extension off a run's end on timber legs, with an apron and an open underside.
+- **Island or table (owner, 2026-12-17):** an island has a top-level Island | Table choice. A table is just length, width, height and materials: a top on four legs with an apron, placed anywhere on the floor, and it may butt a counter to read as a peninsula.
 - **Uppers:** `stacked` (from piece 4) in kitchens; `chimney_hood` (a tapered wood hood, painted or in a Library material) over a range or rangetop; `hutch` (a cabinet with doors standing on the counter); `niche` (an open microwave or appliance niche in an upper); `microwave` (an over-the-range microwave on a range or cooktop column, hung at the uppers' bottom line with a short cabinet above it to the uppers' top; it takes a Library model).
 - **Cooking:** `rangetop` (a cooktop with drawers under it); a **pull-forward** section, where a group of elements stands 2-3 in proud of the run, with `fluted` fillers at its ends.
 - **Sinks and drinks:** a `farmhouse` sink variant (apron front); `beverage_fridge` (under-counter, glass door); `wine_column` (full height, single or double).
-- **Storage:** `appliance_bay` (an open lower bay with bins); `floating_shelf` uppers; fridge alcove panels (tall side panels and a bridge round a fridge).
+- **Storage:** `appliance_bay` (an open lower bay with bins); `floating_shelf` uppers; a fridge alcove (a bridge cabinet over the fridge).
+- **Appliance side panels (owner, 2026-12-17):** every appliance except a range has a finished panel on each side, inside its width: full height on a fridge or wine column, to the counter on the others. Per element: both, left, right or none.
 - **Backsplash height:** counter to uppers (today's), or `full` to the ceiling on open wall.
 - Same cost rules: new parts join the existing slots, and a new slot only where the material really differs (the chimney hood). Measured and shown in the card.
 

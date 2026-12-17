@@ -256,7 +256,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         await op({ op: 'update_stair', building: building.id, id: piece.id, [field]: value, ...extra });
         layout = null; draw();
       }) });
-    if(kind==='run')drawRunShelf(host,record,{getPlan,getKit,canEdit,queue,op,report,ownSlot,library,kitchenStats:(building,run)=>view?.kitchenStats?.(building,run),onSaved:()=>{layout=null;draw();}});
+    if(kind==='run')drawRunShelf(host,record,{getPlan,getKit,canEdit,queue,op,report,ownSlot,library,liveRunFit:(building,run)=>view?.liveRunFit?.(building,run),kitchenStats:(building,run)=>view?.kitchenStats?.(building,run),onSaved:()=>{layout=null;draw();}});
     if(kind==='room_fireplace')drawRoomFireplaceShelf(host,record,{getPlan,getKit,canEdit,queue,op,report,ownSlot,select,library,visibility,onSaved:()=>{layout=null;draw();}});
     drawPorchSidesShelf(host, record, {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved:()=>{layout=null;draw();}});
     if (['porch_door','porch_fireplace','porch_stair','porch_side'].includes(kind)) {
