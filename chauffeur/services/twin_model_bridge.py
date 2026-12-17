@@ -831,6 +831,8 @@ def assemble(flat: dict, previous: dict | None = None) -> tuple[dict, list[str]]
             building['foundation'] = deepcopy(old['foundation'])
             building['foundation_src'] = deepcopy(old['foundation_src'])
         building['solar_zones'] = deepcopy(old.get('solar_zones', source.get('solar_zones', [])))
+        if 'fireplaces' in old or 'fireplaces' in source:
+            building['fireplaces'] = deepcopy(old.get('fireplaces', source.get('fireplaces', [])))
         building['proposals'] = deepcopy(old.get('proposals', source.get('proposals', [])))
         for proposal in building['proposals']:
             proposal['id'] = proposal['piece']['id']

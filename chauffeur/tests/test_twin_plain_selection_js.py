@@ -39,6 +39,28 @@ async function setup(edit=()=>{}, anchors=false, tier='low', bake=false){const p
  if(anchors){view.showAnchors=true;await view.rebuild(plan);}
  const controller=createRoomSelection({view,getModel:()=>plan});
  return {view,controller,plan};}
+for(const focused of [false,true])await test('two_room_fireplaces_select_individually_focus_'+focused,async()=>{
+ const {view:v,controller:s}=await setup(p=>{
+  const b=p.buildings[0];b.rooms[0].kind='room';b.openings=[];b.lights=[];
+  b.fireplaces=[3.5,9.5].map((at,i)=>({id:'fire:'+i,host:{wall:'w0',side:'left'},at,width_ft:4,state:'settled'}));
+ });try{
+  await v.setEditableLevel('b:L1');if(focused){s.focusRoom('r','b');await v.selectionReady;}
+  s.select({kind:'room_fireplace',id:'fire:0',building:'b',level:'L1',parentPieceId:'r'});await v.selectionReady;
+  const seen=new Set();let shared=false;
+  v.scene.traverse(o=>{
+   if(!o.isMesh||o.layers.isEnabled(31))return;
+   const ranges=o.userData.snapRanges||[];if(['fire:0','fire:1'].every(id=>ranges.some(r=>r.pieceId===id)))shared=true;
+   for(const r of ranges.filter(r=>r.kind==='room_fireplace')){
+    seen.add(r.pieceId);
+    const groups=o.geometry.groups.length?o.geometry.groups:[{start:0,count:o.geometry.attributes.position.count,materialIndex:0}];
+    for(const g of groups.filter(g=>g.start<r.start+r.count&&g.start+g.count>r.start)){
+     const m=Array.isArray(o.material)?o.material[g.materialIndex]:o.material;
+     assert.equal(!!m.userData.selectionTint,r.pieceId==='fire:0','tint only selected fireplace');
+    }
+   }
+  });assert.ok(shared,'exercise a real room-owned shared fireplace batch');assert.deepEqual([...seen].sort(),['fire:0','fire:1']);
+ }finally{v.dispose();}
+});
 await test('plain_room_porch_level_other_building_are_outline_only',async()=>{
  const {view:v,controller:s}=await setup();try{
  let rebuilds=0,clones=0,compiles=0;v.rebuild=()=>{rebuilds++;return Promise.resolve();};

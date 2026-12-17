@@ -900,6 +900,7 @@ if __name__ == '__main__':
     # Negative controls: revert each Rule 4 mechanism in memory and verify assertions catch it.
     beams_src = (ROOT / 'static/twin/porch_beams.js').read_text(encoding='utf-8')
     gen_src = (ROOT / 'static/twin/twin_generator.js').read_text(encoding='utf-8')
+    fireplace_src = (ROOT / 'static/twin/fireplace_body.js').read_text(encoding='utf-8')
     patch_src = (ROOT / 'static/twin/opening_patch.js').read_text(encoding='utf-8')
     neg_cases = [
         ('post-line', 'static/twin/porch_beams.js', beams_src,
@@ -925,8 +926,8 @@ if __name__ == '__main__':
         ('screen-patch-context', 'static/twin/opening_patch.js', patch_src,
          'if (patch.postGeometry?.screenRows) model.postGeometry.screenRows = patch.postGeometry.screenRows;',
          '/* screen row context adoption disabled */'),
-        ('fireplace-framing-contact', 'static/twin/twin_generator.js', gen_src,
-         'for (const object of porchFraming.get(po) || [])', 'for (const object of [])'),
+        ('fireplace-framing-contact', 'static/twin/fireplace_body.js', fireplace_src,
+         'for (const object of framing)', 'for (const object of [])'),
         ('short-baseline-floor', 'static/twin/porch_beams.js', beams_src,
          'spread >= 4 && variance > EPS', 'variance > EPS'),
         ('slope-clamp', 'static/twin/porch_beams.js', beams_src,

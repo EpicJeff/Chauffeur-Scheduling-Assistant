@@ -228,7 +228,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .editor-handle { position: fixed; z-index: 3; width: 10px; height: 10px; transform: translate(-50%, -50%); border: 1px solid var(--editor-accent); border-radius: 50%; background: var(--editor-panel); backdrop-filter: blur(16px); }
 .editor-handle-joint { background: var(--editor-accent); }
 .editor-handle-room_side { width: 18px; height: 6px; border-radius: 3px; background: var(--editor-accent); }
-.editor-handle-porch_post, .editor-handle-porch_stair_middle, .editor-handle-porch_door_middle, .editor-handle-porch_fireplace_middle { width: 14px; height: 14px; border-width: 2px; background: var(--editor-accent); }
+.editor-handle-porch_post, .editor-handle-porch_stair_middle, .editor-handle-porch_door_middle, .editor-handle-porch_fireplace_middle, .editor-handle-room_fireplace_middle { width: 14px; height: 14px; border-width: 2px; background: var(--editor-accent); }
 .editor-dimensions button { position: fixed; z-index: 3; pointer-events: auto; transform: translate(-50%, -50%); background: var(--editor-panel); backdrop-filter: blur(16px); color: var(--editor-accent); border: 1px solid var(--editor-accent); border-radius: 12px; padding: 6px 8px; font-size: 12px; white-space: nowrap; }
 #editor-drag-layer { position: fixed; inset: 0; width: 100vw; height: 100dvh; pointer-events: none; z-index: 3; }
 #editor-drag-outline { fill: color-mix(in srgb, var(--twinCyan) 13.33%, transparent); stroke: var(--twinCyan); stroke-width: 3; stroke-dasharray: 8 4; }
@@ -524,7 +524,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 #editor-toolbar .editor-toolbar-menu { display: block; position: static; }
 .editor-toolbar-menu summary { list-style: none; cursor: pointer; }
 .editor-toolbar-menu summary::-webkit-details-marker { display: none; }
-.editor-toolbar-menu[open] > summary { background: var(--twinHover) !important; }
+.editor-toolbar-menu[open] > summary:not([aria-pressed="true"]) { background: var(--twinHover) !important; }
 #editor-menu > div, .editor-toolbar-menu > div, #editor-toolbar #editor-cameras {
   position: fixed; top: var(--editor-toolbar-bottom, 58px); left: 8px; bottom: auto; width: 280px;
   max-width: calc(100vw - 16px); max-height: calc(100dvh - var(--editor-toolbar-bottom, 58px) - 60px); overflow-y: auto;
@@ -583,7 +583,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 /* A toolbar icon has higher specificity than the older rail selected rule.
    Keep the approved white pill AND its graphite currentColor in every state. */
 #editor-toolbar button[data-editor-icon][aria-pressed="true"],
-#editor-toolbar button[data-editor-icon][aria-pressed="true"]:is(:hover, :focus-visible) {
+#editor-toolbar button[data-editor-icon][aria-pressed="true"]:is(:hover, :focus-visible),
+#editor-toolbar summary[data-editor-icon][aria-pressed="true"],
+#editor-toolbar summary[data-editor-icon][aria-pressed="true"]:is(:hover, :focus-visible) {
   background: var(--twinSelected); color: var(--twinSelectedText); border-color: var(--twinSelected);
 }
 
