@@ -182,6 +182,7 @@ def compose(plan: dict, kit: dict, seed: int = 1) -> tuple[dict, list[str]]:
     Recorded moves apply where current lot and obstacle clearances permit.
     """
     result, notes, rng = deepcopy(plan), [], Random(seed)
+    variant_rng = Random(seed)
     site, rules = result['site'], kit['composition']
     pinned = set()
     for name in ('beds', 'planting', 'edges'):
@@ -273,8 +274,12 @@ def compose(plan: dict, kit: dict, seed: int = 1) -> tuple[dict, list[str]]:
         # Generate with the same collision occupancy even when overridden. This
         # preserves the IDs and random stream of all later candidates.
         if placeable(at, kind):
+            # Keep the legacy placement stream intact: changing randrange's
+            # bound changes its rejection draws and would move later plants.
+            # Shape variants have their own deterministic three-seed stream.
+            rng.randrange(2 ** 31)
             candidate = item(kind, kind=kind, at=at, preset=preset,
-                             height=height, seed=rng.randrange(2 ** 31))
+                             height=height, seed=1000 + variant_rng.randrange(3))
             generated['planting'].append(candidate)
             occupied.append(candidate)
 

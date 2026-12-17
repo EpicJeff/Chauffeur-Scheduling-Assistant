@@ -169,6 +169,7 @@ def scenario_shrubs_sit_in_beds_in_odd_groups():
     for s in shrubs:
         check(any(_inside(s['at'], b['polygon']) for b in beds), f'shrub in a bed: {s["at"]}')
         check(lo <= s['height'] <= hi and s['preset'] in KIT['shrubs'], s)
+        check(s['seed'] in (1000, 1001, 1002), s)
     for b in beds:
         mine = [s for s in shrubs if _inside(s['at'], b['polygon'])]
         horiz = (max(pt[0] for pt in b['polygon']) - min(pt[0] for pt in b['polygon'])) >= \
@@ -213,6 +214,7 @@ def scenario_backdrop_lines_far_edges_only():
     check(not [t for t in trees if t['at'][0] + 12 < 20 and t['at'][1] > -80], 'none along the near left edge')
     for t in trees:
         check(lo <= t['height'] <= hi and t['preset'] in KIT['backdrop_trees'], t)
+        check(t['seed'] in (1000, 1001, 1002), t)
         check(_poly_dist(t['at'], FOOTPRINT) >= C['backdrop_min_building_ft'], f'far from the building: {t["at"]}')
     offs = sorted({round(140 - t['at'][0], 2) for t in right})
     check(offs == [6.0, 6.0 + C['backdrop_row_gap_ft']], f'two rows, 6 ft and 16 ft in from the right edge: {offs}')

@@ -94,9 +94,10 @@ const api = async path => { requests.push(path); return {ok:true,json:async () =
 const canvas = new Node('canvas'), host = new Node('main'); host.append(canvas); body.append(host);
 const camera = new THREE.PerspectiveCamera(38,1.4,.1,1000); camera.position.set(0,50,0); camera.lookAt(0,0,0);
 const level = new THREE.Group();
+const pickCalls = [];
 const view = {ready:true,scene:new THREE.Scene(),renderer3:{domElement:canvas},camera,controls:{target:new THREE.Vector3()},
   groups:{levels:{'b:L1':level}},plan:{buildings:[{id:'b',position:[100,50],rotation:90,base:2,levels:[{id:'L1',elevation:0}],rooms:rooms.map(r => ({id:r.room,level:'L1',polygon})),stairs:[]}]},
-  pick: () => ({kind:'room',building:'b',id:'r'}), render() { this.live?.draw(); }};
+  pick: (...args) => { pickCalls.push(args); return {kind:'room',building:'b',id:'r'}; }, render() { this.live?.draw(); }};
 const live = await mountLive(view,{api});
 const row = id => document.getElementById('twin-room-panel').querySelectorAll('[data-device-id]').find(n => n.dataset.deviceId === id);
 const button = (node, text) => node.querySelectorAll('button').find(n => n.textContent === text || n.getAttribute?.('aria-label') === text);
@@ -157,6 +158,7 @@ check('room_cards_separate_or_collapse_lower_priority', () => {
 });
 check('floor_tap_lists_area_devices_including_unplaced', async () => {
   for (const type of ['pointerdown','pointerup']) canvas.dispatchEvent(Object.assign(new Event(type), {clientX:5,clientY:5,pointerId:1}));
+  assert.ok(pickCalls.at(-1)?.[2]?.skip?.includes('planting'),'live room tap skips plantings');
   const panel = document.getElementById('twin-room-panel');
   assert.equal(panel.hidden,false); assert.equal(panel.querySelectorAll('h2')[0].textContent,'Kitchen');
   assert.equal(panel.querySelectorAll('[data-device-id]').length,8); assert.ok(row('pendant')); assert.equal(row('blue'),undefined);
