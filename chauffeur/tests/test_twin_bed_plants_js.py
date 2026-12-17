@@ -481,8 +481,17 @@ function makeLiveRenderer({isWebGL2=true,maxSamples=8,pixelRatio=1,onCompile=nul
    }
   });
  };
+ const gl={
+  SCISSOR_BOX:0x0C10,
+  SCISSOR_TEST:0x0C11,
+  isContextLost:()=>false,
+  getParameter:p=>p===0x0C10?new Int32Array([currentScissor.x,currentScissor.y,currentScissor.z,currentScissor.w]):null,
+  isEnabled:cap=>cap===0x0C11?currentScissorTest:false,
+ };
  const renderer={
   capabilities:{isWebGL2,maxSamples},
+  state:{getParameter:p=>gl.getParameter(p)},
+  getContext:()=>gl,
   shadowMap:{enabled:true},
   toneMapping:THREE.ACESFilmicToneMapping,
   localClippingEnabled:true,
@@ -513,13 +522,11 @@ function makeLiveRenderer({isWebGL2=true,maxSamples=8,pixelRatio=1,onCompile=nul
    currentViewport.copy(viewport).multiplyScalar(target?1:pixelRatio).round();
   },
   getScissor:out=>out.copy(scissor),
-  getCurrentScissor:out=>out.copy(currentScissor),
   setScissor(x,y,w,h){
    if(x.isVector4)scissor.copy(x);else scissor.set(x,y,w,h);
    currentScissor.copy(scissor).multiplyScalar(target?1:pixelRatio).round();
   },
   getScissorTest:()=>scissorTest,
-  getCurrentScissorTest:()=>currentScissorTest,
   setScissorTest(v){scissorTest=!!v;currentScissorTest=!!v;},
   getClearColor:out=>out.copy(clearColor),
   getClearAlpha:()=>clearAlpha,
@@ -540,6 +547,14 @@ function makeLiveRenderer({isWebGL2=true,maxSamples=8,pixelRatio=1,onCompile=nul
   seenMaterials,
  };
  return renderer;
+}
+function effectiveScissor(renderer){
+ const gl=renderer.getContext();
+ return Array.from(gl.getParameter(gl.SCISSOR_BOX));
+}
+function effectiveScissorTest(renderer){
+ const gl=renderer.getContext();
+ return gl.isEnabled(gl.SCISSOR_TEST);
 }
 await test('live_renderer_retains_warmed_materials_restores_state_and_disposes_on_release',async()=>{
  const {disposeObject}=await import(file('static/twin/twin_library.js'));
@@ -580,9 +595,9 @@ await test('live_renderer_retains_warmed_materials_restores_state_and_disposes_o
   assert.equal(r.getRenderTarget(),callerTarget,'caller render target restored');
   assert.deepEqual(r.getCurrentViewport(new THREE.Vector4()).toArray(),[3,5,29,31],'caller effective viewport restored');
   assert.deepEqual(r.getViewport(new THREE.Vector4()).toArray(),[3,5,29,31],'caller viewport restored');
-  assert.deepEqual(r.getCurrentScissor(new THREE.Vector4()).toArray(),[1,2,13,17],'caller effective scissor restored');
+  assert.deepEqual(effectiveScissor(r),[1,2,13,17],'caller effective scissor restored');
   assert.deepEqual(r.getScissor(new THREE.Vector4()).toArray(),[1,2,13,17],'caller scissor restored');
-  assert.equal(r.getCurrentScissorTest(),true,'caller effective scissor test restored');
+  assert.equal(effectiveScissorTest(r),true,'caller effective scissor test restored');
   assert.equal(r.getScissorTest(),true,'caller scissor test restored');
   assert.equal(r.clippingPlanes,callerPlanes,'caller clippingPlanes restored');
   assert.equal(r.localClippingEnabled,true,'caller localClippingEnabled restored');
@@ -606,7 +621,7 @@ await test('live_renderer_retains_warmed_materials_restores_state_and_disposes_o
   assert.deepEqual(rDpr.getViewport(new THREE.Vector4()).toArray(),[3,5,29,31],'DPR=2 logical viewport restored');
   assert.deepEqual(rDpr.getCurrentViewport(new THREE.Vector4()).toArray(),[6,10,58,62],'DPR=2 physical viewport restored without double scaling');
   assert.deepEqual(rDpr.getScissor(new THREE.Vector4()).toArray(),[1,2,13,17],'DPR=2 logical scissor restored');
-  assert.deepEqual(rDpr.getCurrentScissor(new THREE.Vector4()).toArray(),[2,4,26,34],'DPR=2 physical scissor restored without double scaling');
+  assert.deepEqual(effectiveScissor(rDpr),[2,4,26,34],'DPR=2 physical scissor restored without double scaling');
   assert.equal(rDpr.getScissorTest(),true,'DPR=2 scissor test restored');
   rootDpr.userData.releasePlants();disposeObject(rootDpr);
  }finally{
@@ -614,6 +629,42 @@ await test('live_renderer_retains_warmed_materials_restores_state_and_disposes_o
   if(savedRIC)globalThis.requestIdleCallback=savedRIC;else delete globalThis.requestIdleCallback;
   if(savedCIC)globalThis.cancelIdleCallback=savedCIC;else delete globalThis.cancelIdleCallback;
  }
+});
+await test('live_renderer_restores_target_effective_scissor_states',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedMixes=mixes.plantMixMap();
+ const oneLookMix={id:'mix-scissor',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'})]};
+ mixes.setPlantMixes([oneLookMix]);
+ const p=()=>({buildings:[],site:{beds:[{id:'bed-scissor',polygon:rect(0,0,15,10),elevation:0,plants:{mix:oneLookMix.id,seed:1,pins:[{row:'a',at:[3,5],size:[2,2,2.5],rotation:0,seed:0}]}}]}});
+ try{
+  // (a) renderer scissor test on, then select a 64x64 target with scissor=[7,9,12,14] and scissorTest=true.
+  const rA=makeLiveRenderer({isWebGL2:true,maxSamples:8});
+  rA.setScissor(1,2,13,17);
+  rA.setScissorTest(true);
+  const targetA=new THREE.WebGLRenderTarget(64,64);
+  targetA.scissor.set(7,9,12,14);
+  targetA.scissorTest=true;
+  rA.setRenderTarget(targetA);
+  const rootA=(await yard.buildYard(p(),{materials:{}},'low',{viewing:true,renderer:rA})).group;
+  assert.equal(rA.getRenderTarget(),targetA,'(a) caller target restored');
+  assert.deepEqual(effectiveScissor(rA),[7,9,12,14],'(a) target effective scissor rect preserved');
+  assert.equal(effectiveScissorTest(rA),true,'(a) target effective scissor test preserved');
+  assert.deepEqual(rA.getScissor(new THREE.Vector4()).toArray(),[1,2,13,17],'(a) renderer scissor left intact');
+  rootA.userData.releasePlants();disposeObject(rootA);
+  // (b) select that target, then renderer.setScissorTest(false).
+  const rB=makeLiveRenderer({isWebGL2:true,maxSamples:8});
+  const targetB=new THREE.WebGLRenderTarget(64,64);
+  targetB.scissor.set(7,9,12,14);
+  targetB.scissorTest=true;
+  rB.setRenderTarget(targetB);
+  rB.setScissorTest(false);
+  const rootB=(await yard.buildYard(p(),{materials:{}},'low',{viewing:true,renderer:rB})).group;
+  assert.equal(rB.getRenderTarget(),targetB,'(b) caller target restored');
+  assert.deepEqual(effectiveScissor(rB),[7,9,12,14],'(b) target effective scissor rect preserved');
+  assert.equal(effectiveScissorTest(rB),false,'(b) renderer setScissorTest(false) override preserved');
+  assert.equal(rB.getScissorTest(),false,'(b) renderer scissorTest stays false');
+  rootB.userData.releasePlants();disposeObject(rootB);
+ }finally{mixes.setPlantMixes(Object.values(savedMixes));}
 });
 await test('failed_live_bake_disposes_target_once_and_restores_caller_target',async()=>{
  const {disposeObject}=await import(file('static/twin/twin_library.js'));
@@ -637,8 +688,8 @@ await test('failed_live_bake_disposes_target_once_and_restores_caller_target',as
    assert.equal(r.stats.seenTargets.get(r.stats.bakeTargets[0]).disposals,1,mode+' disposed failed target exactly once');
    assert.equal(r.getRenderTarget(),callerTarget,mode+' restored caller target');
    assert.deepEqual(r.getCurrentViewport(new THREE.Vector4()).toArray(),[3,5,29,31],mode+' restored caller viewport');
-   assert.deepEqual(r.getCurrentScissor(new THREE.Vector4()).toArray(),[1,2,13,17],mode+' restored caller scissor');
-   assert.equal(r.getCurrentScissorTest(),true,mode+' restored caller scissor test');
+   assert.deepEqual(effectiveScissor(r),[1,2,13,17],mode+' restored caller scissor');
+   assert.equal(effectiveScissorTest(r),true,mode+' restored caller scissor test');
    root.userData.releasePlants();disposeObject(root);
    assert.equal(r.stats.seenTargets.get(r.stats.bakeTargets[0]).disposals,1,mode+' never double-disposed target on release');
   }
@@ -662,7 +713,7 @@ await test('low_tier_cards_request_msaa_clamped_to_max_samples',async()=>{
   }
  }finally{mixes.setPlantMixes(Object.values(savedMixes));}
 });
-await test('idle_bake_retries_with_backoff_and_stops_after_three_throws',async()=>{
+await test('idle_bake_retries_with_backoff_and_stops_after_four_attempts',async()=>{
  const {disposeObject}=await import(file('static/twin/twin_library.js'));
  const savedRIC=globalThis.requestIdleCallback,savedCIC=globalThis.cancelIdleCallback,savedSetTimeout=globalThis.setTimeout,savedClearTimeout=globalThis.clearTimeout,oldError=console.error;
  const idleQueue=[],timers=[],errors=[];
@@ -706,7 +757,7 @@ await test('idle_bake_retries_with_backoff_and_stops_after_three_throws',async()
   assert.equal(attempts,2,'retry attempt ran and succeeded');
   assert.ok(meshes(lod1.levels[1].object).length>0,'cards appear after retry');
   root1.userData.releasePlants();disposeObject(root1);
-  // Case 2: three throws -> no fourth try, High stays visible, no error spam.
+  // Case 2: initial attempt + 1 s, 5 s, 30 s retries -> 4 attempts, no fifth try, High stays visible.
   idleQueue.length=0;timers.length=0;errors.length=0;
   let failAttempts=0;
   const r2=makeLiveRenderer({onRender:()=>{failAttempts++;throw new Error('persistent failure');}});
@@ -717,19 +768,62 @@ await test('idle_bake_retries_with_backoff_and_stops_after_three_throws',async()
   timers.shift().fn();await drainIdle();
   assert.equal(failAttempts,2);assert.equal(timers.length,1);assert.equal(timers[0].ms,5000);
   timers.shift().fn();await drainIdle();
-  assert.equal(failAttempts,3,'three total attempts');
-  assert.equal(timers.filter(t=>!t.cancelled).length,0,'no fourth retry scheduled after third throw');
-  assert.equal(errors.length,3,'one error logged per failed attempt');
+  assert.equal(failAttempts,3);assert.equal(timers.length,1);assert.equal(timers[0].ms,30000,'third retry waits 30 s');
+  timers.shift().fn();await drainIdle();
+  assert.equal(failAttempts,4,'four total attempts (initial + 1 s, 5 s, 30 s)');
+  assert.equal(timers.filter(t=>!t.cancelled).length,0,'no fifth retry scheduled after fourth attempt');
+  assert.equal(errors.length,4,'one error logged per failed attempt');
   root2.scale.setScalar(FT);root2.updateMatrixWorld(true);
   const camera=new THREE.PerspectiveCamera(),at=lod2.getWorldPosition(new THREE.Vector3());
   camera.position.copy(at).add(new THREE.Vector3(0,0,150*FT));camera.updateMatrixWorld();
   lod2.update(camera);lod2.update(camera);
   await new Promise(res=>savedSetTimeout(res,20));
-  assert.equal(failAttempts,3,'zooming out after three throws never triggers a fourth try');
-  assert.equal(errors.length,3,'no error spam on subsequent frames');
+  assert.equal(failAttempts,4,'zooming out after four attempts never triggers a fifth try');
+  assert.equal(errors.length,4,'no error spam on subsequent frames');
   assert.equal(lod2.levels[0].object.visible,true,'High geometry stays visible after exhaustion');
   assert.equal(lod2.levels[1].object.visible,false,'cards stay hidden after exhaustion');
   root2.userData.releasePlants();disposeObject(root2);
+  // Case 3: zoom-out joining an in-flight idle compile counts a single failure and keeps full retry allowance.
+  idleQueue.length=0;timers.length=0;errors.length=0;
+  let compileCount=0,rejectFirst=null;
+  const r3=makeLiveRenderer({onCompile:()=>{
+   compileCount++;
+   if(compileCount===1)return new Promise((_,reject)=>{rejectFirst=reject;});
+   return Promise.reject(new Error('retry compile boom'));
+  }});
+  const root3=(await yard.buildYard(p(),{materials:{}},'high',{viewing:true,renderer:r3,compileAsync:(s,c)=>r3.compileAsync(s,c)})).group;
+  const lod3=beds(root3)[0];
+  root3.scale.setScalar(FT);root3.updateMatrixWorld(true);
+  const cam3=new THREE.PerspectiveCamera(),at3=lod3.getWorldPosition(new THREE.Vector3());
+  cam3.position.copy(at3).add(new THREE.Vector3(0,0,150*FT));cam3.updateMatrixWorld();
+  // Start the idle compile without settling it yet.
+  const firstIdle=idleQueue.find(q=>!q.cancelled);
+  assert.ok(firstIdle,'idle pre-bake queued');
+  firstIdle.cancelled=true;
+  firstIdle.fn({didTimeout:false,timeRemaining:()=>50});
+  await new Promise(res=>savedSetTimeout(res,20));
+  assert.equal(compileCount,1,'idle compile started');
+  assert.equal(typeof rejectFirst,'function','idle compile is in flight');
+  // Zoom out while idle compile is still in flight.
+  lod3.update(cam3);
+  await new Promise(res=>savedSetTimeout(res,10));
+  assert.equal(compileCount,1,'zoom-out joined in-flight idle bake rather than starting a parallel compile');
+  // Reject the shared in-flight compile.
+  rejectFirst(new Error('shared compile boom'));
+  await new Promise(res=>savedSetTimeout(res,30));
+  assert.equal(errors.length,1,'single rejection counts exactly one failure');
+  assert.equal(timers.filter(t=>!t.cancelled).length,1,'exactly one retry timer scheduled');
+  assert.equal(timers[0].ms,1000,'first retry delay is still 1 s (full retry allowance remains)');
+  // Verify the full remaining retry allowance (1 s, 5 s, 30 s) still runs before exhaustion.
+  timers.shift().fn();await drainIdle();
+  assert.equal(compileCount,2);assert.equal(errors.length,2);assert.equal(timers.length,1);assert.equal(timers[0].ms,5000);
+  timers.shift().fn();await drainIdle();
+  assert.equal(compileCount,3);assert.equal(errors.length,3);assert.equal(timers.length,1);assert.equal(timers[0].ms,30000);
+  timers.shift().fn();await drainIdle();
+  assert.equal(compileCount,4,'all four attempts ran');
+  assert.equal(errors.length,4,'four total failures before exhaustion');
+  assert.equal(timers.filter(t=>!t.cancelled).length,0,'exhausted after 30 s retry');
+  root3.userData.releasePlants();disposeObject(root3);
  }finally{
   console.error=oldError;
   globalThis.setTimeout=savedSetTimeout;globalThis.clearTimeout=savedClearTimeout;

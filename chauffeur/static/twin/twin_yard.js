@@ -156,17 +156,42 @@ async function imagesReady(tree) {
   })));
 }
 
+function readEffectiveScissor(renderer) {
+  const gl = typeof renderer.getContext === 'function' ? renderer.getContext() : null;
+  let currentScissor = null;
+  let currentScissorTest;
+  if (gl && !gl.isContextLost?.()) {
+    if (typeof gl.getParameter === 'function' && gl.SCISSOR_BOX !== undefined) {
+      const box = gl.getParameter(gl.SCISSOR_BOX);
+      if (box && box.length >= 4) currentScissor = new THREE.Vector4(box[0], box[1], box[2], box[3]);
+    }
+    if (typeof gl.isEnabled === 'function' && gl.SCISSOR_TEST !== undefined) {
+      currentScissorTest = !!gl.isEnabled(gl.SCISSOR_TEST);
+    }
+  }
+  if (!currentScissor && typeof renderer.getCurrentScissor === 'function') {
+    currentScissor = renderer.getCurrentScissor(new THREE.Vector4());
+  }
+  if (currentScissorTest === undefined && typeof renderer.getCurrentScissorTest === 'function') {
+    currentScissorTest = !!renderer.getCurrentScissorTest();
+  }
+  return { currentScissor, currentScissorTest };
+}
 function saveBakeState(renderer) {
   const clearColor = new THREE.Color();
   renderer.getClearColor(clearColor);
+  const target = renderer.getRenderTarget();
+  const effective = target ? readEffectiveScissor(renderer) : { currentScissor: null, currentScissorTest: undefined };
   return {
-    target: renderer.getRenderTarget(),
+    target,
     face: renderer.getActiveCubeFace?.() || 0,
     mip: renderer.getActiveMipmapLevel?.() || 0,
     viewport: renderer.getViewport ? renderer.getViewport(new THREE.Vector4()) : null,
     currentViewport: renderer.getCurrentViewport ? renderer.getCurrentViewport(new THREE.Vector4()) : null,
     scissor: renderer.getScissor ? renderer.getScissor(new THREE.Vector4()) : null,
     scissorTest: renderer.getScissorTest ? renderer.getScissorTest() : undefined,
+    currentScissor: effective.currentScissor,
+    currentScissorTest: effective.currentScissorTest,
     clearColor,
     clearAlpha: renderer.getClearAlpha(),
     toneMapping: renderer.toneMapping,
@@ -201,10 +226,18 @@ function restoreBakeState(renderer, saved) {
     } else if (saved.viewport) {
       renderer.setViewport?.(saved.viewport);
     }
-    if (saved.scissor && (saved.scissorTest || !saved.target.scissorTest)) {
+    if (saved.currentScissor) {
+      if (!saved.target.scissor || !saved.currentScissor.equals(saved.target.scissor)) {
+        renderer.setScissor?.(saved.currentScissor);
+      }
+    } else if (saved.scissor && (saved.scissorTest || !saved.target.scissorTest)) {
       renderer.setScissor?.(saved.scissor);
     }
-    if (saved.scissorTest !== undefined && (saved.scissorTest || !saved.target.scissorTest)) {
+    if (saved.currentScissorTest !== undefined) {
+      if (saved.currentScissorTest !== Boolean(saved.target.scissorTest)) {
+        renderer.setScissorTest?.(saved.currentScissorTest);
+      }
+    } else if (saved.scissorTest !== undefined && (saved.scissorTest || !saved.target.scissorTest)) {
       renderer.setScissorTest?.(saved.scissorTest);
     }
   }

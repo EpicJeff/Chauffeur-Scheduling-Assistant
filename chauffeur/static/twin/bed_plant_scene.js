@@ -170,8 +170,8 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   const highMs = performance.now() - start;
   const cost = group.userData.bedPlantCost = {highMs, variantMs, mergeMs: performance.now() - mergeStart, cardMs: null};
   const CARD_RETRY_DELAYS_MS = [1000, 5000, 30000];
-  const MAX_CARD_TRIES = 3;
-  let ready = false, busy = null, failed = false, failures = 0, bakedMs = 0;
+  const MAX_CARD_TRIES = CARD_RETRY_DELAYS_MS.length + 1;
+  let ready = false, busy = null, idleBusy = null, failed = false, failures = 0, bakedMs = 0;
   let cancelIdle = null, retryTimer = null, idleLookIndex = 0;
   const stopIdle = () => {
     if (cancelIdle) { const fn = cancelIdle; cancelIdle = null; fn(); }
@@ -242,7 +242,15 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
     stopIdle();
     if (ready || failed) return Promise.resolve();
     if (busy) return busy;
-    const run = buildCards(opts).catch(error => {
+    const inflightIdle = idleBusy;
+    let run;
+    run = (async () => {
+      if (inflightIdle) await inflightIdle;
+      if (group.userData.disposed || ready || failed) return;
+      await buildCards(opts);
+    })().then(() => {
+      if (busy === run) busy = null;
+    }, error => {
       clearPartialCards();
       if (busy === run) busy = null;
       if (!low) recordFailure(error);
@@ -255,23 +263,33 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   if (low) await ensureCards({yieldBetweenLooks: true});
   else {
     scheduleNextIdle = () => {
-      if (group.userData.disposed || ready || busy || failed || cancelIdle || retryTimer || !cardFor) return;
-      cancelIdle = scheduleIdle(async () => {
+      if (group.userData.disposed || ready || busy || idleBusy || failed || cancelIdle || retryTimer || !cardFor) return;
+      cancelIdle = scheduleIdle(() => {
         cancelIdle = null;
-        if (group.userData.disposed || ready || busy || failed || retryTimer) return;
+        if (group.userData.disposed || ready || busy || idleBusy || failed || retryTimer) return;
         if (!canPrebake()) { scheduleNextIdle(); return; }
         if (idleLookIndex < uniqueLooks.length) {
-          try {
-            const look = uniqueLooks[idleLookIndex];
-            const t0 = performance.now();
-            const card = await cardFor(look, group, seed0Variants.get(look.key));
+          const look = uniqueLooks[idleLookIndex];
+          const t0 = performance.now();
+          let step;
+          const onIdleDone = card => {
+            if (idleBusy === step) idleBusy = null;
             if (group.userData.disposed || !card) return;
             idleLookIndex++;
             bakedMs += Number.isFinite(card.bakeMs) ? card.bakeMs : performance.now() - t0;
-            scheduleNextIdle();
-          } catch (error) {
-            recordFailure(error);
-          }
+            if (!busy) scheduleNextIdle();
+          };
+          const onIdleFail = error => {
+            if (idleBusy === step) idleBusy = null;
+            if (!busy) recordFailure(error);
+            throw error;
+          };
+          let call;
+          try { call = Promise.resolve(cardFor(look, group, seed0Variants.get(look.key))); }
+          catch (error) { call = Promise.reject(error); }
+          step = call.then(onIdleDone, onIdleFail);
+          idleBusy = step;
+          step.catch(() => {});
         } else {
           ensureCards().catch(() => {});
         }
