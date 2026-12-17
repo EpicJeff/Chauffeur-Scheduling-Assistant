@@ -1,0 +1,181 @@
+"""Run bed card controls, scatter conversion and local mirrors under Node."""
+import json
+import sys
+from test_twin_tree_once_js import PREFIX, ROOT
+from twin_editor_dom import run_node
+
+DRIVER = PREFIX + r"""
+const {drawBedPlants,libraryMixHref,EDITABLE_PLANT_CAP}=await import(file('static/twin/editor/bed_card.js'));
+const {editableBedPlants}=await import(file('static/twin/editor/bed_plant_entries.js'));
+const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {scatterBed}=await import(file('static/twin/bed_scatter.js'));
+const table=JSON.parse(readFileSync(new URL(file('static/twin/plant_mix_fields.json')),'utf8'));
+const row={id:'r-demo',plant:{preset:'Bush 1'},...Object.fromEntries(table.row_fields.map(f=>[f.path,structuredClone(f.default)]))};
+const mix={id:'mix-demo',name:'Border',fill:1,inset_ft:0,rows:[row]};
+const archived={...mix,id:'mix-old',name:'Old border',archived:true};
+setPlantMixes([mix,archived]);
+const bedTick=()=>new Promise(r=>setTimeout(r,0));
+const metrics=async()=>({size:[2,4,2],centre:[0,0,0],triangles:20000});
+const analyse=(plan,bed,mixes)=>editableBedPlants(plan,bed,mixes,{},metrics);
+function card(plants={mix:mix.id,seed:1},editable=true,polygon=[[0,0],[10,0],[10,10],[0,10]],planting=[]){
+ const bed={id:'bed',polygon,...(plants?{plants}: {})},plan={buildings:[],site:{beds:[bed],planting}},host=new Element(),ops=[],errors=[];
+ let pending=Promise.resolve(),confirmed=true,confirmArgs;
+ window.promptConfirm=async(...args)=>{confirmArgs=args;return confirmed;};
+ drawBedPlants(host,{getPlan:()=>plan,getRecord:()=>({kind:'beds',piece:bed}),getKit:()=>({}),canEdit:()=>editable,queue:fn=>pending=pending.then(fn),op:async o=>{ops.push(o);},report:e=>errors.push(e),onSaved(){},analyse});
+ return {host,ops,errors,plan,bed,get confirmArgs(){return confirmArgs;},set confirm(v){confirmed=v;},async settle(){await pending;await bedTick();},field:text=>host.querySelector(`[aria-label="${text}"]`),button:text=>host.querySelectorAll('button').find(n=>n.textContent===text)};
+}
+await test('picker_archived_link_none_and_ingress',async()=>{
+ window.chfBase='/api/hassio_ingress/invented/';const h=card({mix:archived.id,seed:3});await h.settle();
+ assert.deepEqual(h.field('Mix').children.map(o=>[o.value,o.textContent]),[['','None'],[mix.id,'Border'],[archived.id,'Old border (archived)']]);
+ assert.equal(h.host.querySelector('a').href,'/api/hassio_ingress/invented/house/library?mix=mix-old');
+ assert.match(libraryMixHref('mix-a&x'),/mix-a%26x$/);
+ const n=card(null);assert.deepEqual(n.field('Mix').children.map(o=>o.textContent),['None','Border']);assert.equal(n.field('Seed').disabled,true);assert.equal(n.host.querySelector('a'),null);
+ n.field('Mix').value=mix.id;await fire(n.field('Mix'),'change');await n.settle();assert.deepEqual(n.ops[0],{op:'set_bed_plants',list:'beds',id:'bed',plants:{mix:mix.id}});
+});
+await test('seed_shuffle_readout_and_truncated_note',async()=>{
+ const h=card(),cost=h.host.querySelector('[data-bed-plant-cost]'),warning=cost.parentElement.children[cost.parentElement.children.indexOf(cost)+1];
+ assert.equal(warning.hidden,true);assert.match(warning.textContent,/150,000 triangles/);
+ await h.settle();const result=await analyse(h.plan,h.bed,{[mix.id]:mix});assert.equal(warning.hidden,result.triangles<=150000);
+ assert.match(h.host.querySelector('[data-bed-plant-cost]').textContent,new RegExp(result.count+' plants'));
+ assert.match(h.host.querySelector('[data-bed-plant-cost]').textContent,/triangles on High/);
+ h.field('Seed').value='17';await fire(h.field('Seed'),'change');await h.settle();assert.equal(h.ops.at(-1).plants.seed,17);
+ await click(h.button('Shuffle'));await h.settle();assert.equal(h.ops.at(-1).op,'shuffle_bed_plants');assert.notEqual(h.ops.at(-1).seed,h.bed.plants.seed);assert.equal(applyLocal(h.plan,h.ops.at(-1)).plan.site.beds[0].plants.seed,h.ops.at(-1).seed);
+ h.field('Seed').value='-1';await fire(h.field('Seed'),'change');await h.settle();assert.equal(h.ops.length,2);assert.equal(h.errors.length,1);
+ const huge=card(undefined,true,[[0,0],[1000,0],[1000,1000],[0,1000]]);await huge.settle();assert.match(huge.host.querySelector('[data-bed-plant-truncated]').textContent,/4,000 candidates/);
+});
+await test('confirm_conversion_scatter_payload_cancel_and_readonly',async()=>{
+ const plants={mix:mix.id,seed:7,holes:[[2,2,2]],pins:[{row:row.id,at:[5,5],size:[2,2,3],rotation:33,seed:4}]};
+ const h=card(plants);await h.settle();const expected=await analyse(h.plan,h.bed,{[mix.id]:mix});
+ assert.equal(expected.count,scatterBed(h.bed,mix).plants.length);
+ h.confirm=false;await click(h.button('Make editable plants'));await h.settle();assert.equal(h.ops.length,0);
+ h.confirm=true;await click(h.button('Make editable plants'));await h.settle();
+ assert.match(h.confirmArgs[1],new RegExp(expected.count+' plants will be created'));assert.match(h.confirmArgs[1],/bed stops filling itself/);
+ const operation=h.ops[0];assert.equal(operation.op,'make_bed_plants_editable');assert.deepEqual(operation.entries.map(({id,...entry})=>entry),expected.entries);
+ const local=applyLocal(h.plan,operation);assert.ok(local);assert.equal(local.plan.site.planting.length,expected.count);assert.equal(local.plan.site.beds[0].plants,undefined);assert.ok(h.bed.plants);
+ const set=applyLocal(h.plan,{op:'set_bed_plants',id:'bed',plants:{seed:8}});assert.equal(set.plan.site.beds[0].plants.seed,8);assert.deepEqual(set.plan.site.beds[0].plants.holes,plants.holes);
+ const none=applyLocal(h.plan,{op:'set_bed_plants',id:'bed',plants:{mix:null}});assert.equal(none.plan.site.beds[0].plants,undefined);
+ const ro=card(plants,false);await click(ro.button('Make editable plants'));await click(ro.button('Shuffle'));await ro.settle();assert.equal(ro.ops.length,0);
+});
+await test('conversion_keeps_size_variant_rotation_and_bed_top',async()=>{
+ const h=card();const result=await analyse(h.plan,h.bed,{[mix.id]:mix}),scatter=scatterBed(h.bed,mix).plants;
+ result.entries.forEach((p,i)=>{assert.equal(p.height,scatter[i].size[2]);assert.deepEqual(p.at,scatter[i].at);assert.equal(p.seed,1000+scatter[i].seed%3);assert.equal(p.elevation,.12);assert.ok(Math.abs(p.scale_axes[0]*(p.height/4)*2-scatter[i].size[0])<1e-10);});
+});
+await test('conversion_cap_is_visible_before_confirm',async()=>{
+ assert.equal(EDITABLE_PLANT_CAP,input.plantingCap);
+ const h=card(undefined,true,undefined,Array.from({length:300},(_,i)=>({id:'p-'+i,at:[1000+i,1000]})));await h.settle();
+ assert.equal(h.button('Make editable plants').disabled,true);
+ const count=(await analyse(h.plan,h.bed,{[mix.id]:mix})).count;
+ assert.ok(count>0);assert.match(h.host.querySelector('[data-bed-plant-cap]').textContent,new RegExp(`This bed has ${count} plants and the yard already has 300; a yard holds at most 300 editable plants`));
+ await click(h.button('Make editable plants'));await h.settle();assert.equal(h.confirmArgs,undefined);assert.equal(h.ops.length,0);
+});
+await test('local_conversion_cap_counts_existing_hand_plants',()=>{
+ const h=card(),existing={id:'hand-plant',preset:'Bush 1',at:[1000,1000]};h.plan.site.planting=[existing];
+ const before=structuredClone(h.plan),entry={asset:'Bush 1',at:[3,4],height:2,seed:1};
+ const operation=count=>({op:'make_bed_plants_editable',id:'bed',entries:Array.from({length:count},(_,i)=>({...entry,id:'converted-'+i}))});
+ assert.equal(applyLocal(h.plan,operation(EDITABLE_PLANT_CAP)),null,'existing plus entries exceeds cap even when entries alone fit');
+ assert.deepEqual(h.plan,before,'refusal leaves source plan unchanged');
+ const local=applyLocal(h.plan,operation(EDITABLE_PLANT_CAP-1));assert.ok(local);
+ assert.equal(local.plan.site.planting.length,EDITABLE_PLANT_CAP);assert.deepEqual(local.plan.site.planting[0],existing);assert.equal(local.plan.site.beds[0].plants,undefined);
+});
+await test('off_centre_conversion_keeps_world_height_on_a_slope',async()=>{
+ const {groundAt}=await import(file('static/twin/twin_ground.js'));
+ const h=card({mix:mix.id,seed:1,holes:[[0,0,20]],pins:[{row:row.id,at:[5,5],size:[2,3,4],rotation:31,seed:9}]});
+ h.plan.site.grade_marks=[{id:'slope',kind:'line',points:[[-10,0],[20,0]],heights:[0,6],blends:[50,50]}];
+ const metric={size:[2,4,2],centre:[1,0,.5],triangles:1};
+ const converted=await editableBedPlants(h.plan,h.bed,{[mix.id]:mix},{},async()=>metric);
+ const p=converted.entries[0],original=scatterBed(h.bed,mix).plants[0];
+ assert.ok(Math.abs(groundAt(h.plan,...original.at)-groundAt(h.plan,...p.at))>1e-4);
+ assert.ok(Math.abs(groundAt(h.plan,...p.at)+p.elevation-(groundAt(h.plan,...original.at)+.12))<1e-10);
+});
+await test('built_high_variants_need_no_new_generations_for_cost',async()=>{
+ const EZ=await import('@dgreenheck/ez-tree'),{setPlantSpecies}=await import(file('static/twin/plant_species.js'));
+ const {buildYard}=await import(file('static/twin/twin_yard.js'));
+ const THREE=await import('three');THREE.TextureLoader.prototype.load=function(url,done){const t=new THREE.Texture({width:16,height:16});queueMicrotask(()=>done?.(t));return t;};
+ const species={id:'plant-cost-cache',revision:17,base:'Bush 2',kind:'shrub',options:{}};setPlantSpecies({[species.id]:species});
+ const m={...mix,rows:[{...row,plant:{species:species.id}}]},bed={id:'cost-bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:77}},plan={buildings:[],site:{beds:[bed]}};
+ setPlantMixes([m]);const yard=(await buildYard(plan,{materials:{}},'high',{viewing:false})).group;
+ const original=EZ.Tree.prototype.generate;let calls=0;EZ.Tree.prototype.generate=function(...args){calls++;return original.apply(this,args);};
+ try{const result=await editableBedPlants(plan,bed,{[m.id]:m});assert.ok(result.count>0);assert.ok(result.triangles>0);assert.equal(calls,0);}
+ finally{EZ.Tree.prototype.generate=original;yard.userData.releasePlants();setPlantSpecies({});setPlantMixes([mix,archived]);}
+});
+await test('failed_model_measurement_rejects_promptly_and_card_reports_failure',async()=>{
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ const asset='import-'+ 'f'.repeat(32);rememberImport({id:asset,kind:'plant',model:'model.gltf',files:{'model.gltf':true}});
+ const m={...mix,rows:[{...row,plant:{asset}}]},bed={id:'failed-bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1}},plan={buildings:[],site:{beds:[bed]}};
+ const oldFetch=globalThis.fetch,oldLocation=window.location;window.location={href:'http://house.test/house/editor'};globalThis.fetch=async()=>{throw Error('invented missing model');};
+ let timer;
+ try{await assert.rejects(Promise.race([editableBedPlants(plan,bed,{[m.id]:m}),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('measurement waited for timeout')),1000))]),/plant model could not load/);}
+ finally{clearTimeout(timer);globalThis.fetch=oldFetch;window.location=oldLocation;}
+ setPlantMixes([m]);const host=new Element(),errors=[];
+ drawBedPlants(host,{getPlan:()=>plan,getRecord:()=>({piece:bed}),getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>errors.push(e)});
+ await bedTick();assert.match(host.querySelector('[data-bed-plant-cost]').textContent,/High triangles unavailable/);assert.equal(errors.length,1);setPlantMixes([mix,archived]);
+});
+await test('unknown_import_measurement_fails_at_once_and_card_reports_unavailable',async()=>{
+ const {forgetImport}=await import(file('static/twin/twin_library.js'));
+ const asset='import-'+ '9'.repeat(32);forgetImport(asset);
+ const m={...mix,rows:[{...row,plant:{asset}}]},bed={id:'unknown-bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1}},plan={buildings:[],site:{beds:[bed]}};
+ const oldFetch=globalThis.fetch;const requests=[];
+ globalThis.fetch=async request=>{const url=typeof request==='string'?request:request.url;requests.push(url);return new Response(JSON.stringify(url.endsWith('/imports')?[]:{}));};
+ // Bound the real 30 s watchdog so a broken path fails without leaving a long timer.
+ const oldTimeout=globalThis.setTimeout;let watchdogFired=false;
+ globalThis.setTimeout=(fn,ms,...args)=>oldTimeout(ms===30000?()=>{watchdogFired=true;fn(...args);}:fn,ms===30000?100:ms,...args);
+ setPlantMixes([m]);
+ try{
+  await assert.rejects(editableBedPlants(plan,bed,{[m.id]:m}),/plant model could not load/);
+  assert.equal(watchdogFired,false,'missing metadata reports failure before measurement watchdog');
+  const host=new Element(),errors=[];
+  drawBedPlants(host,{getPlan:()=>plan,getRecord:()=>({piece:bed}),getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>errors.push(e)});
+  for(let i=0;i<10&&!errors.length;i++)await bedTick();
+  assert.match(host.querySelector('[data-bed-plant-cost]').textContent,/High triangles unavailable/);assert.equal(errors.length,1);assert.equal(watchdogFired,false);
+  assert.ok(requests.some(url=>url.endsWith('/imports')),'unknown id reads the import catalogue');
+ }finally{globalThis.fetch=oldFetch;globalThis.setTimeout=oldTimeout;setPlantMixes([mix,archived]);}
+});
+await test('real_high_conversion_keeps_world_geometry_and_cost',async()=>{
+ const THREE=await import('three');
+ THREE.TextureLoader.prototype.load=function(url,done){const t=new THREE.Texture({width:16,height:16});queueMicrotask(()=>done?.(t));return t;};
+ const {buildYard}=await import(file('static/twin/twin_yard.js'));
+ const h=card({mix:mix.id,seed:1,pins:[{row:row.id,at:[5,5],size:[2,3,4],rotation:71,seed:9}]});
+ const plan={buildings:[],site:{beds:[{...h.bed,elevation:2,plants:{...h.bed.plants,holes:[[0,0,20]]}}]}};
+ const result=await editableBedPlants(plan,plan.site.beds[0],{[mix.id]:mix},{materials:{}});
+ assert.equal(result.count,1,'hole leaves only the pin');
+ const before=(await buildYard(plan,{materials:{}},'high',{viewing:false})).group;
+ const afterPlan={buildings:[],site:{planting:result.entries.map((e,i)=>({...e,preset:e.asset,id:'converted-'+i}))}};
+ const after=(await buildYard(afterPlan,{materials:{}},'high',{viewing:false})).group;
+ const box=o=>{o.updateMatrixWorld(true);return new THREE.Box3().setFromObject(o,true);};
+ const bedGroup=before.children.find(o=>o.userData.bedPlantsFor==='bed');
+ const beforeBox=box(bedGroup.levels[0].object),afterBox=box(after.children.find(o=>o.userData.yardPart==='plants'));
+ for(const key of ['min','max'])for(const axis of ['x','y','z'])assert.ok(Math.abs(beforeBox[key][axis]-afterBox[key][axis])<1e-4,key+axis+': '+beforeBox[key][axis]+' vs '+afterBox[key][axis]);
+ let triangles=0;bedGroup.levels[0].object.traverse(o=>{if(o.isMesh)triangles+=(o.geometry.index?.count||o.geometry.attributes.position.count)/3;});assert.equal(result.triangles,triangles);
+ before.userData.releasePlants();after.userData.releasePlants();
+});
+await test('real_import_conversion_keeps_world_size_and_count',async()=>{
+ const THREE=await import('three'),{rememberImport}=await import(file('static/twin/twin_library.js')),{buildYard}=await import(file('static/twin/twin_yard.js'));
+ const asset='import-'+ 'e'.repeat(32),vertices=new Float32Array([-1,0,-1,1,0,-1,0,2,1]);
+ rememberImport({id:asset,kind:'plant',model:'model.gltf',files:{'model.gltf':true,'mesh.bin':true},triangles:1,size:[2,2,2]});
+ const doc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0}}]}],buffers:[{uri:'mesh.bin',byteLength:36}],bufferViews:[{buffer:0,byteLength:36}],accessors:[{bufferView:0,componentType:5126,count:3,type:'VEC3',min:[-1,0,-1],max:[1,2,1]}]};
+ const oldFetch=globalThis.fetch,oldLocation=window.location;window.location={href:'http://house.test/house/editor'};
+ globalThis.ProgressEvent=class{constructor(type,values){this.type=type;Object.assign(this,values);}};
+ globalThis.fetch=async request=>{const url=typeof request==='string'?request:request.url;return new Response(url.includes('mesh.bin')?Buffer.from(vertices.buffer):JSON.stringify(doc));};
+ const imported={...mix,rows:[{...row,plant:{asset}}]};setPlantMixes([imported]);
+ try{
+ const bed={id:'import-bed',polygon:[[0,0],[10,0],[10,10],[0,10]],elevation:3,plants:{mix:mix.id,seed:1,holes:[[0,0,20]],pins:[{row:row.id,at:[5,5],size:[3,4,5],rotation:37,seed:5}]}};
+ const plan={buildings:[],site:{beds:[bed]}},result=await editableBedPlants(plan,bed,{[mix.id]:imported},{materials:{}});
+ assert.equal(result.count,1);assert.equal(result.triangles,1);
+ const before=(await buildYard(plan,{materials:{}},'high',{viewing:false})).group;
+ const after=(await buildYard({buildings:[],site:{planting:result.entries.map(e=>({...e,id:'converted-import'}))}},{materials:{}},'high',{viewing:false})).group;
+ const box=o=>{o.updateMatrixWorld(true);return new THREE.Box3().setFromObject(o,true);};
+ const a=box(before.children.find(o=>o.userData.bedPlantsFor===bed.id)),b=box(after);
+ for(const key of ['min','max'])for(const axis of ['x','y','z'])assert.ok(Math.abs(a[key][axis]-b[key][axis])<1e-4,key+axis+': '+a[key][axis]+' vs '+b[key][axis]);
+ }finally{globalThis.fetch=oldFetch;window.location=oldLocation;setPlantMixes([mix,archived]);}
+});
+finish();
+"""
+
+if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+    from services.twin_plan import CAPS
+    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'flat': {}, 'kit': kit, 'plantingCap': CAPS['planting']}, timeout=180)
+    print(output)
+    sys.exit(code or 0)

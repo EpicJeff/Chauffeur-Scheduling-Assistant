@@ -269,7 +269,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       anchorGroup.add(marker);
     }
   }
-  function setModel(object3d, { refit = false } = {}) {
+  function setModel(object3d, { refit = false, preserveView = false } = {}) {
     activeHighlight = null;
     highlightGroup.clear();
     wireGroup.clear();
@@ -296,7 +296,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     } else {
       clearAnchorGroup();
       figure.position.x = -2;
-      controls.minDistance = 1; controls.maxDistance = 15;
+      if (!preserveView) { controls.minDistance = 1; controls.maxDistance = 15; }
     }
   }
   function setWireframe(on) { wireframe = !!on; syncWireframe(); }

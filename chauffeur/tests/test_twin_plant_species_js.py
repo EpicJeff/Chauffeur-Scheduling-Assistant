@@ -159,12 +159,14 @@ await test('mounted_editor_and_viewer_wait_then_refresh_selectively',async()=>{
   let resolve,revision=1;const p=structuredClone(input.plan);p.site=plan().site;
   const response=()=>new Response(JSON.stringify({revision,species:registry(revision)}));
   globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
-    ? (revision===1?new Promise(r=>resolve=()=>r(response())):response()):new Response('',{status:404});
+    ? (revision===1?new Promise(r=>resolve=()=>r(response())):response())
+    :String(url).endsWith('api/house/twin/plant-mixes')?new Response(JSON.stringify({revision:1,mixes:{}})):new Response('',{status:404});
   const host=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(host);}
   let mounted=false,v;
   try{
    const pending=mountTwin(host,{plan:p,kit:{materials:{}},tier:'high',bake:false}).then(x=>{mounted=true;return x;});
    await settle();assert.equal(mounted,false);assert.ok(resolve,'initial species fetch holds mount');resolve();v=await pending;
+   assert.ok(v.plantMixWatcher,'editor and viewer both mount the mix watcher');await v.plantMixWatcher.ready;assert.deepEqual(v.plantMixes,{});
    const root=()=>v.scene.getObjectByName('yard'),before=objects(root());assert.equal(before[0].userData.seasonKind,'evergreen');
    revision=2;await v.plantWatcher.check();await settle();const after=objects(root());
    assert.notEqual(after[0],before[0]);assert.notEqual(after[1],before[1]);assert.equal(after[2],before[2]);assert.equal(after[3],before[3]);

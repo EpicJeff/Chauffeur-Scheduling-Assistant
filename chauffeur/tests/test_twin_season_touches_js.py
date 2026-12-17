@@ -18,6 +18,16 @@ const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const day=s=>new Date(s+'T12:00:00Z'),summer=seasonState(day('2026-07-15'),40),autumn=seasonState(day('2026-10-25'),40);
 const warm={temperatureC:18,precip:'none',rate:0,windMps:8,windToDeg:90};
 const conditions={date:day('2026-07-15'),sunAltDeg:-5};
+await test('bed_carrier_height_without_a_hand_plant_index',()=>{
+ const root=new THREE.Group(),carrier=new THREE.Object3D();root.add(carrier);root.scale.setScalar(.3048);
+ carrier.userData={seasonKind:'deciduous',seasonPreset:'Bush 1',seasonHue:.3,plantHeight:3};
+ carrier.seasonLeaves={count:1,positions:new Float32Array([0,2,0]),sizes:new Float32Array([1,1]),canopyArea:1,texture:new THREE.Texture()};
+ const touches=T.createSeasonTouches(new THREE.Scene(),{tier:'high',random:()=>.417});touches.setPlan({});
+ const eye=new THREE.PerspectiveCamera(100,1,.1,2000);eye.position.set(0,5,12);eye.lookAt(0,0,0);eye.updateMatrixWorld();
+ touches.update(0,autumn,warm,eye,{plants:root,target:new THREE.Vector3(),extent:1000});
+ assert.equal(touches.info().sources.length,1);assert.equal(touches.info().sources[0].height,3*.3048);
+ touches.dispose();
+});
 await test('generated household sources retain actual leaf cards, weights, maps and hues',async()=>{
  const {buildYard}=await import(file('static/twin/twin_yard.js'));
  const yard=(await buildYard(input.plan,{materials:{}},'high',{viewing:true})).group;

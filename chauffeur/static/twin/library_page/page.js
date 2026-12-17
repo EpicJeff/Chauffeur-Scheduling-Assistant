@@ -6,6 +6,7 @@ import { mountBrowse } from './browse.js';
 import { readGltfMaterials } from './gltf_import.js';
 import { mountModels } from './models.js';
 import { mountPlants } from './plants.js';
+import { mountPlantMixes } from './plant_mixes.js';
 
 // Nav owns authentication. Every endpoint stays relative to the ingress base.
 export async function libraryApi(path, method = 'GET', body) {
@@ -44,18 +45,20 @@ export function mountLibraryPage(root, { api = libraryApi } = {}) {
   const params = new URLSearchParams(location.search);
   const initialModelId = params.get('model');
   const initialPlantId = params.get('plant');
-  let activeTab = initialPlantId ? 'plants' : initialModelId ? 'models' : 'materials', tabTurn = 0;
+  const initialMixId = params.get('mix');
+  let activeTab = initialMixId ? 'mixes' : initialPlantId ? 'plants' : initialModelId ? 'models' : 'materials', tabTurn = 0;
   let requestedTab = activeTab;
   let stopped = false, uploading = false, importing = false, rows = [], context, properties, propAbort, gridAbort, selection = 0;
   let modelsPanel = null, modelsView = null;
   let plantsPanel = null, plantsView = null;
+  let mixesPanel = null, mixesView = null;
   const contexts = new Set(), report = error => { if (!stopped) window.showGlobalAlert(error.message || String(error)); };
   root.replaceChildren();
   const toolbar = node('header', null, 'library-header'), heading = node('h1', 'Library');
   const tabs = node('div', null, 'library-tabs');
   tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Library sections');
   const tabButtons = {};
-  for (const [id, label] of [['materials', 'Materials'], ['models', 'Models'], ['plants', 'Plants']]) {
+  for (const [id, label] of [['materials', 'Materials'], ['models', 'Models'], ['plants', 'Plants'], ['mixes', 'Mixes']]) {
     const tab = node('button', label); tab.type = 'button'; tab.setAttribute('role', 'tab');
     tab.dataset.libraryTab = id; tab.setAttribute('aria-selected', String(activeTab === id));
     tab.addEventListener('click', () => switchTab(id), { signal });
@@ -449,18 +452,30 @@ export function mountLibraryPage(root, { api = libraryApi } = {}) {
     }
     return plantsView;
   }
+  function ensureMixes(mixId = null) {
+    if (!mixesView) {
+      mixesPanel = node('div', null, 'library-tab-panel');
+      mixesView = mountPlantMixes(mixesPanel, { api, initialMixId: mixId });
+    }
+    return mixesView;
+  }
   async function switchTab(next) {
     if (stopped || requestedTab === next && bodySlot.children.length) return;
     requestedTab = next;
     const turn = ++tabTurn;
-    try { await plantsView?.flush(); } catch { if (turn === tabTurn) requestedTab = activeTab; return; }
+    try { await plantsView?.flush(); await mixesView?.flush(); } catch { if (turn === tabTurn) requestedTab = activeTab; return; }
     await flush(context);
     if (stopped || turn !== tabTurn) return;
     activeTab = next;
     for (const [id, tab] of Object.entries(tabButtons)) tab.setAttribute('aria-selected', String(id === activeTab));
     plantsView?.setActive(activeTab === 'plants');
+    mixesView?.setActive(activeTab === 'mixes');
     modelsView?.setActive(activeTab === 'models');
-    if (activeTab === 'plants') {
+    if (activeTab === 'mixes') {
+      preview.setActive(false);
+      const view = ensureMixes();
+      bodySlot.replaceChildren(mixesPanel); view.setActive(true); await view.ready;
+    } else if (activeTab === 'plants') {
       preview.setActive(false);
       const view = ensurePlants();
       bodySlot.replaceChildren(plantsPanel); view.setActive(true); await view.ready;
@@ -487,6 +502,12 @@ export function mountLibraryPage(root, { api = libraryApi } = {}) {
   }
   const ready = (async () => {
     const turn = ++tabTurn;
+    if (activeTab === 'mixes') {
+      preview.setActive(false);
+      const view = ensureMixes(initialMixId);
+      bodySlot.replaceChildren(mixesPanel); view.setActive(true); await view.ready;
+      return;
+    }
     if (activeTab === 'plants') {
       preview.setActive(false);
       const view = ensurePlants(initialPlantId);
@@ -508,12 +529,13 @@ export function mountLibraryPage(root, { api = libraryApi } = {}) {
     const id = params.get('material') || rows[0]?.id;
     if (id) await select(id); else status.textContent = 'Create a material to begin.';
   })().catch(error => { if (!stopped) status.textContent = 'The Library could not open. Reload to try again.'; report(error); });
-  const saveOnLeave = () => { flush(context); plantsView?.flush().catch(report); };
+  const saveOnLeave = () => { flush(context); plantsView?.flush().catch(report); mixesView?.flush().catch(report); };
   window.addEventListener('pagehide', saveOnLeave, { signal });
   return { ready, get modelsView() { return modelsView; }, stop() {
     if (stopped) return;
     contexts.forEach(ctx => { flush(ctx); Object.entries(ctx.localMaps).forEach(([slot, url]) => releaseLocal(ctx, slot, url)); });
     stopped = true; abort.abort(); propAbort?.abort(); gridAbort?.abort();
     plantsView?.flush().catch(report); plantsView?.stop(); modelsView?.stop(); preview.dispose();
+    mixesView?.flush().catch(report); mixesView?.stop();
   } };
 }

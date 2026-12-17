@@ -527,6 +527,18 @@ await test('part_key_guard',()=>{
  assert.deepEqual(wrong,[],wrong.join('\n'));
  console.log(`    ${checked} per-part mutations checked`);
 });
+await test('mix_revision_and_obstacle_changes_invalidate_only_bed_plant_parts',async()=>{
+ const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
+ const kit={materials:{}},p=fixture(),plain=yardPartKeys(p,kit,'low');
+ const mix={id:'mix-test',revision:1,rows:[]};setPlantMixes([mix]);
+ assert.deepEqual(yardPartKeys(p,kit,'low'),plain,'unused mixes leave legacy keys intact');
+ p.site.beds[0].plants={mix:mix.id};const keys=yardPartKeys(p,kit,'low');
+ setPlantMixes([{...mix,revision:2}]);const changed=yardPartKeys(p,kit,'low');
+ for(const name of YARD_PARTS)assert.equal(keys[name]!==changed[name],['plants','furniture'].includes(name),name);
+ p.site.hardscape.push({polygon:square(0,0,2)});
+ assert.notEqual(yardPartKeys(p,kit,'low').plants,changed.plants);
+ setPlantMixes([]);
+});
 await test('irrelevant authoring metadata and building finishes leave key unchanged',()=>{
  const p=fixture(),key=yardKey(p,{},'high');
  p.site.fence[0].src={step:'person'};p.site.yard_rooms=[{polygon:square(0,0)}];

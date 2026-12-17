@@ -27,6 +27,8 @@ def test_page_module_graph_and_navigation():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     check_page('house_library.html', ['twin/library_page/page.js'])
+    # Exercise the same ingress module graph validation for the new lazy panel.
+    check_page('house_library.html', ['twin/library_page/plant_mixes.js'])
     nav = (root / 'templates/nav.html').read_text(encoding='utf-8')
     assert "'/house/library/'" in nav and "'/house/library'" in nav
     editor = (root / 'templates/house_editor.html').read_text(encoding='utf-8')

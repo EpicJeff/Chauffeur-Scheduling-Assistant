@@ -92,6 +92,7 @@ FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
               'twin-fire-fireplace-close', 'twin-fire-effect-close', 'twin-fire-smoke-close')
 OPT_IN_SHOTS += FIRE_SHOTS
 OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
+OPT_IN_SHOTS += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
 OPT_IN_SHOTS += ('twin-sound',)
 OPT_IN_SHOTS += ('twin-neighbourhood', 'twin-neighbourhood-mix')
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
@@ -253,6 +254,11 @@ SURFACE_LABELS['library-plants'] = 'Library Plants with Demo Weeping Maple selec
 SURFACE_LABELS['twin-plant-species'] = 'Demo Weeping Maple planted beside an unedited Oak Medium'
 PLANT_SPECIES_STILLS = tuple(f'twin-plant-species-{tier}-{frame}' for tier in ('high', 'low') for frame in ('overview', 'close'))
 PLANT_SPECIES_CLOSE_CAMERA = dict(position=[6.7, 2.6, 27], target=[6.7, 3.6, 11])
+SURFACE_LABELS['twin-bed-mix'] = 'Invented 150 sq ft bed filled by a reusable four-row planting mix'
+SURFACE_LABELS['library-mixes'] = 'Library Mixes with the invented Demo Border Mix and settled preview'
+SURFACE_LABELS['twin-bed-card'] = 'Demo bed selected in the editor with Plants controls and High cost'
+BED_MIX_STILLS = tuple(f'twin-bed-mix-{tier}-{frame}' for tier in ('high', 'low') for frame in ('overview', 'close'))
+BED_MIX_CLOSE_CAMERA = dict(position=[5.3, 6, 17], target=[5.3, .4, 9.4])
 SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
 SURFACE_LABELS['twin-neighbourhood'] = 'Invented neighbourhood with sloped ground, street, house shells and woods'
@@ -956,6 +962,18 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/library') && seen('canvas[aria-label="Orbit model preview with 6 ft scale figure"]');
     if (final) ready = ready && seen('[data-anchor-row="light-1"][aria-selected="true"]') && seen('[data-anchor-rotation="2"]');
   }
+  if (shot === 'twin-bed-mix') {
+    const bed = view?.plan?.site?.beds?.find(b => b.id === 'demo-bed-mix');
+    ready = path.endsWith('/house/twin') && twin && !!view?.plantMixes?.[bed?.plants?.mix];
+    if (final && ready) {
+      let count = 0;
+      view.scene.traverse(o => {
+        if (!o.isMesh) return;
+        for (let parent = o; parent; parent = parent.parent) if (parent.userData.bedPlantsFor === bed.id) { count++; break; }
+      });
+      ready = ready && count > 0;
+    }
+  }
   if (shot === 'twin-plant-species') {
     ready = path.endsWith('/house/twin') && twin;
     if (final) {
@@ -963,6 +981,18 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       ready = ready && planting.some(p => p.id === 'demo-species-base-oak')
         && planting.some(p => p.id === 'demo-species-maple' && p.species && view.plantSpecies?.[p.species]);
     }
+  }
+  if (shot === 'library-mixes') {
+    ready = path.endsWith('/house/library') && seen('[data-library-tab="mixes"][aria-selected="true"]');
+    if (final) ready = ready && seen('[data-mix][aria-pressed="true"]')
+      && document.querySelector('[data-mix-name]')?.value === 'Demo Border Mix'
+      && Number(document.querySelector('[data-mix-cost]')?.dataset.triangles) > 0;
+  }
+  if (shot === 'twin-bed-card') {
+    ready = path.endsWith('/house/editor') && twin;
+    if (final) ready = ready && seen('#piece-card [data-bed-plants]')
+      && window.__editor?.selected?.()?.pieceId === 'demo-bed-mix'
+      && /triangles on High/.test(document.querySelector('[data-bed-plant-cost]')?.textContent || '');
   }
   if (shot === 'library-plants') {
     ready = path.endsWith('/house/library') && seen('[data-library-tab="plants"][aria-selected="true"]')
@@ -1375,6 +1405,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('config-bake-runner',)
         isolated += ('twin-bake-runner',)
         isolated += ('twin-window-types', 'twin-shutters', 'twin-room-fireplace', 'twin-kitchen')
+        isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -1867,6 +1898,7 @@ def _still_names(shots):
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             SKY_ORBIT_STILLS if shot == 'twin-sky-orbit' else
             PLANT_SPECIES_STILLS if shot == 'twin-plant-species' else
+            BED_MIX_STILLS if shot == 'twin-bed-mix' else
             FIRST_PERSON_STILLS if shot == 'twin-first-person' else
             ('twin-sound', 'twin-sound-wall') if shot == 'twin-sound' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
@@ -3558,6 +3590,50 @@ def _capture_pages(served, data, token, out, shots):
                         arg=dict(shot='library-plants', final=True), timeout=MODEL_READY_TIMEOUT)
                     _assert_surface(page, 'library-plants', final=True)
                 save(page, 'library-plants', False)
+        for bed_shot in ('library-mixes', 'twin-bed-card'):
+            if bed_shot not in shots:
+                continue
+            from tools.demo_seed import seed_bed_mix
+            mix_id = seed_bed_mix()
+            with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
+                    device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                    service_workers='block') as bed_context:
+                page = bed_context.new_page()
+                setup_page(page)
+                if bed_shot == 'library-mixes':
+                    goto_surface(page, bed_shot, 'house/library?mix=' + mix_id)
+                else:
+                    goto_surface(page, bed_shot, 'house/editor?tier=high&test=1')
+                    if page.locator('#editor-dialog #place-view').is_visible():
+                        page.locator('#place-close').click()
+                    page.evaluate("""() => {
+                      window.__twin.setView('ext');
+                      window.__twin.setCameraState(""" + json.dumps(BED_MIX_CLOSE_CAMERA) + """);
+                      window.__editor.clickPiece('demo-bed-mix', null);
+                    }""")
+                page.wait_for_function(
+                    '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
+                    arg=dict(shot=bed_shot, final=True), timeout=MODEL_READY_TIMEOUT)
+                if bed_shot == 'twin-bed-card':
+                    page.evaluate("() => document.querySelector('#piece-card [data-bed-plants]')?.scrollIntoView({block: 'nearest'})")
+                _settle(page, bed_shot == 'twin-bed-card')
+                _assert_surface(page, bed_shot, final=True)
+                save(page, bed_shot, bed_shot == 'twin-bed-card')
+        if 'twin-bed-mix' in shots:
+            from tools.demo_seed import seed_bed_mix
+            seed_bed_mix()
+            for tier in ('high', 'low'):
+                with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
+                        device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                        service_workers='block') as bed_context:
+                    page = bed_context.new_page()
+                    setup_page(page)
+                    goto_surface(page, 'twin-bed-mix', f'house/twin?tier={tier}&test=1&panel=true&kiosk=true')
+                    for frame, pose in (('overview', OVERVIEW_CAMERA), ('close', BED_MIX_CLOSE_CAMERA)):
+                        page.evaluate('(pose) => { window.__twin.setCameraState(pose); window.__twin.render(); }', pose)
+                        _settle(page, True)
+                        _assert_surface(page, 'twin-bed-mix', final=True)
+                        page.screenshot(path=str(out / f'twin-bed-mix-{tier}-{frame}.png'), full_page=False, animations='disabled')
         if 'twin-plant-species' in shots:
             from datetime import timezone
             from tools.demo_seed import seed_plant_species
