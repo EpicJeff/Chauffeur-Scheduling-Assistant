@@ -54,8 +54,11 @@ function allowed(row, outlineDistance) {
     ? outlineDistance <= row.edge_band_ft : outlineDistance > row.edge_band_ft);
 }
 
-/** Pins retain their authored pose, even when later edits put them in an obstacle.
- * Generated plants respect their footprints; fill thins only generated plants.
+/** Generation depends only on outline, inset, mix, seed, fill and static polygon
+ * blockers. Holes, pins and circles (hand plantings, devices, ground fixtures)
+ * are applied as a post-filter after sampling and before fill thinning, so one
+ * hand edit never reshuffles or renumbers other generated plants. Pins retain
+ * their authored pose and are appended after generation, unaffected by fill.
  */
 export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
   const settings = {...mixDefaults, ...mix, ...(bed.plants?.fill !== undefined ? {fill:bed.plants.fill} : {})};
@@ -67,13 +70,13 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
   const streams = new Map(rows.map(row => [row.id, random(hash(`${prefix}|${row.id}`))]));
   const counts = new Map(rows.map(row => [row.id, 0]));
   const occupied = new Map();
-  const plants = [];
+  const generated = [];
+  const pins = [];
   const footprint = (size, row) => Math.max(size[0], size[1]) / 2 * (row?.spacing ?? rowDefaults.spacing);
-  // A diameter-sized spatial hash keeps every possible overlap in the nine
-  // neighbouring buckets, including authored pins and external circles.
-  const cellSize = Math.max(0.5, ...rows.map(row => Math.max(row.width_ft[1], row.depth_ft[1]) * row.spacing),
-    ...circles.map(circle => 2 * circle.r),
-    ...(bed.plants?.pins || []).map(pin => 2 * footprint(pin.size, byId.get(pin.row))));
+  const physicalRadius = size => Math.max(size[0], size[1]) / 2;
+  // A diameter-sized spatial hash keeps every possible generated overlap in the
+  // nine neighbouring buckets. Pins and circles are post-filtered, not hashed.
+  const cellSize = Math.max(0.5, ...rows.map(row => Math.max(row.width_ft[1], row.depth_ft[1]) * row.spacing));
   function occupy(at, r) {
     const key = `${Math.floor(at[0] / cellSize)},${Math.floor(at[1] / cellSize)}`;
     if (!occupied.has(key)) occupied.set(key, []);
@@ -88,15 +91,20 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
     }
     return false;
   }
-  for (const circle of circles) occupy(circle.at, circle.r);
   for (const [index, pin] of (bed.plants?.pins || []).entries()) {
     if (rows.length && !byId.has(pin.row)) continue;
-    plants.push({key: `pin:${index}`, row: pin.row, at: [...pin.at], size: [...pin.size],
+    pins.push({key: `pin:${index}`, row: pin.row, at: [...pin.at], size: [...pin.size],
       rotation: pin.rotation, seed: pin.seed, pinned: true});
-    occupy(pin.at, footprint(pin.size, byId.get(pin.row)));
   }
-  const finish = truncated => ({plants: plants.filter(p => p.pinned || hash(`${p.key}|${seed}`) / 4294967296 < settings.fill)
-    .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0), truncated});
+  const holes = bed.plants?.holes || [];
+  const finish = truncated => {
+    const kept = generated
+      .filter(p => !holes.some(h => distance(p.at, h) < h[2])
+        && !pins.some(pin => distance(p.at, pin.at) + 1e-10 < physicalRadius(p.size) + physicalRadius(pin.size))
+        && !circles.some(c => distance(p.at, c.at) < c.r))
+      .filter(p => hash(`${p.key}|${seed}`) / 4294967296 < settings.fill);
+    return {plants: [...kept, ...pins].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0), truncated};
+  };
   const polygon = bed.polygon || [];
   if (polygon.length < 3 || !rows.some(row => row.weight > 0)) return finish(false);
   const xs = polygon.map(p => p[0]), ys = polygon.map(p => p[1]);
@@ -105,8 +113,7 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
   if (!(width > 0 && depth > 0)) return finish(false);
   if (width < 2 * settings.inset_ft || depth < 2 * settings.inset_ft) return finish(false);
   const inBed = p => inside(p, polygon) && edgeDistance(p, polygon) >= settings.inset_ft;
-  const holes = bed.plants?.holes || [];
-  const clear = (p, r) => !holes.some(h => distance(p, h) < h[2]) &&
+  const clear = (p, r) =>
     !blockers.some(poly => inside(p, poly) || edgeDistance(p, poly) < r) &&
     !collides(p, r);
   function clump(at) {
@@ -119,7 +126,7 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
     const count = row.clump[0] + Math.floor(draw() * (row.clump[1] - row.clump[0] + 1));
     let anchor = null;
     for (let index = 0; index < count; index++) {
-      if (plants.length >= PLANT_LIMIT) return;
+      if (generated.length >= PLANT_LIMIT) return;
       const t = draw();
       const lerp = (range, value) => range[0] + value * (range[1] - range[0]);
       const size = [lerp(row.width_ft, t), lerp(row.depth_ft, row.keep_proportions ? t : draw()),
@@ -142,7 +149,7 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
       anchor ||= {at: point, r};
       const n = counts.get(row.id);
       counts.set(row.id, n + 1);
-      plants.push({key: `${row.id}:${n}`, row: row.id, at: [...point], size,
+      generated.push({key: `${row.id}:${n}`, row: row.id, at: [...point], size,
         rotation: row.random_facing ? rotation : 0, seed: plantSeed});
       occupy(point, r);
     }
@@ -162,12 +169,12 @@ export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
   });
   cells.sort((a, b) => a.order - b.order || a.iy - b.iy || a.ix - b.ix);
   for (const {ix, iy} of cells) {
-    if (plants.length >= PLANT_LIMIT) return finish(true);
+    if (generated.length >= PLANT_LIMIT) return finish(true);
     const jitter = random(hash(`${prefix}|${ix}|${iy}`));
     const point = [xmin + (ix + jitter()) * GRID_STEP, ymin + (iy + jitter()) * GRID_STEP];
     // Always consume the bed's row choice for an interior candidate, even if
     // its chosen seed collides. Row B's occupancy must not steer row A's draws.
     if (inBed(point)) clump(point);
   }
-  return finish(plants.length >= PLANT_LIMIT || total > CELL_LIMIT);
+  return finish(generated.length >= PLANT_LIMIT || total > CELL_LIMIT);
 }

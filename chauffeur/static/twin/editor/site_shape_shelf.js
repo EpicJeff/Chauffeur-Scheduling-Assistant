@@ -1,4 +1,4 @@
-import { drawBedPlants, rememberBedPlantNote, extractBedDropNote } from './bed_card.js';
+import { drawBedPlants, rememberBedPlantNote } from './bed_card.js';
 import { drawMowZoneArea } from './mow_zone_area.js';
 import { objectReferenceChoices, sitePoints, siteRecords } from '../objects.js';
 import { editVertex } from './polygon_handles.js';
@@ -90,7 +90,7 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
     if (!canEdit()) return;
     const current = getRecord(); if (!current) return;
     const result = await op(shapeOperation(current, typeof change === 'function' ? change(current.piece) : change));
-    if (current.kind === 'beds') rememberBedPlantNote(current.piece.id, extractBedDropNote(result?.words));
+    if (current.kind === 'beds') rememberBedPlantNote(current.piece.id, result?.bed_note || '');
   }).catch(report).finally(onSaved);
   function field(text, value, change, parent = section, numeric = true, allowEmpty = false) {
     const label = document.createElement('label'); label.textContent = text;

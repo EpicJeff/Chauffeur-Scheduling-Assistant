@@ -249,13 +249,32 @@ class BedOps(unittest.TestCase):
         self.assertAlmostEqual(rbed['plants']['pins'][0]['at'][0], 7.0, places=6)
         self.assertAlmostEqual(rbed['plants']['pins'][0]['at'][1], 3.0, places=6)
         self.assertAlmostEqual(rbed['plants']['pins'][0]['rotation'], 100.0, places=6)
-        # update_site_shape reshape shrinks bed to [0..5]x[0..5]: drops 1 hole + 1 pin with note
+        # update_site_shape reshape shrinks bed to [0..5]x[0..5]: drops 1 hole + 1 pin with structured bed_note
+        expected_note = 'Dropped 2 removed or moved plants that were outside the new outline.'
         reshaped, words = ops.apply(store.current_model(), dict(
             op='update_site_shape', list='beds', id='bed-test', polygon=[[0, 0], [5, 0], [5, 5], [0, 5]]))
         sbed = reshaped['site']['beds'][0]
         self.assertEqual(sbed['plants']['holes'], [[2, 2, 1.0]])
         self.assertEqual([p['at'] for p in sbed['plants']['pins']], [[3, 3]])
-        self.assertIn('Dropped 2 removed spots / moved plants outside the new outline.', words)
+        self.assertIn(expected_note, words)
+        saved = twin_edit.save(dict(
+            op='update_site_shape', list='beds', id='bed-test', polygon=[[0, 0], [5, 0], [5, 5], [0, 5]]), 'test')
+        self.assertEqual(saved.get('bed_note'), expected_note)
+        # update_site_shape refuses mix, seed, fill changes or clearing plants (only holes/pins may differ)
+        other_mix = mixes.create(dict(name='Other mix S4', rows=[dict(plant={'preset': 'Bush 2'})]), 'test')
+        cur_model = store.current_model()
+        cur_plants = cur_model['site']['beds'][0]['plants']
+        for bad_plants in (
+            {**cur_plants, 'mix': other_mix['id']},
+            {**cur_plants, 'seed': cur_plants['seed'] + 1},
+            {**cur_plants, 'fill': 0.5},
+            None,
+        ):
+            with self.assertRaises(ValueError):
+                ops.apply(cur_model, dict(op='update_site_shape', list='beds', id='bed-test', plants=bad_plants))
+        ok_plants = {**cur_plants, 'holes': [[1, 1, 0.5]]}
+        updated, _ = ops.apply(cur_model, dict(op='update_site_shape', list='beds', id='bed-test', plants=ok_plants))
+        self.assertEqual(updated['site']['beds'][0]['plants']['holes'], [[1, 1, 0.5]])
 
     def test_argyle_remove_and_move_bed_plant_and_refusals(self):
         from services.agent_tools_v2 import handle_house_design
@@ -294,6 +313,11 @@ class BedOps(unittest.TestCase):
         store.revert(before_remove)
         self.assertNotIn('holes', store.current_model()['site']['beds'][0]['plants'])
 
+        # Move generated plant by point without row is refused (S3)
+        out = run(dict(op='move_bed_plant', list='beds', id='bed-test', **{'from': [2, 2], 'to': [6, 7]}))
+        self.assertEqual(out['status'], 'error')
+        self.assertEqual(out['message'], 'Say which row of the mix this plant is from (list_plant_mixes shows row ids).')
+
         # Move generated plant by point (derives size from row defaults, adds hole at from + pin at to)
         out = run(dict(op='move_bed_plant', list='beds', id='bed-test', **{'from': [2, 2], 'to': [6, 7], 'row': row_id}))
         self.assertEqual(out['status'], 'ok', out)
@@ -304,6 +328,11 @@ class BedOps(unittest.TestCase):
         self.assertEqual(plants['pins'][0]['at'], [6, 7])
         self.assertEqual(plants['pins'][0]['row'], row_id)
         self.assertEqual(plants['pins'][0]['size'], [2.0, 2.0, 2.0])
+
+        # Move existing pin by from point without row succeeds (hits the pin)
+        out = run(dict(op='move_bed_plant', list='beds', id='bed-test', **{'from': [6, 7], 'to': [5, 6]}))
+        self.assertEqual(out['status'], 'ok', out)
+        self.assertEqual(store.current_model()['site']['beds'][0]['plants']['pins'][0]['at'], [5, 6])
 
         # Move existing pin by key updates that pin in place
         out = run(dict(op='move_bed_plant', list='beds', id='bed-test', key='pin:0', to=[7, 8], rotation=45))

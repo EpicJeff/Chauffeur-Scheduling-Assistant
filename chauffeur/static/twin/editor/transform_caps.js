@@ -166,7 +166,7 @@ export function transformOperation(plan, ref, delta) {
     if (!Array.isArray(delta.move) || delta.move.length !== 3 || !delta.move.every(Number.isFinite) || delta.move[2])
       throw new Error('Move the plant inside its bed.');
     if (Math.abs(delta.move[0]) < 1e-8 && Math.abs(delta.move[1]) < 1e-8) return null;
-    const { nextKey, ...operation } = moveBedPlantOp(r.bed, r.plant, [r.plant.at[0] + delta.move[0], r.plant.at[1] + delta.move[1]]);
+    const { nextKey, ...operation } = moveBedPlantOp(r.bed, r.plant, [r.plant.at[0] + delta.move[0], r.plant.at[1] + delta.move[1]], r.row);
     return operation;
   }
   if(r.kind==='run'){

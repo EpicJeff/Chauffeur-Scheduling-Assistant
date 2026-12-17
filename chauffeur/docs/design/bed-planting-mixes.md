@@ -73,20 +73,21 @@ The revision bumps only on a visual change (rows, fill, inset). Name and archive
 
 `scatterBed(bed, mix, {footprint(row) -> {w,d,h at unit size}, obstacles}) -> [{key, row, at, size:[w,d,h], rotation, seed}]`
 
-1. Pins are placed first, exactly as stored.
+1. Generation depends only on the bed outline, `inset_ft`, mix, `seed`, `fill` and static polygon blockers. Pins are not part of sampling; they are appended after generation, exactly as stored, and are unaffected by `fill`.
 2. Candidates come from Poisson-disk sampling inside the outline, shrunk by `inset_ft`. The radius for each candidate comes from its chosen row's sampled size × `spacing`, so large and small plants pack correctly.
 3. Choosing a row:
    - Each new clump picks a row by `weight` among the rows allowed at that spot.
    - `edge`: within `edge_band_ft` of the outline. `centre`: farther than that. `anywhere`: no limit.
    - The clump then places `clump` [min, max] plants of the same row around its seed point. The ring distance is set by `clump_spread`.
-4. A candidate is rejected when it:
-   - falls inside a hole
-   - overlaps a pin, another plant or a hand-placed planting (its footprint radius)
-   - overlaps a ground fixture or a device (1 ft)
-   - sits on a building footprint, porch, hardscape or pool
-5. `fill` keeps that share of the accepted spots. The sampler always runs to full and then thins, so `fill` never reshuffles the layout.
+4. Static blockers and post-filters:
+   - During sampling, a candidate is rejected when it overlaps another generated plant (spacing-scaled footprint) or sits on a static polygon blocker (building footprint, porch, hardscape or pool).
+   - After sampling and before `fill` thinning, a post-filter drops generated plants touched by hand edits or site circles without moving any other plant:
+     - a generated plant whose centre falls inside a hole (`distance < r`) is dropped
+     - a generated plant that overlaps a pin using physical radii (`max(w, d) / 2`) is dropped
+     - a generated plant whose centre lies within a hand-placed planting's, ground fixture's or device's circle radius is dropped
+5. `fill` keeps that share of the surviving generated spots. The sampler always runs to full and then thins, so `fill` never reshuffles the layout.
 6. The random stream is `hash(bed.id, seed, row.id)`. Changing one row's settings does not move the clumps of other rows that do not collide with it.
-7. Each plant gets a stable `key` (`row.id` + index in that row's stream), which pick and Make editable use.
+7. Each generated plant gets a stable `key` (`row.id` + index in that row's stream), which pick and Make editable use. Because holes, pins, hand plantings, fixtures and devices are post-filtered rather than placed during sampling, keys, positions and sizes of untouched plants stay stable under hand edits.
 
 The bed outline is the bed polygon. A bed on a slope or raised (`height`, `elevation`) plants on its top surface. `groundAt` plus the bed height gives the base, as the fill surface already does.
 

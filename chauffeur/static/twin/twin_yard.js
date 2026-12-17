@@ -1324,10 +1324,18 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           const appearance = JSON.stringify([tier, viewing, record.bed, record.mix.revision, record.plants,
             record.plants.map(p => bedPlantBase(plan, record.bed, p.at))]);
           const kept = previous?.children.find(o => o.userData.yardPart === 'plants' && o.userData.bedPlantsFor === record.bed.id && o.userData.bedAppearance === appearance);
-          if (kept) { reused.set('bed:plants:' + record.bed.id, [kept]); continue; }
+          if (kept) {
+            Object.defineProperty(kept.userData, 'bedPlantRecord', {value: record, configurable: true});
+            reused.set('bed:plants:' + record.bed.id, [kept]);
+            continue;
+          }
           const bedGroup = await buildBedPlantScene(record, {plan, tier, viewing, mats, makeTree: presetTree, standardTree, cardFor, useVariant, deferPrebake: true, canPrebake,
-            cardsReady: holder => { const owner = yardOwner(holder, root); writeWeatherOpen(holder, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(holder); owner.userData.plantCosts?.refresh(); owner.userData.notify?.(); }});
-          if (bedGroup) { bedGroup.userData.bedAppearance = appearance; group.add(bedGroup); }
+            cardsReady: holder => { holder.userData.bedPlantWorldBox = null; const owner = yardOwner(holder, root); writeWeatherOpen(holder, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(holder); owner.userData.plantCosts?.refresh(); owner.userData.notify?.(); }});
+          if (bedGroup) {
+            bedGroup.userData.bedAppearance = appearance;
+            Object.defineProperty(bedGroup.userData, 'bedPlantRecord', {value: record, configurable: true});
+            group.add(bedGroup);
+          }
         }
       };
       const needsCards = !renderer && ((tier === 'low' && (site.planting || []).some(p => {
@@ -1353,6 +1361,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             else draw(source.clone(true), true);
           }
           for (const bed of beds) {
+            bed.userData.bedPlantWorldBox = null;
             if (viewing) mergeStatic(bed);
             const owner = yardOwner(bed, root);
             writeWeatherOpen(bed, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(bed);
@@ -1414,9 +1423,14 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         const appearance = JSON.stringify([tier, viewing, record.bed, record.mix.revision, imported,
           imported.map(p => [bedPlantBase(plan, record.bed, p.at), modelAssetKey(p.look.asset, kit)])]);
         const kept = previous?.children.find(o => o.userData.yardPart === 'furniture' && o.userData.bedPlantsFor === record.bed.id && o.userData.bedAppearance === appearance);
-        if (kept) { reused.set('bed:furniture:' + record.bed.id, [kept]); continue; }
+        if (kept) {
+          Object.defineProperty(kept.userData, 'bedPlantRecord', {value: record, configurable: true});
+          reused.set('bed:furniture:' + record.bed.id, [kept]);
+          continue;
+        }
         const bedGroup = new THREE.Group();
         Object.assign(bedGroup.userData, {bedPlantsFor: record.bed.id, viewingTree: true, bedAppearance: appearance});
+        Object.defineProperty(bedGroup.userData, 'bedPlantRecord', {value: record, configurable: true});
         group.add(bedGroup);
         for (const plant of imported) {
           const id = plant.look.asset;

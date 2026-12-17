@@ -589,7 +589,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           if (!canEdit()) return;
           const latest = findBedPlant(getPlan(), target, plantMixMap());
           if (!latest) return;
-          await op(removeBedPlantOp(latest.bed, latest.plant));
+          await op(removeBedPlantOp(latest.bed, latest.plant, latest.row));
           select({ kind: 'beds', pieceId: latest.bed.id });
         }).catch(report) },
         { label: 'Select bed', run: () => select({ kind: 'beds', pieceId: found.bed.id }) },

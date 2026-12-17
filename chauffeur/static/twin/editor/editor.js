@@ -11,7 +11,7 @@ import { request, createPolling, idleInterval, buildInterval, checkpoint, plain,
 import * as api from './api.js';
 import { createPanel } from './panel.js';
 import { parseBedPlantRefId } from '../bed_plants.js';
-import { rememberBedPlantNote, extractBedDropNote } from './bed_card.js';
+import { rememberBedPlantNote } from './bed_card.js';
 import { createSceneTools } from './scene_tools.js';
 import { createDraw } from './draw.js';
 import { createHistory } from './history.js';
@@ -574,7 +574,7 @@ export async function boot() {
     timing.refresh_in_settle = refreshInLane > 0;
     Object.assign(step, { before: info.before, after: info.after });
     saved?.(result);
-    const dropNote = extractBedDropNote(result.words);
+    const dropNote = result?.bed_note || '';
     if (operation.op === 'update_site_shape' && operation.list === 'beds') {
       const bedId = operation.id || shownPlan()?.site?.beds?.[operation.index]?.id;
       if (bedId) rememberBedPlantNote(bedId, dropNote);

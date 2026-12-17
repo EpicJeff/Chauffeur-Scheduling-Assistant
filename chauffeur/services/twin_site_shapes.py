@@ -399,7 +399,7 @@ def validate(name, piece, *, legacy_height=False):
     return points
 
 
-def update(name, piece, change, lot, *, require_inside=False):
+def update(name, piece, change, lot, *, require_inside=False, bed_notes=None):
     if name not in KINDS:
         raise ValueError('Choose a yard shape.')
     geometry = next((k for k in ('polygon', 'points', 'polyline') if k in piece), None)
@@ -490,24 +490,28 @@ def update(name, piece, change, lot, *, require_inside=False):
                 } for pin in plants['pins']]
             change['plants'] = plants
     if name == 'beds' and 'plants' in change:
-        if change['plants'] is None:
-            piece.pop('plants', None)
+        cur_plants = piece.get('plants') if isinstance(piece.get('plants'), dict) else None
+        new_plants = change['plants']
+        if new_plants is None:
+            if cur_plants is not None:
+                raise ValueError("Use set_bed_plants to change a bed's mix, seed or fill.")
             change = {k: v for k, v in change.items() if k != 'plants'}
         else:
+            if cur_plants is None or not isinstance(new_plants, dict):
+                raise ValueError("Use set_bed_plants to change a bed's mix, seed or fill.")
             from copy import deepcopy
-            from services import twin_plan, twin_plant_mixes
-            candidate = {'plants': deepcopy(change['plants'])}
-            mix_id = candidate['plants'].get('mix') if isinstance(candidate['plants'], dict) else None
-            if mix_id != piece.get('plants', {}).get('mix'):
-                try:
-                    twin_plant_mixes.get(mix_id)
-                except (KeyError, ValueError, TypeError):
-                    raise ValueError('Choose a planting mix from the library.') from None
+            from services import twin_plan
+            candidate = {'plants': deepcopy(new_plants)}
             plant_notes = []
             twin_plan._bed_plants(candidate, plant_notes)
             if plant_notes or 'plants' not in candidate:
                 raise ValueError(' '.join(plant_notes) or 'Choose valid bed plants.')
-            change = {**change, 'plants': candidate['plants']}
+            validated = candidate['plants']
+            if (validated.get('mix') != cur_plants.get('mix')
+                    or validated.get('seed', 1) != cur_plants.get('seed', 1)
+                    or validated.get('fill') != cur_plants.get('fill')):
+                raise ValueError("Use set_bed_plants to change a bed's mix, seed or fill.")
+            change = {**change, 'plants': validated}
     if 'materials' in change:
         change = {**change, 'materials': material_slots(name, change['materials'], piece.get('materials'))}
     if 'pavers' in change and change['pavers'] is not None:
@@ -541,7 +545,10 @@ def update(name, piece, change, lot, *, require_inside=False):
             dropped += len(plants['pins']) - len(kept_pins)
             plants['pins'] = kept_pins
         if dropped:
-            dropped_note = f' Dropped {dropped} removed spots / moved plants outside the new outline.'
+            note = f'Dropped {dropped} removed or moved plants that were outside the new outline.'
+            dropped_note = ' ' + note
+            if bed_notes is not None:
+                bed_notes.append(note)
     if name == 'pool' and 'features' in piece:
         piece['features'] = pool_features(piece)
     # Lots need not be rectangular. Check edges too, including a segment

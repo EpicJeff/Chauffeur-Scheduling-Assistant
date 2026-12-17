@@ -86,10 +86,16 @@ export function parseBedPlantRefId(pieceId) {
   }
 }
 
-export const bedPlantFootprintRadius = plant => Math.max(0.1, Math.min(20, Math.max(plant.size[0], plant.size[1]) / 2));
+export const bedPlantFootprintRadius = (plant, row = null) =>
+  Math.max(0.1, Math.min(20, Math.max(plant.size[0], plant.size[1]) / 2 * (row?.spacing ?? 1)));
 
-export function pickBedPlantAt(record, point, {fallbackKey = null} = {}) {
-  if (!record?.plants?.length || !Array.isArray(point) || point.length < 2) return null;
+export function pickBedPlantAt(record, point, {hitKey = null} = {}) {
+  if (!record?.plants?.length) return null;
+  if (hitKey) {
+    const exact = record.plants.find(p => p.key === hitKey);
+    if (exact) return exact;
+  }
+  if (!Array.isArray(point) || point.length < 2) return null;
   let best = null, bestDist = Infinity;
   for (const plant of record.plants) {
     const r = Math.max(plant.size[0], plant.size[1]) / 2;
@@ -98,8 +104,7 @@ export function pickBedPlantAt(record, point, {fallbackKey = null} = {}) {
       best = plant; bestDist = d;
     }
   }
-  if (best) return best;
-  return fallbackKey ? record.plants.find(p => p.key === fallbackKey) || null : null;
+  return best;
 }
 
 export function findBedPlant(plan, ref, mixMap) {
@@ -139,18 +144,18 @@ export function findBedPlant(plan, ref, mixMap) {
   };
 }
 
-export function removeBedPlantOp(bed, plant) {
+export function removeBedPlantOp(bed, plant, row = null) {
   if (!bed?.plants?.mix || !plant) throw new Error('Choose a mix for this bed first.');
   if (plant.pinned && plant.key.startsWith('pin:')) {
     const idx = Number(plant.key.slice(4));
     const pins = (bed.plants.pins || []).filter((_, i) => i !== idx);
     return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants: {pins}};
   }
-  const hole = [plant.at[0], plant.at[1], bedPlantFootprintRadius(plant)];
+  const hole = [plant.at[0], plant.at[1], bedPlantFootprintRadius(plant, row)];
   return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants: {holes: [...(bed.plants.holes || []), hole]}};
 }
 
-export function moveBedPlantOp(bed, plant, to) {
+export function moveBedPlantOp(bed, plant, to, row = null) {
   if (!bed?.plants?.mix || !plant) throw new Error('Choose a mix for this bed first.');
   if (!Array.isArray(to) || to.length < 2 || !to.slice(0, 2).every(Number.isFinite) || !inPolygon(bed.polygon, to[0], to[1])) {
     throw new Error('Keep the plant inside its bed.');
@@ -161,7 +166,7 @@ export function moveBedPlantOp(bed, plant, to) {
     const pins = (bed.plants.pins || []).map((pin, i) => i === idx ? {...pin, at: target} : pin);
     return {op: 'set_bed_plants', list: 'beds', id: bed.id, plants: {pins}, nextKey: plant.key};
   }
-  const hole = [plant.at[0], plant.at[1], bedPlantFootprintRadius(plant)];
+  const hole = [plant.at[0], plant.at[1], bedPlantFootprintRadius(plant, row)];
   const pin = {row: plant.row, at: target, size: [...plant.size], rotation: plant.rotation, seed: plant.seed};
   const pins = [...(bed.plants.pins || []), pin];
   const holes = [...(bed.plants.holes || []), hole];

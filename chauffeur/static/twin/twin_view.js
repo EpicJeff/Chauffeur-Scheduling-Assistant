@@ -1,7 +1,7 @@
 import { kitchenStats } from './kitchen_cost.js';
 import { cloneMaterial } from './material_clone.js';
 import { handPlantHit } from './hand_plant_scene.js';
-import { bedPlantRecords, bedPlantRefId, pickBedPlantAt, findBedPlant } from './bed_plants.js';
+import { bedPlantRefId, pickBedPlantAt, findBedPlant } from './bed_plants.js';
 import { bedPlantBase } from './bed_plant_scene.js';
 import { plantMixMap } from './plant_mixes.js';
 import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
@@ -833,13 +833,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         for (const hit of nearest.values()) plantHits.push(hit);
       });
       if (!viewing && !skip.includes('bed_plant') && yardGroup && visible(yardGroup)) {
-        const records = new Map(bedPlantRecords(plan, plantMixMap()).map(r => [r.bed.id, r]));
         const nearestBedPlant = new Map();
         for (const child of yardGroup.children) {
           const bedId = child.userData.bedPlantsFor;
-          if (!bedId || !visible(child) || viewing?.faded(child)) continue;
-          const record = records.get(bedId);
+          if (!bedId || !visible(child)) continue;
+          const record = child.userData.bedPlantRecord;
           if (!record?.plants?.length) continue;
+          let cached = child.userData.bedPlantWorldBox;
+          if (!cached || !cached.matrix.equals(child.matrixWorld)) {
+            const box = new THREE.Box3().setFromObject(child);
+            if (box.isEmpty()) continue;
+            cached = { box, matrix: child.matrixWorld.clone() };
+            Object.defineProperty(child.userData, 'bedPlantWorldBox', { value: cached, configurable: true, writable: true });
+          }
+          if (!raycaster.ray.intersectsBox(cached.box)) continue;
           const meshHits = [];
           const visitBed = node => {
             if (!visible(node)) return;
@@ -848,7 +855,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           };
           visitBed(child);
           for (const hit of meshHits) {
-            const plant = pickBedPlantAt(record, [hit.point.x / FT, -hit.point.z / FT], { fallbackKey: hit.object.userData.bedPlantKey });
+            const plant = pickBedPlantAt(record, [hit.point.x / FT, -hit.point.z / FT], { hitKey: hit.object.userData.bedPlantKey });
             if (!plant) continue;
             const pieceId = bedPlantRefId(bedId, plant.key);
             const prev = nearestBedPlant.get(pieceId);

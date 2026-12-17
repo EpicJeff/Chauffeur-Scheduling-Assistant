@@ -476,6 +476,7 @@ export function applyLocal(plan, operation) {
     const b = result.plan.buildings.find(b => b.id === member.building), porch = b && allPorches(b).find(p => p.id === member.porch);
     if (porch && !mintStairs(porch)) return null;
   }
+  const bedNotes = [];
   for (const member of members) {
     const before = FOLLOW_OPS.includes(member.op) ? structuredClone(result.plan) : null;
     const next = applyOne(result.plan, member, true);
@@ -485,9 +486,11 @@ export function applyLocal(plan, operation) {
       followLocalPosts(before, next.plan);
       if (porchOverlapProblem(next.plan, member.building, before)) return null;
     }
+    if (next.bed_note) bedNotes.push(next.bed_note);
     result = { ...next, building: null, level: null, touched: null };
   }
   for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
+  if (bedNotes.length) result.bed_note = bedNotes.join(' ');
   return result;
 }
 
@@ -1659,9 +1662,21 @@ function applyOne(plan, operation, mutable = false) {
     const pieces = sitePieces(preview.site?.[operation.list]);
     const index = operation.id ? pieces.findIndex(p => p.id === operation.id) : operation.index ?? 0, piece = pieces[index];
     if (!piece) throw new LocalMissing(`Missing site shape: ${operation.id || operation.list}`);
+    if ('plants' in operation) {
+      if (operation.list !== 'beds') return null;
+      const cur = piece.plants, next = operation.plants;
+      if (next == null) {
+        if (cur != null) return null;
+      } else {
+        if (!cur || typeof next !== 'object' || Array.isArray(next)) return null;
+        if ((next.mix ?? null) !== (cur.mix ?? null)
+          || (next.seed ?? 1) !== (cur.seed ?? 1)
+          || (next.fill ?? null) !== (cur.fill ?? null)) return null;
+      }
+    }
     for (const [key, value] of Object.entries(operation)) if (!['op', 'list', 'index', 'id'].includes(key)) piece[key] = structuredClone(value);
     if (piece.widths === null) delete piece.widths;
-    let note;
+    let bed_note;
     if (operation.list === 'beds' && 'polygon' in operation && piece.plants && Array.isArray(piece.polygon)) {
       let dropped = 0;
       if (Array.isArray(piece.plants.holes)) {
@@ -1674,9 +1689,9 @@ function applyOne(plan, operation, mutable = false) {
         dropped += piece.plants.pins.length - kept.length;
         piece.plants.pins = kept;
       }
-      if (dropped) note = `Dropped ${dropped} removed spots / moved plants outside the new outline.`;
+      if (dropped) bed_note = `Dropped ${dropped} removed or moved plants that were outside the new outline.`;
     }
-    return { plan: preview, building: null, level: null, touched: { site: [operation.list] }, ...(note ? { note } : {}) };
+    return { plan: preview, building: null, level: null, touched: { site: [operation.list] }, ...(bed_note ? { bed_note } : {}) };
   }
   if (['update_light_fixture', 'update_effect_fixture'].includes(operation.op)) {
     if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'mount_normal', 'size_ft', 'path', 'snap', 'anchor', 'anchors', 'facing'].includes(k))) return null;

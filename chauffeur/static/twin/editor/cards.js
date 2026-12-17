@@ -563,7 +563,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       const found = findBedPlant(getPlan(), selection, plantMixMap());
       if (!found) return;
       await pending;
-      await op(removeBedPlantOp(found.bed, found.plant));
+      await op(removeBedPlantOp(found.bed, found.plant, found.row));
       select({ kind: 'beds', pieceId: found.bed.id });
       return;
     }

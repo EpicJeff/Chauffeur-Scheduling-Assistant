@@ -29,6 +29,8 @@ export function transformShape(piece, { rotation, scale = [1, 1], centre = shape
   };
   const points = sitePoints(piece).map(placed);
   const uniformPath = piece.kind === 'path' && Math.abs(scale[0] - scale[1]) < 1e-12 && Math.abs(scale[0] - 1) > 1e-12;
+  // Resizing a bed scales hole and pin positions with the outline, while
+  // keeping hole radii at their original physical feet by decision.
   const nextPlants = piece.plants && (piece.plants.holes?.length || piece.plants.pins?.length) ? {
     ...structuredClone(piece.plants),
     ...(Array.isArray(piece.plants.holes) ? { holes: piece.plants.holes.map(([x, y, r]) => [...placed([x, y]), r]) } : {}),

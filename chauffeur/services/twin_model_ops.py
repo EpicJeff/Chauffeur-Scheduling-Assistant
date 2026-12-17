@@ -256,7 +256,7 @@ def _batch_owners(value, pid, scope):
                     for pieces in building.values() if isinstance(pieces, list) for piece in pieces))}
 
 
-def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=None, apply_member=None, _column_changes=None):
+def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=None, apply_member=None, _column_changes=None, _bed_notes=None):
     """Compose in one private copy; publish nowhere and finalize only once."""
     members = op.get('ops')
     if not isinstance(members, list) or not members:
@@ -292,7 +292,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
             if not isinstance(member, dict) or member.get('op') == 'batch':
                 raise Refused('Choose a single operation; batches cannot be nested.')
             return apply_member(value, member, ha_catalogue=ha_catalogue, _normalized=normalized,
-                                _batch_inplace=inplace)
+                                _batch_inplace=inplace, _bed_notes=_bed_notes)
         except ValueError as exc:
             raise BatchRefused(index, member, exc) from exc
 
@@ -331,6 +331,8 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
         from services import twin_fixtures
         work = deepcopy(prepared)
         column_changes.clear()
+        if _bed_notes is not None:
+            _bed_notes.clear()
         deleted = False
         for index, member in enumerate(members):
             if member.get('op') in ('delete_porch_post', 'delete_porch_stair', 'delete_porch_door', 'delete_porch_fireplace'):
@@ -2480,7 +2482,7 @@ def _porch_outline(building, op):
     return polygon, host, legs
 
 
-def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
+def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _bed_notes=None):
     from services import twin_plan
     # Compose provenance depends only on the site. Do not copy the entire
     # connected wall/roof graph twice for every plant in a selection.
@@ -2724,6 +2726,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                         if row is None:
                             raise Refused("Choose a row from this bed's planting mix.")
                     else:
+                        if op.get('from') is not None:
+                            raise Refused('Say which row of the mix this plant is from (list_plant_mixes shows row ids).')
                         row = next((r for r in rows if r.get('weight', 1) > 0), rows[0] if rows else None)
                         if row is None:
                             raise Refused('This planting mix has no rows.')
@@ -2739,7 +2743,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                         frm = _point(op['from'])
                         if not twin_terrain.inside(piece['polygon'], frm):
                             raise Refused('Choose a starting point inside this bed.')
-                        default_r = max(0.1, min(20.0, max(size[0], size[1]) / 2)) if isinstance(size, list) and len(size) == 3 else 1.5
+                        spacing = row.get('spacing', 1) if isinstance(row.get('spacing'), (int, float)) else 1
+                        default_r = max(0.1, min(20.0, max(size[0], size[1]) / 2 * spacing)) if isinstance(size, list) and len(size) == 3 else 1.5
                         radius = op.get('radius', default_r)
                         if not twin_terrain.number(radius) or not 0.1 <= radius <= 20:
                             raise Refused('Choose a removal radius from 0.1 to 20 feet.')
@@ -2796,7 +2801,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
             from services import twin_site_shapes
             change = {k: v for k, v in op.items() if k not in ('op', 'list', 'id', 'index')}
             try:
-                words = twin_site_shapes.update(name, pieces[index], change, model['site'].get('lot'))
+                words = twin_site_shapes.update(name, pieces[index], change, model['site'].get('lot'), bed_notes=_bed_notes)
                 # A batch may have removed this zone's previous mower; final
                 # deletion cleanup clears that link. Validate new references now.
                 if name == 'mow_zones' and 'mower' in change:
@@ -2832,7 +2837,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                 from services import twin_site_shapes
                 key = next((k for k in ('polygon', 'points', 'polyline', 'at') if k in piece), None)
                 try:
-                    words = twin_site_shapes.update(name, piece, {key: piece[key]}, model['site'].get('lot'))
+                    words = twin_site_shapes.update(name, piece, {key: piece[key]}, model['site'].get('lot'), bed_notes=_bed_notes)
                 except ValueError as exc:
                     raise Refused(str(exc)) from exc
             if actor == 'person':
@@ -3132,11 +3137,11 @@ def roof_support_noop(model, op):
     return _already_walled(_find(building, 'roofs', op.get('id')), op)
 
 
-def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False) -> tuple[dict, str]:
+def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
     if isinstance(op, dict) and op.get('op') == 'batch':
-        return apply_batch(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized)
+        return apply_batch(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized, _bed_notes=_bed_notes)
     result, words = _apply(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized,
-                           _batch_inplace=_batch_inplace)
+                           _batch_inplace=_batch_inplace, _bed_notes=_bed_notes)
     if not _batch_inplace and not roof_support_noop(model, op):
         _finish_model(_normalized[0] if _normalized is not None else model, result)
     return result, words
@@ -3165,7 +3170,7 @@ def _finish_model(before, result, *, _references=None):
     return result
 
 
-def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False) -> tuple[dict, str]:
+def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
     """Return an edited model and plain words, leaving the input untouched."""
     if not isinstance(op, dict):
         raise Refused('Choose an operation.')
@@ -3559,7 +3564,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                 op = {**op, 'ha_area': twin_edit._ha_area(op['ha_area'], ha_catalogue)}
             except ValueError as exc:
                 raise Refused(str(exc)) from exc
-        return _site_op(model, op, actor, _batch_inplace=_batch_inplace)
+        return _site_op(model, op, actor, _batch_inplace=_batch_inplace, _bed_notes=_bed_notes)
     building = _find(model, 'buildings', op.get('building'))
     before = hosts.snapshot(building)
     _roof_offsets(building, before)

@@ -6,8 +6,10 @@ from twin_editor_dom import run_node
 
 DRIVER = PREFIX + r"""
 const {drawBedPlants,drawBedPlantCard,handleBedPlantKey,rememberBedPlantNote,libraryMixHref}=await import(file('static/twin/editor/bed_card.js'));
+const {drawObjectShelf}=await import(file('static/twin/editor/object_shelf.js'));
+const {transformShape,shapeCentre}=await import(file('static/twin/editor/site_shapes.js'));
 const {editableBedPlants,editableBedPlant}=await import(file('static/twin/editor/bed_plant_entries.js'));
-const {bedPlantRefId}=await import(file('static/twin/bed_plants.js'));
+const {bedPlantRefId,bedPlantRecords}=await import(file('static/twin/bed_plants.js'));
 const {transformCaps,transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
 const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
@@ -87,14 +89,17 @@ await test('bed_fill_manual_control_uses_same_op_as_guard',async()=>{
 });
 await test('fill_reset_mix_change_and_local_validation',async()=>{
  const h=card({mix:mix.id,seed:7,fill:.4,holes:[[1,1,1]]});await h.settle();
- assert.match(h.host.textContent,/40% \(this bed\)/);await click(h.button('Use mix fill'));await h.settle();
+ assert.match(h.host.textContent,/Fill \(%\) · 40% · this bed/);
+ assert.equal(h.host.querySelector('[data-bed-plant-cost]').tagName,'P','cost readout is its own <p> block');
+ assert.equal(h.host.querySelector('a').parentElement.tagName,'P','Edit mix sits on its own line');
+ await click(h.button('Use mix fill'));await h.settle();
  assert.deepEqual(h.ops[0].plants,{fill:null});
  const reset=applyLocal(h.plan,h.ops[0]);assert.equal(reset.plan.site.beds[0].plants.fill,undefined);
  h.field('Mix').value=archived.id;await fire(h.field('Mix'),'change');await h.settle();
  const changed=applyLocal(h.plan,h.ops.at(-1));
  assert.equal(changed.plan.site.beds[0].plants.fill,undefined);assert.deepEqual(changed.plan.site.beds[0].plants.holes,[[1,1,1]]);
- assert.match(card(changed.plan.site.beds[0].plants).host.textContent,/100% \(mix\)/);
- const normal=card();assert.match(normal.host.textContent,/100% \(mix\)/);assert.equal(normal.button('Use mix fill'),undefined);
+ assert.match(card(changed.plan.site.beds[0].plants).host.textContent,/Fill \(%\) · 100% from mix/);
+ const normal=card();assert.match(normal.host.textContent,/Fill \(%\) · 100% from mix/);assert.equal(normal.button('Use mix fill'),undefined);
  for(const fill of [0,1.1,NaN,Infinity,true,'0.5'])assert.equal(applyLocal(h.plan,{op:'set_bed_plants',id:'bed',plants:{fill}}),null);
  assert.equal(applyLocal(card(null).plan,{op:'set_bed_plants',id:'bed',plants:{fill:.4}}),null);
 });
@@ -194,16 +199,24 @@ await test('real_import_conversion_keeps_world_size_and_count',async()=>{
 });
 await test('restore_removed_plants_count_and_reshape_and_dropped_row_notes',async()=>{
  const hNone=card({mix:mix.id,seed:1});await hNone.settle();
- assert.equal(hNone.button('Restore removed plants'),undefined,'no restore button without holes');
+ assert.equal(hNone.host.querySelector('[data-bed-plant-restore]'),null,'no restore button without holes');
+ const hOne=card({mix:mix.id,seed:1,holes:[[1,1,1]]});await hOne.settle();
+ assert.equal(hOne.host.querySelector('[data-bed-plant-restore]').textContent,'Restore 1 removed plant');
  const h=card({mix:mix.id,seed:1,holes:[[1,1,1],[3,3,1],[5,5,1]],pins:[{row:'r-gone',at:[4,4],size:[2,2,2],rotation:0,seed:1}]});
- rememberBedPlantNote('bed','Dropped 2 removed spots / moved plants outside the new outline.');
+ rememberBedPlantNote('bed','Dropped 2 removed or moved plants that were outside the new outline.');
  const host2=new Element(),ops2=[],errors2=[];let pending2=Promise.resolve();
  drawBedPlants(host2,{getPlan:()=>h.plan,getRecord:()=>({kind:'beds',piece:h.bed}),getKit:()=>({}),canEdit:()=>true,queue:fn=>pending2=pending2.then(fn),op:async o=>{ops2.push(o);},report:e=>errors2.push(e),onSaved(){},analyse});
  await pending2;await bedTick();
- assert.equal(host2.querySelector('[data-bed-plant-removed]').textContent,'3 removed');
- assert.match(host2.querySelector('[data-bed-plant-note]').textContent,/Dropped 2 removed spots \/ moved plants outside the new outline\./);
+ assert.equal(host2.querySelector('[data-bed-plant-removed]'),null,'count is folded into the Restore button label');
+ const shuffleBtn=host2.querySelectorAll('button').find(n=>n.textContent==='Shuffle');
+ const restoreBtn=host2.querySelector('[data-bed-plant-restore]');
+ assert.equal(restoreBtn.textContent,'Restore 3 removed plants');
+ assert.equal(shuffleBtn.parentElement,restoreBtn.parentElement,'Shuffle and Restore share one card row');
+ assert.match(shuffleBtn.parentElement.className,/editor-card-row/);
+ assert.equal(host2.querySelector('[data-bed-plant-cost]').tagName,'P');
+ assert.match(host2.querySelector('[data-bed-plant-note]').textContent,/Dropped 2 removed or moved plants that were outside the new outline\./);
  assert.match(host2.querySelector('[data-bed-plant-dropped-pins]').textContent,/Dropped 1 moved plant/);
- await click(host2.querySelectorAll('button').find(n=>n.textContent==='Restore removed plants'));
+ await click(restoreBtn);
  await pending2;await bedTick();
  assert.deepEqual(ops2[0],{op:'set_bed_plants',list:'beds',id:'bed',plants:{holes:[]}});
  rememberBedPlantNote('bed','');
@@ -282,11 +295,100 @@ await test('bed_plant_card_buttons_keys_gizmo_caps_and_local_ops',async()=>{
  const reshaped=applyLocal(carryPlan,{op:'update_site_shape',list:'beds',id:'bed',polygon:[[0,0],[5,0],[5,5],[0,5]]});
  assert.equal(reshaped.plan.site.beds[0].plants.holes.length,1);
  assert.equal(reshaped.plan.site.beds[0].plants.pins.length,1);
- assert.equal(reshaped.note,'Dropped 2 removed spots / moved plants outside the new outline.');
+ assert.equal(reshaped.bed_note,'Dropped 2 removed or moved plants that were outside the new outline.');
  const movedLocal=applyLocal(carryPlan,{op:'move_site_item',list:'beds',id:'bed',by:[5,-2]});
  assert.deepEqual(movedLocal.plan.site.beds[0].plants.holes,[[7,0,1],[13,6,1]]);
  assert.deepEqual(movedLocal.plan.site.beds[0].plants.pins.map(p=>p.at),[[8,1],[14,7]]);
  assert.equal(errors.length,0);assert.equal(keyErrors.length,0);
+});
+await test('bed_card_remove_nudge_and_make_editable_keep_untouched_keys_stable_on_demo_mix',async()=>{
+ const demoMix={
+  id:'mix-demo-border',name:'Demo Border Mix',archived:false,revision:1,fill:0.8,inset_ft:0.5,
+  rows:[
+   {id:'r-10000001',plant:{preset:'Bush 1'},height_ft:[2.0,3.0],width_ft:[2.0,3.0],depth_ft:[2.0,3.0],keep_proportions:true,weight:3,clump:[1,2],clump_spread:0.4,place:'centre',edge_band_ft:2.0,spacing:1.1,random_facing:true},
+   {id:'r-10000002',plant:{preset:'Bush 2'},height_ft:[1.4,2.2],width_ft:[1.4,2.2],depth_ft:[1.4,2.2],keep_proportions:true,weight:4,clump:[2,3],clump_spread:0.5,place:'anywhere',edge_band_ft:2.0,spacing:1.0,random_facing:true},
+   {id:'r-10000003',plant:{preset:'Fern 1'},height_ft:[1.0,1.6],width_ft:[1.0,1.6],depth_ft:[1.0,1.6],keep_proportions:true,weight:3,clump:[2,4],clump_spread:0.35,place:'edge',edge_band_ft:2.2,spacing:0.9,random_facing:true},
+   {id:'r-10000004',plant:{preset:'Grass 1'},height_ft:[1.2,1.8],width_ft:[1.2,1.8],depth_ft:[1.2,1.8],keep_proportions:true,weight:2,clump:[1,3],clump_spread:0.5,place:'edge',edge_band_ft:2.0,spacing:0.95,random_facing:true},
+  ],
+ };
+ setPlantMixes([mix,archived,demoMix]);
+ try{
+  const bed={id:'bed-demo-border',name:'Demo border',polygon:[[-8,-24],[7,-24],[7,-14],[-8,-14]],plants:{mix:demoMix.id,seed:1}};
+  let plan={buildings:[],site:{beds:[bed],planting:[]}};
+  const snap=()=>bedPlantRecords(plan,{[demoMix.id]:demoMix})[0].plants;
+  const initial=snap();
+  assert.ok(initial.length>=10,'demo mix populates the bed');
+  const byKey=new Map(initial.map(p=>[p.key,p]));
+  const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+  const phys=p=>Math.max(p.size[0],p.size[1])/2;
+  // Pick three well-separated interior generated plants for Remove, Nudge and Make editable.
+  const interior=initial.filter(p=>p.at[0]>=-6&&p.at[0]<=5&&p.at[1]>=-22&&p.at[1]<=-16);
+  const toRemove=interior[0];
+  const toNudge=interior.find(p=>p.key!==toRemove.key&&dist(p.at,toRemove.at)>3);
+  const toConvert=interior.find(p=>p.key!==toRemove.key&&p.key!==toNudge.key&&dist(p.at,toRemove.at)>3&&dist(p.at,toNudge.at)>3);
+  assert.ok(toRemove&&toNudge&&toConvert,'selected three distinct interior plants');
+  const applyOp=async o=>{const next=applyLocal(plan,o);assert.ok(next,'local op succeeds for '+o.op);plan=next.plan;};
+  // 1) Remove via bed plant card.
+  let pending=Promise.resolve();const host1=new Element();
+  const refRemove={kind:'bed_plant',bedId:bed.id,key:toRemove.key,pieceId:bedPlantRefId(bed.id,toRemove.key)};
+  drawBedPlantCard(host1,{getPlan:()=>plan,getRef:()=>refRemove,getKit:()=>({}),canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:applyOp,report:e=>{throw e;},analyseOne:(p,b,k,m)=>editableBedPlant(p,b,k,m,{},metrics)});
+  await click(host1.querySelectorAll('button').find(n=>n.textContent==='Remove'));await pending;await bedTick();
+  const afterRemove=snap();
+  assert.equal(afterRemove.length,initial.length-1,'Remove drops exactly the clicked plant');
+  for(const p of afterRemove)assert.deepEqual(p,byKey.get(p.key),'untouched key '+p.key+' unchanged after Remove');
+  // 2) Nudge via ArrowRight key.
+  pending=Promise.resolve();
+  const refNudge={kind:'bed_plant',bedId:bed.id,key:toNudge.key,pieceId:bedPlantRefId(bed.id,toNudge.key)};
+  handleBedPlantKey({key:'ArrowRight',preventDefault(){}},{getPlan:()=>plan,getRef:()=>refNudge,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:applyOp,report:e=>{throw e;}});
+  await pending;await bedTick();
+  const afterNudge=snap();
+  const movedPin=afterNudge.find(p=>p.pinned);assert.ok(movedPin,'nudge creates pin:0');
+  const expectedAfterNudge=afterRemove.filter(p=>p.key!==toNudge.key&&dist(p.at,movedPin.at)+1e-10>=phys(p)+phys(movedPin));
+  assert.deepEqual(afterNudge.filter(p=>!p.pinned),expectedAfterNudge,'nudge touches only the moved plant and any physically overlapped plant');
+  // 3) Make editable via bed plant card.
+  pending=Promise.resolve();const host3=new Element();
+  const refConvert={kind:'bed_plant',bedId:bed.id,key:toConvert.key,pieceId:bedPlantRefId(bed.id,toConvert.key)};
+  drawBedPlantCard(host3,{getPlan:()=>plan,getRef:()=>refConvert,getKit:()=>({}),canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:applyOp,report:e=>{throw e;},analyseOne:(p,b,k,m)=>editableBedPlant(p,b,k,m,{},metrics)});
+  await click(host3.querySelectorAll('button').find(n=>n.textContent==='Make editable'));await pending;await bedTick();
+  assert.equal(plan.site.planting.length,1,'Make editable creates one hand planting');
+  const afterConvert=snap();
+  const handCircleR=Math.max(0.5,0.18*(plan.site.planting[0].height||0)*(plan.site.planting[0].scale??1));
+  const expectedAfterConvert=afterNudge.filter(p=>p.pinned||(p.key!==toConvert.key&&dist(p.at,plan.site.planting[0].at)>=handCircleR));
+  assert.deepEqual(afterConvert,expectedAfterConvert,'Make editable touches only the converted plant (and any centre within its hand circle)');
+ }finally{setPlantMixes([mix,archived]);}
+});
+await test('update_site_shape_local_refuses_mix_seed_fill_changes_and_allows_holes_pins',()=>{
+ const p={buildings:[],site:{beds:[{id:'bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:7,fill:0.6,holes:[[2,2,1]],pins:[]}}]}};
+ assert.equal(applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:archived.id,seed:7,fill:0.6}}),null,'mix change refused');
+ assert.equal(applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:mix.id,seed:8,fill:0.6}}),null,'seed change refused');
+ assert.equal(applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:mix.id,seed:7,fill:0.5}}),null,'fill change refused');
+ assert.equal(applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:mix.id,seed:7}}),null,'dropping fill refused');
+ assert.equal(applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:null}),null,'clearing plants refused');
+ const ok=applyLocal(p,{op:'update_site_shape',list:'beds',id:'bed',plants:{mix:mix.id,seed:7,fill:0.6,holes:[[3,3,1]],pins:[{row:row.id,at:[4,4],size:[2,2,2],rotation:0,seed:1}]}});
+ assert.ok(ok,'holes/pins only change succeeds');
+ assert.deepEqual(ok.plan.site.beds[0].plants.holes,[[3,3,1]]);
+});
+await test('resize_scales_hole_and_pin_positions_not_hole_radii_by_decision',()=>{
+ const bed={id:'bed',polygon:[[0,0],[10,0],[10,10],[0,10]],plants:{mix:mix.id,seed:1,holes:[[7,6,1.25]],pins:[{row:row.id,at:[3,8],size:[2,2,2],rotation:15,seed:4}]}};
+ assert.deepEqual(shapeCentre(bed),[5,5]);
+ const out=transformShape(bed,{scale:[2,1.5]});
+ assert.deepEqual(out.plants.holes,[[9,6.5,1.25]],'hole centre scales around centroid, radius stays 1.25 ft');
+ assert.deepEqual(out.plants.pins[0].at,[1,9.5],'pin position scales around centroid');
+});
+await test('selecting_preset_or_species_planting_makes_no_models_fetch',async()=>{
+ const oldFetch=globalThis.fetch,urls=[];
+ globalThis.fetch=async req=>{urls.push(typeof req==='string'?req:req.url);return new Response('{}');};
+ try{
+  for(const piece of [
+   {id:'p-preset',preset:'Bush 1',asset:'Bush 1',at:[5,5],height:2},
+   {id:'p-species',species:'plant-abc',preset:'Bush 1',asset:'plant-abc',at:[6,6],height:2},
+  ]){
+   const host=new Element();
+   drawObjectShelf(host,{kind:'planting',index:0,piece},{canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>{throw e;},getKit:()=>({})});
+   await bedTick();
+  }
+  assert.deepEqual(urls.filter(u=>u.includes('/models/')),[],'preset and species plantings never request /api/house/models/');
+ }finally{globalThis.fetch=oldFetch;}
 });
 finish();
 """
