@@ -12,7 +12,7 @@ from services import twin_plan
 
 SCHEMA = 'chauffeur.twin.plan/3'
 CAPS = {'walls': 400, 'joints': 800, 'openings': 400, 'rooms': 120,
-        'solar_zones': 200, 'roofs': 40, 'anchors': 400, 'items': 600, 'fireplaces': 40, 'runs': 60}
+        'solar_zones': 200, 'roofs': 40, 'anchors': 400, 'items': 600}
 NOT_CLOSED = "This room isn't closed: a wall is missing here."
 _EPS = 1e-9
 

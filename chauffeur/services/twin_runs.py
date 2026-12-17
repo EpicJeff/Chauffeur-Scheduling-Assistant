@@ -5,8 +5,6 @@ import re
 from services.twin_wall_face import wall_face_frame
 from services import twin_porch_fireplaces as porch
 
-RUN_CAP = 60
-ELEMENT_CAP = 40
 OPS = ('add_run', 'update_run', 'delete_run')
 FIELDS = ('kind', 'host', 'at', 'elements', 'style', 'uppers', 'corners', 'materials')
 STYLE_OPTIONS = dict(door=('slab','shaker','raised','glass'), hardware=('bar','knob','cup','none'))
@@ -63,8 +61,8 @@ def record_error(value):
         return 'Choose a kitchen run id like run:0.'
     if value.get('kind', 'kitchen') != 'kitchen':
         return 'Choose kitchen for the run kind.'
-    if not isinstance(value.get('elements'), list) or not 1 <= len(value['elements']) <= ELEMENT_CAP:
-        return 'Choose from 1 to 40 kitchen run elements.'
+    if not isinstance(value.get('elements'), list) or not value['elements']:
+        return 'Choose at least 1 kitchen run element.'
     r = deepcopy(value)
     r['kind'] = 'kitchen'
     for e in r['elements']:
@@ -240,10 +238,18 @@ def run_fit(building,run):
     if f is None or f['room'] is None: return []
     parsed=kitchen_run(run); issues=[]; corner_spans=[]
     for pair in run_corners(building):
+        if pair['owner']==run.get('id'):
+            index=0 if pair['owner_end']=='start' else len(parsed['elements'])-1
+            element=parsed['elements'][index]
+            if not (element['type']=='base' and element['width_in']>=36):
+                issues.append(dict(element=index,kind='corner',overrun_in=0,message=f"{_name(element)} can't turn the corner; end the run with a base cabinet 36 in or wider."))
         if pair['other']!=run.get('id'): continue
         owner=next((r for r in building.get('runs',[]) if r.get('id')==pair['owner'] and not _lost(r)),None)
         owner_frame=run_frame(building,owner) if owner else None
         if not owner_frame or not owner_frame['room']: continue
+        elements=kitchen_run(owner)['elements']
+        element=elements[0 if pair['owner_end']=='start' else -1]
+        if not (element['type']=='base' and element['width_in']>=36): continue
         at=run['at']+sum((pair['corner'][j]-f['face'][j])*f['along'][j] for j in (0,1))
         toward=(1 if sum(owner_frame['inward'][j]*f['along'][j] for j in (0,1))>0 else -1)*SIZES['base_depth_in']/12
         corner_spans.append((min(at,at+toward),max(at,at+toward)))
@@ -339,7 +345,6 @@ def apply_op(model,op,actor='person'):
     b,index=validate_target(model,op); records=deepcopy(b.get('runs',[])); adding=op['op']==OPS[0]
     if op['op']==OPS[2]: records.pop(index)
     else:
-        if adding and len(records)>=RUN_CAP: porch._fail('A building can have at most 60 kitchen runs.')
         if not adding and not any(k in op for k in FIELDS): porch._fail('Choose kitchen run settings to change.')
         r={} if adding else {k:deepcopy(v) for k,v in records[index].items() if k in (*FIELDS,'id')}
         r.update({k:deepcopy(op[k]) for k in FIELDS if k in op})

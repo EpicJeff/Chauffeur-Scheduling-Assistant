@@ -3,7 +3,6 @@ import { wallFaceFrame } from './wall_face.js';
 import { recordError as fireplaceRecordError } from './room_fireplaces.js';
 import { porchFireplace } from './porch_fireplaces.js';
 
-export const RUN_CAP=60, ELEMENT_CAP=40;
 export const OPS=['add_run','update_run','delete_run'];
 export const FIELDS=['kind','host','at','elements','style','uppers','corners','materials'];
 export const STYLE_OPTIONS={door:['slab','shaker','raised','glass'],hardware:['bar','knob','cup','none']};
@@ -44,7 +43,7 @@ export function recordError(value){
   if(!Number.isFinite(value.at))return 'Choose a finite kitchen run position.';
   if('id' in value&&(typeof value.id!=='string'||!/^run:[0-9]+$/.test(value.id)))return 'Choose a kitchen run id like run:0.';
   if('kind' in value&&value.kind!=='kitchen')return 'Choose kitchen for the run kind.';
-  if(!Array.isArray(value.elements)||value.elements.length<1||value.elements.length>ELEMENT_CAP)return 'Choose from 1 to 40 kitchen run elements.';
+  if(!Array.isArray(value.elements)||value.elements.length<1)return 'Choose at least 1 kitchen run element.';
   const r=structuredClone(value);r.kind='kitchen';
   for(const e of r.elements){
     if(!object(e)||Object.keys(e).some(k=>!['type','width_in','variant','upper','model'].includes(k))||typeof e.type!=='string'||!Object.hasOwn(ELEMENT_TYPES,e.type))return 'Choose a valid kitchen run element.';
@@ -123,6 +122,7 @@ export function runUpperMessages(building,run){
   return f.elements.filter(s=>p.elements[s.index].upper.type!=='none'&&cuts.filter(c=>c.element===s.index).reduce((v,c)=>v+c.hi_ft-c.lo_ft,0)<s.hi_ft-s.lo_ft-EPS).map(s=>`Upper over the ${name(p.elements[s.index]).toLowerCase()} stops at the window`);
 }
 const ends=(r,f)=>({start:r.at,end:r.at+(r.host.side==='left'?-1:1)*f.width_ft});
+export const canOwnCorner=e=>e?.type==='base'&&e.width_in>=36;
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1],cross=(a,b)=>a[0]*b[1]-a[1]*b[0];
 export function runCorners(building){
   const frames=(building.runs||[]).filter(r=>!lost(r)&&typeof r.id==='string'&&/^run:[0-9]+$/.test(r.id)).map(r=>[r,runFrame(building,r)]).filter(([,f])=>f?.room).sort(([a],[b])=>Number(a.id.split(':')[1])-Number(b.id.split(':')[1])),out=[];
@@ -148,9 +148,15 @@ export function runFit(building,run){
   const f=runFrame(building,run);if(!f?.room)return [];
   const p=kitchenRun(run),issues=[],cornerSpans=[];
   for(const pair of runCorners(building)){
+    if(pair.owner===run.id){
+      const element=pair.owner_end==='start'?0:p.elements.length-1;
+      if(!canOwnCorner(p.elements[element]))issues.push({element,kind:'corner',overrun_in:0,message:`${name(p.elements[element])} can't turn the corner; end the run with a base cabinet 36 in or wider.`});
+    }
     if(pair.other!==run.id)continue;
     const owner=(building.runs||[]).find(r=>r.id===pair.owner&&!lost(r));
     const ownerFrame=owner&&runFrame(building,owner);if(!ownerFrame?.room)continue;
+    const elements=kitchenRun(owner).elements;
+    if(!canOwnCorner(elements[pair.owner_end==='start'?0:elements.length-1]))continue;
     const at=run.at+dot(pair.corner.map((v,j)=>v-f.face[j]),f.along),toward=(dot(ownerFrame.inward,f.along)>0?1:-1)*SIZES.base_depth_in/12;
     cornerSpans.push([Math.min(at,at+toward),Math.max(at,at+toward)]);
   }
@@ -207,7 +213,6 @@ export function applyRunOperation(building,op){
   if(!adding&&index<0)return 'That kitchen run is missing.';
   if(op.op===OPS[2])records.splice(index,1);
   else{
-    if(adding&&records.length>=RUN_CAP)return 'A building can have at most 60 kitchen runs.';
     if(!adding&&!FIELDS.some(k=>k in op))return 'Choose kitchen run settings to change.';
     const previous=adding?{}:records[index],r=Object.fromEntries(Object.entries(previous).filter(([k])=>[...FIELDS,'id'].includes(k)));
     for(const k of FIELDS)if(k in op)r[k]=structuredClone(op[k]);

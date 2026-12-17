@@ -453,15 +453,17 @@ def kitchen_demo_model():
     plan['buildings'] = [building]
     building['rooms'][0]['name'] = 'Kitchen'
     building['openings'].append(dict(id='kitchen-window', wall='w2', kind='window',
-                                    at=7.75, width=3, sill=3.5, head=7))
+                                    at=8.25, width=3, sill=3.5, head=7))
     model = assemble(plan)[0]
     # w2 runs west, w1 north. The lower id owns the back/east blind corner;
-    # the fridge arm starts 24 in away from that corner square.
+    # the returning base starts 24 in away from that corner square.
+    # Six extra inches on the owner and window keep the sink centred.
     for wall, at, elements in [
-        ('w2', 9.25, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
-                      dict(type='base', width_in=18, variant='drawers'), dict(type='range', width_in=30)]),
-        ('w1', 19.75, [dict(type='fridge', width_in=36), dict(type='pantry', width_in=24),
-                       dict(type='base', width_in=18)]),
+        ('w2', 9.75, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
+                      dict(type='base', width_in=18, variant='drawers'), dict(type='base', width_in=36)]),
+        ('w1', 19.75, [dict(type='base', width_in=18), dict(type='range', width_in=30),
+                       dict(type='base', width_in=18, variant='drawers'), dict(type='pantry', width_in=24),
+                       dict(type='fridge', width_in=36, variant='bare')]),
     ]:
         model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house',
                                                 wall=wall, side='left', at=at, elements=elements))[0]

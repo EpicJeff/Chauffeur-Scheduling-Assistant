@@ -490,7 +490,20 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     candidates.sort((a,b)=>b.area-a.area || a.id.localeCompare(b.id));
     const chosen = ['water','exterior','yard'].map(kind=>candidates.find(p=>p.kind===kind)).filter(Boolean);
     for (const p of candidates) if (chosen.length < 4 && !chosen.includes(p)) chosen.push(p);
-    const box = new THREE.Box3().setFromObject(root);
+    const box = new THREE.Box3();
+    root.updateWorldMatrix(true,true);
+    root.traverse(o=>{
+      if(o.layers.isEnabled(31))return;
+      // Expand one object at a time; expandByObject would recurse into its
+      // pick children. Preserve skinned/instanced bounds and hidden surfaces.
+      if(o.boundingBox!==undefined){
+        if(o.boundingBox===null)o.computeBoundingBox();
+        if(o.boundingBox)box.union(o.boundingBox.clone().applyMatrix4(o.matrixWorld));
+      }else if(o.geometry){
+        if(o.geometry.boundingBox===null)o.geometry.computeBoundingBox();
+        if(o.geometry.boundingBox)box.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld));
+      }
+    });
     const lot = plan.site?.lot;
     if (lot?.length) {
       box.min.x = Math.min(...lot.map(p=>p[0]))*FT; box.max.x = Math.max(...lot.map(p=>p[0]))*FT;

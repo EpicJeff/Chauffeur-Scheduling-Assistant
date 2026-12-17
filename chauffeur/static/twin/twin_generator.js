@@ -3153,7 +3153,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // wall. Uncovered authored walls keep their hand-set height.
         // Test the actual vertex too: a one-sided sample just outside a roof
         // must not raise its shared boundary vertex through that roof's edge.
-        const roof = heights[0] === null ? [roofQuery.fillsSlabBand(u) && Number.isFinite(cap) ? Math.max(w.height, cap) : w.height]
+        const wallHeight = w.height ?? l.ceiling ?? 9;
+        const roof = heights[0] === null ? [roofQuery.fillsSlabBand(u) && Number.isFinite(cap) ? Math.max(wallHeight, cap) : wallHeight]
           : heights.filter(h => h !== null).map(h => h - l.elevation - roofGap);
         // R9: even an otherwise uncovered knee wall cannot pierce the visible
         // roof. Apply the all-section envelope cap after R5's storey rule.
@@ -6276,7 +6277,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const bottom = box.min.y - profile.elevation, depth = wall.thickness + 0.2;
           const outline = [[panels[0][0], bottom], [panels.at(-1)[1], bottom]];
           for (const [a, c, ta, tc] of [...panels].reverse()) outline.push([c, Math.max(bottom, tc)], [a, Math.max(bottom, ta)]);
-          geometry = new THREE.ExtrudeGeometry(new THREE.Shape(outline.map(p => new THREE.Vector2(...p))), { depth, bevelEnabled: false, steps: 1 })
+          // Equal-height adjacent panels share an outline point. A zero edge
+          // makes ExtrudeGeometry's bevel-vector calculation divide by zero,
+          // even with bevels off. Shape closes the contour itself.
+          const same=(p,q)=>p[0]===q[0]&&p[1]===q[1];
+          const clean=outline.filter((p,i)=>!i||!same(p,outline[i-1]));
+          if(clean.length>1&&same(clean[0],clean.at(-1)))clean.pop();
+          geometry = new THREE.ExtrudeGeometry(new THREE.Shape(clean.map(p => new THREE.Vector2(...p))), { depth, bevelEnabled: false, steps: 1 })
             .translate(0, 0, -depth / 2).applyMatrix4(wallBasis(wall.from, wall.to, profile.elevation).matrix);
         } else if (wall) {
           const basis = wallBasis(wall.from, wall.to, box.min.y);

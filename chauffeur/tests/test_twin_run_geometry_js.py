@@ -47,6 +47,35 @@ function localTriangles(o,p,s,id='run:0'){
 }
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('  ok '+name);}catch(e){regressions.push(name+': '+e.message);console.log('  FAIL '+name+': '+e.message);}}
+await regression('corner owners qualify before emitting any corner geometry',async()=>{
+ for(const [type,width] of [['range',30],['filler',6],['base',30],['base',36]]){
+  const p=plan([{type,width_in:width,upper:{type:'none'}}],{at:.25+width/12}),b=p.buildings[0];
+  b.runs.push({id:'run:1',host:{wall:'west',side:'left'},at:25.75,elements:[{type:'base',width_in:36,upper:{type:'none'}}]});
+  const o=await build(p),valid=type==='base'&&width>=36;
+  const parts=source(o),corners=parts.reduce((n,x)=>n+(x.geometry.userData.kitchenCorners||0),0);
+  assert.equal(corners,valid?1:0,type+' corner boxes');
+  if(valid){assert.ok(slot(o,'counter').length);assert.ok(verts(slot(o,'counter')).some(v=>v[0]<1&&v[2]<1),'counter covers owner corner square');}
+  else {
+   assert.ok(slot(o,'red').length,type+' has red fit geometry');
+   // No extra solid/diagonal/mitre is emitted: ignoring the red slot, the
+   // triangles equal the same normal element with no returning arm.
+   const alone=structuredClone(p);alone.buildings[0].runs.pop();const normal=await build(alone);
+   const keys=rows=>rows.flatMap(row=>{const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry,a=g.attributes.position,out=[];
+    for(let i=0;i<a.count;i+=3)out.push([0,1,2].map(j=>[a.getX(i+j),a.getY(i+j),a.getZ(i+j)].map(v=>v.toFixed(4)).join(',')).sort().join(';'));return out;}).sort();
+   assert.deepEqual(keys(parts),keys(source(normal)),type+' has no overlapping corner triangles');
+  }
+ }
+});
+await regression('procedural appliance and hardware defaults resolve to stainless',async()=>{
+ for(const type of ['fridge','dishwasher','range']){
+  const o=await build(plan([{type,upper:{type:'none'}}]));
+  for(const s of ['appliance','hardware']){
+   const m=slot(o,s)[0].material;
+   assert.equal(m.color.getHexString(),'b8bcc0',type+' '+s+' stainless colour');
+   assert.ok(m.metalness>=.5,type+' '+s+' metallic');
+  }
+ }
+});
 function cornerPlan(style,end='end',side='left',toe=true){
  const p=plan([{type:'base',width_in:48,upper:{type:'none'}}],{at:4.25,corners:{[end]:style},style:{door:'slab',hardware:'bar',toe_kick:toe}}),b=p.buildings[0];
  b.runs.push({id:'run:1',host:{wall:'west',side:'left'},at:25.75,elements:[{type:'base',width_in:48,upper:{type:'none'}}]});
@@ -283,6 +312,12 @@ for(const tier of ['high','low']){
  const p=kitchen(),o=await build(p,tier,{editableLevel:'b:L'}),bare=structuredClone(p);bare.buildings[0].runs=[];
  const base=await build(bare,tier,{editableLevel:'b:L'});
  const rows=meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ assert.deepEqual(kitchenStats(o.root,{tier}),{triangles:tris(rows),draws:rows.length,tier});
+ for(const id of ['run:0','run:1'])assert.equal(kitchenStats(o.root,{building:'b',run:id,tier}).triangles,tris(source(o,id)),'per-run measured triangle count');
+ const measured=kitchenStats(o.root,{tier});o.root.visible=false;
+ assert.deepEqual(kitchenStats(o.root,{tier}),measured,'house cost survives hiding a level');
+ assert.deepEqual(kitchenStats(o.root,{tier,visibleOnly:true}),{triangles:0,draws:0,tier},'slow-frame cost excludes hidden kitchens');o.root.visible=true;
  assert.ok(rows.length<=7,'six slots plus dark');
  assert.equal(rows.length,5,'20-door kitchen stays at five draws');
  for(const id of ['run:0','run:1'])assert.ok(source(o,id).length);

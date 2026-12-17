@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, runFrame, runError, runFit, runUpperCuts, runCorners, SIZES } from './kitchen_runs.js';
+import { kitchenRun, runFrame, runError, runFit, runUpperCuts, runCorners, canOwnCorner, SIZES } from './kitchen_runs.js';
 import { porchFireplace } from './porch_fireplaces.js';
 
 const EPS=1e-6, I=1/12, gap=I/8;
@@ -25,7 +25,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,buildApplianceModel}=ctx;
   let container=null;
-  const pairs=runCorners(building),high=tier==='high';
+  const pairs=runCorners(building).filter(c=>{
+    const owner=building.runs.find(r=>r.id===c.owner),elements=kitchenRun(owner).elements;
+    return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
+  }),high=tier==='high';
   for(const run of runs){
     if(lost(run)||runError(building,run))continue;
     if(!container){
@@ -76,6 +79,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       if(kinds.has('corner'))for(const c of runPairs.filter(c=>c.other===run.id))region(Math.max(s.lo_ft,Math.min(c.x,c.x+c.sign*depth)),Math.min(s.hi_ft,Math.max(c.x,c.x+c.sign*depth)),0,
         ['oven_tower','pantry','fridge'].includes(e.type)?Infinity:ct);
+      if(issues.some(i=>i.element===s.index&&i.kind==='corner'&&i.overrun_in===0))region(s.lo_ft,s.hi_ft);
     }
     const cuts=[...new Set(bad.flatMap(r=>r.slice(0,2)).filter(Number.isFinite))].map(v=>[0,v]);
     cuts.push(...[...new Set(bad.flatMap(r=>r.slice(2)).filter(Number.isFinite))].map(v=>[1,v]));
@@ -213,8 +217,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           const d=depth-.75*I,low=24*I,highTop=Math.min(top,(e.variant==='double_oven'?84:72)*I);
           // A Library oven owns its whole cavity, including its back and sides.
           const bands=model&&e.type==='oven_tower'?[[toe,low],[highTop,top]]:[[toe,top]];
-          for(const [y0,y1] of bands)if(y1>y0+EPS){
-            box('box',ca,ca+.75*I,y0,y1,0,d);box('box',cb-.75*I,cb,y0,y1,0,d);
+          for(const [y0,y1] of bands)if(cb>ca+EPS&&y1>y0+EPS){
+            const gable=Math.min(.75*I,(cb-ca)/2);
+            box('box',ca,ca+gable,y0,y1,0,d);box('box',cb-gable,cb,y0,y1,0,d);
             box('box',ca,cb,y0,y1,0,.75*I);
           }
           box('box',ca,cb,toe,toe+.75*I,0,d);
@@ -222,10 +227,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         }
         else{
           box('box',ca,cb,toe,e.type==='sink'?ct-8*I:baseTop,0,depth-.75*I);
-          if(e.type==='sink'){
-            const cap=ct-8*I,d=depth-.75*I;
-            box('box',ca,ca+.75*I,cap,baseTop,0,d);box('box',cb-.75*I,cb,cap,baseTop,0,d);
-            box('box',ca+.75*I,cb-.75*I,cap,baseTop,0,.75*I);
+          if(e.type==='sink'&&cb>ca+EPS){
+            const cap=ct-8*I,d=depth-.75*I,gable=Math.min(.75*I,(cb-ca)/2);
+            box('box',ca,ca+gable,cap,baseTop,0,d);box('box',cb-gable,cb,cap,baseTop,0,d);
+            box('box',ca+gable,cb-gable,cap,baseTop,0,.75*I);
           }
           if(corner?.style==='blind'){
             const panel=Math.min(6*I,(cb-ca)/3);

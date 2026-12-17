@@ -1,5 +1,5 @@
 import { twinDanger } from '../palette.js';
-import { kitchenRun, ELEMENT_TYPES, ELEMENT_CAP, SLOTS, UPPERS, runCorners, runFrame, runFit, runUpperMessages } from '../kitchen_runs.js';
+import { kitchenRun, ELEMENT_TYPES, SLOTS, UPPERS, runCorners, runFrame, runFit, runUpperMessages } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -9,7 +9,7 @@ const labels={base:'Base cabinet',sink:'Sink',dishwasher:'Dishwasher',range:'Ran
 
 export function drawRunShelf(host,record,options) {
   if(record?.kind!=='run')return;
-  const {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved}=options;
+  const {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved,kitchenStats}=options;
   const buildingId=record.building.id,id=record.piece.id;
   const building=()=>getPlan().buildings.find(b=>b.id===buildingId);
   const latest=()=>building()?.runs?.find(r=>r.id===id);
@@ -43,7 +43,11 @@ export function drawRunShelf(host,record,options) {
       }
       const raw=input.type==='checkbox'?input.checked:input.value;if(raw===baseline)return;
       const previous=baseline;baseline=raw;
-      Promise.resolve(save(next)).then(saved=>{if(saved===false&&baseline===raw)baseline=previous;});
+      input.setAttribute('aria-invalid','false');
+      Promise.resolve(save(next)).then(saved=>{if(saved===false&&baseline===raw){
+        baseline=previous;if(input.type==='checkbox')input.checked=previous;else input.value=previous;
+        input.setAttribute('aria-invalid','true');
+      }});
     };
     input.addEventListener('change',commit);input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();commit();}});
     wrap.append(input);parent.append(wrap);controls.push(input);return input;
@@ -58,11 +62,11 @@ export function drawRunShelf(host,record,options) {
       const next=ELEMENT_TYPES[type];element.type=type;element.width_in=next.width_in[2];
       if(!next.variants.includes(element.variant))delete element.variant;
       if(!next.uppers.includes(element.upper?.type))delete element.upper;
-      if(!next.model)delete element.model;
+      delete element.model;
     }),Object.keys(ELEMENT_TYPES).map(t=>[t,labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{element.variant=value;}),spec.variants.map(v=>[v,labels[v]]));
     field(row,label('width (in)'),e.width_in,value=>editElement(index,element=>{element.width_in=value;}),null,spec.width_in);
-    field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,labels[v]]));
+    if(spec.uppers.length>1)field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,labels[v]]));
     if(spec.model)drawOpeningModelSlot(row,{...record,piece:e},{...options,report:fail,showParts:false,expectedKind:e.type,generatedLabel:'None (built-in)',
       acceptModel:entry=>entry.kind==='model'||entry.kind===e.type||entry.kind==='furniture'&&(entry.object_kind===e.type||entry.category===e.type),
       assign:async model=>{if(await editElement(index,element=>{if(model)element.model=model;else delete element.model;})===false)throw Object.assign(new Error(error.textContent),{shown:true});}});
@@ -70,7 +74,7 @@ export function drawRunShelf(host,record,options) {
     button(row,'Move left',()=>move(index-1),index===0);button(row,'Move right',()=>move(index+1),index===p.elements.length-1);
     button(row,'Remove',()=>editElement(index,(_element,elements)=>elements.splice(index,1)),p.elements.length===1);
   }
-  button(elements,'Add element',()=>change(()=>({elements:[...latest().elements,{type:'base',width_in:18}]})),p.elements.length>=ELEMENT_CAP);
+  button(elements,'Add element',()=>change(()=>({elements:[...latest().elements,{type:'base',width_in:18}]})));
   const style=section('Style');
   for(const [key,label,choices] of [['door','Door',[['shaker','Shaker'],['slab','Slab'],['raised','Raised panel'],['glass','Glass']]],['hardware','Hardware',[['bar','Bar pull'],['knob','Knob'],['cup','Cup pull'],['none','None']]],['toe_kick','Toe kick'],['crown','Crown']])
     field(style,label,p.style[key],value=>change(()=>({style:{...parsed().style,[key]:value}})),choices);
@@ -79,7 +83,7 @@ export function drawRunShelf(host,record,options) {
   const corners=runCorners(record.building).filter(c=>c.owner===id);
   if(corners.length){const s=section('Corner');for(const pair of corners){
     const other=record.building.runs.find(r=>r.id===pair.other),allowed=Math.min(runFrame(record.building,record.piece).width_ft,runFrame(record.building,other).width_ft)>=3-1e-6;
-    const input=field(s,pair.owner_end==='start'?'Left corner':'Right corner',p.corners[pair.owner_end],value=>change(()=>({corners:{...parsed().corners,[pair.owner_end]:value}})),[['blind','Blind'],['lazy_susan','Lazy susan']]);
+    const input=field(s,pair.owner_end==='start'?'Left corner':'Right corner',pair.style,value=>change(()=>({corners:{...parsed().corners,[pair.owner_end]:value}})),[['blind','Blind'],['lazy_susan','Lazy susan']]);
     if(!allowed){[...input.children].find(o=>o.value==='lazy_susan').disabled=true;const reason=document.createElement('small');reason.textContent='Lazy susan needs both arms 36 in or longer.';s.append(reason);}
   }}
   const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless'};
@@ -89,8 +93,11 @@ export function drawRunShelf(host,record,options) {
     onChange:async ref=>{if(await change(()=>({materials:{...latest()?.materials,[key]:ref}}))===false)throw Object.assign(new Error(error.textContent),{shown:true});}
   }));
   const fit=section('Fit');fit.dataset.runFit='';
+  const cost=document.createElement('p');cost.className='editor-yard-look-note';cost.dataset.runCost='';root.append(cost);
   const messages=document.createElement('div');fit.append(messages);
   const refresh=()=>{
+    const stats=kitchenStats?.(buildingId,id);cost.hidden=!stats;
+    cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} draws for all kitchens in the house`:'';
     messages.replaceChildren();const r=latest();if(!r)return;
     const issues=runFit(building(),r);
     for(const message of [...issues.map(i=>({text:i.message,danger:true})),...(!issues.length?[{text:'Fits the wall.'}]:[]),...runUpperMessages(building(),r).map(text=>({text}))]){

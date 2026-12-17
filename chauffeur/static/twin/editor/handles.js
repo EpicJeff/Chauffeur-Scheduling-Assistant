@@ -304,7 +304,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
     if(selected.kind==='run'){
       const piece=building.runs?.find(r=>r.id===selected.id),f=piece&&runFrame(building,piece);
-      if(f?.room&&!['ghost','proposal'].includes(piece.state))add('run_middle',piece.id,[...f.face,f.floor],f.wall.level);
+      if(f?.room&&!['ghost','proposal'].includes(piece.state))add('run_middle',piece.id,[...f.face.map((v,i)=>v+f.along[i]*(piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor],f.wall.level);
     }
     if(selected.kind==='room_fireplace'){
       const piece=building.fireplaces?.find(f=>f.id===selected.id),f=piece&&roomFireplaceFrame(building,piece);
@@ -715,7 +715,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*g.frame.along[i],0);
       const by=exact??(free?delta:Math.round(delta*12)/12);
       g.operation=Math.abs(by)<1e-8?null:{op:'update_run',building:building.id,run:piece.id,at:piece.at+by};
-      const local=g.operation&&applyLocal(g.source,g.operation);preview=local?.plan||g.source;
+      const local=g.operation&&applyLocal(g.source,g.operation);if(!local)g.operation=null;preview=local?.plan||g.source;
       view.previewRun(preview).catch(error=>console.error('Kitchen preview failed',error));
       showValue('length',by);onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;
     }

@@ -64,7 +64,8 @@ class RunOps(unittest.TestCase):
         from services.agent_tools_v2 import HouseDesignTool
         prompt=HouseDesignTool.model_fields['edit'].description
         for words in ['oven_tower (oven_micro/double_oven)','fridge (bare/panel)',
-                      'bottom_in 48-60','height_in 12-48']:
+                      'bottom_in 48-60','height_in 12-48','base cabinet at least 36 in wide',
+                      'counts have no hard cap','Room fireplaces have no hard count cap']:
             with self.subTest(words=words): self.assertIn(words,prompt)
 
     def test_ops_local_and_bridge(self):
@@ -104,7 +105,14 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
         for operation in [command('add',wall='bad'),command('update',run='missing',at=2),command('add',wall='south',elements=[])]:
             with self.assertRaises(ops.Refused): ops.apply(house(),operation)
         model['buildings'][0]['runs']=[dict(record(),id=f'run:{i}') for i in range(60)]
-        with self.assertRaisesRegex(ops.Refused,'60'): ops.apply(model,command('add',wall='south'))
+        after,_=ops.apply(model,command('add',wall='south',at=8))
+        self.assertEqual(len(after['buildings'][0]['runs']),61)
+        normalized,_=twin_model.normalize(after)
+        self.assertEqual(len(normalized['buildings'][0]['runs']),61)
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const after=applyLocal(config.plan,config.op);assert.ok(after);assert.equal(after.plan.buildings[0].runs.length,61);
+""",dict(plan=bridge.flatten(model),op=command('add',wall='south',at=8))),0)
 
     def test_batch_and_atomic_refusal(self):
         members=[command('add',wall='east'),command('update',run='run:0',at=1),

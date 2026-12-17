@@ -1020,7 +1020,6 @@ function applyOne(plan, operation, mutable = false) {
     let frame=adding?null:roomFireplaceFrame(building,previous);
     if(operation.op==='delete_fireplace')records.splice(index,1);
     else {
-      if(adding&&records.length>=40)return null;
       if(!adding&&!ROOM_FIREPLACE_FIELDS.some(k=>k in operation))return null;
       const record=Object.fromEntries(Object.entries(previous).filter(([k])=>[...ROOM_FIREPLACE_FIELDS,'id'].includes(k)));
       for(const k of ROOM_FIREPLACE_FIELDS)if(k in operation)record[k]=structuredClone(operation[k]);

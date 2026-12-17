@@ -1,3 +1,4 @@
+import { kitchenStats } from './kitchen_cost.js';
 import { withDraft } from './draft_mode.js';
 import { fingerprintScene, diffFingerprints, renderRecord } from './scene_parity.js';
 import { gutterPlacement, GUTTER_SITE_FIELDS } from './gutters.js';
@@ -1187,6 +1188,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return nightBrightness;
     },
     previewYardLook(previewPlan) { restoreMode(); applyYardLook(yardGroup, previewPlan); applyWaterLook(yardGroup, previewPlan); render(); },
+    kitchenStats(building=null,run=null,{visibleOnly=false}={}) { return kitchenStats(twin?.root,{building,run,tier,visibleOnly}); },
     grassStats() {
       const grass = yardGroup?.userData.grass;
       if (!grass?.animated || !grass.tiles?.length) return null;

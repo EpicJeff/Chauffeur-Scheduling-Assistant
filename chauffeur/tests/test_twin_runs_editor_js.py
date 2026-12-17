@@ -14,6 +14,72 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('appliance type changes discard Library model; tall uppers are hidden',async()=>{
+ const h=await mountRealEditor(withRun([{type:'fridge',model:'old'}]));try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Element 1 type','dishwasher');
+  assert.equal('model' in h.ops.at(-1).elements[0],false);
+  for(const type of ['pantry','oven_tower']){await change('Element 1 type',type);assert.equal(card().querySelector('[aria-label="Element 1 upper"]'),null);}
+ }finally{h.dispose();}
+});
+await test('room contract building mounts finite pick proxies and walls still pick',async()=>{
+ const h=await mountRealEditor(roomPlan());try{
+  let walls=0;h.view.scene.traverse(o=>{if(o.isMesh&&o.layers.isEnabled(31)&&o.userData.kind==='wall'){
+   walls++;assert.ok(Array.from(o.geometry.attributes.position.array).every(Number.isFinite),'finite wall pick '+o.userData.pieceId);
+   o.geometry.computeBoundingBox();assert.ok(Number.isFinite(o.geometry.boundingBox.min.x));
+   o.updateWorldMatrix(true,false);const centre=o.geometry.boundingBox.getCenter(new THREE.Vector3()).applyMatrix4(o.matrixWorld);
+   const ray=new THREE.Raycaster(centre.clone().add(new THREE.Vector3(0,0,100)),new THREE.Vector3(0,0,-1));
+   // Test both axes since the contract includes north/south and east/west walls.
+   ray.layers.enable(31);let hits=ray.intersectObject(o);if(!hits.length){ray.set(centre.clone().add(new THREE.Vector3(100,0,0)),new THREE.Vector3(-1,0,0));hits=ray.intersectObject(o);}
+   assert.ok(hits.length,'wall proxy still picks');
+  }});assert.ok(walls>=4);
+ }finally{h.dispose();}
+});
+await test('refused card edits restore number, select and checkbox and mark invalid',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ const p=withRun(),host=document.createElement('div');document.body.append(host);
+ drawRunShelf(host,{kind:'run',piece:p.buildings[0].runs[0],building:p.buildings[0]},
+  {getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async()=>{throw Error('Refused');},report(){},ownSlot(){}});
+ for(const [label,value,original] of [['Element 1 width (in)','42','18'],['Door','slab','shaker'],['Crown',true,false]]){
+  const el=host.querySelector(`[aria-label="${label}"]`);if(el.type==='checkbox')el.checked=value;else el.value=value;
+  fire(el,'change');await flush();assert.equal(el.type==='checkbox'?el.checked:el.value,original);assert.equal(el.getAttribute('aria-invalid'),'true');
+ }
+ host.remove();
+});
+await test('handles and gizmo origins use run midpoint on both wall sides',async()=>{
+ const {runFrame}=await import(file('static/twin/kitchen_runs.js'));
+ const {transformCaps,transformOrigin,transformRecord}=await import(file('static/twin/editor/transform_caps.js'));
+ for(const side of ['left','right']){
+  const p=withRun([{type:'base',width_in:36}],6);p.buildings[0].runs[0].host.side=side;
+  const h=await mountRealEditor(p);try{
+   const selection={kind:'run',id:'run:0',building:'demo'},f=runFrame(p.buildings[0],p.buildings[0].runs[0]);
+   const expected=[...f.face.map((v,i)=>v+f.along[i]*(side==='left'?-1:1)*f.width_ft/2),f.floor];
+   const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>selection,canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit(){}});
+   handles.handles().find(x=>x.kind==='run_middle').at.forEach((v,i)=>near(v,expected[i]));
+   transformCaps(p,selection).frame.origin.forEach((v,i)=>near(v,expected[i]));
+   transformOrigin(p,transformRecord(p,selection)).forEach((v,i)=>near(v,expected[i]));
+  }finally{h.dispose();}
+ }
+});
+await test('refused slide onto a wall outside the room sends no operation',async()=>{
+ const p=withRun();p.buildings[0].rooms.find(r=>r.id==='left').polygon=[[0,4],[10,4],[10,16],[0,16]];
+ const h=await mountRealEditor(p);try{
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
+  const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit:op=>h.ops.push(op)});
+  const middle=handles.handles().find(x=>x.kind==='run_middle'),e=at=>{const [clientX,clientY]=h.view.screenOfFloor(...at.slice(0,2),'demo:ground',at[2]);return {clientX,clientY};};
+  assert.ok(handles.begin(e(middle.at),middle));handles.update(e([middle.at[0],middle.at[1]-6,middle.at[2]]),{free:true});await handles.finish();assert.deepEqual(h.ops,[]);
+ }finally{h.dispose();}
+});
+await test('Kitchen cost reads the current merged meshes and add has no count cap',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ const p=withRun(Array.from({length:41},()=>({type:'base',width_in:9,upper:{type:'none'}})),15);
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const stats=kitchenStats(h.view.scene,{building:'demo',run:'run:0',tier:h.view.tier});
+  assert.ok(stats.triangles>0&&stats.draws>0);assert.deepEqual(h.view.kitchenStats('demo','run:0'),stats);
+  const cost=card().querySelector('[data-run-cost]');assert.ok(cost.textContent.includes(stats.triangles.toLocaleString()+' triangles'));assert.ok(cost.textContent.includes(stats.draws+' draws'));
+  assert.equal([...card().querySelectorAll('button')].find(b=>b.textContent==='Add element').disabled,false);await press('Add element');assert.equal(h.ops.at(-1).elements.length,42);
+ }finally{h.dispose();}
+});
 await test('Kitchen tool uses clicked wall face, side, left end, default and refusal',async()=>{
  for(const side of ['left','right']){
   const h=await mountRealEditor(roomPlan());let draw;try{
@@ -56,10 +122,10 @@ await test('style, uppers, materials, fit and delete through Kitchen card',async
  const clean=await mountRealEditor(withRun());try{clean.tools.select({pieceId:'run:0',buildingId:'demo'});assert.ok(card().textContent.includes('Fits the wall.'));assert.equal(card().querySelector('[data-run-fit]').querySelector('h4').textContent,'Fit');assert.ok(!card().querySelector('[aria-label="Corner"]'));}finally{clean.dispose();}
 });
 await test('corner controls belong to owner and explain short arms',async()=>{
- const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:.25,elements:[{type:'base',width_in:24}]},{id:'run:1',host:{wall:'south',side:'left'},at:9.8,elements:[{type:'base',width_in:24}]}];
+ const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:.25,corners:{start:'lazy_susan'},elements:[{type:'base',width_in:24}]},{id:'run:1',host:{wall:'south',side:'left'},at:9.8,elements:[{type:'base',width_in:24}]}];
  const {runCorners}=await import(file('static/twin/kitchen_runs.js'));assert.equal(runCorners(b)[0].owner,'run:0');
- const h=await mountRealEditor(p);try{h.tools.select({pieceId:'run:0',buildingId:'demo'});const section=card().querySelector('[aria-label="Corner"]');assert.ok(section);assert.ok(section.textContent.includes('Lazy susan needs both arms 36 in or longer.'));assert.ok([...section.querySelector('select').children].find(o=>o.value==='lazy_susan').disabled);h.tools.select({pieceId:'run:1',buildingId:'demo'});assert.ok(!card().querySelector('[aria-label="Corner"]'));
- const long=structuredClone(p);long.buildings[0].runs.forEach(r=>r.elements=[{type:'base',width_in:36}]);await h.setPlan(long);h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Left corner','lazy_susan');assert.equal(h.ops.at(-1).corners.start,'lazy_susan');}finally{h.dispose();}
+ const h=await mountRealEditor(p);try{h.tools.select({pieceId:'run:0',buildingId:'demo'});const section=card().querySelector('[aria-label="Corner"]');assert.ok(section);assert.equal(section.querySelector('select').value,'blind');assert.ok(section.textContent.includes('Lazy susan needs both arms 36 in or longer.'));assert.ok([...section.querySelector('select').children].find(o=>o.value==='lazy_susan').disabled);h.tools.select({pieceId:'run:1',buildingId:'demo'});assert.ok(!card().querySelector('[aria-label="Corner"]'));
+ const long=structuredClone(p);long.buildings[0].runs.forEach(r=>{r.elements=[{type:'base',width_in:36}];delete r.corners;});await h.setPlan(long);h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Left corner','lazy_susan');assert.equal(h.ops.at(-1).corners.start,'lazy_susan');}finally{h.dispose();}
 });
 await test('scene Kitchen row, search, focus, hide, lock, batch and vanished selection',async()=>{
  const p=withRun();p.buildings[0].runs.push({...p.buildings[0].runs[0],id:'run:1',at:12});const h=await mountRealEditor(p);try{
@@ -88,6 +154,8 @@ await test('slide preview and typed entry match the real server, cancel restores
 await test('Kitchen gizmo slides, commits and restores cancellation',async()=>{
  const {createGizmo3d}=await import(file('static/twin/editor/gizmo3d.js'));
  const h=await mountRealEditor(withRun());let gizmo;try{
+  h.view.previewRun=h.view.previewRoomFireplace.bind(h.view);
+  h.view.previewRoomFireplace=()=>{throw Error('Kitchen must use previewRun');};
   h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');const layer=document.createElement('div');document.body.append(layer);
   gizmo=createGizmo3d({view:h.view,layer,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),getTool:()=> 'move',op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());}});
   gizmo.setSpace('local');gizmo.draw();const handle=gizmo.handles().find(h=>h.kind==='gizmo_move_x');assert.ok(handle);
@@ -118,4 +186,4 @@ if __name__ == '__main__':
         warnings = output.count('Computed min/max have NaN')
         if warnings:
             print(f'  warning: {warnings} Three NaN-bound diagnostics during default-run generation')
-    sys.exit(code or 0)
+    sys.exit(code or (1 if 'Computed min/max have NaN' in output else 0))

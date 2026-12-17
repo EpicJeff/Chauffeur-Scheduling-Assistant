@@ -1672,8 +1672,10 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
         model = demo_seed.kitchen_demo_model()
         building = flatten(model)['buildings'][0]
         a, b = building['runs']
-        self.assertEqual([e['type'] for e in a['elements']], ['sink', 'dishwasher', 'base', 'range'])
-        self.assertEqual([e['type'] for e in b['elements']], ['fridge', 'pantry', 'base'])
+        self.assertEqual([e['type'] for e in a['elements']], ['sink', 'dishwasher', 'base', 'base'])
+        self.assertEqual([e['type'] for e in b['elements']], ['base', 'range', 'base', 'pantry', 'fridge'])
+        self.assertEqual([e['width_in'] for e in twin_runs.kitchen_run(a)['elements']], [36,24,18,36])
+        self.assertEqual([e['width_in'] for e in twin_runs.kitchen_run(b)['elements']], [18,30,18,24,36])
         window = next(o for o in building['openings'] if o['id'] == 'kitchen-window')
         self.assertAlmostEqual(window['at'], a['at'] - 1.5)
         pair, = twin_runs.run_corners(building)

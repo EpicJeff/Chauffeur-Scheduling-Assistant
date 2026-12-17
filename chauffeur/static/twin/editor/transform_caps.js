@@ -140,7 +140,7 @@ export function transformRecord(plan, ref) {
 export function transformCaps(plan, ref) {
   const r = transformRecord(plan, ref); if (!r) return null;
   const c = capsFor(r); if (!c) return null;
-  if(r.kind==='run'){const f=runFrame(r.building,r.piece);return {kind:r.kind,frame:{origin:[...f.face,f.floor],yaw:Math.atan2(f.along[1],f.along[0])*180/Math.PI,building:r.building.id},...c};}
+  if(r.kind==='run'){const f=runFrame(r.building,r.piece);return {kind:r.kind,frame:{origin:transformOrigin(plan,r),yaw:Math.atan2(f.along[1],f.along[0])*180/Math.PI,building:r.building.id},...c};}
   if(r.kind==='room_fireplace'){const f=roomFireplaceFrame(r.building,r.piece);return {kind:r.kind,frame:{origin:[...f.face,f.floor],yaw:Math.atan2(f.along[1],f.along[0])*180/Math.PI,building:r.building.id},...c};}
   const tilt = !r.fixture && c.rotate.x ? { pitch: r.piece.pitch || 0, roll: r.piece.roll || 0 } : {};
   return { kind: r.kind, frame: { origin: transformOrigin(plan, r), yaw: transformYaw(r), ...tilt, building: r.building?.id ?? null }, ...c };
@@ -301,7 +301,7 @@ export function transformOperation(plan, ref, delta) {
 // The gizmo's anchor point, matching what the
 // old gizmo's centre() returned for the same piece.
 export function transformOrigin(plan, r) {
-  if(r.kind==='run'){const f=runFrame(r.building,r.piece);return [...f.face,f.floor];}
+  if(r.kind==='run'){const f=runFrame(r.building,r.piece);return [...f.face.map((v,i)=>v+f.along[i]*(r.piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor];}
   if(r.kind==='room_fireplace'){const f=roomFireplaceFrame(r.building,r.piece);return [...f.face,f.floor];}
   const p = r.piece;
   if(r.kind==='chimney')return [...p.at,chimneyTop(p,r.building.roof?.sections || [],r.building)];

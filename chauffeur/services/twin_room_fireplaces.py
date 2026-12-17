@@ -134,7 +134,6 @@ def validate_target(model, op):
 
 
 def apply_op(model, op, actor='person'):
-    from services.twin_model import CAPS
     from services.twin_model_ops import _person
     building, index = validate_target(model, op)
     records = deepcopy(building.get('fireplaces', []))
@@ -144,8 +143,6 @@ def apply_op(model, op, actor='person'):
     else:
         if kind == OPS[1] and not any(k in op for k in FIELDS):
             porch._fail('Choose fireplace settings to change.')
-        if adding and len(records) >= CAPS['fireplaces']:
-            porch._fail('A building can have at most 40 fireplaces.')
         record = {} if adding else {k: deepcopy(v) for k, v in records[index].items() if k in (*FIELDS, 'id')}
         record.update({k: deepcopy(op[k]) for k in FIELDS if k in op})
         if adding:

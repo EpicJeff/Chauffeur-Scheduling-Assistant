@@ -36,6 +36,27 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_corner_owner_must_be_wide_base(self):
+        cases=[]
+        for typ,width,label in [('range',30,'Range'),('filler',6,'Filler'),('base',30,'Base'),('base',36,'Base')]:
+            b=building();owner=record(at=.25+width/12)
+            owner['elements']=[dict(type=typ,width_in=width)]
+            b['runs']=[owner,dict(record('west',at=13.75),id='run:1')]
+            issues=[i for i in runs.run_fit(b,owner) if i['kind']=='corner']
+            self.assertEqual([i['message'] for i in issues],[] if typ=='base' and width>=36 else
+                [f"{label} can't turn the corner; end the run with a base cabinet 36 in or wider."])
+            self.assertTrue(all(i['element']==0 for i in issues))
+            cases.extend(shared_case(b,r) for r in b['runs'])
+        self.assertEqual(compare_node(cases),0)
+
+    def test_element_count_has_no_upper_limit(self):
+        r=dict(record(),elements=[dict(type='base') for _ in range(81)])
+        self.assertIsNone(runs.record_error(r))
+        self.assertEqual(node(r"""
+const {recordError}=await import(file('static/twin/kitchen_runs.js'));
+assert.equal(recordError(config.record),null);assert.equal(config.record.elements.length,81);
+""",dict(record=r)),0)
+
     def test_nearest_corner_ends(self):
         b=building()
         # Reverse west so the short other run ends, rather than starts, at north.
@@ -208,7 +229,7 @@ assert.equal(defaultRunAt(config.building,'south','left',14),config.expected);
                    ({'at':None}, 'Choose a finite kitchen run position.'),
                    ({'id':'bad'}, 'Choose a kitchen run id like run:0.'),
                    ({'kind':'island'}, 'Choose kitchen for the run kind.'),
-                   ({'elements':[]}, 'Choose from 1 to 40 kitchen run elements.'),
+                   ({'elements':[]}, 'Choose at least 1 kitchen run element.'),
                    ({'elements':[{'type':'bad'}]}, 'Choose a valid kitchen run element.'),
                    ({'elements':[{'type':{'toString':None}}]}, 'Choose a valid kitchen run element.'),
                    ({'elements':[{'type':'base','width_in':8}]}, 'Choose a Base width from 9 to 48 in.'),
