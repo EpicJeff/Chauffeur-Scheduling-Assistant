@@ -2117,6 +2117,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Fireplace width changes its recess, mantel ends and (Flush) the wall cut.
     // Generate through the ordinary scoped settle path rather than stretching
     // those details. Coalesce pointer frames while a patch is in flight.
+    previewRun(flat = null) { return view.previewRoomFireplace(flat); },
     previewRoomFireplace(flat = null) {
       if(flat)roomFireplacePreviewPlan=flat;
       if(roomFireplacePreviewWork)return roomFireplacePreviewWork;

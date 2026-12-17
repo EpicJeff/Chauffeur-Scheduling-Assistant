@@ -1,0 +1,121 @@
+"""Kitchen hand path through the mounted editor, with real server slide parity."""
+import json
+import sys
+from pathlib import Path
+from twin_editor_dom import run_node
+from test_twin_porch_posts_editor_js import DRIVER as POSTS_DRIVER
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+DRIVER = POSTS_DRIVER.split('// ---------------------------------------------------------------------------\n// 1.')[0] + r"""
+location.search='?test=1&tier=high';
+const roomPlan=()=>structuredClone(input.roomPlan);
+const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0].runs=[{id:'run:0',host:{wall:'middle',side:'left'},at,elements}];return p;};
+const card=()=>document.getElementById('piece-card');
+const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
+const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('Kitchen tool uses clicked wall face, side, left end, default and refusal',async()=>{
+ for(const side of ['left','right']){
+  const h=await mountRealEditor(roomPlan());let draw;try{
+   const menu=document.createElement('details');menu.id='editor-structure-menu';const summary=document.createElement('summary');menu.append(summary,document.getElementById('rail-add-run'));document.body.append(menu);
+   h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');let refuse=false,point=[10,8,6];
+   draw=createDraw({view:h.view,tools:h.tools,getPlan:h.getPlan,canEdit:()=>true,signal:h.abort.signal,panel:{message(){}},gesture:fn=>fn(),op:async op=>{if(refuse)throw new Error('Kitchen refused.');h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();},surfaceAt:()=>({kind:'wall',piece:h.getPlan().buildings[0].walls.find(w=>w.id==='middle'),building:h.getPlan().buildings[0],side,point})});
+   const add=async()=>{document.getElementById('rail-add-run').click();await flush();assert.equal(document.getElementById('draw-note').textContent,'Click a wall inside a room where the kitchen goes.');assert.equal(summary.getAttribute('aria-pressed'),'true');const [clientX,clientY]=h.view.screenOfFloor(10,8,'demo:ground');draw.pointerDown({pointerId:9,clientX,clientY});draw.pointerUp({pointerId:9,clientX,clientY},false);await flush();};
+   await add();assert.equal(h.ops[0].op,'add_run');assert.equal(h.ops[0].wall,'middle');assert.equal(h.ops[0].side,side);near(h.ops[0].at,8);assert.equal(h.tools.selected().kind,'run');assert.equal(h.ops[0].elements.length,3);
+   // At a blocked clicked end, leave placement to the op's free-span default.
+   point=[10,8,6];await add();assert.equal('at' in h.ops[1],false);assert.equal(h.ops[1].op,'add_run');
+   // Clamp the clicked left end to the clear wall span in either direction.
+   await h.setPlan(roomPlan());h.tools.refresh();point=[10,side==='left'?1:15,6];await add();const placed=h.ops.at(-1);near(placed.at,side==='left'?6.75:9.25);
+   refuse=true;await add();assert.equal(document.getElementById('draw-note').textContent,'Kitchen refused.');draw.cancel();
+  }finally{draw?.cancel();h.dispose();}
+ }
+});
+await test('element rows reset type defaults and emit whole arrays for every action',async()=>{
+ const h=await mountRealEditor(withRun([{type:'fridge',variant:'panel',width_in:48,upper:{type:'glass'},model:'old'},{type:'sink'}]));try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.equal(card().querySelectorAll('[data-run-element]').length,2);
+  await change('Element 1 type','pantry');assert.deepEqual(h.ops.at(-1).elements[0],{type:'pantry',width_in:24});
+  await change('Element 1 type','base');await change('Element 1 width (in)',100);assert.equal(h.ops.at(-1).elements[0].width_in,48);
+  await change('Element 1 variant','drawers');await change('Element 1 upper','shelf');assert.equal(h.ops.at(-1).elements[0].upper.type,'shelf');
+  await press('Move right',card().querySelector('[data-run-element="0"]'));assert.equal(h.ops.at(-1).elements[1].variant,'drawers');
+  await press('Move left',card().querySelector('[data-run-element="1"]'));assert.equal(h.ops.at(-1).elements[0].variant,'drawers');
+  await press('Remove',card().querySelector('[data-run-element="1"]'));assert.equal(h.ops.at(-1).elements.length,1);assert.ok([...card().querySelectorAll('button')].find(b=>b.textContent==='Remove').disabled);
+  await press('Add element');assert.deepEqual(h.ops.at(-1).elements.at(-1),{type:'base',width_in:18});
+  await change('Element 1 type','dishwasher');const row=card().querySelector('[data-run-element="0"]');fire(row.querySelector('[data-library-slot="Model"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-dishwasher',kind:'model',object_kind:'dishwasher'}}});await flush();assert.equal(h.ops.at(-1).elements[0].model,'demo-dishwasher');
+  assert.ok(h.ops.every(op=>op.op==='update_run'));assert.deepEqual(h.alerts,[]);
+ }finally{h.dispose();}
+});
+await test('style, uppers, materials, fit and delete through Kitchen card',async()=>{
+ const p=withRun([{type:'sink'}],1);p.buildings[0].openings=[{id:'window',wall:'middle',kind:'window',at:1,width:3,sill:2,head:7}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.ok(card().textContent.includes('Kitchen'));assert.ok(card().querySelector('[data-run-fit]').textContent.includes('past the wall end'));assert.equal(card().querySelector('[data-run-fit]').querySelector('[data-danger]').style.color,'#f87171');assert.ok(card().textContent.includes('stops at the window'));
+  for(const [label,value,key] of [['Door','slab','door'],['Hardware','cup','hardware'],['Toe kick',false,'toe_kick'],['Crown',true,'crown']]){await change(label,value);assert.equal(h.ops.at(-1).style[key],value);}
+  await change('Bottom height (in)',60);assert.equal(h.ops.at(-1).uppers.bottom_in,60);await change('Height (in)',24);assert.equal(h.ops.at(-1).uppers.height_in,24);
+  fire(card().querySelector('[data-material-slot="Counter"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'porch_brick',kind:'material',name:'Brick'}}});await flush();assert.deepEqual(h.ops.at(-1).materials.counter,{id:'porch_brick'});
+  await press('Delete');assert.deepEqual(h.confirms.at(-1),['Delete this kitchen?','Undo restores the kitchen.','Delete','Cancel']);assert.equal(h.ops.at(-1).op,'delete_run');assert.equal(h.tools.selected().pieceId,'left');
+ }finally{h.dispose();}
+ const clean=await mountRealEditor(withRun());try{clean.tools.select({pieceId:'run:0',buildingId:'demo'});assert.ok(card().textContent.includes('Fits the wall.'));assert.equal(card().querySelector('[data-run-fit]').querySelector('h4').textContent,'Fit');assert.ok(!card().querySelector('[aria-label="Corner"]'));}finally{clean.dispose();}
+});
+await test('corner controls belong to owner and explain short arms',async()=>{
+ const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:.25,elements:[{type:'base',width_in:24}]},{id:'run:1',host:{wall:'south',side:'left'},at:9.8,elements:[{type:'base',width_in:24}]}];
+ const {runCorners}=await import(file('static/twin/kitchen_runs.js'));assert.equal(runCorners(b)[0].owner,'run:0');
+ const h=await mountRealEditor(p);try{h.tools.select({pieceId:'run:0',buildingId:'demo'});const section=card().querySelector('[aria-label="Corner"]');assert.ok(section);assert.ok(section.textContent.includes('Lazy susan needs both arms 36 in or longer.'));assert.ok([...section.querySelector('select').children].find(o=>o.value==='lazy_susan').disabled);h.tools.select({pieceId:'run:1',buildingId:'demo'});assert.ok(!card().querySelector('[aria-label="Corner"]'));
+ const long=structuredClone(p);long.buildings[0].runs.forEach(r=>r.elements=[{type:'base',width_in:36}]);await h.setPlan(long);h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Left corner','lazy_susan');assert.equal(h.ops.at(-1).corners.start,'lazy_susan');}finally{h.dispose();}
+});
+await test('scene Kitchen row, search, focus, hide, lock, batch and vanished selection',async()=>{
+ const p=withRun();p.buildings[0].runs.push({...p.buildings[0].runs[0],id:'run:1',at:12});const h=await mountRealEditor(p);try{
+  const {propertyPath}=await import(file('static/twin/editor/dock.js'));assert.deepEqual(propertyPath(findPiece(h.getPlan(),'run:0','demo')).crumbs,['left','Kitchen']);
+  const row=sceneRows(h.getPlan()).find(r=>r.id==='run:0');assert.equal(row.name,'Kitchen');assert.equal(row.parent.id,'left');const {sceneSearch}=await import(file('static/twin/editor/scene_tree.js'));assert.ok(sceneSearch(sceneRows(h.getPlan()),'kitchen').matches.has(row.key));
+  const focus=createRoomSelection({view:h.view,getPlan:h.getPlan});focus.select({kind:'run',id:'run:0',building:'demo'});focus.back();assert.equal(focus.current().id,'left');
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});h.visibility.hide('run:0');assert.ok(!h.visibility.isPickable(row));h.visibility.show('run:0');h.tools.select(null);h.visibility.lock('left');assert.ok(!h.visibility.isPickable(row));h.view.pickAll=()=>[{id:'run:0',kind:'run',building:'demo'}];h.view.pick=()=>null;h.clickCanvas(400,400);await flush();assert.match(document.getElementById('editor-status').textContent,/This kitchen is locked/);h.visibility.unlock('left');h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await h.setPlan(applyLocal(p,{op:'delete_run',building:'demo',run:'run:0'}).plan);h.tools.refresh();assert.equal(h.tools.selected().pieceId,'left');await h.setPlan(p);h.tools.refresh();assert.equal(h.tools.selected().pieceId,'run:0');
+  h.tools.selectionStore.set(p.buildings[0].runs.map(r=>({pieceId:r.id,buildingId:'demo',kind:'run'})));fire(document.body,'keydown',{key:'Delete'});await flush();assert.equal(h.getPlan().buildings[0].runs.length,0);assert.equal(h.tools.selected().pieceId,'left');
+ }finally{h.dispose();}
+});
+await test('slide preview and typed entry match the real server, cancel restores',async()=>{
+ const h=await mountRealEditor(withRun());try{
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit:async(op,{local})=>{assert.equal(op.op,'update_run');near(op.at,9.125);assert.deepEqual(local.buildings[0].runs[0],input.serverPlan.buildings[0].runs[0]);
+   const {buildTwin}=await import(file('static/twin/twin_generator.js'));const {fingerprintScene}=await import(file('static/twin/scene_parity.js'));
+   const cold=buildTwin(input.serverPlan,kit(),'high',{editableLevel:'demo:ground'});await cold.ready;
+   const signature=root=>[...fingerprintScene(root).values()].filter(r=>r.owner==='demo:run:0').map(r=>[r.hash,r.count]).sort((a,b)=>a[0]-b[0]);
+   assert.deepEqual(signature(h.view.scene),signature(cold.root),'drawn slide preview matches server cold geometry');h.ops.push(op);h.setPlanOnly(local);await h.view.settle(local);}});
+  const event=at=>{const [clientX,clientY]=h.view.screenOfFloor(...at.slice(0,2),'demo:ground',at[2]);return{clientX,clientY};};
+  const middle=handles.handles().find(h=>h.kind==='run_middle');assert.ok(middle);assert.equal(handles.handles().filter(h=>h.kind.startsWith('run_')).length,1);assert.ok(handles.begin(event(middle.at),middle));handles.update(event([middle.at[0],9,middle.at[2]]));await h.view.previewRun();await handles.finish(true);assert.equal(h.ops.length,0);
+  handles.begin(event(middle.at),middle);await handles.commit(1.125);assert.equal(h.ops.length,1);
+  const {transformOperation,transformCaps}=await import(file('static/twin/editor/transform_caps.js'));const ref={kind:'run',pieceId:'run:0',buildingId:'demo'};assert.ok(transformCaps(h.getPlan(),ref));near(transformOperation(h.getPlan(),ref,{move:[0,1,0]}).at,10.125);
+ }finally{h.dispose();}
+});
+await test('Kitchen gizmo slides, commits and restores cancellation',async()=>{
+ const {createGizmo3d}=await import(file('static/twin/editor/gizmo3d.js'));
+ const h=await mountRealEditor(withRun());let gizmo;try{
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');const layer=document.createElement('div');document.body.append(layer);
+  gizmo=createGizmo3d({view:h.view,layer,getPlan:h.getPlan,getSelection:()=>({kind:'run',id:'run:0',building:'demo'}),getTool:()=> 'move',op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());}});
+  gizmo.setSpace('local');gizmo.draw();const handle=gizmo.handles().find(h=>h.kind==='gizmo_move_x');assert.ok(handle);
+  const event=handle=>{const [clientX,clientY]=h.view.screenOfFloor(handle.at[0],handle.at[1],'demo:ground',handle.at[2]);return{clientX,clientY};};
+  assert.ok(gizmo.begin(event(handle),handle));await gizmo.commit(1.25);assert.equal(h.ops.at(-1).op,'update_run');near(h.ops.at(-1).at,9.25);
+  gizmo.draw();const again=gizmo.handles().find(h=>h.kind==='gizmo_move_x'),e=event(again);gizmo.begin(e,again);gizmo.update(e,{free:true,typed:1});await gizmo.pointerUp(e,true);assert.equal(h.ops.length,1);near(h.getPlan().buildings[0].runs[0].at,9.25);
+ }finally{gizmo?.dispose();h.dispose();}
+});
+finish();
+"""
+
+if __name__ == '__main__':
+    from test_twin_room_fireplaces_contract import building
+    from services import twin_model, twin_model_bridge as bridge, twin_model_ops
+    model = twin_model.normalize(dict(schema=twin_model.SCHEMA, units='ft', site={}, buildings=[building()]))[0]
+    plan = bridge.flatten(model)
+    model = twin_model_ops.apply(model, dict(op='add_run', building='demo', wall='middle', side='left', at=8, elements=[dict(type='base')]))[0]
+    server_plan = bridge.flatten(twin_model_ops.apply(model, dict(op='update_run', building='demo', run='run:0', at=9.125))[0])
+    kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8')); kit['manifest'] = {}
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(),roomPlan=plan,serverPlan=server_plan,patioPlan=plan,household={},kit=kit), timeout=180)
+    if code:
+        print(output)
+    else:
+        # Three dumps entire geometries for each bad bound. Keep successful
+        # runs readable while still reporting every diagnostic's count; failed
+        # assertions retain the complete output above.
+        print('\n'.join(line for line in output.splitlines() if line.startswith('  ok ') or line.endswith('passed')))
+        warnings = output.count('Computed min/max have NaN')
+        if warnings:
+            print(f'  warning: {warnings} Three NaN-bound diagnostics during default-run generation')
+    sys.exit(code or 0)

@@ -1,3 +1,4 @@
+import { runFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceHandleChange } from '../room_fireplaces.js';
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
@@ -301,6 +302,10 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         add('hosted', hosted.id, hosted.kind==='parking'?parkingPoint(building,hosted,plan(),hosted.offset || 0,groundAt):hostPoint(building, hosted.host, hosted.offset || 0), surface?.level || selected.level || building.levels[0]?.id);
       } catch { /* Lost hosts are represented by their existing flags. */ }
     }
+    if(selected.kind==='run'){
+      const piece=building.runs?.find(r=>r.id===selected.id),f=piece&&runFrame(building,piece);
+      if(f?.room&&!['ghost','proposal'].includes(piece.state))add('run_middle',piece.id,[...f.face,f.floor],f.wall.level);
+    }
     if(selected.kind==='room_fireplace'){
       const piece=building.fireplaces?.find(f=>f.id===selected.id),f=piece&&roomFireplaceFrame(building,piece);
       if(f?.room&&!['ghost','proposal'].includes(piece.state)){
@@ -458,6 +463,13 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       && settledPorch(building, building.rooms.find(r => r.id === getSelection().id))) {
       gesture = { handle, source, building, remove: true };
       return true;
+    }
+    if(handle.kind==='run_middle'){
+      const piece=building.runs?.find(r=>r.id===handle.id),frame=piece&&runFrame(building,piece);
+      if(!frame?.room||['ghost','proposal'].includes(piece.state))return false;
+      const normal=[0,0,1],start=onPlane(event,building,handle.at,normal);if(!start)return false;
+      gesture={handle,source,building,piece,frame,normal,start,event,operation:null};
+      typed.show('length',0,[event.clientX,event.clientY]);return true;
     }
     if(handle.kind.startsWith('room_fireplace_')){
       const piece=building.fireplaces?.find(f=>f.id===handle.id),frame=piece&&roomFireplaceFrame(building,piece);
@@ -699,6 +711,14 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       showValue('length', drag.value()); return;
     }
     let point = onPlane(event, building, handle.at, g.normal); if (!point) return;
+    if(handle.kind==='run_middle'){
+      const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*g.frame.along[i],0);
+      const by=exact??(free?delta:Math.round(delta*12)/12);
+      g.operation=Math.abs(by)<1e-8?null:{op:'update_run',building:building.id,run:piece.id,at:piece.at+by};
+      const local=g.operation&&applyLocal(g.source,g.operation);preview=local?.plan||g.source;
+      view.previewRun(preview).catch(error=>console.error('Kitchen preview failed',error));
+      showValue('length',by);onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;
+    }
     if(handle.kind.startsWith('room_fireplace_')){
       const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*g.frame.along[i],0);
       const patch=roomFireplaceHandleChange(building,piece,handle.kind,delta,free,handle.end,exact);
@@ -1012,6 +1032,11 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       }
       return;
     }
+    if(g.handle.kind==='run_middle'){
+      const saving=!cancel&&canEdit()&&g.operation;if(saving)preview=released;
+      try{await view.previewRun();if(saving)await onCommit(g.operation,{local:released});}
+      finally{if(preview===released)preview=null;await view.previewRun(getPlan());onPreview?.(plan(),getSelection());refresh();}return;
+    }
     if(g.handle.kind.startsWith('room_fireplace_')){
       const saving=!cancel&&canEdit()&&g.operation;if(saving)preview=released;
       try{await view.previewRoomFireplace();if(saving)await onCommit(g.operation,{local:released});}
@@ -1146,7 +1171,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         .map(handle => ({ kind: handle.kind, id: handle.id, at: [...handle.at],
           ...(handle.kind === 'room_side' ? { edge: handle.edge } : {}),
           ...(handle.kind === 'porch_insert' ? { edge: handle.edge, wall: handle.wall, along: handle.along } : {}),
-          ...((handle.kind.startsWith('porch_stair_') || handle.kind.startsWith('porch_door_') || handle.kind.startsWith('porch_fireplace_') || handle.kind.startsWith('room_fireplace_')) ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
+          ...((handle.kind.startsWith('porch_stair_') || handle.kind.startsWith('porch_door_') || handle.kind.startsWith('porch_fireplace_') || handle.kind.startsWith('room_fireplace_') || handle.kind==='run_middle') ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
           ...(handle.offset ? { offset: [...handle.offset] } : {}),
           ...(['path_width','stair_landing'].includes(handle.kind) ? { index: handle.index } : {}),
           ...(handle.kind === 'downspout' ? { building: handle.building, edge: handle.edge, spout: handle.spout,

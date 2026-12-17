@@ -14,7 +14,7 @@ LABELS = dict(zip(
     ['Select', 'Move', 'Turn', 'Scale', 'Draw room', 'Draw wall', 'Split room', 'Add door', 'Add window', 'Add anchor', 'Add stair', 'Add solar zone', 'Add meter', 'Add electric panel', 'Add charger', 'Add parking spot', 'Add robot mower', 'Add mower dock', 'Roof', 'Add floor', 'Delete', 'Undo', 'Redo', 'Sheet', 'Library', 'Add effect', 'Ground and yard']))
 LABELS['add-porch'] = 'Add porch'
 LABELS.update({'add-robot-vacuum': 'Add robot vacuum', 'add-robot-mop': 'Add robot mop', 'add-cleaner-dock': 'Add cleaner dock'})
-LABELS.update({'add-fireplace': 'Fireplace', 'add-chimney': 'Chimney'})
+LABELS.update({'add-run':'Kitchen', 'add-fireplace': 'Fireplace', 'add-chimney': 'Chimney'})
 
 
 class Page(HTMLParser):
@@ -78,7 +78,7 @@ def test_homes(p):
     assert parent['attrs'].get('data-toolbar-group') == 'structure'
     siblings = [n['attrs'].get('id') for n in p.nodes if n['parent'] == porch['parent'] and n['tag'] == 'button']
     assert siblings.index('rail-add-porch') == siblings.index('rail-draw-room') + 1
-    for tool in ['add-fireplace', 'add-chimney']:
+    for tool in ['add-run', 'add-fireplace', 'add-chimney']:
         assert p.inside(p.by_id('rail-' + tool), 'editor-structure-menu')
     for tool in ['add-door', 'add-window']:
         assert p.by_id('rail-' + tool)['parent'] == porch['parent']
@@ -245,7 +245,7 @@ await test('structure menu shares real toolbar pick, Escape, focus and outside-c
  try{
   roof.open=true;structure.open=true;structure.dispatchEvent(new Event('toggle'));
   assert.equal(roof.open,false,'opening More structure closes sibling menus');
-  for(const tool of ['add-fireplace','add-chimney']){
+  for(const tool of ['add-run','add-fireplace','add-chimney']){
    const button=el('rail-'+tool),disabled=button.disabled;button.disabled=false;
    structure.open=true;await press(button.querySelector('span'));assert.equal(structure.open,false,'pick closes More structure');button.disabled=disabled;
   }

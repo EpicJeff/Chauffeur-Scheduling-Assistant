@@ -1002,6 +1002,7 @@ export function createGizmo3d({
       setOutlinePoints(box.map(p => projectToScreen(r.building, [...p, g.centre[2]], nextPlan)).filter(Boolean));
       return;
     }
+    if(r.kind==='run'&&r.building&&r.level){view.previewRun(nextPlan).catch(error=>console.error('Kitchen preview failed',error));return;}
     if(r.kind==='room_fireplace'&&r.building&&r.level){view.previewRoomFireplace(nextPlan).catch(error=>console.error('Fireplace preview failed',error));return;}
     if (['porch_stair','porch_door','porch_fireplace'].includes(r.kind) && r.building && r.level) {
       view.rebuildLevel?.(r.building.id, r.level, nextPlan, r.kind==='porch_fireplace'?{porch_fireplaces:[r.piece.id]}:r.kind==='porch_door'?{porch_doors:[r.piece.id]}:{ porch_stairs: [r.piece.id] });
@@ -1213,8 +1214,8 @@ export function createGizmo3d({
         if (g.operation.op === 'batch') {
           await applyBatch(g.operation.ops, { drag: true, local: applyLocal(getPlan(), g.operation)?.plan });
         } else {
-          if(g.record.kind==='room_fireplace')await view.previewRoomFireplace();
-          const useLocal = ['update_fireplace', 'move_site_item', 'update_porch_stair', 'update_porch_door', 'update_porch_fireplace', 'move_hosted', 'resize_opening'].includes(g.operation.op);
+          if(['room_fireplace','run'].includes(g.record.kind))await view.previewRoomFireplace();
+          const useLocal = ['update_run', 'update_fireplace', 'move_site_item', 'update_porch_stair', 'update_porch_door', 'update_porch_fireplace', 'move_hosted', 'resize_opening'].includes(g.operation.op);
           const local = useLocal ? applyLocal(getPlan(), g.operation)?.plan : undefined;
           await op(g.operation, { drag: true, ...(local ? { local } : {}) });
         }
@@ -1228,7 +1229,7 @@ export function createGizmo3d({
         } else {
           view.rebuildLevel?.(r.building.id, r.level, getPlan(), { openings: [r.piece.id] });
         }
-      } else if(r.kind==='room_fireplace'&&r.building&&r.level){
+      } else if(['room_fireplace','run'].includes(r.kind)&&r.building&&r.level){
         await view.previewRoomFireplace(getPlan());
       } else if (['porch_stair','porch_door','porch_fireplace'].includes(r.kind) && r.building && r.level) {
         if (cancel || !committed) view.rebuildLevel?.(r.building.id, r.level, getPlan(), r.kind==='porch_fireplace'?{porch_fireplaces:[r.piece.id]}:r.kind==='porch_door'?{porch_doors:[r.piece.id]}:{ porch_stairs: [r.piece.id] });

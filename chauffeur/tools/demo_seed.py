@@ -444,6 +444,36 @@ def room_fireplace_demo_model():
         mantel={}, hearth={}, fire={'on': True}))[0]
 
 
+def kitchen_demo_model():
+    """Invented L kitchen in the demo cottage, with a sink under its window."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan = synthetic_plan(gutters_on=False)
+    building = plan['buildings'][0]
+    plan['buildings'] = [building]
+    building['rooms'][0]['name'] = 'Kitchen'
+    building['openings'].append(dict(id='kitchen-window', wall='w2', kind='window',
+                                    at=7.75, width=3, sill=3.5, head=7))
+    model = assemble(plan)[0]
+    # w2 runs west, w1 north. The lower id owns the back/east blind corner;
+    # the fridge arm starts 24 in away from that corner square.
+    for wall, at, elements in [
+        ('w2', 9.25, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
+                      dict(type='base', width_in=18, variant='drawers'), dict(type='range', width_in=30)]),
+        ('w1', 19.75, [dict(type='fridge', width_in=36), dict(type='pantry', width_in=24),
+                       dict(type='base', width_in=18)]),
+    ]:
+        model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house',
+                                                wall=wall, side='left', at=at, elements=elements))[0]
+    return model
+
+
+def seed_kitchen():
+    _require_demo_storage('demo kitchen seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_demo_model(), 'edit', note='demo L kitchen')
+
+
 def seed_room_fireplace():
     _require_demo_storage('demo room fireplace seed')
     from services import twin_store
