@@ -37,6 +37,62 @@ const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 for(const c of config.cases){const r=applyLocal(c.plan,c.op);assert.ok(r);assert.deepEqual(r.plan.buildings[0].runs[0],c.expected);}
 """,dict(cases=cases)),0)
 
+    def test_outside_anchor_split_merge_and_move_parity(self):
+        def span(b, r):
+            frame = runs.run_frame(b, r)
+            direction = -1 if r['host']['side'] == 'left' else 1
+            return [frame['face'], [v + direction * frame['width_ft'] * frame['along'][i]
+                                    for i, v in enumerate(frame['face'])]]
+
+        cases = []
+        for reverse in (False, True):
+            for at in (10, -1):
+                b = joined_building()
+                if reverse:
+                    next(w for w in b['walls'] if w['id'] == 'south')['joints'].reverse()
+                model = twin_model.normalize(dict(schema=twin_model.SCHEMA, units='ft', site={}, buildings=[b]))[0]
+                model, _ = ops.apply(model, command('add', wall='south',
+                    side='right' if reverse else 'left', at=at, elements=[dict(type='base', width_in=36)]))
+                plan = bridge.flatten(model)
+                original_span = span(plan['buildings'][0], plan['buildings'][0]['runs'][0])
+                for operation in [dict(op='split_wall', building='demo', wall='south', at=3),
+                                  dict(op='delete', building='demo', id='j1'),
+                                  dict(op='move_wall', building='demo', wall='south', by=[0, 1])]:
+                    with self.subTest(reverse=reverse, at=at, op=operation['op']):
+                        source = copy.deepcopy(model)
+                        if operation['op'] == 'delete':
+                            # Merges require degree-two joints, without the far-side partitions.
+                            source['buildings'][0]['walls'] = [w for w in source['buildings'][0]['walls']
+                                                              if not w['id'].startswith('far')]
+                        plan = bridge.flatten(source)
+                        after, _ = ops.apply(source, operation)
+                        flat = bridge.flatten(after)['buildings'][0]
+                        r = flat['runs'][0]
+                        expected_span = [[v + (1 if i == 1 and operation['op'] == 'move_wall' else 0)
+                                          for i, v in enumerate(point)] for point in original_span]
+                        actual_span = span(flat, r)
+                        for actual, expected in zip(actual_span, expected_span):
+                            for value, want in zip(actual, expected): self.assertAlmostEqual(value, want)
+                        if operation['op'] == 'split_wall':
+                            self.assertEqual(r['host']['wall'], 'south~2' if at > 6 else 'south')
+                            self.assertAlmostEqual(r['at'], at - 3 if at > 6 else at)
+                        cases.append(dict(plan=plan, op=operation, expected=r, span=actual_span))
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {runFrame}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){
+ const saved=structuredClone(c.plan),result=applyLocal(c.plan,c.op);
+ assert.deepEqual(c.plan,saved);
+ // Joint deletion/merge is deliberately server-only, with no local carry.
+ if(c.op.op==='delete'){assert.equal(result,null);continue;}
+ assert.ok(result,JSON.stringify(c.op));const b=result.plan.buildings[0],r=b.runs[0];
+ assert.deepEqual(r,c.expected);
+ const f=runFrame(b,r),direction=r.host.side==='left'?-1:1;
+ const span=[f.face,f.face.map((v,i)=>v+direction*f.width_ft*f.along[i])];
+ span.forEach((p,i)=>p.forEach((v,j)=>assert.ok(Math.abs(v-c.span[i][j])<1e-8)));
+}
+""", dict(cases=cases)), 0)
+
     def test_delete_room_removes_only_its_runs(self):
         model=house()
         for room in model['buildings'][0]['rooms']: room['name']=room['id'].title()

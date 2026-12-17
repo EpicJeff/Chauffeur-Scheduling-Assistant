@@ -231,13 +231,19 @@ def carry_split(building, before):
                 continue
             host = piece if name == 'openings' else piece.get('host', {})
             if name in ('fireplaces', 'runs') and isinstance(host, dict):
-                # Fireplace distances live on the record, not inside host.
+                # Fireplace and run distances live on the record, not inside host.
                 host = {**host, 'at': piece.get('at')}
             if (not isinstance(host, dict) or type(host.get('at')) not in (int, float)
                     or not math.isfinite(host['at'])):
                 continue
+            position = host['at']
+            if name == 'runs' and host.get('wall') in splits:
+                # Choose the part holding the nearest old endpoint, but project
+                # the original point so runs spanning joined walls never jump.
+                old = before['walls'][host['wall']]
+                position = max(0, min(math.dist(old['a'], old['b']), position))
             for pid, part, (start, end) in splits.get(host.get('wall'), []):
-                if min(start, end) - _EPS <= host['at'] <= max(start, end) + _EPS:
+                if min(start, end) - _EPS <= position <= max(start, end) + _EPS:
                     old = before['walls'][host['wall']]
                     length = math.dist(old['a'], old['b'])
                     point = [old['a'][i] + host['at'] * (old['b'][i] - old['a'][i]) / length

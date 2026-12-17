@@ -36,6 +36,24 @@ await test('slide handle and gizmo cross both joints and clamp at true ends',asy
   near(transformOperation(right,selection,{move:[-50,0,0]}).at,8.75);
  }finally{h.dispose();}
 });
+await test('arrow keys cross split joints and stop without an op at true ends',async()=>{
+ const p=structuredClone(input.joinedPlan);p.buildings[0].runs=[{id:'run:0',host:{wall:'south',side:'left'},at:5.5,elements:[{type:'base',width_in:36}]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const key=async(key,shiftKey=false)=>{fire(document.body,'keydown',{key,shiftKey});await flush();};
+  await key('ArrowRight');near(h.ops.at(-1).at,5.5+1/12);
+  await key('ArrowUp',true);near(h.ops.at(-1).at,6.5+1/12);
+  assert.equal(h.getPlan().buildings[0].runs[0].host.wall,'south');
+  for(let i=0;i<6;i++)await key('ArrowRight',true);
+  near(h.ops.at(-1).at,11.75);let count=h.ops.length;
+  await key('ArrowUp');await key('ArrowRight',true);assert.equal(h.ops.length,count);
+  for(let i=0;i<15;i++)await key('ArrowDown',true);
+  near(h.ops.at(-1).at,-2.75);count=h.ops.length;
+  await key('ArrowLeft');await key('ArrowDown',true);assert.equal(h.ops.length,count);
+  await key('ArrowUp');near(h.ops.at(-1).at,-2.75+1/12);
+  await key('ArrowLeft');near(h.ops.at(-1).at,-2.75);
+ }finally{h.dispose();}
+});
 await test('appliance type changes discard Library model; tall uppers are hidden',async()=>{
  const h=await mountRealEditor(withRun([{type:'fridge',model:'old'}]));try{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Element 1 type','dishwasher');
