@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 const {buildTwin,buildOpeningPatch}=await import(file('static/twin/twin_generator.js'));
 const {buildKitchenRuns}=await import(file('static/twin/kitchen_run_geometry.js'));
-const {runCorners,runFrame,islandFrame,runTop,BUILT_IN_TYPES,BUILT_IN_UPPERS,ELEMENT_TYPES,HOOK_RAIL_BAND_IN}=await import(file('static/twin/kitchen_runs.js'));
+const {runCorners,runFrame,islandFrame,runTop,runDepth,BUILT_IN_TYPES,BUILT_IN_UPPERS,ELEMENT_TYPES,HOOK_RAIL_BAND_IN}=await import(file('static/twin/kitchen_runs.js'));
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-4,`${a} != ${b}`);
 function plan(elements=[{type:'base',width_in:36}],extra={}) {
@@ -1155,7 +1155,7 @@ await regression('island ends panel, waterfall, legs and none draw accurately in
   near(Math.min(...rightLegs.flatMap(t=>t.v.map(v=>v[1]))),0);
    near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[0]))),4+3.5/12);
    near(Math.min(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),0);
-   near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),2);
+   near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),2+.75/12);
   // Apron between legs is 4 in tall right under counter underside.
    const midApron=rightLegs.filter(t=>t.c[1]>2.5&&t.v.some(v=>v[2]<1)&&t.v.some(v=>v[2]>1));
   assert.ok(midApron.length>0,'apron spans between legs');
@@ -1175,7 +1175,7 @@ await regression('island ends panel, waterfall, legs and none draw accurately in
   near(Math.max(...outerLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.hi[1]);
  }
 });
-await regression('island legs never intersect cabinet, door, drawer or back-panel part bounds',async()=>{
+await regression('island legs and aprons never intersect cabinet, door, drawer or back-panel part bounds',async()=>{
  // These slots contain box primitives, each emitted as twelve consecutive triangles.
  const bounds=ts=>[0,1,2].map(k=>[Math.min(...ts.flatMap(t=>t.v.map(v=>v[k]))),Math.max(...ts.flatMap(t=>t.v.map(v=>v[k])))]);
  const parts=ts=>{assert.equal(ts.length%12,0);return Array.from({length:ts.length/12},(_,i)=>bounds(ts.slice(i*12,i*12+12)));};
@@ -1190,15 +1190,23 @@ await regression('island legs never intersect cabinet, door, drawer or back-pane
   const bare=structuredClone(p);bare.buildings[0].runs[0].ends={left:'none',right:'none'};
   const o=await build(p,tier),oBare=await build(bare,tier);
   const cabinet=['box','doors'].flatMap(s=>parts(islandLocalTriangles(oBare,bare,s)));
-  const legs=parts(islandLocalTriangles(o,p,'box')).filter(b=>Math.abs(b[0][1]-b[0][0]-3.5/12)<1e-4&&
+  const boxes=parts(islandLocalTriangles(o,p,'box'));
+  const legs=boxes.filter(b=>Math.abs(b[0][1]-b[0][0]-3.5/12)<1e-4&&
    Math.abs(b[2][1]-b[2][0]-3.5/12)<1e-4&&Math.abs(b[1][0])<1e-4&&Math.abs(b[1][1]-34.5/12)<1e-4);
-  assert.equal(legs.length,Object.values(ends).filter(e=>e==='legs').length*2);
-  const bw=p.buildings[0].runs[0].elements.reduce((n,e)=>n+e.width_in/12,0),bd=faces==='both'?4:2;
-  const expected=[];
-  for(const side of ['left','right'])if(ends[side]==='legs')for(const z of [0,bd-3.5/12])
-   expected.push([side==='left'?[-3.5/12,0]:[bw,bw+3.5/12],[0,34.5/12],[z,z+3.5/12]]);
+  const aprons=boxes.filter(b=>Math.abs(b[0][1]-b[0][0]-1.5/12)<1e-4&&Math.abs(b[1][1]-b[1][0]-4/12)<1e-4);
+  const endCount=Object.values(ends).filter(e=>e==='legs').length;
+  assert.equal(legs.length,endCount*2);
+  assert.equal(aprons.length,endCount);
+  const bw=p.buildings[0].runs[0].elements.reduce((n,e)=>n+e.width_in/12,0),bd=faces==='both'?4:2,
+   back=bd+(faces==='front'?.75/12:0),leg=3.5/12,apronT=1.5/12;
+  const expected=[],expectedAprons=[];
+  for(const side of ['left','right'])if(ends[side]==='legs'){
+   for(const z of [0,back-leg])expected.push([side==='left'?[-leg,0]:[bw,bw+leg],[0,34.5/12],[z,z+leg]]);
+   expectedAprons.push([side==='left'?[-leg,-leg+apronT]:[bw+leg-apronT,bw+leg],[30.5/12,34.5/12],[leg,back-leg]]);
+  }
   for(let i=0;i<legs.length;i++)for(let k=0;k<3;k++)for(let j=0;j<2;j++)near(legs[i][k][j],expected[i][k][j]);
-  for(const leg of legs)for(const part of cabinet)assert.ok(!intersects(leg,part),JSON.stringify({tier,faces,ends,demo,leg,part}));
+  for(let i=0;i<aprons.length;i++)for(let k=0;k<3;k++)for(let j=0;j<2;j++)near(aprons[i][k][j],expectedAprons[i][k][j]);
+  for(const endPart of [...legs,...aprons])for(const part of cabinet)assert.ok(!intersects(endPart,part),JSON.stringify({tier,faces,ends,demo,endPart,part}));
  }
 });
 await regression('island seating back 12 in and left 18 in match counter overhang from slot bbox, and sink cut-out is clear',async()=>{
@@ -1342,7 +1350,8 @@ await regression('ceiling-height built-ins stay below the drawn flat bevel and v
   const top=volumeBounds(source(o))[1][1];
   // Clip the actual emitted ceiling triangles to the run footprint, sampling their
   // vertices and edge intersections so a triangle spanning the whole run counts.
-  const corners=[[f.left_ft,0],[f.right_ft,0],[f.right_ft,1],[f.left_ft,1]].map(([at,d])=>
+  const depth=runDepth(b.runs[0]);
+  const corners=[[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]].map(([at,d])=>
    f.face.map((v,j)=>v+f.along[j]*(at-f.start_ft)+f.inward[j]*d));
   const lo=[0,1].map(k=>Math.min(...corners.map(p=>p[k]))),hi=[0,1].map(k=>Math.max(...corners.map(p=>p[k])));
   const ceiling=source(o,'room').filter(x=>x.userData.part==='ceiling');
