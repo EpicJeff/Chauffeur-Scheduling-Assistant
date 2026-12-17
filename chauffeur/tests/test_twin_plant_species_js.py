@@ -160,7 +160,7 @@ await test('mounted_editor_and_viewer_wait_then_refresh_selectively',async()=>{
   const response=()=>new Response(JSON.stringify({revision,species:registry(revision)}));
   globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
     ? (revision===1?new Promise(r=>resolve=()=>r(response())):response())
-    :String(url).endsWith('api/house/twin/plant-mixes')?new Response(JSON.stringify({revision:1,mixes:[]})):new Response('',{status:404});
+    :String(url).endsWith('api/house/twin/plant-mixes')?new Response(JSON.stringify({revision:1,mixes:{}})):new Response('',{status:404});
   const host=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(host);}
   let mounted=false,v;
   try{

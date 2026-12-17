@@ -22,6 +22,15 @@ export function bedPlantObstacles(plan) {
   for (const porch of site.porches || []) if (porch.polygon) blockers.push(porch.polygon);
   if (site.pool?.polygon) blockers.push(site.pool.polygon);
   for (const p of site.planting || []) if (p.at) circles.push({at: p.at, r: Math.max(.5, .18 * (p.height || 0) * (p.scale ?? 1))});
+  for (const p of site.devices || []) {
+    const host = p.host, polygon = site.yard_rooms?.find(r => r.id === host?.yard_room)?.polygon;
+    if (!polygon?.length || ![host.u, host.v].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) continue;
+    const at = [0, 1].map((axis) => {
+      const values = polygon.map(p => p[axis]), low = Math.min(...values);
+      return low + (Math.max(...values) - low) * host[axis ? 'v' : 'u'];
+    });
+    circles.push({at, r: 1});
+  }
   for (const owner of [site, ...(plan.buildings || [])]) for (const p of [...(owner.fixtures || []), ...(owner.devices || []), ...(owner.anchors || []), ...(owner.items || [])]) {
     const at = p.host?.ground ? p.host.at : owner === site && !p.host ? p.at : null;
     if (Array.isArray(at) && at.length >= 2) {
@@ -49,6 +58,7 @@ export function bedPlantRecords(plan, mixMap) {
       const look = ref.asset ? {asset: ref.asset, key: ref.asset} : preset ? {
         preset, options: record?.options, season: record?.season,
         seasonKind: plantSeason(preset, undefined, record?.season), key: record ? `${record.id}@${record.revision}` : preset,
+        speciesLook: record ? `${record.id}@${record.revision}` : null,
       } : null;
       return look ? [{...p, look}] : [];
     });

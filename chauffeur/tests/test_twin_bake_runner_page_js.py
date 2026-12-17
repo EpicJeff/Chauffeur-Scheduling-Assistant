@@ -241,7 +241,7 @@ await test('real catalogue watchers skip streams on runner and retain defaults',
  const {watchPlantMixes}=await import(pathToFileURL(process.cwd()+'/static/twin/plant_mix_watch.js'));
  globalThis.window=Object.assign(new EventTarget(),{chfBase:'../../'});globalThis.document=new EventTarget();location.search='';
  let streams=0;globalThis.EventSource=class{constructor(){streams++;}close(){}};
- const api=async()=>response({revision:1,entries:{},species:{},mixes:[]});
+ const api=async()=>response({revision:1,entries:{},species:{},mixes:{}});
  for(const stream of [false,undefined]){
   const view={materialManifest:{},refreshMaterials:async()=>{},refreshPlants:async()=>{},render(){}};
   const options={api,...(stream===false?{stream}: {})};

@@ -1091,7 +1091,7 @@ export function disposeObject(root, { keepMaterials = new Set(), keepGeometries 
     o.userData.disposed = true;
     if (o.isInstancedMesh) o.dispose();
     if (o.isSkinnedMesh && o.skeleton && (!cachedSkeletons.has(o.skeleton) || cachedSkeletons.get(o.skeleton) === root)) skeletons.add(o.skeleton);
-    if (o.geometry && !keepGeometries.has(o.geometry)) geometries.add(o.geometry);
+    if (o.geometry && !o.geometry.userData.bedVariant && !keepGeometries.has(o.geometry)) geometries.add(o.geometry);
     for (const m of o.material ? [].concat(o.material) : []) {
       if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
       if (skipMaterials?.has(m)) continue;

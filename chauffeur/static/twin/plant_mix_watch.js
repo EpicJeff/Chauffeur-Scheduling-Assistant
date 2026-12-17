@@ -56,7 +56,7 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
         ({ response, catalogue } = await read(initial));
       } catch (error) {
         if (initial && !warned && !halt.signal.aborted && error?.name === 'TimeoutError') {
-          warned = true; console.warn('Plant mixes initial read timed out; using kit presets until a retry succeeds.');
+          warned = true; console.warn('Plant mixes initial read timed out; bed plants are hidden until a retry succeeds.');
         }
         // Fetch's TypeError is the browser's offline/network-failure response.
         if (!halt.signal.aborted && error?.name !== 'TimeoutError' && !(error instanceof TypeError)) console.error('Plant mixes read failed:', error);
@@ -66,7 +66,7 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
       if (halt.signal.aborted) return;
       if (response.status === 401 || response.status === 403) { await clear(); stop(); return; }
       if (!response.ok) { console.error('Plant mixes read failed: HTTP', response.status); await clear(); return; }
-      if (!catalogue || !Array.isArray(catalogue.mixes)) { await clear(); return; }
+      if (!catalogue?.mixes || typeof catalogue.mixes !== 'object' || Array.isArray(catalogue.mixes)) { await clear(); return; }
       if (catalogue.revision === revision) return;
       setPlantMixes(catalogue.mixes || {});
       view.plantMixes = plantMixMap();
