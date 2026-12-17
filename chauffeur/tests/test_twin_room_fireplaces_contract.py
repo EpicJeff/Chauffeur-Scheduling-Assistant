@@ -45,6 +45,9 @@ def cases():
         f = fp('south', side); frame = fires.room_fireplace_frame(b, f)
         if side == 'left':
             assert frame['face'] == face and frame['start'] == .25 and frame['end'] == 19.75
+        else:
+            # The return walls are wholly behind the outward-facing side.
+            assert frame['start'] == 0 and frame['end'] == 20
         add(copy.deepcopy(b), f, None if side == 'left' else fires.NO_ROOM)
     # Legacy flat exterior walls without footprints are drawn on the outside face.
     legacy = copy.deepcopy(b)
@@ -56,6 +59,8 @@ def cases():
     w = reversed_wall['walls'][0]; w['from'], w['to'] = w['to'], w['from']
     assert fires.room_fireplace_frame(reversed_wall, fp('south','right'))['face'] == [12, .5]
     add(reversed_wall, fp('south','right'))
+    outside = fires.room_fireplace_frame(reversed_wall, fp('south','left'))
+    assert outside['start'] == 0 and outside['end'] == 20
     add(copy.deepcopy(reversed_wall), fp('south','left'), fires.NO_ROOM)
     add(copy.deepcopy(b), fp('absent'), fires.CHOOSE_WALL)
     ghost = copy.deepcopy(b); ghost['walls'][-1]['state'] = 'ghost'
@@ -132,6 +137,15 @@ assert.deepEqual(JSON.parse(JSON.stringify(frame)),config.frame);
 const f=await import(file('static/twin/room_fireplaces.js'));
 assert.equal(f.defaultRoomFireplaceAt(config.building,null),null);
 """, dict(building=b)), 0)
+
+    def test_far_side_partition_does_not_shorten_fireplace_host(self):
+        b=building()
+        b['walls'][0]['joints'][1]='j4'
+        b['joints'][5]['at']=[10,-6]
+        # The middle partition is behind south's left face: the full ten-foot
+        # host remains available, but a fireplace still cannot span its joint.
+        self.check_frame(b,{**fp('south'),'at':7},end=10,start=.25)
+        self.check_frame(b,{**fp('south'),'at':7.1},fires.DOES_NOT_FIT,end=10,start=.25)
 
 
 if __name__ == '__main__':

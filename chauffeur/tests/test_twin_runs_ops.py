@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.pop('HA_BASE_URL',None)
 os.environ['CHAUFFEUR_DATA_DIR']=tempfile.mkdtemp(prefix='chauffeur_runs_')
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parent)]
-from test_twin_runs_contract import building,record
+from test_twin_runs_contract import building,record,joined_building
 from services import twin_model, twin_model_ops as ops, twin_model_bridge as bridge, twin_runs as runs
 from twin_live_node_rig import run as node
 
@@ -19,6 +19,24 @@ def command(kind,**fields): return dict(op=kind+'_run',building='demo',**fields)
 
 
 class RunOps(unittest.TestCase):
+    def test_joined_default_and_slide_server_client(self):
+        model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[joined_building()]))[0]
+        cases=[]
+        for operation in [command('add',wall='south'),command('update',run='run:0',at=-1),
+                          command('update',run='run:0',at=10)]:
+            before=bridge.flatten(model);model,words=ops.apply(model,operation)
+            r=model['buildings'][0]['runs'][0]
+            self.assertNotEqual(r.get('state'),'ghost')
+            if operation['op']=='add_run':
+                self.assertEqual(r['at'],11.75)
+                self.assertEqual([e['type'] for e in r['elements']],['sink','dishwasher','base'])
+            else:self.assertEqual(r['at'],operation['at'])
+            cases.append(dict(plan=before,op=operation,expected=r))
+        self.assertEqual(node(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){const r=applyLocal(c.plan,c.op);assert.ok(r);assert.deepEqual(r.plan.buildings[0].runs[0],c.expected);}
+""",dict(cases=cases)),0)
+
     def test_delete_room_removes_only_its_runs(self):
         model=house()
         for room in model['buildings'][0]['rooms']: room['name']=room['id'].title()
