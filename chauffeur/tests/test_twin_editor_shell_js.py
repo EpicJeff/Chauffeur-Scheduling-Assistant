@@ -14,6 +14,7 @@ LABELS = dict(zip(
     ['Select', 'Move', 'Turn', 'Scale', 'Draw room', 'Draw wall', 'Split room', 'Add door', 'Add window', 'Add anchor', 'Add stair', 'Add solar zone', 'Add meter', 'Add electric panel', 'Add charger', 'Add parking spot', 'Add robot mower', 'Add mower dock', 'Roof', 'Add floor', 'Delete', 'Undo', 'Redo', 'Sheet', 'Library', 'Add effect', 'Ground and yard']))
 LABELS['add-porch'] = 'Add porch'
 LABELS.update({'add-robot-vacuum': 'Add robot vacuum', 'add-robot-mop': 'Add robot mop', 'add-cleaner-dock': 'Add cleaner dock'})
+LABELS.update({'add-fireplace': 'Fireplace', 'add-chimney': 'Chimney'})
 
 
 class Page(HTMLParser):
@@ -77,6 +78,14 @@ def test_homes(p):
     assert parent['attrs'].get('data-toolbar-group') == 'structure'
     siblings = [n['attrs'].get('id') for n in p.nodes if n['parent'] == porch['parent'] and n['tag'] == 'button']
     assert siblings.index('rail-add-porch') == siblings.index('rail-draw-room') + 1
+    for tool in ['add-fireplace', 'add-chimney']:
+        assert p.inside(p.by_id('rail-' + tool), 'editor-structure-menu')
+    for tool in ['add-door', 'add-window']:
+        assert p.by_id('rail-' + tool)['parent'] == porch['parent']
+    menu = p.by_id('editor-structure-menu')
+    assert p.nodes[menu['parent']]['attrs'].get('data-toolbar-group') == 'structure'
+    summary = next(n for n in p.nodes if n['parent'] == p.nodes.index(menu) and n['tag'] == 'summary')
+    assert summary['attrs']['aria-label'] == 'More structure'
     for tool in ['add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']:
         assert p.inside(p.by_id('rail-' + tool), 'editor-equipment-menu')
     for id in ['editor-status', 'editor-save-state']:
@@ -225,6 +234,27 @@ const nodes=config.nodes.map(n=>document.createElement(n.tag));
 config.nodes.forEach((n,i)=>{for(const [k,v] of Object.entries(n.attrs))nodes[i].setAttribute(k,v??'');
  if(!['script','style'].includes(n.tag))nodes[i].textContent=n.text;
  (n.parent===null?document.body:nodes[n.parent]).append(nodes[i]);});
+await test('structure menu shares real toolbar pick, Escape, focus and outside-close handlers',async()=>{
+ const source=readFileSync(new URL(file('static/twin/editor/editor.js')),'utf8');
+ const start=source.indexOf('// Menu panels are fixed'),end=source.indexOf("listen(el('editor-floor-add')",start);
+ assert.ok(start>=0&&end>start);
+ const abort=new AbortController(),listen=(node,type,handler,options={})=>node?.addEventListener(type,handler,{...options,signal:abort.signal});
+ const {isSceneSearchTarget}=await import(file('static/twin/editor/scene_search_target.js'));
+ new Function('document','window','listen','isSceneSearchTarget',source.slice(start,end))(document,window,listen,isSceneSearchTarget);
+ const structure=el('editor-structure-menu'),roof=el('editor-roof-menu');
+ try{
+  roof.open=true;structure.open=true;structure.dispatchEvent(new Event('toggle'));
+  assert.equal(roof.open,false,'opening More structure closes sibling menus');
+  for(const tool of ['add-fireplace','add-chimney']){
+   const button=el('rail-'+tool),disabled=button.disabled;button.disabled=false;
+   structure.open=true;await press(button.querySelector('span'));assert.equal(structure.open,false,'pick closes More structure');button.disabled=disabled;
+  }
+  structure.open=true;el('rail-add-chimney').focus();
+  document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  assert.equal(structure.open,false);assert.equal(document.activeElement,structure.querySelector('summary'));
+  structure.open=true;document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));assert.equal(structure.open,false);
+ }finally{abort.abort();structure.open=false;roof.open=false;}
+});
 await test('new questions, pauses and checkpoints reveal Argyle once; logs and repeated polls preserve the chosen tab',async()=>{
  const {createDock}=await import(file('static/twin/editor/dock.js')),{createPanel}=await import(file('static/twin/editor/panel.js'));
  const dock=createDock({host:el('editor-dock')}),panel=createPanel({dock,afterSay:async()=>{}});

@@ -200,7 +200,7 @@ export async function boot() {
     const building = candidate?.building ?? candidate?.buildingId;
     const owner = shownPlan()?.buildings?.find(b => b.id === building);
     const piece = [...(owner?.anchors || []), ...(owner?.items || []), ...(shownPlan()?.site?.furniture || []), ...(shownPlan()?.site?.planting || [])].find(p => p.id === id);
-    const postParent = ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(candidate?.kind) && !candidate.parentPieceId && !candidate.porchId ? postParentId(owner, id) : null;
+    const postParent = ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(candidate?.kind) && !candidate.parentPieceId && !candidate.porchId ? postParentId(owner, id) : null;
     const enriched = postParent ? { ...candidate, parentPieceId: postParent } : candidate;
     return visibility.isPickable(piece?.device ? { ...enriched, visibilityKind: 'device' }
       : piece?.object_kind === 'lamp' ? { ...enriched, visibilityKind: 'fixture' } : enriched);
@@ -1145,7 +1145,7 @@ export async function boot() {
     flags = createFlags({ view, getModel: () => snapshot.model, getPlan: shownPlan,
       tools, panel, op: applyOp, canEdit, signal: lifecycle.signal, onInteract, managed: true,
       onReview: item => checks?.show(item) });
-    draw = createDraw({ dock, cancelOtherDrawing: () => { terrain?.cancel(); lot?.cancel(); }, view, tools, getPlan: shownPlan, op: operation => applyOpNow(operation),
+    draw = createDraw({ dock, visibility, cancelOtherDrawing: () => { terrain?.cancel(); lot?.cancel(); }, view, tools, getPlan: shownPlan, op: operation => applyOpNow(operation),
       gesture: history.perform, canEdit, panel, signal: lifecycle.signal, onInteract, surfaceAt: placementLibrary.surfaceAt, groundPoint: event => library.ground(event) });
     roofTools = createRoofTools({ dock, view, tools, getPlan: shownPlan,
       op: (operation, options) => history.perform(() => applyOpNow(operation, options)),
@@ -1196,7 +1196,7 @@ export async function boot() {
         previewing = value; view?.bake?.syncBlocked?.();
         terrain.cancel(); devices.cancel(); roofTools.cancel(); draw.cancel(); tools.select(null); pauses.dismiss(); panel.readOnly(value);
         tools.refreshCard(); syncBuildButton();
-        for (const id of ['move', 'rotate', 'scale', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-level', 'delete', 'roof']) el(`rail-${id}`).disabled = value;
+        for (const id of ['move', 'rotate', 'scale', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-anchor', 'add-level', 'delete', 'roof']) el(`rail-${id}`).disabled = value;
         if (!value) pauses.resume();
       },
     });

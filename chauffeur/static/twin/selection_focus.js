@@ -61,7 +61,7 @@ export function createSelectionFocus({ compile, render, failed, warmState = () =
     const stamp = revision, pending = [], warm = new THREE.Group(), warmKeys = new Set();
     const allowed = new Set(room?.allowed || []), walls = new Set(room?.walls || []), eligible = new Set();
     const selectedIds = new Map(), buildings = new Set();
-    const selectsPorchChild = members.some(m=>['porch_post','porch_stair','porch_door','porch_fireplace'].includes(m.kind));
+    const selectsPorchChild = members.some(m=>['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(m.kind));
     for (const member of members) {
       if (member.kind === 'building') buildings.add(member.building);
       else {
