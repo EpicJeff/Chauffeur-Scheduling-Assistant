@@ -695,6 +695,17 @@ export const yardKey = (plan, kit, tier, options) => JSON.stringify(yardPartKeys
 
 const neutralHandoffs = new WeakMap();
 const bedCardReads = new WeakMap();
+const plantCardKey = (look, seed) => 'plant_card:' + JSON.stringify([look, seed]);
+function cachedPlantCard(cache, look, seed) {
+  const key=plantCardKey(look,seed), oldKey='plant_card:'+look;
+  if(cache.has(key))return cache.get(key);
+  // Accept material maps supplied by older callers, retaining one owner entry.
+  const old=cache.get(oldKey);
+  if(old && (old.userData.cardSeed===undefined || old.userData.cardSeed===seed)){
+    cache.delete(oldKey);cache.set(key,old);return old;
+  }
+  return null;
+}
 const yieldMacrotask = () => new Promise(resolve => setTimeout(resolve, 0));
 function yardOwner(object, fallback) {
   while (object.parent && object.name !== 'yard') object = object.parent;
@@ -1137,7 +1148,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       // no meshes to recover these dependencies by traversal, so retain the
       // same procedural/card caches that an ordinary rebuild borrows.
       if(viewing)for(const [key,material] of previous?.userData.materials || [])
-        if(!mats.has(key) && /^(tree:|plant_card:|plant-card-season:|model:plant)/.test(key))mats.set(key,material);
+        if(!mats.has(key) && /^(tree:|plant_card:|plant-card-season(?:-instanced)?:|model:plant)/.test(key))mats.set(key,material);
       for (const object of previous?.children || []) if (object.userData.yardPart === 'plants' && object.userData.plantAppearance) {
         const key = object.userData.plantAppearance;
         if (!available.has(key)) available.set(key, []);
@@ -1145,6 +1156,36 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       }
       const buildPlants = async baker => {
         const handEntries = [];
+        let yieldStart=performance.now();
+        const sharedCard = async (look, seed, holder, sourceVariant=null) => {
+          if(holder.userData.disposed)return null;
+          let cache=yardOwner(holder,root).userData.materials;
+          let material=cachedPlantCard(cache,look.key,seed), bakeMs=0;
+          if(!material){
+            if(!bedCardReads.has(cache))bedCardReads.set(cache,new Map());
+            const reads=bedCardReads.get(cache), readKey=JSON.stringify([look.key,seed]);
+            if(!reads.has(readKey)){
+              const bake=r=>bakePreset(look.preset,seed,r,look.options,look.season,
+                renderer?{useRenderTarget:true,samples:4,compileAsync:tier==='low'?null:compileAsync,sourceVariant}:{sourceVariant});
+              reads.set(readKey,{users:new Set(),promise:(renderer?bake(renderer):baker?bake(baker):queuePlantBake(bake)).finally(()=>reads.delete(readKey))});
+            }
+            const pending=reads.get(readKey);pending.users.add(holder);
+            const card=await pending.promise;
+            const release=()=>{if(!pending.released){pending.released=true;card.material.dispose();card.texture.dispose();}};
+            if([...pending.users].every(g=>g.userData.disposed)){release();return null;}
+            if(holder.userData.disposed)return null;
+            cache=yardOwner(holder,root).userData.materials;
+            material=cachedPlantCard(cache,look.key,seed);
+            if(material){if(material!==card.material)release();}
+            else {
+              material=card.material;
+              Object.assign(material.userData,{cardAspect:card.aspect,cardSeed:seed,plantSpeciesLook:look.key});
+              cache.set(plantCardKey(look.key,seed),material);
+            }
+            bakeMs=card.bakeMs||0;
+          }
+          return {material,aspect:material.userData.cardAspect,bakeMs,seasonLeaves:material.seasonLeaves};
+        };
         for (let index = 0; index < (site.planting || []).length; index++) {
           const p = site.planting[index]; if (!objectShown(p, !viewing)) continue; if (!p.at || !p.preset || !(p.height > 0)) continue;
           const species = plantSpecies(p, plantSpeciesMap()), look = plantLookKey(p, plantSpeciesMap());
@@ -1184,13 +1225,9 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             object = holder;
             if (viewing) { holder.userData.viewingTree = true; holder.name = `tree:${index}`; }
             if (!cards.has(look)) {
-              const old = mats.get('plant_card:' + look);
-              const cached = old && (old.userData.cardSeed === undefined || old.userData.cardSeed === cardSeed) ? old : null;
-              const card = cached ? { material: cached, texture: cached.map, aspect: cached.userData.cardAspect }
-                : await bakePreset(preset, cardSeed, renderer || baker, species?.options, species?.season, renderer ? { useRenderTarget: true, samples: 4 } : {});
-              Object.assign(card.material.userData, { cardAspect: card.aspect, cardSeed,
-                ...(species ? { plantSpeciesLook: look } : {}) });
-              mats.set('plant_card:' + look, card.material); cards.set(look, card);
+              const card=await sharedCard(generationLook,cardSeed,holder);
+              if(!card)return;
+              cards.set(look,card);
             }
             const card = cards.get(look), h = p.height * 1.08;
             if(card.material.seasonLeaves){
@@ -1220,7 +1257,9 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             const tree = new THREE.Group();tree.seasonLeaves=generation.leaves;
             Object.defineProperty(tree.userData,'bedVariants',{value:new Set([generation])});
             for (const mesh of generation.meshes) {
-              const geometry = viewing ? mesh.geometry : mesh.geometry.attributes.seasonLeaf ? mesh.geometry.clone() : branchInstance(mesh.geometry,generation);
+              const geometry = viewing ? mesh.geometry : branchInstance(mesh.geometry,generation);
+              if(!viewing && mesh.geometry.attributes.seasonLeaf)
+                geometry.setAttribute('seasonLeaf',mesh.geometry.attributes.seasonLeaf.clone());
               const attribute=geometry.attributes.seasonLeaf;
               if(!viewing && attribute)for(let i=0;i<attribute.count;i++)attribute.setY(i,hue);
               let material=mesh.material;
@@ -1256,62 +1295,30 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             object.clear();
           }
           // Let loading/status controls paint while full presets are generated.
-          if (index % (viewing ? 64 : 4) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+          if (performance.now()-yieldStart>=12) {
+            await new Promise(resolve => setTimeout(resolve, 0));yieldStart=performance.now();
+          }
         }
         if (viewing) await instanceHandPlants(group,handEntries,{low:tier==='low',mats,useVariant,canPrebake,
           getMaterials:holder=>yardOwner(holder,root).userData.materials,
           cardsReady:holder=>{const owner=yardOwner(holder,root);writeWeatherOpen(holder,skyCover,owner.parent?1:FT);captureBakeMaterials(holder);owner.userData.plantCosts?.refresh();owner.userData.notify?.();},
           cardFor:async(look,seed,cell,source)=>{
-            let cache=yardOwner(cell,root).userData.materials;
-            const key='plant_card:'+look.key;
-            let material=cache.get(key);
-            if (!material || material.userData.cardSeed!==undefined && material.userData.cardSeed!==seed) {
-              const sourceVariant=source && handEntries.find(e=>e.look.key===look.key && (e.p.seed??1)===seed)?.generation;
-              const bake=r=>bakePreset(look.preset,seed,r,look.options,look.season,renderer?{useRenderTarget:true,samples:4,compileAsync:tier==='low'?null:compileAsync,sourceVariant}:{sourceVariant});
-              if(!bedCardReads.has(cache))bedCardReads.set(cache,new Map());
-              const reads=bedCardReads.get(cache),readKey='hand:'+JSON.stringify([look.key,seed]);
-              if(!reads.has(readKey))reads.set(readKey,{users:new Set(),promise:(renderer?bake(renderer):baker?bake(baker):queuePlantBake(bake)).finally(()=>reads.delete(readKey))});
-              const pending=reads.get(readKey);pending.users.add(cell);
-              const card=await pending.promise;
-              if([...pending.users].every(g=>g.userData.disposed)){
-                if(!pending.released){pending.released=true;card.material.dispose();card.texture.dispose();}return null;
-              }
-              if(cell.userData.disposed)return null;
-              cache=yardOwner(cell,root).userData.materials;
-              material=card.material;Object.assign(material.userData,{cardAspect:card.aspect,cardSeed:seed,plantSpeciesLook:look.key});cache.set(key,material);
+            const sourceVariant=source && handEntries.find(e=>e.look.key===look.key && (e.p.seed??1)===seed)?.generation;
+            const card=await sharedCard(look,seed,cell,sourceVariant);
+            if(cell.userData.disposed||!card)return null;
+            const cache=yardOwner(cell,root).userData.materials;
+            const kindKey='plant-card-season-instanced:'+look.key+':'+look.seasonKind+':'+seed;
+            if(!cache.has(kindKey)){
+              const copy=card.material.clone();copy.userData.seasonFoliage=look.seasonKind==='deciduous';
+              copy.defines={...copy.defines,PLANT_CARD_INSTANCING:1};cache.set(kindKey,copy);
             }
-            const kindKey='plant-card-season:'+look.key+':'+look.seasonKind+':'+seed;
-            if(!cache.has(kindKey)){const copy=material.clone();copy.userData.seasonFoliage=look.seasonKind==='deciduous';cache.set(kindKey,copy);}
-            return {material:cache.get(kindKey),sourceMaterial:material,aspect:material.userData.cardAspect,seasonLeaves:material.seasonLeaves};
+            return {...card,material:cache.get(kindKey),sourceMaterial:card.material};
           }});
         const cardFor = async (look, bedGroup, sourceVariant = null) => {
-          const currentRoot = () => yardOwner(bedGroup, root);
-          const key = 'plant_card:' + look.key;
-          const cache = currentRoot().userData.materials;
-          let material = cache.get(key), bakeMs = 0;
-          if (!material) {
-            if (!bedCardReads.has(cache)) bedCardReads.set(cache, new Map());
-            const reads = bedCardReads.get(cache);
-            if (!reads.has(key)) {
-              const users = new Set();
-              const bakeOpts = renderer ? { useRenderTarget: true, samples: 4, compileAsync: tier === 'low' ? null : compileAsync, sourceVariant } : { sourceVariant };
-              const bake = r => bakePreset(look.preset, 1000, r, look.options, look.season, bakeOpts);
-              const promise = (renderer ? bake(renderer) : baker ? bake(baker) : queuePlantBake(bake)).finally(() => reads.delete(key));
-              reads.set(key, {promise, users});
-            }
-            const pending = reads.get(key); pending.users.add(bedGroup);
-            const card = await pending.promise;
-            if ([...pending.users].every(g => g.userData.disposed)) {
-              if (!pending.released) { pending.released = true; card.texture.dispose(); card.material.dispose(); }
-              return null;
-            }
-            bakeMs = card.bakeMs || 0;
-            material = card.material;
-            Object.assign(material.userData, {cardAspect: card.aspect, plantSpeciesLook: look.key});
-            if (!bedGroup.userData.disposed) currentRoot().userData.materials.set(key, material);
-          }
-          material.userData.seasonFoliage = look.seasonKind === 'deciduous';
-          return {material, aspect: material.userData.cardAspect, bakeMs};
+          const card=await sharedCard(look,1000,bedGroup,sourceVariant);
+          if(bedGroup.userData.disposed||!card)return null;
+          card.material.userData.seasonFoliage=look.seasonKind==='deciduous';
+          return card;
         };
         for (const record of bedPlantRecords(plan, plantMixMap())) {
           const appearance = JSON.stringify([tier, viewing, record.bed, record.mix.revision, record.plants,
@@ -1325,10 +1332,10 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       };
       const needsCards = !renderer && ((tier === 'low' && (site.planting || []).some(p => {
         if (!objectShown(p, !viewing) || !p.at || !p.preset || !(p.height > 0)) return false;
-        const look = plantLookKey(p, plantSpeciesMap()), cached = mats.get('plant_card:' + look);
+        const look = plantLookKey(p, plantSpeciesMap()), cached = cachedPlantCard(mats,look,cardSeeds.get(look));
         return !cached || cached.userData.cardSeed !== undefined && cached.userData.cardSeed !== cardSeeds.get(look);
       })) || (['low', 'medium'].includes(tier) && bedPlantRecords(plan, plantMixMap())
-        .some(r => r.plants.some(p => !p.look.asset && !mats.has('plant_card:' + p.look.key)))));
+        .some(r => r.plants.some(p => !p.look.asset && !cachedPlantCard(mats,p.look.key,1000)))));
       if (needsCards) await queuePlantBake(buildPlants);
       else await buildPlants(null);
       stopPlants();

@@ -17,7 +17,7 @@ export function handCardGeometry(aspect) {
   return geometry;
 }
 
-function instances(parent, entries, card = false) {
+function instances(parent, entries) {
   const buckets = new Map();
   for (const entry of entries) for (const mesh of entry.meshes) {
     const mirrored=entry.matrix.determinant()*mesh.matrix.determinant()<0;
@@ -40,7 +40,6 @@ function instances(parent, entries, card = false) {
     const values = bucket.flatMap(({entry}) => [entry.hue,
       seasonHash(entry.id + ':card:0'), seasonHash(entry.id + ':card:' + Math.PI / 2)]);
     geometry.setAttribute('plantSeason', new THREE.InstancedBufferAttribute(new Float32Array(values), 3));
-    if (card) first.mesh.material.defines = {...first.mesh.material.defines, PLANT_CARD_INSTANCING: 1};
     const mesh = new THREE.InstancedMesh(geometry, first.mesh.material, bucket.length);
     mesh.castShadow = first.mesh.castShadow ?? true; mesh.receiveShadow = true;
     mesh.userData.kind = 'planting';
@@ -96,18 +95,23 @@ export async function instanceHandPlants(group, entries, {low, cardFor, mats, ge
     const offset = new THREE.Matrix4().makeTranslation(-cell.position.x,0,-cell.position.z);
     const local = plants.map(p => ({...p, matrix:offset.clone().multiply(p.matrix)}));
     if (!low) instances(high,local);
-    let ready=false, pending=null, timer=null, failures=0;
+    let ready=false, pending=null, idleBusy=null, cancelIdle=null, timer=null, failures=0, lookIndex=0;
+    const looks=[...new Map(plants.map(p=>[JSON.stringify([p.look.key,p.seed]),p])).values()];
+    const stopIdle=()=>{cancelIdle?.();cancelIdle=null;clearTimeout(timer);timer=null;};
     async function buildCards() {
       const cardEntries=[], geometries=new Map(), leafData=new Map();
       try {
       for (const entry of plants) {
+        if (cell.userData.disposed) return;
         const card = await cardFor(entry.look, entry.seed, cell, entry.generation);
         if (cell.userData.disposed || !card) return;
         if (!geometries.has(entry.look.key)) geometries.set(entry.look.key,handCardGeometry(card.aspect));
         const holder = new THREE.Group(), part = new THREE.Mesh(geometries.get(entry.look.key),card.material);
         holder.add(part);holder.scale.setScalar(entry.p.height*1.08);
         applyObject(holder,entry.p,{units:1});holder.rotateY((entry.p.seed||0)*2.39996);
-        holder.position.copy(entry.position);holder.updateMatrix();
+        holder.position.copy(entry.position);
+        holder.position.y-=entry.carrier.userData.plantBaseOffset||0;
+        holder.updateMatrix();
         cacheModelMaterials(holder,'plant-card-instance:'+entry.look.key+':'+entry.look.seasonKind+':'+entry.seed+':'+objectMaterialKey(entry.p,entry.id),getMaterials(cell));
         part.updateMatrix();
         cardEntries.push({...entry,generation:null,matrix:offset.clone().multiply(holder.matrix),meshes:[part]});
@@ -120,22 +124,65 @@ export async function instanceHandPlants(group, entries, {low, cardFor, mats, ge
           entry.carrier.seasonLeaves=leafData.get(key);
         }
       }
-      instances(cards,cardEntries,true);ready=true;cardsReady(cell);
+      if (cell.userData.disposed) return;
+      instances(cards,cardEntries);ready=true;cardsReady(cell);
       } finally { geometries.forEach(g=>g.dispose()); }
     }
-    const ensure=()=>pending ||= buildCards().catch(error=>{pending=null;failures++;throw error;});
+    const failed=()=>{
+      if(cell.userData.disposed)return;
+      failures++;
+      if(failures<4&&!timer)timer=setTimeout(()=>{timer=null;if(!cell.userData.disposed)schedule();},[1000,5000,30000][failures-1]);
+    };
+    const ensure=()=>{
+      stopIdle();
+      if(cell.userData.disposed||ready||failures>=4)return Promise.resolve();
+      if(pending)return pending;
+      const inflight=idleBusy;
+      pending=(async()=>{
+        if(inflight)await inflight;
+        if(!cell.userData.disposed)await buildCards();
+      })().then(()=>{pending=null;},error=>{pending=null;failed();throw error;});
+      return pending;
+    };
     const schedule=()=>{
-      if(ready||pending||timer||cell.userData.disposed||failures>=4)return;
-      timer=setTimeout(()=>{timer=null;if(!canPrebake()){schedule();return;}ensure().catch(schedule);},[50,1000,5000,30000][failures]);
+      if(ready||pending||idleBusy||cancelIdle||timer||cell.userData.disposed||failures>=4)return;
+      const run=()=>{
+        cancelIdle=null;
+        if(cell.userData.disposed||ready||pending||idleBusy||timer)return;
+        if(!canPrebake()){schedule();return;}
+        if(lookIndex===looks.length){ensure().catch(()=>{});return;}
+        const entry=looks[lookIndex];
+        const step=Promise.resolve().then(()=>cell.userData.disposed?null:cardFor(entry.look,entry.seed,cell,entry.generation));
+        idleBusy=step;
+        step.then(card=>{
+          if(idleBusy===step)idleBusy=null;
+          if(cell.userData.disposed||!card)return;
+          lookIndex++;
+          if(!pending)schedule();
+        },()=>{if(idleBusy===step)idleBusy=null;if(!pending)failed();});
+      };
+      if(typeof globalThis.requestIdleCallback==='function'){
+        const id=globalThis.requestIdleCallback(run);cancelIdle=()=>globalThis.cancelIdleCallback?.(id);
+      }else if(canPrebake()){
+        const id=setTimeout(run,50);cancelIdle=()=>clearTimeout(id);
+      }
     };
     Object.defineProperties(cell.userData, {
       ensureBedPlantCards:{value:ensure}, scheduleBedPlantCards:{value:schedule},
-      onDispose:{value:()=>clearTimeout(timer)},
+      onDispose:{value:stopIdle},
     });
-    if (low) await ensure();
+    if (low) {
+      await ensure();
+      if(cell.userData.disposed)return;
+    }
     else {
       const update=cell.update;
-      cell.update=function(camera){update.call(this,camera);if(cards.visible&&!ready){high.visible=true;cards.visible=false;if(failures<4&&!timer)ensure().catch(schedule);}};
+      cell.update=function(camera){
+        if(cell.userData.disposed)return;
+        update.call(this,camera);
+        if(cards.visible&&!ready){high.visible=true;cards.visible=false;if(failures<4&&!timer)ensure().catch(()=>{});}
+        else schedule();
+      };
     }
   }
 }

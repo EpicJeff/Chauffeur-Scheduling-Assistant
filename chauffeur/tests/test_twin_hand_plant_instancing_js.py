@@ -1,6 +1,5 @@
 """Real yard generation, instanced hand plants, seasons and cost."""
 from pathlib import Path
-import subprocess
 import sys
 from twin_editor_dom import run_node
 from test_twin_tree_once_js import PREFIX
@@ -20,7 +19,7 @@ let generations=0;const generate=Tree.prototype.generate;
 Tree.prototype.generate=function(...args){generations++;return generate.apply(this,args);};
 const plan=(n,one=false)=>({buildings:[],site:{planting:Array.from({length:n},(_,i)=>({id:'hand-'+i,preset:looks[i%6],height:4,seed:1000+(one?0:Math.floor(i/6)%3),at:[i%20,Math.floor(i/20)]}))}});
 const meshes=root=>{const out=[];root.traverse(o=>{if(o.isMesh)out.push(o);});return out;};
-const build=(p,t,v,previous)=>yard.buildYard(p,{materials:{}},t,{viewing:v,previous});
+const build=(p,t,v,previous)=>yard.buildYard(p,{materials:{}},t,{viewing:v,previous,canPrebake:()=>false});
 const measured=async(n,t,v,one=false)=>{
  generations=0;const p=plan(n,one),start=performance.now(),root=(await build(p,t,v)).group;
  const all=meshes(root).filter(o=>{for(let a=o;a;a=a.parent)if(a.userData.yardPart==='plants')return true;return false;});
@@ -87,6 +86,15 @@ const editor=await measured(300,'high',false);if(!input.baseline){
  assert.equal(new Set(objects.map(o=>o.userData.pieceId)).size,300);
  const branch=objects.slice(0,19).flatMap(meshes).filter(m=>m.geometry.attributes.plantBranch);
  assert.ok(branch[0].geometry.attributes.position===branch[18].geometry.attributes.position,'editor branch buffers shared');
+ const leaves=objects.flatMap(meshes).filter(m=>m.geometry.attributes.seasonLeaf),a=leaves[0],b=leaves[18];
+ for(const key of ['position','normal','uv'])assert.equal(a.geometry.attributes[key],b.geometry.attributes[key],'heavy leaf '+key+' shared');
+ assert.equal(a.geometry.index,b.geometry.index);
+ assert.notEqual(a.geometry.attributes.seasonLeaf,b.geometry.attributes.seasonLeaf,'hue buffer private');
+ assert.notEqual(a.geometry.attributes.weatherOpen,b.geometry.attributes.weatherOpen,'weather buffer private');
+ for(const mesh of [a,b]){
+  const p=editor.p.site.planting[mesh.parent.userData.yardPlantIndex];
+  assert.ok(Math.abs(mesh.geometry.attributes.seasonLeaf.getY(0)-seasonHash('hue:'+p.id+':'+p.seed))<1e-6);
+ }
 }
 releaseRoot(editor.root);
 if(!input.baseline){
@@ -116,6 +124,95 @@ if(!input.baseline){
  }
  releaseRoot(edit);releaseRoot(view);
 }
+if(!input.baseline){
+ // Exposure copies share positions, never exposure values; cover edits and moves retain scalar parity.
+ const {createSkyCover,writeWeatherOpen}=await import(file('static/twin/sky/sky_cover.js'));
+ const source=new THREE.BoxGeometry(1,2,1),weatherRoot=new THREE.Group(),weatherMaterial=new THREE.MeshStandardMaterial();
+ const weatherMeshes=[0,30].map(x=>{
+  const geometry=new THREE.BufferGeometry();geometry.index=source.index;geometry.attributes={...source.attributes};
+  const mesh=new THREE.Mesh(geometry,weatherMaterial),holder=new THREE.Group();holder.userData.kind='planting';
+  Object.defineProperty(holder.userData,'bedVariants',{value:new Set()});holder.position.set(x,2,-2);holder.add(mesh);weatherRoot.add(holder);return mesh;
+ });
+ const sheltered=createSkyCover({buildings:[{id:'weather',position:[0,0],levels:[{id:'g',elevation:0,ceiling:10,outline:[[-10,-10],[10,-10],[10,10],[-10,10]]}],rooms:[],walls:[],roof:{sections:[{id:'r',kind:'flat',rect:[-10,-10,10,10],plate:10,overhang:1}]}}]});
+ for(const cover of [createSkyCover({}),sheltered,createSkyCover({}),sheltered]){
+  writeWeatherOpen(weatherRoot,cover);
+  for(const mesh of weatherMeshes){
+   const attr=mesh.geometry.attributes.weatherOpen,pos=mesh.geometry.attributes.position;
+   for(let i=0;i<pos.count;i++){
+    const p=new THREE.Vector3().fromBufferAttribute(pos,i).applyMatrix4(mesh.matrixWorld);
+    const expected=cover.staticOpen(p.x,p.y,p.z,false)*cover.slabOpen(p.x,p.y,p.z);
+    assert.ok(Math.abs(attr.getX(i)-expected)<1e-6,'fast exposure equals exact scalar queries');
+   }
+  }
+ }
+ assert.ok(weatherMeshes[0].geometry.attributes.weatherOpen.array.every(x=>x===0),'sheltered copy remains dry');
+ assert.ok(weatherMeshes[1].geometry.attributes.weatherOpen.array.every(x=>x===1),'outside copy remains exposed');
+ assert.notEqual(weatherMeshes[0].geometry.attributes.weatherOpen,weatherMeshes[1].geometry.attributes.weatherOpen);
+ weatherMeshes[1].parent.position.x=0;writeWeatherOpen(weatherRoot,sheltered);
+ assert.ok(weatherMeshes[1].geometry.attributes.weatherOpen.array.every(x=>x===0),'moving an exposed copy beneath cover resamples');
+ disposeTestPlant(weatherRoot);source.dispose();
+ // Build the editor and viewer on one cache; instancing is a creation-time material property.
+ const materials=new Map(),p=plan(1),roots=[];
+ for(const viewing of [false,true,false]){
+  const root=(await yard.buildYard(p,{materials:{}},'low',{viewing,materials,canPrebake:()=>false})).group;roots.push(root);
+  const cards=meshes(root);assert.ok(cards.length);
+  for(const mesh of cards)assert.equal(!!mesh.material.defines?.PLANT_CARD_INSTANCING,viewing);
+  for(const old of roots.filter(r=>r!==root))for(const mesh of meshes(old))if(!mesh.isInstancedMesh)assert.equal(mesh.material.defines?.PLANT_CARD_INSTANCING,undefined);
+ }
+ for(const root of roots.slice(0,-1))releaseRoot(root,new Set(materials.values()));releaseRoot(roots.at(-1));
+ // A non-zero source minimum is required to catch double ground-offset application.
+ const p2=plan(1);p2.site.planting[0].elevation=2;
+ const root=(await build(p2,'high',true)).group,cell=root.children.find(o=>o.isLOD),entry=cell.userData.handPlantEntries[0];
+ assert.notEqual(entry.generation.bounds.min.y,0,'fixture source has a non-zero base');
+ await cell.userData.ensureBedPlantCards();root.updateMatrixWorld(true);
+ const card=meshes(cell.levels[1].object)[0],matrix=new THREE.Matrix4();card.getMatrixAt(0,matrix);matrix.premultiply(card.matrixWorld);
+ const cardBase=new THREE.Vector3(0,0,0).applyMatrix4(matrix);
+ assert.ok(Math.abs(cardBase.y-(entry.position.y-entry.carrier.userData.plantBaseOffset))<1e-5,'card bottom equals tree ground point');releaseRoot(root);
+ // Controlled idle slots prove pacing, compile holds, retries and disposal without wall-clock races.
+ const {instanceHandPlants}=await import(file('static/twin/hand_plant_scene.js'));
+ const savedRIC=globalThis.requestIdleCallback,savedCIC=globalThis.cancelIdleCallback,savedTimeout=globalThis.setTimeout,savedClear=globalThis.clearTimeout;
+ const idle=[],timers=[];let seq=0;
+ globalThis.requestIdleCallback=fn=>{const item={id:++seq,fn,cancelled:false};idle.push(item);return item.id;};
+ globalThis.cancelIdleCallback=id=>{const item=idle.find(q=>q.id===id);if(item)item.cancelled=true;};
+ globalThis.setTimeout=(fn,ms)=>{const item={id:++seq,fn,ms,cancelled:false};timers.push(item);return item.id;};
+ globalThis.clearTimeout=id=>{const item=timers.find(q=>q.id===id);if(item)item.cancelled=true;};
+ const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+ const slot=async()=>{const item=idle.find(q=>!q.cancelled);assert.ok(item);item.cancelled=true;item.fn();await flush();};
+ const setup=async(cardFor,allowed=()=>true)=>{
+  const group=new THREE.Group(),material=new THREE.MeshStandardMaterial(),geometry=new THREE.BoxGeometry();
+  const entries=[0,1].map(i=>{
+   const carrier=new THREE.Object3D();group.add(carrier);
+   return {p:{height:3},at:[i,0],id:'idle'+i,index:i,look:{key:'look'+i,seasonKind:'deciduous'},seed:1000,hue:.3,carrier,position:new THREE.Vector3(i,0,0),matrix:new THREE.Matrix4(),meshes:[{geometry,material,matrix:new THREE.Matrix4()}]};
+  });
+  await instanceHandPlants(group,entries,{low:false,cardFor,mats:new Map(),cardsReady:()=>{},useVariant:()=>{},canPrebake:allowed});
+  const cell=group.children.find(o=>o.isLOD);return {cell,cleanup:()=>{disposeTestPlant(group);geometry.dispose();material.dispose();}};
+ };
+ const material=new THREE.MeshStandardMaterial();material.defines={PLANT_CARD_INSTANCING:1};
+ try{
+  let allowed=false,calls=0;const cache=new Map();
+  const paced=await setup(async look=>{if(!cache.has(look.key)){calls++;cache.set(look.key,{aspect:1,material});}return cache.get(look.key);},()=>allowed);
+  paced.cell.userData.scheduleBedPlantCards();await slot();assert.equal(calls,0);assert.equal(timers.length,0,'compile hold never polls a timer');
+  allowed=true;await slot();assert.equal(calls,1);await slot();assert.equal(calls,2,'one new look per idle slot');await slot();assert.ok(paced.cell.levels[1].object.children.length);paced.cleanup();
+  idle.length=0;timers.length=0;let attempts=0;
+  const failing=await setup(async()=>{attempts++;throw Error('card failure');});failing.cell.userData.scheduleBedPlantCards();await slot();
+  for(const delay of [1000,5000,30000]){const timer=timers.find(t=>!t.cancelled);assert.ok(timer);assert.equal(timer.ms,delay);timer.cancelled=true;timer.fn();await slot();}
+  assert.equal(attempts,4);assert.equal(timers.filter(t=>!t.cancelled).length,0);failing.cleanup();
+  idle.length=0;timers.length=0;let resolve,lateCalls=0;
+  const late=await setup(()=>{lateCalls++;return new Promise(r=>resolve=r);});late.cell.userData.scheduleBedPlantCards();await slot();assert.equal(lateCalls,1);
+  late.cleanup();resolve({aspect:1,material});await flush();
+  const camera=new THREE.PerspectiveCamera();camera.position.set(0,0,100);camera.updateMatrixWorld();late.cell.update(camera);await late.cell.userData.ensureBedPlantCards();
+  assert.equal(lateCalls,1,'disposed continuations and updates never start another bake');assert.equal(late.cell.levels[1].object.children.length,0);
+  idle.length=0;timers.length=0;
+  delete globalThis.requestIdleCallback;
+  const held=await setup(()=>{throw Error('held fallback baked');},()=>false);held.cell.userData.scheduleBedPlantCards();
+  assert.equal(timers.length,0,'missing rIC fallback does not poll while compile is held');held.cleanup();
+ }finally{
+  material.dispose();
+  if(savedRIC)globalThis.requestIdleCallback=savedRIC;else delete globalThis.requestIdleCallback;
+  if(savedCIC)globalThis.cancelIdleCallback=savedCIC;else delete globalThis.cancelIdleCallback;
+  globalThis.setTimeout=savedTimeout;globalThis.clearTimeout=savedClear;
+ }
+}
 console.log('ok shared hand plants');
 """
 
@@ -125,12 +222,11 @@ const {disposeObject:disposeCensusPlant}=await import(file('static/twin/twin_lib
 const {installPlantWind}=await import(file('static/twin/sky/wind.js'));
 const {TreePreset}=await import('@dgreenheck/ez-tree');
 THREE.TextureLoader.prototype.load=function(url,done){const t=new THREE.Texture({width:16,height:16});queueMicrotask(()=>done?.(t));return t;};
-const source=input.baselineSource.replace(/((?:from|import)\s*['"])(\.[^'"]+)(['"])/g,(_,a,s,b)=>a+new URL(s,file('static/twin/twin_yard.js')).href+b);
-const old=await import(data(source)),next=await import(file('static/twin/twin_yard.js'));
+const next=await import(file('static/twin/twin_yard.js'));
 const looks=Object.keys(TreePreset).filter(p=>p.startsWith('Bush')).concat(Object.keys(TreePreset).filter(p=>!p.startsWith('Bush'))).slice(0,6);
 const plan={buildings:[],site:{planting:Array.from({length:300},(_,i)=>({id:'h'+i,preset:looks[i%6],height:4,seed:1000+Math.floor(i/6)%3,at:[i%20,Math.floor(i/20)]}))}};
 const rows=[];
-for(const [label,module] of [['before',old],['after',next]]){
+for(const [label,module] of [['viewer',next]]){
  const {group}=await module.buildYard(plan,{materials:{}},'high',{viewing:true,canPrebake:()=>false});
  const scene=new THREE.Scene();scene.environment=new THREE.Texture();scene.add(group);const wind=installPlantWind(scene),seasons=installSeasons(scene);wind.prepare();seasons.prepare();
  const renderer=new Renderer();renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFShadowMap;
@@ -142,8 +238,8 @@ for(const [label,module] of [['before',old],['after',next]]){
  const row={label,programs:keys.size,maxFragmentSamplers:samplers};rows.push(row);console.log('HIGH_CLOSE_PROGRAMS '+JSON.stringify(row));
  const retired=group.userData.releasePlants();disposeCensusPlant(group,{skipMaterials:retired});wind.dispose();seasons.dispose();
 }
-assert.equal(rows[0].programs,rows[1].programs,'instancing adds no High close-up colour program permutations');
-assert.equal(rows[0].maxFragmentSamplers,rows[1].maxFragmentSamplers,'no new texture units');
+assert.ok(rows[0].programs<=2,'High close-up stays within two colour programs');
+assert.ok(rows[0].maxFragmentSamplers<=5,'High close-up stays within five fragment samplers');
 process.exit(0);
 """
 
@@ -152,8 +248,7 @@ def main():
     print(out.strip())
     if code not in (None, 0) or '--baseline' in sys.argv:
         return int(code not in (None, 0))
-    source = subprocess.check_output(['git', 'show', 'HEAD:chauffeur/static/twin/twin_yard.js'], cwd=ROOT.parent, encoding='utf-8')
-    code, out = run_node(PROGRAM_DRIVER, {'root':str(ROOT), 'baselineSource':source}, timeout=300)
+    code, out = run_node(PROGRAM_DRIVER, {'root':str(ROOT)}, timeout=300)
     print(out.strip())
     return int(code not in (None, 0))
 

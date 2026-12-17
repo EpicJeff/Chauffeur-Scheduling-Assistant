@@ -1367,6 +1367,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     return map;
   };
   function* visit(o){if(o===(typeof exclude==='function'?exclude():exclude))return;yield o;for(const child of o.children)yield* visit(child);}
+  let plantSlabBoxes=null;
   function* writeObject(o) {
     const world=worldOf(o);
     if(o.userData.fixtureModel && !o.layers.isEnabled(31)){
@@ -1586,7 +1587,25 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       else p.fromBufferAttribute(g.attributes.position,i).applyMatrix4(world);
       p.multiplyScalar(worldScale);
     };
-    for(let i=0;i<count;i++) {
+    // Editor plants share source positions, but translated/rotated copies can
+    // have different shelter. Only skip their vertex queries when the entire
+    // finite source box proves every point sees open sky on this cover. Keep
+    // each geometry's exposure attribute and history private for later edits.
+    let planting=o;
+    while(planting && planting.userData.kind!=='planting')planting=planting.parent;
+    const cb=coverStates.has(cover)&&cover.bounds;
+    let fullyOpen=false;
+    if(planting?.userData.bedVariants && !o.isInstancedMesh && !ranges.length && cb){
+      if(!g.boundingBox)g.computeBoundingBox();
+      const box=g.boundingBox.clone().applyMatrix4(effective);
+      plantSlabBoxes ||= coverStates.get(cover).fixedParts.filter(([key])=>key.startsWith('outlineSlab')).map(([,box])=>box);
+      fullyOpen=!intersects(box,plantSlabBoxes) && [...box.min.toArray(),...box.max.toArray()].every(Number.isFinite)
+        && (box.min.y>=cb.top-EPS || box.max.x<cb.x0-EDGE || box.min.x>cb.x1+EDGE
+          || box.max.z<cb.z0-EDGE || box.min.z>cb.z1+EDGE);
+    }
+    if(fullyOpen){
+      base.fill(1);faces.fill(0);attribute.array.fill(1);updated=true;
+    }else for(let i=0;i<count;i++) {
       // A merged grass/terrain batch can itself cost hundreds of milliseconds.
       // Retain the exact loop state and arithmetic, yielding between short
       // vertex runs as well as between objects.

@@ -130,9 +130,10 @@ await test('lazy_cards_swap_at_world_distance_and_survive_bed_adoption',async()=
 });
 await test('plant_stats_hand_and_bed_frustum_distance_swap_and_reuse',async()=>{
  const p=plan();p.site.planting=[{id:'hand',preset:'Bush 1',height:3,seed:1,at:[20,5]}];
- const root=(await build(p,'high',true)).group;
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const root=(await yard.buildYard(p,{materials:{}},'high',{viewing:true,canPrebake:()=>false})).group;
  const parent=new THREE.Group();parent.scale.setScalar(FT);parent.position.set(0,200,0);parent.add(root);
- const lod=beds(root)[0];
+ const lod=beds(root)[0],hand=root.children.find(o=>o.userData.handPlantCell);
  const beforeCards=root.userData.plantCosts.groups().reduce((n,g)=>n+g.authoredTriangles,0);
  await lod.userData.ensureBedPlantCards();
  assert.ok(root.userData.plantCosts.groups().reduce((n,g)=>n+g.authoredTriangles,0)>beforeCards,'late cards refresh the cost index');
@@ -145,7 +146,12 @@ await test('plant_stats_hand_and_bed_frustum_distance_swap_and_reuse',async()=>{
  assert.equal(close.drawnNow,n+1);assert.equal(close.near,n+1);assert.equal(close.far,0);assert.ok(close.triangles>1000);
  aim(160);const traverse=root.traverse;root.traverse=()=>{throw Error('frame traversed scene');};
  try{costs.update(camera);}finally{root.traverse=traverse;}
- const far=costs.stats();assert.equal(far.placed,n+1);assert.equal(far.near,1);assert.equal(far.far,n);assert.equal(far.drawnNow,n+1);
+ const fallback=costs.stats();assert.equal(fallback.near,1);assert.equal(fallback.far,n);
+ assert.equal(hand.levels[0].object.visible,true,'hand trees stay visible past 120 ft before cards exist');
+ await Promise.all([lod.userData.ensureBedPlantCards(),hand.userData.ensureBedPlantCards()]);
+ costs.update(camera);
+ const far=costs.stats();assert.equal(far.placed,n+1);assert.equal(far.near,0);assert.equal(far.far,n+1);assert.equal(far.drawnNow,n+1);
+ assert.equal(hand.levels[1].object.visible,true,'hand cards replace trees once ready');
  assert.ok(far.triangles<close.triangles);assert.ok(far.draws<close.draws);
  camera.lookAt(camera.position.clone().add(new THREE.Vector3(0,10,0)));camera.updateMatrixWorld();costs.update(camera);
  assert.equal(costs.stats().drawnNow,0);assert.equal(costs.stats().triangles,0);
@@ -158,7 +164,9 @@ await test('plant_stats_hand_and_bed_frustum_distance_swap_and_reuse',async()=>{
  const handCosts=next.userData.plantCosts.groups().filter(g=>g.kind==='planting');
  assert.equal(hidden.triangles,handCosts.reduce((n,g)=>n+g.triangles,0));assert.equal(hidden.draws,handCosts.reduce((n,g)=>n+g.draws,0));
  console.log('PLANT_STATS '+JSON.stringify({close,far}));
- next.userData.releasePlants();
+ const keep=new Set(next.userData.materials.values());
+ const retired=root.userData.releasePlants(keep);disposeObject(root,{keepMaterials:keep,skipMaterials:retired});
+ const finalRetired=next.userData.releasePlants();disposeObject(next,{skipMaterials:finalRetired});
 });
 await test('imported_hand_costs_keep_shared_furniture_batches_and_low_geometry_near',async()=>{
  const {createPlantCosts}=await import(file('static/twin/plant_cost.js'));
@@ -468,6 +476,43 @@ await test('bed_and_hand_leaf_meshes_match_season_attributes_and_shadow_material
    seasons.dispose();root.userData.releasePlants();disposeObject(root);
   }
  }finally{species.setPlantSpecies(savedSpecies);mixes.setPlantMixes(Object.values(savedMixes));}
+});
+await test('hand_and_bed_seed_1000_share_one_card_and_dispose_every_material',async()=>{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const savedMixes=mixes.plantMixMap(),dispose=THREE.Material.prototype.dispose;
+ const made=new Set(),disposed=new Map();
+ THREE.Material.prototype.dispose=function(){disposed.set(this,(disposed.get(this)||0)+1);return dispose.call(this);};
+ try{
+  const sharedMix={id:'shared-card',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'})]};mixes.setPlantMixes([sharedMix]);
+  const p={buildings:[],site:{planting:[{id:'shared-hand',preset:'Bush 1',height:3,seed:1000,at:[20,5]}],
+   beds:[{id:'shared-bed',polygon:rect(0,0,15,10),plants:{mix:sharedMix.id,seed:1,pins:[{row:'a',at:[3,5],size:[2,2,3],rotation:0,seed:0}]}}]}};
+  const renderer=makeLiveRenderer();
+  const root=(await yard.buildYard(p,{materials:{}},'high',{viewing:true,canPrebake:()=>false,renderer})).group;
+  const hand=root.children.find(o=>o.userData.handPlantCell),bed=beds(root)[0];
+  await Promise.all([hand.userData.ensureBedPlantCards(),bed.userData.ensureBedPlantCards()]);
+  assert.equal(renderer.stats.renderCalls,1,'concurrent hand and bed requests bake exactly once');
+  const cards=[...root.userData.materials].filter(([key])=>key.startsWith('plant_card:'));
+  assert.equal(cards.length,1,'one source card cache entry');
+  const source=cards[0][1];assert.equal(source.userData.cardSeed,1000);
+  assert.ok(meshes(bed.levels[1].object).every(m=>m.material===source),'bed uses the shared source card');
+  for(const material of root.userData.materials.values())made.add(material);
+  const retired=root.userData.releasePlants();disposeObject(root,{skipMaterials:retired});
+  for(const material of made)assert.equal(disposed.get(material),1,'every retained material disposed once');
+  assert.equal(disposed.get(source),1,'shared source card is not orphaned or double disposed');
+  // A cache populated during the bake wins; the just-finished card must retire.
+  const replacement=new THREE.MeshStandardMaterial({map:new THREE.Texture()});
+  Object.assign(replacement.userData,{cardSeed:1000,cardAspect:1});
+  const before=new Set(disposed.keys());let duplicateRoot;
+  const duplicateRenderer=makeLiveRenderer({onRender:()=>duplicateRoot.userData.materials.set('plant_card:'+JSON.stringify(['Bush 1',1000]),replacement)});
+  duplicateRoot=(await yard.buildYard({buildings:[],site:{planting:p.site.planting}},{materials:{}},'high',{viewing:true,canPrebake:()=>false,renderer:duplicateRenderer})).group;
+  await duplicateRoot.children.find(o=>o.userData.handPlantCell).userData.ensureBedPlantCards();
+  assert.equal(duplicateRoot.userData.materials.get('plant_card:'+JSON.stringify(['Bush 1',1000])),replacement);
+  const redundant=[...disposed].filter(([m])=>!before.has(m)&&m.name==='plant card: Bush 1');
+  assert.equal(redundant.length,1,'redundant source material disposed instead of overwritten');assert.equal(redundant[0][1],1);
+  assert.equal(duplicateRenderer.stats.bakeTargets[0]&&duplicateRenderer.stats.seenTargets.get(duplicateRenderer.stats.bakeTargets[0]).disposals,1,'redundant target disposed once');
+  const finalRetired=duplicateRoot.userData.releasePlants();disposeObject(duplicateRoot,{skipMaterials:finalRetired});
+  assert.equal(disposed.get(replacement),1,'winning cached card disposed once at teardown');
+ }finally{THREE.Material.prototype.dispose=dispose;mixes.setPlantMixes(Object.values(savedMixes));}
 });
 await test('high_cards_prebake_in_idle_slots_without_crossing_distance',async()=>{
  const {disposeObject}=await import(file('static/twin/twin_library.js'));

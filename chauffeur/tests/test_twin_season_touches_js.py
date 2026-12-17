@@ -11,6 +11,9 @@ from test_twin_reflection_probes_js import DRIVER as REFLECTION_DRIVER
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = TREE_PREFIX + r"""
 const THREE=await import('three');
+// Node has no image decoder. Complete synthetic maps so mounted Low cards
+// exercise their real paths without imagesReady's five-second deadlines.
+THREE.TextureLoader.prototype.load=function(url,done){const t=new THREE.Texture({width:16,height:16});queueMicrotask(()=>done?.(t));return t;};
 const T=await import(file('static/twin/sky/season_touches.js'));
 const {seasonState}=await import(file('static/twin/sky/seasons.js'));
 const {lightShaftState,createPost}=await import(file('static/twin/post.js'));
@@ -30,7 +33,7 @@ await test('bed_carrier_height_without_a_hand_plant_index',()=>{
 });
 await test('generated household sources retain actual leaf cards, weights, maps and hues',async()=>{
  const {buildYard}=await import(file('static/twin/twin_yard.js'));
- const yard=(await buildYard(input.plan,{materials:{}},'high',{viewing:true})).group;
+ const yard=(await buildYard(input.plan,{materials:{}},'high',{viewing:true,canPrebake:()=>false})).group;
  yard.scale.setScalar(.3048);
  const p=T.createSeasonTouches(new THREE.Scene(),{tier:'high',random:()=>.417});p.setPlan(input.plan);
  const eye=new THREE.PerspectiveCamera(100,1,.1,2000);eye.position.set(0,100,160);eye.lookAt(0,0,0);eye.updateMatrixWorld();
@@ -60,6 +63,8 @@ await test('generated household sources retain actual leaf cards, weights, maps 
  }
  console.log('household leaf weights',JSON.stringify(sources.map(s=>({id:s.object.userData.pieceId,preset:s.object.userData.seasonPreset,count:s.count,area:s.area,weight:s.weight,hue:s.hue,texture:s.texture.uuid}))));
  p.dispose();
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const retired=yard.userData.releasePlants();disposeObject(yard,{skipMaterials:retired});
 });
 await test('exact tier budgets, phenology, weather and hemispheres; preview is night only',()=>{
  for(const [tier,leaves] of Object.entries({low:60,medium:100,high:150,max:240})){

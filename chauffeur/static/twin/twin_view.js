@@ -763,7 +763,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     });
     // Hand plants have no structural proxies. Each instance resolves to its
     // carrier's normal piece identity for picks, skips and selection focus.
-    yardGroup?.traverse(o => { if (o.isInstancedMesh && o.userData.plantInstances && visible(o) && !viewing?.faded(o)) candidates.push(o); });
+    if (!selectionStyle?.room) yardGroup?.traverse(o => { if (o.isInstancedMesh && o.userData.plantInstances && visible(o) && !viewing?.faded(o)) candidates.push(o); });
     const hits = raycaster.intersectObjects(candidates, false).map(handPlantHit).filter(hit => {
       const { kind, buildingId, pieceId } = hit.object.userData;
       if (skipIds.includes(pieceId) || skipIds.includes(`${buildingId}:${pieceId}`) || skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(kind) && skip.includes('room')) return false;
