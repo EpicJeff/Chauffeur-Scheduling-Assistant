@@ -29,6 +29,7 @@ for _type, _name, _width, _variants in [
 EPS = 1e-6
 BUILT_IN_SLOTS = ('box','doors','top','back','seat','hardware','appliance')
 BUILT_IN_PRESETS = ('bookcase_wall','fireplace_alcoves','mudroom_bench','laundry_wall','nook_bench','window_seat','desk','hook_rail')
+def preset_count(name): return 2 if name == 'fireplace_alcoves' else 1
 BUILT_IN_UPPERS = ('cabinet','glass','shelf','stacked','panel','cubbies','lockers','hooks','none')
 BUILT_IN_TYPES = {}
 for _type, _name, _width, _variants, _depth, _top, _upper in [
@@ -46,9 +47,10 @@ for _type, _name, _width, _variants, _depth, _top, _upper in [
         upper=_upper,uppers=('none',) if _type in ('tall','bookcase','filler','hook_rail') else BUILT_IN_UPPERS,model=_type=='laundry')
 
 def _types(run): return BUILT_IN_TYPES if run.get('kind')=='built_in' else ELEMENT_TYPES
-def _spec(run,e):
+def element_spec(run,e):
     spec=_types(run)[e['type']]
     return {**spec,'upper':'none','uppers':('none',),'top_in':80} if run.get('kind')=='built_in' and e['type']=='laundry' and e.get('variant')=='stacked' else spec
+_spec = element_spec
 CHOOSE_WALL = 'Choose a wall for the kitchen run.'
 NO_ROOM = 'Put the kitchen run on a wall inside a room.'
 
@@ -66,10 +68,10 @@ def kitchen_run(run):
         r['corners'] = {**dict(start='blind', end='blind'), **r.get('corners', {})}
     r['materials'] = r.get('materials', {})
     for e in r.get('elements', []):
-        spec = _spec(r,e)
+        spec = element_spec(r,e)
         if not (r['kind']=='built_in' and r['fill']): e.setdefault('width_in', spec['width_in'][2])
-        if spec['variants']:
-            e.setdefault('variant', spec['variants'][0])
+        if spec['variants'] and e.get('variant') is None:
+            e['variant'] = spec['variants'][0]
         e.setdefault('upper', dict(type=spec['upper']))
     return r
 
@@ -87,7 +89,7 @@ def record_error(value):
     if 'id' in value and (not isinstance(value['id'], str) or not re.fullmatch(r'run:[0-9]+',value['id'])):
         return 'Choose a kitchen run id like run:0.'
     if value.get('kind', 'kitchen') not in ('kitchen','built_in'):
-        return 'Choose kitchen for the run kind.'
+        return 'Choose kitchen or built_in for the run kind.'
     if not isinstance(value.get('elements'), list) or not value['elements']:
         return 'Choose at least 1 kitchen run element.'
     r = deepcopy(value)
@@ -108,17 +110,19 @@ def record_error(value):
     for e in r['elements']:
         if not isinstance(e, dict) or set(e) - {'type','width_in','variant','upper','model'} or not isinstance(e.get('type'), str) or e['type'] not in _types(r):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid kitchen run element.'
-        spec = _spec(r,e); name = spec['name']
+        spec = element_spec(r,e); name = spec['name']
         if 'width_in' in e:
             lo, hi, default = spec['width_in']
             if not porch._number(e['width_in']) or not lo <= e['width_in'] <= hi:
                 return f'Choose a {name} width from {lo} to {hi} in.'
             if e['width_in'] == default and not (built and r.get('fill')): del e['width_in']
+        if 'variant' in e:
+            if built and e['type']=='laundry' and e['variant'] is None: del e['variant']
+            else:
+                if e['variant'] not in spec['variants']: return f'Choose a valid {name} variant.'
+                if e['variant'] == spec['variants'][0]: del e['variant']
         if built and e['type']=='laundry' and e.get('variant','side_by_side')=='side_by_side' and e.get('width_in',spec['width_in'][2])<54:
             return 'Choose a side-by-side Laundry width of at least 54 in.'
-        if 'variant' in e:
-            if e['variant'] not in spec['variants']: return f'Choose a valid {name} variant.'
-            if e['variant'] == spec['variants'][0]: del e['variant']
         if 'upper' in e:
             u = e['upper']
             if not isinstance(u, dict) or set(u) != {'type'} or u['type'] not in spec['uppers']:
@@ -208,7 +212,7 @@ def run_frame(building, run):
         end = cursor + direction*inches/12
         elements.append(dict(index=index,type=e['type'],lo_ft=min(cursor,end),hi_ft=max(cursor,end)))
         cursor = end
-    return {**frame, 'line':line, 'width_ft':width, 'left_ft':min(start,cursor), 'right_ft':max(start,cursor), 'elements':elements}
+    return {**frame, 'line':line, 'start_ft':start, 'width_ft':width, 'left_ft':min(start,cursor), 'right_ft':max(start,cursor), 'elements':elements}
 
 
 def run_error(building, run):
@@ -235,10 +239,11 @@ def _host_span(line,record,lo,hi):
 
 def _line_ends(building,frame):
     return frame['line']['a_point'], frame['line']['b_point']
-def _upper_bottom(parsed,e):
+def upper_bottom(parsed,e):
     if parsed.get('kind')=='built_in':
-        return (_spec(parsed,e)['top_in'] or 0)+(18 if e['upper']['type'] in ('cabinet','glass','stacked') else 0)
+        return (element_spec(parsed,e)['top_in'] or 0)+(18 if e['upper']['type'] in ('cabinet','glass','stacked') else 0)
     return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' else parsed['uppers']['bottom_in']
+_upper_bottom = upper_bottom
 
 
 def run_upper_cuts(building, run):
@@ -277,10 +282,11 @@ def _ends(run,frame):
     return dict(start=frame['right_ft'],end=frame['left_ft']) if run['host']['side']=='left' else dict(start=frame['left_ft'],end=frame['right_ft'])
 
 
-def _run_depth(run):
+def run_depth(run):
     if run.get('kind')!='built_in': return SIZES['base_depth_in']
     p=kitchen_run(run)
-    return max((max(_spec(p,e)['depth_in'] or 0,15 if e['upper']['type']=='lockers' else 12 if e['upper']['type']!='none' else 0) for e in p['elements']),default=0)
+    return max((max(element_spec(p,e)['depth_in'] or 0,15 if e['upper']['type']=='lockers' else 12 if e['upper']['type']!='none' else 0) for e in p['elements']),default=0)
+_run_depth = run_depth
 
 
 def _corner_pairs(building,include_butts=False):
@@ -322,15 +328,16 @@ def _corner_pairs(building,include_butts=False):
     return result
 
 
-def run_corners(building): return _corner_pairs(building)
+def run_corners(building,butts=False): return _corner_pairs(building,bool(butts))
 
 
 def run_fit(building,run,corners=None):
     f=run_frame(building,run)
     if f is None or f['room'] is None: return []
     parsed=kitchen_run(run); issues=[]; corner_spans=[]
-    corners = run_corners(building) if corners is None else corners
-    if any(r.get('kind')=='built_in' and not _lost(r) for r in building.get('runs',[])):
+    if corners is None:
+        corners = run_corners(building, butts=True)
+    elif any(r.get('kind')=='built_in' and not _lost(r) for r in building.get('runs',[])) and not any(p.get('butt') for p in corners):
         corners=[*corners,*[p for p in _corner_pairs(building,True) if p.get('butt')]]
     corner_owners = {p['owner'] for p in corners if p['other'] == run.get('id')}
     other_frames = [(other, run_frame(building, other)) for other in building.get('runs', [])
@@ -369,7 +376,7 @@ def run_fit(building,run,corners=None):
         if not pair.get('butt') and not (element['type']=='base' and element['width_in']>=36): continue
         at=_ends(run,f)['start']+sum((pair['corner'][j]-f['face'][j])*f['along'][j] for j in (0,1))
         toward=(1 if sum(owner_frame['inward'][j]*f['along'][j] for j in (0,1))>0 else -1)*_run_depth(owner)/12
-        corner_spans.append((min(at,at+toward),max(at,at+toward)))
+        corner_spans.append((min(at,at+toward),max(at,at+toward),bool(pair.get('butt'))))
     def add(index,kind,inches,words):
         if inches<.05: return
         inches=math.floor(inches*10+.5)/10
@@ -413,7 +420,8 @@ def run_fit(building,run,corners=None):
             elif built:
                 sill=o['sill']*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
                 head=o.get('head',math.inf)*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
-                if lower_top>sill+EPS and head>0:
+                lower_bottom=61.5 if e['type']=='hook_rail' else 0
+                if lower_top>sill+EPS and head>lower_bottom+EPS:
                     if e['type'] in ('tall','bookcase','filler') or e['type']=='laundry' and e['variant']=='stacked': add(i,'window',overlap*12,'crosses a window by {inches} in.')
                     else: add(i,'sill',lower_top-sill,'needs a window sill {inches} in higher.')
             elif base: add(i,'sill',SIZES['counter_top_in']+SIZES['counter_thickness_in']+(f['floor']-(f['level'] or {}).get('elevation',0))*12-o['sill']*12,'needs a window sill {inches} in higher.')
@@ -422,8 +430,8 @@ def run_fit(building,run,corners=None):
             add(i,'fireplace',_overlap(lo,hi,*span)*12,'overlaps a fireplace by {inches} in.')
         for span in run_spans:
             add(i,'run',_overlap(lo,hi,*span)*12,'overlaps another run by {inches} in.')
-        for a,b in corner_spans:
-            add(i,'corner',_overlap(lo,hi,a,b)*12,'overlaps the corner cabinet by {inches} in.')
+        for a,b,butt in corner_spans:
+            add(i,'corner',_overlap(lo,hi,a,b)*12,'overlaps the corner run by {inches} in.' if butt else 'overlaps the corner cabinet by {inches} in.')
     return issues
 
 
@@ -460,6 +468,8 @@ def run_top(building,run):
     f=run_frame(building,run)
     if not f or not f['room']: return None
     vaulted=f['room'].get('flat_ceiling') is False
+    authored=run.get('top')
+    if isinstance(authored,dict): return dict(top_in=authored['height_in'],vaulted=vaulted)
     ceiling=f['room'].get('ceiling') if not vaulted else None
     if not porch._number(ceiling): ceiling=(f['level'] or {}).get('ceiling',9)
     top=((f['level'] or {}).get('elevation',0)+ceiling-f['floor'])*12
@@ -492,8 +502,6 @@ def run_top(building,run):
                 height=min(a*p[0]+b*p[1]+c for a,b,c in planes)-.25
                 if height>f['floor']+EPS: heights.append(height)
         if heights: top=(min(heights)-f['floor'])*12
-    authored=run.get('top')
-    if isinstance(authored,dict): top=authored['height_in']
     return dict(top_in=top,vaulted=vaulted)
 
 
@@ -534,8 +542,10 @@ def built_in_preset(building,wall,side,name,at=None):
     if name=='hook_rail': r['style']=dict(face_frame=False)
     width=sum(e.get('width_in',BUILT_IN_TYPES[e['type']]['width_in'][2]) for e in elements)/12
     if at is None:
-        position=default_run_at(building,wall,side,0 if r.get('fill') else width)
-        r['at']=position if position is not None else (line['end'] if side=='left' else line['start'])
+        if r.get('fill'): r['at']=_default_fill_at(building,wall,side,line)
+        else:
+            position=default_run_at(building,wall,side,width)
+            r['at']=position if position is not None else (line['end'] if side=='left' else line['start'])
     if name=='window_seat':
         windows=[s for o in building.get('openings',[]) if not _lost(o) and o.get('kind')=='window' and porch._number(o.get('at'))
                  and (s:=_line_span(line,o.get('wall'),o['at'],o['at'])) is not None]
@@ -545,13 +555,24 @@ def built_in_preset(building,wall,side,name,at=None):
     return [r]
 
 
-def default_run_at(building,wall,side='left',width_ft=3):
+def _widest_span(building,wall,side='left',width_ft=0):
     wall=wall.get('id') if isinstance(wall,dict) else wall
     spans=[s for s in _free_spans(building,wall,side) if s[1]-s[0]>=width_ft-EPS]
     if not spans: return None
     # Equal spans: choose the leftmost as seen from the room.
-    a,b=max(spans,key=lambda s:(s[1]-s[0],s[1] if side=='left' else -s[0]))
-    return b if side=='left' else a
+    return max(spans,key=lambda s:(s[1]-s[0],s[1] if side=='left' else -s[0]))
+
+
+def default_run_at(building,wall,side='left',width_ft=3):
+    span=_widest_span(building,wall,side,width_ft)
+    return (span[1] if side=='left' else span[0]) if span else None
+
+
+def _default_fill_at(building,wall,side='left',line=None):
+    span=_widest_span(building,wall,side,0)
+    if span: return (span[0]+span[1])/2
+    line=wall_face_line(building,dict(wall=wall,side=side)) if line is None else line
+    return (line['start']+line['end'])/2 if line else 0
 
 
 def default_run_elements(span_ft):
@@ -577,21 +598,21 @@ def validate_target(model,op):
 def apply_op(model,op,actor='person'):
     from services.twin_model_ops import _person
     b,index=validate_target(model,op); records=deepcopy(b.get('runs',[])); adding=op['op']==OPS[0]
-    if adding and 'preset' in op:
-        if op.get('kind','built_in')!='built_in': porch._fail('Choose built_in for a built-in preset.')
-        host=op.get('host',dict(wall=op.get('wall'),side=op.get('side','left')))
+    if adding and op.get('preset') is not None:
+        if (op.get('kind') if op.get('kind') is not None else 'built_in')!='built_in': porch._fail('Choose built_in for a built-in preset.')
+        host=op.get('host') if op.get('host') is not None else dict(wall=op.get('wall'),side=op.get('side') if op.get('side') is not None else 'left')
         if not isinstance(host,dict): porch._fail('Choose a wall and side for the built-in.')
         try: presets=built_in_preset(b,host.get('wall'),host.get('side'),op['preset'],op.get('at'))
         except ValueError as error: porch._fail(str(error))
         trial=deepcopy(b); words=[]
         for i,preset in enumerate(presets):
             member={**op,**preset};member.pop('preset',None);member.pop('id',None)
-            member.update({k:deepcopy(op[k]) for k in FIELDS if k in op and k not in ('host','at')})
+            member.update({k:deepcopy(op[k]) for k in FIELDS if k in op and k not in ('host','at') and not (k=='kind' and op[k] is None)})
             if i==0 and op.get('id') is not None: member['id']=op['id']
             words.append(apply_op(dict(buildings=[trial]),member,actor))
         b['runs']=trial['runs']
         return ' '.join(words)
-    if op['op']==OPS[2]: records.pop(index)
+    if op['op']==OPS[2]: r=records.pop(index)
     else:
         if not adding and not any(k in op for k in FIELDS): porch._fail('Choose kitchen run settings to change.')
         r={} if adding else {k:deepcopy(v) for k,v in records[index].items() if k in (*FIELDS,'id')}
@@ -608,12 +629,15 @@ def apply_op(model,op,actor='person'):
         if defaulting: r['at']=0
         if error:=record_error(r): porch._fail(error)
         if defaulting:
-            width=sum(e.get('width_in',_spec(r,e)['width_in'][2]) for e in kitchen_run(r)['elements'])/12
-            at=default_run_at(b,r['host']['wall'],r['host']['side'],0 if r.get('fill') else width)
-            if at is None:
-                f=wall_face_line(b,r['host'])
-                at=(f['end'] if r['host']['side']=='left' else f['start']) if f else 0
-            r['at']=at
+            if r.get('kind')=='built_in' and r.get('fill'):
+                r['at']=_default_fill_at(b,r['host']['wall'],r['host']['side'])
+            else:
+                width=sum(e.get('width_in',element_spec(r,e)['width_in'][2]) for e in kitchen_run(r)['elements'])/12
+                at=default_run_at(b,r['host']['wall'],r['host']['side'],width)
+                if at is None:
+                    f=wall_face_line(b,r['host'])
+                    at=(f['end'] if r['host']['side']=='left' else f['start']) if f else 0
+                r['at']=at
         if error:=run_error(b,r): porch._fail(error)
         if not adding:
             r.update({k:v for k,v in records[index].items() if k not in (*FIELDS,'id','state','why','ghost_by','normalize_why')})
@@ -622,7 +646,7 @@ def apply_op(model,op,actor='person'):
         else: records[index]=r
     b['runs']=records
     words=dict(zip(OPS,('Added the kitchen run.','Changed the kitchen run.','Removed the kitchen run.')))[op['op']]
-    if op['op']!=OPS[2] and r.get('kind')=='built_in': words=words.replace('kitchen run','built-in')
+    if r.get('kind')=='built_in': words=words.replace('kitchen run','built-in')
     if op['op']!=OPS[2]: words+=''.join(' '+i['message'] for i in run_fit(b,r))
     return words
 

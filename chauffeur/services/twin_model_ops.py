@@ -120,8 +120,7 @@ def _batch_preflight(model, members):
                 if kind in ('add_run', 'delete_run'):
                     detail = post_details.setdefault((scope, 'runs'), deepcopy(target))
                 if kind == 'add_run':
-                    count = 1
-                    if member.get('preset') == 'fireplace_alcoves': count = 2
+                    count = twin_runs.preset_count(member.get('preset'))
                     ref = member.get('id') if member.get('id') is not None else twin_runs.next_id(detail)
                     for n in range(count):
                         if n: ref = twin_runs.next_id(detail)

@@ -30,8 +30,32 @@ class RunOps(unittest.TestCase):
             self.assertEqual(bridge.flatten(model),before)
             self.assertTrue(all(r['kind']=='built_in' and r.get('state')!='ghost' for r in after['buildings'][0]['runs']))
             if operation['op']=='add_run':self.assertEqual([r['id'] for r in after['buildings'][0]['runs']],['run:0','run:1'])
+            if operation['op']=='delete_run':self.assertEqual(words,'Removed the built-in.')
             cases.append(dict(plan=before,op=operation,expected=after['buildings'][0]['runs']))
             model=after
+        # Null = omitted parity: preset=None, side=None, host=None, kind=None, and default fill at midpoint.
+        for extra in [command('add',wall='south',side=None,preset='bookcase_wall',kind=None),
+                      command('add',wall='south',host=None,side=None,preset='bookcase_wall'),
+                      command('add',wall='south',preset=None),
+                      command('add',wall='south',kind='built_in',fill=True,elements=[dict(type='bookcase')])]:
+            base=house();base['buildings'][0]['fireplaces']=b['fireplaces']
+            before=bridge.flatten(base);after,words=ops.apply(base,extra)
+            if extra.get('preset')=='bookcase_wall' or extra.get('fill'):
+                # Widest free span on south left (0.25..9.8 with fireplace at 5 width 4 -> 7..9.8 or 0.25..3 -> widest is 7..19.75 on building())
+                self.assertEqual(after['buildings'][0]['runs'][0]['kind'],'built_in')
+                spans=runs._free_spans(bridge.flatten(base)['buildings'][0],'south','left')
+                widest=max(spans,key=lambda s:(s[1]-s[0],s[1]))
+                self.assertAlmostEqual(after['buildings'][0]['runs'][0]['at'],(widest[0]+widest[1])/2)
+            else:
+                self.assertEqual(after['buildings'][0]['runs'][0]['kind'],'kitchen')
+            cases.append(dict(plan=before,op=extra,expected=after['buildings'][0]['runs']))
+        # Fill add_run with no free span defaults to midpoint of the face line in both mirrors.
+        blocked=house();blocked['buildings'][0]['openings']=[dict(id='d',wall='south',kind='door',at=5,width=20,head=7,sill=0)]
+        op_blocked=command('add',wall='south',kind='built_in',fill=True,elements=[dict(type='bookcase')])
+        before_b=bridge.flatten(blocked);after_b,_=ops.apply(blocked,op_blocked)
+        line_b=runs.wall_face_line(before_b['buildings'][0],dict(wall='south',side='left'))
+        self.assertAlmostEqual(after_b['buildings'][0]['runs'][0]['at'],(line_b['start']+line_b['end'])/2)
+        cases.append(dict(plan=before_b,op=op_blocked,expected=after_b['buildings'][0]['runs']))
         model=house();model['buildings'][0]['fireplaces']=b['fireplaces']
         operation=dict(op='batch',ops=[command('add',wall='south',kind='built_in',preset='fireplace_alcoves'),command('update',run='run:1',top=dict(height_in=84))])
         after,_=ops.apply(model,operation)
@@ -61,6 +85,11 @@ for(const c of config.cases){const saved=structuredClone(c.plan),result=applyLoc
             self.assertGreaterEqual(sum('ceiling' in s for s in result['fit']),2)
         prompt=agent.HouseDesignTool.model_fields['edit'].description
         for name in runs.BUILT_IN_PRESETS:self.assertIn(name,prompt)
+        self.assertIn('fill?,top?',prompt)
+        # Argyle preset guard when current_model() is None.
+        with patch('services.twin_store.current_model',return_value=None), patch('services.twin_edit.save',return_value=dict(model=house())):
+            res=agent.handle_house_design(dict(action='edit',edit=command('add',wall='south',kind='built_in',preset='bookcase_wall')),{'id':'tester','role':'parent'})
+        self.assertEqual(res['status'],'ok',res)
 
     def test_joined_default_and_slide_server_client(self):
         model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[joined_building()]))[0]
@@ -200,6 +229,8 @@ for(const c of config.cases){
             if operation.get('at')==2:
                 self.assertIn('past the wall end',words)
                 self.assertNotEqual(after['buildings'][0]['runs'][0].get('state'),'ghost')
+            if operation['op']=='delete_run':
+                self.assertEqual(words,'Removed the kitchen run.')
             cases.append(dict(plan=bridge.flatten(model),op=operation,expected=after['buildings'][0]['runs']))
             rebuilt,_=bridge.assemble(bridge.flatten(after),previous=after)
             self.assertEqual(rebuilt['buildings'][0]['runs'],after['buildings'][0]['runs'])

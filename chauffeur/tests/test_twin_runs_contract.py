@@ -79,9 +79,19 @@ class Contract(unittest.TestCase):
         canonical=copy.deepcopy(good);self.assertIsNone(runs.record_error(canonical))
         self.assertEqual(canonical,dict(record(),kind='built_in',elements=[dict(type='cabinet')]))
         cases.append(dict(source=good,canonical=canonical,error=None))
-        for fields in [dict(elements=[dict(type='base')]),dict(uppers={}),dict(corners={}),dict(top=dict(height_in=145)),dict(top=dict(height_in=47)),dict(fill=1),dict(elements=[dict(type='tall',upper=dict(type='shelf'))]),dict(elements=[dict(type='laundry',width_in=40)]),dict(elements=[dict(type='laundry',variant='stacked',upper=dict(type='cabinet'))])]:
+        for fields in [dict(elements=[dict(type='base')]),dict(uppers={}),dict(corners={}),dict(top=dict(height_in=145)),dict(top=dict(height_in=47)),dict(fill=1),dict(elements=[dict(type='tall',upper=dict(type='shelf'))]),dict(elements=[dict(type='laundry',width_in=40)]),dict(elements=[dict(type='laundry',variant=None,width_in=30)]),dict(elements=[dict(type='laundry',variant='bad',width_in=30)]),dict(elements=[dict(type='laundry',variant='stacked',upper=dict(type='cabinet'))])]:
             value=dict(good,**fields);original=copy.deepcopy(value);error=runs.record_error(value)
             self.assertIsInstance(error,str);self.assertEqual(value,original);cases.append(dict(source=original,error=error))
+        self.assertEqual(runs.record_error(dict(good,elements=[dict(type='laundry',variant=None,width_in=30)])),'Choose a side-by-side Laundry width of at least 54 in.')
+        self.assertEqual(runs.record_error(dict(good,elements=[dict(type='laundry',variant='bad',width_in=30)])),'Choose a valid Laundry variant.')
+        null_variant=dict(good,elements=[dict(type='laundry',variant=None,width_in=60)])
+        null_canonical=copy.deepcopy(null_variant);self.assertIsNone(runs.record_error(null_canonical))
+        self.assertEqual(null_canonical,dict(record(),kind='built_in',elements=[dict(type='laundry')]))
+        cases.append(dict(source=null_variant,canonical=null_canonical,error=None))
+        for name in runs.BUILT_IN_PRESETS:
+            self.assertEqual(runs.preset_count(name),2 if name=='fireplace_alcoves' else 1)
+        self.assertEqual(runs.preset_count(None),1)
+        self.assertEqual(runs.preset_count('unknown_preset'),1)
         value=dict(record(),elements=[dict(type='bookcase')]);cases.append(dict(source=value,error=runs.record_error(copy.deepcopy(value))))
         self.assertIsInstance(cases[-1]['error'],str)
         self.assertEqual(node(r"""
@@ -131,7 +141,40 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         b['roof']=dict(sections=[dict(id='roof',kind='shed',rect=[0,0,18,12],plate=9,pitch=6,low_side='x0',overhang=0)])
         # Run covers x=9..11 and y=.25..1.5; the roof underside is 1/4 ft below its surface.
         self.assertEqual(runs.run_top(b,r),dict(top_in=159,vaulted=True));cases.append(shared_case(b,r))
+        # Fixed top skips the vaulted roof clip even if a roof section has no rect.
+        fixed_top=dict(r,top=dict(height_in=84))
+        b_no_rect=copy.deepcopy(b);b_no_rect['roof']=dict(sections=[dict(id='roof',kind='shed')])
+        self.assertEqual(runs.run_top(b_no_rect,fixed_top),dict(top_in=84,vaulted=True))
+        # Default-at bookcase_wall beside a fireplace stays inside its span when the fireplace widens 1 in.
+        fb=joined_building();fb['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=8,width_ft=4)]
+        bw=runs.built_in_preset(fb,'south','left','bookcase_wall')[0]
+        self.assertAlmostEqual(bw['at'],(-5.75+6)/2)
+        fb['fireplaces'][0]['width_ft']=4+2/12
+        self.assertEqual(runs.run_span(fb,bw)['lo_ft'],-5.75)
+        self.assertAlmostEqual(runs.run_span(fb,bw)['hi_ft'],6-1/12)
+        self.assertFalse(any(i['kind']=='fill' for i in runs.run_fit(fb,bw)))
+        cases.append(shared_case(fb,bw))
+        # Fill preset with no free span defaults to face-line midpoint.
+        blocked=joined_building();blocked['openings']=[dict(id='d',wall='south',kind='door',at=3,width=30,head=7,sill=0)]
+        bw_blocked=runs.built_in_preset(blocked,'south','left','bookcase_wall')[0]
+        self.assertAlmostEqual(bw_blocked['at'],(-5.75+11.75)/2)
+        cases.append(shared_case(blocked,bw_blocked))
+        # hook_rail window check compares window head against the rail bottom (61.5 in).
+        hb=joined_building();hr=dict(record(at=5),kind='built_in',elements=[dict(type='hook_rail',width_in=36)])
+        for head_ft,expect_sill in [(5.0,False),(5.125,False),(5.5,True)]:
+            hb['openings']=[dict(id='w',wall='south',kind='window',at=4,width=4,sill=2,head=head_ft)]
+            kinds=[i['kind'] for i in runs.run_fit(hb,hr)]
+            self.assertEqual('sill' in kinds,expect_sill)
+            cases.append(shared_case(hb,hr))
         self.assertEqual(compare_node(cases),0)
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+assert.deepEqual(r.runTop(config.b_no_rect,config.fixed_top),{top_in:84,vaulted:true});
+assert.deepEqual(r.builtInPreset(config.fb_before,'south','left','bookcase_wall'),[config.bw]);
+assert.deepEqual(r.builtInPreset(config.blocked,'south','left','bookcase_wall'),[config.bw_blocked]);
+""",dict(b_no_rect=b_no_rect,fixed_top=fixed_top,
+         fb_before=dict(fb,fireplaces=[dict(id='fire:0',host=dict(wall='south',side='left'),at=8,width_ft=4)]),
+         bw=bw,blocked=blocked,bw_blocked=bw_blocked)),0)
 
     def test_built_in_presets(self):
         b=joined_building();b['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=3,width_ft=4)]
@@ -178,12 +221,60 @@ config.b.fireplaces=[];assert.equal(typeof r.builtInPreset(config.b,'south','lef
             other=dict(record('west',at=15.75),id='run:1',kind=second_kind,elements=[dict(type='bookcase' if second_kind=='built_in' else 'base',width_in=36)])
             b['runs']=[owner,other]
             self.assertEqual(runs.run_corners(b),[])
-            self.assertTrue(any(i['kind']=='corner' for i in runs.run_fit(b,other)))
+            butts=runs.run_corners(b,butts=True)
+            self.assertEqual(len(butts),1);self.assertTrue(butts[0]['butt'])
+            fit=runs.run_fit(b,other)
+            self.assertEqual(fit,runs.run_fit(b,other,butts))
+            corner_issues=[i for i in fit if i['kind']=='corner']
+            self.assertEqual(len(corner_issues),1)
+            self.assertIn('overlaps the corner run by',corner_issues[0]['message'])
             cases.extend(shared_case(b,r) for r in b['runs'])
             other['at']-=depth/12
             self.assertFalse(any(i['kind']=='corner' for i in runs.run_fit(b,other)))
             cases.extend(shared_case(b,r) for r in b['runs'])
         self.assertEqual(compare_node(cases),0)
+        # Parity for exported helpers (elementSpec, upperBottom, runDepth, runCorners({butts}), runFrame.start_ft)
+        # and runSlideAt on fill runs (full-wall fill and fireplace alcove fill).
+        b_butt=building()
+        b_butt['runs']=[dict(record(at=3.25),kind='built_in',elements=[dict(type='cabinet',width_in=36)]),
+                        dict(record('west',at=15.75),id='run:1',kind='built_in',elements=[dict(type='bookcase',width_in=36)])]
+        kb=runs.kitchen_run(dict(record(at=5),elements=[dict(type='fridge',variant='bare')]))
+        bb=runs.kitchen_run(dict(record(at=5),kind='built_in',elements=[dict(type='seat',upper=dict(type='cabinet')),dict(type='seat',upper=dict(type='lockers')),dict(type='laundry',variant='stacked')]))
+        fill_b=joined_building();fill_b['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=3,width_ft=4)]
+        alcoves=runs.built_in_preset(fill_b,'south','left','fireplace_alcoves')
+        fill_frame=runs.run_frame(fill_b,alcoves[0])
+        self.assertEqual(fill_frame['start_ft'],1)
+        nonfill_frame=runs.run_frame(fill_b,record(at=5))
+        self.assertEqual(nonfill_frame['start_ft'],5)
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+assert.deepEqual(r.elementSpec(config.bb,config.bb.elements[2]),config.laundry_spec);
+assert.equal(r.upperBottom(config.kb,config.kb.elements[0]),config.kb_ub);
+assert.equal(r.upperBottom(config.bb,config.bb.elements[0]),config.bb_ub_closed);
+assert.equal(r.upperBottom(config.bb,config.bb.elements[1]),config.bb_ub_open);
+assert.equal(r.runDepth(config.kb),config.kb_depth);
+assert.equal(r.runDepth(config.bb),config.bb_depth);
+assert.deepEqual(r.runCorners(config.b_butt),[]);
+assert.deepEqual(r.runCorners(config.b_butt,{butts:true}),config.butts);
+assert.deepEqual(r.runFit(config.b_butt,config.b_butt.runs[1],r.runCorners(config.b_butt,{butts:true})),r.runFit(config.b_butt,config.b_butt.runs[1]));
+assert.equal(r.runFrame(config.fill_b,config.alcoves[0]).start_ft,1);
+assert.equal(r.runFrame(config.fill_b,config.nonfill).start_ft,5);
+// Full-wall fill run slides freely across [line.start, line.end] with no width_ft offset.
+const fullRun={kind:'built_in',fill:true,host:{wall:'south',side:'left'},at:3,elements:[{type:'bookcase'}]};
+const fullFrame={line:{start:-5.75,end:11.75},width_ft:17.5};
+for(const at of [-5.75,0,3,11.75])assert.equal(r.runSlideAt(fullRun,fullFrame,at),at);
+assert.equal(r.runSlideAt(fullRun,fullFrame,-20),-5.75);
+assert.equal(r.runSlideAt(fullRun,fullFrame,20),11.75);
+// Fireplace alcove run's at can move across its own span.
+const af=r.runFrame(config.fill_b,config.alcoves[0]);
+for(const at of [-5.75,-4,-2.375,0,1])assert.equal(r.runSlideAt(config.alcoves[0],af,at),at);
+""",dict(kb=kb,bb=bb,b_butt=b_butt,fill_b=fill_b,alcoves=alcoves,nonfill=record(at=5),
+         laundry_spec=runs.element_spec(bb,bb['elements'][2]),
+         kb_ub=runs.upper_bottom(kb,kb['elements'][0]),
+         bb_ub_closed=runs.upper_bottom(bb,bb['elements'][0]),
+         bb_ub_open=runs.upper_bottom(bb,bb['elements'][1]),
+         kb_depth=runs.run_depth(kb),bb_depth=runs.run_depth(bb),
+         butts=runs.run_corners(b_butt,butts=True))),0)
 
     def test_built_in_window_heights_and_materials(self):
         b=joined_building();cases=[]
@@ -580,7 +671,7 @@ assert.equal(defaultRunAt(config.building,'south','left',14),config.expected);
                    ({'host':{'wall':'south'}}, 'Choose a wall and side for the kitchen run.'),
                    ({'at':None}, 'Choose a finite kitchen run position.'),
                    ({'id':'bad'}, 'Choose a kitchen run id like run:0.'),
-                   ({'kind':'island'}, 'Choose kitchen for the run kind.'),
+                   ({'kind':'island'}, 'Choose kitchen or built_in for the run kind.'),
                    ({'elements':[]}, 'Choose at least 1 kitchen run element.'),
                    ({'elements':[{'type':'bad'}]}, 'Choose a valid kitchen run element.'),
                    ({'elements':[{'type':{'toString':None}}]}, 'Choose a valid kitchen run element.'),
