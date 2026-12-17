@@ -103,7 +103,9 @@ await regression('wall-run slot position fingerprints stay identical across kitc
   single_low:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'e07b966a0c267a57'},
  };
  assert.deepEqual(await slotHashes(kitchen(),'high'),expected.kitchen_high,'kitchen_high');
- const kLow=await slotHashes(kitchen(),'low');delete kLow.appliance;
+  // Separate pin captured from the task-20 head after the intended bare-fridge split fix.
+  const kitchenLowAppliance='b901f97572d2b701';
+  const kLow=await slotHashes(kitchen(),'low');assert.equal(kLow.appliance,kitchenLowAppliance,'Low kitchen appliances');delete kLow.appliance;
  assert.deepEqual(kLow,expected.kitchen_low_non_fridge,'kitchen_low non-appliance');
  assert.deepEqual(await slotHashes(cornerPlan('lazy_susan'),'high'),expected.lazy_susan_high,'lazy_susan_high');
  assert.deepEqual(await slotHashes(biFixture(),'high'),expected.built_in_high,'built_in_high');
@@ -1075,9 +1077,10 @@ function islandLocalTriangles(o,p,s,id='run:0'){
   }if(g!==row.geometry)g.dispose();return out;
  });
 }
-await regression('island rotation 0 and 90 match islandFrame within 1e-6 and honour floor offset',async()=>{
- for(const rot of [0,90]){
+await regression('island rotation 0, 90 and 37 match islandFrame within 1e-6 and honour floor offset',async()=>{
+ for(const rot of [0,90,37]){
   const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],rotation:rot,
+    ends:{left:'none',right:'legs'},
    elements:[{type:'base',width_in:36},{type:'base',width_in:24,variant:'drawers'}]}],{room:{floor_offset_ft:0.5}});
   const b=p.buildings[0],f=islandFrame(b,b.runs[0]),o=await build(p);
   assert.ok(source(o).length,'island drawn at rot '+rot);
@@ -1150,11 +1153,11 @@ await regression('island ends panel, waterfall, legs and none draw accurately in
   const rightLegs=islandLocalTriangles(o,p,'box').filter(t=>t.c[0]>4);
   assert.ok(rightLegs.length>0,'legs right draw in box slot');
   near(Math.min(...rightLegs.flatMap(t=>t.v.map(v=>v[1]))),0);
-  near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[0]))),f.counter.hi[0]);
-  near(Math.min(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.lo[1]);
-  near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.hi[1]);
+   near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[0]))),4+3.5/12);
+   near(Math.min(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),0);
+   near(Math.max(...rightLegs.flatMap(t=>t.v.map(v=>v[2]))),2);
   // Apron between legs is 4 in tall right under counter underside.
-  const midApron=rightLegs.filter(t=>t.c[1]>2.5&&t.v.some(v=>v[2]<2.2)&&t.v.some(v=>v[2]>2.2));
+   const midApron=rightLegs.filter(t=>t.c[1]>2.5&&t.v.some(v=>v[2]<1)&&t.v.some(v=>v[2]>1));
   assert.ok(midApron.length>0,'apron spans between legs');
   near(Math.min(...midApron.flatMap(t=>t.v.map(v=>v[1]))),30.5/12);
   near(Math.max(...midApron.flatMap(t=>t.v.map(v=>v[1]))),34.5/12);
@@ -1170,6 +1173,32 @@ await regression('island ends panel, waterfall, legs and none draw accurately in
   near(Math.max(...outerLegs.flatMap(t=>t.v.map(v=>v[0]))),f.counter.lo[0]+3.5/12);
   near(Math.min(...outerLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.lo[1]);
   near(Math.max(...outerLegs.flatMap(t=>t.v.map(v=>v[2]))),f.counter.hi[1]);
+ }
+});
+await regression('island legs never intersect cabinet, door, drawer or back-panel part bounds',async()=>{
+ // These slots contain box primitives, each emitted as twelve consecutive triangles.
+ const bounds=ts=>[0,1,2].map(k=>[Math.min(...ts.flatMap(t=>t.v.map(v=>v[k]))),Math.max(...ts.flatMap(t=>t.v.map(v=>v[k])))]);
+ const parts=ts=>{assert.equal(ts.length%12,0);return Array.from({length:ts.length/12},(_,i)=>bounds(ts.slice(i*12,i*12+12)));};
+ const intersects=(a,b)=>a.every(([lo,hi],k)=>Math.min(hi,b[k][1])-Math.max(lo,b[k][0])>1e-4);
+ for(const tier of ['high','low'])for(const faces of ['front','both'])for(const ends of [
+  {left:'none',right:'legs'},{left:'legs',right:'none'},{left:'legs',right:'legs'},
+ ])for(const demo of [false,true]){
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],faces,ends,
+   seating:{side:faces==='both'?'none':'back',overhang_in:12},elements:demo?
+    [{type:'sink',width_in:36},{type:'dishwasher',width_in:24},{type:'base',width_in:18,variant:'drawers'}]:
+    [{type:'base',width_in:36,variant:'drawers'}]}]);
+  const bare=structuredClone(p);bare.buildings[0].runs[0].ends={left:'none',right:'none'};
+  const o=await build(p,tier),oBare=await build(bare,tier);
+  const cabinet=['box','doors'].flatMap(s=>parts(islandLocalTriangles(oBare,bare,s)));
+  const legs=parts(islandLocalTriangles(o,p,'box')).filter(b=>Math.abs(b[0][1]-b[0][0]-3.5/12)<1e-4&&
+   Math.abs(b[2][1]-b[2][0]-3.5/12)<1e-4&&Math.abs(b[1][0])<1e-4&&Math.abs(b[1][1]-34.5/12)<1e-4);
+  assert.equal(legs.length,Object.values(ends).filter(e=>e==='legs').length*2);
+  const bw=p.buildings[0].runs[0].elements.reduce((n,e)=>n+e.width_in/12,0),bd=faces==='both'?4:2;
+  const expected=[];
+  for(const side of ['left','right'])if(ends[side]==='legs')for(const z of [0,bd-3.5/12])
+   expected.push([side==='left'?[-3.5/12,0]:[bw,bw+3.5/12],[0,34.5/12],[z,z+3.5/12]]);
+  for(let i=0;i<legs.length;i++)for(let k=0;k<3;k++)for(let j=0;j<2;j++)near(legs[i][k][j],expected[i][k][j]);
+  for(const leg of legs)for(const part of cabinet)assert.ok(!intersects(leg,part),JSON.stringify({tier,faces,ends,demo,leg,part}));
  }
 });
 await regression('island seating back 12 in and left 18 in match counter overhang from slot bbox, and sink cut-out is clear',async()=>{
@@ -1301,6 +1330,42 @@ await regression('island Low tier matches kitchen reductions (no hardware, flat 
  near(Math.min(...frontHi.flatMap(t=>t.v.map(v=>v[0]))),1/192);
  near(Math.min(...frontLo.flatMap(t=>t.v.map(v=>v[0]))),0);
 });
+await regression('ceiling-height built-ins stay below the drawn flat bevel and vaulted ceiling',async()=>{
+ for(const [vaulted,supported] of [[false,false],[false,true],[true,false]]){
+  const p=builtInPlan([{type:'bookcase',width_in:36}],{at:18}),b=p.buildings[0];
+  b.levels[0].ceiling=10;b.rooms[0].flat_ceiling=!vaulted;b.rooms[0].ceiling_material='ceiling';b.walls.forEach(w=>w.height=10);
+  b.roof.sections=[{id:'r',kind:'gable',ridge:'x',rect:[0,0,32,28],plate:10,pitch:6,overhang:0,
+   // Vertical underside stays above the storey cut; perpendicular underside
+   // bevels below 10 ft, so this supported slab survives the generator's cuts.
+   ...(supported?{plate:10.6,pitch:24,support:{kind:'post',count:0},thickness_ft:.5}:{})}];
+  const o=await build(p),f=runFrame(b,b.runs[0]);
+  const top=volumeBounds(source(o))[1][1];
+  // Clip the actual emitted ceiling triangles to the run footprint, sampling their
+  // vertices and edge intersections so a triangle spanning the whole run counts.
+  const corners=[[f.left_ft,0],[f.right_ft,0],[f.right_ft,1],[f.left_ft,1]].map(([at,d])=>
+   f.face.map((v,j)=>v+f.along[j]*(at-f.start_ft)+f.inward[j]*d));
+  const lo=[0,1].map(k=>Math.min(...corners.map(p=>p[k]))),hi=[0,1].map(k=>Math.max(...corners.map(p=>p[k])));
+  const ceiling=source(o,'room').filter(x=>x.userData.part==='ceiling');
+  assert.ok(ceiling.length,'generated room ceiling exists '+JSON.stringify({vaulted,supported}));
+  const samples=[];
+  for(const row of ceiling){
+   const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry,v=verts([{geometry:g}]);
+   for(let i=0;i<v.length;i+=3){
+    let poly=v.slice(i,i+3);
+    for(const [axis,edge,sign] of [[0,lo[0],1],[0,hi[0],-1],[2,lo[1],1],[2,hi[1],-1]]){
+     const clipped=[];poly.forEach((a,j)=>{const c=poly[(j+1)%poly.length],da=sign*(a[axis]-edge),dc=sign*(c[axis]-edge);
+      if(da>=-1e-6)clipped.push(a);if((da<0)!==(dc<0))clipped.push(a.map((v,k)=>v+(c[k]-v)*da/(da-dc)));});poly=clipped;
+    }
+    samples.push(...poly.map(p=>p[1]));
+   }
+   if(g!==row.geometry)g.dispose();
+  }
+  assert.ok(samples.length,'drawn ceiling covers run footprint');
+  const lowest=Math.min(...samples);
+  assert.ok(top<=lowest+1e-3,JSON.stringify({vaulted,supported,top,lowest}));
+  assert.ok(top>lowest-.03,'top still reaches the drawn ceiling');
+ }
+});
 await regression('4b follow-up: flat-ceiling built-in stops at eave bevel and Low bare fridge keeps door split line',async()=>{
  // Flat ceiling at 10 ft under a 6:12 gable roof with plate 10 ft: eave bevel at y=0.25 dips below 10 ft.
  const p=builtInPlan([{type:'bookcase',width_in:36}],{at:18}),b=p.buildings[0];
@@ -1347,12 +1412,20 @@ await regression('4b follow-up: flat-ceiling built-in stops at eave bevel and Lo
   assert.ok(sIsl.triangles>sBase.triangles,tier+' island adds triangles');
   assert.ok(sExt.triangles>sIsl.triangles,tier+' extension adds triangles');
   const rowsExt=meshes(oExt).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
+   // Material UUIDs differ between builds; compare the complete stable material definitions.
+   const materialSet=o=>[...new Set(meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run').map(x=>{
+    const {uuid,metadata,...definition}=x.material.toJSON();return JSON.stringify(definition);
+   }))].sort();
+   const baseMaterials=materialSet(oBase),islandMaterials=materialSet(oIsl),extensionMaterials=materialSet(oExt);
+   assert.deepEqual(islandMaterials,baseMaterials,tier+' island uses the same materials/programs');
+   assert.deepEqual(extensionMaterials,baseMaterials,tier+' extension uses the same materials/programs');
+   const newShaderPrograms=islandMaterials.filter(m=>!baseMaterials.includes(m)).length;
   const textures=new Set(rowsExt.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   assert.equal(textures.size,0);assert.ok(rowsExt.every(x=>x.material.isMeshStandardMaterial));
   console.log('ISLAND_COST '+JSON.stringify({tier,kitchen:{draws:sBase.draws,triangles:sBase.triangles},
    plusIsland:{draws:sIsl.draws,triangles:sIsl.triangles,deltaTriangles:sIsl.triangles-sBase.triangles},
    plusExtension:{draws:sExt.draws,triangles:sExt.triangles,deltaTriangles:sExt.triangles-sIsl.triangles},
-   newShaderPrograms:0,newTextureUnits:textures.size}));
+    newShaderPrograms,newTextureUnits:textures.size}));
  }
 }
 await regression('start extension keeps the same end-corner counter mitre as without it',async()=>{

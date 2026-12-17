@@ -340,6 +340,15 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           if(side==='left')box('counter',loX,loX+thk,0,baseTop,loZ,hiZ);
           else box('counter',hiX-thk,hiX,0,baseTop,loZ,hiZ);
         }else if(kind==='legs'){
+          if(p.seating.side!==side){
+            // Furniture end: legs stand outside the box, with 1.5 in of counter beyond them.
+            const [lx0,lx1]=side==='left'?[-leg,0]:[bw,bw+leg];
+            box('box',lx0,lx1,0,baseTop,0,leg);
+            box('box',lx0,lx1,0,baseTop,bd-leg,bd);
+            const [ax0,ax1]=side==='left'?[-apronT,0]:[bw,bw+apronT];
+            box('box',ax0,ax1,baseTop-apronH,baseTop,leg,bd-leg);
+            continue;
+          }
           const [lx0,lx1]=side==='left'?[loX,loX+leg]:[hiX-leg,hiX];
           box('box',lx0,lx1,0,baseTop,loZ,loZ+leg);
           box('box',lx0,lx1,0,baseTop,hiZ-leg,hiZ);

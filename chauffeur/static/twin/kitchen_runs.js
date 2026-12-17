@@ -3,7 +3,7 @@ import { wallFaceFrame, wallFaceLine, wallFaceRects, segDist, contains } from '.
 import { recordError as fireplaceRecordError } from './room_fireplaces.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { planes } from './twin_roof.js';
-import { roofPoint } from './roof_supports.js';
+import { roofPoint, isSupported } from './roof_supports.js';
 
 export const OPS=['add_run','update_run','delete_run'];
 export const FIELDS=['kind','host','at','elements','style','uppers','corners','materials','fill','top',
@@ -204,7 +204,8 @@ export function islandFrame(building,run){
   const along=[c+0,s+0],inward=[-s+0,c+0];
   const bw=p.elements.reduce((n,e)=>n+e.width_in,0)/12,bd=(p.faces==='both'?48:24)/12;
   const ov=(SIZES.counter_depth_in-SIZES.base_depth_in)/12,side=p.seating.side,so=p.seating.overhang_in/12;
-  const loX=-(side==='left'?so:ov),hiX=bw+(side==='right'?so:ov),loZ=-ov,hiZ=bd+(side==='back'?so:ov);
+  const legOv=(3.5+1.5)/12;
+  const loX=-(side==='left'?so:p.ends.left==='legs'?legOv:ov),hiX=bw+(side==='right'?so:p.ends.right==='legs'?legOv:ov),loZ=-ov,hiZ=bd+(side==='back'?so:ov);
   const cx=(loX+hiX)/2,cz=(loZ+hiZ)/2,centre=[p.at[0]+0,p.at[1]+0];
   const toPlan=(ix,iz)=>{const dx=ix-cx,dz=iz-cz;return [centre[0]+dx*along[0]+dz*inward[0]+0,centre[1]+dx*along[1]+dz*inward[1]+0];};
   return {room,level,floor,centre,along,inward,
@@ -557,6 +558,7 @@ export function runTop(building,run){
   let top=((f.level?.elevation||0)+ceiling-f.floor)*12;
   const depth=runDepth(run)/12,polygon=[[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]]
     .map(([at,d])=>f.face.map((v,j)=>v+f.along[j]*(at-ends(run,f).start)+f.inward[j]*d)),heights=[];
+  // JS receives derived roof.sections; Python also accepts authored roofs via to_sections.
   for(const section of building.roof?.sections||[]){
     if(lost(section)||!section.rect)continue;
     let poly=polygon.map(p=>roofPoint(section,p,true));const rect=section.rect;
@@ -569,8 +571,9 @@ export function runTop(building,run){
     const area2=poly.length>=3?Math.abs(poly.reduce((acc,p,i)=>{const q=poly[(i+1)%poly.length];return acc+p[0]*q[1]-q[0]*p[1];},0)):0;
     if(area2<=EPS)continue;
     const ps=planes({...section,roof_frame:null,pitch:section.pitch??0});
+    const thickness=vaulted?.25:isSupported(section)?section.thickness_ft??.25:.25;
     for(const p of poly){
-      const height=Math.min(...ps.map(([a,b,c])=>a*p[0]+b*p[1]+c-.25*(vaulted?1:Math.hypot(a,b,1))));
+      const height=Math.min(...ps.map(([a,b,c])=>a*p[0]+b*p[1]+c-thickness*(vaulted?1:Math.hypot(a,b,1))-.02));
       if(height>f.floor+EPS)heights.push(height);
     }
   }

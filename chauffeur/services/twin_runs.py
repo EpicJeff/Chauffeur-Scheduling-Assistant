@@ -287,8 +287,9 @@ def island_frame(building, run):
     ov = (SIZES['counter_depth_in'] - SIZES['base_depth_in']) / 12
     side = parsed['seating']['side']
     so = parsed['seating']['overhang_in'] / 12
-    lo_x = -(so if side == 'left' else ov)
-    hi_x = bw + (so if side == 'right' else ov)
+    leg_ov = (3.5 + 1.5) / 12
+    lo_x = -(so if side == 'left' else leg_ov if parsed['ends']['left'] == 'legs' else ov)
+    hi_x = bw + (so if side == 'right' else leg_ov if parsed['ends']['right'] == 'legs' else ov)
     lo_z = -ov
     hi_z = bd + (so if side == 'back' else ov)
     cx, cz = (lo_x + hi_x) / 2, (lo_z + hi_z) / 2
@@ -853,9 +854,10 @@ def run_top(building,run):
     ceiling=f['room'].get('ceiling') if not vaulted else None
     if not porch._number(ceiling): ceiling=(f['level'] or {}).get('ceiling',9)
     top=((f['level'] or {}).get('elevation',0)+ceiling-f['floor'])*12
-    from services.twin_model_supports import frame_point
+    from services.twin_model_supports import frame_point, is_supported
     from services.twin_roof_issues import _planes
     from services.twin_model_roofs import to_sections
+    # Python also accepts authored roofs via to_sections; JS receives derived roof.sections.
     sections=(building.get('roof') or {}).get('sections')
     if sections is None: sections=[s for r in building.get('roofs',[]) if not _lost(r) for s in to_sections(r)]
     depth=_run_depth(run)/12
@@ -878,8 +880,9 @@ def run_top(building,run):
         area2=abs(sum(p[0]*q[1]-q[0]*p[1] for p,q in zip(poly,poly[1:]+poly[:1]))) if len(poly)>=3 else 0
         if area2<=EPS: continue
         planes=_planes({**section,'pitch':section.get('pitch',0)})
+        thickness=(section.get('thickness_ft',.25) if is_supported(section) else .25) if not vaulted else .25
         for p in poly:
-            height=min(a*p[0]+b*p[1]+c-.25*(1 if vaulted else math.hypot(a,b,1)) for a,b,c in planes)
+            height=min(a*p[0]+b*p[1]+c-thickness*(1 if vaulted else math.hypot(a,b,1))-.02 for a,b,c in planes)
             if height>f['floor']+EPS: heights.append(height)
     if heights:
         roof_top=(min(heights)-f['floor'])*12

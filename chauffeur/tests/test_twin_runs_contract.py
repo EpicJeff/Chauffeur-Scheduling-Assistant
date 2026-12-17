@@ -146,9 +146,9 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         b_bevel['roof']=dict(sections=[dict(id='roof',kind='shed',rect=[0,0,18,12],plate=4,pitch=6,low_side='y1',overhang=0)])
         bevel_top=runs.run_top(b_bevel,r)
         self.assertFalse(bevel_top['vaulted'])
-        expected_bevel_in=(4+0.5*(12-1.5)-0.25*math.hypot(0,-0.5,1))*12
+        expected_bevel_in=(4+0.5*(12-1.5)-0.25*math.hypot(0,-0.5,1)-.02)*12
         self.assertAlmostEqual(bevel_top['top_in'],expected_bevel_in,places=6)
-        self.assertLess(bevel_top['top_in'],(4+0.5*(12-0.25)-0.25*math.hypot(0,-0.5,1))*12)
+        self.assertLess(bevel_top['top_in'],(4+0.5*(12-0.25)-0.25*math.hypot(0,-0.5,1)-.02)*12)
         cases.append(shared_case(b_bevel,r))
         # Flat-ceiling gable eave bevel at wall face (y=0.25): plate=10, pitch=6, flat ceiling=10 -> dips below 120 in.
         b_eave=copy.deepcopy(b)
@@ -156,13 +156,17 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         b_eave['roof']=dict(sections=[dict(id='roof',kind='gable',ridge='x',rect=[0,0,18,12],plate=10,pitch=6,overhang=0)])
         eave_top=runs.run_top(b_eave,r)
         self.assertFalse(eave_top['vaulted'])
-        self.assertAlmostEqual(eave_top['top_in'],(10+0.5*0.25-0.25*math.hypot(0,0.5,1))*12,places=6)
+        self.assertAlmostEqual(eave_top['top_in'],(10+0.5*0.25-0.25*math.hypot(0,0.5,1)-.02)*12,places=6)
         self.assertLess(eave_top['top_in'],120)
         cases.append(shared_case(b_eave,r))
+        b_supported=copy.deepcopy(b_eave)
+        b_supported['roof']['sections'][0].update(plate=10.6,pitch=24,support=dict(kind='post',count=0),thickness_ft=.5)
+        self.assertAlmostEqual(runs.run_top(b_supported,r)['top_in'],(10.6+2*.25-.5*math.hypot(0,2,1)-.02)*12)
+        cases.append(shared_case(b_supported,r))
         b['rooms'][0]['flat_ceiling']=False
         b['roof']=dict(sections=[dict(id='roof',kind='shed',rect=[0,0,18,12],plate=9,pitch=6,low_side='x0',overhang=0)])
-        # Run covers x=9..11 and y=.25..1.5; the roof underside is 1/4 ft below its surface.
-        self.assertEqual(runs.run_top(b,r),dict(top_in=159,vaulted=True));cases.append(shared_case(b,r))
+        # Vaulted ceilings use vertical 1/4 ft roof thickness plus .02 ft clearance.
+        self.assertEqual(runs.run_top(b,r),dict(top_in=158.76,vaulted=True));cases.append(shared_case(b,r))
         # Fixed top skips the vaulted roof clip even if a roof section has no rect.
         fixed_top=dict(r,top=dict(height_in=84))
         b_no_rect=copy.deepcopy(b);b_no_rect['roof']=dict(sections=[dict(id='roof',kind='shed')])
@@ -878,6 +882,43 @@ for(const at of [[NaN,5],[5,Infinity],[true,5]])assert.equal(typeof r.recordErro
         self.assertEqual(fb['box'], dict(lo=[0, 0], hi=[4, 4]))
         self.assertEqual(fb['counter'], dict(lo=[-0.125, -0.125], hi=[4.125, 4.125]))
         frame_cases.append(dict(building=copy.deepcopy(b), run=r_both, frame=fb, error=runs.run_error(b, r_both), fit=runs.run_fit(b, r_both)))
+        # Non-seating leg ends extend the counter by 5 in; pin both mirrors and rotated footprints.
+        for rot in (0,37):
+            for ends in [dict(left='legs',right='none'),dict(left='none',right='legs'),dict(left='legs',right='legs')]:
+                r_leg=island(rotation=rot,ends=ends,seating=dict(side='none'))
+                f_leg=runs.island_frame(b,r_leg)
+                lo_x=-5/12 if ends['left']=='legs' else -.125
+                hi_x=4+(5/12 if ends['right']=='legs' else .125)
+                self.assertEqual(f_leg['counter'],dict(lo=[lo_x,-.125],hi=[hi_x,2.125]))
+                cx,cz=(lo_x+hi_x)/2,1
+                c,s=math.cos(math.radians(rot)),math.sin(math.radians(rot))
+                for actual,(x,z) in zip(f_leg['footprint'],[(lo_x,-.125),(hi_x,-.125),(hi_x,2.125),(lo_x,2.125)]):
+                    self.assertAlmostEqual(actual[0],5+(x-cx)*c-(z-cz)*s)
+                    self.assertAlmostEqual(actual[1],8+(x-cx)*s+(z-cz)*c)
+                frame_cases.append(dict(building=copy.deepcopy(b),run=r_leg,frame=f_leg,error=None,fit=runs.run_fit(b,r_leg)))
+        # A seating-side leg keeps its seating overhang, even with a leg on the other end.
+        r_seat=island(ends=dict(left='legs',right='legs'),seating=dict(side='left',overhang_in=18))
+        self.assertEqual(runs.island_frame(b,r_seat)['counter'],dict(lo=[-1.5,-.125],hi=[4+5/12,2.125]))
+        frame_cases.append(dict(building=copy.deepcopy(b),run=r_seat,frame=runs.island_frame(b,r_seat),error=None,fit=runs.run_fit(b,r_seat)))
+        # The enlarged counter changes clearance, wall penetration and room fit at either end.
+        for rot in (0,37):
+            for side in ('left','right'):
+                bare=island(rotation=rot,seating=dict(side='none'),ends=dict(left='none',right='none'))
+                for left_edge,kind in [(2.0,'walkway'),(.30,'overlap'),(.05,'room')]:
+                    bare['at']=[5,8]
+                    min_x=min(p[0] for p in runs.island_frame(b,bare)['footprint'])
+                    bare['at'][0]+=left_edge-min_x
+                    leg=copy.deepcopy(bare);leg['ends'][side]='legs'
+                    fits=[runs.run_fit(b,r) for r in (bare,leg)]
+                    if kind=='walkway':
+                        issues=[[i for i in fit if i['kind']==kind] for fit in fits]
+                        self.assertTrue(all(issues),issues)
+                        self.assertGreater(max(i['overrun_in'] for i in issues[1]),max(i['overrun_in'] for i in issues[0]))
+                    else:
+                        self.assertFalse(any(i['kind']==kind for i in fits[0]),fits)
+                        self.assertTrue(any(i['kind']==kind for i in fits[1]),fits)
+                    for r,fit in zip((copy.deepcopy(bare),leg),fits):
+                        frame_cases.append(dict(building=copy.deepcopy(b),run=r,frame=runs.island_frame(b,r),error=None,fit=fit))
         # Fit: room overrun (island sticking past west wall x=0 by 6 in)
         # Counter width = 4.25 ft -> half = 2.125 ft; at x = 1.625 -> left edge at -0.5 ft (6 in outside room)
         # When a room issue already exists, wall overlap is skipped so one mistake shows one line.
