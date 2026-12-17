@@ -491,8 +491,8 @@ export function kitMaterial(role, kit, tier) {
   const asset = manifest(kit)[id];
   if (asset?.household) return applyMaterialParams(new THREE.MeshStandardMaterial({ side: THREE.FrontSide }), asset, ref, role, tier);
   const material = new THREE.MeshStandardMaterial({
-    name: role, color: ref.color || '#c3c6c2', roughness: ref.roughness ?? (role === 'roof' ? 0.45 : 0.85),
-    metalness: role === 'roof' ? 0.45 : 0,
+    name: role, color: ref.color || '#c3c6c2', roughness: ref.roughness ?? (role === 'stainless' ? 0.3 : role === 'roof' ? 0.45 : 0.85),
+    metalness: ref.metalness ?? (role === 'stainless' ? 0.8 : role === 'roof' ? 0.45 : 0),
     side: THREE.FrontSide,
   });
   material.userData.alphaMode = alphaModeOf(asset, ref);

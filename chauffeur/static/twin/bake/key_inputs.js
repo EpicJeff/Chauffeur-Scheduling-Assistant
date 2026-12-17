@@ -6,6 +6,7 @@ import { porchFireplace, porchFireplaceFrame } from '../porch_fireplaces.js';
 import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
+import { runError } from '../kitchen_runs.js';
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
 // generated receiving geometry changes (including changes outside atlas.js).
@@ -54,6 +55,7 @@ const generatorStamp = plan => {
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
     + (roomFireplaces.length ? '+room-fireplaces-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
     + (cutEnds ? '+mantel-ends-1' : '')

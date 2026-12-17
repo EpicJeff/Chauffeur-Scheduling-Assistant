@@ -245,7 +245,7 @@ def test_nullable_auto_params_and_validation():
 def test_duplicate_of_builtin_keeps_its_roughness():
     seed()
     with Ctx() as c:
-        for aid, roughness, metalness in (('red_brick_03', .85, 0), ('granite_tile', .22, 0), ('standing_seam', .45, .45)):
+        for aid, roughness, metalness in (('red_brick_03', .85, 0), ('granite_tile', .22, 0), ('standing_seam', .45, .45), ('metal_plate', .3, .8)):
             cached = Path(ts.DATA_DIR) / 'library' / aid
             cached.mkdir(parents=True)
             for name in library.manifest()[aid].get('files', {}):

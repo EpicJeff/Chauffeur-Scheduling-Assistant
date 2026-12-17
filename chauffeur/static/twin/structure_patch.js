@@ -330,6 +330,7 @@ export function structurePreview(before, after) {
 // Room boundaries also change the adjacent walls' mitres, caps and floor steps.
 export function structurePatch(before, after, stretched = null) {
   const walls = new Set([...changedIds(before.walls || [], after.walls || []), ...stretched?.walls || []]);
+  const changedRuns = changedIds(before.runs || [], after.runs || []);
   const changedFireplaces = changedIds(before.fireplaces || [], after.fireplaces || []);
   // A flush insert's virtual opening belongs to its host wall. Read both
   // plans so moving/deleting one also closes the former wall opening.
@@ -388,7 +389,7 @@ export function structurePatch(before, after, stretched = null) {
       for (const wid of gableEndWalls(b, section, o.gable)) gableOpeningWalls.add(wid);
     }
   }
-  if (!walls.size && !rooms.size && !porches.size && !roofs.size) {
+  if (!walls.size && !rooms.size && !porches.size && !roofs.size && !changedRuns.size) {
     // Non-deformable hosted object transforms (scale, rotation, scale_axes,
     // mirror) patch only their own item/anchor owners without rebuilding.
     const children = new Set();
@@ -558,6 +559,11 @@ export function structurePatch(before, after, stretched = null) {
     }
   }
   for (const b of [before, after]) {
+    for (const run of b.runs || []) {
+      const wall=b.walls?.find(w=>w.id===run.host?.wall);
+      if(changedRuns.size||roofs.size||(b.walls||[]).some(w=>walls.has(w.id)&&w.level===wall?.level)
+        ||(b.rooms||[]).some(r=>rooms.has(r.id)&&r.level===wall?.level))owners.add(run.id);
+    }
     for (const fp of b.fireplaces || []) {
       const wall = b.walls?.find(w => w.id === fp.host?.wall);
       if (changedFireplaces.has(fp.id) || roofs.size || (b.walls || []).some(w => walls.has(w.id) && w.level === wall?.level)

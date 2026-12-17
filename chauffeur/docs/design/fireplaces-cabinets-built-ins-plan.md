@@ -51,3 +51,75 @@ Makers: Codex implements every task. Gemini reviews each one (Claude reviews whe
 ## Task 5: land piece 1
 
 `system_capabilities.md` entry, the version bump, the final review, the manager's own look check (default overview, room focus and close-up, with before/after of the porch corner mantel) and landing with `--piece`.
+
+# Plan: piece 2, kitchen runs on walls
+
+Design section "Piece 2". Codex implements, Gemini reviews, the manager commits. Task ids on the build page: 6, 10, 11, 12.
+
+## Shared record (all piece 2 tasks build against this)
+
+`building.runs[]` (cap 60), one record per run:
+
+```
+{id "run:<n>", kind "kitchen", host {wall, side "left"|"right"}, at,
+ elements [ {type, width_in, variant?, upper?, model?} ... ] (1-40),
+ style {door "slab"|"shaker"|"raised"|"glass" (shaker), hardware "bar"|"knob"|"cup"|"none" (bar),
+        toe_kick bool (true), crown bool (false)},
+ uppers {bottom_in 48-60 (54), height_in 12-48 (36)},
+ corners {start?, end?: "blind"|"lazy_susan"},
+ materials {box, doors, counter, backsplash, hardware, appliance}}
+```
+
+- `side` matches room fireplaces (the side of the wall seen from its first joint). Elements are listed left to right as seen from the room facing the wall; `at` is the run's left end, in feet from the wall's first joint. The run's width is the sum of its element widths.
+- Element types, width range in inches and default: `base` 9-48 (18; variant `doors`|`drawers`), `sink` 24-48 (36), `dishwasher` 18-24 (24), `range` 24-48 (30), `cooktop` 24-48 (36), `oven_tower` 27-33 (30; variant `oven_micro`|`double_oven`), `fridge` 24-48 (36; variant `bare`|`panel`), `pantry` 12-36 (24), `filler` 1-6 (3). Corner elements are never stored: see Corners.
+- `upper` is `{type "cabinet"|"glass"|"shelf"|"hood"|"none"}`. Defaults: `hood` over `range` and `cooktop`, `none` over `oven_tower` and `pantry` (they are tall), `cabinet` everywhere else, including a bridge cabinet over a fridge. `hood` is valid only over `range`/`cooktop`; any upper other than `none` over `oven_tower`/`pantry` is refused.
+- `model` (Library model id) is allowed on `dishwasher`, `range`, `oven_tower` and `fridge`; it is fitted to the element box like the fireplace model fit.
+- Fixed sizes (constants in both mirrors): counter top 36 in, counter thickness 1.5 in, base depth 24 in, counter depth 25.5 in, upper depth 12 in, tall depth 24 in, toe kick 4 in high and 3 in deep, crown 3 in, bare fridge 70 in high and 30 in deep. Tall elements (`oven_tower`, `pantry`, `panel` fridge) reach the upper top (`bottom_in + height_in`).
+- Canonical form drops defaults, as room fireplaces do.
+
+**Structural errors** ghost the record with a reason (unknown or separator wall, no room on that face, empty or too many elements, bad field). **Fit problems never ghost.** `runFit(building, run)` / `run_fit(...)` returns a list of `{element, kind, overrun_in, message}`:
+- `wall_end`: the run passes a wall end, less the thickness of the joining wall (the room fireplace start/end rule).
+- `door`: an element overlaps a door.
+- `sill`: a base element runs under a window whose sill is below the counter top plus thickness (37.5 in).
+- `ceiling`: the upper top (plus crown) passes the room ceiling (room flat ceiling, else level ceiling).
+- `fireplace` / `run`: overlaps a room fireplace or another run on the same face.
+- `corner`: overlaps the corner square owned by another run.
+
+Messages name the element and the inches, e.g. "Dishwasher runs 4 in past the wall end."
+
+**Windows:** an upper that overlaps a window whose head is above the upper bottom is cut back to the window edge; a piece narrower than 9 in is dropped. This is drawn, not an error, and the card lists it ("Upper over the sink stops at the window").
+
+**Corners:** a run end within 1 in of a joining wall's face, where another run on that joining wall's face in the same room also reaches the corner, forms a corner pair. The run with the lower id owns the corner square (base depth by base depth): its end element is drawn as a corner cabinet (`corners.start|end`, default `blind`; `lazy_susan` allowed when both arms are at least 36 in). The other run's end element must start at the owner's base depth from the corner face; if it doesn't, that is a `corner` fit issue. Counters meet on the corner diagonal; backsplashes butt. `runCorners(building)` / `run_corners(...)` returns the pairs.
+
+**Wall face math:** extract the host-frame math from `room_fireplaces.js` / `twin_room_fireplaces.py` (wall line, face point, room on the face, level, clear start/end) into `static/twin/wall_face.js` / `services/twin_wall_face.py`, used by both fireplaces and runs. Room fireplace tests stay green unchanged.
+
+## Task 6: run record, fit, ops, Argyle
+
+- New `static/twin/kitchen_runs.js` and `services/twin_runs.py` (mirrors): constants, canonical form, `recordError`, `runFrame`, `runError` (structural), `runFit`, `runCorners`, `defaultRunAt`, `nextId`, `normalizeRuns`.
+- Ops `add_run` (default `at` at the left end of the widest free span; default elements: sink 36 + dishwasher 24 + base drawers 18 when the span holds 78 in, else one base 36), `update_run`, `delete_run`, one undo step each, server (`twin_model_ops.py`) and client (`editor/local_ops.js`), batch preflight like room fireplaces. `runs` joins the pieces list, scopes, patch lists and normalize (`twin_model._pieces`), and wall deletion removes hosted runs as it removes fireplaces.
+- Argyle (`agent_tools_v2.py`): `add_run`, `update_run`, `delete_run`, with one prompt line describing the record.
+- Tests: `test_twin_runs_contract.py` (Python and JS agree on shared fixtures: canonical form, errors, every fit kind, corner pair, default at), `test_twin_runs_ops.py`, plus `test_twin_room_fireplaces_contract.py`, `test_twin_room_fireplaces_ops.py`, `test_house_tool.py`, `test_twin_edit_parity_js.py`.
+
+## Task 10: run geometry, bake, cost
+
+- New `static/twin/kitchen_run_geometry.js`, called from the generator for every settled run. Parts per element: toe kick, box, door and drawer fronts by `style.door` (slab: flat panel; shaker: frame and recessed panel; raised: frame and raised field; glass: frame and glass pane, uppers only, base falls back to shaker), hardware by `style.hardware`, counter (continuous over base elements, broken at tall ones, sink cut-out with a basin), backsplash (counter top to upper bottom; to the hood bottom behind a range), uppers by type, hood (tapered box and flue to the upper top), crown, appliances (procedural: range with cooktop and oven door, cooktop surface, dishwasher front, oven tower with oven/microwave fronts, bare fridge with French doors; a panelled fridge uses door fronts), corner cabinets and the counter mitre.
+- A Library `model` on an appliance element replaces the procedural appliance, fitted to the element box.
+- Materials through `materialSlot` like the fireplace body: box and doors default to the `cabinet` kind, counter to `counter`, backsplash to the `shower_tile` look, hardware and appliance to `stainless`. Oven windows, cooktop and glass panes reuse existing shared materials: no new textures, no new programs.
+- Merge per material slot across all runs in the house. Overrun parts (from `runFit`) draw in the existing error red, as one extra draw only when an overrun exists.
+- Below High: doors and drawers are flat fronts and hardware is skipped.
+- Pick kind `run` (selection, focus, visibility, lock).
+- Bake stamp `+runs-1` only when a settled run exists.
+- Cost report on a 20-door demo kitchen at High and at Low: draws, triangles, programs. Target: about 6 slot draws for all runs, about 3k triangles.
+- Tests: `test_twin_run_geometry_js.py` (new: every element type, styles, tiers, window cut, sill run-through, corner pair, overrun red, model fit, merge count), `test_twin_gutter_geometry_js.py` (bake stamps), `test_twin_scene_parity_js.py`, `test_twin_edit_parity_js.py`, `test_twin_room_fireplace_geometry_js.py`.
+
+## Task 11: editor hand path and demo shot
+
+- **Kitchen** tool in the More structure menu (with Fireplace and Chimney): click a wall face in a room to add a run.
+- Card: element rows (type, variant, width, upper, model for appliances, move left/right, remove), Add element, Style, Uppers, Corner style when the run owns a corner, material slots, and the fit list in red.
+- Handles: slide along the wall. Scene row "Kitchen" under its room. Delete, multi-delete, lock and visibility like room fireplaces.
+- Demo: an invented L-shaped kitchen (two runs meeting at a corner, a window over the sink) in `tools/demo_seed.py`, shot `twin-kitchen` in `tools/demo_capture.py`.
+- Tests: `test_twin_runs_editor_js.py` (new), `test_twin_room_fireplaces_editor_js.py`, `test_demo_capture.py`, `test_twin_editor_shell_js.py`.
+
+## Task 12: land piece 2
+
+`system_capabilities.md` entry, version bump, final review, the manager's look check (default overview, kitchen room focus, close-up at High and Low), land with `--piece "Kitchen runs"`.

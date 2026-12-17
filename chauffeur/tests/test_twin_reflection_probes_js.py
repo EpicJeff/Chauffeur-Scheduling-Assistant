@@ -44,6 +44,11 @@ async function setup(tier='medium',p=fixture()){
  manager.rebuild(p,out.root);
  return {out,yard,scene,renderer,manager,warnings,extra,p,cut,advance(t){time+=t;},round(){manager.frame();time+=1500;for(let i=0;i<4;i++)manager.frame();}};
 }
+await test('pick proxies are excluded from probe bounds',async()=>{
+ const c=await setup(),g=new THREE.BoxGeometry(1,1,1),pick=new THREE.Mesh(g,new THREE.MeshBasicMaterial());
+ pick.layers.set(31);g.computeBoundingBox=()=>assert.fail('pick proxy bounds must not be read');c.out.root.add(pick);
+ c.manager.rebuild(c.p,c.out.root);c.manager.dispose();
+});
 await test('sets_centres_world_boxes_and_four_probe_cap_keep_largest_of_each_kind',async()=>{
  const p=fixture();p.buildings.push(building('tiny',150),building('huge',220));p.buildings[2].levels[0].outline=square(0,0,2);p.buildings[3].levels[0].outline=square(0,0,90);
  p.site.pool.features.push({id:'large-spa',kind:'spa',polygon:square(0,35,12),mode:'raised'});
