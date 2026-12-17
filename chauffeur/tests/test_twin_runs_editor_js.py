@@ -45,6 +45,31 @@ await test('refused card edits restore number, select and checkbox and mark inva
  }
  host.remove();
 });
+await test('cleared and non-finite card numbers restore baseline without saving',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ const p=withRun(),host=document.createElement('div'),ops=[],errors=[];document.body.append(host);
+ try{
+  drawRunShelf(host,{kind:'run',piece:p.buildings[0].runs[0],building:p.buildings[0]},
+   {getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>ops.push(op),report:err=>errors.push(err.message),ownSlot(){}});
+  const el=host.querySelector('[aria-label="Element 1 width (in)"]');
+  for(const value of ['', '1e309']){
+   el.value=value;fire(el,'change');await flush();
+   assert.equal(el.value,'18');assert.equal(el.getAttribute('aria-invalid'),'true');
+   assert.deepEqual(ops,[]);assert.equal(errors.at(-1),'Choose a finite number.');
+  }
+  el.value='24';fire(el,'change');await flush();assert.equal(ops.length,1);assert.equal(el.getAttribute('aria-invalid'),'false');
+ }finally{host.remove();}
+});
+await test('Kitchen cost uses singular and plural draws',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ const p=withRun(),host=document.createElement('div');document.body.append(host);let refresh,draws=1;
+ try{
+  drawRunShelf(host,{kind:'run',piece:p.buildings[0].runs[0],building:p.buildings[0]},
+   {getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report(){},ownSlot:slot=>{if(slot.refresh)refresh=slot.refresh;},kitchenStats:()=>({triangles:12,tier:'High',draws})});
+  const cost=host.querySelector('[data-run-cost]');assert.ok(cost.textContent.includes('1 draw for all kitchens'));
+  draws=2;refresh();assert.ok(cost.textContent.includes('2 draws for all kitchens'));
+ }finally{host.remove();}
+});
 await test('handles and gizmo origins use run midpoint on both wall sides',async()=>{
  const {runFrame}=await import(file('static/twin/kitchen_runs.js'));
  const {transformCaps,transformOrigin,transformRecord}=await import(file('static/twin/editor/transform_caps.js'));
@@ -126,6 +151,17 @@ await test('corner controls belong to owner and explain short arms',async()=>{
  const {runCorners}=await import(file('static/twin/kitchen_runs.js'));assert.equal(runCorners(b)[0].owner,'run:0');
  const h=await mountRealEditor(p);try{h.tools.select({pieceId:'run:0',buildingId:'demo'});const section=card().querySelector('[aria-label="Corner"]');assert.ok(section);assert.equal(section.querySelector('select').value,'blind');assert.ok(section.textContent.includes('Lazy susan needs both arms 36 in or longer.'));assert.ok([...section.querySelector('select').children].find(o=>o.value==='lazy_susan').disabled);h.tools.select({pieceId:'run:1',buildingId:'demo'});assert.ok(!card().querySelector('[aria-label="Corner"]'));
  const long=structuredClone(p);long.buildings[0].runs.forEach(r=>{r.elements=[{type:'base',width_in:36}];delete r.corners;});await h.setPlan(long);h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Left corner','lazy_susan');assert.equal(h.ops.at(-1).corners.start,'lazy_susan');}finally{h.dispose();}
+});
+await test('corner style is disabled when the owner end is a 30 in range',async()=>{
+ const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:.25,elements:[{type:'range',width_in:30},{type:'base',width_in:36}]},{id:'run:1',host:{wall:'south',side:'left'},at:9.8,elements:[{type:'base',width_in:48}]}];
+ const {runCorners}=await import(file('static/twin/kitchen_runs.js'));assert.equal(runCorners(b)[0].owner_end,'start');
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const section=card().querySelector('[aria-label="Corner"]');assert.ok(section);
+  assert.equal(section.querySelector('select').disabled,true);
+  assert.ok(section.textContent.includes('The end cabinet must be a base 36 in or wider.'));
+  assert.ok(!section.textContent.includes('Lazy susan needs both arms'));
+ }finally{h.dispose();}
 });
 await test('scene Kitchen row, search, focus, hide, lock, batch and vanished selection',async()=>{
  const p=withRun();p.buildings[0].runs.push({...p.buildings[0].runs[0],id:'run:1',at:12});const h=await mountRealEditor(p);try{

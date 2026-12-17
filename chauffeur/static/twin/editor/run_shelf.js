@@ -1,5 +1,5 @@
 import { twinDanger } from '../palette.js';
-import { kitchenRun, ELEMENT_TYPES, SLOTS, UPPERS, runCorners, runFrame, runFit, runUpperMessages } from '../kitchen_runs.js';
+import { kitchenRun, ELEMENT_TYPES, SLOTS, UPPERS, canOwnCorner, runCorners, runFrame, runFit, runUpperMessages } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -25,7 +25,7 @@ export function drawRunShelf(host,record,options) {
     await op(operation(typeof patch==='function'?patch():patch));onSaved?.();return true;
   })).catch(err=>{fail(err);return false;});
   const section=name=>{const s=document.createElement('section');s.setAttribute('aria-label',name);const h=document.createElement('h4');h.textContent=name;s.append(h);root.append(s);return s;};
-  const controls=[];
+  const controls=[],disabledControls=new Set();
   function field(parent,label,value,save,choices=null,range=null) {
     const wrap=document.createElement('label');wrap.textContent=label;
     const input=document.createElement(choices?'select':'input');input.setAttribute('aria-label',label);input.disabled=!canEdit();
@@ -38,7 +38,7 @@ export function drawRunShelf(host,record,options) {
       if(!canEdit())return;
       let next=input.type==='checkbox'?input.checked:choices?input.value:Number(input.value);
       if(!choices&&input.type!=='checkbox'){
-        if(!input.value.trim()||!Number.isFinite(next)){fail(new Error('Choose a finite number.'));return;}
+        if(!input.value.trim()||!Number.isFinite(next)){input.value=baseline;input.setAttribute('aria-invalid','true');fail(new Error('Choose a finite number.'));return;}
         next=Math.max(range[0],Math.min(range[1],next));input.value=String(next);
       }
       const raw=input.type==='checkbox'?input.checked:input.value;if(raw===baseline)return;
@@ -84,6 +84,7 @@ export function drawRunShelf(host,record,options) {
   if(corners.length){const s=section('Corner');for(const pair of corners){
     const other=record.building.runs.find(r=>r.id===pair.other),allowed=Math.min(runFrame(record.building,record.piece).width_ft,runFrame(record.building,other).width_ft)>=3-1e-6;
     const input=field(s,pair.owner_end==='start'?'Left corner':'Right corner',pair.style,value=>change(()=>({corners:{...parsed().corners,[pair.owner_end]:value}})),[['blind','Blind'],['lazy_susan','Lazy susan']]);
+    if(!canOwnCorner(p.elements[pair.owner_end==='start'?0:p.elements.length-1])){disabledControls.add(input);const reason=document.createElement('small');reason.textContent='The end cabinet must be a base 36 in or wider.';s.append(reason);}
     if(!allowed){[...input.children].find(o=>o.value==='lazy_susan').disabled=true;const reason=document.createElement('small');reason.textContent='Lazy susan needs both arms 36 in or longer.';s.append(reason);}
   }}
   const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless'};
@@ -97,13 +98,13 @@ export function drawRunShelf(host,record,options) {
   const messages=document.createElement('div');fit.append(messages);
   const refresh=()=>{
     const stats=kitchenStats?.(buildingId,id);cost.hidden=!stats;
-    cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} draws for all kitchens in the house`:'';
+    cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} ${stats.draws===1?'draw':'draws'} for all kitchens in the house`:'';
     messages.replaceChildren();const r=latest();if(!r)return;
     const issues=runFit(building(),r);
     for(const message of [...issues.map(i=>({text:i.message,danger:true})),...(!issues.length?[{text:'Fits the wall.'}]:[]),...runUpperMessages(building(),r).map(text=>({text}))]){
       const line=document.createElement('p');line.textContent=message.text;if(message.danger){line.dataset.danger='';line.style.color=twinDanger;}messages.append(line);
     }
-    controls.forEach(input=>{input.disabled=!canEdit();});
+    controls.forEach(input=>{input.disabled=disabledControls.has(input)||!canEdit();});
     root.querySelectorAll('[data-run-disabled]').forEach(b=>{b.disabled=b.dataset.runDisabled==='true'||!canEdit();});
   };
   refresh();ownSlot?.({refresh,dispose(){root.remove();}});

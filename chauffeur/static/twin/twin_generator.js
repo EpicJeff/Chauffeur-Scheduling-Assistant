@@ -2882,7 +2882,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const a = spans[i - 1], c = spans[i], mid = (a + c) / 2;
         const gap = u => {
           const heights = query.heights((u - from[other]) * direction);
-          const top = Math.min(capAt(u), heights[0] === null ? l.elevation + w.height + .08 : Math.min(...heights.filter(h => h !== null)));
+          const top = Math.min(capAt(u), heights[0] === null ? l.elevation + (w.height ?? l.ceiling ?? 9) + .08 : Math.min(...heights.filter(h => h !== null)));
           return top - (heightAt([section], ...roofPoint(section,axis ? [u, end] : [end, u])) ?? top);
         };
         const epsilon = Math.min(1e-6, (c - a) / 4), ga = gap(a + epsilon), gc = gap(c - epsilon);
@@ -2957,7 +2957,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // Split at roof bounds, plane kinks, and flat-ceiling intersections along
         // both faces so every span has a linear wall top without step interpolation.
         const pad = w.thickness + 1e-4;
-        const flatTargets = [l.elevation + w.height, section.plate];
+        const flatTargets = [l.elevation + (w.height ?? l.ceiling ?? 9), section.plate];
         if (hasUpperCap) flatTargets.push(next.elevation - 0.8);
         for (const s of sections) {
           const points=section.roof_frame ? sectionFaces(s).flatMap(f=>f.polygon).map(p=>roofPoint(section,p,true)) : null;
@@ -3005,7 +3005,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const cap = capAt(u);
           const raw = hs[0] === null
             ? (query?.fillsSlabBand((u - from[other]) * direction) && Number.isFinite(cap)
-              ? Math.max(l.elevation + w.height, cap) : l.elevation + w.height)
+              ? Math.max(l.elevation + (w.height ?? l.ceiling ?? 9), cap) : l.elevation + (w.height ?? l.ceiling ?? 9))
             : Math.min(...hs.filter(h => h !== null)) - roofGap;
           const visible = pts.map(p => heightAt(sections, ...roofPoint(section,p))).filter(h => h !== null);
           const vis = visible.length ? Math.min(...visible) - roofGap : Infinity;
@@ -4130,7 +4130,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const dist = Math.abs((x - w.from[0]) * dy - (y - w.from[1]) * dx);
             if (dist > (w.thickness || 0.5) / 2 + 0.15 || ux < -0.25 || ux > len + 0.25) continue;
             const uc = Math.max(0, Math.min(len, ux));
-            let h = w.height;
+            let h = w.height ?? l.ceiling ?? 9;
             if (panels?.length) {
               const p = panels.find(([a, c]) => uc >= a - 1e-4 && uc <= c + 1e-4)
                 || panels.reduce((q, r) => Math.abs((r[0] + r[1]) / 2 - uc) < Math.abs((q[0] + q[1]) / 2 - uc) ? r : q);
