@@ -55,9 +55,27 @@ function cornerPlan(style,end='end',side='left',toe=true){
  if(side==='right')for(const w of b.walls)[w.from,w.to]=[w.to,w.from];
  return p;
 }
+await regression('empty, ghost, proposal and invalid runs emit no kitchen container',()=>{
+ for(const kind of ['empty','ghost','proposal','invalid']){
+  const b=plan().buildings[0],group=new THREE.Group();
+  if(kind==='empty')b.runs=[];
+  else if(kind==='invalid')b.runs[0].host.wall='missing';
+  else b.runs[0].state=kind;
+  const result=buildKitchenRuns({THREE,batch(){assert.fail('empty kitchen must not batch');}},
+   {building:b,runs:b.runs,level:b.levels[0],group,tier:'high'});
+  assert.equal(result.group,null);assert.equal(group.children.length,0);result.merge();
+ }
+});
 await regression('1 sink interior is clear for eight inches',async()=>{
  const p=plan([{type:'sink',width_in:48,upper:{type:'none'}}]),o=await build(p);
  assert.ok(!localTriangles(o,p,'box').some(({c:[x,y,z]})=>x>16.25&&x<19.75&&z>.25&&z<1.75&&y>3-8/12+1e-4&&y<3),'carcass plugs basin');
+ const cap=3-8/12,baseTop=34.5/12,ts=localTriangles(o,p,'box');
+ // Both exposed ends and the back close the entire band above the basin cap.
+ for(const [axis,plane,normal,width] of [[0,16,-1,23.25/12],[0,20,1,23.25/12],[2,0,-1,4]]){
+  const faces=ts.filter(t=>t.n[axis]*normal>.9&&t.v.every(v=>Math.abs(v[axis]-plane)<1e-4&&v[1]>=cap-1e-4&&v[1]<=baseTop+1e-4));
+  const area=faces.reduce((sum,t)=>sum+new THREE.Vector3(...t.v[1]).sub(new THREE.Vector3(...t.v[0])).cross(new THREE.Vector3(...t.v[2]).sub(new THREE.Vector3(...t.v[0]))).length()/2,0);
+  near(area,width*(baseTop-cap));
+ }
 });
 await regression('2/17 corner fronts face the room on both sides and ends, without a toe hole',async()=>{
  for(const style of ['blind','lazy_susan'])for(const end of ['start','end'])for(const side of ['left','right'])for(const toe of [false,true]){
@@ -67,7 +85,7 @@ await regression('2/17 corner fronts face the room on both sides and ends, witho
   if(style==='lazy_susan'){
    const diagonal=ts.filter(t=>t.c[0]>a&&t.c[0]<bb&&t.n[0]*sign>.6&&t.n[2]>.6);
    assert.ok(diagonal.length,`${end}/${side}: diagonal faces room`);near(Math.min(...diagonal.flatMap(t=>t.v.map(v=>v[1]))),(toe?4/12:0)+1/192);
-   assert.ok(!localTriangles(o,p,'box').some(t=>t.c[0]>a+.1&&t.c[0]<bb-.1&&t.c[2]>2-sign*(t.c[0]-cx)+.01&&t.c[1]>.1&&t.c[1]<2.7),'no square enclosing diagonal');
+   assert.ok(!localTriangles(o,p,'box').some(t=>t.c[0]>a+1e-4&&t.c[0]<bb-1e-4&&t.v.some(v=>v[1]>=(toe?4/12:0)-1e-4&&v[1]<=34.5/12+1e-4&&sign*(v[0]-cx)+v[2]>2-.75/12*Math.SQRT2+1e-4)),'carcass stays behind the 0.75 inch diagonal inset');
   }else{
    const fronts=ts.filter(t=>t.n[2]>.9&&t.c[1]<2.8);assert.ok(fronts.length);
    assert.ok(fronts.every(t=>sign*(t.c[0]-cx)>=2-1e-4),'blind door and panel on exposed owner face');
@@ -77,8 +95,8 @@ await regression('2/17 corner fronts face the room on both sides and ends, witho
 });
 await regression('3 Library fits are right handed and oven models occupy only the cavity',async()=>{
  const {mergeGeometries}=await import('three/addons/utils/BufferGeometryUtils.js');
- for(const side of ['left','right'])for(const type of ['oven_tower','fridge']){
-  const p=plan([{type,model:'invented',...(type==='fridge'?{variant:'panel'}:{})}],{style:{door:'slab'}}),b=p.buildings[0];
+ for(const side of ['left','right'])for(const [type,variant] of [['oven_tower',undefined],['fridge','panel'],['fridge','bare']]){
+  const p=plan([{type,model:'invented',...(variant?{variant}:{})}],{style:{door:'slab'}}),b=p.buildings[0];
   if(side==='right'){const w=b.walls[0];[w.from,w.to]=[w.to,w.from];b.runs[0].host.side=side;b.runs[0].at=12;}
   const calls=[],parts=[],finish=new THREE.MeshStandardMaterial(),group=new THREE.Group();
   buildKitchenRuns({THREE,boxGeometry:(...d)=>new THREE.BoxGeometry(...d),bakeMatrix:(g,m)=>g.applyMatrix4(m),
@@ -87,12 +105,13 @@ await regression('3 Library fits are right handed and oven models occupy only th
    mat:()=>finish,kindMat:()=>finish,kindRef:()=>null,surfaceRef:()=>null,use(){},batch(){},dark:finish,glass:finish,red:()=>finish,
    buildApplianceModel:call=>calls.push(call)}, {building:b,runs:b.runs,level:b.levels[0],group,tier:'high'});
   assert.equal(calls.length,1);const c=calls[0];near(c.matrix.determinant(),1);
+  near(c.depth,type==='fridge'&&variant==='bare'?30/12:24/12);
   if(type==='oven_tower'){
    near(c.height,4);near(c.matrix.elements[13],2);
    const fake={pickObjects:new Map([['b:run:0',{userData:{partObjects:parts.map(object=>({object}))}}]])};
    assert.ok(!localTriangles(fake,p,'doors').some(t=>t.c[1]>2&&t.c[1]<6),'no cabinet doors through cavity');
    assert.ok(!localTriangles(fake,p,'box').some(t=>t.c[1]>2&&t.c[1]<6),'no carcass through model');
-  }else assert.equal(parts.filter(o=>o.userData.bakePart==='kitchen-run-box').length,0,'model replaces panel fridge carcass');
+  }else if(variant==='panel')assert.equal(parts.filter(o=>o.userData.bakePart==='kitchen-run-box').length,0,'model replaces panel fridge carcass');
  }
 });
 await regression('4 safe boundary gable retains its material',async()=>{
@@ -127,6 +146,7 @@ await regression('10 corner overlap colours counter and full tall height',async(
 await regression('11 tall and upper doors align with base; upper tower pulls are low',async()=>{
  for(const type of ['pantry','oven_tower','fridge','base']){const p=plan([{type,...(type==='fridge'?{variant:'panel'}:{})}],{style:{door:'slab'}}),o=await build(p);
  const ts=localTriangles(o,p,'doors').filter(t=>t.n[2]>.9);assert.ok(ts.length);near(Math.max(...ts.flatMap(t=>t.v.map(v=>v[2]))),2);
+ if(type==='oven_tower'){const faces=localTriangles(o,p,'appliance');assert.ok(faces.length);near(Math.max(...faces.flatMap(t=>t.v.map(v=>v[2]))),2);}
  if(type==='base')near(Math.max(...ts.filter(t=>t.c[1]>4.5).flatMap(t=>t.v.map(v=>v[2]))),1);
  if(['pantry','oven_tower'].includes(type)){const cut=type==='pantry'?3.75:6,handles=localTriangles(o,p,'hardware').filter(t=>t.c[1]>cut);assert.ok(handles.length);assert.ok(handles.every(t=>t.c[1]<cut+1));}}
 });

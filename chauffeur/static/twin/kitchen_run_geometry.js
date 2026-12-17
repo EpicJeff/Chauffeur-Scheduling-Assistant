@@ -24,10 +24,16 @@ function clip(poly,axis,value,sign){
 export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePrefix='kitchen-run'}){
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,buildApplianceModel}=ctx;
-  const container=new THREE.Group();group.add(container);
+  let container=null;
   const pairs=runCorners(building),high=tier==='high';
   for(const run of runs){
     if(lost(run)||runError(building,run))continue;
+    if(!container){
+      container=new THREE.Group();container.name=`${building.id}:${level.id}:kitchen`;
+      // Keep this domain intact when the enclosing level batches again.
+      // Opening patches replace its ranges and retain its existing pick proxies.
+      container.userData.kitchenBatch=true;group.add(container);
+    }
     const p=kitchenRun(run),f=runFrame(building,run),floor=f.floor;
     use({...run,level:level.id},'run',run.id,f.room.id);
     const buckets=new Map(),counts={fronts:0,doors:0,drawers:0,corners:0,counters:0};
@@ -184,8 +190,6 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }else{
         const recess=SIZES.toe_kick_depth_in*I*Math.SQRT2;
         if(toe>EPS)prism('box',c.sign>0?[[a,0],[b-recess,0],[a,depth-recess]]:[[a+recess,0],[b,0],[b,depth-recess]],0,toe);
-        const triangle=c.sign>0?[[a,0],[b,0],[a,depth]]:[[a,0],[b,0],[b,depth]];
-        prism('box',triangle,toe,toe+.75*I);prism('box',triangle,baseTop-.75*I,baseTop);
         const inset=.75*I*Math.SQRT2;
         prism('box',c.sign>0?[[a,0],[b-inset,0],[a,depth-inset]]:[[a+inset,0],[b,0],[b,depth-inset]],toe,baseTop);
         // Two hinged fronts across the diagonal, transformed in the run frame.
@@ -218,6 +222,11 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         }
         else{
           box('box',ca,cb,toe,e.type==='sink'?ct-8*I:baseTop,0,depth-.75*I);
+          if(e.type==='sink'){
+            const cap=ct-8*I,d=depth-.75*I;
+            box('box',ca,ca+.75*I,cap,baseTop,0,d);box('box',cb-.75*I,cb,cap,baseTop,0,d);
+            box('box',ca+.75*I,cb-.75*I,cap,baseTop,0,.75*I);
+          }
           if(corner?.style==='blind'){
             const panel=Math.min(6*I,(cb-ca)/3);
             const da=corner.sign>0?ca+panel:ca,db=corner.sign>0?cb:cb-panel;
@@ -235,7 +244,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const inward=new THREE.Vector3(f.inward[0],0,-f.inward[1]),up=new THREE.Vector3(0,1,0);
         const matrix=new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up,inward),up,inward);
         const center=new THREE.Vector3((a+b)/2,bottom,0).applyMatrix4(frame);matrix.setPosition(center);
-        buildApplianceModel({element:e,index:s.index,run,frame:f,width:b-a,height:h,depth:e.type==='fridge'?SIZES.fridge_depth_in*I:depth,
+        buildApplianceModel({element:e,index:s.index,run,frame:f,width:b-a,height:h,depth:e.type==='fridge'&&e.variant==='bare'?SIZES.fridge_depth_in*I:depth,
           matrix,group:container,seed,bakePrefix,
           routeGeometry:(g,emit)=>{bakeMatrix(g,frame.clone().invert());route(g,'appliance',emit);}});
       }else if(e.type==='dishwasher'){
@@ -252,7 +261,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(e.type==='pantry'||e.type==='fridge'&&e.variant==='panel'&&!model){doors(a,b,toe,top/2,depth);doors(a,b,top/2,top,depth,true);}
       if(e.type==='oven_tower'){
         const low=24*I,mid=54*I,highTop=e.variant==='double_oven'?84*I:72*I;
-        if(!model){applianceFront(a,b,low,mid,depth+.75*I);applianceFront(a,b,mid,Math.min(top,highTop),depth+.75*I);}
+        if(!model){applianceFront(a,b,low,mid,depth);applianceFront(a,b,mid,Math.min(top,highTop),depth);}
         doors(a,b,toe,low,depth);doors(a,b,Math.min(top,highTop),top,depth,true);
       }
       if(tall)crown(a,b,depth);
@@ -339,5 +348,5 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
   // UV finalisation happens with all building records, before batching there.
   // Returning a flush callback keeps the same material-offset lifecycle as the
   // fireplace body and merges across rooms even on the editable level.
-  return {group:container,merge:()=>batch(container,{perPiece:false})};
+  return {group:container,merge:()=>{if(container)batch(container,{perPiece:false});}};
 }

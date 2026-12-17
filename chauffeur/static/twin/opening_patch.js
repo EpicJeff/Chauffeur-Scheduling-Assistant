@@ -190,7 +190,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     else model.pieces.set(key, []);
   }
   const live = new Set([...objects].filter(o => o.parent && !removed.has(o)));
-  for (const [object] of loose) object.traverse(o => { if (o.isMesh || o.isLine) live.add(o); });
+  for (const [object] of loose) object.traverse(o => { if ((o.isMesh || o.isLine) && !o.layers.isEnabled(31)) live.add(o); });
   for (const object of live) {
     const keys = object.userData.snapRanges?.map(r => `${r.buildingId}:${r.pieceId}`)
       || [`${object.userData.buildingId}:${object.userData.pieceId}`];

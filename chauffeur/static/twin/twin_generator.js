@@ -126,7 +126,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
   group.traverse(o => {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
-      if (p.userData.twinRobot || p.userData.twinMower || p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
+      if (p.userData.twinRobot || p.userData.twinMower || p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch || p.userData.kitchenBatch) return;
     if (o.userData.twinRobot || o.userData.twinMower) return;
     if (o.userData.part === 'ceiling' && o.userData.proposal) return;
     if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.fireSmoke || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
