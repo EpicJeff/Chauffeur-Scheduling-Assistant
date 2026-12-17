@@ -356,7 +356,7 @@ All new fields are kitchen-run only (islands take the ones named below); canonic
 - New upper types on kitchen elements: `stacked`, `chimney_hood`, `hutch`, `niche`, `floating_shelf`.
   - `stacked`: allowed wherever `cabinet` is. Bottom at `uppers.bottom_in`, top at the room ceiling (`runTop` with `"ceiling"`, so the lowest ceiling over the footprint). Two tiers: the top tier is min(18 in, a third of the height). Crown on it is a scribe crown. A `ceiling` fit issue only if the ceiling is under `uppers.bottom_in + 24 in`.
   - `chimney_hood`: allowed over `range` and `cooktop` (and `rangetop` in 5c). Default stays `hood`.
-  - `hutch`: allowed over `base` only. Stands on the counter: 15 in deep, from the counter top (37.5 in) to the upper top (`bottom_in + height_in`, or the ceiling when a neighbouring upper is `stacked`). Glass doors when `style.door` is `glass`, otherwise the door style.
+  - `hutch`: allowed over `base` only. Stands on the counter: 15 in deep, from the counter top (36 in, `SIZES.counter_top_in`) to the upper top (`bottom_in + height_in`, or the ceiling when a neighbouring upper is `stacked`). Glass doors when `style.door` is `glass`, otherwise the door style.
   - `niche`: allowed where `cabinet` is, width 24 in or more (narrower is a refusal with a message). An upper cabinet with an open bay 18 in high at its bottom (the microwave niche), doors above.
   - `floating_shelf`: allowed where `cabinet` is. Two 2 in thick, 10 in deep boards at `bottom_in` and `bottom_in + 16`, no brackets visible. The board spans the element; adjoining floating shelves merge into one board.
 - New run field `backsplash: "uppers" | "full"` (`"uppers"`), kitchen runs only: islands and built-ins refuse it. `full`: above every element whose upper is `none`, `shelf`, `floating_shelf` or `chimney_hood`, the backsplash runs to the ceiling (`runTop` ceiling); behind a chimney hood it runs round the hood to the ceiling. Behind cabinet, glass, stacked and niche uppers it stops at the upper bottom as today; behind a hutch it stops at the counter. Windows cut it as they cut uppers.
@@ -383,6 +383,7 @@ All new fields are kitchen-run only (islands take the ones named below); canonic
 
 - **Live drag.** Today a slide handle or gizmo move on a run calls `previewRun`, which runs a full scoped `settle` per frame, so the run lags and jumps. Instead, on gesture start build the dragged run alone into a temporary group (same `kitchen_run_geometry.js` builders, same materials, nothing new compiled) and hide that run's ranges in the merged slot batches (the visibility path runs already use). Each frame only transforms the group: translate along the face line for wall runs, translate and rotate for islands. The card's fit list updates live from `runFit` on the previewed plan (cheap, no geometry). Release or cancel: drop the group, unhide, one settle. Report the drag frame time on the demo kitchen (target under 4 ms per frame, no new programs).
 - **Uppers range.** `uppers.bottom_in` opens to 24-120 and `uppers.height_in` to 6-96 (both mirrors, card, Argyle line); the room ceiling is the only real limit and is already a `ceiling` fit issue. Canonical defaults unchanged.
+- **Built-in depth.** Built-in elements take `depth_in` 6-36 (default the type's depth, dropped in canonical) and `upper.depth_in` 6-24 (default 12, lockers 15). Fit, corner butt, fill, filler and geometry read it. The card gets Depth (in) per element row with the default as placeholder, and Upper depth. Kitchens and islands refuse both (both mirrors). Geometry test: depth drawn; built-in fingerprints unchanged at defaults.
 - Tests: `test_twin_runs_editor_js.py` (drag builds one temporary group, transforms it without a settle per frame, one settle on release, cancel restores), `test_twin_runs_contract.py` (new ranges), `test_twin_runs_ops.py`.
 
 ### Task 27: backsplash per element and models on every fixture (5b, owner feedback 2026-12-17)
@@ -398,6 +399,29 @@ Caps entry, version bump (check main's `config.yaml`), the manager's look check 
 ### Task 25: kitchen appliances and storage (5c)
 
 Detailed before it is briefed: `rangetop` (24-48, 36; cooktop with drawers under, hood default, model allowed), element `forward_in` 0-3 (0; a contiguous group with the same value stands proud, counter steps with it), filler variant `fluted`, sink variant `farmhouse` (apron front in a white ceramic finish, no new texture), `beverage_fridge` (15-24, 24; glass door, model allowed), `wine_column` (tall, 18-48, 24; variants `single`/`double`), `appliance_bay` (open lower bay with two bins), fridge `alcove` (bool; side panels inside the element width and a 24 in deep bridge cabinet). Islands take `rangetop`, `farmhouse`, `beverage_fridge`, `appliance_bay` and `forward_in`.
+
+### Task 31: island back row and ends (5c, owner feedback 2026-12-17)
+
+## Record changes (both mirrors: kitchen_runs.js, twin_runs.py)
+
+- `back_depth_in` 9-24 (24), only with `faces: "both"`; dropped in canonical at 24 or when one-sided. Back row = shallow doors at that depth; box depth = 24 + back_depth_in.
+- BACK ROW LAYOUT (owner 2026-12-17: today it mirrors the front and puts a panel behind appliances; wrong). The back row no longer follows the front at all.
+  - Default `back.layout: "even"`: the back box length is split into n equal bays, n = ceil(length / 36 in); each bay is a pair of doors when the bay is over 24 in wide, else one door. All doors in the row are the same size. No panels behind appliances.
+  - Optional `back.elements` [...] (the back row's own element list, base-type only: `base` with doors/drawers, `shelves`, `filler`), laid out like a front row; its widths must sum to the box length (fit `overrun`/`underfill` as wall runs). Setting it switches layout to "custom"; clearing it returns to even.
+  - Record shape becomes `back {depth_in 9-24 (24), elements [...]|absent}`; `back` dropped in canonical when one-sided or at defaults. (Replaces `back_depth_in` below.)
+  - Card: Back side section (when Faces = both): Depth, "Even doors" / "Set my own" toggle, element rows like the front when custom.
+- Seating `back` with `faces: "both"` is now allowed: the counter overhangs the back row by `overhang_in`. Remove the refusal "Seating on the back needs a one-sided island." Card hint (not red) when seating back, both faces, overhang < 12 in: "Under 12 in of knee room."
+- `ends.left|right` gain values: `panel` (box depth, as today), `full_panel` (doors slot, floor to counter underside, covering the whole counter depth including front and seating overhangs), `waterfall` (unchanged, already full depth), `legs` (CHANGED: legs stand at the counter's corners on that end, so a seating overhang on the back gets its leg at the overhang corner; apron between; the end still overhangs 5 in), `cabinet` (shallow end cabinet opening to the side: doors, spans the full counter depth under the counter, depth `ends.depth_in`), `shelves` (same box, open shelves, 2 shelves), `none`.
+- `ends.depth_in` 9-18 (12), shared by `cabinet` and `shelves`; dropped in canonical at 12 or when neither end uses it. The island's length grows by it on that end; counter covers it plus 1.5 in.
+- Refusals: `cabinet`/`shelves` on the end that is the seating side ("Seating on the left needs legs, a panel or nothing on that end.").
+
+## Geometry, fit, card, tests
+
+- Geometry: back row at back_depth_in; full_panel; legs at counter corners; end cabinet/shelves with doors slot faces, box slot carcass; counter footprint grows. No new draws or programs (same slots).
+- Fit (room, overlap, walkway) uses the grown counter footprint; footprint helper shared.
+- Card: Back depth (in) when Faces = both; Ends list with the new values; End depth (in) when an end is cabinet or shelves.
+- Tests: run contract both mirrors (canonical drop, ranges, refusals, seating back + both allowed), geometry (back depth drawn, full_panel covers overhang, legs at overhang corner, end cabinet/shelves, existing island fingerprints unchanged except legs-with-back-seating which moves on purpose), edit parity cases, cost pin.
+- Demo: second island in twin-island with shallow back + seating + cabinet end + full_panel end; shot it.
 
 ### Task 28: land 5c
 
