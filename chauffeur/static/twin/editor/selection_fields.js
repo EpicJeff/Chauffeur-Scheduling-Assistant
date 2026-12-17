@@ -15,6 +15,7 @@ import { facingNormal } from '../live/fixture_geometry.js';
 import { waterDriveFields } from './water_drive.js';
 import { housePieceFields } from './house_piece_fields.js';
 import { stairClearanceField } from './stair_shelf.js';
+import { openingPatch } from './window_package_patch.js';
 
 // Shared with the ordinary Properties card: set fields accept the same units.
 export function feetInches(value) {
@@ -127,6 +128,8 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         ...(options.choices ? { choices: choice(options.choices) } : {}) });
     }
     function set(field, value) {
+      if(kind==='opening' && (typeof field==='object' || ['width','panels'].includes(field)))
+        return objectOperation(record,openingPatch(piece,typeof field==='object'?field:{[field]:value}));
       const owner = getModel()?.buildings?.find(row => row.id === building.id);
       const modern = ['anchor', 'item'].includes(kind) || ['walls', 'openings', 'rooms', 'levels', 'roofs', 'dormers'].some(list => owner?.[list]?.some(row => row.id === piece.id));
       return { op: 'set', building: building.id, [modern ? 'id' : 'piece']: piece.id, field, value };

@@ -1468,8 +1468,13 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
     if kind == 'building' and op['field'] in ('position', 'rotation'):
         piece['position_from'] = 'person'
     if kind == 'opening':
+        for field in ('unit_widths', 'unit_types', 'transom'):
+            if field in checked:
+                piece[field] = deepcopy(checked[field])
+            else:
+                piece.pop(field, None)
         if op['field'] == 'kind' and piece['kind'] != 'window':
-            for field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols'):
+            for field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols', 'unit_widths', 'unit_types', 'transom'):
                 piece.pop(field, None)
         _opening(building, piece)
 
@@ -1713,11 +1718,11 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
                  'sill': _number(op.get('sill', min(2, height / 3) if op['kind'] == 'window' else 0)),
                  'head': _positive(op.get('head', min(7, height))), 'state': 'settled'}
         from services import twin_objects
+        if 'panels' in op:
+            piece['panels'] = twin_objects.opening_panels(piece, op['panels'])
         extra = {k: op[k] for k in twin_objects.SCHEMA['opening'] if k in op}
         if extra:
             twin_objects.update(piece, extra, opening=True, new_copy=True)
-        if 'panels' in op:
-            piece['panels'] = twin_objects.opening_panels(piece, op['panels'])
         building['openings'].append(piece)
         noun = {'slider': 'sliding door', 'bifold': 'folding door', 'garage': 'garage door',
                 'passage': 'passage'}.get(op['kind'], op['kind'])
@@ -1774,6 +1779,7 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         if piece_kind not in ('opening', 'anchor', 'item') or (kind == 'resize_opening' and piece_kind != 'opening'):
             raise Refused('Choose a hosted piece.')
         opening = piece_kind == 'opening'
+        old_width = piece.get('width')
         host = deepcopy(op.get('host', hosts._host(piece, opening)))
         if not isinstance(host, dict):
             raise Refused('Choose a host surface.')
@@ -1783,6 +1789,10 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         for field in (('width', 'sill', 'head') if opening else ('offset',)):
             if field in op:
                 piece[field] = _positive(op[field]) if field in ('width', 'head') else _number(op[field])
+        if opening:
+            from services.twin_window_packages import rescale, validate
+            rescale(piece, old_width)
+            validate(piece)
         _rehost(building, piece, host, opening)
     elif kind == 'set_roof_support':
         roof = _find(building, 'roofs', op.get('id'))
@@ -2061,11 +2071,17 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         _material(building, op)
     elif kind in ('accept_proposal', 'dismiss_proposal'):
         _proposal(building, op)
-    if kind == 'set' and op.get('field') in ('gambrel', 'cladding_split', 'shutters'):
+    if kind == 'set' and op.get('field') in ('gambrel', 'cladding_split', 'shutters', 'unit_widths', 'unit_types', 'transom'):
         from services import twin_edit, twin_model_bridge
         flat = twin_model_bridge.flatten({'buildings': [building]})
         piece_kind, piece, flat_building, _ = twin_edit._find(flat, op.get('id'), building['id'])
-        return twin_edit._detail_summary(piece_kind, piece, flat_building, op['field'], op.get('value')) + '.'
+        value = piece.get(op['field'])
+        if op['field'] == 'cladding_split':
+            if piece_kind == 'level':
+                value = piece.get('materials', {}).get('cladding_split')
+            elif piece_kind == 'wall' and 'cladding_split' not in piece:
+                value = {'inherit': True}
+        return twin_edit._detail_summary(piece_kind, piece, flat_building, op['field'], value) + '.'
     if kind == 'set_roof_support':
         parts = []
         if any(k in op for k in ('support','at','host','thickness_ft','fascia')): parts.append('the roof supports')
@@ -3229,13 +3245,26 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                 height = twin_objects.validate('elevation', properties['elevation'], twin_objects.SCHEMA['common']['elevation'])
                 twin_site_shapes.update(name, piece, {'elevation': height}, model['site'].get('lot'))
             else:
+                previous = deepcopy(piece) if piece_kind == 'opening' else None
                 twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening', plan=model)
+                if piece_kind == 'opening':
+                    try:
+                        _opening(building, piece)
+                    except ValueError as exc:
+                        from services.twin_window_packages import no_room
+                        raise Refused(no_room(previous, piece, str(exc))) from exc
             if piece_kind == 'anchor' and (reason := twin_model.equipment_error(piece)):
                 raise Refused(reason)
         except ValueError as exc:
             raise Refused(str(exc)) from exc
         if actor == 'person':
             piece.setdefault('src', {})['person'] = True
+        if piece_kind == 'opening':
+            from services import twin_edit
+            details = [twin_edit._value_words(field, piece.get(field)) for field in ('unit_widths', 'unit_types', 'transom')
+                       if field in op.get('properties', {})]
+            if details:
+                return (model if _batch_inplace else twin_plan.record_compose_overrides(before_object, model)), ', '.join(details) + '.'
         return (model if _batch_inplace else twin_plan.record_compose_overrides(before_object, model)), 'Changed the object.'
     if kind == 'set_solar_source':
         roof = op.get('roof')
