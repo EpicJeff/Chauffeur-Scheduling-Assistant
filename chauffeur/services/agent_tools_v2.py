@@ -8380,7 +8380,7 @@ class HouseDesignTool(BaseModel):
         "site list is planting|furniture|beds|hardscape|edges|pool|fire_pit|fence; index is 0-based, or use id. "
         "To move a piece between a building and the site (or between buildings) keep its id: send one batch with the delete op first (delete or delete_site_item), then the add op (add_item or add_site_item). "
         "list_plant_mixes reads id, name and rows; set_bed_plants (list:beds,id,plants:{mix:id|null,seed?:0..2147483647}); "
-        "shuffle_bed_plants (list:beds,id); make_bed_plants_editable (list:beds,id,entries from editor scatter, max 2000); "
+        "shuffle_bed_plants (list:beds,id); make_bed_plants_editable (list:beds,id,entries from editor scatter, within the yard editable planting cap); "
         "without entries, explain: select bed in editor, Plants, Make editable plants, confirm; never invent scatter entries. "
         "yard_rooms:add/update_site_shape(name,polygon,ha_area);make_yard_room;host:yard_room,u,v. "
         "Hardscape paths accept update_site_shape with widths:[ft|null per point, 1..30], width_blend:smooth|straight, widths:null to reset; a points change that alters the count must send widths when the path has widths. "
@@ -10632,7 +10632,7 @@ def handle_house_design(args: dict, actor=None) -> dict:
                         {'plant': row['plant'], 'weight': row['weight'], 'place': row['place'],
                          'height_ft': row['height_ft'], 'width_ft': row['width_ft'], 'depth_ft': row['depth_ft']}
                         for row in mix['rows']]} for mix in catalogue['mixes']]}
-            if edit.get('op') == 'make_bed_plants_editable' and 'entries' not in edit:
+            if edit.get('op') == 'make_bed_plants_editable' and edit.get('entries') is None:
                 return {'status': 'ok', 'changed': False, 'summary':
                     'The editor computes the plants. Select the bed in the house editor, open Plants, '
                     'choose Make editable plants, then confirm. The bed stops filling itself.'}

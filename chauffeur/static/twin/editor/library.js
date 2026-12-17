@@ -281,12 +281,9 @@ export function surfaceOperation(surface, scope, material) {
 }
 
 export function mixDropOperation(plan, hits, nearer, mix) {
-  const hit = hits.find(hit => hit.kind === 'beds');
-  if (!hit) return null;
-  const owner = nearer?.id || nearer?.pieceId;
-  const ownBed = ['bed', 'beds'].includes(nearer?.kind) && owner === hit.id;
-  if (nearer?.distance < hit.distance && !ownBed) return null;
-  const bed = siteRecord(plan, hit.id);
+  const hit = [...hits, nearer].filter(Boolean).sort((a, b) => a.distance - b.distance)[0];
+  if (!hit || !['bed', 'beds'].includes(hit.kind)) return null;
+  const bed = siteRecord(plan, hit.id || hit.pieceId);
   return bed ? itemOperation(bed, mix) : null;
 }
 
@@ -1040,7 +1037,13 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       if (!canvas.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
       if (moved.entry?.kind === 'mix') {
         // Accept the bed's fill and generated plants, but not a roof in front.
-        const operation = mixDropOperation(getPlan(), siteHits(event.clientX, event.clientY), view.pickAll(event.clientX, event.clientY)[0], moved.entry);
+        const hits = siteHits(event.clientX, event.clientY);
+        // Only drops raycast visible yard geometry; pointer movement stays cheap.
+        ray(event); view.scene.updateMatrixWorld(true);
+        const meshes = [];
+        view.scene.traverseVisible(o => { if (o.isMesh && o.userData.kind === 'bed' && o.userData.pieceId) meshes.push(o); });
+        for (const hit of raycaster.intersectObjects(meshes, false)) hits.push({...hit.object.userData, distance:hit.distance});
+        const operation = mixDropOperation(getPlan(), hits, view.pickAll(event.clientX, event.clientY)[0], moved.entry);
         if (!operation) { el('library-status').textContent = 'Drop a mix onto a bed.'; return; }
         op(operation).catch(report); return;
       }

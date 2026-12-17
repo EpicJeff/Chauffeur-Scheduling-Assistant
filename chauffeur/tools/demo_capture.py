@@ -252,9 +252,9 @@ SURFACE_LABELS['library-plants'] = 'Library Plants with Demo Weeping Maple selec
 SURFACE_LABELS['twin-plant-species'] = 'Demo Weeping Maple planted beside an unedited Oak Medium'
 PLANT_SPECIES_STILLS = tuple(f'twin-plant-species-{tier}-{frame}' for tier in ('high', 'low') for frame in ('overview', 'close'))
 PLANT_SPECIES_CLOSE_CAMERA = dict(position=[6.7, 2.6, 27], target=[6.7, 3.6, 11])
+SURFACE_LABELS['twin-bed-mix'] = 'Invented 150 sq ft bed filled by a reusable four-row planting mix'
 SURFACE_LABELS['library-mixes'] = 'Library Mixes with the invented Demo Border Mix and settled preview'
 SURFACE_LABELS['twin-bed-card'] = 'Demo bed selected in the editor with Plants controls and High cost'
-SURFACE_LABELS['twin-bed-mix'] = 'Invented 150 sq ft bed filled by a reusable four-row planting mix'
 BED_MIX_STILLS = tuple(f'twin-bed-mix-{tier}-{frame}' for tier in ('high', 'low') for frame in ('overview', 'close'))
 BED_MIX_CLOSE_CAMERA = dict(position=[5.3, 6, 17], target=[5.3, .4, 9.4])
 SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'

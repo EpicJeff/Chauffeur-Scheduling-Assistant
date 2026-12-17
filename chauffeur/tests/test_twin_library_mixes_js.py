@@ -13,6 +13,7 @@ const {mountPlantMixes,buildMixSample}=await import(file('static/twin/library_pa
 const {mountLibraryPage}=await import(file('static/twin/library_page/page.js'));
 const table=JSON.parse(readFileSync(new URL(file('static/twin/plant_mix_fields.json')),'utf8'));
 const clone=x=>structuredClone(x),pause=ms=>new Promise(r=>setTimeout(r,ms));
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const row=()=>({id:'r-12345678',plant:{preset:'Bush 1'},...Object.fromEntries(table.row_fields.map(f=>[f.path,clone(f.default)]))});
 const seed={id:'mix-demo',name:'Demo border',revision:1,archived:false,fill:.8,inset_ft:.5,rows:[row()]};
 const kit={materials:{},shrubs:['Bush 1','Bush 2'],backdrop_trees:['Pine Medium'],specimen_trees:[]};
@@ -93,12 +94,12 @@ await test('debounced_save_failure_keeps_edit_and_newer_edit_survives_save',asyn
  }finally{h.view.stop();}
 });
 await test('preview_supersede_dispose_seed_shape_cost_and_amber_threshold',async()=>{
- let builds=0,inflight=0,max=0,release,hold=false,freed=0,heavy=false;
- const seen=[];const h=harness({buildSample:async(mix,opts)=>{builds++;inflight++;max=Math.max(max,inflight);seen.push(clone({mix,shape:opts.shape,seed:opts.seed}));if(hold)await new Promise(r=>release=r);inflight--;return {group:new THREE.Group(),plants:24,triangles:heavy?48001:48000,area:48,buildMs:7,dispose(){freed++;}};}});
+ let builds=0,inflight=0,max=0,release,hold=false,freed=0,heavy=false;const entered=deferred();
+ const seen=[];const h=harness({buildSample:async(mix,opts)=>{builds++;inflight++;max=Math.max(max,inflight);seen.push(clone({mix,shape:opts.shape,seed:opts.seed}));if(hold){const pending=new Promise(r=>release=r);entered.resolve();await pending;}inflight--;return {group:new THREE.Group(),plants:24,triangles:heavy?48001:48000,area:48,buildMs:7,dispose(){freed++;}};}});
  try{await h.view.ready;const cost=h.root.querySelector('[data-mix-cost]'),warning=h.root.querySelector('[data-mix-warning]');
  assert.equal(+cost.dataset.plants,50);assert.equal(+cost.dataset.triangles,100000);assert.equal(warning.hidden,true,'exact threshold is not above budget');
  assert.ok(cost.parentElement.children.indexOf(cost)>cost.parentElement.children.indexOf(cost.parentElement.querySelector('canvas')));
- hold=true;await change(field(h,'fill'),.3);await pause(130);assert.ok(release);await change(field(h,'fill'),.4);heavy=true;hold=false;release();await pause(150);
+ hold=true;await change(field(h,'fill'),.3);await entered.promise;assert.ok(release);await change(field(h,'fill'),.4);heavy=true;hold=false;release();await pause(150);
  assert.equal(max,1);assert.ok(freed>0);assert.equal(seen.at(-1).mix.fill,.4);assert.equal(warning.hidden,false);
  const n=h.calls.filter(c=>c.method==='PATCH').length;
  await change(h.root.querySelector('[data-mix-seed]'),7);await click(action(h,'shuffle-mix'));await change(h.root.querySelector('[data-mix-shape]'),'kidney','change');await pause(140);
@@ -118,11 +119,18 @@ await test('failed_archive_and_rename_never_enter_the_draft_or_later_patch',asyn
  await click(action(h,'rename-mix'));assert.equal(h.records.get(seed.id).name,'Retry this name');
  }finally{h.view.stop();}
 });
+await test('selected_kidney_preview_is_never_rebuilt_for_background_thumbnail',async()=>{
+ const entered=deferred(),release=deferred(),seen=[];
+ const h=harness({buildSample:async(mix,opts)=>{seen.push({fill:mix.fill,shape:opts.shape});if(mix.fill===.61){entered.resolve();await release.promise;}return {group:new THREE.Group(),plants:1,triangles:4,area:48,buildMs:1,dispose(){}};}});
+ try{await h.view.ready;await change(h.root.querySelector('[data-mix-shape]'),'kidney','change');await change(field(h,'fill'),.61);await entered.promise;await h.view.flush();release.resolve();await pause(0);
+ assert.deepEqual(seen.filter(r=>r.fill===.61).map(r=>r.shape),['kidney']);
+ }finally{h.view.stop();}
+});
 await test('stale_failed_build_continues_latest_request_without_error',async()=>{
- let reject,hold=false;const seen=[];
- const h=harness({buildSample:async mix=>{seen.push(mix.fill);if(hold)await new Promise((_,r)=>reject=r);return {group:new THREE.Group(),plants:1,triangles:4,area:48,buildMs:1,dispose(){}};}});
- try{await h.view.ready;hold=true;await change(field(h,'fill'),.3);await pause(130);assert.ok(reject);
- await change(field(h,'fill'),.4);await pause(130);hold=false;reject(Error('stale failure'));await pause(20);
+ let reject,hold=false;const seen=[],entered=deferred();
+ const h=harness({buildSample:async mix=>{seen.push(mix.fill);if(hold){const pending=new Promise((_,r)=>reject=r);entered.resolve();await pending;}return {group:new THREE.Group(),plants:1,triangles:4,area:48,buildMs:1,dispose(){}};}});
+ try{await h.view.ready;hold=true;await change(field(h,'fill'),.3);await entered.promise;assert.ok(reject);
+ await change(field(h,'fill'),.4);hold=false;reject(Error('stale failure'));await pause(20);
  assert.equal(seen.at(-1),.4);assert.equal(h.root.querySelector('[data-mix-error]').textContent,'');
  }finally{h.view.stop();}
 });
@@ -136,9 +144,9 @@ await test('inactive_live_preview_released_and_resume_preserves_orbit',async()=>
 });
 await test('inactive_and_stopped_failed_builds_are_quiet',async()=>{
  for(const mode of ['inactive','stopped']){
-  let reject,hold=false;
-  const h=harness({buildSample:async()=>{if(hold)await new Promise((_,r)=>reject=r);return {group:new THREE.Group(),plants:1,triangles:4,area:48,buildMs:1,dispose(){}};}});
-  try{await h.view.ready;hold=true;await change(field(h,'fill'),.3);await pause(130);assert.ok(reject);
+  let reject,hold=false;const entered=deferred();
+  const h=harness({buildSample:async()=>{if(hold){const pending=new Promise((_,r)=>reject=r);entered.resolve();await pending;}return {group:new THREE.Group(),plants:1,triangles:4,area:48,buildMs:1,dispose(){}};}});
+  try{await h.view.ready;hold=true;await change(field(h,'fill'),.3);await entered.promise;assert.ok(reject);
    if(mode==='inactive')h.view.setActive(false);else h.view.stop();
    reject(Error('abandoned build'));await pause(20);assert.equal(h.root.querySelector('[data-mix-error]').textContent,'');assert.equal(h.current,null);
   }finally{h.view.stop();}
@@ -207,12 +215,12 @@ await test('real_species_swap_and_supersession_isolate_material_ownership',async
  assert.equal(textureDisposals,0,'species swap preserves EZ-Tree singleton textures');c.dispose();assert.equal(textureDisposals,0);
 });
 await test('inactive_or_stopped_pending_preview_is_disposed_and_resumed_edit_is_drawn',async()=>{
- let hold=false,release;const freed=[],seen=[];
- const h=harness({buildSample:async(mix)=>{seen.push(mix.fill);if(hold)await new Promise(r=>release=r);const group=new THREE.Group();group.userData.fill=mix.fill;return {group,area:48,plants:1,triangles:4,buildMs:1,dispose(){freed.push(mix.fill);}};}});
- await h.view.ready;hold=true;await change(field(h,'fill'),.3);await pause(130);assert.ok(release);
+ let hold=false,release,entered=deferred();const freed=[],seen=[];
+ const h=harness({buildSample:async(mix)=>{seen.push(mix.fill);if(hold){const pending=new Promise(r=>release=r);entered.resolve();await pending;}const group=new THREE.Group();group.userData.fill=mix.fill;return {group,area:48,plants:1,triangles:4,buildMs:1,dispose(){freed.push(mix.fill);}};}});
+ await h.view.ready;hold=true;await change(field(h,'fill'),.3);await entered.promise;assert.ok(release);
  h.view.setActive(false);hold=false;release();await pause(10);assert.ok(freed.includes(.3),'inactive result disposed');assert.ok(freed.includes(seed.fill),'live sample disposed after pending build');
  h.view.setActive(true);await pause(20);assert.equal(h.current.userData.fill,.3,'resume redraws the latest draft');
- hold=true;release=null;await change(field(h,'fill'),.4);await pause(130);assert.ok(release);
+ hold=true;release=null;entered=deferred();await change(field(h,'fill'),.4);await entered.promise;assert.ok(release);
  h.view.stop();hold=false;release();await pause(10);assert.ok(freed.includes(.4),'stopped result disposed');assert.equal(h.disposed,1);
 });
 await test('archived_deeplink_and_empty_catalogue_new_path',async()=>{

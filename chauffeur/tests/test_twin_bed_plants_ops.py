@@ -58,8 +58,17 @@ class BedOps(unittest.TestCase):
         for entries in ([dict(entry, at=[float('nan'), 1])], [dict(entry, asset='unknown')], [dict(entry, height=-2)], [entry, dict(entry, scale_axes=[-1, 1, 1])], [entry]*2001, None):
             with self.assertRaises(ValueError): ops.apply(before, dict(operation, entries=entries))
             self.assertEqual(before, store.current_model())
-        capped, _ = ops.apply(before, dict(operation, entries=[entry] * 2000))
-        self.assertEqual(len(capped['site']['planting']), len(before['site'].get('planting', [])) + 2000)
+        from services.twin_plan import CAPS
+        available = CAPS['planting'] - len(before['site'].get('planting', []))
+        with self.assertRaisesRegex(ValueError, rf'This bed has {available + 1} plants.*at most {CAPS["planting"]}'):
+            ops.apply(before, dict(operation, entries=[entry] * (available + 1)))
+        self.assertEqual(before, store.current_model())
+        twin_edit.save(dict(operation, entries=[entry] * available), 'test')
+        self.assertEqual(len(store.current_model()['site']['planting']), CAPS['planting'])
+        for plant in store.current_model()['site']['planting'][-available:]:
+            for key in entry:
+                self.assertEqual(plant[key], entry[key])
+        store.revert(mixed_id)
         empty = deepcopy(before); empty['site']['beds'][0].pop('plants')
         with self.assertRaises(ValueError): ops.apply(empty, operation)
         twin_edit.save(operation, 'test')
@@ -68,6 +77,18 @@ class BedOps(unittest.TestCase):
         self.assertEqual(store.current_model()['site'], before['site'])
         store.revert(original_id)
         self.assertNotIn('plants', store.current()['site']['beds'][0])
+
+    def test_archived_species_conversion_only(self):
+        from services import twin_plants
+        species = twin_plants.create(dict(name='Invented shrub', base='Bush 1', kind='shrub', season='evergreen'), 'test')
+        mixes.update(self.mix['id'], {'rows': [{'plant': {'species': species['id']}}]}, 'test')
+        twin_edit.save(self.set_mix(), 'test')
+        twin_plants.update(species['id'], {'archived': True}, 'test')
+        entry = dict(asset=species['id'], at=[3, 4], height=2, seed=1)
+        with self.assertRaises(ValueError):
+            ops.apply(store.current_model(), dict(entry, op='add_site_item', list='planting'))
+        twin_edit.save(dict(op='make_bed_plants_editable', list='beds', id='bed-test', entries=[entry]), 'test')
+        self.assertEqual(store.current_model()['site']['planting'][-1]['species'], species['id'])
 
     def test_argyle_list_set_shuffle_and_conversion(self):
         from services.agent_tools_v2 import handle_house_design
@@ -87,6 +108,9 @@ class BedOps(unittest.TestCase):
         self.assertFalse(out['changed'])
         self.assertIn('Select the bed', out['summary'])
         self.assertEqual(store.current_id(), before)
+        out = run(dict(op='make_bed_plants_editable', list='beds', id='bed-test', entries=None))
+        self.assertFalse(out['changed'])
+        self.assertIn('Select the bed', out['summary'])
         out = run(dict(op='make_bed_plants_editable', list='beds', id='bed-test', entries=[dict(asset='Bush 1', at=[3, 4], height=2, seed=1)]))
         self.assertEqual(out['status'], 'ok')
         self.assertNotIn('plants', store.current()['site']['beds'][0])

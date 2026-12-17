@@ -3,6 +3,11 @@ import { bedPlantRecords } from '../bed_plants.js';
 import { editableBedPlants } from './bed_plant_entries.js';
 import { base } from '../twin_library.js';
 
+// Kept in parity with twin_plan.CAPS['planting'] by the card test.
+export const EDITABLE_PLANT_CAP = 300;
+const capReason = (count, existing) => count + existing > EDITABLE_PLANT_CAP
+  ? `This bed has ${count} plants and the yard already has ${existing}; a yard holds at most ${EDITABLE_PLANT_CAP} editable plants. Lower the bed's fill or make the bed smaller.` : '';
+
 export const libraryMixHref = id => base() + 'house/library?mix=' + encodeURIComponent(id);
 export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue, op, report, onSaved, ownSlot,
   analyse = editableBedPlants}) {
@@ -41,7 +46,9 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
     if (canEdit() && now?.plants?.mix) await op({op:'shuffle_bed_plants', list:'beds', id:now.id, seed:((now.plants.seed ?? 1) + 1 + Math.floor(Math.random() * 2147483647)) % 2147483648});
   }).catch(report).finally(onSaved));
   const cost = document.createElement('output'); cost.dataset.bedPlantCost = ''; cost.setAttribute('aria-live', 'polite'); section.append(cost);
-  const record = bedPlantRecords({...getPlan(), site:{...getPlan().site, beds:[bed]}}, mixes)[0];
+  const warning = document.createElement('p'); warning.className = 'editor-warning'; warning.hidden = true;
+  warning.textContent = 'This bed passes 150,000 triangles on High. It may take longer to draw.'; section.append(warning);
+  const record = bedPlantRecords(getPlan(), mixes).find(r => r.bed.id === bed.id);
   const count = record?.plants.length || 0;
   cost.textContent = `${count.toLocaleString()} plants · ${current ? 'Measuring High triangles…' : '0 triangles on High'}`;
   if (record?.truncated) {
@@ -51,16 +58,19 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
   if (current) analyse(getPlan(), bed, mixes, getKit()).then(result => {
     if (!alive) return;
     cost.textContent = `${result.count.toLocaleString()} plants · ${Math.round(result.triangles).toLocaleString()} triangles on High`;
-    if (result.triangles > 150000) { const note = document.createElement('p'); note.className = 'editor-warning'; note.textContent = 'This bed passes 150,000 triangles on High. It may take longer to draw.'; section.append(note); }
+    warning.hidden = result.triangles <= 150000;
   }).catch(error => { if (!alive) return; cost.textContent = `${count.toLocaleString()} plants · High triangles unavailable`; report(error); });
-  button('Make editable plants', async () => {
-    if (!canEdit()) return;
+  const reason = capReason(count, getPlan().site?.planting?.length || 0);
+  const convert = button('Make editable plants', async () => {
+    if (!canEdit() || reason) return;
     try {
       if (!await window.promptConfirm('Make editable plants?', `${count.toLocaleString()} plants will be created. The bed stops filling itself.`, 'Make editable plants', 'Cancel')) return;
       await queue(async () => {
         if (!canEdit()) return;
         const now = getRecord()?.piece; if (!now?.plants?.mix) return;
-        const latest = bedPlantRecords({...getPlan(), site:{...getPlan().site, beds:[now]}}, plantMixMap())[0];
+        const latest = bedPlantRecords(getPlan(), plantMixMap()).find(r => r.bed.id === now.id);
+        const latestReason = capReason(latest?.plants.length || 0, getPlan().site?.planting?.length || 0);
+        if (latestReason) throw new Error(latestReason);
         if (JSON.stringify(latest?.plants) !== JSON.stringify(record?.plants)) throw new Error('The bed plants changed. Try Make editable plants again.');
         const result = await analyse(getPlan(), now, plantMixMap(), getKit());
         await op({op:'make_bed_plants_editable', list:'beds', id:now.id, entries:result.entries.map(entry => ({...entry, id:'planting-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}))});
@@ -68,4 +78,6 @@ export function drawBedPlants(host, {getPlan, getRecord, getKit, canEdit, queue,
       onSaved();
     } catch (error) { report(error); }
   });
+  convert.disabled ||= !!reason;
+  const capNote = document.createElement('p'); capNote.dataset.bedPlantCap = ''; capNote.textContent = reason; capNote.hidden = !reason; section.append(capNote);
 }

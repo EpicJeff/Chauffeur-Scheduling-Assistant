@@ -1,10 +1,14 @@
 import { BED_SLAB_TOP_FT } from '../yard_surface_constants.js';
 import { bedPlantRecords } from '../bed_plants.js';
+import { groundAt } from '../twin_ground.js';
+import { bedPlantMetric, rememberBedPlantMetric } from '../bed_plant_metrics.js';
 
 // Measure each of the scene's three High variants once, rather than generating
 // a new tree for every placement. Measurements own no rendering resources.
 const measurements = new Map();
 async function measure(look, seed, kit) {
+  const sceneMetric = !look.asset && bedPlantMetric(look, seed);
+  if (sceneMetric) return sceneMetric;
   const { modelAssetKey } = await import('../twin_library.js');
   const key = JSON.stringify([look, look.asset ? null : seed, look.asset ? modelAssetKey(look.asset, kit) : null]);
   if (measurements.has(key)) return measurements.get(key);
@@ -22,7 +26,8 @@ async function measure(look, seed, kit) {
           if (finished) { disposeObject(model); return; }
           finished = true; clearTimeout(timer); resolve(model);
         };
-        loadModel(look.asset, kit, done, {tier:'high', editor:true}).then(done).catch(error => { if (!finished) { finished = true; clearTimeout(timer); reject(error); } });
+        const fail = error => { if (!finished) { finished = true; clearTimeout(timer); reject(error || new Error('The plant model could not load. Choose another plant or try again.')); } };
+        loadModel(look.asset, kit, done, {tier:'high', editor:true, onFailure:() => fail()}).then(done).catch(fail);
       });
     } else source = presetTree(look.preset, seed, look.options, look.season);
     try {
@@ -34,7 +39,8 @@ async function measure(look, seed, kit) {
       let triangles = 0;
       const high = measured;
       high.traverse(o => { if (o.isMesh) triangles += (o.geometry.index?.count || o.geometry.attributes.position?.count || 0) / 3; });
-      return {size:[size.x, size.y, size.z], centre:[centre.x, bounds.min.y, centre.z], triangles};
+      const metric = {size:[size.x, size.y, size.z], centre:[centre.x, bounds.min.y, centre.z], triangles};
+      return look.asset ? metric : rememberBedPlantMetric(look, seed, metric);
     } finally {
       if (look.asset) disposeObject(source);
       else { // EZ-Tree textures are module-owned, as in the yard renderer.
@@ -49,7 +55,7 @@ async function measure(look, seed, kit) {
 }
 
 export async function editableBedPlants(plan, bed, mixes, kit = {}, measurePlant = measure) {
-  const record = bedPlantRecords({...plan, site:{...plan.site, beds:[bed]}}, mixes)[0];
+  const record = bedPlantRecords(plan, mixes).find(r => r.bed.id === bed.id);
   if (!record) throw new Error('Choose a mix for this bed first.');
   let triangles = 0;
   const entries = [];
@@ -68,7 +74,8 @@ export async function editableBedPlants(plan, bed, mixes, kit = {}, measurePlant
     entries.push({asset:ref.asset || ref.species || ref.preset, at,
       ...(imported ? {} : {height:h}), scale_axes:factors.map(n => n / unit),
       rotation:((plant.rotation - (imported ? 0 : seed * 2.39996 * 180 / Math.PI)) % 360 + 360) % 360,
-      seed, elevation:(bed.elevation || 0) + BED_SLAB_TOP_FT - (imported ? metric.centre[1] * factors[1] : 0)});
+      seed, elevation:(bed.elevation || 0) + BED_SLAB_TOP_FT - (imported ? metric.centre[1] * factors[1] : 0)
+        + groundAt(plan, ...plant.at) - groundAt(plan, ...at)});
     triangles += metric.triangles;
   }
   return {entries, count:entries.length, triangles, truncated:record.truncated};

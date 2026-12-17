@@ -305,7 +305,7 @@ export function mountPlantMixes(panel, { api, initialMixId = null, kit = window.
     try {
       while (!stopped && active) {
         const selected = requested;
-        const row = selected ? current.draft : mixes.find(r => !pictures.has(pictureKey(r)) && (!r.archived || archived.checked));
+        const row = selected ? current.draft : mixes.find(r => r.id !== current?.draft.id && !pictures.has(pictureKey(r)) && (!r.archived || archived.checked));
         if (!row) break;
         requested = false;
         const turn = version, key = pictureKey(row), snapshot = copy(row);

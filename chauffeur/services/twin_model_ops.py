@@ -2440,7 +2440,7 @@ def _porch_outline(building, op):
     return polygon, host, legs
 
 
-def _site_op(model, op, actor, *, _batch_inplace=False):
+def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
     from services import twin_plan
     # Compose provenance depends only on the site. Do not copy the entire
     # connected wall/roof graph twice for every plant in a selection.
@@ -2503,7 +2503,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
                     species = twin_plants.get(asset)
                 except (KeyError, ValueError) as exc:
                     raise Refused('Choose a plant from the library.') from exc
-                if species['archived']:
+                if species['archived'] and not _allow_archived:
                     raise Refused('Choose a plant from the library.')
                 piece.update(species=asset, preset=species['base'], kind=species['kind'],
                              height=25 if species['kind'] == 'tree' else 4, seed=1)
@@ -2536,14 +2536,21 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
                 if not piece.get('plants', {}).get('mix'):
                     raise Refused('Choose a mix for this bed first.')
                 entries = op.get('entries')
-                if not isinstance(entries, list) or len(entries) > 2000:
-                    raise Refused('Send at most 2,000 editable plants from the editor.')
+                cap = twin_plan.CAPS['planting']
+                if not isinstance(entries, list):
+                    raise Refused(f'Send at most {cap} editable plants from the editor.')
+                existing = len(model['site'].get('planting', []))
+                if len(entries) > cap or existing + len(entries) > cap:
+                    raise Refused(f'This bed has {len(entries)} plants and the yard already has {existing}; '
+                                  f'a yard holds at most {cap} editable plants. '
+                                  "Lower the bed's fill or make the bed smaller.")
                 for entry in entries:
                     if not isinstance(entry, dict) or set(entry) - {'id', 'asset', 'at', 'height', 'scale', 'scale_axes', 'rotation', 'seed', 'elevation'}:
                         raise Refused('Choose plants from the library.')
                     # Reuse the entire hand-placement validator. Never trust a
                     # client-supplied preset, species, kind or source marker.
-                    _site_op(model, {**entry, 'op': 'add_site_item', 'list': 'planting'}, actor, _batch_inplace=True)
+                    _site_op(model, {**entry, 'op': 'add_site_item', 'list': 'planting'}, actor,
+                             _batch_inplace=True, _allow_archived=True)
                 piece.pop('plants')
                 words = f'Made {len(entries)} editable plants. The bed stops filling itself.'
             else:

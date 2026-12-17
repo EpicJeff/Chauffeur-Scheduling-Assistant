@@ -4,7 +4,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
-from twin_editor_dom import PRELUDE, run_node
+from twin_editor_dom import run_node
+from test_twin_tree_once_js import PREFIX as PRELUDE
 
 DRIVER = PRELUDE + r"""
 const { itemOperation, mixDropOperation } = await import(file('static/twin/editor/library.js'));
@@ -102,6 +103,10 @@ await test('mix_drop_requires_bed_and_keeps_seed',()=>{
  assert.equal(mixDropOperation(plan,hits,{kind:'roof',pieceId:'roof',distance:8},mix),null);
  assert.equal(mixDropOperation(plan,[],null,mix),null);
  assert.equal(mixDropOperation(plan,hits,null,mix).id,'bed');
+ assert.equal(mixDropOperation(plan,[{kind:'planting',id:'tree',distance:5},...hits],null,mix),null);
+ assert.equal(mixDropOperation(plan,[{kind:'furniture',id:'chair',distance:5},...hits],null,mix),null);
+ assert.equal(mixDropOperation(plan,hits,{kind:'water',pieceId:'pool',distance:5},mix),null);
+ assert.equal(mixDropOperation(plan,[],{kind:'bed',pieceId:'bed',distance:9},mix).id,'bed');
  assert.deepEqual(itemOperation({kind:'beds',piece:{id:'bed',plants:{seed:17}}},mix),{op:'set_bed_plants',list:'beds',id:'bed',plants:{mix:'mix-demo',seed:17}});
  assert.equal(itemOperation({kind:'beds',piece:{id:'bed'}},mix).plants.seed,1);
  for(const surface of [null,floorSurface,wallSurface,roofSurface])assert.throws(()=>itemOperation(surface,mix,[2,3]),/Drop a mix onto a bed\./);
@@ -113,7 +118,13 @@ await test('mounted_dock_tiles_drop_on_bed_and_elsewhere',async()=>{
  const canvas=document.createElement('canvas');document.getElementById('editor-scene').append(canvas);document.elementFromPoint=()=>canvas;
  const camera=new THREE.PerspectiveCamera(45,1440/900,.01,1000);camera.position.set(0,10,0);camera.lookAt(0,0,0);camera.updateMatrixWorld();
  const plan={buildings:[],site:{beds:[{id:'bed-live',polygon:[[-5,-5],[5,-5],[5,5],[-5,5]],plants:{seed:11}}]}};
- const view={scene:new THREE.Scene(),renderer3:{domElement:canvas},camera,controls:new EventTarget(),pick:()=>null,pickAll:()=>[{kind:'bed',pieceId:'bed-live',distance:9}]};
+ const scene=new THREE.Scene();
+ const {buildYard}=await import(file('static/twin/twin_yard.js'));
+ const yard=(await buildYard(plan,{materials:{}},'high',{viewing:false})).group;yard.scale.setScalar(.3048);scene.add(yard);scene.updateMatrixWorld(true);
+ let pickCalls=0;
+ // The view's picker owns buildings/water; bed meshes need the drop's own raycast.
+ const pickAll=(x,y)=>{pickCalls++;const rect=canvas.getBoundingClientRect(),caster=new THREE.Raycaster();caster.setFromCamera(new THREE.Vector2((x-rect.left)/rect.width*2-1,1-(y-rect.top)/rect.height*2),camera);scene.updateMatrixWorld(true);const meshes=[];scene.traverseVisible(o=>{if(o.isMesh)meshes.push(o);});return caster.intersectObjects(meshes,false).filter(h=>h.object.userData.kind&&h.object.userData.pieceId&&h.object.userData.kind!=='bed').map(h=>({...h.object.userData,distance:h.distance}));};
+ const view={scene,renderer3:{domElement:canvas},camera,controls:new EventTarget(),pick:()=>null,pickAll};
  const oldFetch=globalThis.fetch;globalThis.fetch=async url=>new Response(JSON.stringify(String(url).endsWith('/materials')?{materials:[]}:{items:[],materials:[],imports:[]}));
  const abort=new AbortController(),ops=[];
  try{
@@ -124,6 +135,22 @@ await test('mounted_dock_tiles_drop_on_bed_and_elsewhere',async()=>{
  const drag=async(x,y)=>{await fire(tile,'pointerdown',{button:0,pointerId:42,clientX:20,clientY:20});await fire(document,'pointerup',{pointerId:42,clientX:x,clientY:y});};
  await drag(720,450);assert.deepEqual(ops[0],{op:'set_bed_plants',list:'beds',id:'bed-live',plants:{mix:'mix-live',seed:11}});
  await drag(1400,20);assert.equal(ops.length,1);assert.equal(document.getElementById('library-status').textContent,'Drop a mix onto a bed.');
+ for(const kind of ['roof','water']){
+  const blocker=new THREE.Mesh(new THREE.BoxGeometry(2,.2,2),new THREE.MeshBasicMaterial());blocker.position.y=2;Object.assign(blocker.userData,{kind,pieceId:'block-'+kind});scene.add(blocker);
+  await drag(720,450);assert.equal(ops.length,1,'nearer '+kind+' blocks bed drop');scene.remove(blocker);blocker.geometry.dispose();blocker.material.dispose();
+ }
+ plan.site.planting=[{id:'blocking-tree',preset:'Bush 1',at:[0,0],height:8,seed:1}];
+ const blocked=(await buildYard(plan,{materials:{}},'high',{viewing:false})).group;blocked.scale.setScalar(.3048);scene.add(blocked);scene.updateMatrixWorld(true);
+ await drag(720,450);assert.equal(ops.length,1,'nearer hand tree blocks bed drop');scene.remove(blocked);plan.site.planting=[];
+ const fields=JSON.parse(readFileSync(new URL(file('static/twin/plant_mix_fields.json')),'utf8'));
+ const row={id:'r-canopy',plant:{preset:'Bush 1'},...Object.fromEntries(fields.row_fields.map(f=>[f.path,structuredClone(f.default)]))};
+ setPlantMixes([{id:'mix-live',name:'Border',fill:1,inset_ft:0,rows:[row]}]);
+ plan.site.beds[0].plants={mix:'mix-live',seed:11,holes:[[0,0,20]],pins:[{row:row.id,at:[0,0],size:[6,6,8],rotation:0,seed:1}]};
+ const canopy=(await buildYard(plan,{materials:{}},'high',{viewing:false})).group;canopy.scale.setScalar(.3048);scene.add(canopy);scene.updateMatrixWorld(true);
+ camera.position.set(0,2,6);camera.lookAt(0,1.6,0);camera.updateMatrixWorld();
+ const ground=library.ground({clientX:720,clientY:450});assert.ok(!ground||Math.abs(ground[1])>5,'oblique ground ray misses bed');
+ const baseline=pickCalls;await fire(tile,'pointerdown',{button:0,pointerId:51,clientX:20,clientY:20});await fire(document,'pointermove',{pointerId:51,clientX:720,clientY:450});assert.equal(pickCalls,baseline,'mix pointer movement performs no picking');await fire(document,'pointercancel',{pointerId:51});
+ await drag(720,450);assert.equal(ops.length,2,'generated canopy resolves to its bed');assert.equal(ops.at(-1).id,'bed-live');
  }finally{abort.abort();globalThis.fetch=oldFetch;setPlantMixes([]);}
 });
 finish();
