@@ -92,9 +92,22 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
   const pivot=island?[...f.centre]:[...f.face];
   content.position.set(-pivot[0],-f.floor,pivot[1]);group.position.set(pivot[0],f.floor,-pivot[1]);
   const visibility=createPieceVisibility();
+  // Imports attach to the settled kitchen container (or level after a patch).
+  // Remember additions even when they replace a placeholder without changing
+  // the child count; unchanged frames only check this flag.
+  let maskDirty=false,maskedIds=[];
+  const maskRoots=new Set([parent,...parent.children.filter(o=>o.userData.kitchenBatch)]);
+  const onChildAdded=event=>{
+    if(event.child===group)return;
+    maskDirty=true;
+    if(event.child.userData.kitchenBatch&&!maskRoots.has(event.child)){
+      maskRoots.add(event.child);event.child.addEventListener('childadded',onChildAdded);
+    }
+  };
+  for(const root of maskRoots)root.addEventListener('childadded',onChildAdded);
   const setMask=ids=>{
-    const key=JSON.stringify(ids);if(key===mask)return;
-    group.removeFromParent();visibility.set(ids,[]);visibility.apply(parent);parent.add(group);mask=key;
+    const key=JSON.stringify(ids);if(key===mask&&!maskDirty)return;
+    group.removeFromParent();visibility.set(ids,[]);visibility.apply(parent);parent.add(group);mask=key;maskedIds=ids;maskDirty=false;
   };
   setMask([run.id]);
   const shape=r=>JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k])=>!['at','rotation','host'].includes(k))));
@@ -136,6 +149,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
   const baseEligibility=eligibility(building,run,span);
   return {group,
     update(b,r){
+      if(maskDirty)setMask(maskedIds);
       if(!r||shape(r)!==baseShape||JSON.stringify(r.host)!==JSON.stringify(run.host))return false;
       const next=island?null:runSpan(b,r);
       if(eligibility(b,r,next)!==baseEligibility)return false;
@@ -175,6 +189,6 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       }finally{uvParts.length=0;}
       setMask(runs.map(r=>r.id));group.updateMatrixWorld(true);
     },
-    dispose(){group.removeFromParent();visibility.restore();for(const g of geometries)g.dispose();for(const g of boxes.values())g.dispose();},
+    dispose(){for(const root of maskRoots)root.removeEventListener('childadded',onChildAdded);group.removeFromParent();visibility.restore();for(const g of geometries)g.dispose();for(const g of boxes.values())g.dispose();},
   };
 }

@@ -1062,6 +1062,78 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
   assert.ok(source(lod).every(x=>x.userData.kind==='run'));assert.ok(verts(slot(lod,'red')).every(p=>p[0]<=.25+1e-4));
  }finally{globalThis.fetch=savedFetch;window.chfBase=savedBase;g.dispose();}
 }
+// Real loader/install path, with an optional gate beyond the placeholder timeout.
+async function withDragModels(id,gated,fn){
+ const savedFetch=globalThis.fetch,savedBase=window.chfBase,nativeTimeout=globalThis.setTimeout;
+ const g=new THREE.BoxGeometry(1,2,.5).translate(0,1,0).toNonIndexed(),pos=g.attributes.position.array,buf=Buffer.from(pos.buffer);
+ const gltf=JSON.stringify({asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0}}]}],
+  buffers:[{uri:'data:application/octet-stream;base64,'+buf.toString('base64'),byteLength:buf.byteLength}],bufferViews:[{buffer:0,byteOffset:0,byteLength:buf.byteLength}],
+  accessors:[{bufferView:0,componentType:5126,count:pos.length/3,type:'VEC3',min:[-.5,0,-.25],max:[.5,2,.25]}]});
+ let release;const gate=new Promise(r=>release=r);if(!gated)release();
+ globalThis.fetch=async url=>{const u=typeof url==='string'?url:url?.url||String(url);
+  if(u.includes(id)){await gate;return new Response(gltf,{status:200,headers:{'content-type':'model/gltf+json'}});}
+  if(u.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected drag model fetch '+u);};
+ window.chfBase='http://localhost/';globalThis.setTimeout=(fn,ms,...args)=>nativeTimeout(fn,ms===15000?15:ms,...args);
+ try{
+  const {rememberImport}=await import(file('static/twin/twin_library.js'));
+  config.kit.manifest[id]={kind:'model',model:id+'.gltf',files:{[id+'.gltf']:{}},size:[1,2,.5],
+   ...(gated?{files:{[id+'.gltf']:{},'lod1.glb':{},'lod2.glb':{}},lods:[{name:'lod1.glb',triangles:12},{name:'lod2.glb',triangles:12}]}:{})};
+  rememberImport({id,...config.kit.manifest[id]});
+  await fn({release,nativeTimeout});
+ }finally{release();globalThis.fetch=savedFetch;globalThis.setTimeout=nativeTimeout;window.chfBase=savedBase;g.dispose();}
+}
+await regression('Library fridge and faucet drag bounds match cold builds on transform and fallback',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const id='kitchen-drag-settled';
+ await withDragModels(id,false,async()=>{
+  for(const tier of ['high','low']){
+   const p=plan([{type:'fridge',width_in:36,model:id,upper:{type:'none'}},{type:'sink',width_in:36,faucet_model:id,upper:{type:'none'}}]);
+   const b=p.buildings[0];b.position=[13,7];b.rotation=37;b.base=2;
+   const live=await build(p,tier),models=slot(live,'model');
+   assert.equal(live.buildings.get('b').model.pendingFireplaceModels.size,0,'models settle before drag');assert.equal(models.length,2);
+   const partsFor=id=>source(live,id),drag=createRunDrag({building:b,run:b.runs[0],parent:live.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier});
+   try{
+    const moved=structuredClone(p),mb=moved.buildings[0],r=mb.runs[0];r.at+=1.75;
+    const compare=async label=>{
+     const cold=await build(moved,tier),expected=slot(cold,'model');assert.equal(expected.length,2);
+     const copies=visibleMeshes(drag.group).filter(o=>models.some(m=>m.geometry===o.geometry));assert.equal(copies.length,2,label+' clones both models');
+     models.forEach((model,i)=>{
+      const a=worldBounds(copies.filter(o=>o.geometry===model.geometry)),b=new THREE.Box3();
+      // Static batching retains pick parts detached from the scene; their
+      // registered group still supplies the cold build's world transform.
+      const row=cold.pickObjects.get('b:run:0').userData.partObjects.find(row=>row.object===expected[i]);
+      row.group.updateWorldMatrix(true,false);const positions=row.object.geometry.attributes.position;
+      for(let j=0;j<positions.count;j++)b.expandByPoint(new THREE.Vector3().fromBufferAttribute(positions,j).applyMatrix4(row.group.matrixWorld).divideScalar(.3048));
+      for(const end of ['min','max'])for(const axis of ['x','y','z'])assert.ok(Math.abs(a[end][axis]-b[end][axis])<1e-3,`${tier} ${label} model ${i} ${end}.${axis}: ${a[end][axis]} != ${b[end][axis]}`);
+     });
+    };
+    assert.equal(drag.update(mb,r),true,'plain slide uses transform');await compare('transform');
+    // A window over the sink changes eligibility without moving the fixtures within the run.
+    mb.openings=[{id:'drag-window',kind:'window',wall:'south',at:r.at-4,width:1,height:2,sill:4}];
+    assert.equal(drag.update(mb,r),false,'window cut forces fallback');drag.preview(mb);await compare('fallback');
+   }finally{drag.dispose();}
+  }
+ });
+});
+await regression('Library model loaded mid-drag is masked on the next update and restored on cancel',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ const id='import-kitchen-drag-late';
+ await withDragModels(id,true,async({release,nativeTimeout})=>{
+  const p=plan([{type:'fridge',width_in:36,model:id,upper:{type:'none'}}]),b=p.buildings[0],live=await build(p,'high',{viewing:true}),entry=live.buildings.get('b');
+  assert.equal(entry.model.pendingFireplaceModels.size,1);
+  const partsFor=id=>source(live,id),drag=createRunDrag({building:b,run:b.runs[0],parent:live.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier:'high'});
+  let models;
+  try{
+   release();for(let i=0;i<50&&entry.model.pendingFireplaceModels.size;i++)await new Promise(r=>nativeTimeout(r,20));
+   assert.equal(entry.model.pendingFireplaceModels.size,0,'gated model installed during drag');
+   models=slot(live,'model').filter(o=>!o.userData.pendingImport);assert.ok(models.length,'late LOD model leaves installed');assert.ok(models.every(o=>o.parent),'new model attached under settled run');
+   const next=structuredClone(b);next.runs[0].at+=1.75;assert.equal(drag.update(next,next.runs[0]),true);
+   assert.ok(models.every(o=>!o.visible),'new settled model is hidden after one update');
+   assert.ok(visibleMeshes(drag.group).length,'drag preview remains visible');
+  }finally{drag.dispose();}
+  assert.ok(models.every(o=>o.visible),'cancel restores late model visibility');
+ });
+});
 // Two late appliances share a run owner, with separate pending identities. A
 // structure patch adopts both jobs and cancels the jobs on the former owner.
 {
