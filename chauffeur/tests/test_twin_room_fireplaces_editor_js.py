@@ -8,6 +8,87 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 DRIVER = POSTS_DRIVER.split('// ---------------------------------------------------------------------------\n// 1.')[0] + r"""
 const roomPlan=()=>structuredClone(input.roomPlan);
+await test('structure menu tools arm with hints and keep the summary active',async()=>{
+ const h=await mountRealEditor(roomPlan());let draw;try{
+  const menu=document.createElement('details');menu.id='editor-structure-menu';const summary=document.createElement('summary');menu.append(summary);document.body.append(menu);
+  for(const tool of ['add-fireplace','add-chimney'])menu.append(document.getElementById('rail-'+tool));
+  draw=createDraw({view:h.view,tools:h.tools,getPlan:h.getPlan,canEdit:()=>true,signal:h.abort.signal,panel:{message(){}},gesture:fn=>fn(),op:async()=>{}});
+  for(const [tool,hint] of [['add-fireplace','Click a wall inside a room where the fireplace goes.'],['add-chimney','Click a roof or an outside wall to place a chimney.']]){
+   document.getElementById('rail-'+tool).click();await flush();assert.equal(document.getElementById('draw-note').textContent,hint);
+   assert.equal(summary.getAttribute('aria-pressed'),'true');assert.equal(document.getElementById('rail-'+tool).getAttribute('aria-pressed'),'true');
+  }
+  draw.cancel();h.tools.setTool('select');assert.equal(summary.getAttribute('aria-pressed'),'false');
+ }finally{draw?.cancel();h.dispose();}
+});
+await test('locked room hint resolves the parent of a fireplace hit without parent metadata',async()=>{
+ const p=roomPlan(),b=p.buildings[0];b.fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8}];
+ const h=await mountRealEditor(p);try{
+  h.view.pickAll=()=>[{id:'fire:0',kind:'room_fireplace',building:b.id}];h.view.pick=()=>null;
+  h.visibility.lock('left');h.clickCanvas(400,400);await flush();
+  assert.equal(document.getElementById('editor-status').dataset.lockedHint,'fire:0');
+  assert.match(document.getElementById('editor-status').textContent,/This fireplace is locked/);
+ }finally{h.dispose();}
+});
+await test('wide and shallow fireplaces add chimneys through real server model ops',async()=>{
+ for(const [width_ft,depth_ft,expected] of [[10,3,[3,8]],[6,1,[1.5,6]]]){
+  const p=roomPlan(),b=p.buildings[0];b.fireplaces=[{id:'fire:0',host:{wall:'east',side:'left'},at:8,width_ft,depth_ft}];
+  const h=await mountRealEditor(p);try{
+   // Python replays these exact UI-generated operations through the real
+   // twin_model_ops.apply below, with the matching wide/shallow fireplace.
+   h.setOnOp(async operation=>console.log('SERVER_CHIMNEY '+JSON.stringify({operation,width_ft,depth_ft})));
+   h.tools.select({pieceId:'fire:0',buildingId:b.id});
+   fire([...document.getElementById('piece-card').querySelectorAll('button')].find(b=>b.textContent==='Add chimney above'),'click');await flush();
+   assert.deepEqual(h.alerts,[]);assert.deepEqual(h.ops.at(-1).size_ft,expected);
+  }finally{h.dispose();}
+ }
+});
+await test('room fireplace batch delete asks precisely and returns to its common room',async()=>{
+ const p=roomPlan(),b=p.buildings[0];b.fireplaces=[4,12].map((at,i)=>({id:`fire:${i}`,host:{wall:'middle',side:'left'},at,width_ft:3}));
+ const h=await mountRealEditor(p);try{
+  h.tools.selectionStore.set(b.fireplaces.map(f=>({pieceId:f.id,buildingId:b.id,kind:'room_fireplace'})));
+  fire(document.body,'keydown',{key:'Delete'});await flush();
+  assert.deepEqual(h.confirms.at(-1),['Delete 2 selected fireplaces?','Undo restores the whole selection.','Delete','Cancel']);
+  assert.equal(h.getPlan().buildings[0].fireplaces.length,0);assert.equal(h.tools.selected().pieceId,'left');
+ }finally{h.dispose();}
+});
+await test('external fireplace delete falls back to its room and restores on undo',async()=>{
+ const p=roomPlan(),b=p.buildings[0];b.fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'fire:0',buildingId:b.id});
+  const after=applyLocal(h.getPlan(),{op:'delete_fireplace',building:b.id,fireplace:'fire:0'}).plan;
+  await h.setPlan(after);h.tools.refresh();assert.equal(h.tools.selected().pieceId,'left');
+  await h.setPlan(p);h.tools.refresh();assert.equal(h.tools.selected().pieceId,'fire:0');
+ }finally{h.dispose();}
+});
+await test('upper finish names its wall inheritance and survives a vanished fireplace',async()=>{
+ const p=roomPlan(),b=p.buildings[0];b.walls.find(w=>w.id==='middle').faces={left:{id:'porch_brick'}};b.fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'fire:0',buildingId:b.id});const upper=document.getElementById('piece-card').querySelector('[data-material-slot="Upper"]');
+  assert.ok(upper.textContent.includes('From the wall: '),upper.textContent);
+  const after=structuredClone(h.getPlan());after.buildings[0].fireplaces=[];h.setPlanOnly(after);
+  document.dispatchEvent(new CustomEvent('chf-material-catalogue',{detail:{materials:[]}}));await flush();assert.deepEqual(h.alerts,[]);
+ }finally{h.dispose();}
+});
+await test('orphan card delete clears selection',async()=>{
+ const {createCards}=await import(file('static/twin/editor/cards.js'));
+ const p=roomPlan(),b=p.buildings[0];b.rooms=[];b.fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8}];
+ document.body.replaceChildren();const host=document.createElement('div');host.id='piece-card';document.body.append(host);const selected=[];
+ const cards=createCards({getPlan:()=>p,getKit:()=>baseKit,getLabel:()=>'',edit:async()=>{},op:async()=>{},canEdit:()=>true,select:ref=>selected.push(ref)});
+ try{cards.draw({pieceId:'fire:0',buildingId:b.id});await cards.remove();assert.deepEqual(selected,[null]);}finally{cards.dispose();}
+});
+await test('queued keyboard move ignores a fireplace or building deleted before execution',async()=>{
+ for(const removeBuilding of [false,true]){
+  const p=roomPlan(),b=p.buildings[0];b.fireplaces=[{id:'fire:0',host:{wall:'middle',side:'left'},at:8}];
+  const h=await mountRealEditor(p);let release;try{
+   h.tools.select({pieceId:'fire:0',buildingId:b.id});
+   const gate=new Promise(r=>release=r);h.setOnOp(async()=>gate);
+   const width=document.getElementById('piece-card').querySelector('[aria-label="Width (ft)"]');width.value='5';fire(width,'change');await flush();
+   fire(document.body,'keydown',{key:'ArrowRight'});
+   const after=structuredClone(h.getPlan());if(removeBuilding)after.buildings=[];else after.buildings[0].fireplaces=[];h.setPlanOnly(after);release();await flush();
+   assert.deepEqual(h.alerts,[]);assert.equal(h.ops.length,1);
+  }finally{release?.();h.dispose();}
+ }
+});
 await test('tool uses the clicked wall face, side and position; fit and save refusals are visible',async()=>{
  for(const [wallId,side,point,expected] of [['middle','left',[9.8,6,7],6],['middle','right',[10.2,10,7],10],['east','left',[19.75,1,7],3.25]]){
   const p=roomPlan(),h=await mountRealEditor(p),b=h.getPlan().buildings[0];try{
@@ -108,4 +189,12 @@ if __name__ == '__main__':
         server_fireplaces.append(bridge.flatten(server_model)['buildings'][0]['fireplaces'][0])
     kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8')); kit['manifest'] = {}
     code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'roomPlan': plan, 'chimney': chimney, 'serverFireplaces': server_fireplaces, 'serverPlans': server_plans, 'patioPlan': plan, 'household': {}, 'kit': kit}, timeout=180)
+    requests = [json.loads(line.removeprefix('SERVER_CHIMNEY ')) for line in output.splitlines() if line.startswith('SERVER_CHIMNEY ')]
+    assert len(requests) == 2, output
+    for request in requests:
+        fireplace_model = twin_model_ops.apply(model, dict(op='add_fireplace', building='demo', wall='east', side='left', at=8,
+                                              width_ft=request['width_ft'], depth_ft=request['depth_ft']))[0]
+        added = bridge.flatten(twin_model_ops.apply(fireplace_model, request['operation'])[0])['buildings'][0]['chimneys']
+        assert len(added) == 1 and added[0]['size_ft'] == request['operation']['size_ft'], added
+    print('  ok real twin_model_ops.apply adds both wide/shallow fireplace chimneys')
     print(output); sys.exit(code or 0)

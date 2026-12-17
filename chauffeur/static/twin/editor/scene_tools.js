@@ -509,8 +509,10 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       return !visibility.isHidden?.(id, hit.kind) && (!parent || !visibility.isHidden?.(parent));
     });
     const nearestId = nearest?.id ?? nearest?.pieceId;
+    const rec = ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(nearest?.kind)
+      ? findPiece(getPlan(), nearestId, nearest.building ?? nearest.buildingId) : null;
     const parentId = nearest?.parentPieceId ?? nearest?.porchId
-      ?? (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(nearest?.kind) ? findPiece(getPlan(), nearestId, nearest.building ?? nearest.buildingId)?.porchId : null);
+      ?? rec?.porchId ?? rec?.room?.id ?? null;
     const locked = nearest && (visibility.isLocked(nearestId, nearest.kind)
       || !!(parentId && visibility.isLocked(parentId))
       || !!(nearest.building && visibility.isLocked(nearest.building))
@@ -651,13 +653,17 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const refs = selectionStore.members();
     if (refs.length < 2) return cards.remove();
     const allPosts = refs.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(r.kind));
+    const allHosted = refs.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(r.kind));
     const allFireplaces=refs.every(r=>['porch_fireplace','room_fireplace'].includes(r.kind));
     const allDoors = refs.every(r => r.kind === 'porch_door');
     const allStairs = refs.every(r => r.kind === 'porch_stair');
     if (!await window.promptConfirm(`Delete ${refs.length} selected ${allFireplaces ? 'fireplaces' : allDoors ? 'doors' : allStairs ? 'stairs' : allPosts ? 'posts' : 'pieces'}?`,
-      allPosts ? 'Undo restores the whole selection.' : 'Attached doors or windows may also be removed. Undo restores the whole selection.', 'Delete', 'Cancel')) return;
-    const postPorches = allPosts
-      ? new Set(refs.map(r => JSON.stringify([r.buildingId ?? null, r.porchId ?? findPiece(getPlan(), r.pieceId, r.buildingId)?.porchId ?? null])))
+      allHosted ? 'Undo restores the whole selection.' : 'Attached doors or windows may also be removed. Undo restores the whole selection.', 'Delete', 'Cancel')) return;
+    const postPorches = allHosted
+      ? new Set(refs.map(r => {
+        const rec = findPiece(getPlan(), r.pieceId, r.buildingId);
+        return JSON.stringify([r.buildingId ?? null, r.porchId ?? rec?.porchId ?? rec?.room?.id ?? null]);
+      }))
       : null;
     return cards.queue(async () => {
       if (!canEdit()) return;
@@ -698,6 +704,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (name !== 'select') haLink.cancelPlacement();
     tool = name; onInteract?.();
     for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
+    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-fireplace','add-chimney'].includes(name)));
     gizmo.draw(); handles.refresh();
     for (const source of delegate?.handleSources || []) source.draw?.();
     canvas.style.cursor = name === 'move' ? 'grab' : name === 'select' ? '' : 'crosshair';
@@ -1223,7 +1230,8 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (event.key === 'Delete') { event.preventDefault(); cards.remove().catch(report); return; }
     if(record.kind==='room_fireplace'&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
       event.preventDefault();const direction=['ArrowLeft','ArrowDown'].includes(event.key)?-1:1;
-      cards.queue(()=>{if(!canEdit())return;const b=getPlan().buildings.find(b=>b.id===record.building.id),p=b.fireplaces.find(f=>f.id===record.piece.id);
+      cards.queue(()=>{if(!canEdit())return;const b=getPlan().buildings.find(b=>b.id===record.building.id),p=b?.fireplaces?.find(f=>f.id===record.piece.id);
+        if(!b||!p)return;
         const patch=roomFireplaceHandleChange(b,p,'room_fireplace_middle',direction*(event.shiftKey?1:1/12),true);
         if(patch.at!==p.at)return op({op:'update_fireplace',building:b.id,fireplace:p.id,...patch});}).catch(report);return;
     }
@@ -1436,7 +1444,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       const surviving = currentMembers.filter(ref => pieceExists(plan, ref));
       if (surviving.length !== currentMembers.length) {
         if (!surviving.length) {
-          const postPorches = currentMembers.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(r.kind))
+          const postPorches = currentMembers.every(r => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(r.kind))
             ? new Set(currentMembers.map(r => JSON.stringify([r.buildingId ?? null, r.porchId ?? null])))
             : null;
           if (postPorches?.size === 1) {

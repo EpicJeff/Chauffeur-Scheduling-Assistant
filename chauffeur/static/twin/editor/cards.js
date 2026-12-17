@@ -554,7 +554,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       await pending;
       const operation = deleteOperation(getPlan(), deleted, getModel?.());
       await (operation.piece || !op ? edit : op)(operation);
-      select(kind==='room_fireplace' ? {pieceId:record.room?.id,buildingId:building.id,fallbackFrom:[deleted]} : ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(kind) ? { pieceId: record.porchId, buildingId: building.id, fallbackFrom: [deleted] } : null);
+      select(kind==='room_fireplace' ? record.room?.id ? {pieceId:record.room.id,buildingId:building.id,fallbackFrom:[deleted]} : null : ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(kind) ? { pieceId: record.porchId, buildingId: building.id, fallbackFrom: [deleted] } : null);
 
   }
   function drawEdge(next, record, roof) {

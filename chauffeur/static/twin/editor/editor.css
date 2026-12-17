@@ -583,7 +583,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 /* A toolbar icon has higher specificity than the older rail selected rule.
    Keep the approved white pill AND its graphite currentColor in every state. */
 #editor-toolbar button[data-editor-icon][aria-pressed="true"],
-#editor-toolbar button[data-editor-icon][aria-pressed="true"]:is(:hover, :focus-visible) {
+#editor-toolbar button[data-editor-icon][aria-pressed="true"]:is(:hover, :focus-visible),
+#editor-toolbar summary[data-editor-icon][aria-pressed="true"],
+#editor-toolbar summary[data-editor-icon][aria-pressed="true"]:is(:hover, :focus-visible) {
   background: var(--twinSelected); color: var(--twinSelectedText); border-color: var(--twinSelected);
 }
 

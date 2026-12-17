@@ -28,7 +28,7 @@ export function drawRoomFireplaceShelf(host,record,options) {
       if(!f?.exterior){[...input.children].find(o=>o.value==='flush').disabled=true;const reason=document.createElement('small');reason.textContent='Flush needs an outside wall.';section.append(reason);}
     },
     showDepth:p=>p.placement==='breast',showOutside:p=>p.placement==='flush',warningText:()=>latest()&&roomFireplaceError(building(),latest())||'',
-    resolveMaterial:(ref,key,role)=>surfaceDescription(getPlan(),{ref,role:key==='upper'?'interior_wall':role,building:building(),level:frame()?.level,...(key==='upper'?{room:frame()?.room,roomRole:'wall',parents:[frame()?.wall.faces?.[latest().host.side]]}: {})},getKit())
+    resolveMaterial:(ref,key,role)=>surfaceDescription(getPlan(),{ref,role:key==='upper'?'interior_wall':role,building:building(),level:frame()?.level,...(key==='upper'?{room:frame()?.room,roomRole:'wall',parentLabel:'From the wall',parents:[frame()?.wall.faces?.[latest()?.host?.side]].filter(Boolean)}: {})},getKit())
   });
   if(f?.exterior)button('Add chimney above',()=>run(async()=>{
     const b=building(),body=roomFireplace(latest()),f=frame(),old=new Set((b.chimneys||[]).map(c=>c.id));
@@ -37,7 +37,7 @@ export function drawRoomFireplaceShelf(host,record,options) {
     const flush=body.placement==='flush',depth=flush?2:body.depth_ft;
     const offset=flush?-(f.wall.thickness||0)-depth/2:depth/2;
     const at=f.face.map((v,i)=>v+f.inward[i]*offset);
-    const size_ft=[0,1].map(i=>Math.abs(f.along[i])*body.width_ft+Math.abs(f.inward[i])*depth);
+    const size_ft=[0,1].map(i=>Math.max(1.5,Math.min(8,Math.abs(f.along[i])*body.width_ft+Math.abs(f.inward[i])*depth)));
     await op({op:'add_chimney',building:buildingId,at,size_ft,top_ft:3,cap:true});
     const added=building().chimneys?.find(c=>!old.has(c.id));
     if(added){visibility?.show?.(added.id);visibility?.unlock?.(added.id);select({pieceId:added.id,buildingId});}

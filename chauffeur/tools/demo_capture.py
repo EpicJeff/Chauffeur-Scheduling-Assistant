@@ -3084,7 +3084,9 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-room-fireplace':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              v.setCameraState({position:[5.5,2.1,-3.6],target:[5.5,1.4,-6.2]});v.render();
+                              // Standing inside the room, 5.77 m from the breast:
+                              // the 38 degree view includes hearth, ceiling and surrounding wall.
+                              v.setCameraState({position:[4.3,1.62,-0.3],target:[5.6,1.5,-6.0]});v.render();
                             }""")
                         elif shot == 'twin-porch-fireplace':
                             editor.evaluate("""() => {

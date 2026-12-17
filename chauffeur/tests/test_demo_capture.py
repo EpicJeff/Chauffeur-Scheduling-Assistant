@@ -1637,6 +1637,34 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
             demo.capture(out, ['twin-overview', 'twin-room-fireplace'])
             self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-room-fireplace']])
 
+    def test_room_fireplace_camera_covers_floor_ceiling_and_surroundings(self):
+        import math
+        import re
+        source = (ROOT / 'tools/demo_capture.py').read_text(encoding='utf-8')
+        branch = source.split("elif shot == 'twin-room-fireplace':", 1)[1].split('elif shot', 1)[0]
+        pose = re.search(r'position:\s*(\[[^]]+\]),\s*target:\s*(\[[^]]+\])', branch)
+        position, target = [json.loads(v) for v in pose.groups()]
+        self.assertAlmostEqual(position[1], 1.62)
+        self.assertGreaterEqual(math.dist([position[0], position[2]], [18*.3048, -19.5*.3048]), 5.3)
+        self.assertTrue(-22*.3048 < position[2] < -.15, 'camera stays inside the room')
+        def unit(v):
+            length = math.sqrt(sum(x*x for x in v))
+            return [x/length for x in v]
+        forward = unit([b-a for a,b in zip(position,target)])
+        right = unit([-forward[2], 0, forward[0]])
+        up = [right[1]*forward[2]-right[2]*forward[1], right[2]*forward[0]-right[0]*forward[2], right[0]*forward[1]-right[1]*forward[0]]
+        dot = lambda a,b: sum(x*y for x,y in zip(a,b))
+        # Include wall beside the 6 ft breast, floor ahead of the hearth, and
+        # the full 10 ft wall. Keep the right quarter free for Properties.
+        for x in [13*.3048, 23*.3048]:
+            for y,z in [(0, -17*.3048), (10*.3048, -21.5*.3048)]:
+                delta = [a-b for a,b in zip([x,y,z], position)]
+                depth = dot(delta,forward)
+                sx = dot(delta,right)/(depth*math.tan(math.radians(19))*1600/900)
+                sy = dot(delta,up)/(depth*math.tan(math.radians(19)))
+                self.assertLess(abs(sy), .97, (x,y,z,sy))
+                self.assertTrue(-.97 < sx < .5, (x,y,z,sx))
+
     def test_porch_fireplace_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
