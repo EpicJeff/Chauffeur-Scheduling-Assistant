@@ -1,3 +1,4 @@
+import { roomFireplaceFrame, roomFireplaceError } from '../room_fireplaces.js';
 import { findPorchFireplace, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { chimneyTop } from '../house_pieces.js';
 import { findPorchDoor, porchDoorFrame } from '../porch_doors.js';
@@ -77,6 +78,7 @@ function capsFor(r) {
   const p = r.piece;
   if (r.kind === 'building') return caps('xyz', 'z');
   if (r.kind === 'chimney') return caps('xy');
+  if(r.kind==='room_fireplace')return caps('xy');
   if (r.kind === 'room' || r.kind === 'roof') return caps('xyz');
   if (r.kind === 'wall') return caps('y');
   if (r.kind === 'opening') return caps('xz', '', 'x');
@@ -99,6 +101,10 @@ function capsFor(r) {
 export function transformRecord(plan, ref) {
   if (!plan || !ref) return null;
   const id = ref.pieceId ?? ref.id, bid = ref.buildingId ?? ref.building;
+  if(ref.kind==='room_fireplace'){
+    const building=plan.buildings?.find(b=>b.id===bid),piece=building?.fireplaces?.find(p=>p.id===id),f=piece&&roomFireplaceFrame(building,piece);
+    return f?.room&&!['ghost','proposal'].includes(piece.state)?{kind:'room_fireplace',building,piece,ref,level:f.wall.level,room:f.room}:null;
+  }
   if(ref.kind==='chimney') {
     const building=plan.buildings?.find(b=>b.id===bid),piece=building?.chimneys?.find(p=>p.id===id);
     return piece?{kind:'chimney',building,piece,ref}:null;
@@ -129,6 +135,7 @@ export function transformRecord(plan, ref) {
 export function transformCaps(plan, ref) {
   const r = transformRecord(plan, ref); if (!r) return null;
   const c = capsFor(r); if (!c) return null;
+  if(r.kind==='room_fireplace'){const f=roomFireplaceFrame(r.building,r.piece);return {kind:r.kind,frame:{origin:[...f.face,f.floor],yaw:Math.atan2(f.along[1],f.along[0])*180/Math.PI,building:r.building.id},...c};}
   const tilt = !r.fixture && c.rotate.x ? { pitch: r.piece.pitch || 0, roll: r.piece.roll || 0 } : {};
   return { kind: r.kind, frame: { origin: transformOrigin(plan, r), yaw: transformYaw(r), ...tilt, building: r.building?.id ?? null }, ...c };
 }
@@ -141,6 +148,13 @@ export function transformOperation(plan, ref, delta) {
   const r = transformRecord(plan, ref), c = r && capsFor(r);
   if (!c) throw new Error('Choose a piece to transform.');
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
+  if(r.kind==='room_fireplace'){
+    if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Slide the fireplace along its wall.');
+    const f=roomFireplaceFrame(r.building,r.piece),by=delta.move.reduce((n,v,i)=>n+v*(f.along[i]||0),0);
+    if(Math.abs(by)<1e-8)return null;
+    const at=r.piece.at+by,reason=roomFireplaceError(r.building,{...r.piece,at});if(reason)throw new Error(reason);
+    return {op:'update_fireplace',building:r.building.id,fireplace:r.piece.id,at};
+  }
   if(r.kind==='chimney') {
     if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Move the chimney across the building.');
     if(!delta.move.some(v=>v!==0))return null;
@@ -274,6 +288,7 @@ export function transformOperation(plan, ref, delta) {
 // The gizmo's anchor point, matching what the
 // old gizmo's centre() returned for the same piece.
 export function transformOrigin(plan, r) {
+  if(r.kind==='room_fireplace'){const f=roomFireplaceFrame(r.building,r.piece);return [...f.face,f.floor];}
   const p = r.piece;
   if(r.kind==='chimney')return [...p.at,chimneyTop(p,r.building.roof?.sections || [],r.building)];
   if (r.kind === 'building') {

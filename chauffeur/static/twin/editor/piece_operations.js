@@ -1,3 +1,4 @@
+import { roomFireplaceFrame } from '../room_fireplaces.js';
 import { findPorchFireplace } from '../porch_fireplaces.js';
 import { findPorchDoor } from '../porch_doors.js';
 import { allPorches } from '../twin_generator.js';
@@ -28,9 +29,9 @@ export function findPiece(plan, pieceId, buildingId) {
   const building = plan?.buildings.find(b => b.id === buildingId);
   if (!building) return null;
   if (building.id === pieceId) return { piece: building, building, kind: 'building' };
-  for (const [list, kind] of [['chimneys', 'chimney'], ['solar_zones', 'solar_zone'], ['levels', 'level'], ['walls', 'wall'], ['openings', 'opening'], ['rooms', 'room'], ['stairs', 'stair'], ['anchors', 'anchor'], ['items', 'item'], ['fixtures', 'fixture'], ['lights', 'light']]) {
+  for (const [list, kind] of [['chimneys', 'chimney'], ['solar_zones', 'solar_zone'], ['levels', 'level'], ['walls', 'wall'], ['openings', 'opening'], ['rooms', 'room'], ['stairs', 'stair'], ['fireplaces', 'room_fireplace'], ['anchors', 'anchor'], ['items', 'item'], ['fixtures', 'fixture'], ['lights', 'light']]) {
     const piece = building[list]?.find(p => p.id === pieceId);
-    if (piece) return { piece, building, kind };
+    if (piece) return { piece, building, kind, ...(kind==='room_fireplace'?{room:roomFireplaceFrame(building,piece)?.room}: {}) };
   }
   const porch = allPorches(building).find(p => p.id === pieceId);
   if (porch) return { piece: porch, building, kind: 'porch' };
@@ -51,7 +52,7 @@ export function findPiece(plan, pieceId, buildingId) {
   return proposal ? { piece: { ...proposal.piece, id: proposal.id || proposal.piece.id }, building, kind: 'proposal' } : null;
 }
 
-const MODEL_LISTS = ['walls', 'joints', 'rooms', 'openings', 'anchors', 'items', 'roofs', 'dormers', 'extensions', 'stairs', 'solar_zones'];
+const MODEL_LISTS = ['walls', 'joints', 'rooms', 'openings', 'anchors', 'items', 'roofs', 'dormers', 'extensions', 'stairs', 'solar_zones', 'fireplaces'];
 // The card and selection set must choose the same model/legacy hand path.
 export function deleteOperation(plan, ref, model = null) {
   if (ref.kind === 'porch_side') throw new Error('Select the porch to delete it.');
@@ -74,6 +75,7 @@ export function deleteOperation(plan, ref, model = null) {
   if (kind === 'chimney') return {op:'delete_chimney', building:building.id, chimney:piece.id};
   if (kind === 'porch_door') return { op: 'delete_porch_door', building: building.id, porch: record.porchId, door: piece.id };
   if (kind === 'porch_fireplace') return { op: 'delete_porch_fireplace', building: building.id, porch: record.porchId, fireplace: piece.id };
+  if (kind === 'room_fireplace') return { op: 'delete_fireplace', building: building.id, fireplace: piece.id };
   if (kind === 'porch_stair') return { op: 'delete_porch_stair', building: building.id, porch: record.porchId, stair: piece.id };
   if (kind === 'porch_post') return { op: 'delete_porch_post', building: building.id, porch: record.porchId, post: piece.id };
   if (record.poolId) return { op: 'delete_pool_feature', id };

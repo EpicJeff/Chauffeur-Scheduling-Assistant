@@ -1,8 +1,9 @@
-// Synthesize fire effect fixtures for porch fireplaces so they reuse the
+// Synthesize fire effect fixtures for porch and room fireplaces, reusing the
 // existing fire visual, switch driver and warm firelight emitter pipeline.
 import * as THREE from 'three';
 import { allPorches } from '../gutter_presence.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplace, porchFireplaceFrame, builtInFireRow } from '../porch_fireplaces.js';
+import { roomFireplace, roomFireplaceBodyFrame, roomFireplaceError } from '../room_fireplaces.js';
 import { buildingBase } from '../twin_ground.js';
 import { FT } from '../twin_light_math.js';
 import { copyBackMount, mountTransform, buildingTransformToWorld, modelFirePoints, worldToLot } from '../model_anchors.js';
@@ -104,16 +105,17 @@ function makeFireFixture(id, from, to, entity, frame, face, inward) {
 }
 
 /**
- * Synthesize one `fire` effect fixture per active fire row across every porch
- * fireplace in `plan`, in absolute lot feet.
+ * Synthesize one `fire` effect fixture per active row, in absolute lot feet.
+ * Both fireplace kinds share switches, fitted models and opening-plane lights.
  * - With a switch: always synthesized with `entity: fire.switch` (driver decides).
  * - Without a switch: synthesized only when `fire.on` is true (always active).
  * - Model firebox: one row per `effect`/`fire` anchor via `modelFirePoints`; none = no fire.
  */
-export function porchFireplaceEffectFixtures(plan, { kit = null, modelFrames = null } = {}) {
+function fireplaceEffectFixtures(plan, { kit = null, modelFrames = null } = {}, rooms = false) {
   const out = [];
   for (const b of plan?.buildings || []) {
-    const porches = allPorches(b);
+    const porches = rooms ? (b.fireplaces || []).filter(fp => !['ghost','proposal'].includes(fp.state) && !roomFireplaceError(b, fp))
+      .map(fp => { const frame=roomFireplaceBodyFrame(b,fp); return {id:frame.room.id, level:frame.wall.level, floor:frame.floor-(frame.room.floor_offset_ft||0), fireplaces:[fp]}; }) : allPorches(b);
     if (!porches.some(po => po?.fireplaces?.length)) continue;
     const base = buildingBase(plan, b);
     const angle = (b.rotation || 0) * Math.PI / 180;
@@ -131,11 +133,11 @@ export function porchFireplaceEffectFixtures(plan, { kit = null, modelFrames = n
       const floor = (po.floor ?? level?.elevation ?? 0) + (room.floor_offset_ft || 0);
       for (const [i, rawFp] of po.fireplaces.entries()) {
         if (!rawFp || rawFp.state === 'ghost' || rawFp.state === 'proposal') continue;
-        const parsed = porchFireplace(rawFp);
+        const parsed = rooms ? roomFireplace(rawFp) : porchFireplace(rawFp);
         if (!parsed.fire.switch && !parsed.fire.on) continue;
-        const frame = porchFireplaceFrame(b, room, rawFp);
+        const frame = rooms ? roomFireplaceBodyFrame(b,rawFp) : porchFireplaceFrame(b, room, rawFp);
         if (!frame) continue;
-        const ref = fireplaceRef(po, i);
+        const ref = rooms ? rawFp.id : fireplaceRef(po, i);
         const entity = parsed.fire.switch || null;
         const face = toLot(floor, [...frame.face, 0]);
         const inward = [frame.inward[0] * cos - frame.inward[1] * sin,
@@ -165,8 +167,15 @@ export function porchFireplaceEffectFixtures(plan, { kit = null, modelFrames = n
   return out;
 }
 
+export function porchFireplaceEffectFixtures(plan, opts = {}) {
+  return fireplaceEffectFixtures(plan, opts);
+}
+export function roomFireplaceEffectFixtures(plan, opts = {}) {
+  return fireplaceEffectFixtures(plan, opts, true);
+}
+
 export function allEffectFixtures(plan, opts = {}) {
   const authored = plan?.effect_fixtures || [];
-  const fireplaces = porchFireplaceEffectFixtures(plan, opts);
+  const fireplaces = [...porchFireplaceEffectFixtures(plan, opts), ...roomFireplaceEffectFixtures(plan, opts)];
   return fireplaces.length ? [...authored, ...fireplaces] : authored;
 }

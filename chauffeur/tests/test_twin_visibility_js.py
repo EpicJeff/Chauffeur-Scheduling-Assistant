@@ -12,6 +12,14 @@ const {createPicker}=await import(file('static/twin/editor/picking.js'));
 const T=await import('three');
 const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const storage=()=>{const rows=new Map();return {getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};};
+await test('room_fireplace_uses_room_layer_for_hiding_and_locking',()=>{
+ const v=createVisibility({storage:storage()}),pick={kind:'room_fireplace',pieceId:'fire:0'};
+ v.lockKind('room');assert.equal(v.isPickable(pick),false);v.unlockKind('room');assert.equal(v.isPickable(pick),true);
+ v.hideKind('room');assert.equal(v.isPickable(pick),false);
+ const root=new T.Group(),mesh=new T.Mesh(new T.BoxGeometry(),new T.MeshBasicMaterial());mesh.userData={...pick};root.add(mesh);
+ const mask=createPieceVisibility();mask.set([],['room']);mask.apply(root);assert.equal(mesh.visible,false);
+ mask.set([],[]);mask.apply(root);assert.equal(mesh.visible,true);
+});
 await test('store_roundtrip_house_pruning_and_notifications',()=>{
  const s=storage(),v=createVisibility({houseId:'one',storage:s});let calls=0;
  const off=v.subscribe(()=>calls++);v.hide('wall');v.lock('tree');v.hideKind('roof');v.lockKind('planting');
@@ -85,6 +93,26 @@ const square=[[0,0],[10,0],[10,10],[0,10]],fixture=()=>({buildings:[{id:'b',posi
  {id:'w',level:'L1',from:[0,0],to:[10,0],height:8,thickness:.5,state:'settled'},
  {id:'other',level:'L1',from:[0,10],to:[10,10],height:8,thickness:.5,state:'settled'}],rooms:[{id:'room',level:'L1',polygon:square,state:'settled'}],openings:[],anchors:[],items:[],roof:{sections:[]}}],site:{},materials:{}});
 async function mount(editor=true){const host=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(host);}return mountTwin(host,{plan:fixture(),kit:{materials:{}},tier:'low',bake:false,preserveCamera:true});}
+await test('room_layer_hides_both_fireplaces_in_real_merged_geometry',async()=>{
+ const p=fixture();p.buildings[0].fireplaces=[2.5,7.5].map((at,i)=>({id:'fire:'+i,host:{wall:'w',side:'left'},at,width_ft:4,state:'settled'}));
+ const shell=new Element(),host=new Element();shell.className='editor-shell';shell.append(host);
+ const v=await mountTwin(host,{plan:p,kit:{materials:{}},tier:'low',bake:false});try{
+  const rows=[];v.scene.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31)&&o.userData.snapRanges?.some(r=>r.kind==='room_fireplace'))rows.push({o,before:Array.from(o.geometry.attributes.position.array)});});
+  assert.ok(rows.length);v.setHiddenPieces([],['room']);const seen=new Set();
+  for(const {o} of rows)for(const r of o.userData.snapRanges.filter(r=>r.kind==='room_fireplace')){
+   seen.add(r.pieceId);const a=o.geometry.attributes.position.array;
+   for(let i=0;i<r.count*3;i++)assert.equal(a[r.start*3+i],a[r.start*3+i%3]);
+  }
+  assert.deepEqual([...seen].sort(),['fire:0','fire:1']);
+  v.setHiddenPieces([],[]);for(const {o,before} of rows)assert.deepEqual(Array.from(o.geometry.attributes.position.array),before);
+  v.setView('ext');v.setCameraState({position:[5*.3048,4*.3048,-12*.3048],target:[5*.3048,3*.3048,0]});
+  for(const id of ['fire:0','fire:1']){
+   const pixel=v.screenOf(id,'b');assert.ok(pixel);
+   const hits=v.pickAll(...pixel);assert.ok(hits.some(h=>h.kind==='room_fireplace'&&h.id===id),'fireplace hit before room skip');
+   assert.ok(!v.pickAll(...pixel,{skip:['room']}).some(h=>h.kind==='room_fireplace'),'room skip excludes fireplace');
+  }
+ }finally{v.dispose();}
+});
 const batches=v=>{const out=[];v.scene.traverse(o=>{if(o.userData.snapRanges?.some(r=>r.pieceId==='w'))out.push(o);});return out;};
 await test('merged_wall_exact_ranges_restore_and_viewer_ignores_visibility',async()=>{
  for(const editor of [true,false]){const v=await mount(editor);try{

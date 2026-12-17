@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { groundAt, segmentIntersection } from './twin_ground.js';
 import { padEdgeAt } from './pad_surface.js';
+import { gradeMarkBounds } from './grade_marks.js';
 import { TERRAIN_STEP_FT } from './twin_terrain_mesh.js';
 
 export const retainingWallRole = material => ({ stone: 'base', block: 'retaining_block', concrete: 'patio_concrete', brick: 'porch_brick', timber: 'retaining_timber' }[material] || 'base');
@@ -8,6 +9,16 @@ export const retainingWallRole = material => ({ stone: 'base', block: 'retaining
 // The exposed face stands this far proud of the pad edge, clear of the slab
 // and plinth faces that close the same terrain step on that line.
 export const RETAINING_WALL_PROUD_FT = 0.04;
+
+// Conservative reach screen; no terrain work for unmarked or distant edges.
+export function marksReachEdge(plan, pad, edge) {
+  const a = pad.polygon[edge], b = pad.polygon[(edge + 1) % pad.polygon.length];
+  return (plan.site?.grade_marks || []).some(mark => {
+    const box = gradeMarkBounds(mark);
+    return box.x0 <= Math.max(a[0], b[0]) + 1e-5 && box.x1 >= Math.min(a[0], b[0]) - 1e-5
+      && box.y0 <= Math.max(a[1], b[1]) + 1e-5 && box.y1 >= Math.min(a[1], b[1]) - 1e-5;
+  });
+}
 
 // Same cuts and one-sided samples for the body and stepped snap hosts.
 function wallSamples(plan, pad, edge) {
@@ -57,10 +68,29 @@ function sampledTop(pairs) {
   return top;
 }
 
-// Without cap, in lot feet. Follow retains the existing pad-edge snap heights;
-// stepped uses the same maximum of the body's one-sided cut samples.
+// Marked follow snap segments reproduce the body's piecewise linear top,
+// including distinct one-sided heights where another sharp layer crosses.
+export function wallTopSegments(plan, pad, edge) {
+  if (pad.edges?.[edge]?.wall?.top === 'stepped' || !marksReachEdge(plan, pad, edge)) return null;
+  const { point, pairs } = wallSamples(plan, pad, edge), above = (pad.edges?.[edge]?.wall?.above_in ?? 0) / 12;
+  return pairs.map(({ lo, hi, atP, atQ }) => [
+    [...point(lo), Math.max(...atP) + above], [...point(hi), Math.max(...atQ) + above],
+  ]);
+}
+
+// Without cap, in lot feet. Preserve exact legacy pad-edge values away from marks.
 export function wallTopAt(plan, pad, edge, t = 0) {
   const wall = pad.edges?.[edge]?.wall;
+  const segments = wallTopSegments(plan, pad, edge);
+  if (segments) {
+    const a = pad.polygon[edge], b = pad.polygon[(edge + 1) % pad.polygon.length];
+    const point = a.map((v, j) => v + (b[j] - v) * t), axis = Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]) ? 0 : 1;
+    for (const [p, q] of segments) {
+      const u = (point[axis] - p[axis]) / (q[axis] - p[axis]);
+      if (u <= 1 + 1e-8) return p[2] + Math.max(0, Math.min(1, u)) * (q[2] - p[2]);
+    }
+    return segments.at(-1)[1][2];
+  }
   const top = wall?.top === 'stepped' ? sampledTop(wallSamples(plan, pad, edge).pairs) : padEdgeAt(pad, edge, t).height;
   return top + (wall?.above_in ?? 0) / 12;
 }

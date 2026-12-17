@@ -1621,6 +1621,50 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
 """, {'root': ROOT.as_posix(), 'check': demo_capture.SURFACE_STATE})
         self.assertEqual(code, 0, output)
 
+    def test_room_fireplace_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_room_fireplaces import room_fireplace_frame
+        model = demo_seed.room_fireplace_demo_model()
+        b = model['buildings'][0]
+        fp = b['fireplaces'][0]
+        self.assertEqual(fp['fire'], {'on': True})
+        self.assertIn('mantel', fp); self.assertIn('hearth', fp)
+        self.assertEqual(room_fireplace_frame(b, fp)['room']['name'], 'Living')
+        self.assertIn('twin-room-fireplace', demo.OPT_IN_SHOTS)
+        self.assertEqual(demo._still_names(['twin-room-fireplace']), ['twin-room-fireplace', 'twin-room-fireplace-card'])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-room-fireplace'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-room-fireplace']])
+
+    def test_room_fireplace_camera_covers_floor_ceiling_and_surroundings(self):
+        import math
+        import re
+        source = (ROOT / 'tools/demo_capture.py').read_text(encoding='utf-8')
+        branch = source.split("elif shot == 'twin-room-fireplace':", 1)[1].split('elif shot', 1)[0]
+        pose = re.search(r'position:\s*(\[[^]]+\]),\s*target:\s*(\[[^]]+\])', branch)
+        position, target = [json.loads(v) for v in pose.groups()]
+        self.assertAlmostEqual(position[1], 1.62)
+        self.assertGreaterEqual(math.dist([position[0], position[2]], [18*.3048, -19.5*.3048]), 5.3)
+        self.assertTrue(-22*.3048 < position[2] < -.15, 'camera stays inside the room')
+        def unit(v):
+            length = math.sqrt(sum(x*x for x in v))
+            return [x/length for x in v]
+        forward = unit([b-a for a,b in zip(position,target)])
+        right = unit([-forward[2], 0, forward[0]])
+        up = [right[1]*forward[2]-right[2]*forward[1], right[2]*forward[0]-right[0]*forward[2], right[0]*forward[1]-right[1]*forward[0]]
+        dot = lambda a,b: sum(x*y for x,y in zip(a,b))
+        # Include wall beside the 6 ft breast, floor ahead of the hearth, and
+        # the full 10 ft wall. Keep the right quarter free for Properties.
+        for x in [13*.3048, 23*.3048]:
+            for y,z in [(0, -17*.3048), (10*.3048, -21.5*.3048)]:
+                delta = [a-b for a,b in zip([x,y,z], position)]
+                depth = dot(delta,forward)
+                sx = dot(delta,right)/(depth*math.tan(math.radians(19))*1600/900)
+                sy = dot(delta,up)/(depth*math.tan(math.radians(19)))
+                self.assertLess(abs(sy), .97, (x,y,z,sy))
+                self.assertTrue(-.97 < sx < .5, (x,y,z,sx))
+
     def test_porch_fireplace_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -3225,7 +3269,7 @@ try {
         inventory.remove('twin-grade-marks-close')
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-window-types'), 'twin-shutters')
         at = inventory.index('twin-porch-screened')

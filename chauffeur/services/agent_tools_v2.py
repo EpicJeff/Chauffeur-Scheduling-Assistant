@@ -8370,6 +8370,7 @@ class HouseDesignTool(BaseModel):
         "add_porch_stair(building,porch,at?,width_ft?,riser_in?,tread_in?,treads?,rail?,materials?); update_porch_stair(building,porch,stair,...same fields); delete_porch_stair(building,porch,stair). Stairs sit on an open porch side and run down to the ground. "
         "add_porch_door(building,porch,edge?,at?,width_ft?,height_in?,hinge?,swing?,model?,materials?); update_porch_door(building,porch,door,...same fields); delete_porch_door(building,porch,door). Porch doors sit on open sides; width 2-6 ft, height 72-96 in, hinge left/right, swing out/in. New doors and stairs line up on the same side. "
         "add_porch_fireplace(building,porch,edge?,at?,placement?,width_ft?,depth_ft?,surround_ft?,firebox?,mantel?,hearth?,model?,fire?,materials?); update_porch_fireplace(building,porch,fireplace,...same fields); delete_porch_fireplace(building,porch,fireplace). Fireplaces sit on open sides, inset or bump_out; width 3-12 ft, depth 1-4 ft. materials={surround, upper, outside, mantel, hearth}; outside covers the body faces outside the porch and defaults to house siding. model null uses the built-in firebox; other models need a fire point. fire={on:true/false,switch:entity_id or null}; a linked switch decides the visible fire, otherwise fire.on does. "
+        "add_fireplace(building,wall,side?,at?,placement?,width_ft?,depth_ft?,surround_ft?,firebox?,mantel?,hearth?,model?,fire?,materials?); update_fireplace(building,fireplace,...same fields including host={wall,side} and at); delete_fireplace(building,fireplace). Room fireplaces use breast (default, stands into the room; depth_ft applies here) or flush (requires an outside wall). side is left/right from the wall's first joint; at is its centre in feet along the wall. Firebox, mantel, hearth, Library model with a fire point, fire and material slots match porch fireplaces. "
         "update_porch_sides(building,porch,type?,rail_in?,lower?,skip?,materials?) sets Open, Railing or Screened, rail height 24-42 in, lower pickets/cable/panel (screened also knee_wall/screen), material slots frame/screen/lower/knee (materials replaces all four slots; pass the current ones to keep them), skip points leave single sides open. "
         "To move one side of a room or porch straight, move_joints every corner on that side by the same perpendicular offset. "
         "move_posts_to_roof (building, porch, roof): only by explicit request after explaining posts move to the roof, the porch floor stays, and the roof stops shaping walls and gables under it; requires porch columns, an overlapping shed roof on the same floor, and no existing roof supports; keeps positions, size and column material; one undo step. "
@@ -10681,7 +10682,8 @@ def handle_house_design(args: dict, actor=None) -> dict:
             fields = '; '.join(f"{key.replace('_', ' ')}: {words(key, value)}"
                                for key, value in described.items()
                                if key != 'src' and not (key == 'columns' and posts is not None))
-            out = {'status': 'ok', 'summary': f"{kind.capitalize()} in {building['id']}: {fields}."}
+            label = 'Fireplace' if kind == 'room_fireplace' else kind.capitalize()
+            out = {'status': 'ok', 'summary': f"{label} in {building['id']}: {fields}."}
             if posts is not None:
                 out['posts'] = posts
                 out['summary'] += f' Posts: {posts}.'

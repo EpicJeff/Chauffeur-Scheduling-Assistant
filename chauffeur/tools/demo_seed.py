@@ -432,6 +432,24 @@ def seed_porch_fireplace():
     twin_store.update_model(lambda before: porch_fireplace_demo_model(), 'edit', note='demo porch fireplace')
 
 
+def room_fireplace_demo_model():
+    """Invented living room with a lit breast fireplace on its back wall."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan = synthetic_plan(gutters_on=False)
+    plan['buildings'] = [plan['buildings'][0]]
+    model = assemble(plan)[0]
+    return twin_model_ops.apply(model, dict(op='add_fireplace', building='synth-house',
+        wall='w2', side='left', at=18, placement='breast', width_ft=6, depth_ft=2,
+        mantel={}, hearth={}, fire={'on': True}))[0]
+
+
+def seed_room_fireplace():
+    _require_demo_storage('demo room fireplace seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: room_fireplace_demo_model(), 'edit', note='demo room fireplace')
+
+
 def fire_lookdev_demo_model():
     """Every fire type, including wood smoke, in the invented front yard (feet)."""
     from services import twin_model_ops
@@ -1336,7 +1354,7 @@ def seed_reference_slope():
         hardscape = {'id': 'demo-ref-patio', 'kind': 'patio',
                      'polygon': copy.deepcopy(patio['polygon']), 'material': 'patio_concrete'}
         marks = [{'id': 'demo-ref-lower-fall', 'kind': 'line',
-                  'points': [[-23, 44], [70, 44]], 'heights': [-1, -.5], 'blends': [25, 25]},
+                  'points': [[-23, 52], [70, 52]], 'heights': [-1, -.5], 'blends': [12, 12]},
                  {'id': 'demo-ref-lower-fall-far', 'kind': 'line',
                   'points': [[-23, 72], [70, 72]], 'heights': [-2, -1.5], 'blends': [25, 25]}]
         # The lower lawn runs on past the wall so the low view stands on it.

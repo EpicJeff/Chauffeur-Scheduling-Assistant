@@ -105,6 +105,26 @@ for(const rotation of [0,37,90])for(const placement of ['inset','bump_out']){
   close((e.at[0]-face[0])*inward[0]+(e.at[1]-face[1])*inward[1],0);
  }
 }
+const {roomFireplaceEffectFixtures}=await import(file('static/twin/effects/fireplace_fixtures.js'));
+const {roomFireplaceBodyFrame,roomFireplace}=await import(file('static/twin/room_fireplaces.js'));
+for(const rotation of [0,37,90])for(const placement of ['breast','flush'])for(const useModel of [false,true]){
+ const house={id:'indoor',position:[13,-9],rotation,base:2,
+  levels:[{id:'L',elevation:3,ceiling:9}],rooms:[{id:'r',level:'L',floor_offset_ft:.5,polygon:[[0,0],[20,0],[20,16],[0,16]]}],
+  walls:[{id:'wall',level:'L',from:[0,0],to:[20,0],height:9,thickness:.5,exterior:true}],
+  fireplaces:[{id:'fire:0',host:{wall:'wall',side:'left'},at:10,placement,fire:{on:true},...(useModel?{model:'test-room-insert'}:{})}]};
+ const p={site:{},buildings:[house]},fire=house.fireplaces[0],f=roomFireplaceBodyFrame(house,fire);
+ const model={size:[1,.8,.4],anchors:[{id:'logs',kind:'effect',effect:'fire',at:[-.4,.15,-.1],to:[.4,.15,.1]}]};
+ const placed=fireplaceModelPlacement(house,buildingBase(p,house),3.5,f,roomFireplace(fire),model);
+ const fallback=roomFireplaceEffectFixtures(p,{kit:{manifest:{'test-room-insert':model}}});
+ const loaded=roomFireplaceEffectFixtures(p,{modelFrames:new Map([['indoor:fire:0',{frame:model,transform:placed.world}]])});
+ assert.equal(fallback.length,1);assert.deepEqual(loaded,fallback);
+ const rows=fallback.map(fixture=>({fixture,active:true,opacity:1,t:1}));
+ for(const e of fireEffectEmitters(p,{},false,rows)){
+  const {face,inward}=fallback[0].fireplace_light;
+  close((e.at[0]-face[0])*inward[0]+(e.at[1]-face[1])*inward[1],0);
+ }
+ assert.ok(fallback.every(f=>f.type==='fire'),'no indoor smoke fixture');
+}
 // Authored effect lines and object pits keep their former placement/photometry.
 const authored=plan.effect_fixtures.find(f=>f.type==='fire');
 const authoredEmitter=fireEffectEmitters(plan).find(e=>e.fire_effect===authored.id);

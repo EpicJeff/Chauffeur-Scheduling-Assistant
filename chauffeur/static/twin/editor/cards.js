@@ -1,3 +1,4 @@
+import { drawRoomFireplaceShelf } from './room_fireplace_shelf.js';
 import { drawPorchFireplaceShelf } from './porch_fireplace_shelf.js';
 import { drawPorchDoorShelf } from './porch_door_shelf.js';
 import { drawPorchSidesShelf } from './porch_sides_shelf.js';
@@ -78,7 +79,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   const title = record => {
     const { kind, piece, building } = record;
     if (kind === 'porch_post') return porchPostTitle(record);
-    if (kind === 'porch_fireplace') return 'Fireplace';
+    if (['porch_fireplace','room_fireplace'].includes(kind)) return 'Fireplace';
     if (kind === 'porch_door') return piece.width_ft>4?'Double door':'Door';
     if (kind === 'porch_stair') return `Stairs ${record.index + 1}`;
     if (kind === 'porch_side') return 'Porch side';
@@ -239,6 +240,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         await op({ op: 'update_stair', building: building.id, id: piece.id, [field]: value, ...extra });
         layout = null; draw();
       }) });
+    if(kind==='room_fireplace')drawRoomFireplaceShelf(host,record,{getPlan,getKit,canEdit,queue,op,report,ownSlot,select,library,visibility,onSaved:()=>{layout=null;draw();}});
     drawPorchSidesShelf(host, record, {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved:()=>{layout=null;draw();}});
     if (['porch_door','porch_fireplace','porch_stair','porch_side'].includes(kind)) {
       drawPorchStairShelf(host, record, {getPlan,getKit,canEdit,queue,op,report,ownSlot,select,library,visibility,onSaved:()=>draw()});
@@ -544,17 +546,17 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const { kind, piece, building } = record;
       if (!canEdit()) return;
       const count = kind === 'yard_rooms' ? (getPlan().site?.devices || []).filter(d => d.host?.yard_room === piece.id).length : 0;
-      const askTitle = kind === 'porch_fireplace' ? 'Delete this porch fireplace?' : kind === 'porch_door' ? 'Delete this porch door?' : kind === 'porch_stair' ? 'Delete these stairs?' : kind === 'porch_post' ? 'Delete this post?' : `Delete ${getLabel(selection)}?`;
+      const askTitle = kind === 'room_fireplace' ? 'Delete this fireplace?' : kind === 'porch_fireplace' ? 'Delete this porch fireplace?' : kind === 'porch_door' ? 'Delete this porch door?' : kind === 'porch_stair' ? 'Delete these stairs?' : kind === 'porch_post' ? 'Delete this post?' : `Delete ${getLabel(selection)}?`;
       const askBody = kind === 'yard_rooms'
         ? `${count} device${count === 1 ? '' : 's'} will be unplaced and remain in Home Assistant. Undo restores the room and its placements.`
-        : kind === 'porch_fireplace' ? 'Undo restores the porch fireplace.' : kind === 'porch_door' ? 'Undo restores the porch door.' : kind === 'porch_stair' ? 'Undo restores the stairs.' : kind === 'porch_post' ? 'Undo restores the post.'
+        : kind === 'room_fireplace' ? 'Undo restores the fireplace.' : kind === 'porch_fireplace' ? 'Undo restores the porch fireplace.' : kind === 'porch_door' ? 'Undo restores the porch door.' : kind === 'porch_stair' ? 'Undo restores the stairs.' : kind === 'porch_post' ? 'Undo restores the post.'
           : 'Attached doors or windows may also be removed. The timeline keeps the earlier house.';
       const deleted = selection;
       if (!await window.promptConfirm(askTitle, askBody, 'Delete', 'Cancel')) return;
       await pending;
       const operation = deleteOperation(getPlan(), deleted, getModel?.());
       await (operation.piece || !op ? edit : op)(operation);
-      select(['porch_post','porch_stair','porch_door','porch_fireplace'].includes(kind) ? { pieceId: record.porchId, buildingId: building.id, fallbackFrom: [deleted] } : null);
+      select(kind==='room_fireplace' ? record.room?.id ? {pieceId:record.room.id,buildingId:building.id,fallbackFrom:[deleted]} : null : ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(kind) ? { pieceId: record.porchId, buildingId: building.id, fallbackFrom: [deleted] } : null);
 
   }
   function drawEdge(next, record, roof) {

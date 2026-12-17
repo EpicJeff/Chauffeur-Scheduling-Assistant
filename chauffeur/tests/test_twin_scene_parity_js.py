@@ -155,6 +155,33 @@ await test('porch_fireplace_add_update_delete_match_cold_builds',async()=>{
   }
  }finally{v.dispose();}
 });
+for(const scenario of ['resize','off-beam move']) await test('fireplace_ends_post_'+scenario,async()=>{
+ const p=fixture(),b=p.buildings[0];b.walls=[];b.rooms=[];b.openings=[];
+ const post={id:'post:porch:0',at:scenario==='resize'?[-.15,-5.5]:[6,-4],size:.5};
+ b.porches=[{id:'porch',level:'L1',polygon:[[0,-8],[16,-8],[16,0],[0,0]],floor:0,
+  columns:[post],fireplaces:[{id:'fp',at:scenario==='resize'?[3.12,-8]:[8,-8],mantel:{},hearth:{}}]}];
+ b.roof.sections=[{id:'roof',roof:'roof',kind:'gable',rect:[0,-8,16,0],plate:8,pitch:4,ridge:'y',overhang:.5}];
+ const generated=buildTwin(p,kit,'low',{editableLevel:'a:L1'});await generated.ready;
+ const nextPorch=structuredClone(b.porches[0]);
+ if(scenario==='resize')nextPorch.columns[0].size=.8;else nextPorch.columns[0].at=[6,-5.5];
+ const posts=generated.buildings.get('a').model.postGeometry,model=posts.get('porch');
+ const oldRows=posts.screenRows(b.porches),newRows=posts.screenRows([nextPorch]);
+ assert.deepEqual(oldRows.get(b.porches[0]),newRows.get(nextPorch),'beam rows unchanged');
+ assert.notEqual(model.screenKey(b.porches[0],oldRows),model.screenKey(nextPorch,newRows),
+  'resolved fireplace ends invalidate the column-only fast path');
+ disposeObject(generated.root);
+ const v=await mount(p);
+ try {
+  assert.equal((await v.verifyParity()).ok,true,'initial cold scene matches');
+  const next=structuredClone(v.plan),column=next.buildings[0].porches[0].columns[0];
+  if(scenario==='resize')column.size=.8;else column.at=[6,-5.5];
+  // Use the editor's real post preview and release, preserving the post id.
+  v.rebuildLevel('a','L1',next,{columns:[post.id]},{postPreview:true});
+  await v.settle(next);
+  while(v.yardSettling || v.houseSettling)await new Promise(r=>setTimeout(r,5));
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity));
+ } finally {v.dispose();}
+});
 await test('fresh_rebuild_and_settle_observation',async()=>{
  const v=await mount();try{
   assert.deepEqual(await v.verifyParity().then(r=>({ok:r.ok,diffs:r.diffs})),{ok:true,diffs:[]});
