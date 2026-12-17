@@ -1,3 +1,4 @@
+import { createPlantCosts } from './plant_cost.js';
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
 import { lawnWidthMm, widthGain } from './grass_field.js';
 import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
@@ -1246,7 +1247,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           const kept = previous?.children.find(o => o.userData.yardPart === 'plants' && o.userData.bedPlantsFor === record.bed.id && o.userData.bedAppearance === appearance);
           if (kept) { reused.set('bed:plants:' + record.bed.id, [kept]); continue; }
           const bedGroup = await buildBedPlantScene(record, {plan, tier, viewing, mats, makeTree: presetTree, standardTree, cardFor, useVariant, deferPrebake: true, canPrebake,
-            cardsReady: holder => { const owner = yardOwner(holder, root); writeWeatherOpen(holder, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(holder); owner.userData.notify?.(); }});
+            cardsReady: holder => { const owner = yardOwner(holder, root); writeWeatherOpen(holder, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(holder); owner.userData.plantCosts?.refresh(); owner.userData.notify?.(); }});
           if (bedGroup) { bedGroup.userData.bedAppearance = appearance; group.add(bedGroup); }
         }
       };
@@ -1276,7 +1277,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             if (viewing) mergeStatic(bed);
             const owner = yardOwner(bed, root);
             writeWeatherOpen(bed, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(bed);
-            owner.userData.notify?.();
+            owner.userData.plantCosts?.refresh(); owner.userData.notify?.();
           }
         } finally {
           const keep = new Set(mats.values());
@@ -1315,7 +1316,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             // The late source is released after all placements; meshes own their buffers.
             model.traverse(o => { if (o.geometry) o.geometry = o.geometry.clone(); });
             model.userData.yardPart = 'furniture'; root.add(model); mergeStatic(model);
-            writeWeatherOpen(model, skyCover, root.parent ? 1 : FT); captureBakeMaterials(model); root.userData.notify?.();
+            writeWeatherOpen(model, skyCover, root.parent ? 1 : FT); captureBakeMaterials(model); root.userData.plantCosts?.refresh(); root.userData.notify?.();
           }
           return model;
         };
@@ -1691,6 +1692,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       object.updateMatrix();
       if (viewing) object.name = `tree:${index}`;
     }
+    root.userData.plantCosts?.refresh();
     // Stable part order (and stable order within a part) keeps chart packing deterministic.
     const order = o => YARD_PARTS.indexOf(o.userData.yardPart);
     for (const [name, objects] of reused) {
@@ -1824,5 +1826,6 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     if (!reused.has('grass') && root.userData.grass?.tiles?.length) await yieldMacrotask();
   }
   if (!bakeSource && !previous) for (const child of root.children) child.userData.scheduleBedPlantCards?.();
+  if (!bakeSource) root.userData.plantCosts = createPlantCosts(root, plan, bedPlantRecords(plan, plantMixMap()), tier);
   return { group: root, triangles };
 }

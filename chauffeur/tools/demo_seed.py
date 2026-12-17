@@ -2251,6 +2251,21 @@ def seed_bed_mix():
     return mix['id']
 
 
+def seed_plant_costs():
+    """A thousand invented Low-tier hand plants for the live cost card shot."""
+    mix_id = seed_bed_mix()  # Includes the isolated-storage check.
+    from services import twin_store
+    def place(before):
+        model = copy.deepcopy(before)
+        site = model.setdefault('site', {})
+        site['planting'] = [p for p in site.get('planting', []) if not p.get('id', '').startswith('demo-cost-')]
+        site['planting'] += [dict(id=f'demo-cost-{i}', preset='Bush 1', height=2, seed=i,
+                                  at=[30 + (i % 40) * .5, -40 - (i // 40) * .5]) for i in range(1000)]
+        return model
+    twin_store.publish(twin_store.update_model(place, 'edit', note='demo plant cost readout'))
+    return mix_id
+
+
 DEMO_SPECIES_PLANTING = 'demo-species-maple'
 DEMO_SPECIES_BASE_PLANTING = 'demo-species-base-oak'
 

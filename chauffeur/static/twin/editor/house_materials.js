@@ -55,7 +55,7 @@ function grassChoice(host, { editable, ownSlot, report, settingsRequest }) {
 // A building's selection card uses the same sections and shared slot control
 // as foundationShelf; material editing remains on the Library page.
 export function houseMaterialsShelf(host, building, { getPlan, getKit = () => ({}), library, ownSlot, canEdit, op, report, settingsRequest = request,
-  previewYardLook, getTier, grassDensityBudget, grassStats }) {
+  previewYardLook, getTier, grassDensityBudget, grassStats, plantStats }) {
   const section = document.createElement('section'), title = document.createElement('h4');
   title.textContent = 'House materials'; section.append(title); host.append(section);
   const editable = () => typeof canEdit === 'function' ? canEdit() : !!canEdit;
@@ -74,6 +74,7 @@ export function houseMaterialsShelf(host, building, { getPlan, getKit = () => ({
   for (const [label, kinds] of groups) {
     const group = document.createElement('section'), heading = document.createElement('h4');
     heading.textContent = label; group.append(heading); section.append(group);
+    if (label === 'Yard') yardLookCard(group, 'plants', {getPlan, canEdit:editable, ownSlot, op, report, plantStats});
     for (const row of rows.filter(r => kinds.includes(r.kind))) {
       const { kind, fallback } = row, site = row.scope === 'site';
       const value = (site ? getPlan().materials : building.materials)?.[kind];

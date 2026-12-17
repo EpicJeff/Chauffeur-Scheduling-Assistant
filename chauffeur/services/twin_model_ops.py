@@ -2576,14 +2576,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                 if not piece.get('plants', {}).get('mix'):
                     raise Refused('Choose a mix for this bed first.')
                 entries = op.get('entries')
-                cap = twin_plan.CAPS['planting']
                 if not isinstance(entries, list):
-                    raise Refused(f'Send at most {cap} editable plants from the editor.')
-                existing = len(model['site'].get('planting', []))
-                if len(entries) > cap or existing + len(entries) > cap:
-                    raise Refused(f'This bed has {len(entries)} plants and the yard already has {existing}; '
-                                  f'a yard holds at most {cap} editable plants. '
-                                  "Lower the bed's fill or make the bed smaller.")
+                    raise Refused('Send editable plants from the editor.')
                 for entry in entries:
                     if not isinstance(entry, dict) or set(entry) - {'id', 'asset', 'at', 'height', 'scale', 'scale_axes', 'rotation', 'seed', 'elevation'}:
                         raise Refused('Choose plants from the library.')
@@ -2601,7 +2595,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                     import secrets
                     previous_seed = piece['plants'].get('seed', 1)
                     change = {'seed': op.get('seed', (previous_seed + 1 + secrets.randbelow(2147483647)) % 2147483648)}
-                if not isinstance(change, dict) or set(change) - {'mix', 'seed', 'holes', 'pins'}:
+                if not isinstance(change, dict) or set(change) - {'mix', 'seed', 'holes', 'pins', 'fill'}:
                     raise Refused('Choose a mix and a whole-number seed.')
                 if 'seed' in change and (type(change['seed']) is not int or not 0 <= change['seed'] <= 2147483647):
                     raise Refused('Use a whole-number seed from 0 to 2147483647.')
@@ -2609,6 +2603,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False):
                     piece.pop('plants', None)  # None clears the complete scatter state.
                 else:
                     candidate = {'plants': {**piece.get('plants', {}), **deepcopy(change)}}
+                    if 'mix' in change and change['mix'] != piece.get('plants', {}).get('mix') and 'fill' not in change:
+                        candidate['plants'].pop('fill', None)
                     from services import twin_plant_mixes
                     try:
                         twin_plant_mixes.get(candidate['plants'].get('mix'))

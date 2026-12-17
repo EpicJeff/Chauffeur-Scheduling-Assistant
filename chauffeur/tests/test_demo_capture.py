@@ -1,4 +1,5 @@
 """Demo CLI and synthetic seed contracts; no browser, run as a plain script."""
+import ast
 from contextlib import nullcontext, redirect_stderr
 from datetime import datetime
 import io
@@ -28,7 +29,7 @@ NAMES.append('twin-grade-marks-close')
 class DemoCaptureTests(unittest.TestCase):
     def test_mix_library_and_bed_card_shots(self):
         from tools import demo_capture as demo
-        for shot in ('library-mixes', 'twin-bed-card'):
+        for shot in ('library-mixes', 'twin-bed-card', 'twin-plant-costs'):
             self.assertIn(shot, demo.OPT_IN_SHOTS)
             self.assertIn(shot, demo.SURFACE_LABELS)
             self.assertEqual(demo._still_names([shot]), [shot])
@@ -39,15 +40,54 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertIn("window.__editor.clickPiece('demo-bed-mix', null)", source)
         self.assertIn("#piece-card [data-bed-plants]", source)
 
+    def test_plant_cost_shot_scrolls_stats_after_readiness_before_final_check_and_save(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        source = Path(demo.__file__).read_text(encoding='utf-8')
+        loop = next(node for node in ast.walk(ast.parse(source))
+                    if isinstance(node, ast.For) and isinstance(node.target, ast.Name)
+                    and node.target.id == 'bed_shot')
+        events = []
+        page = Mock()
+        page.wait_for_function.side_effect = lambda *a, **kw: events.append('ready')
+
+        def locator(selector):
+            control = Mock()
+            control.is_visible.return_value = False
+            control.scroll_into_view_if_needed.side_effect = lambda **kw: events.append(('scroll', selector))
+            return control
+
+        page.locator.side_effect = locator
+        desktop = Mock()
+        desktop.context.browser.new_context.return_value.__enter__ = Mock(
+            return_value=Mock(new_page=Mock(return_value=page)))
+        desktop.context.browser.new_context.return_value.__exit__ = Mock(return_value=False)
+        namespace = dict(shots=['twin-plant-costs'], desktop=desktop, setup_page=Mock(), goto_surface=Mock(),
+                         READY_TIMEOUT=demo.READY_TIMEOUT, MODEL_READY_TIMEOUT=demo.MODEL_READY_TIMEOUT,
+                         DEMO_TIMEZONE='America/New_York', SURFACE_STATE=demo.SURFACE_STATE,
+                         _settle=lambda *a: events.append('settled'),
+                         _assert_surface=lambda *a, **kw: events.append('checked'),
+                         save=lambda *a: events.append('saved'))
+        with patch('tools.demo_seed.seed_plant_costs', return_value='demo-mix'):
+            exec(compile(ast.Module(body=[loop], type_ignores=[]), str(SCRIPT), 'exec'), namespace)
+        self.assertEqual(events, [('scroll', '#house-materials [data-yard-look=plants]'),
+                                  'ready', 'settled', ('scroll', '#house-materials [data-plant-stats]'),
+                                  'checked', 'saved'])
+        self.assertEqual(page.wait_for_function.call_args.kwargs['arg'],
+                         dict(shot='twin-plant-costs', final=True))
+
     def test_bed_mix_demo_is_named_guarded_and_idempotent(self):
         source = r'''
 import os
 from tools.demo_capture import isolated_data, OPT_IN_SHOTS, BED_MIX_STILLS
-from tools.demo_seed import seed_bed_mix, seed
+from tools.demo_seed import seed_bed_mix, seed_plant_costs, seed
 os.environ.pop('CHAUFFEUR_DATA_DIR',None)
 try: seed_bed_mix()
 except RuntimeError: pass
 else: raise AssertionError('normal storage accepted')
+try: seed_plant_costs()
+except RuntimeError: pass
+else: raise AssertionError('plant cost seed accepted normal storage')
 assert 'twin-bed-mix' in OPT_IN_SHOTS and len(BED_MIX_STILLS)==4
 with isolated_data():
     seed()
@@ -63,6 +103,9 @@ with isolated_data():
     published=flatten(twin_store.published_model())
     pub_beds=[b for b in published['site']['beds'] if b['id']=='demo-bed-mix']
     assert len(pub_beds)==1 and pub_beds[0]['plants']['mix']==mid
+    assert seed_plant_costs()==mid and seed_plant_costs()==mid
+    costs=flatten(twin_store.published_model())
+    assert len([p for p in costs['site']['planting'] if p['id'].startswith('demo-cost-')])==1000
 '''
         result = subprocess.run([sys.executable, '-B', '-c', source], cwd=ROOT,
                                 capture_output=True, text=True, timeout=60)

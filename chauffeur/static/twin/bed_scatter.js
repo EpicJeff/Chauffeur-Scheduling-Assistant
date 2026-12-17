@@ -58,7 +58,7 @@ function allowed(row, outlineDistance) {
  * Generated plants respect their footprints; fill thins only generated plants.
  */
 export function scatterBed(bed, mix, {blockers = [], circles = []} = {}) {
-  const settings = {...mixDefaults, ...mix};
+  const settings = {...mixDefaults, ...mix, ...(bed.plants?.fill !== undefined ? {fill:bed.plants.fill} : {})};
   const rows = (mix?.rows || []).map(row => ({...rowDefaults, ...row}));
   const byId = new Map(rows.map(row => [row.id, row]));
   const seed = bed.plants?.seed ?? 1;
