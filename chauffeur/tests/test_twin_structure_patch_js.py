@@ -49,7 +49,7 @@ DRIVER = replace_checked(DRIVER, "  return url.startsWith('file:')", r"""
   }
   return url.startsWith('file:')""")
 DRIVER += r"""
-const {structurePatch,structureGuttersCovered,structureRoofsCovered}=await import(file('static/twin/structure_patch.js'));
+const {structurePatch,structureGuttersCovered,structureRoofsCovered,groundStructureScope}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
 const {buildingBase}=await import(file('static/twin/twin_ground.js'));
 const {createDrag}=await import(file('static/twin/editor/drag.js'));
@@ -1098,6 +1098,19 @@ await test('wraparound_zero_overhang_transitions_patch_and_keep_record_edge_chec
  }
 });
 
+await test('grade_patch_rebuilds_flush_chase_and_matches_cold',async()=>{
+ const p=corpusFixture(),b=p.buildings[0];b.foundation.mode='fixed';
+ b.fireplaces=[{id:'fire:0',host:{wall:'w2',side:'left'},at:6,placement:'flush',state:'settled'},
+  {id:'fire:1',host:{wall:'w2',side:'left'},at:6,placement:'flush',state:'ghost'}];
+ p.site.terraces.push({id:'under-chase',polygon:square(-6,-6,24),height:0,blend:0});
+ const next=structuredClone(p);next.site.terraces.at(-1).height=-2;
+ const scope=groundStructureScope(b,next.buildings[0]);assert.ok(scope.owners.has('fire:0'));assert.ok(!scope.owners.has('fire:1'));
+ const v=await mount(p);try{
+  const chase=()=>raw(v.scene,new Set(['a:fire:0']));const before=chase();assert.ok(before.length);
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);assert.notDeepEqual(chase(),before,'grade changes actual chase geometry');
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{v.dispose();}
+});
 for(const mode of ['auto','fixed'])await test('site_grade_rebases_only_its_ground_readers_'+mode,async()=>{
  const p=corpusFixture(),b=p.buildings[0];b.foundation.mode=mode;
  b.porches[0].floor=2;

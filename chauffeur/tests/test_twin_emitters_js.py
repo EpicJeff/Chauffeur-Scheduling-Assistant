@@ -41,6 +41,24 @@ const states = {'light.test':{state:'on',attributes:{}}};
 const resolve = (rows,meta) => resolveEmitters(layout(rows,meta),states,plan);
 const checks=[];const check=(name,fn)=>checks.push([name,fn]);
 
+check('room_fireplace_emitters_switches_and_invalid_records',()=>{
+ const b={id:'room-house',position:[7,-4],rotation:37,base:2,
+  levels:[{id:'L',elevation:3,ceiling:9}],rooms:[{id:'r',level:'L',floor_offset_ft:.5,polygon:[[0,0],[20,0],[20,16],[0,16]]}],
+  walls:[{id:'w',level:'L',from:[0,0],to:[20,0],thickness:.5,exterior:true}],
+  fireplaces:[{id:'fire:0',host:{wall:'w',side:'left'},at:10,fire:{on:true}}]};
+ const p={site:{},buildings:[b]},saved=structuredClone(p);
+ const resolve=states=>resolveEmitters({markers:[]},states,p).filter(e=>e.fire_effect);
+ const on=resolve({});assert.equal(on.length,1);assert.ok(on[0].on);assert.equal(on[0].fire_effect,'fire:0#fire');
+ assert.deepEqual(p,saved);
+ b.fireplaces[0].fire={switch:'switch.fire',on:true};
+ assert.ok(!resolve({})[0].on);assert.ok(resolve({'switch.fire':{state:'on'}})[0].on);
+ assert.ok(!resolve({'switch.fire':{state:'on',stale:true}})[0].on);
+ assert.ok(!resolve({'switch.fire':{state:'off'}})[0].on);
+ b.fireplaces[0].fire={on:false};assert.equal(resolve({}).length,0);
+ for(const state of ['ghost','proposal']){b.fireplaces[0].state=state;assert.equal(resolve({}).length,0);}
+ delete b.fireplaces[0].state;b.fireplaces[0].host.wall='missing';assert.equal(resolve({}).length,0);
+});
+
 check('ground_lenses_clear_yard_slabs_without_moving_aim_or_saved_offsets',()=>{
   const square=[[0,0],[10,0],[10,10],[0,10]], at=[5,5,0], aim=[6,6,0];
   const cases=[

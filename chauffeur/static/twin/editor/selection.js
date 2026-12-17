@@ -1,3 +1,4 @@
+import { roomFireplaceFrame } from '../room_fireplaces.js';
 import { porchFireplaces, fireplaceRef } from '../porch_fireplaces.js';
 import { porchDoors, doorRef } from '../porch_doors.js';
 import { allPorches } from '../gutter_presence.js';
@@ -210,6 +211,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
       const ids = new Set([pick.id, ...(view?.levelFocusMembers?.(b.id, pick.id) || [])]);
       for (const list of ['walls', 'rooms', 'joints', 'fixtures', 'lights', 'stairs', 'awnings', 'porches', 'solar_zones'])
         for (const p of b[list] || []) if (p.level === pick.id) ids.add(p.id);
+      for(const fp of b.fireplaces||[])if(roomFireplaceFrame(b,fp)?.wall.level===pick.id)ids.add(fp.id);
       for (const post of [...porchPosts(b), ...porchStairs(b), ...porchDoors(b), ...porchFireplaces(b)]) if ((b.rooms?.find(r=>r.id===post.porchId)?.level || post.porch.level || b.levels[0]?.id) === pick.id) ids.add(post.id);
       for (const detail of b.porches_detail || []) if ((b.rooms?.find(r=>r.id===detail.id)?.level || detail.level || b.levels[0]?.id) === pick.id)
         { for (let i=0;i<(detail.columns || []).length;i++) ids.add(postRef(detail,i));
@@ -230,6 +232,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     for (const collection of ['openings', 'anchors', 'items']) for (const piece of b[collection] || []) {
       if (ids.has(piece.wall) || belongs(piece.host)) ids.add(piece.id);
     }
+    for(const fp of b.fireplaces||[])if(roomFireplaceFrame(b,fp)?.room?.id===r.id)ids.add(fp.id);
     const sources = [getModel?.()?.buildings?.find(x => x.id === pick.building), getPlan?.()?.buildings?.find(x => x.id === pick.building)].filter(Boolean);
     for (const src of sources) {
       for (const post of [...porchPosts(src), ...porchStairs(src), ...porchDoors(src), ...porchFireplaces(src)]) if (post.porchId === r.id) ids.add(post.id);
@@ -310,7 +313,11 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
   function back() {
     hovered = null;
     if (room && selected?.id !== room.id) { selected = { ...room }; changed(true); }
-    else clear();
+    else if(!room&&selected?.kind==='room_fireplace'){
+      const b=building(selected.building),fp=b?.fireplaces?.find(f=>f.id===selected.id),frame=fp&&roomFireplaceFrame(b,fp);
+      if(frame?.room){selected={kind:'room',id:frame.room.id,building:b.id,level:frame.wall.level};changed(true);}
+      else clear();
+    }else clear();
   }
 
   function select(value) {

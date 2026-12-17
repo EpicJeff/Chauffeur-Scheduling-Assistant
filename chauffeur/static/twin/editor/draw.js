@@ -1,3 +1,4 @@
+import { roomFireplaceFrame, roomFireplaceError, defaultRoomFireplaceAt } from '../room_fireplaces.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
 import { solarPlanes, solarUV } from '../twin_solar.js';
@@ -15,9 +16,9 @@ import { mowerEntries } from '../live/mower_models.js';
 import { chimneyPlacement } from './place.js';
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
+const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
 
-export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, cancelOtherDrawing }) {
+export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, visibility, cancelOtherDrawing }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
   const editingRoom = () => {
     const floor = tools.floor(), context = roomInQuestion(getPlan(), tools.selection(), floor, { host: false });
@@ -207,6 +208,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     note(({ 'add-robot-vacuum':'Click a floor to place the robot vacuum.', 'add-robot-mop':'Click a floor to place the robot mop.', 'add-cleaner-dock':'Click a floor to place the cleaner dock.', 'add-stair': 'Click the foot of the stair on this floor.', 'add-mower':'Click the ground or a floor to place the robot mower.', 'add-mower-dock':'Click the ground or a floor to place the mower dock.', 'add-charger':'Click the wall face where the charger goes.', 'add-parking':'Click a floor or the ground to place a 9 × 18 ft parking spot.', 'add-solar-zone':'Click a clear roof plane to place a solar zone.', 'add-meter':'Click the wall face where the meter goes.', 'add-electric-panel':'Click the wall face where the electric panel goes.', 'draw-room': 'Drag a rectangle, or click corners and close on the first corner.',
       'draw-wall': 'Click wall corners. Escape or a double click ends the chain.',
       'split-room': 'Click two walls of this room to draw the split.',
+      'add-fireplace':'Click a wall inside a room where the fireplace goes.',
       'add-anchor': 'Click a wall or a room surface. Lights and fans go on its ceiling.' })[name]
       || `Click a wall where the ${name === 'add-door' ? 'door' : 'window'} goes. It starts 3 feet wide.`);
     if (name === 'add-porch') note('Drag out from an outside wall.');
@@ -223,12 +225,12 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   // line; the floor-plane point is only the fallback (a straight-down look at
   // the top of a wall, where the ray never crosses the wall's face).
   function wallHit(event) {
-    const surface = surfaceAt?.(event, { skip: ['room', 'porch_post', 'porch_stair', 'porch_door','porch_fireplace'] });
+    const surface = surfaceAt?.(event, { skip: ['room', 'porch_post', 'porch_stair', 'porch_door','porch_fireplace','room_fireplace'] });
     if (surface?.kind !== 'wall' || surface.piece.kind === 'separator') return null;
     const level = surface.building.levels.find(l => l.id === surface.piece.level);
     const z = surface.point[2] - (level?.elevation || 0), height = surface.piece.height || level?.ceiling || 0;
     if (!level || !(z >= -1 && z <= height + 1)) return null;
-    return { building: surface.building.id, level: level.id, point: surface.point.slice(0, 2) };
+    return { building: surface.building.id, level: level.id, wall:surface.piece.id, side:surface.side, point: surface.point.slice(0, 2) };
   }
   function splitPoint(p) {
     const room = editingRoom();
@@ -292,6 +294,24 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
             v: (p[1] - Math.min(...ys)) / (Math.max(...ys) - Math.min(...ys)) };
         }
         save({ op: 'add_anchor', building: building.id, kind: anchorKind, host }).then(done()).catch(report); return;
+      }
+      if(tool==='add-fireplace'){
+        const b=hit&&getPlan().buildings.find(b=>b.id===hit.building)||building;
+        const wall=hit?.wall&&b.walls.find(w=>w.id===hit.wall)||target?.wall;
+        if(!wall){note('Click a wall inside a room where the fireplace goes.');return;}
+        const d=wall.to.map((v,i)=>v-wall.from[i]),length=Math.hypot(...d),point=hit?.point||p;
+        const side=hit?.side||((d[0]*(p[1]-wall.from[1])-d[1]*(p[0]-wall.from[0]))>=0?'left':'right');
+        const at=point.reduce((n,v,i)=>n+(v-wall.from[i])*d[i]/length,0);
+        const fp={host:{wall:wall.id,side},at,placement:'breast'};
+        const frame=roomFireplaceFrame(b,fp);
+        if(frame)fp.at=Math.max(frame.start+3,Math.min(frame.end-3,at));
+        if(roomFireplaceError(b,fp))fp.at=defaultRoomFireplaceAt(b,wall,side)??fp.at;
+        const reason=roomFireplaceError(b,fp);if(reason){note(reason);return;}
+        const before=new Set((b.fireplaces||[]).map(f=>f.id)),finish=done();
+        save({op:'add_fireplace',building:b.id,wall:wall.id,side,at:fp.at,placement:'breast'}).then(()=>{
+          const added=getPlan().buildings.find(x=>x.id===b.id)?.fireplaces?.find(f=>!before.has(f.id));
+          finish();if(added){visibility?.show?.(added.id);visibility?.unlock?.(added.id);tools.select({pieceId:added.id,buildingId:b.id});}
+        }).catch(error=>{note(error.message);report(error);});return;
       }
       const kind = tool === 'add-door' ? 'door' : 'window';
       const host = hit && getPlan().buildings.find(b => b.id === hit.building);
@@ -429,7 +449,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
               host={floor:room.id,u:(p[0]-low[0])/(high[0]-low[0]),v:(p[1]-low[1])/(high[1]-low[1])};}
             enqueue(()=>save({op:'add_equipment',building:building.id,kind:'parking',host}).then(done()));return true;
           }
-          const surface=surfaceAt?.(event,{skip:['room','porch_post','porch_stair','porch_door','porch_fireplace']});
+          const surface=surfaceAt?.(event,{skip:['room','porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace']});
           if(tool==='add-chimney') {
             if(!surface || !['roof','wall'].includes(surface.kind) || surface.kind==='wall'&&!surface.piece.exterior){note('Click a roof or an outside wall.');return true;}
             enqueue(()=>save(chimneyPlacement(surface)).then(done()));return true;
@@ -450,7 +470,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
             enqueue(()=>save({op:'add_equipment',building:b.id,kind:tool==='add-meter'?'meter':tool==='add-charger'?'charger':'electric_panel',host}).then(done()));
           }return true;
         }
-        const hit = ['add-door', 'add-window'].includes(tool) ? wallHit(event) : null;
+        const hit = ['add-door', 'add-window', 'add-fireplace'].includes(tool) ? wallHit(event) : null;
         const screen = {x:event.clientX,y:event.clientY,at:Date.now()};
         enqueue(() => click(p, hit, screen));
       }

@@ -330,6 +330,11 @@ export function structurePreview(before, after) {
 // Room boundaries also change the adjacent walls' mitres, caps and floor steps.
 export function structurePatch(before, after, stretched = null) {
   const walls = new Set([...changedIds(before.walls || [], after.walls || []), ...stretched?.walls || []]);
+  const changedFireplaces = changedIds(before.fireplaces || [], after.fireplaces || []);
+  // A flush insert's virtual opening belongs to its host wall. Read both
+  // plans so moving/deleting one also closes the former wall opening.
+  for (const b of [before, after]) for (const fp of b.fireplaces || [])
+    if (changedFireplaces.has(fp.id) && fp.host?.wall) walls.add(fp.host.wall);
   const roomChanges = changedIds(before.rooms || [], after.rooms || []);
   const rooms = new Set([...roomChanges, ...stretched?.rooms || []]);
   // A room-owned beam switch changes the porch assembly, not room topology.
@@ -553,6 +558,11 @@ export function structurePatch(before, after, stretched = null) {
     }
   }
   for (const b of [before, after]) {
+    for (const fp of b.fireplaces || []) {
+      const wall = b.walls?.find(w => w.id === fp.host?.wall);
+      if (changedFireplaces.has(fp.id) || roofs.size || (b.walls || []).some(w => walls.has(w.id) && w.level === wall?.level)
+          || (b.rooms || []).some(r => rooms.has(r.id) && r.level === wall?.level)) owners.add(fp.id);
+    }
     for (const p of b.openings || []) if (walls.has(p.wall)) owners.add(p.id);
     for (const p of b.openings || []) if (roofs.has(p.section)) owners.add(p.id);
     const roofIds = new Set((b.roof?.sections || []).filter(s => roofs.has(s.id)).map(s => s.roof || s.id));
@@ -592,6 +602,7 @@ export function groundStructureScope(before, after) {
   const porches = new Set(), roofs = new Set(), walls = new Set();
   const children = new Set(), owners = new Set(['foundation']);
   for (const b of [before, after]) {
+    for (const fp of b.fireplaces || []) if (fp.placement === 'flush' && !['ghost','proposal'].includes(fp.state)) owners.add(fp.id);
     for (const p of endPorches(b)) porches.add(porchId(b, p));
     for (const s of b.roof?.sections || []) if (isSupported(s)) roofs.add(s.id);
     for (const a of b.anchors || []) if (a.kind === 'parking') { children.add(a.id); owners.add(a.id); }
