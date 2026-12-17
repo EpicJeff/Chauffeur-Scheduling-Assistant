@@ -170,6 +170,48 @@ await test('measured_low_plants_rank_first_and_select_all_thousand_hand_plants',
   button.dispatchEvent(makeEvent('click'));assert.deepEqual(selected,[expected]);assert.equal(paused,false);
  }finally{guard.dispose();host.remove();}
 });
+await test('low_hand_group_ranks_before_three_higher_triangle_groups',async()=>{
+ const {plantsSource}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ const hands=Array.from({length:1000},(_,i)=>({id:`hand-${i}`,kind:'planting',look:'Bush 1',label:'Bush 1',triangles:4,draws:2}));
+ const source=plantsSource({stats:{triangles:50000,drawCalls:2080},tier:'low',frameMs:125,
+  plants:{placed:1003,triangles:24000,draws:2004},plantGroups:[
+   {id:'imported',kind:'planting',look:'Imported model',label:'Imported model',triangles:8000,draws:2},
+   {id:'bed-a',kind:'beds',label:'Bed A',triangles:7000,draws:1},
+   {id:'bed-b',kind:'beds',label:'Bed B',triangles:5000,draws:1},...hands]});
+ const selects=source.fixes.filter(f=>f.select);
+ assert.equal(selects[0].label,'Select Bush 1');
+ assert.deepEqual(selects[0].select,hands.map(g=>({kind:'planting',pieceId:g.id})));
+ assert.deepEqual(selects.map(f=>f.label),['Select Bush 1','Select Imported model','Select Bed A']);
+});
+await test('fill_targets_bed_with_largest_reducible_binding_share',async()=>{
+ const {plantsSource}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ const groups=[{id:'bed-a',kind:'beds',label:'Bed A',fill:.8,reducible:true,triangles:6000,draws:2},
+  {id:'bed-b',kind:'beds',label:'Bed B',fill:.8,reducible:true,triangles:2000,draws:800}];
+ const context={stats:{triangles:30000,drawCalls:1333},tier:'low',frameMs:125,
+  plants:{placed:1000,triangles:8000,draws:802},plantGroups:groups};
+ const fill=plantsSource(context).fixes.find(f=>f.op);
+ assert.ok(fill,'draw-bound Bed B offers Lower fill');
+ assert.equal(fill.label,'Lower fill on Bed B to 10%');
+ assert.deepEqual(fill.op,{op:'set_bed_plants',list:'beds',id:'bed-b',plants:{fill:.1}});
+ // A bed with more total draws loses when most of its plants are pinned.
+ const pinned={...groups[0],draws:1000,reducibleTriangles:60};
+ assert.equal(plantsSource({...context,plantGroups:[pinned,groups[1]]}).fixes.find(f=>f.op).op.id,'bed-b');
+ // Equal reducible shares keep the group ranking (triangles break this tie).
+ const tied={...groups[0],draws:800};
+ assert.equal(plantsSource({...context,plantGroups:[groups[1],tied]}).fixes.find(f=>f.op).op.id,'bed-a');
+});
+await test('draw_only_stats_estimate_fill_without_nan_or_missing_placed',async()=>{
+ const {estimatePlantFill,plantsSource}=await import(file('static/twin/editor/slow_frame_guard.js'));
+ const source=plantsSource({stats:{drawCalls:100},tier:'low',frameMs:120,
+  plants:{triangles:4,draws:80},plantGroups:[
+   {id:'draw-bed',kind:'beds',label:'Draw bed',fill:.8,reducible:true,triangles:4,draws:80}]});
+ const fill=source.fixes.find(f=>f.op);
+ assert.ok(fill,'draw-only stats still offer Lower fill');
+ assert.equal(fill.op.plants.fill,.1);assert.ok(Number.isFinite(fill.op.plants.fill));
+ assert.equal(source.detail,'80 draws · 0 placed · 4 triangles');
+ assert.equal(source.share,.8);assert.doesNotMatch(source.detail,/NaN|Infinity|undefined/);
+ assert.equal(estimatePlantFill({frameMs:120,plantTriangles:4,plantDraws:80,totalDrawCalls:100,fill:.8}),.1);
+});
 await test('all_sources_use_draw_share_and_triangle_bound_lawn_stays_unchanged',async()=>{
  const {costSources,lawnSource}=await import(file('static/twin/editor/slow_frame_guard.js'));
  for(const triangles of [0,1000]){

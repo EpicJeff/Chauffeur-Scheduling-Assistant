@@ -63,7 +63,7 @@ export function costShare(cost, stats) {
   return Math.max(0, stats?.triangles > 0 ? (cost?.triangles || 0) / stats.triangles : 0,
     stats?.drawCalls > 0 ? (cost?.draws || 0) / stats.drawCalls : 0);
 }
-export function estimatePlantFill({frameMs, plantTriangles, totalTriangles, plantDraws = 0, totalDrawCalls = 0, fill, targetMs = 1000 / 30}) {
+export function estimatePlantFill({frameMs, plantTriangles, totalTriangles = 0, plantDraws = 0, totalDrawCalls = 0, fill, targetMs = 1000 / 30}) {
   if (![frameMs, plantTriangles, totalTriangles, plantDraws, totalDrawCalls, fill, targetMs].every(Number.isFinite)
       || frameMs <= targetMs || targetMs <= 0 || fill <= .1) return null;
   const share = Math.min(1, costShare({triangles:plantTriangles, draws:plantDraws}, {triangles:totalTriangles, drawCalls:totalDrawCalls}));
@@ -100,9 +100,10 @@ export function plantsSource({plants, plantGroups = [], stats, frameMs, tier}) {
     cost.reducibleDraws += group.draws * (group.triangles > 0 ? reducibleTriangles / group.triangles : group.reducible ? 1 : 0);
     if (!cost.select.some(ref => ref.pieceId === group.id)) cost.select.push({kind:group.kind === 'beds' ? 'beds' : 'planting', pieceId:group.id});
   }
-  const ranked = [...groups.values()].sort((a,b) => b.triangles-a.triangles || b.draws-a.draws);
-  const bed = ranked.find(g => g.kind === 'beds' && g.reducible);
-  const fill = bed ? estimatePlantFill({frameMs, plantTriangles:bed.reducibleTriangles, totalTriangles:stats?.triangles,
+  const ranked = [...groups.values()].sort((a,b) => costShare(b, stats)-costShare(a, stats) || b.triangles-a.triangles || b.draws-a.draws);
+  const reducibleShare = g => costShare({triangles:g.reducibleTriangles, draws:g.reducibleDraws}, stats);
+  const bed = ranked.filter(g => g.kind === 'beds' && g.reducible).sort((a,b) => reducibleShare(b)-reducibleShare(a))[0];
+  const fill = bed ? estimatePlantFill({frameMs, plantTriangles:bed.reducibleTriangles, totalTriangles:stats?.triangles ?? 0,
     plantDraws:bed.reducibleDraws, totalDrawCalls:stats?.drawCalls ?? 0, fill:bed.fill}) : null;
   const fixes = [];
   if (fill !== null) fixes.push({label:`Lower fill on ${bed.label} to ${Math.round(fill*100)}%`, op:{op:'set_bed_plants', list:'beds', id:bed.id, plants:{fill}}});
@@ -111,7 +112,7 @@ export function plantsSource({plants, plantGroups = [], stats, frameMs, tier}) {
   const bucket = authoredTriangles > 0 ? Math.round(Math.log(authoredTriangles) / Math.log(1.1)) : 0;
   const drawQualified = stats?.drawCalls > 0 && plants.draws / stats.drawCalls >= .25;
   return {id:'plants', label:'Plants', share:costShare(plants, stats), draws:plants.draws,
-    detail:drawQualified ? `${plants.draws.toLocaleString('en-US')} draws · ${plants.placed.toLocaleString('en-US')} placed · ${countLabel(plants.triangles, 3)} triangles`
+    detail:drawQualified ? `${(plants.draws || 0).toLocaleString('en-US')} draws · ${(plants.placed || 0).toLocaleString('en-US')} placed · ${countLabel(plants.triangles, 3)} triangles`
       : `${countLabel(plants.placed)} placed, ${countLabel(plants.drawnNow)} drawn now, ${countLabel(plants.triangles)} triangles, ${plants.draws} draws`,
     key:`plants:${tier}:${plants.placed}:${plants.hand}:${plants.bed}:${bucket}:${JSON.stringify(plantGroups.map(g => [g.id,g.fill,g.placed]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))))}`, fixes};
 }
