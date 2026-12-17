@@ -565,8 +565,8 @@ def duplicate(material_id, actor) -> dict:
                 # finish rather than taking the first generic counter ref.
                 role, ref = next(((role, ref) for role, ref in matches if 'roughness' in ref),
                                  matches[0] if matches else ('material', {}))
-                record['params'].update(roughness=ref.get('roughness', .45 if role == 'roof' else .85),
-                                        metalness=.45 if role == 'roof' else 0)
+                record['params'].update(roughness=ref.get('roughness', .3 if role == 'stainless' else .45 if role == 'roof' else .85),
+                                        metalness=ref.get('metalness', .8) if role == 'stainless' else .45 if role == 'roof' else ref.get('metalness', 0))
             try:
                 if source['source'] == 'builtin' and source['maps']:
                     try:

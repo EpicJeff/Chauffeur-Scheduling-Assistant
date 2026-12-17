@@ -8,6 +8,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 DRIVER = POSTS_DRIVER.split('// ---------------------------------------------------------------------------\n// 1.')[0] + r"""
 const roomPlan=()=>structuredClone(input.roomPlan);
+await test('external kitchen delete falls back to its room and restores on undo',async()=>{
+ const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:8,elements:[{type:'base'}]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:b.id});assert.equal(h.tools.selectedMembers()[0].porchId,'left');
+  const after=applyLocal(h.getPlan(),{op:'delete_run',building:b.id,run:'run:0'}).plan;
+  await h.setPlan(after);h.tools.refresh();assert.equal(h.tools.selected().pieceId,'left');
+  await h.setPlan(p);h.tools.refresh();assert.equal(h.tools.selected().pieceId,'run:0');
+ }finally{h.dispose();}
+});
 await test('structure menu tools arm with hints and keep the summary active',async()=>{
  const h=await mountRealEditor(roomPlan());let draw;try{
   const menu=document.createElement('details');menu.id='editor-structure-menu';const summary=document.createElement('summary');menu.append(summary);document.body.append(menu);

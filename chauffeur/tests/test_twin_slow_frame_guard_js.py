@@ -71,11 +71,14 @@ const stats={drawCalls:412,triangles:3400000,fps:8},grass={drawnNow:2100000,tria
 assert.deepEqual(rankCosts({grass,stats}),[{id:'lawn',label:'Lawn',detail:'2.1M blades in view'},
  {id:'scene',label:'Scene',detail:'412 draws, 3.4M triangles'}]);
 assert.deepEqual(rankCosts({grass:{...grass,triangles:1},stats}).map(x=>x.id),['scene']);
-function fixture(edit=true,g=grass,failure=null) {
+assert.deepEqual(rankCosts({grass:{...grass,triangles:1},kitchens:{draws:5,triangles:1000000},stats}).map(x=>x.id),['kitchens','scene']);
+assert.deepEqual(rankCosts({kitchens:{draws:5,triangles:1},stats}).map(x=>x.id),['scene']);
+assert.equal(rankCosts({kitchens:{draws:5,triangles:1000000},stats})[0].detail,'5 draws, 1M triangles');
+function fixture(edit=true,g=grass,failure=null,kitchens=null) {
  const host=document.createElement('div');document.body.append(host);let timing,pauses=0,resumes=0,opened=0;
  const origin=document.createElement('button');document.body.append(origin);origin.focus();
  const plan={site:{look:{lawn:{...look}}}},ops=[];
- const view={tier:'high',renderer3:{domElement:{parentElement:host}},stats:()=>stats,grassStats:()=>g,
+ const view={tier:'high',renderer3:{domElement:{parentElement:host}},stats:()=>stats,grassStats:()=>g,kitchenStats:()=>kitchens,
   pauseRendering(){this.renderingPaused=true;pauses++;},resumeRendering(){this.renderingPaused=false;resumes++;},
   onFrameTiming(fn){timing=fn;return ()=>{timing=null;};}};
  const guard=mountSlowFrameGuard({view,getPlan:()=>plan,canEdit:()=>edit,op:async o=>{if(failure)throw new Error(failure);ops.push(o);},openLawnCard:()=>opened++});
@@ -103,6 +106,12 @@ assert.equal(document.activeElement,m.origin,'Escape restores focus');
 await test('scene_only_panel_offers_resume_only',()=>{
  const m=fixture(true,null);try {m.frames(0,3000);assert.deepEqual(m.buttons().map(b=>b.textContent),['Resume']);}
  finally {m.guard.dispose();m.host.remove();m.origin.remove();}
+});
+await test('kitchen_costs_reach_the_paused_panel',()=>{
+ const m=fixture(true,null,null,{draws:5,triangles:1000000});try{
+  m.frames(0,3000);assert.match(m.host.textContent,/Kitchens: 5 draws, 1M triangles/);
+  assert.deepEqual(m.buttons().map(b=>b.textContent),['Resume']);
+ }finally{m.guard.dispose();m.host.remove();m.origin.remove();}
 });
 await test('qualifying_lawn_with_no_density_estimate_still_opens_card',async()=>{
  const m=fixture();try {m.plan.site.look.lawn.blades_per_sqft=25;m.frames(0,3000);

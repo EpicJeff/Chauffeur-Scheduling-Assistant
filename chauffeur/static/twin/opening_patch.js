@@ -190,7 +190,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     else model.pieces.set(key, []);
   }
   const live = new Set([...objects].filter(o => o.parent && !removed.has(o)));
-  for (const [object] of loose) object.traverse(o => { if (o.isMesh || o.isLine) live.add(o); });
+  for (const [object] of loose) object.traverse(o => { if ((o.isMesh || o.isLine) && !o.layers.isEnabled(31)) live.add(o); });
   for (const object of live) {
     const keys = object.userData.snapRanges?.map(r => `${r.buildingId}:${r.pieceId}`)
       || [`${object.userData.buildingId}:${object.userData.pieceId}`];
@@ -238,9 +238,9 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
   }
   if (patch.postGeometry?.screenRows) model.postGeometry.screenRows = patch.postGeometry.screenRows;
   if (model.pendingFireplaceModels) {
-    for (const key of owners) {
-      if (gableOnly?.has(key)) continue;
-      const existing = model.pendingFireplaceModels.get(key);
+    for (const [key,existing] of [...model.pendingFireplaceModels]) {
+      const owner=existing.ownerKey||key;
+      if (!owners.has(owner)||gableOnly?.has(owner)) continue;
       if (existing) {
         existing.cancel?.();
         if (model.pendingFireplaceModels.get(key) === existing) model.pendingFireplaceModels.delete(key);
@@ -248,7 +248,8 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     }
   }
   for (const [key, pending] of [...(patch.pendingFireplaceModels || [])]) {
-    if (!owners.has(key) || gableOnly?.has(key)) continue;
+    const owner=pending.ownerKey||key;
+    if (!owners.has(owner) || gableOnly?.has(owner)) continue;
     const dest = targetGroup(pending.group);
     if (dest) pending.adopt(model, dest, onFireplaceModelLoaded);
     else pending.cancel?.();
