@@ -134,14 +134,14 @@ def scenario_no_lot_matches_hand_placement_and_mixed_cap():
         assert any('25' in n for n in result['notes'])
 
 
-def scenario_collection_cap_and_unexpected_piece_error():
+def scenario_unlimited_plants_and_unexpected_piece_error():
     source = raw_house()
     source['site']['planting'] = [dict(plant(f'old-{i}',i/10), by='compose') for i in range(290)]
     with MemoryHouse(source) as memory:
         result, err = memory.send({'site':{'planting':[plant(f'new-{i}',100+i) for i in range(25)]}})
         assert err is None, err
-        assert len(ts.current_model()['site']['planting']) == 300
-        assert any('300' in n for n in result['notes']), 'collection cap must be explained'
+        assert len(ts.current_model()['site']['planting']) == 315
+        assert not any('collection is full' in n for n in result['notes']), result['notes']
     source = raw_house()
     real = director._ordinary_addition
     def unexpected(name, raw, *a, **kw):

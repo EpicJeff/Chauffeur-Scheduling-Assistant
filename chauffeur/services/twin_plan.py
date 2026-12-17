@@ -10,8 +10,8 @@ import re
 
 
 SCHEMA = 'chauffeur.twin.plan/2'
-CAPS = {'walls': 400, 'openings': 400, 'rooms': 120, 'planting': 300,
-        'furniture': 120, 'beds': 60, 'roof_sections': 40, 'terraces': 40}
+CAPS = {'walls': 400, 'openings': 400, 'rooms': 120,
+        'furniture': 120, 'roof_sections': 40, 'terraces': 40}
 
 
 def fixture_kind(value):
@@ -776,6 +776,12 @@ def _bed_plants(bed, notes):
     if not seed(clean['seed']):
         clean['seed'] = 1
         notes.append('Reset bed plants seed: use a whole number from 0 to 2147483647.')
+
+    if 'fill' in plants and plants['fill'] is not None:
+        if finite(plants['fill']) and .1 <= plants['fill'] <= 1:
+            clean['fill'] = plants['fill']
+        else:
+            notes.append('Choose bed fill from 10 to 100 percent.')
 
     def hole(value):
         return (isinstance(value, list) and len(value) == 3 and all(finite(v) for v in value)

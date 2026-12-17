@@ -6,7 +6,7 @@ import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
 import { bedPlantCardFt } from './twin_tiers.js';
 import { seasonHash } from './sky/seasons.js';
 import { centroid } from './levels.js';
-import { rememberBedPlantMetric } from './bed_plant_metrics.js';
+import { rememberBedPlantMetric, bedPlantMaterialKey } from './bed_plant_metrics.js';
 
 const pick = (bed, plant) => ({kind: 'bed', pieceId: bed.id, bedPlantKey: plant.key});
 export const bedPlantBase = (plan, bed, at) => groundAt(plan, ...at) + BED_SLAB_TOP_FT + (bed.elevation || 0);
@@ -61,6 +61,8 @@ function variant(look, v, revision, mats, makeTree, standardTree) {
   tree.traverse(o => { if (o.isMesh) meshes.push({geometry: o.geometry, matrix: o.matrixWorld.clone(), material: o.material}); });
   const centre = bounds.getCenter(new THREE.Vector3());
   rememberBedPlantMetric(look, 1000 + v, {size:size.toArray(), centre:[centre.x, bounds.min.y, centre.z],
+    draws:meshes.reduce((n,m) => n + (Array.isArray(m.material) ? m.geometry.groups.length : 1), 0),
+    materials:meshes.flatMap(m => [m.material].flat().map(material => bedPlantMaterialKey(material, look))),
     triangles:meshes.reduce((n, m) => n + (m.geometry.index?.count || m.geometry.attributes.position?.count || 0) / 3, 0)});
   if (!meshes.length) return null;
   const result = {bounds, size, meshes, leaves: tree.seasonLeaves, users: new Set(), branchInstances: new Set(), retiredBranches: new Map()};

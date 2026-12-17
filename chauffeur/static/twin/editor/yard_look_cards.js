@@ -24,7 +24,7 @@ const displayValue = (part, key, spec, value, look) => key === 'width_mm'
 
 // Same labelled controls, actions and lifetime ownership as the material slots.
 export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, report,
-  ownSlot, previewYardLook = () => {}, getTier = () => null, grassDensityBudget = () => null, grassStats = () => null, onSpeciesPick }) {
+  ownSlot, previewYardLook = () => {}, getTier = () => null, grassDensityBudget = () => null, grassStats = () => null, plantStats = null, onSpeciesPick }) {
   const section = document.createElement('section'), heading = document.createElement('h5');
   section.dataset.yardLook = part; section.className = 'editor-yard-look';
   heading.textContent = `${titleCase(part)} look`; section.append(heading); host.append(section);
@@ -61,13 +61,14 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
   lowNote.textContent = 'Blades draw on Medium and above. Tint still applies.';
   if (part === 'lawn') section.append(lowNote);
   const statsNote = document.createElement('p'); statsNote.className = 'editor-yard-look-note';
-  statsNote.dataset.grassStats = '';
+  if (part === 'plants') { statsNote.dataset.plantStats = ''; section.append(statsNote); }
+  else statsNote.dataset.grassStats = '';
   const budgetNote = document.createElement('small'); budgetNote.className = 'editor-yard-look-note';
   const updateStats = () => {
-    const stats = part === 'lawn' && !low() ? grassStats() : null;
+    const stats = part === 'plants' ? plantStats?.() : part === 'lawn' && !low() ? grassStats() : null;
     const budget = part === 'lawn' && !low() ? (stats || grassDensityBudget()) : null;
     statsNote.hidden = !stats;
-    statsNote.textContent = stats ? `Blades ${grassCountLabel(stats.placed)} placed \u00b7 ${grassCountLabel(stats.drawnNow)} drawn now \u00b7 ${grassCountLabel(stats.triangles)} triangles` : '';
+    statsNote.textContent = part === 'plants' && stats ? `Plants ${grassCountLabel(stats.placed)} placed \u00b7 ${grassCountLabel(stats.drawnNow)} drawn now \u00b7 ${grassCountLabel(stats.triangles)} triangles \u00b7 ${grassCountLabel(stats.draws)} draws` : stats ? `Blades ${grassCountLabel(stats.placed)} placed \u00b7 ${grassCountLabel(stats.drawnNow)} drawn now \u00b7 ${grassCountLabel(stats.triangles)} triangles` : '';
     budgetNote.hidden = !budget?.limited;
     budgetNote.textContent = budget?.limited ? `Limited by the ${titleCase(budget.tier || getTier() || 'current')} quality budget` : '';
   };
@@ -134,7 +135,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     }
     entry.auto = button('Auto', row, () => enabled(distanceKeys[0]) && save({blades_near_ft: null, blades_far_ft: null}), distanceKeys[0]);
   };
-  for (const [key, spec] of Object.entries(YARD_LOOK_FIELDS[part])) {
+  for (const [key, spec] of Object.entries(YARD_LOOK_FIELDS[part] || {})) {
     if (part === 'lawn' && distanceKeys.includes(key)) {
       if (key === distanceKeys[0]) distanceRow();
       continue;
@@ -218,12 +219,12 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
       return save({seed: (current + 1 + Math.floor(Math.random() * spec.max)) % (spec.max + 1)});
     }, key);
   }
-  if (canEdit()) button('Reset', section, () => save({}, true), 'reset');
+  if (canEdit() && part !== 'plants') button('Reset', section, () => save({}, true), 'reset');
   function refresh(force = false) {
     // A disabled native control will not emit change after a drag. Cancel the
     // draft here when a timeline/auth transition removes edit permission.
     if (!canEdit()) { drafts.clear(); restorePreview(); }
-    const look = currentLook();
+    const look = part === 'plants' ? {} : currentLook();
     lowNote.hidden = !low();
     updateStats();
     for (const [key, entry] of controls) {
@@ -266,7 +267,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
   // The material slots learn catalogue colours asynchronously. An unset look
   // follows that same colour as soon as the slots receive the catalogue.
   listen(document, 'chf-material-catalogue', refresh);
-  const timer = part === 'lawn' ? setInterval(updateStats, 500) : null;
+  const timer = (part === 'lawn' || part === 'plants' && plantStats) ? setInterval(updateStats, 500) : null;
   ownSlot?.({ refresh, dispose() { restorePreview(); disposed = true; events.abort(); if (timer !== null) clearInterval(timer); } });
   refresh();
   return section;
