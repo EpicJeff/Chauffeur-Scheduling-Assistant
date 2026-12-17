@@ -166,6 +166,7 @@ export function createSeasonTouches(scene,{tier='high',random=Math.random}={}) {
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
     root.traverse(o=>{
       const data=o.seasonLeaves;if(o.userData.seasonKind!=='deciduous'||!data?.count||!data.texture)return;
+      for(let p=o.userData.plantRenderCell;p;p=p.parent)if(!p.visible)return;
       for(let p=o;p;p=p.parent)if(!p.visible)return;
       const at=o.getWorldPosition(new THREE.Vector3()),p=plan.site?.planting?.[o.userData.yardPlantIndex];
       const height=Math.max(.5,(o.userData.yardPlantIndex === undefined

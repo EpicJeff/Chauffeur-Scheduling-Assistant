@@ -344,7 +344,7 @@ await test('preset_material_parity_shared_editor_branches_and_wind_merge',async(
  assert.ok(shellDisposals.length,'retired duplicate shells release their private exposure data');
  assert.ok(shellDisposals.every(keys=>keys.every(k=>k==='weatherOpen')),'shared branch GPU attributes survive shell disposal');
  for(const v of [...new Set(root.userData.materials.values())].flatMap(m=>[...m.bedVariants?.values()||[]])){
-  assert.equal(v.branchInstances.size,0);assert.ok(v.retiredBranches.size<=v.meshes.filter(m=>!m.geometry.attributes.seasonLeaf).length,'retired shells are bounded per variant');
+  assert.equal(v.branchInstances.size,meshes(hand).filter(m=>v.branchInstances.has(m.geometry)).length,'only hand shells remain live');assert.ok(v.retiredBranches.size<=v.meshes.filter(m=>!m.geometry.attributes.seasonLeaf).length,'retired shells are bounded per variant');
  }
  assert.ok(meshes(bed.levels[0].object).some(m=>m.geometry.attributes.plantBranch?.array.some(v=>v>0)),'branch wind retained after merging');
  disposeObject(bed,{keepMaterials:new Set(root.userData.materials.values())});assert.equal(disposed,0,'scene disposal skips variant geometry');
@@ -354,14 +354,15 @@ await test('superseded_build_releases_only_unadopted_variants',async()=>{
  const {disposeObject}=await import(file('static/twin/twin_library.js'));
  const p=plan(),live=(await build(p)).group;live.userData.adoptParts();
  const owners=new Set(live.userData.materials.values()),before=new Set([...owners].flatMap(m=>[...m.bedVariants?.values()||[]]));
+ const originalSpecies=species.plantSpeciesMap();species.setPlantSpecies({...originalSpecies,species:{...originalSpecies.species,revision:81}});
  mixes.setPlantMixes([{...mix,revision:81}]);
  const cancelled=(await build(p,'high',false,live)).group;
- const created=[...owners].flatMap(m=>[...m.bedVariants?.values()||[]]).filter(v=>!before.has(v));assert.ok(created.length>0);
+ const created=[...new Set(cancelled.userData.materials.values())].flatMap(m=>[...m.bedVariants?.values()||[]]).filter(v=>!before.has(v));assert.ok(created.length>0);
  let disposed=0;created.forEach(v=>v.meshes.forEach(m=>m.geometry.addEventListener('dispose',()=>disposed++)));
  const keep=new Set(live.userData.materials.values());cancelled.userData.releasePlants(keep);disposeObject(cancelled,{keepMaterials:keep});
  assert.equal(disposed,created.reduce((n,v)=>n+v.meshes.length,0),'cancelled variants disposed once despite shared materials');
  for(const m of owners)for(const v of m.bedVariants?.values()||[])assert.ok(before.has(v),'no stale variants on live materials');
- mixes.setPlantMixes([mix]);
+ species.setPlantSpecies(originalSpecies);mixes.setPlantMixes([mix]);
 });
 await test('pending_sibling_variants_survive_one_build_cancellation',async()=>{
  const {disposeObject}=await import(file('static/twin/twin_library.js'));
@@ -443,7 +444,8 @@ await test('bed_and_hand_leaf_meshes_match_season_attributes_and_shadow_material
    const bed=beds(root)[0],bedLeafMeshes=meshes(bed.levels[0].object).filter(m=>m.material?.name==='leaves');
    assert.equal(bedLeafMeshes.length,3,'one leaf mesh per look on '+viewing);
    const byKey=list=>new Map(list.map(m=>[m.material.userData.plantSpeciesLook||'preset',m]));
-   const handLeafMeshes=root.children.filter(o=>o.userData.kind==='planting').flatMap(o=>meshes(o).filter(m=>m.material?.name==='leaves'));
+   const handLeafMeshes=meshes(root).filter(m=>m.material?.name==='leaves' && (m.userData.plantInstances || m.parent?.userData.kind==='planting'));
+   if(viewing)assert.ok(handLeafMeshes.every(m=>m.isInstancedMesh && m.geometry.attributes.plantSeason));
    const handByLook=byKey(handLeafMeshes),bedByLook=byKey(bedLeafMeshes);
    for(const key of ['preset',`${decSpecies.id}@1`,`${boxwood.id}@1`]){
     const h=handByLook.get(key),b=bedByLook.get(key);assert.ok(h&&b,key+' leaf mesh present');

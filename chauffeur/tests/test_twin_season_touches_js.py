@@ -36,6 +36,9 @@ await test('generated household sources retain actual leaf cards, weights, maps 
  const eye=new THREE.PerspectiveCamera(100,1,.1,2000);eye.position.set(0,100,160);eye.lookAt(0,0,0);eye.updateMatrixWorld();
  p.update(0,autumn,warm,eye,{plants:yard,target:new THREE.Vector3(),extent:1000});
  // Weight follows crown width (sqrt of the footprint), owner 2026-11-19.
+ const carriers=[];yard.traverse(o=>{if(o.seasonLeaves&&o.userData.seasonKind==='deciduous')carriers.push(o);});
+ assert.ok(carriers.length>5);assert.ok(carriers.every(o=>o.userData.yardPlantIndex!==undefined && o.userData.pieceId));
+ const instances=[];yard.traverse(o=>{if(o.isInstancedMesh&&o.userData.plantInstances)instances.push(o);});assert.ok(instances.length>0);
  const sources=p.info().sources;assert.ok(sources.length>5);const total=sources.reduce((n,s)=>n+Math.sqrt(s.area),0);
  for(const s of sources){
   assert.ok(s.count>0);assert.equal(s.data.positions.length,s.count*3);assert.ok(s.texture?.isTexture);

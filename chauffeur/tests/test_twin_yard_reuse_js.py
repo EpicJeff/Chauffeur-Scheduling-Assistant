@@ -62,16 +62,23 @@ const planted=()=>({buildings:[],materials:{},site:{
   {id:'b',preset:'pine',at:[2,2],height:9,seed:2,scale:1.2,scale_axes:[.8,1.3,1.1],pitch:4,rotation:25,roll:3,tint:'#789abc'},
   {id:'c',preset:'birch',at:[4,4],height:7,seed:3,casts_shadow:false}
  ]}});
-const plantObjects=g=>g.children.filter(o=>o.userData.yardPart==='plants');
-const plantSnapshot=g=>plantObjects(g).map(plant=>{
+const plantObjects=g=>g.children.filter(o=>o.userData.yardPart==='plants'&&o.userData.kind==='planting');
+const plantSnapshot=g=>{g.updateMatrixWorld(true);return plantObjects(g).map(plant=>{
  const meshes=[];plant.traverse(o=>{if(o.isMesh)meshes.push({
   position:o.position.toArray(),rotation:o.rotation.toArray(),scale:o.scale.toArray(),
   vertices:Array.from(o.geometry.attributes.position.array),castShadow:o.castShadow,receiveShadow:o.receiveShadow,
   materials:[].concat(o.material).map(m=>({name:m.name,color:m.color?.getHex(),roughness:m.roughness,
    side:m.side,alphaTest:m.alphaTest,opacity:m.opacity,emissive:m.emissive?.getHex(),userData:m.userData}))
  });});
+ g.traverse(o=>{
+  const index=o.userData.plantInstances?.findIndex(p=>p.pieceId===plant.userData.pieceId);
+  if(!(index>=0))return;for(let p=o;p;p=p.parent)if(!p.visible)return;
+  const matrix=new THREE.Matrix4();o.getMatrixAt(index,matrix);matrix.premultiply(o.matrixWorld);
+  meshes.push({matrix:matrix.toArray(),vertices:Array.from(o.geometry.attributes.position.array),castShadow:o.castShadow,receiveShadow:o.receiveShadow,
+   materials:[].concat(o.material).map(m=>({name:m.name,color:m.color?.getHex(),roughness:m.roughness,side:m.side,alphaTest:m.alphaTest,opacity:m.opacity,emissive:m.emissive?.getHex(),userData:m.userData}))});
+ });
  return {name:plant.name,position:plant.position.toArray(),rotation:plant.rotation.toArray(),scale:plant.scale.toArray(),meshes};
-});
+});};
 const buildPlants=(p,previous=null,tier='high',viewing=false)=>buildYard(p,{materials:{}},tier,
  {previous,viewing,materials:previous?new Map(previous.userData.materials):null});
 await test('moving_one_plant_generates_no_trees',async()=>{
@@ -127,18 +134,18 @@ await test('plant_appearance_changes_regenerate_only_the_changed_plant',async()=
  const edits=[p=>p.seed++,p=>p.height++,p=>p.scale=.7,p=>p.scale_axes=[.5,2,1],p=>p.rotation=70,
   p=>p.pitch=10,p=>p.roll=15,p=>p.tint='#123456',p=>p.casts_shadow=false,p=>p.kind='shrub',
   p=>p.id='renamed',p=>p.object_kind='lamp',p=>p.visible_in=['editor'],p=>p.custom={future:'field'}];
- for(const edit of edits){
+ for(const [editIndex,edit] of edits.entries()){
   const plan=planted(),first=(await buildPlants(plan)).group,before=plantObjects(first);
   edit(plan.site.planting[0]);plan.site.planting[0].at=[2,3];globalThis.__plantGenerations=0;
   const next=(await buildPlants(plan,first)).group;next.userData.adoptParts();
-  assert.equal(globalThis.__plantGenerations,1,String(edit));
+  assert.equal(globalThis.__plantGenerations,editIndex===0?1:0,'only the seed edit changes a generation: '+String(edit));
   const after=plantObjects(next);assert.notEqual(after[0],before[0]);assert.equal(after[1],before[1]);assert.equal(after[2],before[2]);
   assert.deepEqual(plantSnapshot(next),plantSnapshot((await buildPlants(plan)).group));
  }
  for(const [tier,viewing] of [['medium',false],['high',true]]){
   const plan=planted(),first=(await buildPlants(plan)).group;globalThis.__plantGenerations=0;
   const next=(await buildPlants(plan,first,tier,viewing)).group;next.userData.adoptParts();
-  assert.equal(globalThis.__plantGenerations,3,'tier/viewing form part of the appearance');
+  assert.equal(globalThis.__plantGenerations,0,'tier/viewing rebuild presentation while sharing generation sources');
  }
 });
 await test('low_cards_follow_the_first_seed_for_a_shared_preset',async()=>{
@@ -182,12 +189,12 @@ await test('plant_order_removal_visibility_and_cancellation_preserve_ownership',
  assert.equal(globalThis.__plantGenerations,0,'id-based plants survive reorder');
  assert.deepEqual(plantObjects(next),[...before].reverse());
  assert.deepEqual(plantSnapshot(next),plantSnapshot((await buildPlants(plan,null,'high',true)).group));
- let removed=0;before[1].traverse(o=>o.geometry?.addEventListener('dispose',()=>removed++));
+ let removed=0;next.traverse(o=>{if(o.userData.plantInstances?.some(p=>p.pieceId===before[1].userData.pieceId))o.geometry.addEventListener('retire',()=>removed++);});
  plan.site.planting.splice(1,1);plan.site.planting[0].visible_in=['editor'];
  const last=(await buildPlants(plan,next,'high',true)).group;last.userData.adoptParts();
  assert.deepEqual(plantObjects(last),[before[0]],'removed and hidden plants stay in the previous yard');
  const retained=new Set(last.userData.materials.values());next.userData.releasePlants(retained);disposeObject(next,{keepMaterials:retained});
- assert.ok(removed>0,'removed geometry is released');assert.equal(before[0].userData.disposed,undefined);
+ assert.ok(removed>0,'removed instance shells retire while shared source buffers retain their owners');assert.equal(before[0].userData.disposed,undefined);
 });
 await test('stair_edit_keeps_neighbour_and_only_changed_footprints_invalidate_grass',async()=>{
  const plan={buildings:[],materials:{},site:{terraces:[0,20].map((x,i)=>({id:'pad'+i,polygon:square(x,0,10),height:3,blend:0,

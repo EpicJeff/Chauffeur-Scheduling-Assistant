@@ -1,3 +1,5 @@
+import { plantGeneration, plantGenerationKey, branchInstance } from './plant_generations.js';
+import { instanceHandPlants } from './hand_plant_scene.js';
 import { createPlantCosts } from './plant_cost.js';
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
 import { lawnWidthMm, widthGain } from './grass_field.js';
@@ -1126,26 +1128,33 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       const cards = new Map(), cardSeeds = new Map();
       // Low keeps the existing fresh-build look: every instance of a preset
       // shares the image baked from its first visible, valid planting's seed.
-      if (tier === 'low') for (const p of site.planting || []) {
+      for (const p of site.planting || []) {
         const look = plantLookKey(p, plantSpeciesMap());
         if (objectShown(p, !viewing) && p.at && p.preset && p.height > 0 && !cardSeeds.has(look)) cardSeeds.set(look, p.seed ?? 1);
       }
       const available = new Map();
+      // A caller may reset the presentation material map. Viewer carriers have
+      // no meshes to recover these dependencies by traversal, so retain the
+      // same procedural/card caches that an ordinary rebuild borrows.
+      if(viewing)for(const [key,material] of previous?.userData.materials || [])
+        if(!mats.has(key) && /^(tree:|plant_card:|plant-card-season:|model:plant)/.test(key))mats.set(key,material);
       for (const object of previous?.children || []) if (object.userData.yardPart === 'plants' && object.userData.plantAppearance) {
         const key = object.userData.plantAppearance;
         if (!available.has(key)) available.set(key, []);
         available.get(key).push(object);
       }
       const buildPlants = async baker => {
+        const handEntries = [];
         for (let index = 0; index < (site.planting || []).length; index++) {
           const p = site.planting[index]; if (!objectShown(p, !viewing)) continue; if (!p.at || !p.preset || !(p.height > 0)) continue;
           const species = plantSpecies(p, plantSpeciesMap()), look = plantLookKey(p, plantSpeciesMap());
           const preset = species?.base ?? p.preset;
           const seasonKind=plantSeason(preset,p.kind,species?.season),hue=seasonHash('hue:'+(p.id||index)+':'+(p.seed??1));
+          const generationLook = {key:look, preset, options:species?.options, season:species?.season, seasonKind, speciesLook:species ? look : null};
           // Snapshot every authored appearance field. The fallback identity also
           // covers index-dependent lamp material keys; position and grade do not.
           const cardSeed = cardSeeds.get(look);
-          const appearance = JSON.stringify([tier, viewing, p.id || index, cardSeed, look,
+          const appearance = JSON.stringify([tier, viewing, p.id || index, tier==='low'?cardSeed:null, look,
             Object.fromEntries(Object.entries(p).filter(([key]) => key !== 'at' && key !== 'elevation').sort(([a], [b]) => a.localeCompare(b)))]);
           const kept = available.get(appearance)?.shift();
           if (kept) {
@@ -1153,10 +1162,23 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             plantPlacements.push({ object: kept, index, position: [p.at[0], groundAt(plan, ...p.at) + (p.elevation || 0) + kept.userData.plantBaseOffset, -p.at[1]] });
             const used = new Set();
             kept.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) used.add(m); });
+            for(const mesh of kept.userData.handPlantSource?.meshes || [])for(const m of [].concat(mesh.material))used.add(m);
             for (const [key, material] of previous.userData.materials || []) if (used.has(material)) mats.set(key, material);
+            if(viewing){
+              const source=kept.userData.handPlantSource,position=new THREE.Vector3(p.at[0],groundAt(plan,...p.at)+(p.elevation||0)+kept.userData.plantBaseOffset,-p.at[1]);
+              if(source.generation)useVariant(source.generation);
+              kept.updateMatrix();
+              handEntries.push({...source,p,at:p.at,id:p.id||index,index,seed:cardSeed,look:generationLook,hue,carrier:kept,position,matrix:kept.matrix.clone().setPosition(position)});
+            }
             continue;
           }
-          let object, baseOffset = 0;
+          let object, baseOffset = 0, generation = null;
+          if (viewing && tier === 'low') {
+            object = new THREE.Object3D();
+            object.position.set(p.at[0], groundAt(plan,...p.at)+(p.elevation||0), -p.at[1]);
+            // Low leaf metadata follows the old card holder transform.
+            applyObject(object,p,{units:1});group.add(object);
+          } else
           if (tier === 'low') {
             const holder = new THREE.Group(); holder.userData.placedPlant = true; group.add(holder);
             object = holder;
@@ -1193,11 +1215,26 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             cacheModelMaterials(holder, 'plant-card:' + look + ':' + seasonKind + ':' + cardSeed + ':' + objectMaterialKey(p, p.id || index), mats);
             if (viewing) mergeStatic(holder);
           } else {
-            const tree = presetTree(preset, p.seed ?? 1, species?.options, species?.season); standardTree(tree, mats,seasonKind, species ? look : null);
-            const attribute=tree.leavesMesh?.geometry.attributes.seasonLeaf;
-            if(attribute)for(let i=0;i<attribute.count;i++)attribute.setY(i,hue);
+            generation = plantGeneration({...generationLook,seasonKind:plantSeason(preset,species?.kind,species?.season)},p.seed ?? 1,mats,presetTree,standardTree);
+            useVariant(generation);
+            const tree = new THREE.Group();tree.seasonLeaves=generation.leaves;
+            Object.defineProperty(tree.userData,'bedVariants',{value:new Set([generation])});
+            for (const mesh of generation.meshes) {
+              const geometry = viewing ? mesh.geometry : mesh.geometry.attributes.seasonLeaf ? mesh.geometry.clone() : branchInstance(mesh.geometry,generation);
+              const attribute=geometry.attributes.seasonLeaf;
+              if(!viewing && attribute)for(let i=0;i<attribute.count;i++)attribute.setY(i,hue);
+              let material=mesh.material;
+              // A legacy kind override changes season response, not the generated shape.
+              if (material.name==='leaves' && !!material.userData.seasonFoliage !== (seasonKind==='deciduous')) {
+                const key='tree:season:'+material.uuid+':'+seasonKind;
+                if(!mats.has(key)){const copy=material.clone();copy.userData.seasonFoliage=seasonKind==='deciduous';mats.set(key,copy);}
+                material=mats.get(key);
+              }
+              const copy=new THREE.Mesh(geometry,material);copy.castShadow=copy.receiveShadow=true;
+              copy.matrixAutoUpdate=false;copy.matrix.copy(mesh.matrix);tree.add(copy);
+            }
             object = tree;
-            const bounds = new THREE.Box3().setFromObject(tree), h = bounds.max.y - bounds.min.y, scale = p.height / Math.max(0.01, h);
+            const bounds = generation.bounds, h = bounds.max.y - bounds.min.y, scale = p.height / Math.max(0.01, h);
             tree.scale.setScalar(scale);
             applyObject(tree, p, { units: 1 });
             cacheModelMaterials(tree, 'plant:' + look + ':' + seasonKind + ':' + objectMaterialKey(p, p.id || index), mats);
@@ -1206,12 +1243,47 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             // Seeded facing belongs to the model's local geometry. A world
             // yaw here would turn the authored X/Y tilt axes with the seed.
             tree.rotateY((p.seed || 0) * 2.39996); group.add(tree);
-            if (viewing) { tree.userData.viewingTree = true; tree.name = `tree:${index}`; }
+            if (viewing) tree.name = `tree:${index}`;
           }
           Object.assign(object.userData, { kind:'planting', pieceId:p.id, plantAppearance: appearance, plantBaseOffset: baseOffset, yardPlantIndex: index, seasonKind, seasonPreset:preset,seasonHue:hue });
+          if (viewing) {
+            object.name = `tree:${index}`;
+            object.updateMatrix();
+            const meshes=object.children.map(mesh=>({geometry:mesh.geometry,material:mesh.material,matrix:mesh.matrix.clone(),castShadow:mesh.castShadow}));
+            const source={meshes,generation};
+            Object.defineProperty(object.userData,'handPlantSource',{value:source});
+            handEntries.push({...source,p,at:p.at,id:p.id||index,index,seed:cardSeeds.get(look),look:generationLook,hue,carrier:object,position:object.position.clone(),matrix:object.matrix.clone()});
+            object.clear();
+          }
           // Let loading/status controls paint while full presets are generated.
-          if (index % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+          if (index % (viewing ? 64 : 4) === 0) await new Promise(resolve => setTimeout(resolve, 0));
         }
+        if (viewing) await instanceHandPlants(group,handEntries,{low:tier==='low',mats,useVariant,canPrebake,
+          getMaterials:holder=>yardOwner(holder,root).userData.materials,
+          cardsReady:holder=>{const owner=yardOwner(holder,root);writeWeatherOpen(holder,skyCover,owner.parent?1:FT);captureBakeMaterials(holder);owner.userData.plantCosts?.refresh();owner.userData.notify?.();},
+          cardFor:async(look,seed,cell,source)=>{
+            let cache=yardOwner(cell,root).userData.materials;
+            const key='plant_card:'+look.key;
+            let material=cache.get(key);
+            if (!material || material.userData.cardSeed!==undefined && material.userData.cardSeed!==seed) {
+              const sourceVariant=source && handEntries.find(e=>e.look.key===look.key && (e.p.seed??1)===seed)?.generation;
+              const bake=r=>bakePreset(look.preset,seed,r,look.options,look.season,renderer?{useRenderTarget:true,samples:4,compileAsync:tier==='low'?null:compileAsync,sourceVariant}:{sourceVariant});
+              if(!bedCardReads.has(cache))bedCardReads.set(cache,new Map());
+              const reads=bedCardReads.get(cache),readKey='hand:'+JSON.stringify([look.key,seed]);
+              if(!reads.has(readKey))reads.set(readKey,{users:new Set(),promise:(renderer?bake(renderer):baker?bake(baker):queuePlantBake(bake)).finally(()=>reads.delete(readKey))});
+              const pending=reads.get(readKey);pending.users.add(cell);
+              const card=await pending.promise;
+              if([...pending.users].every(g=>g.userData.disposed)){
+                if(!pending.released){pending.released=true;card.material.dispose();card.texture.dispose();}return null;
+              }
+              if(cell.userData.disposed)return null;
+              cache=yardOwner(cell,root).userData.materials;
+              material=card.material;Object.assign(material.userData,{cardAspect:card.aspect,cardSeed:seed,plantSpeciesLook:look.key});cache.set(key,material);
+            }
+            const kindKey='plant-card-season:'+look.key+':'+look.seasonKind+':'+seed;
+            if(!cache.has(kindKey)){const copy=material.clone();copy.userData.seasonFoliage=look.seasonKind==='deciduous';cache.set(kindKey,copy);}
+            return {material:cache.get(kindKey),sourceMaterial:material,aspect:material.userData.cardAspect,seasonLeaves:material.seasonLeaves};
+          }});
         const cardFor = async (look, bedGroup, sourceVariant = null) => {
           const currentRoot = () => yardOwner(bedGroup, root);
           const key = 'plant_card:' + look.key;
@@ -1684,6 +1756,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       neutralGroup.userData.adoptParts?.({exposure});
     }
     for (const objects of reused.values()) for (const object of objects) root.add(object);
+    for(const cell of root.children)for(const entry of cell.userData.handPlantEntries || [])
+      Object.defineProperty(entry.carrier.userData,'plantRenderCell',{value:cell,writable:true,configurable:true});
     if (grassCommit) { const fn = grassCommit; grassCommit = null; fn(); }
     for (const { object, index, position } of plantPlacements) {
       object.position.set(...position); object.userData.yardPlantIndex = index;
@@ -1720,9 +1794,11 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     root.traverse(o => { for (const m of o.material ? [].concat(bakeAuthoredMaterial(root, o) || o.material) : []) retain(m); });
     const plantLooks = new Set([...(site.planting || []).map(p => plantLookKey(p, plantSpeciesMap())),
       ...bedPlantRecords(plan, plantMixMap()).flatMap(r => r.plants.map(p => p.look.key))]);
-    const variantKeys = new Set(bedPlantRecords(plan, plantMixMap()).flatMap(r => r.plants.filter(p => !p.look.asset)
-      .flatMap(p => [0, 1, 2].map(v => 'tree:bed-variant:' + JSON.stringify([p.look.key, v, r.mix.revision])))));
-    for (const [key, material] of mats) if (key.startsWith('tree:bed-variant:') && !variantKeys.has(key)) {
+    const variantKeys = new Set([
+      ...(site.planting || []).filter(p=>p.preset&&!p.asset?.startsWith('import-')).map(p=>plantGenerationKey(plantLookKey(p,plantSpeciesMap()),p.seed??1)),
+      ...bedPlantRecords(plan, plantMixMap()).flatMap(r => r.plants.filter(p => !p.look.asset)
+        .flatMap(p => [1000,1001,1002].map(seed => plantGenerationKey(p.look.key,seed))))]);
+    for (const [key, material] of mats) if (key.startsWith('tree:plant-generation:') && !variantKeys.has(key)) {
       mats.delete(key);
     }
     // Check the owner maps as well: a cancelled sibling can have introduced a
