@@ -464,7 +464,8 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   document.addEventListener('pointerdown', event => {
     if (!presetPicker || presetPicker.contains(event.target)) return;
     dismissedPickerEvent = event;
-    queueMicrotask(() => { if (dismissedPickerEvent === event) dismissedPickerEvent = null; });
+    // A task, not a microtask: a trusted event runs microtasks between listeners, before pointerDown sees the marker.
+    setTimeout(() => { if (dismissedPickerEvent === event) dismissedPickerEvent = null; }, 0);
     closePresetPicker();
     if (tool === 'add-built-in') note('Click a wall inside a room where the built-in goes.');
   }, { capture: true, signal });
