@@ -141,6 +141,49 @@ async function check(v,owners,{pending=false}={}){
  finally{disposeObject(cold.root,{keepMaterials:new Set(lastMaterials(v))});}
 }
 function lastMaterials(v){const set=new Set();v.scene.traverse(o=>{for(const m of [].concat(o.material||[]))set.add(m);});return set;}
+await test('kitchen_window_preview_recuts_all_runs_on_level',async()=>{
+ const p=fixture(),b=p.buildings[0];b.openings=[{id:'window',wall:'w0',level:'L1',kind:'window',at:8,width:1,sill:3.5,head:7,state:'settled'}];
+ b.runs=[{id:'run:0',host:{wall:'w0',side:'left'},at:10,elements:[{type:'sink',width_in:48}]},
+  {id:'run:1',host:{wall:'w2',side:'left'},at:10,elements:[{type:'fridge',model:'test-opening',upper:{type:'none'}}]}];
+ const v=await mount(p),owners=new Set(['a:run:0','a:run:1']);
+ try{
+  const initial=attributes(v.scene,owners);assert.ok(initial.length);
+  for(const at of [7,9,8]){
+   const local=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'window',at});
+   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});await check(v,owners);
+   if(at!==8)assert.notDeepEqual(attributes(v.scene,owners),initial,'moving window changes upper cut');
+  }
+ }finally{v.dispose();}
+});
+await test('procedural_kitchen_three_window_moves_retain_one_container_and_proxy_per_run',async()=>{
+ const {buildOpeningPatch}=await import(file('static/twin/twin_generator.js'));
+ const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
+ for(const tier of ['high','low']){
+  const p=fixture(),b=p.buildings[0];b.openings=[{id:'window',wall:'w0',level:'L1',kind:'window',at:8,width:1,sill:3.5,head:7,state:'settled'}];
+  b.runs=[{id:'run:0',host:{wall:'w0',side:'left'},at:10,elements:[{type:'sink',width_in:48}]},
+   {id:'run:1',host:{wall:'w2',side:'left'},at:10,elements:[{type:'base',width_in:36}]}];
+  const live=buildTwin(p,kit,tier);await live.ready;
+  try{
+   const entry=live.buildings.get('a'),model=entry.model,owners=new Set(['a:w0','a:window','a:run:0','a:run:1']);
+   const container=model.pieceBounds.get('a:run:0').group,level=container.parent,childCount=level.children.length;
+   for(const at of [7,9,8]){
+    b.openings[0].at=at;
+    const patch=buildOpeningPatch(p,b,['w0'],kit,tier,{reuseMaterials:model.materials});await patch.ready;
+    installOpeningPatch(model,patch,owners,{domains:entry.domains});
+    assert.equal(level.children.length,childCount,'level child count stays constant after each move');
+    for(const id of ['run:0','run:1']){
+     const proxies=[];level.traverse(o=>{if(o.layers.isEnabled(31)&&o.userData.pieceId===id)proxies.push(o);});
+     assert.equal(proxies.length,1,'one live pick proxy per run');
+     assert.equal(proxies[0],model.pickObjects.get('a:'+id),'original proxy stays registered');
+     assert.equal(model.pieceBounds.get('a:'+id).group,container,'run retains its kitchen domain');
+     assert.ok(model.pieces.get('a:'+id).length,'run keeps render meshes');
+     assert.ok(model.pieces.get('a:'+id).every(o=>!o.layers.isEnabled(31)),'render index excludes pick meshes');
+    }
+    disposeObject(patch.root,{keepMaterials:new Set(model.materials.values())});
+   }
+  }finally{disposeObject(live.root);}
+ }
+});
 await test('package_resize_with_transom_recuts_to_cold_geometry',async()=>{
  const p=fixture(),b=p.buildings[0];
  b.openings=[{id:'package',wall:'w0',level:'L1',kind:'window',at:6,width:8,sill:2,head:8,
@@ -390,6 +433,19 @@ for(const ghost of [false,true])await test(`${ghost?'ghost_wall_':''}opening_han
   globalThis.requestAnimationFrame=savedRaf;globalThis.cancelAnimationFrame=savedCancel;
   abort.abort();v.dispose();
  }
+});
+await test('loose_subtree_pick_proxies_never_enter_render_piece_index',async()=>{
+ const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
+ const group=new T.Group(),patchGroup=new T.Group(),wrapper=new T.Group(),material=new T.MeshBasicMaterial();
+ const render=new T.Mesh(new T.BoxGeometry(),material),proxy=new T.Mesh(new T.BoxGeometry(),material);
+ for(const object of [render,proxy])Object.assign(object.userData,{buildingId:'a',pieceId:'door'});
+ proxy.layers.set(31);wrapper.add(render,proxy);patchGroup.add(wrapper);
+ const model={materials:new Map([['m',material]]),pieces:new Map([['a:door',[]]]),pieceBounds:new Map([['a:door',{group}]]),pickObjects:new Map()};
+ model.pieces.touch=()=>{};
+ const patch={materials:model.materials,pieceBounds:new Map([['a:door',{group:patchGroup}]]),pickObjects:new Map()};
+ installOpeningPatch(model,patch,new Set(['a:door']));
+ assert.equal(wrapper.parent,group);assert.deepEqual(model.pieces.get('a:door'),[render]);
+ disposeObject(group);
 });
 await test('same_topology_patch_preserves_buffers_and_neighbour_ranges',async()=>{
  const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));

@@ -202,7 +202,14 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
 
     def test_cap_ids_and_batch(self):
         model=house(); model['buildings'][0]['fireplaces']=[dict(fp(),id=f'fire:{i}') for i in range(40)]
-        with self.assertRaisesRegex(ops.Refused,'40'): ops.apply(model,command('add',wall='east'))
+        after,_=ops.apply(model,command('add',wall='east'))
+        self.assertEqual(len(after['buildings'][0]['fireplaces']),41)
+        normalized,_=twin_model.normalize(after)
+        self.assertEqual(len(normalized['buildings'][0]['fireplaces']),41)
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const after=applyLocal(config.plan,config.op);assert.ok(after);assert.equal(after.plan.buildings[0].fireplaces.length,41);
+""",dict(plan=bridge.flatten(model),op=command('add',wall='east'))),0)
         model,_=ops.apply(house(),dict(op='batch',ops=[command('add',wall='east',at=5,width_ft=3),
                             command('update',fireplace='fire:0',fire={'on':True}),command('add',wall='east',at=12,width_ft=3)]))
         model,_=ops.apply(model,command('delete',fireplace='fire:0'))

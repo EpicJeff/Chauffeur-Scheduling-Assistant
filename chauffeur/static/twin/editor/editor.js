@@ -200,7 +200,7 @@ export async function boot() {
     const building = candidate?.building ?? candidate?.buildingId;
     const owner = shownPlan()?.buildings?.find(b => b.id === building);
     const piece = [...(owner?.anchors || []), ...(owner?.items || []), ...(shownPlan()?.site?.furniture || []), ...(shownPlan()?.site?.planting || [])].find(p => p.id === id);
-    const postParent = ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(candidate?.kind) && !candidate.parentPieceId && !candidate.porchId ? postParentId(owner, id) : null;
+    const postParent = ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(candidate?.kind) && !candidate.parentPieceId && !candidate.porchId ? postParentId(owner, id) : null;
     const enriched = postParent ? { ...candidate, parentPieceId: postParent } : candidate;
     return visibility.isPickable(piece?.device ? { ...enriched, visibilityKind: 'device' }
       : piece?.object_kind === 'lamp' ? { ...enriched, visibilityKind: 'fixture' } : enriched);
@@ -1196,7 +1196,7 @@ export async function boot() {
         previewing = value; view?.bake?.syncBlocked?.();
         terrain.cancel(); devices.cancel(); roofTools.cancel(); draw.cancel(); tools.select(null); pauses.dismiss(); panel.readOnly(value);
         tools.refreshCard(); syncBuildButton();
-        for (const id of ['move', 'rotate', 'scale', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-anchor', 'add-level', 'delete', 'roof']) el(`rail-${id}`).disabled = value;
+        for (const id of ['move', 'rotate', 'scale', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-anchor', 'add-level', 'delete', 'roof']) el(`rail-${id}`).disabled = value;
         if (!value) pauses.resume();
       },
     });

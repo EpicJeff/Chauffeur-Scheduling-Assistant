@@ -1,3 +1,4 @@
+import { kitchenStats } from './kitchen_cost.js';
 import { withDraft } from './draft_mode.js';
 import { fingerprintScene, diffFingerprints, renderRecord } from './scene_parity.js';
 import { gutterPlacement, GUTTER_SITE_FIELDS } from './gutters.js';
@@ -507,7 +508,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return ids.map(pieceId=>({kind:m.kind,building,pieceId}));
     });
     view.selectionReady = focusStyle.apply(twin.root, room, accent.getHex(), wallTint.getHex(),
-      { pieces: twin.pieces, site: twin.groups.site, yard: yardGroup, piecesRevision: selectionPiecesRevision, members:room ? tints.filter(m=>['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(m.kind)) : tints });
+      { pieces: twin.pieces, site: twin.groups.site, yard: yardGroup, piecesRevision: selectionPiecesRevision, members:room ? tints.filter(m=>['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(m.kind)) : tints });
     const single = members.length <= 1;
     for (const member of members) outline(member, false, { single });
     outline(hover, true, { single: true });
@@ -761,7 +762,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     });
     const hits = raycaster.intersectObjects(candidates, false).filter(hit => {
       const { kind, buildingId, pieceId } = hit.object.userData;
-      if (skipIds.includes(pieceId) || skipIds.includes(`${buildingId}:${pieceId}`) || skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(kind) && skip.includes('room')) return false;
+      if (skipIds.includes(pieceId) || skipIds.includes(`${buildingId}:${pieceId}`) || skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(kind) && skip.includes('room')) return false;
       if (viewing && hit.point.y > viewing.cutAt(hit.object) + .02) return false;
       if (kind !== 'room') return true;
       const room = plan.buildings.find(b => b.id === buildingId)?.rooms?.find(r => r.id === pieceId);
@@ -774,7 +775,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Rank actual column and screen surfaces by distance. The slab proxy can
     // surround empty air, so keep its owner directly behind the nearest post.
     const parents = new Map();
-    for (const hit of hits) if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(hit.object.userData.kind)) {
+    for (const hit of hits) if (['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(hit.object.userData.kind)) {
       const d = hit.object.userData, key = `${d.buildingId}:${d.parentPieceId}`;
       if (!parents.has(key)) parents.set(key, hit);
     }
@@ -1188,6 +1189,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return nightBrightness;
     },
     previewYardLook(previewPlan) { restoreMode(); applyYardLook(yardGroup, previewPlan); applyWaterLook(yardGroup, previewPlan); render(); },
+    kitchenStats(building=null,run=null,{visibleOnly=false}={}) { return kitchenStats(twin?.root,{building,run,tier,visibleOnly}); },
     grassStats() {
       const grass = yardGroup?.userData.grass;
       if (!grass?.animated || !grass.tiles?.length) return null;
@@ -1560,7 +1562,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const { hits, waterHits } = pickIntersections(clientX, clientY, { skip, skipIds, water });
       const wall = ['top', 'ortho-top'].includes(state.camera) && hits[0]?.object.userData.kind !== 'roof'
         && hits.find(h => h.object.userData.kind === 'wall');
-      const post = hits.find(h => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace'].includes(h.object.userData.kind));
+      const post = hits.find(h => ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(h.object.userData.kind));
       let hit = wall && (!post || wall.distance <= hits[0].distance) ? wall : hits[0];
       if (waterHits[0] && (!hit || waterHits[0].distance < hit.distance)) {
         const water = waterHits[0], { kind, pieceId, part } = water.object.userData;
@@ -2118,6 +2120,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Fireplace width changes its recess, mantel ends and (Flush) the wall cut.
     // Generate through the ordinary scoped settle path rather than stretching
     // those details. Coalesce pointer frames while a patch is in flight.
+    previewRun(flat = null) { return view.previewRoomFireplace(flat); },
     previewRoomFireplace(flat = null) {
       if(flat)roomFireplacePreviewPlan=flat;
       if(roomFireplacePreviewWork)return roomFireplacePreviewWork;
@@ -2183,6 +2186,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (openingWalls.has(o.wall) || gableSections.has(o.section)) regenerated.add(o.id);
       const openingChildren = new Set((after.anchors || []).filter(p => openingWalls.has(p.host?.wall)).map(p => p.id));
       for (const id of openingChildren) regenerated.add(id);
+      // Kitchens share material batches across their level. Replace every run
+      // in that batch when an opening changes, including a former/removed run.
+      const kitchenLevels=new Set((after.walls||[]).filter(w=>openingWalls.has(w.id)).map(w=>w.level));
+      for(const b of [before,after])for(const r of b.runs||[])
+        if(kitchenLevels.has(b.walls?.find(w=>w.id===r.host?.wall)?.level))regenerated.add(r.id);
       if (openingWalls.size || gableSections.size) {
         // Live frames use the plain patch. Ghost batching (including its dashed
         // lines and animation closure) is restored once input stops.
@@ -2209,11 +2217,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (gableSections.size) pendingGableSections.set(buildingId, gableSections);
         const keys = new Set([...regenerated].map(id => `${buildingId}:${id}`));
         const gableOnly = gableSections.size ? new Set([...gableSections].map(id => `${buildingId}:${id}`)) : null;
-        const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model);
+        const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model)
+          || (after.runs||[]).some(r=>regenerated.has(r.id)&&r.elements?.some(e=>e.model));
         const install = () => {
           if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
             if (imported) { pieceVisibility?.restore({ keepHiddenPads: true }); restoreSelection(); focusStyle.restore(); restoreMode(); }
-            const patched = installOpeningPatch(model, patch, keys, gableOnly ? { domains: entry.domains, gableOnly } : {});
+            const patched = installOpeningPatch(model, patch, keys, { domains: entry.domains, gableOnly });
             pendingOpeningWalls.delete(buildingId);
             pendingGableSections.delete(buildingId);
             for (const [name, material] of patch.materials) { model.materials.set(name, material); twin.materials.set(name, material); }

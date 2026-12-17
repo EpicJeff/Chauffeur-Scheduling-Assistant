@@ -58,10 +58,14 @@ const countLabel = value => {
   const unit = n >= 1e6 ? 1e6 : n >= 1e3 ? 1e3 : 1;
   return `${Number((n / unit).toPrecision(2))}${unit === 1e6 ? 'M' : unit === 1e3 ? 'k' : ''}`;
 };
-export function rankCosts({ grass, stats }) {
+export function rankCosts({ grass, kitchens, stats }) {
   const costs = [];
   if (grass?.drawnNow > 0 && stats?.triangles > 0 && grass.triangles / stats.triangles >= .25)
     costs.push({ id: 'lawn', label: 'Lawn', detail: `${countLabel(grass.drawnNow)} blades in view` });
+  if (kitchens?.draws > 0 && stats?.triangles > 0 && kitchens.triangles / stats.triangles >= .25)
+    costs.push({ id: 'kitchens', label: 'Kitchens', detail: `${kitchens.draws} draws, ${countLabel(kitchens.triangles)} triangles` });
+  const shares={lawn:grass?.triangles||0,kitchens:kitchens?.triangles||0};
+  costs.sort((a,b)=>shares[b.id]-shares[a.id]);
   costs.push({ id: 'scene', label: 'Scene', detail: `${stats?.drawCalls || 0} draws, ${countLabel(stats?.triangles)} triangles` });
   return costs;
 }
@@ -85,7 +89,7 @@ export function mountSlowFrameGuard({ view, getPlan, op, openLawnCard, canEdit, 
   const off = view.onFrameTiming((now, flags) => {
     if (panel || !detector.frame(now, flags)) return;
     const look = migrateLawnLook(getPlan()?.site?.look?.lawn), grass = view.grassStats(), stats = view.stats();
-    const costs = rankCosts({ grass, stats }), lawn = costs.some(cost => cost.id === 'lawn');
+    const costs = rankCosts({ grass, kitchens:view.kitchenStats?.(null,null,{visibleOnly:true}), stats }), lawn = costs.some(cost => cost.id === 'lawn');
     // Geometric buckets remain ten percent apart at every scene size.
     const sceneBucket = stats.triangles > 0 ? Math.round(Math.log(stats.triangles) / Math.log(1.1)) : 0;
     key = lawn ? `lawn:${lawnCostKey(look, view.tier)}`

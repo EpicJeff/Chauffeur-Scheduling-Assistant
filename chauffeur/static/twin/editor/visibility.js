@@ -1,3 +1,4 @@
+import { runFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
 import { porchFireplaces, findPorchFireplace } from '../porch_fireplaces.js';
 import { porchDoors, findPorchDoor } from '../porch_doors.js';
@@ -5,8 +6,8 @@ import { visibilityKind } from '../twin_visibility.js';
 import { porchPosts, findPost } from '../porch_posts.js';
 import { porchStairs, findPorchStair } from '../porch_stairs.js';
 
-export const existingPostIds = plan => (plan?.buildings || []).flatMap(b => [...porchPosts(b), ...porchStairs(b), ...porchDoors(b), ...porchFireplaces(b),...(b.fireplaces||[])].map(p => p.id));
-export const postParentId = (building, id) => roomFireplaceFrame(building||{},building?.fireplaces?.find(f=>f.id===id)||{})?.room?.id || (building && (findPost(building, id) || findPorchStair(building, id) || findPorchDoor(building,id) || findPorchFireplace(building,id))?.porchId) || null;
+export const existingPostIds = plan => (plan?.buildings || []).flatMap(b => [...porchPosts(b), ...porchStairs(b), ...porchDoors(b), ...porchFireplaces(b),...(b.fireplaces||[]),...(b.runs||[])].map(p => p.id));
+export const postParentId = (building, id) => runFrame(building||{},building?.runs?.find(r=>r.id===id)||{})?.room?.id || roomFireplaceFrame(building||{},building?.fireplaces?.find(f=>f.id===id)||{})?.room?.id || (building && (findPost(building, id) || findPorchStair(building, id) || findPorchDoor(building,id) || findPorchFireplace(building,id))?.porchId) || null;
 
 const fields = ['hidden', 'locked', 'hiddenKinds', 'lockedKinds'];
 export function createVisibility({ houseId = 'current', storage } = {}) {

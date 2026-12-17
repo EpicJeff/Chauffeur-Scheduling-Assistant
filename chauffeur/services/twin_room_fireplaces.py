@@ -1,6 +1,5 @@
 """Wall-hosted room fireplaces. Keep room_fireplaces.js in step with this file."""
 from copy import deepcopy
-import math
 import re
 
 from services import twin_porch_fireplaces as porch
@@ -49,69 +48,15 @@ def record_error(value):
     return None
 
 
-def _line(building, wall):
-    if isinstance(wall.get('joints'), list) and len(wall['joints']) == 2:
-        points = {j['id']: j['at'] for j in building.get('joints', [])}
-        if all(j in points for j in wall['joints']):
-            return [points[j] for j in wall['joints']]
-    return wall.get('from'), wall.get('to')
-
-
-def _inside(polygon, point):
-    from services.twin_blocks import _inside as inside
-    return len(polygon) >= 3 and inside(polygon, *point)
-
-
 def room_fireplace_frame(building, fp):
-    host = fp.get('host') or {}
-    if not isinstance(host, dict):
+    from services.twin_wall_face import wall_face_frame
+    frame = wall_face_frame(building, fp.get('host'), fp.get('at'))
+    if frame is None:
         return None
-    wall = next((w for w in building.get('walls', []) if w.get('id') == host.get('wall')
-                 and w.get('state') not in ('ghost', 'proposal') and w.get('kind') != 'separator'), None)
-    if wall is None or host.get('side') not in ('left', 'right') or not porch._number(fp.get('at')):
-        return None
-    a, b = _line(building, wall)
-    if a is None or b is None or (length := math.dist(a, b)) <= EPS:
-        return None
-    along = [(b[i] - a[i]) / length for i in (0, 1)]
-    normal = [-along[1], along[0]]
-    sign = 1 if host['side'] == 'left' else -1
-    inward = [sign * n + 0 for n in normal]
-    thickness = wall.get('thickness', 0)
-    offset = 0
-    if wall.get('exterior') and not wall.get('footprint') and not wall.get('joints'):
-        # Match generator.wallNormal: legacy exterior lines are outside faces.
-        mid = [(a[i] + b[i]) / 2 for i in (0, 1)]
-        polys = [l['outline'] for l in building.get('levels', []) if l['id'] == wall.get('level') and l.get('outline')]
-        if not polys:
-            polys = [r.get('polygon', []) for r in building.get('rooms', [])
-                     if r.get('level') == wall.get('level') and r.get('state') not in ('ghost', 'proposal')]
-        positive_out = not any(_inside(p, [mid[i] - normal[i] * .1 for i in (0, 1)]) for p in polys)
-        # outward = -normal when positive_out, +normal otherwise.
-        offset = (1 if positive_out else -1) * thickness / 2
-    face = [a[i] + along[i] * fp['at'] + normal[i] * (offset + sign * thickness / 2) for i in (0, 1)]
-    probe = [face[i] + inward[i] * .25 for i in (0, 1)]
-    room = next((r for r in building.get('rooms', []) if r.get('level') == wall.get('level')
-                 and r.get('state') not in ('ghost', 'proposal') and _inside(r.get('polygon', []), probe)), None)
-    level = next((l for l in building.get('levels', []) if l['id'] == wall.get('level')), None)
-    def clear(point):
-        widths = []
-        for other in building.get('walls', []):
-            if (other is wall or other.get('level') != wall.get('level')
-                    or other.get('state') in ('ghost', 'proposal') or other.get('kind') == 'separator'):
-                continue
-            c, d = _line(building, other)
-            if c is not None and d is not None and min(math.dist(point, c), math.dist(point, d)) <= EPS:
-                other_length = math.dist(c, d)
-                if other_length <= EPS or abs(along[0] * (d[1]-c[1]) - along[1] * (d[0]-c[0])) / other_length <= 1e-4:
-                    continue
-                widths.append(other.get('thickness', 0) / 2)
-        return max(widths, default=0)
     parsed = room_fireplace(fp)
-    return dict(wall=wall, room=room, level=level, a=list(a), b=list(b), along=along, inward=inward,
-                face=face, length=length, depth_ft=parsed['depth_ft'] if parsed['placement'] == 'breast' else 0,
-                floor=(level or {}).get('elevation', 0) + (room or {}).get('floor_offset_ft', 0),
-                exterior=wall.get('exterior', False), placement=parsed['placement'], start=clear(a), end=length-clear(b))
+    frame.pop('normal')
+    return {**frame, 'depth_ft': parsed['depth_ft'] if parsed['placement'] == 'breast' else 0,
+            'placement': parsed['placement']}
 
 
 def _obstacles(building, fp, frame):
@@ -189,7 +134,6 @@ def validate_target(model, op):
 
 
 def apply_op(model, op, actor='person'):
-    from services.twin_model import CAPS
     from services.twin_model_ops import _person
     building, index = validate_target(model, op)
     records = deepcopy(building.get('fireplaces', []))
@@ -199,8 +143,6 @@ def apply_op(model, op, actor='person'):
     else:
         if kind == OPS[1] and not any(k in op for k in FIELDS):
             porch._fail('Choose fireplace settings to change.')
-        if adding and len(records) >= CAPS['fireplaces']:
-            porch._fail('A building can have at most 40 fireplaces.')
         record = {} if adding else {k: deepcopy(v) for k, v in records[index].items() if k in (*FIELDS, 'id')}
         record.update({k: deepcopy(op[k]) for k in FIELDS if k in op})
         if adding:
