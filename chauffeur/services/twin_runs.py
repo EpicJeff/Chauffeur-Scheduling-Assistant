@@ -73,6 +73,9 @@ for _type, _name, _width, _variants, _depth, _top, _upper in [
         upper=_upper,uppers=('none',) if _type in ('tall','bookcase','filler','hook_rail') else BUILT_IN_UPPERS,model=_type=='laundry')
 
 def _types(run): return BUILT_IN_TYPES if run.get('kind')=='built_in' else ELEMENT_TYPES
+def takes_panels(e):
+    return e['type'] in ('dishwasher','beverage_fridge','wine_column','laundry') or e['type']=='fridge' and e.get('variant','bare')=='bare'
+
 def element_spec(run,e):
     spec=_types(run)[e['type']]
     if run.get('kind')=='island': return {**spec,'upper':'none','uppers':('none',)}
@@ -109,6 +112,7 @@ def kitchen_run(run):
         if spec['variants'] and e.get('variant') is None:
             e['variant'] = spec['variants'][0]
         e.setdefault('upper', dict(type=spec['upper']))
+        if takes_panels(e): e.setdefault('panels','both')
     return r
 
 
@@ -209,7 +213,7 @@ def record_error(value):
                         return f'Choose extension end start or end and a length from {lo} to {hi} in.'
                     if ext.get('length_in') == default: del ext['length_in']
     for e in r['elements']:
-        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove'} or not isinstance(e.get('type'), str):
+        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove','panels'} or not isinstance(e.get('type'), str):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid island element.' if island else 'Choose a valid kitchen run element.'
         if island:
             if e['type'] in _TALL_KITCHEN_TYPES:
@@ -219,6 +223,12 @@ def record_error(value):
         elif e['type'] not in _types(r):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid kitchen run element.'
         spec = element_spec(r,e); name = spec['name']
+        if 'panels' in e:
+            if e['type']=='range': return 'A range has no side panels.'
+            if e['type']=='rangetop': return 'A rangetop sits on its drawers; it has no side panels.'
+            if not takes_panels(e): return 'Only an appliance takes side panels.'
+            if e['panels'] not in ('both','left','right','none'): return 'Choose both, left, right or none for side panels.'
+            if e['panels']=='both': del e['panels']
         if 'forward_in' in e:
             if built: return 'Pull-forward is for kitchens and islands.'
             if not porch._number(e['forward_in']) or not 0<=e['forward_in']<=3: return 'Choose a pull-forward from 0 to 3 in.'

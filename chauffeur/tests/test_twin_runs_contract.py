@@ -60,6 +60,36 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_task33_panels_in_both_mirrors(self):
+        cases=[]
+        allowed=[('kitchen',dict(type=t)) for t in ('dishwasher','fridge','beverage_fridge','wine_column')]
+        allowed += [('built_in',dict(type='laundry',variant=v)) for v in ('side_by_side','stacked')]
+        allowed += [('island',dict(type=t)) for t in ('dishwasher','beverage_fridge')]
+        for kind,element in allowed:
+            for panels in (None,'both','left','right','none'):
+                src=dict(record(),kind=kind,elements=[dict(element)])
+                if kind=='island': src.update(host=dict(floor='room'),at=[5,5])
+                if panels is not None: src['elements'][0]['panels']=panels
+                value=copy.deepcopy(src)
+                self.assertIsNone(runs.record_error(value),src)
+                self.assertEqual(value['elements'][0].get('panels'),None if panels in (None,'both') else panels)
+                self.assertEqual(runs.kitchen_run(value)['elements'][0]['panels'],panels or 'both')
+                cases.append(dict(source=src,value=value,error=None,parsed=runs.kitchen_run(value)))
+        for element,error in [
+            (dict(type='range'),'A range has no side panels.'),
+            (dict(type='rangetop'),'A rangetop sits on its drawers; it has no side panels.'),
+            *[(dict(type=t),'Only an appliance takes side panels.') for t in ('base','sink','cooktop','oven_tower','pantry','filler','appliance_bay')],
+            (dict(type='fridge',variant='panel'),'Only an appliance takes side panels.'),
+            *[(dict(type='dishwasher',panels=v),'Choose both, left, right or none for side panels.') for v in ('bad',True,0,[],{})]]:
+            src=dict(record(),elements=[dict(element)])
+            src['elements'][0].setdefault('panels','both')
+            value=copy.deepcopy(src);self.assertEqual(runs.record_error(value),error)
+            cases.append(dict(source=src,value=value,error=error))
+        self.assertEqual(node(r"""
+const {recordError,kitchenRun}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.source);assert.equal(recordError(v),c.error,JSON.stringify(c.source));assert.deepEqual(v,c.value);if(!c.error)assert.deepEqual(kitchenRun(v),c.parsed);}
+""",dict(cases=cases)),0)
+
     def test_wall_pull_forward_footprint_and_island_fit(self):
         b = joined_building()
         wall = record(at=3)

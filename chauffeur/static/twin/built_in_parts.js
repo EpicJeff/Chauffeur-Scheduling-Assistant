@@ -1,5 +1,5 @@
 // Built-in run part builders; called from kitchen_run_geometry.js in wall-local feet.
-import { elementSpec, elementDepthIn, upperDepthIn, upperBottom, runUpperCuts, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
+import { panelInsets, elementSpec, elementDepthIn, upperDepthIn, upperBottom, runUpperCuts, SIZES, HOOK_RAIL_BAND_IN } from './kitchen_runs.js';
 
 const EPS = 1e-6, I = 1 / 12, T = .75 * I, TOP_THK = 1.5 * I;
 
@@ -412,12 +412,11 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const stacked = e.variant === 'stacked';
       const lt = Math.min(top, specE.top_in * I);
       const bayH = stacked ? lt : Math.max(0, lt - TOP_THK);
-      const bayA = stacked ? a : a + T, bayB = stacked ? b : b - T;
-      if (!stacked) {
-        box('box', a, a + T, 0, bayH, 0, d - T);
-        box('box', b - T, b, 0, bayH, 0, d - T);
-        box('top', a, b, bayH, lt, 0, d);
-      }
+      const [left,right]=panelInsets(e),bayA=a+left,bayB=b-right,panelH=stacked?colTop:bayH;
+      if(left)box('doors',a,a+left,0,panelH,0,d);
+      if(right)box('doors',b-right,b,0,panelH,0,d);
+      if(stacked&&(left||right))builtInCrown(a,b,d);
+      if(!stacked)box('top',a,b,bayH,lt,0,d);
       if (e.model && buildApplianceModel) {
         const inward = new THREE.Vector3(f.inward[0], 0, -f.inward[1]), up = new THREE.Vector3(0, 1, 0);
         const matrix = new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, inward), up, inward);

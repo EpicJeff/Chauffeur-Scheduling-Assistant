@@ -523,6 +523,25 @@ def kitchen_appliances_demo_model():
         elements=elements,style=dict(crown=True),backsplash='full'))[0]
 
 
+def kitchen_panels_demo_model():
+    """Invented panel choices beside glass appliances and the fridge alcove."""
+    from copy import deepcopy
+    from services import twin_model_ops
+    model=kitchen_appliances_demo_model()
+    from services.twin_model_bridge import flatten
+    r=flatten(model)['buildings'][0]['runs'][0]
+    elements=deepcopy(r['elements'])
+    elements[1]['panels']='right'
+    elements[6]['panels']='left'
+    return twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run=r['id'],elements=elements))[0]
+
+
+def seed_kitchen_panels():
+    _require_demo_storage('demo kitchen panels seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_panels_demo_model(), 'edit', note='demo appliance side panels')
+
+
 def seed_kitchen_appliances():
     _require_demo_storage('demo kitchen appliances seed')
     from services import twin_store

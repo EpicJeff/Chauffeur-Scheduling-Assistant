@@ -69,8 +69,8 @@ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
 for(const tier of ['high','low']){
  const p=structuredClone(config.appliancesDemo),o=buildTwin(p,config.kit,tier);await o.ready;
  const stats=kitchenStats(o.root,{tier});console.log('APPLIANCES_DEMO_COST '+JSON.stringify({...stats,newShaderPrograms:0,newTextureUnits:0}));
-  // Appliance bay toe kick: one additional box, 12 triangles at either tier.
-  assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2846:1418,tier});
+  // Task 33: beverage, wine and fridge panels add 72 triangles at either tier.
+  assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2918:1490,tier});
 }
 // Production eligibility on the same 200-wall fixture: unrelated corner
 // frames/pairs are cached, while the dragged run is evaluated at every pose.

@@ -89,9 +89,12 @@ export function kitchenRun(run){
     r.ends={...ISLAND_DEFAULTS.ends,...(r.ends||{})};
   }
   r.materials??={};
-  for(const e of r.elements||[]){const s=spec(r,e);if(!(r.kind==='built_in'&&r.fill))e.width_in??=s.width_in[2];if(s.variants.length)e.variant??=s.variants[0];e.upper??={type:s.upper};}
+  for(const e of r.elements||[]){const s=spec(r,e);if(!(r.kind==='built_in'&&r.fill))e.width_in??=s.width_in[2];if(s.variants.length)e.variant??=s.variants[0];e.upper??={type:s.upper};if(takesPanels(e))e.panels??='both';}
   return r;
 }
+
+export const takesPanels=e=>['dishwasher','beverage_fridge','wine_column','laundry'].includes(e.type)||e.type==='fridge'&&(e.variant??'bare')==='bare';
+export const panelInsets=e=>takesPanels(e)?[(e.panels??'both')==='both'||e.panels==='left'?.75/12:0,(e.panels??'both')==='both'||e.panels==='right'?.75/12:0]:[0,0];
 
 export function recordError(value){
   if(!object(value)||Object.keys(value).some(k=>![...FIELDS,'id'].includes(k)))return 'Choose valid kitchen run settings.';
@@ -170,13 +173,20 @@ export function recordError(value){
     }
   }
   for(const e of r.elements){
-    if(!object(e)||Object.keys(e).some(k=>!['type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove'].includes(k))||typeof e.type!=='string')
+    if(!object(e)||Object.keys(e).some(k=>!['type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove','panels'].includes(k))||typeof e.type!=='string')
       return built?'Choose a valid built-in element; kitchen elements cannot be used on built-ins.':island?'Choose a valid island element.':'Choose a valid kitchen run element.';
     if(island){
       if(TALL_KITCHEN_TYPES.includes(e.type))return `Tall elements can't stand in an island; put the ${ELEMENT_TYPES[e.type].name.toLowerCase()} on a wall run.`;
       if(!ISLAND_TYPES.includes(e.type))return Object.hasOwn(BUILT_IN_TYPES,e.type)?'Choose a valid island element; built-in elements cannot be used on islands.':'Choose a valid island element.';
     }else if(!Object.hasOwn(types(r),e.type))return built?'Choose a valid built-in element; kitchen elements cannot be used on built-ins.':'Choose a valid kitchen run element.';
     const s=spec(r,e),name=s.name;
+    if('panels' in e){
+      if(e.type==='range')return 'A range has no side panels.';
+      if(e.type==='rangetop')return 'A rangetop sits on its drawers; it has no side panels.';
+      if(!takesPanels(e))return 'Only an appliance takes side panels.';
+      if(!['both','left','right','none'].includes(e.panels))return 'Choose both, left, right or none for side panels.';
+      if(e.panels==='both')delete e.panels;
+    }
     if('forward_in' in e){
       if(built)return 'Pull-forward is for kitchens and islands.';
       if(!Number.isFinite(e.forward_in)||e.forward_in<0||e.forward_in>3)return 'Choose a pull-forward from 0 to 3 in.';

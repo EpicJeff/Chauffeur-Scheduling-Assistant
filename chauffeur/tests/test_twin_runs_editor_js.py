@@ -16,7 +16,7 @@ const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
 await test('Task 25 appliance card controls save records',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
- for(const type of ['rangetop','beverage_fridge','appliance_bay','wine_column','filler','fridge']){
+ for(const type of ['dishwasher','rangetop','beverage_fridge','appliance_bay','wine_column','filler','fridge']){
   const p=withRun([{type}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),ops=[],owned=[];
 
   document.body.append(host);
@@ -37,6 +37,22 @@ await test('Task 25 appliance card controls save records',async()=>{
   }finally{owned.forEach(s=>s.dispose?.());host.remove();}
  }
 });
+await test('Task 33 side panel controls on kitchen built-in and island rows',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const [kind,e] of [ ...['dishwasher','fridge','beverage_fridge','wine_column'].map(type=>['kitchen',{type}]),
+  ['built_in',{type:'laundry'}],['island',{type:'dishwasher'}],['island',{type:'beverage_fridge'}],['kitchen',{type:'range'}],['kitchen',{type:'rangetop'}],['kitchen',{type:'fridge',variant:'panel'}]]){
+  const p=withRun([e]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),owned=[],ops=[];r.kind=kind;
+  if(kind==='island'){r.host={floor:b.rooms[0].id};r.at=[5,5];}
+  document.body.append(host);
+  try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,o);},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   const select=host.querySelector('[aria-label="Element 1 side panels"]');
+   if(['range','rangetop'].includes(e.type)||e.variant==='panel'){assert.equal(select,null);continue;}
+   assert.equal(select.value,'both');assert.deepEqual([...select.children].map(o=>o.textContent),['Both','Left','Right','None']);
+   for(const value of ['left','right','none','both']){select.value=value;fire(select,'change');await flush();assert.equal(ops.at(-1).elements[0].panels,value==='both'?undefined:value);}
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
 await test('Task 25 sink default descriptions and inherited appliance tint match sink styles',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const styles of [['apron'],['undermount'],['drop_in'],['apron','undermount']])for(const override of [false,true]){
@@ -45,6 +61,8 @@ await test('Task 25 sink default descriptions and inherited appliance tint match
   try{
    drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
    const sink=host.querySelector('[data-material-slot="Sink"]'),allApron=styles.every(s=>s==='apron');
+    if(allApron&&!override)assert.equal(sink.querySelector('img'),null,'ceramic default has no stainless thumbnail');
+   if(allApron&&!override)assert.equal(sink.querySelector('img'),null,'ceramic default has no stainless thumbnail');
    const label=allApron?'Ceramic':styles.includes('apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
    assert.equal(sink.querySelector('[data-slot-name]').textContent,override?'Stainless, set here':`House default: ${label}`);
    assert.equal(sink.querySelector('[aria-label="Sink override tint"]').value,override?'#456789':allApron?'#f2f3f5':'#182838');
@@ -59,10 +77,10 @@ await test('Task 27 row controls save sink style backsplash and microwave height
   try{
    drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>{ops.push(op);Object.assign(r,op);},report:e=>{throw e;},ownSlot:s=>owned.push(s),library:{selected:()=>({id:'import',kind:'furniture',name:'Fixture'}),onSelect:()=>()=>{},reveal:async()=>{}}});
    const save=async(label,value)=>{const el=host.querySelector(`[aria-label="Element 1 ${label}"]`);assert.ok(el,label);el.value=value;fire(el,'change');await flush();};
-   await save('Backsplash','full');assert.equal(ops.at(-1).elements[0].backsplash,'full');
-   if(type==='sink'){await save('Sink style','apron');assert.equal(ops.at(-1).elements[0].style,'apron');}
+   await save('backsplash','full');assert.equal(ops.at(-1).elements[0].backsplash,'full');
+   if(type==='sink'){await save('sink style','apron');assert.equal(ops.at(-1).elements[0].style,'apron');}
    else if(type==='cooktop'){await save('upper','microwave');assert.equal(ops.at(-1).elements[0].upper.type,'microwave');}
-   else{await save('Microwave height (in)','18');assert.equal(ops.at(-1).elements[0].upper.height_in,18);}
+   else{await save('microwave height (in)','18');assert.equal(ops.at(-1).elements[0].upper.height_in,18);}
    const slots=host.querySelector('[data-run-element]').querySelectorAll('[data-slot-use]');assert.equal(slots.length,2);
    const row=host.querySelector('[data-run-element]'),names=[...row.querySelectorAll('[aria-label]')].map(el=>el.getAttribute('aria-label'));
    assert.equal(new Set(names).size,names.length,type+' row aria-labels are unique');

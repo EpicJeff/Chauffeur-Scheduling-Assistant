@@ -1,5 +1,5 @@
 import { twinDanger, twinAttention } from '../palette.js';
-import { kitchenRun, ELEMENT_TYPES, BUILT_IN_TYPES, ISLAND_TYPES, ISLAND_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
+import { kitchenRun, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, ISLAND_TYPES, ISLAND_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -127,18 +127,19 @@ export function drawRunShelf(host,record,options) {
       if(island||!next.uppers.includes(element.upper?.type))delete element.upper;
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;
-      delete element.style;delete element.faucet_model;delete element.alcove;
+      delete element.style;delete element.faucet_model;delete element.alcove;delete element.panels;
       if(['oven_tower','pantry','fridge','wine_column'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{
       element.variant=value;
       if(element.type==='wine_column'&&value==='double'&&(element.width_in??24)<36)element.width_in=36;
-      if(element.type==='fridge'&&value==='panel')delete element.alcove;
+      if(element.type==='fridge'&&value==='panel'){delete element.alcove;delete element.panels;}
       if(built&&element.type==='laundry'){
         if(value==='stacked')element.upper={type:'none'};
         else if(value==='side_by_side'&&'width_in' in element&&element.width_in<54)element.width_in=54;
       }
     }),spec.variants.map(v=>[v,variantLabel(v)]));
+    if(takesPanels(e))field(row,label('side panels'),e.panels,value=>editElement(index,element=>{if(value==='both')delete element.panels;else element.panels=value;}),[['both','Both'],['left','Left'],['right','Right'],['none','None']]);
     const isAuto=built&&p.fill&&!('width_in' in record.piece.elements[index]);
     const sharedWidth=span?span.widths_in[index]:e.width_in;
     const minW=e.type==='wine_column'&&e.variant==='double'?36:built&&e.type==='laundry'&&e.variant==='side_by_side'?54:spec.width_in[0];
@@ -154,13 +155,13 @@ export function drawRunShelf(host,record,options) {
         const reason=document.createElement('small');reason.textContent='A niche needs an upper at least 24 in wide.';row.append(reason);
       }
     }
-    if(!built&&!island&&!['oven_tower','pantry','fridge','wine_column'].includes(e.type))field(row,label('Backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
+    if(!built&&!island&&!['oven_tower','pantry','fridge','wine_column'].includes(e.type))field(row,label('backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
       if(value==='full')element.backsplash=value;else delete element.backsplash;
     }),[['uppers','Run setting'],['full','Full height']]);
-    if(e.type==='sink')field(row,label('Sink style'),e.style??'undermount',value=>editElement(index,element=>{
+    if(e.type==='sink')field(row,label('sink style'),e.style??'undermount',value=>editElement(index,element=>{
       if(value==='undermount')delete element.style;else element.style=value;
     }),[['undermount','Undermount'],['apron','Apron front'],['drop_in','Drop-in']]);
-    if(e.upper.type==='microwave')field(row,label('Microwave height (in)'),e.upper.height_in??17,value=>editElement(index,element=>{
+    if(e.upper.type==='microwave')field(row,label('microwave height (in)'),e.upper.height_in??17,value=>editElement(index,element=>{
       element.upper={...element.upper,height_in:value};
     }),null,[14,20]);
     if(built){
@@ -202,7 +203,8 @@ export function drawRunShelf(host,record,options) {
     resolve:ref=>{
       const q=parsed(),inheritedSink=key==='sink'&&!ref;
       const sinks=inheritedSink?(q?.elements||[]).filter(e=>e.type==='sink'):[],allApron=sinks.length>0&&sinks.every(e=>e.style==='apron');
-      const fallback=key==='hood'?q?.materials.box:inheritedSink?(allApron?{id:'stainless',color:'#f2f3f5'}:q?.materials.appliance):null;
+      const fallback=key==='hood'?q?.materials.box:inheritedSink?(allApron?null:q?.materials.appliance):null;
+      if(inheritedSink&&allApron)return {ref:{color:'#f2f3f5'},current:{name:'Ceramic',color:'#f2f3f5',thumb:null},inherited:true,text:'House default: Ceramic'};
       const description=surfaceDescription(getPlan(),{ref:ref??fallback,role:roles[key],building:building(),level:frame()?.level},getKit());
       if(inheritedSink){
         const name=allApron?'Ceramic':sinks.some(e=>e.style==='apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
