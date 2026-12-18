@@ -81,18 +81,19 @@ for _type, _name, _width, _variants, _depth, _top, _upper in [
     BUILT_IN_TYPES[_type] = dict(name=_name,width_in=_width,variants=_variants,depth_in=_depth,top_in=_top,
         upper=_upper,uppers=('none',) if _type in ('tall','bookcase','filler','hook_rail') else BUILT_IN_UPPERS,model=_type=='laundry')
 
-BATH_SLOTS = ('box','doors','counter','hardware','fixture','mirror')
+BATH_SLOTS = ('box','doors','counter','hardware','fixture','mirror','tile')
 BATH_RANGES = dict(counter_in=(30,38,34),depth_in=(16,24,21))
 BATH_UPPERS = dict(bottom_in=(36,60,40),top_in=(66,96,84))
-BATH_PRESETS = ('single_vanity','double_vanity','vanity_tower')
+BATH_PRESETS = ('single_vanity','double_vanity','vanity_tower','toilet','alcove_tub','walk_in_shower','tub_shower')
 BATH_TYPES = {}
 for _type,_name,_width,_variants,_upper in [
         ('vanity','Vanity',(18,72,36),('doors','drawers','open','floating'),'mirror'),
         ('vessel_vanity','Vessel vanity',(18,72,30),('doors','drawers','open','floating'),'mirror'),
         ('drawers','Drawers',(12,36,18),(),'none'),('tower','Linen tower',(12,24,18),('counter','floor'),'none'),
-        ('knee','Makeup knee',(24,48,30),(),'mirror'),('filler','Filler',(1,6,3),(),'none')]:
+        ('knee','Makeup knee',(24,48,30),(),'mirror'),('filler','Filler',(1,6,3),(),'none'),
+        ('toilet','Toilet',(30,36,30),('floor','wall_hung'),'none'),('tub','Tub',(54,72,60),('alcove','drop_in'),'none'),('shower','Shower',(32,72,48),('alcove','walk_in'),'none')]:
     BATH_TYPES[_type]=dict(name=_name,width_in=_width,variants=_variants,upper=_upper,
-        uppers=('none',) if _type in ('tower','filler') else ('mirror','medicine','shelf','none'),model=_type in ('vanity','vessel_vanity'))
+        uppers=('none',) if _type in ('tower','filler','tub','shower') else ('none','shelf','medicine') if _type=='toilet' else ('mirror','medicine','shelf','none'),model=_type in ('vanity','vessel_vanity','toilet','tub','shower'))
 
 def bath_upper_defaults(e,width=None):
     if width is None: width=e.get('width_in',BATH_TYPES[e['type']]['width_in'][2])
@@ -113,8 +114,15 @@ NO_ROOM = 'Put the kitchen run on a wall inside a room.'
 NO_ISLAND_ROOM = 'Put the island on a room floor.'
 
 
+def floor_piece(run): return run.get('kind') in ('island','bath_floor')
+
+
 def kitchen_run(run):
     r = deepcopy(run)
+    if r.get('kind')=='bath_floor':
+        r.setdefault('rotation',0); r.setdefault('materials',{})
+        r['elements']=[{**dict(width_in=66,variant='oval',filler='left'),**e} for e in r.get('elements',[])]
+        return r
     if r.get('kind')=='island' and r.get('form')=='table':
         r.setdefault('rotation',0)
         for k,v in TABLE_RANGES.items(): r.setdefault(k,v[2])
@@ -154,20 +162,25 @@ def kitchen_run(run):
         if takes_panels(e): e.setdefault('panels','both')
         if r['kind']=='bath':
             if e['type'] in ('vanity','vessel_vanity'): e.setdefault('sinks',1)
+            if e['type']=='tub': e.setdefault('depth_in',30); e.setdefault('shower','none')
+            if e['type']=='shower':
+                e.setdefault('depth_in',36)
+                if e['variant']=='walk_in': e.setdefault('glass_side','left')
             if e['upper']['type'] in ('mirror','medicine'): e['upper']={**bath_upper_defaults(e),**e['upper']}
     return r
 
 
 def record_error(value):
     """Validate atomically, then replace with the default-free canonical record."""
+    if isinstance(value,dict) and value.get('kind')=='bath_floor': return _bath_floor_record_error(value)
     if isinstance(value,dict) and _table_cabinets(value): return TABLE_NO_CABINETS
     if not isinstance(value, dict) or set(value) - set(FIELDS) - {'id'}:
         return 'Choose valid kitchen run settings.'
     if 'id' in value and (not isinstance(value['id'], str) or not re.fullmatch(r'run:[0-9]+',value['id'])):
         return 'Choose a kitchen run id like run:0.'
     kind = value.get('kind', 'kitchen')
-    if kind not in ('kitchen','built_in','island','bath'):
-        return 'Choose kitchen, built_in, island or bath for the run kind.'
+    if kind not in ('kitchen','built_in','island','bath','bath_floor'):
+        return 'Choose kitchen, built_in, island, bath or bath_floor for the run kind.'
     built = kind == 'built_in'
     island = kind == 'island'
     host = value.get('host')
@@ -429,8 +442,8 @@ def _bath_record_error(value):
             if r[k]==default: del r[k]
     for e in r['elements']:
         if not isinstance(e,dict) or not isinstance(e.get('type'),str) or e['type'] not in BATH_TYPES:
-            return 'Choose a vanity, vessel vanity, drawers, tower, knee or filler.'
-        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model'}: return 'Choose a valid bathroom element.'
+            return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.'
+        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side'}: return 'Choose a valid bathroom element.'
         s=BATH_TYPES[e['type']]; name=s['name']; width=e.get('width_in',s['width_in'][2])
         if 'width_in' in e:
             lo,hi,default=s['width_in']
@@ -439,7 +452,23 @@ def _bath_record_error(value):
         if 'variant' in e:
             if e['variant'] not in s['variants']: return f'Choose a valid {name} variant.'
             if e['variant']==s['variants'][0]: del e['variant']
-        if any(k in e for k in ('sinks','model','faucet_model')) and not s['model']: return 'Only a vanity takes a sink.'
+        vanity=e['type'] in ('vanity','vessel_vanity')
+        if ('sinks' in e and not vanity) or (any(k in e for k in ('model','faucet_model')) and not s['model']): return 'Only a vanity takes a sink.'
+        if 'faucet_model' in e and not vanity and e['type']!='tub': return 'Only a vanity or tub takes a faucet model.'
+        if 'depth_in' in e:
+            if e['type'] not in ('tub','shower'): return 'Only a tub or shower takes a depth.'
+            lo,hi,default=(30,32,30) if e['type']=='tub' else (32,60,36)
+            if not porch._number(e['depth_in']) or not lo<=e['depth_in']<=hi: return f"Choose a {e['type']} depth from {lo} to {hi} in."
+            if e['depth_in']==default: del e['depth_in']
+        if 'shower' in e:
+            if e['type']!='tub': return 'Only a tub takes a shower.'
+            if e['shower'] not in ('none','head','glass'): return 'Choose none, head or glass for the tub shower.'
+            if e['shower']!='none' and e.get('variant')=='drop_in': return 'A drop-in tub cannot take a shower.'
+            if e['shower']=='none': del e['shower']
+        if 'glass_side' in e:
+            if e['type']!='shower' or e.get('variant')!='walk_in': return 'Only a walk-in shower takes a glass side.'
+            if e['glass_side'] not in ('left','right'): return 'Choose left or right for the glass side.'
+            if e['glass_side']=='left': del e['glass_side']
         if 'sinks' in e:
             if not porch._number(e['sinks']) or e['sinks'] not in (1,2): return 'Choose 1 or 2 sinks.'
             if e['sinks']==2 and width<60: return 'Choose a double vanity width of at least 60 in.'
@@ -504,6 +533,54 @@ def _bath_record_error(value):
     return None
 
 
+def _library_material_error(value):
+    """Validate a run material directly, without constructing another piece."""
+    from services.twin_library import material_slot_error
+    return 'Choose a Library material.' if material_slot_error(value) else None
+
+
+def _bath_floor_record_error(value):
+    settings='Choose valid freestanding tub settings.'
+    if set(value)-{'id','kind','host','at','rotation','elements','materials'}: return settings
+    if 'id' in value and (not isinstance(value['id'],str) or not re.fullmatch(r'run:[0-9]+',value['id'])): return 'Choose a kitchen run id like run:0.'
+    host=value.get('host')
+    if not isinstance(host,dict) or set(host)!={'floor'} or not isinstance(host.get('floor'),str): return settings
+    at=value.get('at')
+    if not isinstance(at,list) or len(at)!=2 or not all(porch._number(v) for v in at): return 'Choose a finite [x, y] plan position for the tub.'
+    if not isinstance(value.get('elements'),list) or len(value['elements'])!=1: return 'A freestanding tub has one element.'
+    r=deepcopy(value); e=r['elements'][0]
+    if not isinstance(e,dict) or e.get('type')!='freestanding_tub' or set(e)-{'type','width_in','variant','filler','model','faucet_model'}: return settings
+    if 'width_in' in e:
+        if not porch._number(e['width_in']) or not 54<=e['width_in']<=72: return 'Choose a freestanding tub width from 54 to 72 in.'
+        if e['width_in']==66: del e['width_in']
+    for key,choices,words in [('variant',('oval','slipper'),'Choose oval or slipper for the tub shape.'),('filler',('left','right','none'),'Choose left, right or none for the tub filler.')]:
+        if key in e:
+            if e[key] not in choices: return words
+            if e[key]==choices[0]: del e[key]
+    for key in ('model','faucet_model'):
+        if key in e:
+            if e[key] is None: del e[key]
+            elif not isinstance(e[key],str) or not e[key] or len(e[key])>200: return 'Choose a Library model.'
+    if 'rotation' in r:
+        if not porch._number(r['rotation']): return 'Choose a finite tub rotation in degrees.'
+        r['rotation']=r['rotation']%360+0
+        if r['rotation']==0: del r['rotation']
+    if 'materials' in r:
+        words='Choose null or a Library material for each freestanding tub material slot.'
+        if not isinstance(r['materials'],dict) or set(r['materials'])-{'fixture','hardware'}: return words
+        from services.twin_library import normalize_material_slot
+        clean={}
+        for k,v in r['materials'].items():
+            if _library_material_error(v): return words
+            material=normalize_material_slot(v, validate_id=False)
+            if material: clean[k]=material
+        if clean: r['materials']=clean
+        else: del r['materials']
+    r['at']=[v+0 for v in r['at']]
+    value.clear();value.update(r)
+    return None
+
+
 def _table_record_error(value):
     if set(value)-{'id','kind','host','at','rotation','form','materials',*_TABLE_FIELDS}:
         return 'Choose valid table settings.'
@@ -532,10 +609,10 @@ def _table_record_error(value):
     return None
 
 
-def island_frame(building, run):
-    """Floor-hosted island coordinate frame and counter footprint in plan feet."""
+def floor_piece_frame(building, run):
+    """Shared floor-piece coordinate frame and reserved footprint in plan feet."""
     value = {k: deepcopy(v) for k, v in run.items() if k in (*FIELDS, 'id')}
-    if value.get('kind') != 'island' or record_error(value):
+    if not floor_piece(value) or record_error(value):
         return None
     floor_id = value['host']['floor']
     room = next((rm for rm in building.get('rooms', []) if rm.get('id') == floor_id and not _lost(rm)), None)
@@ -548,6 +625,14 @@ def island_frame(building, run):
     c, s = math.cos(rad), math.sin(rad)
     along = [c + 0, s + 0]
     inward = [-s + 0, c + 0]
+    if parsed.get('kind')=='bath_floor':
+        e=parsed['elements'][0];w=e['width_in']/12;d=32/12
+        lo=-10/12 if e['filler']=='left' else 0;hi=w+(10/12 if e['filler']=='right' else 0)
+        centre=[v+0 for v in parsed['at']];cx=(lo+hi)/2
+        def to_plan(x,z): return [v+(x-cx)*along[i]+(z-d/2)*inward[i]+0 for i,v in enumerate(centre)]
+        return dict(room=room,level=level,floor=floor,centre=centre,along=along,inward=inward,
+                    box=dict(lo=[0,0],hi=[w,d]),counter=dict(lo=[lo,0],hi=[hi,d]),
+                    footprint=[to_plan(lo,0),to_plan(hi,0),to_plan(hi,d),to_plan(lo,d)])
     if parsed.get('form')=='table':
         w,d=parsed['length_in']/12,parsed['width_in']/12
         centre=[v+0 for v in parsed['at']]
@@ -580,9 +665,12 @@ def island_frame(building, run):
                 footprint=footprint)
 
 
+island_frame = floor_piece_frame
+
+
 def run_span(building,run):
     """Host-frame reservation and resolved widths; fixed fill columns may overrun it."""
-    if run.get('kind')=='island': return None
+    if floor_piece(run): return None
     widths=[e.get('width_in',_spec(run,e)['width_in'][2]) for e in run.get('elements',[])]
     direction=-1 if run['host']['side']=='left' else 1
     start=run['at']
@@ -609,7 +697,7 @@ def run_span(building,run):
 
 
 def run_frame(building, run):
-    if run.get('kind') == 'island': return None
+    if floor_piece(run): return None
     value = {k:deepcopy(v) for k,v in run.items() if k in (*FIELDS,'id')}
     if record_error(value): return None
     parsed = kitchen_run(value)
@@ -648,8 +736,8 @@ def run_frame(building, run):
 def run_error(building, run):
     value = {k:deepcopy(v) for k,v in run.items() if k in (*FIELDS,'id')}
     if error := record_error(value): return error
-    if value.get('kind') == 'island':
-        return None if island_frame(building, value) is not None else NO_ISLAND_ROOM
+    if floor_piece(value):
+        return None if island_frame(building, value) is not None else ('Put the tub on a room floor.' if value.get('kind')=='bath_floor' else NO_ISLAND_ROOM)
     frame = run_frame(building, run)
     if frame is None: return CHOOSE_WALL
     return NO_ROOM if frame['room'] is None else None
@@ -747,7 +835,8 @@ def element_depth_in(p,e):
 
 
 def run_depth(run):
-    if run.get('kind')=='bath': return run.get('depth_in',21)+1
+    if run.get('kind')=='bath_floor': return 32
+    if run.get('kind')=='bath': return max([run.get('depth_in',21)+1]+[bath_element_depth(run,e) for e in run.get('elements',[])])
     if run.get('kind')=='island' and run.get('form')=='table': return run.get('width_in',36)
     if run.get('kind')=='island': return SIZES['base_depth_in']+(run.get('back',{}).get('depth_in',24) if run.get('faces')=='both' else 0)
     if run.get('kind')!='built_in': return SIZES['base_depth_in']
@@ -865,7 +954,7 @@ def _island_fit(building, run):
             inches=_round_tenth(abs(delta))
             issues.append(dict(element=None,kind='overrun' if delta>0 else 'underfill',overrun_in=inches,
                                message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the island box."))
-    noun = 'table' if parsed.get('form') == 'table' else 'island'
+    noun = 'tub' if parsed.get('kind')=='bath_floor' else 'table' if parsed.get('form') == 'table' else 'island'
     title = noun.capitalize()
     poly = f['room'].get('polygon') or []
     fp = f['footprint']
@@ -906,7 +995,7 @@ def _island_fit(building, run):
     for other in building.get('runs', []):
         if other is run or (run.get('id') is not None and other.get('id') == run.get('id')) or _lost(other):
             continue
-        if other.get('kind') == 'island':
+        if floor_piece(other):
             g = island_frame(building, other)
             if g is None or g['room'].get('level') != level_id:
                 continue
@@ -915,7 +1004,7 @@ def _island_fit(building, run):
             ov = _sat_overlap_ft(fp, obs) * 12
             if ov >= .05:
                 inches = _round_tenth(ov)
-                label = 'another table' if other.get('form') == 'table' else 'another island'
+                label = 'another tub' if other.get('kind')=='bath_floor' else 'another table' if other.get('form') == 'table' else 'another island'
                 issues.append(dict(element=None, kind='overlap', overrun_in=inches,
                                    message=f'{title} overlaps {label} by {inches:g} in.'))
         else:
@@ -939,6 +1028,7 @@ def _island_fit(building, run):
             inches = _round_tenth(ov)
             issues.append(dict(element=None, kind='overlap', overrun_in=inches,
                                message=f'{title} overlaps a fireplace by {inches:g} in.'))
+    if parsed.get('kind')=='bath_floor': return issues
     # 3. Walkway clearance on each of the four counter sides.
     p0, p1, p2, p3 = fp
     along, inward = f['along'], f['inward']
@@ -973,7 +1063,7 @@ def _island_fit(building, run):
 
 def _corner_pairs(building,include_butts=False):
     frames=[(r,run_frame(building,r)) for r in building.get('runs',[])
-            if not _lost(r) and r.get('kind')!='island' and isinstance(r.get('id'),str) and re.fullmatch(r'run:[0-9]+',r['id'])]
+            if not _lost(r) and not floor_piece(r) and isinstance(r.get('id'),str) and re.fullmatch(r'run:[0-9]+',r['id'])]
     frames=[(r,f) for r,f in frames if f and f['room']]
     frames.sort(key=lambda pair:int(pair[0]['id'].split(':')[1]))
     result=[]
@@ -1015,7 +1105,7 @@ def run_corners(building,butts=False): return _corner_pairs(building,bool(butts)
 
 
 def run_fit(building,run,corners=None):
-    if run.get('kind')=='island': return _island_fit(building,run)
+    if floor_piece(run): return _island_fit(building,run)
     f=run_frame(building,run)
     if f is None or f['room'] is None: return []
     parsed=kitchen_run(run); issues=_sink_issues(parsed); corner_spans=[]
@@ -1025,7 +1115,7 @@ def run_fit(building,run,corners=None):
         corners=[*corners,*[p for p in _corner_pairs(building,True) if p.get('butt')]]
     corner_owners = {p['owner'] for p in corners if p['other'] == run.get('id')}
     other_frames = [(other, run_frame(building, other)) for other in building.get('runs', [])
-                    if not _lost(other) and other.get('kind') != 'island' and other.get('id') != run.get('id')
+                    if not _lost(other) and not floor_piece(other) and other.get('id') != run.get('id')
                     and (other.get('id') in corner_owners or _host_span(f['line'], other, 0, 0) is not None)]
     run_spans = [span for other, g in other_frames if g
                  and (span := _host_span(f['line'], other, g['left_ft'], g['right_ft'])) is not None]
@@ -1074,6 +1164,7 @@ def run_fit(building,run,corners=None):
     if not porch._number(ceiling): ceiling=(f['level'] or {}).get('ceiling')
     ceiling_in=((f['level'] or {}).get('elevation',0)+ceiling-f['floor'])*12 if porch._number(ceiling) else None
     bath=parsed['kind']=='bath'
+    wet_top=run_top(building,run)['top_in'] if bath else 108
     built=parsed['kind']=='built_in'
     built_top=run_top(building,run)['top_in'] if built else None
     kitchen_ceiling=run_top(building,{**run,'top':'ceiling'})['top_in'] if not built and any(e['upper']['type'] in ('stacked','chimney_hood') for e in parsed['elements']) else None
@@ -1119,14 +1210,14 @@ def run_fit(building,run,corners=None):
             if lower_top is None: lower_top=built_top
             if e['type']=='hook_rail': lower_top=HOOK_RAIL_BAND_IN[1]
             top=built_top if e['upper']['type']!='none' else lower_top
-        if bath: top=bath_element_top(parsed,e)
+        if bath: top=bath_element_top(parsed,e,wet_top)
         for o,span in opening_spans:
             overlap=_overlap(lo,hi,*span)
             if overlap<=EPS: continue
             if o.get('kind')!='window': add(i,'door',overlap*12,'overlaps a door by {inches} in.')
             elif bath:
                 off=(f['floor']-(f['level'] or {}).get('elevation',0))*12; sill=o['sill']*12-off; head=o.get('head',math.inf)*12-off
-                if any(b>sill+EPS and a<head-EPS for a,b in bath_bands(parsed,e)): add(i,'window',overlap*12,'crosses a window by {inches} in.')
+                if any(b>sill+EPS and a<head-EPS for a,b in bath_bands(parsed,e,wet_top)): add(i,'window',overlap*12,'crosses a window by {inches} in.')
             elif built:
                 sill=o['sill']*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
                 head=o.get('head',math.inf)*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
@@ -1174,19 +1265,34 @@ def run_fit(building,run,corners=None):
     return issues
 
 
-def bath_bands(p,e):
-    bands=[(0 if e.get('variant')=='floor' else p['counter_in'],p['uppers']['top_in'])] if e['type']=='tower' else [(12 if e.get('variant')=='floating' else 0,p['counter_in']+4)]
+def bath_element_depth(p,e):
+    if e['type']=='toilet': return 22 if e.get('variant')=='wall_hung' else 28
+    if e['type']=='tub': return e.get('depth_in',30)
+    if e['type']=='shower': return e.get('depth_in',36)
+    return p.get('depth_in',21)+1
+
+def bath_bands(p,e,wet_top=108):
+    if e['type']=='tub': return [(0,34 if e.get('variant')=='drop_in' else 84)]
+    if e['type']=='shower': return [(0,wet_top)]
+    bands=[(0,48 if e.get('variant')=='wall_hung' else 30)] if e['type']=='toilet' else [(0 if e.get('variant')=='floor' else p['counter_in'],p['uppers']['top_in'])] if e['type']=='tower' else [(12 if e.get('variant')=='floating' else 0,p['counter_in']+4)]
     if e['upper']['type'] in ('mirror','medicine'): bands.append((p['uppers']['bottom_in'],p['uppers']['bottom_in']+e['upper']['height_in']))
     if e['upper']['type']=='shelf': bands.append((p['uppers']['bottom_in']+18,p['uppers']['bottom_in']+19.5))
     return bands
 
-def bath_element_top(p,e): return max(b for a,b in bath_bands(p,e))
+def bath_element_top(p,e,wet_top=108): return max(b for a,b in bath_bands(p,e,wet_top))
+
+# Insets are at most 0.5 in, so width-4 binds; the interior term documents the glass and tile insets.
+def shower_door_in(s,f):
+    width=(s['hi_ft']-s['lo_ft'])*12
+    left=.5 if abs(s['lo_ft']-f['line']['start'])<=1/12+EPS else .375
+    right=.5 if abs(s['hi_ft']-f['line']['end'])<=1/12+EPS else .375
+    return min(width-4,30,width-left-right-2)
 
 def _bath_clearance(building,run,p,f):
     obstacles=list(wall_face_rects(building,f['room']['level']))
     for other in building.get('runs',[]):
         if other.get('id')==run.get('id') or _lost(other): continue
-        if other.get('kind')=='island':
+        if floor_piece(other):
             g=island_frame(building,other)
             if g and g['room']['level']==f['room']['level']: obstacles.append(g['footprint'])
         else:
@@ -1198,17 +1304,40 @@ def _bath_clearance(building,run,p,f):
         if hit and hit[0]==f['room']['level']: obstacles.append(hit[1])
     issues=[]
     for s in f['elements']:
-        e=p['elements'][s['index']]
-        if e['type'] not in ('vanity','vessel_vanity','knee'): continue
-        origin=[v+(s['lo_ft']-f['start_ft'])*f['along'][j]+run_depth(run)/12*f['inward'][j] for j,v in enumerate(f['face'])]
-        ds=[_clip_strip_min_v(poly,origin,f['along'],f['inward'],s['hi_ft']-s['lo_ft']) for poly in obstacles]
-        if any(d is not None and d*12<21-EPS for d in ds): issues.append(dict(element=s['index'],kind='clearance',message='Under 21 in of space in front of the vanity.'))
+        e=p['elements'][s['index']]; depth=bath_element_depth(p,e); width=(s['hi_ft']-s['lo_ft'])*12
+        origin=[v+(s['lo_ft']-f['start_ft'])*f['along'][j]+depth/12*f['inward'][j] for j,v in enumerate(f['face'])]
+        ds=[_clip_strip_min_v(poly,origin,f['along'],f['inward'],width/12) for poly in obstacles]
+        def warn(message): issues.append(dict(element=s['index'],kind='clearance',message=message))
+        if e['type'] in ('vanity','vessel_vanity','knee','toilet') and any(d is not None and d*12<21-EPS for d in ds):
+            warn('Under 21 in of space in front of the toilet.' if e['type']=='toilet' else 'Under 21 in of space in front of the vanity.')
+        if e['type']=='shower' and e.get('variant')!='walk_in':
+            swing=shower_door_in(s,f)
+            if any(d is not None and d*12<swing-EPS for d in ds): warn(f'The shower door needs {_round_tenth(swing):g} in to swing open.')
+        if e['type']=='toilet':
+            if e.get('variant')=='wall_hung' and e['upper']['type']=='medicine' and p['uppers']['bottom_in']<46-EPS and p['uppers']['bottom_in']+e['upper']['height_in']>40+EPS:
+                warn('The medicine cabinet covers the flush plate.')
+            center=(s['lo_ft']+s['hi_ft'])/2
+            side_origin=[v+width/24*f['along'][j] for j,v in enumerate(origin)]
+            side=False
+            for sign in (-1,1):
+                side_obstacles=[poly for poly in obstacles if all(sum((v-side_origin[j])*f['along'][j]*sign for j,v in enumerate(pt))>=-EPS for pt in poly)]
+                distances=[_clip_strip_min_v(poly,side_origin,f['inward'],[v*sign for v in f['along']],21/12) for poly in side_obstacles]
+                if any(d is not None and d*12<15-EPS for d in distances): side=True
+            for other in f['elements']:
+                n=p['elements'][other['index']]
+                if other['index']==s['index'] or n['type'] not in ('tub','shower','tower','vanity','vessel_vanity'): continue
+                # Vanities are already deeper than the counter; taller than 34 in is the meaningful gate.
+                if bath_element_depth(p,n)<=p['depth_in']+EPS or bath_element_top(p,n)<=34+EPS: continue
+                if max(other['lo_ft']-center,center-other['hi_ft'],0)*12<15-EPS: side=True
+            if side: warn('Under 15 in from the toilet centre to the side.')
     return issues
 
 def bath_preset(building,wall,side,name,at=None):
-    if name not in BATH_PRESETS: raise ValueError('Choose single_vanity, double_vanity or vanity_tower.')
+    if name not in BATH_PRESETS: raise ValueError('Choose single_vanity, double_vanity, vanity_tower, toilet, alcove_tub, walk_in_shower or tub_shower.')
     elements=([dict(type='vanity',width_in=72,sinks=2,upper=dict(type='mirror',width_in=68))] if name=='double_vanity' else
-              [dict(type='vanity',width_in=48),dict(type='tower',width_in=18)] if name=='vanity_tower' else [dict(type='vanity',width_in=36)])
+              [dict(type='vanity',width_in=48),dict(type='tower',width_in=18)] if name=='vanity_tower' else
+              [dict(type='toilet',width_in=30)] if name=='toilet' else [dict(type='shower',width_in=48,variant='walk_in')] if name=='walk_in_shower' else
+              [dict(type='tub',width_in=60,**(dict(shower='glass') if name=='tub_shower' else {}))] if name in ('alcove_tub','tub_shower') else [dict(type='vanity',width_in=36)])
     width=sum(e['width_in'] for e in elements)/12
     pos=default_run_at(building,wall,side,width) if at is None else at
     r=dict(kind='bath',host=dict(wall=wall,side=side),at=pos if pos is not None else 0,elements=elements)
@@ -1231,7 +1360,7 @@ def _free_spans(building,wall,side,exclude=None,ignore_fill=False):
             if span is not None: blocked.append(span)
     for o in building.get('runs',[]):
         if o is exclude or exclude and o.get('id') is not None and o.get('id')==exclude.get('id'): continue
-        if o.get('kind')=='island': continue
+        if floor_piece(o): continue
         if ignore_fill and o.get('kind') in ('built_in','bath') and o.get('fill'): continue
         if not _lost(o) and (g:=run_frame(building,o)):
             span=_host_span(f,o,g['left_ft'],g['right_ft'])
@@ -1397,7 +1526,7 @@ def fill_off_at(building, run, width_ft=None):
         for o in building.get('runs', []):
             if o is run or (run.get('id') is not None and o.get('id') == run.get('id')):
                 continue
-            if _lost(o) or o.get('kind') == 'island' or (o.get('kind') == 'built_in' and o.get('fill')):
+            if _lost(o) or floor_piece(o) or (o.get('kind') == 'built_in' and o.get('fill')):
                 continue
             g = run_frame(building, o)
             if g and (sp := _host_span(line, o, g['left_ft'], g['right_ft'])) is not None:
@@ -1438,7 +1567,7 @@ def _resolve_room(building, ref):
 
 
 def _kind_change_error(old_kind, new_kind):
-    labels = dict(kitchen=('A kitchen', 'a kitchen'), built_in=('A built-in', 'a built-in'), island=('An island', 'an island'), bath=('A bathroom','a bathroom'))
+    labels = dict(kitchen=('A kitchen', 'a kitchen'), built_in=('A built-in', 'a built-in'), island=('An island', 'an island'), bath=('A bathroom','a bathroom'), bath_floor=('A tub','a tub'))
     return f"{labels[old_kind][0]} can't become {labels[new_kind][1]}. Delete it and add {labels[new_kind][1]} instead."
 
 
@@ -1480,9 +1609,9 @@ def apply_op(model,op,actor='person'):
         previous = {} if adding else records[index]
         current_kind = previous.get('kind') or 'kitchen'
         if _table_cabinets({**op,'kind':op.get('kind',current_kind),'form':op.get('form',previous.get('form'))}): porch._fail(TABLE_NO_CABINETS)
-        if not adding and not any(k in op for k in FIELDS) and not (current_kind == 'island' and 'room' in op):
+        if not adding and not any(k in op for k in FIELDS) and not (floor_piece(previous) and 'room' in op):
             porch._fail('Choose kitchen run settings to change.')
-        if not adding and 'kind' in op and op['kind'] in ('kitchen','built_in','island','bath'):
+        if not adding and 'kind' in op and op['kind'] in ('kitchen','built_in','island','bath','bath_floor'):
             if op['kind']!=current_kind:
                 porch._fail(_kind_change_error(current_kind, op['kind']))
         r={} if adding else {k:deepcopy(v) for k,v in previous.items() if k in (*FIELDS,'id')}
@@ -1491,7 +1620,7 @@ def apply_op(model,op,actor='person'):
             for k in (*inactive,'materials'): r.pop(k,None)
         r.update({k:deepcopy(op[k]) for k in FIELDS if k in op})
         if _table_cabinets({**op,'kind':r.get('kind'),'form':r.get('form')}): porch._fail(TABLE_NO_CABINETS)
-        is_island = (r.get('kind') if r.get('kind') is not None else 'kitchen') == 'island'
+        is_island = floor_piece(r)
         if not adding and is_island and 'room' in op and 'host' not in op:
             r['host'] = dict(floor=_resolve_room(b, op['room']))
         if adding:
@@ -1511,7 +1640,8 @@ def apply_op(model,op,actor='person'):
             if 'elements' not in r and not is_island:
                 spans=_free_spans(b,host.get('wall'),host.get('side')) if isinstance(host,dict) else []
                 r['elements']=[dict(type='vanity')] if r.get('kind')=='bath' else [dict(type='cabinet')] if r.get('kind')=='built_in' else default_run_elements(max((z-a for a,z in spans),default=0))
-        if is_island and (adding or previous.get('form')=='table' and op.get('form')=='island') and 'elements' not in r and r.get('form')!='table':
+        if adding and r.get('kind')=='bath_floor' and 'elements' not in r: r['elements']=[dict(type='freestanding_tub')]
+        if r.get('kind')=='island' and (adding or previous.get('form')=='table' and op.get('form')=='island') and 'elements' not in r and r.get('form')!='table':
             host=r.get('host')
             rm = next((rm for rm in b.get('rooms', []) if isinstance(host, dict) and rm.get('id') == host.get('floor') and not _lost(rm)), None)
             poly = (rm or {}).get('polygon') or []
@@ -1546,6 +1676,7 @@ def apply_op(model,op,actor='person'):
     b['runs']=records
     words=dict(zip(OPS,('Added the kitchen run.','Changed the kitchen run.','Removed the kitchen run.')))[op['op']]
     if r.get('kind')=='built_in': words=words.replace('kitchen run','built-in')
+    elif r.get('kind')=='bath_floor': words=words.replace('kitchen run','tub')
     elif r.get('kind')=='bath': words=words.replace('kitchen run','bathroom')
     elif r.get('kind')=='island': words=words.replace('kitchen run','table' if r.get('form')=='table' else 'island')
     if op['op']!=OPS[2]: words+=''.join(' '+i['message'] for i in run_fit(b,r))

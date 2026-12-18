@@ -1,6 +1,6 @@
 import { buildFireplaceBody, fireplaceEnds } from './fireplace_body.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
-import { runError, runFrame, islandFrame } from './kitchen_runs.js';
+import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';
 import { porchFireplaceObstacles } from './porch_fireplace_obstacles.js';
 import { roomFireplace, roomFireplaceBodyFrame, roomFireplaceError } from './room_fireplaces.js';
@@ -702,7 +702,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   }
   for(const run of b.runs||[]){
     for(const [slot,ref] of Object.entries(run.materials||{}))if(ref){
-      const role={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread',fixture:'counter',mirror:'stainless'}[slot];
+      const role={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread',fixture:'counter',mirror:'stainless'}[slot];
       if(role)finishes.push(['kitchen-run',run.id,slot,resolved(role,ref)]);
     }
     for(const [index,e] of (run.elements||[]).entries())for(const [part,id] of [['model',e.model],['faucet',e.faucet_model],['upper',e.upper?.model]])if(id){
@@ -6122,7 +6122,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     buildKitchens();
     function buildKitchens(){
       for(const level of b.levels||[]){
-        const runs=kitchenRuns.filter(r=>(r.kind==='island'?islandFrame(b,r)?.room?.level:runFrame(b,r)?.wall.level)===level.id);
+        const runs=kitchenRuns.filter(r=>(floorPiece(r)?islandFrame(b,r)?.room?.level:runFrame(b,r)?.wall.level)===level.id);
         // Material ranges must include every run on a level, including when a
         // structure patch replaces just one room's kitchen.
         if(!runs.length||openingWalls&&!patch&&!(b.walls||[]).some(w=>openingWalls.has(w.id)&&w.level===level.id)||patch&&!runs.some(r=>patch.owners.has(r.id)))continue;

@@ -19,9 +19,9 @@ export function drawRunShelf(host,record,options) {
   const building=()=>getPlan().buildings.find(b=>b.id===buildingId);
   const latest=()=>building()?.runs?.find(r=>r.id===id);
   const parsed=()=>latest()&&kitchenRun(latest());
-  const frame=()=>latest()&&(island?islandFrame(building(),latest()):runFrame(building(),latest()));
-  const p=kitchenRun(record.piece),bath=p.kind==='bath',built=p.kind==='built_in',island=p.kind==='island',table=island&&p.form==='table',typeMap=bath?BATH_TYPES:built?BUILT_IN_TYPES:island?Object.fromEntries(ISLAND_TYPES.map(t=>[t,ELEMENT_TYPES[t]])):ELEMENT_TYPES;
-  const root=document.createElement('section');root.setAttribute('aria-label',bath?'Bathroom':table?'Table':island?'Island':built?'Built-in':'Kitchen');host.append(root);
+  const frame=()=>latest()&&((island||tub)?islandFrame(building(),latest()):runFrame(building(),latest()));
+  const p=kitchenRun(record.piece),tub=p.kind==='bath_floor',bath=p.kind==='bath',built=p.kind==='built_in',island=p.kind==='island',table=island&&p.form==='table',typeMap=bath?BATH_TYPES:built?BUILT_IN_TYPES:island?Object.fromEntries(ISLAND_TYPES.map(t=>[t,ELEMENT_TYPES[t]])):ELEMENT_TYPES;
+  const root=document.createElement('section');root.setAttribute('aria-label',tub?'Tub':bath?'Bathroom':table?'Table':island?'Island':built?'Built-in':'Kitchen');host.append(root);
   const error=document.createElement('small');error.setAttribute('role','status');root.append(error);
   const fail=err=>{error.textContent=err.message;report(Object.assign(err,{shown:true}));};
   const operation=patch=>({op:'update_run',building:buildingId,run:id,...patch});
@@ -82,6 +82,19 @@ export function drawRunShelf(host,record,options) {
       });b.setAttribute('aria-pressed',String((table?'table':'island')===form));
     }
   }
+  if(tub){
+    const size=section('Size'),e=p.elements[0];
+    const elementChange=(key,value)=>change(()=>({elements:[{...latest().elements[0],[key]:value}]}));
+    field(size,'Width (in)',e.width_in,value=>elementChange('width_in',value),null,[54,72]);
+    field(size,'Shape',e.variant,value=>elementChange('variant',value),[['oval','Oval'],['slipper','Slipper']]);
+    field(size,'Filler',e.filler,value=>elementChange('filler',value),[['left','Left'],['right','Right'],['none','None']]);
+    field(size,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
+    const models=section('Models');
+    for(const [key,modelLabel] of [['model','Tub model'],...(e.filler==='none'?[]:[['faucet_model','Filler model']])])drawOpeningModelSlot(models,{...record,piece:{model:e[key]}},{...options,report:fail,showParts:false,expectedKind:key==='model'?'freestanding_tub':'faucet',generatedLabel:'None (built-in)',modelLabel,
+      acceptModel:entry=>!!entry.kind&&!['material','door','window','mix'].includes(entry.kind),
+      rejectedModelReason:entry=>`Pick a 3D model in the Library (${entry.name||entry.id})`,
+      assign:async model=>{if(await elementChange(key,model)===false)throw Object.assign(new Error(error.textContent),{shown:true});}});
+  }
   if(table){
     const size=section('Size');
     for(const [key,label] of [['length_in','Length (in)'],['width_in','Width (in)'],['height_in','Height (in)']])field(size,label,p[key],value=>change({[key]:value}),null,TABLE_RANGES[key]);
@@ -141,7 +154,7 @@ export function drawRunShelf(host,record,options) {
         field(row,label('type'),e.type,type=>editBack(index,element=>{
           const next=elementSpec(p,{type});element.type=type;element.width_in=next.width_in[2];delete element.variant;
         }),[['base','Base cabinet'],['shelves','Shelves'],['filler','Filler']]);
-        if(spec.variants.length)field(row,label('variant'),e.variant,value=>editBack(index,element=>{element.variant=value;}),spec.variants.map(v=>[v,(bath?({floating:'Floating',counter:'Counter',floor:'Floor'}[v]||labels[v]):variantLabel(v))]));
+        if(spec.variants.length)field(row,label('variant'),e.variant,value=>editBack(index,element=>{element.variant=value;}),spec.variants.map(v=>[v,(bath?({floating:'Floating',counter:'Counter',floor:'Floor',wall_hung:'Wall-hung',alcove:'Alcove',drop_in:'Drop-in',walk_in:'Walk-in'}[v]||labels[v]):variantLabel(v))]));
         field(row,label('width (in)'),e.width_in,value=>editBack(index,element=>{element.width_in=value;}),null,spec.width_in);
         const move=to=>editBack(index,(_e,list)=>{const [e]=list.splice(index,1);list.splice(to,0,e);});
         button(row,'Move left',()=>move(index-1),index===0);button(row,'Move right',()=>move(index+1),index===p.back.elements.length-1);
@@ -170,13 +183,13 @@ export function drawRunShelf(host,record,options) {
     }
     if(['left','right'].some(k=>['cabinet','shelves'].includes(p.ends[k])))field(ends,'End depth (in)',p.ends.depth_in,value=>change(()=>({ends:{...parsed().ends,depth_in:value}})),null,[9,18]);
     field(layout,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
-  }else if(!bath&&!built&&!table){
+  }else if(!tub&&!bath&&!built&&!table){
     const extension=section('Counter');
     field(extension,'Counter extension',p.extension?.end||'none',value=>change(()=>({extension:value==='none'?null:{end:value,length_in:parsed().extension?.length_in??36}})),[['none','None'],['start','Start'],['end','End']]);
     if(p.extension)field(extension,'Extension length (in)',p.extension.length_in,value=>change(()=>({extension:{...parsed().extension,length_in:value}})),null,[12,72]);
   }
   let elements=null;
-  if(!table){
+  if(!table&&!tub){
   elements=section('Elements');const span=built&&p.fill?runSpan(record.building,record.piece):null;
   const editElement=(index,edit)=>change(async()=>{
     const original=latest(),elements=structuredClone(original.elements),edited=elements[index],lights=edited.upper?.lights;
@@ -207,19 +220,20 @@ export function drawRunShelf(host,record,options) {
       if(island||!next.uppers.includes(element.upper?.type))delete element.upper;
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;delete element.sinks;
-      if(bath){const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
+      if(bath){delete element.depth_in;delete element.shower;delete element.glass_side;const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
       delete element.style;delete element.faucet_model;delete element.alcove;delete element.panels;
       if(['oven_tower','pantry','fridge','wine_column'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,bath?typeMap[t].name:labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{
       element.variant=value;
+      if(bath){if(element.type==='tub'&&value==='drop_in')delete element.shower;if(element.type==='shower'&&value==='alcove')delete element.glass_side;}
       if(element.type==='wine_column'&&value==='double'&&(element.width_in??24)<36)element.width_in=36;
       if(element.type==='fridge'&&value==='panel'){delete element.alcove;delete element.panels;}
       if(built&&element.type==='laundry'){
         if(value==='stacked')element.upper={type:'none'};
         else if(value==='side_by_side'&&'width_in' in element&&element.width_in<54)element.width_in=54;
       }
-    }),spec.variants.map(v=>[v,(bath?({floating:'Floating',counter:'Counter',floor:'Floor'}[v]||labels[v]):variantLabel(v))]));
+    }),spec.variants.map(v=>[v,(bath?({floating:'Floating',counter:'Counter',floor:'Floor',wall_hung:'Wall-hung',alcove:'Alcove',drop_in:'Drop-in',walk_in:'Walk-in'}[v]||labels[v]):variantLabel(v))]));
     if(takesPanels(e))field(row,label('side panels'),e.panels,value=>editElement(index,element=>{if(value==='both')delete element.panels;else element.panels=value;}),[['both','Both'],['left','Left'],['right','Right'],['none','None']]);
     const isAuto=built&&p.fill&&!('width_in' in record.piece.elements[index]);
     const sharedWidth=span?span.widths_in[index]:e.width_in;
@@ -253,7 +267,10 @@ export function drawRunShelf(host,record,options) {
       if(!['none','hooks'].includes(e.upper.type))field(row,label('Upper depth (in)'),record.piece.elements[index].upper?.depth_in??'',value=>editElement(index,element=>{element.upper={type:e.upper.type,...element.upper};if(value===null)delete element.upper.depth_in;else element.upper.depth_in=value;}),null,[6,24],{allowEmpty:true,placeholder:String(e.upper.type==='lockers'?15:12)});
     }
     if(bath){
-      if(spec.model)field(row,label('Sinks'),e.sinks,value=>editElement(index,element=>{
+      if(['tub','shower'].includes(e.type))field(row,label('Depth (in)'),e.depth_in,value=>editElement(index,element=>{element.depth_in=value;}),null,e.type==='tub'?[30,32]:[32,60]);
+      if(e.type==='tub'&&e.variant!=='drop_in')field(row,label('Shower'),e.shower,value=>editElement(index,element=>{element.shower=value;}),[['none','None'],['head','Head'],['glass','Head and glass']]);
+      if(e.type==='shower'&&e.variant==='walk_in')field(row,label('Glass side'),e.glass_side,value=>editElement(index,element=>{element.glass_side=value;}),[['left','Left'],['right','Right']]);
+      if(['vanity','vessel_vanity'].includes(e.type))field(row,label('Sinks'),e.sinks,value=>editElement(index,element=>{
         element.sinks=Number(value);if(Number(value)===2&&(element.width_in??spec.width_in[2])<60)element.width_in=60;
       }),[['1','1'],['2','2']]);
       if(['mirror','medicine'].includes(e.upper.type)){
@@ -295,8 +312,8 @@ export function drawRunShelf(host,record,options) {
       acceptModel:entry=>!!entry.kind&&!['material','door','window','mix'].includes(entry.kind),
       rejectedModelReason:entry=>`Pick a 3D model in the Library (${entry.name||entry.id} ${entry.kind?`is ${/^[aeiou]/i.test(entry.kind)?'an':'a'} ${entry.kind}`:'is not a 3D model'})`,
       assign:async model=>{if(await editElement(index,element=>save(element,model))===false)throw Object.assign(new Error(error.textContent),{shown:true});}});
-    if(spec.model)modelSlot(bath?'Basin model':'Model',e.model,(element,model)=>{if(model)element.model=model;else delete element.model;});
-    if(e.type==='sink'||bath&&spec.model)modelSlot('Faucet model',e.faucet_model,(element,model)=>{if(model)element.faucet_model=model;else delete element.faucet_model;},'faucet');
+    if(spec.model)modelSlot(bath?({toilet:'Toilet model',tub:'Tub model',shower:'Shower head model'}[e.type]||'Basin model'):'Model',e.model,(element,model)=>{if(model)element.model=model;else delete element.model;});
+    if(e.type==='sink'||bath&&['vanity','vessel_vanity','tub'].includes(e.type))modelSlot(e.type==='tub'?'Spout model':'Faucet model',e.faucet_model,(element,model)=>{if(model)element.faucet_model=model;else delete element.faucet_model;},'faucet');
     if(bath&&e.upper.type==='mirror')modelSlot('Mirror model',e.upper.model,(element,model)=>{element.upper={type:'mirror',...element.upper};if(model)element.upper.model=model;else delete element.upper.model;},'mirror');
     const fixtureLabel={hood:'Hood',chimney_hood:'Chimney hood',microwave:'Microwave'}[e.upper.type];
     if(fixtureLabel)modelSlot(`${fixtureLabel} model`,e.upper.model,(element,model)=>{
@@ -323,11 +340,11 @@ export function drawRunShelf(host,record,options) {
     }}
   }
   }
-  const materials=section('Materials'),roles={fixture:'counter',mirror:'stainless',base:'cabinet',box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:table?'counter':'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
-  for(const key of (bath?BATH_SLOTS:table?TABLE_SLOTS:island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
+  const materials=section('Materials'),roles={fixture:'counter',mirror:'stainless',base:'cabinet',box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',top:table?'counter':'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
+  for(const key of (tub?['fixture','hardware']:bath?BATH_SLOTS:table?TABLE_SLOTS:island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
     resolve:ref=>{
       const q=parsed(),inheritedSink=key==='sink'&&!ref;
-      if(bath&&!ref&&['fixture','mirror'].includes(key)){
+      if((bath||tub)&&!ref&&['fixture','mirror'].includes(key)){
         const name=key==='fixture'?'Vitreous china':'Mirror',color=key==='fixture'?'#f7f7f5':'#fafbfc';
         return {ref:{color},current:{name,color,thumb:null},inherited:true,text:`House default: ${name}`};
       }
@@ -346,18 +363,18 @@ export function drawRunShelf(host,record,options) {
   }));
   const fit=section('Fit');fit.dataset.runFit='';
   if(island&&elements)root.insertBefore(fit,elements);
-  if(island){const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent=table?'The table shows red while it runs outside the room or overlaps something.':'The island shows red while it runs outside the room or overlaps something.';fit.append(note);}
+  if(island||tub){const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent=tub?'The tub shows red while it runs outside the room or overlaps something.':table?'The table shows red while it runs outside the room or overlaps something.':'The island shows red while it runs outside the room or overlaps something.';fit.append(note);}
   const cost=document.createElement('p');cost.className='editor-yard-look-note';cost.dataset.runCost='';root.append(cost);
   const messages=document.createElement('div');fit.append(messages);
   const refresh=(preview=null)=>{
     const stats=kitchenStats?.(buildingId,id);cost.hidden=!stats;
-    cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} ${stats.draws===1?'draw':'draws'} for all kitchens, islands and built-ins${bath?' and bathrooms':''} in the house`:'';
+    cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} ${stats.draws===1?'draw':'draws'} for all kitchens, islands and built-ins${bath||tub?' and bathrooms':''} in the house`:'';
     const b=preview?.buildings?.find(b=>b.id===buildingId)||building(),r=b?.runs?.find(r=>r.id===id);
     messages.replaceChildren();if(!r)return;
     const issues=(preview&&liveRunFit?.(b,r))??runFit(b,r),pr=kitchenRun(r);
-    const hints=!bath&&!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in?['Uppers start below the counter top.']:[];
+    const hints=!tub&&!bath&&!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in?['Uppers start below the counter top.']:[];
     if(island&&pr.faces==='both'&&pr.seating.side==='back'&&pr.seating.overhang_in<12)hints.push('Under 12 in of knee room.');
-    for(const message of [...hints.map(text=>({text})),...issues.map(i=>({text:i.message,danger:!['walkway','clearance'].includes(i.kind),warning:['walkway','clearance'].includes(i.kind)})),...(!issues.length?[{text:island?'Fits the room.':'Fits the wall.'}]:[]),...(!island?runUpperMessages(b,r).map(text=>({text})):[])]){
+    for(const message of [...hints.map(text=>({text})),...issues.map(i=>({text:i.message,danger:!['walkway','clearance'].includes(i.kind),warning:['walkway','clearance'].includes(i.kind)})),...(!issues.length?[{text:island||tub?'Fits the room.':'Fits the wall.'}]:[]),...(!island&&!tub?runUpperMessages(b,r).map(text=>({text})):[])]){
       const line=document.createElement('p');line.textContent=message.text;if(message.danger){line.dataset.danger='';line.style.color=twinDanger;}else if(message.warning){line.dataset.warning='';line.style.color=twinAttention;}messages.append(line);
     }
     controls.forEach(input=>{input.disabled=disabledControls.has(input)||!canEdit();});

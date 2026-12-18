@@ -447,7 +447,7 @@ def room_fireplace_demo_model():
         materials={'surround': {'id': 'granite'}, 'mantel': {'id': 'floor', 'color': '#6b4a2f'}, 'hearth': {'id': 'granite'}}))[0]
 
 
-def bath_vanities_demo_model():
+def bath_vanities_demo_model(wet=False):
     """Separate invented bathroom; existing demo fixtures stay byte-identical."""
     from services.twin_model_bridge import assemble
     from services import twin_model_ops
@@ -477,13 +477,29 @@ def bath_vanities_demo_model():
             anchor=dict(host=dict(kind='wall',id='w2',building='synth-house',frame='piece'),local=[12-x,10-at[1],at[2]]))))
     elements=copy.deepcopy(model['buildings'][0]['runs'][0]['elements'])
     elements[0]['upper']['lights']=dict(style='sconces',entity=entity,ids=ids)
-    return twin_model_ops.apply(model,dict(op='batch',ops=[*lights,dict(op='update_run',building='synth-house',run='run:0',elements=elements)]))[0]
+    model=twin_model_ops.apply(model,dict(op='batch',ops=[*lights,dict(op='update_run',building='synth-house',run='run:0',elements=elements)]))[0]
+    if wet:
+        from services.twin_model_bridge import flatten
+        plan=flatten(model);b=plan['buildings'][0]
+        # Keep the original bathroom and mirror ids and poses intact.
+        second=[[14,0],[24,0],[24,10],[14,10]]
+        b['rooms'].append(dict(id='rm2',name='Demo shower room',level='L1',polygon=second,flat_ceiling=True))
+        b['levels'][0]['outline']=[[0,0],[24,0],[24,10],[0,10]]
+        for i in range(4):
+            b['walls'].append(dict(id=f'wet-w{i}',level='L1',exterior=True,**{'from':second[i],'to':second[(i+1)%4]},height=9,thickness=.5))
+        model=assemble(plan,previous=model)[0]
+        for wall,at,items in [('w3',9.75,[dict(type='toilet'),dict(type='tub',shower='glass')]),
+                ('wet-w2',8.5,[dict(type='shower',variant='walk_in'),dict(type='toilet')])]:
+            model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall=wall,side='left',at=at,elements=items))[0]
+        model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,3],
+            elements=[dict(type='freestanding_tub',variant='slipper',filler='left')]))[0]
+    return model
 
 
-def seed_bath_vanities(fake=None):
+def seed_bath_vanities(fake=None, wet=False):
     _require_demo_storage('demo bathroom seed')
     from services import twin_store
-    twin_store.update_model(lambda _: bath_vanities_demo_model(), 'edit', note='demo bath vanities')
+    twin_store.update_model(lambda _: bath_vanities_demo_model(wet=wet), 'edit', note='demo bath vanities')
     if fake is None:
         return
     # The invented vanity light exists and is on, so the bathroom bakes it.

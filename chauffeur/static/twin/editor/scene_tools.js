@@ -1,5 +1,5 @@
 import { mirrorLightDeletes } from './bath_lights.js';
-import { runFrame, runSlideAt, runError } from '../kitchen_runs.js';
+import { floorPiece, runFrame, runSlideAt, runError } from '../kitchen_runs.js';
 import { roomFireplaceHandleChange } from '../room_fireplaces.js';
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
@@ -116,7 +116,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const label = getSheets().piece_labels?.find(p => p.piece === item.pieceId && p.building === item.buildingId)?.label;
     const record = findPiece(getPlan(), item.pieceId, item.buildingId);
     if (record?.kind === 'porch_post') return `Post ${record.index + 1}`;
-    if(record?.kind==='run')return record.piece.kind==='island'?(record.piece.form==='table'?'Table':'Island'):record.piece.kind==='built_in'?'Built-in':record.piece.kind==='bath'?'Bathroom':'Kitchen';
+    if(record?.kind==='run')return record.piece.kind==='bath_floor'?'Tub':record.piece.kind==='island'?(record.piece.form==='table'?'Table':'Island'):record.piece.kind==='built_in'?'Built-in':record.piece.kind==='bath'?'Bathroom':'Kitchen';
     if (['porch_fireplace','room_fireplace'].includes(record?.kind)) return 'Fireplace';
     if (record?.kind === 'porch_door') return record.piece.width_ft>4?'Double door':'Door';
     if (record?.kind === 'porch_stair') return `Stairs ${record.index + 1}`;
@@ -537,7 +537,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       || !!(nearest.level && visibility.isLocked(nearest.level)));
     if (!locked) { delete status.dataset.lockedHint; return; }
     if (picked && (picked.id ?? picked.pieceId) === nearestId) return;
-    const lockedLabel = nearest.kind === 'run' && rec?.piece?.kind === 'island' ? 'This island' : nearest.kind === 'run' && rec?.piece?.kind === 'built_in' ? 'This built-in' : nearest.kind === 'run' && rec?.piece?.kind === 'bath' ? 'This bathroom' : (LOCKED_WORDS[nearest.kind] || 'This piece');
+    const lockedLabel = nearest.kind === 'run' && rec?.piece?.kind === 'bath_floor' ? 'This tub' : nearest.kind === 'run' && rec?.piece?.kind === 'island' ? 'This island' : nearest.kind === 'run' && rec?.piece?.kind === 'built_in' ? 'This built-in' : nearest.kind === 'run' && rec?.piece?.kind === 'bath' ? 'This bathroom' : (LOCKED_WORDS[nearest.kind] || 'This piece');
     status.textContent = `${lockedLabel} ${nearest.kind === 'porch_stair' ? 'are' : 'is'} locked. Unlock it in Layers or the Scene tree to select it here.`;
     status.dataset.lockedHint = nearestId;
   }
@@ -694,7 +694,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const allStairs = refs.every(r => r.kind === 'porch_stair');
     const allRuns = refs.every(r => r.kind === 'run');
     const runKinds = allRuns ? new Set(refs.map(r => findPiece(getPlan(), r.pieceId, r.buildingId)?.piece?.kind || 'kitchen')) : null;
-    const runWord = allRuns ? (runKinds.size === 1 ? (runKinds.has('island') ? 'islands' : runKinds.has('built_in') ? 'built-ins' : runKinds.has('bath') ? 'bathrooms' : 'kitchens') : 'pieces') : null;
+    const runWord = allRuns ? (runKinds.size === 1 ? (runKinds.has('bath_floor') ? 'tubs' : runKinds.has('island') ? 'islands' : runKinds.has('built_in') ? 'built-ins' : runKinds.has('bath') ? 'bathrooms' : 'kitchens') : 'pieces') : null;
     if (!await window.promptConfirm(`Delete ${refs.length} selected ${runWord || (allFireplaces ? 'fireplaces' : allDoors ? 'doors' : allStairs ? 'stairs' : allPosts ? 'posts' : 'pieces')}?`,
       allHosted ? 'Undo restores the whole selection.' : 'Attached doors or windows may also be removed. Undo restores the whole selection.', 'Delete', 'Cancel')) return;
     const lightOps=mirrorLightDeletes(getPlan(),refs.map(r=>findPiece(getPlan(),r.pieceId,r.buildingId)?.piece));
@@ -747,8 +747,8 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     cancelSplit();
     if (name !== 'select') haLink.cancelPlacement();
     tool = name; onInteract?.();
-    for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-bath', 'add-island', 'add-table', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
-    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-run','add-built-in', 'add-bath','add-island','add-table','add-fireplace','add-chimney'].includes(name)));
+    for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-bath', 'add-bath-floor', 'add-island', 'add-table', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
+    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-run','add-built-in', 'add-bath','add-bath-floor', 'add-island','add-table','add-fireplace','add-chimney'].includes(name)));
     gizmo.draw(); handles.refresh();
     for (const source of delegate?.handleSources || []) source.draw?.();
     canvas.style.cursor = name === 'move' ? 'grab' : name === 'select' ? '' : 'crosshair';
@@ -1279,7 +1279,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if(record.kind==='run'&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
       event.preventDefault();const direction=['ArrowLeft','ArrowDown'].includes(event.key)?-1:1;
       cards.queue(()=>{if(!canEdit())return;const b=getPlan().buildings.find(b=>b.id===record.building.id),p=b?.runs?.find(r=>r.id===record.piece.id);
-        if(p?.kind==='island'){
+        if(floorPiece(p)){
           const at=[...p.at],axis=['ArrowLeft','ArrowRight'].includes(event.key)?0:1;at[axis]+=direction*(event.shiftKey?1:1/12);
           const host=b.rooms.find(room=>room.id===p.host.floor),level=host?.level;
           const holds=room=>room.level===level&&!['ghost','proposal'].includes(room.state)&&contains(room.polygon,at);

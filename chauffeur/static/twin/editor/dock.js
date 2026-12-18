@@ -160,7 +160,7 @@ export function propertyPath(record, state = {}, select = () => {}) {
   const pick = id => () => select(id ? { pieceId: id, buildingId: building?.id ?? null } : null);
   if (kind === 'bed_plant') return { crumbs: ['Yard', record.bed?.name || 'Planting bed', piece.name || 'Plant'], back: () => select({ kind: 'beds', pieceId: record.bed?.id }) };
   if (!building) return { crumbs: ['Yard', ...(record.poolId ? ['Pool'] : []), piece.name || kind.replaceAll('_', ' ')], back: pick(record.poolId || piece.feature?.feature || null) };
-  if(kind==='run')return {crumbs:[record.room?.name||record.room?.id||'Room',piece.kind==='island'?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':piece.kind==='bath'?'Bathroom':'Kitchen'],back:pick(record.room?.id)};
+  if(kind==='run')return {crumbs:[record.room?.name||record.room?.id||'Room',piece.kind==='bath_floor'?'Tub':piece.kind==='island'?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':piece.kind==='bath'?'Bathroom':'Kitchen'],back:pick(record.room?.id)};
   if(kind==='room_fireplace')return {crumbs:[record.room?.name||record.room?.id||'Room','Fireplace'],back:pick(record.room?.id)};
   if (kind === 'building') return { crumbs: [building.name || building.id], back: pick(null) };
   if (['porch_post','porch_stair','porch_door','porch_fireplace','porch_side'].includes(kind)) {

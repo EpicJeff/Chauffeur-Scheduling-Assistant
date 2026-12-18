@@ -26,6 +26,7 @@ const noun = {
   run: ['kitchen', 'kitchens'],
   built_in: ['built-in', 'built-ins'],
   bath: ['bathroom', 'bathrooms'],
+  bath_floor: ['tub', 'tubs'],
   island: ['island', 'islands'],
   room_fireplace: ['fireplace', 'fireplaces'],
   porch_fireplace: ['fireplace', 'fireplaces'],
@@ -50,7 +51,7 @@ export function selectionSummary(plan, refs, lookup = (id, bid) => findPiece(pla
   const groups = new Map();
   for (const ref of refs) {
     const record = lookup(ref.pieceId, ref.buildingId);
-    const kind = (ref.kind === 'opening' ? record?.piece.kind || ref.kind : (ref.kind || record?.kind) === 'run' && ['built_in','island','bath'].includes(record?.piece?.kind) ? record.piece.kind : ref.kind || record?.kind) || 'piece';
+    const kind = (ref.kind === 'opening' ? record?.piece.kind || ref.kind : (ref.kind || record?.kind) === 'run' && ['built_in','island','bath','bath_floor'].includes(record?.piece?.kind) ? record.piece.kind : ref.kind || record?.kind) || 'piece';
     const fixed = !canTransform(groupRecord(plan, ref), 'move');
     const key = `${kind}:${fixed}`;
     if (!groups.has(key)) groups.set(key, { kind, refs: [], fixed });

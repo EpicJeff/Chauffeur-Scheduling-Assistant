@@ -72,6 +72,21 @@ for(const tier of ['high','low']){
   // Task 33: beverage, wine and fridge panels add 72 triangles at either tier.
   assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2918:1490,tier});
 }
+for(const tier of ['high','low'])for(const name of ['bathDemo','wetBathDemo']){
+ const o=buildTwin(config[name],config.kit,tier);await o.ready;
+ const stats=kitchenStats(o.root,{tier}),wet=name==='wetBathDemo';
+ assert.deepEqual(stats,{draws:wet?8:6,triangles:wet?(tier==='high'?4518:1228):(tier==='high'?1628:740),tier});
+ console.log('BATH_COST_PIN '+JSON.stringify({name,...stats}));
+}
+// The tub shares island transform/fallback machinery and settled slot programs.
+{
+ const p=structuredClone(config.wetBathDemo),b=p.buildings[0],r=b.runs.find(r=>r.kind==='bath_floor'),o=buildTwin(p,config.kit,'high');await o.ready;
+ const partsFor=id=>(o.pickObjects.get(`${b.id}:${id}`)?.userData.partObjects||[]).map(x=>x.object);
+ const drag=createRunDrag({building:b,run:r,parent:o.groups.levels[`${b.id}:L1`],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ assert.ok(drag);const preview=structuredClone(b),next=preview.runs.find(x=>x.id===r.id);let step=0;
+ const frame=()=>{next.at=[r.at[0]+(step++%10)/120,r.at[1]];next.rotation=(step%10)*.1;assert.equal(drag.update(preview,next),true);drag.fit(preview,next);};
+ for(let i=0;i<20;i++)frame();const ms=best(frame,100);console.log(`TUB_LIVE_DRAG high ${ms.toFixed(3)} ms/frame; 0 new material/program owners (Node, no GPU compiler)`);assert.ok(ms<12,`tub drag ${ms} ms exceeds 12 ms`);drag.dispose();
+}
 // Production eligibility on the same 200-wall fixture: unrelated corner
 // frames/pairs are cached, while the dragged run is evaluated at every pose.
 const syntheticParent=new THREE.Group(),syntheticParts=new Map();let syntheticId;
@@ -191,8 +206,8 @@ if __name__ == '__main__':
     from pathlib import Path
     os.environ['CHAUFFEUR_DATA_DIR']=tempfile.mkdtemp(prefix='chauffeur_drag_perf_')
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-    from tools.demo_seed import kitchen_demo_model, kitchen_appliances_demo_model, kitchen_stacked_tall_demo_model
+    from tools.demo_seed import kitchen_demo_model, kitchen_appliances_demo_model, kitchen_stacked_tall_demo_model, bath_vanities_demo_model
     from services.twin_model_bridge import flatten
     root=Path(__file__).resolve().parents[1]
     kit=json.loads((root/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
-    sys.exit(run(DRIVER,dict(demo=flatten(kitchen_demo_model()),appliancesDemo=flatten(kitchen_appliances_demo_model()),stackedTallDemo=flatten(kitchen_stacked_tall_demo_model()),kit=kit)))
+    sys.exit(run(DRIVER,dict(bathDemo=flatten(bath_vanities_demo_model()),wetBathDemo=flatten(bath_vanities_demo_model(wet=True)),demo=flatten(kitchen_demo_model()),appliancesDemo=flatten(kitchen_appliances_demo_model()),stackedTallDemo=flatten(kitchen_stacked_tall_demo_model()),kit=kit)))

@@ -21,7 +21,7 @@ const BUILT_IN_PRESET_LABELS = {
   bookcase_wall: 'Bookcase wall', fireplace_alcoves: 'Fireplace alcoves', mudroom_bench: 'Mudroom bench',
   laundry_wall: 'Laundry wall', nook_bench: 'Nook bench', window_seat: 'Window seat', desk: 'Desk', hook_rail: 'Hook rail',
 };
-const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-bath', 'add-island', 'add-table', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
+const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-bath', 'add-bath-floor', 'add-island', 'add-table', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
 
 export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, visibility, cancelOtherDrawing }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
@@ -227,6 +227,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       'add-run':'Click a wall inside a room where the kitchen goes.',
       'add-bath':'Click a wall inside a room where the bathroom goes.',
       'add-built-in':'Click a wall inside a room where the built-in goes.',
+      'add-bath-floor':'Click a bathroom floor where the tub goes.',
       'add-island':'Click a room floor where the island goes.',
       'add-table':'Click a room floor where the table goes.',
       'add-fireplace':'Click a wall inside a room where the fireplace goes.',
@@ -355,7 +356,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         const heading=document.createElement('div');heading.id=bath?'bath-preset-title':'built-in-preset-title';heading.className='editor-preset-title';heading.setAttribute('role','presentation');heading.textContent=bath?'Choose a bathroom':'Choose a built-in';menu.append(heading);
         for(const preset of available){
           const btn=document.createElement('button');btn.type='button';btn.setAttribute('role','menuitem');
-          if(bath)btn.dataset.bathPreset=preset;else btn.dataset.builtInPreset=preset;btn.textContent=bath?{single_vanity:'Single vanity',double_vanity:'Double vanity',vanity_tower:'Vanity and tower'}[preset]:BUILT_IN_PRESET_LABELS[preset];
+          if(bath)btn.dataset.bathPreset=preset;else btn.dataset.builtInPreset=preset;btn.textContent=bath?{single_vanity:'Single vanity',double_vanity:'Double vanity',vanity_tower:'Vanity and tower',toilet:'Toilet',alcove_tub:'Alcove tub',walk_in_shower:'Walk-in shower',tub_shower:'Tub and shower'}[preset]:BUILT_IN_PRESET_LABELS[preset];
           btn.addEventListener('click',()=>{
             closePresetPicker(true);
             const curBuilding=getPlan().buildings.find(x=>x.id===b.id)||b;
@@ -548,13 +549,13 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         }
       } else if (['draw-room', 'add-porch', 'draw-wall'].includes(tool)) click(p);
       else {
-        if(tool==='add-island'||tool==='add-table'){
+        if(['add-island','add-table','add-bath-floor'].includes(tool)){
           const surface=surfaceAt?.(event),b=surface?.building,room=surface?.piece;
           if(surface?.kind!=='room'||surface.surface&&surface.surface!=='floor'||!b||!room||['ghost','proposal'].includes(room.state)||!contains(room.polygon,surface.point)){
-            note(tool==='add-table'?'Click a room floor where the table goes.':'Click a room floor where the island goes.');return true;
+            note(tool==='add-bath-floor'?'Click a bathroom floor where the tub goes.':tool==='add-table'?'Click a room floor where the table goes.':'Click a room floor where the island goes.');return true;
           }
           const at=surface.point.slice(0,2),before=new Set((b.runs||[]).map(r=>r.id)),finish=done();
-          enqueue(()=>save({op:'add_run',building:b.id,kind:'island',...(tool==='add-table'?{form:'table'}:{}),host:{floor:room.id},at,rotation:0}).then(()=>{
+          enqueue(()=>save({op:'add_run',building:b.id,kind:tool==='add-bath-floor'?'bath_floor':'island',...(tool==='add-table'?{form:'table'}:{}),host:{floor:room.id},at,rotation:0}).then(()=>{
             const added=getPlan().buildings.find(x=>x.id===b.id)?.runs?.find(r=>!before.has(r.id));
             finish();if(added){visibility?.show?.(added.id);visibility?.unlock?.(added.id);tools.select({pieceId:added.id,buildingId:b.id});}
           }).catch(error=>{note(error.message);report(error);}));return true;
