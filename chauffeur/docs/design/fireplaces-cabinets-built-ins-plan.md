@@ -493,6 +493,40 @@ Owner: a top-level Island | Table selector on islands. Table gives just size and
 - Tests: run contract both mirrors (canonical drop, ranges, refusals, seating back + both allowed), geometry (back depth drawn, full_panel covers overhang, legs at overhang corner, end cabinet/shelves, existing island fingerprints unchanged except legs-with-back-seating which moves on purpose), edit parity cases, cost pin.
 - Demo: second island in twin-island with shallow back + seating + cabinet end + full_panel end; shot it.
 
+### Task 34: stacked uppers over tall elements; glass per tier (5c, owner feedback 2026-12-17)
+
+Owner: stacked cabinets go over a fridge but not over an oven tower; one set by the fridge has glass doors while every other stacked set is solid.
+
+- Record (both mirrors):
+  - `oven_tower`, `pantry` and `wine_column` take `upper: {type: "stacked"}`; their uppers list becomes `["none", "stacked"]`.
+  - New `upper.glass` takes `"top"` or `"both"` and is allowed only on `stacked`. It is dropped in canonical when absent, which means solid. Refusal: "Glass doors are for stacked uppers; use the Glass upper for a single cabinet."
+- Geometry:
+  - A tall element with stacked: the body ends at the run's stacked split line (`stackedSplit(uppers bottom, ceilingTop)`). A topper cabinet with its own doors fills from the split to `ceilingTop` at tall depth, and the crown goes on top. The rows line up with the neighbouring stacked tiers.
+  - `glass` uses the existing glass door path, per tier: `top` puts glass on the upper tier only, `both` on both tiers. It applies to the tall topper too.
+  - Low: flat fronts with no pulls. A glass tier at Low is a flat glass-slot panel.
+- Fit: the same `ceiling` issue as stacked.
+- Card:
+  - "Doors: Solid / Glass top / Glass both" on any stacked upper.
+  - Stacked appears in the tall elements' upper list.
+- Argyle text: name both.
+- Bake marker: `+stacked-tall-glass-1`, only when used.
+- Cost: 0 new programs. The glass slot adds 1 draw only on a level that had no glass.
+- Also carry the task 33 re-review nits:
+  - stacked laundry crown only when its bridge or both panels are drawn;
+  - tighten the box-slot test for stacked laundry (gables only at 81 in and above);
+  - the crown-support test includes the bridge gables;
+  - the bare-fridge bridge depth vs the 30 in panel crown with one panel.
+- Tests:
+  - contract both mirrors;
+  - geometry: split line matches the neighbour, topper reaches `ceilingTop`, glass tiers at High and Low;
+  - editor control;
+  - parity case;
+  - cost pin.
+
+### Task 35: kitchen run ceiling height (5c, owner report 2026-12-17; cause under investigation)
+
+Owner: two stacked runs on inside walls of the same 10 ft room. The fridge run reaches the ceiling. The main run's stacked uppers and hood stop a few inches below it, and a tall element raised past that line draws red. `runTop` reads that run's ceiling low. The suspect is a roof section's underside (roof thickness is 3 in) over the run, which the drawn ceiling does not follow. Diagnose on the owner's export before briefing. Then the rule is: `runTop` matches the drawn ceiling everywhere.
+
 ### Task 28: land 5c
 
 As task 26, `land --piece "Kitchen appliances and storage"`.
