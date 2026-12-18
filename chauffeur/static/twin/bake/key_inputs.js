@@ -7,7 +7,7 @@ import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
 import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
-import { runError, takesPanels, KITCHEN_DETAIL_UPPERS, UPPERS } from '../kitchen_runs.js';
+import { floorPiece, runError, takesPanels, KITCHEN_DETAIL_UPPERS, UPPERS } from '../kitchen_runs.js';
 
 // A non-stacked oven tower whose run upper top sits under 4 in above its oven
 // fronts now draws a rail there instead of a sliver door.
@@ -61,7 +61,7 @@ const generatorStamp = plan => {
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
     + (roomFireplaces.length ? '+room-fireplaces-1' : '')
-    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['island','bath_floor'].includes(r.kind)&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!floorPiece(r)&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='built_in'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+built-ins-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+bath-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&(r.kind==='bath_floor'||r.kind==='bath'&&(r.elements||[]).some(e=>['toilet','tub','shower'].includes(e.type))))) ? '+bath-wet-1' : '')

@@ -90,7 +90,7 @@ export function drawRunShelf(host,record,options) {
     field(size,'Filler',e.filler,value=>elementChange('filler',value),[['left','Left'],['right','Right'],['none','None']]);
     field(size,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
     const models=section('Models');
-    for(const [key,modelLabel] of [['model','Tub model'],['faucet_model','Filler model']])drawOpeningModelSlot(models,{...record,piece:{model:e[key]}},{...options,report:fail,showParts:false,expectedKind:key==='model'?'freestanding_tub':'faucet',generatedLabel:'None (built-in)',modelLabel,
+    for(const [key,modelLabel] of [['model','Tub model'],...(e.filler==='none'?[]:[['faucet_model','Filler model']])])drawOpeningModelSlot(models,{...record,piece:{model:e[key]}},{...options,report:fail,showParts:false,expectedKind:key==='model'?'freestanding_tub':'faucet',generatedLabel:'None (built-in)',modelLabel,
       acceptModel:entry=>!!entry.kind&&!['material','door','window','mix'].includes(entry.kind),
       rejectedModelReason:entry=>`Pick a 3D model in the Library (${entry.name||entry.id})`,
       assign:async model=>{if(await elementChange(key,model)===false)throw Object.assign(new Error(error.textContent),{shown:true});}});

@@ -86,6 +86,13 @@ class Contract(unittest.TestCase):
         check(dict(base,rotation='bad'),'Choose a finite tub rotation in degrees.')
         check(dict(base,materials=dict(tile=None)),'Choose null or a Library material for each freestanding tub material slot.')
         check(dict(base,materials=dict(fixture=42)),'Choose null or a Library material for each freestanding tub material slot.')
+        for material in [None, {}, dict(id='floor'), dict(color='#abc'), dict(uv=dict(u=1,v=1,rot=270)), dict(id='floor',color='#abc',uv=dict(u=.25,v=.5,rot=90))]:
+            canonical=check(dict(base,materials=dict(fixture=material)))
+            if not material: self.assertNotIn('materials',canonical)
+            if material and material.get('uv',{}).get('u')==1:
+                self.assertEqual(canonical['materials']['fixture']['uv'],dict(u=0,v=0,rot=270))
+        for material in [dict(extra=1), dict(id=''), dict(color=' '), dict(uv={}), dict(uv=dict(u=True,v=0,rot=0)), dict(uv=dict(u=2,v=0,rot=0)), dict(uv=dict(u=0,v=0,rot=45))]:
+            check(dict(base,materials=dict(hardware=material)),'Choose null or a Library material for each freestanding tub material slot.')
         frames=[]
         for rotation in (0,90,37):
             for filler in ('left','right','none'):

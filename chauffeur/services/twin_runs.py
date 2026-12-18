@@ -533,6 +533,12 @@ def _bath_record_error(value):
     return None
 
 
+def _library_material_error(value):
+    """Validate a run material directly, without constructing another piece."""
+    from services.twin_library import material_slot_error
+    return 'Choose a Library material.' if material_slot_error(value) else None
+
+
 def _bath_floor_record_error(value):
     settings='Choose valid freestanding tub settings.'
     if set(value)-{'id','kind','host','at','rotation','elements','materials'}: return settings
@@ -562,12 +568,12 @@ def _bath_floor_record_error(value):
     if 'materials' in r:
         words='Choose null or a Library material for each freestanding tub material slot.'
         if not isinstance(r['materials'],dict) or set(r['materials'])-{'fixture','hardware'}: return words
-        from services import twin_room_fireplaces as room_fp
+        from services.twin_library import normalize_material_slot
         clean={}
         for k,v in r['materials'].items():
-            f=dict(host=dict(wall='wall',side='left'),at=0,materials=dict(surround=v))
-            if room_fp.record_error(f): return words
-            if f.get('materials',{}).get('surround'): clean[k]=f['materials']['surround']
+            if _library_material_error(v): return words
+            material=normalize_material_slot(v, validate_id=False)
+            if material: clean[k]=material
         if clean: r['materials']=clean
         else: del r['materials']
     r['at']=[v+0 for v in r['at']]

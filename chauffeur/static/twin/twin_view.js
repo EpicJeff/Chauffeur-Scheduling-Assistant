@@ -1,3 +1,4 @@
+import { floorPiece } from './kitchen_runs.js';
 import { kitchenStats } from './kitchen_cost.js';
 import { createRunDrag } from './run_drag.js';
 import { cloneMaterial } from './material_clone.js';
@@ -2255,7 +2256,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if(runDrag){if(runDrag.building===(buildingId.id||buildingId)&&runDrag.id===runId)return runDrag.live.group;runDrag.live.dispose();runDrag=null;pieceVisibility.apply(scene);}
       const b=plan.buildings.find(b=>b.id===(buildingId.id||buildingId)),r=b?.runs?.find(r=>r.id===runId);
       if(!r)return null;
-      const level=['island','bath_floor'].includes(r.kind)?b.rooms.find(rm=>rm.id===r.host.floor)?.level:b.walls.find(w=>w.id===r.host.wall)?.level;
+      const level=floorPiece(r)?b.rooms.find(rm=>rm.id===r.host.floor)?.level:b.walls.find(w=>w.id===r.host.wall)?.level;
       const parent=twin?.groups.levels[`${b.id}:${level}`],parts=(twin?.pickObjects.get(`${b.id}:${r.id}`)?.userData.partObjects||[]).map(p=>p.object);
       const partsFor=id=>(twin?.pickObjects.get(`${b.id}:${id}`)?.userData.partObjects||[]).map(p=>p.object);
       const live=createRunDrag({building:b,run:r,parent,parts,partsFor,boxGeometry,tier});if(!live)return null;

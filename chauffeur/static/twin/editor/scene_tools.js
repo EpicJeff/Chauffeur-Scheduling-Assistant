@@ -1,5 +1,5 @@
 import { mirrorLightDeletes } from './bath_lights.js';
-import { runFrame, runSlideAt, runError } from '../kitchen_runs.js';
+import { floorPiece, runFrame, runSlideAt, runError } from '../kitchen_runs.js';
 import { roomFireplaceHandleChange } from '../room_fireplaces.js';
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
@@ -1279,7 +1279,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if(record.kind==='run'&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
       event.preventDefault();const direction=['ArrowLeft','ArrowDown'].includes(event.key)?-1:1;
       cards.queue(()=>{if(!canEdit())return;const b=getPlan().buildings.find(b=>b.id===record.building.id),p=b?.runs?.find(r=>r.id===record.piece.id);
-        if(['island','bath_floor'].includes(p?.kind)){
+        if(floorPiece(p)){
           const at=[...p.at],axis=['ArrowLeft','ArrowRight'].includes(event.key)?0:1;at[axis]+=direction*(event.shiftKey?1:1/12);
           const host=b.rooms.find(room=>room.id===p.host.floor),level=host?.level;
           const holds=room=>room.level===level&&!['ghost','proposal'].includes(room.state)&&contains(room.polygon,at);

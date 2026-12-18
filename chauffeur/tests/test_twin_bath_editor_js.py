@@ -36,6 +36,9 @@ await test('Freestanding tub tool, card, labels and shared floor transforms',asy
   await change('Width (in)',72);await change('Shape','slipper');await change('Filler','right');await change('Rotation (degrees)',397);
   assert.deepEqual(run().elements,[{type:'freestanding_tub',width_in:72,variant:'slipper',filler:'right'}]);assert.equal(run().rotation,37);
   for(const [name,key] of [['Tub model','model'],['Filler model','faucet_model']]){fire(card().querySelector(`[data-library-slot="${name}"]`),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-tub',kind:'model'}}});await flush();assert.equal(run().elements[0][key],'demo-tub');}
+  await change('Filler','none');assert.equal(card().querySelector('[data-library-slot="Filler model"]'),null);assert.ok(card().querySelector('[data-library-slot="Tub model"]'));
+  assert.equal(run().elements[0].faucet_model,'demo-tub','retain the model for a later filler choice');
+  await change('Filler','left');assert.ok(card().querySelector('[data-library-slot="Filler model"]'));assert.equal(run().elements[0].faucet_model,'demo-tub');
   for(const name of ['Fixture','Hardware']){const slot=card().querySelector(`[data-material-slot="${name}"]`);assert.ok(slot);fire(slot,'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'porch_brick',kind:'material',name:'Brick'}}});await flush();assert.deepEqual(run().materials[name.toLowerCase()],{id:'porch_brick'});}
   assert.equal(card().querySelector('[aria-label="Faces"]'),null);assert.ok(card().querySelector('[data-run-cost]').textContent.includes('triangles'));
   const {transformCaps,transformOperation}=await import(file('static/twin/editor/transform_caps.js'));

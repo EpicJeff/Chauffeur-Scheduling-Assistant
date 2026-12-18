@@ -57,9 +57,40 @@ await regression('Freestanding tub shells, filler and model boxes at both tiers'
   const ctx={THREE,box:(...a)=>boxes.push(a),route:(g,slot)=>out.push({g,slot}),fitted:(...a)=>fits.push(a)};
   buildFreestandingTub(ctx,{p,high});
   assert.equal(out.filter(o=>o.slot==='fixture').length,1);const g=out[0].g;
-  assert.equal(g.userData.tubSegments,high?24:8);g.computeBoundingBox();near(g.boundingBox.min.x,0);near(g.boundingBox.max.x,66/12);near(g.boundingBox.max.z-g.boundingBox.min.z,32/12);near(g.boundingBox.max.y,(variant==='slipper'?30:23)/12);
-  const n=high?24:8,normal=g.attributes.normal;
-  for(let k=0;k<7;k++)for(const axis of ['X','Y','Z'])near(normal['get'+axis](k*(n+1)),normal['get'+axis](k*(n+1)+n));
+  assert.equal(g.userData.tubSegments,high?32:8);g.computeBoundingBox();near(g.boundingBox.min.x,0);near(g.boundingBox.max.x,66/12);near(g.boundingBox.max.z-g.boundingBox.min.z,32/12);near(g.boundingBox.max.y,(variant==='slipper'?30:23)/12);
+  const n=high?32:8,rings=high?9:8,normal=g.attributes.normal,pos=g.attributes.position,uv=g.attributes.uv;
+  for(let k=0;k<rings;k++)for(const axis of ['X','Y','Z'])near(normal['get'+axis](k*(n+1)),normal['get'+axis](k*(n+1)+n));
+  // The backrest is away from the filler, or on the right with no filler.
+  const rim=(high?4:3)*(n+1),left=pos.getY(rim+n/2),right=pos.getY(rim);
+  near(left,(variant==='slipper'&&filler==='right'?30:23)/12);
+  near(right,(variant==='slipper'&&filler!=='right'?30:23)/12);
+  // Each column follows the same ellipse normal angle at either tier.
+  for(let j=0;j<n;j++){
+   const t=j/n*Math.PI*2,x=(pos.getX(2*(n+1)+j)-33/12)/(33/12)**2,z=(pos.getZ(2*(n+1)+j)-16/12)/(16/12)**2;
+   near(x*Math.sin(t)-z*Math.cos(t),0);
+  }
+  // High has a half-inch roll; Low keeps the existing simpler rim.
+  if(high)for(const [k,inset,y] of [[3,.146,22.854],[4,.5,23],[5,.854,22.854],[6,1,22.5]]){
+   near(pos.getX(k*(n+1)),(66-inset)/12);
+   if(variant==='oval')near(pos.getY(k*(n+1)),y/12);
+  }
+  const bowl=(rings-2)*(n+1);near(pos.getX(bowl),33/12*(1+.80));near(pos.getZ(bowl+n/4),16/12*(1+.76));
+  if(variant==='oval')near(pos.getY(bowl),6/12);
+  // UV distances are feet, with a duplicate seam at the full perimeter.
+  for(let k=0;k<rings;k++){
+   const start=k*(n+1);near(uv.getX(start),0);
+   for(let j=0;j<=n;j++){
+    const i=start+j;near(uv.getY(i),pos.getY(i));
+    if(j)near(uv.getX(i)-uv.getX(i-1),Math.hypot(pos.getX(i)-pos.getX(i-1),pos.getY(i)-pos.getY(i-1),pos.getZ(i)-pos.getZ(i-1)));
+   }
+  }
+  // The floor fan owns its edge vertices, so shell smoothing cannot tilt it.
+  const floorStart=g.index.getX(g.index.count-3*n+2),shellFloor=(rings-1)*(n+1);
+  assert.ok(floorStart>=rings*(n+1));
+  for(let j=0;j<=n;j++){
+   for(const axis of ['X','Y','Z'])near(pos['get'+axis](floorStart+j),pos['get'+axis](shellFloor+j));
+   near(normal.getX(floorStart+j),0);near(normal.getY(floorStart+j),1);near(normal.getZ(floorStart+j),0);
+  }
   assert.equal(boxes.length+out.filter(o=>o.slot==='hardware').length>0,filler!=='none');
   if(filler!=='none'){
    const positions=boxes.filter(b=>b[0]==='hardware').map(b=>(b[1]+b[2])/2).concat(out.filter(o=>o.slot==='hardware').map(o=>{o.g.computeBoundingBox();return (o.g.boundingBox.min.x+o.g.boundingBox.max.x)/2;}));
@@ -309,7 +340,7 @@ await regression('Wet demo costs and conditional slot draws',async()=>{
   const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   const draws=part=>rows.filter(x=>x.userData.bakePart==='kitchen-run-'+part||x.geometry.userData.snapRanges?.some(r=>r.bakePart==='kitchen-run-'+part)).length;
   console.log('BATH_WET_DEMO_COST '+JSON.stringify({...stats,programs:programs.size,textures:textures.size,tileDraws:draws('tile'),glassDraws:draws('glass')}));
-  assert.equal(programs.size,tier==='high'?3:2);assert.equal(stats.draws,8);assert.equal(stats.triangles,tier==='high'?4374:1212);assert.equal(textures.size,0);assert.equal(draws('tile'),1);assert.equal(draws('glass'),1);
+  assert.equal(programs.size,tier==='high'?3:2);assert.equal(stats.draws,8);assert.equal(stats.triangles,tier==='high'?4518:1228);assert.equal(textures.size,0);assert.equal(draws('tile'),1);assert.equal(draws('glass'),1);
  }
 });
 await regression('Bath Library fit boxes replace basin faucet and mirror',async()=>{

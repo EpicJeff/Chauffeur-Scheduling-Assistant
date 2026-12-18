@@ -432,6 +432,17 @@ function bathRecordError(value){
   for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
 }
 
+function libraryMaterialError(v){
+  const words='Choose a Library material.';
+  if(v===null)return null;
+  if(!object(v)||Object.keys(v).some(k=>!['id','color','uv'].includes(k))
+    ||'id' in v&&(typeof v.id!=='string'||!v.id)||'color' in v&&(typeof v.color!=='string'||!v.color.trim()))return words;
+  if('uv' in v){const u=v.uv;
+    if(!object(u)||Object.keys(u).sort().join(',')!=='rot,u,v'||!Number.isFinite(u.u)||u.u<0||u.u>1||!Number.isFinite(u.v)||u.v<0||u.v>1||![0,90,180,270].includes(u.rot))return words;
+  }
+  return null;
+}
+
 function bathFloorRecordError(value){
   const settings='Choose valid freestanding tub settings.';
   if(Object.keys(value).some(k=>!['id','kind','host','at','rotation','elements','materials'].includes(k)))return settings;
@@ -448,7 +459,10 @@ function bathFloorRecordError(value){
   if('materials' in r){
     const words='Choose null or a Library material for each freestanding tub material slot.';
     if(!object(r.materials)||Object.keys(r.materials).some(k=>!['fixture','hardware'].includes(k)))return words;
-    const clean={};for(const [k,v] of Object.entries(r.materials)){const f={host:{wall:'wall',side:'left'},at:0,materials:{surround:v}};if(fireplaceRecordError(f))return words;if(f.materials?.surround)clean[k]=f.materials.surround;}
+    const clean={};for(const [k,v] of Object.entries(r.materials)){
+      if(libraryMaterialError(v))return words;
+      if(v&&Object.keys(v).length)clean[k]={...v,...(v.uv?{uv:{u:v.uv.u%1,v:v.uv.v%1,rot:v.uv.rot}}:{})};
+    }
     if(Object.keys(clean).length)r.materials=clean;else delete r.materials;
   }
   r.at=r.at.map(v=>v+0);for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;

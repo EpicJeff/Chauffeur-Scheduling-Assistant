@@ -4,26 +4,43 @@ const I=1/12,T=.75*I,EPS=1e-6,face=.5*I;
 
 // Floor pieces use the same local x/z feet and slot batches as wall bathrooms.
 export function buildFreestandingTub({THREE,box,route,fitted},{p,high}){
-  const e=p.elements[0],w=e.width_in*I,d=32*I,n=high?24:8;
+  const e=p.elements[0],w=e.width_in*I,d=32*I,n=high?32:8;
   if(e.model)fitted(e.model,'0:tub',0,w,0,23*I,0,d,null,null,'fixture');
   else{
     const rx=w/2,rz=d/2,points=[],uv=[],indices=[];
     // Closed underside, tapered outer shell, rolled 1 in rim and open bowl.
     const rings=[[rx*.70,rz*.70,0],[rx*.92,rz*.92,3*I],[rx,rz,22.5*I],
-      [rx-.15*I,rz-.15*I,23*I],[rx-I,rz-I,23*I],[rx-1.15*I,rz-1.15*I,22.5*I],
-      [rx*.67,rz*.60,2*I]];
-    for(const [a,b,y] of rings)for(let j=0;j<=n;j++){
-      const t=j/n*Math.PI*2,c=Math.cos(t),s=Math.sin(t);
-      const rise=e.variant==='slipper'?7*I*Math.pow(Math.max(0,-c),2)*Math.pow(y/(23*I),2):0;
-      points.push(rx+a*c,y+rise,rz+b*s);uv.push(j/n,y/(23*I));
+      ...(high?[[rx-.146*I,rz-.146*I,22.854*I],[rx-.5*I,rz-.5*I,23*I],[rx-.854*I,rz-.854*I,22.854*I],[rx-I,rz-I,22.5*I]]
+        :[[rx-.15*I,rz-.15*I,23*I],[rx-I,rz-I,23*I],[rx-1.15*I,rz-1.15*I,22.5*I]]),
+      [rx*.80,rz*.76,6*I],[rx*.67,rz*.60,2*I]];
+    for(const [a,b,y] of rings){
+      let around=0,previous;
+      for(let j=0;j<=n;j++){
+        // Equal normal-angle columns put more silhouette vertices at the ends.
+        const t=j/n*Math.PI*2,c=Math.cos(t),s=Math.sin(t),den=Math.hypot(a*c,b*s);
+        const rise=e.variant==='slipper'?7*I*Math.pow(Math.max(0,(e.filler==='right'?-1:1)*c),2)*Math.pow(y/(23*I),2):0;
+        const point=[rx+a*a*c/den,y+rise,rz+b*b*s/den];
+        if(previous)around+=Math.hypot(...point.map((v,i)=>v-previous[i]));
+        points.push(...point);uv.push(around,point[1]);previous=point;
+      }
     }
     for(let k=0;k<rings.length-1;k++)for(let j=0;j<n;j++){
       const a=k*(n+1)+j,b=a+1,c=a+n+1,f=c+1;
       indices.push(a,c,b,b,c,f);
     }
+    let floorStart;
     for(const [k,y,up] of [[0,0,false],[rings.length-1,2*I,true]]){
-      const centre=points.length/3;points.push(rx,y,rz);uv.push(.5,.5);
-      for(let j=0;j<n;j++){const a=k*(n+1)+j,b=a+1;indices.push(centre,...(up?[b,a]:[a,b]));}
+      let start=k*(n+1);
+      if(up){
+        // The floor owns its edge normals independently of the curved bowl.
+        floorStart=points.length/3;
+        for(let j=0;j<=n;j++){
+          const i=(start+j)*3;points.push(...points.slice(i,i+3));uv.push(points[i],points[i+2]);
+        }
+        start=floorStart;
+      }
+      const centre=points.length/3;points.push(rx,y,rz);uv.push(rx,rz);
+      for(let j=0;j<n;j++){const a=start+j,b=a+1;indices.push(centre,...(up?[b,a]:[a,b]));}
     }
     const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(points,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(indices);g.computeVertexNormals();
     // Keep the UV seam while smoothing its coincident shell vertices.
@@ -32,6 +49,8 @@ export function buildFreestandingTub({THREE,box,route,fitted},{p,high}){
       const a=k*(n+1),b=a+n,v=new THREE.Vector3().fromBufferAttribute(normals,a).add(new THREE.Vector3().fromBufferAttribute(normals,b)).normalize();
       normals.setXYZ(a,v.x,v.y,v.z);normals.setXYZ(b,v.x,v.y,v.z);
     }
+    for(let j=0;j<=n;j++)normals.setXYZ(floorStart+j,0,1,0);
+    normals.setXYZ(points.length/3-1,0,1,0);
     g.userData.tubSegments=n;route(g,'fixture');
   }
   if(e.filler==='none')return;
@@ -41,7 +60,7 @@ export function buildFreestandingTub({THREE,box,route,fitted},{p,high}){
   route(new THREE.CylinderGeometry(.75*I,.75*I,36*I,12).translate(x,18*I,z),'hardware');
   route(new THREE.CylinderGeometry(2*I,2*I,.25*I,12).translate(x,.125*I,z),'hardware');
   const curve=new THREE.CatmullRomCurve3([new THREE.Vector3(x,36*I,z),new THREE.Vector3(x,37.5*I,z),new THREE.Vector3((x+tip)/2,37.5*I,z),new THREE.Vector3(tip,36*I,z)]);
-  route(new THREE.TubeGeometry(curve,12,.5*I,8,false),'hardware');
+  route(new THREE.TubeGeometry(curve,8,.5*I,6),'hardware');
   box('hardware',x-I,x+I,32*I,33*I,z,z+3*I);
 }
 
