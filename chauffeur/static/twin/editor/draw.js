@@ -355,7 +355,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         const heading=document.createElement('div');heading.id=bath?'bath-preset-title':'built-in-preset-title';heading.className='editor-preset-title';heading.setAttribute('role','presentation');heading.textContent=bath?'Choose a bathroom':'Choose a built-in';menu.append(heading);
         for(const preset of available){
           const btn=document.createElement('button');btn.type='button';btn.setAttribute('role','menuitem');
-          if(bath)btn.dataset.bathPreset=preset;else btn.dataset.builtInPreset=preset;btn.textContent=bath?{single_vanity:'Single vanity',double_vanity:'Double vanity',vanity_tower:'Vanity and tower'}[preset]:BUILT_IN_PRESET_LABELS[preset];
+          if(bath)btn.dataset.bathPreset=preset;else btn.dataset.builtInPreset=preset;btn.textContent=bath?{single_vanity:'Single vanity',double_vanity:'Double vanity',vanity_tower:'Vanity and tower',toilet:'Toilet',alcove_tub:'Alcove tub',walk_in_shower:'Walk-in shower',tub_shower:'Tub and shower'}[preset]:BUILT_IN_PRESET_LABELS[preset];
           btn.addEventListener('click',()=>{
             closePresetPicker(true);
             const curBuilding=getPlan().buildings.find(x=>x.id===b.id)||b;

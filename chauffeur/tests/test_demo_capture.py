@@ -60,11 +60,13 @@ location.pathname='/house/editor';document.body.append(document.createElement('c
 const check=eval('('+input.check+')');window.__editor={ready:true};
 window.__twin={ready:true,stats:()=>({triangles:100}),plan:{buildings:[{id:'synth-house',runs:[{kind:'bath'}]}]}};
 assert.equal(check({shot:'twin-bath-vanities'}).ready,true);
+assert.equal(check({shot:'twin-bath-wet'}).ready,false);
+window.__twin.plan.buildings[0].runs[0].elements=[{type:'tub',shower:'glass'}];assert.equal(check({shot:'twin-bath-wet'}).ready,true);
 const reflections={tier:'high',probes:[],pending:false};window.__twin.reflectionInfo=()=>reflections;
 window.__demoBathProbeAfter=3;
 window.__twin.bake={state:()=>({key:'fresh-bath',baking:false}),fresh:()=>['light.demo_bathroom_vanity']};
 const final=shot=>check({shot,final:true}).ready;
-for(const shot of ['twin-bath-mirror','twin-bath-vanities']){
+for(const shot of ['twin-bath-mirror','twin-bath-vanities','twin-bath-wet']){
  reflections.probes=[];
  assert.equal(final(shot),false,'wait for the queued room capture');
  reflections.probes=[{id:'mirror:synth-house:rm1',fresh:true,captures:3}];assert.equal(final(shot),false,'pre-bake cube cannot pass');
@@ -81,12 +83,30 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
 ''',dict(root=ROOT.as_posix(),check=demo_capture.SURFACE_STATE))
         self.assertEqual(code,0,output)
 
+    def test_bath_wet_scene_and_shot(self):
+        sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
+        from tools import demo_seed,demo_capture
+        from services.twin_model_bridge import flatten
+        from services import twin_runs
+        b=flatten(demo_seed.bath_vanities_demo_model(wet=True))['buildings'][0]
+        wet=b['runs'][2:]
+        self.assertEqual([[e['type'] for e in r['elements']] for r in wet],[['toilet','tub'],['shower','toilet']])
+        self.assertEqual(wet[0]['elements'][1]['shower'],'glass')
+        self.assertEqual(wet[1]['elements'][0]['variant'],'walk_in')
+        for r in b['runs']:
+            self.assertIsNone(twin_runs.run_error(b,r))
+            self.assertFalse([i for i in twin_runs.run_fit(b,r) if i['kind']!='clearance'])
+        self.assertIn('rm1',[r['id'] for r in b['rooms']])
+        self.assertIn('twin-bath-wet',demo_capture.OPT_IN_SHOTS)
+        self.assertIn('twin-bath-wet',demo_capture.SURFACE_LABELS)
+        self.assertEqual(demo_capture._still_names(['twin-bath-wet']),['twin-bath-wet'])
+
     def test_bath_bake_reports_blocked_failed_and_strip_timeout(self):
         sys.path.insert(0,str(ROOT))
         from tools import demo_capture as demo
         from playwright.sync_api import TimeoutError as BrowserTimeout
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities')))")
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet')))")
         code=compile(ast.Module(body=[bake],type_ignores=[]),'<bath-bake>','exec')
         for index in (0,1):
             for field,reason,label in [('blocked','Baking needs High or Max quality','blocked'),('error','atlas failed','error')]:
@@ -121,8 +141,8 @@ assert.ok(wait(),'settled blocked state ends the wait');
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_capture as demo
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities')))")
-        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities')")
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet')))")
+        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet')")
         editor=Mock()
         editor.evaluate.return_value={}
         scope=dict(editor=editor,editor_shots=['twin-bath-mirror','twin-bath-vanities'],first_editor_shot='twin-bath-mirror',shot='twin-bath-mirror',

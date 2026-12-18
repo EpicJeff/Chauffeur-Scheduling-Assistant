@@ -65,17 +65,18 @@ for(const [type,name,width,variants,depth,top,upper] of [
   BUILT_IN_TYPES[type]={name,width_in:width,variants,depth_in:depth,top_in:top,upper,
     uppers:['tall','bookcase','filler','hook_rail'].includes(type)?['none']:BUILT_IN_UPPERS,model:type==='laundry'};
 }
-export const BATH_SLOTS=['box','doors','counter','hardware','fixture','mirror'];
+export const BATH_SLOTS=['box','doors','counter','hardware','fixture','mirror','tile'];
 export const BATH_RANGES={counter_in:[30,38,34],depth_in:[16,24,21]};
 export const BATH_UPPERS={bottom_in:[36,60,40],top_in:[66,96,84]};
-export const BATH_PRESETS=['single_vanity','double_vanity','vanity_tower'];
+export const BATH_PRESETS=['single_vanity','double_vanity','vanity_tower','toilet','alcove_tub','walk_in_shower','tub_shower'];
 export const BATH_TYPES={};
 for(const [type,name,width,variants,upper] of [
   ['vanity','Vanity',[18,72,36],['doors','drawers','open','floating'],'mirror'],
   ['vessel_vanity','Vessel vanity',[18,72,30],['doors','drawers','open','floating'],'mirror'],
   ['drawers','Drawers',[12,36,18],[],'none'],['tower','Linen tower',[12,24,18],['counter','floor'],'none'],
-  ['knee','Makeup knee',[24,48,30],[],'mirror'],['filler','Filler',[1,6,3],[],'none']])
-  BATH_TYPES[type]={name,width_in:width,variants,upper,uppers:['tower','filler'].includes(type)?['none']:['mirror','medicine','shelf','none'],model:['vanity','vessel_vanity'].includes(type)};
+  ['knee','Makeup knee',[24,48,30],[],'mirror'],['filler','Filler',[1,6,3],[],'none'],
+  ['toilet','Toilet',[30,36,30],['floor','wall_hung'],'none'],['tub','Tub',[54,72,60],['alcove','drop_in'],'none'],['shower','Shower',[32,72,48],['alcove','walk_in'],'none']])
+  BATH_TYPES[type]={name,width_in:width,variants,upper,uppers:['tower','filler','tub','shower'].includes(type)?['none']:type==='toilet'?['none','shelf','medicine']:['mirror','medicine','shelf','none'],model:['vanity','vessel_vanity','toilet','tub','shower'].includes(type)};
 export const bathUpperDefaults=(e,width=e.width_in??BATH_TYPES[e.type].width_in[2])=>e.upper?.type==='medicine'
   ?{mount:'surface',width_in:Math.min(Math.max(12,width-4),24,width),height_in:26}:{frame:'frameless',width_in:Math.min(Math.max(12,width-4),68,width),height_in:36};
 const types=r=>r.kind==='bath'?BATH_TYPES:r.kind==='built_in'?BUILT_IN_TYPES:ELEMENT_TYPES;
@@ -123,6 +124,8 @@ export function kitchenRun(run){
   for(const e of (r.back?.elements?[...r.elements,...r.back.elements]:r.elements||[])){const s=spec(r,e);if(!(['built_in','bath'].includes(r.kind)&&r.fill))e.width_in??=s.width_in[2];if(s.variants.length)e.variant??=s.variants[0];e.upper??={type:s.upper};if(takesPanels(e))e.panels??='both';}
   if(r.kind==='bath')for(const e of r.elements){
     if(['vanity','vessel_vanity'].includes(e.type))e.sinks??=1;
+    if(e.type==='tub'){e.depth_in??=30;e.shower??='none';}
+    if(e.type==='shower'){e.depth_in??=36;if(e.variant==='walk_in')e.glass_side??='left';}
     if(['mirror','medicine'].includes(e.upper.type))e.upper={...bathUpperDefaults(e),...e.upper};
   }
   return r;
@@ -349,12 +352,31 @@ function bathRecordError(value){
     if(r[k]===d)delete r[k];
   }
   for(const e of r.elements){
-    if(!object(e)||!Object.hasOwn(BATH_TYPES,e.type))return 'Choose a vanity, vessel vanity, drawers, tower, knee or filler.';
-    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model'].includes(k)))return 'Choose a valid bathroom element.';
+    if(!object(e)||!Object.hasOwn(BATH_TYPES,e.type))return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.';
+    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side'].includes(k)))return 'Choose a valid bathroom element.';
     const s=BATH_TYPES[e.type],name=s.name,width='width_in' in e?e.width_in:s.width_in[2];
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(width)||width<lo||width>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(width===d&&!r.fill)delete e.width_in;}
     if('variant' in e){if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}
-    if(['sinks','model','faucet_model'].some(k=>k in e)&&!s.model)return 'Only a vanity takes a sink.';
+    const vanity=['vanity','vessel_vanity'].includes(e.type);
+    if('sinks' in e&&!vanity||('model' in e||'faucet_model' in e)&&!s.model)return 'Only a vanity takes a sink.';
+    if('faucet_model' in e&&!vanity&&e.type!=='tub')return 'Only a vanity or tub takes a faucet model.';
+    if('depth_in' in e){
+      if(!['tub','shower'].includes(e.type))return 'Only a tub or shower takes a depth.';
+      const [lo,hi,d]=e.type==='tub'?[30,32,30]:[32,60,36];
+      if(!Number.isFinite(e.depth_in)||e.depth_in<lo||e.depth_in>hi)return `Choose a ${e.type} depth from ${lo} to ${hi} in.`;
+      if(e.depth_in===d)delete e.depth_in;
+    }
+    if('shower' in e){
+      if(e.type!=='tub')return 'Only a tub takes a shower.';
+      if(!['none','head','glass'].includes(e.shower))return 'Choose none, head or glass for the tub shower.';
+      if(e.shower!=='none'&&e.variant==='drop_in')return 'A drop-in tub cannot take a shower.';
+      if(e.shower==='none')delete e.shower;
+    }
+    if('glass_side' in e){
+      if(e.type!=='shower'||e.variant!=='walk_in')return 'Only a walk-in shower takes a glass side.';
+      if(!['left','right'].includes(e.glass_side))return 'Choose left or right for the glass side.';
+      if(e.glass_side==='left')delete e.glass_side;
+    }
     if('sinks' in e){if(![1,2].includes(e.sinks))return 'Choose 1 or 2 sinks.';if(e.sinks===2&&width<60)return 'Choose a double vanity width of at least 60 in.';if(e.sinks===1)delete e.sinks;}
     for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model.';}
     if('upper' in e){
@@ -560,7 +582,7 @@ export function runUpperMessages(building,run){
   return f.elements.filter(s=>p.elements[s.index].upper.type!=='none'&&cuts.filter(c=>c.element===s.index).reduce((v,c)=>v+c.hi_ft-c.lo_ft,0)<s.hi_ft-s.lo_ft-EPS).map(s=>`Upper over the ${name(p.elements[s.index]).toLowerCase()} stops at the window`);
 }
 const ends=(r,f)=>r.host.side==='left'?{start:f.right_ft,end:f.left_ft}:{start:f.left_ft,end:f.right_ft};
-export const runDepth=r=>{if(r.kind==='bath')return (r.depth_in??21)+1;if(r.kind==='island')return r.form==='table'?(r.width_in??36):SIZES.base_depth_in+(r.faces==='both'?(r.back?.depth_in??24):0);if(r.kind!=='built_in')return SIZES.base_depth_in;const p=kitchenRun(r);return Math.max(0,...p.elements.map(e=>Math.max(elementDepthIn(p,e),e.upper.type!=='none'?upperDepthIn(e):0)));};
+export const runDepth=r=>{if(r.kind==='bath')return Math.max((r.depth_in??21)+1,...(r.elements||[]).map(e=>bathElementDepth(r,e)));if(r.kind==='island')return r.form==='table'?(r.width_in??36):SIZES.base_depth_in+(r.faces==='both'?(r.back?.depth_in??24):0);if(r.kind!=='built_in')return SIZES.base_depth_in;const p=kitchenRun(r);return Math.max(0,...p.elements.map(e=>Math.max(elementDepthIn(p,e),e.upper.type!=='none'?upperDepthIn(e):0)));};
 export const canOwnCorner=e=>e?.type==='base'&&e.width_in>=36;
 // The beverage handle goes away from the nearer end; drag eligibility uses
 // the same choice so crossing the wall midpoint rebuilds that handle.
@@ -811,13 +833,13 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
     }
     let lowerTop=null;
     if(built){lowerTop=spec(p,e).top_in??builtTop;if(e.type==='hook_rail')lowerTop=HOOK_RAIL_BAND_IN[1];top=e.upper.type!=='none'?builtTop:lowerTop;}
-    if(bath)top=bathElementTop(p,e);
+    if(bath)top=bathElementTop(p,e,runTop(building,run)?.top_in??108);
     for(const [o,span] of openingSpans){
       const hit=overlap(lo,hi,...span);if(hit<=EPS)continue;
       if(o.kind!=='window')add(i,'door',hit*12,'overlaps a door by {inches} in.');
       else if(bath){
         const off=(f.floor-(f.level?.elevation||0))*12,sill=o.sill*12-off,head=(o.head??Infinity)*12-off;
-        if(bathBands(p,e).some(([a,b])=>b>sill+EPS&&a<head-EPS))add(i,'window',hit*12,'crosses a window by {inches} in.');
+        if(bathBands(p,e,runTop(building,run)?.top_in??108).some(([a,b])=>b>sill+EPS&&a<head-EPS))add(i,'window',hit*12,'crosses a window by {inches} in.');
       }else if(built){
         const sill=o.sill*12-(f.floor-(f.level?.elevation||0))*12,head=(o.head??Infinity)*12-(f.floor-(f.level?.elevation||0))*12;
         const lowerBottom=e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0;
@@ -858,13 +880,16 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   if(bath)issues.push(...bathClearance(building,run,p,f));
   return issues;
 }
-export function bathBands(p,e){
-  const bands=e.type==='tower'?[[e.variant==='floor'?0:p.counter_in,p.uppers.top_in]]:[[e.variant==='floating'?12:0,p.counter_in+4]];
+export const bathElementDepth=(p,e)=>e.type==='toilet'?(e.variant==='wall_hung'?22:28):e.type==='tub'?(e.depth_in??30):e.type==='shower'?(e.depth_in??36):(p.depth_in??21)+1;
+export function bathBands(p,e,wetTop=108){
+  if(e.type==='tub')return [[0,e.variant==='drop_in'?34:84]];
+  if(e.type==='shower')return [[0,wetTop]];
+  const bands=e.type==='toilet'?[[0,e.variant==='wall_hung'?48:30]]:e.type==='tower'?[[e.variant==='floor'?0:p.counter_in,p.uppers.top_in]]:[[e.variant==='floating'?12:0,p.counter_in+4]];
   if(['mirror','medicine'].includes(e.upper.type))bands.push([p.uppers.bottom_in,p.uppers.bottom_in+e.upper.height_in]);
   if(e.upper.type==='shelf')bands.push([p.uppers.bottom_in+18,p.uppers.bottom_in+19.5]);
   return bands;
 }
-export const bathElementTop=(p,e)=>Math.max(...bathBands(p,e).map(b=>b[1]));
+export const bathElementTop=(p,e,wetTop=108)=>Math.max(...bathBands(p,e,wetTop).map(b=>b[1]));
 function bathClearance(building,run,p,f){
   const obstacles=[...wallFaceRects(building,f.room.level)];
   for(const other of building.runs||[]){
@@ -874,16 +899,39 @@ function bathClearance(building,run,p,f){
   }
   for(const fp of building.fireplaces||[])if(!lost(fp)){const hit=fireplaceFootprint(building,fp);if(hit&&hit[0]===f.room.level)obstacles.push(hit[1]);}
   return f.elements.flatMap(s=>{
-    const e=p.elements[s.index];if(!['vanity','vessel_vanity','knee'].includes(e.type))return [];
-    const origin=f.face.map((v,j)=>v+(s.lo_ft-f.start_ft)*f.along[j]+runDepth(run)/12*f.inward[j]);
-    const ds=obstacles.map(poly=>clipStripMinV(poly,origin,f.along,f.inward,s.hi_ft-s.lo_ft)).filter(d=>d!==null);
-    return ds.some(d=>d*12<21-EPS)?[{element:s.index,kind:'clearance',message:'Under 21 in of space in front of the vanity.'}]:[];
+    const e=p.elements[s.index],issues=[],depth=bathElementDepth(p,e),width=(s.hi_ft-s.lo_ft)*12;
+    const front=f.face.map((v,j)=>v+(s.lo_ft-f.start_ft)*f.along[j]+depth/12*f.inward[j]);
+    const ds=obstacles.map(poly=>clipStripMinV(poly,front,f.along,f.inward,width/12)).filter(d=>d!==null);
+    const warn=message=>issues.push({element:s.index,kind:'clearance',message});
+    if(['vanity','vessel_vanity','knee','toilet'].includes(e.type)&&ds.some(d=>d*12<21-EPS))warn(e.type==='toilet'?'Under 21 in of space in front of the toilet.':'Under 21 in of space in front of the vanity.');
+    if(e.type==='shower'&&e.variant!=='walk_in'){
+      const swing=Math.min(width-4,30);
+      if(ds.some(d=>d*12<swing-EPS))warn(`The shower door needs ${roundTenth(swing)} in to swing open.`);
+    }
+    if(e.type==='toilet'){
+      const center=(s.lo_ft+s.hi_ft)/2,origin=front.map((v,j)=>v+width/24*f.along[j]);
+      let side=false;
+      for(const sign of [-1,1]){
+        const sideObstacles=obstacles.filter(poly=>poly.every(pt=>pt.reduce((n,v,j)=>n+(v-origin[j])*f.along[j]*sign,0)>=-EPS));
+        const distances=sideObstacles.map(poly=>clipStripMinV(poly,origin,f.inward,f.along.map(v=>v*sign),21/12));
+        if(distances.some(d=>d!==null&&d*12<15-EPS))side=true;
+      }
+      for(const other of f.elements){
+        const n=p.elements[other.index];if(other.index===s.index||!['tub','shower','tower','vanity','vessel_vanity'].includes(n.type))continue;
+        if(bathElementDepth(p,n)<=p.depth_in+EPS||bathElementTop(p,n)<=34+EPS)continue;
+        if(Math.max(other.lo_ft-center,center-other.hi_ft,0)*12<15-EPS)side=true;
+      }
+      if(side)warn('Under 15 in from the toilet centre to the side.');
+    }
+    return issues;
   });
 }
 export function bathPreset(building,wall,side,name,at=null){
-  if(!BATH_PRESETS.includes(name))return 'Choose single_vanity, double_vanity or vanity_tower.';
+  if(!BATH_PRESETS.includes(name))return 'Choose single_vanity, double_vanity, vanity_tower, toilet, alcove_tub, walk_in_shower or tub_shower.';
   const elements=name==='double_vanity'?[{type:'vanity',width_in:72,sinks:2,upper:{type:'mirror',width_in:68}}]
-    :name==='vanity_tower'?[{type:'vanity',width_in:48},{type:'tower',width_in:18}]:[{type:'vanity',width_in:36}];
+    :name==='vanity_tower'?[{type:'vanity',width_in:48},{type:'tower',width_in:18}]
+    :name==='toilet'?[{type:'toilet',width_in:30}]:name==='walk_in_shower'?[{type:'shower',width_in:48,variant:'walk_in'}]
+    :['alcove_tub','tub_shower'].includes(name)?[{type:'tub',width_in:60,...(name==='tub_shower'?{shower:'glass'}:{})}]:[{type:'vanity',width_in:36}];
   const width=elements.reduce((n,e)=>n+e.width_in,0)/12;
   const r={kind:'bath',host:{wall,side},at:at??defaultRunAt(building,wall,side,width)??0,elements};
   const err=recordError(r)||runError(building,r);return err||[r];

@@ -168,9 +168,11 @@ const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
 const stamp=b=>keyInputs({plan:{buildings:[b]}}).generator;
 const b=config.building;assert.ok(stamp(b).includes('+bath-1'));
 for(const state of ['ghost','proposal']){const c=structuredClone(b);c.runs[0].state=state;assert.ok(!stamp(c).includes('+bath-1'));}
-for(const patch of [{host:{wall:'missing',side:'left'}},{elements:[{type:'toilet'}]}]){const c=structuredClone(b);Object.assign(c.runs[0],patch);assert.ok(!stamp(c).includes('+bath-1'));}
+for(const patch of [{host:{wall:'missing',side:'left'}},{elements:[{type:'bad'}]}]){const c=structuredClone(b);Object.assign(c.runs[0],patch);assert.ok(!stamp(c).includes('+bath-1'));}
 assert.ok(!stamp({...b,runs:[]}).includes('+bath-1'));
 const kitchen=structuredClone(b);kitchen.runs[0].kind='kitchen';kitchen.runs[0].elements=[{type:'base'}];assert.ok(!stamp(kitchen).includes('+bath-1'));
+assert.ok(!stamp(b).includes('+bath-wet-1'));
+for(const type of ['toilet','tub','shower']){const c=structuredClone(b);c.runs[0].elements=[{type}];assert.ok(stamp(c).includes('+bath-wet-1'));for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+bath-wet-1'));}}
 console.log('PASS conditional bath bake stamp');
 ''',dict(building=bath_building))==0
     B.household_pool_house()

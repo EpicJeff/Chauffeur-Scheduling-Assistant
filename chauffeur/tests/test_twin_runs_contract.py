@@ -60,6 +60,91 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_bath_wet_clearance_boundaries(self):
+        cases=[]
+        def check(typ,front=None,side=None,variant=None,expected=()):
+            b=joined_building();e=dict(type=typ)
+            if variant: e['variant']=variant
+            r=dict(record(at=8),kind='bath',elements=[e]);b['runs']=[r]
+            f=runs.run_frame(b,r);p=runs.kitchen_run(r);depth=runs.bath_element_depth(p,p['elements'][0])/12
+            if front is not None:
+                y=.25+depth+front/12+.2
+                b['walls'].append(dict(id='front',level='ground',**{'from':[0,y],'to':[18,y]},thickness=.4))
+            if side is not None:
+                span=f['elements'][0];center=(span['lo_ft']+span['hi_ft'])/2
+                x=f['face'][0]+center-f['start_ft']+side/12+.2
+                b['walls'].append(dict(id='side',level='ground',**{'from':[x,0],'to':[x,8]},thickness=.4))
+            fit=runs.run_fit(b,r)
+            self.assertEqual([i['message'] for i in fit if i['kind']=='clearance'],list(expected),fit)
+            cases.append(shared_case(b,r))
+        check('toilet',front=20,expected=['Under 21 in of space in front of the toilet.'])
+        check('toilet',front=21)
+        check('toilet',side=14,expected=['Under 21 in of space in front of the toilet.','Under 15 in from the toilet centre to the side.'])
+        check('toilet',side=15)
+        check('shower',front=29,expected=['The shower door needs 30 in to swing open.'])
+        check('shower',front=30)
+        check('shower',front=20,variant='walk_in')
+        check('toilet');check('shower')
+        # A deep shower elsewhere in a mixed run must not move the vanity's
+        # clearance origin outwards to the shower front.
+        b=joined_building();r=dict(record(at=10),kind='bath',elements=[dict(type='vanity'),dict(type='shower',depth_in=60)])
+        b['runs']=[r];b['walls'].append(dict(id='front',level='ground',**{'from':[13,3.75],'to':[16,3.75]},thickness=.4))
+        self.assertTrue(any(i['element']==0 and i['kind']=='clearance' for i in runs.run_fit(b,r)))
+        cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
+    def test_bath_wet_contract(self):
+        cases=[]; frames=[]
+        def check(e,error=None):
+            src=dict(record(at=8),kind='bath',elements=[e]); value=copy.deepcopy(src)
+            self.assertEqual(runs.record_error(value),error,src)
+            cases.append(dict(source=src,value=value,error=error)); return value
+        for typ,lo,hi,default,variants in [('toilet',30,36,30,['floor','wall_hung']),('tub',54,72,60,['alcove','drop_in']),('shower',32,72,48,['alcove','walk_in'])]:
+            for width in (lo,hi,default,lo-1,hi+1,True,None):
+                check(dict(type=typ,width_in=width),None if type(width) in (int,float) and lo<=width<=hi else f'Choose a {typ.capitalize()} width from {lo} to {hi} in.')
+            for variant in variants+['bad']:
+                check(dict(type=typ,variant=variant),None if variant in variants else f'Choose a valid {typ.capitalize()} variant.')
+            for variant in variants:
+                r=check(dict(type=typ,variant=variant,model='fixture')); b=joined_building(); b['runs']=[r]
+                frames.append(shared_case(b,r))
+            check(dict(type=typ,sinks=1),'Only a vanity takes a sink.')
+        for typ,lo,hi,default in [('tub',30,32,30),('shower',32,60,36)]:
+            for depth in (lo,hi,default,lo-1,hi+1,True,None):
+                v=check(dict(type=typ,depth_in=depth),None if type(depth) in (int,float) and lo<=depth<=hi else f'Choose a {typ} depth from {lo} to {hi} in.')
+                if depth==default: self.assertNotIn('depth_in',v['elements'][0])
+        check(dict(type='vanity',depth_in=21),'Only a tub or shower takes a depth.')
+        check(dict(type='toilet',shower='head'),'Only a tub takes a shower.')
+        check(dict(type='tub',shower='bad'),'Choose none, head or glass for the tub shower.')
+        check(dict(type='tub',variant='drop_in',shower='head'),'A drop-in tub cannot take a shower.')
+        check(dict(type='shower',glass_side='right'),'Only a walk-in shower takes a glass side.')
+        check(dict(type='vanity',glass_side='right'),'Only a walk-in shower takes a glass side.')
+        check(dict(type='shower',variant='walk_in',glass_side='bad'),'Choose left or right for the glass side.')
+        check(dict(type='shower',faucet_model='spout'),'Only a vanity or tub takes a faucet model.')
+        for shower in ('none','head','glass'): check(dict(type='tub',shower=shower,faucet_model='spout'))
+        for side in ('left','right'): check(dict(type='shower',variant='walk_in',glass_side=side))
+        for e in [dict(type='toilet',variant='floor'),dict(type='tub',depth_in=30,shower='none'),dict(type='shower',variant='walk_in',depth_in=36,glass_side='left')]:
+            v=check(e)['elements'][0]
+            for k in ('depth_in','shower','glass_side'): self.assertNotIn(k,v)
+        for typ in ('toilet','tub','shower'):
+            b=joined_building();r=check(dict(type=typ));b['runs']=[r]
+            b['openings']=[dict(id='win',kind='window',wall='south',at=6.5,width=3,sill=1,head=2)]
+            self.assertTrue(any(i['kind']=='window' for i in runs.run_fit(b,r))); frames.append(shared_case(b,r))
+        presets=[]
+        for name,typ in [('toilet','toilet'),('alcove_tub','tub'),('walk_in_shower','shower'),('tub_shower','tub')]:
+            b=joined_building();r=runs.bath_preset(b,'south','left',name,8)[0];self.assertEqual(r['elements'][0]['type'],typ);presets.append([name,r])
+        self.assertEqual(compare_node(frames),0)
+        depths=[]
+        for e,depth in [(dict(type='toilet'),28),(dict(type='toilet',variant='wall_hung'),22),(dict(type='tub'),30),(dict(type='shower',depth_in=60),60),(dict(type='vanity'),22)]:
+            r=dict(record(),kind='bath',elements=[e]);p=runs.kitchen_run(r)
+            self.assertEqual(runs.bath_element_depth(p,p['elements'][0]),depth);self.assertEqual(runs.run_depth(r),max(22,depth));depths.append([r,depth])
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.recordError(v),c.error);if(!c.error)assert.deepEqual(v,c.value);}
+for(const [name,want] of config.presets)assert.deepEqual(r.bathPreset(config.b,'south','left',name,8),[want]);
+assert.equal(r.bathPreset(config.b,'south','left','bad'),'Choose single_vanity, double_vanity, vanity_tower, toilet, alcove_tub, walk_in_shower or tub_shower.');
+for(const [v,d] of config.depths){const p=r.kitchenRun(v);assert.equal(r.bathElementDepth(p,p.elements[0]),d);assert.equal(r.runDepth(v),Math.max(22,d));}
+''',dict(cases=cases,presets=presets,b=joined_building(),depths=depths)),0)
+
     def test_fill_refusal_names_the_run_kind_in_both_mirrors(self):
         cases=[]
         for kind,typ,position in [('bath','vanity','bathroom'),('built_in','cabinet','built-in')]:
@@ -117,8 +202,8 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(reco
         for typ in ['vanity','vessel_vanity']:
             check({},'Choose a double vanity width of at least 60 in.',dict(type=typ,sinks=2))
             check({},element=dict(type=typ,width_in=60,sinks=2))
-        for typ in ['toilet','tub','shower','base']:
-            check({},'Choose a vanity, vessel vanity, drawers, tower, knee or filler.',dict(type=typ))
+        for typ in ['base']:
+            check({},'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.',dict(type=typ))
         for field in ['model','faucet_model','sinks']:
             check({},'Only a vanity takes a sink.',dict(type='drawers',**{field:1 if field=='sinks' else 'invented'}))
         for field in ['face_frame','crown']:
@@ -137,8 +222,8 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(reco
         check(dict(fill='yes'),'Choose true or false for bathroom fill.')
         check(dict(top='ceiling'),'Choose valid bathroom settings.')
         check(dict(uppers=[]),'Choose valid bathroom upper settings.')
-        check(dict(materials=dict(tile=dict(id='floor'))),'Choose null or a Library material for each bathroom material slot.')
-        check({},'Choose a valid bathroom element.',dict(type='vanity',depth_in=20))
+        check(dict(materials=dict(tile=dict(id='floor'))))
+        check({},'Only a tub or shower takes a depth.',dict(type='vanity',depth_in=20))
         check({},'Choose 1 or 2 sinks.',dict(type='vanity',sinks=True))
         check({},'Choose frameless or framed for the mirror.',dict(type='vanity',upper=dict(type='mirror',frame='bad')))
         check({},'Choose surface or recessed for the medicine cabinet.',dict(type='vanity',upper=dict(type='medicine',mount='bad')))

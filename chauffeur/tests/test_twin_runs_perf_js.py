@@ -72,6 +72,12 @@ for(const tier of ['high','low']){
   // Task 33: beverage, wine and fridge panels add 72 triangles at either tier.
   assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2918:1490,tier});
 }
+for(const tier of ['high','low'])for(const name of ['bathDemo','wetBathDemo']){
+ const o=buildTwin(config[name],config.kit,tier);await o.ready;
+ const stats=kitchenStats(o.root,{tier}),wet=name==='wetBathDemo';
+ assert.deepEqual(stats,{draws:wet?8:6,triangles:wet?(tier==='high'?3200:1076):(tier==='high'?1628:740),tier});
+ console.log('BATH_COST_PIN '+JSON.stringify({name,...stats}));
+}
 // Production eligibility on the same 200-wall fixture: unrelated corner
 // frames/pairs are cached, while the dragged run is evaluated at every pose.
 const syntheticParent=new THREE.Group(),syntheticParts=new Map();let syntheticId;
@@ -191,8 +197,8 @@ if __name__ == '__main__':
     from pathlib import Path
     os.environ['CHAUFFEUR_DATA_DIR']=tempfile.mkdtemp(prefix='chauffeur_drag_perf_')
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-    from tools.demo_seed import kitchen_demo_model, kitchen_appliances_demo_model, kitchen_stacked_tall_demo_model
+    from tools.demo_seed import kitchen_demo_model, kitchen_appliances_demo_model, kitchen_stacked_tall_demo_model, bath_vanities_demo_model
     from services.twin_model_bridge import flatten
     root=Path(__file__).resolve().parents[1]
     kit=json.loads((root/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
-    sys.exit(run(DRIVER,dict(demo=flatten(kitchen_demo_model()),appliancesDemo=flatten(kitchen_appliances_demo_model()),stackedTallDemo=flatten(kitchen_stacked_tall_demo_model()),kit=kit)))
+    sys.exit(run(DRIVER,dict(bathDemo=flatten(bath_vanities_demo_model()),wetBathDemo=flatten(bath_vanities_demo_model(wet=True)),demo=flatten(kitchen_demo_model()),appliancesDemo=flatten(kitchen_appliances_demo_model()),stackedTallDemo=flatten(kitchen_stacked_tall_demo_model()),kit=kit)))

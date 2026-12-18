@@ -81,18 +81,19 @@ for _type, _name, _width, _variants, _depth, _top, _upper in [
     BUILT_IN_TYPES[_type] = dict(name=_name,width_in=_width,variants=_variants,depth_in=_depth,top_in=_top,
         upper=_upper,uppers=('none',) if _type in ('tall','bookcase','filler','hook_rail') else BUILT_IN_UPPERS,model=_type=='laundry')
 
-BATH_SLOTS = ('box','doors','counter','hardware','fixture','mirror')
+BATH_SLOTS = ('box','doors','counter','hardware','fixture','mirror','tile')
 BATH_RANGES = dict(counter_in=(30,38,34),depth_in=(16,24,21))
 BATH_UPPERS = dict(bottom_in=(36,60,40),top_in=(66,96,84))
-BATH_PRESETS = ('single_vanity','double_vanity','vanity_tower')
+BATH_PRESETS = ('single_vanity','double_vanity','vanity_tower','toilet','alcove_tub','walk_in_shower','tub_shower')
 BATH_TYPES = {}
 for _type,_name,_width,_variants,_upper in [
         ('vanity','Vanity',(18,72,36),('doors','drawers','open','floating'),'mirror'),
         ('vessel_vanity','Vessel vanity',(18,72,30),('doors','drawers','open','floating'),'mirror'),
         ('drawers','Drawers',(12,36,18),(),'none'),('tower','Linen tower',(12,24,18),('counter','floor'),'none'),
-        ('knee','Makeup knee',(24,48,30),(),'mirror'),('filler','Filler',(1,6,3),(),'none')]:
+        ('knee','Makeup knee',(24,48,30),(),'mirror'),('filler','Filler',(1,6,3),(),'none'),
+        ('toilet','Toilet',(30,36,30),('floor','wall_hung'),'none'),('tub','Tub',(54,72,60),('alcove','drop_in'),'none'),('shower','Shower',(32,72,48),('alcove','walk_in'),'none')]:
     BATH_TYPES[_type]=dict(name=_name,width_in=_width,variants=_variants,upper=_upper,
-        uppers=('none',) if _type in ('tower','filler') else ('mirror','medicine','shelf','none'),model=_type in ('vanity','vessel_vanity'))
+        uppers=('none',) if _type in ('tower','filler','tub','shower') else ('none','shelf','medicine') if _type=='toilet' else ('mirror','medicine','shelf','none'),model=_type in ('vanity','vessel_vanity','toilet','tub','shower'))
 
 def bath_upper_defaults(e,width=None):
     if width is None: width=e.get('width_in',BATH_TYPES[e['type']]['width_in'][2])
@@ -154,6 +155,10 @@ def kitchen_run(run):
         if takes_panels(e): e.setdefault('panels','both')
         if r['kind']=='bath':
             if e['type'] in ('vanity','vessel_vanity'): e.setdefault('sinks',1)
+            if e['type']=='tub': e.setdefault('depth_in',30); e.setdefault('shower','none')
+            if e['type']=='shower':
+                e.setdefault('depth_in',36)
+                if e['variant']=='walk_in': e.setdefault('glass_side','left')
             if e['upper']['type'] in ('mirror','medicine'): e['upper']={**bath_upper_defaults(e),**e['upper']}
     return r
 
@@ -429,8 +434,8 @@ def _bath_record_error(value):
             if r[k]==default: del r[k]
     for e in r['elements']:
         if not isinstance(e,dict) or not isinstance(e.get('type'),str) or e['type'] not in BATH_TYPES:
-            return 'Choose a vanity, vessel vanity, drawers, tower, knee or filler.'
-        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model'}: return 'Choose a valid bathroom element.'
+            return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.'
+        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side'}: return 'Choose a valid bathroom element.'
         s=BATH_TYPES[e['type']]; name=s['name']; width=e.get('width_in',s['width_in'][2])
         if 'width_in' in e:
             lo,hi,default=s['width_in']
@@ -439,7 +444,23 @@ def _bath_record_error(value):
         if 'variant' in e:
             if e['variant'] not in s['variants']: return f'Choose a valid {name} variant.'
             if e['variant']==s['variants'][0]: del e['variant']
-        if any(k in e for k in ('sinks','model','faucet_model')) and not s['model']: return 'Only a vanity takes a sink.'
+        vanity=e['type'] in ('vanity','vessel_vanity')
+        if ('sinks' in e and not vanity) or (any(k in e for k in ('model','faucet_model')) and not s['model']): return 'Only a vanity takes a sink.'
+        if 'faucet_model' in e and not vanity and e['type']!='tub': return 'Only a vanity or tub takes a faucet model.'
+        if 'depth_in' in e:
+            if e['type'] not in ('tub','shower'): return 'Only a tub or shower takes a depth.'
+            lo,hi,default=(30,32,30) if e['type']=='tub' else (32,60,36)
+            if not porch._number(e['depth_in']) or not lo<=e['depth_in']<=hi: return f"Choose a {e['type']} depth from {lo} to {hi} in."
+            if e['depth_in']==default: del e['depth_in']
+        if 'shower' in e:
+            if e['type']!='tub': return 'Only a tub takes a shower.'
+            if e['shower'] not in ('none','head','glass'): return 'Choose none, head or glass for the tub shower.'
+            if e['shower']!='none' and e.get('variant')=='drop_in': return 'A drop-in tub cannot take a shower.'
+            if e['shower']=='none': del e['shower']
+        if 'glass_side' in e:
+            if e['type']!='shower' or e.get('variant')!='walk_in': return 'Only a walk-in shower takes a glass side.'
+            if e['glass_side'] not in ('left','right'): return 'Choose left or right for the glass side.'
+            if e['glass_side']=='left': del e['glass_side']
         if 'sinks' in e:
             if not porch._number(e['sinks']) or e['sinks'] not in (1,2): return 'Choose 1 or 2 sinks.'
             if e['sinks']==2 and width<60: return 'Choose a double vanity width of at least 60 in.'
@@ -747,7 +768,7 @@ def element_depth_in(p,e):
 
 
 def run_depth(run):
-    if run.get('kind')=='bath': return run.get('depth_in',21)+1
+    if run.get('kind')=='bath': return max([run.get('depth_in',21)+1]+[bath_element_depth(run,e) for e in run.get('elements',[])])
     if run.get('kind')=='island' and run.get('form')=='table': return run.get('width_in',36)
     if run.get('kind')=='island': return SIZES['base_depth_in']+(run.get('back',{}).get('depth_in',24) if run.get('faces')=='both' else 0)
     if run.get('kind')!='built_in': return SIZES['base_depth_in']
@@ -1119,14 +1140,14 @@ def run_fit(building,run,corners=None):
             if lower_top is None: lower_top=built_top
             if e['type']=='hook_rail': lower_top=HOOK_RAIL_BAND_IN[1]
             top=built_top if e['upper']['type']!='none' else lower_top
-        if bath: top=bath_element_top(parsed,e)
+        if bath: top=bath_element_top(parsed,e,run_top(building,run)['top_in'])
         for o,span in opening_spans:
             overlap=_overlap(lo,hi,*span)
             if overlap<=EPS: continue
             if o.get('kind')!='window': add(i,'door',overlap*12,'overlaps a door by {inches} in.')
             elif bath:
                 off=(f['floor']-(f['level'] or {}).get('elevation',0))*12; sill=o['sill']*12-off; head=o.get('head',math.inf)*12-off
-                if any(b>sill+EPS and a<head-EPS for a,b in bath_bands(parsed,e)): add(i,'window',overlap*12,'crosses a window by {inches} in.')
+                if any(b>sill+EPS and a<head-EPS for a,b in bath_bands(parsed,e,run_top(building,run)['top_in'])): add(i,'window',overlap*12,'crosses a window by {inches} in.')
             elif built:
                 sill=o['sill']*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
                 head=o.get('head',math.inf)*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
@@ -1174,13 +1195,21 @@ def run_fit(building,run,corners=None):
     return issues
 
 
-def bath_bands(p,e):
-    bands=[(0 if e.get('variant')=='floor' else p['counter_in'],p['uppers']['top_in'])] if e['type']=='tower' else [(12 if e.get('variant')=='floating' else 0,p['counter_in']+4)]
+def bath_element_depth(p,e):
+    if e['type']=='toilet': return 22 if e.get('variant')=='wall_hung' else 28
+    if e['type']=='tub': return e.get('depth_in',30)
+    if e['type']=='shower': return e.get('depth_in',36)
+    return p.get('depth_in',21)+1
+
+def bath_bands(p,e,wet_top=108):
+    if e['type']=='tub': return [(0,34 if e.get('variant')=='drop_in' else 84)]
+    if e['type']=='shower': return [(0,wet_top)]
+    bands=[(0,48 if e.get('variant')=='wall_hung' else 30)] if e['type']=='toilet' else [(0 if e.get('variant')=='floor' else p['counter_in'],p['uppers']['top_in'])] if e['type']=='tower' else [(12 if e.get('variant')=='floating' else 0,p['counter_in']+4)]
     if e['upper']['type'] in ('mirror','medicine'): bands.append((p['uppers']['bottom_in'],p['uppers']['bottom_in']+e['upper']['height_in']))
     if e['upper']['type']=='shelf': bands.append((p['uppers']['bottom_in']+18,p['uppers']['bottom_in']+19.5))
     return bands
 
-def bath_element_top(p,e): return max(b for a,b in bath_bands(p,e))
+def bath_element_top(p,e,wet_top=108): return max(b for a,b in bath_bands(p,e,wet_top))
 
 def _bath_clearance(building,run,p,f):
     obstacles=list(wall_face_rects(building,f['room']['level']))
@@ -1198,17 +1227,37 @@ def _bath_clearance(building,run,p,f):
         if hit and hit[0]==f['room']['level']: obstacles.append(hit[1])
     issues=[]
     for s in f['elements']:
-        e=p['elements'][s['index']]
-        if e['type'] not in ('vanity','vessel_vanity','knee'): continue
-        origin=[v+(s['lo_ft']-f['start_ft'])*f['along'][j]+run_depth(run)/12*f['inward'][j] for j,v in enumerate(f['face'])]
-        ds=[_clip_strip_min_v(poly,origin,f['along'],f['inward'],s['hi_ft']-s['lo_ft']) for poly in obstacles]
-        if any(d is not None and d*12<21-EPS for d in ds): issues.append(dict(element=s['index'],kind='clearance',message='Under 21 in of space in front of the vanity.'))
+        e=p['elements'][s['index']]; depth=bath_element_depth(p,e); width=(s['hi_ft']-s['lo_ft'])*12
+        origin=[v+(s['lo_ft']-f['start_ft'])*f['along'][j]+depth/12*f['inward'][j] for j,v in enumerate(f['face'])]
+        ds=[_clip_strip_min_v(poly,origin,f['along'],f['inward'],width/12) for poly in obstacles]
+        def warn(message): issues.append(dict(element=s['index'],kind='clearance',message=message))
+        if e['type'] in ('vanity','vessel_vanity','knee','toilet') and any(d is not None and d*12<21-EPS for d in ds):
+            warn('Under 21 in of space in front of the toilet.' if e['type']=='toilet' else 'Under 21 in of space in front of the vanity.')
+        if e['type']=='shower' and e.get('variant')!='walk_in':
+            swing=min(width-4,30)
+            if any(d is not None and d*12<swing-EPS for d in ds): warn(f'The shower door needs {_round_tenth(swing):g} in to swing open.')
+        if e['type']=='toilet':
+            center=(s['lo_ft']+s['hi_ft'])/2
+            side_origin=[v+width/24*f['along'][j] for j,v in enumerate(origin)]
+            side=False
+            for sign in (-1,1):
+                side_obstacles=[poly for poly in obstacles if all(sum((v-side_origin[j])*f['along'][j]*sign for j,v in enumerate(pt))>=-EPS for pt in poly)]
+                distances=[_clip_strip_min_v(poly,side_origin,f['inward'],[v*sign for v in f['along']],21/12) for poly in side_obstacles]
+                if any(d is not None and d*12<15-EPS for d in distances): side=True
+            for other in f['elements']:
+                n=p['elements'][other['index']]
+                if other['index']==s['index'] or n['type'] not in ('tub','shower','tower','vanity','vessel_vanity'): continue
+                if bath_element_depth(p,n)<=p['depth_in']+EPS or bath_element_top(p,n)<=34+EPS: continue
+                if max(other['lo_ft']-center,center-other['hi_ft'],0)*12<15-EPS: side=True
+            if side: warn('Under 15 in from the toilet centre to the side.')
     return issues
 
 def bath_preset(building,wall,side,name,at=None):
-    if name not in BATH_PRESETS: raise ValueError('Choose single_vanity, double_vanity or vanity_tower.')
+    if name not in BATH_PRESETS: raise ValueError('Choose single_vanity, double_vanity, vanity_tower, toilet, alcove_tub, walk_in_shower or tub_shower.')
     elements=([dict(type='vanity',width_in=72,sinks=2,upper=dict(type='mirror',width_in=68))] if name=='double_vanity' else
-              [dict(type='vanity',width_in=48),dict(type='tower',width_in=18)] if name=='vanity_tower' else [dict(type='vanity',width_in=36)])
+              [dict(type='vanity',width_in=48),dict(type='tower',width_in=18)] if name=='vanity_tower' else
+              [dict(type='toilet',width_in=30)] if name=='toilet' else [dict(type='shower',width_in=48,variant='walk_in')] if name=='walk_in_shower' else
+              [dict(type='tub',width_in=60,**(dict(shower='glass') if name=='tub_shower' else {}))] if name in ('alcove_tub','tub_shower') else [dict(type='vanity',width_in=36)])
     width=sum(e['width_in'] for e in elements)/12
     pos=default_run_at(building,wall,side,width) if at is None else at
     r=dict(kind='bath',host=dict(wall=wall,side=side),at=pos if pos is not None else 0,elements=elements)

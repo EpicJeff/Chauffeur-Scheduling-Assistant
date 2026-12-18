@@ -12,7 +12,7 @@ import { reflectionMaterial } from './reflection_probes.js';
 const EPS=1e-6, I=1/12, gap=I/8;
 const lost=r=>['ghost','proposal'].includes(r.state);
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1];
-const roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
+const roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
 // Shared rectangular sink cut and two-piece faucet; legacy kitchen buffers stay exact.
 export const cutCounter=(rects,l,r,back,front)=>rects.flatMap(([x0,x1,z0,z1])=>r<=x0||l>=x1?[[x0,x1,z0,z1]]:
   [[x0,l,z0,z1],[r,x1,z0,z1],[l,r,z0,back],[l,r,front,z1]]);
@@ -425,7 +425,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       return false;
     };
     if(bath){
-      if(!noFillSpan)buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet:runFaucet},{p,f,high,counts,badUppers});
+      if(!noFillSpan)buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet:runFaucet},{p,f,high,counts,badUppers,wetTop:runTop(building,run)?.top_in??108});
     }else if(built){
       if(!noFillSpan)buildBuiltInParts({THREE,box,route,front,doors,handle,bakeMatrix,buildApplianceModel},
         {building,run,p,f,top,high,frame,container,seed,bakePrefix});

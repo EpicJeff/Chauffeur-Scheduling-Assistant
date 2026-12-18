@@ -84,18 +84,19 @@ const b=input.plan.buildings[0];console.log('BATCH '+JSON.stringify(mirrorLightB
 
     def test_bath_presets_update_delete_mirrors(self):
         cases=[]
-        with self.assertRaisesRegex(ValueError,'Choose single_vanity, double_vanity or vanity_tower.'):
-            ops.apply(house(),command('add',kind='bath',wall='south',preset='toilet'))
-        for preset in ['single_vanity','double_vanity','vanity_tower']:
+        with self.assertRaisesRegex(ValueError,'Choose single_vanity, double_vanity, vanity_tower, toilet, alcove_tub, walk_in_shower or tub_shower.'):
+            ops.apply(house(),command('add',kind='bath',wall='south',preset='bad'))
+        for preset in ['single_vanity','double_vanity','vanity_tower','toilet','alcove_tub','walk_in_shower','tub_shower']:
             model=house()
             for operation in [command('add',kind='bath',wall='south',at=8,preset=preset),
                     command('update',run='run:0',elements=[dict(type='vessel_vanity',variant='floating',upper=dict(type='medicine',mount='recessed'))]),
+                    command('update',run='run:0',elements=[dict(type='tub',shower='head')]),
                     command('delete',run='run:0')]:
                 before=bridge.flatten(model);model,_=ops.apply(model,operation)
                 cases.append(dict(before=before,op=operation,after=bridge.flatten(model)))
         self.assertEqual(node(r'''
 const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
-assert.equal(applyRunOperation(structuredClone(config.cases[0].before.buildings[0]),{op:'add_run',kind:'bath',wall:'south',preset:'toilet'}),'Choose single_vanity, double_vanity or vanity_tower.');
+assert.equal(applyRunOperation(structuredClone(config.cases[0].before.buildings[0]),{op:'add_run',kind:'bath',wall:'south',preset:'bad'}),'Choose single_vanity, double_vanity, vanity_tower, toilet, alcove_tub, walk_in_shower or tub_shower.');
 for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
 ''',dict(cases=cases)),0)
 
