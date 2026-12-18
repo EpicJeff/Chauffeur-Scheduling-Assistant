@@ -1,5 +1,6 @@
 """Execute captured probes and real standard-material hooks under Node, no browser."""
 import sys
+import json
 from test_twin_untouched_house_js import COMMON, ROOT, run_node
 
 DRIVER = COMMON.replace('export const WebGLRenderer = globalThis.Renderer;',
@@ -9,6 +10,7 @@ const Y=await import(file('static/twin/twin_yard.js'));
 const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const {createUnlit}=await import(file('static/twin/unlit.js'));
 const {patchWindowGlow}=await import(file('static/twin/bake/lightmap_material.js'));
+const {createViewing}=await import(file('static/twin/viewing.js'));
 const compile=m=>{const s={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};m.onBeforeCompile(s,{});return s;};
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 class CaptureRenderer extends Renderer {
@@ -32,18 +34,141 @@ class CaptureRenderer extends Renderer {
 }
 const state=r=>({target:r.target,face:r.face,mip:r.mip,auto:r.autoClear,xr:r.xr.enabled,tone:r.toneMapping,local:r.localClippingEnabled,
  clipping:r.clippingPlanes,shadow:{...r.shadowMap},info:{...r.info.render},autoInfo:r.info.autoReset,viewport:r.viewport.toArray(),scissor:r.scissor.toArray(),scissorTest:r.scissorTest,color:r.color.getHex(),alpha:r.alpha});
-async function setup(tier='medium',p=fixture()){
+async function setup(tier='medium',p=fixture(),cutaway=false){
  const out=G.buildTwin(p,kit(),tier,{viewing:true});await out.ready;
  const yard=(await Y.buildYard(p,kit(),tier)).group;out.groups.site.add(yard);
  const scene=new THREE.Scene();scene.add(out.root);scene.environment=new THREE.Texture();scene.environmentIntensity=.13;
  const sky=new THREE.CubeTexture();scene.background=sky;scene.backgroundIntensity=.7;
  const renderer=new CaptureRenderer();let time=0;const warnings=[];const extra=[];
  const cut=new THREE.Plane(new THREE.Vector3(0,-1,0),2);
- const uncut=()=>{const v=cut.constant;cut.constant=1e6*.3048;return()=>{cut.constant=v;};};
+ const viewing=cutaway?createViewing({plan:p,camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3(4,1,-4)},roomLights:[],renderer3:renderer},out,()=>0,()=>{},{explicit:true}):null;
+ if(viewing){viewing.select('a:L1');viewing.update(0);viewing.update(1000);}
+ const uncut=options=>{const restore=viewing?.uncut(options),v=cut.constant;cut.constant=1e6*.3048;return()=>{restore?.();cut.constant=v;};};
  const manager=R.createReflectionProbes({scene,renderer,tier,sky:()=>sky,now:()=>time,extras:()=>extra,uncut,warn:e=>warnings.push(e)});
  manager.rebuild(p,out.root);
- return {out,yard,scene,renderer,manager,warnings,extra,p,cut,advance(t){time+=t;},round(){manager.frame();time+=1500;for(let i=0;i<4;i++)manager.frame();}};
+ return {out,yard,scene,renderer,manager,warnings,extra,p,cut,viewing,advance(t){time+=t;},round(){manager.frame();time+=1500;for(let i=0;i<4;i++)manager.frame();}};
 }
+function mirrorPlan(){
+ const p=fixture(),b=p.buildings[0];
+ b.rooms[0].id='bath-a';b.rooms[1].id='bath-b';
+ b.rooms[0].flat_ceiling=true;b.rooms[0].ceiling=11;b.rooms[0].floor_offset_ft=.5;
+ b.rooms[1].ceiling=99; // Vaulted rooms use the level ceiling, as runs do.
+ b.runs=[
+  {id:'run:0',kind:'bath',host:{wall:'L1w2',side:'left'},at:10,elements:[{type:'vanity'}]},
+  {id:'run:1',kind:'bath',host:{wall:'L1w2',side:'left'},at:20,elements:[{type:'vanity'}]},
+  {id:'run:2',kind:'bath',host:{wall:'L2w2',side:'left'},at:10,elements:[{type:'vanity'}]},
+ ];return p;
+}
+const runMaterial=(out,id,slot='mirror')=>out.pickObjects.get('a:'+id).userData.partObjects
+ .find(r=>r.object.userData.bakePart==='kitchen-run-'+slot).object.material;
+await test('mirror_materials_share_only_within_room_and_library_clones_keep_late_maps',async()=>{
+ for(const own of [false,true]){
+  const p=mirrorPlan(),k=kit(),original=THREE.TextureLoader.prototype.load,delayed=[];
+  if(own){
+   k.manifest.lookingGlass={kind:'material',household:true,revision:1,params:{roughness:.03,metalness:1},maps:{base_color:'materials/invented/mirror.jpg'}};
+   p.buildings[0].runs.forEach(r=>r.materials={mirror:{id:'lookingGlass'},fixture:{id:'lookingGlass'}});
+   THREE.TextureLoader.prototype.load=function(url,done){const t=new THREE.Texture({width:2,height:2});delayed.push(()=>done(t));return t;};
+  }
+  let out;
+  try{
+   out=G.buildTwin(p,k,'high');await new Promise(resolve=>setImmediate(resolve));delayed.forEach(done=>done());await out.ready;
+   const a=runMaterial(out,'run:0'),same=runMaterial(out,'run:1'),other=runMaterial(out,'run:2');
+   assert.equal(a,same);assert.notEqual(a,other);assert.equal(a.userData.reflection.owner,'bath-a');assert.equal(other.userData.reflection.owner,'bath-b');
+   assert.equal(a.userData.reflection.owners.size,1);assert.equal(other.userData.reflection.owners.size,1);
+   assert.equal(runMaterial(out,'run:0','fixture'),runMaterial(out,'run:1','fixture'),'fixture remains shared');
+   assert.ok(!runMaterial(out,'run:0','fixture').userData.reflection,'Library source is not patched');
+   if(own)for(const m of [a,other]){assert.ok(m.map?.isTexture,'late Library map reaches per-room clone');near(m.roughness,.03);near(m.metalness,1);}
+   const shader=compile(a);assert.ok(shader.fragmentShader.includes('reflectVec = probeDirection(reflectVec)'));
+   assert.deepEqual(Object.keys(a.userData.reflection.uniforms).sort(),['probeActive','probeCentre','probeMax','probeMin']);
+   assert.equal(a.customProgramCacheKey(),other.customProgramCacheKey(),'room identity never adds a program');
+   const clone=a.clone();assert.equal(clone.userData.reflection,a.userData.reflection);clone.dispose();
+  }finally{THREE.TextureLoader.prototype.load=original;}
+ }
+});
+await test('mirror_room_boxes_world_pose_sizes_capture_exclusions_and_outdoor_reservations',async()=>{
+ for(const tier of ['high','max','medium']){
+  const p=mirrorPlan(),b=p.buildings[0];b.position=[50,60];b.rotation=90;
+  const baseline=structuredClone(p);delete baseline.buildings[0].runs;
+  const before=await setup(tier,baseline),outdoor=before.manager.info().probes.map(p=>p.id);before.manager.dispose();
+  const c=await setup(tier,p),info=c.manager.info(),mirrors=info.probes.filter(p=>p.kind==='mirror');
+  assert.equal(mirrors.length,2);assert.deepEqual(info.probes.filter(p=>p.kind!=='mirror').map(p=>p.id),outdoor);
+  const room=mirrors.find(p=>p.id==='mirror:bath-a');
+  for(const [actual,expected] of [[room.box.min,[26*.3048,2.5*.3048,-100*.3048]],
+   [room.box.max,[50*.3048,13*.3048,-60*.3048]],[room.centre,[38*.3048,7.5*.3048,-80*.3048]]])actual.forEach((v,i)=>near(v,expected[i]));
+  const upper=mirrors.find(p=>p.id==='mirror:bath-b');near(upper.box.min[1],10*.3048);near(upper.box.max[1],18*.3048);
+  const materials=meshes(c.out).filter(o=>o.material.userData.reflection?.kind==='mirror').map(o=>o.material);
+  assert.equal(new Set(materials.map(m=>m.userData.reflection)).size,2);
+  for(const m of materials){const binding=m.userData.reflection;assert.equal(binding.probe.owner,binding.owner);assert.equal(binding.probe.target.width,tier==='medium'?64:128);assert.equal(m.envMap,null);}
+  let mirrorFaces=0;c.renderer.inspect=()=>{
+   for(const o of meshes(c.out))if(o.material.userData.reflection?.kind==='mirror')assert.equal(o.visible,false);
+   if(c.manager.info().probes[c.renderer.targets.size-1].kind==='mirror'){
+    mirrorFaces++;assert.equal(c.cut.constant,1e6*.3048);
+    assert.ok(meshes(c.out).some(o=>o.userData.buildingId==='a'&&o.userData.part==='ceiling'&&visibleTree(o)),'own building stays in capture');
+   }
+  };
+  c.advance(1500);for(let i=0;i<info.probes.length;i++)c.manager.frame();
+  assert.equal(mirrorFaces,12);assert.equal(c.cut.constant,2);assert.equal(c.warnings.length,0);
+  for(const m of materials){assert.equal(m.envMap,m.userData.reflection.probe.target.texture);assert.equal(m.userData.reflection.uniforms.probeActive.value,1);}
+  const targets=materials.map(m=>m.userData.reflection.probe.target);c.manager.rebuild(p,c.out.root);
+  materials.forEach((m,i)=>assert.equal(m.userData.reflection.probe.target,targets[i],'unchanged room reuses target'));
+  // A missing owner never borrows a neighbouring room's reflection.
+  const missing=R.reflectionMaterial(new THREE.MeshStandardMaterial(),'mirror','missing-room');
+  c.out.root.add(new THREE.Mesh(new THREE.BoxGeometry(),missing));c.manager.rebuild(p,c.out.root);assert.equal(missing.userData.reflection.probe,null);
+  // Invisible mirror rooms do not reserve a capture.
+  for(const o of meshes(c.out))if(o.material.userData.reflection?.owner==='bath-b')o.visible=false;
+  c.manager.rebuild(p,c.out.root);assert.equal(c.manager.info().probes.filter(p=>p.kind==='mirror').length,1);
+  c.manager.dispose();
+ }
+});
+await test('mirror_low_keeps_scene_environment_without_probes_or_shader_patch',async()=>{
+ const c=await setup('low',mirrorPlan());c.round();assert.deepEqual(c.manager.info().probes,[]);assert.equal(c.renderer.faces.length,0);
+ const m=runMaterial(c.out,'run:0');assert.ok(!m.userData.reflection);assert.equal(m.envMap,null);c.manager.dispose();
+});
+await test('mirror_rooms_have_no_count_cap_and_keep_all_four_outdoor_choices',async()=>{
+ const c=await setup('medium'),outdoor=c.manager.info().probes.map(p=>p.id),b=c.p.buildings[0];
+ for(let i=0;i<6;i++){
+  const id='extra-mirror-room-'+i;b.rooms.push({id,level:'L1',polygon:square(i*5,0,4),ceiling:8});
+  c.out.root.add(new THREE.Mesh(new THREE.BoxGeometry(),R.reflectionMaterial(new THREE.MeshStandardMaterial(),'mirror',id)));
+ }
+ c.manager.rebuild(c.p,c.out.root);const info=c.manager.info();assert.equal(info.probes.length,10);
+ assert.deepEqual(info.probes.filter(p=>p.kind!=='mirror').map(p=>p.id),outdoor);
+ c.advance(1500);for(let i=0;i<10;i++)c.manager.frame();assert.ok(c.manager.info().probes.every(p=>p.fresh));
+ assert.equal(c.renderer.faces.length,60,'one six-face cube per probe, spread across frames');c.manager.dispose();
+});
+await test('one_extra_mirrored_room_adds_only_one_bath_draw_at_every_tier',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ const p=mirrorPlan(),b=p.buildings[0];
+ b.rooms=[{id:'north',level:'L1',polygon:square(0,12,40,12)},{id:'south',level:'L1',polygon:square(0,0,40,12)}];
+ b.runs=[{id:'run:0',kind:'bath',host:{wall:'L1w2',side:'left'},at:10,elements:[{type:'vanity'}]},
+  {id:'run:1',kind:'bath',host:{wall:'L1w1',side:'left'},at:4,elements:[{type:'vanity'}]}];
+ const same=structuredClone(p);same.buildings[0].rooms=[{id:'same',level:'L1',polygon:square(0,0,40,24)}];
+ for(const tier of ['high','medium','low']){
+  const one=G.buildTwin(same,kit(),tier),two=G.buildTwin(p,kit(),tier);await Promise.all([one.ready,two.ready]);
+  const before=kitchenStats(one.root,{tier}),after=kitchenStats(two.root,{tier});
+  assert.equal(after.draws-before.draws,1);assert.equal(after.triangles,before.triangles);
+  console.log('BATH_EXTRA_ROOM_COST '+JSON.stringify({tier,before,after}));
+ }
+});
+for(const failure of [false,true])await test('mirror_capture_restores_closed_walls_and_ceiling_in_editor_cutaway_'+failure,async()=>{
+ const c=await setup('medium',mirrorPlan(),true),all=[];c.out.root.traverse(o=>all.push(o));
+ const mirrorCount=c.manager.info().probes.filter(p=>p.kind==='mirror').length;
+ const full=all.filter(o=>o.userData.viewingWalls==='full'),cut=all.filter(o=>o.userData.viewingWalls==='cut');
+ assert.ok(full.some(o=>!visibleTree(o))&&cut.some(visibleTree),'test starts with actual editor cutaway');
+ const saved=all.map(o=>[o,o.visible]),savedMaterials=meshes(c.out).map(o=>[o.material,o.material.opacity,o.material.depthWrite]);
+ const savedPlanes=new Map(savedMaterials.flatMap(([m])=>(m.clippingPlanes||[]).map(p=>[p,p.constant])));
+ let checked=0;c.renderer.inspect=()=>{
+  if(c.manager.info().probes[c.renderer.targets.size-1].kind!=='mirror')return;
+  checked++;assert.ok(full.every(visibleTree),'closed walls visible');assert.ok(cut.every(o=>!visibleTree(o)),'cut variants hidden');
+  assert.ok(meshes(c.out).some(o=>o.userData.part==='ceiling'&&visibleTree(o)&&o.material.opacity===1),'ceiling restored');
+  for(const p of savedPlanes.keys())assert.equal(p.constant,1e6*.3048);
+  for(const o of meshes(c.out))if(o.material.userData.reflection?.kind==='mirror')assert.equal(o.visible,false);
+  if(failure)throw Error('intentional mirror failure');
+ };
+ c.advance(1500);for(let i=0;i<6;i++)c.manager.frame();assert.ok(checked>0);
+ saved.forEach(([o,v])=>assert.equal(o.visible,v));savedMaterials.forEach(([m,a,d])=>{assert.equal(m.opacity,a);assert.equal(m.depthWrite,d);});
+ for(const [p,v] of savedPlanes)assert.equal(p.constant,v);
+ assert.equal(c.warnings.length,failure?mirrorCount:0);c.manager.dispose();c.viewing.dispose();
+});
 await test('pick proxies are excluded from probe bounds',async()=>{
  const c=await setup(),g=new THREE.BoxGeometry(1,1,1),pick=new THREE.Mesh(g,new THREE.MeshBasicMaterial());
  pick.layers.set(31);g.computeBoundingBox=()=>assert.fail('pick proxy bounds must not be read');c.out.root.add(pick);
@@ -710,13 +835,45 @@ await test('ground_horizon_damp_skip_and_uniform_sampler_budgets',()=>{
  }
  weather.dispose();shadow.dispose();haze.dispose();
 });
+await test('bath_mirror_source_sampler_budget_and_one_shared_program_variant',async()=>{
+ const makePMREM=size=>{const t=new THREE.CubeTexture();t.isPMREMTexture=true;t.mipmaps=[];
+  for(let l=0;l<=Math.log2(size)-3;l++)t.mipmaps.push({width:size>>l,height:size>>l});return t;};
+ for(const tier of ['high','medium']){
+  const renderer=new Renderer(),scene=new THREE.Scene(),lights=makeLights(),cache=programs(renderer);
+  renderer.toneMapping=THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFShadowMap;
+  scene.environment=makePMREM(tier==='high'?512:256);
+  lights.directional=[{},{}];lights.directionalShadowMap=[{}];
+  lights.point=Array.from({length:2},()=>({}));
+  const out=buildTwin(input.bathDemo,input.bathKit,tier);await out.ready;
+  const mirrors=[];out.root.traverse(o=>{if(o.material?.userData.reflection?.kind==='mirror')mirrors.push(o);});assert.ok(mirrors.length);
+  const m=mirrors[0].material,plain=new THREE.MeshStandardMaterial().copy(m),base=new THREE.Mesh(mirrors[0].geometry,plain);
+  const object=new THREE.Mesh(mirrors[0].geometry,m);object.receiveShadow=base.receiveShadow=true;scene.add(base,object);
+  const before=programSource(renderer,cache,scene,base,lights),sky=programSource(renderer,cache,scene,object,lights);
+  m.envMap=makePMREM(tier==='high'?128:64);
+  const after=programSource(renderer,cache,scene,object,lights),bb=uniformBudget(before[2]),ab=uniformBudget(after[2]);
+  assert.deepEqual(ab.samplers,bb.samplers,'probe swaps the existing envMap sampler');assert.ok(ab.samplers.length<=16);
+  assert.equal((preprocess(after[2]).match(/uniform samplerCube envMap;/g)||[]).length,1);
+  assert.equal(ab.vectors-bb.vectors,4,'only box-projection uniforms');
+  assert.ok(preprocess(after[2]).includes('reflectVec = probeDirection(reflectVec)'));
+  assert.notEqual(before.key,sky.key,'one mirror shader kind');
+  assert.equal(new Set(mirrors.map(o=>o.material.customProgramCacheKey())).size,1,'all rooms reuse the mirror shader kind');
+  console.log('BATH_MIRROR_SOURCE_BUDGET '+JSON.stringify({tier,samplers:ab.samplers,textureUnits:ab.samplers.length,addedUnits:ab.samplers.length-bb.samplers.length,addedUniformVectors:ab.vectors-bb.vectors}));
+ }
+});
 finish();
 """
 
 if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+    from tools.demo_seed import bath_vanities_demo_model
+    from services.twin_model_bridge import flatten
+    bath_kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    bath_kit['manifest'] = {}
+    failed = False
     for script in (DRIVER, BUDGET_DRIVER):
-        code, output = run_node(script, {'root': ROOT.as_posix(), 'editable': True})
+        code, output = run_node(script, {'root': ROOT.as_posix(), 'editable': True,
+                                         'bathDemo': flatten(bath_vanities_demo_model()), 'bathKit': bath_kit})
         print(output)
-        if code:
-            sys.exit(code)
-    sys.exit(0)
+        failed = failed or bool(code)
+    sys.exit(1 if failed else 0)

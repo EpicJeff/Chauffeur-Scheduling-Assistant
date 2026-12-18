@@ -127,7 +127,10 @@ if (waterProbeCount > 0) {
 \t\t\t// and SSR damp weight); standing puddles boost specular to stay readable at steep pitch.
 \t\t\tfloat probeGain = mix( envMapIntensity, 1.35, probeActive * ( 1.0 - smoothstep( .05, .40, roughness ) ) );
 \t\t\treturn envMapColor.rgb * probeGain;`);
-    } else replace(chunk, 'fragmentShader', anchor, anchor + '\nreflectVec = probeDirection(reflectVec);');
+    } else {
+      // Room mirrors and exterior panes reuse envMap's single cube sampler.
+      replace(chunk, 'fragmentShader', anchor, anchor + '\nreflectVec = probeDirection(reflectVec);');
+    }
     replace(shader, 'fragmentShader', '#include <envmap_physical_pars_fragment>', chunk.fragmentShader);
     if (kind === 'exterior') {
       shader.fragmentShader = 'uniform float paneBaseOpacity;\n' + shader.fragmentShader;
@@ -196,7 +199,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
   const frustum = new THREE.Frustum(), scratch = new THREE.Matrix4(), size = new THREE.Vector2();
   const eye = new THREE.Vector3(), aim = new THREE.Vector3(), up = new THREE.Vector3(), plane = new THREE.Plane(), clip = new THREE.Vector4(), corner = new THREE.Vector4();
   // What a reflection must not contain: markers, handles, effects, the water
-  // itself and mirror surfaces (window panes, water). Ground receivers stay
+  // itself and mirror surfaces (room mirrors, window panes, water). Ground receivers stay
   // visible in all probe captures and the planar pool mirror. An imported model
   // can carry a null name; a throw here would stop every capture for good.
   const excluded = (o, owner = null) => {
@@ -375,13 +378,14 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     if (!enabled || disposed) return;
     root.updateMatrixWorld(true);
     bindings = new Set();
-    const waterVisible = new Set(), yardBox = new THREE.Box3(), groundBoxes = [];
+    const waterVisible = new Set(), mirrorVisible = new Set(), yardBox = new THREE.Box3(), groundBoxes = [];
     root.traverse(o => {
       for (const m of o.material ? [].concat(o.material) : []) {
         const b = m.userData.reflection;
         if (b) {
           bindings.add(b);
           if (b.kind === 'water' && visible(o)) b.owners.forEach(id=>waterVisible.add(id));
+          if (b.kind === 'mirror' && !o.layers.isEnabled(31) && visible(o)) mirrorVisible.add(b.owner);
           if (b.kind === 'ground' && o.isMesh && !o.layers.isEnabled(31) && visible(o)) {
             const gb = new THREE.Box3().setFromObject(o);
             if (!gb.isEmpty()) { yardBox.union(gb); groundBoxes.push(gb); }
@@ -389,7 +393,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
         }
       }
     });
-    const candidates = [], footprints = [];
+    const candidates = [], mirrors = [], footprints = [];
     if (planar) { planar.boxes = []; planar.broken = false; planar.hiddenAt = -Infinity; }
     for (const body of waterBodies(plan)) if (waterVisible.has(body.id)) {
       const c = centreOf(body.polygon);
@@ -400,6 +404,18 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       const poly = buildingFootprint(b); if (!poly.length) continue;
       const c = centreOf(poly), a = (b.rotation || 0)*Math.PI/180, cos = Math.cos(a), sin = Math.sin(a), pos = b.position || [0,0];
       const toWorld = pts => pts.map(([x,y]) => [pos[0] + x*cos - y*sin, pos[1] + x*sin + y*cos]);
+      for (const room of b.rooms || []) {
+        if (!mirrorVisible.has(room.id) || ['ghost','proposal'].includes(room.state) || !(room.polygon?.length >= 3)) continue;
+        const level = b.levels?.find(l=>l.id===room.level);
+        if (!level) continue;
+        const polygon = toWorld(room.polygon), base = buildingBase(plan,b);
+        const floor = base + (level.elevation || 0) + (room.floor_offset_ft || 0);
+        const ceiling = base + (level.elevation || 0) + (room.flat_ceiling !== false && Number.isFinite(room.ceiling) ? room.ceiling : level.ceiling ?? 9);
+        const roomBox = new THREE.Box3().setFromPoints(polygon.flatMap(([x,y])=>[
+          new THREE.Vector3(x*FT,floor*FT,-y*FT),new THREE.Vector3(x*FT,ceiling*FT,-y*FT)]));
+        const centre = roomBox.getCenter(new THREE.Vector3()); centre.y = (floor+5)*FT;
+        mirrors.push({id:'mirror:'+room.id,owner:room.id,kind:'mirror',box:roomBox,centre});
+      }
       const allPts = [...toWorld(poly)];
       for (const l of b.levels || []) if (l.outline?.length >= 3) allPts.push(...toWorld(l.outline));
       for (const porch of b.porches || []) if (porch.polygon?.length >= 3) allPts.push(...toWorld(porch.polygon));
@@ -490,6 +506,9 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     candidates.sort((a,b)=>b.area-a.area || a.id.localeCompare(b.id));
     const chosen = ['water','exterior','yard'].map(kind=>candidates.find(p=>p.kind===kind)).filter(Boolean);
     for (const p of candidates) if (chosen.length < 4 && !chosen.includes(p)) chosen.push(p);
+    // Content is never capped: every visible mirrored room gets its own cube,
+    // without displacing any of the existing outdoor reservations.
+    chosen.push(...mirrors);
     const box = new THREE.Box3();
     root.updateWorldMatrix(true,true);
     root.traverse(o=>{
@@ -532,19 +551,23 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       // Match sky PMREM size (512 on high/max, 256 on medium) for the yard probe
       // so swapping ground envMap from scene.environment to the yard probe keeps
       // identical ENVMAP_SIZE/ENVMAP_MAX_LOD and avoids a second program compile.
-      const targetSize = row.kind === 'yard' && ['high', 'max'].includes(tier) ? 512 : 256;
-      const previous = old.find(p=>p.id===row.id && p.centre.equals(row.centre) && p.box.equals(box) && p.target.width===targetSize);
+      const targetSize = row.kind === 'mirror' ? (tier === 'medium' ? 64 : 128)
+        : row.kind === 'yard' && ['high', 'max'].includes(tier) ? 512 : 256;
+      const probeBox = row.box || box;
+      const previous = old.find(p=>p.id===row.id && p.centre.equals(row.centre) && p.box.equals(probeBox) && p.target.width===targetSize);
       if (previous) { previous.groundBox = groundBoxOf(row.centre); return previous; }
       const target = new THREE.WebGLCubeRenderTarget(targetSize, {type:THREE.HalfFloatType, colorSpace:THREE.LinearSRGBColorSpace,
         generateMipmaps:true, minFilter:THREE.LinearMipmapLinearFilter, magFilter:THREE.LinearFilter});
-      const camera = new THREE.CubeCamera(.05, Math.max(100,box.getSize(new THREE.Vector3()).length()*2), target);
+      const camera = new THREE.CubeCamera(.05, Math.max(100,probeBox.getSize(new THREE.Vector3()).length()*2), target);
       camera.position.copy(row.centre);
-      return {...row, box:box.clone(), groundBox:groundBoxOf(row.centre), target, camera, captures:0, fresh:false, lastCaptureMs:0};
+      return {...row, box:probeBox.clone(), groundBox:groundBoxOf(row.centre), target, camera, captures:0, fresh:false, lastCaptureMs:0};
     });
     for (const p of old) if (!probes.includes(p)) p.target.dispose();
     for (const b of bindings) {
       if (b.kind === 'ground') {
         b.probe = probes.find(p=>p.kind==='yard') || probes.find(p=>p.kind==='exterior') || null;
+      } else if (b.kind === 'mirror') {
+        b.probe = probes.find(p=>p.kind==='mirror' && p.owner===b.owner) || null;
       } else {
         const peers = probes.filter(p=>p.kind===b.kind), own = candidates.find(p=>p.kind===b.kind && p.owner===b.owner);
         b.probe = peers.find(p=>p.owner===b.owner) || (own && peers.sort((a,c)=>a.centre.distanceToSquared(own.centre)-c.centre.distanceToSquared(own.centre))[0]) || null;
@@ -591,7 +614,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       // Clipping stays on, as in the mirror pass: switching it off made every
       // clipped material compile a second program on the main thread. The cut
       // planes are lifted instead, so the cube still holds the whole house.
-      renderer.info.autoReset = false; restoreCut = uncut();
+      renderer.info.autoReset = false; restoreCut = uncut({interior:p.kind==='mirror'});
       scene.background = sky() || save.background;
       // The cube already holds this hour's radiance. Environment intensity is
       // a material fill balance, never a second exposure on the captured sky.

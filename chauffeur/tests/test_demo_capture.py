@@ -44,6 +44,9 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertEqual(b['runs'][0]['materials']['doors']['color'],'#6b4a2f')
         self.assertTrue(any(o['wall']=='w0' and o['kind']=='window' for o in b['openings']))
         self.assertIn('twin-bath-vanities',demo_capture.OPT_IN_SHOTS)
+        self.assertIn('twin-bath-mirror',demo_capture.OPT_IN_SHOTS)
+        self.assertIn('twin-bath-mirror',demo_capture.SURFACE_LABELS)
+        self.assertEqual(demo_capture._still_names(['twin-bath-mirror']),['twin-bath-mirror'])
         self.assertIn('twin-bath-vanities',demo_capture.SURFACE_LABELS)
         self.assertEqual(demo_capture._still_names(['twin-bath-vanities']),['twin-bath-vanities','twin-bath-card'])
         self.assertIn('twin-bath-card',demo_capture.SURFACE_LABELS)
@@ -57,6 +60,11 @@ location.pathname='/house/editor';document.body.append(document.createElement('c
 const check=eval('('+input.check+')');window.__editor={ready:true};
 window.__twin={ready:true,stats:()=>({triangles:100}),plan:{buildings:[{id:'synth-house',runs:[{kind:'bath'}]}]}};
 assert.equal(check({shot:'twin-bath-vanities'}).ready,true);
+const reflections={tier:'high',probes:[]};window.__twin.reflectionInfo=()=>reflections;
+assert.equal(check({shot:'twin-bath-mirror'}).ready,false,'wait for the queued room capture');
+reflections.probes=[{id:'mirror:rm1',fresh:false}];assert.equal(check({shot:'twin-bath-mirror'}).ready,false);
+for(const tier of ['high','medium']){reflections.tier=tier;reflections.probes[0].fresh=true;assert.equal(check({shot:'twin-bath-mirror'}).ready,true);}
+reflections.tier='low';reflections.probes=[];assert.equal(check({shot:'twin-bath-mirror'}).ready,true,'Low intentionally keeps the sky');
 for(const state of ['ghost','proposal']){window.__twin.plan.buildings[0].runs[0].state=state;assert.equal(check({shot:'twin-bath-vanities'}).ready,false);}
 window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vanities'}).ready,false);
 ''',dict(root=ROOT.as_posix(),check=demo_capture.SURFACE_STATE))

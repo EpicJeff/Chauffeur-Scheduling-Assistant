@@ -6,6 +6,8 @@ import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
 import { buildBathParts } from './bath_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { cloneMaterial } from './material_clone.js';
+import { copyMaterialParams } from './twin_library.js';
+import { reflectionMaterial } from './reflection_probes.js';
 
 const EPS=1e-6, I=1/12, gap=I/8;
 const lost=r=>['ghost','proposal'].includes(r.state);
@@ -900,14 +902,34 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(ctx.settledFinish)({finish,ref}=ctx.settledFinish(bucketSlot,run));
       else if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
       else if(bath&&['fixture','mirror'].includes(slot)){
+        const roomId=f.room?.id??level.id;
         const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter',kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
         if(own){
           finish=material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level)));
+          if(slot==='mirror'){
+            const source=finish,key=`bath-mirror:${roomId}:${source.uuid}`;
+            finish=material(()=>{
+              if(!materials.has(key)){
+                const target=cloneMaterial(source);
+                target.onBeforeCompile=source.onBeforeCompile;target.customProgramCacheKey=source.customProgramCacheKey;
+                if(tier!=='low')reflectionMaterial(target,'mirror',roomId);
+                // Library maps load after batching; update every presentation
+                // clone without ever patching the shared Library source.
+                const sync=()=>{for(const m of target.userData.reflection?.materials??[target])copyMaterialParams(source,m);};
+                source.addEventListener('materialparamschange',sync);
+                target.addEventListener('dispose',()=>source.removeEventListener('materialparamschange',sync));
+                target.userData.ready=Promise.resolve(source.userData.ready).then(sync);
+                materials.set(key,target);
+              }
+              return materials.get(key);
+            });
+          }
           ref=surfaceRef(role,level,own);
         }else{
-          const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=`bath-${slot}:${color}`;
+          const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=slot==='mirror'?`bath-mirror:${roomId}:${color}`:`bath-${slot}:${color}`;
           finish=material(()=>{if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:`bath-${slot}`,color,roughness:slot==='mirror'?.03:.2,metalness:slot==='mirror'?1:0}));return materials.get(key);});
         }
+        if(slot==='mirror'&&tier!=='low')reflectionMaterial(finish,'mirror',roomId);
       }
       else if(ceramic&&!p.materials.sink)finish=whiteAppliance?.()??mat('stainless',level);
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
