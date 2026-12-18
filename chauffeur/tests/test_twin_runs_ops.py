@@ -19,6 +19,21 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_end_pantry_and_hutch_round_trip(self):
+        initial=house()
+        op=command('add',wall='south',at=8,elements=[dict(type='pantry',width_in=9,faces='end'),
+            dict(type='filler',width_in=3,variant='fluted'),dict(type='base',width_in=30,upper=dict(type='stacked',hutch=True))])
+        model,_=ops.apply(initial,op)
+        r=model['buildings'][0]['runs'][0]
+        expected=copy.deepcopy(op['elements']);expected[1].pop('width_in')
+        self.assertEqual(r['elements'],expected)
+        round_trip=twin_model.normalize(bridge.assemble(bridge.flatten(model))[0])[0]
+        self.assertEqual(round_trip['buildings'][0]['runs'][0]['elements'],r['elements'])
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+const b=config.before.buildings[0];assert.equal(applyRunOperation(b,config.op),null);assert.deepEqual(b.runs,config.after.buildings[0].runs);
+''',dict(before=bridge.flatten(initial),op=op,after=bridge.flatten(model))),0)
+
     def test_freestanding_tub_add_rotate_and_room_delete(self):
         cases=[]
         for position in (None,[4,7]):
@@ -223,7 +238,8 @@ const b=config.before.buildings[0];assert.equal(applyRunOperation(b,config.op),n
         for upper in ['stacked','chimney_hood','hutch','niche','floating_shelf']:
             op=command('update',run='run:0',elements=[dict(type='range' if upper=='chimney_hood' else 'base',width_in=36,upper=dict(type=upper))])
             after,_=ops.apply(model,op)
-            self.assertEqual(after['buildings'][0]['runs'][0]['elements'][0]['upper']['type'],upper)
+            self.assertEqual(after['buildings'][0]['runs'][0]['elements'][0]['upper']['type'],'cabinet' if upper=='hutch' else upper)
+            if upper=='hutch':self.assertTrue(after['buildings'][0]['runs'][0]['elements'][0]['upper']['hutch'])
             cases.append(dict(before=bridge.flatten(model),op=op,after=bridge.flatten(after)))
         op=command('update',run='run:0',backsplash='full')
         after,_=ops.apply(model,op);self.assertEqual(after['buildings'][0]['runs'][0]['backsplash'],'full')
@@ -618,7 +634,7 @@ for(const c of config.cases){
         for words in ['oven_tower (oven_micro/double_oven)','fridge (bare/panel)',
                       'bottom_in 24-120','height_in 6-96','depth_in 6-36','upper.depth_in 6-24','base cabinet at least 36 in wide',
                       'counts have no hard cap','Room fireplaces have no hard count cap',
-                      'stacked|chimney_hood|hutch|niche|floating_shelf', 'backsplash=uppers|full', 'hood and floating shelves default to box']:
+                      'stacked|chimney_hood|niche|floating_shelf', 'hutch=true', 'faces=front|end', 'behind the front run, at the end of the counter', 'backsplash=uppers|full', 'hood and floating shelves default to box']:
             with self.subTest(words=words): self.assertIn(words,prompt)
 
     def test_ops_local_and_bridge(self):

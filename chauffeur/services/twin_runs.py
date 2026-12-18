@@ -55,13 +55,13 @@ for _type, _name, _width, _variants in [
     ('base','Base',(9,48,18),('doors','drawers')), ('sink','Sink',(24,48,36),()),
     ('dishwasher','Dishwasher',(18,24,24),()), ('range','Range',(24,48,30),()),
     ('cooktop','Cooktop',(24,48,36),()), ('oven_tower','Oven tower',(27,33,30),('oven_micro','double_oven')),
-    ('fridge','Fridge',(24,48,36),('bare','panel')), ('pantry','Pantry',(12,36,24),()),
-    ('filler','Filler',(1,6,3),('plain','fluted')),
+    ('fridge','Fridge',(24,48,36),('bare','panel')), ('pantry','Pantry',(6,36,24),()),
+    ('filler','Filler',(1,96,3),('plain','fluted')),
     ('rangetop','Rangetop',(24,48,36),()), ('beverage_fridge','Beverage fridge',(15,24,24),()),
     ('wine_column','Wine column',(18,48,24),('single','double')), ('appliance_bay','Appliance bay',(18,36,24),())]:
-    _upper = 'hood' if _type in ('range','cooktop','rangetop') else 'none' if _type in ('oven_tower','pantry','wine_column') else 'cabinet'
+    _upper = 'hood' if _type in ('range','cooktop','rangetop') else 'none' if _type in ('oven_tower','pantry','wine_column') else 'filler' if _type=='filler' else 'cabinet'
     ELEMENT_TYPES[_type] = dict(name=_name, width_in=_width, variants=_variants, upper=_upper,
-        uppers=('none','stacked') if _type in ('oven_tower','pantry','wine_column') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hutch',) if _type=='base' else ()) + (('hood','chimney_hood','microwave') if _type in ('range','cooktop','rangetop') else ()),
+        uppers=('filler','none','cabinet','glass','shelf','stacked') if _type=='filler' else ('none','stacked') if _type in ('oven_tower','pantry','wine_column') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hood','chimney_hood','microwave') if _type in ('range','cooktop','rangetop') else ()),
         model=_type in ('dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'))
 EPS = 1e-6
 BUILT_IN_SLOTS = ('box','doors','top','back','seat','hardware','appliance')
@@ -79,7 +79,7 @@ for _type, _name, _width, _variants, _depth, _top, _upper in [
     ('media','Media',(36,96,60),('doors','open'),18,24,'panel'),
     ('laundry','Laundry',(27,66,60),('side_by_side','stacked'),30,40,'cabinet'),
     ('hook_rail','Hook rail',(12,96,36),(),1,0,'none'),
-    ('filler','Filler',(1,6,3),(),None,None,'none')]:
+    ('filler','Filler',(1,96,3),(),None,None,'none')]:
     BUILT_IN_TYPES[_type] = dict(name=_name,width_in=_width,variants=_variants,depth_in=_depth,top_in=_top,
         upper=_upper,uppers=('none',) if _type in ('tall','bookcase','filler','hook_rail') else BUILT_IN_UPPERS,model=_type=='laundry')
 
@@ -92,7 +92,7 @@ for _type,_name,_width,_variants,_upper in [
         ('vanity','Vanity',(18,72,36),('doors','drawers','open','floating'),'mirror'),
         ('vessel_vanity','Vessel vanity',(18,72,30),('doors','drawers','open','floating'),'mirror'),
         ('drawers','Drawers',(12,36,18),(),'none'),('tower','Linen tower',(12,24,18),('counter','floor'),'none'),
-        ('knee','Makeup knee',(24,48,30),(),'mirror'),('filler','Filler',(1,6,3),(),'none'),
+        ('knee','Makeup knee',(24,48,30),(),'mirror'),('filler','Filler',(1,96,3),(),'none'),
         ('toilet','Toilet',(30,36,30),('floor','wall_hung'),'none'),('tub','Tub',(54,72,60),('alcove','drop_in'),'none'),('shower','Shower',(32,72,48),('alcove','walk_in'),'none')]:
     BATH_TYPES[_type]=dict(name=_name,width_in=_width,variants=_variants,upper=_upper,
         uppers=('none',) if _type in ('tower','filler','tub','shower') else ('none','shelf','medicine') if _type=='toilet' else ('mirror','medicine','shelf','none'),model=_type in ('vanity','vessel_vanity','toilet','tub','shower'))
@@ -119,8 +119,35 @@ NO_ISLAND_ROOM = 'Put the island on a room floor.'
 def floor_piece(run): return run.get('kind') in ('island','bath_floor')
 
 
+def _legacy_hutches(r):
+    elements=r.get('elements',[])
+    stacked=[isinstance(e,dict) and isinstance(e.get('upper'),dict) and e['upper'].get('type')=='stacked' for e in elements]
+    for i,e in enumerate(elements):
+        if isinstance(e,dict) and isinstance(e.get('upper'),dict) and e['upper'].get('type')=='hutch':
+            e['upper']={**e['upper'],'type':'stacked' if any(stacked[j] for j in (i-1,i+1) if 0<=j<len(elements)) else 'cabinet','hutch':True}
+
+def _element_features(r):
+    """Validate before domain type checks, preserving the specific refusals."""
+    _legacy_hutches(r)
+    elements=r.get('elements',[])
+    for i,e in enumerate(elements + (r['back'].get('elements',[]) if isinstance(r.get('back'),dict) else [])):
+        if not isinstance(e,dict): continue
+        if 'faces' in e:
+            if r.get('kind','kitchen')!='kitchen' or e.get('type')!='pantry': return 'Only a pantry can face the end.'
+            if e['faces'] not in ('front','end'): return 'Choose front or end for pantry faces.'
+            if e['faces']=='front': del e['faces']
+            elif i not in (0,len(elements)-1): return 'Only the first or last element can face the end.'
+        u=e.get('upper')
+        if isinstance(u,dict) and 'hutch' in u:
+            if type(u['hutch']) is not bool: return 'Choose true or false for a hutch.'
+            if not u['hutch']: del u['hutch']
+            elif r.get('kind','kitchen')!='kitchen' or e.get('type')!='base': return 'A hutch stands on a base cabinet.'
+            elif u.get('type') not in ('cabinet','glass','stacked'): return 'A hutch goes under a cabinet, glass or stacked upper.'
+
+
 def kitchen_run(run):
     r = deepcopy(run)
+    _legacy_hutches(r)
     if r.get('kind')=='bath_floor':
         r.setdefault('rotation',0); r.setdefault('materials',{})
         r['elements']=[{**dict(width_in=66,variant='oval',filler='left'),**e} for e in r.get('elements',[])]
@@ -292,13 +319,14 @@ def record_error(value):
                             or ('length_in' in ext and (not porch._number(ext['length_in']) or not lo <= ext['length_in'] <= hi))):
                         return f'Choose extension end start or end and a length from {lo} to {hi} in.'
                     if ext.get('length_in') == default: del ext['length_in']
+    if error:=_element_features(r): return error
     for e in r['elements'] + r.get('back',{}).get('elements',[]):
         back=island and any(e is v for v in r.get('back',{}).get('elements',[]))
         if back:
             if isinstance(e,dict) and 'forward_in' in e: return 'Pull-forward is for the front of an island.'
             if isinstance(e,dict) and e.get('type')=='sink' and e.get('style')=='apron': return 'An apron sink goes on the front of an island.'
             if not isinstance(e,dict) or e.get('type') not in ('base','shelves','filler'): return 'Back rows take base cabinets, shelves or fillers.'
-        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove','panels'} or not isinstance(e.get('type'), str):
+        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove','panels','faces'} or not isinstance(e.get('type'), str):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid island element.' if island else 'Choose a valid kitchen run element.'
         if island:
             if e['type'] in _TALL_KITCHEN_TYPES:
@@ -362,11 +390,10 @@ def record_error(value):
         if built and e['type']=='laundry' and e.get('variant','side_by_side')=='side_by_side' and e.get('width_in',spec['width_in'][2])<54:
             return 'Choose a side-by-side Laundry width of at least 54 in.'
         if not built and not island and isinstance(e.get('upper'),dict):
-            if e['upper'].get('type')=='hutch' and e['type']!='base': return 'A hutch stands on a base cabinet.'
             if e['upper'].get('type')=='niche' and e.get('width_in',spec['width_in'][2])<24: return 'A niche needs an upper at least 24 in wide.'
         if 'upper' in e:
             u = e['upper']
-            if not isinstance(u, dict) or set(u) - {'type','depth_in','height_in','model','glass'} or u.get('type') not in spec['uppers']:
+            if not isinstance(u, dict) or set(u) - {'type','depth_in','height_in','model','glass','hutch'} or u.get('type') not in spec['uppers']:
                 return "Islands can't have uppers." if island else f'Choose a valid upper for {name}.'
             if 'glass' in u:
                 if u['type']!='stacked': return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.'
@@ -435,6 +462,7 @@ def _bath_record_error(value):
     if any(k in r for k in ('top','corners','extension','rotation','faces','seating','ends','backsplash','back','form',*_TABLE_FIELDS)):
         return 'Choose valid bathroom settings.'
     if not isinstance(r.get('elements'),list) or not r['elements']: return 'Choose at least 1 kitchen run element.'
+    if error:=_element_features(r): return error
     if 'fill' in r:
         if not isinstance(r['fill'],bool): return 'Choose true or false for bathroom fill.'
         if not r['fill']: del r['fill']
@@ -652,7 +680,7 @@ def floor_piece_frame(building, run):
     so = parsed['seating']['overhang_in'] / 12
     leg_ov = (3.5 + 1.5) / 12
     def end_overhang(end):
-        return parsed['ends']['depth_in']/12+ov if _storage_end(parsed['ends'][end]) else leg_ov if parsed['ends'][end]=='legs' else ov
+        return leg_ov if parsed['ends'][end]=='legs' else ov
     lo_x = -(so if side == 'left' else end_overhang('left'))
     hi_x = bw + (so if side == 'right' else end_overhang('right'))
     lo_z = -ov - max((e.get('forward_in',0) for e in parsed['elements']),default=0)/12
@@ -745,7 +773,17 @@ def run_error(building, run):
         return None if island_frame(building, value) is not None else ('Put the tub on a room floor.' if value.get('kind')=='bath_floor' else NO_ISLAND_ROOM)
     frame = run_frame(building, run)
     if frame is None: return CHOOSE_WALL
-    return NO_ROOM if frame['room'] is None else None
+    if frame['room'] is None: return NO_ROOM
+    records=[r for r in building.get('runs',[]) if r.get('id')!=run.get('id')]+[run]
+    if any(e.get('faces')=='end' for r in records for e in (r.get('elements') or []) if isinstance(e,dict)):
+        probe={**building,'runs':records}
+        for c in run_corners(probe):
+            if run.get('id') not in (c['owner'],c['other']): continue
+            for key in ('owner','other'):
+                neighbour=next(r for r in records if r.get('id')==c[key])
+                if neighbour['elements'][0 if c[key+'_end']=='start' else -1].get('faces')=='end':
+                    return "A turned pantry can't share a corner; turn the corner off or face it front."
+    return None
 
 
 def _lost(record): return record.get('state') in ('ghost','proposal')
@@ -768,7 +806,6 @@ def upper_bottom(parsed,e):
     if parsed.get('kind')=='bath': return parsed['uppers']['bottom_in']
     if parsed.get('kind')=='built_in':
         return (element_spec(parsed,e)['top_in'] or 0)+(18 if e['upper']['type'] in ('cabinet','glass','stacked') else 0)
-    if e['upper']['type']=='hutch': return SIZES['counter_top_in']
     return SIZES['fridge_height_in'] if e['type']=='fridge' and e['variant']=='bare' else parsed['uppers']['bottom_in']
 _upper_bottom = upper_bottom
 
@@ -782,18 +819,18 @@ def hood_canopy_sides(parsed,frame,span):
                  clear=n is not None and parsed['elements'][n['index']]['type'] not in ('oven_tower','pantry','fridge','wine_column')) for n in neighbours]
 
 
-def run_upper_cuts(building, run):
+def run_upper_cuts(building, run, counter=False):
     if run.get('kind')=='bath': return []
     f = run_frame(building,run)
     if f is None: return []
     parsed = kitchen_run(run); out=[]
     for e,span in zip(parsed['elements'],f['elements']):
-        if e['upper']['type']=='none': continue
+        if e['upper']['type']=='none' or counter and not e['upper'].get('hutch'): continue
         intervals=[(span['lo_ft'],span['hi_ft'])]
         if parsed['kind']=='kitchen' and e['upper']['type']=='chimney_hood':
             out.append(dict(element=span['index'],lo_ft=span['lo_ft'],hi_ft=span['hi_ft'])); continue
         for o in building.get('openings',[]):
-            if _lost(o) or o.get('kind')!='window' or not all(porch._number(o.get(k)) for k in ('at','width','head')) or o['head']*12<=(f['floor']-(f['level'] or {}).get('elevation',0))*12+_upper_bottom(parsed,e): continue
+            if _lost(o) or o.get('kind')!='window' or not all(porch._number(o.get(k)) for k in ('at','width','head')) or o['head']*12<=(f['floor']-(f['level'] or {}).get('elevation',0))*12+(SIZES['counter_top_in'] if counter else _upper_bottom(parsed,e)): continue
             opening_span=_line_span(f['line'],o.get('wall'),o['at']-o['width']/2,o['at']+o['width']/2)
             if opening_span is None: continue
             lo,hi=opening_span
@@ -959,6 +996,10 @@ def _island_fit(building, run):
             inches=_round_tenth(abs(delta))
             issues.append(dict(element=None,kind='overrun' if delta>0 else 'underfill',overrun_in=inches,
                                message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the island box."))
+    if parsed.get('kind')=='island' and parsed.get('form')!='table':
+        for side in ('left','right'):
+            if _storage_end(parsed['ends'][side]) and f['counter']['hi'][1]-f['box']['hi'][1]-(.75/12 if parsed['faces']=='front' else 0)<9/12-EPS:
+                issues.append(dict(element=None,kind='end',message=f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.'))
     noun = 'tub' if parsed.get('kind')=='bath_floor' else 'table' if parsed.get('form') == 'table' else 'island'
     title = noun.capitalize()
     poly = f['room'].get('polygon') or []
@@ -1202,7 +1243,7 @@ def run_fit(building,run,corners=None):
         if e['type']=='fridge' and e['variant']=='bare': top=max(top,SIZES['fridge_height_in'])
         if not built:
             neighbours=parsed['elements'][max(0,i-1):i]+parsed['elements'][i+1:i+2]
-            if e['upper']['type']=='chimney_hood' or e['upper']['type']=='hutch' and any(n['upper']['type']=='stacked' for n in neighbours):
+            if e['upper']['type']=='chimney_hood' or e['upper']['type']=='filler' and any(n['upper']['type']=='stacked' for n in neighbours):
                 top=kitchen_ceiling
             if e['upper']['type']=='floating_shelf': top=upper_bottom(parsed,e)+18+(2 if e['type']=='fridge' else 0)
             if e['upper']['type']=='chimney_hood':

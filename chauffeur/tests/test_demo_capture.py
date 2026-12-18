@@ -290,6 +290,28 @@ eval('('+input.pose+')')();assert.deepEqual(pose,{position:[0.305,1.524,-0.844],
             demo.capture(out, ['twin-overview', 'twin-kitchen-models'])
             self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-kitchen-models']])
 
+    def test_end_pantry_demo_is_opt_in_isolated_and_has_all_features(self):
+        sys.path.insert(0,str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        from services.twin_model_bridge import flatten
+        from services import twin_runs
+        b=flatten(demo_seed.kitchen_end_pantry_demo_model())['buildings'][0]
+        r=b['runs'][0];self.assertFalse(twin_runs.run_fit(b,r))
+        self.assertEqual(r['elements'][0],dict(type='pantry',width_in=9,faces='end'))
+        p=twin_runs.kitchen_run(r)
+        self.assertEqual(p['elements'][2]['upper']['type'],'filler')
+        self.assertEqual(p['elements'][2]['variant'],'fluted')
+        self.assertEqual(p['elements'][3]['upper'],dict(type='stacked',hutch=True))
+        island=next(r for r in b['runs'] if r.get('kind')=='island')
+        self.assertEqual(island['ends']['left'],'cabinet')
+        self.assertFalse(twin_runs.run_fit(b,island))
+        self.assertIn('twin-kitchen-end-pantry',demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-kitchen-end-pantry',demo.SHOTS)
+        self.assertIn('twin-kitchen-end-pantry',demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo,'_capture_staged') as capture:
+            demo.capture(out,['twin-overview','twin-kitchen-end-pantry'])
+            self.assertEqual([c.args[1] for c in capture.call_args_list],[['twin-overview'],['twin-kitchen-end-pantry']])
+
     def test_kitchen_models_seed_registers_rotated_invented_glbs(self):
         code = r'''
 from datetime import date
@@ -3862,7 +3884,7 @@ try {
         inventory.remove('twin-grade-marks-close')
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-yard-fireplace', 'twin-kitchen', 'twin-kitchen-card', 'twin-kitchen-hood', 'twin-kitchen-panels', 'twin-kitchen-appliances', 'twin-kitchen-models', 'twin-kitchen-fixtures', 'twin-kitchen-fixtures-card', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-yard-fireplace', 'twin-kitchen', 'twin-kitchen-card', 'twin-kitchen-hood', 'twin-kitchen-panels', 'twin-kitchen-appliances', 'twin-kitchen-end-pantry', 'twin-kitchen-models', 'twin-kitchen-fixtures', 'twin-kitchen-fixtures-card', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-window-types'), 'twin-shutters')
         at = inventory.index('twin-porch-screened')

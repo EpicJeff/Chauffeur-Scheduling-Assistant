@@ -589,6 +589,31 @@ def kitchen_fixtures_demo_model():
     return model
 
 
+def kitchen_end_pantry_demo_model():
+    """Invented north-wall end pantry, matching filler and stacked hutch."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan=synthetic_plan(gutters_on=False)
+    plan['buildings']=[plan['buildings'][0]]
+    model=assemble(plan)[0]
+    model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',wall='w2',side='left',at=19.75,
+        style=dict(crown=True),elements=[dict(type='pantry',width_in=9,faces='end'),
+        dict(type='base',width_in=30),dict(type='filler',width_in=3,variant='fluted'),
+        dict(type='base',width_in=30,upper=dict(type='stacked',hutch=True)),dict(type='base',width_in=24)],
+        materials=dict(doors=dict(id='floor',color='#8b6342'),counter=dict(id='granite',color='#ddd9cf'))))[0]
+    # Section 4 of the approved design puts the rear storage end in this demo too.
+    return twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='island',
+        host=dict(floor='rm1'),at=[21,13],elements=[dict(type='base',width_in=36),dict(type='base',width_in=24)],
+        ends=dict(left='cabinet',right='panel'),seating=dict(side='back',overhang_in=12)))[0]
+
+
+
+def seed_kitchen_end_pantry():
+    _require_demo_storage('demo end pantry seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_end_pantry_demo_model(),'edit',note='demo end pantry fillers and hutch')
+
+
 def kitchen_models_demo_model(fridge='demo-fridge', microwave='demo-microwave'):
     """A separate invented wall shows both corrected Library fronts from the room."""
     from services.twin_model_bridge import assemble

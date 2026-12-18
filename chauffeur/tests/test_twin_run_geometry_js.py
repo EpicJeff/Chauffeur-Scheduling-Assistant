@@ -50,6 +50,60 @@ function localTriangles(o,p,s,id='run:0'){
 }
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('  ok '+name);}catch(e){regressions.push(name+': '+e.message);console.log('  FAIL '+name+': '+e.message);}}
+await regression('Task47 turned pantry, upper filler, hutch and conditional bake markers',async()=>{
+ const {kitchenRun,upperBottom,runFit}=await import(file('static/twin/kitchen_runs.js'));
+ for(const tier of ['high','low']){
+  for(const index of [0,1])for(const side of ['left','right']){
+   const elements=[{type:'base',width_in:24},{type:'base',width_in:24}];elements[index]={type:'pantry',width_in:9,faces:'end',upper:{type:'stacked'}};
+   const p=plan(elements);if(side==='right'){const wall=p.buildings[0].walls[0];[wall.from,wall.to]=[wall.to,wall.from];p.buildings[0].runs[0].host.side=side;p.buildings[0].runs[0].at=10;}
+   const o=await build(p,tier),f=runFrame(p.buildings[0],p.buildings[0].runs[0]),s=f.elements[index],sign=(index===0?1:-1)*(side==='left'?1:-1),edge=sign>0?s.hi_ft:s.lo_ft;
+   const ts=localTriangles(o,p,'doors'),end=ts.filter(t=>t.n[0]*sign>.99&&Math.abs(t.c[0]-edge)<1e-4);
+   assert.ok(end.some(t=>t.c[1]<4.5),'end door');assert.ok(end.some(t=>t.c[1]>8),'turned topper');
+   assert.ok(ts.some(t=>t.n[2]>.99&&t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft&&Math.abs(t.c[2]-2)<1e-4),'finished room panel');
+   const handles=localTriangles(o,p,'hardware').filter(t=>t.c[0]*sign>edge*sign);
+   assert.equal(handles.length>0,tier==='high');if(tier==='high')assert.ok(handles.every(t=>t.c[2]>1.5),'pull near room, hinge at wall');
+  }
+  const p=plan([{type:'filler',width_in:3,variant:'fluted'}],{style:{crown:true}}),o=await build(p,tier);
+  const ts=localTriangles(o,p,'doors').filter(t=>t.c[1]>4.5),vs=ts.flatMap(t=>t.v);
+  near(Math.min(...vs.map(v=>v[1])),4.5);near(Math.max(...vs.map(v=>v[1])),7.5);
+  near(Math.min(...vs.map(v=>v[2])),0);near(Math.max(...vs.map(v=>v[2])),tier==='high'?1+.25/12:1);
+  assert.ok(ts.some(t=>Math.abs(t.n[0])>.99&&t.v.some(v=>v[2]<.01)),'open side returns');
+  const stacked=plan([{type:'base',upper:{type:'stacked'}},{type:'filler',width_in:3}]),so=await build(stacked,tier),sf=runFrame(stacked.buildings[0],stacked.buildings[0].runs[0]).elements[1];
+  near(Math.max(...localTriangles(so,stacked,'doors').filter(t=>t.c[0]>sf.lo_ft&&t.c[0]<sf.hi_ft).flatMap(t=>t.v.map(v=>v[1]))),9);
+  for(const type of ['cabinet','glass','stacked']){
+   const base=plan([{type:'base',width_in:30,upper:{type,...(type==='stacked'?{glass:'both'}:{})}}],{style:{crown:true,door:'glass'}}),hp=structuredClone(base);hp.buildings[0].runs[0].elements[0].upper.hutch=true;
+   const plain=await build(base,tier),ho=await build(hp,tier),parsed=kitchenRun(hp.buildings[0].runs[0]);near(upperBottom(parsed,parsed.elements[0]),54);
+   const key=t=>JSON.stringify(t.v.map(v=>v.map(x=>Math.round(x*1e4))));
+   for(const slotName of ['box','doors','glass','hardware']){
+    const ordinary=localTriangles(plain,base,slotName).filter(t=>t.v.every(v=>v[1]>=4.5-1e-4)).map(key).sort(),actual=localTriangles(ho,hp,slotName).filter(t=>t.v.every(v=>v[1]>=4.5-1e-4)&&t.c[1]>4.5+1e-4).map(key).sort();
+    // The counter top panel shares the upper bottom plane; exclude that plane in both sets.
+    assert.deepEqual(actual,localTriangles(plain,base,slotName).filter(t=>t.v.every(v=>v[1]>=4.5-1e-4)&&t.c[1]>4.5+1e-4).map(key).sort(),type+' preserves upper');
+   }
+   const counter=localTriangles(ho,hp,'doors').filter(t=>t.c[1]>3&&t.c[1]<4.5);assert.ok(counter.length);assert.ok(counter.flatMap(t=>t.v).every(v=>v[2]<=1+1e-4));
+   assert.ok(!localTriangles(ho,hp,'glass').some(t=>t.c[1]>3&&t.c[1]<4.5),'counter doors solid');assert.equal(slot(ho,'backsplash').length,0);
+  }
+  const low=plan([{type:'base',upper:{type:'cabinet',hutch:true}}],{uppers:{bottom_in:41}}),lo=await build(low,tier);
+  assert.ok(!localTriangles(lo,low,'doors').some(t=>t.c[1]>3&&t.c[1]<41/12),'no counter cabinet under 6 in');
+  for(const width of [21,22]){
+   const plain=plan([{type:'base',width_in:width}]),hutch=structuredClone(plain);hutch.buildings[0].runs[0].elements[0].upper={type:'cabinet',hutch:true};
+   assert.equal(countFronts(await build(hutch,tier))-countFronts(await build(plain,tier)),width===21?1:2,'counter door pair threshold');
+  }
+  const windowPlan=plan([{type:'base',width_in:36,upper:{type:'cabinet',hutch:true}}]);windowPlan.buildings[0].openings=[{id:'low-window',kind:'window',wall:'south',at:18.5,width:1,sill:3.5,head:4.4}];
+  const plainWindow=structuredClone(windowPlan);delete plainWindow.buildings[0].runs[0].elements[0].upper.hutch;
+  const hutchWindow=await build(windowPlan,tier),normalWindow=await build(plainWindow,tier),upperKey=t=>JSON.stringify(t.v.map(v=>v.map(n=>Math.round(n*1e4))));
+  for(const s of ['box','doors','hardware'])assert.deepEqual(localTriangles(hutchWindow,windowPlan,s).filter(t=>t.c[1]>4.5+1e-4).map(upperKey).sort(),localTriangles(normalWindow,plainWindow,s).filter(t=>t.c[1]>4.5+1e-4).map(upperKey).sort(),'low window preserves upper');
+  for(const t of localTriangles(hutchWindow,windowPlan,'doors'))assert.ok(!(t.c[0]>18&&t.c[0]<19&&t.c[1]>3.5&&t.c[1]<4.4),'window cuts counter cabinet');
+  const chimney=plan([{type:'base',width_in:30,upper:{type:'cabinet',hutch:true}},{type:'range',width_in:36,upper:{type:'chimney_hood'}},{type:'base',width_in:30}]),co=await build(chimney,tier);
+  const canopySide=localTriangles(co,chimney,'backsplash').filter(t=>t.c[0]>17.5&&t.c[0]<17.75);assert.ok(canopySide.length);near(Math.min(...canopySide.flatMap(t=>t.v.map(v=>v[1]))),3);
+ }
+ const features=[['+run-end-turn-1',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-1',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}]];
+ for(const [marker,e,extra] of features){
+  assert.ok(!keyInputs({plan:plan()}).generator.includes(marker));
+  const p=plan(e,extra);assert.ok(keyInputs({plan:p}).generator.includes(marker));p.buildings[0].runs[0].state='ghost';assert.ok(!keyInputs({plan:p}).generator.includes(marker));
+  p.buildings[0].runs[0].state='proposal';assert.ok(!keyInputs({plan:p}).generator.includes(marker));delete p.buildings[0].runs[0].state;p.buildings[0].runs[0].elements[0].width_in=-1;assert.ok(!keyInputs({plan:p}).generator.includes(marker));
+ }
+ assert.ok(!keyInputs({plan:plan([{type:'filler',upper:{type:'cabinet'}}])}).generator.includes('+run-filler-upper-1'));
+});
 await regression('Freestanding tub shells, filler and model boxes at both tiers',async()=>{
  const {buildFreestandingTub}=await import(file('static/twin/bath_parts.js')),{kitchenRun}=await import(file('static/twin/kitchen_runs.js'));
  for(const high of [true,false])for(const variant of ['oval','slipper'])for(const filler of ['left','right','none']){
@@ -540,8 +594,8 @@ await regression('O1 M1 fridge panels flush with bridge and stacked fronts while
 await regression('Task 34 island cabinet and shelf outer gables reach floor without raw toe strips',async()=>{
  for(const tier of ['high','low'])for(const kind of ['cabinet','shelves'])for(const side of ['left','right']){
   const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],faces:'both',seating:{side:'back',overhang_in:18},ends:{left:'none',right:'none',[side]:kind},elements:[{type:'base',width_in:36}]}]),o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]);
-  const end=s=>islandLocalTriangles(o,p,s).filter(t=>side==='left'?t.c[0]<-1e-4:t.c[0]>3+1e-4);
-  for(const z of [f.counter.lo[1],f.counter.hi[1]]){
+  const end=s=>islandLocalTriangles(o,p,s).filter(t=>(side==='left'?t.c[0]>=-1e-4&&t.c[0]<=1+1e-4:t.c[0]>=2-1e-4&&t.c[0]<=3+1e-4)&&t.c[2]>=f.box.hi[1]-1e-4);
+  for(const z of [f.box.hi[1],f.counter.hi[1]]){
    const finish=end('doors').filter(t=>Math.abs(t.n[2])>.9&&Math.abs(t.c[2]-z)<1e-4);
    assert.ok(finish.length,'finished outer gable');near(Math.min(...finish.flatMap(t=>t.v.map(v=>v[1]))),0);
    assert.ok(!end('box').some(t=>Math.abs(t.c[2]-z)<1e-4),'no raw outer gable or toe strip');
@@ -718,7 +772,7 @@ await regression('Task 25 separate appliances demo cost at High and Low',async()
   assert.ok(rows.every(m=>Array.from(m.geometry.attributes.position.array).every(Number.isFinite)),'all new demo positions are finite');
   console.log('APPLIANCES_DEMO_COST '+JSON.stringify({...stats,newShaderPrograms:0,newTextureUnits:textures.size}));
   // Task 33: beverage, wine and fridge each add two panels (+72 triangles at both tiers).
-  assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2918:1490,tier});
+  assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2966:1466,tier});
  }
 });
 await regression('Task 33 panel bake marker invalidates settled appliances once',async()=>{
@@ -1245,7 +1299,7 @@ await regression('kitchen details upper parts at High and Low and conditional ho
    assert.ok(fronts.some(t=>t.c[1]>7.5),'top tier');assert.ok(fronts.some(t=>t.c[1]>4.5&&t.c[1]<7.5),'lower tier');
   }
   if(type==='hutch'){
-   assert.ok(localTriangles(o,p,'doors').some(t=>t.c[1]>36/12&&Math.abs(t.c[2]-15/12)<.08));
+   assert.ok(localTriangles(o,p,'doors').some(t=>t.c[1]>36/12&&Math.abs(t.c[2]-12/12)<.08));
    const panels=localTriangles(o,p,'box').filter(t=>t.v.every(v=>v[1]>=36/12-1e-4)&&t.v.some(v=>v[2]>.5));
    near(Math.min(...panels.flatMap(t=>t.v.map(v=>v[1]))),36/12);
    assert.ok(panels.some(t=>Math.abs(t.n[0])>.99&&t.v.some(v=>Math.abs(v[1]-36/12)<1e-4)),'hutch side touches counter');
@@ -3056,13 +3110,13 @@ await regression('flat-ceiling bearing stays flat and Low bare fridge keeps door
  near(splitGap(fHi),1/96);
  near(splitGap(fLo),1/96);
 });
-await regression('Task 31 island fingerprints from pre-change geometry; only legs_with_back_seating box moves',async()=>{
+await regression('Task47 storage-end fingerprints; unrelated island fixture pins unchanged',async()=>{
  const {mergeGeometries}=await import('three/addons/utils/BufferGeometryUtils.js');
  const pins={
-  "cabinet_end_high":{"kitchen-run-box": "83d172d7f6c234cd", "kitchen-run-doors": "b9f06c8c035b870e", "kitchen-run-hardware": "54f15e3dbb35169b", "kitchen-run-sink": "68693077bbbf5087", "kitchen-run-appliance": "a8deb9c3e62fa3ea", "kitchen-run-counter": "0341176a22fe2365"},
-  "shelves_end_high":{"kitchen-run-box": "d41a06d7e05b622d", "kitchen-run-doors": "4c5fd55e0eb48e5a", "kitchen-run-hardware": "5fe0c92ad1bd7a9b", "kitchen-run-sink": "68693077bbbf5087", "kitchen-run-appliance": "a8deb9c3e62fa3ea", "kitchen-run-counter": "0341176a22fe2365"},
-  "cabinet_end_low":{"kitchen-run-box": "83d172d7f6c234cd", "kitchen-run-doors": "8f3780c379b6bf80", "kitchen-run-sink": "68693077bbbf5087", "kitchen-run-appliance": "a8deb9c3e62fa3ea", "kitchen-run-counter": "0341176a22fe2365"},
-  "shelves_end_low":{"kitchen-run-box": "d41a06d7e05b622d", "kitchen-run-doors": "d98fdd8723c6b014", "kitchen-run-sink": "68693077bbbf5087", "kitchen-run-appliance": "a8deb9c3e62fa3ea", "kitchen-run-counter": "0341176a22fe2365"},
+  "cabinet_end_high":{"kitchen-run-box":"19febb03e3b4a09d","kitchen-run-doors":"047e99827d5a22d4","kitchen-run-hardware":"64291bf3610f4825","kitchen-run-sink":"301cac91cbcfa1e1","kitchen-run-appliance":"e2215435d0da1519","kitchen-run-counter":"0574b0112d928d20"},
+  "shelves_end_high":{"kitchen-run-box":"c9174c25fbb010a8","kitchen-run-doors":"fb77716b2ae8d2aa","kitchen-run-hardware":"936ae8cb4461761f","kitchen-run-sink":"301cac91cbcfa1e1","kitchen-run-appliance":"e2215435d0da1519","kitchen-run-counter":"0574b0112d928d20"},
+  "cabinet_end_low":{"kitchen-run-box":"19febb03e3b4a09d","kitchen-run-doors":"5dbf29119497be23","kitchen-run-sink":"301cac91cbcfa1e1","kitchen-run-appliance":"e2215435d0da1519","kitchen-run-counter":"0574b0112d928d20"},
+  "shelves_end_low":{"kitchen-run-box":"c9174c25fbb010a8","kitchen-run-doors":"5f9e20b49a65c0ef","kitchen-run-sink":"301cac91cbcfa1e1","kitchen-run-appliance":"e2215435d0da1519","kitchen-run-counter":"0574b0112d928d20"},
   "panel_high":{"kitchen-run-box":"0e8029acb45a030e","kitchen-run-doors":"73621e5c4be0d51f","kitchen-run-hardware":"4dbbdd872ac81810","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"369e29b2c7e8465d"},
   "waterfall_high":{"kitchen-run-box":"0e8029acb45a030e","kitchen-run-doors":"aec1c1550f6d15c5","kitchen-run-hardware":"4dbbdd872ac81810","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"9101da6e86e64b09"},
   "legs_no_seating_high":{"kitchen-run-box":"e09e8517703d7d4d","kitchen-run-doors":"aec1c1550f6d15c5","kitchen-run-hardware":"4dbbdd872ac81810","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"b98ffea6ce46a232"},
@@ -3119,23 +3173,20 @@ await regression('Task 31 back depth, equal even doors, custom drawers shelves a
   assert.ok(shelves.length>=6,'two open shelves and their bottom');
  }
 });
-await regression('Task 31 full panel and storage ends cover grown counter at High and Low',async()=>{
+await regression('Task47 full panels and rear storage ends at High and Low',async()=>{
  for(const tier of ['high','low'])for(const kind of ['full_panel','cabinet','shelves'])for(const side of ['left','right']){
   const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],faces:'both',back:{depth_in:12},
    seating:{side:'back',overhang_in:18},ends:{left:'none',right:'none',[side]:kind,depth_in:15},elements:[{type:'base',width_in:36}]}]);
-  const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]);
-  const end=s=>islandLocalTriangles(o,p,s).filter(t=>side==='left'?t.c[0]<0:t.c[0]>3);
-  const v=(['cabinet','shelves'].includes(kind)?[...end('box'),...end('doors')]:end(kind==='shelves'?'box':'doors')).flatMap(t=>t.v);assert.ok(v.length,kind+' end drawn');
-  near(Math.min(...v.map(v=>v[2])),f.counter.lo[1]);near(Math.max(...v.map(v=>v[2])),f.counter.hi[1]);
-  near(Math.max(...v.map(v=>v[1])),34.5/12);
-  if(kind==='full_panel')near(Math.min(...v.map(v=>v[1])),0);
-  else{
-   near(side==='left'?f.counter.lo[0]:f.counter.hi[0],side==='left'?-16.5/12:3+16.5/12);
-   if(kind==='shelves'){
-    assert.ok(end('box').filter(t=>t.n[1]>.9&&t.c[1]>.5&&t.c[1]<2.5).length>=4,'two shelves');
-    assert.ok(end('doors').some(t=>side==='left'?t.n[0]<-.9:t.n[0]>.9),'shelf faces use the doors finish');
-   }
-   else assert.ok(end('doors').some(t=>side==='left'?t.n[0]<-.9:t.n[0]>.9),'doors open to side');
+  const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]),baseline=structuredClone(p);baseline.buildings[0].runs[0].ends[side]='none';const prior=await build(baseline,tier);
+  const key=t=>JSON.stringify(t.v.map(v=>v.map(n=>Math.round(n*1e4))));
+  const end=s=>{const keys=new Set(islandLocalTriangles(prior,baseline,s).map(key));return islandLocalTriangles(o,p,s).filter(t=>!keys.has(key(t)));};
+  const v=[...end('box'),...end('doors')].flatMap(t=>t.v);assert.ok(v.length,kind+' end drawn');
+  near(Math.min(...v.map(v=>v[2])),kind==='full_panel'?f.counter.lo[1]:f.box.hi[1]);near(Math.max(...v.map(v=>v[2])),f.counter.hi[1]);
+  near(Math.max(...v.map(v=>v[1])),34.5/12);near(Math.min(...v.map(v=>v[1])),0);
+  if(kind!=='full_panel'){
+   near(f.counter.lo[0],-1.5/12);near(f.counter.hi[0],3+1.5/12);
+   near(Math.min(...v.map(v=>v[0])),side==='left'?0:3-15/12);near(Math.max(...v.map(v=>v[0])),side==='left'?15/12:3);
+   assert.ok(end('doors').some(t=>side==='left'?t.n[0]<-.9:t.n[0]>.9),'doors face out of end');
   }
   const cb=volumeBounds(slot(o,'counter'));near(cb[0][1]-cb[0][0],f.counter.hi[0]-f.counter.lo[0]);
  }
@@ -3167,10 +3218,16 @@ await regression('Task 31 storage ends use even supported bays and finished cabi
  for(const tier of ['high','low'])for(const kind of ['cabinet','shelves'])for(const side of ['left','right'])for(const [faces,backDepth,overhang] of [['front',24,0],['front',24,12],['both',12,12],['both',24,24]]){
   const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],faces,back:{depth_in:backDepth},
    seating:{side:overhang?'back':'none',overhang_in:overhang||12},style:{door:'slab'},ends:{left:'none',right:'none',[side]:kind,depth_in:15},elements:[{type:'base',width_in:36}]}]);
-  const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]),lo=f.counter.lo[1],hi=f.counter.hi[1],length=hi-lo,n=Math.ceil(length*12/36-1e-6),w=length/n;
-  const end=s=>islandLocalTriangles(o,p,s).filter(t=>side==='left'?t.c[0]<-1e-4:t.c[0]>3+1e-4),outward=t=>side==='left'?t.n[0]<-.9:t.n[0]>.9;
+  const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]),lo=f.box.hi[1]+(faces==='front'?.75/12:0),hi=f.counter.hi[1],length=hi-lo,n=Math.ceil(length*12/36-1e-6),w=length/n;
+  const baseline=structuredClone(p);baseline.buildings[0].runs[0].ends[side]='none';const prior=await build(baseline,tier),key=t=>JSON.stringify(t.v.map(v=>v.map(n=>Math.round(n*1e4))));
+  const end=s=>{const keys=new Set(islandLocalTriangles(prior,baseline,s).map(key));return islandLocalTriangles(o,p,s).filter(t=>!keys.has(key(t)));},outward=t=>side==='left'?t.n[0]<-.9:t.n[0]>.9;
+  const {runFit}=await import(file('static/twin/kitchen_runs.js'));
+  if(length<9/12-1e-6){
+   assert.ok(runFit(p.buildings[0],p.buildings[0].runs[0]).some(i=>i.message===`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`));
+   const panel=end('doors').flatMap(t=>t.v);assert.ok(panel.length);assert.equal(end('box').length,0);near(Math.min(...panel.map(v=>v[1])),0);continue;
+  }
   if(kind==='cabinet'){
-   const doorPlane=side==='left'?-15/12:3+15/12,fronts=end('doors').filter(t=>outward(t)&&Math.abs(t.c[0]-doorPlane)<1e-4);
+   const doorPlane=side==='left'?0:3,fronts=end('doors').filter(t=>outward(t)&&Math.abs(t.c[0]-doorPlane)<1e-4);
    const doorsPerBay=w*12>24+1e-6?2:1;
    assert.equal(fronts.length,n*doorsPerBay*2,'each equal end bay has one door up to 24 in, otherwise a pair');
    for(let j=0;j<n*doorsPerBay;j++){
@@ -3287,7 +3344,7 @@ await regression('Task 31 second demo island cost pin',async()=>{
    assert.equal(p.buildings[0].runs.length,config.kitchenDemo.buildings[0].runs.length+1,'real demo seed adds the second island');
   const o=await build(p,tier),stats=kitchenStats(o.root,{tier});
   console.log('ISLAND_BACK_ENDS_COST '+JSON.stringify({tier,before,after:stats,deltaTriangles:stats.triangles-before.triangles}));
-   assert.equal(stats.triangles-before.triangles,tier==='high'?1200:360,'new demo island triangle pin: equal end bays and finished outer gables');
+   assert.equal(stats.triangles-before.triangles,tier==='high'?960:300,'rear storage end stays inside the island length');
   assert.equal(stats.draws,before.draws,'0 new draws');
   const materials=o=>[...new Set(meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run').map(x=>{const {uuid,metadata,...m}=x.material.toJSON();return JSON.stringify(m);} ))].sort();
   assert.deepEqual(materials(o),materials(base),'0 new programs');
