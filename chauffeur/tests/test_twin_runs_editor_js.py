@@ -14,6 +14,26 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('Task47 Faces and Hutch controls normalize edits and moves',async()=>{
+ const p=withRun([{type:'pantry',width_in:9},{type:'base',width_in:30},{type:'base',width_in:30}]);
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.ok(card().querySelector('[aria-label="Element 1 faces"]'));
+  assert.ok(!card().querySelector('[aria-label="Element 2 faces"]'));
+  await change('Element 1 faces','end');assert.equal(h.ops.at(-1).elements[0].faces,'end');
+  await press('Move right',card().querySelector('[data-run-element="0"]'));assert.ok(!h.ops.at(-1).elements[1].faces);
+  await change('Element 2 type','pantry');assert.ok(!card().querySelector('[aria-label="Element 2 faces"]'));
+  await change('Element 1 type','filler');assert.equal(card().querySelector('[aria-label="Element 1 upper"]').value,'filler');
+  const upper=card().querySelector('[aria-label="Element 1 upper"]');assert.deepEqual([...upper.children].map(o=>o.value),['filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf']);
+  assert.ok(!card().querySelector('[aria-label="Element 1 hutch"]'));
+  await change('Element 1 type','base');assert.ok(card().querySelector('[aria-label="Element 1 hutch"]'));
+  await change('Element 1 hutch','on');assert.equal(h.ops.at(-1).elements[0].upper.hutch,true);
+  await change('Element 1 upper','stacked');assert.ok(!h.ops.at(-1).elements[0].upper.hutch);
+  await change('Element 1 hutch','on');await change('Element 1 type','sink');assert.ok(!h.ops.at(-1).elements[0].upper?.hutch);
+  await change('Element 1 type','base');await change('Element 1 hutch','on');await change('Element 1 upper','shelf');assert.ok(!card().querySelector('[aria-label="Element 1 hutch"]'));
+  assert.ok(![...card().querySelector('[aria-label="Element 1 upper"]').children].some(o=>o.value==='hutch'));
+ }finally{h.dispose();}
+});
 await test('Task45 Library shrink warning appears before rendering and uses fix and mount',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const [size,fix,anchors,expected] of [
@@ -359,7 +379,7 @@ await test('kitchen details options, backsplash and hood material edit through t
    assert.equal(!!host.querySelector('[data-material-slot="Hood and shelves"]'),kind==='kitchen');
    if(kind==='kitchen'){
     const select=host.querySelector('[aria-label="Element 1 upper"]');
-    for(const [v,label] of [['stacked','Stacked to ceiling'],['hutch','Hutch'],['niche','Niche'],['floating_shelf','Floating shelves']])assert.equal([...select.children].find(o=>o.value===v)?.textContent,label);
+    for(const [v,label] of [['stacked','Stacked to ceiling'],['niche','Niche'],['floating_shelf','Floating shelves']])assert.equal([...select.children].find(o=>o.value===v)?.textContent,label);
     assert.ok(![...select.children].some(o=>o.value==='chimney_hood'),'hood only on cooking elements');
     select.value='stacked';fire(select,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.type,'stacked');
     splash.value='full';fire(splash,'change');await flush();assert.equal(ops.at(-1).backsplash,'full');
