@@ -1025,7 +1025,8 @@ def run_top(building,run):
         if _lost(section) or not section.get('rect'): continue
         # Mirror ceiling_slots.roofLowersCeiling: thickness below a bearing
         # above the flat ceiling belongs to the wall, not the room interior.
-        if not vaulted and section['plate'] >= (f['level'] or {}).get('elevation',0)+ceiling: continue
+        plate=section.get('plate')
+        if not vaulted and (plate is None or plate >= (f['level'] or {}).get('elevation',0)+ceiling): continue
         poly=[frame_point(section,p,inverse=True) for p in polygon]
         rect=section['rect']
         # Clip the footprint to each roof, so a low point inside the run

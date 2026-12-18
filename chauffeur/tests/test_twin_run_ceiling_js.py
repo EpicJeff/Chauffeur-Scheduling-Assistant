@@ -1,4 +1,5 @@
 """Drawn ceilings, kitchen fit and both run-top mirrors, on invented houses."""
+import copy
 import json
 import math
 import sys
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def fixtures():
     outline = [[0, 0], [32, 0], [32, 28], [0, 28]]
+    combined = None
     for name, plate, pitch, roof_level, vaulted in [
         ('owner L1', 10+1/12, 8, 'L1', False),
         ('owner L2', 10+1/12, 8, 'L2', False),
@@ -36,13 +38,26 @@ def fixtures():
                             elements=[dict(type='base', width_in=36, upper=dict(type='stacked')),
                                       dict(type='range', width_in=36, upper=dict(type='chimney_hood'))])])
         top = 120 if not vaulted and plate >= 10 else (plate + pitch/12*(wall_y+.25-roof_y) - .25*(1 if vaulted else math.hypot(pitch/12,1)) - .02)*12
-        yield dict(name=name, plan=dict(units='ft', site=dict(terraces=[]), materials={}, buildings=[b]), expected=top)
+        case = dict(name=name, plan=dict(units='ft', site=dict(terraces=[]), materials={}, buildings=[b]), expected=top)
+        if name == 'owner L1':
+            combined = copy.deepcopy(case)
+        yield case
+    b = combined['plan']['buildings'][0]
+    b['roof']['sections'] = [
+        dict(id='roof-x', level='L2', kind='gable', ridge='x', pitch=10,
+             rect=[0,8.25,32,28], plate=10.0833, overhang=1),
+        dict(id='roof-y', level='L1', kind='gable', ridge='y', pitch=8,
+             rect=[20.25,0,32,28], plate=10.0833, overhang=1),
+    ]
+    combined['name'] = 'combined bearings'
+    yield combined
 
 
 DRIVER = r"""
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const {runTop,runFrame,runDepth,runFit}=await import(file('static/twin/kitchen_runs.js'));
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const {roomCeilingZ}=await import(file('static/twin/ceiling_slots.js'));
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-4,`${a} != ${b}`);
 async function build(p){const o=buildTwin(p,config.kit,'high');await o.ready;return o;}
 const source=(o,id='run:0')=>(o.pickObjects.get('b:'+id)?.userData.partObjects||[]).map(r=>r.object);
@@ -82,6 +97,7 @@ for(const c of config.cases){
   const samples=footprintSamples(o,b,source(o,'room').filter(x=>x.userData.part==='ceiling'));
   assert.ok(samples.length,'drawn ceiling covers run footprint');const lowest=Math.min(...samples);
   assert.ok(top<=lowest+1e-3&&top>lowest-.03,JSON.stringify({top,lowest}));
+  if(c.name==='combined bearings')for(const z of samples)near(z,10);
   near(volumeBounds(slot(o,'box'))[1][1],c.expected/12);
   near(volumeBounds(slot(o,'hood'))[1][1],c.expected/12);
   assert.deepEqual(runFit(b,r).filter(i=>i.kind==='ceiling'),c.fit);
@@ -100,7 +116,7 @@ for(const c of config.cases){
 }
 await regression('bearing bake marker is local to changed flat-ceiling geometry',async()=>{
  const stamp=p=>keyInputs({plan:p}).generator,marked=p=>stamp(p).includes('+flat-ceiling-bearing-1');
- for(const c of config.cases)assert.equal(marked(c.plan),['owner L1','owner L2','equal plate'].includes(c.name),c.name);
+ for(const c of config.cases)assert.equal(marked(c.plan),['owner L1','owner L2','equal plate','combined bearings'].includes(c.name),c.name);
  const p=structuredClone(config.cases[0].plan),b=p.buildings[0];
  b.roof.sections[0].plate=12;assert.equal(marked(p),false,'high roof has no bevel at the room');
  b.roof.sections[0].plate=10;b.roof.sections[0].rect=[40,40,50,50];assert.equal(marked(p),false,'non-covering roof');
@@ -108,6 +124,18 @@ await regression('bearing bake marker is local to changed flat-ceiling geometry'
  b.rooms[0].ceiling=9;assert.equal(marked(p),true,'room ceiling override changes the drawn plane');
  const o=await build(p),samples=footprintSamples(o,b,source(o,'room').filter(x=>x.userData.part==='ceiling'));
  near(Math.min(...samples),9);near(runTop(b,b.runs[0]).top_in,108);
+});
+await regression('non-finite room ceilings use the level ceiling',async()=>{
+ for(const value of ['invalid',NaN,Infinity,null])near(roomCeilingZ({ceiling:value},{elevation:2,ceiling:10}),12);
+ near(roomCeilingZ({ceiling:8},{elevation:2,ceiling:10}),10);
+});
+for(const c of config.parity)await regression(c.name+' matches both mirrors',async()=>{
+  assert.equal(c.error,null,c.name+' Python mirror');
+  const b=c.plan.buildings[0];near(runTop(b,b.runs[0]).top_in,120);near(c.python,120);
+  if(c.name==='string room ceiling'){
+   const o=await build(c.plan),samples=footprintSamples(o,b,source(o,'room').filter(x=>x.userData.part==='ceiling'));
+   assert.ok(samples.length);for(const z of samples)near(z,10);
+  }
 });
 assert.deepEqual(regressions,[]);
 """
@@ -124,5 +152,20 @@ if __name__ == '__main__':
             failed = True
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
-    code = run(DRIVER, dict(kit=kit, cases=cases))
+    parity = []
+    for name in ['missing plate', 'string room ceiling']:
+        c = copy.deepcopy(cases[0])
+        c['name'] = name
+        b = c['plan']['buildings'][0]
+        if name == 'missing plate':
+            b['roof']['sections'][0].pop('plate')
+        else:
+            b['rooms'][0]['ceiling'] = 'invalid'
+        c['error'] = None
+        try:
+            c['python'] = run_top(b,b['runs'][0])['top_in']
+        except (KeyError, TypeError) as exc:
+            c['error'] = str(exc)
+        parity.append(c)
+    code = run(DRIVER, dict(kit=kit, cases=cases, parity=parity))
     sys.exit(code or int(failed))

@@ -4621,6 +4621,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     let closedRoofLayers=null;
     const roofUndersideFor = (level, flat = false, all = false, closed = false, room = null) => {
       closed=closed && !!dormerParentsBySection;
+      // Room keys cover flat rooms only; their ceiling Z fully determines flattening.
       const key = `${level.id}:${flat}:${all}:${closed}:${room ? roomCeilingZ(room,level) : ''}`;
       if (!roofUndersides.has(key)) {
         if (!flat) {
@@ -5086,6 +5087,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         && polygonsOverlap(r.polygon, opening)) || porches.some(po => ((upper && po.level === upper.id) || Math.abs(po.floor - stair.rise_to) < 1e-5)
         && po.polygon?.length >= 3 && polygonsOverlap(po.polygon, opening))) continue;
       const underUpper = upper && (outlines.get(upper.id) || []).some(poly => opening.every(p => contains(poly, p)));
+      const headRoom = underUpper && upperRooms.find(r => r.state !== 'proposal' && contains(r.polygon, stair.to));
+      const ceilingRoom = headRoom && flatCeilingOn(headRoom) ? headRoom : null;
+      // Without an owning flat room, the open shaft keeps its roof-following cap.
+      const upperCeiling = ceilingRoom ? roomCeilingZ(ceilingRoom, upper) : upper && upper.elevation + upper.ceiling;
       const ceilingMat = kindMat('ceiling', stair), ceilingRef = kindRef('ceiling', stair);
       use(stair, 'stair', `stair:${index}`);
       const draw = (group, patch) => {
@@ -5119,21 +5124,21 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // The upper flight owns its volume and underside. Keep slab cut edges,
       // but never run this flight's soffit or shaft closures through that one.
       if (stair.ceiling === 'sloped' && underUpper && !stacked && !(stair.path?.length >= 3)) {
-        const roof = roofUndersideFor(upper, true, true);
+        const roof = roofUndersideFor(upper, true, true, false, ceilingRoom);
         if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
         const { soffit, sides, foot } = stairwellSoffit(stair, lower.elevation + lower.ceiling,
-          upper.elevation + upper.ceiling, headFloor(upper),
+          upperCeiling, headFloor(upper),
           { preparedCaps: ceilingCaps.get(roof), floorZ: stair.rise_to, closureInset: .01, polygon: opening });
         draw(local[upper.id], [...soffit, ...sides, ...foot]);
       } else {
         const level = underUpper ? upper : lower;
         const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > stair.rise_to)
           .sort((a, c) => a.elevation - c.elevation);
-        const roof = roofUndersideFor(level, true, true);
+        const roof = roofUndersideFor(level, true, true, false, ceilingRoom);
         supports.push({ group: local.roof, positions: roof });
         if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
         for (const [group, patch] of flatCeilingPatches({ polygon: opening }, supports,
-          underUpper ? upper.elevation + upper.ceiling : 1e9, {
+          underUpper ? upperCeiling : 1e9, {
             cuts: underUpper ? [...ceilingStairHoles(upper), ...(roomCeilingCoverage.get(upper.id) || [])
               .filter(c => boundsOverlap(c.bounds, openingBounds)).map(c => c.polygon)] : [],
             fallbackGroup: local.roof, requireSupport: underUpper ? hasRoofOverLevel(upper) : true,
@@ -6050,27 +6055,30 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const level = frame.level || first, room = frame.room, floor = frame.floor;
       use({ ...fp, level:level.id }, 'room_fireplace', fp.id);
       activePiece.parentPieceId = room.id; activePiece.part = 'fireplace';
-      const roofPositions = roofUndersideFor(level, true, true, true);
+      const roofPositions = roofUndersideFor(level, true, true, true, flatCeilingOn(room) ? room : null);
       const roofEdges = [];
       for (let i=0; i<roofPositions.length; i+=9) for (let j=0;j<3;j++) {
         const a=i+j*3,c=i+((j+1)%3)*3;
         roofEdges.push([[roofPositions[a],roofPositions[a+1]],[roofPositions[c],roofPositions[c+1]]]);
       }
-      // Sample the very same underside triangles used by the room ceiling.
-      const heightAt = (x,y) => {
+      // Flat rooms use their ceiling's bearing rule; vaulted rooms follow the roof underside.
+      const sampler = positions => (x,y) => {
         let height = Infinity;
-        for (let i=0;i<roofPositions.length;i+=9) {
-          const ax=roofPositions[i],ay=roofPositions[i+1],bx=roofPositions[i+3],by=roofPositions[i+4],cx=roofPositions[i+6],cy=roofPositions[i+7];
+        for (let i=0;i<positions.length;i+=9) {
+          const ax=positions[i],ay=positions[i+1],bx=positions[i+3],by=positions[i+4],cx=positions[i+6],cy=positions[i+7];
           const det=(by-cy)*(ax-cx)+(cx-bx)*(ay-cy);
           if(Math.abs(det)<1e-10)continue;
           const u=((by-cy)*(x-cx)+(cx-bx)*(y-cy))/det,v=((cy-ay)*(x-cx)+(ax-cx)*(y-cy))/det;
           if(u>=-1e-7&&v>=-1e-7&&u+v<=1+1e-7){
-            const z=u*roofPositions[i+2]+v*roofPositions[i+5]+(1-u-v)*roofPositions[i+8];
+            const z=u*positions[i+2]+v*positions[i+5]+(1-u-v)*positions[i+8];
             if(z>floor+1e-5)height=Math.min(height,z);
           }
         }
         return Number.isFinite(height)?height:null;
       };
+      const heightAt = sampler(roofPositions);
+      // Exterior flush chases still stop below the actual roof, outside the flat room.
+      const chaseHeightAt = frame.placement === 'flush' ? sampler(roofUndersideFor(level, true, true, true)) : null;
       const fpSeed = `${b.id}:${fp.id}`;
       const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
       const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
@@ -6100,10 +6108,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         material, materialSlot, materialSlotAsset, mat, surfaceRef, materialKit, tier, materials, mergeParts, tagPart,
         mesh, roofRef, roofLevel, kindRef, kindMat, roofGeometry, quad,
       }, {
-        frame, parsed, floor, cells:{roofEdges,heightAt}, placement:frame.placement,
+        frame, parsed, floor, cells:{roofEdges,heightAt,chaseHeightAt}, placement:frame.placement,
         obstacles:roomFireplaceObstacles(b,frame,parsed),ref:fp.id,seed:fpSeed,group:local[level.id],bakePrefix:'room-fireplace',
         faces:{roofGroup:local.roof,surface:room},battenObstacles:[],first:level,buildingId:b.id,
-        flatCeilingZ:flatCeilingOn(room)?level.elevation+(room.ceiling ?? level.ceiling):undefined,
+        flatCeilingZ:flatCeilingOn(room)?roomCeilingZ(room,level):undefined,
         sections,allSections,framing:[],fpSurroundRole,fpMantelRole,fireboxMat,
         upperRole:'interior_wall',upperSurface:surfaceRef('interior_wall',level,frame.wall.faces?.[fp.host.side],{room,roomRole:'wall'}),
         roomChase:frame.placement==='flush'?{depth:(frame.wall.thickness||0)+2,wallDepth:frame.wall.thickness||0,

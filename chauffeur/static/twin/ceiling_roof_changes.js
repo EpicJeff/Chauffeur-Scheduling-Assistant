@@ -16,6 +16,7 @@ export function flatCeilingRoofChanges(building) {
     return (building.roof?.sections||[]).some(section=>{
       if(['ghost','proposal'].includes(section.state) || !section.rect || roofLowersCeiling(section,room,level))return false;
       return sectionFaces(section).some(face=>{
+        // The +.02 margin is deliberately conservative: an unchanged house may rebake.
         const [a,b,c]=face.plane,depth=(isSupported(section)?section.thickness_ft??.25:.25)*Math.hypot(a,b,1)+.02;
         for(let i=1;i+1<face.polygon.length;i++){
           const tri=[face.polygon[0],face.polygon[i],face.polygon[i+1]];
