@@ -1076,7 +1076,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
     active: valid,
     // Publish uses the same persisted completeness and freshness as the bake control.
-    state: () => ({ complete: (inspectOnly ? editorManifest : pageManifest)?.complete === true
+    // Denied permission settles startup without needing a manifest read.
+    state: () => ({ checking: !permissionChecked || allowed && !manifestRead,
+      complete: (inspectOnly ? editorManifest : pageManifest)?.complete === true
         && !editedRound && !materialDirty && !lightsReason && manifestText !== null,
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
         : !permissionChecked ? 'Checking baked lighting...' : !allowed ? 'Only a parent can bake lighting' : lightsReason),

@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three-r187/three.module.js';
 import { sectionFaces, roofTrianglePieces } from './twin_roof.js';
 import { isSupported } from './roof_supports.js';
 import { flatCeilingOn, roomCeilingZ, roofLowersCeiling } from './ceiling_slots.js';

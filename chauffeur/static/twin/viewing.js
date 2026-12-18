@@ -312,10 +312,25 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
     snapshot() { return {selected, pinned, channels: channels.map(c => ({name: c.group.name, alpha: c.alpha, target: c.to}))}; },
     // The whole house for one pass (a reflection capture): the cut planes lift
     // without changing any program. Returns the undo.
-    uncut() {
-      const saved = channels.map(c => [c.plane, c.plane.constant]);
-      for (const [plane] of saved) plane.constant = 1e6 * .3048;
-      return () => saved.forEach(([plane, constant]) => { plane.constant = constant; });
+    uncut({interior = false} = {}) {
+      const undo = [];
+      const restore = () => { for (let i=undo.length-1;i>=0;i--) undo[i](); };
+      const set = (object, key, value) => {
+        const saved = object[key]; undo.push(() => { object[key] = saved; }); object[key] = value;
+      };
+      try {
+        for (const c of channels) set(c.plane,'constant',1e6 * .3048);
+        // Close the room using the already warmed clipping/transparent programs.
+        if (interior) {
+          const cuts = new Set(buildings.flatMap(b=>b.floors.flatMap(f=>f.cut)));
+          for (const c of channels) {
+            set(c.group,'visible',!cuts.has(c));
+            for (const {m,opacity,depth} of c.materials) { set(m,'opacity',opacity); set(m,'depthWrite',depth); }
+          }
+          for (const group of [model.groups.roof,model.groups.gableFull]) set(group,'visible',true);
+        }
+        return restore;
+      } catch (error) { restore(); throw error; }
     },
     refresh,
     adopt(source, material, {parameters = true} = {}) {

@@ -100,6 +100,28 @@ async function check(name, fn) {
 # Shared setup for focused mounted-runtime checks in neighbouring scripts.
 RUNTIME_SETUP = DRIVER
 DRIVER += r"""
+await check('state_checking_waits_for_permission_and_manifest', async () => {
+  let releasePermission,releaseManifest;
+  const permission=new Promise(resolve=>{releasePermission=resolve;}),manifest=new Promise(resolve=>{releaseManifest=resolve;});
+  const desk=await context('high',null,null,{mode:'manual',poll:0,api:async(path,init,next)=>{
+    if(path.endsWith('/lease'))await permission;
+    if(/^api\/house\/bakes\/[0-9a-f]{16,64}$/.test(path))await manifest;
+    return next(path,init);
+  }});
+  try {
+    assert.equal(desk.controller.state().checking,true,'permission still pending');
+    releasePermission();
+    await until(()=>!desk.controller.state().blocked,'permission settled');
+    assert.equal(desk.controller.state().checking,true,'manifest still pending');
+    releaseManifest();
+    await until(()=>desk.controller.state().checking===false,'both checks settled');
+  } finally {releasePermission();releaseManifest();desk.controller.stop();}
+  const denied=await context('high',null,null,{mode:'manual',deny:true,poll:0});
+  try {
+    await until(()=>denied.controller.state().blocked==='Only a parent can bake lighting','permission denied');
+    assert.equal(denied.controller.state().checking,false,'denial settles startup without a manifest read');
+  } finally {denied.controller.stop();}
+});
 await check('runner_expected_key_refuses_before_any_bake_write', async () => {
   const desk=await context('max',null,null,{poll:0,runtime:{expectedKey:'wrong-key'}});
   try {

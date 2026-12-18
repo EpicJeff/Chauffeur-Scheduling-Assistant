@@ -533,6 +533,82 @@ As task 26, `land --piece "Kitchen appliances and storage"`.
 
 (The build page holds at most 20 tasks, so the landed pieces show only their landing tasks.)
 
+# Plan: piece 7a, vanities, mirrors and lights
+
+Design: "Piece 7: bathrooms". All three tasks are Codex. Precedent: the built-in (`kind: "built_in"`) is a wall run with its own types, presets and slots, so the bath run follows the built-in path everywhere a kind branches (`kitchen_runs.js` + `services/twin_runs.py` mirrors, `kitchen_run_geometry.js`, `run_shelf.js`, `draw.js`, `cards.js`, `dock.js`, `scene_tools.js`, `icons.js`). Kitchen, built-in and island fingerprints, cost pins and bake keys stay byte-identical.
+
+## Shared record for 7a (both mirrors)
+
+```
+{id, kind "bath", host {wall, side}, at, fill (false),
+ counter_in 30-38 (34), depth_in 16-24 (21),
+ uppers {bottom_in 36-60 (40), top_in 66-96 (84)},
+ elements [{type, width_in, variant?, sinks?, upper {type, ...}, model?, faucet_model?}],
+ style {door, hardware, toe_kick},
+ materials {box, doors, counter, hardware, fixture, mirror}}
+```
+
+- Canonical drops `counter_in` 34, `depth_in` 21, `uppers` at defaults, `fill` false, `sinks` 1, variants at their first value, `upper` at the type's default. `style.face_frame` and `crown` refused on bath ("Face frames and crown are for built-ins and kitchens.").
+- **Types** (width range, default; variants, first is default):
+  - `vanity` Vanity (18-72, 36; `doors`, `drawers`, `open`, `floating`), `sinks` 1|2, 2 needs 60 in or more: "Choose a double vanity width of at least 60 in."; default upper `mirror`.
+  - `vessel_vanity` Vessel vanity (18-72, 30; same variants), `sinks` 1|2 as vanity; default upper `mirror`.
+  - `drawers` Drawers (12-36, 18): three equal drawers; default upper `none`.
+  - `tower` Linen tower (12-24, 18; `counter`, `floor`): `counter` sits on the counter from counter top to `uppers.top_in`; `floor` stands from the floor to `uppers.top_in` at run depth and the counter stops at it. Doors, two shelves inside not drawn. Uppers `none` only.
+  - `knee` Makeup knee (24-48, 30): counter over, one 4 in drawer under it, open knee space below, no toe kick; default upper `mirror`.
+  - `filler` Filler (1-6, 3).
+  - `sinks`, `faucet_model` and `model` (the basin) only on the two vanity types: "Only a vanity takes a sink." `toilet`, `tub`, `shower` are 7b: refuse them now with "Choose a vanity, vessel vanity, drawers, tower, knee or filler."
+- **Uppers** (`upper.type`): `mirror` {`frame` "frameless"|"framed", `width_in` 12-72 (element width - 4, at most 68), `height_in` 18-48 (36), `model`?}; `medicine` {`mount` "surface"|"recessed", `width_in` 12-36 (min(element width - 4, 24)), `height_in` 20-36 (26)}; `shelf` (one floating shelf); `none`. A mirror or medicine wider than its element: "A mirror cannot be wider than its element." `lights` is task 37's (record shape there; refuse it until then is not needed: task 37 adds it).
+- **Presets** (`add_run` with `kind: "bath", preset`): `single_vanity` (vanity 36 + mirror), `double_vanity` (vanity 72, sinks 2, mirror 68 wide), `vanity_tower` (vanity 48 + mirror, tower 18 `counter`). Unknown: "Choose single_vanity, double_vanity or vanity_tower." (7b adds its four.)
+- **Fit**: wall end, door, window, run, corner as built-ins (a mirror, medicine cabinet, shelf or counter tower over a window is red as kitchen uppers are). Card-only warning: 21 in clear in front of each vanity and knee to the nearest wall, run, island or fireplace ("Under 21 in of space in front of the vanity."), kind `clearance`, never red.
+- **Ops/Argyle**: `add_run`/`update_run`/`delete_run` take the kind; the Argyle `add_run` line names `kind: "bath"`, the presets, the types and the uppers.
+
+## Task 36: bath run record, fit, ops, geometry, bake, demo (7a)
+
+- Contract above, both mirrors identical (every refusal string, canonical, presets).
+- Geometry (new `bath_parts.js` called from `kitchen_run_geometry.js` for `kind: "bath"`; kitchens untouched). `ct = counter_in`, counter 1.5 in thick (`counter` slot) at depth `depth_in + 1` in; toe kick 4 x 3 in when `style.toe_kick` (not under floating or knee); a 4 in backsplash on the wall along the counter (`counter` slot).
+  - Vanity `doors`: two doors over 24 in wide, else one; `drawers`: three drawers; `open`: carcass with one shelf 8 in above the floor; `floating`: carcass from 12 in above the floor to the counter underside, no toe kick.
+  - Undermount basin (`fixture` slot): an oval bowl 17 x 13 in, 6 in deep, centred at depth `depth_in/2 + 1`, cut into the counter (as the kitchen sink cut); two basins centred at 1/4 and 3/4 of the width when `sinks` 2. High: 16-segment oval; Low: a rectangular cut and box bowl.
+  - Vessel basin (`fixture`): a 16 in round bowl, 5 in high, on the counter; the counter is not cut. High 16 segments; Low an 8-sided prism.
+  - Faucet (`hardware` slot, not appliance): the kitchen faucet builder scaled to a 6 in spout behind each basin; a tall 12 in faucet for vessel basins. Low: one box.
+  - Mirror (`mirror` slot): a 0.25 in plane on the wall, centred over its element, bottom at `uppers.bottom_in`; `framed` adds a 1.5 in frame (`hardware` slot, 0.75 in proud). Medicine: `surface` = a 4.5 in deep box (`box` slot) with a mirror door face; `recessed` = mirror face 0.5 in proud with a 0.75 in frame. Shelf: 1.5 in thick, 8 in deep, element width, at `bottom_in + 18 in` (`box` slot).
+  - Models: `model` replaces the basin (fit box: bowl box, front-flush rules as task 27), `faucet_model` the faucet, `upper.model` the mirror plane (fit box: mirror box).
+  - Slots: `fixture` white vitreous china (flat colour, roughness 0.2, no texture), `mirror` (metalness 1, roughness 0.03, near-white; task 38 adds its probe). Each adds a draw only on a level that uses it. 0 new programs beyond these two materials' first compile; no textures.
+  - Low: flat fronts, no hardware, simpler basins (above).
+- Bake: `+bath-1` in the stamp list only when a settled bath run exists; role map entries for `fixture` and `mirror`.
+- Demo: a separate scene (pinned scenes unchanged), an invented bathroom: a double vanity with framed mirrors, a counter tower, a floating vessel vanity on the next wall with a medicine cabinet; shot `twin-bath-vanities`.
+- Cost: the new scene at High and Low (draws, tris, programs), and the kitchen pins unchanged.
+- Tests first: contract both mirrors (each type, range, variant, canonical drop, every refusal, presets), ops, fit (window, clearance warning), geometry (each type at High and Low, basin cut, double basins, vessel uncut, floating, mirror placement, frame, medicine both mounts, model fit boxes), slots only when used, kitchen/built-in/island fingerprints unchanged, bake stamp, scene parity, edit parity cases (add preset, update element), cost pin.
+
+## Task 37: Bathroom tool, card and mirror lights (7a)
+
+- **Tool**: `add-bath` "Bathroom" in the More structure menu (icon in `icons.js`): click a wall face inside a room, then pick a preset (as built-in presets); hint "Click a wall inside a room where the bathroom goes." Labels "Bathroom" in cards, dock crumbs, delete dialog ("Delete this bathroom?", "Undo restores the bathroom."), scene row "Bathroom".
+- **Card** (`run_shelf.js`): Counter height, Depth, Uppers bottom/top; element rows with the bath types, variants, Sinks 1/2 on vanities, upper type, mirror Frame/Width/Height, medicine Mount/Width/Height; basin, faucet and mirror model pickers; materials Box, Doors, Counter, Hardware, Fixture, Mirror; the clearance warning in the issues list; the cost line as runs.
+- **Lights** on a mirror (record, both mirrors): `upper.lights {style "sconces"|"bar"|"pendants", entity, ids [fixture ids]}`.
+  - Card: "Add lights: Sconces / Bar / Pendants", then the light it belongs to: a list of the house's `light.*` entities (this room's lights first), or a typed entity id (default `light.<room slug>_vanity`). Fixtures are entity-owned today; with no Home Assistant link they are stored, drawn and baked, and they shine when that entity exists and is on (the existing fixture behaviour; no new HA dependency).
+  - Saves one batch: `add_light_fixture` ops at the mirror + `update_run` writing `upper.lights`. Sconces: two `point` fixtures 4 in outside the mirror's side edges at its centre height, 4 in off the wall. Bar: one `line` fixture across the mirror top (mirror width - 4 in), 3 in above it, facing out. Pendants: two `point` fixtures 6 in outside the side edges, 6 in below the mirror top, 8 in off the wall. Each uses `anchor {kind: "wall", ...}` as wall-placed fixtures do so they follow the wall; they do not follow a later run slide (card note: "Lights stay where placed; Re-place lights moves them to the mirror."), with a **Re-place lights** button that updates their positions.
+  - "Remove lights" deletes the fixtures and clears `upper.lights`.
+  - Deleting a bath run whose mirrors have lights asks "Keep its lights?" with Keep and Delete (in-app dialog, never a browser dialog); Delete removes the fixtures in the same undo batch.
+  - Refusals: `lights` on a non-mirror upper "Lights go on a mirror."; bad style "Choose sconces, bar or pendants for the lights.".
+- Argyle line: names `upper.lights`.
+- Tests first: editor (tool, preset pick, every control saves the right record, lights add/re-place/remove, delete keep/delete), contract both mirrors for `lights`, edit parity cases (add lights batch, delete with lights), scene rows.
+
+## Task 38: mirror reflections (7a)
+
+- `reflection_probes.js`: a new binding kind `mirror`. Each room that holds a settled bath mirror gets one box-projected cube probe: box = the room's floor polygon bounds from its floor to its ceiling, centre at the mirror run's room centre at 5 ft; captured with the bake and on the existing lamp/sky refresh rules, excluding the mirror surfaces themselves (`excluded` already drops reflection materials).
+- The `mirror` slot material binds with `reflectionMaterial(material, 'mirror', roomId)`; probe size 128 at High, 64 at Medium; Low: no probe, the scene environment only (as `enabled = tier !== 'low'`).
+- Texture units: one `samplerCube` per mirror material program; measure units on the demo at High and Medium against the 16-unit budget and report them. No new unit when a probe sampler is already bound to that program.
+- Cost: capture time per probe, draws/tris unchanged, programs +1 at most.
+- Tests first: a mirror binding gets a probe whose box matches the room, Low binds none, capture excludes mirrors, probe count = mirrored rooms, the cost line.
+- Demo: `twin-bath-vanities` at High shows the room in the mirror; capture a second angle shot `twin-bath-mirror`.
+
+## Task 39: land 7a
+
+Caps entry, version bump, look check (overview, bathroom focus, mirror close-up, High and Low), final review, `land --piece "Bathroom vanities, mirrors and lights"`.
+
+# Plan: piece 7b, toilets, tubs and showers (outline)
+
+Task 40 (toilet, tub, shower types, `tile` and `glass` slots, clearances, four presets), task 41 (freestanding tub `kind: "bath_floor"`, tool and card), task 42 (land 7b). Detailed after 7a lands.
+
 # Plan: piece 6, standalone outdoor fireplace (outline)
 
 Task 9 (yard record, ops, Argyle; geometry through `fireplace_body.js` with a closed back, chimney stack and cap at ground height; tool, card and demo), task 29 (land). Detailed before task 9 is briefed.

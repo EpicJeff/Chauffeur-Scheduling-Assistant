@@ -8,7 +8,7 @@ import { roofLowersCeiling } from './ceiling_slots.js';
 
 export const OPS=['add_run','update_run','delete_run'];
 export const FIELDS=['kind','host','at','elements','style','uppers','corners','materials','fill','top',
-  'rotation','faces','seating','ends','extension','backsplash','back','form','length_in','width_in','height_in','legs'];
+  'rotation','faces','seating','ends','extension','backsplash','back','form','length_in','width_in','height_in','legs','counter_in','depth_in'];
 export const TABLE_RANGES={length_in:[24,192,72],width_in:[18,60,36],height_in:[28,44,36]};
 export const TABLE_SLOTS=['top','base'];
 const TABLE_FIELDS=['length_in','width_in','height_in','legs'];
@@ -65,13 +65,27 @@ for(const [type,name,width,variants,depth,top,upper] of [
   BUILT_IN_TYPES[type]={name,width_in:width,variants,depth_in:depth,top_in:top,upper,
     uppers:['tall','bookcase','filler','hook_rail'].includes(type)?['none']:BUILT_IN_UPPERS,model:type==='laundry'};
 }
-const types=r=>r.kind==='built_in'?BUILT_IN_TYPES:ELEMENT_TYPES;
+export const BATH_SLOTS=['box','doors','counter','hardware','fixture','mirror'];
+export const BATH_RANGES={counter_in:[30,38,34],depth_in:[16,24,21]};
+export const BATH_UPPERS={bottom_in:[36,60,40],top_in:[66,96,84]};
+export const BATH_PRESETS=['single_vanity','double_vanity','vanity_tower'];
+export const BATH_TYPES={};
+for(const [type,name,width,variants,upper] of [
+  ['vanity','Vanity',[18,72,36],['doors','drawers','open','floating'],'mirror'],
+  ['vessel_vanity','Vessel vanity',[18,72,30],['doors','drawers','open','floating'],'mirror'],
+  ['drawers','Drawers',[12,36,18],[],'none'],['tower','Linen tower',[12,24,18],['counter','floor'],'none'],
+  ['knee','Makeup knee',[24,48,30],[],'mirror'],['filler','Filler',[1,6,3],[],'none']])
+  BATH_TYPES[type]={name,width_in:width,variants,upper,uppers:['tower','filler'].includes(type)?['none']:['mirror','medicine','shelf','none'],model:['vanity','vessel_vanity'].includes(type)};
+export const bathUpperDefaults=(e,width=e.width_in??BATH_TYPES[e.type].width_in[2])=>e.upper?.type==='medicine'
+  ?{mount:'surface',width_in:Math.min(Math.max(12,width-4),24,width),height_in:26}:{frame:'frameless',width_in:Math.min(Math.max(12,width-4),68,width),height_in:36};
+const types=r=>r.kind==='bath'?BATH_TYPES:r.kind==='built_in'?BUILT_IN_TYPES:ELEMENT_TYPES;
 export const elementSpec=(r,e)=>r.kind==='island'?{...(e.type==='shelves'?BUILT_IN_TYPES.shelves:types(r)[e.type]),upper:'none',uppers:['none']}
   :r.kind==='built_in'&&e.type==='laundry'&&e.variant==='stacked'
   ?{...types(r)[e.type],upper:'none',uppers:['none'],top_in:80}:types(r)[e.type];
 const spec=elementSpec;
 export const upperDepthIn=e=>e.upper?.depth_in??(e.upper?.type==='lockers'?15:12);
 export function elementDepthIn(p,e){
+  if(p.kind==='bath')return p.depth_in??21;
   const depth=e.depth_in??spec(p,e).depth_in;if(depth!=null)return depth;
   const k=p.elements.indexOf(e),near=step=>{for(let j=k+step;j>=0&&j<p.elements.length;j+=step){const n=p.elements[j],d=n.depth_in??spec(p,n).depth_in;if(d!=null)return d;}return 0;};
   return Math.max(near(-1),near(1))||15;
@@ -88,6 +102,11 @@ export function kitchenRun(run){
     ...Object.fromEntries(Object.entries(TABLE_RANGES).map(([k,v])=>[k,r[k]??v[2]])),legs:r.legs??'corner',materials:r.materials??{}};
   r.kind??='kitchen';r.style={...STYLE_DEFAULTS,...r.style};
   if(r.kind==='built_in'){r.style.face_frame??=true;r.fill??=false;r.top??='ceiling';}else delete r.style.face_frame;
+  if(r.kind==='bath'){
+    delete r.style.crown;r.fill??=false;
+    for(const [k,v] of Object.entries(BATH_RANGES))r[k]??=v[2];
+    r.uppers={...Object.fromEntries(Object.entries(BATH_UPPERS).map(([k,v])=>[k,v[2]])),...r.uppers};
+  }
   if(r.kind==='kitchen'){
     r.backsplash??='uppers';
     r.uppers={...Object.fromEntries(Object.entries(UPPERS).map(([k,v])=>[k,v[2]])),...r.uppers};
@@ -101,7 +120,11 @@ export function kitchenRun(run){
     if(r.faces==='both')r.back={depth_in:24,...r.back};else delete r.back;
   }
   r.materials??={};
-  for(const e of (r.back?.elements?[...r.elements,...r.back.elements]:r.elements||[])){const s=spec(r,e);if(!(r.kind==='built_in'&&r.fill))e.width_in??=s.width_in[2];if(s.variants.length)e.variant??=s.variants[0];e.upper??={type:s.upper};if(takesPanels(e))e.panels??='both';}
+  for(const e of (r.back?.elements?[...r.elements,...r.back.elements]:r.elements||[])){const s=spec(r,e);if(!(['built_in','bath'].includes(r.kind)&&r.fill))e.width_in??=s.width_in[2];if(s.variants.length)e.variant??=s.variants[0];e.upper??={type:s.upper};if(takesPanels(e))e.panels??='both';}
+  if(r.kind==='bath')for(const e of r.elements){
+    if(['vanity','vessel_vanity'].includes(e.type))e.sinks??=1;
+    if(['mirror','medicine'].includes(e.upper.type))e.upper={...bathUpperDefaults(e),...e.upper};
+  }
   return r;
 }
 
@@ -113,7 +136,7 @@ export function recordError(value){
   if(!object(value)||Object.keys(value).some(k=>![...FIELDS,'id'].includes(k)))return 'Choose valid kitchen run settings.';
   if('id' in value&&(typeof value.id!=='string'||!/^run:[0-9]+$/.test(value.id)))return 'Choose a kitchen run id like run:0.';
   const kind=value.kind??'kitchen';
-  if(!['kitchen','built_in','island'].includes(kind))return 'Choose kitchen, built_in or island for the run kind.';
+  if(!['kitchen','built_in','island','bath'].includes(kind))return 'Choose kitchen, built_in, island or bath for the run kind.';
   const built=kind==='built_in',island=kind==='island',h=value.host;
   if(island){
     if(!object(h)||Object.keys(h).join(',')!=='floor'||typeof h.floor!=='string')return 'Choose a room floor for the island.';
@@ -122,6 +145,8 @@ export function recordError(value){
     if(!object(h)||Object.keys(h).sort().join(',')!=='side,wall'||typeof h.wall!=='string'||!['left','right'].includes(h.side))return 'Choose a wall and side for the kitchen run.';
     if(!Number.isFinite(value.at))return 'Choose a finite kitchen run position.';
   }
+  if(kind==='bath')return bathRecordError(value);
+  if('counter_in' in value||'depth_in' in value)return 'Counter height and run depth are for bathrooms.';
   if('form' in value){
     if(!island)return 'Form and table sizes belong to islands.';
     if(!['island','table'].includes(value.form))return 'Choose island or table for the island form.';
@@ -314,6 +339,74 @@ export function recordError(value){
   for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
 }
 
+function bathRecordError(value){
+  const r=structuredClone(value);
+  if(['top','corners','extension','rotation','faces','seating','ends','backsplash','back','form',...TABLE_FIELDS].some(k=>k in r))return 'Choose valid bathroom settings.';
+  if(!Array.isArray(r.elements)||!r.elements.length)return 'Choose at least 1 kitchen run element.';
+  if('fill' in r){if(typeof r.fill!=='boolean')return 'Choose true or false for bathroom fill.';if(!r.fill)delete r.fill;}
+  for(const [k,[lo,hi,d]] of Object.entries(BATH_RANGES))if(k in r){
+    if(!Number.isFinite(r[k])||r[k]<lo||r[k]>hi)return `Choose a bathroom ${k==='counter_in'?'counter height':'depth'} from ${lo} to ${hi} in.`;
+    if(r[k]===d)delete r[k];
+  }
+  for(const e of r.elements){
+    if(!object(e)||!Object.hasOwn(BATH_TYPES,e.type))return 'Choose a vanity, vessel vanity, drawers, tower, knee or filler.';
+    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model'].includes(k)))return 'Choose a valid bathroom element.';
+    const s=BATH_TYPES[e.type],name=s.name,width='width_in' in e?e.width_in:s.width_in[2];
+    if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(width)||width<lo||width>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(width===d&&!r.fill)delete e.width_in;}
+    if('variant' in e){if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}
+    if(['sinks','model','faucet_model'].some(k=>k in e)&&!s.model)return 'Only a vanity takes a sink.';
+    if('sinks' in e){if(![1,2].includes(e.sinks))return 'Choose 1 or 2 sinks.';if(e.sinks===2&&width<60)return 'Choose a double vanity width of at least 60 in.';if(e.sinks===1)delete e.sinks;}
+    for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model.';}
+    if('upper' in e){
+      const u=e.upper;
+      if(!object(u)||!s.uppers.includes(u.type))return `Choose a valid upper for ${name}.`;
+      const mirror=u.type==='mirror',medicine=u.type==='medicine',allowed=mirror?['type','frame','width_in','height_in','model','lights']:medicine?['type','mount','width_in','height_in']:['type'];
+      if('lights' in u){
+        if(!mirror)return 'Lights go on a mirror.';
+        const lights=u.lights;
+        if(!object(lights)||Object.keys(lights).some(k=>!['style','entity','ids'].includes(k))||!['sconces','bar','pendants'].includes(lights.style))return 'Choose sconces, bar or pendants for the lights.';
+        if(typeof lights.entity!=='string'||!/^light\.[a-z0-9_]+$/.test(lights.entity)||lights.entity.trim()!==lights.entity)return 'Choose a light entity for the mirror lights.';
+        if(!Array.isArray(lights.ids)||lights.ids.some(id=>typeof id!=='string'))return 'Choose fixture ids for the mirror lights.';
+      }
+      if(Object.keys(u).some(k=>!allowed.includes(k)))return `Choose a valid upper for ${name}.`;
+      const defaults=bathUpperDefaults(e,width);
+      if('frame' in u&&!['frameless','framed'].includes(u.frame))return 'Choose frameless or framed for the mirror.';
+      if('mount' in u&&!['surface','recessed'].includes(u.mount))return 'Choose surface or recessed for the medicine cabinet.';
+      for(const [key,lo,hi] of [['width_in',12,medicine?36:72],['height_in',medicine?20:18,medicine?36:48]])if(key in u){
+        if(!Number.isFinite(u[key])||u[key]<lo||u[key]>hi)return `Choose a ${medicine?'medicine cabinet':'mirror'} ${key==='width_in'?'width':'height'} from ${lo} to ${hi} in.`;
+        if(key==='width_in'&&u[key]>width)return 'A mirror cannot be wider than its element.';
+      }
+      if('model' in u){if(u.model===null)delete u.model;else if(typeof u.model!=='string'||!u.model||u.model.length>200)return 'Choose a Library model.';}
+      for(const [k,v] of Object.entries(defaults))if(u[k]===v)delete u[k];
+      if(u.type===s.upper&&Object.keys(u).length===1)delete e.upper;
+    }
+  }
+  if('style' in r){
+    if(!object(r.style))return 'Choose valid kitchen run style settings.';
+    if('face_frame' in r.style||'crown' in r.style)return 'Face frames and crown are for built-ins and kitchens.';
+    for(const [k,v] of Object.entries(r.style)){
+      if(!['door','hardware','toe_kick'].includes(k)||(k in STYLE_OPTIONS?!STYLE_OPTIONS[k].includes(v):typeof v!=='boolean'))return 'Choose valid kitchen run style settings.';
+      if(v===STYLE_DEFAULTS[k])delete r.style[k];
+    }
+    if(!Object.keys(r.style).length)delete r.style;
+  }
+  if('uppers' in r){
+    if(!object(r.uppers)||Object.keys(r.uppers).some(k=>!Object.hasOwn(BATH_UPPERS,k)))return 'Choose valid bathroom upper settings.';
+    for(const [k,v] of Object.entries(r.uppers)){const [lo,hi,d]=BATH_UPPERS[k];if(!Number.isFinite(v)||v<lo||v>hi)return `Choose a bathroom upper ${k==='bottom_in'?'bottom':'top'} from ${lo} to ${hi} in.`;if(v===d)delete r.uppers[k];}
+    if(!Object.keys(r.uppers).length)delete r.uppers;
+  }
+  if('materials' in r){
+    const words='Choose null or a Library material for each bathroom material slot.';
+    if(!object(r.materials)||Object.keys(r.materials).some(k=>!BATH_SLOTS.includes(k)))return words;
+    const clean={};for(const [k,v] of Object.entries(r.materials)){
+      const f={host:{wall:'wall',side:'left'},at:0,materials:{surround:v}};
+      if(fireplaceRecordError(f))return words;if(f.materials?.surround)clean[k]=f.materials.surround;
+    }
+    if(Object.keys(clean).length)r.materials=clean;else delete r.materials;
+  }
+  for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
+}
+
 function tableRecordError(value){
   if(Object.keys(value).some(k=>!['id','kind','host','at','rotation','form','materials',...TABLE_FIELDS].includes(k)))return 'Choose valid table settings.';
   const r=structuredClone(value);
@@ -368,7 +461,7 @@ export function runSpan(building,run){
   if(run.kind==='island')return null;
   const widths=run.elements.map(e=>e.width_in??spec(run,e).width_in[2]),direction=run.host.side==='left'?-1:1;
   let start=run.at;
-  if(run.kind==='built_in'&&run.fill){
+  if(['built_in','bath'].includes(run.kind)&&run.fill){
     const span=freeSpans(building,run.host.wall,run.host.side,run,true).find(([a,b])=>start>=a-EPS&&start<=b+EPS),[lo,hi]=span||[start,start];
     const shared=run.elements.map((e,i)=>'width_in' in e?null:i).filter(i=>i!==null),remaining=(hi-lo)*12-run.elements.reduce((n,e)=>n+(e.width_in??0),0);
     for(const i of shared)widths[i]=Math.max(0,remaining/shared.length);
@@ -389,7 +482,7 @@ export function runFrame(building,run){
   if(recordError(value))return null;
   const p=kitchenRun(value),span=runSpan(building,value),start=value.host.side==='left'?span.hi_ft:span.lo_ft,f=wallFaceFrame(building,value.host,start);if(!f)return null;
   const line=wallFaceLine(building,value.host),direction=value.host.side==='left'?-1:1;
-  const elemStart=value.kind==='built_in'&&value.fill?start:value.at;
+  const elemStart=['built_in','bath'].includes(value.kind)&&value.fill?start:value.at;
   let cursor=elemStart;
   const elements=p.elements.map((e,index)=>{const end=cursor+direction*span.widths_in[index]/12,s={index,type:e.type,lo_ft:Math.min(cursor,end),hi_ft:Math.max(cursor,end)};cursor=end;return s;});
   let extension=null;
@@ -411,14 +504,14 @@ export function runError(building,run){
   const f=runFrame(building,run);return !f?CHOOSE_WALL:!f.room?NO_ROOM:null;
 }
 export function runSlideAt(run,frame,at){
-  const fill=run.kind==='built_in'&&run.fill,left=run.host.side==='left';
+  const fill=['built_in','bath'].includes(run.kind)&&run.fill,left=run.host.side==='left';
   const hasSpan=!fill&&Number.isFinite(run.at)&&Number.isFinite(frame.left_ft)&&Number.isFinite(frame.right_ft);
   const below=fill?0:hasSpan?run.at-frame.left_ft:(left?frame.width_ft:0);
   const above=fill?0:hasSpan?frame.right_ft-run.at:(left?0:frame.width_ft);
   const lo=frame.line.start+below,hi=frame.line.end-above;
   return Math.max(Math.min(lo,hi),Math.min(Math.max(lo,hi),at));
 }
-const name=e=>e.type==='base'&&e.variant==='drawers'?'Drawers':(ELEMENT_TYPES[e.type]||BUILT_IN_TYPES[e.type]).name;
+const name=e=>e.type==='base'&&e.variant==='drawers'?'Drawers':(ELEMENT_TYPES[e.type]||BUILT_IN_TYPES[e.type]||BATH_TYPES[e.type]).name;
 // All consumers, including drawing, map intervals through the same face line.
 export function lineSpan(line,wall,lo,hi,side=null){
   const e=line.walls.find(e=>e.wall===wall&&(side===null||e.side===side));if(!e)return null;
@@ -433,7 +526,7 @@ function lineEnds(building,f){
 }
 const overlap=(a,b,c,d)=>Math.max(0,Math.min(b,d)-Math.max(a,c));
 export const stackedBottom=(p,e)=>e.type==='fridge'?72:upperBottom(p,e);
-export const upperBottom=(p,e)=>p.kind==='built_in'?(spec(p,e).top_in||0)+(['cabinet','glass','stacked'].includes(e.upper.type)?18:0):e.upper.type==='hutch'?SIZES.counter_top_in:e.type==='fridge'&&e.variant==='bare'?SIZES.fridge_height_in:p.uppers.bottom_in;
+export const upperBottom=(p,e)=>p.kind==='bath'?p.uppers.bottom_in:p.kind==='built_in'?(spec(p,e).top_in||0)+(['cabinet','glass','stacked'].includes(e.upper.type)?18:0):e.upper.type==='hutch'?SIZES.counter_top_in:e.type==='fridge'&&e.variant==='bare'?SIZES.fridge_height_in:p.uppers.bottom_in;
 
 // Physical wall sides, independent of the run's element ordering.
 export function hoodCanopySides(p,f,s){
@@ -442,6 +535,7 @@ export function hoodCanopySides(p,f,s){
 }
 
 export function runUpperCuts(building,run){
+  if(run.kind==='bath')return [];
   const f=runFrame(building,run);if(!f)return [];
   const p=kitchenRun(run),out=[];
   for(const s of f.elements){
@@ -460,12 +554,13 @@ export function runUpperCuts(building,run){
   return out;
 }
 export function runUpperMessages(building,run){
+  if(run.kind==='bath')return [];
   const f=runFrame(building,run);if(!f)return [];
   const cuts=runUpperCuts(building,run),p=kitchenRun(run);
   return f.elements.filter(s=>p.elements[s.index].upper.type!=='none'&&cuts.filter(c=>c.element===s.index).reduce((v,c)=>v+c.hi_ft-c.lo_ft,0)<s.hi_ft-s.lo_ft-EPS).map(s=>`Upper over the ${name(p.elements[s.index]).toLowerCase()} stops at the window`);
 }
 const ends=(r,f)=>r.host.side==='left'?{start:f.right_ft,end:f.left_ft}:{start:f.left_ft,end:f.right_ft};
-export const runDepth=r=>{if(r.kind==='island')return r.form==='table'?(r.width_in??36):SIZES.base_depth_in+(r.faces==='both'?(r.back?.depth_in??24):0);if(r.kind!=='built_in')return SIZES.base_depth_in;const p=kitchenRun(r);return Math.max(0,...p.elements.map(e=>Math.max(elementDepthIn(p,e),e.upper.type!=='none'?upperDepthIn(e):0)));};
+export const runDepth=r=>{if(r.kind==='bath')return (r.depth_in??21)+1;if(r.kind==='island')return r.form==='table'?(r.width_in??36):SIZES.base_depth_in+(r.faces==='both'?(r.back?.depth_in??24):0);if(r.kind!=='built_in')return SIZES.base_depth_in;const p=kitchenRun(r);return Math.max(0,...p.elements.map(e=>Math.max(elementDepthIn(p,e),e.upper.type!=='none'?upperDepthIn(e):0)));};
 export const canOwnCorner=e=>e?.type==='base'&&e.width_in>=36;
 // The beverage handle goes away from the nearer end; drag eligibility uses
 // the same choice so crossing the wall midpoint rebuilds that handle.
@@ -634,7 +729,7 @@ function cornerPairs(building,includeButts=false,involving=null,settledFrames=nu
       [eg,og]=Object.entries(ends(other,g)).sort((a,b)=>Math.abs(a[1]-ag)-Math.abs(b[1]-ag))[0],
       roomward=(og-ag)*(dot(f.inward,g.along)>0?1:-1);
     if(Math.abs(of-af)>1/12+EPS||roomward<-1/12-EPS||roomward>runDepth(owner)/12+1/12+EPS)continue;
-    if(owner.kind==='built_in'||other.kind==='built_in'){
+    if(['built_in','bath'].includes(owner.kind)||['built_in','bath'].includes(other.kind)){
       if(includeButts)out.push({owner:owner.id,owner_end:ef,other:other.id,other_end:eg,corner,butt:true});continue;
     }
     const elemW=fr=>fr.elements.reduce((n,s)=>n+s.hi_ft-s.lo_ft,0);
@@ -649,7 +744,7 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   const f=runFrame(building,run);if(!f?.room)return [];
   const p=kitchenRun(run),issues=sinkIssues(p),cornerSpans=[];
   if(corners==null)corners=runCorners(building,{butts:true});
-  else if(!buttsIncluded&&(building.runs||[]).some(r=>r.kind==='built_in'&&!lost(r))&&!corners.some(p=>p.butt))corners=[...corners,...cornerPairs(building,true).filter(p=>p.butt)];
+  else if(!buttsIncluded&&(building.runs||[]).some(r=>['built_in','bath'].includes(r.kind)&&!lost(r))&&!corners.some(p=>p.butt))corners=[...corners,...cornerPairs(building,true).filter(p=>p.butt)];
   const cornerOwners=new Set(corners.filter(c=>c.other===run.id).map(c=>c.owner));
   const otherFrames=(building.runs||[]).filter(r=>!lost(r)&&r.kind!=='island'&&r.id!==run.id&&(cornerOwners.has(r.id)||hostSpan(f.line,r,0,0))).map(r=>[r,runFrame(building,r)]);
   const runSpans=otherFrames.flatMap(([r,g])=>{const span=g&&hostSpan(f.line,r,g.left_ft,g.right_ft);return span?[span]:[];});
@@ -681,12 +776,12 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   const add=(element,kind,inches,words)=>{if(inches<.05)return;inches=roundTenth(inches);const label=element===null?'Counter extension':name(p.elements[element]);issues.push({element,kind,overrun_in:inches,message:`${label} ${words.replace('{inches}',String(inches))}`});};
   let ceiling=f.room.flat_ceiling!==false?f.room.ceiling:null;if(!Number.isFinite(ceiling))ceiling=f.level?.ceiling;
   const ceilingIn=Number.isFinite(ceiling)?((f.level?.elevation||0)+ceiling-f.floor)*12:null;
-  const built=p.kind==='built_in',builtTop=built?runTop(building,run).top_in:null;
+  const bath=p.kind==='bath',built=p.kind==='built_in',builtTop=built?runTop(building,run).top_in:null;
   const kitchenCeiling=!built&&p.elements.some(e=>['stacked','chimney_hood'].includes(e.upper.type))?runTop(building,{...run,top:'ceiling'}).top_in:null;
   const ceilingLimit=built?(object(run.top)?runTop(building,{...run,top:'ceiling'}).top_in:builtTop):ceilingIn;
-  if(built&&run.fill){
+  if((built||bath)&&run.fill){
     const free=freeSpans(building,run.host.wall,run.host.side,run,true).find(([a,b])=>run.at>=a-EPS&&run.at<=b+EPS);
-    if(!free)issues.push({element:0,kind:'fill',overrun_in:0,message:'No free span at the built-in position.'});
+    if(!free)issues.push({element:0,kind:'fill',overrun_in:0,message:bath?'No free span at the bathroom position.':'No free span at the built-in position.'});
     else add(0,'fill',f.width_ft*12-(free[1]-free[0])*12,'needs {inches} in more free space.');
     for(const s of f.elements)if(!('width_in' in run.elements[s.index])){
       const e=p.elements[s.index],minimum=e.type==='laundry'&&e.variant==='side_by_side'?54:spec(p,e).width_in[0];
@@ -695,6 +790,8 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   }
   for(const s of f.elements){
     const i=s.index,e=p.elements[i],lo=s.lo_ft,hi=s.hi_ft;
+    if(bath&&['mirror','medicine'].includes(e.upper.type)&&p.uppers.bottom_in<p.counter_in+4)
+      issues.push({element:i,kind:'uppers',message:'The mirror starts below the backsplash. Raise the uppers bottom.'});
     if(e.upper.type==='microwave'){
       const h=e.upper.height_in??17;
       for(const [bad,message] of [[p.uppers.bottom_in+h<66,MICROWAVE_MESSAGES[0]],
@@ -714,10 +811,14 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
     }
     let lowerTop=null;
     if(built){lowerTop=spec(p,e).top_in??builtTop;if(e.type==='hook_rail')lowerTop=HOOK_RAIL_BAND_IN[1];top=e.upper.type!=='none'?builtTop:lowerTop;}
+    if(bath)top=bathElementTop(p,e);
     for(const [o,span] of openingSpans){
       const hit=overlap(lo,hi,...span);if(hit<=EPS)continue;
       if(o.kind!=='window')add(i,'door',hit*12,'overlaps a door by {inches} in.');
-      else if(built){
+      else if(bath){
+        const off=(f.floor-(f.level?.elevation||0))*12,sill=o.sill*12-off,head=(o.head??Infinity)*12-off;
+        if(bathBands(p,e).some(([a,b])=>b>sill+EPS&&a<head-EPS))add(i,'window',hit*12,'crosses a window by {inches} in.');
+      }else if(built){
         const sill=o.sill*12-(f.floor-(f.level?.elevation||0))*12,head=(o.head??Infinity)*12-(f.floor-(f.level?.elevation||0))*12;
         const lowerBottom=e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0;
         if(lowerTop>sill+EPS&&head>lowerBottom+EPS){
@@ -754,14 +855,45 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
     for(const span of runSpans)add(null,'run',overlap(lo,hi,...span)*12,'overlaps another run by {inches} in.');
     for(const [a,b,butt] of cornerSpans)add(null,'corner',overlap(lo,hi,a,b)*12,butt?'overlaps the corner run by {inches} in.':'overlaps the corner cabinet by {inches} in.');
   }
+  if(bath)issues.push(...bathClearance(building,run,p,f));
   return issues;
+}
+export function bathBands(p,e){
+  const bands=e.type==='tower'?[[e.variant==='floor'?0:p.counter_in,p.uppers.top_in]]:[[e.variant==='floating'?12:0,p.counter_in+4]];
+  if(['mirror','medicine'].includes(e.upper.type))bands.push([p.uppers.bottom_in,p.uppers.bottom_in+e.upper.height_in]);
+  if(e.upper.type==='shelf')bands.push([p.uppers.bottom_in+18,p.uppers.bottom_in+19.5]);
+  return bands;
+}
+export const bathElementTop=(p,e)=>Math.max(...bathBands(p,e).map(b=>b[1]));
+function bathClearance(building,run,p,f){
+  const obstacles=[...wallFaceRects(building,f.room.level)];
+  for(const other of building.runs||[]){
+    if(other.id===run.id||lost(other))continue;
+    if(other.kind==='island'){const g=islandFrame(building,other);if(g?.room.level===f.room.level)obstacles.push(g.footprint);}
+    else{const g=runFrame(building,other);if(g?.room?.level===f.room.level)obstacles.push(wallRunFootprint(other,g));}
+  }
+  for(const fp of building.fireplaces||[])if(!lost(fp)){const hit=fireplaceFootprint(building,fp);if(hit&&hit[0]===f.room.level)obstacles.push(hit[1]);}
+  return f.elements.flatMap(s=>{
+    const e=p.elements[s.index];if(!['vanity','vessel_vanity','knee'].includes(e.type))return [];
+    const origin=f.face.map((v,j)=>v+(s.lo_ft-f.start_ft)*f.along[j]+runDepth(run)/12*f.inward[j]);
+    const ds=obstacles.map(poly=>clipStripMinV(poly,origin,f.along,f.inward,s.hi_ft-s.lo_ft)).filter(d=>d!==null);
+    return ds.some(d=>d*12<21-EPS)?[{element:s.index,kind:'clearance',message:'Under 21 in of space in front of the vanity.'}]:[];
+  });
+}
+export function bathPreset(building,wall,side,name,at=null){
+  if(!BATH_PRESETS.includes(name))return 'Choose single_vanity, double_vanity or vanity_tower.';
+  const elements=name==='double_vanity'?[{type:'vanity',width_in:72,sinks:2,upper:{type:'mirror',width_in:68}}]
+    :name==='vanity_tower'?[{type:'vanity',width_in:48},{type:'tower',width_in:18}]:[{type:'vanity',width_in:36}];
+  const width=elements.reduce((n,e)=>n+e.width_in,0)/12;
+  const r={kind:'bath',host:{wall,side},at:at??defaultRunAt(building,wall,side,width)??0,elements};
+  const err=recordError(r)||runError(building,r);return err||[r];
 }
 function freeSpans(building,wall,side,exclude=null,ignoreFill=false){
   const f=wallFaceLine(building,{wall,side});if(!f)return [];
   const blocked=[];
   for(const o of building.openings||[])if(!lost(o)&&o.kind!=='window'&&['at','width'].every(k=>Number.isFinite(o[k]))){const span=lineSpan(f,o.wall,o.at-o.width/2,o.at+o.width/2);if(span)blocked.push(span);}
   for(const o of building.fireplaces||[])if(!lost(o)&&Number.isFinite(o.at)){const half=porchFireplace(o).width_ft/2,span=hostSpan(f,o,o.at-half,o.at+half);if(span)blocked.push(span);}
-  for(const o of building.runs||[])if(o!==exclude&&!(exclude&&o.id!=null&&o.id===exclude.id)&&o.kind!=='island'&&!(ignoreFill&&o.kind==='built_in'&&o.fill)&&!lost(o)){const g=runFrame(building,o),span=g&&hostSpan(f,o,g.left_ft,g.right_ft);if(span)blocked.push(span);}
+  for(const o of building.runs||[])if(o!==exclude&&!(exclude&&o.id!=null&&o.id===exclude.id)&&o.kind!=='island'&&!(ignoreFill&&['built_in','bath'].includes(o.kind)&&o.fill)&&!lost(o)){const g=runFrame(building,o),span=g&&hostSpan(f,o,g.left_ft,g.right_ft);if(span)blocked.push(span);}
   let cursor=f.start;const spans=[];
   for(const [a,b] of [...blocked.sort((a,b)=>a[0]-b[0]||a[1]-b[1]),[f.end,f.end]]){const stop=Math.min(a,f.end);if(stop>cursor+EPS&&wallFaceFrame(building,{wall,side},(cursor+stop)/2).room)spans.push([cursor,stop]);cursor=Math.max(cursor,b);}
   return spans;
@@ -866,7 +998,7 @@ export function fillOffAt(building,run,widthFt=null){
       const half=porchFireplace(o).width_ft/2,sp=hostSpan(line,o,o.at-half,o.at+half);if(sp)obstacles.push(sp);
     }
     for(const o of building.runs||[]){
-      if(o===run||(run.id!=null&&o.id===run.id)||lost(o)||o.kind==='island'||(o.kind==='built_in'&&o.fill))continue;
+      if(o===run||(run.id!=null&&o.id===run.id)||lost(o)||o.kind==='island'||(['built_in','bath'].includes(o.kind)&&o.fill))continue;
       const g=runFrame(building,o),sp=g&&hostSpan(line,o,g.left_ft,g.right_ft);if(sp)obstacles.push(sp);
     }
   }
@@ -892,16 +1024,16 @@ function resolveRoom(building,ref){
   return {id:ref};
 }
 function kindChangeError(oldKind,newKind){
-  const labels={kitchen:['A kitchen','a kitchen'],built_in:['A built-in','a built-in'],island:['An island','an island']};
+  const labels={kitchen:['A kitchen','a kitchen'],built_in:['A built-in','a built-in'],island:['An island','an island'],bath:['A bathroom','a bathroom']};
   return `${labels[oldKind][0]} can't become ${labels[newKind][1]}. Delete it and add ${labels[newKind][1]} instead.`;
 }
 export function nextId(building){const ids=new Set((building.runs||[]).map(r=>r.id));let n=0;while(ids.has(`run:${n}`))n++;return `run:${n}`;}
 export function applyRunOperation(building,op){
   const records=building.runs||[],adding=op.op===OPS[0],index=records.findIndex(r=>r.id===op.run);
   if(adding&&op.preset!=null){
-    if((op.kind??'built_in')!=='built_in')return 'Choose built_in for a built-in preset.';
+    if(!['built_in','bath'].includes(op.kind??'built_in'))return 'Choose built_in or bath for a preset.';
     const host=op.host??{wall:op.wall,side:op.side??'left'};if(!object(host))return 'Choose a wall and side for the built-in.';
-    const presets=builtInPreset(building,host.wall,host.side,op.preset,op.at??null);if(typeof presets==='string')return presets;
+    const presets=(op.kind==='bath'?bathPreset:builtInPreset)(building,host.wall,host.side,op.preset,op.at??null);if(typeof presets==='string')return presets;
     const trial=structuredClone(building);
     for(const [i,preset] of presets.entries()){
       const member={...op,...preset};delete member.preset;delete member.id;
@@ -918,7 +1050,7 @@ export function applyRunOperation(building,op){
     if(tableCabinets({...op,kind:op.kind??currentKind,form:op.form??previous.form}))return TABLE_NO_CABINETS;
     if(!adding&&!FIELDS.some(k=>k in op)&&!(currentKind==='island'&&'room' in op))return 'Choose kitchen run settings to change.';
     const r=Object.fromEntries(Object.entries(previous).filter(([k])=>[...FIELDS,'id'].includes(k)));
-    if(!adding&&'kind' in op&&['kitchen','built_in','island'].includes(op.kind)){
+    if(!adding&&'kind' in op&&['kitchen','built_in','island','bath'].includes(op.kind)){
       if(op.kind!==currentKind)return kindChangeError(currentKind,op.kind);
     }
     if(currentKind==='island'&&'form' in op&&op.form!==(previous.form??'island')){
@@ -947,7 +1079,7 @@ export function applyRunOperation(building,op){
       if(records.some(o=>o.id===r.id))return 'That kitchen run id is already in use.';
       if(!('elements' in r)&&!isIsland){
         const spans=object(r.host)?freeSpans(building,r.host.wall,r.host.side):[];
-        r.elements=r.kind==='built_in'?[{type:'cabinet'}]:defaultRunElements(Math.max(0,...spans.map(([a,b])=>b-a)));
+        r.elements=r.kind==='bath'?[{type:'vanity'}]:r.kind==='built_in'?[{type:'cabinet'}]:defaultRunElements(Math.max(0,...spans.map(([a,b])=>b-a)));
       }
     }
     if(isIsland&&(adding||previous.form==='table'&&op.form==='island')&&r.form!=='table'&&!('elements' in r)){
@@ -959,7 +1091,7 @@ export function applyRunOperation(building,op){
     }
     const defaulting=adding&&r.at==null;if(defaulting)r.at=isIsland?[0,0]:0;
     let error=recordError(r);if(error)return error;
-    if(!adding&&currentKind==='built_in'&&previous.fill&&'fill' in op&&!op.fill&&!('at' in op)){
+    if(!adding&&['built_in','bath'].includes(currentKind)&&previous.fill&&'fill' in op&&!op.fill&&!('at' in op)){
       const newWidth=kitchenRun(r).elements.reduce((n,e)=>n+(e.width_in??spec(r,e).width_in[2]),0)/12;
       r.at=fillOffAt(building,{...previous,host:r.host},newWidth);
     }
@@ -967,7 +1099,7 @@ export function applyRunOperation(building,op){
       if(isIsland){
         const rm=(building.rooms||[]).find(rm=>rm.id===r.host.floor&&!lost(rm));
         if(rm?.polygon?.length)r.at=polygonCentroid(rm.polygon);
-      }else if(r.kind==='built_in'&&r.fill)r.at=defaultFillAt(building,r.host.wall,r.host.side);
+      }else if(['built_in','bath'].includes(r.kind)&&r.fill)r.at=defaultFillAt(building,r.host.wall,r.host.side);
       else{const width=kitchenRun(r).elements.reduce((n,e)=>n+(e.width_in??spec(r,e).width_in[2]),0)/12;let at=defaultRunAt(building,r.host.wall,r.host.side,width);if(at===null){const f=wallFaceLine(building,r.host);at=f?(r.host.side==='left'?f.end:f.start):0;}r.at=at;}
     }
     error=runError(building,r);if(error)return error;

@@ -159,6 +159,20 @@ def no_attachment_plans(raw):
     return current, old_plan(raw), removed
 
 if __name__ == '__main__':
+    from twin_live_node_rig import run as bath_node
+    from test_twin_runs_contract import joined_building
+    bath_building=joined_building()
+    bath_building['runs']=[dict(id='run:0',kind='bath',host=dict(wall='south',side='left'),at=8,elements=[dict(type='vanity')])]
+    assert bath_node(r'''
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const stamp=b=>keyInputs({plan:{buildings:[b]}}).generator;
+const b=config.building;assert.ok(stamp(b).includes('+bath-1'));
+for(const state of ['ghost','proposal']){const c=structuredClone(b);c.runs[0].state=state;assert.ok(!stamp(c).includes('+bath-1'));}
+for(const patch of [{host:{wall:'missing',side:'left'}},{elements:[{type:'toilet'}]}]){const c=structuredClone(b);Object.assign(c.runs[0],patch);assert.ok(!stamp(c).includes('+bath-1'));}
+assert.ok(!stamp({...b,runs:[]}).includes('+bath-1'));
+const kitchen=structuredClone(b);kitchen.runs[0].kind='kitchen';kitchen.runs[0].elements=[{type:'base'}];assert.ok(!stamp(kitchen).includes('+bath-1'));
+console.log('PASS conditional bath bake stamp');
+''',dict(building=bath_building))==0
     B.household_pool_house()
     plan=B.twin_store.current()
     kit=json.loads((S.ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf8'));kit['manifest']={}

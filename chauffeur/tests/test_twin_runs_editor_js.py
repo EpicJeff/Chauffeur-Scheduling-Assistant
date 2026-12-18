@@ -14,6 +14,15 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('bath run shelf now renders the Task 37 controls',async()=>{
+ const p=withRun([{type:'vanity'}]);p.buildings[0].runs[0].kind='bath';
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.ok(card().querySelector('[aria-label="Counter height (in)"]'));
+  assert.ok(card().querySelector('[aria-label="Element 1 Mirror lights"]'));
+  await change('Counter height (in)',36);assert.equal(h.getPlan().buildings[0].runs[0].counter_in,36);
+ }finally{h.dispose();}
+});
 await test('Task 34 stacked tall options and stacked-only Doors control',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const door of ['shaker','glass'])for(const type of ['oven_tower','pantry','wine_column','base'])for(const upper of ['none','stacked']){
