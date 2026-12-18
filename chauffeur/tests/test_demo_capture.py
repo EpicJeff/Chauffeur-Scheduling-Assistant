@@ -65,22 +65,51 @@ window.__demoBathProbeAfter=3;
 window.__twin.bake={state:()=>({key:'fresh-bath',baking:false}),fresh:()=>['light.demo_bathroom_vanity']};
 const final=shot=>check({shot,final:true}).ready;
 for(const shot of ['twin-bath-mirror','twin-bath-vanities']){
+ reflections.probes=[];
  assert.equal(final(shot),false,'wait for the queued room capture');
  reflections.probes=[{id:'mirror:rm1',fresh:true,captures:3}];assert.equal(final(shot),false,'pre-bake cube cannot pass');
  reflections.probes[0].captures=4;reflections.probes[0].fresh=false;assert.equal(final(shot),false);
- for(const tier of ['high','medium']){reflections.tier=tier;reflections.probes[0].fresh=true;assert.equal(final(shot),true);}
+ reflections.probes[0].fresh=true;assert.equal(final(shot),true);
  reflections.pending=true;assert.equal(final(shot),false,'wait for shader warm-up too');reflections.pending=false;
  window.__twin.bake.fresh=()=>[];assert.equal(final(shot),false,'unbaked room cannot pass');
  window.__twin.bake.fresh=()=>['light.demo_bathroom_vanity'];
  window.__twin.bake.state=()=>({key:'fresh-bath',baking:true});assert.equal(final(shot),false);
  window.__twin.bake.state=()=>({key:'fresh-bath',baking:false});
- reflections.tier='low';reflections.probes=[];assert.equal(final(shot),true,'Low captures a baked room without a probe');
- reflections.tier='high';
 }
 for(const state of ['ghost','proposal']){window.__twin.plan.buildings[0].runs[0].state=state;assert.equal(check({shot:'twin-bath-vanities'}).ready,false);}
 window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vanities'}).ready,false);
 ''',dict(root=ROOT.as_posix(),check=demo_capture.SURFACE_STATE))
         self.assertEqual(code,0,output)
+
+    def test_bath_bake_reports_blocked_failed_and_strip_timeout(self):
+        sys.path.insert(0,str(ROOT))
+        from tools import demo_capture as demo
+        from playwright.sync_api import TimeoutError as BrowserTimeout
+        tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities')))")
+        code=compile(ast.Module(body=[bake],type_ignores=[]),'<bath-bake>','exec')
+        for index in (0,1):
+            for field,reason,label in [('blocked','Baking needs High or Max quality','blocked'),('error','atlas failed','failed')]:
+                with self.subTest(wait=index,field=field):
+                    editor=Mock()
+                    editor.evaluate.side_effect=[{}, {field:reason}] if index else [{field:reason}]
+                    scope=dict(editor=editor,editor_shots=['twin-bath-mirror'],first_editor_shot='twin-bath-mirror',
+                               _shot_stage=demo._shot_stage,BAKE_TIMEOUT=demo.BAKE_TIMEOUT,READY_TIMEOUT=demo.READY_TIMEOUT,TWIN_READY_TIMEOUT=demo.TWIN_READY_TIMEOUT)
+                    with self.assertRaisesRegex(RuntimeError,f'twin-bath-mirror: bake {label}: {reason}'):
+                        exec(code,scope)
+                    self.assertEqual(editor.wait_for_function.call_count,index+1)
+                    self.assertEqual(editor.get_by_role.call_count,index)
+                    from twin_editor_dom import PRELUDE,run_node
+                    status={field:reason}
+                    js,output=run_node(PRELUDE+r'''
+window.__twin={bake:{state:()=>input.status,fresh:()=>[]}};
+const wait=eval('('+input.wait+')');assert.ok(wait(),'terminal bake state ends the wait immediately');
+''',dict(root=ROOT.as_posix(),status=status,wait=editor.wait_for_function.call_args.args[0]))
+                    self.assertEqual(js,0,output)
+        editor=Mock();editor.wait_for_function.side_effect=BrowserTimeout('strip timeout')
+        scope.update(editor=editor)
+        with self.assertRaisesRegex(RuntimeError,r'twin-bath-mirror: bathroom lighting strip never became ready \(25000 ms\)'):
+            exec(code,scope)
 
     def test_bath_shots_bake_once_and_use_west_mirror_pose(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
@@ -89,6 +118,7 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities')))")
         refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities')")
         editor=Mock()
+        editor.evaluate.return_value={}
         scope=dict(editor=editor,editor_shots=['twin-bath-mirror','twin-bath-vanities'],first_editor_shot='twin-bath-mirror',shot='twin-bath-mirror',
                    _shot_stage=lambda *a,**k:nullcontext(),BAKE_TIMEOUT=demo.BAKE_TIMEOUT,READY_TIMEOUT=demo.READY_TIMEOUT,TWIN_READY_TIMEOUT=demo.TWIN_READY_TIMEOUT,SURFACE_STATE=demo.SURFACE_STATE)
         for node in (bake,refresh):exec(compile(ast.Module(body=[node],type_ignores=[]),'<bath-capture>','exec'),scope)

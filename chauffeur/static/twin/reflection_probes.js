@@ -191,6 +191,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
   let buildingFootprints = [];
   let mirrorStillHz = 10, lampPending = false, lampAt = 0, lampRoundAt = -Infinity;
   let probeCloudSeconds = 30, skyPending = false, skyAt = 0, roundAt = -Infinity;
+  let lightPrograms = '';
   const enabled = tier !== 'low';
   // A flat pool mirrors what stands beside it. One cube taken at the pool's
   // centre cannot place a wall ten metres away, so on high quality the largest
@@ -323,27 +324,35 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
   function mirrorReady(binding, p) {
     if (!compile) return true; // CPU-only callers have no GPU program to warm.
     let warm = binding.warm;
-    const current = () => warm?.probe === p && warm.captures === p.captures && warm.materials.size === binding.materials.size &&
+    const programReady = program => { try { return program.isReady() !== false; } catch { return true; } };
+    // Authored originals remain registered behind viewing clones; only the meshes' current materials draw.
+    const drawMaterials = new Set([...binding.objects].flatMap(o => [].concat(o.material)).filter(m => binding.materials.has(m)));
+    const sameState = () => warm?.probe === p && warm.lightPrograms === lightPrograms && warm.materials.size === binding.materials.size &&
       [...binding.materials].every(m => warm.materials.get(m) === m.version);
-    if (current()) return warm.ready;
-    warm = {probe:p, captures:p.captures, materials:new Map(), ready:false}; binding.warm = warm;
+    const current = () => sameState() && warm.captures === p.captures;
+    if (sameState() && warm.ready && [...drawMaterials].every(m => warm.programs.some(entry => entry.m === m)) &&
+      warm.programs.every(({m,key,program}) => renderer.properties?.get(m)?.programs?.get(key) === program && programReady(program))) return true;
+    if (current() && !warm.failed) return warm.ready;
+    warm = {probe:p, captures:p.captures, lightPrograms, materials:new Map(), programs:[], ready:false}; binding.warm = warm;
     const saved = [...binding.materials].map(m => [m,m.envMap]);
     let work, programs = [];
     try {
       // compileAsync reads the probe state synchronously; keep showing sky (or
       // the previous cube) until its exact programs have finished linking.
-      // Refreshes recheck the current light/bake state; cached keys reuse programs.
-      for (const [m] of saved) { m.envMap = p.target.texture; m.needsUpdate = true; }
-      work = compile();
-      programs = saved.flatMap(([m]) => [...(renderer.properties?.get(m)?.programs || [])]
+      // Material changes, light topology changes and rebuilds re-warm; radiance-only refreshes reuse ready keys.
+      for (const [m] of saved) if (m.envMap !== p.target.texture) { m.envMap = p.target.texture; m.needsUpdate = true; }
+      work = compile([...binding.objects]);
+      programs = [...drawMaterials].flatMap(m => [...(renderer.properties?.get(m)?.programs || [])]
         .map(([key,program]) => ({m,key,program})));
+      warm.programs = programs;
     } catch (error) { work = Promise.reject(error); }
     finally {
-      for (const [m,map] of saved) { m.envMap = map; m.needsUpdate = true; warm.materials.set(m,m.version); }
+      for (const [m,map] of saved) { if (m.envMap !== map) { m.envMap = map; m.needsUpdate = true; } warm.materials.set(m,m.version); }
     }
     const ready = () => programs.every(({m,key,program}) => {
+      // A replaced program counts as ready here because a rebuild re-warms its replacement.
       if (renderer.properties?.get(m)?.programs?.get(key) !== program) return true;
-      try { return program.isReady() !== false; } catch { return true; }
+      return programReady(program);
     });
     // r187's promise polls currentProgram, which a sky draw can overwrite.
     // Retain and poll every submitted program as well, without blocking a frame.
@@ -362,7 +371,8 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
   }
   function apply(binding) {
     const p = binding.probe;
-    const active = !unlit && !!p?.fresh && (binding.kind !== 'mirror' || mirrorReady(binding,p));
+    const gated = binding.kind === 'mirror' || binding.kind === 'exterior';
+    const active = !unlit && !!p?.fresh && (!gated || mirrorReady(binding,p));
     if (binding.kind === 'ground') {
       if (active) {
         if (!binding.wasActive) { binding.wasActive = true; binding.fadeFrom = binding.fade || 0; binding.fadeAt = now(); }
@@ -392,7 +402,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       const map = binding.kind==='water'
         ? (!unlit && waters.length && waters.every(p=>p.fresh) ? waters[0].target.texture : null)
         : (active ? p.target.texture : null);
-      if (binding.kind === 'mirror' && p?.fresh && !active && !unlit) continue;
+      if (gated && p?.fresh && !active && !unlit) continue;
       if (material.envMap !== map) {
         material.envMap = map; material.needsUpdate = true;
         if (binding.warm?.ready) binding.warm.materials.set(material,material.version);
@@ -431,7 +441,9 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       for (const m of o.material ? [].concat(o.material) : []) {
         const b = m.userData.reflection;
         if (b) {
+          if (!bindings.has(b)) { b.objects = new Set(); b.warm = null; }
           bindings.add(b);
+          if (o.isMesh && !o.layers.isEnabled(31)) b.objects.add(o);
           if (b.kind === 'water' && visible(o)) b.owners.forEach(id=>waterVisible.add(id));
           if (b.kind === 'mirror' && !o.layers.isEnabled(31) && visible(o)) mirrorVisible.add(b.owner);
           if (b.kind === 'ground' && o.isMesh && !o.layers.isEnabled(31) && visible(o)) {
@@ -609,7 +621,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
         generateMipmaps:true, minFilter:THREE.LinearMipmapLinearFilter, magFilter:THREE.LinearFilter});
       const camera = new THREE.CubeCamera(.05, Math.max(100,probeBox.getSize(new THREE.Vector3()).length()*2), target);
       camera.position.copy(row.centre);
-      return {...row, box:probeBox.clone(), groundBox:groundBoxOf(row.centre), target, camera, captures:0, fresh:false, lastCaptureMs:0};
+      return {...row, box:probeBox.clone(), groundBox:groundBoxOf(row.centre), target, camera, captures:0, fresh:false, lastCaptureCpuMs:0};
     });
     for (const p of old) if (!probes.includes(p)) p.target.dispose();
     for (const b of bindings) {
@@ -670,7 +682,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       scene.backgroundIntensity = save.backgroundIntensity;
       const t0 = now();
       p.camera.update(renderer,scene);
-      p.lastCaptureMs = now() - t0;
+      p.lastCaptureCpuMs = now() - t0;
       // three prefilters a render-target cube once and reuses that result until
       // told the cube changed; without this, glass keeps its first capture forever.
       p.target.texture.needsPMREMUpdate = true;
@@ -708,8 +720,12 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       // and a whole-scene walk has no place in every frame.
       if (now()-lightsAt>=500) {
         lightsAt=now();
-        const lights=[];
-        scene.traverse(o=>{if(o.isPointLight || o.isSpotLight || o.isRectAreaLight) lights.push([o.uuid,visible(o),o.intensity,o.color?.getHex(),...o.getWorldPosition(new THREE.Vector3()).toArray(),o.distance,o.width,o.height,o.angle,...(o.target?.getWorldPosition(new THREE.Vector3()).toArray() || [])]);});
+        const lights=[], topology=[];
+        scene.traverse(o=>{
+          if (o.isLight) topology.push([o.uuid,o.type,visible(o),o.layers.mask,o.castShadow,!!o.map]);
+          if(o.isPointLight || o.isSpotLight || o.isRectAreaLight) lights.push([o.uuid,visible(o),o.intensity,o.color?.getHex(),...o.getWorldPosition(new THREE.Vector3()).toArray(),o.distance,o.width,o.height,o.angle,...(o.target?.getWorldPosition(new THREE.Vector3()).toArray() || [])]);
+        });
+        lightPrograms=JSON.stringify(topology);
         const key=JSON.stringify(lights);
         if (lightsKey!==key) {
           if (lightsKey !== null) requestLamp();
@@ -733,7 +749,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       }
       const p=queue.shift(); if (p) capture(p);
     },
-    info() { return {tier, ...(planar ? {planar:{active:planar.active, passes:planar.passes, size:planar.target ? [planar.target.width, planar.target.height] : null}} : {}), probes:probes.map(p=>({id:p.id,kind:p.kind,captures:p.captures,fresh:p.fresh,lastCaptureMs:p.lastCaptureMs,centre:p.centre.toArray(),box:{min:p.box.min.toArray(),max:p.box.max.toArray()}})), pending:requested || lampPending || skyPending || queue.length>0 || [...bindings].some(b=>b.warm && !b.warm.ready && !b.warm.failed)}; },
+    info() { return {tier, ...(planar ? {planar:{active:planar.active, passes:planar.passes, size:planar.target ? [planar.target.width, planar.target.height] : null}} : {}), probes:probes.map(p=>({id:p.id,kind:p.kind,captures:p.captures,fresh:p.fresh,lastCaptureCpuMs:p.lastCaptureCpuMs,centre:p.centre.toArray(),box:{min:p.box.min.toArray(),max:p.box.max.toArray()}})), pending:requested || lampPending || skyPending || queue.length>0 || [...bindings].some(b=>b.warm && !b.warm.ready && !b.warm.failed)}; },
     dispose() { disposed=true; queue=[]; requested=false; lampPending=false; skyPending=false; const old=probes; probes=[]; for (const b of bindings) { b.probe=null; apply(b); } for (const p of old) p.target.dispose(); planar?.target?.dispose(); bindings.clear(); },
   };
 }

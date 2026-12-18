@@ -443,7 +443,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let probeRun = null, fps = 0, fpsFrames = 0, fpsSince = performance.now();
   let visibleLevels = null, sheet = null, sheetSpec = null, sheetRevision = 0;
   const reflections = createReflectionProbes({scene, renderer:renderer3, tier,
-    compile:compileFor ? () => compileBehind(scene,camera) : null,
+    compile:compileFor ? objects => {
+      const target = new THREE.Group();
+      for (const object of objects) target.add(object.clone(false));
+      return compileBehind(target,camera,scene);
+    } : null,
     extras:() => [sky.object, precipitation.group, eaves.group, seasonTouches.group, sheet?.object, ...selectionLines], sky:() => sky.cube, uncut:options => viewing?.uncut?.(options)});
   reflections.setMirrorStillHz(stage?.mirror_still_hz ?? 10);
   reflections.setProbeCloudSeconds(stage?.probe_cloud_s ?? 30);
