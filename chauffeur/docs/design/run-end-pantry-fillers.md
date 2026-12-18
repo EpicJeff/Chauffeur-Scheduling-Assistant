@@ -1,4 +1,4 @@
-# Turned end pantry, upper fillers and island end cabinets (piece 3 of the r2 reopen)
+# Turned end pantry, upper fillers, island end cabinets and hutch (piece 3 of the r2 reopen)
 
 Owner asks, 2026-12-18:
 
@@ -7,13 +7,15 @@ Owner asks, 2026-12-18:
 - The 6 in maximum on a filler has no good reason behind it.
 - A turned pantry must be allowed narrower than today's 12 in pantry minimum.
 
-The owner's other configuration, a cabinet standing on the counter, is the existing `hutch` upper. Nothing changes for it.
+The owner's other configuration, a cabinet standing on the counter, is the `hutch` upper. The owner then found it wrong; section 5 redoes it.
 
 ## What the owner can do once it lands
 
 - Turn the first or last pantry in a run to face out past the run end, sized to a narrow gap.
 - Put a matching filler strip in the uppers above a base filler.
 - Make a filler any width the wall allows.
+- Put an island's end cabinets behind the front run without lengthening the island.
+- Put a hutch under any cabinet, glass or stacked upper: the upper stays as it is and counter cabinets fill down to the counter.
 
 ## 1. Turned end pantry
 
@@ -108,9 +110,46 @@ Owner, later on 2026-12-18: an island's `cabinet` or `shelves` end should not ad
   - the shallow case draws a panel and shows the fit message.
 - The demo `twin-kitchen-island-ends`, if it exists, otherwise one added to `twin-kitchen-end-pantry`, captured at High and Low.
 
+## 5. Hutch = a normal upper plus counter cabinets
+
+Owner, 2026-12-18: the Hutch option isn't right. It should be exactly a normal upper (with the stacked option), with another set of cabinets filling the space between the uppers and the counter.
+
+**Today.** `upper.type:'hutch'` (Base only) draws one 15 in deep box from the counter top to the upper top (to the ceiling beside a stacked neighbour). It has no stacked tiers or glass options, and its depth does not line up with the uppers beside it.
+
+**New record.** The hutch becomes a flag on the upper, not its own type: `upper.hutch: true`.
+
+- Allowed on a kitchen wall run's `base` element whose upper type is `cabinet`, `glass` or `stacked`. Refusals: "A hutch stands on a base cabinet." (other element types, islands, built-ins, baths) and "A hutch goes under a cabinet, glass or stacked upper." (other upper types).
+- The key is omitted when false. Both mirrors (`twin_runs.py`, `kitchen_runs.js`).
+- **Old records:** `type:'hutch'` still loads and is accepted on input (Argyle, old saves) and normalizes to `{type:'cabinet', hutch:true}`; when a neighbour's upper is `stacked` it normalizes to `{type:'stacked', hutch:true}`, keeping the old "to the ceiling" look. `hutch` leaves the upper type lists.
+
+**Geometry** (`kitchen_run_geometry.js`):
+
+- The upper draws exactly as it does without the flag: cabinet, glass, or stacked tiers with its `glass` doors option, crown as usual, same depth, bottom and top.
+- Below it, a counter cabinet fills from the counter top to the upper bottom, flush with the upper's front (upper depth, 12 in by default), on the counter.
+  - Doors in the run's door style; a glass run style gives shaker, as on the stacked lower tier rule. One door pair split at the usual 21 in rule.
+  - No crown on the counter cabinet; the upper's bottom rail meets its top with no gap.
+  - Under 6 in of space (a low upper bottom) draws nothing for the counter part.
+- `upperBottom` for a hutch is the normal upper bottom again (no longer the counter top). The backsplash still stops at the counter behind a hutch, and a chimney hood's canopy side still starts at the counter beside one.
+- Windows cut it as they cut uppers.
+
+**Cost.** One more cabinet box set per hutch element (in existing slots: no new draws). Triangles about the same as one upper cabinet.
+
+**Bake.** Marker `+hutch-upper-1` in the geometry key only when a hutch exists. Existing hutches change on next load; that is the fix.
+
+**Editor** (`run_shelf.js`): "Hutch" leaves the upper list. A **Hutch: Off / On** select appears on a Base element whose upper is cabinet, glass or stacked. Changing the element type or the upper to another type clears it.
+
+**Argyle:** the upper text drops `hutch` as a type and gains `hutch=true` (base, under cabinet/glass/stacked).
+
+**Tests.**
+
+- Contract: flag allowed/refused cases; old `type:'hutch'` normalizes to cabinet+flag and to stacked+flag beside a stacked neighbour, in both mirrors.
+- Geometry (High and Low): hutch under cabinet = the plain cabinet upper's boxes plus a counter cabinet from 36 in to the upper bottom at the upper depth; hutch under stacked keeps both tiers to the ceiling plus the counter cabinet; glass options apply to the upper part only; backsplash stops at the counter.
+- Editor: Hutch select shows only on Base with cabinet/glass/stacked, cleared on type change.
+- Demo `twin-kitchen-end-pantry` gains a stacked hutch on a base, captured at High and Low.
+
 ## Pieces
 
-This is one piece: **"End pantry, fillers and island ends"**. It lands after piece 2 (run slot models), and the owner can use all three changes the day it lands.
+This is one piece: **"End pantry, fillers, island ends and hutch"**. It lands after piece 2 (run slot models), and the owner can use every change the day it lands.
 
 ## Tests
 

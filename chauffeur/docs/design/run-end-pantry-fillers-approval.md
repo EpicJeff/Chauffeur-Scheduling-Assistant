@@ -33,7 +33,10 @@ Full design: `run-end-pantry-fillers.md`, in this folder. This is one piece, lan
 
 Approved by the owner in chat on 2026-12-18 ("Those look fine"). The island ends section was added at the owner's request.
 
-**Unchanged:** the cabinet standing on the counter is the existing Hutch upper on a Base element.
+**Hutch** (added 2026-12-18 at the owner's request)
+- Hutch becomes an On/Off option on a Base element under a Cabinet, Glass or Stacked upper.
+- The upper draws exactly as normal (stacked tiers and glass options included), and a counter cabinet fills from the counter to the upper bottom, flush with the upper front, in the run's door style.
+- Existing hutches load as a cabinet upper with Hutch on (stacked beside a stacked neighbour).
 
 **Checks:**
 - High and Low geometry tests, editor and Argyle tests.

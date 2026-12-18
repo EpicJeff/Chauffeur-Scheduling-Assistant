@@ -60,6 +60,93 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_end_pantry_fillers_and_hutch_mirrors(self):
+        cases=[]
+        def check(elements,error=None,**fields):
+            raw=dict(record(),elements=elements,**fields); value=copy.deepcopy(raw)
+            self.assertEqual(runs.record_error(value),error)
+            cases.append(dict(raw=raw,value=value,error=error))
+            return runs.kitchen_run(value) if error is None else None
+        for width in (6,9,36):
+            for faces in ('front','end'):
+                p=check([dict(type='pantry',width_in=width,faces=faces)])
+                self.assertEqual(p['elements'][0].get('faces','front'),faces)
+                if faces=='front':self.assertNotIn('faces',cases[-1]['value']['elements'][0])
+        for width in (5,37):check([dict(type='pantry',width_in=width)],'Choose a Pantry width from 6 to 36 in.')
+        check([dict(type='base',faces='end')],'Only a pantry can face the end.')
+        check([dict(type='base'),dict(type='pantry',faces='end'),dict(type='base')],'Only the first or last element can face the end.')
+        check([dict(type='pantry',faces='end')],'Only a pantry can face the end.',kind='built_in')
+        p=check([dict(type='filler')]);self.assertEqual(p['elements'][0]['upper'],dict(type='filler'))
+        for upper in ('filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf'):
+            p=check([dict(type='filler',width_in=36,upper=dict(type=upper))])
+            self.assertEqual(p['elements'][0]['upper'],dict(type=upper))
+        self.assertEqual(runs.ELEMENT_TYPES['filler']['uppers'],('filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf'))
+        for kind in ('kitchen','built_in','bath'):
+            for width in (1,96):check([dict(type='filler',width_in=width)],kind=kind)
+            check([dict(type='filler',width_in=97)],'Choose a Filler width from 1 to 96 in.',kind=kind)
+        for upper in ('cabinet','glass','stacked'):
+            p=check([dict(type='base',upper=dict(type=upper,hutch=True))]);self.assertTrue(p['elements'][0]['upper']['hutch'])
+        for kind,typ in (('kitchen','sink'),('built_in','cabinet'),('bath','vanity'),('island','base')):
+            fields=dict(kind=kind)
+            if kind=='island':fields.update(host=dict(floor='room'),at=[5,5])
+            check([dict(type=typ,upper=dict(type='cabinet',hutch=True))],'A hutch stands on a base cabinet.',**fields)
+        for upper in ('none','shelf','niche','floating_shelf'):
+            check([dict(type='base',width_in=36,upper=dict(type=upper,hutch=True))],'A hutch goes under a cabinet, glass or stacked upper.')
+        p=check([dict(type='base',upper=dict(type='hutch'))]);self.assertEqual(p['elements'][0]['upper'],dict(type='cabinet',hutch=True))
+        p=check([dict(type='base',upper=dict(type='hutch')),dict(type='base',upper=dict(type='stacked'))]);self.assertEqual(p['elements'][0]['upper'],dict(type='stacked',hutch=True))
+        check([dict(type='base',upper=dict(type='cabinet',hutch=False))])
+        self.assertNotIn('upper',cases[-1]['value']['elements'][0])
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.raw);assert.equal(r.recordError(v),c.error);assert.deepEqual(v,c.value);}
+assert.deepEqual(r.ELEMENT_TYPES.filler.uppers,['filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf']);
+assert.ok(!r.ELEMENT_TYPES.base.uppers.includes('hutch'));
+''',dict(cases=cases)),0)
+
+    def test_turned_pantry_extension_refusal_mirrors(self):
+        b=joined_building(); cases=[]
+        message="A turned pantry can't face an extension; remove the extension or face it front."
+        for end in ('start','end'):
+            for index in (0,1):
+                for faces in ('front','end'):
+                    elements=[dict(type='base',width_in=24),dict(type='base',width_in=24)]
+                    elements[index]=dict(type='pantry',width_in=9,faces=faces)
+                    raw=dict(record(),elements=elements,extension=dict(end=end,length_in=12))
+                    error=message if faces=='end' and index==(0 if end=='start' else 1) else None
+                    self.assertEqual(runs.record_error(copy.deepcopy(raw)),error)
+                    self.assertEqual(runs.run_error(b,raw),error)
+                    cases.append(dict(raw=raw,error=error))
+            raw=dict(record(),elements=[dict(type='pantry',faces='end')],extension=dict(end=end,length_in=12))
+            self.assertEqual(runs.record_error(copy.deepcopy(raw)),message)
+            self.assertEqual(runs.run_error(b,raw),message)
+            cases.append(dict(raw=raw,error=message))
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){
+ assert.equal(r.recordError(structuredClone(c.raw)),c.error);
+ assert.equal(r.runError(config.b,c.raw),c.error);
+}
+''',dict(b=b,cases=cases)),0)
+
+    def test_turned_pantry_corner_refusal_and_shallow_end_warning_mirrors(self):
+        b=joined_building()
+        b['runs']=[record(at=-2.75),dict(record('west',at=11.75),id='run:1',elements=[dict(type='pantry',width_in=9,faces='end')])]
+        message="A turned pantry can't share a corner; turn the corner off or face it front."
+        self.assertEqual(runs.run_error(b,b['runs'][1]),message)
+        self.assertEqual(runs.run_error(b,b['runs'][0]),message)
+        cases=[]
+        for faces in ('front','both'):
+            for side in ('left','right'):
+                r=dict(record(),kind='island',host=dict(floor='room'),at=[9,6],faces=faces,seating=dict(side='none'),ends={side:'cabinet'})
+                f=runs.run_fit(b,r)
+                self.assertTrue(any(i['message']==f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.' for i in f))
+                cases.append(dict(record=r,fit=f))
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+assert.equal(r.runError(config.b,config.b.runs[1]),config.message);assert.equal(r.runError(config.b,config.b.runs[0]),config.message);
+for(const c of config.cases)assert.deepEqual(r.runFit(config.b,c.record),c.fit);
+''',dict(b=b,message=message,cases=cases)),0)
+
     def test_7b_copy_fixes(self):
         cases=[]
         for kind in ['drawers','tower','knee','filler']:
@@ -343,7 +430,7 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(reco
             return value
         for typ,lo,hi,default,variants in [('vanity',18,72,36,['doors','drawers','open','floating']),
                 ('vessel_vanity',18,72,30,['doors','drawers','open','floating']),('drawers',12,36,18,[]),
-                ('tower',12,24,18,['counter','floor']),('knee',24,48,30,[]),('filler',1,6,3,[])]:
+                ('tower',12,24,18,['counter','floor']),('knee',24,48,30,[]),('filler',1,96,3,[])]:
             name={'vessel_vanity':'Vessel vanity','tower':'Linen tower','knee':'Makeup knee'}.get(typ,typ.capitalize())
             for width in [lo,hi,default,lo-1,hi+1,True,None]:
                 check({},None if type(width) in (int,float) and lo<=width<=hi else f'Choose a {name} width from {lo} to {hi} in.',dict(type=typ,width_in=width))
@@ -604,22 +691,22 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         f=runs.island_frame(b,r)
         self.assertIsNotNone(f)
         self.assertEqual(f['box']['hi'],[3,33/12])
-        self.assertEqual(f['counter'],dict(lo=[-19.5/12,-.125],hi=[3+19.5/12,33/12+1]))
+        self.assertEqual(f['counter'],dict(lo=[-1.5/12,-.125],hi=[3+1.5/12,33/12+1]))
         cases=[]
         for width,kind in ((30,'underfill'),(42,'overrun'),(36,None)):
             rr=copy.deepcopy(r);rr['back']['elements'][0]['width_in']=width
             fit=runs.run_fit(b,rr)
             self.assertEqual([i['kind'] for i in fit if i['kind'] in ('underfill','overrun')], [kind] if kind else [])
             cases.append(dict(building=copy.deepcopy(b),run=rr,frame=runs.island_frame(b,rr),fit=fit))
-        # End storage changes the room, overlap and walkway outcomes via the shared footprint.
-        for at,expected in (([2,6],'room'),([5,6],'walkway'),([9,6],'overlap')):
+        # Storage ends share the plain footprint, so their room/overlap/walkway outcomes match it.
+        for at in ([2,6],[5,6],[9,6]):
             rr=copy.deepcopy(r);rr['at']=at
             bb=copy.deepcopy(b)
             bb['runs']=[rr,dict(record(),id='run:1',kind='island',host=dict(floor='room'),at=[13,6],seating=dict(side='none'))]
             fit=runs.run_fit(bb,rr)
-            self.assertTrue(any(i['kind']==expected for i in fit),fit)
             plain=copy.deepcopy(rr);plain.pop('ends')
-            self.assertFalse(any(i['kind']==expected for i in runs.run_fit(bb,plain)),(expected,runs.run_fit(bb,plain)))
+            self.assertEqual(fit,runs.run_fit(bb,plain))
+            self.assertEqual(runs.island_frame(bb,rr),runs.island_frame(bb,plain))
             cases.append(dict(building=bb,run=rr,frame=runs.island_frame(bb,rr),fit=fit))
         self.assertEqual(node(r"""
 const r=await import(file('static/twin/kitchen_runs.js'));
@@ -901,7 +988,7 @@ for(const c of config.mirror){const p=r.kitchenRun(c.record);assert.equal(r.stac
                 source=dict(record(),elements=[e]); value=copy.deepcopy(source)
                 allowed=(upper=='stacked' and element in ('oven_tower','pantry','wine_column') or upper=='chimney_hood' and element in ('range','cooktop','rangetop') or
                          upper=='hutch' and element=='base' or
-                         upper in ('stacked','niche','floating_shelf') and 'cabinet' in spec['uppers'])
+                         upper in spec['uppers'] and upper in ('stacked','niche','floating_shelf') and 'cabinet' in spec['uppers'])
                 allowed=allowed and not (upper=='niche' and spec['width_in'][1]<24)
                 err=runs.record_error(value)
                 self.assertEqual(err is None,allowed,(element,upper,err))
@@ -942,7 +1029,7 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         for upper in ['stacked','chimney_hood','hutch','niche','floating_shelf']:
             b=building();r=dict(record(at=8),elements=[dict(type='range' if upper=='chimney_hood' else 'base',width_in=36,upper=dict(type=upper))])
             b['openings']=[dict(id='win',wall='south',kind='window',at=6.5,width=1,sill=3.5,head=4.4 if upper=='hutch' else 7)]
-            self.assertEqual(len(runs.run_upper_cuts(b,r)),1 if upper=='chimney_hood' else 2,upper)
+            self.assertEqual(len(runs.run_upper_cuts(b,r)),1 if upper in ('chimney_hood','hutch') else 2,upper)
             if upper=='chimney_hood': self.assertTrue(any(i['kind']=='window' for i in runs.run_fit(b,r)))
             cases.append(shared_case(b,r))
         b=building();r=dict(record(at=8),elements=[dict(type='base',width_in=36,upper=dict(type='stacked'))])
