@@ -33,7 +33,7 @@ INVENTED_TEXT = frozenset((
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Lounge speaker', 'Lounge speaker Crossfade', 'Lounge speaker Loudness', 'Demo Morning', 'The Invented Band',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
-    'Demo sofa', 'Demo fridge', 'Demo microwave', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
+    'Demo sofa', 'Demo fridge', 'Demo microwave', 'Kitchen models', 'Front door', 'Handle', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
     'Kitchen', 'Family room', 'Hall', 'Pebble vacuum', 'Cloud mop', 'Pebble vacuum dock', 'Cloud mop dock',
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
@@ -616,6 +616,8 @@ def seed_kitchen_models():
         ('fridge', 'Demo fridge', (30, 70, 30), 90, 270),
         ('microwave', 'Demo microwave', (30, 17, 15.5), -90, 90),
     ]:
+        if not {label, 'Kitchen models', 'Body', 'Front door', 'Handle'} <= INVENTED_TEXT:
+            raise RuntimeError('demo kitchen models seed text must be invented')
         entry = twin_imports.create({f'demo_{key}.glb': demo_kitchen_model_glb(inches, authored)}, label, 'furniture')
         raw_size = [inches[i] * .0254 for i in (2, 1, 0)]
         entry = twin_imports.rename(entry['id'], label, size=raw_size)
