@@ -467,7 +467,8 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       const c = centreOf(poly), a = (b.rotation || 0)*Math.PI/180, cos = Math.cos(a), sin = Math.sin(a), pos = b.position || [0,0];
       const toWorld = pts => pts.map(([x,y]) => [pos[0] + x*cos - y*sin, pos[1] + x*sin + y*cos]);
       for (const room of b.rooms || []) {
-        if (!mirrorVisible.has(room.id) || ['ghost','proposal'].includes(room.state) || !(room.polygon?.length >= 3)) continue;
+        const owner = `${b.id}:${room.id}`;
+        if (!mirrorVisible.has(owner) || ['ghost','proposal'].includes(room.state) || !(room.polygon?.length >= 3)) continue;
         const level = b.levels?.find(l=>l.id===room.level);
         if (!level) continue;
         const polygon = toWorld(room.polygon), base = buildingBase(plan,b);
@@ -477,7 +478,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
         const roomBox = new THREE.Box3().setFromPoints(polygon.flatMap(([x,y])=>[
           new THREE.Vector3(x*FT,floor*FT,-y*FT),new THREE.Vector3(x*FT,ceiling*FT,-y*FT)]));
         const centre = roomBox.getCenter(new THREE.Vector3()); centre.y = (floor+5)*FT;
-        mirrors.push({id:'mirror:'+room.id,owner:room.id,kind:'mirror',box:roomBox,centre});
+        mirrors.push({id:'mirror:'+owner,owner,kind:'mirror',box:roomBox,centre});
       }
       const allPts = [...toWorld(poly)];
       for (const l of b.levels || []) if (l.outline?.length >= 3) allPts.push(...toWorld(l.outline));

@@ -702,7 +702,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   }
   for(const run of b.runs||[]){
     for(const [slot,ref] of Object.entries(run.materials||{}))if(ref){
-      const role={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread',fixture:'fixture',mirror:'mirror'}[slot];
+      const role={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread',fixture:'counter',mirror:'stainless'}[slot];
       if(role)finishes.push(['kitchen-run',run.id,slot,resolved(role,ref)]);
     }
     for(const [index,e] of (run.elements||[]).entries())for(const [part,id] of [['model',e.model],['faucet',e.faucet_model],['upper',e.upper?.model]])if(id){

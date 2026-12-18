@@ -61,6 +61,26 @@ function mirrorPlan(){
 }
 const runMaterial=(out,id,slot='mirror')=>out.pickObjects.get('a:'+id).userData.partObjects
  .find(r=>r.object.userData.bakePart==='kitchen-run-'+slot).object.material;
+await test('mirror_owners_distinguish_same_room_id_in_different_buildings',async()=>{
+ for(const both of [true,false]){
+  const p=mirrorPlan(),a=p.buildings[0];a.rooms[0].id='room-1';a.runs=a.runs.slice(0,1);
+  const b=structuredClone(a);b.id='guest';b.position=[100,0];b.runs=both?b.runs:[];p.buildings=[a,b];
+  const c=await setup('high',p);try{
+   const probes=c.manager.info().probes.filter(p=>p.kind==='mirror');
+   assert.deepEqual(probes.map(p=>p.id).sort(),both?['mirror:a:room-1','mirror:guest:room-1']:['mirror:a:room-1']);
+   const materials=p.buildings.filter(b=>b.runs.length).map(b=>c.out.pickObjects.get(b.id+':run:0').userData.partObjects
+    .find(r=>r.object.userData.bakePart==='kitchen-run-mirror').object.material);
+   assert.equal(new Set(materials).size,both?2:1);
+   for(const [i,m] of materials.entries()){
+    const owner=p.buildings[i].id+':room-1',binding=m.userData.reflection;
+    assert.equal(binding.owner,owner);assert.equal(binding.probe.id,'mirror:'+owner);assert.equal(binding.probe.owner,owner);
+   }
+   c.advance(1500);for(let i=0;i<c.manager.info().probes.length;i++)c.manager.frame();
+   for(const m of materials)assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+   if(both)assert.notEqual(materials[0].envMap,materials[1].envMap);
+  }finally{c.manager.dispose();}
+ }
+});
 await test('mirror_materials_share_only_within_room_and_library_clones_keep_late_maps',async()=>{
  for(const own of [false,true]){
   const p=mirrorPlan(),k=kit(),original=THREE.TextureLoader.prototype.load,delayed=[];
@@ -73,7 +93,7 @@ await test('mirror_materials_share_only_within_room_and_library_clones_keep_late
   try{
    out=G.buildTwin(p,k,'high');await new Promise(resolve=>setImmediate(resolve));delayed.forEach(done=>done());await out.ready;
    const a=runMaterial(out,'run:0'),same=runMaterial(out,'run:1'),other=runMaterial(out,'run:2');
-   assert.equal(a,same);assert.notEqual(a,other);assert.equal(a.userData.reflection.owner,'bath-a');assert.equal(other.userData.reflection.owner,'bath-b');
+   assert.equal(a,same);assert.notEqual(a,other);assert.equal(a.userData.reflection.owner,'a:bath-a');assert.equal(other.userData.reflection.owner,'a:bath-b');
    assert.equal(a.userData.reflection.owners.size,1);assert.equal(other.userData.reflection.owners.size,1);
    assert.equal(runMaterial(out,'run:0','fixture'),runMaterial(out,'run:1','fixture'),'fixture remains shared');
    assert.ok(!runMaterial(out,'run:0','fixture').userData.reflection,'Library source is not patched');
@@ -92,10 +112,10 @@ await test('mirror_room_boxes_world_pose_sizes_capture_exclusions_and_outdoor_re
   const before=await setup(tier,baseline),outdoor=before.manager.info().probes.map(p=>p.id);before.manager.dispose();
   const c=await setup(tier,p),info=c.manager.info(),mirrors=info.probes.filter(p=>p.kind==='mirror');
   assert.equal(mirrors.length,2);assert.deepEqual(info.probes.filter(p=>p.kind!=='mirror').map(p=>p.id),outdoor);
-  const room=mirrors.find(p=>p.id==='mirror:bath-a');
+  const room=mirrors.find(p=>p.id==='mirror:a:bath-a');
   for(const [actual,expected] of [[room.box.min,[26*.3048,2.5*.3048,-100*.3048]],
    [room.box.max,[50*.3048,13*.3048,-60*.3048]],[room.centre,[38*.3048,7.5*.3048,-80*.3048]]])actual.forEach((v,i)=>near(v,expected[i]));
-  const upper=mirrors.find(p=>p.id==='mirror:bath-b');near(upper.box.min[1],10*.3048);near(upper.box.max[1],18*.3048);
+  const upper=mirrors.find(p=>p.id==='mirror:a:bath-b');near(upper.box.min[1],10*.3048);near(upper.box.max[1],18*.3048);
   const materials=meshes(c.out).filter(o=>o.material.userData.reflection?.kind==='mirror').map(o=>o.material);
   assert.equal(new Set(materials.map(m=>m.userData.reflection)).size,2);
   for(const m of materials){const binding=m.userData.reflection;assert.equal(binding.probe.owner,binding.owner);assert.equal(binding.probe.target.width,tier==='medium'?64:128);assert.equal(m.envMap,null);}
@@ -115,7 +135,7 @@ await test('mirror_room_boxes_world_pose_sizes_capture_exclusions_and_outdoor_re
   const missing=R.reflectionMaterial(new THREE.MeshStandardMaterial(),'mirror','missing-room');
   c.out.root.add(new THREE.Mesh(new THREE.BoxGeometry(),missing));c.manager.rebuild(p,c.out.root);assert.equal(missing.userData.reflection.probe,null);
   // Invisible mirror rooms do not reserve a capture.
-  for(const o of meshes(c.out))if(o.material.userData.reflection?.owner==='bath-b')o.visible=false;
+  for(const o of meshes(c.out))if(o.material.userData.reflection?.owner==='a:bath-b')o.visible=false;
   c.manager.rebuild(p,c.out.root);assert.equal(c.manager.info().probes.filter(p=>p.kind==='mirror').length,1);
   c.manager.dispose();
  }
@@ -156,7 +176,7 @@ await test('mirror_rooms_have_no_count_cap_and_keep_all_four_outdoor_choices',as
  const c=await setup('medium'),outdoor=c.manager.info().probes.map(p=>p.id),b=c.p.buildings[0];
  for(let i=0;i<6;i++){
   const id='extra-mirror-room-'+i;b.rooms.push({id,level:'L1',polygon:square(i*5,0,4),ceiling:8});
-  c.out.root.add(new THREE.Mesh(new THREE.BoxGeometry(),R.reflectionMaterial(new THREE.MeshStandardMaterial(),'mirror',id)));
+  c.out.root.add(new THREE.Mesh(new THREE.BoxGeometry(),R.reflectionMaterial(new THREE.MeshStandardMaterial(),'mirror',`${b.id}:${id}`)));
  }
  c.manager.rebuild(c.p,c.out.root);const info=c.manager.info();assert.equal(info.probes.length,10);
  assert.deepEqual(info.probes.filter(p=>p.kind!=='mirror').map(p=>p.id),outdoor);

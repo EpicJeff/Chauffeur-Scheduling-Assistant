@@ -781,7 +781,7 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   const ceilingLimit=built?(object(run.top)?runTop(building,{...run,top:'ceiling'}).top_in:builtTop):ceilingIn;
   if((built||bath)&&run.fill){
     const free=freeSpans(building,run.host.wall,run.host.side,run,true).find(([a,b])=>run.at>=a-EPS&&run.at<=b+EPS);
-    if(!free)issues.push({element:0,kind:'fill',overrun_in:0,message:'No free span at the built-in position.'});
+    if(!free)issues.push({element:0,kind:'fill',overrun_in:0,message:bath?'No free span at the bathroom position.':'No free span at the built-in position.'});
     else add(0,'fill',f.width_ft*12-(free[1]-free[0])*12,'needs {inches} in more free space.');
     for(const s of f.elements)if(!('width_in' in run.elements[s.index])){
       const e=p.elements[s.index],minimum=e.type==='laundry'&&e.variant==='side_by_side'?54:spec(p,e).width_in[0];
@@ -1031,7 +1031,7 @@ export function nextId(building){const ids=new Set((building.runs||[]).map(r=>r.
 export function applyRunOperation(building,op){
   const records=building.runs||[],adding=op.op===OPS[0],index=records.findIndex(r=>r.id===op.run);
   if(adding&&op.preset!=null){
-    if(!['built_in','bath'].includes(op.kind??'built_in'))return 'Choose built_in for a built-in preset.';
+    if(!['built_in','bath'].includes(op.kind??'built_in'))return 'Choose built_in or bath for a preset.';
     const host=op.host??{wall:op.wall,side:op.side??'left'};if(!object(host))return 'Choose a wall and side for the built-in.';
     const presets=(op.kind==='bath'?bathPreset:builtInPreset)(building,host.wall,host.side,op.preset,op.at??null);if(typeof presets==='string')return presets;
     const trial=structuredClone(building);

@@ -80,6 +80,25 @@ await test('Bathroom labels, every card setting, models, materials and scene row
   await press('Remove',card().querySelector('[data-run-element="1"]'));assert.equal(run().elements.length,1);
  }finally{h.dispose();}
 });
+for(const direction of ['right','left'])await test(`Moving a lit vanity ${direction} preserves its lights without a prompt or re-place`,async()=>{
+ const p=roomPlan(),b=p.buildings[0];b.runs=[];
+ const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+ assert.equal(applyRunOperation(b,{op:'add_run',kind:'bath',wall:'middle',side:'left',at:8,preset:'vanity_tower'}),null);
+ if(direction==='left')b.runs[0].elements.reverse();
+ const index=direction==='right'?0:1,h=await mountRealEditor(p);const prompt=window.promptChoice;
+ try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await press('Sconces',card().querySelector(`[data-run-element="${index}"]`));
+  const before=structuredClone(h.getPlan()),lights=before.buildings[0].runs[0].elements[index].upper.lights,n=h.ops.length;let asked=0;
+  window.promptChoice=async()=>{asked++;return 'keep';};
+  await press(`Move ${direction}`,card().querySelector(`[data-run-element="${index}"]`));
+  const run=h.getPlan().buildings[0].runs[0];
+  assert.equal(asked,0);assert.deepEqual(run.elements.map(e=>e.type),direction==='right'?['tower','vanity']:['vanity','tower']);
+  assert.deepEqual(run.elements[1-index].upper.lights,lights);
+  assert.deepEqual(h.getPlan().light_fixtures,before.light_fixtures,'a pure move leaves fixture positions intact');
+  assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'update_run');
+ }finally{window.promptChoice=prompt;h.dispose();}
+});
 for(const style of ['sconces','bar','pendants'])await test(`Mirror ${style}: exact positions, entity, anchors, re-place and remove in one step`,async()=>{
  const h=await mountRealEditor(bathPlan());try{
   fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});

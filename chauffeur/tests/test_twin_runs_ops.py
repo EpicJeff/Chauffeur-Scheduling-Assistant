@@ -19,6 +19,17 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_preset_refusal_names_both_supported_kinds(self):
+        for kind in ('kitchen','island'):
+            operation=command('add',kind=kind,wall='south',preset='single_vanity')
+            with self.assertRaisesRegex(ValueError,r'^Choose built_in or bath for a preset\.$'):
+                ops.apply(house(),operation)
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+for(const kind of ['kitchen','island'])assert.equal(applyRunOperation(structuredClone(config.building),
+ {op:'add_run',kind,wall:'south',preset:'single_vanity'}),'Choose built_in or bath for a preset.');
+''',dict(building=bridge.flatten(house())['buildings'][0])),0)
+
     def test_bath_mirror_light_batches_are_atomic_and_wall_hosted(self):
         from services import twin_fixtures
         model,_=ops.apply(house(),command('add',kind='bath',wall='middle',side='left',at=8,preset='single_vanity'))

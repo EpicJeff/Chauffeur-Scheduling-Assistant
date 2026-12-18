@@ -902,17 +902,17 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(ctx.settledFinish)({finish,ref}=ctx.settledFinish(bucketSlot,run));
       else if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
       else if(bath&&['fixture','mirror'].includes(slot)){
-        const roomId=f.room?.id??level.id;
+        const owner=`${building.id}:${f.room?.id??level.id}`;
         const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter',kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
         if(own){
           finish=material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level)));
           if(slot==='mirror'&&tier!=='low'){
-            const source=finish,key=`bath-mirror:${roomId}:${source.uuid}`;
+            const source=finish,key=`bath-mirror:${owner}:${source.uuid}`;
             finish=material(()=>{
               if(!materials.has(key)){
                 const target=cloneMaterial(source);
                 target.onBeforeCompile=source.onBeforeCompile;target.customProgramCacheKey=source.customProgramCacheKey;
-                if(tier!=='low')reflectionMaterial(target,'mirror',roomId);
+                reflectionMaterial(target,'mirror',owner);
                 // Library maps load after batching; update every presentation
                 // clone without ever patching the shared Library source.
                 const sync=()=>{for(const m of target.userData.reflection?.materials??[target])copyMaterialParams(source,m);};
@@ -926,9 +926,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           }
           ref=surfaceRef(role,level,own);
         }else{
-          const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=slot==='mirror'&&tier!=='low'?`bath-mirror:${roomId}:${color}`:`bath-${slot}:${color}`;
+          const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=slot==='mirror'&&tier!=='low'?`bath-mirror:${owner}:${color}`:`bath-${slot}:${color}`;
           finish=material(()=>{if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:`bath-${slot}`,color,roughness:slot==='mirror'?.03:.2,metalness:slot==='mirror'?1:0}));return materials.get(key);});
-          if(slot==='mirror'&&tier!=='low')reflectionMaterial(finish,'mirror',roomId);
+          if(slot==='mirror'&&tier!=='low')reflectionMaterial(finish,'mirror',owner);
         }
       }
       else if(ceramic&&!p.materials.sink)finish=whiteAppliance?.()??mat('stainless',level);

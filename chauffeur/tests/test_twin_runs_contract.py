@@ -60,6 +60,17 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_fill_refusal_names_the_run_kind_in_both_mirrors(self):
+        cases=[]
+        for kind,typ,position in [('bath','vanity','bathroom'),('built_in','cabinet','built-in')]:
+            b=joined_building()
+            r=dict(record(at=8),kind=kind,fill=True,elements=[dict(type=typ,width_in=36)])
+            b['runs']=[r,dict(record(at=9.5),id='run:1',kind='built_in',elements=[dict(type='cabinet',width_in=36)])]
+            issue=next(i for i in runs.run_fit(b,r) if i['kind']=='fill')
+            self.assertEqual(issue['message'],f'No free span at the {position} position.')
+            cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
     def test_bath_lights_contract_mirrors(self):
         cases=[]
         def check(lights, error=None, upper='mirror'):

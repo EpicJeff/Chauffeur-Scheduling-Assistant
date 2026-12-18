@@ -458,7 +458,6 @@ def _bath_record_error(value):
                 lights=u['lights']
                 if not isinstance(lights,dict) or set(lights)-{'style','entity','ids'} or lights.get('style') not in ('sconces','bar','pendants'):
                     return 'Choose sconces, bar or pendants for the lights.'
-                import re
                 if not isinstance(lights.get('entity'),str) or not re.fullmatch(r'light\.[a-z0-9_]+',lights['entity']): return 'Choose a light entity for the mirror lights.'
                 if not isinstance(lights.get('ids'),list) or any(not isinstance(fid,str) for fid in lights['ids']): return 'Choose fixture ids for the mirror lights.'
             if set(u)-allowed: return f'Choose a valid upper for {name}.'
@@ -1082,7 +1081,7 @@ def run_fit(building,run,corners=None):
     if (built or bath) and run.get('fill'):
         spans=_free_spans(building,run['host']['wall'],run['host']['side'],exclude=run,ignore_fill=True)
         free=next(((a,b) for a,b in spans if a-EPS<=run['at']<=b+EPS),None)
-        if free is None: issues.append(dict(element=0,kind='fill',overrun_in=0,message='No free span at the built-in position.'))
+        if free is None: issues.append(dict(element=0,kind='fill',overrun_in=0,message='No free span at the bathroom position.' if bath else 'No free span at the built-in position.'))
         else:
             add(0,'fill',f['width_ft']*12-(free[1]-free[0])*12,'needs {inches} in more free space.')
         for e,s,raw in zip(parsed['elements'],f['elements'],run['elements']):
@@ -1463,7 +1462,7 @@ def apply_op(model,op,actor='person'):
     from services.twin_model_ops import _person
     b,index=validate_target(model,op); records=deepcopy(b.get('runs',[])); adding=op['op']==OPS[0]
     if adding and op.get('preset') is not None:
-        if (op.get('kind') if op.get('kind') is not None else 'built_in') not in ('built_in','bath'): porch._fail('Choose built_in for a built-in preset.')
+        if (op.get('kind') if op.get('kind') is not None else 'built_in') not in ('built_in','bath'): porch._fail('Choose built_in or bath for a preset.')
         host=op.get('host') if op.get('host') is not None else dict(wall=op.get('wall'),side=op.get('side') if op.get('side') is not None else 'left')
         if not isinstance(host,dict): porch._fail('Choose a wall and side for the built-in.')
         try: presets=(bath_preset if op.get('kind')=='bath' else built_in_preset)(b,host.get('wall'),host.get('side'),op['preset'],op.get('at'))

@@ -181,15 +181,16 @@ export function drawRunShelf(host,record,options) {
   const editElement=(index,edit)=>change(async()=>{
     const original=latest(),elements=structuredClone(original.elements),edited=elements[index],lights=edited.upper?.lights;
     edit(edited,elements);
+    const at=elements.indexOf(edited);
     let lightDeletes,lightUpdates;
-    if(bath&&lights&&(!elements.includes(edited)||kitchenRun({...original,elements}).elements[index]?.upper.type!=='mirror')){
+    if(bath&&lights&&(at<0||kitchenRun({...original,elements}).elements[at]?.upper.type!=='mirror')){
       const choice=await window.promptChoice('Keep its lights?','The mirror can leave its lights in place.',[{value:'keep',label:'Keep'},{value:'delete',label:'Delete'}]);
       if(!choice)return false;
       if(choice==='delete')lightDeletes=mirrorLightDeletes(getPlan(),[{kind:'bath',elements:[original.elements[index]]}]);
       if(edited.upper)delete edited.upper.lights;
     }
-    if(bath&&lights&&elements.includes(edited)&&edited.upper?.lights&&edited.type!==original.elements[index].type){
-      lightUpdates=mirrorLightBatch(getPlan(),building(),{...original,elements},index,'replace').ops;
+    if(bath&&lights&&at>=0&&edited.upper?.lights&&edited.type!==original.elements[index].type){
+      lightUpdates=mirrorLightBatch(getPlan(),building(),{...original,elements},at,'replace').ops;
     }
     const element=elements[index];
     if(!bath&&!built&&!island&&element?.upper?.type==='niche'&&(element.width_in??typeMap[element.type].width_in[2])<24)element.upper={type:'none'};
