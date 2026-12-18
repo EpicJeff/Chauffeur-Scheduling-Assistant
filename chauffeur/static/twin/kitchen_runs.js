@@ -24,6 +24,8 @@ export const ISLAND_SLOTS=['box','doors','counter','hardware','appliance','sink'
 export const ISLAND_DEFAULTS={rotation:0,faces:'front',seating:{side:'back',overhang_in:12},ends:{left:'panel',right:'panel'}};
 const ISLAND_FACES=['front','both'],SEATING_SIDES=['back','left','right','none'],SEATING_OVERHANG=[6,24,12];
 const ISLAND_ENDS=['panel','full_panel','waterfall','legs','cabinet','shelves','none'],TALL_KITCHEN_TYPES=['oven_tower','pantry','fridge','wine_column'];
+// Tall bodies whose stacked upper is only a topper: no lower tier to glaze.
+export const STACKED_TALL_TYPES=['oven_tower','pantry','wine_column'];
 const storageEnd=type=>['cabinet','shelves'].includes(type);
 const WALKWAY_MIN_IN=36,PENINSULA_GAP_IN=1,WALKWAY_SIDES={front:'in front of',back:'behind',left:'left of',right:'right of'};
 export const SIZES={counter_top_in:36,counter_thickness_in:1.5,base_depth_in:24,counter_depth_in:25.5,
@@ -299,7 +301,8 @@ export function recordError(value){
       if(!object(e.upper)||Object.keys(e.upper).some(k=>!['type','depth_in','height_in','model','glass'].includes(k))||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;
       if('glass' in e.upper){
         if(e.upper.type!=='stacked')return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.';
-        if(!['solid','top','both'].includes(e.upper.glass))return 'Choose solid, top or both for stacked glass doors.';
+        if(!['solid','lower','top','both'].includes(e.upper.glass))return 'Choose solid, lower, top or both for stacked glass doors.';
+        if(e.upper.glass==='lower'&&STACKED_TALL_TYPES.includes(e.type))return 'Glass lower needs an upper cabinet below the stacked top; tall elements only take solid, top or both.';
       }
       if('height_in' in e.upper){
         if(e.upper.type!=='microwave'||!Number.isFinite(e.upper.height_in)||e.upper.height_in<14||e.upper.height_in>20)return 'Choose a microwave height from 14 to 20 in.';

@@ -64,7 +64,7 @@ Contract (Python and JS mirror), ops, geometry (breast, flush chase and wall cut
 
 - **Record:** `building.runs[]`, `{id "run:<n>", kind "kitchen", host {wall, side}, at (run start), elements[], style{}, materials{}}`. Each element is `{type, width_in, upper?: {type, ...}, model?}`. The run is as wide as its elements add up to.
 - **Base element types:** base (doors or a drawer stack), sink base, dishwasher, range, cooktop base, oven tower (wall oven plus microwave, or a double oven), fridge (bare or panelled), tall pantry, filler, corner (blind or lazy susan; set automatically).
-- **Upper types:** cabinet, glass cabinet, open shelf, hood, none.
+- **Upper types:** cabinet, glass cabinet, open shelf, hood, none. Stacked uppers offer Doors: Solid / Glass lower / Glass top / Glass both. Glass lower glazes only the lower tier and keeps the top solid; the oven tower, pantry and wine column keep Solid / Glass top / Glass both (a fridge's over-fridge cabinet takes all four).
 - **Counter and backsplash:** the counter is continuous across base elements and breaks at tall elements. The backsplash runs up to the uppers.
 - **Windows and doors:** uppers stop at a window. Base elements continue under a sill that clears the counter height. A door blocks the run, and the fit check reports it.
 - **Corners:** two runs that meet at a wall corner are detected. The counter is mitred and the corner element is set for you.
@@ -126,7 +126,7 @@ A built-in is a run of kind `built_in` in the same `building.runs[]` list, with 
 ```
 
 - **Lower types:** `cabinet` (doors or drawers, 30 in top, 15 in deep), `shelves` (open, 12 in deep), `tall` (one closed cabinet floor to top), `bookcase` (open shelves floor to top), `desk` (30 in top over knee space, with a drawer), `seat` (18 in slab seat over cubbies, drawers, doors or open), `media` (24 in console), `laundry` (a bay for a washer and dryer, side by side or stacked, with a counter over or open; procedural front-loaders or Library models), `hook_rail` (a board with hooks at 64 in, no lower), `filler`.
-- **Upper types:** the kitchen's (cabinet, glass, open shelf, none), plus `stacked` (two tiers of doors to the top), `panel` (an open panelled bay for a TV), `cubbies`, `lockers` (open bays with a back panel, top shelf and hooks) and `hooks` (a back board and a hook rail).
+- **Upper types:** the kitchen's (cabinet, glass, open shelf, none), plus `stacked` (two tiers of doors to the top), `panel` (an open panelled bay for a TV), `cubbies`, `lockers` (open bays with a back panel, top shelf and hooks) and `hooks` (a back board and a hook rail). Stacked built-in uppers offer Solid / Glass lower / Glass top / Glass both; full-height lowers do not take stacked uppers.
 - **Where an upper starts:** right on the lower's top for shelves, panel, cubbies, lockers and hooks. 18 in above a counter-height top (cabinet, desk, laundry) for cabinet, glass and stacked. A seat under `stacked` gets an open 18 in back above the seat first (the nook bench).
 - **Top:** `ceiling` (default) runs to the room's flat ceiling, else the level ceiling. Under a vaulted ceiling it stops at the lowest ceiling point over the run and the card says so. A crown on a ceiling-height run is a scribe crown against the ceiling.
 - **Joined walls:** built-ins use the face line from piece 3, so a bookcase wall, laundry wall or any built-in spans a flat room wall that the model splits into several walls, with the same stops.

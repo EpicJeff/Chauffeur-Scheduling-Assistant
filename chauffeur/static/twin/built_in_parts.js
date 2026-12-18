@@ -526,7 +526,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       topRail(a, b, ud);
       const [ls0, rs0] = stileInset(segs, uBot, splitY);
       const [ls1, rs1] = stileInset(segs, splitY, uTop);
-      multiDoors(a + ls0, b - rs0, uBot, splitY, ud, true, glassChoice==='both'?'stacked-glass':solidStyle);
+      multiDoors(a + ls0, b - rs0, uBot, splitY, ud, true, ['lower','both'].includes(glassChoice)?'stacked-glass':solidStyle);
       multiDoors(a + ls1, b - rs1, splitY, uTop, ud, true, ['top','both'].includes(glassChoice)?'stacked-glass':solidStyle);
       builtInCrown(a, b, ud);
       continue;

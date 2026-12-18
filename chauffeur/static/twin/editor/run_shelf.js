@@ -1,6 +1,6 @@
 import { mirrorLightBatch, mirrorLightDeletes, bathroomLightEntities } from './bath_lights.js';
 import { twinDanger, twinAttention } from '../palette.js';
-import { kitchenRun, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BATH_SLOTS, BATH_RANGES, BATH_UPPERS, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
+import { kitchenRun, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BATH_SLOTS, BATH_RANGES, BATH_UPPERS, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt, STACKED_TALL_TYPES } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -218,6 +218,7 @@ export function drawRunShelf(host,record,options) {
       else element.width_in=next.width_in[2];
       if(!next.variants.includes(element.variant))delete element.variant;
       if(island||!next.uppers.includes(element.upper?.type))delete element.upper;
+      if(STACKED_TALL_TYPES.includes(type)&&element.upper?.glass==='lower'){if(parsed().style.door==='glass')element.upper.glass='solid';else delete element.upper.glass;}
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;delete element.sinks;
       if(bath){delete element.depth_in;delete element.shower;delete element.glass_side;const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
@@ -258,7 +259,7 @@ export function drawRunShelf(host,record,options) {
     }),[['undermount','Undermount'],['apron','Apron front'],['drop_in','Drop-in']]);
     if(e.upper.type==='stacked')field(row,label('doors'),e.upper.glass??(p.style.door==='glass'?'both':'solid'),value=>editElement(index,element=>{
       element.upper={type:'stacked',...element.upper};if(value==='solid'&&parsed().style.door!=='glass')delete element.upper.glass;else element.upper.glass=value;
-    }),[['solid','Solid'],['top','Glass top'],['both','Glass both']]);
+    }),[['solid','Solid'],...(STACKED_TALL_TYPES.includes(e.type)?[]:[['lower','Glass lower']]),['top','Glass top'],['both','Glass both']]);
     if(e.upper.type==='microwave')field(row,label('microwave height (in)'),e.upper.height_in??17,value=>editElement(index,element=>{
       element.upper={...element.upper,height_in:value};
     }),null,[14,20]);

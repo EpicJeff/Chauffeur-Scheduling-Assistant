@@ -447,12 +447,14 @@ for(const c of config.cases){const r=structuredClone(c.source);assert.equal(reco
         cases=[]
         for kind,types in [('kitchen',['oven_tower','pantry','wine_column','base','fridge']),('built_in',['cabinet'])]:
             for typ in types:
-                for glass in ('absent','solid','top','both','bad',None,False,[],{}):
+                for glass in ('absent','solid','lower','top','both','bad',None,False,[],{}):
                     for upper_type in ('stacked','none'):
                         upper=dict(type=upper_type)
                         if glass!='absent': upper['glass']=glass
                         src=dict(record(),kind=kind,elements=[dict(type=typ,upper=upper)])
-                        error=None if glass=='absent' else ('Glass doors are for stacked uppers; use the Glass upper for a single cabinet.' if upper_type!='stacked' else None if glass in ('solid','top','both') else 'Choose solid, top or both for stacked glass doors.')
+                        error=None if glass=='absent' else ('Glass doors are for stacked uppers; use the Glass upper for a single cabinet.' if upper_type!='stacked' else None if glass in ('solid','lower','top','both') else 'Choose solid, lower, top or both for stacked glass doors.')
+                        if upper_type=='stacked' and glass=='lower' and typ in ('oven_tower','pantry','wine_column'):
+                            error='Glass lower needs an upper cabinet below the stacked top; tall elements only take solid, top or both.'
                         value=copy.deepcopy(src)
                         actual=runs.record_error(value)
                         cases.append(dict(source=src,error=error,value=value))
