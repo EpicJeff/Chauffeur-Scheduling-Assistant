@@ -893,8 +893,8 @@ export function bathBands(p,e,wetTop=108){
 export const bathElementTop=(p,e,wetTop=108)=>Math.max(...bathBands(p,e,wetTop).map(b=>b[1]));
 export function showerDoorIn(s,f){
   const width=(s.hi_ft-s.lo_ft)*12;
-  const left=Math.abs(s.lo_ft-f.line.start)<=1/12+EPS?.5:4.5;
-  const right=Math.abs(s.hi_ft-f.line.end)<=1/12+EPS?.5:4.5;
+  const left=Math.abs(s.lo_ft-f.line.start)<=1/12+EPS?.5:.375;
+  const right=Math.abs(s.hi_ft-f.line.end)<=1/12+EPS?.5:.375;
   return Math.min(width-4,30,width-left-right-2);
 }
 function bathClearance(building,run,p,f){

@@ -16,16 +16,19 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
     box(slot,a,b,y0-w,y0,0,z);box(slot,a,b,y1,y1+w,0,z);
   };
   // Rounded rectangular shell: outer wall, rim and open inner bowl in one batch.
-  const tubBowl=(a,b,depth,rim,top,bottom,z0=0,alcove=false)=>{
+  const tubBowl=(a,b,depth,rim,top,bottom,z0=0,square=false,skipFront=false)=>{
     if(!high){
-      const t=I;box('fixture',a,b,bottom,bottom+t,z0,z0+depth);
-      box('fixture',a,a+rim,bottom,top,z0,z0+depth);box('fixture',b-rim,b,bottom,top,z0,z0+depth);
-      box('fixture',a+rim,b-rim,bottom,top,z0,z0+rim);box('fixture',a+rim,b-rim,bottom,top,z0+depth-rim,z0+depth);return;
+      // Stop recess boxes at the apron back, keeping their inner faces.
+      const t=I,end=z0+depth-(skipFront?I:0);
+      box('fixture',a,b,bottom,bottom+t,z0,end);
+      box('fixture',a,a+rim,bottom,top,z0,end);box('fixture',b-rim,b,bottom,top,z0,end);
+      box('fixture',a+rim,b-rim,bottom,top,z0,z0+rim);
+      box('fixture',a+rim,b-rim,bottom,top,z0+depth-rim,end);return;
     }
     const x=(a+b)/2,z=z0+depth/2,rx=(b-a)/2,rz=depth/2,points=[];
     const rings=[[rx,rz,bottom],[rx,rz,top],[rx-rim,rz-rim,top],[rx-rim-2*I,rz-rim-2*I,bottom+I]];
     const ring=(hw,hd,y,outer)=>{
-      const cr=alcove&&outer?0:Math.min(5*I,hw*.4,hd*.4),out=[];
+      const cr=square&&outer?0:Math.min(5*I,hw*.4,hd*.4),out=[];
       for(let c=0;c<4;c++)for(let j=0;j<12;j++){
         const angle=(c+j/12)*Math.PI/2,sx=c===0||c===3?1:-1,sz=c<2?1:-1;
         out.push([x+sx*(hw-cr)+cr*Math.cos(angle),y,z+sz*(hd-cr)+cr*Math.sin(angle)]);
@@ -34,6 +37,8 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
     const rr=rings.map((r,i)=>ring(...r,i<2)),n=rr[0].length;
     for(let k=0;k<rr.length-1;k++)for(let j=0;j<n;j++){
       const a=rr[k][j],b=rr[k][(j+1)%n],c=rr[k+1][j],d=rr[k+1][(j+1)%n];
+      // The alcove apron supplies the outer front face.
+      if(k===0&&skipFront&&Math.abs(a[2]-(z0+depth))<EPS&&Math.abs(b[2]-(z0+depth))<EPS)continue;
       points.push(...a,...c,...b,...b,...c,...d);
     }
     // Inner bottom fan, facing up.
@@ -70,15 +75,16 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
           pos.setXYZ(i,x+pos.getX(i)*7*I,bot+(15.5*I-bot)*y-rear,center+z);
         }
         bowl.computeVertexNormals();route(bowl,'fixture');
-        box('fixture',x-4.5*I,x+4.5*I,hung?2*I:0,hung?15.5*I:15*I,0,front-19*I);
+        box('fixture',x-4*I,x+4*I,hung?2*I:0,hung?15.5*I:15*I,0,front-9.5*I-.58*9.5*I);
         const seat=new THREE.LatheGeometry([[1,0],[1,1],[.8,1],[.8,0],[1,0]].map(([r,y])=>new THREE.Vector2(r,y*I)),16);
         seat.scale(7*I,1,9.5*I).translate(x,15.5*I,front-9.5*I);route(seat,'fixture');
         if(!hung){box('fixture',x-10*I,x+10*I,15*I,29*I,0,8*I);box('fixture',x-10.25*I,x+10.25*I,29*I,29.75*I,0,8.25*I);}
       }else{
         box('fixture',x-7*I,x+7*I,bot,16.5*I,0,front);
-        if(!hung)box('fixture',x-10*I,x+10*I,15*I,29.75*I,0,8*I);
+        if(!hung)box('fixture',x-10*I,x+10*I,16.5*I,29.75*I,0,8*I);
       }
-      if(hung)box('hardware',x-4.5*I,x+4.5*I,40*I,46*I,face,face+.4*I);
+      // Rebase on face if tile ever covers the toilet slot.
+      if(hung)box('hardware',x-4.5*I,x+4.5*I,40*I,46*I,0,.4*I);
       else if(!e.model&&high)box('hardware',x+5*I,x+8*I,26*I,27*I,8*I,8.5*I);
       return;
     }
@@ -87,8 +93,16 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
     if(!drop){
       box('tile',a,b,shower?0:15*I,top,0,face);
       for(const [left,edge] of [[true,a],[false,b]]){
-        const against=Math.abs(edge-(left?f.line.start:f.line.end))<=I+EPS,t=(against?.5:4.5)*I;
-        box('tile',left?a:b-t,left?a+t:b,against&&!shower?15*I:0,top,0,depth);
+        const against=Math.abs(edge-(left?f.line.start:f.line.end))<=I+EPS,t=(against?.5:shower?.375:4.5)*I;
+        if(shower&&!against){
+          const pan=(e.variant==='walk_in'?.5:2)*I,lo=left?a:b-t,hi=left?a+t:b;
+          box('glass',lo,hi,pan,pan+76*I,face,depth);
+          if(high){
+            box('hardware',left?a:b-.5*I,left?a+.5*I:b,pan,pan+76*I,face,face+.5*I);
+            const clamp=(e.variant==='walk_in'?.5:4)*I;
+            box('hardware',left?a:b-I,left?a+I:b,clamp,clamp+I,depth-.5*I,depth+.5*I);
+          }
+        }else box('tile',left?a:b-t,left?a+t:b,against&&!shower?15*I:0,top,0,depth);
         if(left)l+=t;else r-=t;
       }
     }
@@ -102,7 +116,7 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       }
       const back=drop?rim:0,bowlDepth=drop?depth+4*I-2*rim:depth;
       if(e.model)fitted(e.model,`${s.index}:tub`,l,r,0,height,back,back+bowlDepth,null,null,'fixture');
-      else tubBowl(l,r,bowlDepth,2*I,height,I,back,!drop);
+      else tubBowl(l,r,bowlDepth,2*I,height,I,back,true,!drop);
       if(!drop&&!e.model)box('fixture',l,r,0,15*I,depth-I,depth);
       const head=l+8*I;
       if(e.faucet_model)fitted(e.faucet_model,`${s.index}:spout`,head-2*I,head+2*I,height,height+6*I,face,face+6*I,null,null,'hardware');

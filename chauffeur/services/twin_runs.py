@@ -1214,8 +1214,8 @@ def bath_element_top(p,e,wet_top=108): return max(b for a,b in bath_bands(p,e,we
 
 def shower_door_in(s,f):
     width=(s['hi_ft']-s['lo_ft'])*12
-    left=.5 if abs(s['lo_ft']-f['line']['start'])<=1/12+EPS else 4.5
-    right=.5 if abs(s['hi_ft']-f['line']['end'])<=1/12+EPS else 4.5
+    left=.5 if abs(s['lo_ft']-f['line']['start'])<=1/12+EPS else .375
+    right=.5 if abs(s['hi_ft']-f['line']['end'])<=1/12+EPS else .375
     return min(width-4,30,width-left-right-2)
 
 def _bath_clearance(building,run,p,f):

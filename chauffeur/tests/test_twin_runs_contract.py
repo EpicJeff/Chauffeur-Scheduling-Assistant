@@ -60,6 +60,20 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_shower_door_glass_side_insets_mirrored(self):
+        cases=[]
+        for width in (32,34,48):
+            for left_wall,right_wall in ((False,False),(True,False),(False,True),(True,True)):
+                span=dict(lo_ft=0,hi_ft=width/12)
+                frame=dict(line=dict(start=0 if left_wall else -1,end=width/12 if right_wall else width/12+1))
+                expected=min(width-4,30,width-(.5 if left_wall else .375)-(.5 if right_wall else .375)-2)
+                self.assertEqual(runs.shower_door_in(span,frame),expected)
+                cases.append(dict(span=span,frame=frame,expected=expected))
+        self.assertEqual(node(r"""
+const {showerDoorIn}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases)assert.equal(showerDoorIn(c.span,c.frame),c.expected);
+""",dict(cases=cases)),0)
+
     def test_wet_neighbour_bands_and_flush_plate_mirrors(self):
         cases=[]
         side_message='Under 15 in from the toilet centre to the side.'
@@ -133,8 +147,8 @@ class Contract(unittest.TestCase):
         check('toilet',side=15)
         check('shower',front=29,expected=['The shower door needs 30 in to swing open.'])
         check('shower',front=30)
-        check('shower',front=20,width=32,expected=['The shower door needs 21 in to swing open.'])
-        check('shower',front=21,width=32)
+        check('shower',front=27,width=32,expected=['The shower door needs 28 in to swing open.'])
+        check('shower',front=28,width=32)
         check('shower',front=20,variant='walk_in')
         check('toilet');check('shower')
         # A deep shower elsewhere in a mixed run must not move the vanity's
