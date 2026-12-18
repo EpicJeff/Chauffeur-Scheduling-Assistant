@@ -116,12 +116,12 @@ The owner: the end cabinet should span the whole side of the back and squeeze th
 
 - Across the island (z), a storage end runs from the back of the front run (`bd` plus the back panel) to the back face of the island:
   - `faces:'front'`: to the counter's back edge `hiZ` (unchanged from section 4).
-  - `faces:'both'`: to the back face of the rear cabinets (`bd + back.depth_in`); the counter overhang beyond stays open as today.
+  - `faces:'both'`: to the counter's back edge `hiZ`, overhang included (owner correction 2026-12-18: the overhang beyond the rear cabinets is filled by the end cabinet).
 - The rear-facing row is squeezed: it fills the box length minus `ends.depth_in` at each storage end.
   - Even layout: the bays are recomputed over the shorter span.
   - Custom `back.elements`: widths are the owner's numbers and are not rescaled; the back-row fit check compares their sum with the shorter span ("Back row runs/is N in past/short of the space between the end cabinets.").
-- The "too shallow" panel and its message apply only when the zone is under 9 in deep, which now happens only on `faces:'front'` islands with less than 9 in of back overhang.
-- Bake: marker `+island-end-behind-2` replaces `-1`.
+- The "too shallow" panel and its message apply to both faces when the zone from the front run's back (plus its back panel on `faces:'front'`) to `hiZ` is under 9 in deep.
+- Bake: marker `+island-end-behind-3` replaces `-2`.
 
 ## 5. Hutch = a normal upper plus counter cabinets
 

@@ -582,8 +582,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Ends: panel, waterfall, legs (+ 4 in apron), or none.
       const backPanelZ=p.faces==='front'?.75*I:0,leg=3.5*I,apronH=4*I,apronT=1.5*I,thk=SIZES.counter_thickness_in*I;
       for(const side of ['left','right']){
-        const requested=p.ends[side],zoneStart=baseDepth+backPanelZ,zoneEnd=p.faces==='both'?baseDepth+p.back.depth_in*I:hiZ;
-        const kind=['cabinet','shelves'].includes(requested)&&p.faces==='front'&&zoneEnd-zoneStart<9*I-EPS?'panel':requested;
+        const requested=p.ends[side],zoneStart=baseDepth+backPanelZ,zoneEnd=hiZ;
+        const kind=['cabinet','shelves'].includes(requested)&&zoneEnd-zoneStart<9*I-EPS?'panel':requested;
         const endColumn=columns[side==='left'?0:columns.length-1],front=-(endColumn.e.forward_in??0)*I;
         const counterFront=front-(SIZES.counter_depth_in-SIZES.base_depth_in)*I;
         if(kind==='panel'||kind==='full_panel'){

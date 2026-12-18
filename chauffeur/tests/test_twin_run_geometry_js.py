@@ -184,7 +184,7 @@ await regression('Task47 turned pantry, upper filler, hutch and conditional bake
   const chimney=plan([{type:'base',width_in:30,upper:{type:'cabinet',hutch:true}},{type:'range',width_in:36,upper:{type:'chimney_hood'}},{type:'base',width_in:30}]),co=await build(chimney,tier);
   const canopySide=localTriangles(co,chimney,'backsplash').filter(t=>t.c[0]>17.5&&t.c[0]<17.75);assert.ok(canopySide.length);near(Math.min(...canopySide.flatMap(t=>t.v.map(v=>v[1]))),3);
  }
- const features=[['+run-end-turn-2',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-2',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}]];
+ const features=[['+run-end-turn-2',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-3',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}]];
  for(const [marker,e,extra] of features){
   assert.ok(!keyInputs({plan:plan()}).generator.includes(marker));
   const p=plan(e,extra);assert.ok(keyInputs({plan:p}).generator.includes(marker));p.buildings[0].runs[0].state='ghost';assert.ok(!keyInputs({plan:p}).generator.includes(marker));
@@ -738,7 +738,7 @@ await regression('Task 34 island cabinet and shelf outer gables reach floor with
   const fv=frontEnd.flatMap(t=>t.v);near(Math.min(...fv.map(v=>v[1])),0);near(Math.max(...fv.map(v=>v[1])),34.5/12);
   near(Math.min(...fv.map(v=>v[2])),0);near(Math.max(...fv.map(v=>v[2])),2);
   assert.ok(!islandLocalTriangles(o,p,'box').some(t=>(side==='left'?t.n[0]<-.99&&t.c[0]<=-.75/12+1e-4:t.n[0]>.99&&t.c[0]>=3+.75/12-1e-4)&&t.c[2]>=0&&t.c[2]<=2),'no raw box face outside finished front gable');
-  for(const z of [2,f.box.hi[1]]){
+  for(const z of [2,f.counter.hi[1]]){
    const finish=end('doors').filter(t=>Math.abs(t.n[2])>.9&&Math.abs(t.c[2]-z)<1e-4);
    assert.ok(finish.length,'finished outer gable');near(Math.min(...finish.flatMap(t=>t.v.map(v=>v[1]))),0);
    assert.ok(!end('box').some(t=>Math.abs(t.c[2]-z)<1e-4),'no raw outer gable or toe strip');
@@ -3316,9 +3316,9 @@ await regression('Task 31 back depth, equal even doors, custom drawers shelves a
   assert.ok(shelves.length>=6,'two open shelves and their bottom');
  }
 });
-await regression('Storage ends span the rear depth and squeeze even and custom back rows',async()=>{
+await regression('Storage ends reach the counter back edge and squeeze even and custom back rows',async()=>{
  const {runFit}=await import(file('static/twin/kitchen_runs.js'));
- for(const tier of ['high','low'])for(const overhang of [0,18])for(const backDepth of [9,12,24])for(const sides of [['cabinet','shelves'],['cabinet','panel'],['panel','shelves']])for(const custom of [false,true]){
+ for(const tier of ['high','low'])for(const overhang of [0,12,18])for(const backDepth of [9,12,24])for(const sides of [['cabinet','shelves'],['cabinet','panel'],['panel','shelves']])for(const custom of [false,true]){
   const d=15,bw=96,start=sides[0]==='cabinet'?d:0,end=bw-(sides[1]==='shelves'?d:0),span=end-start;
   const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],faces:'both',
    back:{depth_in:backDepth,...(custom?{elements:[{type:'base',width_in:span/2},{type:'base',width_in:span/2}]}:{})},
@@ -3332,7 +3332,7 @@ await regression('Storage ends span the rear depth and squeeze even and custom b
    const face=doors.filter(t=>t.n[0]*(side===0?-1:1)>.99&&Math.abs(t.c[0]-outer)<1e-4&&t.c[2]>2+1e-4);
    assert.ok(face.length,'storage front on end plane');
    const v=face.flatMap(t=>t.v);near(Math.min(...v.map(v=>v[2])),2+(tier==='high'&&kind==='cabinet'?1/192:0));
-   near(Math.max(...v.map(v=>v[2])),hi-(tier==='high'&&kind==='cabinet'?1/192:0));
+   near(Math.max(...v.map(v=>v[2])),f.counter.hi[1]-(tier==='high'&&kind==='cabinet'?1/192:0));
    const endBoxes=boxes.filter(t=>t.v.every(v=>v[2]>=2-1e-4&&v[0]>=Math.min(outer,inner)-1e-4&&v[0]<=Math.max(outer,inner)+1e-4));
    assert.ok(endBoxes.length,'storage carcass present, no fallback panel');
    near(Math.min(...endBoxes.flatMap(t=>t.v.map(v=>v[0]))),Math.min(outer,inner)+(side===0?.75/12:0));
@@ -3354,6 +3354,34 @@ await regression('Storage ends span the rear depth and squeeze even and custom b
     &&Math.abs(Math.min(...t.v.map(v=>v[1]))-(4/12+inset))<1e-4&&Math.abs(Math.max(...t.v.map(v=>v[1]))-(34.5/12-inset))<1e-4);
    near(Math.min(...faces.flatMap(t=>t.v.map(v=>v[0]))),start/12+inset);
    near(Math.max(...faces.flatMap(t=>t.v.map(v=>v[0]))),(start+bw)/12-inset,'custom widths are not rescaled');
+  }
+ }
+});
+await regression('Storage end bounds and finished backs meet the counter at both tiers',async()=>{
+ for(const tier of ['high','low'])for(const faces of ['front','both'])for(const kind of ['cabinet','shelves'])for(const overhang of [0,12]){
+  if(faces==='front'&&!overhang)continue; // Covered by the shallow-panel regression.
+  // No seating keeps the standard 1.5 in counter lip; authored seating is 6-24 in.
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],faces,back:{depth_in:12},
+   seating:{side:overhang?'back':'none',overhang_in:overhang||12},ends:{left:kind,right:kind,depth_in:15},
+   elements:[{type:'base',width_in:48},{type:'base',width_in:48}]}]);
+  const b=p.buildings[0],f=islandFrame(b,b.runs[0]),o=await build(p,tier),lo=2+(faces==='front'?.75/12:0),hi=f.counter.hi[1];
+  const boxes=islandLocalTriangles(o,p,'box'),doors=islandLocalTriangles(o,p,'doors'),all=[...boxes,...doors];
+  const exact=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${tier} ${faces} ${kind}: ${a} != ${b}`);
+  for(const side of ['left','right']){
+   const x0=side==='left'?0:8-15/12,x1=side==='left'?15/12:8;
+   const inEnd=t=>t.v.every(v=>v[0]>=x0-1e-6&&v[0]<=x1+1e-6&&v[2]>=lo-1e-6);
+   const v=all.filter(inEnd).flatMap(t=>t.v);assert.ok(v.length);
+   exact(Math.min(...v.map(v=>v[2])),lo);exact(Math.max(...v.map(v=>v[2])),hi);
+   exact(Math.min(...v.map(v=>v[0])),x0);exact(Math.max(...v.map(v=>v[0])),x1);
+   const back=t=>inEnd(t)&&t.n[2]>.99&&t.v.every(v=>Math.abs(v[2]-hi)<1e-6);
+   const panel=doors.filter(back).flatMap(t=>t.v);assert.ok(panel.length,'finished panel on the overhang side');
+   exact(Math.min(...panel.map(v=>v[1])),0);exact(Math.max(...panel.map(v=>v[1])),34.5/12);
+   assert.ok(!boxes.some(back),'no raw box finish on the exposed back');
+  }
+  if(faces==='both'){
+   const rear=doors.filter(t=>t.n[2]>.99&&Math.abs(t.c[2]-3)<1e-6&&t.c[0]>15/12&&t.c[0]<8-15/12);
+   assert.ok(rear.length,'rear row remains between the ends at its original depth');
+   assert.ok(!all.some(t=>t.c[0]>15/12+1e-6&&t.c[0]<8-15/12-1e-6&&t.c[2]>3+1e-6),'seating overhang between ends stays open');
   }
  }
 });
@@ -3414,7 +3442,7 @@ await regression('Task 31 storage ends use even supported bays and finished cabi
  for(const tier of ['high','low'])for(const kind of ['cabinet','shelves'])for(const side of ['left','right'])for(const [faces,backDepth,overhang] of [['front',24,0],['front',24,12],['both',12,12],['both',24,24]]){
   const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],faces,back:{depth_in:backDepth},
    seating:{side:overhang?'back':'none',overhang_in:overhang||12},style:{door:'slab'},ends:{left:'none',right:'none',[side]:kind,depth_in:15},elements:[{type:'base',width_in:36}]}]);
-  const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]),lo=2+(faces==='front'?.75/12:0),hi=faces==='both'?(24+backDepth)/12:f.counter.hi[1],length=hi-lo,n=Math.ceil(length*12/36-1e-6),w=length/n;
+  const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]),lo=2+(faces==='front'?.75/12:0),hi=f.counter.hi[1],length=hi-lo,n=Math.ceil(length*12/36-1e-6),w=length/n;
   const baseline=structuredClone(p);baseline.buildings[0].runs[0].ends[side]='none';const prior=await build(baseline,tier),key=t=>JSON.stringify(t.v.map(v=>v.map(n=>Math.round(n*1e4))));
   const end=s=>{const keys=new Set(islandLocalTriangles(prior,baseline,s).map(key));return islandLocalTriangles(o,p,s).filter(t=>!keys.has(key(t))&&t.v.every(v=>side==='left'?v[0]<=15/12+1e-4:v[0]>=3-15/12-1e-4));},outward=t=>side==='left'?t.n[0]<-.9:t.n[0]>.9;
   const {runFit}=await import(file('static/twin/kitchen_runs.js'));

@@ -1014,7 +1014,7 @@ def _island_fit(building, run):
             inches=_round_tenth(needed)
             issues.append(dict(element=None,kind='end',overrun_in=inches,message=f'End cabinets need {inches:g} in more island length.'))
         for side in ('left','right'):
-            if parsed['faces']=='front' and _storage_end(parsed['ends'][side]) and f['counter']['hi'][1]-f['box']['hi'][1]-.75/12<9/12-EPS:
+            if _storage_end(parsed['ends'][side]) and f['counter']['hi'][1]-SIZES['base_depth_in']/12-(.75/12 if parsed['faces']=='front' else 0)<9/12-EPS:
                 issues.append(dict(element=None,kind='end',message=f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.'))
     noun = 'tub' if parsed.get('kind')=='bath_floor' else 'table' if parsed.get('form') == 'table' else 'island'
     title = noun.capitalize()

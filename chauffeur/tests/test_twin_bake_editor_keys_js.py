@@ -158,7 +158,31 @@ def no_attachment_plans(raw):
     current = normalize(raw)[0]
     return current, old_plan(raw), removed
 
+
+def island_end_keys():
+    """Storage-end geometry migrations on invented islands only."""
+    from twin_live_node_rig import run
+    return run(r'''
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const stamp=r=>keyInputs({plan:{buildings:[{...config.building,runs:r?[r]:[]}]}}).generator;
+const marker='+island-end-behind-3',old='+island-end-behind-2';
+const base={id:'run:0',kind:'island',host:{floor:'room'},at:[9,6],elements:[{type:'base',width_in:48}]};
+assert.ok(!stamp(null).includes(marker));assert.ok(!stamp(base).includes(marker));
+for(const faces of ['front','both'])for(const kind of ['cabinet','shelves'])for(const side of ['left','right']){
+ const r={...base,faces,ends:{[side]:kind}};
+ assert.ok(stamp(r).includes(marker));assert.ok(!stamp(r).includes(old));
+ for(const state of ['ghost','proposal'])assert.ok(!stamp({...r,state}).includes(marker));
+ assert.ok(!stamp({...r,host:{floor:'missing'}}).includes(marker));
+ assert.ok(!stamp({...r,elements:[{type:'bad'}]}).includes(marker));
+}
+for(const kind of ['panel','full_panel','waterfall','legs','none'])assert.ok(!stamp({...base,ends:{left:kind}}).includes(marker));
+console.log('PASS island storage-end conditional bake migration -3');
+''',dict(building=dict(id='b',levels=[dict(id='L',elevation=0,ceiling=9)],
+                       rooms=[dict(id='room',level='L',polygon=[[0,0],[20,0],[20,16],[0,16]])],walls=[])))
+
+
 if __name__ == '__main__':
+    assert island_end_keys()==0
     from twin_live_node_rig import run as yard_node
     assert yard_node(r'''
 const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
@@ -193,6 +217,9 @@ for(const state of ['ghost','proposal']){const c=structuredClone(floor);c.runs[0
 for(const type of ['toilet','tub','shower']){const c=structuredClone(b);c.runs[0].elements=[{type}];assert.ok(stamp(c).includes('+bath-wet-1'));for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+bath-wet-1'));}}
 console.log('PASS conditional bath bake stamp');
 ''',dict(building=bath_building))==0
+    if '--synthetic-only' in sys.argv:
+        print('PASS synthetic bake-key checks; household fixture checks not requested')
+        sys.exit(0)
     B.household_pool_house()
     plan=B.twin_store.current()
     kit=json.loads((S.ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf8'));kit['manifest']={}

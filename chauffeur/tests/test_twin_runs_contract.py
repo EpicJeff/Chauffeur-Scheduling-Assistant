@@ -269,6 +269,30 @@ assert.equal(r.runError(config.b,config.b.runs[1]),config.message);assert.equal(
 for(const c of config.cases)assert.deepEqual(r.runFit(config.b,c.record),c.fit);
 ''',dict(b=b,message=message,cases=cases)),0)
 
+    def test_storage_end_shallow_zone_uses_counter_back_edge_mirrors(self):
+        b=joined_building(); cases=[]
+        for faces in ('front','both'):
+            for depth in (9,12,24):
+                for overhang in (None,6,9.75,12):
+                    for kind in ('cabinet','shelves'):
+                        r=dict(id='run:0',kind='island',host=dict(floor='room'),at=[9,6],faces=faces,
+                               back=dict(depth_in=depth) if faces=='both' else {},
+                               seating=dict(side='none') if overhang is None else dict(side='back',overhang_in=overhang),
+                               ends=dict(left=kind,right=kind,depth_in=15),elements=[dict(type='base',width_in=48)]*2)
+                        f=runs.island_frame(b,r); fit=runs.run_fit(b,r)
+                        zone_in=f['counter']['hi'][1]*12-24-(.75 if faces=='front' else 0)
+                        warnings=[i for i in fit if i['message'].startswith('No room behind the front run')]
+                        self.assertEqual([i['message'] for i in warnings],[
+                            f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.'
+                            for side in ('left','right')] if zone_in<9-1e-6 else [])
+                        self.assertEqual(f['box']['hi'][1],(24+(depth if faces=='both' else 0))/12)
+                        self.assertEqual(f['counter']['hi'][1],f['box']['hi'][1]+(1.5 if overhang is None else overhang)/12)
+                        cases.append(dict(building=b,record=r,fit=fit,frame=f))
+        self.assertEqual(node(r'''
+const {runFit,islandFrame}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){assert.deepEqual(runFit(c.building,c.record),c.fit);assert.deepEqual(islandFrame(c.building,c.record),c.frame);}
+''',dict(cases=cases)),0)
+
     def test_storage_ends_squeeze_custom_back_fit_mirrors(self):
         b=joined_building(); cases=[]
         for ends in ({'left':'cabinet','right':'shelves','depth_in':15},

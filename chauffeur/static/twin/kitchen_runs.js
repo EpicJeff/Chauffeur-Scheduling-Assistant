@@ -780,7 +780,7 @@ function islandFit(building,run){
     if(needed>=.05){const inches=roundTenth(needed);issues.push({element:null,kind:'end',overrun_in:inches,message:`End cabinets need ${inches} in more island length.`});}
   }
   if(parsed.kind==='island'&&parsed.form!=='table')for(const side of ['left','right']){
-    if(parsed.faces==='front'&&storageEnd(parsed.ends[side])&&f.counter.hi[1]-f.box.hi[1]-.75/12<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
+    if(storageEnd(parsed.ends[side])&&f.counter.hi[1]-SIZES.base_depth_in/12-(parsed.faces==='front'?.75/12:0)<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
   }
   let hasRoomIssue=false;
   if(poly.length>=3){
