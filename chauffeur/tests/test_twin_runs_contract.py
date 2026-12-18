@@ -60,6 +60,69 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_runs_reach_outside_corners_without_changing_other_wall_face_users(self):
+        from services.twin_room_fireplaces import room_fireplace_frame
+        cases=[]; placements=[]
+        for side in ('left','right'):
+            inward=1 if side=='left' else -1
+            for end in ('start','end'):
+                x=0 if end=='start' else 10
+                for join in ('far','near','free'):
+                    b=dict(id='demo',levels=[dict(id='ground',elevation=0,ceiling=9)],
+                           rooms=[dict(id='room',level='ground',polygon=[[-2,-8],[12,-8],[12,8],[-2,8]])],
+                           walls=[dict(id='south',level='ground',thickness=4/12,**{'from':[0,0],'to':[10,0]})],
+                           openings=[],fireplaces=[],runs=[])
+                    if join!='free':
+                        b['walls'].append(dict(id='return',level='ground',thickness=4/12,
+                                              **{'from':[x,0],'to':[x,inward*(-4 if join=='far' else 4)]}))
+                    clearance=-2/12 if join=='far' else 2/12 if join=='near' else 0
+                    boundary=x+(clearance if end=='start' else -clearance)
+                    for faces in ('front','end'):
+                        lo=boundary if end=='start' else boundary-2
+                        r=record(side=side,at=lo+(2 if side=='left' else 0))
+                        r['elements']=[dict(type='pantry',width_in=24,faces=faces,upper=dict(type='none'))]
+                        f=runs.run_frame(b,r)
+                        self.assertAlmostEqual(f['line'][end],boundary)
+                        self.assertFalse(any(i['kind']=='wall_end' for i in runs.run_fit(b,r)))
+                        self.assertEqual(runs.run_corners(b),[])
+                        cases.append(shared_case(b,r))
+                        r['at']+=(-1 if end=='start' else 1)*.5/12
+                        self.assertEqual([i for i in runs.run_fit(b,r) if i['kind']=='wall_end'],
+                                         [dict(element=0,kind='wall_end',overrun_in=.5,message='Pantry runs 0.5 in past the wall end.')])
+                        cases.append(shared_case(b,r))
+                    # The shared API and both fireplace placements retain their old clearances.
+                    host=dict(wall='south',side=side)
+                    old_boundary=x+(2/12 if end=='start' else -2/12) if join=='near' else x
+                    self.assertAlmostEqual(wall_face_line(b,host)[end],old_boundary)
+                    self.assertAlmostEqual(wall_face_frame(b,host,5)[end],old_boundary)
+                    for placement in ('breast','flush'):
+                        fp=dict(host=host,at=5,placement=placement)
+                        expected=x+((2/12 if end=='start' else -2/12) if join!='free' and (join=='near' or placement=='flush') else 0)
+                        self.assertAlmostEqual(room_fireplace_frame(b,fp)[end],expected)
+                        placements.append(dict(building=b,fp=fp,frame=room_fireplace_frame(b,fp)))
+                    for kind in ('built_in','bath'):
+                        r=record(side=side,at=5);r.update(kind=kind,fill=True,elements=[dict(type='cabinet' if kind=='built_in' else 'vanity')])
+                        span=runs.run_span(b,r)
+                        self.assertAlmostEqual(span['lo_ft' if end=='start' else 'hi_ft'],boundary)
+                        cases.append(shared_case(b,r))
+                    f=runs.run_frame(b,record(side=side,at=5))
+                    placements.append(dict(building=b,record=record(side=side,at=5),
+                        default=runs.default_run_at(b,'south',side,2),
+                        slide=[f['line']['start']+(3 if side=='left' else 0),
+                               f['line']['end']-(0 if side=='left' else 3)]))
+        self.assertEqual(compare_node(cases),0)
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+const {roomFireplaceFrame}=await import(file('static/twin/room_fireplaces.js'));
+for(const c of config.cases){
+ if(c.fp)assert.deepEqual(JSON.parse(JSON.stringify(roomFireplaceFrame(c.building,c.fp))),c.frame);
+ else{
+  assert.equal(r.defaultRunAt(c.building,'south',c.record.host.side,2),c.default);
+  assert.deepEqual([-100,100].map(at=>r.runSlideAt(c.record,r.runFrame(c.building,c.record),at)),c.slide);
+ }
+}
+""",dict(cases=placements)),0)
+
     def test_end_pantry_fillers_and_hutch_mirrors(self):
         cases=[]
         def check(elements,error=None,**fields):
@@ -139,13 +202,41 @@ for(const c of config.cases){
             for side in ('left','right'):
                 r=dict(record(),kind='island',host=dict(floor='room'),at=[9,6],faces=faces,seating=dict(side='none'),ends={side:'cabinet'})
                 f=runs.run_fit(b,r)
-                self.assertTrue(any(i['message']==f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.' for i in f))
+                self.assertEqual(any(i['message']==f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.' for i in f),faces=='front')
                 cases.append(dict(record=r,fit=f))
         self.assertEqual(node(r'''
 const r=await import(file('static/twin/kitchen_runs.js'));
 assert.equal(r.runError(config.b,config.b.runs[1]),config.message);assert.equal(r.runError(config.b,config.b.runs[0]),config.message);
 for(const c of config.cases)assert.deepEqual(r.runFit(config.b,c.record),c.fit);
 ''',dict(b=b,message=message,cases=cases)),0)
+
+    def test_storage_ends_squeeze_custom_back_fit_mirrors(self):
+        b=joined_building(); cases=[]
+        for ends in ({'left':'cabinet','right':'shelves','depth_in':15},
+                     {'left':'cabinet','right':'panel','depth_in':15},
+                     {'left':'panel','right':'shelves','depth_in':15}, {}):
+            span=96-15*sum(ends.get(side) in ('cabinet','shelves') for side in ('left','right'))
+            for depth in (9,12,24):
+                for width in (span,span-6.25,96):
+                    r=dict(record(),kind='island',host=dict(floor='room'),at=[9,6],faces='both',
+                           elements=[dict(type='base',width_in=48)]*2,ends=ends,
+                           back=dict(depth_in=depth,elements=[dict(type='base',width_in=width/2)]*2))
+                    self.assertIsNone(runs.run_error(b,r))
+                    fit=runs.run_fit(b,r); back=[i for i in fit if i['message'].startswith('Back row ')]
+                    delta=width-span
+                    inches=6.3 if delta==-6.25 else abs(delta)
+                    expected=[] if not delta else [dict(element=None,kind='overrun' if delta>0 else 'underfill',
+                        overrun_in=inches,message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the {'space between the end cabinets' if ends else 'island box'}.")]
+                    self.assertEqual(back,expected)
+                    self.assertFalse(any(i['kind']=='end' for i in fit))
+                    cases.append(dict(record=r,fit=fit))
+        invalid=dict(r,back=dict(depth_in=8.999))
+        self.assertEqual(runs.record_error(copy.deepcopy(invalid)),'Choose a back depth from 9 to 24 in.')
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases)assert.deepEqual(r.runFit(config.b,c.record),c.fit);
+assert.equal(r.recordError(config.invalid),'Choose a back depth from 9 to 24 in.');
+''',dict(b=b,cases=cases,invalid=invalid)),0)
 
     def test_7b_copy_fixes(self):
         cases=[]
@@ -686,12 +777,13 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
     def test_task31_footprint_and_back_fit(self):
         b=joined_building()
         r=dict(record(),kind='island',host=dict(floor='room'),at=[9,6],faces='both',
+               elements=[dict(type='base',width_in=36)]*2,
                back=dict(depth_in=9,elements=[dict(type='base',width_in=36)]),
                ends=dict(left='cabinet',right='shelves',depth_in=18))
         f=runs.island_frame(b,r)
         self.assertIsNotNone(f)
-        self.assertEqual(f['box']['hi'],[3,33/12])
-        self.assertEqual(f['counter'],dict(lo=[-1.5/12,-.125],hi=[3+1.5/12,33/12+1]))
+        self.assertEqual(f['box']['hi'],[6,33/12])
+        self.assertEqual(f['counter'],dict(lo=[-1.5/12,-.125],hi=[6+1.5/12,33/12+1]))
         cases=[]
         for width,kind in ((30,'underfill'),(42,'overrun'),(36,None)):
             rr=copy.deepcopy(r);rr['back']['elements'][0]['width_in']=width
@@ -705,7 +797,8 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
             bb['runs']=[rr,dict(record(),id='run:1',kind='island',host=dict(floor='room'),at=[13,6],seating=dict(side='none'))]
             fit=runs.run_fit(bb,rr)
             plain=copy.deepcopy(rr);plain.pop('ends')
-            self.assertEqual(fit,runs.run_fit(bb,plain))
+            self.assertEqual([i for i in fit if i['kind'] in ('room','overlap','walkway')],
+                             [i for i in runs.run_fit(bb,plain) if i['kind'] in ('room','overlap','walkway')])
             self.assertEqual(runs.island_frame(bb,rr),runs.island_frame(bb,plain))
             cases.append(dict(building=bb,run=rr,frame=runs.island_frame(bb,rr),fit=fit))
         self.assertEqual(node(r"""

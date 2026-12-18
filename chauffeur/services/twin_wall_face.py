@@ -31,8 +31,9 @@ def _seg_dist(p, a, b):
     return math.hypot(p[0]-a[0]-t*dx, p[1]-a[1]-t*dy)
 
 
-def _clear(record, point, inward, resolved, include_far_side=False):
-    widths = [0]
+def _clear(record, point, inward, resolved, include_far_side=False, outside_corners=False):
+    widths = []
+    outside = 0
     along = record['along']
     for other in resolved:
         if other is record or other['wall'].get('level') != record['wall'].get('level'):
@@ -40,12 +41,16 @@ def _clear(record, point, inward, resolved, include_far_side=False):
         c, d = other['a'], other['b']
         if _seg_dist(point, c, d) > EPS:
             continue
-        if not include_far_side and max(sum((p[i]-point[i])*inward[i] for i in (0, 1)) for p in (c, d)) <= EPS:
-            continue
         if abs(along[0]*other['along'][1]-along[1]*other['along'][0]) <= 1e-4:
             continue
-        widths.append(other['wall'].get('thickness', 0)/2)
-    return max(widths)
+        half = other['wall'].get('thickness', 0)/2
+        if not include_far_side and max(sum((p[i]-point[i])*inward[i] for i in (0, 1)) for p in (c, d)) <= EPS:
+            if outside_corners:
+                outside = max(outside, half)
+            continue
+        widths.append(max(0, half))
+    # Near-side joins win; only a far-side-only corner extends the usable face.
+    return max(widths) if widths else -outside
 
 
 def _inside(polygon, point):
@@ -53,7 +58,7 @@ def _inside(polygon, point):
     return len(polygon) >= 3 and inside(polygon, *point)
 
 
-def wall_face_frame(building, host, at, include_far_side=False):
+def wall_face_frame(building, host, at, include_far_side=False, outside_corners=False):
     host = host or {}
     if not isinstance(host, dict):
         return None
@@ -65,10 +70,10 @@ def wall_face_frame(building, host, at, include_far_side=False):
     record = next((r for r in resolved if r['wall'].get('id') == host.get('wall')), None)
     if record is None:
         return None
-    return _frame(building, record, host['side'], at, resolved, True, include_far_side)
+    return _frame(building, record, host['side'], at, resolved, True, include_far_side, outside_corners)
 
 
-def _frame(building, record, side, at, resolved, clear_ends=False, include_far_side=False):
+def _frame(building, record, side, at, resolved, clear_ends=False, include_far_side=False, outside_corners=False):
     wall, a, b, length, along = (record[k] for k in ('wall', 'a', 'b', 'length', 'along'))
     normal = [-along[1]+0, along[0]+0]
     sign = 1 if side == 'left' else -1
@@ -94,11 +99,11 @@ def _frame(building, record, side, at, resolved, clear_ends=False, include_far_s
                 normal=normal, face=face, length=length,
                 floor=(level or {}).get('elevation', 0) + (room or {}).get('floor_offset_ft', 0),
                 exterior=wall.get('exterior', False),
-                start=(_clear(record, a, inward, resolved, include_far_side) if clear_ends else 0) + 0.0,
-                end=(length-(_clear(record, b, inward, resolved, include_far_side) if clear_ends else 0)) + 0.0)
+                start=(_clear(record, a, inward, resolved, include_far_side, outside_corners) if clear_ends else 0) + 0.0,
+                end=(length-(_clear(record, b, inward, resolved, include_far_side, outside_corners) if clear_ends else 0)) + 0.0)
 
 
-def wall_face_line(building, host):
+def wall_face_line(building, host, outside_corners=False):
     """Walk a continuous room face, retaining coordinates of the anchor axis."""
     if not isinstance(host, dict) or host.get('side') not in ('left', 'right'):
         return None
@@ -148,7 +153,7 @@ def wall_face_line(building, host):
                     found = candidate,entry,far
                     break
             if found is None:
-                clearance = _clear(current, point, anchor['inward'], resolved)
+                clearance = _clear(current, point, anchor['inward'], resolved, outside_corners=outside_corners)
                 ends.append(coordinate(point)-direction*clearance + 0.0)
                 end_points.append(list(point))
                 break

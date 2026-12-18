@@ -21,17 +21,22 @@ export function segDist(p,a,b){
   const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)));
   return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);
 }
-function clearance(record,point,inward,resolved,includeFarSide=false){
-  let width=0;
+function clearance(record,point,inward,resolved,includeFarSide=false,outsideCorners=false){
+  let width=null,outside=0;
   for(const other of resolved){
     if(other===record||other.wall.level!==record.wall.level)continue;
     const {a:c,b:d,along}=other;
     if(segDist(point,c,d)>EPS)continue;
-    if(!includeFarSide&&Math.max((c[0]-point[0])*inward[0]+(c[1]-point[1])*inward[1],(d[0]-point[0])*inward[0]+(d[1]-point[1])*inward[1])<=EPS)continue;
     if(Math.abs(record.along[0]*along[1]-record.along[1]*along[0])<=1e-4)continue;
-    width=Math.max(width,(other.wall.thickness||0)/2);
+    const half=(other.wall.thickness||0)/2;
+    if(!includeFarSide&&Math.max((c[0]-point[0])*inward[0]+(c[1]-point[1])*inward[1],(d[0]-point[0])*inward[0]+(d[1]-point[1])*inward[1])<=EPS){
+      if(outsideCorners)outside=Math.max(outside,half);
+      continue;
+    }
+    width=Math.max(width??0,half);
   }
-  return width;
+  // Near-side joins win; only a far-side-only corner extends the usable face.
+  return width??-outside;
 }
 export function contains(polygon,p){
   let hit=false;
@@ -42,14 +47,14 @@ export function contains(polygon,p){
   return polygon.length>=3&&hit;
 }
 
-export function wallFaceFrame(building,host,at,includeFarSide=false){
+export function wallFaceFrame(building,host,at,includeFarSide=false,{outsideCorners=false}={}){
   host=host||{};
   if(!['left','right'].includes(host.side)||!Number.isFinite(at))return null;
   if(typeof host.wall!=='string')return null;
   const resolved=resolvedWalls(building),record=resolved.find(r=>r.wall.id===host.wall);
-  return record?frame(building,record,host.side,at,resolved,true,includeFarSide):null;
+  return record?frame(building,record,host.side,at,resolved,true,includeFarSide,outsideCorners):null;
 }
-function frame(building,record,side,at,resolved,clearEnds=false,includeFarSide=false){
+function frame(building,record,side,at,resolved,clearEnds=false,includeFarSide=false,outsideCorners=false){
   const {wall,a,b,length,along}=record,normal=[-along[1]+0,along[0]+0],sign=side==='left'?1:-1;
   const inward=normal.map(v=>v*sign+0),thickness=wall.thickness||0;
   let offset=0;
@@ -66,11 +71,11 @@ function frame(building,record,side,at,resolved,clearEnds=false,includeFarSide=f
   const level=(building.levels||[]).find(l=>l.id===wall.level)||null;
   return {wall,room,level,a:[...a],b:[...b],along,inward,normal,face,length,
     floor:(level?.elevation||0)+(room?.floor_offset_ft||0),exterior:wall.exterior||false,
-    start:(clearEnds?clearance(record,a,inward,resolved,includeFarSide):0)+0,
-    end:length-(clearEnds?clearance(record,b,inward,resolved,includeFarSide):0)+0};
+    start:(clearEnds?clearance(record,a,inward,resolved,includeFarSide,outsideCorners):0)+0,
+    end:length-(clearEnds?clearance(record,b,inward,resolved,includeFarSide,outsideCorners):0)+0};
 }
 
-export function wallFaceLine(building,host){
+export function wallFaceLine(building,host,{outsideCorners=false}={}){
   if(!host||!['left','right'].includes(host.side)||typeof host.wall!=='string')return null;
   let resolved=resolvedWalls(building);const record=resolved.find(r=>r.wall.id===host.wall);if(!record)return null;
   resolved=resolved.filter(r=>r.wall.level===record.wall.level);
@@ -95,7 +100,7 @@ export function wallFaceLine(building,host){
           Math.max(...[other.a,other.b].map(p=>dot(p.map((v,i)=>v-point[i]),anchor.inward)))>EPS);
         if(!blocked){found=[candidate,{wall:candidate.wall.id,offset_ft:coordinate(f.a)+0,reversed,side},far];break;}
       }
-      if(!found){ends.push(coordinate(point)-direction*clearance(current,point,anchor.inward,resolved)+0);endPoints.push([...point]);break;}
+      if(!found){ends.push(coordinate(point)-direction*clearance(current,point,anchor.inward,resolved,false,outsideCorners)+0);endPoints.push([...point]);break;}
       const [f,entry,far]=found;current=f;point=far;visited.add(entry.wall);walls.push(entry);
     }
   }

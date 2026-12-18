@@ -634,7 +634,7 @@ for(const c of config.cases){
         for words in ['oven_tower (oven_micro/double_oven)','fridge (bare/panel)',
                       'bottom_in 24-120','height_in 6-96','depth_in 6-36','upper.depth_in 6-24','base cabinet at least 36 in wide',
                       'counts have no hard cap','Room fireplaces have no hard count cap',
-                      'stacked|chimney_hood|niche|floating_shelf', 'hutch=true', 'faces=front|end', 'behind the front run, at the end of the counter', 'backsplash=uppers|full', 'hood and floating shelves default to box']:
+                      'stacked|chimney_hood|niche|floating_shelf', 'hutch=true', 'faces=front|end', 'fill the island end behind the front run', 'rear cabinets fit between the two end cabinets', 'space between the end cabinets (the full box length when neither end is storage)', 'backsplash=uppers|full', 'hood and floating shelves default to box']:
             with self.subTest(words=words): self.assertIn(words,prompt)
 
     def test_ops_local_and_bridge(self):

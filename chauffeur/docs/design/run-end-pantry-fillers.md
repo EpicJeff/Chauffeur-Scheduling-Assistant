@@ -110,6 +110,19 @@ Owner, later on 2026-12-18: an island's `cabinet` or `shelves` end should not ad
   - the shallow case draws a panel and shows the fit message.
 - The demo `twin-kitchen-island-ends`, if it exists, otherwise one added to `twin-kitchen-end-pantry`, captured at High and Low.
 
+### 4a. Correction (owner, 2026-12-18 evening): the end cabinet spans the whole back side
+
+The owner: the end cabinet should span the whole side of the back and squeeze the rear-facing cabinets in. The only change from the old behaviour was supposed to be that it no longer reaches the front.
+
+- Across the island (z), a storage end runs from the back of the front run (`bd` plus the back panel) to the back face of the island:
+  - `faces:'front'`: to the counter's back edge `hiZ` (unchanged from section 4).
+  - `faces:'both'`: to the back face of the rear cabinets (`bd + back.depth_in`); the counter overhang beyond stays open as today.
+- The rear-facing row is squeezed: it fills the box length minus `ends.depth_in` at each storage end.
+  - Even layout: the bays are recomputed over the shorter span.
+  - Custom `back.elements`: widths are the owner's numbers and are not rescaled; the back-row fit check compares their sum with the shorter span ("Back row runs/is N in past/short of the space between the end cabinets.").
+- The "too shallow" panel and its message apply only when the zone is under 9 in deep, which now happens only on `faces:'front'` islands with less than 9 in of back overhang.
+- Bake: marker `+island-end-behind-2` replaces `-1`.
+
 ## 5. Hutch = a normal upper plus counter cabinets
 
 Owner, 2026-12-18: the Hutch option isn't right. It should be exactly a normal upper (with the stacked option), with another set of cabinets filling the space between the uppers and the counter.
