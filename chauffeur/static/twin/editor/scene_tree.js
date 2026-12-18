@@ -74,7 +74,9 @@ export function sceneRows(plan, haState = null) {
       const vanityRoom=rooms.get(vanityRooms.get(JSON.stringify([b.id,p.entity_id,p.id])));
       if(vanityRoom)return vanityRoom;
       if(fixture&&anchored?.kind==='wall'&&wall){
-        const room=local&&(b.rooms||[]).find(r=>boundsWall(r,wall)&&r.polygon&&contains(r.polygon,local));
+        const inRoom=r=>r.polygon&&contains(r.polygon,local);
+        // A wall kept whole across a T-junction bounds none of its rooms; fall back to any room on its level holding the light.
+        const room=local&&((b.rooms||[]).find(r=>boundsWall(r,wall)&&inRoom(r))||(b.rooms||[]).find(r=>r.level===wall.level&&inRoom(r)));
         return rooms.get(room?.id)||levels.get(wall.level)||building;
       }
       const room = rooms.get(host.floor || host.ceiling || p.room) || rooms.get(wall && wallRoom(wall)?.id);

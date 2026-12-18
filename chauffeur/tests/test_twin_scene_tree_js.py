@@ -68,8 +68,16 @@ console.log('  ok a porch that is also a room is listed once');
     {id:'bathroom',level:'L',walls:['wall'],polygon:[[0,0],[10,0],[10,16],[0,16]]}],
    runs:[{id:'run:0',kind:'bath',host:{wall:'wall',side:'left'},at:8,elements:[{type:'vanity',width_in:60,upper:{type:'mirror',lights:{entity:'light.bath',style:'sconces',ids:['vanity-1','vanity-2']}}}]}]};
   const plan={buildings:[shared],light_fixtures:{'light.bath':['vanity-1','vanity-2'].map(id=>({id,at:[10.5,8,4],anchor:{host:{kind:'wall',id:'wall',building:'shared'}}}))}};
+  // The lights sit on the bedroom side on purpose: the run's room must win over geometry.
   const rows=sceneRows(plan);assert.equal(rows.find(r=>r.id==='run:0').parent.id,'bathroom');
   for(const id of ['vanity-1','vanity-2'])assert.equal(rows.find(r=>r.id===id).parent.id,'bathroom');
+ });
+ check('a light on a wall kept whole past a T-junction lists under the room holding it',()=>{
+  const t={id:'t',position:[0,0],levels:[{id:'L',elevation:0}],walls:[{id:'long',level:'L',joints:['a','c']}],
+   rooms:[{id:'den',level:'L',joints:['a','b','c','d'],polygon:[[0,0],[10,0],[10,10],[0,10]]}]};
+  const p={buildings:[t],light_fixtures:{'light.den':[{id:'den-sconce',at:[5,0.5,5],anchor:{host:{kind:'wall',id:'long',building:'t'}}},
+   {id:'den-outside',at:[5,-0.5,5],anchor:{host:{kind:'wall',id:'long',building:'t'}}}]}};
+  const rows=sceneRows(p);assert.equal(rows.find(r=>r.id==='den-sconce').parent.id,'den');assert.equal(rows.find(r=>r.id==='den-outside').parent.id,'L');
  });
  assert.deepEqual(failures,[]);
 }
