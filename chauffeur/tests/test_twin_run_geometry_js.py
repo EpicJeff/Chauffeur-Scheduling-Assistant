@@ -150,6 +150,10 @@ await regression('Final 5c oven rail bake marker covers non-stacked towers in th
  const stamp=(variant,height_in)=>{const p=plan([{type:'oven_tower',variant,upper:{type:'none'}}]);p.buildings[0].runs[0].uppers={bottom_in:54,height_in};return keyInputs({plan:p}).generator.includes('+stacked-tall-glass-1');};
  assert.ok(stamp('oven_micro',20));assert.ok(stamp('double_oven',32));
  assert.ok(!stamp('oven_micro',18));assert.ok(!stamp('oven_micro',22));assert.ok(!stamp('double_oven',36));
+ // Exactly 4 in keeps main's door (handle above the oven); under 4 in is a handle-less rail.
+ const handleAbove=async height_in=>{const p=plan([{type:'oven_tower',upper:{type:'none'}}]);p.buildings[0].runs[0].uppers={bottom_in:54,height_in};
+  return localTriangles(await build(p,'high'),p,'hardware').some(t=>t.c[1]>6+1e-3);};
+ assert.ok(await handleAbove(22));assert.ok(!await handleAbove(20));
 });
 await regression('O1 flush fridge bake marker excludes ghost proposal invalid and panel fridges',async()=>{
  for(const panels of [undefined,'both','left','right','none'])for(const type of ['cabinet','stacked']){

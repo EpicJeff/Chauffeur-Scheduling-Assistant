@@ -684,7 +684,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           if(!model){applianceFront(a,b,low,Math.min(top,mid),depth);applianceFront(a,b,mid,Math.min(top,highTop),depth);}
           doors(a,b,toe,low,depth);
           const frontBottom=Math.min(top,highTop);
-          if(top-frontBottom<4*I)box('doors',a,b,frontBottom,top,depth-.75*I,depth);
+          if(top-frontBottom<4*I-EPS)box('doors',a,b,frontBottom,top,depth-.75*I,depth);
           else doors(a,b,frontBottom,top,depth,true,tallStack?stackedStyle(e):p.style.door);
         }
         if(tall&&!tallStack)crown(a,b,depth);
