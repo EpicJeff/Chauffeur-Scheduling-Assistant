@@ -610,7 +610,7 @@ def kitchen_appliances_demo_model():
 
 
 def kitchen_stacked_tall_demo_model():
-    """Opt-in north-wall towers, aligned stacks and both per-tier glass choices."""
+    """Opt-in north-wall towers, aligned stacks and all per-tier glass choices."""
     from services import twin_model_ops
     model=kitchen_appliances_demo_model()
     elements=[dict(type='base',width_in=36,upper=dict(type='stacked',glass='top')),
@@ -618,7 +618,8 @@ def kitchen_stacked_tall_demo_model():
               dict(type='pantry',width_in=24,upper=dict(type='stacked',glass='both')),
               dict(type='wine_column',width_in=24,upper=dict(type='stacked')),
               dict(type='base',width_in=30,upper=dict(type='stacked',glass='both')),
-              dict(type='fridge',width_in=36,upper=dict(type='stacked'))]
+              dict(type='fridge',width_in=36,upper=dict(type='stacked')),
+              dict(type='base',width_in=30,upper=dict(type='stacked',glass='lower'))]
     return twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run='run:0',elements=elements))[0]
 
 

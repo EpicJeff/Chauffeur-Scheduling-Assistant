@@ -270,7 +270,7 @@ const cases={
  add_stacked_tower_micro:{op:'add_run',building:'a',wall:'w0',side:'left',at:8,elements:[{type:'oven_tower',variant:'oven_micro',upper:{type:'stacked'}}]},
  add_stacked_tower_wine:{op:'add_run',building:'a',wall:'w0',side:'left',at:8,elements:[{type:'wine_column',model:'invented',upper:{type:'stacked'}}]},
  add_stacked_glass_solid:{op:'add_run',building:'a',wall:'w0',side:'left',at:8,style:{door:'glass'},elements:[{type:'base',upper:{type:'stacked'}},{type:'base',upper:{type:'stacked',glass:'solid'}}]},
- add_stacked_glass:{op:'add_run',building:'a',wall:'w0',side:'left',at:8,elements:[{type:'base',upper:{type:'stacked',glass:'top'}},{type:'pantry',upper:{type:'stacked',glass:'both'}}]},
+ add_stacked_glass:{op:'add_run',building:'a',wall:'w0',side:'left',at:8,elements:[{type:'base',upper:{type:'stacked',glass:'top'}},{type:'pantry',upper:{type:'stacked',glass:'both'}},{type:'base',upper:{type:'stacked',glass:'lower'}}]},
  add_kitchen_details:{op:'add_run',building:'a',wall:'w0',side:'left',at:8,backsplash:'full',elements:[{type:'base',width_in:36,upper:{type:'stacked'}},{type:'range',width_in:30,upper:{type:'chimney_hood'}},{type:'base',width_in:36,upper:{type:'floating_shelf'}}]},
  add_kitchen_extension:{op:'add_run',building:'a',wall:'w0',side:'left',at:8,elements:[{type:'base',width_in:36}],extension:{end:'end',length_in:48}},
  update_chimney:{op:'update_chimney',building:'a',chimney:'chimney',at:[5,4],top_ft:4,cap:false},
