@@ -371,6 +371,25 @@ await test('generator_stair_patch_room_overlap_sloped_and_no_upper_footprint',as
  p.buildings[0].levels.pop();p.buildings[0].rooms.pop();delete p.buildings[0].stairs[0].to_level;
  out=await build(p);pos=positionsFor(out,'stair');near(area(pos),36,.01);assert.ok(tris(pos).flat().some(v=>v[2]>18.1),'no target storey uses roof underside');
 });
+await test('owning_flat_room_keeps_stair_patch_and_soffit_at_equal_plate',async()=>{
+ for(const ceiling of ['flat','sloped'])for(const owned of [true,false]){
+  const p=fixtureStair(),b=p.buildings[0];
+  Object.assign(b.stairs[0],{from:[2,1.6],to:[14,1.6],width:3,ceiling});
+  b.rooms[1].polygon=owned?[[0,0],[20,0],[20,20],[0,20],[0,3.1],[13.9,3.1],[13.9,.1],[0,.1]]:square(16,16,4);
+  Object.assign(b.roof.sections[0],{ridge:'x',plate:18});
+  const out=await build(p),pos=positionsFor(out,'stair');
+  const surfaces=tris(pos).filter(t=>area(t.flat())>1e-8);
+  assert.ok(surfaces.length,'stair overhead geometry inspected');
+  if(owned){
+   if(ceiling==='flat')for(const v of surfaces.flat())near(v[2],18);
+   else for(const v of surfaces.flat())near(v[2],9+9*(v[0]-2)/12);
+  }else{
+   const depth=.25*Math.hypot(1,.5)+.02;
+   for(const v of surfaces.flat())assert.ok(v[2]<=18+.5*v[1]-depth+1e-4,'unowned opening keeps roof-following cap');
+  }
+  console.log('STAIR_BEARING_COST '+JSON.stringify({ceiling,owned,draws:counts(out).draws,triangles:pos.length/9}));
+ }
+});
 await test('generator_low_roof_caps_flat_patch_and_every_crossed_floor_has_edges',async()=>{
  const p=fixtureStair(),b=p.buildings[0];b.roof.sections[0].plate=11;b.roof.sections[0].ridge='x';
  let out=await build(p),pos=positionsFor(out,'stair');near(area(pos),36,.01);

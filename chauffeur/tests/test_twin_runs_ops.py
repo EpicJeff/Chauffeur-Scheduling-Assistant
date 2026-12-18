@@ -19,6 +19,69 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_task32_table_operation_messages(self):
+        model=house()
+        for action,fields,expected in [
+            ('add',dict(kind='island',form='table',room='left',at=[5,8]),'Added'),
+            ('update',dict(run='run:0',height_in=30),'Changed'),
+            ('delete',dict(run='run:0'),'Removed'),
+        ]:
+            model,words=ops.apply(model,command(action,**fields))
+            self.assertTrue(words.startswith(f'{expected} the table.'),words)
+
+    def test_task32_table_switch_uses_room_island_defaults(self):
+        cases=[]
+        for room in ('left','right'):
+            model,_=ops.apply(house(),command('add',kind='island',form='table',room=room,at=[5,8]))
+            before=bridge.flatten(model)
+            operation=command('update',run='run:0',form='island',room=room)
+            changed,words=ops.apply(model,operation)
+            added,_=ops.apply(house(),command('add',kind='island',room=room,at=[5,8]))
+            self.assertEqual(changed['buildings'][0]['runs'][0],added['buildings'][0]['runs'][0])
+            self.assertIn('Changed the island.',words)
+            cases.append(dict(before=before,op=operation,after=bridge.flatten(changed)))
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
+''',dict(cases=cases)),0)
+
+    def test_task32_table_ops_and_form_switch(self):
+        model=house();cases=[]
+        for operation in [command('add',kind='island',form='table',room='left',at=[5,8]),
+                          command('update',run='run:0',length_in=96,width_in=42,height_in=30,legs='inset'),
+                          command('update',run='run:0',form='island',elements=[dict(type='base')]),
+                          command('update',run='run:0',form='table',height_in=42)]:
+            before=copy.deepcopy(model);model,_=ops.apply(model,operation)
+            r=model['buildings'][0]['runs'][0]
+            if r.get('form')=='table': self.assertNotIn('elements',r)
+            else: self.assertNotIn('length_in',r)
+            cases.append(dict(before=bridge.flatten(before),op=operation,after=bridge.flatten(model)))
+        bad=[command('update',run='run:0',**{k:[]}) for k in ('elements','faces','seating','ends','back','uppers','appliances')]
+        for operation in bad:
+            snapshot=copy.deepcopy(model)
+            with self.assertRaisesRegex(ValueError,r'A table has no cabinets\. Switch it to Island to add them\.'): ops.apply(model,operation)
+            self.assertEqual(model,snapshot)
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
+for(const op of config.bad){const b=structuredClone(config.last.buildings[0]),snapshot=structuredClone(b);assert.equal(applyRunOperation(b,op),'A table has no cabinets. Switch it to Island to add them.');assert.deepEqual(b,snapshot);}
+''',dict(cases=cases,bad=bad,last=bridge.flatten(model))),0)
+
+    def test_task25_ops_round_trip(self):
+        model,_=ops.apply(house(),command('add',wall='south',at=8,elements=[dict(type='base')]))
+        cases=[]
+        for e in [dict(type='rangetop',forward_in=2,model='range-top'),dict(type='filler',variant='fluted'),
+                  dict(type='beverage_fridge',model='beverage'),dict(type='wine_column',variant='double',width_in=36,model='wine'),
+                  dict(type='appliance_bay',model='bins'),dict(type='fridge',alcove=True),dict(type='sink',style='apron',forward_in=3)]:
+            op=command('update',run='run:0',elements=[e],materials=dict(sink=dict(id='floor')))
+            after,_=ops.apply(model,op)
+            self.assertEqual(after['buildings'][0]['runs'][0]['elements'],[e])
+            cases.append(dict(before=bridge.flatten(model),op=op,after=bridge.flatten(after)));model=after
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
+''',dict(cases=cases)),0)
+
     def test_fixture_fields_round_trip(self):
         model,_=ops.apply(house(),command('add',wall='south',at=8,elements=[dict(type='base')]))
         cases=[]

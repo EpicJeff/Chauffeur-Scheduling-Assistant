@@ -1,10 +1,10 @@
 import { twinDanger, twinAttention } from '../palette.js';
-import { kitchenRun, ELEMENT_TYPES, BUILT_IN_TYPES, ISLAND_TYPES, ISLAND_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
+import { kitchenRun, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
 
-const labels={base:'Base cabinet',sink:'Sink',dishwasher:'Dishwasher',range:'Range',cooktop:'Cooktop',oven_tower:'Oven tower',fridge:'Fridge',pantry:'Pantry',filler:'Filler',
+const labels={rangetop:'Rangetop',beverage_fridge:'Beverage fridge',wine_column:'Wine column',appliance_bay:'Appliance bay',plain:'Plain',fluted:'Fluted',single:'Single',double:'Double',base:'Base cabinet',sink:'Sink',dishwasher:'Dishwasher',range:'Range',cooktop:'Cooktop',oven_tower:'Oven tower',fridge:'Fridge',pantry:'Pantry',filler:'Filler',
   cabinet:'Cabinet',shelves:'Shelves',tall:'Tall',bookcase:'Bookcase',desk:'Desk',seat:'Seat',media:'Media',laundry:'Laundry',hook_rail:'Hook rail',
   doors:'Doors',drawers:'Drawers',cubbies:'Cubbies',open:'Open',side_by_side:'Side by side',stacked:'Stacked',panel:'Panel',lockers:'Lockers',hooks:'Hooks',
   oven_micro:'Oven + microwave',double_oven:'Double oven',bare:'Bare',glass:'Glass',shelf:'Shelf',hood:'Hood',chimney_hood:'Chimney hood',microwave:'Microwave, cabinet above',hutch:'Hutch',niche:'Niche',floating_shelf:'Floating shelves',none:'None'};
@@ -13,21 +13,21 @@ const fmtIn=v=>String(Math.round(v*10)/10);
 
 export function drawRunShelf(host,record,options) {
   if(record?.kind!=='run')return;
-  const {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved,kitchenStats,liveRunFit}=options;
+  const {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved,kitchenStats,liveRunFit,runForms=new Map()}=options;
   const buildingId=record.building.id,id=record.piece.id;
   const building=()=>getPlan().buildings.find(b=>b.id===buildingId);
   const latest=()=>building()?.runs?.find(r=>r.id===id);
   const parsed=()=>latest()&&kitchenRun(latest());
   const frame=()=>latest()&&(island?islandFrame(building(),latest()):runFrame(building(),latest()));
-  const p=kitchenRun(record.piece),built=p.kind==='built_in',island=p.kind==='island',typeMap=built?BUILT_IN_TYPES:island?Object.fromEntries(ISLAND_TYPES.map(t=>[t,ELEMENT_TYPES[t]])):ELEMENT_TYPES;
-  const root=document.createElement('section');root.setAttribute('aria-label',island?'Island':built?'Built-in':'Kitchen');host.append(root);
+  const p=kitchenRun(record.piece),built=p.kind==='built_in',island=p.kind==='island',table=island&&p.form==='table',typeMap=built?BUILT_IN_TYPES:island?Object.fromEntries(ISLAND_TYPES.map(t=>[t,ELEMENT_TYPES[t]])):ELEMENT_TYPES;
+  const root=document.createElement('section');root.setAttribute('aria-label',table?'Table':island?'Island':built?'Built-in':'Kitchen');host.append(root);
   const error=document.createElement('small');error.setAttribute('role','status');root.append(error);
   const fail=err=>{error.textContent=err.message;report(Object.assign(err,{shown:true}));};
   const operation=patch=>({op:'update_run',building:buildingId,run:id,...patch});
-  const change=patch=>Promise.resolve(queue(async()=>{
+  const change=(patch,afterSave)=>Promise.resolve(queue(async()=>{
     if(!canEdit())return false;
     error.textContent='';if(!latest())throw new Error(island?'That island is missing.':built?'That built-in is missing.':'That kitchen run is missing.');
-    await op(operation(typeof patch==='function'?patch():patch));onSaved?.();return true;
+    await op(operation(typeof patch==='function'?patch():patch));afterSave?.();onSaved?.();return true;
   })).catch(err=>{fail(err);return false;});
   const section=name=>{const s=document.createElement('section');s.setAttribute('aria-label',name);const h=document.createElement('h4');h.textContent=name;s.append(h);root.append(s);return s;};
   const controls=[],disabledControls=new Set();
@@ -64,6 +64,29 @@ export function drawRunShelf(host,record,options) {
     wrap.append(input);parent.append(wrap);controls.push(input);return input;
   }
   function button(parent,text,fn,disabled=false){const b=document.createElement('button');b.type='button';b.textContent=text;b.dataset.runDisabled=String(disabled);b.disabled=disabled||!canEdit();b.addEventListener('click',()=>{if(canEdit()&&!disabled)fn();});parent.append(b);return b;}
+  if(island){
+    const choices=document.createElement('div');choices.className='editor-material-actions editor-card-row editor-yard-look-row';choices.setAttribute('role','group');choices.setAttribute('aria-label','Island or Table');root.insertBefore(choices,error);
+    const formFields={island:['elements','faces','seating','ends','back','style','materials'],table:['length_in','width_in','height_in','legs','materials']};
+    for(const form of ['island','table']){
+      const b=button(choices,form==='table'?'Table':'Island',()=>{
+        let cache;
+        return change(()=>{
+          const cur=latest(),active=cur.form??'island';if(active===form)return {form};
+          const key=JSON.stringify([buildingId,id]),saved=runForms.get(key)||{};
+          cache={key,saved:{...saved,[active]:Object.fromEntries(formFields[active].filter(k=>k in cur).map(k=>[k,structuredClone(cur[k])]))}};
+          return {form,...(saved[form]||{})};
+        },()=>{if(cache)runForms.set(cache.key,cache.saved);});
+      });b.setAttribute('aria-pressed',String((table?'table':'island')===form));
+    }
+  }
+  if(table){
+    const size=section('Size');
+    for(const [key,label] of [['length_in','Length (in)'],['width_in','Width (in)'],['height_in','Height (in)']])field(size,label,p[key],value=>change({[key]:value}),null,TABLE_RANGES[key]);
+    const heights=document.createElement('div');heights.className='editor-material-actions editor-card-row editor-yard-look-row';heights.setAttribute('role','group');heights.setAttribute('aria-label','Height presets');size.append(heights);
+    for(const [text,height] of [['Table 30',30],['Counter 36',36],['Bar 42',42]]){const b=button(heights,text,()=>change({height_in:height}));b.setAttribute('aria-pressed',String(p.height_in===height));}
+    field(size,'Legs',p.legs,value=>change({legs:value}),[['corner','Corners'],['inset','Inset']]);
+    field(size,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
+  }
   if(built){
     const layout=section('Layout');
     field(layout,'Fill space',!!p.fill,value=>change(()=>{
@@ -87,14 +110,42 @@ export function drawRunShelf(host,record,options) {
     if(customTop)field(layout,'Top height (in)',record.piece.top.height_in,value=>change(()=>({top:{height_in:value}})),null,[48,144]);
     else if(topInfo?.vaulted){const note=document.createElement('p');note.className='editor-yard-look-note';note.dataset.runVaulted='';note.textContent='Top follows the roof here';layout.append(note);}
   }
-  if(island){
+  if(island&&!table){
     const layout=section('Island layout');
-    field(layout,'Faces',p.faces,value=>change(()=>({faces:value,...(value==='both'&&parsed().seating.side==='back'?{seating:{...parsed().seating,side:'none'}}:{})})),[['front','One side'],['both','Both sides']]);
-    const seating=section('Seating');
-    const side=field(seating,'Seating side',p.seating.side,value=>change(()=>({seating:{...parsed().seating,side:value}})),[['back','Back'],['left','Left'],['right','Right'],['none','None']]);
+    field(layout,'Faces',p.faces,value=>change({faces:value}),[['front','One side'],['both','Both sides']]);
     if(p.faces==='both'){
-      [...side.children].find(o=>o.value==='back').disabled=true;
-      const reason=document.createElement('small');reason.textContent='Seating on the back needs a one-sided island.';seating.append(reason);
+      const back=section('Back side');
+      field(back,'Back depth (in)',p.back.depth_in,value=>change(()=>({back:{...latest().back,depth_in:value}})),null,[9,24]);
+      field(back,'Back layout',p.back.elements?'custom':'even',value=>change(()=>{
+        const next={...latest().back};
+        if(value==='custom'){
+          const width=parsed().elements.reduce((n,e)=>n+e.width_in,0),n=Math.ceil(width/36-1e-6),bay=Math.round(width/n*8)/8;
+          next.elements=Array.from({length:n},(_,i)=>({type:'base',width_in:i===n-1?width-bay*(n-1):bay}));
+        }else delete next.elements;
+        return {back:next};
+      }),[['even','Even doors'],['custom','Set my own']]);
+      const editBack=(index,edit)=>change(()=>{
+        const next=structuredClone(latest().back);edit(next.elements[index],next.elements);return {back:next};
+      });
+      for(const [index,e] of (p.back.elements||[]).entries()){
+        const row=document.createElement('section');row.dataset.runBackElement=String(index);back.append(row);
+        const label=part=>`Back element ${index+1} ${part}`,spec=elementSpec(p,e);
+        field(row,label('type'),e.type,type=>editBack(index,element=>{
+          const next=elementSpec(p,{type});element.type=type;element.width_in=next.width_in[2];delete element.variant;
+        }),[['base','Base cabinet'],['shelves','Shelves'],['filler','Filler']]);
+        if(spec.variants.length)field(row,label('variant'),e.variant,value=>editBack(index,element=>{element.variant=value;}),spec.variants.map(v=>[v,variantLabel(v)]));
+        field(row,label('width (in)'),e.width_in,value=>editBack(index,element=>{element.width_in=value;}),null,spec.width_in);
+        const move=to=>editBack(index,(_e,list)=>{const [e]=list.splice(index,1);list.splice(to,0,e);});
+        button(row,'Move left',()=>move(index-1),index===0);button(row,'Move right',()=>move(index+1),index===p.back.elements.length-1);
+        button(row,'Remove',()=>editBack(index,(_e,list)=>list.splice(index,1)),p.back.elements.length===1);
+      }
+      if(p.back.elements)button(back,'Add back element',()=>change(()=>({back:{...latest().back,elements:[...latest().back.elements,{type:'base',width_in:18}]}})));
+    }
+    const seating=section('Seating');
+    const seatingSide=field(seating,'Seating side',p.seating.side,value=>change(()=>({seating:{...parsed().seating,side:value}})),[['back','Back'],['left','Left'],['right','Right'],['none','None']]);
+    for(const side of ['left','right'])if(['cabinet','shelves'].includes(p.ends[side])){
+      [...seatingSide.children].find(o=>o.value===side).disabled=true;
+      const reason=document.createElement('small');reason.textContent=`Choose legs, a panel or nothing on the ${side} end for seating there.`;seating.append(reason);
     }
     const overhang=field(seating,'Seating overhang (in)',p.seating.overhang_in,value=>change(()=>({seating:{...parsed().seating,overhang_in:value}})),null,[6,24]);
     if(p.seating.side==='none'){
@@ -102,14 +153,23 @@ export function drawRunShelf(host,record,options) {
       const reason=document.createElement('small');reason.textContent='Choose a seating side to set its overhang.';seating.append(reason);
     }
     const ends=section('Ends');
-    for(const key of ['left','right'])field(ends,key==='left'?'Left end':'Right end',p.ends[key],value=>change(()=>({ends:{...parsed().ends,[key]:value}})),[['panel','Panel'],['waterfall','Waterfall'],['legs','Legs'],['none','None']]);
+    for(const key of ['left','right']){
+      const end=field(ends,key==='left'?'Left end':'Right end',p.ends[key],value=>change(()=>({ends:{...parsed().ends,[key]:value}})),[['panel','Panel'],['full_panel','Full panel'],['waterfall','Waterfall'],['legs','Legs'],['cabinet','Cabinet'],['shelves','Shelves'],['none','None']]);
+      if(p.seating.side===key){
+        for(const kind of ['cabinet','shelves'])[...end.children].find(o=>o.value===kind).disabled=true;
+        const reason=document.createElement('small');reason.textContent=`Choose another seating side to use a cabinet or shelves on the ${key}.`;ends.append(reason);
+      }
+    }
+    if(['left','right'].some(k=>['cabinet','shelves'].includes(p.ends[k])))field(ends,'End depth (in)',p.ends.depth_in,value=>change(()=>({ends:{...parsed().ends,depth_in:value}})),null,[9,18]);
     field(layout,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
-  }else if(!built){
+  }else if(!built&&!table){
     const extension=section('Counter');
     field(extension,'Counter extension',p.extension?.end||'none',value=>change(()=>({extension:value==='none'?null:{end:value,length_in:parsed().extension?.length_in??36}})),[['none','None'],['start','Start'],['end','End']]);
     if(p.extension)field(extension,'Extension length (in)',p.extension.length_in,value=>change(()=>({extension:{...parsed().extension,length_in:value}})),null,[12,72]);
   }
-  const elements=section('Elements'),span=built&&p.fill?runSpan(record.building,record.piece):null;
+  let elements=null;
+  if(!table){
+  elements=section('Elements');const span=built&&p.fill?runSpan(record.building,record.piece):null;
   const editElement=(index,edit)=>change(()=>{
     const elements=structuredClone(latest().elements);edit(elements[index],elements);
     const element=elements[index];
@@ -127,36 +187,44 @@ export function drawRunShelf(host,record,options) {
       if(island||!next.uppers.includes(element.upper?.type))delete element.upper;
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;
-      delete element.style;delete element.faucet_model;
-      if(['oven_tower','pantry','fridge'].includes(type))delete element.backsplash;
+      delete element.style;delete element.faucet_model;delete element.alcove;delete element.panels;
+      if(['oven_tower','pantry','fridge','wine_column'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{
       element.variant=value;
+      if(element.type==='wine_column'&&value==='double'&&(element.width_in??24)<36)element.width_in=36;
+      if(element.type==='fridge'&&value==='panel'){delete element.alcove;delete element.panels;}
       if(built&&element.type==='laundry'){
         if(value==='stacked')element.upper={type:'none'};
         else if(value==='side_by_side'&&'width_in' in element&&element.width_in<54)element.width_in=54;
       }
     }),spec.variants.map(v=>[v,variantLabel(v)]));
+    if(takesPanels(e))field(row,label('side panels'),e.panels,value=>editElement(index,element=>{if(value==='both')delete element.panels;else element.panels=value;}),[['both','Both'],['left','Left'],['right','Right'],['none','None']]);
     const isAuto=built&&p.fill&&!('width_in' in record.piece.elements[index]);
     const sharedWidth=span?span.widths_in[index]:e.width_in;
-    const minW=built&&e.type==='laundry'&&e.variant==='side_by_side'?54:spec.width_in[0];
+    const minW=e.type==='wine_column'&&e.variant==='double'?36:built&&e.type==='laundry'&&e.variant==='side_by_side'?54:spec.width_in[0];
     field(row,label('width (in)'),isAuto?'':e.width_in,value=>editElement(index,element=>{
       if(value===null)delete element.width_in;else element.width_in=value;
     }),null,[minW,spec.width_in[1]],built&&p.fill?{allowEmpty:true,placeholder:isAuto?`Auto (${fmtIn(sharedWidth)} in)`:'Auto'}:{});
-    if(!island&&spec.uppers.length>1){
+    if(!built)field(row,label('pull-forward (in)'),record.piece.elements[index].forward_in??'',value=>editElement(index,element=>{if(value===null||value===0)delete element.forward_in;else element.forward_in=value;}),null,[0,3],{allowEmpty:true,placeholder:'0'});
+    if(e.type==='fridge'&&e.variant!=='panel')field(row,label('alcove'),!!e.alcove,value=>editElement(index,element=>{if(value){element.alcove=true;delete element.upper;}else delete element.alcove;}));
+    if(!island&&spec.uppers.length>1&&!e.alcove){
       const upper=field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,!built&&v==='stacked'?'Stacked to ceiling':labels[v]]));
       if(!built&&e.width_in<24&&spec.uppers.includes('niche')){
         [...upper.children].find(o=>o.value==='niche').disabled=true;
         const reason=document.createElement('small');reason.textContent='A niche needs an upper at least 24 in wide.';row.append(reason);
       }
     }
-    if(!built&&!island&&!['oven_tower','pantry','fridge'].includes(e.type))field(row,label('Backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
+    if(!built&&!island&&!['oven_tower','pantry','fridge','wine_column'].includes(e.type))field(row,label('backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
       if(value==='full')element.backsplash=value;else delete element.backsplash;
     }),[['uppers','Run setting'],['full','Full height']]);
-    if(e.type==='sink')field(row,label('Sink style'),e.style??'undermount',value=>editElement(index,element=>{
+    if(e.type==='sink')field(row,label('sink style'),e.style??'undermount',value=>editElement(index,element=>{
       if(value==='undermount')delete element.style;else element.style=value;
     }),[['undermount','Undermount'],['apron','Apron front'],['drop_in','Drop-in']]);
-    if(e.upper.type==='microwave')field(row,label('Microwave height (in)'),e.upper.height_in??17,value=>editElement(index,element=>{
+    if(e.upper.type==='stacked')field(row,label('doors'),e.upper.glass??(p.style.door==='glass'?'both':'solid'),value=>editElement(index,element=>{
+      element.upper={type:'stacked',...element.upper};if(value==='solid'&&parsed().style.door!=='glass')delete element.upper.glass;else element.upper.glass=value;
+    }),[['solid','Solid'],['top','Glass top'],['both','Glass both']]);
+    if(e.upper.type==='microwave')field(row,label('microwave height (in)'),e.upper.height_in??17,value=>editElement(index,element=>{
       element.upper={...element.upper,height_in:value};
     }),null,[14,20]);
     if(built){
@@ -193,15 +261,27 @@ export function drawRunShelf(host,record,options) {
       if(!allowed){[...input.children].find(o=>o.value==='lazy_susan').disabled=true;const reason=document.createElement('small');reason.textContent='Lazy susan needs both arms 36 in or longer.';s.append(reason);}
     }}
   }
-  const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless'};
-  for(const key of (island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
-    resolve:ref=>surfaceDescription(getPlan(),{ref:ref??(key==='hood'?parsed()?.materials.box:null),role:roles[key],building:building(),level:frame()?.level},getKit()),
+  }
+  const materials=section('Materials'),roles={base:'cabinet',box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:table?'counter':'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
+  for(const key of (table?TABLE_SLOTS:island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
+    resolve:ref=>{
+      const q=parsed(),inheritedSink=key==='sink'&&!ref;
+      const sinks=inheritedSink?(q?.elements||[]).filter(e=>e.type==='sink'):[],allApron=sinks.length>0&&sinks.every(e=>e.style==='apron');
+      if(inheritedSink&&allApron)return {ref:{color:'#f2f3f5'},current:{name:'Ceramic',color:'#f2f3f5',thumb:null},inherited:true,text:'House default: Ceramic'};
+      const fallback=key==='hood'?q?.materials.box:inheritedSink?q?.materials.appliance:null;
+      const description=surfaceDescription(getPlan(),{ref:ref??fallback,role:roles[key],building:building(),level:frame()?.level},getKit());
+      if(inheritedSink){
+        const name=sinks.some(e=>e.style==='apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
+        return {...description,current:{...description.current,name},inherited:true,text:`House default: ${name}`};
+      }
+      return description;
+    },
     materialOperation:ref=>operation({materials:{...latest()?.materials,[key]:ref}}),
     onChange:async ref=>{if(await change(()=>({materials:{...latest()?.materials,[key]:ref}}))===false)throw Object.assign(new Error(error.textContent),{shown:true});}
   }));
   const fit=section('Fit');fit.dataset.runFit='';
-  if(island)root.insertBefore(fit,elements);
-  if(island){const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent='The island shows red while it runs outside the room or overlaps something.';fit.append(note);}
+  if(island&&elements)root.insertBefore(fit,elements);
+  if(island){const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent=table?'The table shows red while it runs outside the room or overlaps something.':'The island shows red while it runs outside the room or overlaps something.';fit.append(note);}
   const cost=document.createElement('p');cost.className='editor-yard-look-note';cost.dataset.runCost='';root.append(cost);
   const messages=document.createElement('div');fit.append(messages);
   const refresh=(preview=null)=>{
@@ -211,6 +291,7 @@ export function drawRunShelf(host,record,options) {
     messages.replaceChildren();if(!r)return;
     const issues=(preview&&liveRunFit?.(b,r))??runFit(b,r),pr=kitchenRun(r);
     const hints=!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in?['Uppers start below the counter top.']:[];
+    if(island&&pr.faces==='both'&&pr.seating.side==='back'&&pr.seating.overhang_in<12)hints.push('Under 12 in of knee room.');
     for(const message of [...hints.map(text=>({text})),...issues.map(i=>({text:i.message,danger:i.kind!=='walkway',warning:i.kind==='walkway'})),...(!issues.length?[{text:island?'Fits the room.':'Fits the wall.'}]:[]),...(!island?runUpperMessages(b,r).map(text=>({text})):[])]){
       const line=document.createElement('p');line.textContent=message.text;if(message.danger){line.dataset.danger='';line.style.color=twinDanger;}else if(message.warning){line.dataset.warning='';line.style.color=twinAttention;}messages.append(line);
     }

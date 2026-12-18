@@ -13,6 +13,7 @@ from twin_editor_dom import run_node  # noqa: E402
 
 DRIVER = COMMON + r"""
 const { flatCeilingOn, ceilingPatches, flatCeilingPatches, lowestSupportHeight, verticalFaces, withoutCeilingFaces } = await import(file('static/twin/twin_ceilings.js'));
+const { roofLowersCeiling } = await import(file('static/twin/ceiling_slots.js'));
 
 const near = (a, b, tol = 1e-4, msg = '') => assert.ok(Math.abs(a - b) <= tol, `${msg ? msg + ': ' : ''}${a} != ${b}`);
 
@@ -1189,7 +1190,8 @@ registerHooks({resolve(spec,ctx,next){
 }});
 const probeGenerator=await import('ceiling-probe-generator');
 globalThis.__ceilingRoofProbe=(b,roof,sections)=>drawnRoofs.set(b.id,posTris2D(Array.from(roof.positions)).map((t,i)=>({
- ...t, thickness:sections[roof.section[i]].support?.kind&&sections[roof.section[i]].support.kind!=='walls'
+ ...t, section:sections[roof.section[i]],
+ thickness:sections[roof.section[i]].support?.kind&&sections[roof.section[i]].support.kind!=='walls'
    ? sections[roof.section[i]].thickness_ft??.25 : .25,
 })));
 globalThis.__ceilingInputProbe=(b,piece,level,supports,flatZ,floorZ,cuts)=>ceilingInputs.set(b.id+':'+piece.id,{supports,flatZ,floorZ,cuts});
@@ -1369,6 +1371,7 @@ async function ceilingProbe(plan, module=probeGenerator) {
      const d=Math.hypot(center[0]-p[0],center[1]-p[1]),t=d?Math.min(1,1e-5/d):0;
      const lookup=[p[0]+t*(center[0]-p[0]),p[1]+t*(center[1]-p[1])];
      const valid=roofSet.filter(r=>r.height(p)-r.depth>floor+1e-7);
+      const lowering=valid.filter(r=>room.kind==='porch'||roofLowersCeiling(r.section,room,level));
      const covering=valid.filter(r=>coversSample(lookup,r.pts));
      const hits=covering.map(r=>r.height(p)-r.depth),slabHits=slabs.filter(s=>coversSample(lookup,s.pts)).map(s=>s.height(p)-.02);
      // Float32 can put a shared-edge vertex on either incident face. Within
@@ -1377,12 +1380,12 @@ async function ceilingProbe(plan, module=probeGenerator) {
      const lookups=[lookup,p,...[[1,0],[-1,0],[0,1],[0,-1]].map(d=>[p[0]+d[0]*1e-5,p[1]+d[1]*1e-5])]
       .filter(q=>coversSample(q,tri.pts));
      const expectations=lookups.map(q=>Math.min(ceilingLine(q),
-      ...valid.filter(r=>coversSample(q,r.pts)).map(r=>r.height(p)-r.depth-.02),
+      ...lowering.filter(r=>coversSample(q,r.pts)).map(r=>r.height(p)-r.depth-.02),
       ...slabs.filter(s=>coversSample(q,s.pts)).map(s=>s.height(p)-.02)));
-     if(valid.some(r=>outlineDistance(p,r.pts)<=1e-5)) {
-      expectations.push(Math.min(ceilingLine(center),...valid.filter(r=>coversSample(center,r.pts)).map(r=>r.height(p)-r.depth-.02),
+     if(lowering.some(r=>outlineDistance(p,r.pts)<=1e-5)) {
+      expectations.push(Math.min(ceilingLine(center),...lowering.filter(r=>coversSample(center,r.pts)).map(r=>r.height(p)-r.depth-.02),
        ...slabs.filter(s=>coversSample(center,s.pts)).map(s=>s.height(p)-.02)));
-      expectations.push(Math.min(ceilingLine(p),...valid.filter(r=>coversSample(p,r.pts,1e-5)).map(r=>r.height(p)-r.depth-.02),
+      expectations.push(Math.min(ceilingLine(p),...lowering.filter(r=>coversSample(p,r.pts,1e-5)).map(r=>r.height(p)-r.depth-.02),
        ...slabs.filter(s=>coversSample(p,s.pts,1e-5)).map(s=>s.height(p)-.02)));
      }
      const expected=expectations.reduce((a,z)=>Math.abs(z-p[2])<Math.abs(a-p[2])?z:a,Infinity);

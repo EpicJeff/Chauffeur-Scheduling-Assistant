@@ -203,14 +203,15 @@ export function buildFireplaceBody(ctx, input) {
   // Partition the fireplace footprint at roof-plane/ridge/eave intersections
   // so ridges, valleys, slope breaks and eave edges are followed exactly
   // without gaps or wedges poking above the roof surface.
-  const roofUnderAt = (lx, lz) => {
+  const roofUnderAt = (lx, lz, heightAt = cells.heightAt) => {
     const [px, py] = planPt(lx, lz);
-    if (cells.heightAt) return cells.heightAt(px, py);
+    if (heightAt) return heightAt(px, py);
     const r = lowestRoofAbove(sections, px, py, floor);
     if (r !== null && r !== undefined) return supportCap(px, py, floor, r - ROOF_THICKNESS);
     const sup = supportCap(px, py, floor, Infinity);
     return Number.isFinite(sup) ? sup : null;
   };
+  const chaseRoofUnderAt = (lx, lz) => roofUnderAt(lx, lz, cells.chaseHeightAt || cells.heightAt);
   const evalPlane = (pl, p) => pl.a * p[0] + pl.b * p[1] + pl.c;
   const segHitsRect = (ax, az, bx, bz) => {
     let t0 = 0, t1 = 1;
@@ -264,12 +265,12 @@ export function buildFireplaceBody(ctx, input) {
     return cells2D;
   };
   const cells2D = partitionCells([[-halfW, bodyRear], [halfW, bodyRear], [halfW, front], [-halfW, front]]);
-  const fitCellPlane = poly => {
+  const fitCellPlane = (poly, heightAt = roofUnderAt) => {
     const n = poly.length;
     let cx = 0, cz = 0;
     for (const p of poly) { cx += p[0]; cz += p[1]; }
     cx /= n; cz /= n;
-    const zc = roofUnderAt(cx, cz);
+    const zc = heightAt(cx, cz);
     if (zc == null) return null;
     let bestArea = 0, p1 = null, p2 = null;
     for (let i = 0; i < n; i++) {
@@ -282,7 +283,7 @@ export function buildFireplaceBody(ctx, input) {
       }
     }
     if (!p1 || bestArea < 1e-10) return { a: 0, b: 0, c: zc };
-    const z1 = roofUnderAt(p1[0], p1[1]), z2 = roofUnderAt(p2[0], p2[1]);
+    const z1 = heightAt(p1[0], p1[1]), z2 = heightAt(p2[0], p2[1]);
     if (z1 == null || z2 == null) return { a: 0, b: 0, c: zc };
     const dx1 = p1[0] - cx, dz1 = p1[1] - cz, dy1 = z1 - zc;
     const dx2 = p2[0] - cx, dz2 = p2[1] - cz, dy2 = z2 - zc;
@@ -636,7 +637,7 @@ export function buildFireplaceBody(ctx, input) {
   if (roomChase) {
     const footprint = [[-halfW, -roomChase.depth], [halfW, -roomChase.depth],
       [halfW, -roomChase.wallDepth], [-halfW, -roomChase.wallDepth]];
-    let chaseCells = partitionCells(footprint).map(poly => ({poly, plane:fitCellPlane(poly)}));
+    let chaseCells = partitionCells(footprint).map(poly => ({poly, plane:fitCellPlane(poly, chaseRoofUnderAt)}));
     const covered = chaseCells.filter(item=>item.plane);
     if (covered.length && covered.length < chaseCells.length) {
       let obstacleTop = Infinity;
@@ -651,7 +652,7 @@ export function buildFireplaceBody(ctx, input) {
           const dx=mid[0]-centre[0],dz=mid[1]-centre[1],len=Math.hypot(dx,dz);
           const perimeter = (Math.abs(Math.abs(a[0])-halfW)<1e-4&&Math.abs(a[0]-b[0])<1e-4)
             || (Math.abs(a[1]-b[1])<1e-4&&(Math.abs(a[1]+roomChase.depth)<1e-4||Math.abs(a[1]+roomChase.wallDepth)<1e-4));
-          if (perimeter || !len || roofUnderAt(mid[0]+dx/len*.001,mid[1]+dz/len*.001)!=null) continue;
+          if (perimeter || !len || chaseRoofUnderAt(mid[0]+dx/len*.001,mid[1]+dz/len*.001)!=null) continue;
           const thickness=ROOF_THICKNESS*Math.sqrt(1+plane.a*plane.a+plane.b*plane.b);
           for (const p of [a,b]) obstacleTop=Math.min(obstacleTop,evalPlane(plane,p)+thickness-FASCIA.depthFt);
         }
@@ -886,7 +887,7 @@ export function buildFireplaceBody(ctx, input) {
             // Battens stand proud of the cladding, so their outboard tips
             // need the roof cap at their own plan point as well.
             for (let i = 0; i < p.count; i++) p.setY(i, Math.min(p.getY(i), chaseTopLimit,
-              roofUnderAt(p.getX(i), p.getZ(i)) ?? roomChase.top));
+              chaseRoofUnderAt(p.getX(i), p.getZ(i)) ?? roomChase.top));
             g.computeVertexNormals();
           }
           for (let i = 0; i < p.count; i++) {

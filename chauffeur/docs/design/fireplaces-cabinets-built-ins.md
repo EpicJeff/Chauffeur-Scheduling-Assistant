@@ -171,7 +171,7 @@ Contract and ops for the new kind, presets and fill; geometry for every type, fi
 - **Cooking:** `rangetop` (a cooktop with drawers under it); a **pull-forward** section, where a group of elements stands 2-3 in proud of the run, with `fluted` fillers at its ends.
 - **Sinks and drinks:** a `farmhouse` sink variant (apron front); `beverage_fridge` (under-counter, glass door); `wine_column` (full height, single or double).
 - **Storage:** `appliance_bay` (an open lower bay with bins); `floating_shelf` uppers; a fridge alcove (a bridge cabinet over the fridge).
-- **Appliance side panels (owner, 2026-12-17):** every appliance except a range has a finished panel on each side, inside its width: full height on a fridge or wine column, to the counter on the others. Per element: both, left, right or none.
+- **Appliance side panels (owner, 2026-12-17):** every appliance except a range has a finished panel on each side, inside its width: full height on a fridge or wine column, to the counter on the others. Per element: both, left, right or none. Fridge side panels are flush with the cabinet above, and the fridge stands proud of them.
 - **Backsplash height:** counter to uppers (today's), or `full` to the ceiling on open wall.
 - Same cost rules: new parts join the existing slots, and a new slot only where the material really differs (the chimney hood). Measured and shown in the card.
 
