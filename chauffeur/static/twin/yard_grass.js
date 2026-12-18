@@ -6,6 +6,7 @@ import { pathBoundaries, pathSurfacePolygons } from './path_shapes.js';
 import { paverSettings } from './paver_layout.js';
 import { yardPaverLayout } from './paver_path.js';
 import { firePitOutline } from './fire_pits.js';
+import { yardFireplaceOutline } from './yard_fireplaces.js';
 import { TIERS } from './twin_tiers.js';
 import { manifest } from './twin_library.js';
 import { materialGrass } from './material_rules.js';
@@ -90,6 +91,7 @@ export function grassCovers(plan, outline = p => p) {
   for (const f of pool?.features || []) if (f.kind === 'spa') add(f.polygon, Math.max(0, pool.coping ?? 1) + .4);
   const pits = Array.isArray(site.fire_pit) ? site.fire_pit : site.fire_pit ? [site.fire_pit] : [];
   for (const f of pits) add(firePitOutline(f));
+  for (const fp of site.fireplaces || []) if (!['ghost','proposal'].includes(fp.state)) add(yardFireplaceOutline(fp));
   // An edge polygon draws only a narrow closed strip, never its entire interior.
   for (const e of site.edges || []) if (e.polygon?.length >= 3)
     for (const p of pathSurfacePolygons({points:[...e.polygon, e.polygon[0]], width:.5})) add(p);

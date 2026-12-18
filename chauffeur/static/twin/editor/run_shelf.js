@@ -84,7 +84,7 @@ export function drawRunShelf(host,record,options) {
   }
   if(tub){
     const size=section('Size'),e=p.elements[0];
-    const elementChange=(key,value)=>change(()=>({elements:[{...latest().elements[0],[key]:value}]}));
+    const elementChange=(key,value)=>change(()=>{const element={...latest().elements[0],[key]:value};if(element.filler==='none')delete element.faucet_model;return {elements:[element]};});
     field(size,'Width (in)',e.width_in,value=>elementChange('width_in',value),null,[54,72]);
     field(size,'Shape',e.variant,value=>elementChange('variant',value),[['oval','Oval'],['slipper','Slipper']]);
     field(size,'Filler',e.filler,value=>elementChange('filler',value),[['left','Left'],['right','Right'],['none','None']]);

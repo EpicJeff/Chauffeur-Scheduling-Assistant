@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { intersectDragPlane, isSideView } from './drag_plane.js';
 import { buildingGround } from '../twin_ground.js';
 import { sitePoints, sitePieces } from '../objects.js';
+import { yardFireplaceOutline } from '../yard_fireplaces.js';
 import { DRAG_THRESHOLD_PX } from './picking.js';
 import { snapValue } from './snap.js';
 import { createTypedValue } from './typed_value.js';
@@ -1066,7 +1067,8 @@ export function createGizmo3d({
     }
     // Placed site pieces, shapes, fixtures, devices.
     const nextOrigin = nextRec ? transformOrigin(nextPlan, nextRec) : g.centre;
-    const pts = r.shape ? sitePoints(next).map(p => [...p, nextOrigin[2]]) : [g.centre, nextOrigin];
+    const fireplaceOutline = r.kind==='fireplaces' ? yardFireplaceOutline(next) : null;
+    const pts = fireplaceOutline ? [...fireplaceOutline,fireplaceOutline[0]].map(p=>[...p,nextOrigin[2]]) : r.shape ? sitePoints(next).map(p => [...p, nextOrigin[2]]) : [g.centre, nextOrigin];
     setOutlinePoints(pts.map(p => projectToScreen(r.building, p, nextPlan)).filter(Boolean));
   }
 

@@ -80,6 +80,7 @@ const caps = (move, rotate = '', scale = '') => {
 // Keep the design in step.
 function capsFor(r) {
   const p = r.piece;
+  if(r.kind==='fireplaces')return caps('xy','z');
   if (r.kind === 'bed_plant') return caps('xy');
   if (r.kind === 'building') return caps('xyz', 'z');
   if (r.kind === 'chimney') return caps('xy');
@@ -172,9 +173,10 @@ export function transformOperation(plan, ref, delta) {
   }
   if(r.kind==='run'){
     if(floorPiece(r.piece)){
+      const name=r.piece.kind==='bath_floor'?'tub':'island';
       const patch={};
       if(delta.move){
-        if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Move the island on its room floor.');
+        if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error(`Move the ${name} on its room floor.`);
         if(delta.move.slice(0,2).some(v=>Math.abs(v)>=1e-8))patch.at=r.piece.at.map((v,i)=>v+delta.move[i]);
         const holds=room=>room.level===r.level&&!['ghost','proposal'].includes(room.state)&&contains(room.polygon,patch.at);
         const host=r.building.rooms.find(room=>room.id===r.piece.host.floor);
@@ -182,10 +184,10 @@ export function transformOperation(plan, ref, delta) {
         if(room&&room.id!==r.piece.host.floor)patch.host={floor:room.id};
       }
       if(delta.rotate){
-        if(delta.rotate.axis!=='z'||!Number.isFinite(delta.rotate.deg))throw new Error('Turn the island about its vertical axis.');
+        if(delta.rotate.axis!=='z'||!Number.isFinite(delta.rotate.deg))throw new Error(`Turn the ${name} about its vertical axis.`);
         if(wrap(delta.rotate.deg))patch.rotation=wrap((r.piece.rotation||0)+delta.rotate.deg);
       }
-      if(delta.scale)throw new Error('Change island widths in its card.');
+      if(delta.scale)throw new Error(`Change ${name} widths in its card.`);
       if(!Object.keys(patch).length)return null;
       const reason=runError(r.building,{...r.piece,...patch});if(reason)throw new Error(reason);
       return {op:'update_run',building:r.building.id,run:r.piece.id,...patch};
@@ -196,6 +198,13 @@ export function transformOperation(plan, ref, delta) {
     const at=runSlideAt(r.piece,f,r.piece.at+by);if(Math.abs(at-r.piece.at)<1e-8)return null;
     const reason=runError(r.building,{...r.piece,at});if(reason)throw new Error(reason);
     return {op:'update_run',building:r.building.id,run:r.piece.id,at};
+  }
+  if(r.kind==='fireplaces'){
+    const patch={};
+    if(delta.move){if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Move the fireplace on the ground.');if(delta.move.some(Boolean))patch.at=r.piece.at.map((v,i)=>v+delta.move[i]);}
+    if(delta.rotate){if(delta.rotate.axis!=='z'||!Number.isFinite(delta.rotate.deg))throw new Error('Turn the fireplace about its vertical axis.');if(wrap(delta.rotate.deg))patch.rotation=wrap((r.piece.rotation||0)+delta.rotate.deg);}
+    if(delta.scale)throw new Error('Change fireplace dimensions in its card.');
+    return Object.keys(patch).length?{op:'update_site_shape',list:'fireplaces',id:r.piece.id,...patch}:null;
   }
   if(r.kind==='room_fireplace'){
     if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Slide the fireplace along its wall.');

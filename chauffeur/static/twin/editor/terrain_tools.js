@@ -14,6 +14,8 @@ import { refuseSideDrawing } from './floor_draw_guard.js';
 import { intersectDragPlane, isSideView } from './drag_plane.js';
 import { pathPresets, pathOutline } from '../path_shapes.js';
 import { placedPit, firePitOutline } from '../fire_pits.js';
+import { yardFireplaceOutline } from '../yard_fireplaces.js';
+import { icon } from './icons.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
 import { retainingWallRole } from '../twin_retaining_wall.js';
@@ -175,6 +177,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     }
     if (drawing) {
       const points = draft.preview(), path = ['path', 'grade_line', 'grade_point'].includes(drawing.kind), fence = drawing.kind === 'fence';
+      if(drawing.kind==='fireplaces'){if(points.length)line(yardFireplaceOutline({at:points.at(-1),...drawing.options}),undefined,true,previewLine);return;}
       if (drawing.kind === 'fire_pit' && drawing.options.shape !== 'outline') {
         if (points.length) line(firePitOutline(placedPit(drawing.options.shape, points.at(-1), drawing.options)), undefined, true, previewLine);
         return;
@@ -386,6 +389,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         const status = document.getElementById('draw-tools'); status.dataset.terrainDraft = 'true'; status.hidden = false;
         document.getElementById('draw-note').textContent = `Draw ${words[drawing.kind] || drawing.kind}: click the ground; Escape cancels.`;
       }
+      if(drawing.kind==='fireplaces'){
+        card.append(node('h3','Outdoor fireplace'),node('p','Click the yard where the fireplace goes.'));
+        if(dock)document.getElementById('draw-note').textContent='Click the yard where the fireplace goes.';
+        return;
+      }
       if (drawing.kind === 'fire_pit') {
         field('Shape', drawing.options.shape, shape => startDrawing('fire_pit', shape === 'round' ? { shape, radius: 2 } : shape === 'square' ? { shape, side: 4 } : shape === 'rect' ? { shape, width: 4, depth: 6 } : { shape }),
           [['round', 'Round'], ['square', 'Square'], ['rect', 'Rectangle'], ['outline', 'Drawn outline']]);
@@ -434,6 +442,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       for (const [preset, title] of [['sidewalk', 'Sidewalk'], ['paver', 'Paver path'], ['driveway', 'Driveway']])
         card.append(button(title, () => startDrawing('path', { ...pathPresets[preset], preset })));
       card.append(button('Add fire pit', () => startDrawing('fire_pit', { shape: 'round', radius: 2 })));
+      const outdoor=button('Outdoor fireplace',()=>startDrawing('fireplaces'));outdoor.prepend(icon('outdoor-fireplace'));card.append(outdoor);
       card.append(button('Draw fence', () => {
         const existing = sitePieces(getPlan().site?.fence).find(f => f.style);
         const typed = sitePieces(getPlan().site?.fence).find(f => f.type);
@@ -669,6 +678,10 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   }
   async function finishDrawing() {
     if (!canEdit() || busy || readDrawingMarkFields() === false) return;
+    if(drawing?.kind==='fireplaces'){
+      const at=drawing.points[0],camera=view.camera?.position;
+      if(at&&camera)drawing.options.rotation=((Math.atan2(-(camera.x/.3048-at[0]),-camera.z/.3048-at[1])*180/Math.PI)%360+360)%360;
+    }
     try { const mark = ['grade_point', 'grade_line'].includes(drawing?.kind), yard = ['yard_rooms', 'mow_zones'].includes(drawing?.kind) ? drawing.kind : null, feature = ['ledge', 'steps', 'spa'].includes(drawing?.kind); if (await draft.finish()) { drawing = null;
       if (mark) choose('grade_marks', getPlan().site.grade_marks.at(-1).id);
       else if (yard) choose(yard, getPlan().site[yard].at(-1).id);
@@ -988,7 +1001,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         save({ op: 'update_pad', id: g.id, polygon: g.polygon, edges, ...corners }).catch(report);
       }
     }
-    if (g.kind === 'draw' && (drawing?.kind === 'grade_point' || drawing?.kind === 'fire_pit' && drawing.options.shape !== 'outline')) {
+    if (g.kind === 'draw' && (drawing?.kind === 'grade_point' || drawing?.kind === 'fireplaces' || drawing?.kind === 'fire_pit' && drawing.options.shape !== 'outline')) {
       if (cancel) draft.back(); else finishDrawing();
     }
     graphics(); return true;

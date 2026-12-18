@@ -94,6 +94,8 @@ import { paverSettings } from './paver_layout.js';
 import { yardPaverLayout } from './paver_path.js';
 import { paverGeometry } from './paver_geometry.js';
 import { firePitRings, firePitOptions, roundPit, buildFirePit, fireFlameMaterial } from './fire_pits.js';
+import { fireplaceRoles } from './fireplace_body.js';
+import { buildYardFireplaces } from './yard_fireplaces.js';
 import { porchFoundationRole } from './twin_porch_foundation.js';
 import { retainingWallGeometry, retainingWallRole } from './twin_retaining_wall.js';
 import { buildFence } from './fence_geometry.js';
@@ -538,6 +540,10 @@ function yardMaterialInputs(plan, kit) {
     if (options.top !== 'none') use(options.top === 'granite' ? 'granite' : 'patio_concrete', f.materials?.top);
     if (options.fuel !== 'gas') use('counter');
   }
+  for(const f of site.fireplaces||[]){
+    const {stone,mantel:wood}=fireplaceRoles(kit);
+    for(const part of ['surround','upper','outside','mantel','hearth'])if(part!=='mantel'&&part!=='hearth'||f[part])use(part==='mantel'?wood:stone,f.materials?.[part]);
+  }
   for (const bed of site.beds || []) if (bed.polygon?.length >= 3) use(authoredRole(bed.material, 'mulch'), bed.materials?.fill);
   for (const edge of site.edges || []) if (edge.polygon?.length >= 3) use(authoredRole(edge.material, 'lawn'), edge.materials?.strip);
   for (const f of sitePieces(site.fence)) if (f.polyline?.length > 1)
@@ -562,7 +568,8 @@ function yardSiteInputs(site) {
     (site.edges || []).map(e => fields(e, 'id polygon points polyline elevation material materials')),
     sitePieces(site.fence).map(f => fields(f, 'id polyline height elevation materials' + ('type' in f ? ' type' : ''))),
     (site.planting || []).map(p => fields(p, objectFields)), (site.furniture || []).map(f => fields(f, objectFields)),
-    ...(site.grade_marks?.length ? [site.grade_marks.map(m => fields(m, 'id kind points heights blends'))] : [])];
+    ...(site.grade_marks?.length ? [site.grade_marks.map(m => fields(m, 'id kind points heights blends'))] : []),
+    ...(site.fireplaces?.length ? [site.fireplaces] : [])];
 }
 
 // Yard inputs: site.lot; ordered terraces (polygon/height/blend/edges/walls);
@@ -605,7 +612,7 @@ const padStairLifts = (plan, pad) => (pad.edges || [])
   .map((e, edge) => e?.edge === 'sharp' && e.stair ? [edge, stairTopLift(plan, pad, edge).inches] : null)
   .filter(Boolean);
 
-export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'retaining_walls', 'furniture', 'grass'];
+export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'fireplaces', 'retaining_walls', 'furniture', 'grass'];
 
 export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
   const site = plan.site || {};
@@ -659,6 +666,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // fire_pits: tier; ground grade; id/shape/at/radius/rotation/polygon/fuel/
     // body/top/height_in/glass/entity/elevation/materials; resolved finishes.
     fire_pits: key(tier, grade, own[4], finishes(['fire_pit'])),
+    fireplaces: site.fireplaces?.some(fp=>!['ghost','proposal'].includes(fp.state)) ? key(tier,grade,site.fireplaces,finishes(['fireplaces']),site.fireplaces.filter(f=>f.model).map(f=>[modelAssetKey(f.model,kit),modelMaterialInputs(f.model,f.model_materials,kit)])) : key('none'),
     // retaining_walls: tier; ordered grade; wall/cap/stair/rail dimensions,
     // styles and material slots; resolved stair top lifts (manual or Auto from
     // touching hardscape); resolved pad-edge finishes.
@@ -740,7 +748,7 @@ function queuePlantBake(bake) {
   return result;
 }
 
-export async function buildYard(plan, kit, tier, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true } = {}) {
+export async function buildYard(plan, kit, tier, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, onFireplaceModelLoaded = () => {} } = {}) {
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
@@ -1079,6 +1087,9 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           copingRole: kit.materials?.[site.pool.material] ? site.pool.material : 'paving' });
       }
       stopPool();
+    },
+    fireplaces: async group => {
+      await buildYardFireplaces(group,plan,materialKit,tier,{materials:mats,mat:(role,ref)=>mat(role,ref),surfaceMesh,modelsOnly:modelSource,modelTier,viewing,liveRoot:root,notify,onFireplaceModelLoaded});
     },
     fire_pits: async group => {
       const stopFirePits = part('fire_pits');
@@ -1571,7 +1582,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   // carries userData.yardPart, and root.userData.yardPartKeys records each part's key.
   const previousKeys = previous?.userData.yardPartKeys || {};
   for (const name of YARD_PARTS) {
-    if (modelSource && name !== 'furniture') continue;
+    if (modelSource && !['furniture','fireplaces'].includes(name)) continue;
     if (bakeSource && ['plants', 'grass', 'furniture'].includes(name)) continue;
     if (previous && previousKeys[name] === keys[name]) {
       reused.set(name, previous.children.filter(o => o.userData.yardPart === name));
@@ -1757,7 +1768,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   }
   // Keys are taken after the builds: furniture's key includes imported-model metadata
   // that its loads resolve. Reused parts keep the key they were built with.
-  const built = !bakeSource && !reused.has('furniture') ? yardPartKeys(plan, kit, tier, { viewing, stage, glowPartsByHost }) : keys;
+  const built = !bakeSource && (!reused.has('furniture') || !reused.has('fireplaces')) ? yardPartKeys(plan, kit, tier, { viewing, stage, glowPartsByHost }) : keys;
   root.userData.yardPartKeys = Object.fromEntries(YARD_PARTS.map(name => [name, reused.has(name) ? previousKeys[name] : built[name]]));
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));

@@ -67,7 +67,7 @@ export function createSiteDrawing({ getPlan, commit }) {
     cancel() { if (!saving) { draft = null; hover = null; } },
     async finish() {
       if (!draft || saving) return false;
-      const d = draft, path = d.kind === 'path', fence = d.kind === 'fence', mark = ['grade_point', 'grade_line'].includes(d.kind), placement = d.kind === 'grade_point' || d.kind === 'fire_pit' && d.options.shape !== 'outline';
+      const d = draft, path = d.kind === 'path', fence = d.kind === 'fence', mark = ['grade_point', 'grade_line'].includes(d.kind), placement = d.kind === 'grade_point' || d.kind === 'fireplaces' || d.kind === 'fire_pit' && d.options.shape !== 'outline';
       if (d.points.length < (placement ? 1 : path || fence || mark ? 2 : 3)) throw new Error(`Add at least ${placement ? 'one point' : path || fence || mark ? 'two points' : 'three corners'}.`);
       const operation = mark ? { op: 'add_grade_mark', kind: d.kind === 'grade_point' ? 'point' : 'line', points: d.points, heights: d.heights, blends: d.blends, require_inside: true }
         : ['ledge', 'steps', 'spa'].includes(d.kind) ? { op: 'add_pool_feature', kind: d.kind, polygon: d.points, ...d.options }

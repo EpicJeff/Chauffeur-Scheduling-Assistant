@@ -1,3 +1,4 @@
+import { fireplaceRoles } from '../fireplace_body.js';
 import { drawBedPlants, rememberBedPlantNote } from './bed_card.js';
 import { drawMowZoneArea } from './mow_zone_area.js';
 import { objectReferenceChoices, sitePoints, siteRecords } from '../objects.js';
@@ -12,12 +13,14 @@ import { surfaceDescription } from './material_catalog.js';
 import { resolveSurfaceMaterial } from '../surface_material.js';
 import { porchFoundationRole } from '../twin_porch_foundation.js';
 import { drawWaterDrive } from './water_drive.js';
+import { drawYardFireplaceShelf } from './yard_fireplace_shelf.js';
 
 const title = word => word[0].toUpperCase() + word.slice(1);
 const ROLE_WORDS = { patio_concrete: 'Concrete', paving: 'Pavers', base: 'Stone', fence: 'Wood', mulch: 'Mulch', granite: 'Granite', lawn: 'Grass' };
 // The parts of each yard feature that take a Library material, with the look each part has
 // by default (user, 2026-11-13: every feature gets a material slot).
 export function siteMaterialSlots(kind, piece) {
+  if(kind==='fireplaces')return [['surround','Surround','Stone'],['upper','Upper','Stone'],['outside','Outside','Stone'],['mantel','Mantel','Wood'],['hearth','Hearth','Stone']];
   const role = piece.material === 'concrete' ? 'patio_concrete' : piece.material;
   if (kind === 'fire_pit') {
     const top = piece.top ?? (piece.fuel === 'gas' ? 'granite' : 'none');
@@ -51,6 +54,7 @@ export function siteMaterialDescription(plan, kind, piece, part, ref, kit = {}) 
   } else if (kind === 'hardscape' && part !== 'surface') role = part === 'edging' ? 'patio_concrete' : paverSettings(piece)?.joint === 'sand' ? 'paver_sand' : 'base';
   else if (kind === 'fire_pit') role = part === 'body' ? porchFoundationRole(firePitOptions(piece).body)
     : (piece.top === 'concrete' ? 'patio_concrete' : 'granite');
+  else if(kind==='fireplaces')role=fireplaceRoles(kit)[part==='mantel'?'mantel':'stone'];
   const result = surfaceDescription(plan, {...descriptor, role}, kit);
   if (feature && part === 'coping' && kind !== 'spa') {
     const chosen = ref?.id || ref?.color || pool.materials?.coping?.id || pool.materials?.coping?.color
@@ -84,6 +88,7 @@ export function yardRoomFeatures(plan, room) {
 
 // Uses the object shelf's labels, number inputs and Advanced disclosure.
 export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, queue, op, report, getPlan = () => ({}), getRecord = () => record, onSaved = () => {}, haAvailable = false, onMakeRoom = () => {}, getKit = () => ({}), onDrawFeature = () => {} }) {
+  if(record.kind==='fireplaces')return drawYardFireplaceShelf(host,record,{library,ownSlot,canEdit,queue,op,report,getPlan,getKit,onSaved});
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Yard shape properties'); host.append(section);
   const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.dataset.keepPlace = 'advanced'; advanced.append(summary);
   const save = change => queue(async () => {

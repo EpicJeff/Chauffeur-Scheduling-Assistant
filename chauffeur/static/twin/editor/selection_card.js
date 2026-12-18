@@ -29,6 +29,7 @@ const noun = {
   bath_floor: ['tub', 'tubs'],
   island: ['island', 'islands'],
   room_fireplace: ['fireplace', 'fireplaces'],
+  fireplaces: ['fireplace', 'fireplaces'],
   porch_fireplace: ['fireplace', 'fireplaces'],
   porch_door: ['door', 'doors'],
 };

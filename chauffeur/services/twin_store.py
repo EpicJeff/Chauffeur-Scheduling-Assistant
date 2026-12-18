@@ -1168,7 +1168,7 @@ def _fix_kind(path):
         return None
     if path.startswith('site.'):
         feature = path[5:].split('.', 1)[0].split('[', 1)[0]
-        return 'extraction' if feature in ('lot', 'hardscape', 'pool', 'fire_pit') else 'yard'
+        return 'extraction' if feature in ('lot', 'hardscape', 'pool', 'fire_pit', 'fireplaces') else 'yard'
     return 'extraction'
 
 

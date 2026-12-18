@@ -2497,7 +2497,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
     name = op.get('list', 'beds' if op['op'] in _BED_OPS else None)
     if op['op'] in _BED_OPS and name != 'beds':
         raise Refused('Choose a planting bed.')
-    if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones'):
+    if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fireplaces', 'fence', 'yard_rooms', 'mow_zones'):
         raise Refused('Choose a yard item.')
     singleton = name in ('pool', 'fire_pit', 'fence') and not isinstance(model['site'].get(name), list)
     pieces = ([model['site'][name]] if model['site'].get(name) else []) if singleton else model['site'].setdefault(name, [])
@@ -2506,11 +2506,14 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
         if name == 'pool' and pieces:
             raise Refused('A pool already exists. Edit or delete it before drawing another.')
         try:
-            skip_create = {'op', 'list', 'id', 'materials', 'rotation', 'elevation', 'require_inside', *(('plants',) if name == 'beds' else ())}
+            if name == 'fireplaces' and 'elevation' in op:
+                raise Refused('Outdoor fireplaces sit on the ground; they take no elevation.')
+            # Outdoor fireplaces take rotation in create, so the lot check sees the rotated footprint.
+            skip_create = {'op', 'list', 'id', 'materials', 'elevation', 'require_inside', *(('rotation',) if name != 'fireplaces' else ()), *(('plants',) if name == 'beds' else ())}
             piece, words = twin_site_shapes.create(name, {k: v for k, v in op.items() if k not in skip_create}, model['site'].get('lot'), require_inside=op.get('require_inside') is True)
             if 'materials' in op:
                 twin_site_shapes.update(name, piece, {'materials': op['materials']}, model['site'].get('lot'))
-            if 'rotation' in op:
+            if 'rotation' in op and name != 'fireplaces':
                 geometry = next((k for k in ('polygon', 'points', 'polyline') if k in piece), None)
                 # The clipboard already translated the authored footprint. The
                 # existing updater validates its dial without rotating it twice.
@@ -2534,7 +2537,15 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
             raise Refused(str(exc)) from exc
         if name == 'mow_zones':
             twin_site_shapes.validate_mower_link(piece, model)
-        piece['id'] = _create_id(model['site'], name, op)
+        if name == 'fireplaces':
+            from services import twin_yard_fireplaces as fires
+            identity = op.get('id', fires.next_id(model['site']))
+            check = {**piece, 'id': identity}
+            if error := fires.record_error(check):
+                raise Refused(error)
+            piece['id'] = _create_id(model['site'], name, {**op, 'id': identity})
+        else:
+            piece['id'] = _create_id(model['site'], name, op)
         if actor == 'person':
             piece['src'] = {'person': True}
         if singleton and pieces:
@@ -2854,7 +2865,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                 piece['at'] = _point(op.get('at'))
             else:
                 raise Refused('Move this shape by a distance in lot feet.')
-            if name in ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones'):
+            if name in ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fireplaces', 'fence', 'yard_rooms', 'mow_zones'):
                 from services import twin_site_shapes
                 key = next((k for k in ('polygon', 'points', 'polyline', 'at') if k in piece), None)
                 try:

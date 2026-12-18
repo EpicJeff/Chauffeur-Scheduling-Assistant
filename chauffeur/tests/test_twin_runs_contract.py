@@ -60,6 +60,26 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_7b_copy_fixes(self):
+        cases=[]
+        for kind in ['drawers','tower','knee','filler']:
+            raw=dict(record(),kind='bath',elements=[dict(type=kind,faucet_model='demo')]);value=copy.deepcopy(raw)
+            error='Only a vanity or tub takes a faucet model.'
+            self.assertEqual(runs.record_error(value),error)
+            cases.append(dict(raw=raw,value=value,error=error))
+        raw=dict(id='run:0',kind='bath_floor',host=dict(floor='room'),at=[9,6],elements=[dict(type='freestanding_tub',filler='none',faucet_model='demo')])
+        value=copy.deepcopy(raw);self.assertIsNone(runs.record_error(value));self.assertNotIn('faucet_model',value['elements'][0])
+        cases.append(dict(raw=raw,value=value,error=None))
+        b=building();bath=dict(id='run:1',kind='bath',host=dict(wall='middle',side='left'),at=8,elements=[dict(type='vanity')])
+        tub=dict(id='run:0',kind='bath_floor',host=dict(floor='left'),at=[7,8],elements=[dict(type='freestanding_tub')])
+        b['runs']=[bath,tub]
+        self.assertTrue(any('a bathroom run' in i['message'] for i in runs.run_fit(b,tub)))
+        self.assertEqual(compare_node([shared_case(b,tub)]),0)
+        self.assertEqual(node(r'''
+const f=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const value=structuredClone(c.raw);assert.equal(f.recordError(value),c.error);assert.deepEqual(value,c.value);}
+''',dict(cases=cases)),0)
+
     def test_freestanding_tub_contract_and_floor_frames(self):
         base=dict(id='run:0',kind='bath_floor',host=dict(floor='room'),at=[9,6],elements=[dict(type='freestanding_tub')])
         cases=[]
@@ -338,7 +358,7 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(reco
         for typ in ['base']:
             check({},'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.',dict(type=typ))
         for field in ['model','faucet_model','sinks']:
-            check({},'Only a vanity takes a sink.',dict(type='drawers',**{field:1 if field=='sinks' else 'invented'}))
+            check({},'Only a vanity or tub takes a faucet model.' if field=='faucet_model' else 'Only a vanity takes a sink.',dict(type='drawers',**{field:1 if field=='sinks' else 'invented'}))
         for field in ['face_frame','crown']:
             check(dict(style={field:False}),'Face frames and crown are for built-ins and kitchens.')
         for typ in ['mirror','medicine']:

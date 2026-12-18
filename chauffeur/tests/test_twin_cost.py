@@ -358,7 +358,42 @@ def test_estimate_photo_reads():
         storage.patch_settings({'model_pool_pro': saved})
 
 
+def test_yard_fireplace_geometry_cost():
+    import json
+    from pathlib import Path
+    from twin_live_node_rig import run
+    kit=json.loads((Path(__file__).resolve().parents[1]/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
+    assert run(r'''
+const {buildYardFireplaces}=await import(file('static/twin/yard_fireplaces.js'));
+const {mergeStatic}=await import(file('static/twin/twin_generator.js'));
+const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+for(const tier of ['high','low']){
+ const p={site:{fireplaces:[{id:'yard_fire:0',at:[30,-23],band_in:4,mantel:{style:'full'},hearth:{}}]},buildings:[],materials:{}};
+ const group=new THREE.Group();await buildYardFireplaces(group,p,config.kit,tier);mergeStatic(group);
+ const rows=[];group.traverse(o=>{if(o.isMesh)rows.push(o);});
+ const tris=rows.reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
+ assert.equal(tris,190);assert.equal(rows.length,3);
+ p.site.fireplaces[0].fire={on:true};const effects=buildTwin(p,config.kit,tier);await effects.ready;
+ const fireMeshes=[];effects.root.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31))fireMeshes.push(o);});
+ const fireTris=fireMeshes.reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
+ console.log(`Outdoor fireplace ${tier}: body ${rows.length} draws / ${tris} triangles; fire ${fireMeshes.length} draws / ${fireTris} triangles; total ${rows.length+fireMeshes.length} / ${tris+fireTris}`);
+ for(const overrides of [false,true]){
+  const fp=structuredClone(p.site.fireplaces[0]);delete fp.fire;
+  if(overrides)fp.materials={outside:{color:'#aabbcc'},upper:{color:'#cc8844'}};
+  const pair={...p,site:{fireplaces:[fp,{...structuredClone(fp),id:'yard_fire:1',at:[50,-23]}]}};
+  const group=new THREE.Group();await buildYardFireplaces(group,pair,config.kit,tier);mergeStatic(group);
+  const rows=[];group.traverse(o=>{if(o.isMesh)rows.push(o);});
+  const tris=rows.reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
+  assert.equal(rows.length,overrides?5:3);assert.equal(tris,380);
+  console.log(`Outdoor pair ${tier} overrides=${overrides}: ${rows.length} draws / ${tris} triangles`);
+ }
+}
+''',dict(kit=kit))==0
+
+
 if __name__ == '__main__':
+    test_yard_fireplace_geometry_cost()
+
     for fn in (scenario_refused_requests_are_not_charged_and_estimates_use_the_models_own_rate,
                scenario_constants,
                scenario_price_and_record,
