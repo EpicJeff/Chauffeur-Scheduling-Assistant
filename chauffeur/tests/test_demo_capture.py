@@ -67,7 +67,7 @@ const final=shot=>check({shot,final:true}).ready;
 for(const shot of ['twin-bath-mirror','twin-bath-vanities']){
  reflections.probes=[];
  assert.equal(final(shot),false,'wait for the queued room capture');
- reflections.probes=[{id:'mirror:rm1',fresh:true,captures:3}];assert.equal(final(shot),false,'pre-bake cube cannot pass');
+ reflections.probes=[{id:'mirror:synth-house:rm1',fresh:true,captures:3}];assert.equal(final(shot),false,'pre-bake cube cannot pass');
  reflections.probes[0].captures=4;reflections.probes[0].fresh=false;assert.equal(final(shot),false);
  reflections.probes[0].fresh=true;assert.equal(final(shot),true);
  reflections.pending=true;assert.equal(final(shot),false,'wait for shader warm-up too');reflections.pending=false;

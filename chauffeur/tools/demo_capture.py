@@ -862,7 +862,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     const reflections = view.reflectionInfo?.(), bake = view.bake?.state?.();
     ready = !!bake?.key && !bake.baking && (view.bake?.fresh?.() || []).includes('light.demo_bathroom_vanity')
       && !!reflections && reflections.probes.some(p =>
-        p.id === 'mirror:rm1' && p.fresh && p.captures > (window.__demoBathProbeAfter ?? Infinity))
+        p.id === 'mirror:synth-house:rm1' && p.fresh && p.captures > (window.__demoBathProbeAfter ?? Infinity))
       && !reflections.pending;
   }
   if (shot === 'twin-kitchen' || shot === 'twin-kitchen-card' || shot === 'twin-kitchen-hood' || shot === 'twin-kitchen-appliances' || shot === 'twin-kitchen-panels' || shot === 'twin-kitchen-stacked-tall' || shot === 'twin-kitchen-fixtures' || shot === 'twin-kitchen-fixtures-card') {
@@ -3575,7 +3575,7 @@ def _capture_pages(served, data, token, out, shots):
                         if shot in ('twin-bath-mirror', 'twin-bath-vanities'):
                             with _shot_stage(shot, 'fresh bathroom reflection after bake', timeout=BAKE_TIMEOUT):
                                 editor.evaluate("""() => {const v=window.__twin;
-                                  window.__demoBathProbeAfter=v.reflectionInfo().probes.find(p=>p.id==='mirror:rm1')?.captures ?? 0;
+                                  window.__demoBathProbeAfter=v.reflectionInfo().probes.find(p=>p.id==='mirror:synth-house:rm1')?.captures ?? 0;
                                   v.reflectionsChanged('bake');v.render();}""")
                                 editor.wait_for_function(
                                     '(spec) => (' + SURFACE_STATE + ')(spec).ready',
