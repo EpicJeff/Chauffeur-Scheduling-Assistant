@@ -372,11 +372,21 @@ for(const tier of ['high','low']){
  const group=new THREE.Group();await buildYardFireplaces(group,p,config.kit,tier);mergeStatic(group);
  const rows=[];group.traverse(o=>{if(o.isMesh)rows.push(o);});
  const tris=rows.reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
- assert.equal(tris,190);assert.ok(rows.length<=5);
+ assert.equal(tris,190);assert.equal(rows.length,3);
  p.site.fireplaces[0].fire={on:true};const effects=buildTwin(p,config.kit,tier);await effects.ready;
  const fireMeshes=[];effects.root.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31))fireMeshes.push(o);});
  const fireTris=fireMeshes.reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
  console.log(`Outdoor fireplace ${tier}: body ${rows.length} draws / ${tris} triangles; fire ${fireMeshes.length} draws / ${fireTris} triangles; total ${rows.length+fireMeshes.length} / ${tris+fireTris}`);
+ for(const overrides of [false,true]){
+  const fp=structuredClone(p.site.fireplaces[0]);delete fp.fire;
+  if(overrides)fp.materials={outside:{color:'#aabbcc'},upper:{color:'#cc8844'}};
+  const pair={...p,site:{fireplaces:[fp,{...structuredClone(fp),id:'yard_fire:1',at:[50,-23]}]}};
+  const group=new THREE.Group();await buildYardFireplaces(group,pair,config.kit,tier);mergeStatic(group);
+  const rows=[];group.traverse(o=>{if(o.isMesh)rows.push(o);});
+  const tris=rows.reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
+  assert.equal(rows.length,overrides?5:3);assert.equal(tris,380);
+  console.log(`Outdoor pair ${tier} overrides=${overrides}: ${rows.length} draws / ${tris} triangles`);
+ }
 }
 ''',dict(kit=kit))==0
 

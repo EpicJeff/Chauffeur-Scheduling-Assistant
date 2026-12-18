@@ -1,3 +1,4 @@
+import { fireplaceRoles } from '../fireplace_body.js';
 import { drawFireplaceFields } from './fireplace_fields.js';
 import { FIELDS, yardFireplace, recordError, fitIssues } from '../yard_fireplaces.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -20,8 +21,7 @@ export function drawYardFireplaceShelf(host,record,options){
   drawFireplaceFields(section,record,{...options,latest,operation,fail,change,button,error,parse:yardFireplace,outdoor:true,placementField:()=>{},
     warningText:()=>latest()?fitIssues(getPlan(),latest()).map(i=>i.message).join(' '):'',
     resolveMaterial:(ref,key)=>{
-      const kit=getKit(),stone=kit.materials?.base?'base':kit.materials?.porch_brick?'porch_brick':'siding';
-      const wood=kit.materials?.retaining_timber?'retaining_timber':kit.materials?.door?'door':kit.materials?.fence?'fence':'trim';
+      const kit=getKit(),{stone,mantel:wood}=fireplaceRoles(kit);
       return surfaceDescription(getPlan(),{ref,role:key==='mantel'?wood:stone},kit);
     }});
   const cost=document.createElement('small');cost.textContent='Up to 5 finish draws plus the firebox, merged with matching yard fireplace finishes; fire uses the existing effects.';section.append(cost);

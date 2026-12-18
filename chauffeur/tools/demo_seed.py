@@ -720,10 +720,12 @@ def yard_fireplace_demo_model():
     plan['buildings'] = [plan['buildings'][0]]
     model = assemble(plan)[0]
     model = twin_model_ops.apply(model, dict(op='add_site_shape', list='hardscape',
-        polygon=[[25,-26],[36,-26],[36,-13],[25,-13]],material='paving'))[0]
-    return twin_model_ops.apply(model, dict(op='add_site_shape',list='fireplaces',at=[30,-23],
+        polygon=[[25,-48],[36,-48],[36,-13],[25,-13]],material='paving'))[0]
+    return twin_model_ops.apply(model, dict(op='add_site_shape',list='fireplaces',at=[30,-45],
         width_ft=6,depth_ft=3,height_ft=7,chimney={'height_ft':5},band_in=4,
-        mantel={'style':'full'},hearth={},fire={'on':True}))[0]
+        mantel={'style':'full'},hearth={},fire={'on':True},
+        materials={'surround':{'id':'granite'},'outside':{'id':'granite'},'upper':{'id':'granite'},
+                   'hearth':{'id':'granite'},'mantel':{'id':'floor','color':'#6b4a2f'}}))[0]
 
 
 def seed_yard_fireplace():

@@ -26,6 +26,27 @@ drawing.start('fireplaces');drawing.add([40,50],true);assert.equal(drawn.length,
 assert.deepEqual(drawn,[{op:'add_site_shape',list:'fireplaces',at:[40,50]}]);
 '''
 MOUNTED=POSTS_DRIVER.split('// ---------------------------------------------------------------------------\n// 1.')[0]+r'''
+await test('yard default stone and timber resolve exactly like a room fireplace',async()=>{
+ const {buildYard}=await import(file('static/twin/twin_yard.js'));
+ const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+ const {fireplaceRoles}=await import(file('static/twin/fireplace_body.js'));
+ const p=structuredClone(input.roomPlan),b=p.buildings[0];
+ b.fireplaces=[{id:'fire:0',host:{wall:b.walls[0].id,side:'left'},at:6,mantel:{},hearth:{}}];
+ p.site.fireplaces=[{id:'yard_fire:0',at:[25,-12],mantel:{},hearth:{}}];
+ const room=buildTwin(p,baseKit,'high',{editableLevel:`${b.id}:${b.levels[0].id}`});await room.ready;
+ const parts=room.pickObjects.get(`${b.id}:fire:0`).userData.partObjects.map(p=>p.object).filter(o=>o.isMesh&&!o.layers.isEnabled(31));
+ const yard=await buildYard(p,baseKit,'high');
+ const {stone,mantel}=fireplaceRoles(baseKit),colors={};
+ for(const [slot,role] of [['surround',stone],['mantel',mantel],['hearth',stone]]){
+  const expected=parts.find(o=>o.userData.bakePart===`room-fireplace-${slot}`).material;
+  const matches=[];yard.group.traverse(o=>{if(o.isMesh&&o.userData.yardPart==='fireplaces'&&o.material.name===role)matches.push(o.material);});
+  assert.ok(matches.length,role);
+  for(const actual of matches){assert.equal(actual.color.getHexString(),expected.color.getHexString());assert.equal(actual.userData.bakeMaterialId,expected.userData.bakeMaterialId);assert.equal(actual.roughness,expected.roughness);}
+  colors[slot]=expected.color.getHexString();
+ }
+ assert.notEqual(colors.surround,colors.mantel,'default mantel is timber, distinct from the stone');
+ console.log('YARD_ROOM_DEFAULT_MATERIALS '+JSON.stringify(colors));
+});
 await test('Library revision invalidates only the outdoor fireplace part',async()=>{
  const {yardPartKeys}=await import(file('static/twin/twin_yard.js'));
  const {rememberImport}=await import(file('static/twin/twin_library.js'));
@@ -42,6 +63,23 @@ await test('Outdoor fireplace yard tool arms with the exact hint',async()=>{
   terrain.show();const tool=[...document.getElementById('terrain-card').querySelectorAll('button')].find(b=>b.textContent==='Outdoor fireplace');assert.ok(tool);fire(tool,'click');await flush();
   assert.equal(document.getElementById('draw-note').textContent,'Click the yard where the fireplace goes.');
  }finally{terrain?.cancel();h.dispose();}
+});
+await test('mounted yard click faces the fireplace toward the camera at two angles',async()=>{
+ for(const [offset,rotation] of [[[0,-16],180],[[16,0],270]]){
+  const h=await mountRealEditor(structuredClone(input.patioPlan));let terrain;const ops=[];
+  try{
+   const {createTerrainTools}=await import(file('static/twin/editor/terrain_tools.js'));
+   terrain=createTerrainTools({view:h.view,tools:h.tools,getPlan:h.getPlan,op:async o=>ops.push(o),canEdit:()=>true,signal:h.abort.signal,dock:h.dock});
+   terrain.show();const tool=[...document.getElementById('terrain-card').querySelectorAll('button')].find(b=>b.textContent==='Outdoor fireplace');fire(tool,'click');await flush();
+   const at=[25,-12],target=new THREE.Vector3(at[0]*.3048,0,-at[1]*.3048);
+   h.view.setCameraState({position:[(at[0]+offset[0])*.3048,4,-(at[1]+offset[1])*.3048],target:target.toArray()});h.view.camera.updateMatrixWorld(true);
+   const pos=target.clone().project(h.view.camera),event={button:0,pointerId:17,shiftKey:true,clientX:(pos.x+1)*720,clientY:(1-pos.y)*450};
+   assert.equal(terrain.pointerDown(event),true);terrain.pointerUp(event,false);await flush();
+   assert.equal(ops.length,1);assert.equal(ops[0].op,'add_site_shape');assert.equal(ops[0].list,'fireplaces');
+   assert.ok(Math.hypot(...ops[0].at.map((v,i)=>v-at[i]))<1e-4);
+   assert.ok(Math.abs(ops[0].rotation-rotation)<1e-4,JSON.stringify(ops[0]));
+  }finally{terrain?.cancel();h.dispose();}
+ }
 });
 await test('outdoor live gizmo drag draws its footprint and cancellation saves nothing',async()=>{
  const p=structuredClone(input.patioPlan);p.site.fireplaces=[{id:'yard_fire:0',at:[25,-12]}];

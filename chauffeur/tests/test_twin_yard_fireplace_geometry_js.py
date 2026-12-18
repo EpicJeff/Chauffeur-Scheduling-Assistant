@@ -18,7 +18,18 @@ for(const tier of ['high','low'])for(const rotation of [0,90,37])for(const heigh
  const meshes=[];group.traverse(o=>{if(o.isMesh)meshes.push(o);});assert.ok(meshes.length);
  const points=meshes.flatMap(o=>{const p=o.geometry.attributes.position;return Array.from({length:p.count},(_,i)=>[p.getX(i),p.getY(i),p.getZ(i)]);});
  const frame=yardFireplaceFrame(fp,(x,y)=>x/10);
- assert.ok(Math.abs(Math.min(...points.map(p=>p[1]))-frame.bottom)<1e-4);
+ const bodyPoints=meshes.filter(o=>['yard-fireplace-surround','yard-fireplace-outside'].includes(o.userData.bakePart)).flatMap(o=>Array.from(o.geometry.attributes.position.array).filter((_,i)=>i%3===1));
+ assert.ok(Math.abs(Math.min(...bodyPoints)-frame.bottom)<1e-4);
+ if(rotation===0||rotation===90){
+  const [bottom,floor]=rotation===0?[1.7,2.3]:[1.85,2.15];
+  assert.ok(Math.abs(frame.bottom-bottom)<1e-8);assert.ok(Math.abs(frame.floor-floor)<1e-8);
+  assert.ok(Math.abs(Math.min(...bodyPoints)-bottom)<1e-4);
+  const hearth=meshes.find(o=>o.userData.bakePart==='yard-fireplace-hearth').geometry.attributes.position;
+  const ys=Array.from({length:hearth.count},(_,i)=>hearth.getY(i));
+  const lowGround=Math.min(...Array.from({length:hearth.count},(_,i)=>hearth.getX(i)/10));
+  assert.ok(Math.abs(Math.max(...ys)-(floor+1.5/12))<1e-4,'hearth top stays above the high body corner');
+  assert.ok(Math.abs(Math.min(...ys)-lowGround)<1e-4,'hearth reaches the ground under its own low corner');
+ }
  assert.ok(Math.abs(Math.max(...points.map(p=>p[1]))-(frame.floor+7+height+(height?4/12+.01:0)))<1e-4);
  assert.ok(meshes.every(o=>o.userData.kind==='fireplaces'&&o.userData.pieceId===fp.id));
  const outside=meshes.filter(o=>o.userData.bakePart==='yard-fireplace-outside');assert.ok(outside.length,'closed back');
@@ -31,6 +42,21 @@ for(const tier of ['high','low'])for(const rotation of [0,90,37])for(const heigh
  const effects=allEffectFixtures(plan);assert.equal(effects.length,1);assert.match(effects[0].id,/yard_fire:0/);
  assert.equal(grassCovers(plan).length,1,'the masonry and hearth clear lawn blades');
  const emitter=fireEffectEmitters(plan).find(e=>e.fire_effect===effects[0].id);assert.ok(emitter);assert.ok(emitter.cd>0);
+}
+
+// Upper owns no vertical front on the body, with or without the stone band.
+for(const band_in of [0,4]){
+ const fp={id:'yard_fire:0',at:[20,30],band_in,mantel:{style:'full'},hearth:{}};
+ const group=new THREE.Group();await buildYardFireplaces(group,{site:{fireplaces:[fp]},buildings:[],materials:{}},kit,'high');
+ const frontArea=part=>{let area=0;group.traverse(o=>{
+  if(!o.isMesh||o.userData.bakePart!==part)return;
+  const g=o.geometry.index?o.geometry.toNonIndexed():o.geometry,p=g.attributes.position;
+  for(let i=0;i<p.count;i+=3){const v=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(p,i+j));
+   if(v.every(p=>Math.abs(p.z+31.5)<1e-4&&p.y<=7.0001))area+=new THREE.Vector3().subVectors(v[1],v[0]).cross(new THREE.Vector3().subVectors(v[2],v[0])).length()/2;
+  }
+ });return area;};
+ assert.ok(Math.abs(frontArea('yard-fireplace-surround')-34.5)<1e-4,'entire front minus the firebox belongs to Surround');
+ assert.equal(frontArea('yard-fireplace-upper'),0,'Upper owns top, stack and cap only');
 }
 
 // A real glTF that arrives after the optional-model deadline still installs and

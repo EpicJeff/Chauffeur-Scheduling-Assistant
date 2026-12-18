@@ -1067,7 +1067,8 @@ export function createGizmo3d({
     }
     // Placed site pieces, shapes, fixtures, devices.
     const nextOrigin = nextRec ? transformOrigin(nextPlan, nextRec) : g.centre;
-    const pts = r.kind==='fireplaces' ? [...yardFireplaceOutline(next),yardFireplaceOutline(next)[0]].map(p=>[...p,nextOrigin[2]]) : r.shape ? sitePoints(next).map(p => [...p, nextOrigin[2]]) : [g.centre, nextOrigin];
+    const fireplaceOutline = r.kind==='fireplaces' ? yardFireplaceOutline(next) : null;
+    const pts = fireplaceOutline ? [...fireplaceOutline,fireplaceOutline[0]].map(p=>[...p,nextOrigin[2]]) : r.shape ? sitePoints(next).map(p => [...p, nextOrigin[2]]) : [g.centre, nextOrigin];
     setOutlinePoints(pts.map(p => projectToScreen(r.building, p, nextPlan)).filter(Boolean));
   }
 

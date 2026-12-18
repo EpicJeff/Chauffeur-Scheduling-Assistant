@@ -1,3 +1,4 @@
+import { fireplaceRoles } from '../fireplace_body.js';
 import { drawBedPlants, rememberBedPlantNote } from './bed_card.js';
 import { drawMowZoneArea } from './mow_zone_area.js';
 import { objectReferenceChoices, sitePoints, siteRecords } from '../objects.js';
@@ -53,7 +54,7 @@ export function siteMaterialDescription(plan, kind, piece, part, ref, kit = {}) 
   } else if (kind === 'hardscape' && part !== 'surface') role = part === 'edging' ? 'patio_concrete' : paverSettings(piece)?.joint === 'sand' ? 'paver_sand' : 'base';
   else if (kind === 'fire_pit') role = part === 'body' ? porchFoundationRole(firePitOptions(piece).body)
     : (piece.top === 'concrete' ? 'patio_concrete' : 'granite');
-  else if(kind==='fireplaces')role=part==='mantel'?(kit.materials?.retaining_timber?'retaining_timber':kit.materials?.door?'door':kit.materials?.fence?'fence':'trim'):(kit.materials?.base?'base':kit.materials?.porch_brick?'porch_brick':'siding');
+  else if(kind==='fireplaces')role=fireplaceRoles(kit)[part==='mantel'?'mantel':'stone'];
   const result = surfaceDescription(plan, {...descriptor, role}, kit);
   if (feature && part === 'coping' && kind !== 'spa') {
     const chosen = ref?.id || ref?.color || pool.materials?.coping?.id || pool.materials?.coping?.color

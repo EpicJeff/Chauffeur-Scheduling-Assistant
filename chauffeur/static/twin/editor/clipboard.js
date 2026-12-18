@@ -15,13 +15,14 @@ import { openingFloor } from '../twin_floors.js';
 import { pointAnchor } from './point_snap.js';
 import { pathSurfacePolygons } from '../path_shapes.js';
 import { toLot as world, toLocal as local, hostedAt } from './lot_frame.js';
+import { FIELDS as FIREPLACE_FIELDS, nextId as fireplaceId, yardFireplaceOutline } from '../yard_fireplaces.js';
 
 const clone = value => structuredClone(value);
 const key = r => JSON.stringify([r.buildingId ?? null, r.pieceId]);
 const idOf = r => r?.pieceId ?? r?.piece?.id ?? r?.id;
 const bidOf = r => r?.buildingId ?? (typeof r?.building === 'string' ? r.building : r?.building?.id);
 const refOf = r => ({ kind: r.kind, pieceId: idOf(r), ...(bidOf(r) ? { buildingId: bidOf(r) } : {}) });
-const shapes = ['terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'mow_zones'];
+const shapes = ['terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'fireplaces', 'mow_zones'];
 const free = ['planting', 'furniture', ...shapes];
 const centre = points => [0, 1].map(i => (Math.min(...points.map(p => p[i])) + Math.max(...points.map(p => p[i]))) / 2);
 const fields = (p, names) => Object.fromEntries(names.filter(k => p[k] !== undefined).map(k => [k, clone(p[k])]));
@@ -329,6 +330,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
     if (mode !== 3 && t?.building && e.kind === 'terraces') throw new Error('A terrain pad needs ground or another pad.');
     if (e.pool) return { ...without(p, ['id', 'src', 'state']), op: 'add_pool_feature', id };
     if (e.kind === 'terraces') return { ...fields(p, ['polygon', 'height', 'blend', 'edges', 'rise_ft', 'blends']), op: 'add_pad', id };
+    if (e.kind === 'fireplaces') return { ...fields(p, FIREPLACE_FIELDS), op: 'add_site_shape', list: e.kind, id };
     if (shapes.includes(e.kind)) return { ...fields(p, ['rotation', 'elevation']), ...fields(p, e.kind === 'fence' ? ['polyline', 'height', 'style', 'type', 'materials']
       : e.kind === 'fire_pit' ? ['shape', 'polygon', 'at', 'radius', 'fuel', 'body', 'top', 'height_in', 'glass', 'entity', 'materials']
         : p.kind === 'path' ? ['kind', 'points', 'width', 'widths', 'width_blend', 'corner', 'radius', 'smooth', 'material', 'edging', 'preset', 'pavers', 'materials']
@@ -377,6 +379,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
       const lot = plan.site?.lot;
       if (lot?.length) for (const e of entries.filter(e => e.kind !== 'opening')) {
         const polygons = e.piece.kind === 'path' ? pathSurfacePolygons(e.piece)
+          : e.kind === 'fireplaces' ? [yardFireplaceOutline(e.piece)]
           : e.kind === 'fire_pit' && !e.piece.polygon ? [Array.from({ length: 64 }, (_, i) => [0, 1].map(a =>
             e.at[a] + (e.piece.radius || 2) * (a ? Math.sin : Math.cos)(i * Math.PI / 32)))] : [e.points];
         if (polygons.some(points => !inLot(lot, [...points, ...(points.length > 2 ? [points[0]] : [])].map(p => [p[0] + by[0], p[1] + by[1]]))))
@@ -428,7 +431,12 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
         }
         placements.set(e, at); pending.push({ ...p, at, wall: w.id, building: b.id, floor_reference_ft: openingFloor(b, w, at).offset });
       }
-      const ids = entries.map((e, i) => keep[i] ? e.piece.id : freshId(e.kind === 'light_fixture' ? 'fixture' : e.kind === 'effect_fixture' ? 'effect' : e.kind));
+      const fireplaces = [...(plan.site?.fireplaces || [])];
+      const ids = entries.map((e, i) => {
+        if (keep[i]) return e.piece.id;
+        if (e.kind === 'fireplaces') { const id=fireplaceId({fireplaces});fireplaces.push({id});return id; }
+        return freshId(e.kind === 'light_fixture' ? 'fixture' : e.kind === 'effect_fixture' ? 'effect' : e.kind);
+      });
       const ops = entries.map((e, i) => create(e, ids[i], by, t, mode, placements.get(e), keep[i], destination))
         .map(op => ['add_site_shape', 'add_site_item', 'add_pad'].includes(op.op) ? { ...op, require_inside: true } : op);
       busy = true; onChange();

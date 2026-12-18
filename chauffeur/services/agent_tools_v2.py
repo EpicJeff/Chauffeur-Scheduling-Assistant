@@ -10649,8 +10649,27 @@ def handle_house_design(args: dict, actor=None) -> dict:
             if edit.get('op') == 'add_run' and edit.get('preset'):
                 prior = next((b for b in (twin_store.current_model() or {}).get('buildings', []) if b['id'] == edit.get('building')), {})
                 prior_run_ids = {r['id'] for r in prior.get('runs', [])}
+            fireplace_edits = [op for op in (edit.get('ops', []) if edit.get('op') == 'batch' else [edit])
+                               if op.get('list') == 'fireplaces']
+            prior_fireplace_ids = {f['id'] for f in (twin_store.current_model() or {}).get('site', {}).get('fireplaces', [])} if fireplace_edits else set()
             result = twin_edit.save(edit, actor['id'])
             model = result['model']
+            if fireplace_edits:
+                from services import twin_yard_fireplaces, twin_model_bridge
+                plan = twin_model_bridge.flatten(model)
+                rows = plan.get('site', {}).get('fireplaces', [])
+                selected = set()
+                for operation in fireplace_edits:
+                    if operation.get('op') == 'delete_site_item':
+                        continue
+                    if operation.get('id') is not None:
+                        selected.add(operation['id'])
+                    elif operation.get('op') == 'add_site_shape':
+                        selected.update(f['id'] for f in rows if f['id'] not in prior_fireplace_ids)
+                    elif 0 <= operation.get('index', 0) < len(rows):
+                        selected.add(rows[operation.get('index', 0)]['id'])
+                result = {**result, 'fit': list(dict.fromkeys(i['message'] for f in rows if f['id'] in selected
+                          for i in twin_yard_fireplaces.fit_issues(plan, f)))}
             if edit.get('op') in ('add_run','update_run'):
                 from services import twin_runs
                 b=next(b for b in model['buildings'] if b['id']==edit.get('building'))

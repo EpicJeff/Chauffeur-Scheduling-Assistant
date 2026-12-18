@@ -1698,7 +1698,7 @@ function applyOne(plan, operation, mutable = false) {
       if(operation.materials)value.materials={...previous.materials,...operation.materials};
       if(operation.op==='move_site_item')value.at=operation.by?value.at.map((v,i)=>v+operation.by[i]):structuredClone(operation.at);
       const error=yardFireRecordError(value);if(error)throw new Error(error);
-      if(adding&&records.some(r=>r.id===value.id))throw new Error('That fireplace id is already in use.');
+      if(adding&&records.some(r=>r.id===value.id))throw new Error(`That piece id already exists: ${value.id}. Undo the cut or choose a new copy.`);
       const record={...Object.fromEntries(Object.entries(previous).filter(([k])=>![...YARD_FIRE_FIELDS,'id'].includes(k))),...value,src:{...previous.src,person:true}};
       records[index]=record;
     }

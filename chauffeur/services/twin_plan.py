@@ -824,11 +824,17 @@ def _site(site, notes):
         from copy import deepcopy
         kept = []
         seen = set()
-        for raw in site['fireplaces'] if isinstance(site['fireplaces'], list) else []:
+        records = site['fireplaces'] if isinstance(site['fireplaces'], list) else []
+        reserved = {r['id'] for r in records if isinstance(r, dict) and isinstance(r.get('id'), str)}
+        serial = 0
+        for raw in records:
             if not isinstance(raw, dict):
                 continue
             value = {k: deepcopy(v) for k, v in raw.items() if k in (*fires.FIELDS, 'id')}
-            value.setdefault('id', fires.next_id({'fireplaces': kept}))
+            if 'id' not in value:
+                while f'yard_fire:{serial}' in reserved or f'yard_fire:{serial}' in seen:
+                    serial += 1
+                value['id'] = f'yard_fire:{serial}'
             error = fires.SETTINGS if any(k in raw for k in ('surround_ft', 'placement')) else fires.record_error(value)
             if error or value['id'] in seen:
                 notes.append('Dropped outdoor fireplace: ' + (error or 'duplicate id.'))

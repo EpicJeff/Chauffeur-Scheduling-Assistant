@@ -139,6 +139,27 @@ await test('duplicate_one_batch_and_keyboard_text_dialog_guards',async()=>{
  assert.equal(clipboardKey(event,r.c,{dialogOpen:true}),false);assert.equal(prevented,true);prevented=false;
  r.selection.set([tree]);await clipboardKey(event,r.c);assert.ok(prevented);assert.equal(r.posts.length,2);assert.equal(r.posts[1].op,'batch');packet(r,'duplicate');
 });
+await test('outdoor_fireplace_copy_and_duplicate_remint_ids_and_keep_recipe_in_one_undo',async()=>{
+ const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+ for(const duplicate of [false,true]){
+  const r=rig(),fp={id:'yard_fire:0',at:[24,24],rotation:37,width_ft:7,depth_ft:4,height_ft:8,
+   chimney:{height_ft:6},band_in:4,firebox:{width_in:40},mantel:{style:'full'},hearth:{raise_in:6},
+   model:input.models.model,fire:{on:true},materials:{surround:{id:'granite'},mantel:{id:'floor',color:'#6b4a2f'}}};
+  const second={...structuredClone(fp),id:'yard_fire:2',at:[34,24]};
+  r.plan.site.fireplaces=[fp,second];r.raw.site.fireplaces=structuredClone(r.plan.site.fireplaces);
+  const refs=r.plan.site.fireplaces.map(f=>ref('fireplaces',f.id));r.selection.set(refs);
+  if(!duplicate)assert.equal(r.c.copy().ok,true,r.status());
+  assert.equal((await (duplicate?r.c.duplicate():r.c.paste())).ok,true,r.status());
+  assert.equal(r.posts.length,1,'one batch is one undo');const batch=r.posts[0];assert.equal(batch.op,'batch');assert.equal(batch.ops.length,2);
+  assert.deepEqual(batch.ops.map(o=>o.id),['yard_fire:1','yard_fire:3']);
+  for(const op of batch.ops){
+   assert.equal(op.op,'add_site_shape');assert.equal(op.list,'fireplaces');assert.equal(op.require_inside,true);
+   for(const k of Object.keys(fp).filter(k=>!['id','at'].includes(k)))assert.deepEqual(op[k],fp[k],k);
+  }
+  const preview=applyLocal(r.plan,batch);assert.ok(preview);assert.equal(preview.plan.site.fireplaces.length,4);
+  packet(r,duplicate?'duplicate outdoor fireplaces':'copy outdoor fireplaces');
+ }
+});
 await test('hosted_props_and_opening_kinds_preserve_settings',async()=>{
  for(const kind of ['item','anchor']) {const r=rig(),pb=r.plan.buildings[0],rb=r.raw.buildings[0],room=pb.rooms.find(p=>p.state!=='ghost');
   const p=kind==='item'?{id:'copy-prop',asset:'chair',host:{floor:room.id,u:.5,v:.5},rotation:41,scale:1.3,scale_axes:[1,2,1],tint:'#aabbcc',casts_shadow:false,object_kind:'decor'}
@@ -245,7 +266,7 @@ def main():
         fixture = json.loads((ROOT/'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf8'))
         twin_store.push_round(fixture, 'build')
         bed_mix = twin_plant_mixes.create({'name': 'Clipboard border', 'rows': [{'plant': {'preset': 'Bush 1'}}]}, 'test')
-        models = {'window': 'import-' + '0' * 32, 'door': 'import-' + '1' * 32}
+        models = {'window': 'import-' + '0' * 32, 'door': 'import-' + '1' * 32, 'model': 'import-' + '2' * 32}
         # Isolated Library metadata fixtures exercise the real typed-model
         # validator and lookup, without using anybody's household asset files.
         for kind, asset_id in models.items():
@@ -253,7 +274,8 @@ def main():
             folder.mkdir(parents=True)
             (folder/'test.gltf').write_text(json.dumps({'asset': {'version': '2.0'}, 'scenes': [{}], 'scene': 0}), encoding='utf8')
             (folder/twin_imports.META).write_text(json.dumps({'id': asset_id, 'kind': kind,
-                'name': 'Clipboard test ' + kind, 'model': 'test.gltf', 'files': {'test.gltf': True}}), encoding='utf8')
+                'name': 'Clipboard test ' + kind, 'model': 'test.gltf', 'files': {'test.gltf': True},
+                **({'anchors':[{'id':'fire','kind':'effect','effect':'fire','at':[0,0,0]}]} if kind == 'model' else {})}), encoding='utf8')
         payload = {'root': ROOT.as_posix(), 'plan': twin_store.current(), 'model': twin_store.current_model(),
                    'kit': twin_library.kit('modern_farmhouse'),
                    'bedMixId': bed_mix['id'], 'bedRowId': bed_mix['rows'][0]['id'],

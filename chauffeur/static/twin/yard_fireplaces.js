@@ -1,9 +1,8 @@
 // Freestanding yard fireplaces. Canonical record mirrors twin_yard_fireplaces.py.
-import { PORCH_FIREPLACE as P, porchFireplace } from './porch_fireplaces.js';
-import { recordError as roomRecordError } from './room_fireplaces.js';
+import { PORCH_FIREPLACE as P, porchFireplace, recordError as porchRecordError } from './porch_fireplaces.js';
 import { groundAt, inPolygon, buildingFootprint } from './twin_ground.js';
 import { createYardFireplaceContext } from './twin_generator.js';
-import { buildFireplaceBody } from './fireplace_body.js';
+import { buildFireplaceBody, fireplaceRoles } from './fireplace_body.js';
 import { fireplaceModelPlacement } from './effects/fireplace_fixtures.js';
 import { loadModel, modelMaterialKit, applyPartMaterials, disposeObject } from './twin_library.js';
 import { normaliseModel } from './objects.js';
@@ -29,9 +28,9 @@ export function recordError(value){
     if(h===5)delete r.chimney;
   }
   const shared=Object.fromEntries(Object.entries(r).filter(([k])=>!['id','at','rotation','height_ft','chimney','depth_ft'].includes(k)));
-  Object.assign(shared,{host:{wall:'yard',side:'left'},at:0});
-  const error=roomRecordError(shared);if(error)return error;
-  delete shared.host;delete shared.at;
+  shared.at=r.at;
+  const error=porchRecordError(shared);if(error)return error;
+  delete shared.at;
   const out=Object.fromEntries(Object.entries(r).filter(([k])=>['id','at','rotation','height_ft','chimney','depth_ft'].includes(k)));
   for(const k of Object.keys(value))delete value[k];Object.assign(value,out,shared);return null;
 }
@@ -80,11 +79,10 @@ export async function buildYardFireplaces(group,plan,kit,tier,{materials=new Map
     if(['ghost','proposal'].includes(fp.state))continue;
     const parsed=yardFireplace(fp),frame=yardFireplaceFrame(fp,ground),floor=frame.floor;
     if(modelsOnly&&!parsed.model)continue;
-    const role=kit.materials?.base?'base':kit.materials?.porch_brick?'porch_brick':'siding';
-    const mantelRole=kit.materials?.retaining_timber?'retaining_timber':kit.materials?.door?'door':kit.materials?.fence?'fence':'trim';
+    const {stone:role,mantel:mantelRole}=fireplaceRoles(kit);
     const fireboxMat=ctx.plain('firebox','#161618',{roughness:.95});
     ctx.owner=fp;
-    const body=modelsOnly?{fbH:Math.max(0,Math.min(parsed.height_ft-(parsed.hearth?Math.max(1.5,parsed.hearth.raise_in)/12:0),frame.firebox.height_ft))}:buildFireplaceBody(ctx,{frame,parsed,floor,bottom:frame.bottom,cells:{roofEdges:[],heightAt:()=>floor+parsed.height_ft},placement:'freestanding',
+    const body=modelsOnly?{fbH:Math.max(0,Math.min(parsed.height_ft-(parsed.hearth?Math.max(1.5,parsed.hearth.raise_in)/12:0),frame.firebox.height_ft))}:buildFireplaceBody(ctx,{frame,parsed,floor,bottom:frame.bottom,ground,cells:{roofEdges:[],heightAt:()=>floor+parsed.height_ft},placement:'freestanding',
       ref:fp.id,seed:fp.id,group,bakePrefix:'yard-fireplace',faces:{roofGroup:group,surface:{polygon:yardFireplaceOutline(fp,false)}},battenObstacles:[],first:{id:'yard',elevation:floor,ceiling:parsed.height_ft},
       sections:[],allSections:[],framing:[],fpSurroundRole:role,fpMantelRole:mantelRole,fireboxMat,upperRole:role,outsideRole:role});
     if(!body||!parsed.model)continue;

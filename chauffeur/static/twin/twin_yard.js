@@ -94,6 +94,7 @@ import { paverSettings } from './paver_layout.js';
 import { yardPaverLayout } from './paver_path.js';
 import { paverGeometry } from './paver_geometry.js';
 import { firePitRings, firePitOptions, roundPit, buildFirePit, fireFlameMaterial } from './fire_pits.js';
+import { fireplaceRoles } from './fireplace_body.js';
 import { buildYardFireplaces } from './yard_fireplaces.js';
 import { porchFoundationRole } from './twin_porch_foundation.js';
 import { retainingWallGeometry, retainingWallRole } from './twin_retaining_wall.js';
@@ -540,8 +541,7 @@ function yardMaterialInputs(plan, kit) {
     if (options.fuel !== 'gas') use('counter');
   }
   for(const f of site.fireplaces||[]){
-    const stone=kit.materials?.base?'base':kit.materials?.porch_brick?'porch_brick':'siding';
-    const wood=kit.materials?.retaining_timber?'retaining_timber':kit.materials?.door?'door':kit.materials?.fence?'fence':'trim';
+    const {stone,mantel:wood}=fireplaceRoles(kit);
     for(const part of ['surround','upper','outside','mantel','hearth'])if(part!=='mantel'&&part!=='hearth'||f[part])use(part==='mantel'?wood:stone,f.materials?.[part]);
   }
   for (const bed of site.beds || []) if (bed.polygon?.length >= 3) use(authoredRole(bed.material, 'mulch'), bed.materials?.fill);

@@ -89,4 +89,27 @@ const f=await import(file('static/twin/yard_fireplaces.js'));
 for(const c of config.records)assert.deepEqual(f.fitIssues(c.plan,c.fp),c.issues);
 ''',dict(records=records)),0)
 
+    def test_building_fallback_mirror(self):
+        from services import twin_yard_fireplaces as f
+        small=[[30,30],[34,30],[34,34],[30,34]]
+        square=[[-2,-2],[2,-2],[2,2],[-2,2]]
+        fp=dict(id='yard_fire:0',at=[0,0])
+        buildings=[
+            dict(levels=[dict(id='upper',elevation=10),dict(id='ground',elevation=0)],
+                 rooms=[dict(level='ground',polygon=small),dict(level='upper',polygon=square)]),
+            dict(levels=[],roof=dict(sections=[dict(rect=[-2,-2,2,2],support=dict(kind='post'))])),
+            dict(levels=[],roof=dict(sections=[dict(rect=[-2,-2,2,2],support=dict(kind='walls'))])),
+            dict(levels=[dict(id='L',elevation=0,outline=[[0,0],[1,1]])],walls=[dict(**{'from':[-2,-2],'to':[2,2]})]),
+            dict(position=[50,50],rotation=37,levels=[dict(id='L',elevation=0,outline=square)]),
+        ]
+        cases=[]
+        for b,hit in zip(buildings,[False,True,False,True,False]):
+            plan=dict(site={},buildings=[b]);issues=f.fit_issues(plan,fp)
+            self.assertEqual(bool(issues),hit)
+            cases.append(dict(plan=plan,issues=issues))
+        self.assertEqual(run(r'''
+const f=await import(file('static/twin/yard_fireplaces.js'));
+for(const c of config.cases)assert.deepEqual(f.fitIssues(c.plan,config.fp),c.issues);
+''',dict(cases=cases,fp=fp)),0)
+
 if __name__ == '__main__': unittest.main()

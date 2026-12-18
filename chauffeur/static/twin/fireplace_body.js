@@ -10,6 +10,13 @@ export function fireplaceEnds(halfW, overhang, obstacles = []) {
   return ends;
 }
 
+// Shared stone and mantel fallback roles for fireplace finishes and cards.
+export function fireplaceRoles(kit) {
+  const m = kit.materials || {};
+  return {stone: m.base ? 'base' : m.porch_brick ? 'porch_brick' : 'siding',
+    mantel: m.retaining_timber ? 'retaining_timber' : m.door ? 'door' : m.fence ? 'fence' : 'trim'};
+}
+
 // cells.roofEdges partitions the top into roof/ceiling planes. faces supplies
 // the roof group and the host surface/polygon for exposed batten tests. The
 // caller supplies framing objects, beam height and a lazy roof fallback; the
@@ -26,7 +33,7 @@ export function buildFireplaceBody(ctx, input) {
     frame, parsed, floor, cells, placement, obstacles = {}, ref, seed: fpSeed, group, bakePrefix, faces,
     battenObstacles, first, buildingId, framingBottom, flatCeilingZ, sections, allSections,
     roofFallback, framing, beamBottom, fpSurroundRole, fpMantelRole, fireboxMat,
-    upperRole = 'siding', upperSurface = null, roomChase = null, outsideRole = 'siding', bottom = floor,
+    upperRole = 'siding', upperSurface = null, roomChase = null, outsideRole = 'siding', bottom = floor, ground,
   } = input;
   const local = { [first.id]: group, roof: faces.roofGroup };
   const getRoofEdges2D = () => cells.roofEdges;
@@ -477,6 +484,7 @@ export function buildFireplaceBody(ctx, input) {
     if (placement === 'freestanding') {
       if (ny > .5 && Math.abs(ly - (floor+parsed.height_ft)) < 1e-4) return upperParts;
       if (nz < -.5 && Math.abs(lz+D)<1e-4 || Math.abs(nx)>.5 && Math.abs(Math.abs(lx)-halfW)<1e-4) return outsideParts;
+      if (nz > .5 && Math.abs(lz-front)<1e-4) return surroundParts;
       return null;
     }
     if ((roomChase || placement === 'breast') && nz < -.5 && Math.abs(ny) < 1e-4 && Math.abs(nx) < 1e-4) return false;
@@ -597,7 +605,7 @@ export function buildFireplaceBody(ctx, input) {
       let poly=[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
       poly=clipPolyHalfPlane(poly,-s.plane.a,1,s.plane.b*front+s.plane.c);
       if(poly.length<3 || polyArea2D(poly)<1e-8)continue;
-      const bucket=y>=fbBot && y<bandTop && Math.abs(x)<bandHalf ? surroundParts : upperParts;
+      const bucket=placement==='freestanding'||y>=fbBot && y<bandTop && Math.abs(x)<bandHalf ? surroundParts : upperParts;
       const pos=[],uv=[];
       for(let k=1;k+1<poly.length;k++)for(const p of [poly[0],poly[k],poly[k+1]]){pos.push(p[0],p[1],front);uv.push(...p);}
       const g=new THREE.BufferGeometry();
@@ -738,7 +746,10 @@ export function buildFireplaceBody(ctx, input) {
     const hTop = floor + Math.max(1.5, parsed.hearth.raise_in) / 12;
     const hHalfW = fbW / 2;
     const hD = parsed.hearth.depth_in / 12;
-    addFpBox(hearthParts, -(hHalfW + hearthEnds.left), hHalfW + hearthEnds.right, floor, hTop, 0, hD);
+    const left = -(hHalfW + hearthEnds.left), right = hHalfW + hearthEnds.right;
+    const hBottom = placement === 'freestanding'
+      ? Math.min(...[[left,0],[right,0],[right,hD],[left,hD]].map(p => ground(...planPt(...p)))) : floor;
+    addFpBox(hearthParts, left, right, hBottom, hTop, 0, hD);
   }
 
   if (placement === 'freestanding' && parsed.chimney.height_ft > 0) {

@@ -1978,10 +1978,30 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
         self.assertEqual(fp['mantel'],{'style':'full'})
         self.assertIn('hearth',fp)
         self.assertEqual(fp.get('chimney',{}).get('height_ft',5),5)
+        self.assertEqual(fp['materials'],dict(surround={'id':'granite'},outside={'id':'granite'},
+            upper={'id':'granite'},hearth={'id':'granite'},mantel={'id':'floor','color':'#6b4a2f'}))
         self.assertIn('twin-yard-fireplace',demo.OPT_IN_SHOTS)
         with tempfile.TemporaryDirectory() as out, patch.object(demo,'_capture_staged') as worker:
             demo.capture(out,['twin-overview','twin-yard-fireplace'])
             self.assertEqual([call.args[1] for call in worker.call_args_list],[['twin-overview'],['twin-yard-fireplace']])
+
+    def test_yard_fireplace_camera_looks_away_from_house_at_visible_firebox(self):
+        import math
+        import re
+        from tools import demo_seed
+        source=(ROOT/'tools/demo_capture.py').read_text(encoding='utf-8')
+        branch=source.split("elif shot == 'twin-yard-fireplace':",1)[1].split('elif shot',1)[0]
+        pose=re.search(r'position:\s*(\[[^]]+\]),\s*target:\s*(\[[^]]+\])',branch)
+        position,target=[json.loads(v) for v in pose.groups()]
+        fp=demo_seed.yard_fireplace_demo_model()['site']['fireplaces'][0]
+        self.assertAlmostEqual(target[0],fp['at'][0]*.3048)
+        self.assertAlmostEqual(target[2],-fp['at'][1]*.3048)
+        self.assertGreater(position[2],8*.3048,'camera is beyond the house and porch')
+        self.assertGreater(target[2],position[2],'house stays behind the camera')
+        self.assertLess(position[2],-(fp['at'][1]+1.5)*.3048,'camera sees the front firebox')
+        distance=math.dist(position,target)
+        frame_fraction=(7+5+4/12)*.3048/(2*distance*math.tan(math.radians(38/2)))
+        self.assertTrue(.45<frame_fraction<.6,frame_fraction)
 
     def test_room_fireplace_camera_covers_floor_ceiling_and_surroundings(self):
         import math

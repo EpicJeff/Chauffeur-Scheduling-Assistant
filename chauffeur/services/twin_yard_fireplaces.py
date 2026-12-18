@@ -79,14 +79,37 @@ def outline(fp, hearth=True):
     return [[fp['at'][0]+x*c-y*s, fp['at'][1]+x*s+y*c] for x, y in points]
 
 
+def building_footprint(b):
+    """Lot polygon matching JS buildingFootprint (on a flattened plan)."""
+    first = min(b.get('levels', []), key=lambda level: level.get('elevation', 0), default={})
+    poly = first.get('outline') or []
+    if len(poly) < 3:
+        points = [p for r in b.get('rooms', []) if r.get('level') == first.get('id') for p in r.get('polygon', [])]
+        points += [p for w in b.get('walls', []) if w.get('from') is not None for p in (w['from'], w['to'])]
+        if not points:
+            for section in (b.get('roof') or {}).get('sections', []):
+                kind = (section.get('support') or {}).get('kind')
+                if kind and kind != 'walls':
+                    x, y, X, Y = section['rect']
+                    points += [[x,y],[X,y],[X,Y],[x,Y]]
+        if not points:
+            return []
+        lo = [min(p[i] for p in points) for i in (0,1)]
+        hi = [max(p[i] for p in points) for i in (0,1)]
+        poly = [[lo[0],lo[1]],[hi[0],lo[1]],[hi[0],hi[1]],[lo[0],hi[1]]]
+    a, pos = math.radians(b.get('rotation', 0)), b.get('position', [0,0])
+    c, s = math.cos(a), math.sin(a)
+    return [[pos[0]+p[0]*c-p[1]*s,pos[1]+p[0]*s+p[1]*c] for p in poly]
+
+
 def fit_issues(plan, fp):
     from services import twin_terrain as t
     poly = outline(fp)
     candidates = []
     for b in plan.get('buildings', []):
-        shape = t.footprint(b)
+        shape = building_footprint(b)
         if shape:
-            candidates.append((b.get('name', 'the building'), shape))
+            candidates.append((b.get('name') or 'the building', shape))
     site = plan.get('site', {})
     for kind, title in [('pool','Pool'),('fire_pit','Fire pit'),('fireplaces','Outdoor fireplace')]:
         rows = site.get(kind) or []
@@ -97,7 +120,7 @@ def fit_issues(plan, fp):
             if not shape and kind == 'fire_pit':
                 shape = [[row['at'][0]+row.get('radius',2)*math.cos(i*math.pi/16),row['at'][1]+row.get('radius',2)*math.sin(i*math.pi/16)] for i in range(32)]
             if shape:
-                candidates.append((row.get('name',title),shape))
+                candidates.append((row.get('name') or title,shape))
     issues = []
     for name, other in candidates:
         if any(t.inside(other,p) for p in poly) or any(t.inside(poly,p) for p in other) or any(
