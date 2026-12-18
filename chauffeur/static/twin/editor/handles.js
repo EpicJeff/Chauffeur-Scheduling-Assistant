@@ -307,7 +307,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       if(f?.room&&!['ghost','proposal'].includes(piece.state))add('run_middle',piece.id,[...f.face.map((v,i)=>v+f.along[i]*(piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor],f.wall.level);
       if(piece?.kind==='island'&&piece.form==='table'&&!['ghost','proposal'].includes(piece.state)){
         const tf=islandFrame(building,piece),p=kitchenRun(piece);
-        if(tf)for(const [kind,axis,size] of [['table_end',tf.along,p.length_in],['table_side',tf.inward,p.width_in]])add(kind,piece.id,[...tf.centre.map((v,i)=>v+axis[i]*size/24),tf.floor+p.height_in/12],tf.room.level);
+        if(tf)for(const [kind,axis,size] of [['table_end',tf.along,p.length_in],['table_side',tf.inward,p.width_in]])for(const end of [-1,1])add(kind,piece.id,[...tf.centre.map((v,i)=>v+axis[i]*end*size/24),tf.floor+p.height_in/12],tf.room.level,{end});
       }
     }
     if(selected.kind==='room_fireplace'){
@@ -725,9 +725,10 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     let point = onPlane(event, building, handle.at, g.normal); if (!point) return;
     if(handle.kind.startsWith('table_')){
       const key=handle.kind==='table_end'?'length_in':'width_in',axis=handle.kind==='table_end'?g.frame.along:g.frame.inward;
-      const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*axis[i],0),initial=kitchenRun(piece)[key];
-      const inches=Math.max(TABLE_RANGES[key][0],Math.min(TABLE_RANGES[key][1],exact!=null?exact*12:free?initial+delta*24:Math.round(initial+delta*24)));
-      g.operation=Math.abs(inches-initial)<1e-8?null:{op:'update_run',building:building.id,run:piece.id,[key]:inches};
+      const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*axis[i],0),initial=kitchenRun(piece)[key],end=handle.end;
+      const inches=Math.max(TABLE_RANGES[key][0],Math.min(TABLE_RANGES[key][1],exact!=null?exact*12:free?initial+delta*end*12:Math.round(initial+delta*end*12)));
+      const at=piece.at.map((v,i)=>v+axis[i]*end*(inches-initial)/24);
+      g.operation=Math.abs(inches-initial)<1e-8?null:{op:'update_run',building:building.id,run:piece.id,[key]:inches,at};
       const local=g.operation&&applyLocal(g.source,g.operation);preview=local?.plan||g.source;
       view.dragRun(preview).catch(error=>console.error('Table preview failed',error));
       showValue('length',inches/12);onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;

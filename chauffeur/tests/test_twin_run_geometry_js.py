@@ -2505,6 +2505,7 @@ await regression('Task 31 conditional bake marker',async()=>{
  }
 });
 await regression('Task 32 table top, four legs and aprons at both tiers',async()=>{
+ let highVertices;
  for(const tier of ['high','low'])for(const legs of ['corner','inset'])for(const rotation of [0,37,90]){
   const p=islandRoom([{id:'run:0',kind:'island',form:'table',host:{floor:'room'},at:[10,8],rotation,legs,length_in:72,width_in:36,height_in:30}]);
   const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]);
@@ -2521,7 +2522,34 @@ await regression('Task 32 table top, four legs and aprons at both tiers',async()
    const v=boxes[i];near(Math.min(...v.map(v=>v[0])),x);near(Math.max(...v.map(v=>v[0])),x+t);near(Math.min(...v.map(v=>v[2])),z);near(Math.max(...v.map(v=>v[2])),z+t);near(Math.min(...v.map(v=>v[1])),0);near(Math.max(...v.map(v=>v[1])),28.5/12);
   }
   for(const v of boxes.slice(4)){near(Math.max(...v.map(v=>v[1])),28.5/12);near(Math.min(...v.map(v=>v[1])),24.5/12);}
-  const apron=boxes[4];near(Math.min(...apron.map(v=>v[0])),inset+t);near(Math.max(...apron.map(v=>v[0])),6-inset-t);near(Math.min(...apron.map(v=>v[2])),inset+.5/12);near(Math.max(...apron.map(v=>v[2])),inset+1.25/12);
+  const bounds=[
+   [inset+t,6-inset-t,inset+.5/12,inset+1.25/12],
+   [inset+t,6-inset-t,3-inset-1.25/12,3-inset-.5/12],
+   [inset+.5/12,inset+1.25/12,inset+t,3-inset-t],
+   [6-inset-1.25/12,6-inset-.5/12,inset+t,3-inset-t],
+  ];
+  for(const [i,[x0,x1,z0,z1]] of bounds.entries()){
+   const v=boxes[i+4];near(Math.min(...v.map(p=>p[0])),x0);near(Math.max(...v.map(p=>p[0])),x1);
+   near(Math.min(...v.map(p=>p[2])),z0);near(Math.max(...v.map(p=>p[2])),z1);
+  }
+  if(legs==='corner'&&rotation===0){
+   const vertices={counter:verts(slot(o,'counter')),box:verts(slot(o,'box'))};
+   if(tier==='high')highVertices=vertices;else assert.deepEqual(vertices,highVertices,'High and Low vertices match exactly');
+  }
+ }
+});
+await regression('Task 32 apron faces have two-dimensional UVs',async()=>{
+ for(const tier of ['high','low'])for(const legs of ['corner','inset']){
+  const p=islandRoom([{id:'run:0',kind:'island',form:'table',host:{floor:'room'},at:[10,8],legs}]);
+  const o=await build(p,tier),uvs=slot(o,'box').flatMap(row=>{
+   const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry,uv=g.attributes.uv;
+   return Array.from({length:uv.count},(_,i)=>[uv.getX(i),uv.getY(i)]);
+  });
+  assert.equal(uvs.length,168);
+  for(let i=96;i<uvs.length;i+=3)for(const axis of [0,1]){
+   const values=uvs.slice(i,i+3).map(uv=>uv[axis]);
+   assert.ok(Math.max(...values)-Math.min(...values)>1e-5,`apron triangle ${i/3} UV axis ${axis} spans a range`);
+  }
  }
 });
 await regression('Task 32 table Top and Base finishes survive moving and resizing',async()=>{

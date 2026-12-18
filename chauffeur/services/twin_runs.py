@@ -740,6 +740,8 @@ def _island_fit(building, run):
             inches=_round_tenth(abs(delta))
             issues.append(dict(element=None,kind='overrun' if delta>0 else 'underfill',overrun_in=inches,
                                message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the island box."))
+    noun = 'table' if parsed.get('form') == 'table' else 'island'
+    title = noun.capitalize()
     poly = f['room'].get('polygon') or []
     fp = f['footprint']
     level_id = f['room'].get('level')
@@ -762,7 +764,7 @@ def _island_fit(building, run):
             has_room_issue = True
             inches = _round_tenth(out_ft * 12)
             issues.append(dict(element=None, kind='room', overrun_in=inches,
-                               message=f'Island runs {inches:g} in outside the room.'))
+                               message=f'{title} runs {inches:g} in outside the room.'))
     # Collect level obstacles for overlap and walkway checks.
     xs = [p[0] for p in fp]
     ys = [p[1] for p in fp]
@@ -775,7 +777,7 @@ def _island_fit(building, run):
             if ov >= .05:
                 inches = _round_tenth(ov)
                 issues.append(dict(element=None, kind='overlap', overrun_in=inches,
-                                   message=f'Island overlaps a wall by {inches:g} in.'))
+                                   message=f'{title} overlaps a wall by {inches:g} in.'))
     for other in building.get('runs', []):
         if other is run or (run.get('id') is not None and other.get('id') == run.get('id')) or _lost(other):
             continue
@@ -788,8 +790,9 @@ def _island_fit(building, run):
             ov = _sat_overlap_ft(fp, obs) * 12
             if ov >= .05:
                 inches = _round_tenth(ov)
+                label = 'another table' if other.get('form') == 'table' else 'another island'
                 issues.append(dict(element=None, kind='overlap', overrun_in=inches,
-                                   message=f'Island overlaps another island by {inches:g} in.'))
+                                   message=f'{title} overlaps {label} by {inches:g} in.'))
         else:
             g = run_frame(building, other)
             if g is None or g['wall'].get('level') != level_id:
@@ -801,7 +804,7 @@ def _island_fit(building, run):
                 inches = _round_tenth(ov)
                 label = 'a built-in' if other.get('kind') == 'built_in' else 'a kitchen run'
                 issues.append(dict(element=None, kind='overlap', overrun_in=inches,
-                                   message=f'Island overlaps {label} by {inches:g} in.'))
+                                   message=f'{title} overlaps {label} by {inches:g} in.'))
     for other in building.get('fireplaces', []):
         res = _fireplace_footprint(building, other)
         if res is None or res[0] != level_id:
@@ -810,7 +813,7 @@ def _island_fit(building, run):
         if ov >= .05:
             inches = _round_tenth(ov)
             issues.append(dict(element=None, kind='overlap', overrun_in=inches,
-                               message=f'Island overlaps a fireplace by {inches:g} in.'))
+                               message=f'{title} overlaps a fireplace by {inches:g} in.'))
     # 3. Walkway clearance on each of the four counter sides.
     p0, p1, p2, p3 = fp
     along, inward = f['along'], f['inward']
@@ -839,7 +842,7 @@ def _island_fit(building, run):
             overrun_r = _round_tenth(overrun)
             gap_r = _round_tenth(_WALKWAY_MIN_IN - overrun_r)
             issues.append(dict(element=None, kind='walkway', overrun_in=overrun_r,
-                               message=f'Walkway {_WALKWAY_SIDES[side_name]} the island is {gap_r:g} in; {_WALKWAY_MIN_IN} in is the usual minimum.'))
+                               message=f'Walkway {_WALKWAY_SIDES[side_name]} the {noun} is {gap_r:g} in; {_WALKWAY_MIN_IN} in is the usual minimum.'))
     return issues
 
 
@@ -1301,7 +1304,6 @@ def apply_op(model,op,actor='person'):
         if current_kind=='island' and 'form' in op and op['form']!=previous.get('form','island'):
             inactive=('elements','style','faces','seating','ends','back','uppers','corners','fill','top','extension') if op['form']=='table' else _TABLE_FIELDS
             for k in (*inactive,'materials'): r.pop(k,None)
-            if op['form']=='island': r['elements']=[dict(type='base',width_in=18)]
         r.update({k:deepcopy(op[k]) for k in FIELDS if k in op})
         if _table_cabinets({**op,'kind':r.get('kind'),'form':r.get('form')}): porch._fail(TABLE_NO_CABINETS)
         is_island = (r.get('kind') if r.get('kind') is not None else 'kitchen') == 'island'
@@ -1321,15 +1323,15 @@ def apply_op(model,op,actor='person'):
                 r['host']=deepcopy(op.get('host') if op.get('host') is not None else dict(wall=op.get('wall'),side=op.get('side') if op.get('side') is not None else 'left'))
             if any(o.get('id')==r['id'] for o in records): porch._fail('That kitchen run id is already in use.')
             host=r['host']
-            if 'elements' not in r and r.get('form')!='table':
-                if is_island:
-                    rm = next((rm for rm in b.get('rooms', []) if isinstance(host, dict) and rm.get('id') == host.get('floor') and not _lost(rm)), None)
-                    poly = (rm or {}).get('polygon') or []
-                    short_side = min(max(p[0] for p in poly)-min(p[0] for p in poly), max(p[1] for p in poly)-min(p[1] for p in poly)) if len(poly) >= 3 else 0
-                    r['elements'] = default_island_elements(short_side)
-                else:
-                    spans=_free_spans(b,host.get('wall'),host.get('side')) if isinstance(host,dict) else []
-                    r['elements']=[dict(type='cabinet')] if r.get('kind')=='built_in' else default_run_elements(max((z-a for a,z in spans),default=0))
+            if 'elements' not in r and not is_island:
+                spans=_free_spans(b,host.get('wall'),host.get('side')) if isinstance(host,dict) else []
+                r['elements']=[dict(type='cabinet')] if r.get('kind')=='built_in' else default_run_elements(max((z-a for a,z in spans),default=0))
+        if is_island and (adding or previous.get('form')=='table' and op.get('form')=='island') and 'elements' not in r and r.get('form')!='table':
+            host=r.get('host')
+            rm = next((rm for rm in b.get('rooms', []) if isinstance(host, dict) and rm.get('id') == host.get('floor') and not _lost(rm)), None)
+            poly = (rm or {}).get('polygon') or []
+            short_side = min(max(p[0] for p in poly)-min(p[0] for p in poly), max(p[1] for p in poly)-min(p[1] for p in poly)) if len(poly) >= 3 else 0
+            r['elements'] = default_island_elements(short_side)
         defaulting=adding and r.get('at') is None
         if defaulting: r['at']=[0,0] if is_island else 0
         if error:=record_error(r): porch._fail(error)
@@ -1359,7 +1361,7 @@ def apply_op(model,op,actor='person'):
     b['runs']=records
     words=dict(zip(OPS,('Added the kitchen run.','Changed the kitchen run.','Removed the kitchen run.')))[op['op']]
     if r.get('kind')=='built_in': words=words.replace('kitchen run','built-in')
-    elif r.get('kind')=='island': words=words.replace('kitchen run','island')
+    elif r.get('kind')=='island': words=words.replace('kitchen run','table' if r.get('form')=='table' else 'island')
     if op['op']!=OPS[2]: words+=''.join(' '+i['message'] for i in run_fit(b,r))
     return words
 

@@ -421,7 +421,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         for(const [name,attr] of Object.entries(flat.attributes))g.setAttribute(name,new THREE.Float32BufferAttribute(indices.flatMap(i=>Array.from(attr.array.slice(i*attr.itemSize,(i+1)*attr.itemSize))),attr.itemSize));
         g.translate((a+b)/2,(y0+y1)/2,(z0+z1)/2);
         const pos=g.attributes.position,normal=g.attributes.normal,uv=g.attributes.uv;
-        for(let i=0;i<pos.count;i++)uv.setXY(i,Math.abs(normal.getX(i))>.5?pos.getZ(i):pos.getX(i),pos.getY(i));
+        for(let i=0;i<pos.count;i++)uv.setXY(i,Math.abs(normal.getX(i))>.5?pos.getZ(i):pos.getX(i),Math.abs(normal.getY(i))>.5?pos.getZ(i):pos.getY(i));
         if(flat!==raw)flat.dispose();raw.dispose();route(g,'box');
       };
       for(const [x,z] of [[inset,inset],[w-inset-t,inset],[inset,d-inset-t],[w-inset-t,d-inset-t]])part(x,x+t,0,under,z,z+t,(_x,y)=>Math.abs(y)<.5);

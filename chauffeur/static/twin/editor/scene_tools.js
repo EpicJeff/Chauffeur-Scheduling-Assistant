@@ -741,7 +741,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (name !== 'select') haLink.cancelPlacement();
     tool = name; onInteract?.();
     for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-island', 'add-table', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
-    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-run','add-built-in','add-island', 'add-table','add-fireplace','add-chimney'].includes(name)));
+    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-run','add-built-in','add-island','add-table','add-fireplace','add-chimney'].includes(name)));
     gizmo.draw(); handles.refresh();
     for (const source of delegate?.handleSources || []) source.draw?.();
     canvas.style.cursor = name === 'move' ? 'grab' : name === 'select' ? '' : 'crosshair';

@@ -48,7 +48,7 @@ function corpusFixture(){
  b.rooms.push({id:'upper',level:'L2',polygon:square(0,0),state:'settled'});
  if(input.case==='update_panels'||input.case==='update_forward'||input.case==='update_sink_style'||input.case==='update_upper_microwave')b.runs=[{id:'run:0',kind:'kitchen',host:{wall:'w0',side:'left'},at:8,elements:[{type:input.case==='update_forward'?'base':input.case==='update_sink_style'?'sink':'range',width_in:30}]}];
  if(input.case?.startsWith('update_island_back_'))b.runs=[{id:'run:0',kind:'island',host:{floor:'room'},at:[6,6],faces:'both',back:{depth_in:9,elements:[{type:'base',width_in:36}]},ends:{left:'cabinet',depth_in:15},elements:[{type:'base',width_in:36}]}];
- if(['update_table','table_to_island'].includes(input.case))b.runs=[{id:'run:0',kind:'island',form:'table',host:{floor:'room'},at:[6,6],length_in:84}];
+ if(['update_table','table_to_island','table_to_default_island'].includes(input.case))b.runs=[{id:'run:0',kind:'island',form:'table',host:{floor:'room'},at:[6,6],length_in:84}];
  if(input.case==='island_to_table')b.runs=[{id:'run:0',kind:'island',host:{floor:'room'},at:[6,6],elements:[{type:'base',width_in:36}],faces:'both'}];
  if(input.case==='update_island_room')b.runs=[{id:'run:0',kind:'island',host:{floor:'upper'},at:[4,4],elements:[{type:'base',width_in:36}]}];
  b.walls.push(...b.walls.map(w=>({...structuredClone(w),id:'upper-'+w.id,level:'L2',joints:w.joints.map(id=>'upper-'+id)})));
@@ -231,6 +231,7 @@ function corpusFixture(){
 const cases={
  add_table:{op:'add_run',building:'a',kind:'island',form:'table',host:{floor:'room'},at:[6,6]},
  update_table:{op:'update_run',building:'a',run:'run:0',length_in:96,width_in:42,height_in:30,legs:'inset'},
+ table_to_default_island:{op:'update_run',building:'a',run:'run:0',form:'island'},
  table_to_island:{op:'update_run',building:'a',run:'run:0',form:'island',elements:[{type:'base',width_in:36}]},
  island_to_table:{op:'update_run',building:'a',run:'run:0',form:'table'},
  update_sink_style:{op:'update_run',building:'a',run:'run:0',elements:[{type:'sink',width_in:30,style:'apron'}]},
@@ -372,7 +373,7 @@ const cases={
  batch:{op:'batch',ops:[{op:'move_hosted',building:'a',id:'door',at:5},{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4]}]},
 };
 const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','utf8').matchAll(/operation\.op === '([^']+)'/g)].map(m=>m[1]);
-if(!['add_table','update_table','table_to_island','island_to_table','add_built_in_preset','add_island','add_island_back_ends','update_island_back_even','update_island_back_ends','update_island_room','add_kitchen_extension','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels'].includes(input.case))for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
+if(!['add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_island','add_island_back_ends','update_island_back_even','update_island_back_ends','update_island_room','add_kitchen_extension','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels'].includes(input.case))for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
   "update_sink_style":true,
@@ -384,6 +385,7 @@ const expected={
   "add_table":true,
   "update_table":true,
   "table_to_island":true,
+  "table_to_default_island":true,
   "island_to_table":true,
   "add_island":true,
   "add_island_back_ends":true,
@@ -634,7 +636,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs,'local built-in preset matches server');
    assert.equal(local.plan.buildings[0].runs[0].kind,'built_in');
   }
-  if(['add_table','update_table','table_to_island','island_to_table'].includes(id)||id==='update_island_back_ends'||id==='update_island_back_even'||id==='add_island_back_ends'||id==='add_island'||id==='update_island_room'){
+  if(['add_table','update_table','table_to_island','table_to_default_island','island_to_table'].includes(id)||id==='update_island_back_ends'||id==='update_island_back_even'||id==='add_island_back_ends'||id==='add_island'||id==='update_island_room'){
    assert.ok(input.answer,'island corpus has an authoritative server answer');
    assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs,'local island matches server');
    assert.equal(local.plan.buildings[0].runs[0].kind,'island');
@@ -956,7 +958,7 @@ def run_case(case):
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'update_chimney', 'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
     pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise' or 'grade_mark' in case
-    if case in ('add_table','update_table','table_to_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels') or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    if case in ('add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels') or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started
@@ -999,7 +1001,7 @@ if __name__ == '__main__':
         refresh = '-' if r['refresh_ms'] is None else f"{r['refresh_ms']:.1f}"
         print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {r['preview_ms']:.1f} | {r['release_ms']:.1f} | {refresh} | {r['largest_step_ms']:.1f} |")
     # Run cases prove one preset, not every run variant: runs keep the safety refresh.
-    RUN_CASE_PREFIXES = ('add_table','update_table','table_to_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels')
+    RUN_CASE_PREFIXES = ('add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels')
     proven = sorted(key for key in {r['key'] for r in rows if not r['case'].startswith(RUN_CASE_PREFIXES)} if key != 'set' and all(r['ok'] for r in rows if r['key'] == key))
     # Exact membership is derived across every variant, never a single happy path.
     source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')

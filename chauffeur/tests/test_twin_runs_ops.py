@@ -19,6 +19,32 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_task32_table_operation_messages(self):
+        model=house()
+        for action,fields,expected in [
+            ('add',dict(kind='island',form='table',room='left',at=[5,8]),'Added'),
+            ('update',dict(run='run:0',height_in=30),'Changed'),
+            ('delete',dict(run='run:0'),'Removed'),
+        ]:
+            model,words=ops.apply(model,command(action,**fields))
+            self.assertTrue(words.startswith(f'{expected} the table.'),words)
+
+    def test_task32_table_switch_uses_room_island_defaults(self):
+        cases=[]
+        for room in ('left','right'):
+            model,_=ops.apply(house(),command('add',kind='island',form='table',room=room,at=[5,8]))
+            before=bridge.flatten(model)
+            operation=command('update',run='run:0',form='island',room=room)
+            changed,words=ops.apply(model,operation)
+            added,_=ops.apply(house(),command('add',kind='island',room=room,at=[5,8]))
+            self.assertEqual(changed['buildings'][0]['runs'][0],added['buildings'][0]['runs'][0])
+            self.assertIn('Changed the island.',words)
+            cases.append(dict(before=before,op=operation,after=bridge.flatten(changed)))
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
+''',dict(cases=cases)),0)
+
     def test_task32_table_ops_and_form_switch(self):
         model=house();cases=[]
         for operation in [command('add',kind='island',form='table',room='left',at=[5,8]),

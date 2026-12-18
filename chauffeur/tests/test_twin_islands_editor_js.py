@@ -24,7 +24,9 @@ await test('Task 32 table toggle, presets, materials, handles and Add',async()=>
   assert.equal(card().querySelector('[aria-label="Faces"]'),null);assert.equal(card().querySelector('[aria-label="Door"]'),null);
   for(const label of ['Length (in)','Width (in)','Height (in)','Legs'])assert.ok(card().querySelector(`[aria-label="${label}"]`),label);
   for(const label of ['Top','Base'])assert.ok(card().querySelector(`[data-material-slot="${label}"]`),label);
+  const centre=structuredClone(h.getPlan().buildings[0].runs[0].at);
   await change('Length (in)',84);await change('Width (in)',42);await change('Legs','inset');
+  assert.deepEqual(h.getPlan().buildings[0].runs[0].at,centre,'card dimensions resize about the centre');
   for(const [text,height] of [['Table 30',30],['Bar 42',42],['Counter 36',36]]){await press(text);assert.equal(h.getPlan().buildings[0].runs[0].height_in??36,height);}
   await press('Island');assert.deepEqual(kitchenRun(h.getPlan().buildings[0].runs[0]).elements,original.elements);assert.ok(!('length_in' in h.getPlan().buildings[0].runs[0]));
   await press('Table');assert.equal(h.getPlan().buildings[0].runs[0].length_in,84);assert.equal(h.getPlan().buildings[0].runs[0].legs,'inset');
@@ -39,6 +41,46 @@ await test('Task 32 table toggle, presets, materials, handles and Add',async()=>
   }
   assert.ok(document.getElementById('rail-add-table'),'Table next to Island in Add');
  }finally{h.dispose();}
+});
+await test('Task 32 form cache changes only after a successful save',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ let p=withIsland(),refuse=true,saved=0;const b=p.buildings[0],r=b.runs[0],key=JSON.stringify([b.id,r.id]),cached={table:{length_in:96}},runForms=new Map([[key,cached]]),owned=[];
+ const host=document.createElement('div');document.body.append(host);
+ try{
+  drawRunShelf(host,{kind:'run',building:b,piece:r},{getPlan:()=>p,getKit:()=>input.kit,canEdit:()=>true,queue:fn=>fn(),runForms,ownSlot:s=>{owned.push(s);return s;},report:()=>{},
+   op:async op=>{assert.equal(runForms.get(key),cached,'cache is unchanged while saving');if(refuse)throw new Error('Switch refused');p=applyLocal(p,op).plan;},
+   onSaved:()=>{assert.deepEqual(runForms.get(key).island.elements,r.elements,'cache is set before the card rebuild');saved++;}});
+  await press('Table',host);assert.equal(saved,0);assert.equal(runForms.get(key),cached);assert.ok(!('island' in cached));
+  refuse=false;await press('Table',host);assert.equal(saved,1);assert.equal(p.buildings[0].runs[0].length_in,96);assert.ok(!('island' in cached),'existing cache object was not mutated');
+ }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+});
+await test('Task 32 table handles anchor the opposite edge of the demo peninsula',async()=>{
+ const {islandFrame,runFit}=await import(file('static/twin/kitchen_runs.js'));
+ for(const [kind,end] of [['table_end',-1],['table_end',1],['table_side',-1],['table_side',1]]){
+  const h=await mountRealEditor(structuredClone(input.tableDemo));let handles;try{
+   const b=h.getPlan().buildings[0],r=b.runs.find(r=>r.form==='table'),f=islandFrame(b,r),key=kind==='table_end'?'length_in':'width_in',initial=r[key]??(kind==='table_end'?72:36),axis=kind==='table_end'?f.along:f.inward;
+   h.view.setPlanCamera(`${b.id}:${f.room.level}`);
+   const ref={kind:'run',id:r.id,building:b.id,level:f.room.level};
+   handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>ref,canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);}});
+   handles.refresh();assert.equal(handles.handles().filter(h=>h.kind===kind).length,2,'handle on each edge');
+   const handle=handles.handles().find(h=>h.kind===kind&&h.end===end);assert.ok(handle);
+   const event=at=>{const [clientX,clientY]=h.view.screenOfFloor(...at.slice(0,2),`${b.id}:${f.room.level}`,at[2]);return {clientX,clientY,pointerId:1};};
+   const opposite=f.centre.map((v,i)=>v-axis[i]*end*initial/24),amount=kind==='table_end'?12:.5;
+   assert.ok(handles.begin(event(handle.at),handle));
+   const target=handle.at.map((v,i)=>v+(i<2?axis[i]*end*amount/12:0)),ev={...event(target),shiftKey:true};
+   handles.update(ev);await handles.finish(false,false);
+   assert.equal(h.ops.length,1,'resize is one atomic op');
+   const op=h.ops[0];near(op[key],initial+amount);assert.ok(op.at,'centre travels with the dragged edge');
+   const next=h.getPlan().buildings[0],table=next.runs.find(p=>p.id===r.id),nf=islandFrame(next,table);
+   opposite.forEach((v,i)=>near(nf.centre[i]-axis[i]*end*(initial+amount)/24,v));
+   nf.centre.forEach((v,i)=>near(v,f.centre[i]+axis[i]*end*amount/24));
+   if(kind==='table_side'||end===-1){
+    near(Math.max(...nf.footprint.map(p=>p[1])),19.625);assert.deepEqual(runFit(next,table),[],'butt and empty fit survive resizing the free edge');
+   }else{
+    near(Math.max(...nf.footprint.map(p=>p[1])),20.625);near(Math.min(...nf.footprint.map(p=>p[1])),13.625);
+   }
+  }finally{h.dispose();}
+ }
 });
 await test('Task 32 Add Table places a default table and selects its card',async()=>{
  const h=await mountRealEditor(roomPlan());let draw;try{
@@ -269,6 +311,7 @@ finish();
 """
 
 if __name__ == '__main__':
+    from tools.demo_seed import kitchen_table_demo_model
     from test_twin_runs_contract import joined_building
     from test_twin_room_fireplaces_contract import building
     from services import twin_model, twin_model_bridge as bridge, twin_model_ops
@@ -278,7 +321,7 @@ if __name__ == '__main__':
     model = twin_model_ops.apply(model, dict(op='add_run', building='demo', wall='middle', side='left', at=8, elements=[dict(type='base')]))[0]
     server_plan = bridge.flatten(twin_model_ops.apply(model, dict(op='update_run', building='demo', run='run:0', at=9.125))[0])
     kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8')); kit['manifest'] = {}
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(),roomPlan=plan,joinedPlan=joined_plan,serverPlan=server_plan,patioPlan=plan,household={},kit=kit), timeout=120)
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(),roomPlan=plan,joinedPlan=joined_plan,serverPlan=server_plan,patioPlan=plan,tableDemo=bridge.flatten(kitchen_table_demo_model()),household={},kit=kit), timeout=120)
     if code:
         print(output)
     else:

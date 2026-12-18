@@ -546,6 +546,7 @@ function clipStripMinV(poly,origin,edgeDir,out,length){
 function islandFit(building,run){
   const f=islandFrame(building,run);if(!f)return [];
   const parsed=kitchenRun(run),issues=parsed.form==='table'?[]:sinkIssues(parsed),poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
+  const noun=parsed.form==='table'?'table':'island',title=parsed.form==='table'?'Table':'Island';
   if(parsed.back?.elements){
     const delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-f.box.hi[0]*12;
     if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the island box.`});}
@@ -567,7 +568,7 @@ function islandFit(building,run){
     if(outFt*12>=.05){
       hasRoomIssue=true;
       const inches=roundTenth(outFt*12);
-      issues.push({element:null,kind:'room',overrun_in:inches,message:`Island runs ${inches} in outside the room.`});
+      issues.push({element:null,kind:'room',overrun_in:inches,message:`${title} runs ${inches} in outside the room.`});
     }
   }
   const xs=fp.map(p=>p[0]),ys=fp.map(p=>p[1]);
@@ -575,7 +576,7 @@ function islandFit(building,run){
   const wallRects=wallFaceRects(building,levelId,wallBounds),walkwayObstacles=[...wallRects];
   if(!hasRoomIssue)for(const rect of wallRects){
     const ov=satOverlapFt(fp,rect)*12;
-    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps a wall by ${inches} in.`});}
+    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps a wall by ${inches} in.`});}
   }
   for(const other of building.runs||[]){
     if(other===run||(run.id!=null&&other.id===run.id)||lost(other))continue;
@@ -583,18 +584,18 @@ function islandFit(building,run){
       const g=islandFrame(building,other);if(!g||g.room.level!==levelId)continue;
       const obs=g.footprint;walkwayObstacles.push(obs);
       const ov=satOverlapFt(fp,obs)*12;
-      if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps another island by ${inches} in.`});}
+      if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps ${other.form==='table'?'another table':'another island'} by ${inches} in.`});}
     }else{
       const g=runFrame(building,other);if(!g||g.wall.level!==levelId)continue;
       const obs=wallRunFootprint(other,g);walkwayObstacles.push(obs);
       const ov=satOverlapFt(fp,obs)*12;
-      if(ov>=(parsed.form==='table'&&(other.kind??'kitchen')==='kitchen'?.25+EPS:.05)){const inches=roundTenth(ov),label=other.kind==='built_in'?'a built-in':'a kitchen run';issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps ${label} by ${inches} in.`});}
+      if(ov>=(parsed.form==='table'&&(other.kind??'kitchen')==='kitchen'?.25+EPS:.05)){const inches=roundTenth(ov),label=other.kind==='built_in'?'a built-in':'a kitchen run';issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps ${label} by ${inches} in.`});}
     }
   }
   for(const other of building.fireplaces||[]){
     const res=fireplaceFootprint(building,other);if(!res||res[0]!==levelId)continue;
     const ov=satOverlapFt(fp,res[1])*12;
-    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps a fireplace by ${inches} in.`});}
+    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps a fireplace by ${inches} in.`});}
   }
   const [p0,p1,,p3]=fp,{along,inward}=f,cw=f.counter.hi[0]-f.counter.lo[0],cd=f.counter.hi[1]-f.counter.lo[1];
   const sides=[['front',p0,along,[-inward[0],-inward[1]],cw],['back',p3,along,inward,cw],
@@ -608,7 +609,7 @@ function islandFit(building,run){
     const overrun=WALKWAY_MIN_IN-gapIn;
     if(overrun>=.05){
       const overrunR=roundTenth(overrun),gapR=roundTenth(WALKWAY_MIN_IN-overrunR);
-      issues.push({element:null,kind:'walkway',overrun_in:overrunR,message:`Walkway ${WALKWAY_SIDES[sideName]} the island is ${gapR} in; ${WALKWAY_MIN_IN} in is the usual minimum.`});
+      issues.push({element:null,kind:'walkway',overrun_in:overrunR,message:`Walkway ${WALKWAY_SIDES[sideName]} the ${noun} is ${gapR} in; ${WALKWAY_MIN_IN} in is the usual minimum.`});
     }
   }
   return issues;
@@ -910,7 +911,6 @@ export function applyRunOperation(building,op){
     if(currentKind==='island'&&'form' in op&&op.form!==(previous.form??'island')){
       const inactive=op.form==='table'?['elements','style','faces','seating','ends','back','uppers','corners','fill','top','extension']:TABLE_FIELDS;
       for(const k of [...inactive,'materials'])delete r[k];
-      if(op.form==='island')r.elements=[{type:'base',width_in:18}];
     }
     for(const k of FIELDS)if(k in op)r[k]=structuredClone(op[k]);
     if(tableCabinets({...op,kind:r.kind,form:r.form}))return TABLE_NO_CABINETS;
@@ -932,18 +932,17 @@ export function applyRunOperation(building,op){
         }
       }else r.host=structuredClone(op.host??{wall:op.wall,side:op.side??'left'});
       if(records.some(o=>o.id===r.id))return 'That kitchen run id is already in use.';
-      if(!('elements' in r)&&r.form!=='table'){
-        if(isIsland){
-          const rm=(building.rooms||[]).find(rm=>object(r.host)&&rm.id===r.host.floor&&!lost(rm));
-          const poly=rm?.polygon||[];
-          const shortSide=poly.length>=3?Math.min(Math.max(...poly.map(p=>p[0]))-Math.min(...poly.map(p=>p[0])),
-            Math.max(...poly.map(p=>p[1]))-Math.min(...poly.map(p=>p[1]))):0;
-          r.elements=defaultIslandElements(shortSide);
-        }else{
-          const spans=object(r.host)?freeSpans(building,r.host.wall,r.host.side):[];
-          r.elements=r.kind==='built_in'?[{type:'cabinet'}]:defaultRunElements(Math.max(0,...spans.map(([a,b])=>b-a)));
-        }
+      if(!('elements' in r)&&!isIsland){
+        const spans=object(r.host)?freeSpans(building,r.host.wall,r.host.side):[];
+        r.elements=r.kind==='built_in'?[{type:'cabinet'}]:defaultRunElements(Math.max(0,...spans.map(([a,b])=>b-a)));
       }
+    }
+    if(isIsland&&(adding||previous.form==='table'&&op.form==='island')&&r.form!=='table'&&!('elements' in r)){
+      const rm=(building.rooms||[]).find(rm=>object(r.host)&&rm.id===r.host.floor&&!lost(rm));
+      const poly=rm?.polygon||[];
+      const shortSide=poly.length>=3?Math.min(Math.max(...poly.map(p=>p[0]))-Math.min(...poly.map(p=>p[0])),
+        Math.max(...poly.map(p=>p[1]))-Math.min(...poly.map(p=>p[1]))):0;
+      r.elements=defaultIslandElements(shortSide);
     }
     const defaulting=adding&&r.at==null;if(defaulting)r.at=isIsland?[0,0]:0;
     let error=recordError(r);if(error)return error;

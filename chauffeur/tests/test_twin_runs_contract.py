@@ -60,6 +60,32 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_task32_table_fit_names_in_both_mirrors(self):
+        cases=[]
+        def check(b,at,text):
+            r=dict(id='run:1',kind='island',form='table',host=dict(floor='room'),at=at)
+            fit=runs.run_fit(b,r)
+            self.assertTrue(any(text in i['message'] for i in fit),fit)
+            self.assertTrue(all('island' not in i['message'].lower() for i in fit if 'another island' not in i['message']),fit)
+            cases.append(dict(building=copy.deepcopy(b),record=r,fit=fit))
+        b=joined_building()
+        check(b,[1,6],'Table runs')
+        check(b,[3.1,6],'Table overlaps a wall')
+        check(b,[9,3.75],'Walkway in front of the table')
+        for kind,label in [('kitchen','a kitchen run'),('built_in','a built-in')]:
+            b['runs']=[dict(record(at=6),kind=kind,elements=[dict(type='cabinet' if kind=='built_in' else 'base',width_in=36)])]
+            check(b,[9,2],f'Table overlaps {label}')
+        for form,label in [('island','another island'),('table','another table')]:
+            b['runs']=[dict(id='run:0',kind='island',host=dict(floor='room'),at=[9,6],**(dict(form='table') if form=='table' else dict(elements=[dict(type='base',width_in=36)])))]
+            check(b,[9,6],f'Table overlaps {label}')
+        b['runs']=[]
+        b['fireplaces']=[dict(id='fire:0',host=dict(wall='south',side='left'),at=3,width_ft=4,depth_ft=2)]
+        check(b,[9,2],'Table overlaps a fireplace')
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases)assert.deepEqual(r.runFit(c.building,c.record),c.fit);
+''',dict(cases=cases)),0)
+
     def test_task32_table_contract_and_fit(self):
         table=dict(id='run:1',kind='island',form='table',host=dict(floor='room'),at=[9,6])
         cases=[]

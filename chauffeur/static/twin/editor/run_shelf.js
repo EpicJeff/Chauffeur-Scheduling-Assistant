@@ -24,10 +24,10 @@ export function drawRunShelf(host,record,options) {
   const error=document.createElement('small');error.setAttribute('role','status');root.append(error);
   const fail=err=>{error.textContent=err.message;report(Object.assign(err,{shown:true}));};
   const operation=patch=>({op:'update_run',building:buildingId,run:id,...patch});
-  const change=patch=>Promise.resolve(queue(async()=>{
+  const change=(patch,afterSave)=>Promise.resolve(queue(async()=>{
     if(!canEdit())return false;
     error.textContent='';if(!latest())throw new Error(island?'That island is missing.':built?'That built-in is missing.':'That kitchen run is missing.');
-    await op(operation(typeof patch==='function'?patch():patch));onSaved?.();return true;
+    await op(operation(typeof patch==='function'?patch():patch));afterSave?.();onSaved?.();return true;
   })).catch(err=>{fail(err);return false;});
   const section=name=>{const s=document.createElement('section');s.setAttribute('aria-label',name);const h=document.createElement('h4');h.textContent=name;s.append(h);root.append(s);return s;};
   const controls=[],disabledControls=new Set();
@@ -68,12 +68,15 @@ export function drawRunShelf(host,record,options) {
     const choices=document.createElement('div');choices.className='editor-material-actions editor-card-row editor-yard-look-row';choices.setAttribute('role','group');choices.setAttribute('aria-label','Island or Table');root.insertBefore(choices,error);
     const formFields={island:['elements','faces','seating','ends','back','style','materials'],table:['length_in','width_in','height_in','legs','materials']};
     for(const form of ['island','table']){
-      const b=button(choices,form==='table'?'Table':'Island',()=>change(()=>{
-        const cur=latest(),active=cur.form??'island';if(active===form)return {form};
-        const key=JSON.stringify([buildingId,id]),saved=runForms.get(key)||{};
-        saved[active]=Object.fromEntries(formFields[active].filter(k=>k in cur).map(k=>[k,structuredClone(cur[k])]));runForms.set(key,saved);
-        return {form,...(saved[form]||{})};
-      }));b.setAttribute('aria-pressed',String((table?'table':'island')===form));
+      const b=button(choices,form==='table'?'Table':'Island',()=>{
+        let cache;
+        return change(()=>{
+          const cur=latest(),active=cur.form??'island';if(active===form)return {form};
+          const key=JSON.stringify([buildingId,id]),saved=runForms.get(key)||{};
+          cache={key,saved:{...saved,[active]:Object.fromEntries(formFields[active].filter(k=>k in cur).map(k=>[k,structuredClone(cur[k])]))}};
+          return {form,...(saved[form]||{})};
+        },()=>{if(cache)runForms.set(cache.key,cache.saved);});
+      });b.setAttribute('aria-pressed',String((table?'table':'island')===form));
     }
   }
   if(table){
