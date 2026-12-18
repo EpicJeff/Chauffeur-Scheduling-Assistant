@@ -4655,7 +4655,7 @@ def _run_worker(out, shots, now, guard):
             seed_kitchen(back_ends=any(s in shots for s in ('twin-island','twin-island-card')), table='twin-kitchen-table' in shots)
         if any(name in shots for name in ('twin-bath-vanities', 'twin-bath-mirror')):
             from tools.demo_seed import seed_bath_vanities
-            seed_bath_vanities()
+            seed_bath_vanities(fake)
         if 'twin-kitchen-stacked-tall' in shots:
             from tools.demo_seed import seed_kitchen_stacked_tall
             seed_kitchen_stacked_tall()

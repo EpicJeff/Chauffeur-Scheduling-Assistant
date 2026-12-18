@@ -480,10 +480,20 @@ def bath_vanities_demo_model():
     return twin_model_ops.apply(model,dict(op='batch',ops=[*lights,dict(op='update_run',building='synth-house',run='run:0',elements=elements)]))[0]
 
 
-def seed_bath_vanities():
+def seed_bath_vanities(fake=None):
     _require_demo_storage('demo bathroom seed')
     from services import twin_store
     twin_store.update_model(lambda _: bath_vanities_demo_model(), 'edit', note='demo bath vanities')
+    if fake is None:
+        return
+    # The invented vanity light exists and is on, so the bathroom bakes it.
+    light = 'light.demo_bathroom_vanity'
+    attrs = dict(friendly_name='Demo vanity light', brightness=255, color_temp_kelvin=3000,
+                 supported_color_modes=['color_temp'], color_mode='color_temp')
+    if not any(d.get('id') == 'demo-bath-vanity' for d in fake.devices):
+        fake.devices.append(dict(id='demo-bath-vanity', name='Demo vanity light', area_id='demo-living',
+                                 entities=[(light, 'on', attrs)]))
+    fake.states[light] = dict(entity_id=light, state='on', attributes=attrs)
 
 
 def kitchen_demo_model():
