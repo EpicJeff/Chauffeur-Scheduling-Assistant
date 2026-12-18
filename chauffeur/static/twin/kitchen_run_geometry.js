@@ -181,6 +181,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     cuts.push(...[...new Set(bad.flatMap(r=>r.slice(2)).filter(Number.isFinite))].map(v=>[1,v]));
     const bucket=slot=>{if(!buckets.has(slot))buckets.set(slot,[]);return buckets.get(slot);};
     const route=(g,slot,emit=null)=>{
+      if(ctx.modelSlotsOnly){g.dispose();return;}
       if(localTransform)bakeMatrix(g,localTransform);
       const put=(part,key)=>{bakeMatrix(part,frame);if(emit)emit(part,key);else bucket(key).push(part);};
       if(islandRed){put(g,'red');return;}
@@ -222,6 +223,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
     };
     const box=(slot,a,b,y0,y1,z0,z1)=>{
+      if(ctx.modelSlotsOnly)return;
       if(Math.min(b-a,y1-y0,z1-z0)<EPS)return;
       const g=boxGeometry(b-a,y1-y0,z1-z0).translate((a+b)/2,(y0+y1)/2,(z0+z1)/2);
       // UVs are in feet and continuous along the wall, including after cuts.
@@ -230,6 +232,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       route(g,slot);
     };
     const prism=(slot,poly,y0,y1)=>{
+      if(ctx.modelSlotsOnly)return;
       if(poly.length<3)return;
       const shape=new THREE.Shape(poly.map(([x,z])=>new THREE.Vector2(x,-z)));
       const g=new THREE.ExtrudeGeometry(shape,{depth:y1-y0,bevelEnabled:false,steps:1,curveSegments:1});
@@ -249,6 +252,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }else box('hardware',x-.5*I,x+.5*I,y-.5*I,y+.5*I,z,z+I);
     };
     const front=(a,b,y0,y1,z,drawer=false,upper=false,style=p.style.door,latch=1)=>{
+      if(ctx.modelSlotsOnly)return;
       a+=reveal/2;b-=reveal/2;y0+=reveal/2;y1-=reveal/2;if(b<=a||y1<=y0)return;counts.fronts++;counts[drawer?'drawers':'doors']++;
       const tierGlass=style==='stacked-glass';if(tierGlass)style='glass';
       if(!high)style=tierGlass?'flat-glass':'slab';if(style==='glass'&&!upper)style='shaker';

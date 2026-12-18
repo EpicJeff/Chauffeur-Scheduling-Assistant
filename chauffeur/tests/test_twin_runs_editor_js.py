@@ -14,6 +14,22 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('Task45 Library shrink warning appears before rendering and uses fix and mount',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const [size,fix,anchors,expected] of [
+  [[19*.0254,35*.0254,15*.0254],{height_m:70*.0254},[], 'Fridge model is 38 in wide; shrunk to the 36 in slot.'],
+  [[30*.0254,74*.0254,30*.0254],{},[], 'Fridge model is 74 in tall; shrunk to the 70 in slot.'],
+  [[30*.0254,70*.0254,38*.0254],{turn:90},[], 'Fridge model is 38 in wide; shrunk to the 36 in slot.'],
+  [[30*.0254,70*.0254,38*.0254],{},[{kind:'mount',at:[0,0,0],dir:[-1,0,0]}], 'Fridge model is 38 in wide; shrunk to the 36 in slot.'],
+  [null,{},[],null],[[30*.0254,70*.0254,30*.0254],{},[],null]
+ ]){
+  const id='task45-editor-'+Math.random(),p=withRun([{type:'fridge',width_in:36,panels:'none',model:id,upper:{type:'none'}}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),owned=[];document.body.append(host);
+  try{drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:()=>({...kit(),manifest:{[id]:{kind:'model',size,fix,anchors}}}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   const warnings=[...host.querySelectorAll('[data-run-fit] [data-warning]')].map(p=>p.textContent).filter(s=>s.includes('model is'));
+   assert.deepEqual(warnings,expected?[expected]:[]);
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
 await test('tub filler None removes the filler model from the submitted record',async()=>{
  const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'bath_floor',host:{floor:'left'},at:[5,8],elements:[{type:'freestanding_tub',faucet_model:'demo-filler'}]}];
  const h=await mountRealEditor(p);try{

@@ -1856,6 +1856,63 @@ for(const tier of ['high','low']){
  writeWeatherOpen(live.root,createSkyCover(after,live.roofSurfaces));
  assert.deepEqual(diffFingerprints(fingerprintScene(live.root),fingerprintScene(cold.root)),[]);
 }
+// Invented asymmetric fronts exercise the loaded copy, not just a fit matrix.
+{
+ const savedFetch=globalThis.fetch,savedBase=window.chfBase,fixtures=new Map();
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ globalThis.ProgressEvent ||= class ProgressEvent extends Event {constructor(type,init={}){super(type,init);Object.assign(this,init);}};
+ function fixture(id,inches,{authored=0,turn=0,anchor=false,fixScale=1}={}){
+  const size=inches.map(v=>v*.0254/fixScale),g=new THREE.BoxGeometry(...size).translate(0,size[1]/2,0).toNonIndexed();
+  const colors=new Float32Array(g.attributes.position.count*3);
+  for(let i=0;i<g.attributes.position.count;i++)colors[i*3]=g.attributes.normal.getZ(i)>.9?1:0;
+  g.rotateY(authored*Math.PI/180);g.computeBoundingBox();
+  const pos=g.attributes.position.array,buf=Buffer.concat([Buffer.from(pos.buffer),Buffer.from(colors.buffer)]),rawSize=g.boundingBox.getSize(new THREE.Vector3()).toArray();
+  fixtures.set(id,JSON.stringify({asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0,COLOR_0:1}}]}],
+   buffers:[{uri:'data:application/octet-stream;base64,'+buf.toString('base64'),byteLength:buf.byteLength}],
+   bufferViews:[{buffer:0,byteLength:pos.byteLength},{buffer:0,byteOffset:pos.byteLength,byteLength:colors.byteLength}],
+   accessors:[{bufferView:0,componentType:5126,count:pos.length/3,type:'VEC3',min:g.boundingBox.min.toArray(),max:g.boundingBox.max.toArray()},{bufferView:1,componentType:5126,count:pos.length/3,type:'VEC3'}]}));
+  const record={id,kind:'model',files:{[id+'.gltf']:{}},size:rawSize,fix:{turn,height_m:size[1]*fixScale}};
+  if(anchor){const back=new THREE.Vector3(0,0,-1).applyAxisAngle(new THREE.Vector3(0,1,0),authored*Math.PI/180);record.anchors=[{id:'mount',kind:'mount',at:back.clone().multiplyScalar(size[2]/2).add(new THREE.Vector3(0,size[1]/2,0)).toArray(),dir:back.toArray()}];}
+  config.kit.manifest[id]=record;rememberImport(record);g.dispose();
+ }
+ globalThis.fetch=async url=>{const u=typeof url==='string'?url:url?.url||String(url);for(const [id,gltf] of fixtures)if(u.includes(id+'.gltf'))return new Response(gltf,{status:200,headers:{'content-type':'model/gltf+json'}});if(u.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected task45 fetch '+u);};
+ window.chfBase='http://localhost/';
+ try{
+  for(const spec of [{authored:90,turn:270},{authored:-90,turn:90},{authored:90,anchor:true},{authored:-90,anchor:true},{authored:0}])for(const type of ['fridge','range','microwave'])for(const island of [false,true]){
+   await regression('Task45 roomward front '+JSON.stringify({spec,type,island}),async()=>{
+    const id='task45-front-'+fixtures.size;fixture(id,[24,type==='fridge'?60:type==='range'?30:12,20],spec);
+    const e={type:type==='microwave'?'range':type,width_in:type==='fridge'?36:30,...(type==='fridge'?{panels:'none'}:{}),upper:{type:type==='microwave'?'microwave':'none'}};
+    if(type==='microwave')e.upper.model=id;else e.model=id;
+    // Fridges and microwaves are wall-only by contract. Exercise their
+    // identical right-handed reflected box directly, without weakening validation.
+    if(island&&type!=='range'){
+     const {runModelPlacement}=await import(file('static/twin/run_model_fit.js'));
+     const {copyDir}=await import(file('static/twin/model_anchors.js'));
+     const record=config.kit.manifest[id],raw=record.size,box=new THREE.Box3(new THREE.Vector3(-raw[0]/2,0,-raw[2]/2),new THREE.Vector3(raw[0]/2,raw[1],raw[2]/2)).applyMatrix4(new THREE.Matrix4().makeRotationY((spec.turn||0)*Math.PI/180));
+     const fit=runModelPlacement(box,record,{width:3,height:type==='fridge'?70/12:17/12,depth:2});
+     const normal=copyDir(record,new THREE.Vector3(0,0,1).applyAxisAngle(new THREE.Vector3(0,1,0),(spec.authored||0)*Math.PI/180).toArray()).applyQuaternion(fit.quaternion);
+     const reflected=new THREE.Matrix4().makeRotationY(Math.PI);normal.transformDirection(reflected);assert.ok(normal.z<-.999);near(reflected.determinant(),1);return;
+    }
+    const p=island?islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],rotation:37,elements:[e]}]):plan([e]);
+    const o=await build(p),f=island?islandFrame(p.buildings[0],p.buildings[0].runs[0]):runFrame(p.buildings[0],p.buildings[0].runs[0]);
+    const roomward=new THREE.Vector3(f.inward[0],0,-f.inward[1]).multiplyScalar(island?-1:1);let fronts=0;
+    for(const row of slot(o,'model')){const g=row.geometry.index?row.geometry.toNonIndexed():row.geometry,a=g.attributes;for(let i=0;i<a.position.count;i+=3){if(a.color.getX(i)<.9)continue;const v=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(a.position,i+j));const n=v[1].sub(v[0]).cross(v[2].sub(v[0])).normalize();assert.ok(n.dot(roomward)>.999,'authored front faces room with right-handed winding');fronts++;}}
+    assert.ok(fronts>=2,'front survived load and fit');
+    const v=(island?islandLocalTriangles(o,p,'model'):localTriangles(o,p,'model')).flatMap(t=>t.v);near(Math.max(...v.map(v=>v[0]))-Math.min(...v.map(v=>v[0])),2);
+    if(type==='microwave')near(Math.min(...v.map(v=>v[1])),54/12);
+   });
+  }
+  for(const width of [30,38])await regression('Task45 real fridge size '+width,async()=>{
+   const id='task45-size-'+width;fixture(id,[width,70,30],{fixScale:2});
+   const p=plan([{type:'fridge',width_in:36,panels:'none',model:id,upper:{type:'none'}}]),o=await build(p),v=localTriangles(o,p,'model').flatMap(t=>t.v),bounds=[0,1,2].map(k=>[Math.min(...v.map(v=>v[k])),Math.max(...v.map(v=>v[k]))]),s=Math.min(1,36/width);
+   near(bounds[0][1]-bounds[0][0],width*s/12);near(bounds[1][1],70*s/12);near(bounds[1][0],0);near(bounds[2][1]-bounds[2][0],30*s/12);near(bounds[2][0],0);near((bounds[0][0]+bounds[0][1])/2,18.5);
+  });
+  await regression('Task45 bake marker only for settled valid run models',()=>{
+   const stamp=p=>keyInputs({plan:p}).generator.includes('+run-model-mount-1');assert.equal(stamp(plan()),false);
+   for(const upper of [false,true]){const p=plan([{type:'range',...(upper?{upper:{type:'microwave',model:'test'}}:{model:'test'})}]);assert.equal(stamp(p),true);for(const state of ['ghost','proposal']){p.buildings[0].runs[0].state=state;assert.equal(stamp(p),false);}delete p.buildings[0].runs[0].state;p.buildings[0].runs[0].host.wall='missing';assert.equal(stamp(p),false);}
+  });
+ }finally{globalThis.fetch=savedFetch;window.chfBase=savedBase;}
+}
 await regression('Task 27 real proportion Library fixtures fill their envelopes',async()=>{
  const savedFetch=globalThis.fetch,savedBase=window.chfBase;
  globalThis.ProgressEvent ||= class ProgressEvent extends Event {constructor(type,init={}){super(type,init);Object.assign(this,init);}};

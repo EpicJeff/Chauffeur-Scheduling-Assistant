@@ -54,6 +54,7 @@ import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/firepla
 import { buildFixtureModels } from './fixture_models.js';
 import { hostedGlowParts, hostedGlowPartsByHost } from './own_glow.js';
 import { hostedLampTransform } from './model_anchors.js';
+import { runModelPlacement } from './run_model_fit.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
@@ -3612,13 +3613,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           copySizeMeters: copySize,
         });
         if(boxFit){
-          const scale=Math.min(fbW/copySize[0],fbH/copySize[1],fbD/Math.max(.00001,copySize[2]));
-          fitted.scale.setScalar(scale);
-          // Bare fridges sit flush with the doors when shallow; deeper models
-          // keep their back at the wall. Other fixtures use the box's front.
-          const front=boxFitFrontMin===null?fbD:Math.max(boxFitFrontMin,copySize[2]*scale);
-          const bottom=boxFitTopMin===null?0:Math.max(0,boxFitTopMin-copySize[1]*scale);
-          fitted.position.set(-innerBox.getCenter(new THREE.Vector3()).x*scale,bottom-innerBox.min.y*scale,front-innerBox.max.z*scale);
+          const fit=runModelPlacement(innerBox,modelFrame,{width:fbW,height:fbH,depth:fbD,frontMin:boxFitFrontMin,topMin:boxFitTopMin});
+          fitted.scale.setScalar(fit.scale);
+          fitted.quaternion.copy(fit.quaternion);
+          fitted.position.copy(fit.position);
           fitted.applyMatrix4(boxFit);
         } else if (placed) {
           fitted.scale.set(...placed.feetScale);
