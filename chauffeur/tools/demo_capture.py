@@ -3256,8 +3256,8 @@ def _capture_pages(served, data, token, out, shots):
                               v.setCameraState({position:[5.8,2.1,-2.6],target:[5.8,1.35,-6.45]});v.render();
                             }""")
                             if shot == 'twin-kitchen-stacked-tall':
-                                # Plan (15.5, 5) ft looks north to (15.5, 21.75) ft, inside rm1.
-                                editor.evaluate("() => {const v=window.__twin;v.setCameraState({position:[4.7244,1.9,-1.524],target:[4.7244,1.9,-6.6294]});v.render();}")
+                                # Plan (17.5, 5) ft looks north to (17.5, 21.75) ft, inside rm1, so the Glass lower base at the right end is in frame.
+                                editor.evaluate("() => {const v=window.__twin;v.setCameraState({position:[5.334,1.9,-1.524],target:[5.334,1.9,-6.6294]});v.render();}")
                             if shot == 'twin-kitchen-panels':
                                 editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                                 editor.get_by_label('Element 2 side panels', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
