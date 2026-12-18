@@ -33,7 +33,7 @@ INVENTED_TEXT = frozenset((
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Lounge speaker', 'Lounge speaker Crossfade', 'Lounge speaker Loudness', 'Demo Morning', 'The Invented Band',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
-    'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
+    'Demo sofa', 'Demo fridge', 'Demo microwave', 'Kitchen models', 'Front door', 'Handle', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
     'Kitchen', 'Family room', 'Hall', 'Pebble vacuum', 'Cloud mop', 'Pebble vacuum dock', 'Cloud mop dock',
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
@@ -587,6 +587,44 @@ def kitchen_fixtures_demo_model():
             if element['type']=='range': element['upper']=dict(type='microwave')
         model=twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run=run['id'],elements=elements))[0]
     return model
+
+
+def kitchen_models_demo_model(fridge='demo-fridge', microwave='demo-microwave'):
+    """A separate invented wall shows both corrected Library fronts from the room."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan = synthetic_plan(gutters_on=False)
+    building = plan['buildings'][0]
+    plan['buildings'] = [building]
+    building['rooms'][0]['name'] = 'Kitchen models'
+    model = assemble(plan)[0]
+    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', wall='w2',
+        side='left', at=20.75, elements=[
+            dict(type='fridge', width_in=36, panels='none', model=fridge, upper=dict(type='none')),
+            dict(type='range', width_in=30, upper=dict(type='microwave', model=microwave)),
+        ]))[0]
+
+
+def seed_kitchen_models():
+    from pathlib import Path
+    root = _require_demo_storage('demo kitchen models seed')
+    from services import twin_imports, twin_model_records, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo kitchen models seed refused non-demo twin store')
+    assets = {}
+    for key, label, inches, authored, turn in [
+        ('fridge', 'Demo fridge', (30, 70, 30), 90, 270),
+        ('microwave', 'Demo microwave', (30, 17, 15.5), -90, 90),
+    ]:
+        if not {label, 'Kitchen models', 'Body', 'Front door', 'Handle'} <= INVENTED_TEXT:
+            raise RuntimeError('demo kitchen models seed text must be invented')
+        entry = twin_imports.create({f'demo_{key}.glb': demo_kitchen_model_glb(inches, authored)}, label, 'furniture')
+        raw_size = [inches[i] * .0254 for i in (2, 1, 0)]
+        entry = twin_imports.rename(entry['id'], label, size=raw_size)
+        twin_model_records.update(entry['id'], {'fix': {'turn': turn}}, entry['revision'])
+        assets[key] = entry['id']
+    twin_store.update_model(lambda _: kitchen_models_demo_model(**assets), 'edit', note='demo Library fridge and microwave fronts')
+    return assets
 
 
 def kitchen_appliances_demo_model():
@@ -2412,6 +2450,23 @@ def demo_floor_lamp_glb():
     metal.add_frustum(0.0, 1.38, 0.0, 0.032, 0.0, 1.48, 0.0, 0.026, segs=16)
     shade.add_hollow_shade(0.0, 1.28, 0.0, 0.24, 1.68, 0.18, wall=0.014, segs=28)
     return _pack_glb(materials, [metal, shade])
+
+
+def demo_kitchen_model_glb(inches, authored):
+    """Invented boxes with a dark door and bright handle; authored front is +/-X."""
+    w, h, d = [v * .0254 for v in inches]
+    inch = .0254
+    materials = [dict(_pbr((.60, .64, .68), metallic=.4), name='Body'),
+                 dict(_pbr((.06, .10, .14)), name='Front door'),
+                 dict(_pbr((.85, .65, .25), metallic=.6), name='Handle')]
+    body, door, handle = parts = [_MeshPart(i) for i in range(3)]
+    body.add_beveled_box(0, h/2, -.75*inch, w, h, d-1.5*inch, bevel=.001, steps=1)
+    door.add_beveled_box(0, h/2, d/2-1.25*inch, w-inch, h-inch, .5*inch, bevel=.001, steps=1)
+    handle.add_beveled_box(w/3, h/2, d/2-.5*inch, inch, h*.6, inch, bevel=.001, steps=1)
+    for part in parts:
+        part.positions = [_rotate_xyz(p, 0, math.radians(authored), 0) for p in part.positions]
+        part.normals = [_rotate_xyz(n, 0, math.radians(authored), 0) for n in part.normals]
+    return _pack_glb(materials, parts)
 
 
 def demo_furniture_glbs():

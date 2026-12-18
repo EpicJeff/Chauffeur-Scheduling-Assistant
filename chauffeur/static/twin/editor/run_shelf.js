@@ -4,6 +4,7 @@ import { kitchenRun, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BAT
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
+import { runModelFitMessages } from '../run_model_fit.js';
 
 const labels={rangetop:'Rangetop',beverage_fridge:'Beverage fridge',wine_column:'Wine column',appliance_bay:'Appliance bay',plain:'Plain',fluted:'Fluted',single:'Single',double:'Double',base:'Base cabinet',sink:'Sink',dishwasher:'Dishwasher',range:'Range',cooktop:'Cooktop',oven_tower:'Oven tower',fridge:'Fridge',pantry:'Pantry',filler:'Filler',
   cabinet:'Cabinet',shelves:'Shelves',tall:'Tall',bookcase:'Bookcase',desk:'Desk',seat:'Seat',media:'Media',laundry:'Laundry',hook_rail:'Hook rail',
@@ -375,7 +376,7 @@ export function drawRunShelf(host,record,options) {
     const issues=(preview&&liveRunFit?.(b,r))??runFit(b,r),pr=kitchenRun(r);
     const hints=!tub&&!bath&&!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in?['Uppers start below the counter top.']:[];
     if(island&&pr.faces==='both'&&pr.seating.side==='back'&&pr.seating.overhang_in<12)hints.push('Under 12 in of knee room.');
-    for(const message of [...hints.map(text=>({text})),...issues.map(i=>({text:i.message,danger:!['walkway','clearance'].includes(i.kind),warning:['walkway','clearance'].includes(i.kind)})),...(!issues.length?[{text:island||tub?'Fits the room.':'Fits the wall.'}]:[]),...(!island&&!tub?runUpperMessages(b,r).map(text=>({text})):[])]){
+    for(const message of [...hints.map(text=>({text})),...runModelFitMessages(b,r,getKit()).map(text=>({text,warning:true})),...issues.map(i=>({text:i.message,danger:!['walkway','clearance'].includes(i.kind),warning:['walkway','clearance'].includes(i.kind)})),...(!issues.length?[{text:island||tub?'Fits the room.':'Fits the wall.'}]:[]),...(!island&&!tub?runUpperMessages(b,r).map(text=>({text})):[])]){
       const line=document.createElement('p');line.textContent=message.text;if(message.danger){line.dataset.danger='';line.style.color=twinDanger;}else if(message.warning){line.dataset.warning='';line.style.color=twinAttention;}messages.append(line);
     }
     controls.forEach(input=>{input.disabled=disabledControls.has(input)||!canEdit();});
