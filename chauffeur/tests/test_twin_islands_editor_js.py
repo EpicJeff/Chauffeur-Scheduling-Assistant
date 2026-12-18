@@ -67,13 +67,12 @@ await test('Island card fields, elements, slots and fit warnings use island ops'
   for(const label of ['Uppers','Corner','Fill space','Top','Element 1 upper','Counter extension'])assert.equal(card().querySelector(`[aria-label="${label}"]`),null,label);
   for(const label of ['Box','Doors','Counter','Hardware','Appliance'])assert.ok(card().querySelector(`[data-material-slot="${label}"]`),label);
   assert.equal(card().querySelector('[data-material-slot="Backsplash"]'),null);
-  await change('Faces','both');assert.equal(h.ops.at(-1).faces,'both');assert.equal(h.ops.at(-1).seating.side,'none');
+  await change('Seating side','none');await change('Faces','both');assert.equal(h.ops.at(-1).faces,'both');
   assert.ok(card().querySelector('[aria-label="Seating overhang (in)"]').disabled);
   assert.ok([...card().querySelectorAll('small')].some(s=>s.textContent==='Choose a seating side to set its overhang.'));
   await change('Seating side','left');
   assert.equal(card().querySelector('[aria-label="Seating overhang (in)"]').disabled,false);
-  const back=[...card().querySelector('[aria-label="Seating side"]').children].find(o=>o.value==='back');assert.ok(back.disabled);
-  assert.ok([...card().querySelectorAll('small')].some(s=>s.textContent==='Seating on the back needs a one-sided island.'));
+  const back=[...card().querySelector('[aria-label="Seating side"]').children].find(o=>o.value==='back');assert.ok(!back.disabled);
   await change('Seating overhang (in)',20);assert.deepEqual(h.ops.at(-1).seating,{side:'left',overhang_in:20});
   await change('Left end','waterfall');await change('Right end','legs');assert.deepEqual(h.ops.at(-1).ends,{left:'waterfall',right:'legs'});
   await change('Rotation (degrees)',370);assert.equal(h.ops.at(-1).rotation,10);
@@ -84,6 +83,31 @@ await test('Island card fields, elements, slots and fit warnings use island ops'
   const p=withIsland();p.buildings[0].runs[0].at=[5,8];await h.setPlan(p);h.tools.refresh();
   const fit=card().querySelector('[data-run-fit]');assert.ok(fit.textContent.includes('Walkway'));assert.ok(fit.querySelectorAll('[data-warning]').length>0);assert.ok([...fit.querySelectorAll('[data-warning]')].every(l=>!l.hasAttribute('data-danger')));
   assert.ok(card().textContent.includes('The island shows red while it runs outside the room or overlaps something.'));
+  assert.deepEqual(h.alerts,[]);
+ }finally{h.dispose();}
+});
+await test('Task 31 back layout and end controls save and hint without red',async()=>{
+ const h=await mountRealEditor(withIsland());try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await change('Faces','both');assert.equal(h.getPlan().buildings[0].runs[0].seating?.side??'back','back');
+  await change('Back depth (in)',9);assert.equal(h.ops.at(-1).back.depth_in,9);
+  await change('Seating overhang (in)',9);
+  const hint=[...card().querySelectorAll('p')].find(p=>p.textContent==='Under 12 in of knee room.');
+  assert.ok(hint);assert.ok(!hint.hasAttribute('data-danger'));assert.ok(!hint.hasAttribute('data-warning'));
+  await change('Back layout','custom');assert.ok(h.ops.at(-1).back.elements.length);
+  assert.deepEqual([...card().querySelector('[aria-label="Back element 1 type"]').children].map(o=>o.value),['base','shelves','filler']);
+  await change('Back element 1 type','shelves');assert.equal(h.ops.at(-1).back.elements[0].type,'shelves');
+  await change('Back element 1 width (in)',24);assert.equal(h.ops.at(-1).back.elements[0].width_in,24);
+  assert.equal(card().querySelector('[aria-label="Back element 1 pull-forward (in)"]'),null);
+  await press('Add back element');assert.equal(h.ops.at(-1).back.elements.at(-1).type,'base');
+  const rows=card().querySelectorAll('[data-run-back-element]');
+  await press('Move left',rows[1]);assert.equal(h.ops.at(-1).back.elements[0].type,'base');
+  await press('Remove',card().querySelectorAll('[data-run-back-element]')[0]);
+  await change('Back layout','even');assert.ok(!h.getPlan().buildings[0].runs[0].back.elements);
+  await change('Left end','cabinet');await change('Right end','full_panel');await change('End depth (in)',15);
+  assert.deepEqual(h.ops.at(-1).ends,{left:'cabinet',right:'full_panel',depth_in:15});
+  await change('Left end','shelves');assert.equal(h.ops.at(-1).ends.left,'shelves');
+  await change('Faces','front');assert.equal(card().querySelector('[aria-label="Back depth (in)"]'),null);
   assert.deepEqual(h.alerts,[]);
  }finally{h.dispose();}
 });

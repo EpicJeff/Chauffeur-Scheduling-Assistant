@@ -454,13 +454,36 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         }
       }
       depth=baseDepth;cd=baseCd;
+      // Base storage is shared by the independent back row and side-facing ends.
+      const storage=(e,a,b,d,finished=false)=>{
+        const t=.75*I;
+        box('box',a,b,0,toe,0,d-SIZES.toe_kick_depth_in*I);
+        if(e.type==='shelves'){
+          const carcass=finished?d-t:d;
+          box('box',a,a+t,toe,baseTop,0,carcass);box('box',b-t,b,toe,baseTop,0,carcass);
+          if(finished){box('doors',a,a+t,toe,baseTop,carcass,d);box('doors',b-t,b,toe,baseTop,carcass,d);}
+          box('box',a+t,b-t,toe,baseTop,0,t);
+          for(const y of [toe,toe+(baseTop-toe)/3,toe+2*(baseTop-toe)/3]){
+            box('box',a+t,b-t,y,y+t,0,carcass);if(finished)box('doors',a+t,b-t,y,y+t,carcass,d);
+          }
+        }else{
+          box('box',a,b,toe,baseTop,0,d-t);
+          if(e.type==='filler'){
+            const savedDepth=depth;depth=d;filler(e,a,b,toe);depth=savedDepth;
+          }
+          else if(e.variant==='drawers'){
+            let y=baseTop;for(const h of [6,10.5,10.5]){front(a,b,y-h*I,y,d,true);y-=h*I;}
+          }else doors(a,b,toe,baseTop,d,false,p.style.door,e.splitIn??21);
+        }
+      };
       if(p.faces==='both'){
-        localTransform=new THREE.Matrix4().makeTranslation(0,0,depth);
-        for(const {e,a,b} of columns){
-          box('box',a,b,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
-          box('box',a,b,toe,baseTop,0,depth-.75*I);
-          if(['dishwasher','range','filler'].includes(e.type))box('doors',a,b,toe,baseTop,depth-.75*I,depth);
-          else doors(a,b,toe,baseTop,depth);
+        localTransform=new THREE.Matrix4().makeTranslation(0,0,baseDepth);
+        const backDepth=p.back.depth_in*I;
+        if(p.back.elements){
+          let x=0;for(const e of p.back.elements){const end=x+e.width_in*I;storage(e,x,end,backDepth);x=end;}
+        }else{
+          const bays=Math.ceil(bw/(36*I)),w=bw/bays;
+          for(let j=0;j<bays;j++)storage({type:'base',splitIn:24},j*w,(j+1)*w,backDepth);
         }
         localTransform=null;
       }else{
@@ -494,9 +517,17 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const kind=p.ends[side];
         const endColumn=columns[side==='left'?0:columns.length-1],front=-(endColumn.e.forward_in??0)*I;
         const counterFront=front-(SIZES.counter_depth_in-SIZES.base_depth_in)*I;
-        if(kind==='panel'){
-          if(side==='left')box('doors',-.75*I,0,0,baseTop,front,bd+backPanelZ);
-          else box('doors',bw,bw+.75*I,0,baseTop,front,bd+backPanelZ);
+        if(kind==='panel'||kind==='full_panel'){
+          const z0=kind==='full_panel'?counterFront:front,z1=kind==='full_panel'?hiZ:bd+backPanelZ;
+          if(side==='left')box('doors',-.75*I,0,0,baseTop,z0,z1);
+          else box('doors',bw,bw+.75*I,0,baseTop,z0,z1);
+        }else if(kind==='cabinet'||kind==='shelves'){
+          // Rotate the same storage builder so its fronts open out of this end.
+          localTransform=new THREE.Matrix4().makeBasis(new THREE.Vector3(0,0,side==='left'?1:-1),
+            new THREE.Vector3(0,1,0),new THREE.Vector3(side==='left'?-1:1,0,0))
+            .setPosition(side==='left'?0:bw,0,side==='left'?counterFront:hiZ);
+          storage({type:kind==='cabinet'?'base':'shelves'},0,hiZ-counterFront,p.ends.depth_in*I,true);
+          localTransform=null;
         }else if(kind==='waterfall'){
           if(side==='left')box('counter',loX,loX+thk,0,baseTop,counterFront,hiZ);
           else box('counter',hiX-thk,hiX,0,baseTop,counterFront,hiZ);
@@ -504,10 +535,11 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           if(p.seating.side!==side){
             // Furniture end: legs stand outside the box, with 1.5 in of counter beyond them.
             const [lx0,lx1]=side==='left'?[-leg,0]:[bw,bw+leg];
+            const back=p.seating.side==='back'?hiZ-1.5*I:bd+backPanelZ;
             box('box',lx0,lx1,0,baseTop,front,front+leg);
-            box('box',lx0,lx1,0,baseTop,bd+backPanelZ-leg,bd+backPanelZ);
+            box('box',lx0,lx1,0,baseTop,back-leg,back);
             const [ax0,ax1]=side==='left'?[-leg,-leg+apronT]:[bw+leg-apronT,bw+leg];
-            box('box',ax0,ax1,baseTop-apronH,baseTop,front+leg,bd+backPanelZ-leg);
+            box('box',ax0,ax1,baseTop-apronH,baseTop,front+leg,back-leg);
             continue;
           }
           const [lx0,lx1]=side==='left'?[loX,loX+leg]:[hiX-leg,hiX];

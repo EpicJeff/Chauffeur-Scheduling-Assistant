@@ -89,20 +89,45 @@ export function drawRunShelf(host,record,options) {
   }
   if(island){
     const layout=section('Island layout');
-    field(layout,'Faces',p.faces,value=>change(()=>({faces:value,...(value==='both'&&parsed().seating.side==='back'?{seating:{...parsed().seating,side:'none'}}:{})})),[['front','One side'],['both','Both sides']]);
-    const seating=section('Seating');
-    const side=field(seating,'Seating side',p.seating.side,value=>change(()=>({seating:{...parsed().seating,side:value}})),[['back','Back'],['left','Left'],['right','Right'],['none','None']]);
+    field(layout,'Faces',p.faces,value=>change({faces:value}),[['front','One side'],['both','Both sides']]);
     if(p.faces==='both'){
-      [...side.children].find(o=>o.value==='back').disabled=true;
-      const reason=document.createElement('small');reason.textContent='Seating on the back needs a one-sided island.';seating.append(reason);
+      const back=section('Back side');
+      field(back,'Back depth (in)',p.back.depth_in,value=>change(()=>({back:{...latest().back,depth_in:value}})),null,[9,24]);
+      field(back,'Back layout',p.back.elements?'custom':'even',value=>change(()=>{
+        const next={...latest().back};
+        if(value==='custom'){
+          const width=parsed().elements.reduce((n,e)=>n+e.width_in,0),n=Math.ceil(width/36);
+          next.elements=Array.from({length:n},()=>({type:'base',width_in:Math.max(9,width/n)}));
+        }else delete next.elements;
+        return {back:next};
+      }),[['even','Even doors'],['custom','Set my own']]);
+      const editBack=(index,edit)=>change(()=>{
+        const next=structuredClone(latest().back);edit(next.elements[index],next.elements);return {back:next};
+      });
+      for(const [index,e] of (p.back.elements||[]).entries()){
+        const row=document.createElement('section');row.dataset.runBackElement=String(index);back.append(row);
+        const label=part=>`Back element ${index+1} ${part}`,spec=elementSpec(p,e);
+        field(row,label('type'),e.type,type=>editBack(index,element=>{
+          const next=elementSpec(p,{type});element.type=type;element.width_in=next.width_in[2];delete element.variant;
+        }),[['base','Base cabinet'],['shelves','Shelves'],['filler','Filler']]);
+        if(spec.variants.length)field(row,label('variant'),e.variant,value=>editBack(index,element=>{element.variant=value;}),spec.variants.map(v=>[v,variantLabel(v)]));
+        field(row,label('width (in)'),e.width_in,value=>editBack(index,element=>{element.width_in=value;}),null,spec.width_in);
+        const move=to=>editBack(index,(_e,list)=>{const [e]=list.splice(index,1);list.splice(to,0,e);});
+        button(row,'Move left',()=>move(index-1),index===0);button(row,'Move right',()=>move(index+1),index===p.back.elements.length-1);
+        button(row,'Remove',()=>editBack(index,(_e,list)=>list.splice(index,1)),p.back.elements.length===1);
+      }
+      if(p.back.elements)button(back,'Add back element',()=>change(()=>({back:{...latest().back,elements:[...latest().back.elements,{type:'base',width_in:18}]}})));
     }
+    const seating=section('Seating');
+    field(seating,'Seating side',p.seating.side,value=>change(()=>({seating:{...parsed().seating,side:value}})),[['back','Back'],['left','Left'],['right','Right'],['none','None']]);
     const overhang=field(seating,'Seating overhang (in)',p.seating.overhang_in,value=>change(()=>({seating:{...parsed().seating,overhang_in:value}})),null,[6,24]);
     if(p.seating.side==='none'){
       disabledControls.add(overhang);
       const reason=document.createElement('small');reason.textContent='Choose a seating side to set its overhang.';seating.append(reason);
     }
     const ends=section('Ends');
-    for(const key of ['left','right'])field(ends,key==='left'?'Left end':'Right end',p.ends[key],value=>change(()=>({ends:{...parsed().ends,[key]:value}})),[['panel','Panel'],['waterfall','Waterfall'],['legs','Legs'],['none','None']]);
+    for(const key of ['left','right'])field(ends,key==='left'?'Left end':'Right end',p.ends[key],value=>change(()=>({ends:{...parsed().ends,[key]:value}})),[['panel','Panel'],['full_panel','Full panel'],['waterfall','Waterfall'],['legs','Legs'],['cabinet','Cabinet'],['shelves','Shelves'],['none','None']]);
+    if(['left','right'].some(k=>['cabinet','shelves'].includes(p.ends[k])))field(ends,'End depth (in)',p.ends.depth_in,value=>change(()=>({ends:{...parsed().ends,depth_in:value}})),null,[9,18]);
     field(layout,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
   }else if(!built){
     const extension=section('Counter');
@@ -227,6 +252,7 @@ export function drawRunShelf(host,record,options) {
     messages.replaceChildren();if(!r)return;
     const issues=(preview&&liveRunFit?.(b,r))??runFit(b,r),pr=kitchenRun(r);
     const hints=!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in?['Uppers start below the counter top.']:[];
+    if(island&&pr.faces==='both'&&pr.seating.side==='back'&&pr.seating.overhang_in<12)hints.push('Under 12 in of knee room.');
     for(const message of [...hints.map(text=>({text})),...issues.map(i=>({text:i.message,danger:i.kind!=='walkway',warning:i.kind==='walkway'})),...(!issues.length?[{text:island?'Fits the room.':'Fits the wall.'}]:[]),...(!island?runUpperMessages(b,r).map(text=>({text})):[])]){
       const line=document.createElement('p');line.textContent=message.text;if(message.danger){line.dataset.danger='';line.style.color=twinDanger;}else if(message.warning){line.dataset.warning='';line.style.color=twinAttention;}messages.append(line);
     }

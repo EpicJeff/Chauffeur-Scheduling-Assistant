@@ -7,7 +7,7 @@ from services import twin_porch_fireplaces as porch
 
 OPS = ('add_run', 'update_run', 'delete_run')
 FIELDS = ('kind', 'host', 'at', 'elements', 'style', 'uppers', 'corners', 'materials', 'fill', 'top',
-          'rotation', 'faces', 'seating', 'ends', 'extension', 'backsplash')
+          'rotation', 'faces', 'seating', 'ends', 'extension', 'backsplash', 'back')
 STYLE_OPTIONS = dict(door=('slab','shaker','raised','glass'), hardware=('bar','knob','cup','none'))
 STYLE_DEFAULTS = dict(door='shaker', hardware='bar', toe_kick=True, crown=False)
 UPPERS = dict(bottom_in=(24,120,54), height_in=(6,96,36))
@@ -19,7 +19,8 @@ ISLAND_DEFAULTS = dict(rotation=0, faces='front', seating=dict(side='back', over
 _ISLAND_FACES = ('front', 'both')
 _SEATING_SIDES = ('back', 'left', 'right', 'none')
 _SEATING_OVERHANG = (6, 24, 12)
-_ISLAND_ENDS = ('panel', 'waterfall', 'legs', 'none')
+_ISLAND_ENDS = ('panel', 'full_panel', 'waterfall', 'legs', 'cabinet', 'shelves', 'none')
+def _storage_end(value): return value in ('cabinet', 'shelves')
 _TALL_KITCHEN_TYPES = ('oven_tower', 'pantry', 'fridge', 'wine_column')
 _WALKWAY_MIN_IN = 36
 _PENINSULA_GAP_IN = 1
@@ -77,7 +78,7 @@ def takes_panels(e):
     return e['type'] in ('dishwasher','beverage_fridge','wine_column','laundry') or e['type']=='fridge' and e.get('variant','bare')=='bare'
 
 def element_spec(run,e):
-    spec=_types(run)[e['type']]
+    spec=BUILT_IN_TYPES['shelves'] if run.get('kind')=='island' and e['type']=='shelves' else _types(run)[e['type']]
     if run.get('kind')=='island': return {**spec,'upper':'none','uppers':('none',)}
     return {**spec,'upper':'none','uppers':('none',),'top_in':80} if run.get('kind')=='built_in' and e['type']=='laundry' and e.get('variant')=='stacked' else spec
 _spec = element_spec
@@ -105,8 +106,11 @@ def kitchen_run(run):
         r.setdefault('faces', ISLAND_DEFAULTS['faces'])
         r['seating'] = {**ISLAND_DEFAULTS['seating'], **(r.get('seating') or {})}
         r['ends'] = {**ISLAND_DEFAULTS['ends'], **(r.get('ends') or {})}
+        if any(_storage_end(r['ends'][k]) for k in ('left','right')): r['ends'].setdefault('depth_in',12)
+        if r['faces']=='both': r['back']={**dict(depth_in=24),**r.get('back',{})}
+        else: r.pop('back',None)
     r['materials'] = r.get('materials', {})
-    for e in r.get('elements', []):
+    for e in r.get('elements', []) + r.get('back', {}).get('elements', []):
         spec = element_spec(r,e)
         if not (r['kind']=='built_in' and r['fill']): e.setdefault('width_in', spec['width_in'][2])
         if spec['variants'] and e.get('variant') is None:
@@ -178,17 +182,31 @@ def record_error(value):
                     return f'Choose an island seating overhang from {lo} to {hi} in.'
                 if s['overhang_in'] == default: del s['overhang_in']
             if not s: del r['seating']
-        if r.get('faces', 'front') == 'both' and (r.get('seating') or {}).get('side', 'back') == 'back':
-            return 'Seating on the back needs a one-sided island.'
+        if 'back' in r:
+            back=r['back']
+            if not isinstance(back,dict) or set(back)-{'depth_in','elements'} or ('elements' in back and not isinstance(back['elements'],list)):
+                return 'Choose valid island back settings.'
+            if 'depth_in' in back:
+                if not porch._number(back['depth_in']) or not 9<=back['depth_in']<=24: return 'Choose a back depth from 9 to 24 in.'
+                if back['depth_in']==24: del back['depth_in']
+            if not back.get('elements'): back.pop('elements',None)
+            if r.get('faces')!='both' or not back: del r['back']
         if 'ends' in r:
             ends_val = r['ends']
-            if not isinstance(ends_val, dict) or set(ends_val) - {'left', 'right'} or any(v not in _ISLAND_ENDS for v in ends_val.values()):
-                return 'Choose panel, waterfall, legs or none for each island end.'
+            if not isinstance(ends_val, dict) or set(ends_val) - {'left', 'right','depth_in'} or any(v not in _ISLAND_ENDS for k,v in ends_val.items() if k!='depth_in'):
+                return 'Choose panel, full_panel, waterfall, legs, cabinet, shelves or none for each island end.'
+            if 'depth_in' in ends_val and (not porch._number(ends_val['depth_in']) or not 9<=ends_val['depth_in']<=18):
+                return 'Choose an end depth from 9 to 18 in.'
+            if ends_val.get('depth_in')==12 or not any(_storage_end(ends_val.get(k)) for k in ('left','right')): ends_val.pop('depth_in',None)
+            for side in ('left','right'):
+                if _storage_end(ends_val.get(side)) and (r.get('seating') or {}).get('side')==side:
+                    return f'Seating on the {side} needs legs, a panel or nothing on that end.'
             r['ends'] = {k: v for k, v in ends_val.items() if v != 'panel'}
             if not r['ends']: del r['ends']
     else:
         if any(k in r for k in ('rotation', 'faces', 'seating', 'ends')):
             return 'Rotation, faces, seating and ends belong to islands.'
+        if 'back' in r: return 'Back rows belong to islands.'
         if built:
             if 'uppers' in r or 'corners' in r: return 'Built-ins use element uppers and do not own corners; remove uppers and corners settings.'
             if 'extension' in r: return 'Counter extensions belong on wall kitchen runs.'
@@ -212,13 +230,18 @@ def record_error(value):
                             or ('length_in' in ext and (not porch._number(ext['length_in']) or not lo <= ext['length_in'] <= hi))):
                         return f'Choose extension end start or end and a length from {lo} to {hi} in.'
                     if ext.get('length_in') == default: del ext['length_in']
-    for e in r['elements']:
+    for e in r['elements'] + r.get('back',{}).get('elements',[]):
+        back=island and any(e is v for v in r.get('back',{}).get('elements',[]))
+        if back:
+            if isinstance(e,dict) and 'forward_in' in e: return 'Pull-forward is for the front of an island.'
+            if isinstance(e,dict) and e.get('type')=='sink' and e.get('style')=='apron': return 'An apron sink goes on the front of an island.'
+            if not isinstance(e,dict) or e.get('type') not in ('base','shelves','filler'): return 'Back rows take base cabinets, shelves or fillers.'
         if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove','panels'} or not isinstance(e.get('type'), str):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid island element.' if island else 'Choose a valid kitchen run element.'
         if island:
             if e['type'] in _TALL_KITCHEN_TYPES:
                 return f"Tall elements can't stand in an island; put the {ELEMENT_TYPES[e['type']]['name'].lower()} on a wall run."
-            if e['type'] not in ISLAND_TYPES:
+            if not back and e['type'] not in ISLAND_TYPES:
                 return 'Choose a valid island element; built-in elements cannot be used on islands.' if e['type'] in BUILT_IN_TYPES else 'Choose a valid island element.'
         elif e['type'] not in _types(r):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid kitchen run element.'
@@ -358,13 +381,15 @@ def island_frame(building, run):
     along = [c + 0, s + 0]
     inward = [-s + 0, c + 0]
     bw = sum(e['width_in'] for e in parsed['elements']) / 12
-    bd = (48 if parsed['faces'] == 'both' else 24) / 12
+    bd = (24 + (parsed['back']['depth_in'] if parsed['faces']=='both' else 0)) / 12
     ov = (SIZES['counter_depth_in'] - SIZES['base_depth_in']) / 12
     side = parsed['seating']['side']
     so = parsed['seating']['overhang_in'] / 12
     leg_ov = (3.5 + 1.5) / 12
-    lo_x = -(so if side == 'left' else leg_ov if parsed['ends']['left'] == 'legs' else ov)
-    hi_x = bw + (so if side == 'right' else leg_ov if parsed['ends']['right'] == 'legs' else ov)
+    def end_overhang(end):
+        return parsed['ends']['depth_in']/12+ov if _storage_end(parsed['ends'][end]) else leg_ov if parsed['ends'][end]=='legs' else ov
+    lo_x = -(so if side == 'left' else end_overhang('left'))
+    hi_x = bw + (so if side == 'right' else end_overhang('right'))
     lo_z = -ov - max((e.get('forward_in',0) for e in parsed['elements']),default=0)/12
     hi_z = bd + (so if side == 'back' else ov)
     cx, cz = (lo_x + hi_x) / 2, (-ov + hi_z) / 2
@@ -543,7 +568,7 @@ def element_depth_in(p,e):
 
 
 def run_depth(run):
-    if run.get('kind')=='island': return SIZES['base_depth_in']*(2 if run.get('faces')=='both' else 1)
+    if run.get('kind')=='island': return SIZES['base_depth_in']+(run.get('back',{}).get('depth_in',24) if run.get('faces')=='both' else 0)
     if run.get('kind')!='built_in': return SIZES['base_depth_in']
     p=kitchen_run(run)
     return max((max(element_depth_in(p,e),upper_depth_in(e) if e['upper']['type']!='none' else 0) for e in p['elements']),default=0)
@@ -651,7 +676,14 @@ def _island_fit(building, run):
     f = island_frame(building, run)
     if f is None:
         return []
-    issues = _sink_issues(kitchen_run(run))
+    parsed=kitchen_run(run)
+    issues = _sink_issues(parsed)
+    if parsed.get('back',{}).get('elements'):
+        delta=sum(e['width_in'] for e in parsed['back']['elements'])-f['box']['hi'][0]*12
+        if abs(delta)>=.05:
+            inches=_round_tenth(abs(delta))
+            issues.append(dict(element=None,kind='overrun' if delta>0 else 'underfill',overrun_in=inches,
+                               message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the island box."))
     poly = f['room'].get('polygon') or []
     fp = f['footprint']
     level_id = f['room'].get('level')

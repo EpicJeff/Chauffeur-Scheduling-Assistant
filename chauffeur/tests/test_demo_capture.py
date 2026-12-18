@@ -1836,7 +1836,7 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
         code, output = run_node(PRELUDE + r'''
 location.pathname='/house/editor';
 window.__twin={ready:true,stats:()=>({triangles:1}),plan:{buildings:[{id:'synth-house'}]}};
-window.__editor={ready:true,selected:()=>({pieceId:'run:2'})};document.body.append(new Element('canvas'));
+window.__editor={ready:true,selected:()=>({pieceId:'run:3'})};document.body.append(new Element('canvas'));
 const check=eval('('+input.check+')'),overview={shot:'twin-island',final:true},card={shot:'twin-island-card',final:true};
 assert.equal(check(overview).ready,false,'wait for lighting status to mount');
 const controls=new Element('div');controls.id='twin-bake-controls';document.body.append(controls);
@@ -1856,8 +1856,12 @@ piece.querySelector('[aria-label="Right end"]').hidden=true;assert.equal(check(c
         from tools import demo_seed, demo_capture as demo
         from services import twin_runs
         from services.twin_model_bridge import flatten
-        building = flatten(demo_seed.kitchen_demo_model())['buildings'][0]
-        island, = [r for r in building['runs'] if r.get('kind') == 'island']
+        building = flatten(demo_seed.island_demo_model())['buildings'][0]
+        island, back_island = [r for r in building['runs'] if r.get('kind') == 'island']
+        self.assertEqual(back_island['faces'], 'both')
+        self.assertEqual(back_island['back'], dict(depth_in=12))
+        self.assertEqual(back_island['ends'], dict(left='cabinet',right='full_panel'))
+        self.assertFalse(twin_runs.run_fit(building, back_island))
         self.assertEqual(island['host'], {'floor': 'rm1'})
         self.assertEqual([e['type'] for e in island['elements']], ['sink', 'dishwasher', 'base'])
         self.assertEqual([e['width_in'] for e in twin_runs.kitchen_run(island)['elements']], [36, 24, 18])
@@ -1871,8 +1875,8 @@ piece.querySelector('[aria-label="Right end"]').hidden=true;assert.equal(check(c
         self.assertIn('twin-island-card', demo.OPT_IN_SHOTS)
         self.assertEqual(demo._still_names(['twin-island-card']), ['twin-island-card'])
         self.assertEqual(demo._still_names(['twin-island']), ['twin-island', 'twin-island-card'])
-        self.assertEqual(demo.SURFACE_LABELS['twin-island'], 'Kitchen island with seating, waterfall and leg ends, and a counter extension')
-        self.assertEqual(demo.SURFACE_LABELS['twin-island-card'], 'Island card: faces, seating, ends and rotation')
+        self.assertEqual(demo.SURFACE_LABELS['twin-island'], 'Two kitchen islands with seating, shallow back storage and finished ends')
+        self.assertEqual(demo.SURFACE_LABELS['twin-island-card'], 'Island card: shallow back, seating, cabinet and full panel ends')
         with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
             demo.capture(out, ['twin-overview', 'twin-island'])
             self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-island']])

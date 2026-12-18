@@ -60,6 +60,79 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_task31_back_and_ends_contract(self):
+        def island(**patch):
+            return dict(record(), kind='island', host=dict(floor='room'), at=[9, 6], **patch)
+        cases=[]
+        def check(src, error=None):
+            value=copy.deepcopy(src)
+            self.assertEqual(runs.record_error(value), error, src)
+            cases.append(dict(source=src, value=value, error=error))
+            return value
+        self.assertNotIn('back', check(island(faces='both', back=dict(depth_in=24))))
+        self.assertNotIn('back', check(island(back=dict(depth_in=12))))
+        self.assertNotIn('ends', check(island(ends=dict(depth_in=18))))
+        self.assertEqual(check(island(ends=dict(left='cabinet', depth_in=12)))['ends'], dict(left='cabinet'))
+        for depth in (9, 12, 24):
+            check(island(faces='both', back=dict(depth_in=depth)))
+        for depth in (9, 12, 18):
+            for end in ('cabinet','shelves','full_panel'):
+                check(island(ends=dict(left=end, depth_in=depth)))
+        for depth in (8, 25, True, '12'):
+            check(island(faces='both', back=dict(depth_in=depth)), 'Choose a back depth from 9 to 24 in.')
+        for depth in (8, 19, True, '12'):
+            check(island(ends=dict(left='cabinet',depth_in=depth)), 'Choose an end depth from 9 to 18 in.')
+        for back in (None, [], dict(layout='even'), dict(elements={})):
+            check(island(faces='both',back=back), 'Choose valid island back settings.')
+        self.assertNotIn('back',check(island(faces='both',back=dict(elements=[]))))
+        for typ in ('base','shelves','filler'):
+            check(island(faces='both',back=dict(elements=[dict(type=typ)])))
+        for element,error in [
+            (dict(type='base',forward_in=0),'Pull-forward is for the front of an island.'),
+            (dict(type='sink',style='apron'),'An apron sink goes on the front of an island.'),
+            *[(dict(type=t),'Back rows take base cabinets, shelves or fillers.') for t in ('sink','dishwasher','range','pantry','bookcase')],
+            (dict(type='base',width_in=8),'Choose a Base width from 9 to 48 in.'),
+            (dict(type='base',variant='bad'),'Choose a valid Base variant.'),
+            (dict(type='shelves',upper=dict(type='cabinet')), "Islands can't have uppers.")]:
+            check(island(faces='both',back=dict(elements=[element])),error)
+        for side in ('left','right'):
+            for end in ('cabinet','shelves'):
+                check(island(seating=dict(side=side),ends={side:end}),f'Seating on the {side} needs legs, a panel or nothing on that end.')
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.recordError(v),c.error,JSON.stringify(c.source));assert.deepEqual(v,c.value);}
+""",dict(cases=cases)),0)
+
+    def test_task31_footprint_and_back_fit(self):
+        b=joined_building()
+        r=dict(record(),kind='island',host=dict(floor='room'),at=[9,6],faces='both',
+               back=dict(depth_in=9,elements=[dict(type='base',width_in=36)]),
+               ends=dict(left='cabinet',right='shelves',depth_in=18))
+        f=runs.island_frame(b,r)
+        self.assertIsNotNone(f)
+        self.assertEqual(f['box']['hi'],[3,33/12])
+        self.assertEqual(f['counter'],dict(lo=[-19.5/12,-.125],hi=[3+19.5/12,33/12+1]))
+        cases=[]
+        for width,kind in ((30,'underfill'),(42,'overrun'),(36,None)):
+            rr=copy.deepcopy(r);rr['back']['elements'][0]['width_in']=width
+            fit=runs.run_fit(b,rr)
+            self.assertEqual([i['kind'] for i in fit if i['kind'] in ('underfill','overrun')], [kind] if kind else [])
+            cases.append(dict(building=copy.deepcopy(b),run=rr,frame=runs.island_frame(b,rr),fit=fit))
+        # End storage changes the room, overlap and walkway outcomes via the shared footprint.
+        for at,expected in (([2,6],'room'),([5,6],'walkway'),([9,6],'overlap')):
+            rr=copy.deepcopy(r);rr['at']=at
+            bb=copy.deepcopy(b)
+            bb['runs']=[rr,dict(record(),id='run:1',kind='island',host=dict(floor='room'),at=[13,6],seating=dict(side='none'))]
+            fit=runs.run_fit(bb,rr)
+            self.assertTrue(any(i['kind']==expected for i in fit),fit)
+            plain=copy.deepcopy(rr);plain.pop('ends')
+            self.assertFalse(any(i['kind']==expected for i in runs.run_fit(bb,plain)),(expected,runs.run_fit(bb,plain)))
+            cases.append(dict(building=bb,run=rr,frame=runs.island_frame(bb,rr),fit=fit))
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){assert.deepEqual(r.islandFrame(c.building,c.run),c.frame);assert.deepEqual(r.runFit(c.building,c.run),c.fit);}
+""",dict(cases=cases)),0)
+
     def test_task33_panels_in_both_mirrors(self):
         cases=[]
         allowed=[('kitchen',dict(type=t)) for t in ('dishwasher','fridge','beverage_fridge','wine_column')]
@@ -1172,8 +1245,8 @@ assert.deepEqual(r.ELEMENT_TYPES,config.types);assert.deepEqual(r.SIZES,config.s
             check(cand, err)
         for at in [[float('nan'), 5], [5, float('inf')], [True, 5]]:
             self.assertIsInstance(runs.record_error(island(at=at)), str)
-        check(island(faces='both'), 'Seating on the back needs a one-sided island.')
-        check(island(faces='both', seating=dict(side='back')), 'Seating on the back needs a one-sided island.')
+        check(island(faces='both'))
+        check(island(faces='both', seating=dict(side='back')))
         # Extension canonical form on kitchen, refused on built-in and island.
         k_ext = record(extension=dict(end='end', length_in=36))
         check(k_ext); self.assertEqual(k_ext['extension'], dict(end='end'))

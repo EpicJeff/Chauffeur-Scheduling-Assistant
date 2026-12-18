@@ -475,17 +475,28 @@ def kitchen_demo_model():
     model = twin_model_ops.apply(model, dict(op='split_wall', building='synth-house', wall='w1', at=17))[0]
     model = twin_model_ops.apply(model, dict(op='update_run', building='synth-house', run='run:0',
                                            extension=dict(end='start', length_in=36)))[0]
-    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
+    model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
         host=dict(floor='rm1'), at=[27, 14], rotation=180,
         elements=[dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
                   dict(type='base', width_in=18, variant='drawers')],
         seating=dict(side='back', overhang_in=12), ends=dict(left='waterfall', right='legs')))[0]
+    return model
 
 
-def seed_kitchen():
+def island_demo_model():
+    """Two invented islands, including shallow back storage and side-facing ends."""
+    from services import twin_model_ops
+    model = kitchen_demo_model()
+    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
+        host=dict(floor='rm1'), at=[16, 10], rotation=180, faces='both', back=dict(depth_in=12),
+        elements=[dict(type='base', width_in=36), dict(type='base', width_in=24)],
+        seating=dict(side='back', overhang_in=12), ends=dict(left='cabinet', right='full_panel')))[0]
+
+
+def seed_kitchen(back_ends=False):
     _require_demo_storage('demo kitchen seed')
     from services import twin_store
-    twin_store.update_model(lambda _: kitchen_demo_model(), 'edit', note='demo L kitchen')
+    twin_store.update_model(lambda _: island_demo_model() if back_ends else kitchen_demo_model(), 'edit', note='demo L kitchen')
 
 
 def kitchen_fixtures_demo_model():

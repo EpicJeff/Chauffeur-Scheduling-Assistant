@@ -195,8 +195,8 @@ SURFACE_LABELS['twin-kitchen-panels'] = 'Appliance side panels and the shared Si
 SURFACE_LABELS['twin-kitchen-appliances'] = 'Kitchen rangetop, fluted pull-forward, glass appliances, bins and alcove'
 SURFACE_LABELS['twin-kitchen-fixtures'] = 'Kitchen apron sink and over-the-range microwave'
 SURFACE_LABELS['twin-kitchen-fixtures-card'] = 'Kitchen sink style, backsplash and fixture model controls'
-SURFACE_LABELS['twin-island'] = 'Kitchen island with seating, waterfall and leg ends, and a counter extension'
-SURFACE_LABELS['twin-island-card'] = 'Island card: faces, seating, ends and rotation'
+SURFACE_LABELS['twin-island'] = 'Two kitchen islands with seating, shallow back storage and finished ends'
+SURFACE_LABELS['twin-island-card'] = 'Island card: shallow back, seating, cabinet and full panel ends'
 SURFACE_LABELS['twin-built-ins'] = 'Living room fireplace with stone band, full mantel and alcove built-ins'
 SURFACE_LABELS['twin-built-ins-card'] = 'Built-in alcove layout, elements and style card'
 SURFACE_LABELS['twin-built-ins-picker'] = 'Built-in preset picker on the fireplace wall'
@@ -856,7 +856,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     const lighting = document.querySelector('#twin-bake-controls output');
     if (final) ready = ready && !!lighting && !lighting.textContent.includes('Checking baked lighting');
     if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Left end"]')
-      && seen('#piece-card [aria-label="Right end"]') && seen('#piece-card [data-run-fit]') && window.__editor.selected()?.pieceId === 'run:2';
+      && seen('#piece-card [aria-label="Right end"]') && seen('#piece-card [data-run-fit]') && window.__editor.selected()?.pieceId === 'run:3';
   }
   if (shot === 'twin-built-ins' || shot === 'twin-built-ins-card' || shot === 'twin-built-ins-picker' || shot === 'twin-mudroom') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -3190,10 +3190,10 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot in ('twin-island', 'twin-island-card'):
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              v.setCameraState({position:[4.57,1.9,-1.07],target:[8.84,0.5,-3.96]});v.render();
+                              v.setCameraState({position:[3.5,2.8,1],target:[6.7,0.7,-3.65]});v.render();
                             }""")
                             if shot == 'twin-island-card':
-                                editor.evaluate("() => window.__editor.clickPiece('run:2','synth-house')")
+                                editor.evaluate("() => window.__editor.clickPiece('run:3','synth-house')")
                                 editor.get_by_label('Faces', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         elif shot == 'twin-built-ins':
                             editor.evaluate("""() => {
@@ -3517,7 +3517,7 @@ def _capture_pages(served, data, token, out, shots):
                         editor.get_by_label('Element 1 type', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         save(editor, 'twin-kitchen-fixtures-card' if shot == 'twin-kitchen-fixtures' else 'twin-kitchen-card', True)
                     if shot == 'twin-island':
-                        editor.evaluate("() => window.__editor.clickPiece('run:2','synth-house')")
+                        editor.evaluate("() => window.__editor.clickPiece('run:3','synth-house')")
                         editor.get_by_label('Faces', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         _save_island_card(editor, save)
                     if shot == 'twin-built-ins':
@@ -4590,7 +4590,7 @@ def _run_worker(out, shots, now, guard):
             seed_porch_door()
         if any(shot in shots for shot in ('twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-island-card')):
             from tools.demo_seed import seed_kitchen
-            seed_kitchen()
+            seed_kitchen(back_ends=any(s in shots for s in ('twin-island','twin-island-card')))
         if 'twin-kitchen-panels' in shots:
             from tools.demo_seed import seed_kitchen_panels
             seed_kitchen_panels()
