@@ -340,9 +340,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         }
       }
     };
-    const sidePanels=(e,a,b)=>{
+    const sidePanels=(e,a,b,panelDepth)=>{
       const [left,right]=panelInsets(e),tall=e.type==='fridge'||e.type==='wine_column';
-      const h=tall?top:baseTop,d=Math.max(depth,e.type==='fridge'?(SIZES.fridge_depth_in+(e.forward_in??0))*I:depth);
+      const h=e.type==='fridge'?Math.max(top,SIZES.fridge_height_in*I):tall?top:baseTop,d=Math.max(panelDepth,e.type==='fridge'?(SIZES.fridge_depth_in+(e.forward_in??0))*I:panelDepth);
       if(left)box('doors',a,a+left,0,h,0,d);
       if(right)box('doors',b-right,b,0,h,0,d);
       // Crown spans the gables as well as the narrowed bridge above a tall machine.
@@ -422,7 +422,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       localTransform=frontTransform;
       for(const {index,e,a:outerA,b:outerB} of columns){
         depth=baseDepth+(e.forward_in??0)*I;cd=baseCd+(e.forward_in??0)*I;
-        const [a,b]=sidePanels(e,outerA,outerB);
+        const [a,b]=sidePanels(e,outerA,outerB,depth);
         const model=!!e.model&&!!buildApplianceModel;
         if(!newLower(e,index,a,b,toe)){
           if(!['range','dishwasher'].includes(e.type)){
@@ -553,9 +553,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       const e=p.elements[s.index],outerA=s.lo_ft,outerB=s.hi_ft,tall=['oven_tower','pantry','wine_column'].includes(e.type)||e.type==='fridge'&&e.variant==='panel';
       const model=!!e.model&&!!buildApplianceModel;
       depth=baseDepth+(e.forward_in??0)*I;cd=baseCd+(e.forward_in??0)*I;
-      const [a,b]=sidePanels(e,outerA,outerB);
+      const [a,b]=sidePanels(e,outerA,outerB,depth);
       let ca=a,cb=b;const corner=cornerElement.get(s.index);
-      if(corner){if(corner.sign>0)ca=Math.max(ca,corner.x+depth);else cb=Math.min(cb,corner.x-depth);}
+      if(corner){if(corner.sign>0)ca=Math.max(ca,corner.x+baseDepth);else cb=Math.min(cb,corner.x-baseDepth);}
       const toe=p.style.toe_kick?SIZES.toe_kick_height_in*I:0;
       if(!newLower(e,s.index,a,b,toe)){
         if(!['range','dishwasher','fridge'].includes(e.type)||e.type==='fridge'&&e.variant==='panel'&&!model){
@@ -599,7 +599,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           if(e.type==='cooktop')fitted(e.model,s.index,a+I,b-I,ct-4*I,ct+2*I,I,depth-I,null,ct+.25*I);
           else if(e.type!=='sink')fitted(e.model,s.index,a,b,bottom,bottom+h,0,
             e.type==='fridge'&&e.variant==='bare'?(SIZES.fridge_depth_in+(e.forward_in??0))*I:depth,
-            e.type==='fridge'&&e.variant==='bare'?depth:null);
+             e.type==='fridge'&&e.variant==='bare'?(panelInsets(e).some(Boolean)?(SIZES.fridge_depth_in+(e.forward_in??0))*I:depth):null);
         }else if(e.type==='dishwasher'){
           box('appliance',a,b,0,baseTop,0,depth);handle(a,b,baseTop-4*I,baseTop-2*I,depth,true,false,1,true);
         }else if(e.type==='range'){
@@ -666,6 +666,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       if(e.type==='fridge'&&e.variant==='panel')continue;
       if(e.type==='fridge'&&e.alcove){const [left,right]=panelInsets(e);cabinet(a+left,b-right,SIZES.fridge_height_in*I,top,depth,true,'cabinet',24);if(!left&&!right)crown(a,b,depth);continue;}
+      if(e.type==='fridge'){const [left,right]=panelInsets(e);a+=left;b-=right;}
       const bottom=type==='stacked'?stackedBottom(p,e)*I:e.type==='fridge'?72*I:ub,d=e.type==='fridge'?depth:ud;
       if(top<=bottom+1.5*I)continue;
       if(type==='microwave'){

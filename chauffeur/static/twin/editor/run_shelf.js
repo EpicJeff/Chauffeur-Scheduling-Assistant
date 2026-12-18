@@ -147,7 +147,7 @@ export function drawRunShelf(host,record,options) {
       if(value===null)delete element.width_in;else element.width_in=value;
     }),null,[minW,spec.width_in[1]],built&&p.fill?{allowEmpty:true,placeholder:isAuto?`Auto (${fmtIn(sharedWidth)} in)`:'Auto'}:{});
     if(!built)field(row,label('pull-forward (in)'),record.piece.elements[index].forward_in??'',value=>editElement(index,element=>{if(value===null||value===0)delete element.forward_in;else element.forward_in=value;}),null,[0,3],{allowEmpty:true,placeholder:'0'});
-    if(e.type==='fridge'&&e.variant!=='panel')field(row,label('Alcove'),!!e.alcove,value=>editElement(index,element=>{if(value){element.alcove=true;delete element.upper;}else delete element.alcove;}));
+    if(e.type==='fridge'&&e.variant!=='panel')field(row,label('alcove'),!!e.alcove,value=>editElement(index,element=>{if(value){element.alcove=true;delete element.upper;}else delete element.alcove;}));
     if(!island&&spec.uppers.length>1&&!e.alcove){
       const upper=field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,!built&&v==='stacked'?'Stacked to ceiling':labels[v]]));
       if(!built&&e.width_in<24&&spec.uppers.includes('niche')){
@@ -203,11 +203,11 @@ export function drawRunShelf(host,record,options) {
     resolve:ref=>{
       const q=parsed(),inheritedSink=key==='sink'&&!ref;
       const sinks=inheritedSink?(q?.elements||[]).filter(e=>e.type==='sink'):[],allApron=sinks.length>0&&sinks.every(e=>e.style==='apron');
-      const fallback=key==='hood'?q?.materials.box:inheritedSink?(allApron?null:q?.materials.appliance):null;
       if(inheritedSink&&allApron)return {ref:{color:'#f2f3f5'},current:{name:'Ceramic',color:'#f2f3f5',thumb:null},inherited:true,text:'House default: Ceramic'};
+      const fallback=key==='hood'?q?.materials.box:inheritedSink?q?.materials.appliance:null;
       const description=surfaceDescription(getPlan(),{ref:ref??fallback,role:roles[key],building:building(),level:frame()?.level},getKit());
       if(inheritedSink){
-        const name=allApron?'Ceramic':sinks.some(e=>e.style==='apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
+        const name=sinks.some(e=>e.style==='apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
         return {...description,current:{...description.current,name},inherited:true,text:`House default: ${name}`};
       }
       return description;

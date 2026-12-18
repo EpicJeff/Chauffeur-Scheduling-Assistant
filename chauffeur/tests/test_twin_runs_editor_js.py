@@ -30,7 +30,7 @@ await test('Task 25 appliance card controls save records',async()=>{
    await save('pull-forward (in)',2);assert.equal(ops.at(-1).elements[0].forward_in,2);
    if(type==='filler'){await save('variant','fluted');assert.equal(ops.at(-1).elements[0].variant,'fluted');}
    if(type==='wine_column'){await save('variant','double');assert.equal(ops.at(-1).elements[0].variant,'double');assert.ok(ops.at(-1).elements[0].width_in>=36);}
-   if(type==='fridge'){await save('Alcove',true);assert.equal(ops.at(-1).elements[0].alcove,true);owned.forEach(s=>s.dispose?.());host.replaceChildren();draw();assert.equal(host.querySelector('[aria-label="Element 1 upper"]'),null);}
+   if(type==='fridge'){await save('alcove',true);assert.equal(ops.at(-1).elements[0].alcove,true);owned.forEach(s=>s.dispose?.());host.replaceChildren();draw();assert.equal(host.querySelector('[aria-label="Element 1 upper"]'),null);}
    assert.ok(host.querySelector('[data-material-slot="Sink"]'),'Sink material control');
    fire(host.querySelector('[data-material-slot="Sink"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'stainless',kind:'material',name:'Steel'}}});await flush();assert.deepEqual(ops.at(-1).materials.sink,{id:'stainless'});
    const nextType=type==='beverage_fridge'?'appliance_bay':'beverage_fridge';await save('type',nextType);assert.equal(ops.at(-1).elements[0].type,nextType);assert.ok(!('alcove' in ops.at(-1).elements[0]));
@@ -61,7 +61,6 @@ await test('Task 25 sink default descriptions and inherited appliance tint match
   try{
    drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
    const sink=host.querySelector('[data-material-slot="Sink"]'),allApron=styles.every(s=>s==='apron');
-    if(allApron&&!override)assert.equal(sink.querySelector('img'),null,'ceramic default has no stainless thumbnail');
    if(allApron&&!override)assert.equal(sink.querySelector('img'),null,'ceramic default has no stainless thumbnail');
    const label=allApron?'Ceramic':styles.includes('apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
    assert.equal(sink.querySelector('[data-slot-name]').textContent,override?'Stainless, set here':`House default: ${label}`);

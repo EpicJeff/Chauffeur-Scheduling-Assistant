@@ -174,6 +174,25 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     }
   };
 
+  // Closed uppers and the laundry bridge use the same carcass and door fronts.
+  const upperCabinet = (a, b, uBot, ud, ls, rs, glass = false) => {
+    const bd = ud - T, uTop = colTop - railH;
+    box('box', a, b, uBot, uBot + T, 0, bd);
+    box('box', a, b, colTop - T, colTop, 0, bd);
+    ceilingTopPanel(a, b, uBot + T, uTop, bd);
+    box('box', a, a + T, uBot, colTop, 0, bd);
+    box('box', b - T, b, uBot, colTop, 0, bd);
+    box('back', a + T, b - T, uBot + T, colTop - T, 0, T);
+    if (glass) {
+      for (let y = uBot + 12 * I; y + T < uTop - 4 * I; y += 12 * I) {
+        box('box', a + T, b - T, y, y + T, T, bd);
+      }
+    }
+    frameStiles(a, b, ls, rs, uBot, uTop, ud);
+    topRail(a, b, ud);
+    multiDoors(a + ls, b - rs, uBot, uTop, ud, true, glass ? 'glass' : p.style.door);
+  };
+
   const hookRail = (ra, rb, zBase, minY = 0, maxY = top, centerIn = (HOOK_RAIL_BAND_IN[0] + HOOK_RAIL_BAND_IN[1]) / 2, boardDepth = I) => {
     if (rb <= ra + EPS) return;
     const half = (HOOK_RAIL_BAND_IN[1] - HOOK_RAIL_BAND_IN[0]) / 2;
@@ -415,7 +434,14 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const [left,right]=panelInsets(e),bayA=a+left,bayB=b-right,panelH=stacked?colTop:bayH;
       if(left)box('doors',a,a+left,0,panelH,0,d);
       if(right)box('doors',b-right,b,0,panelH,0,d);
-      if(stacked&&(left||right))builtInCrown(a,b,d);
+      if(stacked){
+        const uBot=lt+I,uTop=colTop-railH;
+        if(colTop>uBot+2*T&&uTop>uBot+EPS){
+          const segs=stileSegments(k,bayA,bayB,uBot,uTop,d,true,true),[ls,rs]=stileInset(segs,uBot,uTop);
+          upperCabinet(bayA,bayB,uBot,d,ls,rs);
+        }
+        builtInCrown(a,b,d);
+      }
       if(!stacked)box('top',a,b,bayH,lt,0,d);
       if (e.model && buildApplianceModel) {
         const inward = new THREE.Vector3(f.inward[0], 0, -f.inward[1]), up = new THREE.Vector3(0, 1, 0);
@@ -477,21 +503,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     const ua = a + ls, ub2 = b - rs;
 
     if (type === 'cabinet' || type === 'glass') {
-      const bd = ud - T;
-      box('box', a, b, uBot, uBot + T, 0, bd);
-      box('box', a, b, colTop - T, colTop, 0, bd);
-      ceilingTopPanel(a, b, uBot + T, uTop, bd);
-      box('box', a, a + T, uBot, colTop, 0, bd);
-      box('box', b - T, b, uBot, colTop, 0, bd);
-      box('back', a + T, b - T, uBot + T, colTop - T, 0, T);
-      if (type === 'glass') {
-        for (let y = uBot + 12 * I; y + T < uTop - 4 * I; y += 12 * I) {
-          box('box', a + T, b - T, y, y + T, T, bd);
-        }
-      }
-      frameStiles(a, b, ls, rs, uBot, uTop, ud);
-      topRail(a, b, ud);
-      multiDoors(ua, ub2, uBot, uTop, ud, true, type === 'glass' ? 'glass' : p.style.door);
+      upperCabinet(a, b, uBot, ud, ls, rs, type === 'glass');
       builtInCrown(a, b, ud);
       continue;
     }

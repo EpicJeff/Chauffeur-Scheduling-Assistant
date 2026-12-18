@@ -6,7 +6,7 @@ import { porchFireplace, porchFireplaceFrame } from '../porch_fireplaces.js';
 import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
-import { runError, KITCHEN_DETAIL_UPPERS } from '../kitchen_runs.js';
+import { runError, takesPanels, KITCHEN_DETAIL_UPPERS } from '../kitchen_runs.js';
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
 // generated receiving geometry changes (including changes outside atlas.js).
@@ -60,7 +60,7 @@ const generatorStamp = plan => {
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>(r.kind??'kitchen')==='kitchen'&&!['ghost','proposal'].includes(r.state)&&(r.backsplash==='full'||r.elements?.some(e=>KITCHEN_DETAIL_UPPERS.includes(e.upper?.type)))&&runError(b,r)===null)) ? '+kitchen-details-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='sink'||e.model||e.faucet_model||e.upper?.model||e.upper?.type==='microwave'||e.backsplash==='full')&&runError(b,r)===null)) ? '+kitchen-fixtures-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>['kitchen','island'].includes(r.kind??'kitchen')&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>['rangetop','beverage_fridge','wine_column','appliance_bay'].includes(e.type)||e.forward_in>0||e.type==='filler'&&e.variant==='fluted'||e.alcove===true||e.type==='sink'&&e.style==='apron')&&runError(b,r)===null)) ? '+kitchen-appliances-1' : '')
-    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>(['dishwasher','beverage_fridge','wine_column','laundry'].includes(e.type)||e.type==='fridge'&&(e.variant??'bare')==='bare')&&(e.panels??'both')!=='none')&&runError(b,r)===null)) ? '+appliance-panels-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>takesPanels(e)&&(e.panels??'both')!=='none')&&runError(b,r)===null)) ? '+appliance-panels-1' : '')
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
     + (cutEnds ? '+mantel-ends-1' : '')

@@ -63,6 +63,7 @@ await regression('Task 33 side panels narrow machines and models at both tiers',
    const b=p.buildings[0],r=structuredClone(b.runs[0]);r.elements[0].model='test-panel-fit';
    buildKitchenRuns(ctx,{building:b,runs:[r],level:b.levels[0],group:new THREE.Group(),tier,seed:'panel-fit'});
    near(calls[0].width,22.5/12);
+    if(type==='fridge')near(calls[0].frontMin,30/12);
   }
  }
 });
@@ -77,9 +78,51 @@ await regression('Task 33 island and laundry panels at High and Low',async()=>{
   }
   for(const variant of ['side_by_side','stacked'])for(const panels of ['both','left','right','none']){
    const p=builtInPlan([{type:'laundry',variant,width_in:60,panels,upper:{type:'none'}}]),o=await build(p,tier);
-   const panel=builtInLocalTriangles(o,p,'doors');assert.equal(panel.length,(panels==='both'?2:panels==='none'?0:1)*12);
+    const all=builtInLocalTriangles(o,p,'doors'),panel=[];
+    for(let i=0;i<all.length;i+=12){const box=all.slice(i,i+12);if(box.some(t=>t.v.some(v=>Math.abs(v[1])<1e-5)))panel.push(...box);}
+    assert.equal(panel.length,(panels==='both'?2:panels==='none'?0:1)*12);
    if(panel.length){near(Math.min(...panel.flatMap(t=>t.v.map(v=>v[1]))),0);near(Math.max(...panel.flatMap(t=>t.v.map(v=>v[1]))),(variant==='stacked'?108:38.5)/12);}
   }
+ }
+});
+await regression('Task 33 bare fridge bridge clears each panel at both tiers',async()=>{
+ for(const tier of ['high','low'])for(const panels of ['both','left','right','none']){
+  const p=plan([{type:'fridge',width_in:36,panels}]),o=await build(p,tier),s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0];
+  const left=['both','left'].includes(panels)?.75/12:0,right=['both','right'].includes(panels)?.75/12:0;
+  for(const name of ['box','doors']){
+   const all=localTriangles(o,p,name),bridge=[];
+   for(let i=0;i<all.length;i+=12){const box=all.slice(i,i+12);if(box.every(t=>t.v.every(v=>v[1]>=72/12-1e-4)))bridge.push(...box);}
+   assert.ok(bridge.length,`${tier} ${panels} ${name} bridge exists`);
+   assert.ok(bridge.every(t=>t.v.every(v=>v[0]>=s.lo_ft+left-1e-4&&v[0]<=s.hi_ft-right+1e-4)),`${tier} ${panels} ${name} bridge clears panels above 72 in`);
+  }
+ }
+});
+await regression('Task 33 fridge panels cover the machine with low uppers',async()=>{
+ for(const tier of ['high','low']){
+  const p=plan([{type:'fridge'}],{uppers:{bottom_in:48,height_in:12}}),o=await build(p,tier);
+  near(Math.max(...localTriangles(o,p,'doors').flatMap(t=>t.v.map(v=>v[1]))),70/12);
+ }
+});
+await regression('Task 33 stacked laundry bridge closes the bay and supports the crown',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ for(const tier of ['high','low'])for(const panels of ['both','left','right','none'])for(const face_frame of [false,true]){
+  const p=builtInPlan([{type:'laundry',variant:'stacked',width_in:30,panels}],{style:{crown:true,face_frame}}),o=await build(p,tier);
+  const s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0],left=['both','left'].includes(panels)?.75/12:0,right=['both','right'].includes(panels)?.75/12:0;
+  const read=name=>builtInLocalTriangles(o,p,name),bridge=read('doors').filter(t=>t.v.every(v=>v[1]>=81/12-1e-4)&&t.c[1]<105/12);
+  assert.ok(bridge.length,`${tier} ${panels} laundry bridge doors above 81 in`);
+  assert.ok(bridge.every(t=>t.v.every(v=>v[0]>=s.lo_ft+left-1e-4&&v[0]<=s.hi_ft-right+1e-4)),'laundry bridge between panels');
+  // The intentional 1 in machine reveal and normal door reveals are the only openings.
+  const fronts=bridge.filter(t=>t.n[2]>.9),ys=fronts.flatMap(t=>t.v.map(v=>v[1]));
+  assert.ok(Math.min(...ys)<81.2/12&&Math.max(...ys)>104.8/12,'bridge fills the space to colTop');
+  for(const y of [82,90,100,104])assert.ok(fronts.some(t=>Math.min(...t.v.map(v=>v[1]))<=y/12&&Math.max(...t.v.map(v=>v[1]))>=y/12),'no open void at '+y+' in');
+  const box=read('box'),carcass=box.filter(t=>t.v.every(v=>v[1]>=81/12-1e-4&&v[1]<=105/12+1e-4)&&t.c[1]<105/12);
+  assert.ok(carcass.length,'bridge has a carcass');
+  near(Math.min(...carcass.flatMap(t=>t.v.map(v=>v[0]))),s.lo_ft+left);near(Math.max(...carcass.flatMap(t=>t.v.map(v=>v[0]))),s.hi_ft-right);
+  const crown=box.filter(t=>t.c[1]>105/12),support=[...carcass,...read('doors').filter(t=>t.v.some(v=>Math.abs(v[1])<1e-5))];
+  assert.ok(crown.length,'laundry crown spans the element');
+  const xs=support.flatMap(t=>t.v.map(v=>v[0]));assert.ok(crown.every(t=>t.v.every(v=>v[0]>=Math.min(...xs)-1e-4&&v[0]<=Math.max(...xs)+1e-4)),'crown never extends past outer carcass/panels');
+  if(tier==='low'){assert.equal(slot(o,'hardware').length,0,'Low bridge has no pulls');assert.ok(fronts.every(t=>t.v.every(v=>Math.abs(v[2]-30/12)<1e-4)),'Low bridge has flat fronts');}
+  if(panels==='both'&&!face_frame)console.log('STACKED_LAUNDRY_COST '+JSON.stringify(kitchenStats(o.root,{tier})));
  }
 });
 await regression('Task 33 fridge panels carry one crown at either tier',async()=>{
@@ -119,6 +162,12 @@ await regression('Task 33 panel bake marker invalidates settled appliances once'
   for(const state of ['ghost','proposal']){p.buildings[0].runs[0].state=state;assert.ok(!stamp(p).includes('+appliance-panels-1'));}
  }
  assert.ok(!stamp(plan()).includes('+appliance-panels-1'));
+ for(const p of [builtInPlan([{type:'laundry',variant:'stacked'}]),builtInPlan([{type:'laundry',variant:'side_by_side'}]),...['dishwasher','beverage_fridge'].map(type=>islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],elements:[{type}]}]))]){
+  const r=p.buildings[0].runs[0],e=r.elements[0];assert.ok(stamp(p).includes('+appliance-panels-1'));
+  e.panels='none';assert.ok(!stamp(p).includes('+appliance-panels-1'));delete e.panels;
+  for(const state of ['ghost','proposal']){r.state=state;assert.ok(!stamp(p).includes('+appliance-panels-1'));}
+  delete r.state;r.host={wall:'missing'};assert.ok(!stamp(p).includes('+appliance-panels-1'));
+ }
 });
 await regression('Task 25 appliances stamp is conditional on settled valid use',async()=>{
  const stamp=p=>keyInputs({plan:p,kit:config.kit}).generator;
@@ -788,17 +837,34 @@ await regression('wall-run slot fingerprints include Task 33 panels and preserve
    {id:'run:3',kind:'built_in',host:{wall:'north',side:'left'},at:9,fill:true,style:{crown:true},elements:[{type:'tall'},{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:'cabinet'}},{type:'tall'}]}];
   return p;
  };
- // Task 33 re-pins only narrowed machines/handles, new door-finish panels and relocated laundry gables.
+ // Task 33 panels and the narrowed bare-fridge bridge move only their own slot buffers.
  const expected={
   // Task 25 moves basin triangles from appliance to sink; their union is pinned below.
-  kitchen_high:{sink:'fb3d52df353be670',appliance:'9512d267d4e3df63',backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'7ee9eb3ed4ea109b',hardware:'4826caa73028e630'},
-  kitchen_low_non_fridge:{sink:'fb3d52df353be670',backsplash:'871fb8ca9032744e',box:'5277f6dc347e3a26',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'057e787ec09b8bc2'},
+  kitchen_high:{sink:'fb3d52df353be670',appliance:'9512d267d4e3df63',backsplash:'871fb8ca9032744e',box:'4e455f4d3871b1ee',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'11a8642f09562373',hardware:'1598c03dfb9b6e30'},
+  kitchen_low_non_fridge:{sink:'fb3d52df353be670',backsplash:'871fb8ca9032744e',box:'4e455f4d3871b1ee',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'27d1b6b0cdb35975'},
   lazy_susan_high:{backsplash:'af840e672bfa209f',box:'6e8df07a50b4283d',counter:'de91faeed2899317',doors:'67e783049e1acfd0',hardware:'c1fe689434257ee8'},
   built_in_high:{appliance:'3a8284ad373b6af8',back:'5c130574354d0803',box:'d16cc269e378a6ab',dark:'ae6331e6fbd25e9f',doors:'6b9d41c01ba769ac',hardware:'38a6fb2656fd2910',seat:'1176d5943ced577a',top:'d8de82215606b5bb'},
   built_in_low:{appliance:'6ed80d24838be859',back:'5c130574354d0803',box:'d5a18c95929983f5',dark:'1c970d84005daebc',doors:'ac7facff61f01ef4',seat:'1176d5943ced577a',top:'d8de82215606b5bb'},
   single_high:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'2bc5eb5c64258fd6',hardware:'742213860abd8a20'},
   single_low:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'e07b966a0c267a57'},
  };
+ const forwardCorner=cornerPlan('blind');forwardCorner.buildings[0].runs[0].elements[0].forward_in=3;
+ const stackedLaundry=builtInPlan([{type:'laundry',variant:'stacked',width_in:30}],{style:{crown:true}});
+ // New fixtures pin the pulled-forward corner and the closed laundry bridge.
+ const fixes={
+  forward_corner_high:{'backsplash':'af840e672bfa209f','box':'2b70809c55b120cb','counter':'2bf964bb6c7cd238','doors':'999258de7a835e77','hardware':'d454bc638a9527cc'},
+  forward_corner_low:{'backsplash':'af840e672bfa209f','box':'2b70809c55b120cb','counter':'2bf964bb6c7cd238','doors':'bb17ab679c7aa9c8'},
+  stacked_laundry_high:{'appliance':'7b3b6c1b81005dfc','back':'d58edde98de6b84c','box':'b439a5d84ce6c861','dark':'2a26dc6f40850dbf','doors':'240da43d40eea942','hardware':'a8b9d858de4310d3'},
+  stacked_laundry_low:{'appliance':'3a01c2bfc9119b64','back':'d58edde98de6b84c','box':'cd2a1615a0830f3f','dark':'92f76d59773679d0','doors':'656dc7f9ad9bd2c3'},
+ };
+ const actualFixes={};
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ for(const [name,p] of [['kitchen',kitchen()],['lazy_susan',cornerPlan('lazy_susan')],['built_in',biFixture()],['single',plan()],['forward_corner',forwardCorner],['stacked_laundry',stackedLaundry]])for(const tier of ['high','low']){
+  const hashes=await slotHashes(p,tier),stats=kitchenStats((await build(p,tier)).root,{tier});
+  console.log('FINGERPRINT_SCENE '+JSON.stringify({name,tier,...stats,hashes}));
+  if(name==='forward_corner'||name==='stacked_laundry')actualFixes[name+'_'+tier]=hashes;
+ }
+ for(const [name,pin] of Object.entries(fixes))assert.deepEqual(actualFixes[name],pin,name);
  for(const tier of ['high','low'])assert.equal((await slotHashes(kitchen(),tier,true)).appliance,'3d1b275ec2735d7b','Task 33 narrowed appliances plus sink fingerprint');
  assert.deepEqual(await slotHashes(kitchen(),'high'),expected.kitchen_high,'kitchen_high');
   // Separate pin captured from the task-20 head after the intended bare-fridge split fix.
@@ -940,6 +1006,17 @@ await regression('2/17 corner fronts face the room on both sides and ends, witho
    assert.ok(fronts.every(t=>sign*(t.c[0]-cx)>=2-1e-4),'blind door and panel on exposed owner face');
    near(Math.min(...fronts.flatMap(t=>t.v.map(v=>v[1]))),(toe?4/12:0)+1/192);
   }
+ }
+});
+await regression('Task 33 pulled-forward corner owner meets the unchanged corner square',async()=>{
+ for(const tier of ['high','low'])for(const end of ['start','end'])for(const side of ['left','right']){
+  const p=cornerPlan('blind',end,side),base=await build(p,tier),b=p.buildings[0],r=b.runs[0],f=runFrame(b,r),pair=runCorners(b)[0];
+  r.elements[0].forward_in=3;const o=await build(p,tier);
+  const cx=r.at+(pair.corner[0]-f.face[0])*f.along[0]+(pair.corner[1]-f.face[1])*f.along[1],sign=(end==='start'?1:-1)*(side==='left'?-1:1),edge=cx+sign*2;
+  const carcass=localTriangles(o,p,'box').filter(t=>t.v.every(v=>Math.abs(v[2]-26.25/12)<1e-4)&&t.c[1]>4/12&&t.c[1]<34.5/12);
+  assert.ok(carcass.length,'pulled-forward owner carcass front exists');
+  const xs=carcass.flatMap(t=>t.v.map(v=>sign*v[0]));near(Math.min(...xs),sign*edge);
+  for(const name of ['box','doors','counter'])assert.deepEqual(verts(slot(o,name,'run:1')),verts(slot(base,name,'run:1')),'returning run '+name+' unchanged');
  }
 });
 await regression('3 Library fits are right handed and oven models occupy only the cavity',async()=>{
@@ -1224,9 +1301,21 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
     assert.ok(bounds[0][1]-bounds[0][0]>=28/12,'real '+type+' fills at least 28 in');
     assert.ok(bounds[2][0]>=.375/12-1e-4,'hood offset retained');near(bounds[2][1],(type==='hood'?21.375:21)/12);
    }else{
-    const scale=28.5/30,depth=sizes[type][2]*scale,front=Math.max(24/12,depth);
+     const scale=28.5/30,depth=sizes[type][2]*scale,front=30/12;
     near(bounds[2][1],front);near(bounds[2][0],front-depth);near(bounds[2][1]-bounds[2][0],depth);
     near(bounds[0][1]-bounds[0][0],28.5/12);
+     for(const forward_in of [0,3])for(const panels of ['both','left','right','none']){
+      const q=plan([{...e,forward_in,panels}]),built=await build(q,tier),vs=localTriangles(built,q,'model').flatMap(t=>t.v);
+      const zMin=Math.min(...vs.map(v=>v[2])),zMax=Math.max(...vs.map(v=>v[2]));
+      const fittedDepth=sizes[type][2]*(panels==='none'?1:panels==='both'?28.5/30:29.25/30);
+      const panelFront=(30+forward_in)/12;
+      if(panels!=='none'){
+       const actualPanelFront=Math.max(...localTriangles(built,q,'doors').flatMap(t=>t.v.map(v=>v[2])));
+       assert.ok(Math.abs(zMax-actualPanelFront)<.01/12,`${type} ${tier} ${panels} forward ${forward_in}: model front flush within .01 in`);
+       assert.ok(zMin>=-1e-4&&zMax<=panelFront+1e-4,'model anchored within panel depth');
+      }else near(zMax,Math.max((24+forward_in)/12,fittedDepth));
+      near(zMax-zMin,fittedDepth);
+     }
    }
   }
  }finally{globalThis.fetch=savedFetch;window.chfBase=savedBase;}
@@ -1254,7 +1343,7 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
    if(upper)e.upper.model='kitchen-fridge';else e.model='kitchen-fridge';
    const task25=['rangetop','beverage_fridge','wine_column','appliance_bay'].includes(type);if(task25)e.forward_in=2;
    const p=plan([e]),o=await build(p,tier),v=localTriangles(o,p,'model').flatMap(t=>t.v);assert.ok(v.length,type+' '+tier);
-   const front=task25?(type==='rangetop'?27.5:type==='appliance_bay'?25.5:26):type==='fridge'?24:type==='cooktop'?23:sink?type==='apron'?25.5:type==='drop_in'?22:21:type==='hood'?21:type==='chimney_hood'?21:type==='microwave'?15.5:24;
+   const front=task25?(type==='rangetop'?27.5:type==='appliance_bay'?25.5:26):type==='fridge'?30:type==='cooktop'?23:sink?type==='apron'?25.5:type==='drop_in'?22:21:type==='hood'?21:type==='chimney_hood'?21:type==='microwave'?15.5:24;
    near(Math.max(...v.map(v=>v[2])),front/12);
    if(task25){
     const bounds=[0,1,2].map(k=>[Math.min(...v.map(v=>v[k])),Math.max(...v.map(v=>v[k]))]);
@@ -1283,7 +1372,7 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
   const v=verts(slot(o,'model')),bounds=[0,1,2].map(k=>[Math.min(...v.map(p=>p[k])),Math.max(...v.map(p=>p[k]))]);
   near(bounds[1][0],0);near(bounds[0][1]-bounds[0][0],(bounds[1][1]-bounds[1][0])/2);
   near(bounds[2][1]-bounds[2][0],(bounds[1][1]-bounds[1][0])/4);
-  near((bounds[0][0]+bounds[0][1])/2,18.5);near(bounds[2][1],.25+24/12);
+  near((bounds[0][0]+bounds[0][1])/2,18.5);near(bounds[2][1],.25+30/12);
   assert.ok(bounds[1][1]<=70/12+1e-4);assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
   const importedId='import-kitchen-fridge';
   rememberImport({id:importedId,kind:'furniture',model:'kitchen-fridge.gltf',files:{'kitchen-fridge.gltf':{}},size:[1,2,.5]});
@@ -1455,7 +1544,7 @@ await regression('built-in every lower type and variant draws with expected slot
   const boxTris=builtInLocalTriangles(o,p,'box').filter(ownFilter);
   if(type==='hook_rail')near(Math.max(...boxTris.flatMap(t=>t.v.map(v=>v[2]))),1/12);
   else if(type==='filler')near(Math.max(...boxTris.flatMap(t=>t.v.map(v=>v[2]))),(expectedDepthIn-3)/12);
-  else if(type==='laundry')assert.equal(boxTris.length,0,'laundry side gables are finished doors-slot panels');
+  else if(type==='laundry'&&variant!=='stacked')assert.equal(boxTris.length,0,'laundry side gables are finished doors-slot panels');
   else near(Math.max(...boxTris.flatMap(t=>t.v.map(v=>v[2]))),(expectedDepthIn-.75)/12);
   if(type==='seat'){
    assert.ok(slot(o,'seat').length,'seat uses seat wood slot');
@@ -1575,7 +1664,7 @@ await regression('built-in nook back panel fills closed-upper gap over seat and 
   const noUp=builtInPlan([{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:'none'}}]);
   assert.equal(slot(await build(noUp),'back').length,0,'side_by_side laundry with none upper has no back panel');
   const stk=builtInPlan([{type:'laundry',width_in:30,variant:'stacked',upper:{type:'none'}}]);
-  assert.equal(slot(await build(stk),'back').length,0,'stacked laundry has no back panel');
+  assert.ok(builtInLocalTriangles(await build(stk),stk,'back').every(t=>t.v.every(v=>v[1]>=81/12-1e-4)),'stacked laundry has no nook back below its bridge cabinet');
  }
  const cab=builtInPlan([{type:'cabinet',width_in:36,upper:{type:'cabinet'}}]);
  const co=await build(cab);
