@@ -3229,7 +3229,7 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-bath-shower':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              v.setCameraState({position:[5.8,1.9,-1.1],target:[6.0,1.2,-2.8]});v.render();
+                              v.setCameraState({position:[6.9,1.75,-0.35],target:[5.5,1.05,-2.9]});v.render();
                             }""")
                         elif shot == 'twin-bath-vanities':
                             editor.evaluate("""() => {
