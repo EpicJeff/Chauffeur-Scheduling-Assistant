@@ -891,6 +891,7 @@ export function bathBands(p,e,wetTop=108){
   return bands;
 }
 export const bathElementTop=(p,e,wetTop=108)=>Math.max(...bathBands(p,e,wetTop).map(b=>b[1]));
+// Insets are at most 0.5 in, so width-4 binds; the interior term documents the glass and tile insets.
 export function showerDoorIn(s,f){
   const width=(s.hi_ft-s.lo_ft)*12;
   const left=Math.abs(s.lo_ft-f.line.start)<=1/12+EPS?.5:.375;

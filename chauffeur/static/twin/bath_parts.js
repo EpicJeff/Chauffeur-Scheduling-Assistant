@@ -89,20 +89,24 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       return;
     }
     const drop=e.type==='tub'&&e.variant==='drop_in',shower=e.type==='shower',top=(shower?wetTop:84)*I;
-    let l=a,r=b;
+    let l=a,r=b,pl=a,pr=b;
     if(!drop){
       box('tile',a,b,shower?0:15*I,top,0,face);
       for(const [left,edge] of [[true,a],[false,b]]){
         const against=Math.abs(edge-(left?f.line.start:f.line.end))<=I+EPS,t=(against?.5:shower?.375:4.5)*I;
         if(shower&&!against){
-          const pan=(e.variant==='walk_in'?.5:2)*I,lo=left?a:b-t,hi=left?a+t:b;
-          box('glass',lo,hi,pan,pan+76*I,face,depth);
+          // Side glass stands on the pan and tops out level with the front glass.
+          const pan=(e.variant==='walk_in'?.5:2)*I,lo=left?a:b-t,hi=left?a+t:b,glassTop=(e.variant==='walk_in'?.5:4)*I+76*I;
+          box('glass',lo,hi,pan,glassTop,face,depth);
           if(high){
-            box('hardware',left?a:b-.5*I,left?a+.5*I:b,pan,pan+76*I,face,face+.5*I);
+            box('hardware',left?a:b-.5*I,left?a+.5*I:b,pan,glassTop,face,face+.5*I);
             const clamp=(e.variant==='walk_in'?.5:4)*I;
             box('hardware',left?a:b-I,left?a+I:b,clamp,clamp+I,depth-.5*I,depth+.5*I);
           }
-        }else box('tile',left?a:b-t,left?a+t:b,against&&!shower?15*I:0,top,0,depth);
+        }else{
+          box('tile',left?a:b-t,left?a+t:b,against&&!shower?15*I:0,top,0,depth);
+          if(shower){if(left)pl=a+t;else pr=b-t;}
+        }
         if(left)l+=t;else r-=t;
       }
     }
@@ -128,7 +132,7 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       }
     }else{
       const walk=e.variant==='walk_in',pan=(walk?.5:2)*I,y=(walk?.5:4)*I;
-      box('tile',l,r,0,pan,0,depth);
+      box('tile',pl,pr,0,pan,0,depth);
       if(!walk)box('tile',l,r,0,4*I,depth-4*I,depth);
       if(walk){
         const left=e.glass_side!=='right',length=Math.max(0,r-l-24*I);

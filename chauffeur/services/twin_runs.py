@@ -1212,6 +1212,7 @@ def bath_bands(p,e,wet_top=108):
 
 def bath_element_top(p,e,wet_top=108): return max(b for a,b in bath_bands(p,e,wet_top))
 
+# Insets are at most 0.5 in, so width-4 binds; the interior term documents the glass and tile insets.
 def shower_door_in(s,f):
     width=(s['hi_ft']-s['lo_ft'])*12
     left=.5 if abs(s['lo_ft']-f['line']['start'])<=1/12+EPS else .375

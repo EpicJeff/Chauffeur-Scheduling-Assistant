@@ -221,21 +221,22 @@ await regression('Free shower sides are glass; wall sides are tile at both tiers
   const p=kitchenRun({kind:'bath',elements:[{type:'shower',variant,width_in:32}]}),width=32/12,s={index:0,lo_ft:0,hi_ft:width};
   const leftWall=['left','both'].includes(wall),rightWall=['right','both'].includes(wall),f={elements:[s],line:{start:leftWall?0:-1,end:rightWall?width:width+1}},boxes=[];
   buildBathParts({THREE,box:(...a)=>boxes.push(a),route:g=>g.dispose(),front(){},doors(){},fitted(){},cutCounter:()=>[],faucet(){}},{p,f,high,counts:{counters:0},wetTop:108});
-  const pan=(variant==='walk_in'?.5:2)/12,depth=3,l=(leftWall?.5:.375)/12,r=width-(rightWall?.5:.375)/12;
+  const pan=(variant==='walk_in'?.5:2)/12,glassTop=((variant==='walk_in'?.5:4)+76)/12,depth=3,l=(leftWall?.5:.375)/12,r=width-(rightWall?.5:.375)/12;
   const sides=boxes.filter(b=>b[0]==='glass'&&Math.abs(b[5]-.5/12)<1e-6);
   assert.equal(sides.length,2-Number(leftWall)-Number(rightWall));
   if(wall==='none')near((r-l)*12,32-.75);
   for(const [left,against] of [[true,leftWall],[false,rightWall]]){
    const lo=left?0:width-(against?.5:.375)/12,hi=left?(against?.5:.375)/12:width;
    const side=boxes.find(b=>b[0]===(against?'tile':'glass')&&Math.abs(b[1]-lo)<1e-6&&Math.abs(b[2]-hi)<1e-6&&Math.abs(b[6]-depth)<1e-6);
-   assert.ok(side);near(side[3],against?0:pan);near(side[4],against?9:pan+76/12);near(side[5],against?0:.5/12);
+   assert.ok(side);near(side[3],against?0:pan);near(side[4],against?9:glassTop);near(side[5],against?0:.5/12);
   }
   assert.equal(boxes.filter(b=>b[0]==='tile'&&b[6]>2&&b[4]>1).length,Number(leftWall)+Number(rightWall),'no tile wings on free sides');
   const front=boxes.filter(b=>b[0]==='glass'&&Math.abs(b[5]-(depth-.375/12))<1e-6);
   assert.ok(front.every(b=>b[1]>=l-1e-6&&b[2]<=r+1e-6));
   if(variant==='alcove'){near(showerDoorIn(s,f),28);near((front[0][2]-front[0][1])*12,28);}
-  else near(front[0][2]-front[0][1],r-l-2);
-  assert.equal(boxes.filter(b=>b[0]==='hardware'&&Math.abs(b[3]-pan)<1e-6&&Math.abs(b[4]-(pan+76/12))<1e-6).length,high?sides.length:0,'High wall channels only');
+  else {near(front[0][2]-front[0][1],r-l-2);near(front[0][1],l);}
+  for(const g of sides)assert.ok(boxes.some(b=>b[0]==='tile'&&Math.abs(b[4]-g[3])<1e-6&&b[1]<=g[1]+1e-6&&b[2]>=g[2]-1e-6&&b[5]<=g[5]+1e-6&&b[6]>=g[6]-1e-6),'pan runs under the side glass');
+  assert.equal(boxes.filter(b=>b[0]==='hardware'&&Math.abs(b[3]-pan)<1e-6&&Math.abs(b[4]-glassTop)<1e-6).length,high?sides.length:0,'High wall channels only');
   const clamp=(variant==='walk_in'?.5:4)/12;
   assert.equal(boxes.filter(b=>b[0]==='hardware'&&Math.abs(b[3]-clamp)<1e-6&&Math.abs(b[4]-(clamp+1/12))<1e-6).length,high?sides.length:0,'High corner clamps only, above the curb');
   for(const g of boxes.filter(b=>b[0]==='glass'))for(const t of boxes.filter(b=>b[0]==='tile'))
