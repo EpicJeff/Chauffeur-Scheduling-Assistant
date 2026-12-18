@@ -481,12 +481,13 @@ await regression('Task 34 tall toppers share neighbouring split and keep applian
  }
 });
 await regression('Task 34 glass tiers at High and Low including built-ins and tall toppers',async()=>{
- for(const tier of ['high','low'])for(const glass of ['lower','top','both'])for(const type of ['base','pantry','oven_tower','cabinet']){
+ for(const tier of ['high','low'])for(const glass of ['lower','top','both'])for(const type of ['base','pantry','oven_tower','fridge','cabinet']){
   if(glass==='lower'&&['pantry','oven_tower'].includes(type))continue;
+  if(type==='fridge'&&glass!=='lower')continue;
   const p=type==='cabinet'?builtInPlan([{type,width_in:30,upper:{type:'stacked',glass}}],{style:{face_frame:false}}):plan([{type,width_in:30,upper:{type:'stacked',glass}}]);
   const o=await build(p,tier),read=name=>(type==='cabinet'?builtInLocalTriangles:localTriangles)(o,p,name),v=read('glass').flatMap(t=>t.v);
   assert.ok(v.length,`${type} ${glass} ${tier} has glass`);
-  const split=type==='cabinet'?7.5:7.5;
+  const split=type==='fridge'?8:7.5;
   assert.ok(glass==='both'?v.some(v=>v[1]<split):glass==='lower'?v.every(v=>v[1]<=split+1e-4):v.every(v=>v[1]>=split-1e-4),'glass only on requested tiers');
   if(tier==='low'){assert.equal(slot(o,'hardware').length,0,'no Low pulls');assert.equal(tris(slot(o,'glass')),glass==='both'?48:24,'flat Low glass panels');}
  }

@@ -506,7 +506,7 @@ Owner: stacked cabinets go over a fridge but not over an oven tower; one set by 
   - Low: flat fronts with no pulls. A glass tier at Low is a flat glass-slot panel.
 - Fit: the same `ceiling` issue as stacked.
 - Card:
-  - "Doors: Solid / Glass lower / Glass top / Glass both" on non-tall stacked uppers; tall elements keep "Solid / Glass top / Glass both".
+  - "Doors: Solid / Glass lower / Glass top / Glass both" on stacked uppers; the oven tower, pantry and wine column keep "Solid / Glass top / Glass both".
   - Stacked appears in the tall elements' upper list.
 - Argyle text: name both.
 - Bake marker: `+stacked-tall-glass-1`, only when used.

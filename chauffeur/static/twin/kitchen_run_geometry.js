@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES } from './kitchen_runs.js';
+import { kitchenRun, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
 import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
 import { buildBathParts, buildFreestandingTub } from './bath_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
@@ -751,7 +751,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         if(Math.abs(a-n.hi_ft)<EPS)a+=3*I;
         if(Math.abs(b-n.lo_ft)<EPS)b-=3*I;
       }
-      const stackedTall=type==='stacked'&&['oven_tower','pantry','wine_column'].includes(e.type);
+      const stackedTall=type==='stacked'&&STACKED_TALL_TYPES.includes(e.type);
       if(e.type==='fridge'&&e.variant==='panel')continue;
       if(e.type==='fridge'&&e.alcove){const [left,right]=panelInsets(e),d=baseDepth+(e.forward_in??0)*I;cabinet(a+left,b-right,SIZES.fridge_height_in*I,top,d,true,'cabinet',24);if(!left&&!right)crown(a,b,d);continue;}
       if(e.type==='fridge'){const [left,right]=panelInsets(e);a+=left;b-=right;}
