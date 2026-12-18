@@ -737,7 +737,7 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
         const split=kitchenCeiling-Math.min(18,(kitchenCeiling-p.uppers.bottom_in)/3),deficit=nominal-split;
         // Raising the ceiling also moves the split: report the ceiling rise
         // that actually clears the appliance, rather than its split shortfall.
-        if(deficit>EPS){const inches=Math.ceil(nominal+Math.min(18,(nominal-p.uppers.bottom_in)/2)-kitchenCeiling-EPS),subject=e.type==='oven_tower'?'ovens':'wine column';issues.push({element:i,kind:'ceiling',overrun_in:inches,message:`Needs a ceiling ${inches} in higher for its ${subject}.`});}
+        if(deficit>EPS){const inches=Math.ceil(nominal+Math.min(18,(nominal-p.uppers.bottom_in)/2)-kitchenCeiling-EPS),subject=e.type==='oven_tower'?'ovens':'wine column';issues.push({element:i,kind:'ceiling',overrun_in:inches,appliance:true,message:`${name(e)} needs a ceiling ${inches} in higher for its ${subject}.`});}
       }
     }
     else if(!built&&e.upper.type==='chimney_hood')add(i,'ceiling',83-kitchenCeiling,'needs a ceiling {inches} in higher.');

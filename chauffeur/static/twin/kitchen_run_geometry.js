@@ -104,7 +104,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         if(kinds.has('fill')&&!noFillSpan&&!('width_in' in run.elements[s.index]))region(s.lo_ft,s.hi_ft);
         // Appliance clearance warnings retain the shortened fallback. Only a
         // cabinet/hood ceiling overrun colours the upper geometry red.
-        if(issues.some(i=>i.element===s.index&&i.kind==='ceiling'&&!i.message.startsWith('Needs a ceiling '))){
+        if(issues.some(i=>i.element===s.index&&i.kind==='ceiling'&&!i.appliance)){
           const limit=built
             ?(run.top&&typeof run.top==='object'?runTop(building,{...run,top:'ceiling'}).top_in:builtInfo.top_in)*I
             :(level.elevation||0)+(f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling)-floor;
@@ -756,7 +756,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         if(!stackedTall)cabinet(a,b,bottom,split,d,true,'cabinet',21,stackedStyle(e));
         cabinet(a,b,split,ceilingTop,d,true,'cabinet',21,stackedStyle(e,true));
         const [left,right]=e.type==='fridge'?panelInsets(e):[0,0];
-        if(p.style.crown)box('box',a-left,b+right,Math.max(bottom,ceilingTop-3*I),ceilingTop,d-.75*I,d+.5*I);
+        // The crown returns 1/16 in past the panels so their side faces are not coplanar.
+        if(p.style.crown)box('box',a-left-(left?I/16:0),b+right+(right?I/16:0),Math.max(bottom,ceilingTop-3*I),ceilingTop,d-.75*I,d+.5*I);
         continue;
       }else if(type==='hutch'){
         const besideStack=[p.elements[s.element-1],p.elements[s.element+1]].some(e=>e?.upper.type==='stacked');

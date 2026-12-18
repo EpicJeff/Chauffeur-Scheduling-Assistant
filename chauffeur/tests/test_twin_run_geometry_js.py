@@ -122,7 +122,7 @@ await regression('O1 M1 fridge panels flush with bridge and stacked fronts while
    const box=localTriangles(o,p,'box');
    assert.ok(!box.some(t=>t.c[2]>d-1e-4&&t.c[1]>6&&t.c[1]<9.75-1e-4),'no mid-height crown');
    const crown=box.filter(t=>t.c[2]>d&&t.c[1]>9.75-1e-4);assert.ok(crown.length,'ceiling crown exists');
-   near(Math.min(...crown.flatMap(t=>t.v.map(v=>v[0]))),s.lo_ft);near(Math.max(...crown.flatMap(t=>t.v.map(v=>v[0]))),s.hi_ft);
+   near(Math.min(...crown.flatMap(t=>t.v.map(v=>v[0]))),s.lo_ft-(panels!=='right'?1/192:0));near(Math.max(...crown.flatMap(t=>t.v.map(v=>v[0]))),s.hi_ft+(panels!=='left'?1/192:0));
   }
  }
 });
@@ -145,6 +145,11 @@ await regression('Task 34 conditional bake stamp',async()=>{
   r.host.wall='missing';assert.ok(!stamp().includes('+stacked-tall-glass-1'));
  }
  assert.ok(!keyInputs({plan:plan([{type:'base',upper:{type:'stacked'}}])}).generator.includes('+stacked-tall-glass-1'));
+});
+await regression('Final 5c oven rail bake marker covers non-stacked towers in the rail band',async()=>{
+ const stamp=(variant,height_in)=>{const p=plan([{type:'oven_tower',variant,upper:{type:'none'}}]);p.buildings[0].runs[0].uppers={bottom_in:54,height_in};return keyInputs({plan:p}).generator.includes('+stacked-tall-glass-1');};
+ assert.ok(stamp('oven_micro',20));assert.ok(stamp('double_oven',32));
+ assert.ok(!stamp('oven_micro',18));assert.ok(!stamp('oven_micro',22));assert.ok(!stamp('double_oven',36));
 });
 await regression('O1 flush fridge bake marker excludes ghost proposal invalid and panel fridges',async()=>{
  for(const panels of [undefined,'both','left','right','none'])for(const type of ['cabinet','stacked']){
@@ -990,8 +995,8 @@ await regression('wall-run slot fingerprints include Task 33 panels and preserve
  const stackedLaundry=builtInPlan([{type:'laundry',variant:'stacked',width_in:30}],{style:{crown:true}});
  // New fixtures pin the pulled-forward corner and the closed laundry bridge.
  const fixes={
-  "stacked_fridge_high":{"appliance": "3f1b2c90b02abe2b", "box": "4542c4bf5c6b75cb", "doors": "a9c3a03bc7f2f249", "hardware": "7720eb8584f8c069"},
-  "stacked_fridge_low":{"appliance": "3f1b2c90b02abe2b", "box": "4542c4bf5c6b75cb", "doors": "3fc42be99ebec127"},
+  "stacked_fridge_high":{"appliance": "3f1b2c90b02abe2b", "box": "235d998a3491001c", "doors": "a9c3a03bc7f2f249", "hardware": "7720eb8584f8c069"},
+  "stacked_fridge_low":{"appliance": "3f1b2c90b02abe2b", "box": "235d998a3491001c", "doors": "3fc42be99ebec127"},
   "glass_stacked_high":{"backsplash": "b9640339e2f6700e", "box": "3ec3271e7cb6682c", "counter": "7c71bbb3f8f4445b", "doors": "9db4342165df0e2d", "glass": "4ffa894fac9e14ff", "hardware": "3b4e6c151a7e773b"},
   "glass_stacked_low":{"backsplash": "b9640339e2f6700e", "box": "3ec3271e7cb6682c", "counter": "7c71bbb3f8f4445b", "doors": "cc308cf57c1b65d9", "glass": "48b01dcde8d0a580"},
   "forward_fridge_high":{"appliance": "e1c083b3feedde33", "box": "39c9591d31e6dcd1", "doors": "6e7d4804805ae089", "hardware": "e1f86b0b8ed13362"},

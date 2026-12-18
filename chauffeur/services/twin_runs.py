@@ -1020,7 +1020,7 @@ def run_fit(building,run,corners=None):
                     # Include the split's movement when the ceiling rises.
                     inches=math.ceil(nominal+min(18,(nominal-parsed['uppers']['bottom_in'])/2)-kitchen_ceiling-EPS)
                     subject='ovens' if e['type']=='oven_tower' else 'wine column'
-                    issues.append(dict(element=i,kind='ceiling',overrun_in=inches,message=f'Needs a ceiling {inches} in higher for its {subject}.'))
+                    issues.append(dict(element=i,kind='ceiling',overrun_in=inches,appliance=True,message=f'{_name(e)} needs a ceiling {inches} in higher for its {subject}.'))
         elif not built and e['upper']['type']=='chimney_hood': add(i,'ceiling',83-kitchen_ceiling,'needs a ceiling {inches} in higher.')
         elif ceiling_limit is not None: add(i,'ceiling',max(top,built_top if built and isinstance(run.get('top'),dict) else top)-ceiling_limit,'passes the ceiling by {inches} in.')
         for span in fireplace_spans:

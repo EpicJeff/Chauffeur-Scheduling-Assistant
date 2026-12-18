@@ -98,7 +98,7 @@ for(const c of config.cases){const r=structuredClone(c.source);assert.equal(reco
                     warnings=[i for i in runs.run_fit(b,r) if i['message'].endswith(f'for its {subject}.')]
                     self.assertEqual(len(warnings),int(expected>0),(typ,ceiling,model,warnings))
                     if expected:
-                        self.assertEqual(warnings[0],dict(element=0,kind='ceiling',overrun_in=expected,message=f'Needs a ceiling {expected} in higher for its {subject}.'))
+                        self.assertEqual(warnings[0],dict(element=0,kind='ceiling',overrun_in=expected,appliance=True,message=f'{runs._name(e)} needs a ceiling {expected} in higher for its {subject}.'))
                         raised=copy.deepcopy(b);raised['rooms'][0]['ceiling']=(ceiling+expected)/12
                         self.assertFalse(any(i['message'].endswith(f'for its {subject}.') for i in runs.run_fit(raised,r)))
                         cases.append(shared_case(raised,r))

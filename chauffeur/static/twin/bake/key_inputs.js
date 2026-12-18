@@ -7,7 +7,12 @@ import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
 import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
-import { runError, takesPanels, KITCHEN_DETAIL_UPPERS } from '../kitchen_runs.js';
+import { runError, takesPanels, KITCHEN_DETAIL_UPPERS, UPPERS } from '../kitchen_runs.js';
+
+// A non-stacked oven tower whose run upper top sits under 4 in above its oven
+// fronts now draws a rail there instead of a sliver door.
+const ovenRail=(r,e)=>e.type==='oven_tower'&&e.upper?.type!=='stacked'&&(r.kind??'kitchen')==='kitchen'&&(gap=>gap>0&&gap<4)(
+  (r.uppers?.bottom_in??UPPERS.bottom_in[2])+(r.uppers?.height_in??UPPERS.height_in[2])-(e.variant==='double_oven'?84:72));
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
 // generated receiving geometry changes (including changes outside atlas.js).
@@ -68,7 +73,7 @@ const generatorStamp = plan => {
       &&(r.faces==='both'||['left','right'].some(k=>['full_panel','cabinet','shelves'].includes(r.ends?.[k])||(r.seating?.side??'back')==='back'&&r.ends?.[k]==='legs')||r.ends?.depth_in!=null)
       &&runError(b,r)===null)) ? '+island-back-ends-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='island'&&r.form==='table'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+island-table-1' : '')
-    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.upper?.glass||['oven_tower','pantry','wine_column','fridge'].includes(e.type)&&e.upper?.type==='stacked')&&runError(b,r)===null)) ? '+stacked-tall-glass-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.upper?.glass||['oven_tower','pantry','wine_column','fridge'].includes(e.type)&&e.upper?.type==='stacked'||ovenRail(r,e))&&runError(b,r)===null)) ? '+stacked-tall-glass-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='fridge'&&(e.variant??'bare')==='bare'&&((e.panels??'both')!=='none'||e.alcove&&(e.forward_in??0)>0))&&runError(b,r)===null)) ? '+fridge-panels-flush-1' : '')
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
