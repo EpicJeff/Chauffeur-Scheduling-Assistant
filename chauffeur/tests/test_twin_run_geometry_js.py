@@ -481,12 +481,13 @@ await regression('Task 34 tall toppers share neighbouring split and keep applian
  }
 });
 await regression('Task 34 glass tiers at High and Low including built-ins and tall toppers',async()=>{
- for(const tier of ['high','low'])for(const glass of ['top','both'])for(const type of ['base','pantry','oven_tower','cabinet']){
+ for(const tier of ['high','low'])for(const glass of ['lower','top','both'])for(const type of ['base','pantry','oven_tower','cabinet']){
+  if(glass==='lower'&&['pantry','oven_tower'].includes(type))continue;
   const p=type==='cabinet'?builtInPlan([{type,width_in:30,upper:{type:'stacked',glass}}],{style:{face_frame:false}}):plan([{type,width_in:30,upper:{type:'stacked',glass}}]);
   const o=await build(p,tier),read=name=>(type==='cabinet'?builtInLocalTriangles:localTriangles)(o,p,name),v=read('glass').flatMap(t=>t.v);
   assert.ok(v.length,`${type} ${glass} ${tier} has glass`);
   const split=type==='cabinet'?7.5:7.5;
-  assert.ok(glass==='both'?v.some(v=>v[1]<split):v.every(v=>v[1]>=split-1e-4),'glass only on requested tiers');
+  assert.ok(glass==='both'?v.some(v=>v[1]<split):glass==='lower'?v.every(v=>v[1]<=split+1e-4):v.every(v=>v[1]>=split-1e-4),'glass only on requested tiers');
   if(tier==='low'){assert.equal(slot(o,'hardware').length,0,'no Low pulls');assert.equal(tris(slot(o,'glass')),glass==='both'?48:24,'flat Low glass panels');}
  }
 });
@@ -498,11 +499,12 @@ await regression('Task 34 short laundry crowns need drawn support',async()=>{
  }
 });
 await regression('Task 34 stacked glass inherits global glass unless explicitly solid',async()=>{
- for(const tier of ['high','low'])for(const built of [false,true])for(const glass of [null,'solid','top','both']){
+ for(const tier of ['high','low'])for(const built of [false,true])for(const glass of [null,'solid','lower','top','both']){
   const e={type:built?'cabinet':'base',width_in:30,upper:{type:'stacked',...(glass?{glass}:{})}},p=built?builtInPlan([e],{style:{door:'glass',face_frame:false}}):plan([e],{style:{door:'glass'}}),o=await build(p,tier);
   const v=(built?builtInLocalTriangles:localTriangles)(o,p,'glass').flatMap(t=>t.v);
   assert.equal(v.length>0,glass!=='solid','absent glass inherits both glass tiers');
   if(glass==='top')assert.ok(v.every(v=>v[1]>=7.5-1e-4),'lower tier stays solid');
+  if(glass==='lower')assert.ok(v.every(v=>v[1]<=7.5+1e-4),'top tier stays solid');
   if(!glass||glass==='both')assert.ok(v.some(v=>v[1]<7.5)&&v.some(v=>v[1]>7.5),'glass on both tiers');
  }
 });
@@ -546,13 +548,25 @@ await regression('Task 34 island cabinet and shelf outer gables reach floor with
  }
 });
 await regression('Task 34 conditional bake stamp',async()=>{
- for(const element of [{type:'oven_tower',upper:{type:'stacked'}},{type:'fridge',upper:{type:'stacked'}},{type:'base',upper:{type:'stacked',glass:'top'}}]){
+ for(const element of [{type:'oven_tower',upper:{type:'stacked'}},{type:'fridge',upper:{type:'stacked'}},{type:'base',upper:{type:'stacked',glass:'top'}},{type:'base',upper:{type:'stacked',glass:'lower'}}]){
   const p=plan([element]),r=p.buildings[0].runs[0],stamp=()=>keyInputs({plan:p}).generator;
   assert.ok(stamp().includes('+stacked-tall-glass-1'));
   for(const state of ['ghost','proposal']){r.state=state;assert.ok(!stamp().includes('+stacked-tall-glass-1'));}delete r.state;
   r.host.wall='missing';assert.ok(!stamp().includes('+stacked-tall-glass-1'));
  }
  assert.ok(!keyInputs({plan:plan([{type:'base',upper:{type:'stacked'}}])}).generator.includes('+stacked-tall-glass-1'));
+});
+await regression('Glass lower changes the atlas key without a new generator stamp',async()=>{
+ const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
+ for(const tier of ['high','low'])for(const built of [false,true]){
+  const e={type:built?'cabinet':'base',width_in:30,upper:{type:'stacked',glass:'top'}};
+  const p=built?builtInPlan([e],{style:{face_frame:false}}):plan([e]),r=p.buildings[0].runs[0];
+  const layout={room:{density:1,page:256,gutter:2}},top=await build(p,tier),stamp=keyInputs({plan:p}).generator;
+  const topKey=buildAtlas(top.root,p,layout).key;
+  r.elements[0].upper.glass='lower';const lower=await build(p,tier);
+  assert.equal(keyInputs({plan:p}).generator,stamp,'existing glass marker covers lower');
+  assert.notEqual(buildAtlas(lower.root,p,layout).key,topKey,'per-tier geometry invalidates bake');
+ }
 });
 await regression('Final 5c oven rail bake marker covers non-stacked towers in the rail band',async()=>{
  const stamp=(variant,height_in)=>{const p=plan([{type:'oven_tower',variant,upper:{type:'none'}}]);p.buildings[0].runs[0].uppers={bottom_in:54,height_in};return keyInputs({plan:p}).generator.includes('+stacked-tall-glass-1');};
@@ -587,7 +601,7 @@ await regression('Task 34 Library appliances fit wholly below the tall split',as
 await regression('Task 34 stacked tall demo cost pin',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
  assert.ok(config.stackedTallDemo,'dedicated stacked tall demo');
- for(const tier of ['high','low']){const o=await build(config.stackedTallDemo,tier);const stats=kitchenStats(o.root,{tier});console.log('STACKED_TALL_COST '+tier+' '+JSON.stringify(stats));assert.equal(stats.draws,6);assert.equal(stats.triangles,tier==='high'?3696:1428);}
+ for(const tier of ['high','low']){const o=await build(config.stackedTallDemo,tier);const stats=kitchenStats(o.root,{tier});console.log('STACKED_TALL_COST '+tier+' '+JSON.stringify(stats));assert.equal(stats.draws,6);assert.equal(stats.triangles,tier==='high'?4356:1668);}
 });
 await regression('Task 34 glass reuses the glass slot with one draw only when newly needed',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));

@@ -218,6 +218,7 @@ export function drawRunShelf(host,record,options) {
       else element.width_in=next.width_in[2];
       if(!next.variants.includes(element.variant))delete element.variant;
       if(island||!next.uppers.includes(element.upper?.type))delete element.upper;
+      if(['oven_tower','pantry','fridge','wine_column'].includes(type)&&element.upper?.glass==='lower')element.upper.glass='solid';
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;delete element.sinks;
       if(bath){delete element.depth_in;delete element.shower;delete element.glass_side;const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
@@ -258,7 +259,7 @@ export function drawRunShelf(host,record,options) {
     }),[['undermount','Undermount'],['apron','Apron front'],['drop_in','Drop-in']]);
     if(e.upper.type==='stacked')field(row,label('doors'),e.upper.glass??(p.style.door==='glass'?'both':'solid'),value=>editElement(index,element=>{
       element.upper={type:'stacked',...element.upper};if(value==='solid'&&parsed().style.door!=='glass')delete element.upper.glass;else element.upper.glass=value;
-    }),[['solid','Solid'],['top','Glass top'],['both','Glass both']]);
+    }),[['solid','Solid'],...(['oven_tower','pantry','fridge','wine_column'].includes(e.type)?[]:[['lower','Glass lower']]),['top','Glass top'],['both','Glass both']]);
     if(e.upper.type==='microwave')field(row,label('microwave height (in)'),e.upper.height_in??17,value=>editElement(index,element=>{
       element.upper={...element.upper,height_in:value};
     }),null,[14,20]);

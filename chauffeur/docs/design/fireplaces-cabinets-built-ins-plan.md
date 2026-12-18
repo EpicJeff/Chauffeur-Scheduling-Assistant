@@ -499,14 +499,14 @@ Owner: stacked cabinets go over a fridge but not over an oven tower; one set by 
 
 - Record (both mirrors):
   - `oven_tower`, `pantry` and `wine_column` take `upper: {type: "stacked"}`; their uppers list becomes `["none", "stacked"]`.
-  - New `upper.glass` takes `"top"` or `"both"` and is allowed only on `stacked`. It is dropped in canonical when absent, which means solid. Refusal: "Glass doors are for stacked uppers; use the Glass upper for a single cabinet."
+  - `upper.glass` takes `"solid"`, `"lower"`, `"top"` or `"both"` and is allowed only on `stacked`. Absent inherits `style.door` (both tiers glass on a glass-styled run, otherwise solid); `solid` forces the run's solid style (shaker on a glass-styled run). `lower` is refused on tall kitchen elements (oven tower, pantry, wine column and fridge), which have no upper cabinet below the stacked top. Built-in full-height lowers do not take stacked uppers. Refusal: "Glass doors are for stacked uppers; use the Glass upper for a single cabinet."
 - Geometry:
   - A tall element with stacked: the body ends at the run's stacked split line (`stackedSplit(uppers bottom, ceilingTop)`). A topper cabinet with its own doors fills from the split to `ceilingTop` at tall depth, and the crown goes on top. The rows line up with the neighbouring stacked tiers.
-  - `glass` uses the existing glass door path, per tier: `top` puts glass on the upper tier only, `both` on both tiers. It applies to the tall topper too.
+  - `glass` uses the existing glass door path, per tier: `lower` puts glass on the lower tier only, `top` on the upper tier only, `both` on both tiers. It applies to the tall topper too.
   - Low: flat fronts with no pulls. A glass tier at Low is a flat glass-slot panel.
 - Fit: the same `ceiling` issue as stacked.
 - Card:
-  - "Doors: Solid / Glass top / Glass both" on any stacked upper.
+  - "Doors: Solid / Glass lower / Glass top / Glass both" on non-tall stacked uppers; tall elements keep "Solid / Glass top / Glass both".
   - Stacked appears in the tall elements' upper list.
 - Argyle text: name both.
 - Bake marker: `+stacked-tall-glass-1`, only when used.

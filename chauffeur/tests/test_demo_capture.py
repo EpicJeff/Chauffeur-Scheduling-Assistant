@@ -222,9 +222,10 @@ eval('('+input.pose+')')();assert.deepEqual(pose,{position:[0.305,1.524,-0.844],
         b=flatten(demo_seed.kitchen_stacked_tall_demo_model())['buildings'][0]
         r=b['runs'][0]
         self.assertEqual(twin_runs.run_fit(b,r),[])
-        self.assertEqual([e['type'] for e in r['elements'] if e.get('upper',{}).get('type')=='stacked'],['base','oven_tower','pantry','wine_column','base','fridge'])
+        self.assertEqual([e['type'] for e in r['elements'] if e.get('upper',{}).get('type')=='stacked'],['base','oven_tower','pantry','wine_column','base','fridge','base'])
         self.assertEqual(r['elements'][0]['upper']['glass'],'top')
         self.assertEqual(r['elements'][2]['upper']['glass'],'both')
+        self.assertEqual(r['elements'][6]['upper']['glass'],'lower')
         self.assertIn('twin-kitchen-stacked-tall',demo.OPT_IN_SHOTS)
         self.assertIn('twin-kitchen-stacked-tall',demo.SURFACE_LABELS)
         self.assertEqual(demo._still_names(['twin-kitchen-stacked-tall']),['twin-kitchen-stacked-tall'])

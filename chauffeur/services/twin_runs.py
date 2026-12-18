@@ -368,7 +368,8 @@ def record_error(value):
                 return "Islands can't have uppers." if island else f'Choose a valid upper for {name}.'
             if 'glass' in u:
                 if u['type']!='stacked': return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.'
-                if u['glass'] not in ('solid','top','both'): return 'Choose solid, top or both for stacked glass doors.'
+                if u['glass'] not in ('solid','lower','top','both'): return 'Choose solid, lower, top or both for stacked glass doors.'
+                if u['glass']=='lower' and e['type'] in _TALL_KITCHEN_TYPES: return 'Glass lower needs an upper cabinet below the stacked top; tall elements only take solid, top or both.'
             if 'height_in' in u:
                 if u['type']!='microwave' or not porch._number(u['height_in']) or not 14<=u['height_in']<=20: return 'Choose a microwave height from 14 to 20 in.'
                 if u['height_in']==17: del u['height_in']

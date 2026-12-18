@@ -32,13 +32,26 @@ await test('bath run shelf now renders the Task 37 controls',async()=>{
 });
 await test('Task 34 stacked tall options and stacked-only Doors control',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
- for(const door of ['shaker','glass'])for(const type of ['oven_tower','pantry','wine_column','base'])for(const upper of ['none','stacked']){
+ for(const door of ['shaker','glass'])for(const type of ['oven_tower','pantry','wine_column','fridge','base'])for(const upper of ['none','stacked']){
   const p=withRun([{type,upper:{type:upper}}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),ops=[],owned=[];document.body.append(host);
   r.style={door};try{
    drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,o);},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
    assert.ok([...host.querySelector('[aria-label="Element 1 upper"]').children].some(o=>o.value==='stacked'),'stacked offered');
    const doors=host.querySelector('[aria-label="Element 1 doors"]');assert.equal(!!doors,upper==='stacked');
-   if(doors){assert.equal(doors.value,door==='glass'?'both':'solid');assert.deepEqual([...doors.children].map(o=>o.textContent),['Solid','Glass top','Glass both']);for(const value of ['top','both','solid']){doors.value=value;fire(doors,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.glass,value==='solid'&&door!=='glass'?undefined:value);}}
+   if(doors){const lower=type==='base';assert.equal(doors.value,door==='glass'?'both':'solid');assert.deepEqual([...doors.children].map(o=>o.textContent),lower?['Solid','Glass lower','Glass top','Glass both']:['Solid','Glass top','Glass both']);for(const value of [...(lower?['lower']:[]),'top','both','solid']){doors.value=value;fire(doors,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.glass,value==='solid'&&door!=='glass'?undefined:value);}}
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
+await test('Glass lower changes to solid when the lower becomes tall',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ const {recordError}=await import(file('static/twin/kitchen_runs.js'));
+ for(const door of ['shaker','glass'])for(const type of ['oven_tower','pantry','wine_column','fridge']){
+  const p=withRun([{type:'base',upper:{type:'stacked',glass:'lower'}}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),ops=[],owned=[];
+  r.style={door};document.body.append(host);
+  try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);r.elements=o.elements;},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   const select=host.querySelector('[aria-label="Element 1 type"]');select.value=type;fire(select,'change');await flush();
+   assert.equal(ops.at(-1).elements[0].upper.glass,'solid');assert.equal(recordError(structuredClone(r)),null);
   }finally{owned.forEach(s=>s.dispose?.());host.remove();}
  }
 });
