@@ -19,6 +19,23 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_bath_presets_update_delete_mirrors(self):
+        cases=[]
+        with self.assertRaisesRegex(ValueError,'Choose single_vanity, double_vanity or vanity_tower.'):
+            ops.apply(house(),command('add',kind='bath',wall='south',preset='toilet'))
+        for preset in ['single_vanity','double_vanity','vanity_tower']:
+            model=house()
+            for operation in [command('add',kind='bath',wall='south',at=8,preset=preset),
+                    command('update',run='run:0',elements=[dict(type='vessel_vanity',variant='floating',upper=dict(type='medicine',mount='recessed'))]),
+                    command('delete',run='run:0')]:
+                before=bridge.flatten(model);model,_=ops.apply(model,operation)
+                cases.append(dict(before=before,op=operation,after=bridge.flatten(model)))
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+assert.equal(applyRunOperation(structuredClone(config.cases[0].before.buildings[0]),{op:'add_run',kind:'bath',wall:'south',preset:'toilet'}),'Choose single_vanity, double_vanity or vanity_tower.');
+for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
+''',dict(cases=cases)),0)
+
     def test_task32_table_operation_messages(self):
         model=house()
         for action,fields,expected in [

@@ -27,6 +27,31 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_bath_scene_is_separate_and_registered(self):
+        sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
+        from tools import demo_seed, demo_capture
+        from services.twin_model_bridge import flatten
+        from services import twin_runs
+        model=demo_seed.bath_vanities_demo_model()
+        b=flatten(model)['buildings'][0]
+        self.assertEqual([r['kind'] for r in b['runs']],['bath','bath'])
+        self.assertTrue(all(twin_runs.run_error(b,r) is None for r in b['runs']))
+        self.assertTrue(all(not twin_runs.run_fit(b,r) for r in b['runs']))
+        self.assertEqual(b['runs'][0]['elements'][0]['sinks'],2)
+        self.assertEqual(b['runs'][1]['elements'][0]['variant'],'floating')
+        self.assertIn('twin-bath-vanities',demo_capture.OPT_IN_SHOTS)
+        self.assertIn('twin-bath-vanities',demo_capture.SURFACE_LABELS)
+        from twin_editor_dom import PRELUDE, run_node
+        code,output=run_node(PRELUDE+r'''
+location.pathname='/house/editor';document.body.append(document.createElement('canvas'));
+const check=eval('('+input.check+')');window.__editor={ready:true};
+window.__twin={ready:true,stats:()=>({triangles:100}),plan:{buildings:[{id:'synth-house',runs:[{kind:'bath'}]}]}};
+assert.equal(check({shot:'twin-bath-vanities'}).ready,true);
+for(const state of ['ghost','proposal']){window.__twin.plan.buildings[0].runs[0].state=state;assert.equal(check({shot:'twin-bath-vanities'}).ready,false);}
+window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vanities'}).ready,false);
+''',dict(root=ROOT.as_posix(),check=demo_capture.SURFACE_STATE))
+        self.assertEqual(code,0,output)
+
     def test_task34_stacked_tall_scene_and_shot(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_capture as demo, demo_seed

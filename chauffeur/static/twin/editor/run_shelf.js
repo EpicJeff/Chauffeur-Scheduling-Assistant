@@ -12,7 +12,7 @@ const variantLabel=v=>v==='panel'?'Panelled':labels[v];
 const fmtIn=v=>String(Math.round(v*10)/10);
 
 export function drawRunShelf(host,record,options) {
-  if(record?.kind!=='run')return;
+  if(record?.kind!=='run'||record.piece?.kind==='bath')return;
   const {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved,kitchenStats,liveRunFit,runForms=new Map()}=options;
   const buildingId=record.building.id,id=record.piece.id;
   const building=()=>getPlan().buildings.find(b=>b.id===buildingId);

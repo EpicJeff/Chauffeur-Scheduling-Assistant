@@ -60,6 +60,83 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_bath_contract_mirrors(self):
+        cases=[]
+        def check(extra, error=None, element=None):
+            src=dict(record(),kind='bath',elements=[element or dict(type='vanity')],**extra)
+            value=copy.deepcopy(src)
+            self.assertEqual(runs.record_error(value),error,src)
+            cases.append(dict(source=src,error=error,value=value))
+            return value
+        for typ,lo,hi,default,variants in [('vanity',18,72,36,['doors','drawers','open','floating']),
+                ('vessel_vanity',18,72,30,['doors','drawers','open','floating']),('drawers',12,36,18,[]),
+                ('tower',12,24,18,['counter','floor']),('knee',24,48,30,[]),('filler',1,6,3,[])]:
+            name={'vessel_vanity':'Vessel vanity','tower':'Linen tower','knee':'Makeup knee'}.get(typ,typ.capitalize())
+            for width in [lo,hi,default,lo-1,hi+1,True]:
+                check({},None if width is not True and lo<=width<=hi else f'Choose a {name} width from {lo} to {hi} in.',dict(type=typ,width_in=width))
+            for variant in variants+['bad']:
+                check({},None if variant in variants else f'Choose a valid {name} variant.',dict(type=typ,variant=variant))
+            value=check({},element=dict(type=typ,width_in=default))
+            self.assertNotIn('width_in',value['elements'][0])
+        check(dict(counter_in=34,depth_in=21,fill=False,uppers=dict(bottom_in=40,top_in=84),style=dict(door='shaker',hardware='bar',toe_kick=True)),element=dict(type='vanity',variant='doors',sinks=1,upper=dict(type='mirror',frame='frameless',width_in=32,height_in=36)))
+        for typ in ['vanity','vessel_vanity']:
+            check({},'Choose a double vanity width of at least 60 in.',dict(type=typ,sinks=2))
+            check({},element=dict(type=typ,width_in=60,sinks=2))
+        for typ in ['toilet','tub','shower','base']:
+            check({},'Choose a vanity, vessel vanity, drawers, tower, knee or filler.',dict(type=typ))
+        for field in ['model','faucet_model','sinks']:
+            check({},'Only a vanity takes a sink.',dict(type='drawers',**{field:1 if field=='sinks' else 'invented'}))
+        for field in ['face_frame','crown']:
+            check(dict(style={field:False}),'Face frames and crown are for built-ins and kitchens.')
+        for typ in ['mirror','medicine']:
+            check({},'A mirror cannot be wider than its element.',dict(type='vanity',width_in=18,upper=dict(type=typ,width_in=20)))
+            check({},element=dict(type='vanity',upper=dict(type=typ)))
+        for key,lo,hi in [('counter_in',30,38),('depth_in',16,24)]:
+            for value in [lo,hi,lo-1,hi+1,True,None]:
+                label='counter height' if key=='counter_in' else 'depth'
+                check({key:value},None if type(value) in (int,float) and lo<=value<=hi else f'Choose a bathroom {label} from {lo} to {hi} in.')
+        for key,lo,hi in [('bottom_in',36,60),('top_in',66,96)]:
+            for value in [lo,hi,lo-1,hi+1,True,None]:
+                label='bottom' if key=='bottom_in' else 'top'
+                check(dict(uppers={key:value}),None if type(value) in (int,float) and lo<=value<=hi else f'Choose a bathroom upper {label} from {lo} to {hi} in.')
+        check(dict(fill='yes'),'Choose true or false for bathroom fill.')
+        check(dict(top='ceiling'),'Choose valid bathroom settings.')
+        check(dict(uppers=[]),'Choose valid bathroom upper settings.')
+        check(dict(materials=dict(tile=dict(id='floor'))),'Choose null or a Library material for each bathroom material slot.')
+        check({},'Choose a valid bathroom element.',dict(type='vanity',depth_in=20))
+        check({},'Choose 1 or 2 sinks.',dict(type='vanity',sinks=True))
+        check({},'Choose frameless or framed for the mirror.',dict(type='vanity',upper=dict(type='mirror',frame='bad')))
+        check({},'Choose surface or recessed for the medicine cabinet.',dict(type='vanity',upper=dict(type='medicine',mount='bad')))
+        for typ,field,lo,hi in [('mirror','width_in',12,72),('mirror','height_in',18,48),('medicine','width_in',12,36),('medicine','height_in',20,36)]:
+            subject='medicine cabinet' if typ=='medicine' else 'mirror';label='width' if field=='width_in' else 'height'
+            check({},f'Choose a {subject} {label} from {lo} to {hi} in.',dict(type='vanity',upper=dict(type=typ,**{field:lo-1})))
+        check({},'Choose a Library model for the appliance.',dict(type='vanity',model=''))
+        self.assertEqual(node(r'''
+const {recordError}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const r=structuredClone(c.source);assert.equal(recordError(r),c.error);if(!c.error)assert.deepEqual(r,c.value);}
+''',dict(cases=cases)),0)
+
+    def test_bath_fit_mirrors(self):
+        b=joined_building();r=dict(record(at=8),kind='bath',elements=[dict(type='vanity')]);b['runs']=[r]
+        b['openings']=[dict(id='win',wall='south',kind='window',at=6,width=4,sill=3.5,head=7)]
+        self.assertTrue(any(i['kind']=='window' for i in runs.run_fit(b,r)))
+        cases=[shared_case(b,r)]
+        # An opposing island leaves only 12 inches in front of the vanity.
+        b['runs'].append(dict(id='run:1',kind='island',host=dict(floor='room'),at=[12,4],elements=[dict(type='base',width_in=36),dict(type='base',width_in=36)]))
+        self.assertTrue(any(i['kind']=='clearance' for i in runs.run_fit(b,r)))
+        cases.append(shared_case(b,r))
+        b['runs']=[r]
+        # A fireplace projects into the clearance strip from a wall five feet away.
+        b['joints'].extend([dict(id='fa',level='ground',at=[18,5]),dict(id='fb',level='ground',at=[0,5])])
+        b['walls'].append(dict(id='fp-wall',level='ground',joints=['fa','fb'],thickness=.5))
+        b['fireplaces']=[dict(id='fire:0',host=dict(wall='fp-wall',side='left'),at=6,width_ft=6,depth_ft=2)]
+        self.assertTrue(any(i['kind']=='clearance' for i in runs.run_fit(b,r)))
+        cases.append(shared_case(b,r))
+        b['fireplaces']=[]
+        b['runs'].append(dict(id='run:1',kind='bath',host=dict(wall='north',side='left'),at=6,depth_in=24,elements=[dict(type='tower',variant='floor')]))
+        cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
     def test_task34_stacked_tall_and_glass_mirrors(self):
         cases=[]
         for kind,types in [('kitchen',['oven_tower','pantry','wine_column','base','fridge']),('built_in',['cabinet'])]:
@@ -1244,7 +1321,7 @@ assert.equal(defaultRunAt(config.building,'south','left',14),config.expected);
                    ({'host':{'wall':'south'}}, 'Choose a wall and side for the kitchen run.'),
                    ({'at':None}, 'Choose a finite kitchen run position.'),
                    ({'id':'bad'}, 'Choose a kitchen run id like run:0.'),
-                   ({'kind':'bad'}, 'Choose kitchen, built_in or island for the run kind.'),
+                   ({'kind':'bad'}, 'Choose kitchen, built_in, island or bath for the run kind.'),
                    ({'elements':[]}, 'Choose at least 1 kitchen run element.'),
                    ({'elements':[{'type':'bad'}]}, 'Choose a valid kitchen run element.'),
                    ({'elements':[{'type':{'toString':None}}]}, 'Choose a valid kitchen run element.'),

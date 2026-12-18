@@ -3,6 +3,7 @@
 // their ranges and exact pick geometry while merging all runs on this level.
 import { kitchenRun, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES } from './kitchen_runs.js';
 import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
+import { buildBathParts } from './bath_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { cloneMaterial } from './material_clone.js';
 
@@ -10,6 +11,13 @@ const EPS=1e-6, I=1/12, gap=I/8;
 const lost=r=>['ghost','proposal'].includes(r.state);
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1];
 const roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
+// Shared rectangular sink cut and two-piece faucet; legacy kitchen buffers stay exact.
+export const cutCounter=(rects,l,r,back,front)=>rects.flatMap(([x0,x1,z0,z1])=>r<=x0||l>=x1?[[x0,x1,z0,z1]]:
+  [[x0,l,z0,z1],[r,x1,z0,z1],[l,r,z0,back],[l,r,front,z1]]);
+export function runFaucet(box,slot,x,ct,z,h=8*I,spout=5*I,high=true){
+  box(slot,x-.4*I,x+.4*I,ct,ct+h,z,z+I);
+  if(high)box(slot,x-.4*I,x+.4*I,ct+h-I,ct+h,z,z+spout);
+}
 
 // Convex clipping, including interpolated UVs/normals, keeps the actual surface
 // on each side of a fit boundary. No red overlay or duplicate solid is added.
@@ -42,7 +50,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Opening patches replace its ranges and retain its existing pick proxies.
       container.userData.kitchenBatch=true;group.add(container);
     }
-    const p=kitchenRun(run),island=p.kind==='island',built=p.kind==='built_in',table=island&&p.form==='table';
+    const p=kitchenRun(run),island=p.kind==='island',built=p.kind==='built_in',bath=p.kind==='bath',table=island&&p.form==='table';
     // Only detail runs consult the ceiling, preserving the existing default buffers.
     const details=!island&&!built&&(p.backsplash==='full'||p.elements.some(e=>e.backsplash==='full'||['stacked','chimney_hood','hutch','niche','floating_shelf'].includes(e.upper.type)));
     const ceilingTop=details?runTop(building,{...run,top:'ceiling'}).top_in*I:0;
@@ -66,7 +74,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     }else{
       origin=f.start_ft;
       builtInfo=built?runTop(building,run):null;
-      top=built?builtInfo.top_in*I:(p.uppers.bottom_in+p.uppers.height_in)*I;
+      top=built?builtInfo.top_in*I:bath?p.uppers.top_in*I:(p.uppers.bottom_in+p.uppers.height_in)*I;
       ub=built?0:p.uppers.bottom_in*I;
       frame=new THREE.Matrix4().makeBasis(new THREE.Vector3(...[f.along[0],0,-f.along[1]]),
         new THREE.Vector3(0,1,0),new THREE.Vector3(f.inward[0],0,-f.inward[1]))
@@ -86,9 +94,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       });
       const issues=runFit(building,run,corners,{buttsIncluded:true});
       const region=(x0,x1,y0=-Infinity,y1=Infinity)=>{if(x1>x0+EPS&&y1>y0+EPS)bad.push([x0,x1,y0,y1]);};
-      const fillSpan=built&&run.fill?runSpan(building,run):null;
-      noFillSpan=built&&run.fill&&issues.some(i=>i.kind==='fill'&&i.overrun_in===0);
-      if(built&&run.fill&&fillSpan&&!noFillSpan&&issues.some(i=>i.kind==='fill'&&i.overrun_in>0)){
+      const fillSpan=(built||bath)&&run.fill?runSpan(building,run):null;
+      noFillSpan=(built||bath)&&run.fill&&issues.some(i=>i.kind==='fill'&&i.overrun_in===0);
+      if((built||bath)&&run.fill&&fillSpan&&!noFillSpan&&issues.some(i=>i.kind==='fill'&&i.overrun_in>0)){
         region(f.left_ft,Math.min(f.right_ft,fillSpan.lo_ft));
         region(Math.max(f.left_ft,fillSpan.hi_ft),f.right_ft);
       }
@@ -116,7 +124,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           const a=Math.max(s.lo_ft,span[0]),b=Math.min(s.hi_ft,span[1]);
           const sillFt=(level.elevation||0)+o.sill-floor;
           const headFt=Number.isFinite(o.head)?(level.elevation||0)+o.head-floor:Infinity;
-          if(o.kind==='window'&&built&&(kinds.has('sill')||kinds.has('window'))){
+          if(o.kind==='window'&&bath&&kinds.has('window'))region(a,b,sillFt,headFt);
+          else if(o.kind==='window'&&built&&(kinds.has('sill')||kinds.has('window'))){
             const lowerTopFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[1]:(elementSpec(p,e).top_in??builtInfo.top_in))*I;
             const lowerBotFt=(e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0)*I;
             if(sillFt<lowerTopFt-EPS&&headFt>lowerBotFt+EPS)region(a,b,sillFt,headFt);
@@ -311,8 +320,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(e.faucet_model)fitted(e.faucet_model,`${index}:faucet`,x-4*I,x+4*I,ct,
         !island&&e.upper.type!=='none'?Math.min(ct+16*I,ub):ct+16*I,.5*I,10*I);
       else{
-        box('appliance',x-.4*I,x+.4*I,ct,ct+8*I,I,2*I);
-        box('appliance',x-.4*I,x+.4*I,ct+7*I,ct+8*I,I,6*I);
+        runFaucet(box,'appliance',x,ct,I);
       }
     };
     const apronStiles=(e,a,b)=>{
@@ -413,7 +421,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       return false;
     };
-    if(built){
+    if(bath){
+      if(!noFillSpan)buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet:runFaucet},{p,f,high,counts});
+    }else if(built){
       if(!noFillSpan)buildBuiltInParts({THREE,box,route,front,doors,handle,bakeMatrix,buildApplianceModel},
         {building,run,p,f,top,high,frame,container,seed,bakePrefix});
     }else if(table){
@@ -826,8 +836,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       for(const s of f.elements.filter(s=>p.elements[s.index].type==='sink')){
         const e=p.elements[s.index];depth=baseDepth+(e.forward_in??0)*I;cd=baseCd+(e.forward_in??0)*I;
         const {l,r,front}=sinkBox(e,s.lo_ft,s.hi_ft);
-        rects=rects.flatMap(([x0,x1,z0,z1])=>r<=x0||l>=x1?[[x0,x1,z0,z1]]:
-          [[x0,l,z0,z1],[r,x1,z0,z1],[l,r,z0,3*I],[l,r,front,z1]]);
+        rects=cutCounter(rects,l,r,3*I,front);
       }
       // Split the side at the old front so the exposed step return is its own
       // face, rather than a triangle mostly hidden inside the adjacent slab.
@@ -889,6 +898,12 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       let finish,ref=null;
       if(ctx.settledFinish)({finish,ref}=ctx.settledFinish(bucketSlot,run));
       else if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
+      else if(bath&&['fixture','mirror'].includes(slot)){
+        const own=p.materials[slot],named=own&&materialKit.materials?.[own.id],known=own&&materialKit.manifest?.[own.id];
+        const color=own?.color||named?.color||known?.params?.tint||(slot==='mirror'?'#fafbfc':'#f7f7f5');
+        const key=`bath-${slot}:${color}`;
+        finish=material(()=>{if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:`bath-${slot}`,color,roughness:slot==='mirror'?.03:.2,metalness:slot==='mirror'?1:0}));return materials.get(key);});
+      }
       else if(ceramic&&!p.materials.sink)finish=whiteAppliance?.()??mat('stainless',level);
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
       else{

@@ -23,6 +23,7 @@ DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
+    'Demo bathroom',
     'Demo Border Shrub', 'Demo Border Mix', 'Demo border',
     'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough', 'Demo firebox', 'Demo side firebox', 'Fire',
     'Front lawn', 'Back lawn',
@@ -444,6 +445,31 @@ def room_fireplace_demo_model():
         wall='w2', side='left', at=18, placement='breast', width_ft=6, depth_ft=2, band_in=4,
         mantel={'style': 'full'}, hearth={}, fire={'on': True},
         materials={'surround': {'id': 'granite'}, 'mantel': {'id': 'floor', 'color': '#6b4a2f'}, 'hearth': {'id': 'granite'}}))[0]
+
+
+def bath_vanities_demo_model():
+    """Separate invented bathroom; existing demo fixtures stay byte-identical."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    outline=[[0,0],[12,0],[12,10],[0,10]]
+    plan=dict(units='ft',site={},materials={},buildings=[dict(id='synth-house',name='Demo bathroom',position=[0,0],base=0,
+        levels=[dict(id='L1',name='Ground',elevation=0,ceiling=9,outline=outline)],
+        rooms=[dict(id='rm1',name='Demo bathroom',level='L1',polygon=outline)],
+        walls=[dict(id=f'w{i}',level='L1',exterior=True,from_=outline[i],to=outline[(i+1)%4],height=9,thickness=.5) for i in range(4)],
+        openings=[],runs=[],items=[],fixtures=[],stairs=[],roof=dict(sections=[]))])
+    for wall in plan['buildings'][0]['walls']: wall['from']=wall.pop('from_')
+    model=assemble(plan)[0]
+    model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w2',side='left',at=10,
+        elements=[dict(type='vanity',width_in=72,sinks=2,upper=dict(type='mirror',frame='framed',width_in=68)),dict(type='tower',width_in=18)],
+        materials=dict(doors=dict(id='floor',color='#6b4a2f'),counter=dict(id='granite',color='#ddd9cf'))))[0]
+    return twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w1',side='left',at=6,
+        elements=[dict(type='vessel_vanity',width_in=36,variant='floating',upper=dict(type='medicine',mount='surface'))]))[0]
+
+
+def seed_bath_vanities():
+    _require_demo_storage('demo bathroom seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: bath_vanities_demo_model(), 'edit', note='demo bath vanities')
 
 
 def kitchen_demo_model():
