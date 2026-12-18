@@ -59,7 +59,7 @@ for _type, _name, _width, _variants in [
     ('wine_column','Wine column',(18,48,24),('single','double')), ('appliance_bay','Appliance bay',(18,36,24),())]:
     _upper = 'hood' if _type in ('range','cooktop','rangetop') else 'none' if _type in ('oven_tower','pantry','wine_column') else 'cabinet'
     ELEMENT_TYPES[_type] = dict(name=_name, width_in=_width, variants=_variants, upper=_upper,
-        uppers=('none',) if _type in ('oven_tower','pantry','wine_column') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hutch',) if _type=='base' else ()) + (('hood','chimney_hood','microwave') if _type in ('range','cooktop','rangetop') else ()),
+        uppers=('none','stacked') if _type in ('oven_tower','pantry','wine_column') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hutch',) if _type=='base' else ()) + (('hood','chimney_hood','microwave') if _type in ('range','cooktop','rangetop') else ()),
         model=_type in ('dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'))
 EPS = 1e-6
 BUILT_IN_SLOTS = ('box','doors','top','back','seat','hardware','appliance')
@@ -324,8 +324,11 @@ def record_error(value):
             if e['upper'].get('type')=='niche' and e.get('width_in',spec['width_in'][2])<24: return 'A niche needs an upper at least 24 in wide.'
         if 'upper' in e:
             u = e['upper']
-            if not isinstance(u, dict) or set(u) - {'type','depth_in','height_in','model'} or u.get('type') not in spec['uppers']:
+            if not isinstance(u, dict) or set(u) - {'type','depth_in','height_in','model','glass'} or u.get('type') not in spec['uppers']:
                 return "Islands can't have uppers." if island else f'Choose a valid upper for {name}.'
+            if 'glass' in u:
+                if u['type']!='stacked': return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.'
+                if u['glass'] not in ('top','both'): return 'Choose top or both for stacked glass doors.'
             if 'height_in' in u:
                 if u['type']!='microwave' or not porch._number(u['height_in']) or not 14<=u['height_in']<=20: return 'Choose a microwave height from 14 to 20 in.'
                 if u['height_in']==17: del u['height_in']

@@ -68,6 +68,7 @@ const generatorStamp = plan => {
       &&(r.faces==='both'||['left','right'].some(k=>['full_panel','cabinet','shelves'].includes(r.ends?.[k])||(r.seating?.side??'back')==='back'&&r.ends?.[k]==='legs')||r.ends?.depth_in!=null)
       &&runError(b,r)===null)) ? '+island-back-ends-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='island'&&r.form==='table'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+island-table-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.upper?.glass||['oven_tower','pantry','wine_column','fridge'].includes(e.type)&&e.upper?.type==='stacked')&&runError(b,r)===null)) ? '+stacked-tall-glass-1' : '')
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
     + (cutEnds ? '+mantel-ends-1' : '')

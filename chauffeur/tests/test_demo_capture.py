@@ -27,6 +27,21 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_task34_stacked_tall_scene_and_shot(self):
+        sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
+        from tools import demo_capture as demo, demo_seed
+        from services.twin_model_bridge import flatten
+        from services import twin_runs
+        b=flatten(demo_seed.kitchen_stacked_tall_demo_model())['buildings'][0]
+        r=b['runs'][0]
+        self.assertEqual(twin_runs.run_fit(b,r),[])
+        self.assertEqual([e['type'] for e in r['elements'] if e.get('upper',{}).get('type')=='stacked'],['base','oven_tower','pantry','wine_column','base','fridge'])
+        self.assertEqual(r['elements'][0]['upper']['glass'],'top')
+        self.assertEqual(r['elements'][2]['upper']['glass'],'both')
+        self.assertIn('twin-kitchen-stacked-tall',demo.OPT_IN_SHOTS)
+        self.assertIn('twin-kitchen-stacked-tall',demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['twin-kitchen-stacked-tall']),['twin-kitchen-stacked-tall'])
+
     def test_task33_panels_scene_and_shot(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_capture as demo, demo_seed

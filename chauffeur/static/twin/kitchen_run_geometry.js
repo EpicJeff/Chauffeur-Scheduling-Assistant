@@ -53,7 +53,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     const baseTop=(SIZES.counter_top_in-SIZES.counter_thickness_in)*I,ct=SIZES.counter_top_in*I;
     const baseDepth=SIZES.base_depth_in*I,baseCd=SIZES.counter_depth_in*I,ud=SIZES.upper_depth_in*I;
     let depth=baseDepth,cd=baseCd;
-    let origin=0,builtInfo=null,top=0,ub=0,frame=null,runPairs=[],runButts=[],noFillSpan=false,islandRed=false;
+    let origin=0,builtInfo=null,top=0,ub=0,frame=null,runPairs=[],runButts=[],noFillSpan=false,islandRed=false,tallStack=false;
     const bad=[];
     if(island){
       const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,cx=(loX+hiX)/2,cz=table?(loZ+hiZ)/2:(-(SIZES.counter_depth_in-SIZES.base_depth_in)*I+hiZ)/2;
@@ -236,8 +236,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     };
     const front=(a,b,y0,y1,z,drawer=false,upper=false,style=p.style.door,latch=1)=>{
       a+=reveal/2;b-=reveal/2;y0+=reveal/2;y1-=reveal/2;if(b<=a||y1<=y0)return;counts.fronts++;counts[drawer?'drawers':'doors']++;
-      if(!high)style='slab';if(style==='glass'&&!upper)style='shaker';
-      if(style==='slab')box('doors',a,b,y0,y1,z-.75*I,z);
+      const tierGlass=style==='stacked-glass';if(tierGlass)style='glass';
+      if(!high)style=tierGlass?'flat-glass':'slab';if(style==='glass'&&!upper)style='shaker';
+      if(style==='flat-glass')box('glass',a,b,y0,y1,z-.5*I,z-.25*I);
+      else if(style==='slab')box('doors',a,b,y0,y1,z-.75*I,z);
       else{
         const w=Math.min(2.5*I,(b-a)/3,(y1-y0)/3);
         box('doors',a,a+w,y0,y1,z-.75*I,z);box('doors',b-w,b,y0,y1,z-.75*I,z);
@@ -256,15 +258,17 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       for(let j=0;j<n;j++)front(a+(b-a)*j/n,a+(b-a)*(j+1)/n,y0,y1,z,false,upper,style,j===0?1:-1);
     };
     const crown=(a,b,z)=>{if(p.style.crown){box('box',a,b,top,top+SIZES.crown_in*I,0,z);if(high)box('box',a,b,top+2*I,top+SIZES.crown_in*I,z,z+.5*I);}};
-    const cabinet=(a,b,y0,y1,d,upper=false,type='cabinet',splitIn=21)=>{
+    const stackedStyle=(e,topTier=false)=>e.upper.glass==='both'||topTier&&e.upper.glass==='top'?'stacked-glass':p.style.door==='glass'?'shaker':p.style.door;
+    const cabinet=(a,b,y0,y1,d,upper=false,type='cabinet',splitIn=21,doorStyle=null)=>{
       if(y1<=y0+1.5*I)return;
       d-=.75*I;
       box('box',a,b,y0,y0+.75*I,0,d);box('box',a,b,y1-.75*I,y1,0,d);
       box('box',a,a+.75*I,y0,y1,0,d);box('box',b-.75*I,b,y0,y1,0,d);
       if(type==='shelf'){for(let y=y0+12*I;y<y1-EPS;y+=12*I)box('box',a,b,y,y+.75*I,0,d);}
-      else doors(a,b,y0,y1,d+.75*I,upper,type==='glass'?'glass':p.style.door,splitIn);
+      else doors(a,b,y0,y1,d+.75*I,upper,doorStyle??(['glass','stacked-glass'].includes(type)?type:p.style.door),splitIn);
     };
     const applianceFront=(a,b,y0,y1,d)=>{
+      if(y1<=y0+EPS)return;
       box('appliance',a,b,y0,y1,d-.75*I,d);box('dark',a+3*I,b-3*I,y0+4*I,y1-5*I,d,d+.05*I);
       handle(a+I,b-I,y1-4*I,y1-2*I,d,true,false,1,true);
     };
@@ -346,7 +350,13 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(left)box('doors',a,a+left,0,h,0,d);
       if(right)box('doors',b-right,b,0,h,0,d);
       // Crown spans the gables as well as the narrowed bridge above a tall machine.
-      if(tall&&(left||right)&&(e.type!=='fridge'||top>72*I+EPS))crown(a,b,d);
+      if(!tallStack&&tall&&(left||right)&&(e.type!=='fridge'||top>72*I+EPS)){
+        if(e.type==='fridge'&&!!left!==!!right){
+          // The bridge is shallower than its one full-depth side panel.
+          crown(a+left,b-right,panelDepth);
+          if(left)crown(a,a+left,d);else crown(b-right,b,d);
+        }else crown(a,b,d);
+      }
       return [a+left,b-right];
     };
     // The same lower builders serve wall runs, island fronts and live drags.
@@ -381,7 +391,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           glassUnit(a,b,h,depth,e.variant==='double');
           if(high)for(let y=6*I;y<h-1.5*I;y+=6*I)box('box',a+1.5*I,b-1.5*I,y,y+.5*I,2*I,depth-.25*I);
         }
-        cabinet(a,b,h,top,depth,true);if(!panelInsets(e).some(Boolean))crown(a,b,depth);return true;
+        cabinet(a,b,h,top,depth,true,'cabinet',21,tallStack?stackedStyle(e):null);if(!tallStack&&!panelInsets(e).some(Boolean))crown(a,b,depth);return true;
       }
       if(e.type==='appliance_bay'){
         box('box',a,b,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
@@ -475,20 +485,20 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Base storage is shared by the independent back row and side-facing ends.
       const storage=(e,a,b,d,finished=false,outer=null)=>{
         const t=.75*I;
-        box('box',a,b,0,toe,0,d-SIZES.toe_kick_depth_in*I);
+        box('box',a+(outer?.left?t:0),b-(outer?.right?t:0),0,toe,0,d-SIZES.toe_kick_depth_in*I);
         if(e.type==='shelves'){
           // Adjacent end bays share a single gable, half in each bay.
           const carcass=finished?d-t:d,left=outer&&!outer.left?t/2:t,right=outer&&!outer.right?t/2:t;
-          box('box',a,a+left,toe,baseTop,0,carcass);box('box',b-right,b,toe,baseTop,0,carcass);
-          if(finished){box('doors',a,a+left,toe,baseTop,carcass,d);box('doors',b-right,b,toe,baseTop,carcass,d);}
+          box(outer?.left?'doors':'box',a,a+left,outer?.left?0:toe,baseTop,0,carcass);box(outer?.right?'doors':'box',b-right,b,outer?.right?0:toe,baseTop,0,carcass);
+          if(finished){box('doors',a,a+left,outer?.left?0:toe,baseTop,carcass,d);box('doors',b-right,b,outer?.right?0:toe,baseTop,carcass,d);}
           box('box',a+left,b-right,toe,baseTop,0,t);
           for(const y of [toe,toe+(baseTop-toe)/3,toe+2*(baseTop-toe)/3]){
             box('box',a+left,b-right,y,y+t,0,carcass);if(finished)box('doors',a+left,b-right,y,y+t,carcass,d);
           }
         }else{
           box('box',a+(outer?.left?t:0),b-(outer?.right?t:0),toe,baseTop,0,d-t);
-          if(outer?.left)box('doors',a,a+t,toe,baseTop,0,d-t);
-          if(outer?.right)box('doors',b-t,b,toe,baseTop,0,d-t);
+          if(outer?.left)box('doors',a,a+t,0,baseTop,0,d-t);
+          if(outer?.right)box('doors',b-t,b,0,baseTop,0,d-t);
           if(e.type==='filler'){
             const savedDepth=depth;depth=d;filler(e,a,b,toe);depth=savedDepth;
           }
@@ -605,6 +615,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     }
     for(const s of f.elements){
       const e=p.elements[s.index],outerA=s.lo_ft,outerB=s.hi_ft,tall=['oven_tower','pantry','wine_column'].includes(e.type)||e.type==='fridge'&&e.variant==='panel';
+      const runUpperTop=top;
+      tallStack=['oven_tower','pantry','wine_column'].includes(e.type)&&e.upper.type==='stacked';
+      if(tallStack)top=stackedSplit(ub,ceilingTop);
       const model=!!e.model&&!!buildApplianceModel;
       depth=baseDepth+(e.forward_in??0)*I;cd=baseCd+(e.forward_in??0)*I;
       const [a,b]=sidePanels(e,outerA,outerB,depth);
@@ -665,17 +678,21 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           const mid=(a+b)/2;box('appliance',a,mid-gap/2,22*I,h,d-I,d);box('appliance',mid+gap/2,b,22*I,h,d-I,d);
           handle(a,b,12*I,14*I,d,true,false,1,true);handle(a,mid,22*I,h,d,false,false,1,true);handle(mid,b,22*I,h,d,false,false,-1,true);
         }
-        if(e.type==='pantry'||e.type==='fridge'&&e.variant==='panel'&&!model){doors(a,b,toe,top/2,depth);doors(a,b,top/2,top,depth,true);}
+        if(e.type==='pantry'||e.type==='fridge'&&e.variant==='panel'&&!model){
+          const mid=tallStack?Math.min(ub,top):top/2;
+          doors(a,b,toe,mid,depth);doors(a,b,mid,top,depth,true,tallStack?stackedStyle(e):p.style.door);
+        }
         if(e.type==='oven_tower'){
           const low=24*I,mid=54*I,highTop=e.variant==='double_oven'?84*I:72*I;
-          if(!model){applianceFront(a,b,low,mid,depth);applianceFront(a,b,mid,Math.min(top,highTop),depth);}
-          doors(a,b,toe,low,depth);doors(a,b,Math.min(top,highTop),top,depth,true);
+          if(!model){applianceFront(a,b,low,Math.min(top,mid),depth);applianceFront(a,b,mid,Math.min(top,highTop),depth);}
+          doors(a,b,toe,low,depth);doors(a,b,Math.min(top,highTop),top,depth,true,tallStack?stackedStyle(e):p.style.door);
         }
-        if(tall)crown(a,b,depth);
+        if(tall&&!tallStack)crown(a,b,depth);
         if(!['oven_tower','pantry','fridge','range','rangetop','wine_column'].includes(e.type))counterSpans.push([outerA,outerB,cd]);
         if(e.type==='cooktop'&&!model)box('dark',a+2*I,b-2*I,ct,ct+.25*I,2*I,depth-2*I);
         if(e.type==='sink')sinkParts(e,s.index,a,b);
       }
+      top=runUpperTop;tallStack=false;
       if(['beverage_fridge','appliance_bay','filler'].includes(e.type))counterSpans.push([outerA,outerB,cd]);
       depth=baseDepth;cd=baseCd;
       // Window slabs are subtracted in both dimensions, leaving material below
@@ -718,11 +735,12 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         if(Math.abs(a-n.hi_ft)<EPS)a+=3*I;
         if(Math.abs(b-n.lo_ft)<EPS)b-=3*I;
       }
+      const stackedTall=type==='stacked'&&['oven_tower','pantry','wine_column'].includes(e.type);
       if(e.type==='fridge'&&e.variant==='panel')continue;
       if(e.type==='fridge'&&e.alcove){const [left,right]=panelInsets(e);cabinet(a+left,b-right,SIZES.fridge_height_in*I,top,depth,true,'cabinet',24);if(!left&&!right)crown(a,b,depth);continue;}
       if(e.type==='fridge'){const [left,right]=panelInsets(e);a+=left;b-=right;}
-      const bottom=type==='stacked'?stackedBottom(p,e)*I:e.type==='fridge'?72*I:ub,d=e.type==='fridge'?depth:ud;
-      if(top<=bottom+1.5*I)continue;
+      const bottom=stackedTall?ub:type==='stacked'?stackedBottom(p,e)*I:e.type==='fridge'?72*I:ub,d=['oven_tower','pantry','wine_column','fridge'].includes(e.type)?baseDepth+(e.forward_in??0)*I:ud;
+      if((type==='stacked'?ceilingTop:top)<=bottom+1.5*I)continue;
       if(type==='microwave'){
         const mt=bottom+(e.upper.height_in??17)*I,md=15.5*I;
         if(e.upper.model)fitted(e.upper.model,`${s.element}:upper`,a,b,bottom,mt,0,md);
@@ -735,7 +753,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         shelfBoards.push([a,b,bottom]);continue;
       }else if(type==='stacked'){
         const split=stackedSplit(bottom,ceilingTop);
-        cabinet(a,b,bottom,split,d,true);cabinet(a,b,split,ceilingTop,d,true);
+        if(!stackedTall)cabinet(a,b,bottom,split,d,true,'cabinet',21,stackedStyle(e));
+        cabinet(a,b,split,ceilingTop,d,true,'cabinet',21,stackedStyle(e,true));
         if(p.style.crown)box('box',a,b,Math.max(bottom,ceilingTop-3*I),ceilingTop,d-.75*I,d+.5*I);
         continue;
       }else if(type==='hutch'){

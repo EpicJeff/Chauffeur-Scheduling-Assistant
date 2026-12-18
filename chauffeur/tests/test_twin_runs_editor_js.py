@@ -14,6 +14,18 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('Task 34 stacked tall options and stacked-only Doors control',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const type of ['oven_tower','pantry','wine_column','base'])for(const upper of ['none','stacked']){
+  const p=withRun([{type,upper:{type:upper}}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),ops=[],owned=[];document.body.append(host);
+  try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,o);},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   assert.ok([...host.querySelector('[aria-label="Element 1 upper"]').children].some(o=>o.value==='stacked'),'stacked offered');
+   const doors=host.querySelector('[aria-label="Element 1 Doors"]');assert.equal(!!doors,upper==='stacked');
+   if(doors){assert.deepEqual([...doors.children].map(o=>o.textContent),['Solid','Glass top','Glass both']);for(const value of ['top','both','solid']){doors.value=value;fire(doors,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.glass,value==='solid'?undefined:value);}}
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
 await test('Task 25 appliance card controls save records',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const type of ['dishwasher','rangetop','beverage_fridge','appliance_bay','wine_column','filler','fridge']){
@@ -337,11 +349,11 @@ await test('arrow keys cross split joints and stop without an op at true ends',a
   await key('ArrowLeft');near(h.ops.at(-1).at,-2.75);
  }finally{h.dispose();}
 });
-await test('appliance type changes discard Library model; tall uppers are hidden',async()=>{
+await test('appliance type changes discard Library model; tall uppers offer none or stacked',async()=>{
  const h=await mountRealEditor(withRun([{type:'fridge',model:'old'}]));try{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Element 1 type','dishwasher');
   assert.equal('model' in h.ops.at(-1).elements[0],false);
-  for(const type of ['pantry','oven_tower']){await change('Element 1 type',type);assert.equal(card().querySelector('[aria-label="Element 1 upper"]'),null);}
+  for(const type of ['pantry','oven_tower']){await change('Element 1 type',type);assert.deepEqual([...card().querySelector('[aria-label="Element 1 upper"]').children].map(o=>o.value),['none','stacked']);}
  }finally{h.dispose();}
 });
 await test('room contract building mounts finite pick proxies and walls still pick',async()=>{

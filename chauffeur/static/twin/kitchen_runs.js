@@ -48,7 +48,7 @@ for(const [type,name,width,variants] of [
   ['wine_column','Wine column',[18,48,24],['single','double']],['appliance_bay','Appliance bay',[18,36,24],[]]]){
   const hood=['range','cooktop','rangetop'].includes(type),tall=['oven_tower','pantry','wine_column'].includes(type);
   ELEMENT_TYPES[type]={name,width_in:width,variants,upper:hood?'hood':tall?'none':'cabinet',
-    uppers:tall?['none']:['cabinet','glass','shelf','none','stacked','niche','floating_shelf',...(type==='base'?['hutch']:[]),...(hood?['hood','chimney_hood','microwave']:[])],model:['dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'].includes(type)};
+    uppers:tall?['none','stacked']:['cabinet','glass','shelf','none','stacked','niche','floating_shelf',...(type==='base'?['hutch']:[]),...(hood?['hood','chimney_hood','microwave']:[])],model:['dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'].includes(type)};
 }
 export const BUILT_IN_SLOTS=['box','doors','top','back','seat','hardware','appliance'];
 export const BUILT_IN_PRESETS=['bookcase_wall','fireplace_alcoves','mudroom_bench','laundry_wall','nook_bench','window_seat','desk','hook_rail'];
@@ -265,7 +265,11 @@ export function recordError(value){
     if(!built&&!island&&e.upper?.type==='hutch'&&e.type!=='base')return 'A hutch stands on a base cabinet.';
     if(!built&&!island&&e.upper?.type==='niche'&&(e.width_in??s.width_in[2])<24)return 'A niche needs an upper at least 24 in wide.';
     if('upper' in e){
-      if(!object(e.upper)||Object.keys(e.upper).some(k=>!['type','depth_in','height_in','model'].includes(k))||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;
+      if(!object(e.upper)||Object.keys(e.upper).some(k=>!['type','depth_in','height_in','model','glass'].includes(k))||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;
+      if('glass' in e.upper){
+        if(e.upper.type!=='stacked')return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.';
+        if(!['top','both'].includes(e.upper.glass))return 'Choose top or both for stacked glass doors.';
+      }
       if('height_in' in e.upper){
         if(e.upper.type!=='microwave'||!Number.isFinite(e.upper.height_in)||e.upper.height_in<14||e.upper.height_in>20)return 'Choose a microwave height from 14 to 20 in.';
         if(e.upper.height_in===17)delete e.upper.height_in;

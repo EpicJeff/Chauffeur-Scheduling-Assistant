@@ -165,6 +165,19 @@ for(const tier of ['high','low']){
  assert.ok(movingMs<4,`${tier} moving kitchen ${movingMs} ms exceeds 4 ms`);
  console.log(`MOVING_WALL_DRAG ${tier} ${movingMs.toFixed(3)} ms/frame`);moving.dispose();
 }
+// A tall topper belongs to its element and must survive the same fallback rebuild.
+for(const tier of ['high','low']){
+ const p=structuredClone(config.stackedTallDemo),b=p.buildings[0],model=buildTwin(p,config.kit,tier);await model.ready;
+ const r=b.runs[0],partsFor=id=>(model.pickObjects.get(`${b.id}:${id}`)?.userData.partObjects||[]).map(p=>p.object);
+ const level=b.walls.find(w=>w.id===r.host.wall).level;
+ const drag=createRunDrag({building:b,run:r,parent:model.groups.levels[`${b.id}:${level}`],parts:partsFor(r.id),partsFor,boxGeometry,tier});
+ try{
+  const preview=structuredClone(b);preview.runs[0].elements[1].width_in=31;
+  const frame=()=>drag.preview(preview);for(let i=0;i<20;i++)frame();
+  const ms=best(frame,10);console.log(`STACKED_TALL_FALLBACK ${tier} ${ms.toFixed(3)} ms/frame; budget 8 ms; gate 30 ms`);
+  assert.ok(ms<30,`stacked tall fallback ${ms} ms exceeds 30 ms`);
+ }finally{drag.dispose();}
+}
 finish.dispose();
 """
 
@@ -178,8 +191,8 @@ if __name__ == '__main__':
     from pathlib import Path
     os.environ['CHAUFFEUR_DATA_DIR']=tempfile.mkdtemp(prefix='chauffeur_drag_perf_')
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-    from tools.demo_seed import kitchen_demo_model, kitchen_appliances_demo_model
+    from tools.demo_seed import kitchen_demo_model, kitchen_appliances_demo_model, kitchen_stacked_tall_demo_model
     from services.twin_model_bridge import flatten
     root=Path(__file__).resolve().parents[1]
     kit=json.loads((root/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
-    sys.exit(run(DRIVER,dict(demo=flatten(kitchen_demo_model()),appliancesDemo=flatten(kitchen_appliances_demo_model()),kit=kit)))
+    sys.exit(run(DRIVER,dict(demo=flatten(kitchen_demo_model()),appliancesDemo=flatten(kitchen_appliances_demo_model()),stackedTallDemo=flatten(kitchen_stacked_tall_demo_model()),kit=kit)))

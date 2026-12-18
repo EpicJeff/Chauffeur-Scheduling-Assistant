@@ -436,11 +436,12 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       if(right)box('doors',b-right,b,0,panelH,0,d);
       if(stacked){
         const uBot=lt+I,uTop=colTop-railH;
-        if(colTop>uBot+2*T&&uTop>uBot+EPS){
+        const bridge=colTop>uBot+2*T&&uTop>uBot+EPS;
+        if(bridge){
           const segs=stileSegments(k,bayA,bayB,uBot,uTop,d,true,true),[ls,rs]=stileInset(segs,uBot,uTop);
           upperCabinet(bayA,bayB,uBot,d,ls,rs);
         }
-        builtInCrown(a,b,d);
+        if(bridge||left&&right)builtInCrown(a,b,d);
       }
       if(!stacked)box('top',a,b,bayH,lt,0,d);
       if (e.model && buildApplianceModel) {
@@ -511,7 +512,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     if (type === 'stacked') {
       const availH = uTop - uBot;
       if (availH <= 4 * T) continue;
-      const splitY = stackedSplit(uBot, uTop);
+      const splitY = stackedSplit(uBot, uTop),solidStyle=p.style.door==='glass'?'shaker':p.style.door;
       const bd = ud - T;
       box('box', a, b, uBot, uBot + T, 0, bd);
       box('box', a, b, splitY - T / 2, splitY + T / 2, 0, bd);
@@ -524,8 +525,8 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       topRail(a, b, ud);
       const [ls0, rs0] = stileInset(segs, uBot, splitY);
       const [ls1, rs1] = stileInset(segs, splitY, uTop);
-      multiDoors(a + ls0, b - rs0, uBot, splitY, ud, true, p.style.door);
-      multiDoors(a + ls1, b - rs1, splitY, uTop, ud, true, p.style.door);
+      multiDoors(a + ls0, b - rs0, uBot, splitY, ud, true, e.upper.glass==='both'?'stacked-glass':solidStyle);
+      multiDoors(a + ls1, b - rs1, splitY, uTop, ud, true, e.upper.glass?'stacked-glass':solidStyle);
       builtInCrown(a, b, ud);
       continue;
     }

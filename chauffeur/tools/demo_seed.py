@@ -543,6 +543,25 @@ def kitchen_appliances_demo_model():
         elements=elements,style=dict(crown=True),backsplash='full'))[0]
 
 
+def kitchen_stacked_tall_demo_model():
+    """Opt-in north-wall towers, aligned stacks and both per-tier glass choices."""
+    from services import twin_model_ops
+    model=kitchen_appliances_demo_model()
+    elements=[dict(type='base',width_in=36,upper=dict(type='stacked',glass='top')),
+              dict(type='oven_tower',width_in=30,variant='double_oven',upper=dict(type='stacked')),
+              dict(type='pantry',width_in=24,upper=dict(type='stacked',glass='both')),
+              dict(type='wine_column',width_in=24,upper=dict(type='stacked')),
+              dict(type='base',width_in=30,upper=dict(type='stacked',glass='both')),
+              dict(type='fridge',width_in=36,upper=dict(type='stacked'))]
+    return twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run='run:0',elements=elements))[0]
+
+
+def seed_kitchen_stacked_tall():
+    _require_demo_storage('demo stacked tall seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_stacked_tall_demo_model(), 'edit', note='demo stacked tall and glass tiers')
+
+
 def kitchen_panels_demo_model():
     """Invented panel choices beside glass appliances and the fridge alcove."""
     from copy import deepcopy

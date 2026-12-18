@@ -60,6 +60,27 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_task34_stacked_tall_and_glass_mirrors(self):
+        cases=[]
+        for kind,types in [('kitchen',['oven_tower','pantry','wine_column','base','fridge']),('built_in',['cabinet'])]:
+            for typ in types:
+                for glass in ('absent','top','both','bad',None,False,[],{}):
+                    for upper_type in ('stacked','none'):
+                        upper=dict(type=upper_type)
+                        if glass!='absent': upper['glass']=glass
+                        src=dict(record(),kind=kind,elements=[dict(type=typ,upper=upper)])
+                        error=None if glass=='absent' else ('Glass doors are for stacked uppers; use the Glass upper for a single cabinet.' if upper_type!='stacked' else None if glass in ('top','both') else 'Choose top or both for stacked glass doors.')
+                        value=copy.deepcopy(src)
+                        actual=runs.record_error(value)
+                        cases.append(dict(source=src,error=error,value=value))
+                        with self.subTest(kind=kind,type=typ,upper=upper): self.assertEqual(actual,error)
+                        if not actual and glass=='absent': self.assertNotIn('glass',runs.kitchen_run(value)['elements'][0]['upper'])
+        self.assertEqual(node(r'''
+const {recordError,ELEMENT_TYPES,kitchenRun}=await import(file('static/twin/kitchen_runs.js'));
+for(const t of ['oven_tower','pantry','wine_column'])assert.deepEqual(ELEMENT_TYPES[t].uppers,['none','stacked']);
+for(const c of config.cases){const r=structuredClone(c.source);assert.equal(recordError(r),c.error);if(!c.error)assert.deepEqual(r,c.value);}
+''',dict(cases=cases)),0)
+
     def test_task32_table_fit_names_in_both_mirrors(self):
         cases=[]
         def check(b,at,text):
@@ -469,7 +490,7 @@ for(const c of config.mirror){const p=r.kitchenRun(c.record);assert.equal(r.stac
                 e=dict(type=element,upper=dict(type=upper))
                 if spec['width_in'][1]>=24: e['width_in']=max(24,spec['width_in'][2])
                 source=dict(record(),elements=[e]); value=copy.deepcopy(source)
-                allowed=(upper=='chimney_hood' and element in ('range','cooktop','rangetop') or
+                allowed=(upper=='stacked' and element in ('oven_tower','pantry','wine_column') or upper=='chimney_hood' and element in ('range','cooktop','rangetop') or
                          upper=='hutch' and element=='base' or
                          upper in ('stacked','niche','floating_shelf') and 'cabinet' in spec['uppers'])
                 allowed=allowed and not (upper=='niche' and spec['width_in'][1]<24)
