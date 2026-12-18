@@ -89,7 +89,7 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities')))")
         code=compile(ast.Module(body=[bake],type_ignores=[]),'<bath-bake>','exec')
         for index in (0,1):
-            for field,reason,label in [('blocked','Baking needs High or Max quality','blocked'),('error','atlas failed','failed')]:
+            for field,reason,label in [('blocked','Baking needs High or Max quality','blocked'),('error','atlas failed','error')]:
                 with self.subTest(wait=index,field=field):
                     editor=Mock()
                     editor.evaluate.side_effect=[{}, {field:reason}] if index else [{field:reason}]
@@ -104,6 +104,12 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
                     js,output=run_node(PRELUDE+r'''
 window.__twin={bake:{state:()=>input.status,fresh:()=>[]}};
 const wait=eval('('+input.wait+')');assert.ok(wait(),'terminal bake state ends the wait immediately');
+for(const status of [{blocked:'Checking baked lighting...',checking:true},{checking:true}]){
+ window.__twin.bake.state=()=>status;
+ assert.ok(!wait(),'startup checks must not end the wait');
+}
+window.__twin.bake.state=()=>({blocked:'Only a parent can bake lighting',checking:false});
+assert.ok(wait(),'settled blocked state ends the wait');
 ''',dict(root=ROOT.as_posix(),status=status,wait=editor.wait_for_function.call_args.args[0]))
                     self.assertEqual(js,0,output)
         editor=Mock();editor.wait_for_function.side_effect=BrowserTimeout('strip timeout')

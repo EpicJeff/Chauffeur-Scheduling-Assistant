@@ -327,19 +327,21 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     const programReady = program => { try { return program.isReady() !== false; } catch { return true; } };
     // Authored originals remain registered behind viewing clones; only the meshes' current materials draw.
     const drawMaterials = new Set([...binding.objects].flatMap(o => [].concat(o.material)).filter(m => binding.materials.has(m)));
+    // The displayed cube already draws the probe-state key; only a new bind needs a gate.
+    if ([...drawMaterials].every(m => m.envMap === p.target.texture)) return true;
     const sameState = () => warm?.probe === p && warm.lightPrograms === lightPrograms && warm.materials.size === binding.materials.size &&
       [...binding.materials].every(m => warm.materials.get(m) === m.version);
     const current = () => sameState() && warm.captures === p.captures;
     if (sameState() && warm.ready && [...drawMaterials].every(m => warm.programs.some(entry => entry.m === m)) &&
       warm.programs.every(({m,key,program}) => renderer.properties?.get(m)?.programs?.get(key) === program && programReady(program))) return true;
-    if (current() && !warm.failed) return warm.ready;
+    if (current()) return !warm.failed && warm.ready;
     warm = {probe:p, captures:p.captures, lightPrograms, materials:new Map(), programs:[], ready:false}; binding.warm = warm;
     const saved = [...binding.materials].map(m => [m,m.envMap]);
     let work, programs = [];
     try {
       // compileAsync reads the probe state synchronously; keep showing sky (or
       // the previous cube) until its exact programs have finished linking.
-      // Material changes, light topology changes and rebuilds re-warm; radiance-only refreshes reuse ready keys.
+      // A new bind after material/topology changes or rebuilds re-warms; displayed cubes stay active.
       for (const [m] of saved) if (m.envMap !== p.target.texture) { m.envMap = p.target.texture; m.needsUpdate = true; }
       work = compile([...binding.objects]);
       programs = [...drawMaterials].flatMap(m => [...(renderer.properties?.get(m)?.programs || [])]
@@ -365,7 +367,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       warm.ready = true; if (p.fresh) apply(binding);
     }, error => {
       warm.failed = true;
-      if (!disposed && binding.warm === warm) { p.fresh = false; apply(binding); warn(error); }
+      if (!disposed && binding.warm === warm) { apply(binding); warn(error); }
     });
     return false;
   }
@@ -402,7 +404,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       const map = binding.kind==='water'
         ? (!unlit && waters.length && waters.every(p=>p.fresh) ? waters[0].target.texture : null)
         : (active ? p.target.texture : null);
-      if (gated && p?.fresh && !active && !unlit) continue;
+      if (gated && p?.fresh && !active && !unlit && !binding.warm?.failed) continue;
       if (material.envMap !== map) {
         material.envMap = map; material.needsUpdate = true;
         if (binding.warm?.ready) binding.warm.materials.set(material,material.version);

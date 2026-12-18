@@ -3011,28 +3011,27 @@ def _capture_pages(served, data, token, out, shots):
                       };
                     }""")
                 if any(name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities')):
+                    def check_bake_state():
+                        bake_state = editor.evaluate('() => window.__twin.bake.state()')
+                        if bake_state.get('blocked') and not bake_state.get('checking'):
+                            raise RuntimeError(f"{first_editor_shot}: bake blocked: {bake_state['blocked']}")
+                        if bake_state.get('error'):
+                            raise RuntimeError(f"{first_editor_shot}: bake error: {bake_state['error']}")
+
                     # Both stills share this bake; allow --timeout 240 for bake + fresh probe.
                     with _shot_stage(first_editor_shot, 'bathroom lighting bake', timeout=BAKE_TIMEOUT):
                         with _shot_stage(first_editor_shot, 'bathroom lighting strip', timeout=TWIN_READY_TIMEOUT):
                             editor.wait_for_function(
                                 """() => {const b=window.__twin?.bake, s=b?.state?.();
-                                  return s?.blocked || s?.error || (!!b && /^Lighting /.test(document.querySelector('#twin-bake-controls output')?.textContent || ''));}""",
+                                  return (s?.blocked && !s.checking) || s?.error || (!!b && !s?.checking && /^Lighting /.test(document.querySelector('#twin-bake-controls output')?.textContent || ''));}""",
                                 timeout=TWIN_READY_TIMEOUT)
-                        bake_state = editor.evaluate('() => window.__twin.bake.state()')
-                        if bake_state.get('blocked'):
-                            raise RuntimeError(f"{first_editor_shot}: bake blocked: {bake_state['blocked']}")
-                        if bake_state.get('error'):
-                            raise RuntimeError(f"{first_editor_shot}: bake failed: {bake_state['error']}")
+                        check_bake_state()
                         editor.get_by_role('button', name='Bake lighting', exact=True).click(timeout=READY_TIMEOUT)
                         editor.wait_for_function(
                             """() => {const b=window.__twin.bake, s=b.state();
-                              return s?.blocked || s?.error || (!!s?.key && !s.baking && b.fresh().includes('light.demo_bathroom_vanity'));}""",
+                              return (s?.blocked && !s.checking) || s?.error || (!!s?.key && !s.checking && !s.baking && b.fresh().includes('light.demo_bathroom_vanity'));}""",
                             timeout=BAKE_TIMEOUT)
-                        bake_state = editor.evaluate('() => window.__twin.bake.state()')
-                        if bake_state.get('blocked'):
-                            raise RuntimeError(f"{first_editor_shot}: bake blocked: {bake_state['blocked']}")
-                        if bake_state.get('error'):
-                            raise RuntimeError(f"{first_editor_shot}: bake failed: {bake_state['error']}")
+                        check_bake_state()
                 for shot in editor_shots:
                     with _shot_stage(shot, 'editor', timeout=READY_TIMEOUT):
                         if shot in ('twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance'):

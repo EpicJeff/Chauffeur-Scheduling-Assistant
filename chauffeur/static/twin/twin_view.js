@@ -337,6 +337,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (state.viewMode === 'wireframe' || state.viewMode === 'clay') applyModeToRoots(root, state.viewMode);
   };
   const restoreMode = () => { unlit.restore(); modeMaterials.restore(); };
+  const standinKey = (object, material, cast, receive) =>
+    `${material.uuid}:${!!object.isInstancedMesh}:${!!object.isSkinnedMesh}:${!!object.instanceColor}:${!!object.morphTexture}:${cast}:${receive}:${object.layers.mask}`;
+  function programStandin(object, material, cast, receive) {
+    const standin = object.isInstancedMesh ? new THREE.InstancedMesh(object.geometry, material, 1)
+      : object.isSkinnedMesh ? new THREE.SkinnedMesh(object.geometry, material)
+      : new THREE.Mesh(object.geometry, material);
+    standin.castShadow = cast; standin.receiveShadow = receive;
+    standin.layers.mask = object.layers.mask;
+    if (object.isInstancedMesh) { standin.instanceColor = object.instanceColor; standin.morphTexture = object.morphTexture; }
+    if (object.isSkinnedMesh && object.skeleton) standin.bind(object.skeleton, object.bindMatrix);
+    return standin;
+  }
   function warmViewMode(mode) {
     if (!compileFor || !twin || !['wireframe', 'litwire', 'clay'].includes(mode)) return;
     const warmGroup = new THREE.Group();
@@ -352,16 +364,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if (!material) continue;
           const cast = mode === 'clay' ? !!object.castShadow : false;
           const receive = mode === 'clay' ? !!object.receiveShadow : false;
-          const key = `${mode}:${targetTag}:${material.uuid}:${!!object.isInstancedMesh}:${!!object.isSkinnedMesh}:${!!object.instanceColor}:${!!object.morphTexture}:${cast}:${receive}`;
+          const key = `${mode}:${targetTag}:${standinKey(object, material, cast, receive)}`;
           if (warmedModeKeys.has(key)) continue;
           warmedModeKeys.add(key);
-          const standin = object.isInstancedMesh ? new THREE.InstancedMesh(object.geometry, material, 1)
-            : object.isSkinnedMesh ? new THREE.SkinnedMesh(object.geometry, material)
-            : new THREE.Mesh(object.geometry, material);
-          standin.castShadow = cast; standin.receiveShadow = receive;
-          if (object.isInstancedMesh) { standin.instanceColor = object.instanceColor; standin.morphTexture = object.morphTexture; }
-          if (object.isSkinnedMesh && object.skeleton) standin.bind(object.skeleton, object.bindMatrix);
-          warmGroup.add(standin);
+          warmGroup.add(programStandin(object, material, cast, receive));
         }
       });
     }
@@ -444,8 +450,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let visibleLevels = null, sheet = null, sheetSpec = null, sheetRevision = 0;
   const reflections = createReflectionProbes({scene, renderer:renderer3, tier,
     compile:compileFor ? objects => {
-      const target = new THREE.Group();
-      for (const object of objects) target.add(object.clone(false));
+      const target = new THREE.Group(), keys = new Set();
+      for (const object of objects) for (const material of [].concat(object.material)) {
+        if (!material) continue;
+        const cast = !!object.castShadow, receive = !!object.receiveShadow;
+        const key = standinKey(object, material, cast, receive);
+        if (keys.has(key)) continue;
+        keys.add(key); target.add(programStandin(object, material, cast, receive));
+      }
       return compileBehind(target,camera,scene);
     } : null,
     extras:() => [sky.object, precipitation.group, eaves.group, seasonTouches.group, sheet?.object, ...selectionLines], sky:() => sky.cube, uncut:options => viewing?.uncut?.(options)});

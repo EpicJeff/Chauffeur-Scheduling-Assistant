@@ -502,14 +502,35 @@ await test('high_exterior_probe_links_behind_before_binding_and_reuses_ready_pro
   assert.equal(compiles,first,'ready exterior refresh also submits zero compiles');assert.deepEqual([...saved.keys()].map(m=>m.version),versions);
   const lamp=new THREE.PointLight();c.scene.add(lamp);
   manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
-  assert.ok(compiles>first,'a changed light topology re-warms the binding');
+  for(const m of saved.keys()){
+   assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+   assert.equal(m.userData.reflection.uniforms.probeActive.value,1,'bound exterior stays box-projected');
+  }
+  assert.equal(compiles,first,'a displayed probe needs no topology warm-up');
+  console.log('EXTERIOR_REFRESH_COMPILES '+JSON.stringify({initial:first,refresh:0,topology:compiles-first}));
   gates.forEach(resolve=>resolve());await new Promise(r=>setTimeout(r,25));const withLamp=compiles;
   lamp.intensity=2;manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
   assert.equal(compiles,withLamp,'radiance-only lamp changes keep the ready key');
   c.renderer.properties.get(saved.keys().next().value).programs.clear();
+  manager.setUnlit(true);manager.setUnlit(false);
   manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
   assert.ok(compiles>withLamp,'an evicted program must be warmed again');
  }finally{linked=true;gates.forEach(resolve=>resolve());manager.dispose();}
+});
+await test('bound_mirrors_keep_box_projection_without_topology_compiles',async()=>{
+ const c=await setup('high',mirrorPlan());c.manager.dispose();let time=0,compiles=0;
+ const manager=R.createReflectionProbes({scene:c.scene,renderer:c.renderer,tier:'high',now:()=>time,compile:()=>{compiles++;return Promise.resolve();}});
+ try{
+  manager.rebuild(c.p,c.out.root);time=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  await new Promise(r=>setImmediate(r));const first=compiles;
+  c.scene.add(new THREE.PointLight());manager.request();time+=1500;
+  for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  for(const o of meshes(c.out))for(const m of [].concat(o.material))if(m.userData.reflection?.kind==='mirror'){
+   assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+   assert.equal(m.userData.reflection.uniforms.probeActive.value,1,'bound mirror stays box-projected');
+  }
+  assert.equal(compiles,first,'displayed mirrors need no topology warm-up');
+ }finally{manager.dispose();}
 });
 await test('mounted_mirrors_compile_behind_for_composer_before_probe_binding',async()=>{
  location.search='?test=1';const rendererClass=globalThis.Renderer;globalThis.Renderer=CaptureRenderer;
@@ -526,7 +547,12 @@ await test('mounted_mirrors_compile_behind_for_composer_before_probe_binding',as
  let view;
  try{
   view=await mountTwin(new Element(),{plan:mirrorPlan(),kit:kit(),tier:'high',bake:false});
+  // Metadata may contain cycles; warm-up must never JSON-copy authored userData.
+  const metadata=[];view.scene.traverse(o=>{if(o.material?.userData.reflection?.kind==='mirror'){
+   metadata.push(o.userData);o.userData.warmTestCycle=o.userData;
+  }});
   time+=2000;for(let i=0;i<10;i++)view.renderer3.loop();
+  for(const data of metadata)delete data.warmTestCycle;
   assert.ok(gates.length,'the mounted capture must submit a probe-state warm-up');
   assert.ok(compiled.every(c=>c.target===view.post.target&&c.camera===view.camera&&c.tone===THREE.ACESFilmicToneMapping),'warm after capture restoration, for the actual main draw');
   for(const c of compiled){
@@ -534,6 +560,9 @@ await test('mounted_mirrors_compile_behind_for_composer_before_probe_binding',as
    const meshes=[];c.root.traverse(o=>{if(o.isMesh)meshes.push(o);});assert.ok(meshes.length);
    assert.ok(meshes.every(o=>[].concat(o.material).every(m=>m.userData.reflection?.kind==='mirror')),'only the binding mirror meshes compile');
    assert.notEqual(c.root,view.scene);assert.ok(meshes.every(o=>o.parent!==view.scene));
+   const keys=meshes.map(o=>`${o.material.uuid}:${!!o.isInstancedMesh}:${!!o.isSkinnedMesh}:${!!o.instanceColor}:${!!o.morphTexture}:${!!o.castShadow}:${!!o.receiveShadow}:${o.layers.mask}`);
+   assert.equal(new Set(keys).size,keys.length,'one stand-in per material and program flags');
+   for(const o of meshes)assert.deepEqual(o.userData,{},'authored metadata is never copied');
   }
   const materials=new Set();view.scene.traverse(o=>{for(const m of [].concat(o.material||[]))if(m.userData.reflection?.kind==='mirror')materials.add(m);});
   for(const m of materials)assert.equal(m.envMap,null,'mounted draw retains sky while linking');
@@ -543,6 +572,32 @@ await test('mounted_mirrors_compile_behind_for_composer_before_probe_binding',as
   assert.equal(compiled.length,first,'mounted mirrors reuse ready keys, including viewing clones');
  }finally{view?.dispose();gates.forEach(resolve=>resolve());proto.setAnimationLoop=originalLoop;delete proto.compileAsync;globalThis.Renderer=rendererClass;
   Object.defineProperty(performance,'now',{configurable:true,value:originalNow});}
+});
+await test('failed_binding_warm_keeps_shared_probe_fresh_and_ground_reflections_active',async()=>{
+ const c=await setup('high',mirrorPlan());c.manager.dispose();let time=0,compiles=0,fail=true;
+ const ground=meshes(c.out).filter(o=>o.material.userData.reflection?.kind==='ground');assert.ok(ground.length);
+ const hidden=ground.map(o=>[o,o.visible]);for(const [o] of hidden)o.visible=false;
+ const manager=R.createReflectionProbes({scene:c.scene,renderer:c.renderer,tier:'high',now:()=>time,warn:()=>{},compile:()=>{
+  compiles++;return fail?Promise.reject(Error('intentional binding failure')):Promise.resolve();
+ }});
+ try{
+  manager.rebuild(c.p,c.out.root);for(const [o,value] of hidden)o.visible=value;
+  assert.ok(!manager.info().probes.some(p=>p.kind==='yard'),'ground uses exterior fallback');
+  const gm=ground[0].material,gb=gm.userData.reflection;assert.equal(gb.probe.kind,'exterior');
+  time=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  await new Promise(r=>setImmediate(r));time+=700;manager.frame();const first=compiles;
+  for(const o of meshes(c.out))for(const m of [].concat(o.material))if(['exterior','mirror'].includes(m.userData.reflection?.kind)){
+   const b=m.userData.reflection;assert.ok(b.warm.failed);assert.equal(m.envMap,null,'failed binding uses sky');
+   assert.equal(b.uniforms.probeActive.value,0);assert.equal(b.probe.fresh,true,'warm failure leaves captured probe fresh');
+  }
+  assert.equal(gm.envMap,gb.probe.target.texture,'ground keeps the shared exterior cube');
+  assert.equal(gb.uniforms.probeActive.value,1);assert.equal(manager.info().pending,false);
+  manager.frame();await new Promise(r=>setImmediate(r));assert.equal(compiles,first,'failed warm retries only on a new capture');
+  fail=false;manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  await new Promise(r=>setImmediate(r));assert.ok(compiles>first);
+  for(const o of meshes(c.out))for(const m of [].concat(o.material))if(['exterior','mirror'].includes(m.userData.reflection?.kind))
+   assert.equal(m.envMap,m.userData.reflection.probe.target.texture,'next capture retries the failed binding');
+ }finally{for(const [o,value] of hidden)o.visible=value;manager.dispose();}
 });
 await test('warm_ups_compile_for_the_composer_target_and_frames_hold_until_programs_are_ready',async()=>{
  // A program compiled for the canvas (sRGB, ACES) is not the one the composer's
@@ -1005,17 +1060,18 @@ await test('bath_mirror_full_program_keys_and_probe_link_before_bind',async()=>{
   assert.equal(m.version,version);assert.equal(manager.info().pending,false);
   console.log('MIRROR_REFRESH_COMPILES '+JSON.stringify({tier,before:1,after:compiles-1}));
   // A request arriving during linking keeps the last successful cube displayed.
-  const previous=m.envMap;m.needsUpdate=true;manager.request();time+=1500;
+  const previous=m.envMap.clone();m.envMap=previous;m.needsUpdate=true;manager.request();time+=1500;
   for(let i=0;i<manager.info().probes.length;i++)manager.frame();
   manager.request();resolveCompile();await new Promise(r=>setTimeout(r,15));
   assert.equal(m.envMap,previous);assert.equal(manager.info().pending,true);
   m.needsUpdate=true;
   time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
   rejectCompile(Error('intentional link failure'));await new Promise(r=>setTimeout(r,15));
-  assert.equal(m.envMap,null);assert.equal(m.userData.reflection.probe.fresh,false);assert.equal(warnings.length,1);
+  assert.equal(m.envMap,null);assert.equal(m.userData.reflection.probe.fresh,true);assert.equal(warnings.length,1);
   manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
   resolveCompile();await new Promise(r=>setTimeout(r,15));assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
   manager.setUnlit(true);assert.equal(m.envMap,null);
+  previous.dispose();
   } finally { linked=true;manager.dispose(); }
  }
  targets.forEach(t=>t.dispose());
