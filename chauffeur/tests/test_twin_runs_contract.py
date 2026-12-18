@@ -64,12 +64,12 @@ class Contract(unittest.TestCase):
         cases=[]
         for kind,types in [('kitchen',['oven_tower','pantry','wine_column','base','fridge']),('built_in',['cabinet'])]:
             for typ in types:
-                for glass in ('absent','top','both','bad',None,False,[],{}):
+                for glass in ('absent','solid','top','both','bad',None,False,[],{}):
                     for upper_type in ('stacked','none'):
                         upper=dict(type=upper_type)
                         if glass!='absent': upper['glass']=glass
                         src=dict(record(),kind=kind,elements=[dict(type=typ,upper=upper)])
-                        error=None if glass=='absent' else ('Glass doors are for stacked uppers; use the Glass upper for a single cabinet.' if upper_type!='stacked' else None if glass in ('top','both') else 'Choose top or both for stacked glass doors.')
+                        error=None if glass=='absent' else ('Glass doors are for stacked uppers; use the Glass upper for a single cabinet.' if upper_type!='stacked' else None if glass in ('solid','top','both') else 'Choose solid, top or both for stacked glass doors.')
                         value=copy.deepcopy(src)
                         actual=runs.record_error(value)
                         cases.append(dict(source=src,error=error,value=value))
@@ -80,6 +80,30 @@ const {recordError,ELEMENT_TYPES,kitchenRun}=await import(file('static/twin/kitc
 for(const t of ['oven_tower','pantry','wine_column'])assert.deepEqual(ELEMENT_TYPES[t].uppers,['none','stacked']);
 for(const c of config.cases){const r=structuredClone(c.source);assert.equal(recordError(r),c.error);if(!c.error)assert.deepEqual(r,c.value);}
 ''',dict(cases=cases)),0)
+
+    def test_task34_squeezed_appliances_fit_mirrors(self):
+        cases=[]
+        for typ,variant,nominal,subject in [('oven_tower','double_oven',84,'ovens'),('oven_tower','oven_micro',72,'ovens'),('wine_column',None,84,'wine column')]:
+            for ceiling in [78,80.5,81,90,96,98.5,99,100,102,108,120]:
+                for model in [False,True]:
+                    b=building();b['rooms'][0]['ceiling']=ceiling/12;b['rooms'][0]['floor_offset_ft']=0
+                    e=dict(type=typ,upper=dict(type='stacked'))
+                    if variant: e['variant']=variant
+                    if model: e['model']='invented'
+                    r=dict(record(at=8),elements=[e])
+                    split=ceiling-min(18,(ceiling-54)/3)
+                    deficit=nominal-split
+                    needed_ceiling=nominal+min(18,(nominal-54)/2)
+                    expected=math.ceil(needed_ceiling-ceiling-1e-8) if deficit>1e-8 and (typ=='oven_tower' or model) else 0
+                    warnings=[i for i in runs.run_fit(b,r) if i['message'].endswith(f'for its {subject}.')]
+                    self.assertEqual(len(warnings),int(expected>0),(typ,ceiling,model,warnings))
+                    if expected:
+                        self.assertEqual(warnings[0],dict(element=0,kind='ceiling',overrun_in=expected,message=f'Needs a ceiling {expected} in higher for its {subject}.'))
+                        raised=copy.deepcopy(b);raised['rooms'][0]['ceiling']=(ceiling+expected)/12
+                        self.assertFalse(any(i['message'].endswith(f'for its {subject}.') for i in runs.run_fit(raised,r)))
+                        cases.append(shared_case(raised,r))
+                    cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
 
     def test_task32_table_fit_names_in_both_mirrors(self):
         cases=[]

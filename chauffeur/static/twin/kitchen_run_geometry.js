@@ -102,7 +102,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         }
         if(kinds.has('wall_end')){region(s.lo_ft,Math.min(s.hi_ft,f.line.start));region(Math.max(s.lo_ft,f.line.end),s.hi_ft);}
         if(kinds.has('fill')&&!noFillSpan&&!('width_in' in run.elements[s.index]))region(s.lo_ft,s.hi_ft);
-        if(kinds.has('ceiling')){
+        // Appliance clearance warnings retain the shortened fallback. Only a
+        // cabinet/hood ceiling overrun colours the upper geometry red.
+        if(issues.some(i=>i.element===s.index&&i.kind==='ceiling'&&!i.message.startsWith('Needs a ceiling '))){
           const limit=built
             ?(run.top&&typeof run.top==='object'?runTop(building,{...run,top:'ceiling'}).top_in:builtInfo.top_in)*I
             :(level.elevation||0)+(f.room.flat_ceiling!==false&&Number.isFinite(f.room.ceiling)?f.room.ceiling:level.ceiling)-floor;
@@ -258,7 +260,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       for(let j=0;j<n;j++)front(a+(b-a)*j/n,a+(b-a)*(j+1)/n,y0,y1,z,false,upper,style,j===0?1:-1);
     };
     const crown=(a,b,z)=>{if(p.style.crown){box('box',a,b,top,top+SIZES.crown_in*I,0,z);if(high)box('box',a,b,top+2*I,top+SIZES.crown_in*I,z,z+.5*I);}};
-    const stackedStyle=(e,topTier=false)=>e.upper.glass==='both'||topTier&&e.upper.glass==='top'?'stacked-glass':p.style.door==='glass'?'shaker':p.style.door;
+    const stackedStyle=(e,topTier=false)=>e.upper.glass==='both'||topTier&&e.upper.glass==='top'||!e.upper.glass&&p.style.door==='glass'?'stacked-glass':p.style.door==='glass'?'shaker':p.style.door;
     const cabinet=(a,b,y0,y1,d,upper=false,type='cabinet',splitIn=21,doorStyle=null)=>{
       if(y1<=y0+1.5*I)return;
       d-=.75*I;
@@ -346,17 +348,12 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     };
     const sidePanels=(e,a,b,panelDepth)=>{
       const [left,right]=panelInsets(e),tall=e.type==='fridge'||e.type==='wine_column';
-      const h=e.type==='fridge'?Math.max(top,SIZES.fridge_height_in*I):tall?top:baseTop,d=Math.max(panelDepth,e.type==='fridge'?(SIZES.fridge_depth_in+(e.forward_in??0))*I:panelDepth);
+      const fridgeStack=e.type==='fridge'&&e.upper.type==='stacked';
+      const h=fridgeStack?ceilingTop:e.type==='fridge'?Math.max(top,SIZES.fridge_height_in*I):tall?top:baseTop,d=panelDepth;
       if(left)box('doors',a,a+left,0,h,0,d);
       if(right)box('doors',b-right,b,0,h,0,d);
       // Crown spans the gables as well as the narrowed bridge above a tall machine.
-      if(!tallStack&&tall&&(left||right)&&(e.type!=='fridge'||top>72*I+EPS)){
-        if(e.type==='fridge'&&!!left!==!!right){
-          // The bridge is shallower than its one full-depth side panel.
-          crown(a+left,b-right,panelDepth);
-          if(left)crown(a,a+left,d);else crown(b-right,b,d);
-        }else crown(a,b,d);
-      }
+      if(!tallStack&&!fridgeStack&&tall&&(left||right)&&(e.type!=='fridge'||top>72*I+EPS))crown(a,b,d);
       return [a+left,b-right];
     };
     // The same lower builders serve wall runs, island fronts and live drags.
@@ -685,7 +682,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         if(e.type==='oven_tower'){
           const low=24*I,mid=54*I,highTop=e.variant==='double_oven'?84*I:72*I;
           if(!model){applianceFront(a,b,low,Math.min(top,mid),depth);applianceFront(a,b,mid,Math.min(top,highTop),depth);}
-          doors(a,b,toe,low,depth);doors(a,b,Math.min(top,highTop),top,depth,true,tallStack?stackedStyle(e):p.style.door);
+          doors(a,b,toe,low,depth);
+          const frontBottom=Math.min(top,highTop);
+          if(top-frontBottom<4*I)box('doors',a,b,frontBottom,top,depth-.75*I,depth);
+          else doors(a,b,frontBottom,top,depth,true,tallStack?stackedStyle(e):p.style.door);
         }
         if(tall&&!tallStack)crown(a,b,depth);
         if(!['oven_tower','pantry','fridge','range','rangetop','wine_column'].includes(e.type))counterSpans.push([outerA,outerB,cd]);
@@ -737,7 +737,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       const stackedTall=type==='stacked'&&['oven_tower','pantry','wine_column'].includes(e.type);
       if(e.type==='fridge'&&e.variant==='panel')continue;
-      if(e.type==='fridge'&&e.alcove){const [left,right]=panelInsets(e);cabinet(a+left,b-right,SIZES.fridge_height_in*I,top,depth,true,'cabinet',24);if(!left&&!right)crown(a,b,depth);continue;}
+      if(e.type==='fridge'&&e.alcove){const [left,right]=panelInsets(e),d=baseDepth+(e.forward_in??0)*I;cabinet(a+left,b-right,SIZES.fridge_height_in*I,top,d,true,'cabinet',24);if(!left&&!right)crown(a,b,d);continue;}
       if(e.type==='fridge'){const [left,right]=panelInsets(e);a+=left;b-=right;}
       const bottom=stackedTall?ub:type==='stacked'?stackedBottom(p,e)*I:e.type==='fridge'?72*I:ub,d=['oven_tower','pantry','wine_column','fridge'].includes(e.type)?baseDepth+(e.forward_in??0)*I:ud;
       if((type==='stacked'?ceilingTop:top)<=bottom+1.5*I)continue;
@@ -755,7 +755,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const split=stackedSplit(bottom,ceilingTop);
         if(!stackedTall)cabinet(a,b,bottom,split,d,true,'cabinet',21,stackedStyle(e));
         cabinet(a,b,split,ceilingTop,d,true,'cabinet',21,stackedStyle(e,true));
-        if(p.style.crown)box('box',a,b,Math.max(bottom,ceilingTop-3*I),ceilingTop,d-.75*I,d+.5*I);
+        const [left,right]=e.type==='fridge'?panelInsets(e):[0,0];
+        if(p.style.crown)box('box',a-left,b+right,Math.max(bottom,ceilingTop-3*I),ceilingTop,d-.75*I,d+.5*I);
         continue;
       }else if(type==='hutch'){
         const besideStack=[p.elements[s.element-1],p.elements[s.element+1]].some(e=>e?.upper.type==='stacked');

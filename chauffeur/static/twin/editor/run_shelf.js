@@ -221,8 +221,8 @@ export function drawRunShelf(host,record,options) {
     if(e.type==='sink')field(row,label('sink style'),e.style??'undermount',value=>editElement(index,element=>{
       if(value==='undermount')delete element.style;else element.style=value;
     }),[['undermount','Undermount'],['apron','Apron front'],['drop_in','Drop-in']]);
-    if(e.upper.type==='stacked')field(row,label('Doors'),e.upper.glass??'solid',value=>editElement(index,element=>{
-      element.upper={type:'stacked',...element.upper};if(value==='solid')delete element.upper.glass;else element.upper.glass=value;
+    if(e.upper.type==='stacked')field(row,label('doors'),e.upper.glass??(p.style.door==='glass'?'both':'solid'),value=>editElement(index,element=>{
+      element.upper={type:'stacked',...element.upper};if(value==='solid'&&parsed().style.door!=='glass')delete element.upper.glass;else element.upper.glass=value;
     }),[['solid','Solid'],['top','Glass top'],['both','Glass both']]);
     if(e.upper.type==='microwave')field(row,label('microwave height (in)'),e.upper.height_in??17,value=>editElement(index,element=>{
       element.upper={...element.upper,height_in:value};

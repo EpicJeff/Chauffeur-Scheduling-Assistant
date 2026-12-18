@@ -268,7 +268,7 @@ export function recordError(value){
       if(!object(e.upper)||Object.keys(e.upper).some(k=>!['type','depth_in','height_in','model','glass'].includes(k))||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;
       if('glass' in e.upper){
         if(e.upper.type!=='stacked')return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.';
-        if(!['top','both'].includes(e.upper.glass))return 'Choose top or both for stacked glass doors.';
+        if(!['solid','top','both'].includes(e.upper.glass))return 'Choose solid, top or both for stacked glass doors.';
       }
       if('height_in' in e.upper){
         if(e.upper.type!=='microwave'||!Number.isFinite(e.upper.height_in)||e.upper.height_in<14||e.upper.height_in>20)return 'Choose a microwave height from 14 to 20 in.';
@@ -730,7 +730,16 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
         if(e.upper.type==='chimney_hood'&&(o.head??Infinity)*12>offset+66&&o.sill*12<offset+kitchenCeiling)add(i,'window',hit*12,'crosses a window by {inches} in.');
       }
     }
-    if(!built&&e.upper.type==='stacked')add(i,'ceiling',stackedBottom(p,e)+24-kitchenCeiling,'needs a ceiling {inches} in higher.');
+    if(!built&&e.upper.type==='stacked'){
+      add(i,'ceiling',stackedBottom(p,e)+24-kitchenCeiling,'needs a ceiling {inches} in higher.');
+      if(e.type==='oven_tower'||e.type==='wine_column'&&e.model){
+        const nominal=e.type==='wine_column'||e.variant==='double_oven'?84:72;
+        const split=kitchenCeiling-Math.min(18,(kitchenCeiling-p.uppers.bottom_in)/3),deficit=nominal-split;
+        // Raising the ceiling also moves the split: report the ceiling rise
+        // that actually clears the appliance, rather than its split shortfall.
+        if(deficit>EPS){const inches=Math.ceil(nominal+Math.min(18,(nominal-p.uppers.bottom_in)/2)-kitchenCeiling-EPS),subject=e.type==='oven_tower'?'ovens':'wine column';issues.push({element:i,kind:'ceiling',overrun_in:inches,message:`Needs a ceiling ${inches} in higher for its ${subject}.`});}
+      }
+    }
     else if(!built&&e.upper.type==='chimney_hood')add(i,'ceiling',83-kitchenCeiling,'needs a ceiling {inches} in higher.');
     else if(ceilingLimit!==null)add(i,'ceiling',Math.max(top,built&&object(run.top)?builtTop:top)-ceilingLimit,'passes the ceiling by {inches} in.');
     for(const span of fireplaceSpans)add(i,'fireplace',overlap(lo,hi,...span)*12,'overlaps a fireplace by {inches} in.');

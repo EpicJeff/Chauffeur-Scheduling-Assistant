@@ -328,7 +328,7 @@ def record_error(value):
                 return "Islands can't have uppers." if island else f'Choose a valid upper for {name}.'
             if 'glass' in u:
                 if u['type']!='stacked': return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.'
-                if u['glass'] not in ('top','both'): return 'Choose top or both for stacked glass doors.'
+                if u['glass'] not in ('solid','top','both'): return 'Choose solid, top or both for stacked glass doors.'
             if 'height_in' in u:
                 if u['type']!='microwave' or not porch._number(u['height_in']) or not 14<=u['height_in']<=20: return 'Choose a microwave height from 14 to 20 in.'
                 if u['height_in']==17: del u['height_in']
@@ -1010,7 +1010,17 @@ def run_fit(building,run,corners=None):
                 offset=(f['floor']-(f['level'] or {}).get('elevation',0))*12
                 if e['upper']['type']=='chimney_hood' and o.get('head',math.inf)*12>offset+66 and o['sill']*12<offset+kitchen_ceiling:
                     add(i,'window',overlap*12,'crosses a window by {inches} in.')
-        if not built and e['upper']['type']=='stacked': add(i,'ceiling',stacked_bottom(parsed,e)+24-kitchen_ceiling,'needs a ceiling {inches} in higher.')
+        if not built and e['upper']['type']=='stacked':
+            add(i,'ceiling',stacked_bottom(parsed,e)+24-kitchen_ceiling,'needs a ceiling {inches} in higher.')
+            if e['type']=='oven_tower' or e['type']=='wine_column' and e.get('model'):
+                nominal=84 if e['type']=='wine_column' or e.get('variant')=='double_oven' else 72
+                split=kitchen_ceiling-min(18,(kitchen_ceiling-parsed['uppers']['bottom_in'])/3)
+                deficit=nominal-split
+                if deficit>EPS:
+                    # Include the split's movement when the ceiling rises.
+                    inches=math.ceil(nominal+min(18,(nominal-parsed['uppers']['bottom_in'])/2)-kitchen_ceiling-EPS)
+                    subject='ovens' if e['type']=='oven_tower' else 'wine column'
+                    issues.append(dict(element=i,kind='ceiling',overrun_in=inches,message=f'Needs a ceiling {inches} in higher for its {subject}.'))
         elif not built and e['upper']['type']=='chimney_hood': add(i,'ceiling',83-kitchen_ceiling,'needs a ceiling {inches} in higher.')
         elif ceiling_limit is not None: add(i,'ceiling',max(top,built_top if built and isinstance(run.get('top'),dict) else top)-ceiling_limit,'passes the ceiling by {inches} in.')
         for span in fireplace_spans:

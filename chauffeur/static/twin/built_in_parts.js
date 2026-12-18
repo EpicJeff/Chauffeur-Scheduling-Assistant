@@ -513,6 +513,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       const availH = uTop - uBot;
       if (availH <= 4 * T) continue;
       const splitY = stackedSplit(uBot, uTop),solidStyle=p.style.door==='glass'?'shaker':p.style.door;
+      const glassChoice=e.upper.glass??(p.style.door==='glass'?'both':'solid');
       const bd = ud - T;
       box('box', a, b, uBot, uBot + T, 0, bd);
       box('box', a, b, splitY - T / 2, splitY + T / 2, 0, bd);
@@ -525,8 +526,8 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
       topRail(a, b, ud);
       const [ls0, rs0] = stileInset(segs, uBot, splitY);
       const [ls1, rs1] = stileInset(segs, splitY, uTop);
-      multiDoors(a + ls0, b - rs0, uBot, splitY, ud, true, e.upper.glass==='both'?'stacked-glass':solidStyle);
-      multiDoors(a + ls1, b - rs1, splitY, uTop, ud, true, e.upper.glass?'stacked-glass':solidStyle);
+      multiDoors(a + ls0, b - rs0, uBot, splitY, ud, true, glassChoice==='both'?'stacked-glass':solidStyle);
+      multiDoors(a + ls1, b - rs1, splitY, uTop, ud, true, ['top','both'].includes(glassChoice)?'stacked-glass':solidStyle);
       builtInCrown(a, b, ud);
       continue;
     }

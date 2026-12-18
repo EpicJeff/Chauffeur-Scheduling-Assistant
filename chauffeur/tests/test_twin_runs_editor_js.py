@@ -16,13 +16,13 @@ const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
 await test('Task 34 stacked tall options and stacked-only Doors control',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
- for(const type of ['oven_tower','pantry','wine_column','base'])for(const upper of ['none','stacked']){
+ for(const door of ['shaker','glass'])for(const type of ['oven_tower','pantry','wine_column','base'])for(const upper of ['none','stacked']){
   const p=withRun([{type,upper:{type:upper}}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),ops=[],owned=[];document.body.append(host);
-  try{
+  r.style={door};try{
    drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,o);},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
    assert.ok([...host.querySelector('[aria-label="Element 1 upper"]').children].some(o=>o.value==='stacked'),'stacked offered');
-   const doors=host.querySelector('[aria-label="Element 1 Doors"]');assert.equal(!!doors,upper==='stacked');
-   if(doors){assert.deepEqual([...doors.children].map(o=>o.textContent),['Solid','Glass top','Glass both']);for(const value of ['top','both','solid']){doors.value=value;fire(doors,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.glass,value==='solid'?undefined:value);}}
+   const doors=host.querySelector('[aria-label="Element 1 doors"]');assert.equal(!!doors,upper==='stacked');
+   if(doors){assert.equal(doors.value,door==='glass'?'both':'solid');assert.deepEqual([...doors.children].map(o=>o.textContent),['Solid','Glass top','Glass both']);for(const value of ['top','both','solid']){doors.value=value;fire(doors,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.glass,value==='solid'&&door!=='glass'?undefined:value);}}
   }finally{owned.forEach(s=>s.dispose?.());host.remove();}
  }
 });
