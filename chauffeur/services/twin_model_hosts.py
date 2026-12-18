@@ -196,12 +196,13 @@ def _at(host, old_line, new_line, width, clearance=MIN_CLEAR):
 
 
 def rehost_islands(building, before):
-    """Keep islands in place when derived rooms change their floor hosts."""
+    """Keep floor pieces in place when derived rooms change their floor hosts."""
     from services.twin_wall_face import _inside
+    from services.twin_runs import floor_piece
 
     rooms = building.get('rooms', [])
     for run in building.get('runs', []):
-        if run.get('kind') != 'island' or not _xy(run.get('at')) or len(run['at']) != 2:
+        if not floor_piece(run) or not _xy(run.get('at')) or len(run['at']) != 2:
             continue
         host = run.get('host', {})
         if not isinstance(host, dict) or not isinstance(host.get('floor'), str):
@@ -225,6 +226,8 @@ def rehost_islands(building, before):
 
 def carry_split(building, before):
     """Rehost split-wall pieces at their old centres; return carried host identities."""
+    from services.twin_runs import floor_piece
+
     current = snapshot({'joints': building.get('joints', []),
                         'walls': building.get('walls', [])})['walls']
     splits = {}
@@ -257,7 +260,7 @@ def carry_split(building, before):
         for piece in pieces:
             if not isinstance(piece, dict):
                 continue
-            if name == 'runs' and piece.get('kind') == 'island':
+            if name == 'runs' and floor_piece(piece):
                 continue
             host = piece if name == 'openings' else piece.get('host', {})
             if name in ('fireplaces', 'runs') and isinstance(host, dict):

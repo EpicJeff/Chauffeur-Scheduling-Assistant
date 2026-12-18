@@ -26,9 +26,42 @@ function fixtureServer(h){
   await h.setPlan(apply(h.getPlan(),operation));h.tools.refresh();
  });
 }
+await test('Freestanding tub tool, card, labels and shared floor transforms',async()=>{
+ const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'bath_floor',host:{floor:'left'},at:[5,8],elements:[{type:'freestanding_tub'}]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.equal(card().querySelector('h3').textContent,'Tub');assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').name,'Tub');
+  const {propertyPath}=await import(file('static/twin/editor/dock.js'));assert.equal(propertyPath(findPiece(h.getPlan(),'run:0','demo')).crumbs.at(-1),'Tub');
+  const run=()=>h.getPlan().buildings[0].runs[0];
+  await change('Width (in)',72);await change('Shape','slipper');await change('Filler','right');await change('Rotation (degrees)',397);
+  assert.deepEqual(run().elements,[{type:'freestanding_tub',width_in:72,variant:'slipper',filler:'right'}]);assert.equal(run().rotation,37);
+  for(const [name,key] of [['Tub model','model'],['Filler model','faucet_model']]){fire(card().querySelector(`[data-library-slot="${name}"]`),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-tub',kind:'model'}}});await flush();assert.equal(run().elements[0][key],'demo-tub');}
+  await change('Filler','none');assert.equal(card().querySelector('[data-library-slot="Filler model"]'),null);assert.ok(card().querySelector('[data-library-slot="Tub model"]'));
+  assert.equal(run().elements[0].faucet_model,'demo-tub','retain the model for a later filler choice');
+  await change('Filler','left');assert.ok(card().querySelector('[data-library-slot="Filler model"]'));assert.equal(run().elements[0].faucet_model,'demo-tub');
+  for(const name of ['Fixture','Hardware']){const slot=card().querySelector(`[data-material-slot="${name}"]`);assert.ok(slot);fire(slot,'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'porch_brick',kind:'material',name:'Brick'}}});await flush();assert.deepEqual(run().materials[name.toLowerCase()],{id:'porch_brick'});}
+  assert.equal(card().querySelector('[aria-label="Faces"]'),null);assert.ok(card().querySelector('[data-run-cost]').textContent.includes('triangles'));
+  const {transformCaps,transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+  // Execute the same toolbar move and vertical rotation used by islands.
+  const ref={kind:'run',id:'run:0',building:'demo'},caps=transformCaps(h.getPlan(),ref);
+  assert.deepEqual(caps.move,{x:true,y:true,z:false});assert.deepEqual(caps.rotate,{x:false,y:false,z:true});
+  assert.deepEqual(transformOperation(h.getPlan(),ref,{move:[1,-1,0]}).at,[6,7]);assert.equal(transformOperation(h.getPlan(),ref,{rotate:{axis:'z',deg:15}}).rotation,52);
+  const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>ref,canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit(){}});assert.equal(handles.handles().filter(x=>x.kind.startsWith('run_')).length,0);
+
+  let prompt;const saved=window.promptConfirm;window.promptConfirm=async(...args)=>{prompt=args;return false;};
+  try{await press('Delete');assert.equal(prompt[0],'Delete this tub?');assert.equal(prompt[1],'Undo restores the tub.');}finally{window.promptConfirm=saved;}
+ }finally{h.dispose();}
+ const h2=await mountRealEditor(roomPlan());let draw;try{
+  h2.view.setPlanCamera('demo:ground');h2.view.setView('demo:ground');
+  draw=createDraw({view:h2.view,tools:h2.tools,getPlan:h2.getPlan,canEdit:()=>true,signal:h2.abort.signal,visibility:h2.visibility,panel:{message(){}},gesture:fn=>fn(),op:async o=>{h2.ops.push(o);await h2.setPlan(applyLocal(h2.getPlan(),o).plan);h2.tools.refresh();},surfaceAt:(event,options)=>h2.library.surfaceAt(event,{...options,modelParts:false})});
+  document.getElementById('rail-add-bath-floor').click();await flush();assert.equal(document.getElementById('draw-note').textContent,'Click a bathroom floor where the tub goes.');
+  const [clientX,clientY]=h2.view.screenOfFloor(5,8,'demo:ground',.5),event={clientX,clientY,pointerId:9};draw.pointerDown(event);draw.pointerUp(event,false);await flush();
+  assert.equal(h2.ops.at(-1).kind,'bath_floor');assert.deepEqual(h2.getPlan().buildings[0].runs[0].elements,[{type:'freestanding_tub'}]);assert.equal(card().querySelector('h3').textContent,'Tub');
+ }finally{draw?.cancel();h2.dispose();}
+});
 await test('Bathroom tool, menu, hint, pressed state, wall and all presets',async()=>{
  const html=readFileSync(new URL(file('templates/house_editor.html')),'utf8');assert.ok(html.includes("tool_button('add-bath', 'Bathroom')"));
- for(const [preset,label] of [['single_vanity','Single vanity'],['double_vanity','Double vanity'],['vanity_tower','Vanity and tower']]){
+ for(const [preset,label] of [['single_vanity','Single vanity'],['double_vanity','Double vanity'],['vanity_tower','Vanity and tower'],['toilet','Toilet'],['alcove_tub','Alcove tub'],['walk_in_shower','Walk-in shower'],['tub_shower','Tub and shower']]){
   const h=await mountRealEditor(roomPlan());let draw;try{
    const menu=document.createElement('details');menu.id='editor-structure-menu';const summary=document.createElement('summary');menu.append(summary,document.getElementById('rail-add-bath'));document.body.append(menu);
    h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
@@ -56,7 +89,7 @@ await test('Bathroom labels, every card setting, models, materials and scene row
   for(const [label,key,value] of [['Uppers bottom (in)','bottom_in',44],['Uppers top (in)','top_in',90]]){await change(label,value);assert.equal(h.getPlan().buildings[0].runs[0].uppers[key],value);}
   const run=()=>h.getPlan().buildings[0].runs[0],el=()=>run().elements[0];
   for(const [label,key,value] of [['Door','door','slab'],['Hardware','hardware','knob'],['Toe kick','toe_kick',false]]){await change(label,value);assert.equal(run().style[key],value);}
-  for(const name of ['Box','Doors','Counter','Hardware','Fixture','Mirror']){
+  for(const name of ['Box','Doors','Counter','Hardware','Fixture','Mirror','Tile']){
    const slot=card().querySelector(`[data-material-slot="${name}"]`);assert.ok(slot,name);
    const count=h.ops.length;fire(slot,'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'porch_brick',kind:'material',name:'Brick'}}});await flush();
    assert.equal(h.ops.length,count+1);assert.deepEqual(h.getPlan().buildings[0].runs[0].materials[name.toLowerCase()],{id:'porch_brick'});
@@ -78,6 +111,24 @@ await test('Bathroom labels, every card setting, models, materials and scene row
   await press('Add element');assert.equal(run().elements.length,2);await change('Element 2 width (in)',24);assert.equal(run().elements[1].width_in,24);
   await press('Move left',card().querySelector('[data-run-element="1"]'));assert.equal(run().elements[0].width_in,24);
   await press('Remove',card().querySelector('[data-run-element="1"]'));assert.equal(run().elements.length,1);
+ }finally{h.dispose();}
+});
+await test('Wet fixture controls save canonical fields and expose Library models and Tile',async()=>{
+ const h=await mountRealEditor(bathPlan());try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const run=()=>h.getPlan().buildings[0].runs[0];
+  const pick=async(label,key)=>{fire(card().querySelector(`[data-library-slot="${label}"]`),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'wet-model',kind:'model'}}});await flush();assert.equal(run().elements[0][key],'wet-model');};
+  await change('Element 1 type','tub');await change('Element 1 Depth (in)',32);await change('Element 1 Shower','glass');
+  assert.deepEqual(run().elements[0],{type:'tub',depth_in:32,shower:'glass'});
+  assert.ok(card().textContent.includes('Tub model'));assert.ok(card().textContent.includes('Spout model'));assert.ok(card().textContent.includes('Tile'));
+  await pick('Tub model','model');await pick('Spout model','faucet_model');
+  await change('Element 1 variant','drop_in');assert.equal(run().elements[0].shower,undefined);
+  await change('Element 1 type','shower');await change('Element 1 variant','walk_in');await change('Element 1 Glass side','right');
+  assert.deepEqual(run().elements[0],{type:'shower',variant:'walk_in',glass_side:'right'});assert.ok(card().textContent.includes('Shower head model'));await pick('Shower head model','model');
+  await change('Element 1 Glass side','left');assert.equal(run().elements[0].glass_side,undefined);
+  await change('Element 1 variant','alcove');assert.equal(card().querySelector('[aria-label="Element 1 Glass side"]'),null);
+  await change('Element 1 type','toilet');await change('Element 1 variant','wall_hung');assert.equal(run().elements[0].variant,'wall_hung');assert.ok(card().textContent.includes('Toilet model'));await pick('Toilet model','model');
+  assert.equal(card().querySelector('[aria-label="Element 1 Sinks"]'),null);
  }finally{h.dispose();}
 });
 for(const direction of ['right','left'])await test(`Moving a lit vanity ${direction} preserves its lights without a prompt or re-place`,async()=>{

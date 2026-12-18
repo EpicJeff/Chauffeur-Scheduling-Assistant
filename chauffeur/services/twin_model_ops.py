@@ -935,7 +935,7 @@ def _merge_joint(building, joint, before):
     length = math.dist(line['a'], line['b'])
     for name in ('openings', 'anchors', 'items', 'devices', 'fireplaces', 'runs'):
         for piece in building.get(name, []):
-            if name == 'runs' and piece.get('kind') == 'island':
+            if name == 'runs' and twin_runs.floor_piece(piece):
                 continue
             host = hosts._host(piece, name == 'openings')
             if not isinstance(host, dict):

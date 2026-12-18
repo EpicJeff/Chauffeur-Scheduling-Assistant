@@ -3,7 +3,7 @@
 // their ranges and exact pick geometry while merging all runs on this level.
 import { kitchenRun, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES } from './kitchen_runs.js';
 import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
-import { buildBathParts } from './bath_parts.js';
+import { buildBathParts, buildFreestandingTub } from './bath_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { cloneMaterial } from './material_clone.js';
 import { copyMaterialParams } from './twin_library.js';
@@ -12,7 +12,7 @@ import { reflectionMaterial } from './reflection_probes.js';
 const EPS=1e-6, I=1/12, gap=I/8;
 const lost=r=>['ghost','proposal'].includes(r.state);
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1];
-const roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
+const roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
 // Shared rectangular sink cut and two-piece faucet; legacy kitchen buffers stay exact.
 export const cutCounter=(rects,l,r,back,front)=>rects.flatMap(([x0,x1,z0,z1])=>r<=x0||l>=x1?[[x0,x1,z0,z1]]:
   [[x0,l,z0,z1],[r,x1,z0,z1],[l,r,z0,back],[l,r,front,z1]]);
@@ -52,7 +52,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Opening patches replace its ranges and retain its existing pick proxies.
       container.userData.kitchenBatch=true;group.add(container);
     }
-    const p=kitchenRun(run),island=p.kind==='island',built=p.kind==='built_in',bath=p.kind==='bath',table=island&&p.form==='table';
+    const p=kitchenRun(run),tub=p.kind==='bath_floor',island=p.kind==='island'||tub,built=p.kind==='built_in',bath=p.kind==='bath'||tub,table=island&&p.form==='table';
     // Only detail runs consult the ceiling, preserving the existing default buffers.
     const details=!island&&!built&&(p.backsplash==='full'||p.elements.some(e=>e.backsplash==='full'||['stacked','chimney_hood','hutch','niche','floating_shelf'].includes(e.upper.type)));
     const ceilingTop=details?runTop(building,{...run,top:'ceiling'}).top_in*I:0;
@@ -66,7 +66,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     let origin=0,builtInfo=null,top=0,ub=0,frame=null,runPairs=[],runButts=[],noFillSpan=false,islandRed=false,tallStack=false;
     const bad=[],badUppers=new Set();
     if(island){
-      const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,cx=(loX+hiX)/2,cz=table?(loZ+hiZ)/2:(-(SIZES.counter_depth_in-SIZES.base_depth_in)*I+hiZ)/2;
+      const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,cx=(loX+hiX)/2,cz=table||tub?(loZ+hiZ)/2:(-(SIZES.counter_depth_in-SIZES.base_depth_in)*I+hiZ)/2;
       const ox=f.centre[0]-cx*f.along[0]-cz*f.inward[0],oy=f.centre[1]-cx*f.along[1]-cz*f.inward[1];
       frame=new THREE.Matrix4().makeBasis(new THREE.Vector3(f.along[0],0,-f.along[1]),
         new THREE.Vector3(0,1,0),new THREE.Vector3(f.inward[0],0,-f.inward[1]))
@@ -424,8 +424,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       return false;
     };
-    if(bath){
-      if(!noFillSpan)buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet:runFaucet},{p,f,high,counts,badUppers});
+    if(tub){
+      buildFreestandingTub({THREE,box,route,fitted},{p,high});
+    }else if(bath){
+      if(!noFillSpan)buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet:runFaucet},{p,f,high,counts,badUppers,wetTop:runTop(building,run)?.top_in??108});
     }else if(built){
       if(!noFillSpan)buildBuiltInParts({THREE,box,route,front,doors,handle,bakeMatrix,buildApplianceModel},
         {building,run,p,f,top,high,frame,container,seed,bakePrefix});

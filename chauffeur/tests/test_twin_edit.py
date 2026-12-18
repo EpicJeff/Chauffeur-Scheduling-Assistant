@@ -494,6 +494,8 @@ def scenario_registration_needs_one_on_file():
 
 def scenario_summaries_use_plain_labels_not_ids():
     check(twin_edit._label('run', {'kind': 'island'}) == 'an island', 'island edit label')
+    check(twin_edit._label('run', {'kind': 'bath_floor'}) == 'a tub', 'tub edit and About label')
+    check(twin_edit._label('run', {'kind': 'bath'}) == 'a bathroom run', 'bathroom edit and About label')
     plan = house()
     b = plan['buildings'][0]
     b['walls'][0]['id'] = 'wall:0650fff600eb48258bbc641401b772e9'

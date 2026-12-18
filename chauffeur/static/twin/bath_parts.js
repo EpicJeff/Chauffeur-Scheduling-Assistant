@@ -1,7 +1,70 @@
 // Bathroom parts in the shared run's wall-local feet and material batches.
-const I=1/12,T=.75*I,EPS=1e-6;
+import {showerDoorIn} from './kitchen_runs.js';
+const I=1/12,T=.75*I,EPS=1e-6,face=.5*I;
 
-export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet}, {p,f,high,counts,badUppers=new Set()}){
+// Floor pieces use the same local x/z feet and slot batches as wall bathrooms.
+export function buildFreestandingTub({THREE,box,route,fitted},{p,high}){
+  const e=p.elements[0],w=e.width_in*I,d=32*I,n=high?32:8;
+  if(e.model)fitted(e.model,'0:tub',0,w,0,23*I,0,d,null,null,'fixture');
+  else{
+    const rx=w/2,rz=d/2,points=[],uv=[],indices=[];
+    // Closed underside, tapered outer shell, rolled 1 in rim and open bowl.
+    const rings=[[rx*.70,rz*.70,0],[rx*.92,rz*.92,3*I],[rx,rz,22.5*I],
+      ...(high?[[rx-.146*I,rz-.146*I,22.854*I],[rx-.5*I,rz-.5*I,23*I],[rx-.854*I,rz-.854*I,22.854*I],[rx-I,rz-I,22.5*I]]
+        :[[rx-.15*I,rz-.15*I,23*I],[rx-I,rz-I,23*I],[rx-1.15*I,rz-1.15*I,22.5*I]]),
+      [rx*.80,rz*.76,6*I],[rx*.67,rz*.60,2*I]];
+    for(const [a,b,y] of rings){
+      let around=0,previous;
+      for(let j=0;j<=n;j++){
+        // Equal normal-angle columns put more silhouette vertices at the ends.
+        const t=j/n*Math.PI*2,c=Math.cos(t),s=Math.sin(t),den=Math.hypot(a*c,b*s);
+        const rise=e.variant==='slipper'?7*I*Math.pow(Math.max(0,(e.filler==='right'?-1:1)*c),2)*Math.pow(y/(23*I),2):0;
+        const point=[rx+a*a*c/den,y+rise,rz+b*b*s/den];
+        if(previous)around+=Math.hypot(...point.map((v,i)=>v-previous[i]));
+        points.push(...point);uv.push(around,point[1]);previous=point;
+      }
+    }
+    for(let k=0;k<rings.length-1;k++)for(let j=0;j<n;j++){
+      const a=k*(n+1)+j,b=a+1,c=a+n+1,f=c+1;
+      indices.push(a,c,b,b,c,f);
+    }
+    let floorStart;
+    for(const [k,y,up] of [[0,0,false],[rings.length-1,2*I,true]]){
+      let start=k*(n+1);
+      if(up){
+        // The floor owns its edge normals independently of the curved bowl.
+        floorStart=points.length/3;
+        for(let j=0;j<=n;j++){
+          const i=(start+j)*3;points.push(...points.slice(i,i+3));uv.push(points[i],points[i+2]);
+        }
+        start=floorStart;
+      }
+      const centre=points.length/3;points.push(rx,y,rz);uv.push(rx,rz);
+      for(let j=0;j<n;j++){const a=start+j,b=a+1;indices.push(centre,...(up?[b,a]:[a,b]));}
+    }
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(points,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(indices);g.computeVertexNormals();
+    // Keep the UV seam while smoothing its coincident shell vertices.
+    const normals=g.attributes.normal;
+    for(let k=0;k<rings.length;k++){
+      const a=k*(n+1),b=a+n,v=new THREE.Vector3().fromBufferAttribute(normals,a).add(new THREE.Vector3().fromBufferAttribute(normals,b)).normalize();
+      normals.setXYZ(a,v.x,v.y,v.z);normals.setXYZ(b,v.x,v.y,v.z);
+    }
+    for(let j=0;j<=n;j++)normals.setXYZ(floorStart+j,0,1,0);
+    normals.setXYZ(points.length/3-1,0,1,0);
+    g.userData.tubSegments=n;route(g,'fixture');
+  }
+  if(e.filler==='none')return;
+  const left=e.filler==='left',x=left?-6*I:w+6*I,z=d/2,tip=left?4*I:w-4*I;
+  if(e.faucet_model){fitted(e.faucet_model,'0:filler',Math.min(x-I,tip),Math.max(x+I,tip),0,38*I,z-3*I,z+3*I,null,null,'hardware');return;}
+  if(!high){box('hardware',x-.75*I,x+.75*I,0,38*I,z-.75*I,z+.75*I);box('hardware',Math.min(x,tip),Math.max(x,tip),37*I,38*I,z-.75*I,z+.75*I);return;}
+  route(new THREE.CylinderGeometry(.75*I,.75*I,36*I,12).translate(x,18*I,z),'hardware');
+  route(new THREE.CylinderGeometry(2*I,2*I,.25*I,12).translate(x,.125*I,z),'hardware');
+  const curve=new THREE.CatmullRomCurve3([new THREE.Vector3(x,36*I,z),new THREE.Vector3(x,37.5*I,z),new THREE.Vector3((x+tip)/2,37.5*I,z),new THREE.Vector3(tip,36*I,z)]);
+  route(new THREE.TubeGeometry(curve,8,.5*I,6),'hardware');
+  box('hardware',x-I,x+I,32*I,33*I,z,z+3*I);
+}
+
+export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet}, {p,f,high,counts,badUppers=new Set(),wetTop=108}){
   const ct=p.counter_in*I,under=ct-1.5*I,d=p.depth_in*I,cd=d+I,ub=p.uppers.bottom_in*I;
   const oval=(slot,x,z,rx,rz,y0,y1,vessel=false)=>{
     // A closed bowl section, with the visible inner surface facing up.
@@ -14,11 +77,145 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
     box(slot,a-w,a,y0-w,y1+w,0,z);box(slot,b,b+w,y0-w,y1+w,0,z);
     box(slot,a,b,y0-w,y0,0,z);box(slot,a,b,y1,y1+w,0,z);
   };
+  // Rounded rectangular shell: outer wall, rim and open inner bowl in one batch.
+  const tubBowl=(a,b,depth,rim,top,bottom,z0=0,square=false,skipFront=false)=>{
+    if(!high){
+      // Stop recess boxes at the apron back, keeping their inner faces.
+      const t=I,end=z0+depth-(skipFront?I:0);
+      box('fixture',a,b,bottom,bottom+t,z0,end);
+      box('fixture',a,a+rim,bottom,top,z0,end);box('fixture',b-rim,b,bottom,top,z0,end);
+      box('fixture',a+rim,b-rim,bottom,top,z0,z0+rim);
+      box('fixture',a+rim,b-rim,bottom,top,z0+depth-rim,end);return;
+    }
+    const x=(a+b)/2,z=z0+depth/2,rx=(b-a)/2,rz=depth/2,points=[];
+    const rings=[[rx,rz,bottom],[rx,rz,top],[rx-rim,rz-rim,top],[rx-rim-2*I,rz-rim-2*I,bottom+I]];
+    const ring=(hw,hd,y,outer)=>{
+      const cr=square&&outer?0:Math.min(5*I,hw*.4,hd*.4),out=[];
+      for(let c=0;c<4;c++)for(let j=0;j<12;j++){
+        const angle=(c+j/12)*Math.PI/2,sx=c===0||c===3?1:-1,sz=c<2?1:-1;
+        out.push([x+sx*(hw-cr)+cr*Math.cos(angle),y,z+sz*(hd-cr)+cr*Math.sin(angle)]);
+      }return out;
+    };
+    const rr=rings.map((r,i)=>ring(...r,i<2)),n=rr[0].length;
+    for(let k=0;k<rr.length-1;k++)for(let j=0;j<n;j++){
+      const a=rr[k][j],b=rr[k][(j+1)%n],c=rr[k+1][j],d=rr[k+1][(j+1)%n];
+      // The alcove apron supplies the outer front face.
+      if(k===0&&skipFront&&Math.abs(a[2]-(z0+depth))<EPS&&Math.abs(b[2]-(z0+depth))<EPS)continue;
+      points.push(...a,...c,...b,...b,...c,...d);
+    }
+    // Inner bottom fan, facing up.
+    for(let j=0;j<n;j++)points.push(x,bottom+I,z,...rr.at(-1)[(j+1)%n],...rr.at(-1)[j]);
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(points,3));
+    g.setAttribute('uv',new THREE.Float32BufferAttribute(points.flatMap((_,i)=>i%3===0?[points[i],points[i+2]]:[]),2));g.computeVertexNormals();route(g,'fixture');
+  };
+  const showerHead=(e,index,x)=>{
+    if(high){
+      const valve=new THREE.CylinderGeometry(3.5*I,3.5*I,.5*I,16).rotateX(Math.PI/2).translate(x,48*I,face+.25*I);route(valve,'hardware');
+    }else box('hardware',x-3.5*I,x+3.5*I,44.5*I,51.5*I,face,face+.5*I);
+    if(e.model&&e.type==='shower')fitted(e.model,`${index}:head`,x-3*I,x+3*I,77*I,83*I,face,face+6*I,null,null,'hardware');
+    else{
+      box('hardware',x-.5*I,x+.5*I,79.5*I,80.5*I,face,6*I);
+      if(high)route(new THREE.CylinderGeometry(3*I,3*I,.5*I,16).translate(x,79.5*I,6*I),'hardware');
+      else box('hardware',x-3*I,x+3*I,79*I,80*I,3*I,9*I);
+    }
+  };
+  const wet=(e,s,a,b)=>{
+    const x=(a+b)/2,depth=(e.depth_in??(e.type==='shower'?36:30))*I;
+    if(e.type==='toilet'){
+      const hung=e.variant==='wall_hung',front=(hung?22:28)*I,bot=hung?7*I:0;
+      if(e.model)fitted(e.model,`${s.index}:toilet`,x-10*I,x+10*I,hung?11*I:0,hung?27*I:30*I,0,front,0,null,'fixture');
+      else if(high){
+        // Narrow trapway foot, full ovoid just below the rim, and an open bowl.
+        const profile=[[0,0],[.58,0],[.58,.30],[.72,.50],[.92,.78],[1,.93],[1,1],[.90,1],[.62,.55],[.30,.38],[0,.34]];
+        const bowl=new THREE.LatheGeometry(profile.map(([r,y])=>new THREE.Vector2(r,y)),24);
+        const pos=bowl.attributes.position,center=front-9.5*I;
+        for(let i=0;i<pos.count;i++){
+          const y=pos.getY(i),z=pos.getZ(i)*9.5*I;
+          // The rear underside drops into the deep wall attachment; the
+          // forward underside stays 7 in above the floor.
+          const rear=hung?5.5*I*(1-y)*Math.max(0,-z/(9.5*I)):0;
+          pos.setXYZ(i,x+pos.getX(i)*7*I,bot+(15.5*I-bot)*y-rear,center+z);
+        }
+        bowl.computeVertexNormals();route(bowl,'fixture');
+        box('fixture',x-4*I,x+4*I,hung?2*I:0,hung?15.5*I:15*I,0,front-9.5*I-.58*9.5*I);
+        const seat=new THREE.LatheGeometry([[1,0],[1,1],[.8,1],[.8,0],[1,0]].map(([r,y])=>new THREE.Vector2(r,y*I)),16);
+        seat.scale(7*I,1,9.5*I).translate(x,15.5*I,front-9.5*I);route(seat,'fixture');
+        if(!hung){box('fixture',x-10*I,x+10*I,15*I,29*I,0,8*I);box('fixture',x-10.25*I,x+10.25*I,29*I,29.75*I,0,8.25*I);}
+      }else{
+        box('fixture',x-7*I,x+7*I,bot,16.5*I,0,front);
+        if(!hung)box('fixture',x-10*I,x+10*I,16.5*I,29.75*I,0,8*I);
+      }
+      // Rebase on face if tile ever covers the toilet slot.
+      if(hung)box('hardware',x-4.5*I,x+4.5*I,40*I,46*I,0,.4*I);
+      else if(!e.model&&high)box('hardware',x+5*I,x+8*I,26*I,27*I,8*I,8.5*I);
+      return;
+    }
+    const drop=e.type==='tub'&&e.variant==='drop_in',shower=e.type==='shower',top=(shower?wetTop:84)*I;
+    let l=a,r=b,pl=a,pr=b;
+    if(!drop){
+      box('tile',a,b,shower?0:15*I,top,0,face);
+      for(const [left,edge] of [[true,a],[false,b]]){
+        const against=Math.abs(edge-(left?f.line.start:f.line.end))<=I+EPS,t=(against?.5:shower?.375:4.5)*I;
+        if(shower&&!against){
+          // Side glass stands on the pan and tops out level with the front glass.
+          const pan=(e.variant==='walk_in'?.5:2)*I,lo=left?a:b-t,hi=left?a+t:b,glassTop=(e.variant==='walk_in'?.5:4)*I+76*I;
+          box('glass',lo,hi,pan,glassTop,face,depth);
+          if(high){
+            box('hardware',left?a:b-.5*I,left?a+.5*I:b,pan,glassTop,face,face+.5*I);
+            const clamp=(e.variant==='walk_in'?.5:4)*I;
+            box('hardware',left?a:b-I,left?a+I:b,clamp,clamp+I,depth-.5*I,depth+.5*I);
+          }
+        }else{
+          box('tile',left?a:b-t,left?a+t:b,against&&!shower?15*I:0,top,0,depth);
+          if(shower){if(left)pl=a+t;else pr=b-t;}
+        }
+        if(left)l+=t;else r-=t;
+      }
+    }
+    if(!shower){
+      const rim=drop?4*I:2*I,height=(drop?22:15)*I;
+      if(drop){
+        // Four deck rails leave the bowl interior open.
+        box('tile',a,a+rim,0,height,0,depth+4*I);box('tile',b-rim,b,0,height,0,depth+4*I);
+        box('tile',a+rim,b-rim,0,height,0,rim);box('tile',a+rim,b-rim,0,height,depth,depth+4*I);
+        box('tile',a,b,height,height+12*I,0,face);l=a+rim;r=b-rim;
+      }
+      const back=drop?rim:0,bowlDepth=drop?depth+4*I-2*rim:depth;
+      if(e.model)fitted(e.model,`${s.index}:tub`,l,r,0,height,back,back+bowlDepth,null,null,'fixture');
+      else tubBowl(l,r,bowlDepth,2*I,height,I,back,true,!drop);
+      if(!drop&&!e.model)box('fixture',l,r,0,15*I,depth-I,depth);
+      const head=l+8*I;
+      if(e.faucet_model)fitted(e.faucet_model,`${s.index}:spout`,head-2*I,head+2*I,height,height+6*I,face,face+6*I,null,null,'hardware');
+      else {box('hardware',head-I,head+I,height+3*I,height+4*I,face,6*I);box('hardware',head-2*I,head+2*I,height+7*I,height+11*I,face,face+.5*I);}
+      if(e.shower&&e.shower!=='none')showerHead(e,s.index,head);
+      if(e.shower==='glass'){
+        box('glass',l,(l+r)/2,15*I,84*I,depth-.375*I,depth);
+        if(high)for(const [lo,hi] of [[l,l+I],[(l+r)/2-.5*I,(l+r)/2+.5*I]])box('hardware',lo,hi,15*I,16*I,depth-.5*I,depth+.5*I);
+      }
+    }else{
+      const walk=e.variant==='walk_in',pan=(walk?.5:2)*I,y=(walk?.5:4)*I;
+      box('tile',pl,pr,0,pan,face,depth);
+      if(!walk)box('tile',l,r,0,4*I,depth-4*I,depth);
+      if(walk){
+        const left=e.glass_side!=='right',length=Math.max(0,r-l-24*I);
+        if(length>EPS)box('glass',left?l:r-length,left?l+length:r,y,y+76*I,depth-.375*I,depth);
+      }else{
+        const door=showerDoorIn(s,f)*I,split=l+door;
+        box('glass',l,split,y,y+76*I,depth-.375*I,depth);
+        box('glass',split+.125*I,r,y,y+76*I,depth-.375*I,depth);
+        if(high){box('hardware',split-3*I,split-2*I,36*I,44*I,depth,depth+1.5*I);for(const yy of [12,64])box('hardware',l,l+I,yy*I,(yy+2)*I,depth-.5*I,depth+.5*I);}
+      }
+      const head=walk?(e.glass_side==='right'?l+(r-l)/4:l+3*(r-l)/4):x;
+      showerHead(e,s.index,head);box('hardware',l+I,r-I,pan,pan+.125*I,I,2*I);
+    }
+  };
   for(const s of f.elements){
     const e=p.elements[s.index],a=s.lo_ft,b=s.hi_ft,w=b-a,x=(a+b)/2;
     const basinWidth=Math.min(17*I,w-3*I),cutRx=basinWidth/2,cutRz=cutRx*13/17;
     const rimRx=cutRx+.5*I,rimRz=cutRz+.5*I;
     if(w<EPS)continue;
+    if(['toilet','tub','shower'].includes(e.type))wet(e,s,a,b);
+    else{
     const floorTower=e.type==='tower'&&e.variant==='floor',tower=e.type==='tower';
     const bottom=tower?(floorTower?0:ct):e.variant==='floating'?12*I:p.style.toe_kick&&e.type!=='knee'?4*I:0;
     const top=tower?p.uppers.top_in*I:under;
@@ -67,6 +264,7 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       const faucetZ=basinZ-rz-I,h=(vessel?12:6)*I;
       if(e.faucet_model)fitted(e.faucet_model,`${s.index}:faucet:${j}`,bx-2*I,bx+2*I,ct,ct+h,faucetZ,faucetZ+6*I,null,null,'hardware');
       else faucet(box,'hardware',bx,ct,faucetZ,h,6*I,high);
+    }
     }
     const u=e.upper;
     const upperSlot=slot=>badUppers.has(s.index)?'red':slot;

@@ -86,7 +86,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const { kind, piece, building } = record;
     if (kind === 'bed_plant') return piece.name || 'Bed plant';
     if (kind === 'porch_post') return porchPostTitle(record);
-    if(kind==='run')return piece.kind==='island'?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':piece.kind==='bath'?'Bathroom':'Kitchen';
+    if(kind==='run')return piece.kind==='bath_floor'?'Tub':piece.kind==='island'?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':piece.kind==='bath'?'Bathroom':'Kitchen';
     if (['porch_fireplace','room_fireplace'].includes(kind)) return 'Fireplace';
     if (kind === 'porch_door') return piece.width_ft>4?'Double door':'Door';
     if (kind === 'porch_stair') return `Stairs ${record.index + 1}`;
@@ -576,10 +576,10 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const { kind, piece, building } = record;
       if (!canEdit()) return;
       const count = kind === 'yard_rooms' ? (getPlan().site?.devices || []).filter(d => d.host?.yard_room === piece.id).length : 0;
-      const askTitle = kind === 'run' ? (piece.kind === 'island' ? (piece.form === 'table' ? 'Delete this table?' : 'Delete this island?') : piece.kind === 'built_in' ? 'Delete this built-in?' : piece.kind === 'bath' ? 'Delete this bathroom?' : 'Delete this kitchen?') : kind === 'room_fireplace' ? 'Delete this fireplace?' : kind === 'porch_fireplace' ? 'Delete this porch fireplace?' : kind === 'porch_door' ? 'Delete this porch door?' : kind === 'porch_stair' ? 'Delete these stairs?' : kind === 'porch_post' ? 'Delete this post?' : `Delete ${getLabel(selection)}?`;
+      const askTitle = kind === 'run' ? (piece.kind === 'bath_floor' ? 'Delete this tub?' : piece.kind === 'island' ? (piece.form === 'table' ? 'Delete this table?' : 'Delete this island?') : piece.kind === 'built_in' ? 'Delete this built-in?' : piece.kind === 'bath' ? 'Delete this bathroom?' : 'Delete this kitchen?') : kind === 'room_fireplace' ? 'Delete this fireplace?' : kind === 'porch_fireplace' ? 'Delete this porch fireplace?' : kind === 'porch_door' ? 'Delete this porch door?' : kind === 'porch_stair' ? 'Delete these stairs?' : kind === 'porch_post' ? 'Delete this post?' : `Delete ${getLabel(selection)}?`;
       const askBody = kind === 'yard_rooms'
         ? `${count} device${count === 1 ? '' : 's'} will be unplaced and remain in Home Assistant. Undo restores the room and its placements.`
-        : kind === 'run' ? (piece.kind === 'island' ? (piece.form === 'table' ? 'Undo restores the table.' : 'Undo restores the island.') : piece.kind === 'built_in' ? 'Undo restores the built-in.' : piece.kind === 'bath' ? 'Undo restores the bathroom.' : 'Undo restores the kitchen.') : kind === 'room_fireplace' ? 'Undo restores the fireplace.' : kind === 'porch_fireplace' ? 'Undo restores the porch fireplace.' : kind === 'porch_door' ? 'Undo restores the porch door.' : kind === 'porch_stair' ? 'Undo restores the stairs.' : kind === 'porch_post' ? 'Undo restores the post.'
+        : kind === 'run' ? (piece.kind === 'bath_floor' ? 'Undo restores the tub.' : piece.kind === 'island' ? (piece.form === 'table' ? 'Undo restores the table.' : 'Undo restores the island.') : piece.kind === 'built_in' ? 'Undo restores the built-in.' : piece.kind === 'bath' ? 'Undo restores the bathroom.' : 'Undo restores the kitchen.') : kind === 'room_fireplace' ? 'Undo restores the fireplace.' : kind === 'porch_fireplace' ? 'Undo restores the porch fireplace.' : kind === 'porch_door' ? 'Undo restores the porch door.' : kind === 'porch_stair' ? 'Undo restores the stairs.' : kind === 'porch_post' ? 'Undo restores the post.'
           : 'Attached doors or windows may also be removed. The timeline keeps the earlier house.';
       const deleted = selection;
       if (!await window.promptConfirm(askTitle, askBody, 'Delete', 'Cancel')) return;
