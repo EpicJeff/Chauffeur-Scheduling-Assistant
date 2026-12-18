@@ -56,7 +56,8 @@ await regression('Task 25 separate appliances demo cost at High and Low',async()
   assert.ok(rows.every(m=>m.material.isMeshStandardMaterial));assert.equal(textures.size,0);
   assert.ok(rows.every(m=>Array.from(m.geometry.attributes.position.array).every(Number.isFinite)),'all new demo positions are finite');
   console.log('APPLIANCES_DEMO_COST '+JSON.stringify({...stats,newShaderPrograms:0,newTextureUnits:textures.size}));
-  assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2834:1406,tier});
+  // The appliance bay toe kick adds one box (12 triangles) at both tiers.
+  assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2846:1418,tier});
  }
 });
 await regression('Task 25 appliances stamp is conditional on settled valid use',async()=>{
@@ -115,6 +116,27 @@ await regression('Task 25 sink has separate finish and faucet stays stainless',a
   assert.ok(localTriangles(o,p,'appliance').some(t=>t.c[1]>3.5),'faucet remains appliance');
   assert.notEqual(slot(o,'sink')[0].material,slot(o,'appliance')[0].material,'separate draw');
   if(style==='apron'){assert.equal(slot(o,'sink')[0].material.color.getHexString(),'f2f3f5');near(slot(o,'sink')[0].material.roughness,.25);}
+ }
+});
+await regression('Task 25 appliance bay toe kick reaches the floor and follows pull-forward',async()=>{
+ for(const tier of ['high','low'])for(const toe_kick of [false,true])for(const forward_in of [0,3]){
+  const p=plan([{type:'appliance_bay',forward_in,upper:{type:'none'}}],{style:{toe_kick}}),o=await build(p,tier);
+  const toe=localTriangles(o,p,'box').filter(t=>t.v.every(v=>v[1]<=4/12+1e-4)&&t.c[1]<4/12-1e-4);
+  assert.ok(toe.length,'box slot reaches floor');near(Math.min(...toe.flatMap(t=>t.v.map(v=>v[1]))),0);
+  near(Math.max(...toe.flatMap(t=>t.v.map(v=>v[2]))),(toe_kick?21+forward_in:23.25+forward_in)/12);
+  if(toe_kick)near(Math.max(...toe.flatMap(t=>t.v.map(v=>v[1]))),4/12,'toe kick top at 4 in');
+ }
+});
+await regression('Task 25 three-column island ends follow only their own pull-forward at High and Low',async()=>{
+ for(const tier of ['high','low'])for(const kind of ['panel','waterfall','legs'])for(const side of ['left','right'])for(const seating of ['none',side])for(const pulled of [0,1,2]){
+  const elements=Array.from({length:3},(_,i)=>({type:'base',width_in:24,...(i===pulled?{forward_in:3}:{})}));
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],seating:{side:seating,overhang_in:12},ends:{left:'none',right:'none',[side]:kind},elements}]);
+  const o=await build(p,tier),slotName=kind==='panel'?'doors':kind==='waterfall'?'counter':'box';
+  const end=islandLocalTriangles(o,p,slotName).filter(t=>(side==='left'?t.c[0]<0:t.c[0]>6)&&t.c[1]<34.5/12-1e-4);
+  assert.ok(end.length,kind+' '+side);
+  const forward=pulled===(side==='left'?0:2)?3:0;
+  // Furniture legs retain the 1.5 in counter reveal; seating-side legs meet the counter front.
+  near(Math.min(...end.flatMap(t=>t.v.map(v=>v[2]))),-(forward+(kind==='waterfall'||kind==='legs'&&seating===side?1.5:0))/12);
  }
 });
 await regression('Task 27 apron stiles close both front slots on walls and islands',async()=>{
@@ -245,14 +267,33 @@ await regression('moved south, west and rotated island match cold geometry in a 
   try{assert.equal(drag.update(next.buildings[0],nr),true,kind+' transform');compareDrag(drag,cold);}finally{drag.dispose();}
  }
 });
-await regression('Task 25 beverage handle follows the nearest wall end during live drag',async()=>{
+await regression('Task 25 sink defaults inherit authored appliance finish except apron',async()=>{
  const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
- const p=plan([{type:'beverage_fridge',upper:{type:'none'}}],{at:10}),b=p.buildings[0],r=b.runs[0],o=await build(p),next=structuredClone(p),nr=next.buildings[0].runs[0];nr.at=25;
+ for(const tier of ['high','low'])for(const style of ['undermount','drop_in','apron'])for(const override of [false,true]){
+  const materials={appliance:{id:'stainless',color:'#182838'},...(override?{sink:{id:'stainless',color:'#456789'}}:{})};
+  const p=plan([{type:'sink',style,upper:{type:'none'}}],{materials}),b=p.buildings[0],r=b.runs[0],o=await build(p,tier);
+  const expected=override?'456789':style==='apron'?'f2f3f5':'182838';
+  assert.equal(slot(o,'sink')[0].material.color.getHexString(),expected,'settled sink finish');
+  const next=structuredClone(p),nr=next.buildings[0].runs[0];nr.elements[0].forward_in=2;
+  const cold=await build(next,tier),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier});
+  try{
+   assert.equal(drag.update(next.buildings[0],nr),false);drag.preview(next.buildings[0]);compareDrag(drag,cold);
+   const sinks=visibleMeshes(drag.group).filter(m=>m.userData.bakePart==='kitchen-run-sink');
+   assert.ok(sinks.length);assert.ok(sinks.every(m=>m.material.color.getHexString()===expected),'drag sink finish');
+  }finally{drag.dispose();}
+ }
+});
+await regression('Task 25 beverage and single wine handles follow the nearest wall end during live drag',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const type of ['beverage_fridge','wine_column']){
+  const p=plan([{type,upper:{type:'none'}}],{at:10}),b=p.buildings[0],r=b.runs[0],o=await build(p),next=structuredClone(p),nr=next.buildings[0].runs[0];nr.at=25;
  const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
  try{assert.equal(drag.update(next.buildings[0],nr),false,'handle flips at midpoint');drag.preview(next.buildings[0]);compareDrag(drag,cold);
-  const before=localTriangles(o,p,'hardware'),after=localTriangles(cold,next,'hardware');
+  const before=localTriangles(o,p,'hardware').filter(t=>t.c[1]<7),after=localTriangles(cold,next,'hardware').filter(t=>t.c[1]<7);
+   assert.ok(before.length&&after.length,'appliance handles present below the wine bridge');
   assert.ok(before.every(t=>t.c[0]>9.5),'away from left end');assert.ok(after.every(t=>t.c[0]<23.5),'away from right end');
  }finally{drag.dispose();}
+ }
 });
 await regression('Task 25 flutes racks open bins and alcove door counts obey dimensions',async()=>{
  for(const tier of ['high','low']){
@@ -283,9 +324,9 @@ await regression('Task 25 live drag fallback rebuilds every new part with settle
    const settled=new Set(source(o).map(m=>m.material));
    assert.ok(visibleMeshes(drag.group).every(m=>settled.has(m.material)),'fallback borrows settled materials, including both sink finishes');
    const ceramic=source(o).find(m=>m.userData.runFinishSlot==='sink-ceramic').material,steel=source(o).find(m=>m.userData.runFinishSlot==='sink').material;
-   assert.notEqual(ceramic,steel);assert.ok(visibleMeshes(drag.group).some(m=>m.material===ceramic));assert.ok(visibleMeshes(drag.group).some(m=>m.material===steel));
-  }finally{drag.dispose();}
- }
+    assert.notEqual(ceramic,steel);assert.ok(visibleMeshes(drag.group).some(m=>m.material===ceramic));assert.ok(visibleMeshes(drag.group).some(m=>m.material===steel));
+   }finally{drag.dispose();}
+  }
 });
 await regression('Task 27 apron drop-in and microwave drag fallback match cold geometry',async()=>{
  const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
@@ -1140,7 +1181,13 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
     near((bounds[2][1]-bounds[2][0])*4,bounds[1][1]-bounds[1][0]);
     if(type==='rangetop'){assert.equal(source(o).reduce((n,m)=>n+(m.geometry.userData.kitchenDrawers||0),0),2);assert.equal(slot(o,'dark').length,0);}
    }
-   if(sink){assert.ok(!localTriangles(o,p,'appliance').some(t=>t.c[1]<3),'model replaces entire basin/rim/apron');assert.ok(localTriangles(o,p,'appliance').some(t=>t.c[1]>3),'faucet retained');}
+   if(sink){
+    const procedural=structuredClone(p);delete procedural.buildings[0].runs[0].elements[0].model;
+    const withoutModel=await build(procedural,tier);
+    assert.equal(localTriangles(withoutModel,procedural,'sink').length,type==='drop_in'?9*12:5*12,'procedural basin, apron and rim present without model');
+    assert.equal(localTriangles(o,p,'sink').length,0,'model replaces entire procedural basin/rim/apron in sink slot');
+    assert.ok(localTriangles(o,p,'appliance').some(t=>t.c[1]>3),'faucet retained');
+   }
    if(upper)assert.ok(localTriangles(o,p,'dark').every(t=>t.c[1]<4),'upper model replaces microwave door too');
   }
   const faucetPlan=plan([{type:'sink',model:'kitchen-fridge',faucet_model:'kitchen-fridge',upper:{type:'none'}}]),faucet=await build(faucetPlan);

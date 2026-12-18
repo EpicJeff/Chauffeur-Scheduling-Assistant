@@ -145,7 +145,7 @@ export function drawRunShelf(host,record,options) {
     field(row,label('width (in)'),isAuto?'':e.width_in,value=>editElement(index,element=>{
       if(value===null)delete element.width_in;else element.width_in=value;
     }),null,[minW,spec.width_in[1]],built&&p.fill?{allowEmpty:true,placeholder:isAuto?`Auto (${fmtIn(sharedWidth)} in)`:'Auto'}:{});
-    if(!built)field(row,label('Pull-forward (in)'),record.piece.elements[index].forward_in??'',value=>editElement(index,element=>{if(value===null||value===0)delete element.forward_in;else element.forward_in=value;}),null,[0,3],{allowEmpty:true,placeholder:'0'});
+    if(!built)field(row,label('pull-forward (in)'),record.piece.elements[index].forward_in??'',value=>editElement(index,element=>{if(value===null||value===0)delete element.forward_in;else element.forward_in=value;}),null,[0,3],{allowEmpty:true,placeholder:'0'});
     if(e.type==='fridge'&&e.variant!=='panel')field(row,label('Alcove'),!!e.alcove,value=>editElement(index,element=>{if(value){element.alcove=true;delete element.upper;}else delete element.alcove;}));
     if(!island&&spec.uppers.length>1&&!e.alcove){
       const upper=field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,!built&&v==='stacked'?'Stacked to ceiling':labels[v]]));
@@ -199,7 +199,17 @@ export function drawRunShelf(host,record,options) {
   }
   const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
   for(const key of (island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
-    resolve:ref=>surfaceDescription(getPlan(),{ref:ref??(key==='hood'?parsed()?.materials.box:null),role:roles[key],building:building(),level:frame()?.level},getKit()),
+    resolve:ref=>{
+      const sinks=parsed().elements.filter(e=>e.type==='sink'),allApron=sinks.length>0&&sinks.every(e=>e.style==='apron');
+      const inheritedSink=key==='sink'&&!ref;
+      const fallback=key==='hood'?parsed().materials.box:inheritedSink?(allApron?{id:'stainless',color:'#f2f3f5'}:parsed().materials.appliance):null;
+      const description=surfaceDescription(getPlan(),{ref:ref??fallback,role:roles[key],building:building(),level:frame()?.level},getKit());
+      if(inheritedSink){
+        const name=allApron?'Ceramic':sinks.some(e=>e.style==='apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
+        return {...description,current:{...description.current,name},inherited:true,text:`House default: ${name}`};
+      }
+      return description;
+    },
     materialOperation:ref=>operation({materials:{...latest()?.materials,[key]:ref}}),
     onChange:async ref=>{if(await change(()=>({materials:{...latest()?.materials,[key]:ref}}))===false)throw Object.assign(new Error(error.textContent),{shown:true});}
   }));

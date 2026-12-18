@@ -27,8 +27,8 @@ await test('Task 25 appliance card controls save records',async()=>{
    draw();
    const types=[...host.querySelector('[aria-label="Element 1 type"]').children].map(o=>o.value);
    for(const t of ['rangetop','beverage_fridge','appliance_bay'])assert.ok(types.includes(t),t);
-   const forward=host.querySelector('[aria-label="Element 1 Pull-forward (in)"]');assert.equal(forward.placeholder,'0');
-   await save('Pull-forward (in)',2);assert.equal(ops.at(-1).elements[0].forward_in,2);
+   const forward=host.querySelector('[aria-label="Element 1 pull-forward (in)"]');assert.equal(forward.placeholder,'0');
+   await save('pull-forward (in)',2);assert.equal(ops.at(-1).elements[0].forward_in,2);
    if(type==='filler'){await save('variant','fluted');assert.equal(ops.at(-1).elements[0].variant,'fluted');}
    if(type==='wine_column'){await save('variant','double');assert.equal(ops.at(-1).elements[0].variant,'double');assert.ok(ops.at(-1).elements[0].width_in>=36);}
    if(type==='fridge'){await save('Alcove',true);assert.equal(ops.at(-1).elements[0].alcove,true);owned.forEach(s=>s.dispose?.());host.replaceChildren();draw();assert.equal(host.querySelector('[aria-label="Element 1 upper"]'),null);}

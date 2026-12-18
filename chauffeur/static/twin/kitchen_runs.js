@@ -191,7 +191,7 @@ export function recordError(value){
     }
     if(e.upper?.type==='microwave'){
       if(built||island)return 'An over-the-range microwave goes over a range or cooktop on a wall run.';
-      if(!['range','cooktop','rangetop'].includes(e.type))return 'An over-the-range microwave goes over a range or cooktop.';
+      if(!['range','cooktop','rangetop'].includes(e.type))return 'An over-the-range microwave goes over a range, cooktop or rangetop.';
       if('depth_in' in e.upper)return 'An over-the-range microwave is 15.5 in deep.';
     }
     if('style' in e){
@@ -400,7 +400,8 @@ function ccw(poly){
   return area2<0?[...poly].reverse():poly;
 }
 export function wallRunFootprint(run,f){
-  const depth=(runDepth(run)+((run.kind??'kitchen')==='kitchen'?SIZES.counter_depth_in-SIZES.base_depth_in:0))/12;
+  const forward=Math.max(0,...(run.elements||[]).map(e=>e.forward_in??0));
+  const depth=(runDepth(run)+forward+((run.kind??'kitchen')==='kitchen'?SIZES.counter_depth_in-SIZES.base_depth_in:0))/12;
   return ccw([[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]]
     .map(([at,d])=>[f.face[0]+f.along[0]*(at-f.start_ft)+f.inward[0]*d,f.face[1]+f.along[1]*(at-f.start_ft)+f.inward[1]*d]));
 }

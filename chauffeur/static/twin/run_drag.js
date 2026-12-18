@@ -46,10 +46,11 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       const slots=finishes.get(r.id),own=slots?.get(slot);
       if(own)return own;
       if(['hood','top','back'].includes(slot)&&slots?.has('box'))return slots.get('box');
+      if(slot==='sink'&&!r.materials?.sink&&slots?.has('appliance'))return slots.get('appliance');
       const across=[...finishes.values()].map(s=>s.get(slot)).find(Boolean);
       const finish=across?.finish||shared[slot]||slots?.get('box')?.finish||[...finishes.values()].map(s=>s.get('box')?.finish).find(Boolean)||shared.hood;
       if(!finish)throw new Error(`No settled material for run slot ${slot}.`);
-      const parsed=r.materials||{},ref=parsed[slot]??(['hood','top','back'].includes(slot)?parsed.box:null)??across?.ref;
+      const parsed=r.materials||{},ref=parsed[slot]??(slot==='sink'?parsed.appliance:['hood','top','back'].includes(slot)?parsed.box:null)??across?.ref;
       return {finish,ref};
     },
     mesh:(p,g,m,_unused,seed,ref,part)=>{
@@ -142,7 +143,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       const other=b.runs.find(o=>o.id===id);if(other.kind!=='island')return [];
       const g=settledFrames.get(id)||islandFrame(b,other);return [[id,satOverlapFt(footprint(),g.footprint)*12>=.05]];
     });
-    const handles=tier==='high'&&frame?frame.elements.filter(e=>e.type==='beverage_fridge'&&!r.elements[e.index].model)
+    const handles=tier==='high'&&frame?frame.elements.filter(e=>(e.type==='beverage_fridge'||e.type==='wine_column'&&r.elements[e.index].variant!=='double')&&!r.elements[e.index].model)
       .map(e=>applianceHandleRight(r,frame,e.lo_ft,e.hi_ft)):[];
     return JSON.stringify({islands,handles,cuts:r.kind==='island'?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
       corners:corners.filter(c=>c.owner===r.id||c.other===r.id).map(c=>({...c,relative_ft:round(c.corner.reduce((n,v,i)=>n+(v-frame.face[i])*frame.along[i],0))})),

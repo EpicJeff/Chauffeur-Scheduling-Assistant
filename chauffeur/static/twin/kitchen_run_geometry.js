@@ -375,6 +375,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         cabinet(a,b,h,top,depth,true);crown(a,b,depth);return true;
       }
       if(e.type==='appliance_bay'){
+        box('box',a,b,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
         const t=.75*I,d=depth-t,bayTop=baseTop-6*I;
         box('box',a,a+t,toe,baseTop,0,d);box('box',b-t,b,toe,baseTop,0,d);
         box('box',a+t,b-t,toe,toe+t,0,d);box('box',a+t,b-t,toe,baseTop,0,t);
@@ -481,32 +482,34 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       const backPanelZ=p.faces==='front'?.75*I:0,leg=3.5*I,apronH=4*I,apronT=1.5*I,thk=SIZES.counter_thickness_in*I;
       for(const side of ['left','right']){
         const kind=p.ends[side];
+        const endColumn=columns[side==='left'?0:columns.length-1],front=-(endColumn.e.forward_in??0)*I;
+        const counterFront=front-(SIZES.counter_depth_in-SIZES.base_depth_in)*I;
         if(kind==='panel'){
-          if(side==='left')box('doors',-.75*I,0,0,baseTop,0,bd+backPanelZ);
-          else box('doors',bw,bw+.75*I,0,baseTop,0,bd+backPanelZ);
+          if(side==='left')box('doors',-.75*I,0,0,baseTop,front,bd+backPanelZ);
+          else box('doors',bw,bw+.75*I,0,baseTop,front,bd+backPanelZ);
         }else if(kind==='waterfall'){
-          if(side==='left')box('counter',loX,loX+thk,0,baseTop,loZ,hiZ);
-          else box('counter',hiX-thk,hiX,0,baseTop,loZ,hiZ);
+          if(side==='left')box('counter',loX,loX+thk,0,baseTop,counterFront,hiZ);
+          else box('counter',hiX-thk,hiX,0,baseTop,counterFront,hiZ);
         }else if(kind==='legs'){
           if(p.seating.side!==side){
             // Furniture end: legs stand outside the box, with 1.5 in of counter beyond them.
             const [lx0,lx1]=side==='left'?[-leg,0]:[bw,bw+leg];
-            box('box',lx0,lx1,0,baseTop,0,leg);
+            box('box',lx0,lx1,0,baseTop,front,front+leg);
             box('box',lx0,lx1,0,baseTop,bd+backPanelZ-leg,bd+backPanelZ);
             const [ax0,ax1]=side==='left'?[-leg,-leg+apronT]:[bw+leg-apronT,bw+leg];
-            box('box',ax0,ax1,baseTop-apronH,baseTop,leg,bd+backPanelZ-leg);
+            box('box',ax0,ax1,baseTop-apronH,baseTop,front+leg,bd+backPanelZ-leg);
             continue;
           }
           const [lx0,lx1]=side==='left'?[loX,loX+leg]:[hiX-leg,hiX];
-          box('box',lx0,lx1,0,baseTop,loZ,loZ+leg);
+          box('box',lx0,lx1,0,baseTop,counterFront,counterFront+leg);
           box('box',lx0,lx1,0,baseTop,hiZ-leg,hiZ);
           const [ax0,ax1]=side==='left'?[loX,loX+apronT]:[hiX-apronT,hiX];
-          box('box',ax0,ax1,baseTop-apronH,baseTop,loZ+leg,hiZ-leg);
+          box('box',ax0,ax1,baseTop-apronH,baseTop,counterFront+leg,hiZ-leg);
           if(side==='left'&&lx1<-EPS){
-            box('box',lx1,0,baseTop-apronH,baseTop,loZ,loZ+apronT);
+            box('box',lx1,0,baseTop-apronH,baseTop,counterFront,counterFront+apronT);
             box('box',lx1,0,baseTop-apronH,baseTop,hiZ-apronT,hiZ);
           }else if(side==='right'&&lx0>bw+EPS){
-            box('box',bw,lx0,baseTop-apronH,baseTop,loZ,loZ+apronT);
+            box('box',bw,lx0,baseTop-apronH,baseTop,counterFront,counterFront+apronT);
             box('box',bw,lx0,baseTop-apronH,baseTop,hiZ-apronT,hiZ);
           }
         }
@@ -803,7 +806,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
       else{
         const role=roles[slot],kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
-        const own=p.materials[slot]??(slot==='hood'||built&&['top','back'].includes(slot)?p.materials.box:null);
+        const own=p.materials[slot]??(slot==='sink'?p.materials.appliance:slot==='hood'||built&&['top','back'].includes(slot)?p.materials.box:null);
         finish=own?material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level))):kind?kindMat(role,{level:level.id}):mat(role,level);
         ref=own?surfaceRef(role,level,own):kind?kindRef(role,{level:level.id}):surfaceRef(role,level);
       }

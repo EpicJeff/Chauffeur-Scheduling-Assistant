@@ -60,6 +60,37 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_wall_pull_forward_footprint_and_island_fit(self):
+        b = joined_building()
+        wall = record(at=3)
+        wall['elements'] = [dict(type='base', width_in=24), dict(type='base', width_in=24, forward_in=3)]
+        b['runs'] = [wall]
+        frame = runs.run_frame(b, wall)
+        footprint = runs._wall_run_footprint(wall, frame)
+        self.assertAlmostEqual(max(p[1] for p in footprint), .25 + 28.5 / 12)
+        cases = []
+        for gap in (35, 1.5):
+            island = dict(id='run:1', kind='island', host=dict(floor='room'),
+                          at=[sum(p[0] for p in footprint) / 4, .25 + 25.5 / 12 + gap / 12 + 1.125],
+                          seating=dict(side='none'), elements=[dict(type='base', width_in=48)])
+            b['runs'] = [wall, island]
+            fit = runs.run_fit(b, island)
+            plain = copy.deepcopy(b)
+            del plain['runs'][0]['elements'][1]['forward_in']
+            plain_fit = runs.run_fit(plain, island)
+            if gap == 35:
+                self.assertGreater(max(i['overrun_in'] for i in fit if i['kind'] == 'walkway'),
+                                   max(i['overrun_in'] for i in plain_fit if i['kind'] == 'walkway'))
+            else:
+                self.assertTrue(any(i['kind'] == 'overlap' for i in fit), fit)
+                self.assertFalse(any(i['kind'] == 'overlap' for i in plain_fit), plain_fit)
+            cases.extend([shared_case(b, island), shared_case(plain, island)])
+        self.assertEqual(compare_node(cases), 0)
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+assert.deepEqual(r.wallRunFootprint(config.run,r.runFrame(config.building,config.run)),config.footprint);
+""", dict(building=b, run=wall, footprint=footprint)), 0)
+
     def test_task25_appliances_fields_and_refusals_in_both_mirrors(self):
         cases=[]
         def check(e, error=None, kind='kitchen'):
@@ -166,7 +197,7 @@ for(const c of config.cases){assert.deepEqual(r.islandFrame(c.building,c.run),c.
         for height in [13,21,None]:
             check(dict(type='range',upper=dict(type='microwave',height_in=height)),'Choose a microwave height from 14 to 20 in.')
         check(dict(type='range',upper=dict(type='microwave',depth_in=12)),'An over-the-range microwave is 15.5 in deep.')
-        check(dict(type='sink',upper=dict(type='microwave')),'An over-the-range microwave goes over a range or cooktop.')
+        check(dict(type='sink',upper=dict(type='microwave')),'An over-the-range microwave goes over a range, cooktop or rangetop.')
         for kind,typ in [('island','range'),('built_in','cabinet')]:
             check(dict(type=typ,upper=dict(type='microwave')),kind=kind,expected='An over-the-range microwave goes over a range or cooktop on a wall run.')
         check(dict(type='base',upper=dict(type='cabinet',model='x')),'Choose a Library model only for an appliance.')

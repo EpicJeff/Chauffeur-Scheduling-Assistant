@@ -231,7 +231,7 @@ def record_error(value):
             if not e['alcove']: del e['alcove']
         if isinstance(e.get('upper'),dict) and e['upper'].get('type')=='microwave':
             if built or island: return 'An over-the-range microwave goes over a range or cooktop on a wall run.'
-            if e['type'] not in ('range','cooktop','rangetop'): return 'An over-the-range microwave goes over a range or cooktop.'
+            if e['type'] not in ('range','cooktop','rangetop'): return 'An over-the-range microwave goes over a range, cooktop or rangetop.'
             if 'depth_in' in e['upper']: return 'An over-the-range microwave is 15.5 in deep.'
         if 'style' in e:
             if e['type']!='sink': return 'Only a sink takes a sink style.'
@@ -550,7 +550,8 @@ def _ccw(poly):
 
 
 def _wall_run_footprint(run, frame):
-    depth = (run_depth(run) + (SIZES['counter_depth_in'] - SIZES['base_depth_in']
+    forward = max([0] + [e.get('forward_in', 0) for e in run.get('elements', [])])
+    depth = (run_depth(run) + forward + (SIZES['counter_depth_in'] - SIZES['base_depth_in']
                                if run.get('kind', 'kitchen') == 'kitchen' else 0)) / 12
     pts = [[frame['face'][j] + frame['along'][j] * (at - frame['start_ft']) + frame['inward'][j] * d for j in (0, 1)]
            for at, d in [(frame['left_ft'], 0), (frame['right_ft'], 0), (frame['right_ft'], depth), (frame['left_ft'], depth)]]
