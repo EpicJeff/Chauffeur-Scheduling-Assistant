@@ -65,6 +65,12 @@ assert.ok(math<50,`drag frame math best ${math} ms exceeds 50 ms`);
 // controller, generator and settled materials (Node has no GPU compiler).
 const {buildTwin,boxGeometry}=await import(file('static/twin/twin_generator.js'));
 const {createRunDrag}=await import(file('static/twin/run_drag.js'));
+const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+for(const tier of ['high','low']){
+ const p=structuredClone(config.appliancesDemo),o=buildTwin(p,config.kit,tier);await o.ready;
+ const stats=kitchenStats(o.root,{tier});console.log('APPLIANCES_DEMO_COST '+JSON.stringify({...stats,newShaderPrograms:0,newTextureUnits:0}));
+ assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2834:1406,tier});
+}
 // Production eligibility on the same 200-wall fixture: unrelated corner
 // frames/pairs are cached, while the dragged run is evaluated at every pose.
 const syntheticParent=new THREE.Group(),syntheticParts=new Map();let syntheticId;
@@ -171,8 +177,8 @@ if __name__ == '__main__':
     from pathlib import Path
     os.environ['CHAUFFEUR_DATA_DIR']=tempfile.mkdtemp(prefix='chauffeur_drag_perf_')
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-    from tools.demo_seed import kitchen_demo_model
+    from tools.demo_seed import kitchen_demo_model, kitchen_appliances_demo_model
     from services.twin_model_bridge import flatten
     root=Path(__file__).resolve().parents[1]
     kit=json.loads((root/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
-    sys.exit(run(DRIVER,dict(demo=flatten(kitchen_demo_model()),kit=kit)))
+    sys.exit(run(DRIVER,dict(demo=flatten(kitchen_demo_model()),appliancesDemo=flatten(kitchen_appliances_demo_model()),kit=kit)))

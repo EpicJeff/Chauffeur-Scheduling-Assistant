@@ -14,6 +14,29 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('Task 25 appliance card controls save records',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const type of ['rangetop','beverage_fridge','appliance_bay','wine_column','filler','fridge']){
+  const p=withRun([{type}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),ops=[],owned=[];
+
+  document.body.append(host);
+  try{
+   const draw=()=>drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,{elements:o.elements??r.elements,materials:o.materials??r.materials});},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   const save=async(label,value)=>{const el=host.querySelector(`[aria-label="Element 1 ${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
+   draw();
+   const types=[...host.querySelector('[aria-label="Element 1 type"]').children].map(o=>o.value);
+   for(const t of ['rangetop','beverage_fridge','appliance_bay'])assert.ok(types.includes(t),t);
+   const forward=host.querySelector('[aria-label="Element 1 Pull-forward (in)"]');assert.equal(forward.placeholder,'0');
+   await save('Pull-forward (in)',2);assert.equal(ops.at(-1).elements[0].forward_in,2);
+   if(type==='filler'){await save('variant','fluted');assert.equal(ops.at(-1).elements[0].variant,'fluted');}
+   if(type==='wine_column'){await save('variant','double');assert.equal(ops.at(-1).elements[0].variant,'double');assert.ok(ops.at(-1).elements[0].width_in>=36);}
+   if(type==='fridge'){await save('Alcove',true);assert.equal(ops.at(-1).elements[0].alcove,true);owned.forEach(s=>s.dispose?.());host.replaceChildren();draw();assert.equal(host.querySelector('[aria-label="Element 1 upper"]'),null);}
+   assert.ok(host.querySelector('[data-material-slot="Sink"]'),'Sink material control');
+   fire(host.querySelector('[data-material-slot="Sink"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'stainless',kind:'material',name:'Steel'}}});await flush();assert.deepEqual(ops.at(-1).materials.sink,{id:'stainless'});
+   const nextType=type==='beverage_fridge'?'appliance_bay':'beverage_fridge';await save('type',nextType);assert.equal(ops.at(-1).elements[0].type,nextType);assert.ok(!('alcove' in ops.at(-1).elements[0]));
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
 await test('Task 27 row controls save sink style backsplash and microwave height',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const type of ['sink','cooktop','range']){

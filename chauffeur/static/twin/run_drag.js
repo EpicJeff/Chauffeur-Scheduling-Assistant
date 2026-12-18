@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
-import { runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours, satOverlapFt, wallRunFootprint } from './kitchen_runs.js';
+import { runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours, satOverlapFt, wallRunFootprint, applianceHandleRight } from './kitchen_runs.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { offsetSurfaceUvs, offsetSurfaceUvParts } from './twin_library.js';
@@ -17,7 +17,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
   parent=parent.children.find(g=>g.userData.levelKey===levelKey)||parent;
   const level=building.levels.find(l=>l.id===f.room.level),finishes=new Map(),sourceParts=new Map(),settledFrames=new Map();
   const collect=r=>{
-    const slots=new Map();for(const o of partsFor(r.id)){const slot=o.userData.bakePart?.replace(/^kitchen-run-/,'');if(slot)slots.set(slot,{finish:o.material,ref:o.userData.surfaceRef,source:o});}
+    const slots=new Map();for(const o of partsFor(r.id)){const slot=o.userData.bakePart?.replace(/^kitchen-run-/,'');if(slot)slots.set(o.userData.runFinishSlot||slot,{finish:o.material,ref:o.userData.surfaceRef,source:o});}
     finishes.set(r.id,slots);sourceParts.set(r.id,partsFor(r.id));
   };
   for(const r of building.runs||[]){
@@ -142,7 +142,9 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       const other=b.runs.find(o=>o.id===id);if(other.kind!=='island')return [];
       const g=settledFrames.get(id)||islandFrame(b,other);return [[id,satOverlapFt(footprint(),g.footprint)*12>=.05]];
     });
-    return JSON.stringify({islands,cuts:r.kind==='island'?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
+    const handles=tier==='high'&&frame?frame.elements.filter(e=>e.type==='beverage_fridge'&&!r.elements[e.index].model)
+      .map(e=>applianceHandleRight(r,frame,e.lo_ft,e.hi_ft)):[];
+    return JSON.stringify({islands,handles,cuts:r.kind==='island'?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
       corners:corners.filter(c=>c.owner===r.id||c.other===r.id).map(c=>({...c,relative_ft:round(c.corner.reduce((n,v,i)=>n+(v-frame.face[i])*frame.along[i],0))})),
       spans,issues:lastIssues.filter(i=>i.kind!=='walkway').map(i=>[i.kind,i.element,i.overrun_in])});
   };

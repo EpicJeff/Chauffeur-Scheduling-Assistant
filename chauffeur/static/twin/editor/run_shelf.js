@@ -4,7 +4,7 @@ import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
 
-const labels={base:'Base cabinet',sink:'Sink',dishwasher:'Dishwasher',range:'Range',cooktop:'Cooktop',oven_tower:'Oven tower',fridge:'Fridge',pantry:'Pantry',filler:'Filler',
+const labels={rangetop:'Rangetop',beverage_fridge:'Beverage fridge',wine_column:'Wine column',appliance_bay:'Appliance bay',plain:'Plain',fluted:'Fluted',single:'Single',double:'Double',base:'Base cabinet',sink:'Sink',dishwasher:'Dishwasher',range:'Range',cooktop:'Cooktop',oven_tower:'Oven tower',fridge:'Fridge',pantry:'Pantry',filler:'Filler',
   cabinet:'Cabinet',shelves:'Shelves',tall:'Tall',bookcase:'Bookcase',desk:'Desk',seat:'Seat',media:'Media',laundry:'Laundry',hook_rail:'Hook rail',
   doors:'Doors',drawers:'Drawers',cubbies:'Cubbies',open:'Open',side_by_side:'Side by side',stacked:'Stacked',panel:'Panel',lockers:'Lockers',hooks:'Hooks',
   oven_micro:'Oven + microwave',double_oven:'Double oven',bare:'Bare',glass:'Glass',shelf:'Shelf',hood:'Hood',chimney_hood:'Chimney hood',microwave:'Microwave, cabinet above',hutch:'Hutch',niche:'Niche',floating_shelf:'Floating shelves',none:'None'};
@@ -127,11 +127,13 @@ export function drawRunShelf(host,record,options) {
       if(island||!next.uppers.includes(element.upper?.type))delete element.upper;
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;
-      delete element.style;delete element.faucet_model;
-      if(['oven_tower','pantry','fridge'].includes(type))delete element.backsplash;
+      delete element.style;delete element.faucet_model;delete element.alcove;
+      if(['oven_tower','pantry','fridge','wine_column'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{
       element.variant=value;
+      if(element.type==='wine_column'&&value==='double'&&(element.width_in??24)<36)element.width_in=36;
+      if(element.type==='fridge'&&value==='panel')delete element.alcove;
       if(built&&element.type==='laundry'){
         if(value==='stacked')element.upper={type:'none'};
         else if(value==='side_by_side'&&'width_in' in element&&element.width_in<54)element.width_in=54;
@@ -139,18 +141,20 @@ export function drawRunShelf(host,record,options) {
     }),spec.variants.map(v=>[v,variantLabel(v)]));
     const isAuto=built&&p.fill&&!('width_in' in record.piece.elements[index]);
     const sharedWidth=span?span.widths_in[index]:e.width_in;
-    const minW=built&&e.type==='laundry'&&e.variant==='side_by_side'?54:spec.width_in[0];
+    const minW=e.type==='wine_column'&&e.variant==='double'?36:built&&e.type==='laundry'&&e.variant==='side_by_side'?54:spec.width_in[0];
     field(row,label('width (in)'),isAuto?'':e.width_in,value=>editElement(index,element=>{
       if(value===null)delete element.width_in;else element.width_in=value;
     }),null,[minW,spec.width_in[1]],built&&p.fill?{allowEmpty:true,placeholder:isAuto?`Auto (${fmtIn(sharedWidth)} in)`:'Auto'}:{});
-    if(!island&&spec.uppers.length>1){
+    if(!built)field(row,label('Pull-forward (in)'),record.piece.elements[index].forward_in??'',value=>editElement(index,element=>{if(value===null||value===0)delete element.forward_in;else element.forward_in=value;}),null,[0,3],{allowEmpty:true,placeholder:'0'});
+    if(e.type==='fridge'&&e.variant!=='panel')field(row,label('Alcove'),!!e.alcove,value=>editElement(index,element=>{if(value){element.alcove=true;delete element.upper;}else delete element.alcove;}));
+    if(!island&&spec.uppers.length>1&&!e.alcove){
       const upper=field(row,label('upper'),e.upper.type,value=>editElement(index,element=>{element.upper={type:value};}),spec.uppers.map(v=>[v,!built&&v==='stacked'?'Stacked to ceiling':labels[v]]));
       if(!built&&e.width_in<24&&spec.uppers.includes('niche')){
         [...upper.children].find(o=>o.value==='niche').disabled=true;
         const reason=document.createElement('small');reason.textContent='A niche needs an upper at least 24 in wide.';row.append(reason);
       }
     }
-    if(!built&&!island&&!['oven_tower','pantry','fridge'].includes(e.type))field(row,label('Backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
+    if(!built&&!island&&!['oven_tower','pantry','fridge','wine_column'].includes(e.type))field(row,label('Backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
       if(value==='full')element.backsplash=value;else delete element.backsplash;
     }),[['uppers','Run setting'],['full','Full height']]);
     if(e.type==='sink')field(row,label('Sink style'),e.style??'undermount',value=>editElement(index,element=>{
@@ -193,7 +197,7 @@ export function drawRunShelf(host,record,options) {
       if(!allowed){[...input.children].find(o=>o.value==='lazy_susan').disabled=true;const reason=document.createElement('small');reason.textContent='Lazy susan needs both arms 36 in or longer.';s.append(reason);}
     }}
   }
-  const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless'};
+  const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
   for(const key of (island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
     resolve:ref=>surfaceDescription(getPlan(),{ref:ref??(key==='hood'?parsed()?.materials.box:null),role:roles[key],building:building(),level:frame()?.level},getKit()),
     materialOperation:ref=>operation({materials:{...latest()?.materials,[key]:ref}}),

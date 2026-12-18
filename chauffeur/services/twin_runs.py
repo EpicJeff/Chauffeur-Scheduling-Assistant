@@ -12,15 +12,15 @@ STYLE_OPTIONS = dict(door=('slab','shaker','raised','glass'), hardware=('bar','k
 STYLE_DEFAULTS = dict(door='shaker', hardware='bar', toe_kick=True, crown=False)
 UPPERS = dict(bottom_in=(24,120,54), height_in=(6,96,36))
 EXTENSION_RANGE = (12, 72, 36)
-ISLAND_TYPES = ('base', 'sink', 'dishwasher', 'range', 'cooktop', 'filler')
-ISLAND_SLOTS = ('box', 'doors', 'counter', 'hardware', 'appliance')
+ISLAND_TYPES = ('base', 'sink', 'dishwasher', 'range', 'cooktop', 'filler', 'rangetop', 'beverage_fridge', 'appliance_bay')
+ISLAND_SLOTS = ('box', 'doors', 'counter', 'hardware', 'appliance', 'sink')
 ISLAND_DEFAULTS = dict(rotation=0, faces='front', seating=dict(side='back', overhang_in=12),
                        ends=dict(left='panel', right='panel'))
 _ISLAND_FACES = ('front', 'both')
 _SEATING_SIDES = ('back', 'left', 'right', 'none')
 _SEATING_OVERHANG = (6, 24, 12)
 _ISLAND_ENDS = ('panel', 'waterfall', 'legs', 'none')
-_TALL_KITCHEN_TYPES = ('oven_tower', 'pantry', 'fridge')
+_TALL_KITCHEN_TYPES = ('oven_tower', 'pantry', 'fridge', 'wine_column')
 _WALKWAY_MIN_IN = 36
 _PENINSULA_GAP_IN = 1
 _WALKWAY_SIDES = dict(front='in front of', back='behind', left='left of', right='right of')
@@ -38,18 +38,20 @@ def _sink_issues(parsed):
     return [dict(kind='sink',element=i,message='An apron sink needs a sink base 30 in wide or more.')
             for i,e in enumerate(parsed['elements']) if e['type']=='sink' and e.get('style')=='apron' and e['width_in']<30]
 
-SLOTS = ('box','doors','counter','backsplash','hardware','appliance','hood')
+SLOTS = ('box','doors','counter','backsplash','hardware','appliance','hood','sink')
 ELEMENT_TYPES = {}
 for _type, _name, _width, _variants in [
     ('base','Base',(9,48,18),('doors','drawers')), ('sink','Sink',(24,48,36),()),
     ('dishwasher','Dishwasher',(18,24,24),()), ('range','Range',(24,48,30),()),
     ('cooktop','Cooktop',(24,48,36),()), ('oven_tower','Oven tower',(27,33,30),('oven_micro','double_oven')),
     ('fridge','Fridge',(24,48,36),('bare','panel')), ('pantry','Pantry',(12,36,24),()),
-    ('filler','Filler',(1,6,3),())]:
-    _upper = 'hood' if _type in ('range','cooktop') else 'none' if _type in ('oven_tower','pantry') else 'cabinet'
+    ('filler','Filler',(1,6,3),('plain','fluted')),
+    ('rangetop','Rangetop',(24,48,36),()), ('beverage_fridge','Beverage fridge',(15,24,24),()),
+    ('wine_column','Wine column',(18,48,24),('single','double')), ('appliance_bay','Appliance bay',(18,36,24),())]:
+    _upper = 'hood' if _type in ('range','cooktop','rangetop') else 'none' if _type in ('oven_tower','pantry','wine_column') else 'cabinet'
     ELEMENT_TYPES[_type] = dict(name=_name, width_in=_width, variants=_variants, upper=_upper,
-        uppers=('none',) if _type in ('oven_tower','pantry') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hutch',) if _type=='base' else ()) + (('hood','chimney_hood','microwave') if _type in ('range','cooktop') else ()),
-        model=_type in ('dishwasher','range','oven_tower','fridge','cooktop','sink'))
+        uppers=('none',) if _type in ('oven_tower','pantry','wine_column') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hutch',) if _type=='base' else ()) + (('hood','chimney_hood','microwave') if _type in ('range','cooktop','rangetop') else ()),
+        model=_type in ('dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'))
 EPS = 1e-6
 BUILT_IN_SLOTS = ('box','doors','top','back','seat','hardware','appliance')
 BUILT_IN_PRESETS = ('bookcase_wall','fireplace_alcoves','mudroom_bench','laundry_wall','nook_bench','window_seat','desk','hook_rail')
@@ -207,7 +209,7 @@ def record_error(value):
                         return f'Choose extension end start or end and a length from {lo} to {hi} in.'
                     if ext.get('length_in') == default: del ext['length_in']
     for e in r['elements']:
-        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model'} or not isinstance(e.get('type'), str):
+        if not isinstance(e, dict) or set(e) - {'type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove'} or not isinstance(e.get('type'), str):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid island element.' if island else 'Choose a valid kitchen run element.'
         if island:
             if e['type'] in _TALL_KITCHEN_TYPES:
@@ -217,9 +219,19 @@ def record_error(value):
         elif e['type'] not in _types(r):
             return 'Choose a valid built-in element; kitchen elements cannot be used on built-ins.' if built else 'Choose a valid kitchen run element.'
         spec = element_spec(r,e); name = spec['name']
+        if 'forward_in' in e:
+            if built: return 'Pull-forward is for kitchens and islands.'
+            if not porch._number(e['forward_in']) or not 0<=e['forward_in']<=3: return 'Choose a pull-forward from 0 to 3 in.'
+            if e['forward_in']==0: del e['forward_in']
+        if 'alcove' in e:
+            if e['type']!='fridge': return 'Only a fridge takes an alcove.'
+            if type(e['alcove']) is not bool: return 'Choose true or false for a fridge alcove.'
+            if e['alcove'] and e.get('variant')=='panel': return 'A panelled fridge is already built in.'
+            if e['alcove'] and 'upper' in e and e['upper']!={'type':'cabinet'}: return 'A fridge alcove has its own bridge cabinet.'
+            if not e['alcove']: del e['alcove']
         if isinstance(e.get('upper'),dict) and e['upper'].get('type')=='microwave':
             if built or island: return 'An over-the-range microwave goes over a range or cooktop on a wall run.'
-            if e['type'] not in ('range','cooktop'): return 'An over-the-range microwave goes over a range or cooktop.'
+            if e['type'] not in ('range','cooktop','rangetop'): return 'An over-the-range microwave goes over a range or cooktop.'
             if 'depth_in' in e['upper']: return 'An over-the-range microwave is 15.5 in deep.'
         if 'style' in e:
             if e['type']!='sink': return 'Only a sink takes a sink style.'
@@ -250,6 +262,8 @@ def record_error(value):
             else:
                 if e['variant'] not in spec['variants']: return f'Choose a valid {name} variant.'
                 if e['variant'] == spec['variants'][0]: del e['variant']
+        if e['type']=='wine_column' and e.get('variant')=='double' and e.get('width_in',spec['width_in'][2])<36:
+            return 'Choose a double Wine column width of at least 36 in.'
         if built and e['type']=='laundry' and e.get('variant','side_by_side')=='side_by_side' and e.get('width_in',spec['width_in'][2])<54:
             return 'Choose a side-by-side Laundry width of at least 54 in.'
         if not built and not island and isinstance(e.get('upper'),dict):
@@ -341,9 +355,9 @@ def island_frame(building, run):
     leg_ov = (3.5 + 1.5) / 12
     lo_x = -(so if side == 'left' else leg_ov if parsed['ends']['left'] == 'legs' else ov)
     hi_x = bw + (so if side == 'right' else leg_ov if parsed['ends']['right'] == 'legs' else ov)
-    lo_z = -ov
+    lo_z = -ov - max((e.get('forward_in',0) for e in parsed['elements']),default=0)/12
     hi_z = bd + (so if side == 'back' else ov)
-    cx, cz = (lo_x + hi_x) / 2, (lo_z + hi_z) / 2
+    cx, cz = (lo_x + hi_x) / 2, (-ov + hi_z) / 2
     centre = [parsed['at'][0] + 0, parsed['at'][1] + 0]
     def to_plan(ix, iz):
         dx, dz = ix - cx, iz - cz
@@ -461,7 +475,7 @@ def hood_canopy_sides(parsed,frame,span):
     neighbours=[next((n for n in frame['elements'] if abs(n['hi_ft']-span['lo_ft'])<EPS),None),
                 next((n for n in frame['elements'] if abs(n['lo_ft']-span['hi_ft'])<EPS),None)]
     return [dict(element=n['index'] if n is not None else None,
-                 clear=n is not None and parsed['elements'][n['index']]['type'] not in ('oven_tower','pantry','fridge')) for n in neighbours]
+                 clear=n is not None and parsed['elements'][n['index']]['type'] not in ('oven_tower','pantry','fridge','wine_column')) for n in neighbours]
 
 
 def run_upper_cuts(building, run):
@@ -854,8 +868,8 @@ def run_fit(building,run,corners=None):
                                     parsed['uppers']['height_in']-height<10,abs(e['width_in']-30)>EPS),MICROWAVE_MESSAGES):
                 if bad: issues.append(dict(kind='microwave',element=i,message=message))
         add(i,'wall_end',max(f['line']['start']-lo,hi-f['line']['end'],0)*12,'runs {inches} in past the wall end.')
-        tall=e['type'] in ('oven_tower','pantry') or e['type']=='fridge' and e['variant']=='panel'
-        base=e['type'] not in ('oven_tower','pantry','fridge')
+        tall=e['type'] in ('oven_tower','pantry','wine_column') or e['type']=='fridge' and e['variant']=='panel'
+        base=e['type'] not in ('oven_tower','pantry','fridge','wine_column')
         upper_top=built_top if built else parsed['uppers']['bottom_in']+parsed['uppers']['height_in']
         top=upper_top if tall or e['upper']['type']!='none' else SIZES['fridge_height_in'] if e['type']=='fridge' else SIZES['counter_top_in']+SIZES['counter_thickness_in']
         if parsed['style']['crown'] and (tall or e['upper']['type']!='none'): top+=SIZES['crown_in']

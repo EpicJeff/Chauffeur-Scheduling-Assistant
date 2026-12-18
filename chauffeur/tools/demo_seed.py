@@ -503,6 +503,32 @@ def kitchen_fixtures_demo_model():
     return model
 
 
+def kitchen_appliances_demo_model():
+    """Separate invented Task 25 wall; never changes the pinned kitchens."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan=synthetic_plan(gutters_on=False)
+    building=plan['buildings'][0]
+    plan['buildings']=[building]
+    building['rooms'][0]['name']='Kitchen appliances'
+    # The north wall has 36 ft, enough for this 20 ft composition clear of ends.
+    building['openings']=[o for o in building.get('openings',[]) if o.get('wall')!='w2']
+    model=assemble(plan)[0]
+    elements=[dict(type='sink',width_in=36,style='apron'),
+              dict(type='beverage_fridge'),dict(type='filler',variant='fluted',forward_in=2),
+              dict(type='rangetop',forward_in=2,upper=dict(type='chimney_hood')),
+              dict(type='filler',variant='fluted',forward_in=2),dict(type='appliance_bay'),
+              dict(type='wine_column',width_in=36,variant='double'),dict(type='fridge',alcove=True)]
+    return twin_model_ops.apply(model,dict(op='add_run',building=building['id'],wall='w2',side='left',at=28,
+        elements=elements,style=dict(crown=True),backsplash='full'))[0]
+
+
+def seed_kitchen_appliances():
+    _require_demo_storage('demo kitchen appliances seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_appliances_demo_model(), 'edit', note='demo kitchen appliances and storage')
+
+
 def seed_kitchen_fixtures():
     _require_demo_storage('demo kitchen fixtures seed')
     from services import twin_store
