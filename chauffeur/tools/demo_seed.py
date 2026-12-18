@@ -475,17 +475,37 @@ def kitchen_demo_model():
     model = twin_model_ops.apply(model, dict(op='split_wall', building='synth-house', wall='w1', at=17))[0]
     model = twin_model_ops.apply(model, dict(op='update_run', building='synth-house', run='run:0',
                                            extension=dict(end='start', length_in=36)))[0]
-    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
+    model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
         host=dict(floor='rm1'), at=[27, 14], rotation=180,
         elements=[dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
                   dict(type='base', width_in=18, variant='drawers')],
         seating=dict(side='back', overhang_in=12), ends=dict(left='waterfall', right='legs')))[0]
+    return model
 
 
-def seed_kitchen():
+def island_demo_model():
+    """Two invented islands, including shallow back storage and side-facing ends."""
+    from services import twin_model_ops
+    model = kitchen_demo_model()
+    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
+        host=dict(floor='rm1'), at=[16, 10], rotation=180, faces='both', back=dict(depth_in=12),
+        elements=[dict(type='base', width_in=36), dict(type='base', width_in=24)],
+        seating=dict(side='back', overhang_in=12), ends=dict(left='cabinet', right='full_panel')))[0]
+
+
+def kitchen_table_demo_model():
+    """The invented kitchen with a table sharing the wall counter's front edge."""
+    from services import twin_model_ops
+    model = kitchen_demo_model()
+    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
+        form='table', host=dict(floor='rm1'), at=[32.0625, 16.625], rotation=90,
+        length_in=72, width_in=36, height_in=36, legs='corner'))[0]
+
+
+def seed_kitchen(back_ends=False, table=False):
     _require_demo_storage('demo kitchen seed')
     from services import twin_store
-    twin_store.update_model(lambda _: kitchen_demo_model(), 'edit', note='demo L kitchen')
+    twin_store.update_model(lambda _: kitchen_table_demo_model() if table else island_demo_model() if back_ends else kitchen_demo_model(), 'edit', note='demo L kitchen')
 
 
 def kitchen_fixtures_demo_model():
@@ -501,6 +521,70 @@ def kitchen_fixtures_demo_model():
             if element['type']=='range': element['upper']=dict(type='microwave')
         model=twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run=run['id'],elements=elements))[0]
     return model
+
+
+def kitchen_appliances_demo_model():
+    """Separate invented Task 25 wall; never changes the pinned kitchens."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan=synthetic_plan(gutters_on=False)
+    building=plan['buildings'][0]
+    plan['buildings']=[building]
+    building['rooms'][0]['name']='Kitchen appliances'
+    # The north wall has 36 ft, enough for this 20 ft composition clear of ends.
+    building['openings']=[o for o in building.get('openings',[]) if o.get('wall')!='w2']
+    model=assemble(plan)[0]
+    elements=[dict(type='sink',width_in=36,style='apron'),
+              dict(type='beverage_fridge'),dict(type='filler',variant='fluted',forward_in=2),
+              dict(type='rangetop',forward_in=2,upper=dict(type='chimney_hood')),
+              dict(type='filler',variant='fluted',forward_in=2),dict(type='appliance_bay'),
+              dict(type='wine_column',width_in=36,variant='double'),dict(type='fridge',alcove=True)]
+    return twin_model_ops.apply(model,dict(op='add_run',building=building['id'],wall='w2',side='left',at=28,
+        elements=elements,style=dict(crown=True),backsplash='full'))[0]
+
+
+def kitchen_stacked_tall_demo_model():
+    """Opt-in north-wall towers, aligned stacks and both per-tier glass choices."""
+    from services import twin_model_ops
+    model=kitchen_appliances_demo_model()
+    elements=[dict(type='base',width_in=36,upper=dict(type='stacked',glass='top')),
+              dict(type='oven_tower',width_in=30,variant='double_oven',upper=dict(type='stacked')),
+              dict(type='pantry',width_in=24,upper=dict(type='stacked',glass='both')),
+              dict(type='wine_column',width_in=24,upper=dict(type='stacked')),
+              dict(type='base',width_in=30,upper=dict(type='stacked',glass='both')),
+              dict(type='fridge',width_in=36,upper=dict(type='stacked'))]
+    return twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run='run:0',elements=elements))[0]
+
+
+def seed_kitchen_stacked_tall():
+    _require_demo_storage('demo stacked tall seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_stacked_tall_demo_model(), 'edit', note='demo stacked tall and glass tiers')
+
+
+def kitchen_panels_demo_model():
+    """Invented panel choices beside glass appliances and the fridge alcove."""
+    from copy import deepcopy
+    from services import twin_model_ops
+    model=kitchen_appliances_demo_model()
+    from services.twin_model_bridge import flatten
+    r=flatten(model)['buildings'][0]['runs'][0]
+    elements=deepcopy(r['elements'])
+    elements[1]['panels']='right'
+    elements[6]['panels']='left'
+    return twin_model_ops.apply(model,dict(op='update_run',building='synth-house',run=r['id'],elements=elements))[0]
+
+
+def seed_kitchen_panels():
+    _require_demo_storage('demo kitchen panels seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_panels_demo_model(), 'edit', note='demo appliance side panels')
+
+
+def seed_kitchen_appliances():
+    _require_demo_storage('demo kitchen appliances seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: kitchen_appliances_demo_model(), 'edit', note='demo kitchen appliances and storage')
 
 
 def seed_kitchen_fixtures():

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
-import { runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours, satOverlapFt, wallRunFootprint } from './kitchen_runs.js';
+import { runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours, satOverlapFt, wallRunFootprint, applianceHandleRight } from './kitchen_runs.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { offsetSurfaceUvs, offsetSurfaceUvParts } from './twin_library.js';
@@ -17,7 +17,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
   parent=parent.children.find(g=>g.userData.levelKey===levelKey)||parent;
   const level=building.levels.find(l=>l.id===f.room.level),finishes=new Map(),sourceParts=new Map(),settledFrames=new Map();
   const collect=r=>{
-    const slots=new Map();for(const o of partsFor(r.id)){const slot=o.userData.bakePart?.replace(/^kitchen-run-/,'');if(slot)slots.set(slot,{finish:o.material,ref:o.userData.surfaceRef,source:o});}
+    const slots=new Map();for(const o of partsFor(r.id)){const slot=o.userData.bakePart?.replace(/^kitchen-run-/,'');if(slot)slots.set(o.userData.runFinishSlot||slot,{finish:o.material,ref:o.userData.surfaceRef,source:o});}
     finishes.set(r.id,slots);sourceParts.set(r.id,partsFor(r.id));
   };
   for(const r of building.runs||[]){
@@ -46,10 +46,11 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       const slots=finishes.get(r.id),own=slots?.get(slot);
       if(own)return own;
       if(['hood','top','back'].includes(slot)&&slots?.has('box'))return slots.get('box');
+      if(slot==='sink'&&!r.materials?.sink&&slots?.has('appliance'))return slots.get('appliance');
       const across=[...finishes.values()].map(s=>s.get(slot)).find(Boolean);
       const finish=across?.finish||shared[slot]||slots?.get('box')?.finish||[...finishes.values()].map(s=>s.get('box')?.finish).find(Boolean)||shared.hood;
       if(!finish)throw new Error(`No settled material for run slot ${slot}.`);
-      const parsed=r.materials||{},ref=parsed[slot]??(['hood','top','back'].includes(slot)?parsed.box:null)??across?.ref;
+      const parsed=r.materials||{},ref=parsed[slot]??(slot==='sink'?parsed.appliance:['hood','top','back'].includes(slot)?parsed.box:null)??across?.ref;
       return {finish,ref};
     },
     mesh:(p,g,m,_unused,seed,ref,part)=>{
@@ -74,7 +75,12 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
     const at=r.kind==='island'?f.centre:f.face,angle=r.kind==='island'?(r.rotation||0)*Math.PI/180:Math.atan2(f.along[1],f.along[0]);
     return new THREE.Matrix4().makeRotationY(angle).setPosition(at[0],f.floor,-at[1]);
   };
+  const modelCopies=new Map();
   const copyModels=(b,r)=>{
+    const key=content;let copies=modelCopies.get(key);if(!copies){copies=new Map();modelCopies.set(key,copies);}
+    for(const copy of copies.get(r.id)||[])copy.removeFromParent();
+    const nextCopies=[];copies.set(r.id,nextCopies);
+    sourceParts.set(r.id,partsFor(r.id));
     const seen=new Set(),before=building.runs.find(n=>n.id===r.id);if(!before)return;
     const delta=pose(b,r).multiply(pose(building,before).invert());
     for(let o of sourceParts.get(r.id)||[]){
@@ -85,7 +91,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       if(o.parent){o.updateWorldMatrix(true,false);parent.updateWorldMatrix(true,false);matrix.copy(parent.matrixWorld).invert().multiply(o.matrixWorld);}
       else matrix.copy(o.matrix);
       matrix.premultiply(delta);matrix.decompose(copy.position,copy.quaternion,copy.scale);
-      copy.traverse(o=>{o.userData={};});content.add(copy);
+      copy.traverse(o=>{o.userData={};});content.add(copy);nextCopies.push(copy);
     }
   };
   copyModels(building,run);
@@ -95,11 +101,12 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
   // Imports attach to the settled kitchen container (or level after a patch).
   // Remember additions even when they replace a placeholder without changing
   // the child count; unchanged frames only check this flag.
-  let maskDirty=false,maskedIds=[];
+  let maskDirty=false,maskQueued=false,disposed=false,maskedIds=[],previewBuilding=building;
   const maskRoots=new Set([parent,...parent.children.filter(o=>o.userData.kitchenBatch)]);
   const onChildAdded=event=>{
-    if(event.child===group)return;
+    if(disposed||event.child===group)return;
     maskDirty=true;
+    if(!maskQueued){maskQueued=true;queueMicrotask(()=>{maskQueued=false;if(!disposed&&maskDirty)refreshModels();});}
     if(event.child.userData.kitchenBatch&&!maskRoots.has(event.child)){
       maskRoots.add(event.child);event.child.addEventListener('childadded',onChildAdded);
     }
@@ -108,6 +115,14 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
   const setMask=ids=>{
     const key=JSON.stringify(ids);if(key===mask&&!maskDirty)return;
     group.removeFromParent();visibility.set(ids,[]);visibility.apply(parent);parent.add(group);mask=key;maskedIds=ids;maskDirty=false;
+  };
+  const refreshModels=()=>{
+    // Refresh both groups: returning from a fallback must not resurrect a placeholder.
+    visibility.restore();
+    const previous=content;
+    content=original;copyModels(building,run);
+    if(inFallback){content=fallback;for(const id of maskedIds){const r=previewBuilding.runs.find(r=>r.id===id);if(r)copyModels(previewBuilding,r);}}
+    content=previous;setMask(maskedIds);
   };
   setMask([run.id]);
   const shape=r=>JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k])=>!['at','rotation','host'].includes(k))));
@@ -142,14 +157,15 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       const other=b.runs.find(o=>o.id===id);if(other.kind!=='island')return [];
       const g=settledFrames.get(id)||islandFrame(b,other);return [[id,satOverlapFt(footprint(),g.footprint)*12>=.05]];
     });
-    return JSON.stringify({islands,cuts:r.kind==='island'?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
+    const handles=tier==='high'&&frame?frame.elements.filter(e=>(e.type==='beverage_fridge'||e.type==='wine_column'&&r.elements[e.index].variant!=='double')&&!r.elements[e.index].model)
+      .map(e=>applianceHandleRight(r,frame,e.lo_ft,e.hi_ft)):[];
+    return JSON.stringify({islands,handles,cuts:r.kind==='island'?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
       corners:corners.filter(c=>c.owner===r.id||c.other===r.id).map(c=>({...c,relative_ft:round(c.corner.reduce((n,v,i)=>n+(v-frame.face[i])*frame.along[i],0))})),
       spans,issues:lastIssues.filter(i=>i.kind!=='walkway').map(i=>[i.kind,i.element,i.overrun_in])});
   };
   const baseEligibility=eligibility(building,run,span);
   return {group,
     update(b,r){
-      if(maskDirty)setMask(maskedIds);
       if(!r||shape(r)!==baseShape||JSON.stringify(r.host)!==JSON.stringify(run.host))return false;
       const next=island?null:runSpan(b,r);
       if(eligibility(b,r,next)!==baseEligibility)return false;
@@ -163,7 +179,8 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       }else{
         const centre=islandFrame(b,r).centre;group.position.set(centre[0],f.floor,-centre[1]);group.rotation.y=((r.rotation||0)-(run.rotation||0))*Math.PI/180;
       }
-      if(inFallback){original.visible=true;fallback.visible=false;inFallback=false;setMask([run.id]);}
+      if(inFallback){original.visible=true;fallback.visible=false;inFallback=false;maskedIds=[run.id];if(maskDirty)refreshModels();else setMask([run.id]);}
+      else if(maskDirty)refreshModels();
       group.updateMatrixWorld(true);return true;
     },
     fit:(b,r)=>b===lastBuilding&&r===lastRun?lastIssues:runFit(b,r,cornersFor(b),{buttsIncluded:true}),
@@ -171,7 +188,8 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
     // corner neighbours. Stage it in the gesture so Escape can discard it
     // without paying for a second settle or disturbing the authored scene.
     preview(b){
-      content=fallback;
+      visibility.restore();maskDirty=true;
+      previewBuilding=b;content=fallback;modelCopies.delete(fallback);
       fallback.traverse(o=>{if(o.isMesh&&geometries.delete(o.geometry))o.geometry.dispose();});fallback.clear();
       original.visible=false;fallback.visible=true;inFallback=true;
       const moved=b.runs.find(r=>r.id===run.id),corners=b===lastBuilding&&moved===lastRun?lastCorners:cornersFor(b);
@@ -189,6 +207,6 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       }finally{uvParts.length=0;}
       setMask(runs.map(r=>r.id));group.updateMatrixWorld(true);
     },
-    dispose(){for(const root of maskRoots)root.removeEventListener('childadded',onChildAdded);group.removeFromParent();visibility.restore();for(const g of geometries)g.dispose();for(const g of boxes.values())g.dispose();},
+    dispose(){disposed=true;for(const root of maskRoots)root.removeEventListener('childadded',onChildAdded);group.removeFromParent();visibility.restore();for(const g of geometries)g.dispose();for(const g of boxes.values())g.dispose();},
   };
 }

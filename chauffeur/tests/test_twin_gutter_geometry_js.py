@@ -798,6 +798,22 @@ await test('kitchen_details_bake_stamp_is_conditional', async () => {
   assert.equal(has({...basic,backsplash:'bad'}),false);
 });
 
+await test('kitchen_appliances_stamp_and_sink_role',async()=>{
+ const p=house(),b=p.buildings[0];b.rooms=[{id:'kitchen',level:'L1',polygon:b.levels[0].outline}];
+ const r={id:'run:0',host:{wall:'w0',side:'left'},at:10,elements:[{type:'base'}]};b.runs=[r];
+ const has=()=>keyInputs({plan:p}).generator.includes('+kitchen-appliances-1');assert.equal(has(),false);
+ for(const e of [{type:'rangetop'},{type:'base',forward_in:1},{type:'filler',variant:'fluted'},{type:'beverage_fridge'},{type:'wine_column'},{type:'appliance_bay'},{type:'fridge',alcove:true},{type:'sink',style:'apron'}]){
+  r.elements=[e];assert.equal(has(),true,JSON.stringify(e));
+  for(const state of ['ghost','proposal']){r.state=state;assert.equal(has(),false);}delete r.state;
+  r.host.wall='missing';assert.equal(has(),false);r.host.wall='w0';
+ }
+ r.elements=[{type:'sink'}];assert.equal(has(),false);
+ r.materials={sink:{id:'invented-sink-finish'}};const kit=clone(input.kit);
+ kit.manifest['invented-sink-finish']={kind:'material',household:true,revision:1,color:'#ffffff'};
+ const key=()=>buildingKey(p,b,kit,'high'),before=key();kit.manifest['invented-sink-finish'].revision=2;
+ assert.notEqual(key(),before,'sink stainless role tracks library revisions');
+});
+
 await test('kitchen_hood_and_box_finish_revisions_invalidate_bake_key', async () => {
   for (const slot of ['box','hood']) {
     const p=house(),b=p.buildings[0],id='invented-run-finish';

@@ -4,19 +4,27 @@ import { recordError as fireplaceRecordError } from './room_fireplaces.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { planes } from './twin_roof.js';
 import { roofPoint, isSupported } from './roof_supports.js';
+import { roofLowersCeiling } from './ceiling_slots.js';
 
 export const OPS=['add_run','update_run','delete_run'];
 export const FIELDS=['kind','host','at','elements','style','uppers','corners','materials','fill','top',
-  'rotation','faces','seating','ends','extension','backsplash'];
+  'rotation','faces','seating','ends','extension','backsplash','back','form','length_in','width_in','height_in','legs'];
+export const TABLE_RANGES={length_in:[24,192,72],width_in:[18,60,36],height_in:[28,44,36]};
+export const TABLE_SLOTS=['top','base'];
+const TABLE_FIELDS=['length_in','width_in','height_in','legs'];
+const TABLE_CABINETS=['elements','faces','seating','ends','back','uppers','appliances','appliance','upper'];
+export const TABLE_NO_CABINETS='A table has no cabinets. Switch it to Island to add them.';
+const tableCabinets=r=>r.kind==='island'&&r.form==='table'&&TABLE_CABINETS.some(k=>k in r);
 export const STYLE_OPTIONS={door:['slab','shaker','raised','glass'],hardware:['bar','knob','cup','none']};
 export const STYLE_DEFAULTS={door:'shaker',hardware:'bar',toe_kick:true,crown:false};
 export const UPPERS={bottom_in:[24,120,54],height_in:[6,96,36]};
 export const EXTENSION_RANGE=[12,72,36];
-export const ISLAND_TYPES=['base','sink','dishwasher','range','cooktop','filler'];
-export const ISLAND_SLOTS=['box','doors','counter','hardware','appliance'];
+export const ISLAND_TYPES=['base','sink','dishwasher','range','cooktop','filler','rangetop','beverage_fridge','appliance_bay'];
+export const ISLAND_SLOTS=['box','doors','counter','hardware','appliance','sink'];
 export const ISLAND_DEFAULTS={rotation:0,faces:'front',seating:{side:'back',overhang_in:12},ends:{left:'panel',right:'panel'}};
 const ISLAND_FACES=['front','both'],SEATING_SIDES=['back','left','right','none'],SEATING_OVERHANG=[6,24,12];
-const ISLAND_ENDS=['panel','waterfall','legs','none'],TALL_KITCHEN_TYPES=['oven_tower','pantry','fridge'];
+const ISLAND_ENDS=['panel','full_panel','waterfall','legs','cabinet','shelves','none'],TALL_KITCHEN_TYPES=['oven_tower','pantry','fridge','wine_column'];
+const storageEnd=type=>['cabinet','shelves'].includes(type);
 const WALKWAY_MIN_IN=36,PENINSULA_GAP_IN=1,WALKWAY_SIDES={front:'in front of',back:'behind',left:'left of',right:'right of'};
 export const SIZES={counter_top_in:36,counter_thickness_in:1.5,base_depth_in:24,counter_depth_in:25.5,
   upper_depth_in:12,tall_depth_in:24,toe_kick_height_in:4,toe_kick_depth_in:3,crown_in:3,
@@ -28,17 +36,19 @@ export const MICROWAVE_MESSAGES=[
   'Over-the-range microwaves are 30 in wide.'];
 const sinkIssues=p=>p.elements.flatMap((e,element)=>e.type==='sink'&&e.style==='apron'&&e.width_in<30
   ?[{kind:'sink',element,message:'An apron sink needs a sink base 30 in wide or more.'}]:[]);
-export const SLOTS=['box','doors','counter','backsplash','hardware','appliance','hood'];
+export const SLOTS=['box','doors','counter','backsplash','hardware','appliance','hood','sink'];
 export const KITCHEN_DETAIL_UPPERS=['stacked','chimney_hood','hutch','niche','floating_shelf'];
 export const ELEMENT_TYPES={};
 for(const [type,name,width,variants] of [
   ['base','Base',[9,48,18],['doors','drawers']],['sink','Sink',[24,48,36],[]],
   ['dishwasher','Dishwasher',[18,24,24],[]],['range','Range',[24,48,30],[]],
   ['cooktop','Cooktop',[24,48,36],[]],['oven_tower','Oven tower',[27,33,30],['oven_micro','double_oven']],
-  ['fridge','Fridge',[24,48,36],['bare','panel']],['pantry','Pantry',[12,36,24],[]],['filler','Filler',[1,6,3],[]]]){
-  const hood=['range','cooktop'].includes(type),tall=['oven_tower','pantry'].includes(type);
+  ['fridge','Fridge',[24,48,36],['bare','panel']],['pantry','Pantry',[12,36,24],[]],['filler','Filler',[1,6,3],['plain','fluted']],
+  ['rangetop','Rangetop',[24,48,36],[]],['beverage_fridge','Beverage fridge',[15,24,24],[]],
+  ['wine_column','Wine column',[18,48,24],['single','double']],['appliance_bay','Appliance bay',[18,36,24],[]]]){
+  const hood=['range','cooktop','rangetop'].includes(type),tall=['oven_tower','pantry','wine_column'].includes(type);
   ELEMENT_TYPES[type]={name,width_in:width,variants,upper:hood?'hood':tall?'none':'cabinet',
-    uppers:tall?['none']:['cabinet','glass','shelf','none','stacked','niche','floating_shelf',...(type==='base'?['hutch']:[]),...(hood?['hood','chimney_hood','microwave']:[])],model:['dishwasher','range','oven_tower','fridge','cooktop','sink'].includes(type)};
+    uppers:tall?['none','stacked']:['cabinet','glass','shelf','none','stacked','niche','floating_shelf',...(type==='base'?['hutch']:[]),...(hood?['hood','chimney_hood','microwave']:[])],model:['dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'].includes(type)};
 }
 export const BUILT_IN_SLOTS=['box','doors','top','back','seat','hardware','appliance'];
 export const BUILT_IN_PRESETS=['bookcase_wall','fireplace_alcoves','mudroom_bench','laundry_wall','nook_bench','window_seat','desk','hook_rail'];
@@ -56,7 +66,7 @@ for(const [type,name,width,variants,depth,top,upper] of [
     uppers:['tall','bookcase','filler','hook_rail'].includes(type)?['none']:BUILT_IN_UPPERS,model:type==='laundry'};
 }
 const types=r=>r.kind==='built_in'?BUILT_IN_TYPES:ELEMENT_TYPES;
-export const elementSpec=(r,e)=>r.kind==='island'?{...types(r)[e.type],upper:'none',uppers:['none']}
+export const elementSpec=(r,e)=>r.kind==='island'?{...(e.type==='shelves'?BUILT_IN_TYPES.shelves:types(r)[e.type]),upper:'none',uppers:['none']}
   :r.kind==='built_in'&&e.type==='laundry'&&e.variant==='stacked'
   ?{...types(r)[e.type],upper:'none',uppers:['none'],top_in:80}:types(r)[e.type];
 const spec=elementSpec;
@@ -74,6 +84,8 @@ export const NO_ISLAND_ROOM='Put the island on a room floor.';
 
 export function kitchenRun(run){
   const r=structuredClone(run);
+  if(r.kind==='island'&&r.form==='table')return {...r,rotation:r.rotation??0,
+    ...Object.fromEntries(Object.entries(TABLE_RANGES).map(([k,v])=>[k,r[k]??v[2]])),legs:r.legs??'corner',materials:r.materials??{}};
   r.kind??='kitchen';r.style={...STYLE_DEFAULTS,...r.style};
   if(r.kind==='built_in'){r.style.face_frame??=true;r.fill??=false;r.top??='ceiling';}else delete r.style.face_frame;
   if(r.kind==='kitchen'){
@@ -85,13 +97,19 @@ export function kitchenRun(run){
     r.rotation??=ISLAND_DEFAULTS.rotation;r.faces??=ISLAND_DEFAULTS.faces;
     r.seating={...ISLAND_DEFAULTS.seating,...(r.seating||{})};
     r.ends={...ISLAND_DEFAULTS.ends,...(r.ends||{})};
+    if(storageEnd(r.ends.left)||storageEnd(r.ends.right))r.ends.depth_in??=12;
+    if(r.faces==='both')r.back={depth_in:24,...r.back};else delete r.back;
   }
   r.materials??={};
-  for(const e of r.elements||[]){const s=spec(r,e);if(!(r.kind==='built_in'&&r.fill))e.width_in??=s.width_in[2];if(s.variants.length)e.variant??=s.variants[0];e.upper??={type:s.upper};}
+  for(const e of (r.back?.elements?[...r.elements,...r.back.elements]:r.elements||[])){const s=spec(r,e);if(!(r.kind==='built_in'&&r.fill))e.width_in??=s.width_in[2];if(s.variants.length)e.variant??=s.variants[0];e.upper??={type:s.upper};if(takesPanels(e))e.panels??='both';}
   return r;
 }
 
+export const takesPanels=e=>['dishwasher','beverage_fridge','wine_column','laundry'].includes(e.type)||e.type==='fridge'&&(e.variant??'bare')==='bare';
+export const panelInsets=e=>takesPanels(e)?[(e.panels??'both')==='both'||e.panels==='left'?.75/12:0,(e.panels??'both')==='both'||e.panels==='right'?.75/12:0]:[0,0];
+
 export function recordError(value){
+  if(object(value)&&tableCabinets(value))return TABLE_NO_CABINETS;
   if(!object(value)||Object.keys(value).some(k=>![...FIELDS,'id'].includes(k)))return 'Choose valid kitchen run settings.';
   if('id' in value&&(typeof value.id!=='string'||!/^run:[0-9]+$/.test(value.id)))return 'Choose a kitchen run id like run:0.';
   const kind=value.kind??'kitchen';
@@ -104,8 +122,15 @@ export function recordError(value){
     if(!object(h)||Object.keys(h).sort().join(',')!=='side,wall'||typeof h.wall!=='string'||!['left','right'].includes(h.side))return 'Choose a wall and side for the kitchen run.';
     if(!Number.isFinite(value.at))return 'Choose a finite kitchen run position.';
   }
+  if('form' in value){
+    if(!island)return 'Form and table sizes belong to islands.';
+    if(!['island','table'].includes(value.form))return 'Choose island or table for the island form.';
+  }
+  if(island&&value.form==='table')return tableRecordError(value);
+  if(TABLE_FIELDS.some(k=>k in value))return 'Table sizes and legs belong to tables.';
   if(!Array.isArray(value.elements)||value.elements.length<1)return 'Choose at least 1 kitchen run element.';
   const r=structuredClone(value);r.kind=kind;
+  delete r.form;
   if('backsplash' in r){
     if(kind!=='kitchen')return 'Backsplash height is for wall kitchens.';
     if(!['uppers','full'].includes(r.backsplash))return 'Choose uppers or full for backsplash height.';
@@ -141,13 +166,23 @@ export function recordError(value){
       }
       if(!Object.keys(s).length)delete r.seating;
     }
-    if((r.faces??'front')==='both'&&(r.seating?.side??'back')==='back')return 'Seating on the back needs a one-sided island.';
+    if('back' in r){
+      const back=r.back;
+      if(!object(back)||Object.keys(back).some(k=>!['depth_in','elements'].includes(k))||('elements' in back&&!Array.isArray(back.elements)))return 'Choose valid island back settings.';
+      if('depth_in' in back){if(!Number.isFinite(back.depth_in)||back.depth_in<9||back.depth_in>24)return 'Choose a back depth from 9 to 24 in.';if(back.depth_in===24)delete back.depth_in;}
+      if(!back.elements?.length)delete back.elements;
+      if(r.faces!=='both'||!Object.keys(back).length)delete r.back;
+    }
     if('ends' in r){
-      if(!object(r.ends)||Object.entries(r.ends).some(([k,v])=>!['left','right'].includes(k)||!ISLAND_ENDS.includes(v)))return 'Choose panel, waterfall, legs or none for each island end.';
+      if(!object(r.ends)||Object.entries(r.ends).some(([k,v])=>!['left','right','depth_in'].includes(k)||k!=='depth_in'&&!ISLAND_ENDS.includes(v)))return 'Choose panel, full_panel, waterfall, legs, cabinet, shelves or none for each island end.';
+      if('depth_in' in r.ends&&(!Number.isFinite(r.ends.depth_in)||r.ends.depth_in<9||r.ends.depth_in>18))return 'Choose an end depth from 9 to 18 in.';
+      if(r.ends.depth_in===12||!['left','right'].some(k=>storageEnd(r.ends[k])))delete r.ends.depth_in;
+      for(const side of ['left','right'])if(storageEnd(r.ends[side])&&r.seating?.side===side)return `Seating on the ${side} needs legs, a panel or nothing on that end.`;
       r.ends=Object.fromEntries(Object.entries(r.ends).filter(([,v])=>v!=='panel'));if(!Object.keys(r.ends).length)delete r.ends;
     }
   }else{
     if(['rotation','faces','seating','ends'].some(k=>k in r))return 'Rotation, faces, seating and ends belong to islands.';
+    if('back' in r)return 'Back rows belong to islands.';
     if(built){
       if('uppers' in r||'corners' in r)return 'Built-ins use element uppers and do not own corners; remove uppers and corners settings.';
       if('extension' in r)return 'Counter extensions belong on wall kitchen runs.';
@@ -167,17 +202,42 @@ export function recordError(value){
       }
     }
   }
-  for(const e of r.elements){
-    if(!object(e)||Object.keys(e).some(k=>!['type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model'].includes(k))||typeof e.type!=='string')
+  for(const e of (r.back?.elements?[...r.elements,...r.back.elements]:r.elements)){
+    const back=island&&r.back?.elements?.includes(e);
+    if(back){
+      if(object(e)&&'forward_in' in e)return 'Pull-forward is for the front of an island.';
+      if(e?.type==='sink'&&e.style==='apron')return 'An apron sink goes on the front of an island.';
+      if(!object(e)||!['base','shelves','filler'].includes(e.type))return 'Back rows take base cabinets, shelves or fillers.';
+    }
+    if(!object(e)||Object.keys(e).some(k=>!['type','width_in','depth_in','variant','upper','model','backsplash','style','faucet_model','forward_in','alcove','panels'].includes(k))||typeof e.type!=='string')
       return built?'Choose a valid built-in element; kitchen elements cannot be used on built-ins.':island?'Choose a valid island element.':'Choose a valid kitchen run element.';
     if(island){
       if(TALL_KITCHEN_TYPES.includes(e.type))return `Tall elements can't stand in an island; put the ${ELEMENT_TYPES[e.type].name.toLowerCase()} on a wall run.`;
-      if(!ISLAND_TYPES.includes(e.type))return Object.hasOwn(BUILT_IN_TYPES,e.type)?'Choose a valid island element; built-in elements cannot be used on islands.':'Choose a valid island element.';
+      if(!back&&!ISLAND_TYPES.includes(e.type))return Object.hasOwn(BUILT_IN_TYPES,e.type)?'Choose a valid island element; built-in elements cannot be used on islands.':'Choose a valid island element.';
     }else if(!Object.hasOwn(types(r),e.type))return built?'Choose a valid built-in element; kitchen elements cannot be used on built-ins.':'Choose a valid kitchen run element.';
     const s=spec(r,e),name=s.name;
+    if('panels' in e){
+      if(e.type==='range')return 'A range has no side panels.';
+      if(e.type==='rangetop')return 'A rangetop sits on its drawers; it has no side panels.';
+      if(!takesPanels(e))return 'Only an appliance takes side panels.';
+      if(!['both','left','right','none'].includes(e.panels))return 'Choose both, left, right or none for side panels.';
+      if(e.panels==='both')delete e.panels;
+    }
+    if('forward_in' in e){
+      if(built)return 'Pull-forward is for kitchens and islands.';
+      if(!Number.isFinite(e.forward_in)||e.forward_in<0||e.forward_in>3)return 'Choose a pull-forward from 0 to 3 in.';
+      if(e.forward_in===0)delete e.forward_in;
+    }
+    if('alcove' in e){
+      if(e.type!=='fridge')return 'Only a fridge takes an alcove.';
+      if(typeof e.alcove!=='boolean')return 'Choose true or false for a fridge alcove.';
+      if(e.alcove&&e.variant==='panel')return 'A panelled fridge is already built in.';
+      if(e.alcove&&'upper' in e&&!(object(e.upper)&&e.upper.type==='cabinet'&&Object.keys(e.upper).length===1))return 'A fridge alcove has its own bridge cabinet.';
+      if(!e.alcove)delete e.alcove;
+    }
     if(e.upper?.type==='microwave'){
       if(built||island)return 'An over-the-range microwave goes over a range or cooktop on a wall run.';
-      if(!['range','cooktop'].includes(e.type))return 'An over-the-range microwave goes over a range or cooktop.';
+      if(!['range','cooktop','rangetop'].includes(e.type))return 'An over-the-range microwave goes over a range, cooktop or rangetop.';
       if('depth_in' in e.upper)return 'An over-the-range microwave is 15.5 in deep.';
     }
     if('style' in e){
@@ -200,11 +260,16 @@ export function recordError(value){
     if('depth_in' in e){if(e.type==='hook_rail')return 'Hook rails have no depth setting.';if(!Number.isFinite(e.depth_in)||e.depth_in<6||e.depth_in>36)return 'Choose a built-in depth from 6 to 36 in.';if(e.depth_in===s.depth_in)delete e.depth_in;}
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(e.width_in)||e.width_in<lo||e.width_in>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(e.width_in===d&&!(built&&r.fill))delete e.width_in;}
     if('variant' in e){if(built&&e.type==='laundry'&&e.variant===null)delete e.variant;else{if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}}
+    if(e.type==='wine_column'&&e.variant==='double'&&(e.width_in??s.width_in[2])<36)return 'Choose a double Wine column width of at least 36 in.';
     if(built&&e.type==='laundry'&&(e.variant??'side_by_side')==='side_by_side'&&(e.width_in??s.width_in[2])<54)return 'Choose a side-by-side Laundry width of at least 54 in.';
     if(!built&&!island&&e.upper?.type==='hutch'&&e.type!=='base')return 'A hutch stands on a base cabinet.';
     if(!built&&!island&&e.upper?.type==='niche'&&(e.width_in??s.width_in[2])<24)return 'A niche needs an upper at least 24 in wide.';
     if('upper' in e){
-      if(!object(e.upper)||Object.keys(e.upper).some(k=>!['type','depth_in','height_in','model'].includes(k))||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;
+      if(!object(e.upper)||Object.keys(e.upper).some(k=>!['type','depth_in','height_in','model','glass'].includes(k))||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;
+      if('glass' in e.upper){
+        if(e.upper.type!=='stacked')return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.';
+        if(!['solid','top','both'].includes(e.upper.glass))return 'Choose solid, top or both for stacked glass doors.';
+      }
       if('height_in' in e.upper){
         if(e.upper.type!=='microwave'||!Number.isFinite(e.upper.height_in)||e.upper.height_in<14||e.upper.height_in>20)return 'Choose a microwave height from 14 to 20 in.';
         if(e.upper.height_in===17)delete e.upper.height_in;
@@ -249,6 +314,28 @@ export function recordError(value){
   for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
 }
 
+function tableRecordError(value){
+  if(Object.keys(value).some(k=>!['id','kind','host','at','rotation','form','materials',...TABLE_FIELDS].includes(k)))return 'Choose valid table settings.';
+  const r=structuredClone(value);
+  for(const [k,[lo,hi,d]] of Object.entries(TABLE_RANGES))if(k in r){
+    if(!Number.isFinite(r[k])||r[k]<lo||r[k]>hi)return `Choose a table ${k.slice(0,-3)} from ${lo} to ${hi} in.`;
+    if(r[k]===d)delete r[k];
+  }
+  if('legs' in r){if(!['corner','inset'].includes(r.legs))return 'Choose corner or inset for table legs.';if(r.legs==='corner')delete r.legs;}
+  if('rotation' in r){if(!Number.isFinite(r.rotation))return 'Choose a finite island rotation in degrees.';r.rotation=((r.rotation%360)+360)%360+0;if(r.rotation===0)delete r.rotation;}
+  if('materials' in r){
+    const words='Choose null or a Library material for each table material slot.';
+    if(!object(r.materials)||Object.keys(r.materials).some(k=>!TABLE_SLOTS.includes(k)))return words;
+    const clean={};for(const [k,v] of Object.entries(r.materials)){
+      const f={host:{wall:'wall',side:'left'},at:0,materials:{surround:v}};
+      if(fireplaceRecordError(f))return words;if(f.materials?.surround)clean[k]=f.materials.surround;
+    }
+    if(Object.keys(clean).length)r.materials=clean;else delete r.materials;
+  }
+  r.at=r.at.map(v=>v+0);
+  for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
+}
+
 export function islandFrame(building,run){
   const value=Object.fromEntries(Object.entries(run).filter(([k])=>[...FIELDS,'id'].includes(k)));
   if(value.kind!=='island'||recordError(value))return null;
@@ -259,11 +346,18 @@ export function islandFrame(building,run){
   const floor=(level?.elevation||0)+(room.floor_offset_ft||0);
   const p=kitchenRun(value),rad=p.rotation*Math.PI/180,c=Math.cos(rad),s=Math.sin(rad);
   const along=[c+0,s+0],inward=[-s+0,c+0];
-  const bw=p.elements.reduce((n,e)=>n+e.width_in,0)/12,bd=(p.faces==='both'?48:24)/12;
+  if(p.form==='table'){
+    const w=p.length_in/12,d=p.width_in/12,centre=p.at.map(v=>v+0);
+    const toPlan=(x,z)=>centre.map((v,i)=>v+(x-w/2)*along[i]+(z-d/2)*inward[i]+0);
+    return {room,level,floor,centre,along,inward,box:{lo:[0,0],hi:[w,d]},counter:{lo:[0,0],hi:[w,d]},footprint:[toPlan(0,0),toPlan(w,0),toPlan(w,d),toPlan(0,d)]};
+  }
+  const bw=p.elements.reduce((n,e)=>n+e.width_in,0)/12,bd=(24+(p.faces==='both'?p.back.depth_in:0))/12;
   const ov=(SIZES.counter_depth_in-SIZES.base_depth_in)/12,side=p.seating.side,so=p.seating.overhang_in/12;
   const legOv=(3.5+1.5)/12;
-  const loX=-(side==='left'?so:p.ends.left==='legs'?legOv:ov),hiX=bw+(side==='right'?so:p.ends.right==='legs'?legOv:ov),loZ=-ov,hiZ=bd+(side==='back'?so:ov);
-  const cx=(loX+hiX)/2,cz=(loZ+hiZ)/2,centre=[p.at[0]+0,p.at[1]+0];
+  const forward=Math.max(0,...p.elements.map(e=>e.forward_in??0))/12;
+  const endOverhang=end=>storageEnd(p.ends[end])?p.ends.depth_in/12+ov:p.ends[end]==='legs'?legOv:ov;
+  const loX=-(side==='left'?so:endOverhang('left')),hiX=bw+(side==='right'?so:endOverhang('right')),loZ=-ov-forward,hiZ=bd+(side==='back'?so:ov);
+  const cx=(loX+hiX)/2,cz=(-ov+hiZ)/2,centre=[p.at[0]+0,p.at[1]+0];
   const toPlan=(ix,iz)=>{const dx=ix-cx,dz=iz-cz;return [centre[0]+dx*along[0]+dz*inward[0]+0,centre[1]+dx*along[1]+dz*inward[1]+0];};
   return {room,level,floor,centre,along,inward,
     box:{lo:[0,0],hi:[bw,bd]},counter:{lo:[loX,loZ],hi:[hiX,hiZ]},
@@ -371,8 +465,12 @@ export function runUpperMessages(building,run){
   return f.elements.filter(s=>p.elements[s.index].upper.type!=='none'&&cuts.filter(c=>c.element===s.index).reduce((v,c)=>v+c.hi_ft-c.lo_ft,0)<s.hi_ft-s.lo_ft-EPS).map(s=>`Upper over the ${name(p.elements[s.index]).toLowerCase()} stops at the window`);
 }
 const ends=(r,f)=>r.host.side==='left'?{start:f.right_ft,end:f.left_ft}:{start:f.left_ft,end:f.right_ft};
-export const runDepth=r=>{if(r.kind==='island')return SIZES.base_depth_in*(r.faces==='both'?2:1);if(r.kind!=='built_in')return SIZES.base_depth_in;const p=kitchenRun(r);return Math.max(0,...p.elements.map(e=>Math.max(elementDepthIn(p,e),e.upper.type!=='none'?upperDepthIn(e):0)));};
+export const runDepth=r=>{if(r.kind==='island')return r.form==='table'?(r.width_in??36):SIZES.base_depth_in+(r.faces==='both'?(r.back?.depth_in??24):0);if(r.kind!=='built_in')return SIZES.base_depth_in;const p=kitchenRun(r);return Math.max(0,...p.elements.map(e=>Math.max(elementDepthIn(p,e),e.upper.type!=='none'?upperDepthIn(e):0)));};
 export const canOwnCorner=e=>e?.type==='base'&&e.width_in>=36;
+// The beverage handle goes away from the nearer end; drag eligibility uses
+// the same choice so crossing the wall midpoint rebuilds that handle.
+export const applianceHandleRight=(run,frame,a,b)=>run.kind==='island'
+  ?a<frame.box.hi[0]-b:a-frame.line.start<frame.line.end-b;
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1],cross=(a,b)=>a[0]*b[1]-a[1]*b[0];
 const roundTenth=inches=>Math.round(inches*10)/10;
 function ccw(poly){
@@ -380,7 +478,8 @@ function ccw(poly){
   return area2<0?[...poly].reverse():poly;
 }
 export function wallRunFootprint(run,f){
-  const depth=(runDepth(run)+((run.kind??'kitchen')==='kitchen'?SIZES.counter_depth_in-SIZES.base_depth_in:0))/12;
+  const forward=Math.max(0,...(run.elements||[]).map(e=>e.forward_in??0));
+  const depth=(runDepth(run)+forward+((run.kind??'kitchen')==='kitchen'?SIZES.counter_depth_in-SIZES.base_depth_in:0))/12;
   return ccw([[f.left_ft,0],[f.right_ft,0],[f.right_ft,depth],[f.left_ft,depth]]
     .map(([at,d])=>[f.face[0]+f.along[0]*(at-f.start_ft)+f.inward[0]*d,f.face[1]+f.along[1]*(at-f.start_ft)+f.inward[1]*d]));
 }
@@ -450,7 +549,12 @@ function clipStripMinV(poly,origin,edgeDir,out,length){
 }
 function islandFit(building,run){
   const f=islandFrame(building,run);if(!f)return [];
-  const issues=sinkIssues(kitchenRun(run)),poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
+  const parsed=kitchenRun(run),issues=parsed.form==='table'?[]:sinkIssues(parsed),poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
+  const noun=parsed.form==='table'?'table':'island',title=parsed.form==='table'?'Table':'Island';
+  if(parsed.back?.elements){
+    const delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-f.box.hi[0]*12;
+    if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the island box.`});}
+  }
   let hasRoomIssue=false;
   if(poly.length>=3){
     let outFt=Math.max(...fp.map(p=>polyDist(poly,p)<=EPS||contains(poly,p)?0:polyDist(poly,p)));
@@ -468,7 +572,7 @@ function islandFit(building,run){
     if(outFt*12>=.05){
       hasRoomIssue=true;
       const inches=roundTenth(outFt*12);
-      issues.push({element:null,kind:'room',overrun_in:inches,message:`Island runs ${inches} in outside the room.`});
+      issues.push({element:null,kind:'room',overrun_in:inches,message:`${title} runs ${inches} in outside the room.`});
     }
   }
   const xs=fp.map(p=>p[0]),ys=fp.map(p=>p[1]);
@@ -476,7 +580,7 @@ function islandFit(building,run){
   const wallRects=wallFaceRects(building,levelId,wallBounds),walkwayObstacles=[...wallRects];
   if(!hasRoomIssue)for(const rect of wallRects){
     const ov=satOverlapFt(fp,rect)*12;
-    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps a wall by ${inches} in.`});}
+    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps a wall by ${inches} in.`});}
   }
   for(const other of building.runs||[]){
     if(other===run||(run.id!=null&&other.id===run.id)||lost(other))continue;
@@ -484,18 +588,18 @@ function islandFit(building,run){
       const g=islandFrame(building,other);if(!g||g.room.level!==levelId)continue;
       const obs=g.footprint;walkwayObstacles.push(obs);
       const ov=satOverlapFt(fp,obs)*12;
-      if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps another island by ${inches} in.`});}
+      if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps ${other.form==='table'?'another table':'another island'} by ${inches} in.`});}
     }else{
       const g=runFrame(building,other);if(!g||g.wall.level!==levelId)continue;
       const obs=wallRunFootprint(other,g);walkwayObstacles.push(obs);
       const ov=satOverlapFt(fp,obs)*12;
-      if(ov>=.05){const inches=roundTenth(ov),label=other.kind==='built_in'?'a built-in':'a kitchen run';issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps ${label} by ${inches} in.`});}
+      if(ov>=(parsed.form==='table'&&(other.kind??'kitchen')==='kitchen'?.25+EPS:.05)){const inches=roundTenth(ov),label=other.kind==='built_in'?'a built-in':'a kitchen run';issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps ${label} by ${inches} in.`});}
     }
   }
   for(const other of building.fireplaces||[]){
     const res=fireplaceFootprint(building,other);if(!res||res[0]!==levelId)continue;
     const ov=satOverlapFt(fp,res[1])*12;
-    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`Island overlaps a fireplace by ${inches} in.`});}
+    if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps a fireplace by ${inches} in.`});}
   }
   const [p0,p1,,p3]=fp,{along,inward}=f,cw=f.counter.hi[0]-f.counter.lo[0],cd=f.counter.hi[1]-f.counter.lo[1];
   const sides=[['front',p0,along,[-inward[0],-inward[1]],cw],['back',p3,along,inward,cw],
@@ -509,7 +613,7 @@ function islandFit(building,run){
     const overrun=WALKWAY_MIN_IN-gapIn;
     if(overrun>=.05){
       const overrunR=roundTenth(overrun),gapR=roundTenth(WALKWAY_MIN_IN-overrunR);
-      issues.push({element:null,kind:'walkway',overrun_in:overrunR,message:`Walkway ${WALKWAY_SIDES[sideName]} the island is ${gapR} in; ${WALKWAY_MIN_IN} in is the usual minimum.`});
+      issues.push({element:null,kind:'walkway',overrun_in:overrunR,message:`Walkway ${WALKWAY_SIDES[sideName]} the ${noun} is ${gapR} in; ${WALKWAY_MIN_IN} in is the usual minimum.`});
     }
   }
   return issues;
@@ -598,7 +702,7 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
         if(bad)issues.push({kind:'microwave',element:i,message});
     }
     add(i,'wall_end',Math.max(f.line.start-lo,hi-f.line.end,0)*12,'runs {inches} in past the wall end.');
-    const tall=['oven_tower','pantry'].includes(e.type)||e.type==='fridge'&&e.variant==='panel',base=!['oven_tower','pantry','fridge'].includes(e.type);
+    const tall=['oven_tower','pantry','wine_column'].includes(e.type)||e.type==='fridge'&&e.variant==='panel',base=!['oven_tower','pantry','fridge','wine_column'].includes(e.type);
     let top=tall||e.upper.type!=='none'?(built?builtTop:p.uppers.bottom_in+p.uppers.height_in):e.type==='fridge'?SIZES.fridge_height_in:SIZES.counter_top_in+SIZES.counter_thickness_in;
     if(p.style.crown&&(tall||e.upper.type!=='none'))top+=SIZES.crown_in;
     if(e.type==='fridge'&&e.variant==='bare')top=Math.max(top,SIZES.fridge_height_in);
@@ -626,7 +730,16 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
         if(e.upper.type==='chimney_hood'&&(o.head??Infinity)*12>offset+66&&o.sill*12<offset+kitchenCeiling)add(i,'window',hit*12,'crosses a window by {inches} in.');
       }
     }
-    if(!built&&e.upper.type==='stacked')add(i,'ceiling',stackedBottom(p,e)+24-kitchenCeiling,'needs a ceiling {inches} in higher.');
+    if(!built&&e.upper.type==='stacked'){
+      add(i,'ceiling',stackedBottom(p,e)+24-kitchenCeiling,'needs a ceiling {inches} in higher.');
+      if(e.type==='oven_tower'||e.type==='wine_column'&&e.model){
+        const nominal=e.type==='wine_column'||e.variant==='double_oven'?84:72;
+        const split=kitchenCeiling-Math.min(18,(kitchenCeiling-p.uppers.bottom_in)/3),deficit=nominal-split;
+        // Raising the ceiling also moves the split: report the ceiling rise
+        // that actually clears the appliance, rather than its split shortfall.
+        if(deficit>EPS){const inches=Math.ceil(nominal+Math.min(18,(nominal-p.uppers.bottom_in)/2)-kitchenCeiling-EPS),subject=e.type==='oven_tower'?'ovens':'wine column';issues.push({element:i,kind:'ceiling',overrun_in:inches,appliance:true,message:`${name(e)} needs a ceiling ${inches} in higher for its ${subject}.`});}
+      }
+    }
     else if(!built&&e.upper.type==='chimney_hood')add(i,'ceiling',83-kitchenCeiling,'needs a ceiling {inches} in higher.');
     else if(ceilingLimit!==null)add(i,'ceiling',Math.max(top,built&&object(run.top)?builtTop:top)-ceilingLimit,'passes the ceiling by {inches} in.');
     for(const span of fireplaceSpans)add(i,'fireplace',overlap(lo,hi,...span)*12,'overlaps a fireplace by {inches} in.');
@@ -664,6 +777,7 @@ export function runTop(building,run){
   // JS receives derived roof.sections; Python also accepts authored roofs via to_sections.
   for(const section of building.roof?.sections||[]){
     if(lost(section)||!section.rect)continue;
+    if(!roofLowersCeiling(section,f.room,f.level))continue;
     let poly=polygon.map(p=>roofPoint(section,p,true));const rect=section.rect;
     for(const [axis,edge,sign] of [[0,rect[0],1],[0,rect[2],-1],[1,rect[1],1],[1,rect[3],-1]]){
       const clipped=[];
@@ -801,12 +915,18 @@ export function applyRunOperation(building,op){
   if(op.op===OPS[2])records.splice(index,1);
   else{
     const previous=adding?{}:records[index],currentKind=previous.kind||'kitchen';
+    if(tableCabinets({...op,kind:op.kind??currentKind,form:op.form??previous.form}))return TABLE_NO_CABINETS;
     if(!adding&&!FIELDS.some(k=>k in op)&&!(currentKind==='island'&&'room' in op))return 'Choose kitchen run settings to change.';
     const r=Object.fromEntries(Object.entries(previous).filter(([k])=>[...FIELDS,'id'].includes(k)));
     if(!adding&&'kind' in op&&['kitchen','built_in','island'].includes(op.kind)){
       if(op.kind!==currentKind)return kindChangeError(currentKind,op.kind);
     }
+    if(currentKind==='island'&&'form' in op&&op.form!==(previous.form??'island')){
+      const inactive=op.form==='table'?['elements','style','faces','seating','ends','back','uppers','corners','fill','top','extension']:TABLE_FIELDS;
+      for(const k of [...inactive,'materials'])delete r[k];
+    }
     for(const k of FIELDS)if(k in op)r[k]=structuredClone(op[k]);
+    if(tableCabinets({...op,kind:r.kind,form:r.form}))return TABLE_NO_CABINETS;
     const isIsland=(r.kind??'kitchen')==='island';
     if(!adding&&isIsland&&'room' in op&&!('host' in op)){
       const res=resolveRoom(building,op.room);if(res.error)return res.error;
@@ -825,18 +945,17 @@ export function applyRunOperation(building,op){
         }
       }else r.host=structuredClone(op.host??{wall:op.wall,side:op.side??'left'});
       if(records.some(o=>o.id===r.id))return 'That kitchen run id is already in use.';
-      if(!('elements' in r)){
-        if(isIsland){
-          const rm=(building.rooms||[]).find(rm=>object(r.host)&&rm.id===r.host.floor&&!lost(rm));
-          const poly=rm?.polygon||[];
-          const shortSide=poly.length>=3?Math.min(Math.max(...poly.map(p=>p[0]))-Math.min(...poly.map(p=>p[0])),
-            Math.max(...poly.map(p=>p[1]))-Math.min(...poly.map(p=>p[1]))):0;
-          r.elements=defaultIslandElements(shortSide);
-        }else{
-          const spans=object(r.host)?freeSpans(building,r.host.wall,r.host.side):[];
-          r.elements=r.kind==='built_in'?[{type:'cabinet'}]:defaultRunElements(Math.max(0,...spans.map(([a,b])=>b-a)));
-        }
+      if(!('elements' in r)&&!isIsland){
+        const spans=object(r.host)?freeSpans(building,r.host.wall,r.host.side):[];
+        r.elements=r.kind==='built_in'?[{type:'cabinet'}]:defaultRunElements(Math.max(0,...spans.map(([a,b])=>b-a)));
       }
+    }
+    if(isIsland&&(adding||previous.form==='table'&&op.form==='island')&&r.form!=='table'&&!('elements' in r)){
+      const rm=(building.rooms||[]).find(rm=>object(r.host)&&rm.id===r.host.floor&&!lost(rm));
+      const poly=rm?.polygon||[];
+      const shortSide=poly.length>=3?Math.min(Math.max(...poly.map(p=>p[0]))-Math.min(...poly.map(p=>p[0])),
+        Math.max(...poly.map(p=>p[1]))-Math.min(...poly.map(p=>p[1]))):0;
+      r.elements=defaultIslandElements(shortSide);
     }
     const defaulting=adding&&r.at==null;if(defaulting)r.at=isIsland?[0,0]:0;
     let error=recordError(r);if(error)return error;

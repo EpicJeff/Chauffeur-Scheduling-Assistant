@@ -346,7 +346,7 @@ Caps entry, version bump (check main's `config.yaml` first), the manager's look 
 The design's kitchen details land in two parts, each usable alone. Each part is one implementation task (record, both mirrors, geometry, card, Argyle line) and one landing task. The manager runs Tailwind and the demo capture (Codex's sandbox can't).
 
 - **5b, Kitchen uppers and hoods** (task 23, land task 26): stacked uppers to the ceiling, the wood chimney hood, a counter hutch, an appliance niche, floating shelves and the full-height backsplash. Lands as `--piece "Kitchen uppers and hoods"`.
-- **5c, Kitchen appliances and storage** (task 25, land task 28): rangetop, pull-forward section with fluted fillers, farmhouse sink, beverage fridge, wine column, appliance bay and fridge alcove panels. Lands as `--piece "Kitchen appliances and storage"`.
+- **5c, Kitchen appliances and storage** (tasks 25, 33, 31, 32, land task 28): rangetop, pull-forward section with fluted fillers, farmhouse sink, beverage fridge, wine column, appliance bay and fridge alcove panels. Lands as `--piece "Kitchen appliances and storage"`.
 
 All new fields are kitchen-run only (islands take the ones named below); canonical form drops defaults; Python and JS mirrors agree on shared fixtures.
 
@@ -420,7 +420,25 @@ Caps entry, version bump (check main's `config.yaml`), the manager's look check 
 
 ### Task 25: kitchen appliances and storage (5c)
 
-Detailed before it is briefed: `rangetop` (24-48, 36; cooktop with drawers under, hood default, model allowed), element `forward_in` 0-3 (0; a contiguous group with the same value stands proud, counter steps with it), filler variant `fluted`, the farmhouse sink is task 27's `style: "apron"`; here the bowl and apron face move from the `appliance` slot to a new `sink` material slot (default white ceramic for apron, stainless otherwise; no new texture), +1 draw only on levels that have a sink, pinned, `beverage_fridge` (15-24, 24; glass door, model allowed), `wine_column` (tall, 18-48, 24; variants `single`/`double`), `appliance_bay` (open lower bay with two bins), fridge `alcove` (bool; a 24 in deep bridge cabinet over the fridge between its side panels). Islands take `rangetop`, `style: "apron"` sinks, `beverage_fridge`, `appliance_bay` and `forward_in`.
+Islands take `rangetop`, `style: "apron"` sinks, `beverage_fridge`, `appliance_bay`, fluted fillers and `forward_in`. `wine_column` is tall, so islands refuse it with the existing tall-element text. Built-ins refuse all of it. Names below are `ct` = counter top (36 in), `cd` = counter front (25.5 in), `baseTop` = counter underside, `depth` = base depth, all as the geometry uses them today. Every new appliance takes `model` (Library model, front-flush fit as task 27).
+
+- **`rangetop`** (Rangetop, 24-48, 36): uppers as range/cooktop (default `hood`; `chimney_hood`, `microwave` allowed). Geometry: a base with two equal drawers (doors slot, drawer pulls) from the toe kick to `ct - 6 in`; a stainless unit (`appliance`) `[a,b] x [ct - 6 in, ct + 1 in] x [0, cd]`, front flush with the counter front; grates (`dark`) `[a + 1, b - 1] x [ct + 1, ct + 1.75] x [2, cd - 1]`; knobs (`dark`, High only) `max(4, round(width_in / 6))` boxes 1.5 x 1.5 x 1 in, evenly spaced, centred at `ct - 3.25 in`, on the unit front. The counter does not run over it (cut like a range). Model fit box: `[a,b] x [ct - 6, ct + 1.75] x [0, cd]`; the model replaces unit, grates and knobs; the drawers stay.
+- **`forward_in`** (element field, 0-3, default 0, dropped in canonical; kitchens and island fronts): the element's carcass, toe kick, fronts, appliance and the counter over it come forward by `forward_in`; the back stays at the wall. Where neighbouring counter fronts differ, the counter steps with a return face (counter slot). Uppers do not move. A model's front plane moves with it. Islands: front row only; the island's fit footprint grows by the largest front `forward_in`. Refusals (both mirrors, identical): out of range "Choose a pull-forward from 0 to 3 in."; on a built-in "Pull-forward is for kitchens and islands."; on an island back row "Pull-forward is for the front of an island."
+- **Fluted filler**: filler `variants: ['plain', 'fluted']` (plain dropped in canonical), kitchens and islands. Fluted at High: `n = max(2, floor((width_in - 0.25) / 0.75))` flutes, each 0.5 in wide and 0.25 in proud of the filler face, evenly spaced, the filler's full front height (doors slot). Low: the plain board.
+- **`sink` material slot** (kitchens and islands, card label "Sink"): the bowl, apron face and rim move from `appliance` to `sink`; the faucet stays in `appliance`. Unset default: white ceramic (a flat colour, roughness about 0.25, no texture) for apron sinks, the appliance stainless for the others. Cost: +1 draw per distinct sink finish on a level that has a sink (so +1 for the usual kitchen); pinned. Add `sink` to the bake key role map with a test.
+- **`beverage_fridge`** (Beverage fridge, 15-24, 24; default upper `cabinet`): under-counter like the dishwasher, floor to `baseTop`; stainless frame (`appliance`) 1.5 in wide round a glass door (`glass` pane over a `dark` interior box 1 in behind it), a vertical bar handle (`hardware`, High only) on the side away from the run's nearest wall end. Counter runs over it. Model fit box `[a,b] x [0, baseTop] x [0, depth]`.
+- **`wine_column`** (Wine column, tall, 18-48, 24; variants `single`, `double`): a stainless unit from the floor to `min(84 in, upper top line)`, panelled door frame as the beverage fridge, glass over a dark interior; at High, horizontal rack lines every 6 in behind the glass (`box` slot, 0.5 in thick). `double` = two glass doors side by side; a double under 36 in is a refusal "Choose a double Wine column width of at least 36 in." Above the unit, if the upper top line is higher, a cabinet with doors to the top line (as the oven tower), crown when `style.crown`. Model fit box: the unit box.
+- **`appliance_bay`** (Appliance bay, 18-36, 24; default upper `cabinet`): carcass sides, back and bottom (`box`); a 6 in drawer front under the counter (doors, pull); below it an open bay; on the bay floor two pull-out bins side by side, each `(inner width - 0.5) / 2` wide, 9 in high, 20 in deep, front 0.5 in behind the face. High: each bin is an open box (sides, front, back, bottom, 0.5 in walls, `doors` slot). Low: each bin a solid box.
+- **Fridge `alcove`** (element bool, default false, dropped; fridge only): a bridge cabinet over the fridge from the fridge top (70 in) to the upper top line, 24 in deep, doors split in two when over 24 in wide, crown when `style.crown`. It replaces the fridge's upper. Refusals: "Only a fridge takes an alcove."; on the panelled variant "A panelled fridge is already built in."; an alcove fridge with a non-default upper "A fridge alcove has its own bridge cabinet." (task 33 puts it between the side panels).
+- **Bake stamp** `+kitchen-appliances-1` only when a settled kitchen or island uses any of the above (rangetop, forward_in, fluted filler, beverage_fridge, wine_column, appliance_bay, alcove) or an apron sink.
+- **Card** (`run_shelf.js`): the new types in the element add list; Pull-forward (in) on each row (placeholder 0); variant choices Plain/Fluted and Single/Double; an Alcove checkbox on fridge rows; the Sink slot. **Argyle**: the `add_run`/`update_run` line names the new types, `forward_in`, `alcove` and the variants.
+- **Demo**: a separate scene (pinned scenes unchanged): a kitchen wall with a rangetop pull-forward group (`forward_in: 2`) flanked by fluted fillers under a chimney hood, a beverage fridge, a wine column, an appliance bay, a fridge with alcove, and an apron sink; shot `twin-kitchen-appliances`.
+- **Cost**: the new scene at High and Low (draws, tris, programs); 0 new programs, no new textures. Existing pins move only by the `sink` slot draw; name each.
+- **Tests first**: contract (each type, range, variant, canonical drop, every refusal, identical in both mirrors), ops, geometry (each type at High and Low, rangetop cut, pull-forward counter step, fluted count, sink slot and default finish, alcove bridge, each model fit box), editor (each control saves the right record), parity cases for a rangetop add and a `forward_in` edit, the bake stamp, cost pins.
+
+### Task 33: appliance side panels and drag follow-ups (5c)
+
+**Drag follow-ups (5b re-review).** In `run_drag.js`: S1, a Library model that loads while the pointer is still ghosts at the old spot: in `onChildAdded`, queue one `queueMicrotask` re-mask (single-queue guard, a `disposed` flag so a disposed drag does nothing); test that the settle happens without calling `update()`. S2: the drag group keeps the placeholder after a late load: re-run `copyModels` on the dirty path. N1: no double `setMask` on a frame that falls back to the transform path. N3/N4: `withDragModels` deletes its manifest entry in `finally` and builds the gated manifest object explicitly. Row labels read "Element N backsplash", "Element N sink style", "Element N microwave height" (lower case after the number).
 
 **Appliance side panels (owner 2026-12-17).** Every appliance gets a finished panel on each side: full height on a fridge, to the counter on the others, none on a range.
 
@@ -431,7 +449,8 @@ Owner: every appliance gets a finished panel on each side. Fridge panels go full
   - Under-counter (dishwasher, beverage_fridge, laundry side_by_side): floor to the counter underside, run depth; the counter runs over them.
   - Tall (fridge bare, wine_column, laundry stacked): floor to the run's tall top with the crown, like the oven tower. Depth = max(run depth, appliance depth): 30 in beside a bare fridge, so the panel covers the fridge side.
   - Islands: dishwasher and beverage_fridge in an island get them too.
-- Fridge `alcove` (task 25) shrinks to just the 24 in deep bridge cabinet over the fridge between the panels (the side panels now come from this rule).
+- Fridge `alcove` (task 25): the bridge cabinet narrows to fit between the panels, which run to the upper top line on an alcove fridge.
+- A rangetop sits on drawers, so it takes no panels: "A rangetop sits on its drawers; it has no side panels." (both mirrors).
 - Models: the front-flush fit (task 27) uses the width between the panels.
 - Card: "Side panels: Both / Left / Right / None" on those elements.
 - Existing records change look on purpose (panels default on): re-pin the cost and fingerprints that move, name them in the report.
@@ -473,6 +492,40 @@ Owner: a top-level Island | Table selector on islands. Table gives just size and
 - Card: Back depth (in) when Faces = both; Ends list with the new values; End depth (in) when an end is cabinet or shelves.
 - Tests: run contract both mirrors (canonical drop, ranges, refusals, seating back + both allowed), geometry (back depth drawn, full_panel covers overhang, legs at overhang corner, end cabinet/shelves, existing island fingerprints unchanged except legs-with-back-seating which moves on purpose), edit parity cases, cost pin.
 - Demo: second island in twin-island with shallow back + seating + cabinet end + full_panel end; shot it.
+
+### Task 34: stacked uppers over tall elements; glass per tier (5c, owner feedback 2026-12-17)
+
+Owner: stacked cabinets go over a fridge but not over an oven tower; one set by the fridge has glass doors while every other stacked set is solid.
+
+- Record (both mirrors):
+  - `oven_tower`, `pantry` and `wine_column` take `upper: {type: "stacked"}`; their uppers list becomes `["none", "stacked"]`.
+  - New `upper.glass` takes `"top"` or `"both"` and is allowed only on `stacked`. It is dropped in canonical when absent, which means solid. Refusal: "Glass doors are for stacked uppers; use the Glass upper for a single cabinet."
+- Geometry:
+  - A tall element with stacked: the body ends at the run's stacked split line (`stackedSplit(uppers bottom, ceilingTop)`). A topper cabinet with its own doors fills from the split to `ceilingTop` at tall depth, and the crown goes on top. The rows line up with the neighbouring stacked tiers.
+  - `glass` uses the existing glass door path, per tier: `top` puts glass on the upper tier only, `both` on both tiers. It applies to the tall topper too.
+  - Low: flat fronts with no pulls. A glass tier at Low is a flat glass-slot panel.
+- Fit: the same `ceiling` issue as stacked.
+- Card:
+  - "Doors: Solid / Glass top / Glass both" on any stacked upper.
+  - Stacked appears in the tall elements' upper list.
+- Argyle text: name both.
+- Bake marker: `+stacked-tall-glass-1`, only when used.
+- Cost: 0 new programs. The glass slot adds 1 draw only on a level that had no glass.
+- Also carry the task 33 re-review nits:
+  - stacked laundry crown only when its bridge or both panels are drawn;
+  - tighten the box-slot test for stacked laundry (gables only at 81 in and above);
+  - the crown-support test includes the bridge gables;
+  - the bare-fridge bridge depth vs the 30 in panel crown with one panel.
+- Tests:
+  - contract both mirrors;
+  - geometry: split line matches the neighbour, topper reaches `ceilingTop`, glass tiers at High and Low;
+  - editor control;
+  - parity case;
+  - cost pin.
+
+### Task 35: kitchen run ceiling height (5c, owner report 2026-12-17; cause under investigation)
+
+Owner: two stacked runs on inside walls of the same 10 ft room. The fridge run reaches the ceiling. The main run's stacked uppers and hood stop a few inches below it, and a tall element raised past that line draws red. `runTop` reads that run's ceiling low. The suspect is a roof section's underside (roof thickness is 3 in) over the run, which the drawn ceiling does not follow. Diagnose on the owner's export before briefing. Then the rule is: `runTop` matches the drawn ceiling everywhere.
 
 ### Task 28: land 5c
 

@@ -105,6 +105,21 @@ console.log('PASS independent band/full options, no hearth, and leg trimming at 
 // Review regressions run independently so a red geometry case cannot mask another.
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){console.log('FAIL '+name+': '+e.message);regressions.push(name+': '+e.stack);}}
+await regression('equal-plate eave breast reaches the flat 10 ft ceiling',async()=>{
+ const p=plan('breast',true),b=p.buildings[0];
+ Object.assign(b.levels[0],{elevation:0,ceiling:10});b.walls[0].height=10;
+ Object.assign(b.roof.sections[0],{ridge:'x',plate:10,pitch:6});
+ const o=await build(p),v=vertices(part(o,'upper'));
+ assert.ok(v.length,'chimney breast body inspected');
+ const tops=triangles(part(o,'upper')).filter(t=>t.some(v=>v[2]>9)
+  &&Math.abs((t[1][0]-t[0][0])*(t[2][1]-t[0][1])-(t[1][1]-t[0][1])*(t[2][0]-t[0][0]))>1e-8);
+ assert.ok(tops.length,'entire chimney breast cap inspected, including its back at the eave');
+ console.log('FIREPLACE_BEARING_COST '+JSON.stringify({draws:objects(o).length,triangles:triangles(objects(o)).length,minTop:Math.min(...tops.flat().map(v=>v[2]))}));
+ for(const v of tops.flat())near(v[2],10);
+ // The existing bearing stamp covers this room and its fireplace receivers.
+ const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+ assert.ok(keyInputs({plan:p}).generator.includes('+flat-ceiling-bearing-1'));
+});
 for(const raise_in of [0,18])await regression(`full mantel hearth supports both entire legs ${raise_in}`,async()=>{
  const p=plan(),b=p.buildings[0],fp=b.fireplaces[0];Object.assign(fp,{band_in:4,mantel:{style:'full'},hearth:{raise_in}});
  const o=await build(p),f=roomFireplaceFrame(b,fp),face=f.face[1]+f.depth_ft;
@@ -363,8 +378,8 @@ for(const [ridge,overhang,vaulted] of [['x',1,false],['x',2,false],['y',1,true]]
   const sideRay=new THREE.Raycaster(new THREE.Vector3(5*FT,(top-.02)*FT,-y*FT),new THREE.Vector3(1,0,0));
   assert.ok(sideRay.intersectObjects(part(o,'outside'),false).length,'gap below chase top');
  }
- // The interior body reaches the same roof plane at the shared wall boundary.
- const top=12-ROOF_THICKNESS*Math.sqrt(1.25);
+ // At the wall, flat-room bodies reach the ceiling while exterior chases keep the raw roof cap.
+ const top=vaulted?12-ROOF_THICKNESS*Math.sqrt(1.25):12;
  if(ridge==='x')assert.ok(vertices(part(o,'upper')).some(([x,y,z])=>Math.abs(y)<1e-4&&Math.abs(z-top)<1e-4),'body/chase roof seam');
 });
 await regression('flush surround is proud beside and above opening',async()=>{

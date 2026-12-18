@@ -275,6 +275,14 @@ def voice(level, member=None):
 
 
 class HouseToolTests(unittest.TestCase):
+    def test_task25_run_prompt_names_appliances_fields_and_sink_finish(self):
+        text=agent_tools_v2.HouseDesignTool.model_fields['edit'].description
+        for words in ['rangetop 24-48 (default 36)','beverage_fridge 15-24 (default 24)',
+                      'wine_column 18-48 (default 24)','appliance_bay 18-36 (default 24)',
+                      'forward_in 0-3','alcove true','plain/fluted','single/double',
+                      'materials={box,doors,counter,hardware,appliance,sink}']:
+            self.assertIn(words,text)
+
     def test_run_prompt_has_open_uppers_and_built_in_depths(self):
         text=agent_tools_v2.HouseDesignTool.model_fields['edit'].description
         self.assertIn('bottom_in 24-120, height_in 6-96',text)

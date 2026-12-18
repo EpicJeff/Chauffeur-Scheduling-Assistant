@@ -14,6 +14,72 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('Task 34 stacked tall options and stacked-only Doors control',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const door of ['shaker','glass'])for(const type of ['oven_tower','pantry','wine_column','base'])for(const upper of ['none','stacked']){
+  const p=withRun([{type,upper:{type:upper}}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),ops=[],owned=[];document.body.append(host);
+  r.style={door};try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,o);},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   assert.ok([...host.querySelector('[aria-label="Element 1 upper"]').children].some(o=>o.value==='stacked'),'stacked offered');
+   const doors=host.querySelector('[aria-label="Element 1 doors"]');assert.equal(!!doors,upper==='stacked');
+   if(doors){assert.equal(doors.value,door==='glass'?'both':'solid');assert.deepEqual([...doors.children].map(o=>o.textContent),['Solid','Glass top','Glass both']);for(const value of ['top','both','solid']){doors.value=value;fire(doors,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.glass,value==='solid'&&door!=='glass'?undefined:value);}}
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
+await test('Task 25 appliance card controls save records',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const type of ['dishwasher','rangetop','beverage_fridge','appliance_bay','wine_column','filler','fridge']){
+  const p=withRun([{type}]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),ops=[],owned=[];
+
+  document.body.append(host);
+  try{
+   const draw=()=>drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,{elements:o.elements??r.elements,materials:o.materials??r.materials});},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   const save=async(label,value)=>{const el=host.querySelector(`[aria-label="Element 1 ${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
+   draw();
+   const types=[...host.querySelector('[aria-label="Element 1 type"]').children].map(o=>o.value);
+   for(const t of ['rangetop','beverage_fridge','appliance_bay'])assert.ok(types.includes(t),t);
+   const forward=host.querySelector('[aria-label="Element 1 pull-forward (in)"]');assert.equal(forward.placeholder,'0');
+   await save('pull-forward (in)',2);assert.equal(ops.at(-1).elements[0].forward_in,2);
+   if(type==='filler'){await save('variant','fluted');assert.equal(ops.at(-1).elements[0].variant,'fluted');}
+   if(type==='wine_column'){await save('variant','double');assert.equal(ops.at(-1).elements[0].variant,'double');assert.ok(ops.at(-1).elements[0].width_in>=36);}
+   if(type==='fridge'){await save('alcove',true);assert.equal(ops.at(-1).elements[0].alcove,true);owned.forEach(s=>s.dispose?.());host.replaceChildren();draw();assert.equal(host.querySelector('[aria-label="Element 1 upper"]'),null);}
+   assert.ok(host.querySelector('[data-material-slot="Sink"]'),'Sink material control');
+   fire(host.querySelector('[data-material-slot="Sink"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'stainless',kind:'material',name:'Steel'}}});await flush();assert.deepEqual(ops.at(-1).materials.sink,{id:'stainless'});
+   const nextType=type==='beverage_fridge'?'appliance_bay':'beverage_fridge';await save('type',nextType);assert.equal(ops.at(-1).elements[0].type,nextType);assert.ok(!('alcove' in ops.at(-1).elements[0]));
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
+await test('Task 33 side panel controls on kitchen built-in and island rows',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const [kind,e] of [ ...['dishwasher','fridge','beverage_fridge','wine_column'].map(type=>['kitchen',{type}]),
+  ['built_in',{type:'laundry'}],['island',{type:'dishwasher'}],['island',{type:'beverage_fridge'}],['kitchen',{type:'range'}],['kitchen',{type:'rangetop'}],['kitchen',{type:'fridge',variant:'panel'}]]){
+  const p=withRun([e]),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),owned=[],ops=[];r.kind=kind;
+  if(kind==='island'){r.host={floor:b.rooms[0].id};r.at=[5,5];}
+  document.body.append(host);
+  try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,o);},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   const select=host.querySelector('[aria-label="Element 1 side panels"]');
+   if(['range','rangetop'].includes(e.type)||e.variant==='panel'){assert.equal(select,null);continue;}
+   assert.equal(select.value,'both');assert.deepEqual([...select.children].map(o=>o.textContent),['Both','Left','Right','None']);
+   for(const value of ['left','right','none','both']){select.value=value;fire(select,'change');await flush();assert.equal(ops.at(-1).elements[0].panels,value==='both'?undefined:value);}
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
+await test('Task 25 sink default descriptions and inherited appliance tint match sink styles',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const styles of [['apron'],['undermount'],['drop_in'],['apron','undermount']])for(const override of [false,true]){
+  const p=withRun(styles.map(style=>({type:'sink',style}))),b=p.buildings[0],r=b.runs[0],host=document.createElement('div'),owned=[];
+  r.materials={appliance:{id:'stainless',color:'#182838'},...(override?{sink:{id:'stainless',color:'#456789'}}:{})};document.body.append(host);
+  try{
+   drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   const sink=host.querySelector('[data-material-slot="Sink"]'),allApron=styles.every(s=>s==='apron');
+   if(allApron&&!override)assert.equal(sink.querySelector('img'),null,'ceramic default has no stainless thumbnail');
+   const label=allApron?'Ceramic':styles.includes('apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
+   assert.equal(sink.querySelector('[data-slot-name]').textContent,override?'Stainless, set here':`House default: ${label}`);
+   assert.equal(sink.querySelector('[aria-label="Sink override tint"]').value,override?'#456789':allApron?'#f2f3f5':'#182838');
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
 await test('Task 27 row controls save sink style backsplash and microwave height',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const type of ['sink','cooktop','range']){
@@ -22,10 +88,10 @@ await test('Task 27 row controls save sink style backsplash and microwave height
   try{
    drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async op=>{ops.push(op);Object.assign(r,op);},report:e=>{throw e;},ownSlot:s=>owned.push(s),library:{selected:()=>({id:'import',kind:'furniture',name:'Fixture'}),onSelect:()=>()=>{},reveal:async()=>{}}});
    const save=async(label,value)=>{const el=host.querySelector(`[aria-label="Element 1 ${label}"]`);assert.ok(el,label);el.value=value;fire(el,'change');await flush();};
-   await save('Backsplash','full');assert.equal(ops.at(-1).elements[0].backsplash,'full');
-   if(type==='sink'){await save('Sink style','apron');assert.equal(ops.at(-1).elements[0].style,'apron');}
+   await save('backsplash','full');assert.equal(ops.at(-1).elements[0].backsplash,'full');
+   if(type==='sink'){await save('sink style','apron');assert.equal(ops.at(-1).elements[0].style,'apron');}
    else if(type==='cooktop'){await save('upper','microwave');assert.equal(ops.at(-1).elements[0].upper.type,'microwave');}
-   else{await save('Microwave height (in)','18');assert.equal(ops.at(-1).elements[0].upper.height_in,18);}
+   else{await save('microwave height (in)','18');assert.equal(ops.at(-1).elements[0].upper.height_in,18);}
    const slots=host.querySelector('[data-run-element]').querySelectorAll('[data-slot-use]');assert.equal(slots.length,2);
    const row=host.querySelector('[data-run-element]'),names=[...row.querySelectorAll('[aria-label]')].map(el=>el.getAttribute('aria-label'));
    assert.equal(new Set(names).size,names.length,type+' row aria-labels are unique');
@@ -283,11 +349,11 @@ await test('arrow keys cross split joints and stop without an op at true ends',a
   await key('ArrowLeft');near(h.ops.at(-1).at,-2.75);
  }finally{h.dispose();}
 });
-await test('appliance type changes discard Library model; tall uppers are hidden',async()=>{
+await test('appliance type changes discard Library model; tall uppers offer none or stacked',async()=>{
  const h=await mountRealEditor(withRun([{type:'fridge',model:'old'}]));try{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Element 1 type','dishwasher');
   assert.equal('model' in h.ops.at(-1).elements[0],false);
-  for(const type of ['pantry','oven_tower']){await change('Element 1 type',type);assert.equal(card().querySelector('[aria-label="Element 1 upper"]'),null);}
+  for(const type of ['pantry','oven_tower']){await change('Element 1 type',type);assert.deepEqual([...card().querySelector('[aria-label="Element 1 upper"]').children].map(o=>o.value),['none','stacked']);}
  }finally{h.dispose();}
 });
 await test('room contract building mounts finite pick proxies and walls still pick',async()=>{
