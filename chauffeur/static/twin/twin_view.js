@@ -1,4 +1,5 @@
 import { floorPiece } from './kitchen_runs.js';
+import { yardFireplace, yardFireplaceFrame, yardFireplaceOutline } from './yard_fireplaces.js';
 import { kitchenStats } from './kitchen_cost.js';
 import { createRunDrag } from './run_drag.js';
 import { cloneMaterial } from './material_clone.js';
@@ -592,6 +593,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const site = siteRecord(plan, id);
     if (!site) return null;
     const box = new THREE.Box3();
+    if(site.kind==='fireplaces'){
+      const fp=yardFireplace(site.piece),frame=yardFireplaceFrame(site.piece,(x,y)=>groundAt(plan,x,y));
+      const top=frame.floor+fp.height_ft+fp.chimney.height_ft+(fp.chimney.height_ft?4/12:0);
+      for(const [x,y] of yardFireplaceOutline(site.piece)){box.expandByPoint(new THREE.Vector3(x*FT,frame.bottom*FT,-y*FT));box.expandByPoint(new THREE.Vector3(x*FT,top*FT,-y*FT));}
+      return {box,kind:site.kind};
+    }
     if (siteShapeKinds.includes(site.kind)) {
       for (const [x, y] of sitePoints(site.piece)) {
         const z = groundAt(plan, x, y) + (site.piece.elevation || 0);
@@ -3393,7 +3400,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         stopBatch();
         if (!reuseYard && !yardLater) {
           const stopYard = editSpan(detail, 'yard');
-          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, canPrebake: () => !disposed && view.ready && !compiling, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
+          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {next.fireplaceModelFrames.set(id,data);next.refreshFireplaceEffects?.(nextPlan);}, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
           stopYard();
           next.yardGroup = yard.group;
         }
@@ -3605,7 +3612,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       let group;
       try {
         const stop = editSpan(timing?.detail, 'yard');
-        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, canPrebake: () => !disposed && view.ready && !compiling, notify: () => { if (!disposed) render(); } })); }
+        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {if(twin){twin.fireplaceModelFrames.set(id,data);twin.refreshFireplaceEffects?.(nextPlan);}}, notify: () => { if (!disposed) render(); } })); }
         finally { stop(); }
         // Even a completely reused yard resolves in microtasks. Its live and
         // neutral exposure/adoption must have their own task after building.

@@ -819,6 +819,23 @@ def _bed_plants(bed, notes):
 
 def _site(site, notes):
     from services import twin_terrain
+    if 'fireplaces' in site:
+        from services import twin_yard_fireplaces as fires
+        from copy import deepcopy
+        kept = []
+        seen = set()
+        for raw in site['fireplaces'] if isinstance(site['fireplaces'], list) else []:
+            if not isinstance(raw, dict):
+                continue
+            value = {k: deepcopy(v) for k, v in raw.items() if k in (*fires.FIELDS, 'id')}
+            value.setdefault('id', fires.next_id({'fireplaces': kept}))
+            error = fires.SETTINGS if any(k in raw for k in ('surround_ft', 'placement')) else fires.record_error(value)
+            if error or value['id'] in seen:
+                notes.append('Dropped outdoor fireplace: ' + (error or 'duplicate id.'))
+                continue
+            seen.add(value['id'])
+            kept.append({**{k:v for k,v in raw.items() if k not in (*fires.FIELDS,'id')}, **value})
+        site['fireplaces'] = kept
     if site.get('lot') is not None and not _polygon(site['lot']):
         site['lot'] = None
         notes.append('Dropped site lot: invalid polygon.')

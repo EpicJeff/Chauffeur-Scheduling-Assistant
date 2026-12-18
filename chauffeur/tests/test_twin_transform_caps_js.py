@@ -371,10 +371,19 @@ for(const [list,id,kind] of [['rooms','porch','porch_post'],['rooms','porch','po
 console.log('PASS structure transform caps and origins');
 """
 
+BATH_COPY = COMMON + r'''
+const b=plan.buildings[0];b.runs=[{id:'run:0',kind:'bath_floor',host:{floor:'r'},at:[10,10],elements:[{type:'freestanding_tub'}]}];
+const ref={kind:'run',pieceId:'run:0',buildingId:'b'};
+assert.throws(()=>transformOperation(plan,ref,{move:[0,0,1]}),/Move the tub on its room floor/);
+assert.throws(()=>transformOperation(plan,ref,{rotate:{axis:'x',deg:30}}),/Turn the tub about its vertical axis/);
+assert.throws(()=>transformOperation(plan,ref,{scale:{axis:'x',factor:2}}),/Change tub widths in its card/);
+console.log('PASS tub transform language');
+'''
+
 if __name__ == '__main__':
     only = sys.argv[1] if len(sys.argv) > 1 else None
     for name, driver in (('caps', CAPS), ('ops', OPS), ('structure', STRUCTURE), ('tilt', TILT),
-                         ('legacy_yaw', LEGACY_YAW), ('parking', PARKING_CAPS), ('free_level', FREE_LEVEL)):
+                         ('legacy_yaw', LEGACY_YAW), ('parking', PARKING_CAPS), ('free_level', FREE_LEVEL), ('bath_copy', BATH_COPY)):
         if only and only != name:
             continue
         code, output = run_node(PRELUDE + driver, {'root': ROOT.as_posix()})

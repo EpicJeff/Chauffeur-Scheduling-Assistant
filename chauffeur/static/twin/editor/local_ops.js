@@ -2,6 +2,7 @@ import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { OPS as ROOM_FIREPLACE_OPS, FIELDS as ROOM_FIREPLACE_FIELDS, roomFireplace, roomFireplaceFrame, roomFireplaceError, recordError as roomFireplaceRecordError, defaultRoomFireplaceAt, nextId as roomFireplaceId, normalizeRoomFireplaces } from '../room_fireplaces.js';
+import { FIELDS as YARD_FIRE_FIELDS, recordError as yardFireRecordError, nextId as yardFireId } from '../yard_fireplaces.js';
 import { gambrelProblem } from '../house_pieces.js';
 import { doorRef, porchDoorFrame, defaultDoorAt, porchDoorOverlapError } from '../porch_doors.js';
 import { firstCentreOnEdge, centredPlacement } from '../porch_stairs.js';
@@ -1683,6 +1684,25 @@ function applyOne(plan, operation, mutable = false) {
       delete bed.plants;
     }
     return {plan:preview, building:null, level:null, touched:{site:['set_bed_plants', 'shuffle_bed_plants'].includes(operation.op) ? ['beds'] : ['beds', 'planting']}};
+  }
+  if (operation.list === 'fireplaces' && ['add_site_shape','update_site_shape','delete_site_item','move_site_item'].includes(operation.op)) {
+    const preview=copy();preview.site||={};const records=preview.site.fireplaces||=[];
+    const adding=operation.op==='add_site_shape';
+    const index=adding?records.length:operation.id?records.findIndex(p=>p.id===operation.id):operation.index??0;
+    if(!adding&&!records[index])throw new LocalMissing('That fireplace is missing.');
+    if(operation.op==='delete_site_item')records.splice(index,1);
+    else {
+      const previous=records[index]||{},value=Object.fromEntries(Object.entries(previous).filter(([k])=>[...YARD_FIRE_FIELDS,'id'].includes(k)));
+      if(adding)value.id=operation.id??yardFireId(preview.site);
+      for(const k of YARD_FIRE_FIELDS)if(k in operation)value[k]=structuredClone(operation[k]);
+      if(operation.materials)value.materials={...previous.materials,...operation.materials};
+      if(operation.op==='move_site_item')value.at=operation.by?value.at.map((v,i)=>v+operation.by[i]):structuredClone(operation.at);
+      const error=yardFireRecordError(value);if(error)throw new Error(error);
+      if(adding&&records.some(r=>r.id===value.id))throw new Error('That fireplace id is already in use.');
+      const record={...Object.fromEntries(Object.entries(previous).filter(([k])=>![...YARD_FIRE_FIELDS,'id'].includes(k))),...value,src:{...previous.src,person:true}};
+      records[index]=record;
+    }
+    return {plan:preview,building:null,level:null,touched:{site:['fireplaces']}};
   }
   if (operation.op === 'update_site_shape') {
     if (Object.keys(operation).some(k => !['op', 'list', 'index', 'id', 'polygon', 'points', 'polyline', 'at', 'radius', 'width', 'widths', 'width_blend', 'rotation', 'features', 'plants'].includes(k))) return null;

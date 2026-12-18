@@ -453,8 +453,8 @@ def _bath_record_error(value):
             if e['variant'] not in s['variants']: return f'Choose a valid {name} variant.'
             if e['variant']==s['variants'][0]: del e['variant']
         vanity=e['type'] in ('vanity','vessel_vanity')
-        if ('sinks' in e and not vanity) or (any(k in e for k in ('model','faucet_model')) and not s['model']): return 'Only a vanity takes a sink.'
         if 'faucet_model' in e and not vanity and e['type']!='tub': return 'Only a vanity or tub takes a faucet model.'
+        if ('sinks' in e and not vanity) or ('model' in e and not s['model']): return 'Only a vanity takes a sink.'
         if 'depth_in' in e:
             if e['type'] not in ('tub','shower'): return 'Only a tub or shower takes a depth.'
             lo,hi,default=(30,32,30) if e['type']=='tub' else (32,60,36)
@@ -557,6 +557,8 @@ def _bath_floor_record_error(value):
         if key in e:
             if e[key] not in choices: return words
             if e[key]==choices[0]: del e[key]
+    if e.get('filler') == 'none':
+        e.pop('faucet_model', None)
     for key in ('model','faucet_model'):
         if key in e:
             if e[key] is None: del e[key]
@@ -1016,7 +1018,7 @@ def _island_fit(building, run):
             ov = _sat_overlap_ft(fp, obs) * 12
             if ov >= (.25+EPS if parsed.get('form')=='table' and other.get('kind','kitchen')=='kitchen' else .05):
                 inches = _round_tenth(ov)
-                label = 'a built-in' if other.get('kind') == 'built_in' else 'a kitchen run'
+                label = 'a built-in' if other.get('kind') == 'built_in' else 'a bathroom run' if other.get('kind') == 'bath' else 'a kitchen run'
                 issues.append(dict(element=None, kind='overlap', overrun_in=inches,
                                    message=f'{title} overlaps {label} by {inches:g} in.'))
     for other in building.get('fireplaces', []):

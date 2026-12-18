@@ -1,4 +1,35 @@
 import { buildFireplaceBody, fireplaceEnds } from './fireplace_body.js';
+
+// Yard bodies need only a flat top and the common geometry/material helpers.
+// Keeping this adapter separate leaves both existing fireplace callers intact.
+export function createYardFireplaceContext({group,plan,kit,tier,materials,mat:yardMat,surfaceMesh}) {
+  const plain=(name,color,extra={})=>{
+    const key=name+color;
+    if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name,color,roughness:.8,...extra}));
+    return materials.get(key);
+  };
+  const mat=(role,level=null,ref=null)=>{
+    if(yardMat)return yardMat(role,ref);
+    if(ref)return materialSlot(ref,role,kit,tier,materials,r=>mat(r));
+    const key=materialKey(kit.materials?.[role]||{},role,tier,manifest(kit));
+    if(!materials.has(key))materials.set(key,kitMaterial(role,kit,tier));return materials.get(key);
+  };
+  const ctx={THREE,boxGeometry,clipPolyHalfPlane:clipRoomFireplacePoly,polyArea2D:poly=>Math.abs(poly.reduce((s,p,i)=>{const q=poly[(i+1)%poly.length];return s+p[0]*q[1]-q[0]*p[1];},0))/2,
+    ROOF_THICKNESS,FASCIA,contains,PORCH_FIREPLACE,fireplaceOpeningBase,material:fn=>fn(),materialSlot,materialSlotAsset,
+    mat,plain,surfaceRef:(role,level=null,ref=null)=>resolveSurfaceMaterial(plan,{role,ref,kit}).ref,materialKit:kit,tier,materials,
+    mergeParts:parts=>{
+      if(!parts.length)return null;
+      const flat=parts.map(g=>g.index?g.toNonIndexed():g),out=mergeGeometries(flat);
+      for(const g of new Set([...parts,...flat]))g.dispose();return out;
+    },
+    tagPart:o=>o,
+    mesh:(target,geometry,finish,unused,seed,ref,part)=>{
+      const owner={kind:'fireplaces',pieceId:ctx.owner.id};
+      const o=surfaceMesh?surfaceMesh(target,geometry,finish,seed,owner,ref,part):addMesh(target,geometry,finish);
+      Object.assign(o.userData,owner,{bakePart:part});return o;
+    }};
+  return ctx;
+}
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
 import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';
@@ -879,11 +910,11 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const effects = buildEffects(plan, {tier, editor: !opts.viewing, kit, modelFrames: fireplaceModelFrames});
   if (effects) root.add(effects.group);
   const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors, fireplaceShedChecks };
-  const refreshEffects = () => {
+  const refreshEffects = (currentPlan = plan) => {
     if (root.userData.disposed) return;
-    const key = effectsKey(plan, { kit, modelFrames: next.fireplaceModelFrames });
+    const key = effectsKey(currentPlan, { kit, modelFrames: next.fireplaceModelFrames });
     if (key === next.effectsKey) return;
-    const fresh = buildEffects(plan, { tier, editor: !opts.viewing, kit, modelFrames: next.fireplaceModelFrames });
+    const fresh = buildEffects(currentPlan, { tier, editor: !opts.viewing, kit, modelFrames: next.fireplaceModelFrames });
     if (next.effects) {
       next.effects.group.removeFromParent();
       disposeObject(next.effects.group);
@@ -895,6 +926,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     next.effects = fresh;
     next.effectsKey = key;
   };
+  next.refreshFireplaceEffects = refreshEffects;
   next.fixtureModels = buildFixtureModels(plan, kit, tier, {...opts, previous: previous?.fixtureModels, materials: next.materials});
   groups.site.add(next.fixtureModels.group);
   for (const name of registries) next[name] = new BuildingRegistry();

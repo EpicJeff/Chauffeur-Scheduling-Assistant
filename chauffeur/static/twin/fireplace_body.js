@@ -26,7 +26,7 @@ export function buildFireplaceBody(ctx, input) {
     frame, parsed, floor, cells, placement, obstacles = {}, ref, seed: fpSeed, group, bakePrefix, faces,
     battenObstacles, first, buildingId, framingBottom, flatCeilingZ, sections, allSections,
     roofFallback, framing, beamBottom, fpSurroundRole, fpMantelRole, fireboxMat,
-    upperRole = 'siding', upperSurface = null, roomChase = null,
+    upperRole = 'siding', upperSurface = null, roomChase = null, outsideRole = 'siding', bottom = floor,
   } = input;
   const local = { [first.id]: group, roof: faces.roofGroup };
   const getRoofEdges2D = () => cells.roofEdges;
@@ -198,7 +198,7 @@ export function buildFireplaceBody(ctx, input) {
 
   // Bottom height: porch floor for inset; cantilevered at porch floor framing bottom for bump-out.
   const isBumpOut = placement === 'bump_out';
-  const zBot = isBumpOut ? framingBottom : floor;
+  const zBot = isBumpOut ? framingBottom : placement === 'freestanding' ? bottom : floor;
 
   // Partition the fireplace footprint at roof-plane/ridge/eave intersections
   // so ridges, valleys, slope breaks and eave edges are followed exactly
@@ -313,7 +313,9 @@ export function buildFireplaceBody(ctx, input) {
     return { poly, plane, covered: !!plane };
   });
   let shedRoofSpec = null;
-  if (placement === 'breast' || placement === 'flush') {
+  if (placement === 'freestanding') {
+    cellItems = [{poly:[[-halfW,-D],[halfW,-D],[halfW,0],[-halfW,0]],plane:{a:0,b:0,c:floor+parsed.height_ft}}];
+  } else if (placement === 'breast' || placement === 'flush') {
     // Room bodies have a defined plane even without a roof. Flat ceilings
     // cap roof cells; vaulted rooms retain the actual underside cell planes.
     cellItems = cellItems.map(item => ({ ...item, plane: item.plane ||
@@ -472,6 +474,11 @@ export function buildFireplaceBody(ctx, input) {
     }
     // Room firebox lining belongs to its interior slot. Its rear is buried in
     // the host/chase; only the separate exterior prism receives Outside.
+    if (placement === 'freestanding') {
+      if (ny > .5 && Math.abs(ly - (floor+parsed.height_ft)) < 1e-4) return upperParts;
+      if (nz < -.5 && Math.abs(lz+D)<1e-4 || Math.abs(nx)>.5 && Math.abs(Math.abs(lx)-halfW)<1e-4) return outsideParts;
+      return null;
+    }
     if ((roomChase || placement === 'breast') && nz < -.5 && Math.abs(ny) < 1e-4 && Math.abs(nx) < 1e-4) return false;
     if (roomChase || placement === 'breast') return null;
     if (Math.abs(ny) > 1e-4) return null;
@@ -734,6 +741,13 @@ export function buildFireplaceBody(ctx, input) {
     addFpBox(hearthParts, -(hHalfW + hearthEnds.left), hHalfW + hearthEnds.right, floor, hTop, 0, hD);
   }
 
+  if (placement === 'freestanding' && parsed.chimney.height_ft > 0) {
+    const w=Math.max(2,W*.5),d=Math.max(1.5,D-1),top=floor+parsed.height_ft,cap=top+parsed.chimney.height_ft;
+    addFpBox(upperParts,-w/2,w/2,top,cap,-D/2-d/2,-D/2+d/2);
+    addFpBox(upperParts,-w/2-2/12,w/2+2/12,cap,cap+4/12,-D/2-d/2-2/12,-D/2+d/2+2/12);
+    addFpBox(fireboxParts,-4/12,4/12,cap+4/12,cap+4/12+.01,-D/2-4/12,-D/2+4/12);
+  }
+
   const surroundMat = parsed.materials.surround
     ? material(() => materialSlot(parsed.materials.surround, fpSurroundRole, materialKit, tier, materials, mat))
     : mat(fpSurroundRole);
@@ -747,11 +761,11 @@ export function buildFireplaceBody(ctx, input) {
     ? surfaceRef(upperRole, null, parsed.materials.upper)
     : upperSurface || surfaceRef(upperRole);
   const outsideMat = parsed.materials.outside
-    ? material(() => materialSlot(parsed.materials.outside, 'siding', materialKit, tier, materials, mat))
-    : mat('siding');
+    ? material(() => materialSlot(parsed.materials.outside, outsideRole, materialKit, tier, materials, mat))
+    : mat(outsideRole);
   const outsideRef = parsed.materials.outside
-    ? surfaceRef('siding', null, parsed.materials.outside)
-    : surfaceRef('siding');
+    ? surfaceRef(outsideRole, null, parsed.materials.outside)
+    : surfaceRef(outsideRole);
   const mantelMat = parsed.materials.mantel
     ? material(() => materialSlot(parsed.materials.mantel, fpMantelRole, materialKit, tier, materials, mat))
     : mat(fpMantelRole);
@@ -901,7 +915,7 @@ export function buildFireplaceBody(ctx, input) {
       }
     }
   };
-  addFpBattens(outsideParts, parsed.materials.outside);
+  addFpBattens(outsideParts, parsed.materials.outside, outsideRole);
   addFpBattens(upperParts, parsed.materials.upper || upperSurface, upperRole);
 
   const emitFp = (parts, finish, matRef, bakePart) => {

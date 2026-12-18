@@ -1,5 +1,6 @@
 // Editor tools share one 24px, currentColor SVG vocabulary. No font or runtime package.
 const paths = {
+  'outdoor-fireplace': 'M8 3h8v5h3v13H5V8h3ZM9 21v-7a3 3 0 0 1 6 0v7M7 3h10M4 8h16',
   menu: 'M4 6h16M4 12h16M4 18h16',
   select: 'm5 3 14 9-7 1-3 7Z',
   move: 'M12 3v18M3 12h18m-12-6 3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3',

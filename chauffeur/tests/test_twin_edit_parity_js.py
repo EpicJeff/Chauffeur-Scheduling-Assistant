@@ -237,6 +237,7 @@ function corpusFixture(){
    if(input.case.startsWith('move_roof_with_dormer'))b.dormers=[{id:'dormer',roof:'roof',edge:0,at:6,width:4,pitch:8,plate_offset:0,state:'settled'}];
    if(input.case.startsWith('set_foundation'))b.foundation={mode:'auto',offset_ft:0,thickness_ft:1};
   }
+ if(['move_yard_fireplace','update_yard_fireplace','delete_yard_fireplace'].includes(input.case))p.site.fireplaces=[{id:'yard_fire:0',at:[25,-12],band_in:4,mantel:{style:'full'},hearth:{}}];
  return p;
 }
 const cases={
@@ -394,6 +395,10 @@ const cases={
  shuffle_bed_plants:{op:'shuffle_bed_plants',list:'beds',id:'bed',seed:9},
  make_bed_plants_editable:{op:'make_bed_plants_editable',list:'beds',id:'bed',entries:[{id:'p-conv-all',asset:'Bush 1',at:[39,39],height:2,seed:1000}]},
  make_bed_plant_editable:{op:'make_bed_plant_editable',list:'beds',id:'bed',entry:{id:'p-conv-one',asset:'Bush 1',at:[39,39],height:2,seed:1000},pin_index:0},
+ add_yard_fireplace:{op:'add_site_shape',list:'fireplaces',at:[25,-12],band_in:4,mantel:{style:'full'},hearth:{}},
+ move_yard_fireplace:{op:'move_site_item',list:'fireplaces',id:'yard_fire:0',by:[2,3]},
+ update_yard_fireplace:{op:'update_site_shape',list:'fireplaces',id:'yard_fire:0',height_ft:9},
+ delete_yard_fireplace:{op:'delete_site_item',list:'fireplaces',id:'yard_fire:0'},
  move_site_item:{op:'move_site_item',list:'furniture',id:'chair',by:[1,0]},
  batch:{op:'batch',ops:[{op:'move_hosted',building:'a',id:'door',at:5},{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4]}]},
 };
@@ -401,6 +406,7 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 if(!['add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_island','add_island_back_ends','update_island_back_even','update_island_back_ends','update_island_room','add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels'].includes(input.case))for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "add_yard_fireplace":true,"move_yard_fireplace":true,"update_yard_fireplace":true,"delete_yard_fireplace":true,
   "add_bath_floor":true,
   "rotate_bath_floor":true,
   "add_bath_preset":true,
@@ -883,7 +889,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    const beforeKeys=yardBefore.userData.yardPartKeys,afterKeys=yard.userData.yardPartKeys;
    const dirty=Object.keys(afterKeys).filter(k=>beforeKeys[k]!==afterKeys[k]).sort();
    assert.deepEqual(yard===yardBefore?[]:[...yard.userData.yardRebuiltParts].sort(),dirty,'yard rebuilds exactly changed part keys');
-   const siteParts={update_pad:['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture'],
+   const siteParts={add_yard_fireplace:['fireplaces'],move_yard_fireplace:['fireplaces'],update_yard_fireplace:['fireplaces'],delete_yard_fireplace:['fireplaces'],update_pad:['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture'],
     update_pad_under_building:['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture'],
     update_site_shape:['hardscape'],update_site_shape_bed:['hardscape'],move_site_item:['furniture'],set_object_site:['furniture'],
     set_bed_plants:['plants','furniture'],shuffle_bed_plants:['plants','furniture'],
@@ -1011,7 +1017,7 @@ def run_case(case):
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'update_chimney', 'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
     pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise' or 'grade_mark' in case
-    if case in ('add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels') or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    if case in ('add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels') or '_yard_fireplace' in case or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started

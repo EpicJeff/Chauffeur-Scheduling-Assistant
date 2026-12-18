@@ -287,6 +287,11 @@ await test('shared_geometry_material_and_texture_keep_sets',()=>{
  disposeObject(cold,{keepMaterials:new Set([source.material]),keepGeometries:new Set([source.geometry])});
  assert.equal(released.length,0);disposeObject(source);assert.equal(released.length,3);
 });
+await test('yard_fireplace_scene',async()=>{
+ const p=fixture();p.site.fireplaces=[{id:'yard_fire:0',at:[25,-12],rotation:37,band_in:4,mantel:{style:'full'},hearth:{},fire:{on:true}}];
+ const host=new Element(),v=await mountTwin(host,{plan:p,kit,tier:'low',bake:false});
+ try{const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result));}finally{v.dispose();}
+});
 finish();
 """
 

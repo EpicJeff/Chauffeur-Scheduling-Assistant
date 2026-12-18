@@ -2497,7 +2497,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
     name = op.get('list', 'beds' if op['op'] in _BED_OPS else None)
     if op['op'] in _BED_OPS and name != 'beds':
         raise Refused('Choose a planting bed.')
-    if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones'):
+    if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fireplaces', 'fence', 'yard_rooms', 'mow_zones'):
         raise Refused('Choose a yard item.')
     singleton = name in ('pool', 'fire_pit', 'fence') and not isinstance(model['site'].get(name), list)
     pieces = ([model['site'][name]] if model['site'].get(name) else []) if singleton else model['site'].setdefault(name, [])
@@ -2534,7 +2534,15 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
             raise Refused(str(exc)) from exc
         if name == 'mow_zones':
             twin_site_shapes.validate_mower_link(piece, model)
-        piece['id'] = _create_id(model['site'], name, op)
+        if name == 'fireplaces':
+            from services import twin_yard_fireplaces as fires
+            identity = op.get('id', fires.next_id(model['site']))
+            check = {**piece, 'id': identity}
+            if error := fires.record_error(check):
+                raise Refused(error)
+            piece['id'] = _create_id(model['site'], name, {**op, 'id': identity})
+        else:
+            piece['id'] = _create_id(model['site'], name, op)
         if actor == 'person':
             piece['src'] = {'person': True}
         if singleton and pieces:
@@ -2854,7 +2862,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                 piece['at'] = _point(op.get('at'))
             else:
                 raise Refused('Move this shape by a distance in lot feet.')
-            if name in ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones'):
+            if name in ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fireplaces', 'fence', 'yard_rooms', 'mow_zones'):
                 from services import twin_site_shapes
                 key = next((k for k in ('polygon', 'points', 'polyline', 'at') if k in piece), None)
                 try:

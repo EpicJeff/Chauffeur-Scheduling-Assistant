@@ -303,6 +303,11 @@ function shapeFields(record, add, plan) {
   if (['yard_rooms', 'mow_zones'].includes(kind)) { field('name', 'Name', p.name, value => ({ name: value.trim() }), { type: 'text' }); }
   if (kind === 'mow_zones') select('mower', 'Mower', p.mower || '', objectReferenceChoices(plan, 'mower'), value => ({mower: value || null, area: null}));
   const centre = shapeCentre(p), size = shapeSize(p);
+  if(kind==='fireplaces'){
+    for(const [i,axis] of ['X','Y'].entries())field(`centre.${i}`,`Centre ${axis} (ft)`,centre[i],value=>({at:centre.map((v,j)=>i===j?value:v)}));
+    for(const [key,label,fallback] of [['width_ft','Width (ft)',6],['depth_ft','Depth (ft)',3],['height_ft','Height (ft)',7],['rotation','Rotation (degrees)',0]])field(key,label,p[key]??fallback);
+    field('chimney.height_ft','Chimney height (ft)',p.chimney?.height_ft??5,height_ft=>({chimney:{height_ft}}));return;
+  }
   for (const [i, axis] of ['X', 'Y'].entries()) field(`centre.${i}`, `Centre ${axis} (ft)`, centre[i], value => transformShape(p, { centre: centre.map((v, j) => j === i ? value : v) }));
   if (!['fence', 'ledge', 'steps', 'spa'].includes(kind)) field('rotation', 'Angle (degrees)', p.rotation || 0, rotation => transformShape(p, { rotation }));
   if (kind === 'fire_pit' && roundPit(p)) field('radius', 'Radius (ft)', p.radius ?? 2);
