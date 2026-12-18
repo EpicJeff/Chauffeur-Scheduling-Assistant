@@ -454,15 +454,16 @@ def bath_vanities_demo_model():
     outline=[[0,0],[12,0],[12,10],[0,10]]
     plan=dict(units='ft',site={},materials={},buildings=[dict(id='synth-house',name='Demo bathroom',position=[0,0],base=0,
         levels=[dict(id='L1',name='Ground',elevation=0,ceiling=9,outline=outline)],
-        rooms=[dict(id='rm1',name='Demo bathroom',level='L1',polygon=outline)],
+        rooms=[dict(id='rm1',name='Demo bathroom',level='L1',polygon=outline,flat_ceiling=False)],
         walls=[dict(id=f'w{i}',level='L1',exterior=True,from_=outline[i],to=outline[(i+1)%4],height=9,thickness=.5) for i in range(4)],
-        openings=[],runs=[],items=[],fixtures=[],stairs=[],roof=dict(sections=[]))])
+        openings=[dict(id='bath-window',wall='w0',kind='window',at=6,width=5,sill=3,head=7)],runs=[],items=[],fixtures=[],stairs=[],roof=dict(sections=[]))])
     for wall in plan['buildings'][0]['walls']: wall['from']=wall.pop('from_')
     model=assemble(plan)[0]
     model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w2',side='left',at=10,
         elements=[dict(type='vanity',width_in=72,sinks=2,upper=dict(type='mirror',frame='framed',width_in=68)),dict(type='tower',width_in=18)],
         materials=dict(doors=dict(id='floor',color='#6b4a2f'),counter=dict(id='granite',color='#ddd9cf'))))[0]
     return twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w1',side='left',at=6,
+        materials=dict(doors=dict(id='floor',color='#6b4a2f'),counter=dict(id='granite',color='#ddd9cf')),
         elements=[dict(type='vessel_vanity',width_in=36,variant='floating',upper=dict(type='medicine',mount='surface'))]))[0]
 
 

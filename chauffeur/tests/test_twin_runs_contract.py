@@ -72,8 +72,8 @@ class Contract(unittest.TestCase):
                 ('vessel_vanity',18,72,30,['doors','drawers','open','floating']),('drawers',12,36,18,[]),
                 ('tower',12,24,18,['counter','floor']),('knee',24,48,30,[]),('filler',1,6,3,[])]:
             name={'vessel_vanity':'Vessel vanity','tower':'Linen tower','knee':'Makeup knee'}.get(typ,typ.capitalize())
-            for width in [lo,hi,default,lo-1,hi+1,True]:
-                check({},None if width is not True and lo<=width<=hi else f'Choose a {name} width from {lo} to {hi} in.',dict(type=typ,width_in=width))
+            for width in [lo,hi,default,lo-1,hi+1,True,None]:
+                check({},None if type(width) in (int,float) and lo<=width<=hi else f'Choose a {name} width from {lo} to {hi} in.',dict(type=typ,width_in=width))
             for variant in variants+['bad']:
                 check({},None if variant in variants else f'Choose a valid {name} variant.',dict(type=typ,variant=variant))
             value=check({},element=dict(type=typ,width_in=default))
@@ -110,7 +110,9 @@ class Contract(unittest.TestCase):
         for typ,field,lo,hi in [('mirror','width_in',12,72),('mirror','height_in',18,48),('medicine','width_in',12,36),('medicine','height_in',20,36)]:
             subject='medicine cabinet' if typ=='medicine' else 'mirror';label='width' if field=='width_in' else 'height'
             check({},f'Choose a {subject} {label} from {lo} to {hi} in.',dict(type='vanity',upper=dict(type=typ,**{field:lo-1})))
-        check({},'Choose a Library model for the appliance.',dict(type='vanity',model=''))
+        for key in ('model','faucet_model'):
+            check({},'Choose a Library model.',dict(type='vanity',**{key:''}))
+        check({},'Choose a Library model.',dict(type='vanity',upper=dict(type='mirror',model='')))
         self.assertEqual(node(r'''
 const {recordError}=await import(file('static/twin/kitchen_runs.js'));
 for(const c of config.cases){const r=structuredClone(c.source);assert.equal(recordError(r),c.error);if(!c.error)assert.deepEqual(r,c.value);}
@@ -135,6 +137,37 @@ for(const c of config.cases){const r=structuredClone(c.source);assert.equal(reco
         b['fireplaces']=[]
         b['runs'].append(dict(id='run:1',kind='bath',host=dict(wall='north',side='left'),at=6,depth_in=24,elements=[dict(type='tower',variant='floor')]))
         cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
+    def test_bath_upper_defaults_and_backsplash_mirrors(self):
+        cases=[]
+        for width in (12,13,16,18,36,72):
+            typ='drawers' if width<18 else 'vanity'
+            for upper in ('mirror','medicine'):
+                b=joined_building();r=dict(record(at=8),kind='bath',elements=[dict(type=typ,width_in=width,upper=dict(type=upper))]);b['runs']=[r]
+                self.assertIsNone(runs.record_error(copy.deepcopy(r)))
+                parsed=runs.kitchen_run(r)['elements'][0]['upper']
+                self.assertEqual(parsed['width_in'],min(max(12,width-4),24 if upper=='medicine' else 68,width))
+                cases.append(shared_case(b,r))
+        for upper in ('mirror','medicine','shelf','none'):
+            for bottom in (36,41.9,42):
+                b=joined_building();r=dict(record(at=8),kind='bath',counter_in=38,uppers=dict(bottom_in=bottom),elements=[dict(type='vanity',upper=dict(type=upper))]);b['runs']=[r]
+                issues=[i for i in runs.run_fit(b,r) if i['kind']=='uppers']
+                self.assertEqual(issues,[dict(element=0,kind='uppers',message='The mirror starts below the backsplash. Raise the uppers bottom.')] if upper!='none' and bottom<42 else [])
+                cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
+    def test_bath_clearance_boundary_mirrors(self):
+        cases=[]
+        for clearance in (21,20.9):
+            b=joined_building();r=dict(record(at=5),kind='bath',elements=[dict(type='vanity')]);b['runs']=[r]
+            f=runs.run_frame(b,r)
+            y=f['face'][1]+(runs.run_depth(r)+clearance)/12+.25
+            b['joints'].extend([dict(id='ca',level='ground',at=[0,y]),dict(id='cb',level='ground',at=[18,y])])
+            b['walls'].append(dict(id='clearance-wall',level='ground',joints=['ca','cb'],thickness=.5))
+            issues=[i for i in runs.run_fit(b,r) if i['kind']=='clearance']
+            self.assertEqual(issues,[] if clearance==21 else [dict(element=0,kind='clearance',message='Under 21 in of space in front of the vanity.')])
+            cases.append(shared_case(b,r))
         self.assertEqual(compare_node(cases),0)
 
     def test_task34_stacked_tall_and_glass_mirrors(self):

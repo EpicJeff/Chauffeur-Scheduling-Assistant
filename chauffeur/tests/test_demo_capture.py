@@ -39,6 +39,10 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertTrue(all(not twin_runs.run_fit(b,r) for r in b['runs']))
         self.assertEqual(b['runs'][0]['elements'][0]['sinks'],2)
         self.assertEqual(b['runs'][1]['elements'][0]['variant'],'floating')
+        self.assertFalse(b['rooms'][0]['flat_ceiling'])
+        self.assertEqual(b['runs'][0]['materials'],b['runs'][1]['materials'])
+        self.assertEqual(b['runs'][0]['materials']['doors']['color'],'#6b4a2f')
+        self.assertTrue(any(o['wall']=='w0' and o['kind']=='window' for o in b['openings']))
         self.assertIn('twin-bath-vanities',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-vanities',demo_capture.SURFACE_LABELS)
         from twin_editor_dom import PRELUDE, run_node

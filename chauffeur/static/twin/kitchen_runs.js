@@ -77,7 +77,7 @@ for(const [type,name,width,variants,upper] of [
   ['knee','Makeup knee',[24,48,30],[],'mirror'],['filler','Filler',[1,6,3],[],'none']])
   BATH_TYPES[type]={name,width_in:width,variants,upper,uppers:['tower','filler'].includes(type)?['none']:['mirror','medicine','shelf','none'],model:['vanity','vessel_vanity'].includes(type)};
 export const bathUpperDefaults=(e,width=e.width_in??BATH_TYPES[e.type].width_in[2])=>e.upper?.type==='medicine'
-  ?{mount:'surface',width_in:Math.min(width-4,24),height_in:26}:{frame:'frameless',width_in:Math.min(width-4,68),height_in:36};
+  ?{mount:'surface',width_in:Math.min(Math.max(12,width-4),24,width),height_in:26}:{frame:'frameless',width_in:Math.min(Math.max(12,width-4),68,width),height_in:36};
 const types=r=>r.kind==='bath'?BATH_TYPES:r.kind==='built_in'?BUILT_IN_TYPES:ELEMENT_TYPES;
 export const elementSpec=(r,e)=>r.kind==='island'?{...(e.type==='shelves'?BUILT_IN_TYPES.shelves:types(r)[e.type]),upper:'none',uppers:['none']}
   :r.kind==='built_in'&&e.type==='laundry'&&e.variant==='stacked'
@@ -351,12 +351,12 @@ function bathRecordError(value){
   for(const e of r.elements){
     if(!object(e)||!Object.hasOwn(BATH_TYPES,e.type))return 'Choose a vanity, vessel vanity, drawers, tower, knee or filler.';
     if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model'].includes(k)))return 'Choose a valid bathroom element.';
-    const s=BATH_TYPES[e.type],name=s.name,width=e.width_in??s.width_in[2];
+    const s=BATH_TYPES[e.type],name=s.name,width='width_in' in e?e.width_in:s.width_in[2];
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(width)||width<lo||width>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(width===d&&!r.fill)delete e.width_in;}
     if('variant' in e){if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}
     if(['sinks','model','faucet_model'].some(k=>k in e)&&!s.model)return 'Only a vanity takes a sink.';
     if('sinks' in e){if(![1,2].includes(e.sinks))return 'Choose 1 or 2 sinks.';if(e.sinks===2&&width<60)return 'Choose a double vanity width of at least 60 in.';if(e.sinks===1)delete e.sinks;}
-    for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model for the appliance.';}
+    for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model.';}
     if('upper' in e){
       const u=e.upper;
       if(!object(u)||!s.uppers.includes(u.type))return `Choose a valid upper for ${name}.`;
@@ -369,7 +369,7 @@ function bathRecordError(value){
         if(!Number.isFinite(u[key])||u[key]<lo||u[key]>hi)return `Choose a ${medicine?'medicine cabinet':'mirror'} ${key==='width_in'?'width':'height'} from ${lo} to ${hi} in.`;
         if(key==='width_in'&&u[key]>width)return 'A mirror cannot be wider than its element.';
       }
-      if('model' in u){if(u.model===null)delete u.model;else if(typeof u.model!=='string'||!u.model||u.model.length>200)return 'Choose a Library model for the appliance.';}
+      if('model' in u){if(u.model===null)delete u.model;else if(typeof u.model!=='string'||!u.model||u.model.length>200)return 'Choose a Library model.';}
       for(const [k,v] of Object.entries(defaults))if(u[k]===v)delete u[k];
       if(u.type===s.upper&&Object.keys(u).length===1)delete e.upper;
     }
@@ -783,6 +783,8 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   }
   for(const s of f.elements){
     const i=s.index,e=p.elements[i],lo=s.lo_ft,hi=s.hi_ft;
+    if(bath&&['mirror','medicine','shelf'].includes(e.upper.type)&&p.uppers.bottom_in<p.counter_in+4)
+      issues.push({element:i,kind:'uppers',message:'The mirror starts below the backsplash. Raise the uppers bottom.'});
     if(e.upper.type==='microwave'){
       const h=e.upper.height_in??17;
       for(const [bad,message] of [[p.uppers.bottom_in+h<66,MICROWAVE_MESSAGES[0]],

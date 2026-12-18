@@ -41,7 +41,10 @@ function localTriangles(o,p,s,id='run:0'){
   for(let i=0;i<a.position.count;i+=3){
    const v=[0,1,2].map(j=>{const x=a.position.getX(i+j)-f.face[0],z=-a.position.getZ(i+j)-f.face[1];return [r.at+x*f.along[0]+z*f.along[1],a.position.getY(i+j)-f.floor,x*f.inward[0]+z*f.inward[1]];});
    const n=[a.normal.getX(i),a.normal.getY(i),-a.normal.getZ(i)];
-   out.push({v,n:[n[0]*f.along[0]+n[2]*f.along[1],n[1],n[0]*f.inward[0]+n[2]*f.inward[1]],c:[0,1,2].map(k=>v.reduce((s,p)=>s+p[k]/3,0))});
+   const world=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(a.position,i+j));
+   const wn=world[1].clone().sub(world[0]).cross(world[2].clone().sub(world[0])).normalize();
+   const winding=[wn.x*f.along[0]-wn.z*f.along[1],wn.y,wn.x*f.inward[0]-wn.z*f.inward[1]];
+   out.push({v,winding,n:[n[0]*f.along[0]+n[2]*f.along[1],n[1],n[0]*f.inward[0]+n[2]*f.inward[1]],c:[0,1,2].map(k=>v.reduce((s,p)=>s+p[k]/3,0))});
   }if(g!==row.geometry)g.dispose();return out;
  });
 }
@@ -89,7 +92,7 @@ await regression('Bath types, basins, floating fronts, uppers, slots and fit at 
   assert.ok(runFit(win.buildings[0],win.buildings[0].runs[0]).some(i=>i.kind==='window'));
   assert.ok(slot(await build(win,tier),'red').length,'mirror crossing window draws red');
   const warning=plan([{type:'vanity'}],{kind:'bath'});warning.buildings[0].runs.push({id:'run:1',kind:'island',host:{floor:'room'},at:[18.5,4],elements:[{type:'base',width_in:36}]});
-  assert.ok(runFit(warning.buildings[0],warning.buildings[0].runs[0]).some(i=>i.kind==='clearance'));
+  assert.equal(runFit(warning.buildings[0],warning.buildings[0].runs[0]).find(i=>i.kind==='clearance')?.message,'Under 21 in of space in front of the vanity.');
   assert.equal(slot(await build(warning,tier),'red').length,0,'clearance never red');
  }
 });
@@ -106,9 +109,72 @@ await regression('Bath Library fit boxes replace basin faucet and mirror',async(
   const basin=calls.find(c=>c[0]==='basin'),tap=calls.find(c=>c[0]==='tap'),mirror=calls.find(c=>c[0]==='looking-glass');
   near(basin[3]-basin[2],(type==='vanity'?17:16)/12);near(basin[7]-basin[6],(type==='vanity'?13:16)/12);
   near(basin[5]-basin[4],(type==='vanity'?6:5)/12);assert.equal(basin.at(-1),'fixture');
+  near(basin[5],(type==='vanity'?34-1.5:39)/12);
   near(tap[5]-tap[4],(type==='vanity'?6:12)/12);assert.equal(tap.at(-1),'hardware');
   near(mirror[4],40/12);near(mirror[5]-mirror[4],3);near(mirror[7]-mirror[6],.25/12);assert.equal(mirror.at(-1),'mirror');
   assert.ok(!boxes.some(b=>['fixture','mirror'].includes(b[0])));
+ }
+});
+for(const check of ['interior','cut walls','under slab'])await regression('Bath undermount winding: '+check,async()=>{
+ const p=plan([{type:'vanity',width_in:72,sinks:2}],{kind:'bath'}),o=await build(p,'high');
+ const s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0],cz=11.5/12;
+ const fixture=localTriangles(o,p,'fixture');
+ if(check==='under slab')assert.ok(fixture.every(t=>t.v.every(v=>v[1]<=(34-1.5)/12+1e-5)),'undermount top is at or below counter underside');
+ for(const x of [s.lo_ft+1.5,s.lo_ft+4.5]){
+  if(check==='interior'){
+   const overCentre=fixture.filter(t=>t.v.some(v=>Math.hypot(v[0]-x,v[2]-cz)<1e-5)&&Math.abs(t.winding[1])>1e-5);
+   assert.ok(overCentre.length,'basin centre has triangles');
+   const highest=overCentre.sort((a,b)=>b.c[1]-a.c[1])[0];
+   assert.ok(highest.winding[1]>0,'highest basin interior triangle faces up');
+  }
+  if(check==='cut walls'){
+   const walls=localTriangles(o,p,'counter').filter(t=>Math.abs(t.winding[1])<.9&&Math.hypot((t.c[0]-x)/(8.5/12),(t.c[2]-cz)/(6.5/12))<1.05);
+   assert.ok(walls.length,'cut has side walls');
+   assert.ok(walls.every(t=>t.winding[0]*(x-t.c[0])+t.winding[2]*(cz-t.c[2])>0),'cut walls face cut centre');
+  }
+ }
+});
+await regression('Bath narrow basins clear side panels and preserve cut ratio',async()=>{
+ for(const tier of ['high','low'])for(const type of ['vanity','vessel_vanity']){
+  const p=plan([{type,width_in:18}],{kind:'bath'}),o=await build(p,tier);
+  const s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0],v=localTriangles(o,p,'fixture').flatMap(t=>t.v);
+  const lo=Math.min(...v.map(v=>v[0])),hi=Math.max(...v.map(v=>v[0]));
+  assert.ok(lo>s.lo_ft+.75/12&&hi<s.hi_ft-.75/12,'bowl clears both side panels');
+  near(hi-lo,(type==='vanity'?(tier==='high'?16:15):16)/12);
+  if(type==='vanity'&&tier==='high'){
+   const x=(s.lo_ft+s.hi_ft)/2,cz=11.5/12;
+   const walls=localTriangles(o,p,'counter').filter(t=>Math.abs(t.winding[1])<.9&&Math.hypot((t.c[0]-x)/(7.5/12),(t.c[2]-cz)/(7.5*13/17/12))<1.05);
+   assert.ok(walls.length);const cut=walls.flatMap(t=>t.v);
+   near(Math.max(...cut.map(v=>v[0]))-Math.min(...cut.map(v=>v[0])),15/12);
+   near(Math.max(...cut.map(v=>v[2]))-Math.min(...cut.map(v=>v[2])),15*13/17/12);
+  }
+ }
+});
+await regression('Bath Library fixture and mirror keep material maps and properties',async()=>{
+ const original=THREE.TextureLoader.prototype.load;
+ THREE.TextureLoader.prototype.load=function(url,done){const t=new THREE.Texture({width:2,height:2});t.name=url;queueMicrotask(()=>done(t));return t;};
+ const id='bath-test-mapped-material';
+ config.kit.manifest[id]={kind:'material',household:true,revision:1,params:{tint:'#bbbbbb',roughness:.37,metalness:.7},maps:{base_color:'materials/bath-test/maps/invented.jpg'}};
+ try{
+  for(const name of ['fixture','mirror']){
+   const p=plan([{type:'vanity'}],{kind:'bath',materials:{[name]:{id}}}),o=await build(p,'high');
+   const rows=slot(o,name);assert.ok(rows.length);
+   for(const row of rows){assert.ok(row.material.map?.isTexture,'Library '+name+' retains map');near(row.material.roughness,.37);near(row.material.metalness,.7);}
+  }
+ }finally{THREE.TextureLoader.prototype.load=original;delete config.kit.manifest[id];}
+});
+await regression('Bath backsplash fit colours only the affected upper red',async()=>{
+ const {runFit}=await import(file('static/twin/kitchen_runs.js'));
+ for(const tier of ['high','low'])for(const type of ['mirror','medicine','shelf','none']){
+  const p=plan([{type:'vanity',upper:{type}}],{kind:'bath',counter_in:38,uppers:{bottom_in:36}});
+  const issues=runFit(p.buildings[0],p.buildings[0].runs[0]).filter(i=>i.kind==='uppers');
+  assert.equal(issues.length,type==='none'?0:1);
+  if(issues.length)assert.equal(issues[0].message,'The mirror starts below the backsplash. Raise the uppers bottom.');
+  const o=await build(p,tier),red=localTriangles(o,p,'red');assert.equal(red.length>0,type!=='none');
+  assert.ok(red.every(t=>t.v.every(v=>v[1]>=(type==='shelf'?54:36)/12-1e-4)),'lower cabinet is not red');
+  const clear=structuredClone(p);clear.buildings[0].runs[0].uppers.bottom_in=42;
+  const baseline=await build(clear,tier);
+  for(const name of ['counter','fixture'])assert.deepEqual(localTriangles(o,p,name),localTriangles(baseline,clear,name),name+' keeps its finish below the upper');
  }
 });
 await regression('Bath demo costs pinned separately from existing scenes',async()=>{
@@ -119,7 +185,7 @@ await regression('Bath demo costs pinned separately from existing scenes',async(
   const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   const programs=new Set(rows.map(x=>JSON.stringify([x.material.type,x.material.defines||{},x.material.customProgramCacheKey()])));
   console.log('BATH_DEMO_COST '+JSON.stringify({...stats,programs:programs.size,textures:textures.size}));
-  assert.equal(stats.draws,7);assert.equal(stats.triangles,tier==='high'?1628:740);assert.equal(programs.size,2);assert.equal(textures.size,0);
+  assert.equal(stats.draws,6);assert.equal(stats.triangles,tier==='high'?1628:740);assert.equal(programs.size,2);assert.equal(textures.size,0);
  }
 });
 await regression('Task 34 tall toppers share neighbouring split and keep appliances below it',async()=>{

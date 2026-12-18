@@ -96,8 +96,8 @@ for _type,_name,_width,_variants,_upper in [
 
 def bath_upper_defaults(e,width=None):
     if width is None: width=e.get('width_in',BATH_TYPES[e['type']]['width_in'][2])
-    return (dict(mount='surface',width_in=min(width-4,24),height_in=26) if (e.get('upper') or {}).get('type')=='medicine'
-            else dict(frame='frameless',width_in=min(width-4,68),height_in=36))
+    return (dict(mount='surface',width_in=min(max(12,width-4),24,width),height_in=26) if (e.get('upper') or {}).get('type')=='medicine'
+            else dict(frame='frameless',width_in=min(max(12,width-4),68,width),height_in=36))
 
 def _types(run): return BATH_TYPES if run.get('kind')=='bath' else BUILT_IN_TYPES if run.get('kind')=='built_in' else ELEMENT_TYPES
 def takes_panels(e):
@@ -447,7 +447,7 @@ def _bath_record_error(value):
         for key in ('model','faucet_model'):
             if key in e:
                 if e[key] is None: del e[key]
-                elif not isinstance(e[key],str) or not e[key] or len(e[key])>200: return 'Choose a Library model for the appliance.'
+                elif not isinstance(e[key],str) or not e[key] or len(e[key])>200: return 'Choose a Library model.'
         if 'upper' in e:
             u=e['upper']
             if not isinstance(u,dict) or u.get('type') not in s['uppers']: return f'Choose a valid upper for {name}.'
@@ -464,7 +464,7 @@ def _bath_record_error(value):
                     if key=='width_in' and u[key]>width: return 'A mirror cannot be wider than its element.'
             if 'model' in u:
                 if u['model'] is None: del u['model']
-                elif not isinstance(u['model'],str) or not u['model'] or len(u['model'])>200: return 'Choose a Library model for the appliance.'
+                elif not isinstance(u['model'],str) or not u['model'] or len(u['model'])>200: return 'Choose a Library model.'
             for k,v in defaults.items():
                 if u.get(k)==v: del u[k]
             if u['type']==s['upper'] and len(u)==1: del e['upper']
@@ -1083,6 +1083,8 @@ def run_fit(building,run,corners=None):
                 add(s['index'],'fill',minimum-(s['hi_ft']-s['lo_ft'])*12,'needs {inches} in more width to reach its minimum.')
     for e,s in zip(parsed['elements'],f['elements']):
         i=s['index']; lo=s['lo_ft']; hi=s['hi_ft']
+        if bath and e['upper']['type'] in ('mirror','medicine','shelf') and parsed['uppers']['bottom_in']<parsed['counter_in']+4:
+            issues.append(dict(element=i,kind='uppers',message='The mirror starts below the backsplash. Raise the uppers bottom.'))
         if e['upper']['type']=='microwave':
             height=e['upper'].get('height_in',17)
             for bad,message in zip((parsed['uppers']['bottom_in']+height<66,

@@ -62,7 +62,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     const baseDepth=SIZES.base_depth_in*I,baseCd=SIZES.counter_depth_in*I,ud=SIZES.upper_depth_in*I;
     let depth=baseDepth,cd=baseCd;
     let origin=0,builtInfo=null,top=0,ub=0,frame=null,runPairs=[],runButts=[],noFillSpan=false,islandRed=false,tallStack=false;
-    const bad=[];
+    const bad=[],badUppers=new Set();
     if(island){
       const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,cx=(loX+hiX)/2,cz=table?(loZ+hiZ)/2:(-(SIZES.counter_depth_in-SIZES.base_depth_in)*I+hiZ)/2;
       const ox=f.centre[0]-cx*f.along[0]-cz*f.inward[0],oy=f.centre[1]-cx*f.along[1]-cz*f.inward[1];
@@ -102,6 +102,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       for(const s of f.elements){
         const kinds=new Set(issues.filter(i=>i.element===s.index).map(i=>i.kind)),e=p.elements[s.index];
+        if(bath&&kinds.has('uppers'))badUppers.add(s.index);
         if(kinds.has('sink'))region(s.lo_ft,s.hi_ft,ct-10*I,ct);
         for(const issue of issues.filter(i=>i.element===s.index&&i.kind==='microwave')){
           const microwaveTop=ub+(e.upper.height_in??17)*I;
@@ -422,7 +423,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       return false;
     };
     if(bath){
-      if(!noFillSpan)buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet:runFaucet},{p,f,high,counts});
+      if(!noFillSpan)buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,faucet:runFaucet},{p,f,high,counts,badUppers});
     }else if(built){
       if(!noFillSpan)buildBuiltInParts({THREE,box,route,front,doors,handle,bakeMatrix,buildApplianceModel},
         {building,run,p,f,top,high,frame,container,seed,bakePrefix});
@@ -899,10 +900,14 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(ctx.settledFinish)({finish,ref}=ctx.settledFinish(bucketSlot,run));
       else if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
       else if(bath&&['fixture','mirror'].includes(slot)){
-        const own=p.materials[slot],named=own&&materialKit.materials?.[own.id],known=own&&materialKit.manifest?.[own.id];
-        const color=own?.color||named?.color||known?.params?.tint||(slot==='mirror'?'#fafbfc':'#f7f7f5');
-        const key=`bath-${slot}:${color}`;
-        finish=material(()=>{if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:`bath-${slot}`,color,roughness:slot==='mirror'?.03:.2,metalness:slot==='mirror'?1:0}));return materials.get(key);});
+        const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter';
+        if(own){
+          finish=material(()=>materialSlot(own,role,materialKit,tier,materials,r=>mat(r,level)));
+          ref=surfaceRef(role,level,own);
+        }else{
+          const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=`bath-${slot}:${color}`;
+          finish=material(()=>{if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:`bath-${slot}`,color,roughness:slot==='mirror'?.03:.2,metalness:slot==='mirror'?1:0}));return materials.get(key);});
+        }
       }
       else if(ceramic&&!p.materials.sink)finish=whiteAppliance?.()??mat('stainless',level);
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
