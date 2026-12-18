@@ -1,5 +1,6 @@
 """Execute captured probes and real standard-material hooks under Node, no browser."""
 import sys
+import json
 from test_twin_untouched_house_js import COMMON, ROOT, run_node
 
 DRIVER = COMMON.replace('export const WebGLRenderer = globalThis.Renderer;',
@@ -9,6 +10,7 @@ const Y=await import(file('static/twin/twin_yard.js'));
 const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const {createUnlit}=await import(file('static/twin/unlit.js'));
 const {patchWindowGlow}=await import(file('static/twin/bake/lightmap_material.js'));
+const {createViewing}=await import(file('static/twin/viewing.js'));
 const compile=m=>{const s={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};m.onBeforeCompile(s,{});return s;};
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 class CaptureRenderer extends Renderer {
@@ -32,18 +34,189 @@ class CaptureRenderer extends Renderer {
 }
 const state=r=>({target:r.target,face:r.face,mip:r.mip,auto:r.autoClear,xr:r.xr.enabled,tone:r.toneMapping,local:r.localClippingEnabled,
  clipping:r.clippingPlanes,shadow:{...r.shadowMap},info:{...r.info.render},autoInfo:r.info.autoReset,viewport:r.viewport.toArray(),scissor:r.scissor.toArray(),scissorTest:r.scissorTest,color:r.color.getHex(),alpha:r.alpha});
-async function setup(tier='medium',p=fixture()){
+async function setup(tier='medium',p=fixture(),cutaway=false){
  const out=G.buildTwin(p,kit(),tier,{viewing:true});await out.ready;
  const yard=(await Y.buildYard(p,kit(),tier)).group;out.groups.site.add(yard);
  const scene=new THREE.Scene();scene.add(out.root);scene.environment=new THREE.Texture();scene.environmentIntensity=.13;
  const sky=new THREE.CubeTexture();scene.background=sky;scene.backgroundIntensity=.7;
  const renderer=new CaptureRenderer();let time=0;const warnings=[];const extra=[];
  const cut=new THREE.Plane(new THREE.Vector3(0,-1,0),2);
- const uncut=()=>{const v=cut.constant;cut.constant=1e6*.3048;return()=>{cut.constant=v;};};
+ const viewing=cutaway?createViewing({plan:p,camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3(4,1,-4)},roomLights:[],renderer3:renderer},out,()=>0,()=>{},{explicit:true}):null;
+ if(viewing){viewing.select('a:L1');viewing.update(0);viewing.update(1000);}
+ const uncut=options=>{const restore=viewing?.uncut(options),v=cut.constant;cut.constant=1e6*.3048;return()=>{restore?.();cut.constant=v;};};
  const manager=R.createReflectionProbes({scene,renderer,tier,sky:()=>sky,now:()=>time,extras:()=>extra,uncut,warn:e=>warnings.push(e)});
  manager.rebuild(p,out.root);
- return {out,yard,scene,renderer,manager,warnings,extra,p,cut,advance(t){time+=t;},round(){manager.frame();time+=1500;for(let i=0;i<4;i++)manager.frame();}};
+ return {out,yard,scene,renderer,manager,warnings,extra,p,cut,viewing,advance(t){time+=t;},round(){manager.frame();time+=1500;for(let i=0;i<4;i++)manager.frame();}};
 }
+function mirrorPlan(){
+ const p=fixture(),b=p.buildings[0];
+ b.rooms[0].id='bath-a';b.rooms[1].id='bath-b';
+ b.rooms[0].flat_ceiling=true;b.rooms[0].ceiling=11;b.rooms[0].floor_offset_ft=.5;
+ b.rooms[1].ceiling=99; // Vaulted rooms use the level ceiling, as runs do.
+ b.runs=[
+  {id:'run:0',kind:'bath',host:{wall:'L1w2',side:'left'},at:10,elements:[{type:'vanity'}]},
+  {id:'run:1',kind:'bath',host:{wall:'L1w2',side:'left'},at:20,elements:[{type:'vanity'}]},
+  {id:'run:2',kind:'bath',host:{wall:'L2w2',side:'left'},at:10,elements:[{type:'vanity'}]},
+ ];return p;
+}
+const runMaterial=(out,id,slot='mirror')=>out.pickObjects.get('a:'+id).userData.partObjects
+ .find(r=>r.object.userData.bakePart==='kitchen-run-'+slot).object.material;
+await test('mirror_owners_distinguish_same_room_id_in_different_buildings',async()=>{
+ for(const both of [true,false]){
+  const p=mirrorPlan(),a=p.buildings[0];a.rooms[0].id='room-1';a.runs=a.runs.slice(0,1);
+  const b=structuredClone(a);b.id='guest';b.position=[100,0];b.runs=both?b.runs:[];p.buildings=[a,b];
+  const c=await setup('high',p);try{
+   const probes=c.manager.info().probes.filter(p=>p.kind==='mirror');
+   assert.deepEqual(probes.map(p=>p.id).sort(),both?['mirror:a:room-1','mirror:guest:room-1']:['mirror:a:room-1']);
+   const materials=p.buildings.filter(b=>b.runs.length).map(b=>c.out.pickObjects.get(b.id+':run:0').userData.partObjects
+    .find(r=>r.object.userData.bakePart==='kitchen-run-mirror').object.material);
+   assert.equal(new Set(materials).size,both?2:1);
+   for(const [i,m] of materials.entries()){
+    const owner=p.buildings[i].id+':room-1',binding=m.userData.reflection;
+    assert.equal(binding.owner,owner);assert.equal(binding.probe.id,'mirror:'+owner);assert.equal(binding.probe.owner,owner);
+   }
+   c.advance(1500);for(let i=0;i<c.manager.info().probes.length;i++)c.manager.frame();
+   for(const m of materials)assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+   if(both)assert.notEqual(materials[0].envMap,materials[1].envMap);
+  }finally{c.manager.dispose();}
+ }
+});
+await test('mirror_materials_share_only_within_room_and_library_clones_keep_late_maps',async()=>{
+ for(const own of [false,true]){
+  const p=mirrorPlan(),k=kit(),original=THREE.TextureLoader.prototype.load,delayed=[];
+  if(own){
+   k.manifest.lookingGlass={kind:'material',household:true,revision:1,params:{roughness:.03,metalness:1},maps:{base_color:'materials/invented/mirror.jpg'}};
+   p.buildings[0].runs.forEach(r=>r.materials={mirror:{id:'lookingGlass'},fixture:{id:'lookingGlass'}});
+   THREE.TextureLoader.prototype.load=function(url,done){const t=new THREE.Texture({width:2,height:2});delayed.push(()=>done(t));return t;};
+  }
+  let out;
+  try{
+   out=G.buildTwin(p,k,'high');await new Promise(resolve=>setImmediate(resolve));delayed.forEach(done=>done());await out.ready;
+   const a=runMaterial(out,'run:0'),same=runMaterial(out,'run:1'),other=runMaterial(out,'run:2');
+   assert.equal(a,same);assert.notEqual(a,other);assert.equal(a.userData.reflection.owner,'a:bath-a');assert.equal(other.userData.reflection.owner,'a:bath-b');
+   assert.equal(a.userData.reflection.owners.size,1);assert.equal(other.userData.reflection.owners.size,1);
+   assert.equal(runMaterial(out,'run:0','fixture'),runMaterial(out,'run:1','fixture'),'fixture remains shared');
+   assert.ok(!runMaterial(out,'run:0','fixture').userData.reflection,'Library source is not patched');
+   if(own)for(const m of [a,other]){assert.ok(m.map?.isTexture,'late Library map reaches per-room clone');near(m.roughness,.03);near(m.metalness,1);}
+   const shader=compile(a);assert.ok(shader.fragmentShader.includes('reflectVec = probeDirection(reflectVec)'));
+   assert.deepEqual(Object.keys(a.userData.reflection.uniforms).sort(),['probeActive','probeCentre','probeMax','probeMin']);
+   assert.equal(a.customProgramCacheKey(),other.customProgramCacheKey(),'room identity never adds a program');
+   const clone=a.clone();assert.equal(clone.userData.reflection,a.userData.reflection);clone.dispose();
+  }finally{THREE.TextureLoader.prototype.load=original;}
+ }
+});
+await test('mirror_room_boxes_world_pose_sizes_capture_exclusions_and_outdoor_reservations',async()=>{
+ for(const tier of ['high','max','medium']){
+  const p=mirrorPlan(),b=p.buildings[0];b.position=[50,60];b.rotation=90;
+  const baseline=structuredClone(p);delete baseline.buildings[0].runs;
+  const before=await setup(tier,baseline),outdoor=before.manager.info().probes.map(p=>p.id);before.manager.dispose();
+  const c=await setup(tier,p),info=c.manager.info(),mirrors=info.probes.filter(p=>p.kind==='mirror');
+  assert.equal(mirrors.length,2);assert.deepEqual(info.probes.filter(p=>p.kind!=='mirror').map(p=>p.id),outdoor);
+  const room=mirrors.find(p=>p.id==='mirror:a:bath-a');
+  for(const [actual,expected] of [[room.box.min,[26*.3048,2.5*.3048,-100*.3048]],
+   [room.box.max,[50*.3048,13*.3048,-60*.3048]],[room.centre,[38*.3048,7.5*.3048,-80*.3048]]])actual.forEach((v,i)=>near(v,expected[i]));
+  const upper=mirrors.find(p=>p.id==='mirror:a:bath-b');near(upper.box.min[1],10*.3048);near(upper.box.max[1],18*.3048);
+  const materials=meshes(c.out).filter(o=>o.material.userData.reflection?.kind==='mirror').map(o=>o.material);
+  assert.equal(new Set(materials.map(m=>m.userData.reflection)).size,2);
+  for(const m of materials){const binding=m.userData.reflection;assert.equal(binding.probe.owner,binding.owner);assert.equal(binding.probe.target.width,tier==='medium'?64:128);assert.equal(m.envMap,null);}
+  let mirrorFaces=0;c.renderer.inspect=()=>{
+   for(const o of meshes(c.out))if(o.material.userData.reflection?.kind==='mirror')assert.equal(o.visible,false);
+   if(c.manager.info().probes[c.renderer.targets.size-1].kind==='mirror'){
+    mirrorFaces++;assert.equal(c.cut.constant,1e6*.3048);
+    assert.ok(meshes(c.out).some(o=>o.userData.buildingId==='a'&&o.userData.part==='ceiling'&&visibleTree(o)),'own building stays in capture');
+   }
+  };
+  c.advance(1500);for(let i=0;i<info.probes.length;i++)c.manager.frame();
+  assert.equal(mirrorFaces,12);assert.equal(c.cut.constant,2);assert.equal(c.warnings.length,0);
+  for(const m of materials){assert.equal(m.envMap,m.userData.reflection.probe.target.texture);assert.equal(m.userData.reflection.uniforms.probeActive.value,1);}
+  const targets=materials.map(m=>m.userData.reflection.probe.target);c.manager.rebuild(p,c.out.root);
+  materials.forEach((m,i)=>assert.equal(m.userData.reflection.probe.target,targets[i],'unchanged room reuses target'));
+  // A missing owner never borrows a neighbouring room's reflection.
+  const missing=R.reflectionMaterial(new THREE.MeshStandardMaterial(),'mirror','missing-room');
+  c.out.root.add(new THREE.Mesh(new THREE.BoxGeometry(),missing));c.manager.rebuild(p,c.out.root);assert.equal(missing.userData.reflection.probe,null);
+  // Invisible mirror rooms do not reserve a capture.
+  for(const o of meshes(c.out))if(o.material.userData.reflection?.owner==='a:bath-b')o.visible=false;
+  c.manager.rebuild(p,c.out.root);assert.equal(c.manager.info().probes.filter(p=>p.kind==='mirror').length,1);
+  c.manager.dispose();
+ }
+});
+await test('mirror_low_keeps_scene_environment_without_probes_or_shader_patch',async()=>{
+ const c=await setup('low',mirrorPlan());c.round();assert.deepEqual(c.manager.info().probes,[]);assert.equal(c.renderer.faces.length,0);
+ const m=runMaterial(c.out,'run:0');assert.ok(!m.userData.reflection);assert.equal(m.envMap,null);c.manager.dispose();
+});
+await test('low_default_and_library_mirrors_share_across_rooms_without_clones',async()=>{
+ for(const own of [false,true]){
+  const p=mirrorPlan(),k=kit();
+  if(own){k.manifest.sharedMirror={kind:'material',household:true,revision:1,params:{roughness:.03,metalness:1}};p.buildings[0].runs.forEach(r=>r.materials={mirror:{id:'sharedMirror'}});}
+  const out=G.buildTwin(p,k,'low');await out.ready;
+  assert.equal(runMaterial(out,'run:0'),runMaterial(out,'run:2'),'Low shares the original finish across rooms');
+  assert.ok(!runMaterial(out,'run:0').userData.reflection);
+ }
+});
+await test('mirror_keeps_fixtures_bulbs_and_washes_but_excludes_editor_objects',async()=>{
+ const c=await setup('medium',mirrorPlan()),keep=[],hide=[];
+ for(const tag of ['fixtureId','bulb','lightWash']){const o=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial());o.userData[tag]=true;c.scene.add(o);keep.push(o);}
+ for(const tag of ['preview','aimHandle','reflectionExclude']){const o=new THREE.Group();o.userData[tag]=true;c.scene.add(o);hide.push(o);}
+ const editor=new THREE.Group();editor.name='editor-fixture';c.scene.add(editor);hide.push(editor);
+ const pick=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());pick.layers.set(31);c.scene.add(pick);hide.push(pick);
+ let mirror=0,outdoor=0;c.renderer.inspect=()=>{
+  const p=c.manager.info().probes[c.renderer.targets.size-1];
+  if(p.kind==='mirror'){mirror++;keep.forEach(o=>assert.equal(o.visible,true));}else{outdoor++;keep.forEach(o=>assert.equal(o.visible,false));}
+  hide.forEach(o=>assert.equal(o.visible,false));
+ };
+ c.advance(1500);for(let i=0;i<c.manager.info().probes.length;i++)c.manager.frame();
+ assert.equal(c.warnings.length,0);assert.ok(mirror&&outdoor);[...keep,...hide].forEach(o=>assert.equal(o.visible,true));c.manager.dispose();
+});
+await test('probe_info_reports_last_capture_duration',async()=>{
+ const c=await setup('medium',mirrorPlan());c.renderer.inspect=()=>c.advance(2);
+ c.advance(1500);for(let i=0;i<c.manager.info().probes.length;i++)c.manager.frame();
+ for(const p of c.manager.info().probes)assert.equal(p.lastCaptureCpuMs,12,'six faces submitted at two CPU ms each');c.manager.dispose();
+});
+await test('mirror_rooms_have_no_count_cap_and_keep_all_four_outdoor_choices',async()=>{
+ const c=await setup('medium'),outdoor=c.manager.info().probes.map(p=>p.id),b=c.p.buildings[0];
+ for(let i=0;i<6;i++){
+  const id='extra-mirror-room-'+i;b.rooms.push({id,level:'L1',polygon:square(i*5,0,4),ceiling:8});
+  c.out.root.add(new THREE.Mesh(new THREE.BoxGeometry(),R.reflectionMaterial(new THREE.MeshStandardMaterial(),'mirror',`${b.id}:${id}`)));
+ }
+ c.manager.rebuild(c.p,c.out.root);const info=c.manager.info();assert.equal(info.probes.length,10);
+ assert.deepEqual(info.probes.filter(p=>p.kind!=='mirror').map(p=>p.id),outdoor);
+ c.advance(1500);for(let i=0;i<10;i++)c.manager.frame();assert.ok(c.manager.info().probes.every(p=>p.fresh));
+ assert.equal(c.renderer.faces.length,60,'one six-face cube per probe, spread across frames');c.manager.dispose();
+});
+await test('one_extra_mirrored_room_adds_one_draw_above_low_and_none_at_low',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ const p=mirrorPlan(),b=p.buildings[0];
+ b.rooms=[{id:'north',level:'L1',polygon:square(0,12,40,12)},{id:'south',level:'L1',polygon:square(0,0,40,12)}];
+ b.runs=[{id:'run:0',kind:'bath',host:{wall:'L1w2',side:'left'},at:10,elements:[{type:'vanity'}]},
+  {id:'run:1',kind:'bath',host:{wall:'L1w1',side:'left'},at:4,elements:[{type:'vanity'}]}];
+ const same=structuredClone(p);same.buildings[0].rooms=[{id:'same',level:'L1',polygon:square(0,0,40,24)}];
+ for(const tier of ['high','medium','low']){
+  const one=G.buildTwin(same,kit(),tier),two=G.buildTwin(p,kit(),tier);await Promise.all([one.ready,two.ready]);
+  const before=kitchenStats(one.root,{tier}),after=kitchenStats(two.root,{tier});
+  assert.equal(after.draws-before.draws,tier==='low'?0:1);assert.equal(after.triangles,before.triangles);
+  console.log('BATH_EXTRA_ROOM_COST '+JSON.stringify({tier,before,after}));
+ }
+});
+for(const failure of [false,true])await test('mirror_capture_restores_closed_walls_and_ceiling_in_editor_cutaway_'+failure,async()=>{
+ const c=await setup('medium',mirrorPlan(),true),all=[];c.out.root.traverse(o=>all.push(o));
+ const mirrorCount=c.manager.info().probes.filter(p=>p.kind==='mirror').length;
+ const full=all.filter(o=>o.userData.viewingWalls==='full'),cut=all.filter(o=>o.userData.viewingWalls==='cut');
+ assert.ok(full.some(o=>!visibleTree(o))&&cut.some(visibleTree),'test starts with actual editor cutaway');
+ const saved=all.map(o=>[o,o.visible]),savedMaterials=meshes(c.out).map(o=>[o.material,o.material.opacity,o.material.depthWrite]);
+ const savedPlanes=new Map(savedMaterials.flatMap(([m])=>(m.clippingPlanes||[]).map(p=>[p,p.constant])));
+ let checked=0;c.renderer.inspect=()=>{
+  if(c.manager.info().probes[c.renderer.targets.size-1].kind!=='mirror')return;
+  checked++;assert.ok(full.every(visibleTree),'closed walls visible');assert.ok(cut.every(o=>!visibleTree(o)),'cut variants hidden');
+  assert.ok(meshes(c.out).some(o=>o.userData.part==='ceiling'&&visibleTree(o)&&o.material.opacity===1),'ceiling restored');
+  for(const p of savedPlanes.keys())assert.equal(p.constant,1e6*.3048);
+  for(const o of meshes(c.out))if(o.material.userData.reflection?.kind==='mirror')assert.equal(o.visible,false);
+  if(failure)throw Error('intentional mirror failure');
+ };
+ c.advance(1500);for(let i=0;i<6;i++)c.manager.frame();assert.ok(checked>0);
+ saved.forEach(([o,v])=>assert.equal(o.visible,v));savedMaterials.forEach(([m,a,d])=>{assert.equal(m.opacity,a);assert.equal(m.depthWrite,d);});
+ for(const [p,v] of savedPlanes)assert.equal(p.constant,v);
+ assert.equal(c.warnings.length,failure?mirrorCount:0);c.manager.dispose();c.viewing.dispose();
+});
 await test('pick proxies are excluded from probe bounds',async()=>{
  const c=await setup(),g=new THREE.BoxGeometry(1,1,1),pick=new THREE.Mesh(g,new THREE.MeshBasicMaterial());
  pick.layers.set(31);g.computeBoundingBox=()=>assert.fail('pick proxy bounds must not be read');c.out.root.add(pick);
@@ -321,6 +494,130 @@ await test('mounted_high_view_draws_the_water_mirror_inside_its_own_frame_and_no
   view.setView('ext');assert.ok(view.reflectionInfo().planar.passes>still+1,'view change forces mirror even at unchanged pose');
   const lit=view.reflectionInfo().planar.passes;view.setUnlit(true);view.render();assert.equal(view.reflectionInfo().planar.passes,lit);
  }finally{view?.dispose();CaptureRenderer.prototype.setAnimationLoop=originalLoop;globalThis.Renderer=rendererClass;}
+});
+await test('high_exterior_probe_links_behind_before_binding_and_reuses_ready_programs',async()=>{
+ const c=await setup('high');c.manager.dispose();let time=0,compiles=0,linked=false;const gates=[],saved=new Map(),props=new WeakMap();
+ c.renderer.properties={get:m=>{if(!props.has(m))props.set(m,{programs:new Map()});return props.get(m);}};
+ c.out.root.traverse(o=>{for(const m of [].concat(o.material||[]))if(m.userData.reflection?.kind==='exterior')saved.set(m,m.envMap);});
+ assert.ok(saved.size);
+ const manager=R.createReflectionProbes({scene:c.scene,renderer:c.renderer,tier:'high',now:()=>time,compile:objects=>{
+  compiles++;assert.ok(objects.length);assert.ok(objects.every(o=>[].concat(o.material).every(m=>m.userData.reflection?.kind==='exterior')));
+  for(const o of objects)for(const m of [].concat(o.material)){
+   assert.equal(m.envMap,m.userData.reflection.probe.target.texture,'compile sees probe before the visible bind');
+   assert.equal(m.envMap.image[0].width,256);
+   const p=c.renderer.properties.get(m);p.currentProgram={isReady:()=>linked};p.programs.set('probe-state',p.currentProgram);
+  }
+  return new Promise(resolve=>gates.push(resolve));
+ }});
+ try{
+  manager.rebuild(c.p,c.out.root);time=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  assert.ok(compiles,'exterior capture submits a warm-up');
+  for(const [m,map] of saved)assert.equal(m.envMap,map,'sky/previous map stays visible while linking');
+  gates.forEach(resolve=>resolve());await new Promise(r=>setTimeout(r,15));
+  for(const [m,map] of saved)assert.equal(m.envMap,map,'early compile resolution does not bypass program readiness');
+  linked=true;await new Promise(r=>setTimeout(r,25));
+  for(const m of saved.keys())assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+  const first=compiles,versions=[...saved.keys()].map(m=>m.version);
+  manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  assert.equal(compiles,first,'ready exterior refresh also submits zero compiles');assert.deepEqual([...saved.keys()].map(m=>m.version),versions);
+  const lamp=new THREE.PointLight();c.scene.add(lamp);
+  manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  for(const m of saved.keys()){
+   assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+   assert.equal(m.userData.reflection.uniforms.probeActive.value,1,'bound exterior stays box-projected');
+  }
+  assert.equal(compiles,first,'a displayed probe needs no topology warm-up');
+  console.log('EXTERIOR_REFRESH_COMPILES '+JSON.stringify({initial:first,refresh:0,topology:compiles-first}));
+  gates.forEach(resolve=>resolve());await new Promise(r=>setTimeout(r,25));const withLamp=compiles;
+  lamp.intensity=2;manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  assert.equal(compiles,withLamp,'radiance-only lamp changes keep the ready key');
+  c.renderer.properties.get(saved.keys().next().value).programs.clear();
+  manager.setUnlit(true);manager.setUnlit(false);
+  manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  assert.ok(compiles>withLamp,'an evicted program must be warmed again');
+ }finally{linked=true;gates.forEach(resolve=>resolve());manager.dispose();}
+});
+await test('bound_mirrors_keep_box_projection_without_topology_compiles',async()=>{
+ const c=await setup('high',mirrorPlan());c.manager.dispose();let time=0,compiles=0;
+ const manager=R.createReflectionProbes({scene:c.scene,renderer:c.renderer,tier:'high',now:()=>time,compile:()=>{compiles++;return Promise.resolve();}});
+ try{
+  manager.rebuild(c.p,c.out.root);time=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  await new Promise(r=>setImmediate(r));const first=compiles;
+  c.scene.add(new THREE.PointLight());manager.request();time+=1500;
+  for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  for(const o of meshes(c.out))for(const m of [].concat(o.material))if(m.userData.reflection?.kind==='mirror'){
+   assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+   assert.equal(m.userData.reflection.uniforms.probeActive.value,1,'bound mirror stays box-projected');
+  }
+  assert.equal(compiles,first,'displayed mirrors need no topology warm-up');
+ }finally{manager.dispose();}
+});
+await test('mounted_mirrors_compile_behind_for_composer_before_probe_binding',async()=>{
+ location.search='?test=1';const rendererClass=globalThis.Renderer;globalThis.Renderer=CaptureRenderer;
+ const proto=CaptureRenderer.prototype,originalLoop=proto.setAnimationLoop;proto.setAnimationLoop=function(fn){this.loop=fn;};
+ const originalNow=performance.now;let time=100000;Object.defineProperty(performance,'now',{configurable:true,value:()=>time});
+ const gates=[],compiled=[],properties=new WeakMap();
+ proto.compileAsync=function(root,camera,targetScene){
+  this.properties={get:m=>{if(!properties.has(m))properties.set(m,{programs:new Map()});return properties.get(m);}};
+  const materials=new Set();root.traverse(o=>{for(const m of [].concat(o.material||[]))if(m.userData.reflection?.kind==='mirror'&&m.envMap)materials.add(m);});
+  if(!materials.size)return Promise.resolve();
+  let linked=false;for(const m of materials)this.properties.get(m).programs.set('probe-state',{isReady:()=>linked});
+  compiled.push({root,targetScene,target:this.target,camera,tone:this.toneMapping});return new Promise(resolve=>gates.push(()=>{linked=true;resolve();}));
+ };
+ let view;
+ try{
+  view=await mountTwin(new Element(),{plan:mirrorPlan(),kit:kit(),tier:'high',bake:false});
+  // Metadata may contain cycles; warm-up must never JSON-copy authored userData.
+  const metadata=[];view.scene.traverse(o=>{if(o.material?.userData.reflection?.kind==='mirror'){
+   metadata.push(o.userData);o.userData.warmTestCycle=o.userData;
+  }});
+  time+=2000;for(let i=0;i<10;i++)view.renderer3.loop();
+  for(const data of metadata)delete data.warmTestCycle;
+  assert.ok(gates.length,'the mounted capture must submit a probe-state warm-up');
+  assert.ok(compiled.every(c=>c.target===view.post.target&&c.camera===view.camera&&c.tone===THREE.ACESFilmicToneMapping),'warm after capture restoration, for the actual main draw');
+  for(const c of compiled){
+   assert.equal(c.targetScene,view.scene,'lights and environment still come from the house');
+   const meshes=[];c.root.traverse(o=>{if(o.isMesh)meshes.push(o);});assert.ok(meshes.length);
+   assert.ok(meshes.every(o=>[].concat(o.material).every(m=>m.userData.reflection?.kind==='mirror')),'only the binding mirror meshes compile');
+   assert.notEqual(c.root,view.scene);assert.ok(meshes.every(o=>o.parent!==view.scene));
+   const keys=meshes.map(o=>`${o.material.uuid}:${!!o.isInstancedMesh}:${!!o.isSkinnedMesh}:${!!o.instanceColor}:${!!o.morphTexture}:${!!o.castShadow}:${!!o.receiveShadow}:${o.layers.mask}`);
+   assert.equal(new Set(keys).size,keys.length,'one stand-in per material and program flags');
+   for(const o of meshes)assert.deepEqual(o.userData,{},'authored metadata is never copied');
+  }
+  const materials=new Set();view.scene.traverse(o=>{for(const m of [].concat(o.material||[]))if(m.userData.reflection?.kind==='mirror')materials.add(m);});
+  for(const m of materials)assert.equal(m.envMap,null,'mounted draw retains sky while linking');
+  gates.forEach(resolve=>resolve());await new Promise(resolve=>setTimeout(resolve,25));
+  for(const m of materials)assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+  const first=compiled.length;view.reflectionsChanged();time+=2000;for(let i=0;i<10;i++)view.renderer3.loop();
+  assert.equal(compiled.length,first,'mounted mirrors reuse ready keys, including viewing clones');
+ }finally{view?.dispose();gates.forEach(resolve=>resolve());proto.setAnimationLoop=originalLoop;delete proto.compileAsync;globalThis.Renderer=rendererClass;
+  Object.defineProperty(performance,'now',{configurable:true,value:originalNow});}
+});
+await test('failed_binding_warm_keeps_shared_probe_fresh_and_ground_reflections_active',async()=>{
+ const c=await setup('high',mirrorPlan());c.manager.dispose();let time=0,compiles=0,fail=true;
+ const ground=meshes(c.out).filter(o=>o.material.userData.reflection?.kind==='ground');assert.ok(ground.length);
+ const hidden=ground.map(o=>[o,o.visible]);for(const [o] of hidden)o.visible=false;
+ const manager=R.createReflectionProbes({scene:c.scene,renderer:c.renderer,tier:'high',now:()=>time,warn:()=>{},compile:()=>{
+  compiles++;return fail?Promise.reject(Error('intentional binding failure')):Promise.resolve();
+ }});
+ try{
+  manager.rebuild(c.p,c.out.root);for(const [o,value] of hidden)o.visible=value;
+  assert.ok(!manager.info().probes.some(p=>p.kind==='yard'),'ground uses exterior fallback');
+  const gm=ground[0].material,gb=gm.userData.reflection;assert.equal(gb.probe.kind,'exterior');
+  time=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  await new Promise(r=>setImmediate(r));time+=700;manager.frame();const first=compiles;
+  for(const o of meshes(c.out))for(const m of [].concat(o.material))if(['exterior','mirror'].includes(m.userData.reflection?.kind)){
+   const b=m.userData.reflection;assert.ok(b.warm.failed);assert.equal(m.envMap,null,'failed binding uses sky');
+   assert.equal(b.uniforms.probeActive.value,0);assert.equal(b.probe.fresh,true,'warm failure leaves captured probe fresh');
+  }
+  assert.equal(gm.envMap,gb.probe.target.texture,'ground keeps the shared exterior cube');
+  assert.equal(gb.uniforms.probeActive.value,1);assert.equal(manager.info().pending,false);
+  manager.frame();await new Promise(r=>setImmediate(r));assert.equal(compiles,first,'failed warm retries only on a new capture');
+  fail=false;manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  await new Promise(r=>setImmediate(r));assert.ok(compiles>first);
+  for(const o of meshes(c.out))for(const m of [].concat(o.material))if(['exterior','mirror'].includes(m.userData.reflection?.kind))
+   assert.equal(m.envMap,m.userData.reflection.probe.target.texture,'next capture retries the failed binding');
+ }finally{for(const [o,value] of hidden)o.visible=value;manager.dispose();}
 });
 await test('warm_ups_compile_for_the_composer_target_and_frames_hold_until_programs_are_ready',async()=>{
  // A program compiled for the canvas (sRGB, ACES) is not the one the composer's
@@ -658,7 +955,19 @@ finish();
 
 from test_twin_cloud_shadow_js import DRIVER as CLOUD_DRIVER
 
-BUDGET_DRIVER = CLOUD_DRIVER.split("await test('lazy CPU texels")[0] + r"""
+MIRROR_SIZE_HOOK = r"""
+registerHooks({load(url,ctx,next){
+ const result=next(url,ctx);
+ if(url===file('static/twin/reflection_probes.js') && input.testMirrorSize)
+  return {...result,source:(typeof result.source==='string'?result.source:Buffer.from(result.source).toString('utf8'))
+   .replace(/const MIRROR_SIZE_HIGH = 128;/,'const MIRROR_SIZE_HIGH = '+input.testMirrorSize+';')
+   .replace(/const MIRROR_SIZE_MEDIUM = 64;/,'const MIRROR_SIZE_MEDIUM = '+input.testMirrorSize+';')};
+ return result;
+}});
+"""
+BUDGET_DRIVER = (CLOUD_DRIVER.split("await test('lazy CPU texels")[0]
+                 .replace("const THREE=await import('three');", MIRROR_SIZE_HOOK + "const THREE=await import('three');")
+                 + "class CaptureRenderer" + DRIVER.split("class CaptureRenderer")[1].split("const state=r=>")[0]) + r"""
 const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface.js'));
 await test('ground_horizon_damp_skip_and_uniform_sampler_budgets',()=>{
  const renderer=new Renderer(),scene=new THREE.Scene();
@@ -710,13 +1019,96 @@ await test('ground_horizon_damp_skip_and_uniform_sampler_budgets',()=>{
  }
  weather.dispose();shadow.dispose();haze.dispose();
 });
+await test('bath_mirror_full_program_keys_and_probe_link_before_bind',async()=>{
+ const {createReflectionProbes}=await import(file('static/twin/reflection_probes.js'));
+ // Allocate actual r187 PMREM mip layouts, including its 256 minimum for 64/128 inputs.
+ const generator=new THREE.PMREMGenerator(null),targets=[];
+ const makePMREM=size=>{generator._setSize(size);const target=generator._allocateTarget();targets.push(target);return target.texture;};
+ for(const tier of ['high','medium']){
+  const cubeSize=input.testMirrorSize??null;
+  const renderer=new CaptureRenderer(),scene=new THREE.Scene(),lights=makeLights();
+  const pmrems=new WeakMap();
+  const cache=backend.WebGLPrograms(renderer,{get:t=>{
+   if(!t?.isRenderTargetTexture)return t;
+   if(!pmrems.has(t))pmrems.set(t,makePMREM(t.image[0].width));return pmrems.get(t);
+  }},{has:()=>false},{precision:'highp',getMaxPrecision:()=> 'highp'},{},{numPlanes:1,numIntersection:0});
+  renderer.state={buffers:{depth:{getReversed:()=>false}}};
+  scene.environment=makePMREM(tier==='high'?512:256);
+  lights.directional=[{},{}];lights.directionalShadowMap=[{}];lights.point=[{},{}];
+  const out=buildTwin(input.bathDemo,input.bathKit,tier);await out.ready;scene.add(out.root);
+  const mirrors=[];out.root.traverse(o=>{if(o.material?.userData.reflection?.kind==='mirror')mirrors.push(o);});assert.ok(mirrors.length);
+  const object=mirrors[0],m=object.material,plain=new THREE.MeshStandardMaterial().copy(m),base=new THREE.Mesh(object.geometry,plain);
+  object.receiveShadow=base.receiveShadow=true;scene.add(base);
+  const before=programSource(renderer,cache,scene,base,lights),sky=programSource(renderer,cache,scene,object,lights);
+  const props=new WeakMap();renderer.properties={get:m=>{if(!props.has(m))props.set(m,{programs:new Map()});return props.get(m);}};
+  let resolveCompile,rejectCompile,linked=false,compiles=0,time=0;const warmed=new Set(),warnings=[];
+  const manager=createReflectionProbes({scene,renderer,tier,now:()=>time,warn:e=>warnings.push(e),compile:objects=>{
+   if(objects && !objects.some(o=>[].concat(o.material).includes(m)))return Promise.resolve();
+   compiles++;const p=renderer.properties.get(m),s=programSource(renderer,cache,scene,object,lights);
+   assert.ok(m.envMap?.isRenderTargetTexture,'warm-up sees the exact probe texture');warmed.add(s.key);
+   p.currentProgram={isReady:()=>linked};p.programs.set(s.key,p.currentProgram);
+   return new Promise((resolve,reject)=>{resolveCompile=resolve;rejectCompile=reject;});
+  }});
+  try {
+  manager.rebuild(input.bathDemo,out.root);
+  assert.equal(m.userData.reflection.probe.target.width,cubeSize??(tier==='high'?128:64));
+  time=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  assert.equal(compiles,1,'one shared mirror binding in the demo');assert.equal(m.envMap,null,'first draw keeps the sky while linking');
+  assert.equal(m.userData.reflection.uniforms.probeActive.value,0);assert.equal(manager.info().pending,true);
+  // Reproduce r187 currentProgram getting overwritten by a sky frame: even an
+  // early compileAsync resolution must not expose a still-linking probe key.
+  renderer.properties.get(m).currentProgram={isReady:()=>true};resolveCompile();await new Promise(r=>setTimeout(r,15));
+  assert.equal(m.envMap,null,'wait for the captured program, not just currentProgram');
+  linked=true;await new Promise(r=>setTimeout(r,25));
+  assert.equal(m.envMap,m.userData.reflection.probe.target.texture);assert.equal(manager.info().pending,false);
+  const after=programSource(renderer,cache,scene,object,lights),bb=uniformBudget(before[2]),ab=uniformBudget(after[2]);
+  assert.ok(warmed.has(after.key),'full key was warmed before the first frame that binds it');
+  const skyParameters=cache.getParameters({...m,envMap:null},lights,[{}],scene,object,[]);
+  const probeParameters=cache.getParameters(m,lights,[{}],scene,object,[]);
+  const sameSize=skyParameters.envMapSize===probeParameters.envMapSize;
+  assert.equal(sky.key===after.key,sameSize,'compare full program keys, including PMREM size and mips');
+  if(cubeSize===null){assert.equal(probeParameters.envMapSize,256);assert.equal(probeParameters.envMapMaxLod,5);assert.equal(skyParameters.envMapSize,tier==='high'?512:256);assert.equal(sameSize,tier==='medium');}
+  assert.deepEqual(ab.samplers,bb.samplers);assert.ok(ab.samplers.length<=16);
+  assert.equal((preprocess(after[2]).match(/uniform samplerCube envMap;/g)||[]).length,1);
+  assert.equal(ab.vectors-bb.vectors,4);assert.ok(preprocess(after[2]).includes('reflectVec = probeDirection(reflectVec)'));
+  assert.notEqual(before.key,sky.key);assert.equal(new Set(mirrors.map(o=>o.material.customProgramCacheKey())).size,1);
+  console.log('BATH_MIRROR_SOURCE_BUDGET '+JSON.stringify({tier,cubeSize:cubeSize??(tier==='high'?128:64),skyPMREM:[skyParameters.envMapSize,skyParameters.envMapMaxLod],probePMREM:[probeParameters.envMapSize,probeParameters.envMapMaxLod],sameKey:sky.key===after.key,compiledBeforeBind:true,textureUnits:ab.samplers.length,addedUnits:ab.samplers.length-bb.samplers.length,addedUniformVectors:ab.vectors-bb.vectors}));
+  // A refresh of a ready probe-state program submits no compile and leaves versions alone.
+  const version=m.version;
+  manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();assert.equal(compiles,1);assert.equal(warmed.size,1);
+  await new Promise(r=>setImmediate(r)); // Let the exterior warm-up mock settle too.
+  assert.equal(m.version,version);assert.equal(manager.info().pending,false);
+  console.log('MIRROR_REFRESH_COMPILES '+JSON.stringify({tier,before:1,after:compiles-1}));
+  // A request arriving during linking keeps the last successful cube displayed.
+  const previous=m.envMap.clone();m.envMap=previous;m.needsUpdate=true;manager.request();time+=1500;
+  for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  manager.request();resolveCompile();await new Promise(r=>setTimeout(r,15));
+  assert.equal(m.envMap,previous);assert.equal(manager.info().pending,true);
+  m.needsUpdate=true;
+  time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  rejectCompile(Error('intentional link failure'));await new Promise(r=>setTimeout(r,15));
+  assert.equal(m.envMap,null);assert.equal(m.userData.reflection.probe.fresh,true);assert.equal(warnings.length,1);
+  manager.request();time+=1500;for(let i=0;i<manager.info().probes.length;i++)manager.frame();
+  resolveCompile();await new Promise(r=>setTimeout(r,15));assert.equal(m.envMap,m.userData.reflection.probe.target.texture);
+  manager.setUnlit(true);assert.equal(m.envMap,null);
+  previous.dispose();
+  } finally { linked=true;manager.dispose(); }
+ }
+ targets.forEach(t=>t.dispose());
+});
 finish();
 """
 
 if __name__ == '__main__':
-    for script in (DRIVER, BUDGET_DRIVER):
-        code, output = run_node(script, {'root': ROOT.as_posix(), 'editable': True})
+    sys.path.insert(0, str(ROOT))
+    from tools.demo_seed import bath_vanities_demo_model
+    from services.twin_model_bridge import flatten
+    bath_kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    bath_kit['manifest'] = {}
+    failed = False
+    for script, mirror_size in ((DRIVER, None), (BUDGET_DRIVER, None), (BUDGET_DRIVER, 512)):
+        code, output = run_node(script, {'root': ROOT.as_posix(), 'editable': True,
+                                         'bathDemo': flatten(bath_vanities_demo_model()), 'bathKit': bath_kit, 'testMirrorSize': mirror_size})
         print(output)
-        if code:
-            sys.exit(code)
-    sys.exit(0)
+        failed = failed or bool(code)
+    sys.exit(1 if failed else 0)

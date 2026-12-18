@@ -23,6 +23,7 @@ DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
+    'Demo bathroom',
     'Demo Border Shrub', 'Demo Border Mix', 'Demo border',
     'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough', 'Demo firebox', 'Demo side firebox', 'Fire',
     'Front lawn', 'Back lawn',
@@ -444,6 +445,55 @@ def room_fireplace_demo_model():
         wall='w2', side='left', at=18, placement='breast', width_ft=6, depth_ft=2, band_in=4,
         mantel={'style': 'full'}, hearth={}, fire={'on': True},
         materials={'surround': {'id': 'granite'}, 'mantel': {'id': 'floor', 'color': '#6b4a2f'}, 'hearth': {'id': 'granite'}}))[0]
+
+
+def bath_vanities_demo_model():
+    """Separate invented bathroom; existing demo fixtures stay byte-identical."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    outline=[[0,0],[12,0],[12,10],[0,10]]
+    plan=dict(units='ft',site={},materials={},buildings=[dict(id='synth-house',name='Demo bathroom',position=[0,0],base=0,
+        levels=[dict(id='L1',name='Ground',elevation=0,ceiling=9,outline=outline)],
+        rooms=[dict(id='rm1',name='Demo bathroom',level='L1',polygon=outline,flat_ceiling=False)],
+        walls=[dict(id=f'w{i}',level='L1',exterior=True,from_=outline[i],to=outline[(i+1)%4],height=9,thickness=.5) for i in range(4)],
+        openings=[dict(id='bath-window',wall='w0',kind='window',at=6,width=5,sill=3,head=7)],runs=[],items=[],fixtures=[],stairs=[],roof=dict(sections=[]))])
+    for wall in plan['buildings'][0]['walls']: wall['from']=wall.pop('from_')
+    model=assemble(plan)[0]
+    model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w2',side='left',at=10,
+        elements=[dict(type='vanity',width_in=72,sinks=2,upper=dict(type='mirror',frame='framed',width_in=68)),dict(type='tower',width_in=18)],
+        materials=dict(doors=dict(id='floor',color='#6b4a2f'),counter=dict(id='granite',color='#ddd9cf'))))[0]
+    model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w1',side='left',at=6,
+        materials=dict(doors=dict(id='floor',color='#6b4a2f'),counter=dict(id='granite',color='#ddd9cf')),
+        elements=[dict(type='vessel_vanity',width_in=36,variant='floating',upper=dict(type='medicine',mount='surface'))]))[0]
+
+    # Invented sconces on the framed mirror, stored through the same one-batch
+    # fixture + upper.lights contract used by the card (no live HA required).
+    entity='light.demo_bathroom_vanity'
+    ids=[f'fixture:00000000-0000-4000-8000-00000000003{i}' for i in (7,8)]
+    lights=[]
+    for fid,x in zip(ids,(7+6/12,2+6/12)):
+        at=[x,10-.25-1.25/12,58/12]
+        lights.append(dict(op='add_light_fixture',entity_id=entity,fixture=dict(id=fid,shape='point',ref='absolute',at=at,
+            anchor=dict(host=dict(kind='wall',id='w2',building='synth-house',frame='piece'),local=[12-x,10-at[1],at[2]]))))
+    elements=copy.deepcopy(model['buildings'][0]['runs'][0]['elements'])
+    elements[0]['upper']['lights']=dict(style='sconces',entity=entity,ids=ids)
+    return twin_model_ops.apply(model,dict(op='batch',ops=[*lights,dict(op='update_run',building='synth-house',run='run:0',elements=elements)]))[0]
+
+
+def seed_bath_vanities(fake=None):
+    _require_demo_storage('demo bathroom seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: bath_vanities_demo_model(), 'edit', note='demo bath vanities')
+    if fake is None:
+        return
+    # The invented vanity light exists and is on, so the bathroom bakes it.
+    light = 'light.demo_bathroom_vanity'
+    attrs = dict(friendly_name='Demo vanity light', brightness=255, color_temp_kelvin=3000,
+                 supported_color_modes=['color_temp'], color_mode='color_temp')
+    if not any(d.get('id') == 'demo-bath-vanity' for d in fake.devices):
+        fake.devices.append(dict(id='demo-bath-vanity', name='Demo vanity light', area_id='demo-living',
+                                 entities=[(light, 'on', attrs)]))
+    fake.states[light] = dict(entity_id=light, state='on', attributes=attrs)
 
 
 def kitchen_demo_model():

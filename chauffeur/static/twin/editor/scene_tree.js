@@ -13,9 +13,23 @@ import { porchStairs } from '../porch_stairs.js';
 const label = (piece, kind) => piece.name || (kind === 'roof' && isSupported(piece) ? `Awning ${piece.id}` : `${kind[0].toUpperCase() + kind.slice(1).replaceAll('_', ' ')} ${piece.id}`);
 const list = value => Array.isArray(value) ? value : value ? [value] : [];
 
+function haEntityNames(state) {
+  const names=new Map();
+  for(const device of state?.devices||[])for(const entity of [device,...(device.entities||[]),...(device.controls||[])]){
+    const id=entity?.entity_id,name=entity?.attributes?.friendly_name||entity?.friendly_name||entity?.name;
+    if(id&&name)names.set(id,name);
+  }
+  return names;
+}
+
+export function lightFixtureNamesSignature(plan, state) {
+  const names=haEntityNames(state);
+  return JSON.stringify(Object.keys(plan?.light_fixtures||{}).sort().map(id=>[id,names.get(id)||null]));
+}
+
 // One ordered ownership tree. Shared walls get one home (the first adjoining
 // room); unassigned pieces remain on their floor, never silently disappear.
-export function sceneRows(plan) {
+export function sceneRows(plan, haState = null) {
   const rows = [], add = (piece, kind, parent, building = null, name = label(piece, kind), extra = {}) => {
     const row = { id: piece.id, key: JSON.stringify([building, piece.id]), kind, name, parent, building, depth: parent ? parent.depth + 1 : 0, piece, ...extra };
     rows.push(row); return row;
@@ -23,23 +37,51 @@ export function sceneRows(plan) {
   const fixtures = Object.entries(plan?.light_fixtures || {}).flatMap(([entity_id, fs]) => fs.map(f => ({ ...f, entity_id, sceneKind: 'light_fixture' })))
     .concat((plan?.effect_fixtures || []).map(f => ({ ...f, sceneKind: 'effect_fixture' })));
   const assignedFixtures = new Set();
+  const vanityNames = new Map(), vanityRooms = new Map(), entityNames = haEntityNames(haState);
+  for(const b of plan?.buildings||[])for(const run of b.runs||[])if(run.kind==='bath'){
+    const room=runFrame(b,run)?.room?.id;
+    for(const e of run.elements||[]){
+      const lights=e.upper?.lights;if(!lights)continue;
+      const noun={sconces:'sconce',bar:'bar',pendants:'pendant'}[lights.style];
+      for(const [i,id] of lights.ids.entries()){
+        vanityNames.set(JSON.stringify([lights.entity,id]),`Vanity ${noun}${lights.ids.length>1?' '+(i+1):''}`);
+        vanityRooms.set(JSON.stringify([b.id,lights.entity,id]),room);
+      }
+    }
+  }
+  const fixtureName=p=>p.sceneKind==='light_fixture'?(vanityNames.get(JSON.stringify([p.entity_id,p.id]))||p.name||entityNames.get(p.entity_id)||p.entity_id):label(p,'effect');
+  const anchorHost=p=>p.anchor?.host||p.anchors?.find(Boolean)?.host;
   for (const b of plan?.buildings || []) {
     const building = add(b, 'building', null, b.id), levels = new Map(), rooms = new Map(), pieces = new Map();
     for (const [i, l] of [...(b.levels || [])].sort((a, c) => a.elevation - c.elevation).entries())
       levels.set(l.id, add(l, 'level', building, b.id, ((plan.buildings.length > 1 ? `${b.name || b.id} · ` : '') + (l.name || `Floor ${i + 1}`)), { floorKey: `${b.id}:${l.id}` }));
     for (const r of b.rooms || []) rooms.set(r.id, add(r, 'room', levels.get(r.level) || building, b.id));
-    const wallRoom = w => (b.rooms || []).find(r => r.walls?.includes(w.id) || w.joints?.length === 2 && r.joints?.some((id, i, cycle) =>
-      [id, cycle[(i + 1) % cycle.length]].every(j => w.joints.includes(j))));
+    const boundsWall = (r,w) => r.walls?.includes(w.id) || w.joints?.length === 2 && r.joints?.some((id, i, cycle) =>
+      [id, cycle[(i + 1) % cycle.length]].every(j => w.joints.includes(j)));
+    const wallRoom = w => (b.rooms || []).find(r => boundsWall(r,w));
+    const radians=(b.rotation||0)*Math.PI/180,c=Math.cos(radians),s=Math.sin(radians),position=b.position||[0,0];
+    const localPoint=point=>{const x=point[0]-position[0],y=point[1]-position[1];return [x*c+y*s,-x*s+y*c];};
     const parentFor = p => {
-      const host = p.host || {}, wall = (b.walls || []).find(w => w.id === (p.wall || host.wall));
+      const host = p.host || {}, anchored=anchorHost(p), wall = (b.walls || []).find(w => w.id === (p.wall || host.wall || (anchored?.kind==='wall'?anchored.id:null)));
       const anchor = (b.anchors || []).find(a => a.id === host.anchor);
       const opening = (b.openings || []).find(o => o.id === host.opening);
       if (anchor) return pieces.get(anchor.id)?.parent || parentFor({ ...anchor, host: { ...anchor.host, anchor: null } });
       if (opening) return pieces.get(opening.id)?.parent || building;
+      const fixture=!!p.sceneKind;
+      const point = [p.position, p.at, p.path?.[0]].find(v => Array.isArray(v) && v.length >= 2 && v.every(Number.isFinite));
+      // Lot fixtures use world feet; the building's own pieces use local feet.
+      const local=point&&(fixture?localPoint(point):point);
+      const vanityRoom=rooms.get(vanityRooms.get(JSON.stringify([b.id,p.entity_id,p.id])));
+      if(vanityRoom)return vanityRoom;
+      if(fixture&&anchored?.kind==='wall'&&wall){
+        const inRoom=r=>r.polygon&&contains(r.polygon,local);
+        // A wall kept whole across a T-junction bounds none of its rooms; fall back to any room on its level holding the light.
+        const room=local&&((b.rooms||[]).find(r=>boundsWall(r,wall)&&inRoom(r))||(b.rooms||[]).find(r=>r.level===wall.level&&inRoom(r)));
+        return rooms.get(room?.id)||levels.get(wall.level)||building;
+      }
       const room = rooms.get(host.floor || host.ceiling || p.room) || rooms.get(wall && wallRoom(wall)?.id);
       if (room) return room;
-      const point = [p.position, p.at, p.path?.[0]].find(v => Array.isArray(v) && v.length >= 2 && v.every(Number.isFinite));
-      const spatial = point && (b.rooms || []).find(r => (!p.level || r.level === p.level) && r.polygon && contains(r.polygon, point));
+      const spatial = local && (b.rooms || []).find(r => (!p.level || r.level === p.level) && r.polygon && contains(r.polygon, local));
       return rooms.get(spatial?.id) || levels.get(p.level || wall?.level) || building;
     };
     for (const [collection, kind] of [[b.walls,'wall'],[b.openings,'opening'],[b.items,'item'],
@@ -76,10 +118,10 @@ export function sceneRows(plan) {
       const parent=rooms.get(fireplace.porchId) || porchRows.get(fireplace.porchId) || levels.get(fireplace.porch.level) || building;
       add({...fireplace.piece,id:fireplace.id},'porch_fireplace',parent,b.id,'Fireplace', {piece:fireplace.piece,porchId:fireplace.porchId,level:b.rooms?.find(r=>r.id===fireplace.porchId)?.level || fireplace.porch.level || b.levels?.[0]?.id});
     }
-    for(const piece of b.runs||[]){const island=piece.kind==='island',f=island?islandFrame(b,piece):runFrame(b,piece),level=island?f?.room.level:f?.wall.level;add(piece,'run',rooms.get(f?.room?.id)||levels.get(level)||building,b.id,island?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':'Kitchen',{level,parentPieceId:f?.room?.id});}
+    for(const piece of b.runs||[]){const island=piece.kind==='island',f=island?islandFrame(b,piece):runFrame(b,piece),level=island?f?.room.level:f?.wall.level;add(piece,'run',rooms.get(f?.room?.id)||levels.get(level)||building,b.id,island?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':piece.kind==='bath'?'Bathroom':'Kitchen',{level,parentPieceId:f?.room?.id});}
     for(const piece of b.fireplaces||[]){const f=roomFireplaceFrame(b,piece);add(piece,'room_fireplace',rooms.get(f?.room?.id)||levels.get(f?.wall.level)||building,b.id,'Fireplace',{level:f?.wall.level,parentPieceId:f?.room?.id});}
-    for (const p of fixtures.filter(p => p.building === b.id)) {
-      assignedFixtures.add(p.id); add(p, p.sceneKind, parentFor(p), b.id, label(p, p.sceneKind === 'effect_fixture' ? 'effect' : 'light'), { piece: p });
+    for (const p of fixtures.filter(p => (p.building || p.anchor?.host?.building || p.anchors?.find(Boolean)?.host?.building) === b.id)) {
+      assignedFixtures.add(p.id); add(p, p.sceneKind, parentFor(p), b.id, fixtureName(p), { piece: p });
     }
   }
   const yard = add({ id: 'yard' }, 'group', null, null, 'Yard');
@@ -90,7 +132,7 @@ export function sceneRows(plan) {
       if (kind === 'pool') for (const f of p.features || []) add(f, f.kind, row, null, label(f, f.kind), { piece: f, poolId: piece.id });
     }
   }
-  for (const p of fixtures.filter(p => !assignedFixtures.has(p.id))) add(p, p.sceneKind, yard, null, label(p, p.sceneKind === 'effect_fixture' ? 'effect' : 'light'), { piece: p });
+  for (const p of fixtures.filter(p => !assignedFixtures.has(p.id))) add(p, p.sceneKind, yard, null, fixtureName(p), { piece: p });
   // Construction records are grouped above for lookup; flatten in tree order.
   const children = new Map();
   for (const r of rows) { const key = r.parent || null; if (!children.has(key)) children.set(key, []); children.get(key).push(r); }
@@ -136,7 +178,7 @@ export function sceneSearch(rows, query, { modelName } = {}) {
     if (row.kind === 'anchor' && piece?.object_kind === 'lamp') type += ' lamp fixture light';
     if (['anchor', 'device'].includes(row.kind) && piece?.device) type += ' device';
     if (row.kind === 'roof' && (row.name.startsWith('Awning') || isSupported(piece || {}))) type += ' awning roof';
-    if (row.kind === 'run') type = piece?.kind === 'island' ? (piece?.form==='table'?'run table top legs':'run island kitchen counter seating') : piece?.kind === 'built_in' ? 'run built-in bookcase bench shelves laundry desk cabinet' : 'run kitchen cabinet sink appliance';
+    if (row.kind === 'run') type = piece?.kind === 'island' ? (piece?.form==='table'?'run table top legs':'run island kitchen counter seating') : piece?.kind === 'built_in' ? 'run built-in bookcase bench shelves laundry desk cabinet' : piece?.kind === 'bath' ? 'run bathroom vanity vessel mirror medicine sink' : 'run kitchen cabinet sink appliance';
     if (row.kind === 'opening') type += ` ${piece?.kind || ''}`;
     const fields = [name, fieldFor(type), fieldFor(piece?.entity_id), fieldFor(piece?.model),
       fieldFor(piece?.model && modelName?.(piece.model)), ...parentFields(row.parent)];
@@ -178,7 +220,7 @@ export function createSceneRow({ name, select, hidden, locked, toggleHidden, tog
   row.update(); return row;
 }
 
-export function createSceneTree({ host, getPlan, getSelection, selection = null, select, visibility, floors, contextMenu, search = {}, modelName, focusScene, frame }) {
+export function createSceneTree({ host, getPlan, getHaState, getSelection, selection = null, select, visibility, floors, contextMenu, search = {}, modelName, focusScene, frame }) {
   const life = new AbortController(), signal = life.signal, height = 36;
   let rows = [], active = null, anchorKey = null, mounted = new Map(), children = new Map(), lastSelection = null;
   // Expansion belongs to this editor session, never to the visibility store.
@@ -405,7 +447,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     paint(); active = key; mounted.get(key)?.scrollIntoView({ block: 'nearest' });
   }
   function refresh() {
-    rows = sceneRows(getPlan()); children = new Map();
+    rows = sceneRows(getPlan(),getHaState?.()); children = new Map();
     for (const r of rows) {
       if (r.parent) { const siblings = children.get(r.parent.key) || []; siblings.push(r); children.set(r.parent.key, siblings); }
       if (!expanded.has(r.key)) expanded.set(r.key, r.kind === 'building' || r.kind === 'group'

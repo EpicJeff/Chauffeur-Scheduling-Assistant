@@ -12,6 +12,7 @@ const paths = {
   'split-room': 'M4 4h16v16H4ZM12 4v16',
   'add-door': 'M5 21V4l10-2v19Zm10-17h4v17M11 12h.01',
   'add-run': 'M3 10h18v11H3ZM3 14h18M9 14v7m6-7v7M5 10V5h5m0 0v3',
+  'add-bath': 'M5 3h14v9H5z M3 15h18v3H3z M5 18v4 M19 18v4 M10 14v-2h4v2',
   'add-built-in': 'M4 3h16v18H4ZM4 9h16M4 15h16M12 15v6',
   'add-table': 'M3 7h18v3H3ZM5 10v11m14-11v11M5 13h14',
   'add-island': 'M3 7h18v4H3ZM5 11v10m14-10v10M5 17h14M9 11v6m6-6v6',

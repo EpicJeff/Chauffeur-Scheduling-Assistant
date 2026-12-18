@@ -1,4 +1,4 @@
-import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset, elementSpec, faceWindows } from '../kitchen_runs.js';
+import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset, BATH_PRESETS, bathPreset, elementSpec, faceWindows } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceError, defaultRoomFireplaceAt } from '../room_fireplaces.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
@@ -21,7 +21,7 @@ const BUILT_IN_PRESET_LABELS = {
   bookcase_wall: 'Bookcase wall', fireplace_alcoves: 'Fireplace alcoves', mudroom_bench: 'Mudroom bench',
   laundry_wall: 'Laundry wall', nook_bench: 'Nook bench', window_seat: 'Window seat', desk: 'Desk', hook_rail: 'Hook rail',
 };
-const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-island', 'add-table', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
+const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-bath', 'add-island', 'add-table', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock'];
 
 export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, visibility, cancelOtherDrawing }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
@@ -39,7 +39,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     if (!presetPicker) return;
     presetPicker.remove(); presetPicker = null;
     if (restoreFocus) {
-      const button = el('rail-add-built-in');
+      const button = el(tool==='add-bath'?'rail-add-bath':'rail-add-built-in');
       button?.focus?.();
       if (button && document.activeElement !== button) button.closest?.('details')?.querySelector('summary')?.focus?.();
     }
@@ -225,6 +225,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       'draw-wall': 'Click wall corners. Escape or a double click ends the chain.',
       'split-room': 'Click two walls of this room to draw the split.',
       'add-run':'Click a wall inside a room where the kitchen goes.',
+      'add-bath':'Click a wall inside a room where the bathroom goes.',
       'add-built-in':'Click a wall inside a room where the built-in goes.',
       'add-island':'Click a room floor where the island goes.',
       'add-table':'Click a room floor where the table goes.',
@@ -335,30 +336,31 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
           finish();if(added){visibility?.show?.(added.id);visibility?.unlock?.(added.id);tools.select({pieceId:added.id,buildingId:b.id});}
         }).catch(error=>{note(error.message);report(error);});return;
       }
-      if(tool==='add-built-in'){
+      if(tool==='add-built-in'||tool==='add-bath'){
+        const bath=tool==='add-bath',presetFn=bath?bathPreset:builtInPreset,word=bath?'bathroom':'built-in';
         closePresetPicker();
         const b=hit&&getPlan().buildings.find(b=>b.id===hit.building)||building;
         const wall=hit?.wall&&b.walls.find(w=>w.id===hit.wall)||target?.wall;
-        if(!wall){note('Click a wall inside a room where the built-in goes.');return;}
+        if(!wall){note(`Click a wall inside a room where the ${word} goes.`);return;}
         const d=wall.to.map((v,i)=>v-wall.from[i]),length=Math.hypot(...d),point=hit?.point||p;
         const side=hit?.side||((d[0]*(p[1]-wall.from[1])-d[1]*(p[0]-wall.from[0]))>=0?'left':'right');
         const at=point.reduce((n,v,i)=>n+(v-wall.from[i])*d[i]/length,0);
-        const sample=builtInPreset(b,wall.id,side,'bookcase_wall',at);
+        const sample=presetFn(b,wall.id,side,bath?'single_vanity':'bookcase_wall',at);
         if(typeof sample==='string'){note(sample);return;}
         const reason=runError(b,sample[0]);if(reason){note(reason);return;}
-        const available=BUILT_IN_PRESETS.filter(preset=>preset!=='fireplace_alcoves'||typeof builtInPreset(b,wall.id,side,preset,at)!=='string');
+        const available=bath?BATH_PRESETS:BUILT_IN_PRESETS.filter(preset=>preset!=='fireplace_alcoves'||typeof builtInPreset(b,wall.id,side,preset,at)!=='string');
         const menu=document.createElement('div');
-        menu.id='built-in-preset-picker';menu.className='editor-preset-picker';
-        menu.setAttribute('role','menu');menu.setAttribute('aria-labelledby','built-in-preset-title');
-        const heading=document.createElement('div');heading.id='built-in-preset-title';heading.className='editor-preset-title';heading.setAttribute('role','presentation');heading.textContent='Choose a built-in';menu.append(heading);
+        menu.id=bath?'bath-preset-picker':'built-in-preset-picker';menu.className='editor-preset-picker';
+        menu.setAttribute('role','menu');menu.setAttribute('aria-labelledby',bath?'bath-preset-title':'built-in-preset-title');
+        const heading=document.createElement('div');heading.id=bath?'bath-preset-title':'built-in-preset-title';heading.className='editor-preset-title';heading.setAttribute('role','presentation');heading.textContent=bath?'Choose a bathroom':'Choose a built-in';menu.append(heading);
         for(const preset of available){
           const btn=document.createElement('button');btn.type='button';btn.setAttribute('role','menuitem');
-          btn.dataset.builtInPreset=preset;btn.textContent=BUILT_IN_PRESET_LABELS[preset];
+          if(bath)btn.dataset.bathPreset=preset;else btn.dataset.builtInPreset=preset;btn.textContent=bath?{single_vanity:'Single vanity',double_vanity:'Double vanity',vanity_tower:'Vanity and tower'}[preset]:BUILT_IN_PRESET_LABELS[preset];
           btn.addEventListener('click',()=>{
             closePresetPicker(true);
             const curBuilding=getPlan().buildings.find(x=>x.id===b.id)||b;
             let place={at};
-            const candidate=builtInPreset(curBuilding,wall.id,side,preset,at);
+            const candidate=presetFn(curBuilding,wall.id,side,preset,at);
             if(Array.isArray(candidate)&&candidate.length){
               const first=candidate[0],f=!first.fill&&runFrame(curBuilding,first);
               if(f){
@@ -374,7 +376,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
               }
             }
             const before=new Set((curBuilding?.runs||[]).map(r=>r.id)),finish=done();
-            save({op:'add_run',building:b.id,wall:wall.id,side,kind:'built_in',preset,...place}).then(()=>{
+            save({op:'add_run',building:b.id,wall:wall.id,side,kind:bath?'bath':'built_in',preset,...place}).then(()=>{
               const added=(getPlan().buildings.find(x=>x.id===b.id)?.runs||[]).filter(r=>!before.has(r.id));
               finish();
               for(const item of added){visibility?.show?.(item.id);visibility?.unlock?.(item.id);}
@@ -469,6 +471,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     // A task, not a microtask: a trusted event runs microtasks between listeners, before pointerDown sees the marker.
     setTimeout(() => { if (dismissedPickerEvent === event) dismissedPickerEvent = null; }, 0);
     closePresetPicker();
+    if (tool === 'add-bath') note('Click a wall inside a room where the bathroom goes.');
     if (tool === 'add-built-in') note('Click a wall inside a room where the built-in goes.');
   }, { capture: true, signal });
   canvas.addEventListener('dblclick', event => {
@@ -485,6 +488,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       if (dismissedPickerEvent === event) { dismissedPickerEvent = null; return true; }
       if (presetPicker) {
         closePresetPicker();
+        if (tool === 'add-bath') note('Click a wall inside a room where the bathroom goes.');
         if (tool === 'add-built-in') note('Click a wall inside a room where the built-in goes.');
         return true;
       }
@@ -601,7 +605,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
             enqueue(()=>save({op:'add_equipment',building:b.id,kind:tool==='add-meter'?'meter':tool==='add-charger'?'charger':'electric_panel',host}).then(done()));
           }return true;
         }
-        const hit = ['add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in'].includes(tool) ? wallHit(event) : null;
+        const hit = ['add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-bath'].includes(tool) ? wallHit(event) : null;
         const screen = {x:event.clientX,y:event.clientY,at:Date.now()};
         enqueue(() => click(p, hit, screen));
       }

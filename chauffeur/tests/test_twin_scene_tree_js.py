@@ -32,6 +32,55 @@ console.log('  ok a wall-hosted piece whose at is a distance along the wall is n
 const porchPlan={buildings:[{id:'b3',levels:[{id:'L3',elevation:0}],rooms:[{id:'porch:p',kind:'porch',level:'L3',polygon:[[0,0],[8,0],[8,6],[0,6]]}],porches:[{id:'porch:p',level:'L3',polygon:[[0,0],[8,0],[8,6],[0,6]]}],walls:[],openings:[]}],site:{}};
 assert.equal(sceneRows(porchPlan).filter(r=>r.id==='porch:p').length,1);
 console.log('  ok a porch that is also a room is listed once');
+{
+ const p=structuredClone(plan);p.buildings[0].rooms[0].polygon=[[0,0],[10,0],[10,10],[0,10]];p.light_fixtures={
+  'light.hall':[{id:'anchored-point',ref:'absolute',at:[5,5,4],anchor:{host:{kind:'wall',id:'w',building:'b'},local:[1,0,4]}}],
+  'light.bar':[{id:'anchored-line',ref:'absolute',path:[[5,5,4],[6,5,4]],anchors:[null,{host:{kind:'wall',id:'w',building:'b'},local:[1,0,4]}]}]
+ };
+ const rows=sceneRows(p,{devices:[{entity_id:'light.hall',name:'Hall friendly name'}]});
+ for(const id of ['anchored-point','anchored-line']){const row=rows.find(r=>r.id===id);assert.equal(row.parent.id,'r');assert.equal(row.building,'b');}
+ assert.equal(rows.find(r=>r.id==='anchored-point').name,'Hall friendly name');assert.equal(rows.find(r=>r.id==='anchored-line').name,'light.bar');
+ const {sceneSearch}=await import(file('static/twin/editor/scene_tree.js'));assert.ok(sceneSearch(rows,'hall friendly').matches.has(rows.find(r=>r.id==='anchored-point').key));
+ console.log('  ok anchored fixtures resolve room and entity names');
+}
+{
+ const failures=[];
+ const check=(name,fn)=>{try{fn();console.log('  ok '+name);}catch(e){failures.push(name+': '+e.message);}};
+ const b={id:'offset',position:[30,40],rotation:37,levels:[{id:'L',elevation:0}],
+  walls:[{id:'outer',level:'L',joints:['a','b']}],rooms:[{id:'inside',level:'L',walls:['outer'],polygon:[[0,0],[10,0],[10,10],[0,10]]}]};
+ const world=([x,y])=>{const a=b.rotation*Math.PI/180;return [30+x*Math.cos(a)-y*Math.sin(a),40+x*Math.sin(a)+y*Math.cos(a),4];};
+ const host={kind:'wall',id:'outer',building:b.id};
+ check('exterior anchored points and lines stay on the level of a moved rotated building',()=>{
+  const p={buildings:[b],light_fixtures:{'light.porch':[
+   {id:'outside-point',at:world([5,-1]),anchor:{host}},
+   {id:'outside-line',path:[world([6,-1]),world([7,-1])],anchors:[{host},{host}]}]}};
+  for(const id of ['outside-point','outside-line'])assert.equal(sceneRows(p).find(r=>r.id===id).parent.id,'L');
+ });
+ check('unanchored interior fixtures use building local coordinates',()=>{
+  const p={buildings:[b],light_fixtures:{'light.inside':[{id:'inside-light',building:b.id,at:world([5,5])}]}};
+  assert.equal(sceneRows(p).find(r=>r.id==='inside-light').parent.id,'inside');
+ });
+ check('shared wall vanity lights follow the run room even when it is second',()=>{
+  // This case uses a standalone shared wall with real runFrame geometry instead of relying on demo ordering.
+  const shared={id:'shared',position:[0,0],levels:[{id:'L',elevation:0,ceiling:8}],
+   joints:[{id:'a',at:[10,0]},{id:'b',at:[10,16]}],walls:[{id:'wall',level:'L',joints:['a','b'],thickness:.4}],
+   rooms:[{id:'bedroom',level:'L',walls:['wall'],polygon:[[10,0],[20,0],[20,16],[10,16]]},
+    {id:'bathroom',level:'L',walls:['wall'],polygon:[[0,0],[10,0],[10,16],[0,16]]}],
+   runs:[{id:'run:0',kind:'bath',host:{wall:'wall',side:'left'},at:8,elements:[{type:'vanity',width_in:60,upper:{type:'mirror',lights:{entity:'light.bath',style:'sconces',ids:['vanity-1','vanity-2']}}}]}]};
+  const plan={buildings:[shared],light_fixtures:{'light.bath':['vanity-1','vanity-2'].map(id=>({id,at:[10.5,8,4],anchor:{host:{kind:'wall',id:'wall',building:'shared'}}}))}};
+  // The lights sit on the bedroom side on purpose: the run's room must win over geometry.
+  const rows=sceneRows(plan);assert.equal(rows.find(r=>r.id==='run:0').parent.id,'bathroom');
+  for(const id of ['vanity-1','vanity-2'])assert.equal(rows.find(r=>r.id===id).parent.id,'bathroom');
+ });
+ check('a light on a wall kept whole past a T-junction lists under the room holding it',()=>{
+  const t={id:'t',position:[0,0],levels:[{id:'L',elevation:0}],walls:[{id:'long',level:'L',joints:['a','c']}],
+   rooms:[{id:'den',level:'L',joints:['a','b','c','d'],polygon:[[0,0],[10,0],[10,10],[0,10]]}]};
+  const p={buildings:[t],light_fixtures:{'light.den':[{id:'den-sconce',at:[5,0.5,5],anchor:{host:{kind:'wall',id:'long',building:'t'}}},
+   {id:'den-outside',at:[5,-0.5,5],anchor:{host:{kind:'wall',id:'long',building:'t'}}}]}};
+  const rows=sceneRows(p);assert.equal(rows.find(r=>r.id==='den-sconce').parent.id,'den');assert.equal(rows.find(r=>r.id==='den-outside').parent.id,'L');
+ });
+ assert.deepEqual(failures,[]);
+}
 const pane=document.createElement('div');pane.id='dock-pane-scene';document.body.append(pane);
 const floorHost=document.createElement('aside');floorHost.id='editor-floors';pane.append(floorHost);
 const host=document.createElement('div');host.clientHeight=160;floorHost.append(host);

@@ -19,6 +19,86 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_preset_refusal_names_both_supported_kinds(self):
+        for kind in ('kitchen','island'):
+            operation=command('add',kind=kind,wall='south',preset='single_vanity')
+            with self.assertRaisesRegex(ValueError,r'^Choose built_in or bath for a preset\.$'):
+                ops.apply(house(),operation)
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+for(const kind of ['kitchen','island'])assert.equal(applyRunOperation(structuredClone(config.building),
+ {op:'add_run',kind,wall:'south',preset:'single_vanity'}),'Choose built_in or bath for a preset.');
+''',dict(building=bridge.flatten(house())['buildings'][0])),0)
+
+    def test_bath_mirror_light_batches_are_atomic_and_wall_hosted(self):
+        from services import twin_fixtures
+        model,_=ops.apply(house(),command('add',kind='bath',wall='middle',side='left',at=8,preset='single_vanity'))
+        # Generate precisely the operations the real card submits, including
+        # UUIDs and anchors, then execute them through the canonical server.
+        batches={}
+        for style in ('sconces','bar','pendants'):
+            from twin_editor_dom import PRELUDE, run_node
+            import json
+            code,output=run_node(PRELUDE+r'''
+const {mirrorLightBatch}=await import(file('static/twin/editor/bath_lights.js'));
+const b=input.plan.buildings[0];console.log('BATCH '+JSON.stringify(mirrorLightBatch(input.plan,b,b.runs[0],0,'add',{style:input.style,entity:'light.test_vanity'})));
+''',dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=bridge.flatten(model),style=style))
+            self.assertEqual(code,0,output)
+            batch=json.loads(next(line[6:] for line in output.splitlines() if line.startswith('BATCH ')))
+            batches[style]=batch
+            before=copy.deepcopy(model)
+            changed,_=ops.apply(model,batch)
+            self.assertEqual(model,before,'one batch never mutates its input')
+            lights=changed['buildings'][0]['runs'][0]['elements'][0]['upper']['lights']
+            fixtures=changed['light_fixtures'][lights['entity']]
+            self.assertEqual(len(fixtures),1 if style=='bar' else 2)
+            self.assertEqual(lights['ids'],[f['id'] for f in fixtures])
+            for fixture in fixtures:
+                twin_fixtures.validate(fixture)
+                for anchor in fixture.get('anchors',[fixture.get('anchor')]):
+                    self.assertEqual(anchor['host'],dict(kind='wall',id='middle',building='demo',frame='piece'))
+            slid,_=ops.apply(changed,command('update',run='run:0',at=9))
+            self.assertEqual(slid['light_fixtures'],changed['light_fixtures'],'run slides leave lights placed')
+            thickened=copy.deepcopy(changed)
+            wall=next(w for w in thickened['buildings'][0]['walls'] if w['id']=='middle')
+            wall['thickness']+=.25
+            twin_fixtures.follow_host_moves(changed,thickened)
+            for old,new in zip(fixtures,thickened['light_fixtures'][lights['entity']]):
+                self.assertEqual(new.get('path',new.get('at')),old.get('path',old.get('at')))
+                self.assertFalse(new.get('anchor') or any(new.get('anchors',[])),'wall thickness reshapes and detaches the rigid anchors')
+            moved,_=ops.apply(changed,dict(op='move_wall',building='demo',wall='middle',by=1))
+            a=moved['light_fixtures'][lights['entity']][0]
+            b=fixtures[0]
+            for point,old in zip(a.get('path',[a.get('at')]),b.get('path',[b.get('at')])):
+                self.assertAlmostEqual(abs(point[0]-old[0]),1)
+                self.assertAlmostEqual(point[1],old[1])
+            deletion=dict(op='batch',ops=[*[dict(op='delete_light_fixture',entity_id=lights['entity'],id=fid) for fid in lights['ids']],command('delete',run='run:0')])
+            deleted,_=ops.apply(changed,deletion)
+            self.assertFalse(deleted['buildings'][0]['runs'])
+            self.assertFalse(deleted['light_fixtures'].get(lights['entity']))
+        broken=copy.deepcopy(batches['sconces'])
+        broken['ops'][-1]['elements'][0]['upper']['lights']['entity']='switch.invalid'
+        before=copy.deepcopy(model)
+        with self.assertRaises(ops.Refused): ops.apply(model,broken)
+        self.assertEqual(model,before,'a refused record rolls back the added fixtures too')
+
+    def test_bath_presets_update_delete_mirrors(self):
+        cases=[]
+        with self.assertRaisesRegex(ValueError,'Choose single_vanity, double_vanity or vanity_tower.'):
+            ops.apply(house(),command('add',kind='bath',wall='south',preset='toilet'))
+        for preset in ['single_vanity','double_vanity','vanity_tower']:
+            model=house()
+            for operation in [command('add',kind='bath',wall='south',at=8,preset=preset),
+                    command('update',run='run:0',elements=[dict(type='vessel_vanity',variant='floating',upper=dict(type='medicine',mount='recessed'))]),
+                    command('delete',run='run:0')]:
+                before=bridge.flatten(model);model,_=ops.apply(model,operation)
+                cases.append(dict(before=before,op=operation,after=bridge.flatten(model)))
+        self.assertEqual(node(r'''
+const {applyRunOperation}=await import(file('static/twin/kitchen_runs.js'));
+assert.equal(applyRunOperation(structuredClone(config.cases[0].before.buildings[0]),{op:'add_run',kind:'bath',wall:'south',preset:'toilet'}),'Choose single_vanity, double_vanity or vanity_tower.');
+for(const c of config.cases){const b=structuredClone(c.before.buildings[0]);assert.equal(applyRunOperation(b,c.op),null);assert.deepEqual(b.runs,c.after.buildings[0].runs);}
+''',dict(cases=cases)),0)
+
     def test_task32_table_operation_messages(self):
         model=house()
         for action,fields,expected in [
