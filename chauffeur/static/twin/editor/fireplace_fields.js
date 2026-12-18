@@ -4,7 +4,7 @@ import { materialSlot } from './material_slot.js';
 import { fitsFirebox } from '../model_anchors.js';
 
 // The porch and room shelves share the same fields and lifecycle.
-export function drawFireplaceFields(section,record,{getPlan,getKit,canEdit,queue,op,ownSlot,library,fail,change,latest,button,error,parse,span,placementField,showDepth=()=>true,showOutside=()=>true,warningText=()=>'',resolveMaterial,operation}) {
+export function drawFireplaceFields(section,record,{getPlan,getKit,canEdit,queue,op,ownSlot,library,fail,change,latest,button,error,parse,span,placementField,showDepth=()=>true,showOutside=()=>true,warningText=()=>'',resolveMaterial,operation,outdoor=false}) {
   const states=[];
   function field(labelText,value,save,choices,numeric=true) {
     const label=document.createElement('label');label.textContent=labelText;
@@ -42,10 +42,14 @@ export function drawFireplaceFields(section,record,{getPlan,getKit,canEdit,queue
   placementField({pick,section,fireplace,change});
   const maxWidth=Math.max(3,Math.min(12,span ?? 12));
   num('Width (ft)',fireplace.width_ft,{min:3,max:maxWidth},width_ft=>change({width_ft}),p=>p.width_ft);
-  if(showDepth(fireplace))num('Depth (ft)',fireplace.depth_ft,PORCH_FIREPLACE.depth_ft,depth_ft=>change({depth_ft}),p=>p.depth_ft);
-  const level=record.building.levels?.find(l=>l.id===record.room?.level)||record.building.levels?.[0];
+  if(showDepth(fireplace))num('Depth (ft)',fireplace.depth_ft,outdoor?{min:2,max:6}:PORCH_FIREPLACE.depth_ft,depth_ft=>change({depth_ft}),p=>p.depth_ft);
+  const level=record.building?.levels?.find(l=>l.id===record.room?.level)||record.building?.levels?.[0];
   const wallHeight=level?.ceiling||20;
-  num('Surround height (ft)',fireplace.surround_ft,{min:2.5,max:Math.min(20,wallHeight)},surround_ft=>change({surround_ft}),p=>p.surround_ft);
+  if(outdoor){
+    num('Height (ft)',fireplace.height_ft,{min:4,max:12},height_ft=>change({height_ft}),p=>p.height_ft);
+    num('Chimney height (ft)',fireplace.chimney.height_ft,{min:0,max:12},height_ft=>change({chimney:{height_ft}}),p=>p.chimney.height_ft);
+    num('Rotation (degrees)',fireplace.rotation||0,{min:0,max:360},rotation=>change({rotation}),p=>p.rotation||0);
+  }else num('Surround height (ft)',fireplace.surround_ft,{min:2.5,max:Math.min(20,wallHeight)},surround_ft=>change({surround_ft}),p=>p.surround_ft);
   num('Stone band (in)',fireplace.band_in,PORCH_FIREPLACE.band_in,band_in=>change({band_in}),p=>p.band_in);
   function nested(group,key,label) {
     const ranges=PORCH_FIREPLACE[group];

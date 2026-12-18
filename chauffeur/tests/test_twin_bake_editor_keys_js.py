@@ -159,6 +159,21 @@ def no_attachment_plans(raw):
     return current, old_plan(raw), removed
 
 if __name__ == '__main__':
+    from twin_live_node_rig import run as yard_node
+    assert yard_node(r'''
+const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const base={site:{},buildings:[]};
+assert.equal(authoredGeometry(base),authoredGeometry({site:{fireplaces:[]},buildings:[]}));
+const plan={site:{fireplaces:[{id:'yard_fire:0',at:[20,30]}]},buildings:[]};
+assert.notEqual(authoredGeometry(base),authoredGeometry(plan));
+const stamp=p=>keyInputs({plan:p}).generator;
+assert.ok(stamp(plan).includes('+yard-fireplaces-1'));
+for(const state of ['ghost','proposal']){const p=structuredClone(plan);p.site.fireplaces[0].state=state;assert.ok(!stamp(p).includes('+yard-fireplaces-1'));}
+assert.ok(!stamp(base).includes('+yard-fireplaces-1'));
+console.log('PASS outdoor fireplace conditional bake stamp and geometry key');
+''',{})==0
+
     from twin_live_node_rig import run as bath_node
     from test_twin_runs_contract import joined_building
     bath_building=joined_building()

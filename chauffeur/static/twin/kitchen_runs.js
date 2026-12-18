@@ -361,8 +361,8 @@ function bathRecordError(value){
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(width)||width<lo||width>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(width===d&&!r.fill)delete e.width_in;}
     if('variant' in e){if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}
     const vanity=['vanity','vessel_vanity'].includes(e.type);
-    if('sinks' in e&&!vanity||('model' in e||'faucet_model' in e)&&!s.model)return 'Only a vanity takes a sink.';
     if('faucet_model' in e&&!vanity&&e.type!=='tub')return 'Only a vanity or tub takes a faucet model.';
+    if('sinks' in e&&!vanity||'model' in e&&!s.model)return 'Only a vanity takes a sink.';
     if('depth_in' in e){
       if(!['tub','shower'].includes(e.type))return 'Only a tub or shower takes a depth.';
       const [lo,hi,d]=e.type==='tub'?[30,32,30]:[32,60,36];
@@ -454,6 +454,7 @@ function bathFloorRecordError(value){
   if(!object(e)||e.type!=='freestanding_tub'||Object.keys(e).some(k=>!['type','width_in','variant','filler','model','faucet_model'].includes(k)))return settings;
   if('width_in' in e){if(!Number.isFinite(e.width_in)||e.width_in<54||e.width_in>72)return 'Choose a freestanding tub width from 54 to 72 in.';if(e.width_in===66)delete e.width_in;}
   for(const [key,choices,words] of [['variant',['oval','slipper'],'Choose oval or slipper for the tub shape.'],['filler',['left','right','none'],'Choose left, right or none for the tub filler.']])if(key in e){if(!choices.includes(e[key]))return words;if(e[key]===choices[0])delete e[key];}
+  if(e.filler==='none')delete e.faucet_model;
   for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model.';}
   if('rotation' in r){if(!Number.isFinite(r.rotation))return 'Choose a finite tub rotation in degrees.';r.rotation=((r.rotation%360)+360)%360+0;if(r.rotation===0)delete r.rotation;}
   if('materials' in r){
@@ -756,7 +757,7 @@ function islandFit(building,run){
       const g=runFrame(building,other);if(!g||g.wall.level!==levelId)continue;
       const obs=wallRunFootprint(other,g);walkwayObstacles.push(obs);
       const ov=satOverlapFt(fp,obs)*12;
-      if(ov>=(parsed.form==='table'&&(other.kind??'kitchen')==='kitchen'?.25+EPS:.05)){const inches=roundTenth(ov),label=other.kind==='built_in'?'a built-in':'a kitchen run';issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps ${label} by ${inches} in.`});}
+      if(ov>=(parsed.form==='table'&&(other.kind??'kitchen')==='kitchen'?.25+EPS:.05)){const inches=roundTenth(ov),label=other.kind==='built_in'?'a built-in':other.kind==='bath'?'a bathroom run':'a kitchen run';issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps ${label} by ${inches} in.`});}
     }
   }
   for(const other of building.fireplaces||[]){

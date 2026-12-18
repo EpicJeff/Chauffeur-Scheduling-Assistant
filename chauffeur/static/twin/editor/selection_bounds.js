@@ -8,7 +8,7 @@ import { parseBedPlantRefId } from '../bed_plants.js';
 // meshes retain ownership metadata (`instances` / `instancePiece` / `snapRanges`).
 const EXCLUDED_KINDS = new Set(['floor', 'level', 'building', 'sheet', 'proposal']);
 const YARD_ALIASES = { pad: 'terraces', retaining_wall: 'terraces', bed: 'beds', edge: 'edges', yard_room: 'yard_rooms', mow_zone: 'mow_zones' };
-const SITE_COLLECTIONS = ['planting', 'furniture', 'terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'yard_rooms', 'mow_zones'];
+const SITE_COLLECTIONS = ['planting', 'furniture', 'terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'fireplaces', 'yard_rooms', 'mow_zones'];
 
 const rangeCache = new WeakMap();
 const rangeWorldCache = new WeakMap();

@@ -79,6 +79,7 @@ SITE_PROMPT = """Read the plot plan and return {"site": {...}} using:
     "hardscape": [{"kind":"patio", "polygon":[[0,0],[10,0],[10,10]], "material":"paving"}],
     "pool": {"polygon":[[0,0],[10,0],[10,20],[0,20]], "depth":5, "coping":1},
     "fire_pit": {"at":[20,20], "radius":3},
+    "fireplaces": [{"id":"yard_fire:0", "at":[25,25], "height_ft":7, "chimney":{"height_ft":5}}],
     "building_positions": {"building_id":[0,0]}
   }
 }

@@ -47,7 +47,7 @@ export function authoredGeometry(plan) {
   };
   const fields = ['id', 'position', 'rotation', 'base', 'foundation', 'materials', 'levels',
     'walls', 'openings', 'rooms', 'roof', 'porch', 'porches', 'stairs', 'solar_zones'];
-  const siteFields = ['lot', 'terraces', 'pool', 'fire_pit', 'hardscape', 'beds', 'fence', 'planting', 'edges', ...(plan.site?.grade_marks?.length ? ['grade_marks'] : [])];
+  const siteFields = ['lot', 'terraces', 'pool', 'fire_pit', 'hardscape', 'beds', 'fence', 'planting', 'edges', ...(plan.site?.grade_marks?.length ? ['grade_marks'] : []), ...(plan.site?.fireplaces?.length ? ['fireplaces'] : [])];
   const planting = plan.site?.planting?.filter(p => !p.asset?.startsWith('import-'));
   const species = plantSpeciesRevisions(plan);
   return JSON.stringify(canonical({ generatorVersion: plan.generatorVersion, materials: plan.materials,

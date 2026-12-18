@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { allPorches } from '../gutter_presence.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplace, porchFireplaceFrame, builtInFireRow } from '../porch_fireplaces.js';
 import { roomFireplace, roomFireplaceBodyFrame, roomFireplaceError } from '../room_fireplaces.js';
-import { buildingBase } from '../twin_ground.js';
+import { yardFireplace, yardFireplaceFrame, yardFireplaceModelKey } from '../yard_fireplaces.js';
+import { groundAt, buildingBase } from '../twin_ground.js';
 import { FT } from '../twin_light_math.js';
 import { copyBackMount, mountTransform, buildingTransformToWorld, modelFirePoints, worldToLot } from '../model_anchors.js';
 import { fixScale, fixTurnRadians } from '../model_parts.js';
@@ -174,8 +175,24 @@ export function roomFireplaceEffectFixtures(plan, opts = {}) {
   return fireplaceEffectFixtures(plan, opts, true);
 }
 
+export function yardFireplaceEffectFixtures(plan, {kit=null,modelFrames=null}={}) {
+  const out=[];
+  for(const fp of plan?.site?.fireplaces||[]){
+    if(['ghost','proposal'].includes(fp.state))continue;
+    const parsed=yardFireplace(fp);if(!parsed.fire.on&&!parsed.fire.switch)continue;
+    const frame=yardFireplaceFrame(fp,(x,y)=>groundAt(plan,x,y)),floor=frame.floor,entity=parsed.fire.switch||null;
+    const face=[...frame.face,floor];
+    if(!parsed.model){const row=builtInFireRow(frame,parsed);out.push(makeFireFixture(`${fp.id}#fire`,[row.from[0],row.from[1],floor+row.from[2]],[row.to[0],row.to[1],floor+row.to[2]],entity,frame,face,frame.inward));continue;}
+    const saved=modelFrames?.get(fp.id),recorded=saved&&(!saved.placementKey||saved.placementKey===yardFireplaceModelKey(fp,frame))?saved:null;
+    const modelFrame=recorded?.frame||cachedModelRecord(parsed.model,kit);if(!modelFrame)continue;
+    const transform=recorded?.transform||fireplaceModelPlacement({position:[0,0]},0,floor,frame,parsed,modelFrame)?.world;if(!transform)continue;
+    for(const pt of modelFirePoints(modelFrame,transform))out.push(makeFireFixture(`${fp.id}#${pt.id||'fire'}`,worldToLot(pt.from),worldToLot(pt.to),entity,frame,face,frame.inward));
+  }
+  return out;
+}
+
 export function allEffectFixtures(plan, opts = {}) {
   const authored = plan?.effect_fixtures || [];
-  const fireplaces = [...porchFireplaceEffectFixtures(plan, opts), ...roomFireplaceEffectFixtures(plan, opts)];
+  const fireplaces = [...porchFireplaceEffectFixtures(plan, opts), ...roomFireplaceEffectFixtures(plan, opts), ...yardFireplaceEffectFixtures(plan, opts)];
   return fireplaces.length ? [...authored, ...fireplaces] : authored;
 }

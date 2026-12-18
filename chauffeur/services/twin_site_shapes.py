@@ -4,17 +4,23 @@ import re
 from services import twin_terrain as terrain
 
 
-KINDS = ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones')
+KINDS = ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fireplaces', 'fence', 'yard_rooms', 'mow_zones')
 MATERIALS = ('mulch', 'patio_concrete', 'paving', 'lawn', 'base', 'fence')
 FIRE_FIELDS = {'fuel', 'body', 'top', 'height_in', 'glass', 'entity'}
 # Library material slots per feature part (user, 2026-11-13: "Why doesn't everything just have
 # a material slot"). A missing part is the feature's own default look.
 SLOTS = {'beds': ('fill',), 'hardscape': ('surface', 'edging', 'joint'), 'fire_pit': ('body', 'top'),
+         'fireplaces': ('surround', 'upper', 'outside', 'mantel', 'hearth'),
          'fence': ('boards', 'posts', 'rails'), 'pool': ('coping', 'interior', 'waterline', 'water'),
          'edges': ('strip',), 'spa': ('coping', 'interior', 'waterline', 'wall', 'water'),
          'ledge': ('interior', 'coping'), 'steps': ('interior', 'coping')}
 SITE_ROLES = ('lawn', 'water', 'paving', 'mulch', 'patio_concrete', 'fence',
               'pool_interior', 'pool_waterline', 'pool_coping')
+
+
+def porch_model_error(model):
+    from services.twin_porch_fireplaces import model_error
+    return model_error(model)
 
 
 def _segments(poly):
@@ -243,6 +249,17 @@ def room_from_feature(name, piece, feature=None):
 
 
 def create(name, values, lot, *, require_inside=False):
+    if name == 'fireplaces':
+        from services import twin_yard_fireplaces as fires
+        from copy import deepcopy
+        piece = deepcopy(values)
+        if error := fires.record_error(piece):
+            raise ValueError(error)
+        if piece.get('model') and (error := porch_model_error(piece['model'])):
+            raise ValueError(error)
+        if require_inside and lot and not _contained(lot, fires.outline(piece)):
+            raise ValueError('The yard shape must stay inside the lot.')
+        return piece, 'Added the outdoor fireplace.'
     if name not in KINDS:
         raise ValueError('Choose a ground feature.')
     path = values.get('kind') == 'path'
@@ -310,6 +327,13 @@ def create(name, values, lot, *, require_inside=False):
 
 
 def validate(name, piece, *, legacy_height=False):
+    if name == 'fireplaces':
+        from services import twin_yard_fireplaces as fires
+        from copy import deepcopy
+        value = {k: deepcopy(v) for k, v in piece.items() if k in (*fires.FIELDS, 'id')}
+        if error := fires.record_error(value):
+            raise ValueError(error)
+        return fires.outline(value)
     if name == 'mow_zones':
         if not isinstance(piece.get('name'), str) or not 1 <= len(piece['name'].strip()) <= 40:
             raise ValueError('Use a zone name of 1 to 40 characters.')
@@ -400,6 +424,25 @@ def validate(name, piece, *, legacy_height=False):
 
 
 def update(name, piece, change, lot, *, require_inside=False, bed_notes=None):
+    if name == 'fireplaces':
+        from services import twin_yard_fireplaces as fires
+        from copy import deepcopy
+        if not change or set(change) - set(fires.FIELDS):
+            raise ValueError(fires.SETTINGS)
+        candidate = {k: deepcopy(v) for k, v in piece.items() if k in (*fires.FIELDS, 'id')}
+        candidate.update(deepcopy(change))
+        if 'materials' in change:
+            candidate['materials'] = material_slots(name, change['materials'], piece.get('materials'))
+        if error := fires.record_error(candidate):
+            raise ValueError(error)
+        if 'model' in change and candidate.get('model') and (error := porch_model_error(candidate['model'])):
+            raise ValueError(error)
+        if require_inside and lot and not _contained(lot, fires.outline(candidate)):
+            raise ValueError('The yard shape must stay inside the lot.')
+        for key in fires.FIELDS:
+            piece.pop(key, None)
+        piece.update(candidate)
+        return 'Changed the outdoor fireplace.'
     if name not in KINDS:
         raise ValueError('Choose a yard shape.')
     geometry = next((k for k in ('polygon', 'points', 'polyline') if k in piece), None)

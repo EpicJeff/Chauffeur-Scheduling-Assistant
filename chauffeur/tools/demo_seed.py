@@ -712,6 +712,27 @@ def seed_room_fireplace():
     twin_store.update_model(lambda before: room_fireplace_demo_model(), 'edit', note='demo room fireplace')
 
 
+def yard_fireplace_demo_model():
+    """Separate invented patio fixture; all existing demo scenes keep their pins."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan = synthetic_plan(gutters_on=False)
+    plan['buildings'] = [plan['buildings'][0]]
+    model = assemble(plan)[0]
+    model = twin_model_ops.apply(model, dict(op='add_site_shape', list='hardscape',
+        polygon=[[25,-28],[48,-28],[48,-13],[25,-13]],material='paving'))[0]
+    return twin_model_ops.apply(model, dict(op='add_site_shape',list='fireplaces',at=[30,-20],rotation=270,
+        width_ft=6,depth_ft=3,height_ft=7,chimney={'height_ft':5},band_in=4,
+        mantel={'style':'full'},hearth={},fire={'on':True},
+        materials={'mantel':{'id':'floor','color':'#6b4a2f'}}))[0]
+
+
+def seed_yard_fireplace():
+    _require_demo_storage('demo outdoor fireplace seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: yard_fireplace_demo_model(),'edit',note='demo outdoor fireplace and patio')
+
+
 def fire_lookdev_demo_model():
     """Every fire type, including wood smoke, in the invented front yard (feet)."""
     from services import twin_model_ops

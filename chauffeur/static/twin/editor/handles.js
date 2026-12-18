@@ -18,6 +18,7 @@ import { vertexHandles, editVertex } from './polygon_handles.js';
 import { shapeKey, shapeCentre, transformShape, shapeOperation, closedShape } from './site_shapes.js';
 import { pathOutline, pathWidthAt, pathWidthsAfterEdit, pathSamples } from '../path_shapes.js';
 import { roundPit, firePitOutline } from '../fire_pits.js';
+import { yardFireplaceOutline } from '../yard_fireplaces.js';
 import { HANDLE_HIT_PX } from './picking.js';
 import { snapValue, snapTo, joinTarget } from './snap.js';
 import { settledPorch } from '../gutter_presence.js';
@@ -127,6 +128,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         move = [centre[0], centre[1] - distance];
       }
       const result = [add('site_move', move)];
+      if(record.kind==='fireplaces')return result;
       if (round) return [...result, add('site_radius', [centre[0] + radius, centre[1]])];
       result.push(...vertexHandles(ps, closedShape(record)).map(({ at, ...h }) => add(h.insert ? 'site_insert' : 'site_vertex', at, h)));
       if (record.kind === 'hardscape' && record.piece.kind === 'path' && ps.length >= 2) {
@@ -926,7 +928,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       preview = structuredClone(g.source);
       const next = sitePieces(preview.site[g.record.kind])[g.record.index];
       Object.assign(next, change);
-      const outline = g.record.kind === 'fire_pit' ? firePitOutline(next) : next.kind === 'path' ? pathOutline(next) : sitePoints(next);
+      const outline = g.record.kind === 'fireplaces' ? yardFireplaceOutline(next) : g.record.kind === 'fire_pit' ? firePitOutline(next) : next.kind === 'path' ? pathOutline(next) : sitePoints(next);
       const points = outline.map(p => project(building, [...p, handle.at[2]])).filter(Boolean);
       document.getElementById('editor-drag-outline')?.setAttribute('points', points.map(p => p.join(',')).join(' '));
       refresh(); lastFrameMs = Math.max(.001, performance.now() - started); return;
