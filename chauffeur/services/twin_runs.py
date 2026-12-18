@@ -993,14 +993,17 @@ def _island_fit(building, run):
     parsed=kitchen_run(run)
     issues = [] if parsed.get('form')=='table' else _sink_issues(parsed)
     if parsed.get('back',{}).get('elements'):
-        delta=sum(e['width_in'] for e in parsed['back']['elements'])-f['box']['hi'][0]*12
+        storage_ends=sum(_storage_end(parsed['ends'][side]) for side in ('left','right'))
+        span=sum(e['width_in'] for e in parsed['elements'])-storage_ends*parsed['ends'].get('depth_in',12)
+        space='space between the end cabinets' if storage_ends else 'island box'
+        delta=sum(e['width_in'] for e in parsed['back']['elements'])-span
         if abs(delta)>=.05:
             inches=_round_tenth(abs(delta))
             issues.append(dict(element=None,kind='overrun' if delta>0 else 'underfill',overrun_in=inches,
-                               message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the island box."))
+                               message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the {space}."))
     if parsed.get('kind')=='island' and parsed.get('form')!='table':
         for side in ('left','right'):
-            if _storage_end(parsed['ends'][side]) and f['counter']['hi'][1]-f['box']['hi'][1]-(.75/12 if parsed['faces']=='front' else 0)<9/12-EPS:
+            if parsed['faces']=='front' and _storage_end(parsed['ends'][side]) and f['counter']['hi'][1]-f['box']['hi'][1]-.75/12<9/12-EPS:
                 issues.append(dict(element=None,kind='end',message=f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.'))
     noun = 'tub' if parsed.get('kind')=='bath_floor' else 'table' if parsed.get('form') == 'table' else 'island'
     title = noun.capitalize()

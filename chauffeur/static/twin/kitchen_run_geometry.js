@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
+import { kitchenRun, islandBackSpan, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
 import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
 import { buildBathParts, buildFreestandingTub } from './bath_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
@@ -520,7 +520,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         box('box',a+(outer?.left?t:0),b-(outer?.right?t:0),0,toe,0,d-SIZES.toe_kick_depth_in*I);
         if(e.type==='shelves'){
           // Adjacent end bays share a single gable, half in each bay.
-          const carcass=finished?d-t:d,left=outer&&!outer.left?t/2:t,right=outer&&!outer.right?t/2:t;
+          const carcass=finished?d-t:d,left=outer?.left===false?t/2:t,right=outer?.right===false?t/2:t;
           box(outer?.left?'doors':'box',a,a+left,outer?.left?0:toe,baseTop,0,carcass);box(outer?.right?'doors':'box',b-right,b,outer?.right?0:toe,baseTop,0,carcass);
           if(finished){box('doors',a,a+left,outer?.left?0:toe,baseTop,carcass,d);box('doors',b-right,b,outer?.right?0:toe,baseTop,carcass,d);}
           box('box',a+left,b-right,toe,baseTop,0,t);
@@ -541,12 +541,14 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       };
       if(p.faces==='both'){
         localTransform=new THREE.Matrix4().makeTranslation(0,0,baseDepth);
-        const backDepth=p.back.depth_in*I;
+        const backDepth=p.back.depth_in*I,span=islandBackSpan(p),start=span.start*I,end=span.end*I;
+        const outer=(a,b)=>({left:['cabinet','shelves'].includes(p.ends.left)&&Math.abs(a-start)<EPS?false:undefined,
+          right:['cabinet','shelves'].includes(p.ends.right)&&Math.abs(b-end)<EPS?false:undefined});
         if(p.back.elements?.length){
-          let x=0;for(const e of p.back.elements){const end=x+e.width_in*I;storage(e,x,end,backDepth,true);x=end;}
+          let x=start;for(const e of p.back.elements){const next=x+e.width_in*I;storage(e,x,next,backDepth,true,outer(x,next));x=next;}
         }else{
-          const bays=Math.ceil(bw/(36*I)-EPS),w=bw/bays;
-          for(let j=0;j<bays;j++)storage({type:'base',splitIn:24},j*w,(j+1)*w,backDepth);
+          const bays=Math.ceil((end-start)/(36*I)-EPS),w=(end-start)/bays;
+          for(let j=0;j<bays;j++)storage({type:'base',splitIn:24},start+j*w,start+(j+1)*w,backDepth);
         }
         localTransform=null;
       }else{
@@ -577,8 +579,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Ends: panel, waterfall, legs (+ 4 in apron), or none.
       const backPanelZ=p.faces==='front'?.75*I:0,leg=3.5*I,apronH=4*I,apronT=1.5*I,thk=SIZES.counter_thickness_in*I;
       for(const side of ['left','right']){
-        const requested=p.ends[side],zoneStart=bd+backPanelZ;
-        const kind=['cabinet','shelves'].includes(requested)&&hiZ-zoneStart<9*I-EPS?'panel':requested;
+        const requested=p.ends[side],zoneStart=baseDepth+backPanelZ,zoneEnd=p.faces==='both'?baseDepth+p.back.depth_in*I:hiZ;
+        const kind=['cabinet','shelves'].includes(requested)&&p.faces==='front'&&zoneEnd-zoneStart<9*I-EPS?'panel':requested;
         const endColumn=columns[side==='left'?0:columns.length-1],front=-(endColumn.e.forward_in??0)*I;
         const counterFront=front-(SIZES.counter_depth_in-SIZES.base_depth_in)*I;
         if(kind==='panel'||kind==='full_panel'){
@@ -592,8 +594,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           // Rotate the same storage builder so its fronts open out of this end.
           localTransform=new THREE.Matrix4().makeBasis(new THREE.Vector3(0,0,side==='left'?1:-1),
             new THREE.Vector3(0,1,0),new THREE.Vector3(side==='left'?-1:1,0,0))
-            .setPosition(side==='left'?p.ends.depth_in*I:bw-p.ends.depth_in*I,0,side==='left'?zoneStart:hiZ);
-          const length=hiZ-zoneStart,bays=Math.ceil(length/(36*I)-EPS),w=length/bays;
+            .setPosition(side==='left'?p.ends.depth_in*I:bw-p.ends.depth_in*I,0,side==='left'?zoneStart:zoneEnd);
+          const length=zoneEnd-zoneStart,bays=Math.ceil(length/(36*I)-EPS),w=length/bays;
           for(let j=0;j<bays;j++)storage({type:kind==='cabinet'?'base':'shelves',splitIn:24},j*w,(j+1)*w,p.ends.depth_in*I,true,{left:j===0,right:j===bays-1});
           localTransform=null;
         }else if(kind==='waterfall'){

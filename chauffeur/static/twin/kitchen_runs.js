@@ -27,6 +27,12 @@ const ISLAND_ENDS=['panel','full_panel','waterfall','legs','cabinet','shelves','
 // Tall bodies whose stacked upper is only a topper: no lower tier to glaze.
 export const STACKED_TALL_TYPES=['oven_tower','pantry','wine_column'];
 const storageEnd=type=>['cabinet','shelves'].includes(type);
+// Inches along the rear row; storage ends retain their own inward depth.
+export function islandBackSpan(run){
+  const depth=run.ends?.depth_in??12,start=storageEnd(run.ends?.left)?depth:0;
+  const end=run.elements.reduce((n,e)=>n+e.width_in,0)-(storageEnd(run.ends?.right)?depth:0);
+  return {start,end,width:end-start};
+}
 const WALKWAY_MIN_IN=36,PENINSULA_GAP_IN=1,WALKWAY_SIDES={front:'in front of',back:'behind',left:'left of',right:'right of'};
 export const SIZES={counter_top_in:36,counter_thickness_in:1.5,base_depth_in:24,counter_depth_in:25.5,
   upper_depth_in:12,tall_depth_in:24,toe_kick_height_in:4,toe_kick_depth_in:3,crown_in:3,
@@ -759,11 +765,12 @@ function islandFit(building,run){
   const parsed=kitchenRun(run),issues=parsed.form==='table'?[]:sinkIssues(parsed),poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
   const noun=parsed.kind==='bath_floor'?'tub':parsed.form==='table'?'table':'island',title=noun[0].toUpperCase()+noun.slice(1);
   if(parsed.back?.elements){
-    const delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-f.box.hi[0]*12;
-    if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the island box.`});}
+    const span=islandBackSpan(parsed),delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-span.width;
+    const space=['left','right'].some(side=>storageEnd(parsed.ends[side]))?'space between the end cabinets':'island box';
+    if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the ${space}.`});}
   }
   if(parsed.kind==='island'&&parsed.form!=='table')for(const side of ['left','right']){
-    if(storageEnd(parsed.ends[side])&&f.counter.hi[1]-f.box.hi[1]-(parsed.faces==='front'?.75/12:0)<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
+    if(parsed.faces==='front'&&storageEnd(parsed.ends[side])&&f.counter.hi[1]-f.box.hi[1]-.75/12<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
   }
   let hasRoomIssue=false;
   if(poly.length>=3){

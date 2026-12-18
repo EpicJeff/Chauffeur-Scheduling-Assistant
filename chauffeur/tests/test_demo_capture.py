@@ -2224,7 +2224,7 @@ piece.querySelector('[aria-label="Right end"]').hidden=true;assert.equal(check(c
         island, back_island = [r for r in building['runs'] if r.get('kind') == 'island']
         self.assertEqual(back_island['faces'], 'both')
         self.assertEqual(back_island['back'], dict(depth_in=12))
-        self.assertEqual(back_island['ends'], dict(left='cabinet',right='full_panel'))
+        self.assertEqual(back_island['ends'], dict(left='cabinet',right='shelves'))
         self.assertFalse(twin_runs.run_fit(building, back_island))
         self.assertEqual(island['host'], {'floor': 'rm1'})
         self.assertEqual([e['type'] for e in island['elements']], ['sink', 'dishwasher', 'base'])
@@ -2239,8 +2239,8 @@ piece.querySelector('[aria-label="Right end"]').hidden=true;assert.equal(check(c
         self.assertIn('twin-island-card', demo.OPT_IN_SHOTS)
         self.assertEqual(demo._still_names(['twin-island-card']), ['twin-island-card'])
         self.assertEqual(demo._still_names(['twin-island']), ['twin-island', 'twin-island-card'])
-        self.assertEqual(demo.SURFACE_LABELS['twin-island'], 'Two kitchen islands with seating, shallow back storage and finished ends')
-        self.assertEqual(demo.SURFACE_LABELS['twin-island-card'], 'Island card: shallow back, seating, cabinet and full panel ends')
+        self.assertEqual(demo.SURFACE_LABELS['twin-island'], 'Two kitchen islands with seating and a rear row between storage ends')
+        self.assertEqual(demo.SURFACE_LABELS['twin-island-card'], 'Island card: shallow back, seating, cabinet and shelf ends')
         with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
             demo.capture(out, ['twin-overview', 'twin-island'])
             self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-island']])

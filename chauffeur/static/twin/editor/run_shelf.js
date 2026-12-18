@@ -1,6 +1,6 @@
 import { mirrorLightBatch, mirrorLightDeletes, bathroomLightEntities } from './bath_lights.js';
 import { twinDanger, twinAttention } from '../palette.js';
-import { kitchenRun, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BATH_SLOTS, BATH_RANGES, BATH_UPPERS, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt, STACKED_TALL_TYPES } from '../kitchen_runs.js';
+import { kitchenRun, islandBackSpan, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BATH_SLOTS, BATH_RANGES, BATH_UPPERS, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt, STACKED_TALL_TYPES } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -143,7 +143,7 @@ export function drawRunShelf(host,record,options) {
       field(back,'Back layout',p.back.elements?'custom':'even',value=>change(()=>{
         const next={...latest().back};
         if(value==='custom'){
-          const width=parsed().elements.reduce((n,e)=>n+e.width_in,0),n=Math.ceil(width/36-1e-6),bay=Math.round(width/n*8)/8;
+          const width=islandBackSpan(parsed()).width,n=Math.ceil(width/36-1e-6),bay=Math.round(width/n*8)/8;
           next.elements=Array.from({length:n},(_,i)=>({type:'base',width_in:i===n-1?width-bay*(n-1):bay}));
         }else delete next.elements;
         return {back:next};
@@ -177,7 +177,7 @@ export function drawRunShelf(host,record,options) {
       const reason=document.createElement('small');reason.textContent='Choose a seating side to set its overhang.';seating.append(reason);
     }
     const ends=section('Ends');
-    const endHelp=document.createElement('p');endHelp.className='editor-yard-look-note';endHelp.textContent='End cabinets and shelves sit behind the front run, at the end of the counter.';ends.append(endHelp);
+    const endHelp=document.createElement('p');endHelp.className='editor-yard-look-note';endHelp.textContent='End cabinets and shelves fill the island end behind the front run; rear cabinets fit between the two end cabinets.';ends.append(endHelp);
     for(const key of ['left','right']){
       const end=field(ends,key==='left'?'Left end':'Right end',p.ends[key],value=>change(()=>({ends:{...parsed().ends,[key]:value}})),[['panel','Panel'],['full_panel','Full panel'],['waterfall','Waterfall'],['legs','Legs'],['cabinet','Cabinet'],['shelves','Shelves'],['none','None']]);
       if(p.seating.side===key){

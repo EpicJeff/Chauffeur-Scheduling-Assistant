@@ -139,13 +139,41 @@ for(const c of config.cases){
             for side in ('left','right'):
                 r=dict(record(),kind='island',host=dict(floor='room'),at=[9,6],faces=faces,seating=dict(side='none'),ends={side:'cabinet'})
                 f=runs.run_fit(b,r)
-                self.assertTrue(any(i['message']==f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.' for i in f))
+                self.assertEqual(any(i['message']==f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.' for i in f),faces=='front')
                 cases.append(dict(record=r,fit=f))
         self.assertEqual(node(r'''
 const r=await import(file('static/twin/kitchen_runs.js'));
 assert.equal(r.runError(config.b,config.b.runs[1]),config.message);assert.equal(r.runError(config.b,config.b.runs[0]),config.message);
 for(const c of config.cases)assert.deepEqual(r.runFit(config.b,c.record),c.fit);
 ''',dict(b=b,message=message,cases=cases)),0)
+
+    def test_storage_ends_squeeze_custom_back_fit_mirrors(self):
+        b=joined_building(); cases=[]
+        for ends in ({'left':'cabinet','right':'shelves','depth_in':15},
+                     {'left':'cabinet','right':'panel','depth_in':15},
+                     {'left':'panel','right':'shelves','depth_in':15}, {}):
+            span=96-15*sum(ends.get(side) in ('cabinet','shelves') for side in ('left','right'))
+            for depth in (9,12,24):
+                for width in (span,span-6.25,96):
+                    r=dict(record(),kind='island',host=dict(floor='room'),at=[9,6],faces='both',
+                           elements=[dict(type='base',width_in=48)]*2,ends=ends,
+                           back=dict(depth_in=depth,elements=[dict(type='base',width_in=width/2)]*2))
+                    self.assertIsNone(runs.run_error(b,r))
+                    fit=runs.run_fit(b,r); back=[i for i in fit if i['message'].startswith('Back row ')]
+                    delta=width-span
+                    inches=6.3 if delta==-6.25 else abs(delta)
+                    expected=[] if not delta else [dict(element=None,kind='overrun' if delta>0 else 'underfill',
+                        overrun_in=inches,message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the {'space between the end cabinets' if ends else 'island box'}.")]
+                    self.assertEqual(back,expected)
+                    self.assertFalse(any(i['kind']=='end' for i in fit))
+                    cases.append(dict(record=r,fit=fit))
+        invalid=dict(r,back=dict(depth_in=8.999))
+        self.assertEqual(runs.record_error(copy.deepcopy(invalid)),'Choose a back depth from 9 to 24 in.')
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases)assert.deepEqual(r.runFit(config.b,c.record),c.fit);
+assert.equal(r.recordError(config.invalid),'Choose a back depth from 9 to 24 in.');
+''',dict(b=b,cases=cases,invalid=invalid)),0)
 
     def test_7b_copy_fixes(self):
         cases=[]
@@ -686,12 +714,13 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
     def test_task31_footprint_and_back_fit(self):
         b=joined_building()
         r=dict(record(),kind='island',host=dict(floor='room'),at=[9,6],faces='both',
+               elements=[dict(type='base',width_in=36)]*2,
                back=dict(depth_in=9,elements=[dict(type='base',width_in=36)]),
                ends=dict(left='cabinet',right='shelves',depth_in=18))
         f=runs.island_frame(b,r)
         self.assertIsNotNone(f)
-        self.assertEqual(f['box']['hi'],[3,33/12])
-        self.assertEqual(f['counter'],dict(lo=[-1.5/12,-.125],hi=[3+1.5/12,33/12+1]))
+        self.assertEqual(f['box']['hi'],[6,33/12])
+        self.assertEqual(f['counter'],dict(lo=[-1.5/12,-.125],hi=[6+1.5/12,33/12+1]))
         cases=[]
         for width,kind in ((30,'underfill'),(42,'overrun'),(36,None)):
             rr=copy.deepcopy(r);rr['back']['elements'][0]['width_in']=width
@@ -705,7 +734,8 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
             bb['runs']=[rr,dict(record(),id='run:1',kind='island',host=dict(floor='room'),at=[13,6],seating=dict(side='none'))]
             fit=runs.run_fit(bb,rr)
             plain=copy.deepcopy(rr);plain.pop('ends')
-            self.assertEqual(fit,runs.run_fit(bb,plain))
+            self.assertEqual([i for i in fit if i['kind'] in ('room','overlap','walkway')],
+                             [i for i in runs.run_fit(bb,plain) if i['kind'] in ('room','overlap','walkway')])
             self.assertEqual(runs.island_frame(bb,rr),runs.island_frame(bb,plain))
             cases.append(dict(building=bb,run=rr,frame=runs.island_frame(bb,rr),fit=fit))
         self.assertEqual(node(r"""
