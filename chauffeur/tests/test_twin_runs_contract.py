@@ -77,8 +77,10 @@ class Contract(unittest.TestCase):
         check([dict(type='base'),dict(type='pantry',faces='end'),dict(type='base')],'Only the first or last element can face the end.')
         check([dict(type='pantry',faces='end')],'Only a pantry can face the end.',kind='built_in')
         p=check([dict(type='filler')]);self.assertEqual(p['elements'][0]['upper'],dict(type='filler'))
-        p=check([dict(type='filler',upper=dict(type='cabinet'))]);self.assertEqual(p['elements'][0]['upper'],dict(type='cabinet'))
-        self.assertEqual(runs.ELEMENT_TYPES['filler']['uppers'],('filler','none','cabinet','glass','shelf','stacked'))
+        for upper in ('filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf'):
+            p=check([dict(type='filler',width_in=36,upper=dict(type=upper))])
+            self.assertEqual(p['elements'][0]['upper'],dict(type=upper))
+        self.assertEqual(runs.ELEMENT_TYPES['filler']['uppers'],('filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf'))
         for kind in ('kitchen','built_in','bath'):
             for width in (1,96):check([dict(type='filler',width_in=width)],kind=kind)
             check([dict(type='filler',width_in=97)],'Choose a Filler width from 1 to 96 in.',kind=kind)
@@ -97,9 +99,34 @@ class Contract(unittest.TestCase):
         self.assertEqual(node(r'''
 const r=await import(file('static/twin/kitchen_runs.js'));
 for(const c of config.cases){const v=structuredClone(c.raw);assert.equal(r.recordError(v),c.error);assert.deepEqual(v,c.value);}
-assert.deepEqual(r.ELEMENT_TYPES.filler.uppers,['filler','none','cabinet','glass','shelf','stacked']);
+assert.deepEqual(r.ELEMENT_TYPES.filler.uppers,['filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf']);
 assert.ok(!r.ELEMENT_TYPES.base.uppers.includes('hutch'));
 ''',dict(cases=cases)),0)
+
+    def test_turned_pantry_extension_refusal_mirrors(self):
+        b=joined_building(); cases=[]
+        message="A turned pantry can't face an extension; remove the extension or face it front."
+        for end in ('start','end'):
+            for index in (0,1):
+                for faces in ('front','end'):
+                    elements=[dict(type='base',width_in=24),dict(type='base',width_in=24)]
+                    elements[index]=dict(type='pantry',width_in=9,faces=faces)
+                    raw=dict(record(),elements=elements,extension=dict(end=end,length_in=12))
+                    error=message if faces=='end' and index==(0 if end=='start' else 1) else None
+                    self.assertEqual(runs.record_error(copy.deepcopy(raw)),error)
+                    self.assertEqual(runs.run_error(b,raw),error)
+                    cases.append(dict(raw=raw,error=error))
+            raw=dict(record(),elements=[dict(type='pantry',faces='end')],extension=dict(end=end,length_in=12))
+            self.assertEqual(runs.record_error(copy.deepcopy(raw)),message)
+            self.assertEqual(runs.run_error(b,raw),message)
+            cases.append(dict(raw=raw,error=message))
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){
+ assert.equal(r.recordError(structuredClone(c.raw)),c.error);
+ assert.equal(r.runError(config.b,c.raw),c.error);
+}
+''',dict(b=b,cases=cases)),0)
 
     def test_turned_pantry_corner_refusal_and_shallow_end_warning_mirrors(self):
         b=joined_building()

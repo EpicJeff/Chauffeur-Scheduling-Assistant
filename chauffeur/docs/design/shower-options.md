@@ -21,7 +21,7 @@ All the new fields apply to `shower` elements, both `alcove` and `walk_in`. Fram
 
 ### Piece 4a: "Shower tile, frame and door"
 
-Once it lands, the owner can give the pan its own tile, stop the wall tile at the glass, frame the glass in black (or any finish), and give a walk-in a hinged door.
+Once it lands, the owner can give the pan its own tile, stop the wall tile at the glass, frame the glass in black (or any finish), give a walk-in a hinged door, and stand a freestanding tub's filler at its back.
 
 **1. Pan tile: a new bath material slot `pan`** (role `shower_tile`, label **Shower floor**).
 
@@ -45,6 +45,17 @@ Once it lands, the owner can give the pan its own tile, stop the wall tile at th
 **4. Walk-in front: `front: 'panel' | 'door'`** (walk-in only; default `panel`, as today).
 
 - `door` gives a fixed panel plus a hinged door. It uses the alcove's door rules: the existing `showerDoorIn` swing width and swing-clearance warning, with the door on the opening side (`glass_side` decides which side is the fixed panel).
+
+**5. Freestanding tub filler on the back: `filler: 'left' | 'right' | 'back' | 'none'`** (owner, 2026-12-18; default `left`, as today).
+
+- `back` stands the floor-mounted filler behind the middle of the tub's back long side (the run-local z = 0 side, the same side the bath floor frame treats as back), 6 in out from the tub, with its spout reaching over the rim toward the centre. It is the same standpipe, base, spout and handle as the end fillers, turned 90 degrees.
+- The footprint and fit grow 10 in at the back instead of at an end (`counter.lo[1] = -10/12`), mirrored in `kitchen_runs.js` and `twin_runs.py`.
+- A slipper tub keeps its raised end as it is with no filler at an end (the `left` rule).
+- The Filler model slot fits the model in the same box, turned to the back.
+- Card: Filler select gains **Back**. Argyle text: `filler=left|right|back|none`.
+- Bake marker `+tub-back-filler-1`, present only when a tub uses `back`.
+- Cost: the same parts as an end filler; no new draws.
+- Tests: contract (both mirrors, `back` accepted, error text "Choose left, right, back or none for the tub filler."), frame footprint grows at the back, geometry High and Low (standpipe at x = w/2, z = -6 in; spout tip over the rim), editor option, marker. Demo `twin-bath-tub` gains a second freestanding tub with a back filler if it has room; otherwise switch its tub to `back`.
 
 **Bake:** marker `+shower-frame-1`, present only when any of these four is set.
 

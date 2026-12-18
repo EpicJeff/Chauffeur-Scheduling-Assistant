@@ -261,7 +261,7 @@ export function drawRunShelf(host,record,options) {
         const reason=document.createElement('small');reason.textContent='A niche needs an upper at least 24 in wide.';row.append(reason);
       }
     }
-    if(!bath&&!built&&!island&&e.type==='base'&&['cabinet','glass','stacked'].includes(e.upper.type))field(row,label('Hutch'),e.upper.hutch?'on':'off',value=>editElement(index,element=>{element.upper={...element.upper,type:e.upper.type};if(value==='on')element.upper.hutch=true;else delete element.upper.hutch;}),[['off','Off'],['on','On']]);
+    if(!bath&&!built&&!island&&e.type==='base'&&['cabinet','glass','stacked'].includes(e.upper.type))field(row,label('hutch'),e.upper.hutch?'on':'off',value=>editElement(index,element=>{element.upper={...element.upper,type:e.upper.type};if(value==='on')element.upper.hutch=true;else delete element.upper.hutch;}),[['off','Off'],['on','On']]);
     if(!bath&&!built&&!island&&!['oven_tower','pantry','fridge','wine_column'].includes(e.type))field(row,label('backsplash'),e.backsplash??'uppers',value=>editElement(index,element=>{
       if(value==='full')element.backsplash=value;else delete element.backsplash;
     }),[['uppers','Run setting'],['full','Full height']]);

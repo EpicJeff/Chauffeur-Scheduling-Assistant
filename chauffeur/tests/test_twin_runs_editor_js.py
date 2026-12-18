@@ -24,13 +24,13 @@ await test('Task47 Faces and Hutch controls normalize edits and moves',async()=>
   await press('Move right',card().querySelector('[data-run-element="0"]'));assert.ok(!h.ops.at(-1).elements[1].faces);
   await change('Element 2 type','pantry');assert.ok(!card().querySelector('[aria-label="Element 2 faces"]'));
   await change('Element 1 type','filler');assert.equal(card().querySelector('[aria-label="Element 1 upper"]').value,'filler');
-  const upper=card().querySelector('[aria-label="Element 1 upper"]');assert.deepEqual([...upper.children].map(o=>o.value),['filler','none','cabinet','glass','shelf','stacked']);
-  assert.ok(!card().querySelector('[aria-label="Element 1 Hutch"]'));
-  await change('Element 1 type','base');assert.ok(card().querySelector('[aria-label="Element 1 Hutch"]'));
-  await change('Element 1 Hutch','on');assert.equal(h.ops.at(-1).elements[0].upper.hutch,true);
+  const upper=card().querySelector('[aria-label="Element 1 upper"]');assert.deepEqual([...upper.children].map(o=>o.value),['filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf']);
+  assert.ok(!card().querySelector('[aria-label="Element 1 hutch"]'));
+  await change('Element 1 type','base');assert.ok(card().querySelector('[aria-label="Element 1 hutch"]'));
+  await change('Element 1 hutch','on');assert.equal(h.ops.at(-1).elements[0].upper.hutch,true);
   await change('Element 1 upper','stacked');assert.ok(!h.ops.at(-1).elements[0].upper.hutch);
-  await change('Element 1 Hutch','on');await change('Element 1 type','sink');assert.ok(!h.ops.at(-1).elements[0].upper?.hutch);
-  await change('Element 1 type','base');await change('Element 1 Hutch','on');await change('Element 1 upper','shelf');assert.ok(!card().querySelector('[aria-label="Element 1 Hutch"]'));
+  await change('Element 1 hutch','on');await change('Element 1 type','sink');assert.ok(!h.ops.at(-1).elements[0].upper?.hutch);
+  await change('Element 1 type','base');await change('Element 1 hutch','on');await change('Element 1 upper','shelf');assert.ok(!card().querySelector('[aria-label="Element 1 hutch"]'));
   assert.ok(![...card().querySelector('[aria-label="Element 1 upper"]').children].some(o=>o.value==='hutch'));
  }finally{h.dispose();}
 });

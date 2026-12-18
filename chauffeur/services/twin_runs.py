@@ -61,7 +61,7 @@ for _type, _name, _width, _variants in [
     ('wine_column','Wine column',(18,48,24),('single','double')), ('appliance_bay','Appliance bay',(18,36,24),())]:
     _upper = 'hood' if _type in ('range','cooktop','rangetop') else 'none' if _type in ('oven_tower','pantry','wine_column') else 'filler' if _type=='filler' else 'cabinet'
     ELEMENT_TYPES[_type] = dict(name=_name, width_in=_width, variants=_variants, upper=_upper,
-        uppers=('filler','none','cabinet','glass','shelf','stacked') if _type=='filler' else ('none','stacked') if _type in ('oven_tower','pantry','wine_column') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hood','chimney_hood','microwave') if _type in ('range','cooktop','rangetop') else ()),
+        uppers=('filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf') if _type=='filler' else ('none','stacked') if _type in ('oven_tower','pantry','wine_column') else ('cabinet','glass','shelf','none','stacked','niche','floating_shelf') + (('hood','chimney_hood','microwave') if _type in ('range','cooktop','rangetop') else ()),
         model=_type in ('dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'))
 EPS = 1e-6
 BUILT_IN_SLOTS = ('box','doors','top','back','seat','hardware','appliance')
@@ -137,6 +137,8 @@ def _element_features(r):
             if e['faces'] not in ('front','end'): return 'Choose front or end for pantry faces.'
             if e['faces']=='front': del e['faces']
             elif i not in (0,len(elements)-1): return 'Only the first or last element can face the end.'
+            elif isinstance(r.get('extension'),dict) and ((i==0 and r['extension'].get('end')=='start') or (i==len(elements)-1 and r['extension'].get('end')=='end')):
+                return "A turned pantry can't face an extension; remove the extension or face it front."
         u=e.get('upper')
         if isinstance(u,dict) and 'hutch' in u:
             if type(u['hutch']) is not bool: return 'Choose true or false for a hutch.'

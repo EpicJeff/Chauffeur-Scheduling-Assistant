@@ -50,7 +50,7 @@ for(const [type,name,width,variants] of [
   ['wine_column','Wine column',[18,48,24],['single','double']],['appliance_bay','Appliance bay',[18,36,24],[]]]){
   const hood=['range','cooktop','rangetop'].includes(type),tall=['oven_tower','pantry','wine_column'].includes(type);
   ELEMENT_TYPES[type]={name,width_in:width,variants,upper:hood?'hood':tall?'none':type==='filler'?'filler':'cabinet',
-    uppers:type==='filler'?['filler','none','cabinet','glass','shelf','stacked']:tall?['none','stacked']:['cabinet','glass','shelf','none','stacked','niche','floating_shelf',...(hood?['hood','chimney_hood','microwave']:[])],model:['dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'].includes(type)};
+    uppers:type==='filler'?['filler','none','cabinet','glass','shelf','stacked','niche','floating_shelf']:tall?['none','stacked']:['cabinet','glass','shelf','none','stacked','niche','floating_shelf',...(hood?['hood','chimney_hood','microwave']:[])],model:['dishwasher','range','oven_tower','fridge','cooktop','sink','rangetop','beverage_fridge','wine_column','appliance_bay'].includes(type)};
 }
 export const BUILT_IN_SLOTS=['box','doors','top','back','seat','hardware','appliance'];
 export const BUILT_IN_PRESETS=['bookcase_wall','fireplace_alcoves','mudroom_bench','laundry_wall','nook_bench','window_seat','desk','hook_rail'];
@@ -114,6 +114,7 @@ function elementFeatures(r){
       if(!['front','end'].includes(e.faces))return 'Choose front or end for pantry faces.';
       if(e.faces==='front')delete e.faces;
       else if(i!==0&&i!==elements.length-1)return 'Only the first or last element can face the end.';
+      else if(object(r.extension)&&(i===0&&r.extension.end==='start'||i===elements.length-1&&r.extension.end==='end'))return "A turned pantry can't face an extension; remove the extension or face it front.";
     }
     const u=e.upper;
     if(object(u)&&'hutch' in u){
