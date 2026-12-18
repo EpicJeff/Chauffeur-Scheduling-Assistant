@@ -42,8 +42,6 @@ export const MICROWAVE_MESSAGES=[
   'An over-the-range microwave needs its top 66 in or more above the floor.',
   'The cabinet over the microwave is under 10 in. Raise the uppers or shorten the microwave.',
   'Over-the-range microwaves are 30 in wide.'];
-const sinkIssues=p=>p.elements.flatMap((e,element)=>e.type==='sink'&&e.style==='apron'&&e.width_in<30
-  ?[{kind:'sink',element,message:'An apron sink needs a sink base 30 in wide or more.'}]:[]);
 export const SLOTS=['box','doors','counter','backsplash','hardware','appliance','hood','sink'];
 export const KITCHEN_DETAIL_UPPERS=['stacked','chimney_hood','niche','floating_shelf'];
 export const ELEMENT_TYPES={};
@@ -768,7 +766,7 @@ function clipStripMinV(poly,origin,edgeDir,out,length){
 }
 function islandFit(building,run){
   const f=islandFrame(building,run);if(!f)return [];
-  const parsed=kitchenRun(run),issues=parsed.form==='table'?[]:sinkIssues(parsed),poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
+  const parsed=kitchenRun(run),issues=[],poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
   const noun=parsed.kind==='bath_floor'?'tub':parsed.form==='table'?'table':'island',title=noun[0].toUpperCase()+noun.slice(1);
   if(parsed.back?.elements){
     const span=islandBackSpan(parsed),delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-span.width;
@@ -875,7 +873,7 @@ export function runCorners(building,{butts=false,involving=null,settledFrames=nu
 export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   if(floorPiece(run))return islandFit(building,run);
   const f=runFrame(building,run);if(!f?.room)return [];
-  const p=kitchenRun(run),issues=sinkIssues(p),cornerSpans=[];
+  const p=kitchenRun(run),issues=[],cornerSpans=[];
   if(corners==null)corners=runCorners(building,{butts:true});
   else if(!buttsIncluded&&(building.runs||[]).some(r=>['built_in','bath'].includes(r.kind)&&!lost(r))&&!corners.some(p=>p.butt))corners=[...corners,...cornerPairs(building,true).filter(p=>p.butt)];
   const cornerOwners=new Set(corners.filter(c=>c.other===run.id).map(c=>c.owner));

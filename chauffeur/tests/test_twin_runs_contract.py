@@ -1074,7 +1074,7 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
             self.assertEqual([i['message'] for i in runs.run_fit(b,r) if i['kind']=='microwave'],expected)
             mirror.append(shared_case(b,r))
         b=building();r=dict(record(at=8),elements=[dict(type='sink',style='apron',width_in=24)])
-        self.assertIn(dict(kind='sink',element=0,message='An apron sink needs a sink base 30 in wide or more.'),runs.run_fit(b,r))
+        self.assertEqual([i for i in runs.run_fit(b,r) if i['kind']=='sink'],[])
         mirror.append(shared_case(b,r));self.assertEqual(compare_node(mirror),0)
 
     def test_appliance_import_model_ids_match_client(self):

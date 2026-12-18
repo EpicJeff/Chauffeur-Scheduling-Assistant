@@ -45,10 +45,6 @@ MICROWAVE_MESSAGES = (
     'The cabinet over the microwave is under 10 in. Raise the uppers or shorten the microwave.',
     'Over-the-range microwaves are 30 in wide.')
 
-def _sink_issues(parsed):
-    return [dict(kind='sink',element=i,message='An apron sink needs a sink base 30 in wide or more.')
-            for i,e in enumerate(parsed['elements']) if e['type']=='sink' and e.get('style')=='apron' and e['width_in']<30]
-
 SLOTS = ('box','doors','counter','backsplash','hardware','appliance','hood','sink')
 ELEMENT_TYPES = {}
 for _type, _name, _width, _variants in [
@@ -998,7 +994,7 @@ def _island_fit(building, run):
     if f is None:
         return []
     parsed=kitchen_run(run)
-    issues = [] if parsed.get('form')=='table' else _sink_issues(parsed)
+    issues = []
     if parsed.get('back',{}).get('elements'):
         storage_ends=sum(_storage_end(parsed['ends'][side]) for side in ('left','right'))
         span=max(0,sum(e['width_in'] for e in parsed['elements'])-storage_ends*parsed['ends'].get('depth_in',12))
@@ -1170,7 +1166,7 @@ def run_fit(building,run,corners=None):
     if floor_piece(run): return _island_fit(building,run)
     f=run_frame(building,run)
     if f is None or f['room'] is None: return []
-    parsed=kitchen_run(run); issues=_sink_issues(parsed); corner_spans=[]
+    parsed=kitchen_run(run); issues=[]; corner_spans=[]
     if corners is None:
         corners = run_corners(building, butts=True)
     elif any(r.get('kind') in ('built_in','bath') and not _lost(r) for r in building.get('runs',[])) and not any(p.get('butt') for p in corners):
