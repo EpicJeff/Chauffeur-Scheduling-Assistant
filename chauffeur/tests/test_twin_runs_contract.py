@@ -60,6 +60,66 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_freestanding_tub_contract_and_floor_frames(self):
+        base=dict(id='run:0',kind='bath_floor',host=dict(floor='room'),at=[9,6],elements=[dict(type='freestanding_tub')])
+        cases=[]
+        def check(r,error=None):
+            value=copy.deepcopy(r);self.assertEqual(runs.record_error(value),error)
+            cases.append(dict(record=r,error=error,canonical=value if error is None else None))
+            return value
+        self.assertEqual(check(dict(base,rotation=360,materials={},elements=[dict(type='freestanding_tub',width_in=66,variant='oval',filler='left',model=None,faucet_model=None)])),base)
+        for key,value in [('fill',False),('uppers',{}),('style',{}),('depth_in',32),('form','table'),('extra',True)]:
+            check(dict(base,**{key:value}),'Choose valid freestanding tub settings.')
+        check(dict(base,host=dict(wall='south',side='left')),'Choose valid freestanding tub settings.')
+        check(dict(base,id='invalid'),'Choose a kitchen run id like run:0.')
+        for elements in ([],[{},{}],None):check(dict(base,elements=elements),'A freestanding tub has one element.')
+        for element,error in [
+            ({'type':'tub'},'Choose valid freestanding tub settings.'),
+            ({'width_in':53},'Choose a freestanding tub width from 54 to 72 in.'),
+            ({'width_in':73},'Choose a freestanding tub width from 54 to 72 in.'),
+            ({'variant':'bad'},'Choose oval or slipper for the tub shape.'),
+            ({'filler':'bad'},'Choose left, right or none for the tub filler.'),
+            ({'upper':{'type':'none'}},'Choose valid freestanding tub settings.'),
+            ({'model':''},'Choose a Library model.'),({'faucet_model':3},'Choose a Library model.')]:
+            check(dict(base,elements=[{**dict(type='freestanding_tub'),**element}]),error)
+        check(dict(base,at=[0]),'Choose a finite [x, y] plan position for the tub.')
+        check(dict(base,rotation='bad'),'Choose a finite tub rotation in degrees.')
+        check(dict(base,materials=dict(tile=None)),'Choose null or a Library material for each freestanding tub material slot.')
+        check(dict(base,materials=dict(fixture=42)),'Choose null or a Library material for each freestanding tub material slot.')
+        frames=[]
+        for rotation in (0,90,37):
+            for filler in ('left','right','none'):
+                r=dict(base,rotation=rotation,elements=[dict(type='freestanding_tub',filler=filler)])
+                b=joined_building();b['runs']=[r]
+                f=runs.floor_piece_frame(b,r)
+                self.assertEqual(f,runs.island_frame(b,r))
+                self.assertAlmostEqual(f['counter']['hi'][0]-f['counter']['lo'][0],(66+(0 if filler=='none' else 10))/12)
+                self.assertAlmostEqual(f['counter']['hi'][1]-f['counter']['lo'][1],32/12)
+                self.assertIsNone(runs.run_frame(b,r));self.assertIsNone(runs.run_span(b,r));self.assertIsNone(runs.run_top(b,r))
+                self.assertEqual(runs.run_corners(b),[]);self.assertEqual(runs.run_fit(b,r),[])
+                frames.append(dict(building=b,record=r,frame=f,fit=[]))
+        for at,kind in [([0,0],'room'),([9,1.4],'overlap')]:
+            r=dict(base,at=at);b=joined_building();b['runs']=[r]
+            fit=runs.run_fit(b,r);self.assertIn(kind,[i['kind'] for i in fit]);self.assertNotIn('walkway',[i['kind'] for i in fit])
+            frames.append(dict(building=b,record=r,frame=runs.floor_piece_frame(b,r),fit=fit))
+        b=joined_building();b['runs']=[base,dict(base,id='run:1',at=[10,6])]
+        self.assertTrue(any(i['kind']=='overlap' for i in runs.run_fit(b,base)))
+        frames.append(dict(building=b,record=base,frame=runs.floor_piece_frame(b,base),fit=runs.run_fit(b,base)))
+        wall=record(at=4)
+        before=joined_building();after=copy.deepcopy(before);after['runs']=[base]
+        self.assertEqual(runs.default_run_at(before,'south','left',3),runs.default_run_at(after,'south','left',3))
+        self.assertEqual(runs.run_corners(before),runs.run_corners(after))
+        self.assertEqual(runs.run_fit(before,wall),runs.run_fit(after,wall))
+        self.assertEqual(runs.run_upper_cuts(before,wall),runs.run_upper_cuts(after,wall))
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.record);assert.equal(r.recordError(v),c.error);if(!c.error)assert.deepEqual(v,c.canonical);}
+assert.equal(r.floorPiece({kind:'bath_floor'}),true);assert.equal(r.floorPiece({kind:'island'}),true);assert.equal(r.floorPiece({kind:'bath'}),false);
+assert.equal(r.islandFrame,r.floorPieceFrame);
+const before=structuredClone(config.frames[0].building),after=structuredClone(before);before.runs=[];assert.equal(r.defaultRunAt(before,'south','left',3),r.defaultRunAt(after,'south','left',3));
+for(const c of config.frames){assert.deepEqual(r.floorPieceFrame(c.building,c.record),c.frame);assert.deepEqual(r.runFit(c.building,c.record),c.fit);assert.equal(r.runFrame(c.building,c.record),null);assert.equal(r.runSpan(c.building,c.record),null);assert.equal(r.runTop(c.building,c.record),null);assert.deepEqual(r.runCorners(c.building),[]);}
+''',dict(cases=cases,frames=frames)),0)
+
     def test_shower_door_glass_side_insets_mirrored(self):
         cases=[]
         for width in (32,34,48):
@@ -1540,7 +1600,7 @@ assert.equal(defaultRunAt(config.building,'south','left',14),config.expected);
                    ({'host':{'wall':'south'}}, 'Choose a wall and side for the kitchen run.'),
                    ({'at':None}, 'Choose a finite kitchen run position.'),
                    ({'id':'bad'}, 'Choose a kitchen run id like run:0.'),
-                   ({'kind':'bad'}, 'Choose kitchen, built_in, island or bath for the run kind.'),
+                   ({'kind':'bad'}, 'Choose kitchen, built_in, island, bath or bath_floor for the run kind.'),
                    ({'elements':[]}, 'Choose at least 1 kitchen run element.'),
                    ({'elements':[{'type':'bad'}]}, 'Choose a valid kitchen run element.'),
                    ({'elements':[{'type':{'toString':None}}]}, 'Choose a valid kitchen run element.'),

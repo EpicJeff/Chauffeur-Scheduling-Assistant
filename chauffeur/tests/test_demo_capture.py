@@ -63,11 +63,14 @@ assert.equal(check({shot:'twin-bath-vanities'}).ready,true);
 assert.equal(check({shot:'twin-bath-wet'}).ready,false);
 window.__twin.plan.buildings[0].runs[0].elements=[{type:'tub',shower:'glass'}];assert.equal(check({shot:'twin-bath-wet'}).ready,true);
 window.__twin.plan.buildings[0].runs[0].elements.push({type:'shower',variant:'walk_in'});
+assert.equal(check({shot:'twin-bath-tub'}).ready,false);
+window.__twin.plan.buildings[0].runs.push({kind:'bath_floor',state:'settled'});
+assert.equal(check({shot:'twin-bath-tub'}).ready,true);
 const reflections={tier:'high',probes:[],pending:false};window.__twin.reflectionInfo=()=>reflections;
 window.__demoBathProbeAfter=3;
 window.__twin.bake={state:()=>({key:'fresh-bath',baking:false}),fresh:()=>['light.demo_bathroom_vanity']};
 const final=shot=>check({shot,final:true}).ready;
-for(const shot of ['twin-bath-mirror','twin-bath-vanities','twin-bath-wet','twin-bath-shower']){
+for(const shot of ['twin-bath-mirror','twin-bath-vanities','twin-bath-wet','twin-bath-shower', 'twin-bath-tub']){
  reflections.probes=[];
  assert.equal(final(shot),false,'wait for the queued room capture');
  reflections.probes=[{id:'mirror:synth-house:rm1',fresh:true,captures:3}];assert.equal(final(shot),false,'pre-bake cube cannot pass');
@@ -90,13 +93,15 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         from services.twin_model_bridge import flatten
         from services import twin_runs
         b=flatten(demo_seed.bath_vanities_demo_model(wet=True))['buildings'][0]
-        wet=b['runs'][2:]
+        wet=b['runs'][2:4]
         self.assertEqual([[e['type'] for e in r['elements']] for r in wet],[['toilet','tub'],['shower','toilet']])
         self.assertEqual(wet[0]['elements'][1]['shower'],'glass')
         self.assertEqual(wet[1]['elements'][0]['variant'],'walk_in')
         for r in b['runs']:
             self.assertIsNone(twin_runs.run_error(b,r))
             self.assertFalse([i for i in twin_runs.run_fit(b,r) if i['kind']!='clearance'])
+        self.assertEqual(b['runs'][-1]['kind'],'bath_floor')
+        self.assertEqual(b['runs'][-1]['elements'][0]['variant'],'slipper')
         self.assertIn('rm1',[r['id'] for r in b['rooms']])
         self.assertIn('twin-bath-wet',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-wet',demo_capture.SURFACE_LABELS)
@@ -104,6 +109,8 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         self.assertIn('twin-bath-shower',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-shower',demo_capture.SURFACE_LABELS)
         self.assertEqual(demo_capture._still_names(['twin-bath-shower']),['twin-bath-shower'])
+        self.assertIn('twin-bath-tub',demo_capture.OPT_IN_SHOTS)
+        self.assertIn('twin-bath-tub',demo_capture.SURFACE_LABELS)
 
     def test_bath_seed_is_wet_only_for_opt_in_shots(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
@@ -115,7 +122,7 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
             isinstance(c,ast.Call) and isinstance(c.func,ast.Name) and c.func.id=='seed_bath_vanities' for c in ast.walk(n))
             and isinstance(n.test,ast.Call) and ast.unparse(n.test).startswith('any((name in shots'))
         for shots,wet in [(['twin-bath-vanities'],False),(['twin-bath-mirror'],False),
-                          (['twin-bath-wet'],True),(['twin-bath-shower'],True),
+                          (['twin-bath-wet'],True),(['twin-bath-shower'],True),(['twin-bath-tub'],True),
                           (['twin-bath-mirror','twin-bath-wet'],True)]:
             with patch.object(demo_seed,'seed_bath_vanities') as call:
                 exec(compile(ast.Module(body=[seed],type_ignores=[]),'<bath-seed>','exec'),dict(shots=shots,fake=None))
@@ -124,7 +131,7 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
             with patch.object(demo_seed,'_require_demo_storage'),patch.object(twin_store,'update_model') as update:
                 demo_seed.seed_bath_vanities(**kwargs)
                 b=flatten(update.call_args.args[0](None))['buildings'][0]
-                self.assertEqual(len(b['runs']),4 if wet else 2)
+                self.assertEqual(len(b['runs']),5 if wet else 2)
                 self.assertEqual(len(b['rooms']),2 if wet else 1)
                 if not wet:
                     self.assertEqual(b['levels'][0]['outline'],[[0,0],[12,0],[12,10],[0,10]])
@@ -133,23 +140,25 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_capture as demo
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        pose=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot == 'twin-bath-shower'")
-        editor=Mock();exec(compile(ast.Module(body=pose.body,type_ignores=[]),'<shower-pose>','exec'),dict(editor=editor))
         from twin_editor_dom import PRELUDE,run_node
-        code,output=run_node(PRELUDE+r'''
+        for shot in ('twin-bath-shower','twin-bath-tub'):
+            pose=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)==f"shot == '{shot}'")
+            editor=Mock();exec(compile(ast.Module(body=pose.body,type_ignores=[]),'<bath-pose>','exec'),dict(editor=editor))
+            code,output=run_node(PRELUDE+r'''
 let pose;window.__twin={setView:id=>assert.equal(id,'synth-house:L1'),setCameraState:p=>pose=p,render(){}};
 eval('('+input.pose+')')();
 assert.ok(pose.position[0] > 14*.3048 && pose.position[0] < 24*.3048);
 assert.ok(pose.target[0] > 14*.3048 && pose.target[0] < 24*.3048);
+assert.ok(pose.position[1] > 1.5 && pose.position[1] < 1.9);
 ''',dict(root=ROOT.as_posix(),pose=editor.evaluate.call_args.args[0]))
-        self.assertEqual(code,0,output)
+            self.assertEqual(code,0,output)
 
     def test_bath_bake_reports_blocked_failed_and_strip_timeout(self):
         sys.path.insert(0,str(ROOT))
         from tools import demo_capture as demo
         from playwright.sync_api import TimeoutError as BrowserTimeout
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower')))")
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-tub')))")
         code=compile(ast.Module(body=[bake],type_ignores=[]),'<bath-bake>','exec')
         for index in (0,1):
             for field,reason,label in [('blocked','Baking needs High or Max quality','blocked'),('error','atlas failed','error')]:
@@ -184,8 +193,8 @@ assert.ok(wait(),'settled blocked state ends the wait');
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_capture as demo
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower')))")
-        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower')")
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-tub')))")
+        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-tub')")
         editor=Mock()
         editor.evaluate.return_value={}
         scope=dict(editor=editor,editor_shots=['twin-bath-mirror','twin-bath-vanities'],first_editor_shot='twin-bath-mirror',shot='twin-bath-mirror',

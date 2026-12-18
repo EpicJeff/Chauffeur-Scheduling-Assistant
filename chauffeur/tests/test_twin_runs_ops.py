@@ -19,6 +19,35 @@ def command(action,**fields): return dict(op=action+'_run',building='demo',**fie
 
 
 class RunOps(unittest.TestCase):
+    def test_freestanding_tub_add_rotate_and_room_delete(self):
+        cases=[]
+        for position in (None,[4,7]):
+            command_fields=dict(kind='bath_floor',room='left')
+            if position is not None: command_fields['at']=position
+            initial=house()
+            for room in initial['buildings'][0]['rooms']: room['name']=room['id'].title()
+            model,_=ops.apply(initial,command('add',**command_fields))
+            cases.append(dict(plan=bridge.flatten(initial),op=command('add',**command_fields),expected=bridge.flatten(model)['buildings'][0]['runs']))
+            r=model['buildings'][0]['runs'][0]
+            self.assertEqual(r['elements'],[dict(type='freestanding_tub')])
+            self.assertEqual(r['host'],dict(floor='left'))
+            self.assertEqual(r['at'],position or [5,8])
+            rotated,_=ops.apply(model,command('update',run=r['id'],rotation=397))
+            self.assertEqual(rotated['buildings'][0]['runs'][0]['rotation'],37)
+            cases.append(dict(plan=bridge.flatten(model),op=command('update',run=r['id'],rotation=397),expected=bridge.flatten(rotated)['buildings'][0]['runs']))
+            deleted,_=ops.apply(rotated,dict(op='delete',building='demo',id='left'))
+            self.assertFalse(deleted['buildings'][0]['runs'])
+            cases.append(dict(plan=bridge.flatten(rotated),op=dict(op='delete',building='demo',id='left'),expected=[]))
+        self.assertEqual(node(r'''
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){
+ const result=applyLocal(c.plan,c.op);
+ // Room topology deletion delegates to the server, exactly as for islands.
+ if(c.op.op==='delete'){assert.equal(result,null);continue;}
+ assert.ok(result,JSON.stringify(c.op));assert.deepEqual(result.plan.buildings[0].runs,c.expected);
+}
+''',dict(cases=cases)),0)
+
     def test_preset_refusal_names_both_supported_kinds(self):
         for kind in ('kitchen','island'):
             operation=command('add',kind=kind,wall='south',preset='single_vanity')

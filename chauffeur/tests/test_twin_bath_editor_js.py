@@ -26,6 +26,36 @@ function fixtureServer(h){
   await h.setPlan(apply(h.getPlan(),operation));h.tools.refresh();
  });
 }
+await test('Freestanding tub tool, card, labels and shared floor transforms',async()=>{
+ const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'bath_floor',host:{floor:'left'},at:[5,8],elements:[{type:'freestanding_tub'}]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.equal(card().querySelector('h3').textContent,'Tub');assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').name,'Tub');
+  const {propertyPath}=await import(file('static/twin/editor/dock.js'));assert.equal(propertyPath(findPiece(h.getPlan(),'run:0','demo')).crumbs.at(-1),'Tub');
+  const run=()=>h.getPlan().buildings[0].runs[0];
+  await change('Width (in)',72);await change('Shape','slipper');await change('Filler','right');await change('Rotation (degrees)',397);
+  assert.deepEqual(run().elements,[{type:'freestanding_tub',width_in:72,variant:'slipper',filler:'right'}]);assert.equal(run().rotation,37);
+  for(const [name,key] of [['Tub model','model'],['Filler model','faucet_model']]){fire(card().querySelector(`[data-library-slot="${name}"]`),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-tub',kind:'model'}}});await flush();assert.equal(run().elements[0][key],'demo-tub');}
+  for(const name of ['Fixture','Hardware']){const slot=card().querySelector(`[data-material-slot="${name}"]`);assert.ok(slot);fire(slot,'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'porch_brick',kind:'material',name:'Brick'}}});await flush();assert.deepEqual(run().materials[name.toLowerCase()],{id:'porch_brick'});}
+  assert.equal(card().querySelector('[aria-label="Faces"]'),null);assert.ok(card().querySelector('[data-run-cost]').textContent.includes('triangles'));
+  const {transformCaps,transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+  // Execute the same toolbar move and vertical rotation used by islands.
+  const ref={kind:'run',id:'run:0',building:'demo'},caps=transformCaps(h.getPlan(),ref);
+  assert.deepEqual(caps.move,{x:true,y:true,z:false});assert.deepEqual(caps.rotate,{x:false,y:false,z:true});
+  assert.deepEqual(transformOperation(h.getPlan(),ref,{move:[1,-1,0]}).at,[6,7]);assert.equal(transformOperation(h.getPlan(),ref,{rotate:{axis:'z',deg:15}}).rotation,52);
+  const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>ref,canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit(){}});assert.equal(handles.handles().filter(x=>x.kind.startsWith('run_')).length,0);
+
+  let prompt;const saved=window.promptConfirm;window.promptConfirm=async(...args)=>{prompt=args;return false;};
+  try{await press('Delete');assert.equal(prompt[0],'Delete this tub?');assert.equal(prompt[1],'Undo restores the tub.');}finally{window.promptConfirm=saved;}
+ }finally{h.dispose();}
+ const h2=await mountRealEditor(roomPlan());let draw;try{
+  h2.view.setPlanCamera('demo:ground');h2.view.setView('demo:ground');
+  draw=createDraw({view:h2.view,tools:h2.tools,getPlan:h2.getPlan,canEdit:()=>true,signal:h2.abort.signal,visibility:h2.visibility,panel:{message(){}},gesture:fn=>fn(),op:async o=>{h2.ops.push(o);await h2.setPlan(applyLocal(h2.getPlan(),o).plan);h2.tools.refresh();},surfaceAt:(event,options)=>h2.library.surfaceAt(event,{...options,modelParts:false})});
+  document.getElementById('rail-add-bath-floor').click();await flush();assert.equal(document.getElementById('draw-note').textContent,'Click a bathroom floor where the tub goes.');
+  const [clientX,clientY]=h2.view.screenOfFloor(5,8,'demo:ground',.5),event={clientX,clientY,pointerId:9};draw.pointerDown(event);draw.pointerUp(event,false);await flush();
+  assert.equal(h2.ops.at(-1).kind,'bath_floor');assert.deepEqual(h2.getPlan().buildings[0].runs[0].elements,[{type:'freestanding_tub'}]);assert.equal(card().querySelector('h3').textContent,'Tub');
+ }finally{draw?.cancel();h2.dispose();}
+});
 await test('Bathroom tool, menu, hint, pressed state, wall and all presets',async()=>{
  const html=readFileSync(new URL(file('templates/house_editor.html')),'utf8');assert.ok(html.includes("tool_button('add-bath', 'Bathroom')"));
  for(const [preset,label] of [['single_vanity','Single vanity'],['double_vanity','Double vanity'],['vanity_tower','Vanity and tower'],['toilet','Toilet'],['alcove_tub','Alcove tub'],['walk_in_shower','Walk-in shower'],['tub_shower','Tub and shower']]){

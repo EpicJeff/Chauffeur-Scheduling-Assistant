@@ -92,6 +92,7 @@ export function elementDepthIn(p,e){
   return Math.max(near(-1),near(1))||15;
 }
 const EPS=1e-6, object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+export const floorPiece=r=>['island','bath_floor'].includes(r?.kind);
 export const lost=r=>['ghost','proposal'].includes(r.state);
 export const CHOOSE_WALL='Choose a wall for the kitchen run.';
 export const NO_ROOM='Put the kitchen run on a wall inside a room.';
@@ -99,6 +100,7 @@ export const NO_ISLAND_ROOM='Put the island on a room floor.';
 
 export function kitchenRun(run){
   const r=structuredClone(run);
+  if(r.kind==='bath_floor')return {...r,rotation:r.rotation??0,materials:r.materials??{},elements:(r.elements||[]).map(e=>({width_in:66,variant:'oval',filler:'left',...e}))};
   if(r.kind==='island'&&r.form==='table')return {...r,rotation:r.rotation??0,
     ...Object.fromEntries(Object.entries(TABLE_RANGES).map(([k,v])=>[k,r[k]??v[2]])),legs:r.legs??'corner',materials:r.materials??{}};
   r.kind??='kitchen';r.style={...STYLE_DEFAULTS,...r.style};
@@ -135,11 +137,12 @@ export const takesPanels=e=>['dishwasher','beverage_fridge','wine_column','laund
 export const panelInsets=e=>takesPanels(e)?[(e.panels??'both')==='both'||e.panels==='left'?.75/12:0,(e.panels??'both')==='both'||e.panels==='right'?.75/12:0]:[0,0];
 
 export function recordError(value){
+  if(object(value)&&value.kind==='bath_floor')return bathFloorRecordError(value);
   if(object(value)&&tableCabinets(value))return TABLE_NO_CABINETS;
   if(!object(value)||Object.keys(value).some(k=>![...FIELDS,'id'].includes(k)))return 'Choose valid kitchen run settings.';
   if('id' in value&&(typeof value.id!=='string'||!/^run:[0-9]+$/.test(value.id)))return 'Choose a kitchen run id like run:0.';
   const kind=value.kind??'kitchen';
-  if(!['kitchen','built_in','island','bath'].includes(kind))return 'Choose kitchen, built_in, island or bath for the run kind.';
+  if(!['kitchen','built_in','island','bath','bath_floor'].includes(kind))return 'Choose kitchen, built_in, island, bath or bath_floor for the run kind.';
   const built=kind==='built_in',island=kind==='island',h=value.host;
   if(island){
     if(!object(h)||Object.keys(h).join(',')!=='floor'||typeof h.floor!=='string')return 'Choose a room floor for the island.';
@@ -429,6 +432,28 @@ function bathRecordError(value){
   for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
 }
 
+function bathFloorRecordError(value){
+  const settings='Choose valid freestanding tub settings.';
+  if(Object.keys(value).some(k=>!['id','kind','host','at','rotation','elements','materials'].includes(k)))return settings;
+  if('id' in value&&(typeof value.id!=='string'||!/^run:[0-9]+$/.test(value.id)))return 'Choose a kitchen run id like run:0.';
+  if(!object(value.host)||Object.keys(value.host).join(',')!=='floor'||typeof value.host.floor!=='string')return settings;
+  if(!Array.isArray(value.at)||value.at.length!==2||!value.at.every(Number.isFinite))return 'Choose a finite [x, y] plan position for the tub.';
+  if(!Array.isArray(value.elements)||value.elements.length!==1)return 'A freestanding tub has one element.';
+  const r=structuredClone(value),e=r.elements[0];
+  if(!object(e)||e.type!=='freestanding_tub'||Object.keys(e).some(k=>!['type','width_in','variant','filler','model','faucet_model'].includes(k)))return settings;
+  if('width_in' in e){if(!Number.isFinite(e.width_in)||e.width_in<54||e.width_in>72)return 'Choose a freestanding tub width from 54 to 72 in.';if(e.width_in===66)delete e.width_in;}
+  for(const [key,choices,words] of [['variant',['oval','slipper'],'Choose oval or slipper for the tub shape.'],['filler',['left','right','none'],'Choose left, right or none for the tub filler.']])if(key in e){if(!choices.includes(e[key]))return words;if(e[key]===choices[0])delete e[key];}
+  for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model.';}
+  if('rotation' in r){if(!Number.isFinite(r.rotation))return 'Choose a finite tub rotation in degrees.';r.rotation=((r.rotation%360)+360)%360+0;if(r.rotation===0)delete r.rotation;}
+  if('materials' in r){
+    const words='Choose null or a Library material for each freestanding tub material slot.';
+    if(!object(r.materials)||Object.keys(r.materials).some(k=>!['fixture','hardware'].includes(k)))return words;
+    const clean={};for(const [k,v] of Object.entries(r.materials)){const f={host:{wall:'wall',side:'left'},at:0,materials:{surround:v}};if(fireplaceRecordError(f))return words;if(f.materials?.surround)clean[k]=f.materials.surround;}
+    if(Object.keys(clean).length)r.materials=clean;else delete r.materials;
+  }
+  r.at=r.at.map(v=>v+0);for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
+}
+
 function tableRecordError(value){
   if(Object.keys(value).some(k=>!['id','kind','host','at','rotation','form','materials',...TABLE_FIELDS].includes(k)))return 'Choose valid table settings.';
   const r=structuredClone(value);
@@ -451,9 +476,9 @@ function tableRecordError(value){
   for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
 }
 
-export function islandFrame(building,run){
+export function floorPieceFrame(building,run){
   const value=Object.fromEntries(Object.entries(run).filter(([k])=>[...FIELDS,'id'].includes(k)));
-  if(value.kind!=='island'||recordError(value))return null;
+  if(!floorPiece(value)||recordError(value))return null;
   const floorId=value.host.floor;
   const room=(building.rooms||[]).find(rm=>rm.id===floorId&&!lost(rm))||null;
   if(!room)return null;
@@ -461,6 +486,11 @@ export function islandFrame(building,run){
   const floor=(level?.elevation||0)+(room.floor_offset_ft||0);
   const p=kitchenRun(value),rad=p.rotation*Math.PI/180,c=Math.cos(rad),s=Math.sin(rad);
   const along=[c+0,s+0],inward=[-s+0,c+0];
+  if(p.kind==='bath_floor'){
+    const e=p.elements[0],w=e.width_in/12,d=32/12,lo=e.filler==='left'?-10/12:0,hi=w+(e.filler==='right'?10/12:0),centre=p.at.map(v=>v+0),cx=(lo+hi)/2;
+    const toPlan=(x,z)=>centre.map((v,i)=>v+(x-cx)*along[i]+(z-d/2)*inward[i]+0);
+    return {room,level,floor,centre,along,inward,box:{lo:[0,0],hi:[w,d]},counter:{lo:[lo,0],hi:[hi,d]},footprint:[toPlan(lo,0),toPlan(hi,0),toPlan(hi,d),toPlan(lo,d)]};
+  }
   if(p.form==='table'){
     const w=p.length_in/12,d=p.width_in/12,centre=p.at.map(v=>v+0);
     const toPlan=(x,z)=>centre.map((v,i)=>v+(x-w/2)*along[i]+(z-d/2)*inward[i]+0);
@@ -479,8 +509,10 @@ export function islandFrame(building,run){
     footprint:[toPlan(loX,loZ),toPlan(hiX,loZ),toPlan(hiX,hiZ),toPlan(loX,hiZ)]};
 }
 
+export const islandFrame=floorPieceFrame;
+
 export function runSpan(building,run){
-  if(run.kind==='island')return null;
+  if(floorPiece(run))return null;
   const widths=run.elements.map(e=>e.width_in??spec(run,e).width_in[2]),direction=run.host.side==='left'?-1:1;
   let start=run.at;
   if(['built_in','bath'].includes(run.kind)&&run.fill){
@@ -499,7 +531,7 @@ export function runSpan(building,run){
   return {lo_ft:lo,hi_ft:hi,widths_in:widths};
 }
 export function runFrame(building,run){
-  if(run.kind==='island')return null;
+  if(floorPiece(run))return null;
   const value=Object.fromEntries(Object.entries(run).filter(([k])=>[...FIELDS,'id'].includes(k)));
   if(recordError(value))return null;
   const p=kitchenRun(value),span=runSpan(building,value),start=value.host.side==='left'?span.hi_ft:span.lo_ft,f=wallFaceFrame(building,value.host,start);if(!f)return null;
@@ -522,7 +554,7 @@ export function runFrame(building,run){
 }
 export function runError(building,run){
   const value=Object.fromEntries(Object.entries(run).filter(([k])=>[...FIELDS,'id'].includes(k))),error=recordError(value);if(error)return error;
-  if(value.kind==='island')return islandFrame(building,value)?null:NO_ISLAND_ROOM;
+  if(floorPiece(value))return islandFrame(building,value)?null:value.kind==='bath_floor'?'Put the tub on a room floor.':NO_ISLAND_ROOM;
   const f=runFrame(building,run);return !f?CHOOSE_WALL:!f.room?NO_ROOM:null;
 }
 export function runSlideAt(run,frame,at){
@@ -582,7 +614,7 @@ export function runUpperMessages(building,run){
   return f.elements.filter(s=>p.elements[s.index].upper.type!=='none'&&cuts.filter(c=>c.element===s.index).reduce((v,c)=>v+c.hi_ft-c.lo_ft,0)<s.hi_ft-s.lo_ft-EPS).map(s=>`Upper over the ${name(p.elements[s.index]).toLowerCase()} stops at the window`);
 }
 const ends=(r,f)=>r.host.side==='left'?{start:f.right_ft,end:f.left_ft}:{start:f.left_ft,end:f.right_ft};
-export const runDepth=r=>{if(r.kind==='bath')return Math.max((r.depth_in??21)+1,...(r.elements||[]).map(e=>bathElementDepth(r,e)));if(r.kind==='island')return r.form==='table'?(r.width_in??36):SIZES.base_depth_in+(r.faces==='both'?(r.back?.depth_in??24):0);if(r.kind!=='built_in')return SIZES.base_depth_in;const p=kitchenRun(r);return Math.max(0,...p.elements.map(e=>Math.max(elementDepthIn(p,e),e.upper.type!=='none'?upperDepthIn(e):0)));};
+export const runDepth=r=>{if(r.kind==='bath_floor')return 32;if(r.kind==='bath')return Math.max((r.depth_in??21)+1,...(r.elements||[]).map(e=>bathElementDepth(r,e)));if(r.kind==='island')return r.form==='table'?(r.width_in??36):SIZES.base_depth_in+(r.faces==='both'?(r.back?.depth_in??24):0);if(r.kind!=='built_in')return SIZES.base_depth_in;const p=kitchenRun(r);return Math.max(0,...p.elements.map(e=>Math.max(elementDepthIn(p,e),e.upper.type!=='none'?upperDepthIn(e):0)));};
 export const canOwnCorner=e=>e?.type==='base'&&e.width_in>=36;
 // The beverage handle goes away from the nearer end; drag eligibility uses
 // the same choice so crossing the wall midpoint rebuilds that handle.
@@ -603,12 +635,12 @@ export function wallRunFootprint(run,f){
 // Runs whose rendered fit can depend on this run's pose. Use the same host
 // spans and counter footprints as runFit, including split wall face lines.
 export function runOverlapNeighbours(building,run,frame=null,settledFrames=null){
-  const island=run.kind==='island',f=frame||(island?islandFrame(building,run):runFrame(building,run));
+  const island=floorPiece(run),f=frame||(island?islandFrame(building,run):runFrame(building,run));
   if(!f?.room)return [];
   const footprint=island?f.footprint:wallRunFootprint(run,f),out=[];
   for(const other of building.runs||[]){
     if(other.id===run.id||lost(other))continue;
-    if(other.kind==='island'){
+    if(floorPiece(other)){
       const g=settledFrames?.get(other.id)||islandFrame(building,other);
       if(g?.room.level===f.room.level&&satOverlapFt(footprint,g.footprint)>EPS)out.push(other.id);
     }else if(!island&&hostSpan(f.line,other,0,0)){
@@ -667,7 +699,7 @@ function clipStripMinV(poly,origin,edgeDir,out,length){
 function islandFit(building,run){
   const f=islandFrame(building,run);if(!f)return [];
   const parsed=kitchenRun(run),issues=parsed.form==='table'?[]:sinkIssues(parsed),poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
-  const noun=parsed.form==='table'?'table':'island',title=parsed.form==='table'?'Table':'Island';
+  const noun=parsed.kind==='bath_floor'?'tub':parsed.form==='table'?'table':'island',title=noun[0].toUpperCase()+noun.slice(1);
   if(parsed.back?.elements){
     const delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-f.box.hi[0]*12;
     if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the island box.`});}
@@ -701,11 +733,11 @@ function islandFit(building,run){
   }
   for(const other of building.runs||[]){
     if(other===run||(run.id!=null&&other.id===run.id)||lost(other))continue;
-    if(other.kind==='island'){
+    if(floorPiece(other)){
       const g=islandFrame(building,other);if(!g||g.room.level!==levelId)continue;
       const obs=g.footprint;walkwayObstacles.push(obs);
       const ov=satOverlapFt(fp,obs)*12;
-      if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps ${other.form==='table'?'another table':'another island'} by ${inches} in.`});}
+      if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps ${other.kind==='bath_floor'?'another tub':other.form==='table'?'another table':'another island'} by ${inches} in.`});}
     }else{
       const g=runFrame(building,other);if(!g||g.wall.level!==levelId)continue;
       const obs=wallRunFootprint(other,g);walkwayObstacles.push(obs);
@@ -718,6 +750,7 @@ function islandFit(building,run){
     const ov=satOverlapFt(fp,res[1])*12;
     if(ov>=.05){const inches=roundTenth(ov);issues.push({element:null,kind:'overlap',overrun_in:inches,message:`${title} overlaps a fireplace by ${inches} in.`});}
   }
+  if(parsed.kind==='bath_floor')return issues;
   const [p0,p1,,p3]=fp,{along,inward}=f,cw=f.counter.hi[0]-f.counter.lo[0],cd=f.counter.hi[1]-f.counter.lo[1];
   const sides=[['front',p0,along,[-inward[0],-inward[1]],cw],['back',p3,along,inward,cw],
     ['left',p0,inward,[-along[0],-along[1]],cd],['right',p1,inward,along,cd]];
@@ -736,7 +769,7 @@ function islandFit(building,run){
   return issues;
 }
 function cornerPairs(building,includeButts=false,involving=null,settledFrames=null){
-  const frames=(building.runs||[]).filter(r=>!lost(r)&&r.kind!=='island'&&typeof r.id==='string'&&/^run:[0-9]+$/.test(r.id)).map(r=>[r,settledFrames?.get(r.id)||runFrame(building,r)]).filter(([,f])=>f?.room).sort(([a],[b])=>Number(a.id.split(':')[1])-Number(b.id.split(':')[1])),out=[];
+  const frames=(building.runs||[]).filter(r=>!lost(r)&&!floorPiece(r)&&typeof r.id==='string'&&/^run:[0-9]+$/.test(r.id)).map(r=>[r,settledFrames?.get(r.id)||runFrame(building,r)]).filter(([,f])=>f?.room).sort(([a],[b])=>Number(a.id.split(':')[1])-Number(b.id.split(':')[1])),out=[];
   for(let i=0;i<frames.length;i++)for(const [other,g] of frames.slice(i+1)){
     const [owner,f]=frames[i];
     if(involving&&owner.id!==involving&&other.id!==involving)continue;
@@ -762,13 +795,13 @@ function cornerPairs(building,includeButts=false,involving=null,settledFrames=nu
 }
 export function runCorners(building,{butts=false,involving=null,settledFrames=null}={}){return cornerPairs(building,Boolean(butts),involving,settledFrames);}
 export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
-  if(run.kind==='island')return islandFit(building,run);
+  if(floorPiece(run))return islandFit(building,run);
   const f=runFrame(building,run);if(!f?.room)return [];
   const p=kitchenRun(run),issues=sinkIssues(p),cornerSpans=[];
   if(corners==null)corners=runCorners(building,{butts:true});
   else if(!buttsIncluded&&(building.runs||[]).some(r=>['built_in','bath'].includes(r.kind)&&!lost(r))&&!corners.some(p=>p.butt))corners=[...corners,...cornerPairs(building,true).filter(p=>p.butt)];
   const cornerOwners=new Set(corners.filter(c=>c.other===run.id).map(c=>c.owner));
-  const otherFrames=(building.runs||[]).filter(r=>!lost(r)&&r.kind!=='island'&&r.id!==run.id&&(cornerOwners.has(r.id)||hostSpan(f.line,r,0,0))).map(r=>[r,runFrame(building,r)]);
+  const otherFrames=(building.runs||[]).filter(r=>!lost(r)&&!floorPiece(r)&&r.id!==run.id&&(cornerOwners.has(r.id)||hostSpan(f.line,r,0,0))).map(r=>[r,runFrame(building,r)]);
   const runSpans=otherFrames.flatMap(([r,g])=>{const span=g&&hostSpan(f.line,r,g.left_ft,g.right_ft);return span?[span]:[];});
   const openingSpans=[];
   for(const o of building.openings||[]){
@@ -902,7 +935,7 @@ function bathClearance(building,run,p,f){
   const obstacles=[...wallFaceRects(building,f.room.level)];
   for(const other of building.runs||[]){
     if(other.id===run.id||lost(other))continue;
-    if(other.kind==='island'){const g=islandFrame(building,other);if(g?.room.level===f.room.level)obstacles.push(g.footprint);}
+    if(floorPiece(other)){const g=islandFrame(building,other);if(g?.room.level===f.room.level)obstacles.push(g.footprint);}
     else{const g=runFrame(building,other);if(g?.room?.level===f.room.level)obstacles.push(wallRunFootprint(other,g));}
   }
   for(const fp of building.fireplaces||[])if(!lost(fp)){const hit=fireplaceFootprint(building,fp);if(hit&&hit[0]===f.room.level)obstacles.push(hit[1]);}
@@ -952,7 +985,7 @@ function freeSpans(building,wall,side,exclude=null,ignoreFill=false){
   const blocked=[];
   for(const o of building.openings||[])if(!lost(o)&&o.kind!=='window'&&['at','width'].every(k=>Number.isFinite(o[k]))){const span=lineSpan(f,o.wall,o.at-o.width/2,o.at+o.width/2);if(span)blocked.push(span);}
   for(const o of building.fireplaces||[])if(!lost(o)&&Number.isFinite(o.at)){const half=porchFireplace(o).width_ft/2,span=hostSpan(f,o,o.at-half,o.at+half);if(span)blocked.push(span);}
-  for(const o of building.runs||[])if(o!==exclude&&!(exclude&&o.id!=null&&o.id===exclude.id)&&o.kind!=='island'&&!(ignoreFill&&['built_in','bath'].includes(o.kind)&&o.fill)&&!lost(o)){const g=runFrame(building,o),span=g&&hostSpan(f,o,g.left_ft,g.right_ft);if(span)blocked.push(span);}
+  for(const o of building.runs||[])if(o!==exclude&&!(exclude&&o.id!=null&&o.id===exclude.id)&&!floorPiece(o)&&!(ignoreFill&&['built_in','bath'].includes(o.kind)&&o.fill)&&!lost(o)){const g=runFrame(building,o),span=g&&hostSpan(f,o,g.left_ft,g.right_ft);if(span)blocked.push(span);}
   let cursor=f.start;const spans=[];
   for(const [a,b] of [...blocked.sort((a,b)=>a[0]-b[0]||a[1]-b[1]),[f.end,f.end]]){const stop=Math.min(a,f.end);if(stop>cursor+EPS&&wallFaceFrame(building,{wall,side},(cursor+stop)/2).room)spans.push([cursor,stop]);cursor=Math.max(cursor,b);}
   return spans;
@@ -1057,7 +1090,7 @@ export function fillOffAt(building,run,widthFt=null){
       const half=porchFireplace(o).width_ft/2,sp=hostSpan(line,o,o.at-half,o.at+half);if(sp)obstacles.push(sp);
     }
     for(const o of building.runs||[]){
-      if(o===run||(run.id!=null&&o.id===run.id)||lost(o)||o.kind==='island'||(['built_in','bath'].includes(o.kind)&&o.fill))continue;
+      if(o===run||(run.id!=null&&o.id===run.id)||lost(o)||floorPiece(o)||(['built_in','bath'].includes(o.kind)&&o.fill))continue;
       const g=runFrame(building,o),sp=g&&hostSpan(line,o,g.left_ft,g.right_ft);if(sp)obstacles.push(sp);
     }
   }
@@ -1083,7 +1116,7 @@ function resolveRoom(building,ref){
   return {id:ref};
 }
 function kindChangeError(oldKind,newKind){
-  const labels={kitchen:['A kitchen','a kitchen'],built_in:['A built-in','a built-in'],island:['An island','an island'],bath:['A bathroom','a bathroom']};
+  const labels={kitchen:['A kitchen','a kitchen'],built_in:['A built-in','a built-in'],island:['An island','an island'],bath:['A bathroom','a bathroom'],bath_floor:['A tub','a tub']};
   return `${labels[oldKind][0]} can't become ${labels[newKind][1]}. Delete it and add ${labels[newKind][1]} instead.`;
 }
 export function nextId(building){const ids=new Set((building.runs||[]).map(r=>r.id));let n=0;while(ids.has(`run:${n}`))n++;return `run:${n}`;}
@@ -1107,9 +1140,9 @@ export function applyRunOperation(building,op){
   else{
     const previous=adding?{}:records[index],currentKind=previous.kind||'kitchen';
     if(tableCabinets({...op,kind:op.kind??currentKind,form:op.form??previous.form}))return TABLE_NO_CABINETS;
-    if(!adding&&!FIELDS.some(k=>k in op)&&!(currentKind==='island'&&'room' in op))return 'Choose kitchen run settings to change.';
+    if(!adding&&!FIELDS.some(k=>k in op)&&!(floorPiece(previous)&&'room' in op))return 'Choose kitchen run settings to change.';
     const r=Object.fromEntries(Object.entries(previous).filter(([k])=>[...FIELDS,'id'].includes(k)));
-    if(!adding&&'kind' in op&&['kitchen','built_in','island','bath'].includes(op.kind)){
+    if(!adding&&'kind' in op&&['kitchen','built_in','island','bath','bath_floor'].includes(op.kind)){
       if(op.kind!==currentKind)return kindChangeError(currentKind,op.kind);
     }
     if(currentKind==='island'&&'form' in op&&op.form!==(previous.form??'island')){
@@ -1118,7 +1151,7 @@ export function applyRunOperation(building,op){
     }
     for(const k of FIELDS)if(k in op)r[k]=structuredClone(op[k]);
     if(tableCabinets({...op,kind:r.kind,form:r.form}))return TABLE_NO_CABINETS;
-    const isIsland=(r.kind??'kitchen')==='island';
+    const isIsland=floorPiece(r);
     if(!adding&&isIsland&&'room' in op&&!('host' in op)){
       const res=resolveRoom(building,op.room);if(res.error)return res.error;
       r.host={floor:res.id};
@@ -1141,7 +1174,8 @@ export function applyRunOperation(building,op){
         r.elements=r.kind==='bath'?[{type:'vanity'}]:r.kind==='built_in'?[{type:'cabinet'}]:defaultRunElements(Math.max(0,...spans.map(([a,b])=>b-a)));
       }
     }
-    if(isIsland&&(adding||previous.form==='table'&&op.form==='island')&&r.form!=='table'&&!('elements' in r)){
+    if(adding&&r.kind==='bath_floor'&&!('elements' in r))r.elements=[{type:'freestanding_tub'}];
+    if(r.kind==='island'&&(adding||previous.form==='table'&&op.form==='island')&&r.form!=='table'&&!('elements' in r)){
       const rm=(building.rooms||[]).find(rm=>object(r.host)&&rm.id===r.host.floor&&!lost(rm));
       const poly=rm?.polygon||[];
       const shortSide=poly.length>=3?Math.min(Math.max(...poly.map(p=>p[0]))-Math.min(...poly.map(p=>p[0])),

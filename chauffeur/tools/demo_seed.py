@@ -491,6 +491,8 @@ def bath_vanities_demo_model(wet=False):
         for wall,at,items in [('w3',9.75,[dict(type='toilet'),dict(type='tub',shower='glass')]),
                 ('wet-w2',8.5,[dict(type='shower',variant='walk_in'),dict(type='toilet')])]:
             model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall=wall,side='left',at=at,elements=items))[0]
+        model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,3],
+            elements=[dict(type='freestanding_tub',variant='slipper',filler='left')]))[0]
     return model
 
 

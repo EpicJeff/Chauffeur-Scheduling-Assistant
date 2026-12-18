@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
-import { runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours, satOverlapFt, wallRunFootprint, applianceHandleRight } from './kitchen_runs.js';
+import { floorPiece, runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours, satOverlapFt, wallRunFootprint, applianceHandleRight } from './kitchen_runs.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { offsetSurfaceUvs, offsetSurfaceUvParts } from './twin_library.js';
@@ -9,7 +9,7 @@ import { offsetSurfaceUvs, offsetSurfaceUvParts } from './twin_library.js';
 // Geometry and materials belong to different lifetimes: a gesture owns only
 // its new buffers, and borrows the exact settled slot materials.
 export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxGeometry,tier}){
-  const island=run.kind==='island',f=island?islandFrame(building,run):runFrame(building,run);
+  const island=floorPiece(run),f=island?islandFrame(building,run):runFrame(building,run);
   if(!f?.room||!parent)return null;
   // The public level registry points to a domain wrapper; its local child
   // carries this building's position, base elevation and yaw.
@@ -21,7 +21,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
     finishes.set(r.id,slots);sourceParts.set(r.id,partsFor(r.id));
   };
   for(const r of building.runs||[]){
-    const frame=r.kind==='island'?islandFrame(building,r):runFrame(building,r);
+    const frame=floorPiece(r)?islandFrame(building,r):runFrame(building,r);
     if(r.id!==run.id&&frame)settledFrames.set(r.id,frame);
     if(frame?.room?.level===level.id)collect(r);
   }
@@ -71,8 +71,8 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
   // Preserve imported appliance leaves and their LOD policy. Their buffers
   // and materials are borrowed too, and never enter gesture disposal.
   const pose=(b,r)=>{
-    const f=r.kind==='island'?islandFrame(b,r):runFrame(b,r);if(!f)return new THREE.Matrix4();
-    const at=r.kind==='island'?f.centre:f.face,angle=r.kind==='island'?(r.rotation||0)*Math.PI/180:Math.atan2(f.along[1],f.along[0]);
+    const f=floorPiece(r)?islandFrame(b,r):runFrame(b,r);if(!f)return new THREE.Matrix4();
+    const at=floorPiece(r)?f.centre:f.face,angle=floorPiece(r)?(r.rotation||0)*Math.PI/180:Math.atan2(f.along[1],f.along[0]);
     return new THREE.Matrix4().makeRotationY(angle).setPosition(at[0],f.floor,-at[1]);
   };
   const modelCopies=new Map();
@@ -136,14 +136,14 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
   const round=v=>Math.round(v*1e6)/1e6;
   let lastBuilding,lastRun,lastCorners,lastIssues,lastNeighbours;
   const eligibility=(b,r,s)=>{
-    const corners=cornersFor(b),frame=r.kind==='island'?null:runFrame(b,r),spans=[];
+    const corners=cornersFor(b),frame=floorPiece(r)?null:runFrame(b,r),spans=[];
     const add=span=>{if(span&&span[1]>s.lo_ft+EPS&&span[0]<s.hi_ft-EPS)spans.push(span.map(v=>round(v-s.lo_ft)));};
     if(frame){
       for(const o of b.openings||[])if(!lost(o))add(lineSpan(frame.line,o.wall,o.at-o.width/2,o.at+o.width/2));
       for(const o of b.fireplaces||[])if(!lost(o)){
         const half=porchFireplace(o).width_ft/2;add(hostSpan(frame.line,o,o.at-half,o.at+half));
       }
-      for(const o of b.runs||[])if(o.id!==r.id&&o.kind!=='island'&&!lost(o)&&hostSpan(frame.line,o,0,0)){
+      for(const o of b.runs||[])if(o.id!==r.id&&!floorPiece(o)&&!lost(o)&&hostSpan(frame.line,o,0,0)){
         const f=settledFrames.get(o.id)||runFrame(b,o);if(f)add(hostSpan(frame.line,o,f.left_ft,f.right_ft));
       }
       for(const end of [frame.line.start,frame.line.end])if(end>s.lo_ft+EPS&&end<s.hi_ft-EPS)add([end,end]);
@@ -152,14 +152,14 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
     // A wall run has no island issue of its own, but can change an island's
     // red geometry. Include those dependants in transform eligibility too.
     lastNeighbours=runOverlapNeighbours(b,r,frame,settledFrames);
-    let fp=null;const footprint=()=>fp||=(r.kind==='island'?islandFrame(b,r).footprint:wallRunFootprint(r,frame));
+    let fp=null;const footprint=()=>fp||=(floorPiece(r)?islandFrame(b,r).footprint:wallRunFootprint(r,frame));
     const islands=lastNeighbours.flatMap(id=>{
-      const other=b.runs.find(o=>o.id===id);if(other.kind!=='island')return [];
+      const other=b.runs.find(o=>o.id===id);if(!floorPiece(other))return [];
       const g=settledFrames.get(id)||islandFrame(b,other);return [[id,satOverlapFt(footprint(),g.footprint)*12>=.05]];
     });
     const handles=tier==='high'&&frame?frame.elements.filter(e=>(e.type==='beverage_fridge'||e.type==='wine_column'&&r.elements[e.index].variant!=='double')&&!r.elements[e.index].model)
       .map(e=>applianceHandleRight(r,frame,e.lo_ft,e.hi_ft)):[];
-    return JSON.stringify({islands,handles,cuts:r.kind==='island'?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
+    return JSON.stringify({islands,handles,cuts:floorPiece(r)?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
       corners:corners.filter(c=>c.owner===r.id||c.other===r.id).map(c=>({...c,relative_ft:round(c.corner.reduce((n,v,i)=>n+(v-frame.face[i])*frame.along[i],0))})),
       spans,issues:lastIssues.filter(i=>i.kind!=='walkway').map(i=>[i.kind,i.element,i.overrun_in])});
   };
@@ -194,7 +194,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       original.visible=false;fallback.visible=true;inFallback=true;
       const moved=b.runs.find(r=>r.id===run.id),corners=b===lastBuilding&&moved===lastRun?lastCorners:cornersFor(b);
       const affected=new Set([run.id,...initialNeighbours,...neighbours(corners),...(moved?(b===lastBuilding&&moved===lastRun?lastNeighbours:runOverlapNeighbours(b,moved,null,settledFrames)):[])]);
-      const runs=b.runs.filter(r=>affected.has(r.id)&&(r.kind==='island'?islandFrame(b,r)?.room?.level:runFrame(b,r)?.room?.level)===level.id);
+      const runs=b.runs.filter(r=>affected.has(r.id)&&(floorPiece(r)?islandFrame(b,r)?.room?.level:runFrame(b,r)?.room?.level)===level.id);
       const settledBounds=[];
       for(const [id,parts] of sourceParts)if(!affected.has(id))for(const o of parts){
         const {surfaceUvBounds:bounds,surfaceUvKey:key}=o.geometry?.userData||{};if(bounds)settledBounds.push({key,bounds});

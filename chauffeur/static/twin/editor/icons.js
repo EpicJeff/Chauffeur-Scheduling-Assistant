@@ -15,6 +15,7 @@ const paths = {
   'add-bath': 'M5 3h14v9H5z M3 15h18v3H3z M5 18v4 M19 18v4 M10 14v-2h4v2',
   'add-built-in': 'M4 3h16v18H4ZM4 9h16M4 15h16M12 15v6',
   'add-table': 'M3 7h18v3H3ZM5 10v11m14-11v11M5 13h14',
+  'add-bath-floor': 'M3 11h18v3a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5Zm2 8v2m14-2v2M5 11V5a2 2 0 0 1 4 0v2',
   'add-island': 'M3 7h18v4H3ZM5 11v10m14-10v10M5 17h14M9 11v6m6-6v6',
   'add-fireplace': 'M4 21V8h16v13M2 8h20M7 21v-7a5 5 0 0 1 10 0v7M9 5V2h6v3',
   'add-window': 'M4 4h16v16H4ZM12 4v16M4 12h16',

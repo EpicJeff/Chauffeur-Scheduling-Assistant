@@ -172,6 +172,9 @@ for(const patch of [{host:{wall:'missing',side:'left'}},{elements:[{type:'bad'}]
 assert.ok(!stamp({...b,runs:[]}).includes('+bath-1'));
 const kitchen=structuredClone(b);kitchen.runs[0].kind='kitchen';kitchen.runs[0].elements=[{type:'base'}];assert.ok(!stamp(kitchen).includes('+bath-1'));
 assert.ok(!stamp(b).includes('+bath-wet-1'));
+const floor=structuredClone(b);floor.runs=[{id:'run:0',kind:'bath_floor',host:{floor:'room'},at:[9,6],elements:[{type:'freestanding_tub'}]}];
+assert.ok(stamp(floor).includes('+bath-wet-1'));for(const marker of ['+runs-1','+bath-1','+islands-1'])assert.ok(!stamp(floor).includes(marker));
+for(const state of ['ghost','proposal']){const c=structuredClone(floor);c.runs[0].state=state;assert.ok(!stamp(c).includes('+bath-wet-1'));}
 for(const type of ['toilet','tub','shower']){const c=structuredClone(b);c.runs[0].elements=[{type}];assert.ok(stamp(c).includes('+bath-wet-1'));for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+bath-wet-1'));}}
 console.log('PASS conditional bath bake stamp');
 ''',dict(building=bath_building))==0

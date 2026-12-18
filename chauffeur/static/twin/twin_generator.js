@@ -1,6 +1,6 @@
 import { buildFireplaceBody, fireplaceEnds } from './fireplace_body.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
-import { runError, runFrame, islandFrame } from './kitchen_runs.js';
+import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';
 import { porchFireplaceObstacles } from './porch_fireplace_obstacles.js';
 import { roomFireplace, roomFireplaceBodyFrame, roomFireplaceError } from './room_fireplaces.js';
@@ -6122,7 +6122,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     buildKitchens();
     function buildKitchens(){
       for(const level of b.levels||[]){
-        const runs=kitchenRuns.filter(r=>(r.kind==='island'?islandFrame(b,r)?.room?.level:runFrame(b,r)?.wall.level)===level.id);
+        const runs=kitchenRuns.filter(r=>(floorPiece(r)?islandFrame(b,r)?.room?.level:runFrame(b,r)?.wall.level)===level.id);
         // Material ranges must include every run on a level, including when a
         // structure patch replaces just one room's kitchen.
         if(!runs.length||openingWalls&&!patch&&!(b.walls||[]).some(w=>openingWalls.has(w.id)&&w.level===level.id)||patch&&!runs.some(r=>patch.owners.has(r.id)))continue;

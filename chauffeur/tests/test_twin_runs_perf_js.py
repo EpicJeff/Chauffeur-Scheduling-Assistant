@@ -75,8 +75,17 @@ for(const tier of ['high','low']){
 for(const tier of ['high','low'])for(const name of ['bathDemo','wetBathDemo']){
  const o=buildTwin(config[name],config.kit,tier);await o.ready;
  const stats=kitchenStats(o.root,{tier}),wet=name==='wetBathDemo';
- assert.deepEqual(stats,{draws:wet?8:6,triangles:wet?(tier==='high'?3738:1076):(tier==='high'?1628:740),tier});
+ assert.deepEqual(stats,{draws:wet?8:6,triangles:wet?(tier==='high'?4374:1212):(tier==='high'?1628:740),tier});
  console.log('BATH_COST_PIN '+JSON.stringify({name,...stats}));
+}
+// The tub shares island transform/fallback machinery and settled slot programs.
+{
+ const p=structuredClone(config.wetBathDemo),b=p.buildings[0],r=b.runs.find(r=>r.kind==='bath_floor'),o=buildTwin(p,config.kit,'high');await o.ready;
+ const partsFor=id=>(o.pickObjects.get(`${b.id}:${id}`)?.userData.partObjects||[]).map(x=>x.object);
+ const drag=createRunDrag({building:b,run:r,parent:o.groups.levels[`${b.id}:L1`],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ assert.ok(drag);const preview=structuredClone(b),next=preview.runs.find(x=>x.id===r.id);let step=0;
+ const frame=()=>{next.at=[r.at[0]+(step++%10)/120,r.at[1]];next.rotation=(step%10)*.1;assert.equal(drag.update(preview,next),true);drag.fit(preview,next);};
+ for(let i=0;i<20;i++)frame();const ms=best(frame,100);console.log(`TUB_LIVE_DRAG high ${ms.toFixed(3)} ms/frame; 0 new material/program owners (Node, no GPU compiler)`);assert.ok(ms<12,`tub drag ${ms} ms exceeds 12 ms`);drag.dispose();
 }
 // Production eligibility on the same 200-wall fixture: unrelated corner
 // frames/pairs are cached, while the dragged run is evaluated at every pose.
