@@ -1851,6 +1851,26 @@ piece.querySelector('[aria-label="Right end"]').hidden=true;assert.equal(check(c
 ''', {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
         self.assertEqual(code, 0, output)
 
+    def test_table_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services import twin_runs
+        from services.twin_model_bridge import flatten
+        b=flatten(demo_seed.kitchen_table_demo_model())['buildings'][0]
+        table=next(r for r in b['runs'] if r.get('form')=='table')
+        self.assertNotIn('elements',table)
+        self.assertFalse(twin_runs.run_fit(b,table))
+        frame=twin_runs.island_frame(b,table)
+        counter=twin_runs._wall_run_footprint(b['runs'][0],twin_runs.run_frame(b,b['runs'][0]))
+        self.assertAlmostEqual(max(p[1] for p in frame['footprint']),min(p[1] for p in counter))
+        self.assertGreater(min(max(p[0] for p in frame['footprint']),max(p[0] for p in counter))-max(min(p[0] for p in frame['footprint']),min(p[0] for p in counter)),0)
+        self.assertIn('twin-kitchen-table',demo.OPT_IN_SHOTS)
+        self.assertIn('twin-kitchen-table',demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['twin-kitchen-table']),['twin-kitchen-table'])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo,'_capture_staged') as worker:
+            demo.capture(out,['twin-overview','twin-kitchen-table'])
+            self.assertEqual([c.args[1] for c in worker.call_args_list],[['twin-overview'],['twin-kitchen-table']])
+
     def test_island_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -3520,7 +3540,7 @@ try {
         inventory.remove('twin-grade-marks-close')
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-kitchen', 'twin-kitchen-card', 'twin-kitchen-hood', 'twin-kitchen-panels', 'twin-kitchen-appliances', 'twin-kitchen-fixtures', 'twin-kitchen-fixtures-card', 'twin-island', 'twin-island-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-kitchen', 'twin-kitchen-card', 'twin-kitchen-hood', 'twin-kitchen-panels', 'twin-kitchen-appliances', 'twin-kitchen-fixtures', 'twin-kitchen-fixtures-card', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-window-types'), 'twin-shutters')
         at = inventory.index('twin-porch-screened')

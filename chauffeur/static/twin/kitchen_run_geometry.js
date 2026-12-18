@@ -42,7 +42,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Opening patches replace its ranges and retain its existing pick proxies.
       container.userData.kitchenBatch=true;group.add(container);
     }
-    const p=kitchenRun(run),island=p.kind==='island',built=p.kind==='built_in';
+    const p=kitchenRun(run),island=p.kind==='island',built=p.kind==='built_in',table=island&&p.form==='table';
     // Only detail runs consult the ceiling, preserving the existing default buffers.
     const details=!island&&!built&&(p.backsplash==='full'||p.elements.some(e=>e.backsplash==='full'||['stacked','chimney_hood','hutch','niche','floating_shelf'].includes(e.upper.type)));
     const ceilingTop=details?runTop(building,{...run,top:'ceiling'}).top_in*I:0;
@@ -56,7 +56,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     let origin=0,builtInfo=null,top=0,ub=0,frame=null,runPairs=[],runButts=[],noFillSpan=false,islandRed=false;
     const bad=[];
     if(island){
-      const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,cx=(loX+hiX)/2,cz=(-(SIZES.counter_depth_in-SIZES.base_depth_in)*I+hiZ)/2;
+      const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,cx=(loX+hiX)/2,cz=table?(loZ+hiZ)/2:(-(SIZES.counter_depth_in-SIZES.base_depth_in)*I+hiZ)/2;
       const ox=f.centre[0]-cx*f.along[0]-cz*f.inward[0],oy=f.centre[1]-cx*f.along[1]-cz*f.inward[1];
       frame=new THREE.Matrix4().makeBasis(new THREE.Vector3(f.along[0],0,-f.along[1]),
         new THREE.Vector3(0,1,0),new THREE.Vector3(f.inward[0],0,-f.inward[1]))
@@ -409,6 +409,24 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     if(built){
       if(!noFillSpan)buildBuiltInParts({THREE,box,route,front,doors,handle,bakeMatrix,buildApplianceModel},
         {building,run,p,f,top,high,frame,container,seed,bakePrefix});
+    }else if(table){
+      const w=p.length_in*I,d=p.width_in*I,h=p.height_in*I,t=3.5*I,inset=p.legs==='inset'?3*I:0,under=h-1.5*I;
+      box('counter',0,w,under,h,0,d);counts.counters++;
+      // Omit faces buried in the top, legs or floor: 68 triangles at either tier.
+      const part=(a,b,y0,y1,z0,z1,keep)=>{
+        const raw=boxGeometry(b-a,y1-y0,z1-z0),flat=raw.index?raw.toNonIndexed():raw;
+        const indices=[],n=flat.attributes.normal;
+        for(let i=0;i<n.count;i+=3)if(keep(n.getX(i),n.getY(i),n.getZ(i)))indices.push(i,i+1,i+2);
+        const g=new THREE.BufferGeometry();
+        for(const [name,attr] of Object.entries(flat.attributes))g.setAttribute(name,new THREE.Float32BufferAttribute(indices.flatMap(i=>Array.from(attr.array.slice(i*attr.itemSize,(i+1)*attr.itemSize))),attr.itemSize));
+        g.translate((a+b)/2,(y0+y1)/2,(z0+z1)/2);
+        const pos=g.attributes.position,normal=g.attributes.normal,uv=g.attributes.uv;
+        for(let i=0;i<pos.count;i++)uv.setXY(i,Math.abs(normal.getX(i))>.5?pos.getZ(i):pos.getX(i),pos.getY(i));
+        if(flat!==raw)flat.dispose();raw.dispose();route(g,'box');
+      };
+      for(const [x,z] of [[inset,inset],[w-inset-t,inset],[inset,d-inset-t],[w-inset-t,d-inset-t]])part(x,x+t,0,under,z,z+t,(_x,y)=>Math.abs(y)<.5);
+      for(const z of [inset+.5*I,d-inset-1.25*I])part(inset+t,w-inset-t,under-4*I,under,z,z+.75*I,(x,y)=>Math.abs(x)<.5&&y<.5);
+      for(const x of [inset+.5*I,w-inset-1.25*I])part(x,x+.75*I,under-4*I,under,inset+t,d-inset-t,(_x,y,z)=>Math.abs(z)<.5&&y<.5);
     }else if(island){
       const [loX,loZ]=f.counter.lo,[hiX,hiZ]=f.counter.hi,bw=f.box.hi[0],bd=f.box.hi[1];
       const toe=p.style.toe_kick?SIZES.toe_kick_height_in*I:0;
@@ -854,7 +872,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
       else{
         const role=roles[slot],kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
-        const own=p.materials[slot]??(slot==='sink'?p.materials.appliance:slot==='hood'||built&&['top','back'].includes(slot)?p.materials.box:null);
+        const own=table?p.materials[slot==='counter'?'top':'base']:p.materials[slot]??(slot==='sink'?p.materials.appliance:slot==='hood'||built&&['top','back'].includes(slot)?p.materials.box:null);
         finish=own?material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level))):kind?kindMat(role,{level:level.id}):mat(role,level);
         ref=own?surfaceRef(role,level,own):kind?kindRef(role,{level:level.id}):surfaceRef(role,level);
       }

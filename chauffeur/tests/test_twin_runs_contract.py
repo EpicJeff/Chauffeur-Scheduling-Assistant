@@ -60,6 +60,43 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_task32_table_contract_and_fit(self):
+        table=dict(id='run:1',kind='island',form='table',host=dict(floor='room'),at=[9,6])
+        cases=[]
+        def check(src,error=None):
+            value=copy.deepcopy(src)
+            self.assertEqual(runs.record_error(value),error,src)
+            cases.append(dict(source=src,value=value,error=error))
+            return value
+        check(table)
+        for key,lo,hi,default in [('length_in',24,192,72),('width_in',18,60,36),('height_in',28,44,36)]:
+            for v in (lo,hi,default): check(dict(table,**{key:v}))
+            for v in (lo-1,hi+1,True,'36',None):
+                check(dict(table,**{key:v}),f'Choose a table {key[:-3]} from {lo} to {hi} in.')
+        for key in ('elements','faces','seating','ends','back','uppers','appliances'):
+            check(dict(table,**{key:[]}), 'A table has no cabinets. Switch it to Island to add them.')
+        for legs in ('corner','inset'): check(dict(table,legs=legs))
+        check(dict(table,legs='bad'),'Choose corner or inset for table legs.')
+        check(dict(table,form='bad'),'Choose island or table for the island form.')
+        self.assertNotIn('form',check(dict(record(),kind='island',form='island',host=dict(floor='room'),at=[9,6])))
+        check(dict(table,materials=dict(top=dict(id='floor'),base=dict(color='#123456'))))
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.recordError(v),c.error);assert.deepEqual(v,c.value);}
+''',dict(cases=cases)),0)
+        b=joined_building();wall=record(at=3);b['runs']=[wall]
+        wall_depth=runs.run_depth(wall)/12+1.5/12+.25
+        fits=[]
+        for penetration in (0,.25,.3):
+            t=dict(table,at=[9,wall_depth+1.5-penetration/12])
+            issues=runs.run_fit(b,t)
+            self.assertEqual(any(i['kind']=='overlap' for i in issues),penetration>.25,issues)
+            fits.append(dict(record=t,fit=issues,frame=runs.island_frame(b,t),parsed=runs.kitchen_run(t)))
+        self.assertEqual(node(r'''
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){assert.deepEqual(r.runFit(config.b,c.record),c.fit);assert.deepEqual(r.islandFrame(config.b,c.record),c.frame);assert.deepEqual(r.kitchenRun(c.record),c.parsed);assert.equal(r.runDepth(c.record),36);}
+''',dict(b=b,cases=fits)),0)
+
     def test_task31_back_and_ends_contract(self):
         def island(**patch):
             return dict(record(), kind='island', host=dict(floor='room'), at=[9, 6], **patch)

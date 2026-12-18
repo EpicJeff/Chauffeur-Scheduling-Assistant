@@ -1,4 +1,4 @@
-import { runFrame, runSlideAt } from '../kitchen_runs.js';
+import { runFrame, runSlideAt, islandFrame, kitchenRun, TABLE_RANGES } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceHandleChange } from '../room_fireplaces.js';
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
@@ -305,6 +305,10 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     if(selected.kind==='run'){
       const piece=building.runs?.find(r=>r.id===selected.id),f=piece&&piece.kind!=='island'&&runFrame(building,piece);
       if(f?.room&&!['ghost','proposal'].includes(piece.state))add('run_middle',piece.id,[...f.face.map((v,i)=>v+f.along[i]*(piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor],f.wall.level);
+      if(piece?.kind==='island'&&piece.form==='table'&&!['ghost','proposal'].includes(piece.state)){
+        const tf=islandFrame(building,piece),p=kitchenRun(piece);
+        if(tf)for(const [kind,axis,size] of [['table_end',tf.along,p.length_in],['table_side',tf.inward,p.width_in]])add(kind,piece.id,[...tf.centre.map((v,i)=>v+axis[i]*size/24),tf.floor+p.height_in/12],tf.room.level);
+      }
     }
     if(selected.kind==='room_fireplace'){
       const piece=building.fireplaces?.find(f=>f.id===selected.id),f=piece&&roomFireplaceFrame(building,piece);
@@ -463,6 +467,13 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       && settledPorch(building, building.rooms.find(r => r.id === getSelection().id))) {
       gesture = { handle, source, building, remove: true };
       return true;
+    }
+    if(handle.kind.startsWith('table_')){
+      const piece=building.runs?.find(r=>r.id===handle.id),frame=piece?.form==='table'&&islandFrame(building,piece);
+      if(!frame||['ghost','proposal'].includes(piece.state))return false;
+      const normal=[0,0,1],start=onPlane(event,building,handle.at,normal);if(!start)return false;
+      gesture={handle,source,building,piece,frame,normal,start,event,operation:null};view.beginRunDrag(building.id,piece.id);
+      typed.show('length',kitchenRun(piece)[handle.kind==='table_end'?'length_in':'width_in']/12,[event.clientX,event.clientY]);return true;
     }
     if(handle.kind==='run_middle'){
       const piece=building.runs?.find(r=>r.id===handle.id),frame=piece&&piece.kind!=='island'&&runFrame(building,piece);
@@ -712,6 +723,15 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       showValue('length', drag.value()); return;
     }
     let point = onPlane(event, building, handle.at, g.normal); if (!point) return;
+    if(handle.kind.startsWith('table_')){
+      const key=handle.kind==='table_end'?'length_in':'width_in',axis=handle.kind==='table_end'?g.frame.along:g.frame.inward;
+      const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*axis[i],0),initial=kitchenRun(piece)[key];
+      const inches=Math.max(TABLE_RANGES[key][0],Math.min(TABLE_RANGES[key][1],exact!=null?exact*12:free?initial+delta*24:Math.round(initial+delta*24)));
+      g.operation=Math.abs(inches-initial)<1e-8?null:{op:'update_run',building:building.id,run:piece.id,[key]:inches};
+      const local=g.operation&&applyLocal(g.source,g.operation);preview=local?.plan||g.source;
+      view.dragRun(preview).catch(error=>console.error('Table preview failed',error));
+      showValue('length',inches/12);onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;
+    }
     if(handle.kind==='run_middle'){
       const delta=point.slice(0,2).reduce((n,v,i)=>n+(v-g.start[i])*g.frame.along[i],0);
       const by=exact??(free?delta:Math.round(delta*12)/12);
@@ -1034,7 +1054,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       }
       return;
     }
-    if(g.handle.kind==='run_middle'){
+    if(g.handle.kind==='run_middle'||g.handle.kind.startsWith('table_')){
       const saving=!cancel&&canEdit()&&g.operation;if(saving)preview=released;
       try{await view.endRunDrag({commit:!!saving,plan:released,restore:getPlan(),save:saving?()=>onCommit(g.operation,{local:released}):null});}
       finally{if(preview===released)preview=null;onPreview?.(plan(),getSelection());refresh();}return;
@@ -1173,7 +1193,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         .map(handle => ({ kind: handle.kind, id: handle.id, at: [...handle.at],
           ...(handle.kind === 'room_side' ? { edge: handle.edge } : {}),
           ...(handle.kind === 'porch_insert' ? { edge: handle.edge, wall: handle.wall, along: handle.along } : {}),
-          ...((handle.kind.startsWith('porch_stair_') || handle.kind.startsWith('porch_door_') || handle.kind.startsWith('porch_fireplace_') || handle.kind.startsWith('room_fireplace_') || handle.kind==='run_middle') ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
+          ...((handle.kind.startsWith('table_') || handle.kind.startsWith('porch_stair_') || handle.kind.startsWith('porch_door_') || handle.kind.startsWith('porch_fireplace_') || handle.kind.startsWith('room_fireplace_') || handle.kind==='run_middle') ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
           ...(handle.offset ? { offset: [...handle.offset] } : {}),
           ...(['path_width','stair_landing'].includes(handle.kind) ? { index: handle.index } : {}),
           ...(handle.kind === 'downspout' ? { building: handle.building, edge: handle.edge, spout: handle.spout,

@@ -493,10 +493,19 @@ def island_demo_model():
         seating=dict(side='back', overhang_in=12), ends=dict(left='cabinet', right='full_panel')))[0]
 
 
-def seed_kitchen(back_ends=False):
+def kitchen_table_demo_model():
+    """The invented kitchen with a table sharing the wall counter's front edge."""
+    from services import twin_model_ops
+    model = kitchen_demo_model()
+    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
+        form='table', host=dict(floor='rm1'), at=[32.0625, 16.625], rotation=90,
+        length_in=72, width_in=36, height_in=36, legs='corner'))[0]
+
+
+def seed_kitchen(back_ends=False, table=False):
     _require_demo_storage('demo kitchen seed')
     from services import twin_store
-    twin_store.update_model(lambda _: island_demo_model() if back_ends else kitchen_demo_model(), 'edit', note='demo L kitchen')
+    twin_store.update_model(lambda _: kitchen_table_demo_model() if table else island_demo_model() if back_ends else kitchen_demo_model(), 'edit', note='demo L kitchen')
 
 
 def kitchen_fixtures_demo_model():

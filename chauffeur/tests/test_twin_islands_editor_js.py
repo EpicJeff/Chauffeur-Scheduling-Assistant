@@ -15,6 +15,42 @@ const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
 const withIsland=()=>{const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'island',host:{floor:'left'},at:[5,8],rotation:0,elements:[{type:'sink',width_in:36},{type:'dishwasher',width_in:24},{type:'base',width_in:18,variant:'drawers'}]}];return p;};
+await test('Task 32 table toggle, presets, materials, handles and Add',async()=>{
+ const h=await mountRealEditor(withIsland());try{
+  h.view.setPlanCamera('demo:ground');h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const {kitchenRun}=await import(file('static/twin/kitchen_runs.js'));const original=kitchenRun(h.getPlan().buildings[0].runs[0]);
+  await press('Table');assert.equal(card().querySelector('h3').textContent,'Table');
+  assert.ok(!('elements' in h.getPlan().buildings[0].runs[0]));
+  assert.equal(card().querySelector('[aria-label="Faces"]'),null);assert.equal(card().querySelector('[aria-label="Door"]'),null);
+  for(const label of ['Length (in)','Width (in)','Height (in)','Legs'])assert.ok(card().querySelector(`[aria-label="${label}"]`),label);
+  for(const label of ['Top','Base'])assert.ok(card().querySelector(`[data-material-slot="${label}"]`),label);
+  await change('Length (in)',84);await change('Width (in)',42);await change('Legs','inset');
+  for(const [text,height] of [['Table 30',30],['Bar 42',42],['Counter 36',36]]){await press(text);assert.equal(h.getPlan().buildings[0].runs[0].height_in??36,height);}
+  await press('Island');assert.deepEqual(kitchenRun(h.getPlan().buildings[0].runs[0]).elements,original.elements);assert.ok(!('length_in' in h.getPlan().buildings[0].runs[0]));
+  await press('Table');assert.equal(h.getPlan().buildings[0].runs[0].length_in,84);assert.equal(h.getPlan().buildings[0].runs[0].legs,'inset');
+  assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').name,'Table');
+  const ref={kind:'run',id:'run:0',building:'demo',level:'ground'};
+  const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>ref,canEdit:()=>true,drag:{},signal:h.abort.signal,onCommit:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);}});
+  for(const [kind,inches] of [['table_end',96],['table_side',48]]){
+   handles.refresh();const handle=handles.handles().find(r=>r.kind===kind);assert.ok(handle,kind);
+   const [clientX,clientY]=h.view.screenOfFloor(...handle.at.slice(0,2),'demo:ground',handle.at[2]);
+   assert.ok(handles.begin({clientX,clientY,pointerId:1},handle));await handles.commit(inches/12);
+   assert.equal(h.ops.at(-1)[kind==='table_end'?'length_in':'width_in'],inches);
+  }
+  assert.ok(document.getElementById('rail-add-table'),'Table next to Island in Add');
+ }finally{h.dispose();}
+});
+await test('Task 32 Add Table places a default table and selects its card',async()=>{
+ const h=await mountRealEditor(roomPlan());let draw;try{
+  h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
+  draw=createDraw({view:h.view,tools:h.tools,getPlan:h.getPlan,canEdit:()=>true,signal:h.abort.signal,visibility:h.visibility,panel:{message(){}},gesture:fn=>fn(),
+   op:async op=>{h.ops.push(op);h.setPlanOnly(applyLocal(h.getPlan(),op).plan);await h.view.settle(h.getPlan());h.tools.refresh();},surfaceAt:(event,options)=>h.library.surfaceAt(event,{...options,modelParts:false})});
+  document.getElementById('rail-add-table').click();await flush();assert.equal(document.getElementById('draw-note').textContent,'Click a room floor where the table goes.');
+  const [clientX,clientY]=h.view.screenOfFloor(5,8,'demo:ground',.5),event={clientX,clientY,pointerId:9};draw.pointerDown(event);draw.pointerUp(event,false);await flush();
+  assert.equal(h.ops.at(-1).form,'table');const r=h.getPlan().buildings[0].runs[0];assert.equal(r.form,'table');assert.ok(!('elements' in r));
+  const {kitchenRun}=await import(file('static/twin/kitchen_runs.js'));const p=kitchenRun(r);assert.deepEqual([p.length_in,p.width_in,p.height_in,p.legs],[72,36,36,'corner']);assert.equal(card().querySelector('h3').textContent,'Table');
+ }finally{draw?.cancel();h.dispose();}
+});
 await test('Task 25 appliance card controls save records',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  for(const type of ['rangetop','beverage_fridge','appliance_bay','filler']){

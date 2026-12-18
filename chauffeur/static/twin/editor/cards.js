@@ -73,6 +73,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   const slots = [];
   const ownSlot = row => slots.push(row);
   const disposeSlots = () => { for (const row of slots.splice(0)) row.dispose(); };
+  const runForms = new Map();
   const equipmentShelf = createEquipmentShelf({ canEdit, queue, op, report, parseLength, feetInches, onSaved: () => draw() });
   const endNames = { x0: 'Left end', x1: 'Right end', y0: 'Front end', y1: 'Back end' };
   const fieldValue = (piece, field) => field === 'length' ? Math.hypot(...piece.to.map((v, i) => v - piece.from[i]))
@@ -84,7 +85,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const { kind, piece, building } = record;
     if (kind === 'bed_plant') return piece.name || 'Bed plant';
     if (kind === 'porch_post') return porchPostTitle(record);
-    if(kind==='run')return piece.kind==='island'?'Island':piece.kind==='built_in'?'Built-in':'Kitchen';
+    if(kind==='run')return piece.kind==='island'?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':'Kitchen';
     if (['porch_fireplace','room_fireplace'].includes(kind)) return 'Fireplace';
     if (kind === 'porch_door') return piece.width_ft>4?'Double door':'Door';
     if (kind === 'porch_stair') return `Stairs ${record.index + 1}`;
@@ -256,7 +257,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         await op({ op: 'update_stair', building: building.id, id: piece.id, [field]: value, ...extra });
         layout = null; draw();
       }) });
-    if(kind==='run')drawRunShelf(host,record,{getPlan,getKit,canEdit,queue,op,report,ownSlot,library,liveRunFit:(building,run)=>view?.liveRunFit?.(building,run),kitchenStats:(building,run)=>view?.kitchenStats?.(building,run),onSaved:()=>{layout=null;draw();}});
+    if(kind==='run')drawRunShelf(host,record,{runForms,getPlan,getKit,canEdit,queue,op,report,ownSlot,library,liveRunFit:(building,run)=>view?.liveRunFit?.(building,run),kitchenStats:(building,run)=>view?.kitchenStats?.(building,run),onSaved:()=>{layout=null;draw();}});
     if(kind==='room_fireplace')drawRoomFireplaceShelf(host,record,{getPlan,getKit,canEdit,queue,op,report,ownSlot,select,library,visibility,onSaved:()=>{layout=null;draw();}});
     drawPorchSidesShelf(host, record, {getPlan,getKit,canEdit,queue,op,report,ownSlot,library,onSaved:()=>{layout=null;draw();}});
     if (['porch_door','porch_fireplace','porch_stair','porch_side'].includes(kind)) {
@@ -574,10 +575,10 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const { kind, piece, building } = record;
       if (!canEdit()) return;
       const count = kind === 'yard_rooms' ? (getPlan().site?.devices || []).filter(d => d.host?.yard_room === piece.id).length : 0;
-      const askTitle = kind === 'run' ? (piece.kind === 'island' ? 'Delete this island?' : piece.kind === 'built_in' ? 'Delete this built-in?' : 'Delete this kitchen?') : kind === 'room_fireplace' ? 'Delete this fireplace?' : kind === 'porch_fireplace' ? 'Delete this porch fireplace?' : kind === 'porch_door' ? 'Delete this porch door?' : kind === 'porch_stair' ? 'Delete these stairs?' : kind === 'porch_post' ? 'Delete this post?' : `Delete ${getLabel(selection)}?`;
+      const askTitle = kind === 'run' ? (piece.kind === 'island' ? (piece.form === 'table' ? 'Delete this table?' : 'Delete this island?') : piece.kind === 'built_in' ? 'Delete this built-in?' : 'Delete this kitchen?') : kind === 'room_fireplace' ? 'Delete this fireplace?' : kind === 'porch_fireplace' ? 'Delete this porch fireplace?' : kind === 'porch_door' ? 'Delete this porch door?' : kind === 'porch_stair' ? 'Delete these stairs?' : kind === 'porch_post' ? 'Delete this post?' : `Delete ${getLabel(selection)}?`;
       const askBody = kind === 'yard_rooms'
         ? `${count} device${count === 1 ? '' : 's'} will be unplaced and remain in Home Assistant. Undo restores the room and its placements.`
-        : kind === 'run' ? (piece.kind === 'island' ? 'Undo restores the island.' : piece.kind === 'built_in' ? 'Undo restores the built-in.' : 'Undo restores the kitchen.') : kind === 'room_fireplace' ? 'Undo restores the fireplace.' : kind === 'porch_fireplace' ? 'Undo restores the porch fireplace.' : kind === 'porch_door' ? 'Undo restores the porch door.' : kind === 'porch_stair' ? 'Undo restores the stairs.' : kind === 'porch_post' ? 'Undo restores the post.'
+        : kind === 'run' ? (piece.kind === 'island' ? (piece.form === 'table' ? 'Undo restores the table.' : 'Undo restores the island.') : piece.kind === 'built_in' ? 'Undo restores the built-in.' : 'Undo restores the kitchen.') : kind === 'room_fireplace' ? 'Undo restores the fireplace.' : kind === 'porch_fireplace' ? 'Undo restores the porch fireplace.' : kind === 'porch_door' ? 'Undo restores the porch door.' : kind === 'porch_stair' ? 'Undo restores the stairs.' : kind === 'porch_post' ? 'Undo restores the post.'
           : 'Attached doors or windows may also be removed. The timeline keeps the earlier house.';
       const deleted = selection;
       if (!await window.promptConfirm(askTitle, askBody, 'Delete', 'Cancel')) return;

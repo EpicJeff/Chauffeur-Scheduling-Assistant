@@ -2504,6 +2504,59 @@ await regression('Task 31 conditional bake marker',async()=>{
   delete q.buildings[0].runs[0].state;q.buildings[0].runs[0].host.floor='missing';assert.ok(!stamp(q).includes('+island-back-ends-1'));
  }
 });
+await regression('Task 32 table top, four legs and aprons at both tiers',async()=>{
+ for(const tier of ['high','low'])for(const legs of ['corner','inset'])for(const rotation of [0,37,90]){
+  const p=islandRoom([{id:'run:0',kind:'island',form:'table',host:{floor:'room'},at:[10,8],rotation,legs,length_in:72,width_in:36,height_in:30}]);
+  const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]);
+  assert.ok(f,'table has a frame');
+  const local=s=>verts(slot(o,s)).map(v=>{const dx=v[0]-10,dz=v[2]-8;return [dx*f.along[0]+dz*f.along[1]+3,v[1]-f.floor,dx*f.inward[0]+dz*f.inward[1]+1.5];});
+  const top=local('counter');assert.equal(tris(slot(o,'counter')),12);assert.equal(slot(o,'doors').length,0);assert.equal(slot(o,'hardware').length,0);
+  near(Math.min(...top.map(v=>v[0])),0);near(Math.max(...top.map(v=>v[0])),6);
+  near(Math.min(...top.map(v=>v[2])),0);near(Math.max(...top.map(v=>v[2])),3);
+  near(Math.min(...top.map(v=>v[1])),28.5/12);near(Math.max(...top.map(v=>v[1])),30/12);
+  const base=local('box'),boxes=[];let cursor=0;for(const n of [24,24,24,24,18,18,18,18]){boxes.push(base.slice(cursor,cursor+n));cursor+=n;}assert.equal(cursor,base.length);
+  assert.equal(boxes.length,8,'four legs and four aprons');
+  const inset=legs==='inset'?3/12:0,t=3.5/12;
+  for(const [i,[x,z]] of [[inset,inset],[6-inset-t,inset],[inset,3-inset-t],[6-inset-t,3-inset-t]].entries()){
+   const v=boxes[i];near(Math.min(...v.map(v=>v[0])),x);near(Math.max(...v.map(v=>v[0])),x+t);near(Math.min(...v.map(v=>v[2])),z);near(Math.max(...v.map(v=>v[2])),z+t);near(Math.min(...v.map(v=>v[1])),0);near(Math.max(...v.map(v=>v[1])),28.5/12);
+  }
+  for(const v of boxes.slice(4)){near(Math.max(...v.map(v=>v[1])),28.5/12);near(Math.min(...v.map(v=>v[1])),24.5/12);}
+  const apron=boxes[4];near(Math.min(...apron.map(v=>v[0])),inset+t);near(Math.max(...apron.map(v=>v[0])),6-inset-t);near(Math.min(...apron.map(v=>v[2])),inset+.5/12);near(Math.max(...apron.map(v=>v[2])),inset+1.25/12);
+ }
+});
+await regression('Task 32 table Top and Base finishes survive moving and resizing',async()=>{
+ const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
+ for(const tier of ['high','low']){
+  const p=islandRoom([{id:'run:0',kind:'island',form:'table',host:{floor:'room'},at:[10,8],materials:{top:{color:'#334455'},base:{color:'#112233'}}}]),b=p.buildings[0],o=await build(p,tier);
+  for(const [s,c] of [['counter','334455'],['box','112233']])assert.equal(slot(o,s)[0].material.color.getHexString(),c);
+  const partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:b.runs[0],parent:o.groups.levels['b:L'],parts:partsFor('run:0'),partsFor,boxGeometry,tier});
+  try{
+   const next=structuredClone(b);next.runs[0].at=[10.25,8];assert.equal(drag.update(next,next.runs[0]),true,'table moves by the task 24 transform path');
+   next.runs[0].length_in=84;assert.equal(drag.update(next,next.runs[0]),false);drag.preview(next);
+   for(const [s,c] of [['counter','334455'],['box','112233']]){const rows=visibleMeshes(drag.group).filter(o=>o.userData.bakePart==='kitchen-run-'+s);assert.ok(rows.length);assert.ok(rows.every(o=>o.material.color.getHexString()===c));}
+  }finally{drag.dispose();}
+ }
+});
+await regression('Task 32 conditional bake marker',async()=>{
+ const p=islandRoom([{id:'run:0',kind:'island',form:'table',host:{floor:'room'},at:[10,8]}]);
+ const stamp=p=>keyInputs({plan:p}).generator;
+ assert.ok(stamp(p).includes('+island-table-1'));
+ for(const state of ['ghost','proposal']){const q=structuredClone(p);q.buildings[0].runs[0].state=state;assert.ok(!stamp(q).includes('+island-table-1'));}
+ p.buildings[0].runs[0].width_in=1;assert.ok(!stamp(p).includes('+island-table-1'));
+});
+await regression('Task 32 demo table cost pin',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ assert.ok(config.tableDemo?.buildings,'table demo exists');
+ for(const tier of ['high','low']){
+  const base=await build(config.kitchenDemo,tier),o=await build(config.tableDemo,tier),before=kitchenStats(base.root,{tier}),after=kitchenStats(o.root,{tier});
+  console.log('TABLE_COST '+JSON.stringify({tier,before,after,deltaTriangles:after.triangles-before.triangles}));
+  assert.equal(after.draws,before.draws);assert.equal(after.triangles-before.triangles,68);
+  const r=config.tableDemo.buildings[0].runs.find(r=>r.form==='table');assert.ok(r);
+  const red=(o.pickObjects.get(config.tableDemo.buildings[0].id+':'+r.id)?.userData.partObjects||[]).filter(r=>r.object.userData.bakePart==='kitchen-run-red');assert.equal(red.length,0,'butting table is not red');
+  const mats=o=>[...new Set(meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run').map(x=>{const {uuid,metadata,...m}=x.material.toJSON();return JSON.stringify(m);} ))].sort();
+  assert.deepEqual(mats(o),mats(base),'0 new programs');assert.equal(new Set(meshes(o).flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture))).size,0);
+ }
+});
 await regression('Task 31 second demo island cost pin',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
  for(const tier of ['high','low']){
@@ -2622,8 +2675,10 @@ console.log('PASS kitchen and built-in elements, styles, tiers, windows, corners
 if __name__ == '__main__':
     sys.path.insert(0,str(ROOT))
     from tools.demo_seed import kitchen_fixtures_demo_model, kitchen_appliances_demo_model, kitchen_demo_model, island_demo_model
+    from tools import demo_seed
     from services.twin_model_bridge import flatten
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
     sys.exit(run(DRIVER, {'kit': kit,'fixtureDemo':flatten(kitchen_fixtures_demo_model()),'appliancesDemo':flatten(kitchen_appliances_demo_model()),
-                          'kitchenDemo':flatten(kitchen_demo_model()),'islandDemo':flatten(island_demo_model())}))
+                          'kitchenDemo':flatten(kitchen_demo_model()),'islandDemo':flatten(island_demo_model()),
+                          'tableDemo':flatten(demo_seed.kitchen_table_demo_model()) if hasattr(demo_seed,'kitchen_table_demo_model') else None}))

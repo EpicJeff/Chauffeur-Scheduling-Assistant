@@ -29,6 +29,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-tv-glow --timeout 360 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-editor-light-preview --timeout 360 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-sky-orbit --timeout 300 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-kitchen-table --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-island --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-island-card --timeout 240 --out "<dir>"
 
@@ -111,7 +112,7 @@ OPT_IN_SHOTS += ('twin-window-types', 'twin-shutters')
 OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
 OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before')
 OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
-OPT_IN_SHOTS += ('twin-dormer-interior', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-island-card', 'twin-built-ins', 'twin-mudroom')
+OPT_IN_SHOTS += ('twin-dormer-interior', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom')
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -196,6 +197,7 @@ SURFACE_LABELS['twin-kitchen-appliances'] = 'Kitchen rangetop, fluted pull-forwa
 SURFACE_LABELS['twin-kitchen-fixtures'] = 'Kitchen apron sink and over-the-range microwave'
 SURFACE_LABELS['twin-kitchen-fixtures-card'] = 'Kitchen sink style, backsplash and fixture model controls'
 SURFACE_LABELS['twin-island'] = 'Two kitchen islands with seating, shallow back storage and finished ends'
+SURFACE_LABELS['twin-kitchen-table'] = 'Kitchen table butting the counter as a peninsula'
 SURFACE_LABELS['twin-island-card'] = 'Island card: shallow back, seating, cabinet and full panel ends'
 SURFACE_LABELS['twin-built-ins'] = 'Living room fireplace with stone band, full mantel and alcove built-ins'
 SURFACE_LABELS['twin-built-ins-card'] = 'Built-in alcove layout, elements and style card'
@@ -851,8 +853,9 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Element 1 type"]') && window.__editor.selected()?.kind === 'run';
   }
-  if (shot === 'twin-island' || shot === 'twin-island-card') {
+  if (shot === 'twin-island' || shot === 'twin-kitchen-table' || shot === 'twin-island-card') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (shot === 'twin-kitchen-table') ready = ready && view.plan?.buildings?.some(b => b.runs?.some(r => r.form === 'table' && !['ghost', 'proposal'].includes(r.state)));
     const lighting = document.querySelector('#twin-bake-controls output');
     if (final) ready = ready && !!lighting && !lighting.textContent.includes('Checking baked lighting');
     if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Left end"]')
@@ -1438,7 +1441,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake')
         isolated += ('config-bake-runner',)
         isolated += ('twin-bake-runner',)
-        isolated += ('twin-window-types', 'twin-shutters', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-island-card', 'twin-built-ins', 'twin-mudroom')
+        isolated += ('twin-window-types', 'twin-shutters', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom')
         isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
         isolated += ('twin-plant-costs',)
         isolated += ('twin-robot-mower',)
@@ -2957,7 +2960,7 @@ def _capture_pages(served, data, token, out, shots):
             goto_surface(desktop, 'wall-board', 'home?panel=true&kiosk=true')
             save(desktop, 'wall-board')
         _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
-        editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
         if 'twin-shutters' in shots:
@@ -3186,6 +3189,11 @@ def _capture_pages(served, data, token, out, shots):
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
                               v.setCameraState({position:[5.49,1.68,-2.44],target:[9.45,1.22,-5.49]});v.render();
+                            }""")
+                        elif shot == 'twin-kitchen-table':
+                            editor.evaluate("""() => {
+                              const v=window.__twin;v.setView('synth-house:L1');
+                              v.setCameraState({position:[7.4,2.4,-2.7],target:[9.7,0.7,-5.2]});v.render();
                             }""")
                         elif shot in ('twin-island', 'twin-island-card'):
                             editor.evaluate("""() => {
@@ -3506,7 +3514,7 @@ def _capture_pages(served, data, token, out, shots):
                     if shot.startswith('twin-awning-'):
                         label = 'Support kind' if shot == 'twin-awning-editor' else 'Ceiling underneath'
                         editor.wait_for_selector(f'[aria-label="{label}"]', state='visible', timeout=READY_TIMEOUT)
-                    if shot in ('twin-island', 'twin-island-card'):
+                    if shot in ('twin-island', 'twin-kitchen-table', 'twin-island-card'):
                         editor.wait_for_function('''() => { const o = document.querySelector('#twin-bake-controls output'); return !!o && !o.textContent.includes('Checking baked lighting'); }''', timeout=LIGHTING_TIMEOUT)
                     if shot == 'twin-island-card':
                         _save_island_card(editor, save)
@@ -4588,9 +4596,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-porch-door' in shots:
             from tools.demo_seed import seed_porch_door
             seed_porch_door()
-        if any(shot in shots for shot in ('twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-island-card')):
+        if any(shot in shots for shot in ('twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card')):
             from tools.demo_seed import seed_kitchen
-            seed_kitchen(back_ends=any(s in shots for s in ('twin-island','twin-island-card')))
+            seed_kitchen(back_ends=any(s in shots for s in ('twin-island','twin-island-card')), table='twin-kitchen-table' in shots)
         if 'twin-kitchen-panels' in shots:
             from tools.demo_seed import seed_kitchen_panels
             seed_kitchen_panels()
