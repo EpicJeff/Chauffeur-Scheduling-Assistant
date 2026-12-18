@@ -80,6 +80,29 @@ function settle(v){fakeNow+=300;v.render();}
 function zoom(v,d,h=1,x=15,y=10){step(v,d,h,x,y);settle(v);}
 const roof=(v,id='main')=>v.groups.roof.children.find(g=>g.userData.buildingId===id);
 function opacity(group){let value=null;group.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31))value??=o.material.opacity;});return value;}
+await test('interior_uncut_rolls_back_when_a_later_read_throws',async()=>{
+ const p=plan(),model=buildTwin(p,{materials:{}},'low',{viewing:true});await model.ready;
+ const view={plan:p,camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()},roomLights:[],renderer3:{domElement:{},shadowMap:{}}};
+ const v=M.createViewing(view,model,()=>0,()=>{},{explicit:true});v.select('main:L1');v.update(0);v.update(1000);
+ const groups=[],materials=new Map(),planes=new Map();model.root.traverse(o=>{groups.push([o,o.visible]);for(const m of [].concat(o.material||[])){materials.set(m,[m.opacity,m.depthWrite]);for(const p of m.clippingPlanes||[])planes.set(p,p.constant);}});
+ const descriptor=Object.getOwnPropertyDescriptor(model.groups,'gableFull');
+ Object.defineProperty(model.groups,'gableFull',{configurable:true,get(){throw Error('intentional interior failure');}});
+ try{
+  assert.throws(()=>v.uncut({interior:true}),/intentional interior failure/);
+  for(const [o,value] of groups)assert.equal(o.visible,value,'visibility rolls back on throw');
+  for(const [m,[opacity,depth]] of materials){assert.equal(m.opacity,opacity);assert.equal(m.depthWrite,depth);}
+  for(const [p,value] of planes)assert.equal(p.constant,value,'cut planes roll back on throw');
+ }finally{Object.defineProperty(model.groups,'gableFull',descriptor);v.dispose();}
+});
+await test('interior_uncut_restores_duplicate_material_in_reverse_order',async()=>{
+ const p=plan(),model=buildTwin(p,{materials:{}},'low',{viewing:true});await model.ready;
+ const view={plan:p,camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()},roomLights:[],renderer3:{domElement:{},shadowMap:{}}};
+ const v=M.createViewing(view,model,()=>0,()=>{},{explicit:true}),channels=new Map();
+ model.root.traverse(o=>{for(const m of [].concat(o.material||[]))if(m.clippingPlanes?.length)channels.set(m.clippingPlanes[0],m);});
+ const sources=[...channels.values()];assert.ok(sources.length>1);
+ const shared=new THREE.MeshStandardMaterial({opacity:.37,depthWrite:false});v.adopt(sources[0],shared);v.adopt(sources[1],shared);
+ try{const undo=v.uncut({interior:true});undo();assert.equal(shared.opacity,.37);assert.equal(shared.depthWrite,false);}finally{v.dispose();shared.dispose();}
+});
 await test('fade band is clamped, eased, continuous and hysteresis resists threshold noise',()=>{
   assert.equal(M.fadeAlpha(0,10,20),0);assert.equal(M.fadeAlpha(30,10,20),1);
   assert.equal(M.fadeAlpha(15,10,20),.5);

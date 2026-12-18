@@ -60,14 +60,50 @@ location.pathname='/house/editor';document.body.append(document.createElement('c
 const check=eval('('+input.check+')');window.__editor={ready:true};
 window.__twin={ready:true,stats:()=>({triangles:100}),plan:{buildings:[{id:'synth-house',runs:[{kind:'bath'}]}]}};
 assert.equal(check({shot:'twin-bath-vanities'}).ready,true);
-const reflections={tier:'high',probes:[]};window.__twin.reflectionInfo=()=>reflections;
-assert.equal(check({shot:'twin-bath-mirror'}).ready,false,'wait for the queued room capture');
-reflections.probes=[{id:'mirror:rm1',fresh:false}];assert.equal(check({shot:'twin-bath-mirror'}).ready,false);
-for(const tier of ['high','medium']){reflections.tier=tier;reflections.probes[0].fresh=true;assert.equal(check({shot:'twin-bath-mirror'}).ready,true);}
-reflections.tier='low';reflections.probes=[];assert.equal(check({shot:'twin-bath-mirror'}).ready,true,'Low intentionally keeps the sky');
+const reflections={tier:'high',probes:[],pending:false};window.__twin.reflectionInfo=()=>reflections;
+window.__demoBathProbeAfter=3;
+window.__twin.bake={state:()=>({key:'fresh-bath',baking:false}),fresh:()=>['light.demo_bathroom_vanity']};
+const final=shot=>check({shot,final:true}).ready;
+for(const shot of ['twin-bath-mirror','twin-bath-vanities']){
+ assert.equal(final(shot),false,'wait for the queued room capture');
+ reflections.probes=[{id:'mirror:rm1',fresh:true,captures:3}];assert.equal(final(shot),false,'pre-bake cube cannot pass');
+ reflections.probes[0].captures=4;reflections.probes[0].fresh=false;assert.equal(final(shot),false);
+ for(const tier of ['high','medium']){reflections.tier=tier;reflections.probes[0].fresh=true;assert.equal(final(shot),true);}
+ reflections.pending=true;assert.equal(final(shot),false,'wait for shader warm-up too');reflections.pending=false;
+ window.__twin.bake.fresh=()=>[];assert.equal(final(shot),false,'unbaked room cannot pass');
+ window.__twin.bake.fresh=()=>['light.demo_bathroom_vanity'];
+ window.__twin.bake.state=()=>({key:'fresh-bath',baking:true});assert.equal(final(shot),false);
+ window.__twin.bake.state=()=>({key:'fresh-bath',baking:false});
+ reflections.tier='low';reflections.probes=[];assert.equal(final(shot),true,'Low captures a baked room without a probe');
+ reflections.tier='high';
+}
 for(const state of ['ghost','proposal']){window.__twin.plan.buildings[0].runs[0].state=state;assert.equal(check({shot:'twin-bath-vanities'}).ready,false);}
 window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vanities'}).ready,false);
 ''',dict(root=ROOT.as_posix(),check=demo_capture.SURFACE_STATE))
+        self.assertEqual(code,0,output)
+
+    def test_bath_shots_bake_once_and_use_west_mirror_pose(self):
+        sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
+        from tools import demo_capture as demo
+        tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities')))")
+        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities')")
+        editor=Mock()
+        scope=dict(editor=editor,editor_shots=['twin-bath-mirror','twin-bath-vanities'],first_editor_shot='twin-bath-mirror',shot='twin-bath-mirror',
+                   _shot_stage=lambda *a,**k:nullcontext(),BAKE_TIMEOUT=demo.BAKE_TIMEOUT,READY_TIMEOUT=demo.READY_TIMEOUT,TWIN_READY_TIMEOUT=demo.TWIN_READY_TIMEOUT,SURFACE_STATE=demo.SURFACE_STATE)
+        for node in (bake,refresh):exec(compile(ast.Module(body=[node],type_ignores=[]),'<bath-capture>','exec'),scope)
+        editor.get_by_role.assert_called_once_with('button',name='Bake lighting',exact=True)
+        editor.get_by_role.return_value.click.assert_called_once()
+        self.assertEqual(editor.wait_for_function.call_count,3)
+        self.assertEqual(editor.wait_for_function.call_args.kwargs['timeout'],demo.BAKE_TIMEOUT)
+        self.assertIn("v.reflectionsChanged('bake')",editor.evaluate.call_args.args[0])
+        pose=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot == 'twin-bath-mirror'")
+        editor.reset_mock();exec(compile(ast.Module(body=pose.body,type_ignores=[]),'<bath-pose>','exec'),scope)
+        from twin_editor_dom import PRELUDE,run_node
+        code,output=run_node(PRELUDE+r'''
+let pose;window.__twin={setView:id=>assert.equal(id,'synth-house:L1'),setCameraState:p=>pose=p,render(){}};
+eval('('+input.pose+')')();assert.deepEqual(pose,{position:[0.305,1.524,-0.844],target:[1.524,1.402,-2.957]});
+''',dict(root=ROOT.as_posix(),pose=editor.evaluate.call_args.args[0]))
         self.assertEqual(code,0,output)
 
     def test_task34_stacked_tall_scene_and_shot(self):

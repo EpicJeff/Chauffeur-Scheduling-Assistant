@@ -58,6 +58,8 @@ SHOTS = ('my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 # Adding twin-eave-streams pushes the full default run over 145 s, and
 # twin-lit-models (lighting bake + model warmup) needs --timeout 240 on its own,
 # so both new shots are opt-in by name (--shot <name>) rather than in SHOTS.
+# twin-bath-mirror / twin-bath-vanities also need --timeout 240 for a fresh bake
+# and a new room probe after it (Low skips the probe).
 OPT_IN_SHOTS = (
     'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
     'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
@@ -856,9 +858,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'twin-bath-card') ready = seen('#piece-card [aria-label="Counter height (in)"]') && seen('#piece-card [aria-label="Element 1 Mirror lights"]');
   if (['twin-bath-vanities', 'twin-bath-mirror'].includes(shot)) ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true
     && view.plan?.buildings?.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state)));
-  if (shot === 'twin-bath-mirror' && ready) {
-    const reflections = view.reflectionInfo?.();
-    ready = !!reflections && (reflections.tier === 'low' || reflections.probes.some(p => p.id === 'mirror:rm1' && p.fresh));
+  if (['twin-bath-vanities', 'twin-bath-mirror'].includes(shot) && ready && final) {
+    const reflections = view.reflectionInfo?.(), bake = view.bake?.state?.();
+    ready = !!bake?.key && !bake.baking && (view.bake?.fresh?.() || []).includes('light.demo_bathroom_vanity')
+      && !!reflections && (reflections.tier === 'low' || reflections.probes.some(p =>
+        p.id === 'mirror:rm1' && p.fresh && p.captures > (window.__demoBathProbeAfter ?? Infinity)))
+      && !reflections.pending;
   }
   if (shot === 'twin-kitchen' || shot === 'twin-kitchen-card' || shot === 'twin-kitchen-hood' || shot === 'twin-kitchen-appliances' || shot === 'twin-kitchen-panels' || shot === 'twin-kitchen-stacked-tall' || shot === 'twin-kitchen-fixtures' || shot === 'twin-kitchen-fixtures-card') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -3005,6 +3010,17 @@ def _capture_pages(served, data, token, out, shots):
                         time: v.state?.time ?? null,
                       };
                     }""")
+                if any(name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities')):
+                    # Both stills share this bake; allow --timeout 240 for bake + fresh probe.
+                    with _shot_stage(first_editor_shot, 'bathroom lighting bake', timeout=BAKE_TIMEOUT):
+                        editor.wait_for_function(
+                            "() => !!window.__twin?.bake && /^Lighting /.test(document.querySelector('#twin-bake-controls output')?.textContent || '')",
+                            timeout=TWIN_READY_TIMEOUT)
+                        editor.get_by_role('button', name='Bake lighting', exact=True).click(timeout=READY_TIMEOUT)
+                        editor.wait_for_function(
+                            """() => {const b=window.__twin.bake, s=b.state();
+                              return !!s?.key && !s.baking && b.fresh().includes('light.demo_bathroom_vanity');}""",
+                            timeout=BAKE_TIMEOUT)
                 for shot in editor_shots:
                     with _shot_stage(shot, 'editor', timeout=READY_TIMEOUT):
                         if shot in ('twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance'):
@@ -3186,9 +3202,9 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-bath-mirror':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              // Double vanity on the north wall; eye at 5 ft,
-                              // 30 degrees from its inward-facing normal.
-                              v.setCameraState({position:[2.02,1.52,-1.68],target:[1.28,1.52,-2.96]});v.render();
+                              // West of the north-wall mirror, eye 5 ft, 8 ft back,
+                              // 30 degrees off normal; tower stays beside it.
+                              v.setCameraState({position:[0.305,1.524,-0.844],target:[1.524,1.402,-2.957]});v.render();
                             }""")
                         elif shot == 'twin-bath-vanities':
                             editor.evaluate("""() => {
@@ -3545,6 +3561,14 @@ def _capture_pages(served, data, token, out, shots):
                     if shot == 'twin-island-card':
                         _save_island_card(editor, save)
                     else:
+                        if shot in ('twin-bath-mirror', 'twin-bath-vanities'):
+                            with _shot_stage(shot, 'fresh bathroom reflection after bake', timeout=BAKE_TIMEOUT):
+                                editor.evaluate("""() => {const v=window.__twin;
+                                  window.__demoBathProbeAfter=v.reflectionInfo().probes.find(p=>p.id==='mirror:rm1')?.captures ?? 0;
+                                  v.reflectionsChanged('bake');v.render();}""")
+                                editor.wait_for_function(
+                                    '(spec) => (' + SURFACE_STATE + ')(spec).ready',
+                                    arg=dict(shot=shot, final=True), timeout=BAKE_TIMEOUT)
                         save(editor, shot, True)
                     if shot in ('twin-kitchen', 'twin-kitchen-fixtures'):
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")

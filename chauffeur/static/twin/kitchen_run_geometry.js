@@ -906,7 +906,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter',kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
         if(own){
           finish=material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level)));
-          if(slot==='mirror'){
+          if(slot==='mirror'&&tier!=='low'){
             const source=finish,key=`bath-mirror:${roomId}:${source.uuid}`;
             finish=material(()=>{
               if(!materials.has(key)){
@@ -926,10 +926,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           }
           ref=surfaceRef(role,level,own);
         }else{
-          const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=slot==='mirror'?`bath-mirror:${roomId}:${color}`:`bath-${slot}:${color}`;
+          const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=slot==='mirror'&&tier!=='low'?`bath-mirror:${roomId}:${color}`:`bath-${slot}:${color}`;
           finish=material(()=>{if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:`bath-${slot}`,color,roughness:slot==='mirror'?.03:.2,metalness:slot==='mirror'?1:0}));return materials.get(key);});
+          if(slot==='mirror'&&tier!=='low')reflectionMaterial(finish,'mirror',roomId);
         }
-        if(slot==='mirror'&&tier!=='low')reflectionMaterial(finish,'mirror',roomId);
       }
       else if(ceramic&&!p.materials.sink)finish=whiteAppliance?.()??mat('stainless',level);
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);

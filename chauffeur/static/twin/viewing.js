@@ -313,30 +313,24 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
     // The whole house for one pass (a reflection capture): the cut planes lift
     // without changing any program. Returns the undo.
     uncut({interior = false} = {}) {
-      const saved = channels.map(c => [c.plane, c.plane.constant]);
-      for (const [plane] of saved) plane.constant = 1e6 * .3048;
-      // A room cube needs the closed walls and ceiling, even in a pinned floor
-      // view. Lifting planes alone leaves the full-wall and roof channels off.
-      // Keep their warmed transparent/clipping programs; only restore opacity
-      // and visibility for this pass, then put the editor back exactly.
-      const groups = [], materials = [];
-      if (interior) {
-        const cuts = new Set(buildings.flatMap(b=>b.floors.flatMap(f=>f.cut)));
-        for (const c of channels) {
-          groups.push([c.group,c.group.visible]); c.group.visible = !cuts.has(c);
-          for (const {m,opacity,depth} of c.materials) {
-            materials.push([m,m.opacity,m.depthWrite]); m.opacity = opacity; m.depthWrite = depth;
-          }
-        }
-        for (const group of [model.groups.roof,model.groups.gableFull]) {
-          groups.push([group,group.visible]); group.visible = true;
-        }
-      }
-      return () => {
-        saved.forEach(([plane, constant]) => { plane.constant = constant; });
-        groups.forEach(([group,visible])=>{group.visible=visible;});
-        materials.forEach(([m,opacity,depth])=>{m.opacity=opacity;m.depthWrite=depth;});
+      const undo = [];
+      const restore = () => { for (let i=undo.length-1;i>=0;i--) undo[i](); };
+      const set = (object, key, value) => {
+        const saved = object[key]; undo.push(() => { object[key] = saved; }); object[key] = value;
       };
+      try {
+        for (const c of channels) set(c.plane,'constant',1e6 * .3048);
+        // Close the room using the already warmed clipping/transparent programs.
+        if (interior) {
+          const cuts = new Set(buildings.flatMap(b=>b.floors.flatMap(f=>f.cut)));
+          for (const c of channels) {
+            set(c.group,'visible',!cuts.has(c));
+            for (const {m,opacity,depth} of c.materials) { set(m,'opacity',opacity); set(m,'depthWrite',depth); }
+          }
+          for (const group of [model.groups.roof,model.groups.gableFull]) set(group,'visible',true);
+        }
+        return restore;
+      } catch (error) { restore(); throw error; }
     },
     refresh,
     adopt(source, material, {parameters = true} = {}) {
