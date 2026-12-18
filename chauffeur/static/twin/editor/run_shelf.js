@@ -200,9 +200,9 @@ export function drawRunShelf(host,record,options) {
   const materials=section('Materials'),roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',top:'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
   for(const key of (island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
     resolve:ref=>{
-      const sinks=parsed().elements.filter(e=>e.type==='sink'),allApron=sinks.length>0&&sinks.every(e=>e.style==='apron');
-      const inheritedSink=key==='sink'&&!ref;
-      const fallback=key==='hood'?parsed().materials.box:inheritedSink?(allApron?{id:'stainless',color:'#f2f3f5'}:parsed().materials.appliance):null;
+      const q=parsed(),inheritedSink=key==='sink'&&!ref;
+      const sinks=inheritedSink?(q?.elements||[]).filter(e=>e.type==='sink'):[],allApron=sinks.length>0&&sinks.every(e=>e.style==='apron');
+      const fallback=key==='hood'?q?.materials.box:inheritedSink?(allApron?{id:'stainless',color:'#f2f3f5'}:q?.materials.appliance):null;
       const description=surfaceDescription(getPlan(),{ref:ref??fallback,role:roles[key],building:building(),level:frame()?.level},getKit());
       if(inheritedSink){
         const name=allApron?'Ceramic':sinks.some(e=>e.style==='apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
