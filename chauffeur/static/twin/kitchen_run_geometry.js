@@ -276,13 +276,16 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       const n=(b-a)<=splitIn*I+EPS?1:2;
       for(let j=0;j<n;j++)front(a+(b-a)*j/n,a+(b-a)*(j+1)/n,y0,y1,z,false,upper,style,j===0?1:-1);
     };
-    // A proper rotation keeps the door winding and its wall-side hinge intact.
+    // A proper rotation keeps door winding and latch handedness intact.
     const endSign=index=>(index===0?1:-1)*(run.host.side==='left'?1:-1);
-    const endFront=(a,b,y0,y1,d,index,upper=false,style=p.style.door,pullY=null)=>{
+    const endFront=(a,b,y0,y1,d,index,upper=false,style=p.style.door,pullY=null,splitIn=21)=>{
       const sign=endSign(index),saved=localTransform;
       localTransform=new THREE.Matrix4().makeBasis(new THREE.Vector3(0,0,-sign),new THREE.Vector3(0,1,0),new THREE.Vector3(sign,0,0))
         .setPosition(sign>0?b:a,0,sign>0?d:0);
-      try{front(0,d,y0,y1,0,false,upper,style,sign>0?-1:1,pullY);}finally{localTransform=saved;}
+      try{
+        const n=d<=splitIn*I+EPS?1:2;
+        for(let j=0;j<n;j++)front(d*j/n,d*(j+1)/n,y0,y1,0,false,upper,style,n===1?(sign>0?-1:1):j===0?1:-1,pullY);
+      }finally{localTransform=saved;}
     };
     const crown=(a,b,z)=>{if(p.style.crown){box('box',a,b,top,top+SIZES.crown_in*I,0,z);if(high)box('box',a,b,top+2*I,top+SIZES.crown_in*I,z,z+.5*I);}};
     // Tall-body call sites pass topTier=false; a 'lower' record never reaches them (validators refuse it on stacked tall types).
@@ -296,7 +299,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       box('box',ca,ca+.75*I,y0,y1,0,d);box('box',cb-.75*I,cb,y0,y1,0,d);
       if(type==='shelf'){for(let y=y0+12*I;y<y1-EPS;y+=12*I)box('box',a,b,y,y+.75*I,0,d);}
       else if(turnedIndex!==null){
-        endFront(a,b,y0,y1,d+.75*I,turnedIndex,upper,doorStyle??p.style.door);
+        endFront(a,b,y0,y1,d+.75*I,turnedIndex,upper,doorStyle??p.style.door,null,splitIn);
         box('doors',a,b,y0,y1,d,d+.75*I);
       }else doors(a,b,y0,y1,d+.75*I,upper,doorStyle??(['glass','stacked-glass'].includes(type)?type:p.style.door),splitIn);
     };
@@ -719,7 +722,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         }
         if(e.type==='pantry'||e.type==='fridge'&&e.variant==='panel'&&!model){
           const mid=tallStack?Math.min(ub,top):top/2;
-          if(e.faces==='end'){endFront(a,b,toe,top,depth,s.index,false,p.style.door,Math.min(mid,runUpperTop/2)-3*I-reveal/2);box('doors',a,b,toe,top,depth-.75*I,depth);}
+          if(e.faces==='end'){endFront(a,b,toe,top,depth,s.index,false,p.style.door,Math.min(mid,runUpperTop/2)-3*I-reveal/2,e.splitIn??21);box('doors',a,b,toe,top,depth-.75*I,depth);}
           else{doors(a,b,toe,mid,depth);doors(a,b,mid,top,depth,true,tallStack?stackedStyle(e):p.style.door);}
         }
         if(e.type==='oven_tower'){

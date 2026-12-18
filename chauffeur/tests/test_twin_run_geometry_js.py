@@ -72,7 +72,12 @@ await regression('Task47 turned pantry, upper filler, hutch and conditional bake
    assert.ok(ts.some(t=>t.n[2]>.99&&t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft&&Math.abs(t.c[2]-2)<1e-4),'finished room panel');
    const handles=localTriangles(o,p,'hardware').filter(t=>t.c[0]*sign>edge*sign);
    assert.equal(handles.length>0,tier==='high');if(tier==='high'){
-    assert.ok(handles.every(t=>t.c[2]>1.5),'pull near room, hinge at wall');
+     assert.ok(handles.every(t=>Math.abs(t.c[2]-1)<.25),'paired pulls meet in middle of turned face');
+     for(const upper of stacked?[false,true]:[false]){
+      const pulls=handles.filter(t=>(t.c[1]>=7.5)===upper);
+      assert.equal(pulls.length,20,'two bar pulls per tier (back faces sit on the door plane)');
+      assert.ok(pulls.some(t=>t.c[2]<1)&&pulls.some(t=>t.c[2]>1),'pulls straddle centre seam');
+     }
     const main=handles.filter(t=>t.c[1]<7.5).flatMap(t=>t.v),centre=(Math.min(...main.map(v=>v[1]))+Math.max(...main.map(v=>v[1])))/2;
     assert.ok(centre>=36/12&&centre<=48/12,'main pantry pull at reachable height');
     const frontPlan=structuredClone(p),frontElement=frontPlan.buildings[0].runs[0].elements[index];delete frontElement.faces;frontElement.upper={type:'none'};
@@ -113,13 +118,54 @@ await regression('Task47 turned pantry, upper filler, hutch and conditional bake
   const chimney=plan([{type:'base',width_in:30,upper:{type:'cabinet',hutch:true}},{type:'range',width_in:36,upper:{type:'chimney_hood'}},{type:'base',width_in:30}]),co=await build(chimney,tier);
   const canopySide=localTriangles(co,chimney,'backsplash').filter(t=>t.c[0]>17.5&&t.c[0]<17.75);assert.ok(canopySide.length);near(Math.min(...canopySide.flatMap(t=>t.v.map(v=>v[1]))),3);
  }
- const features=[['+run-end-turn-1',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-2',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}]];
+ const features=[['+run-end-turn-2',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-2',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}]];
  for(const [marker,e,extra] of features){
   assert.ok(!keyInputs({plan:plan()}).generator.includes(marker));
   const p=plan(e,extra);assert.ok(keyInputs({plan:p}).generator.includes(marker));p.buildings[0].runs[0].state='ghost';assert.ok(!keyInputs({plan:p}).generator.includes(marker));
   p.buildings[0].runs[0].state='proposal';assert.ok(!keyInputs({plan:p}).generator.includes(marker));delete p.buildings[0].runs[0].state;p.buildings[0].runs[0].elements[0].width_in=-1;assert.ok(!keyInputs({plan:p}).generator.includes(marker));
  }
  assert.ok(!keyInputs({plan:plan([{type:'filler',upper:{type:'cabinet'}}])}).generator.includes('+run-filler-upper-1'));
+});
+await regression('turned pantry body and topper split at the front-facing door threshold',async()=>{
+ const {SIZES}=await import(file('static/twin/kitchen_runs.js')),saved=SIZES.base_depth_in;
+ try{
+  for(const tier of ['high','low'])for(const depth of [20,21,24]){
+   // Kitchens currently default to 24 in; vary the shared size to exercise the face-width threshold.
+   SIZES.base_depth_in=depth;
+   const p=plan([{type:'pantry',width_in:9,faces:'end',upper:{type:'stacked'}}],{style:{door:'slab'}}),o=await build(p,tier);
+   const n=depth<=21?1:2,ts=localTriangles(o,p,'doors').filter(t=>t.n[0]>.99&&Math.abs(t.c[0]-20)<1e-4&&t.v.some(v=>v[2]<(depth-.75)/12-1e-4));
+   assert.equal(countFronts(o),2*n,'body and topper door count');
+   for(const upper of [false,true])assert.equal(ts.filter(t=>(t.c[1]>=7.5)===upper).length,n*2,'each tier splits independently');
+   assert.equal(slot(o,'hardware').length>0,tier==='high','Low preserves flat fronts without pulls');
+  }
+ }finally{SIZES.base_depth_in=saved;}
+});
+await regression('turned pantry demo cost stays in existing material slots',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ for(const tier of ['high','low']){
+  const o=await build(config.endPantryDemo,tier),stats=kitchenStats(o.root,{tier});
+  console.log('END_PANTRY_COST '+JSON.stringify(stats));
+  assert.deepEqual(stats,{triangles:tier==='high'?2832:1032,draws:tier==='high'?6:5,tier});
+ }
+});
+await regression('outside-corner pantry fits flush and colours only a real overrun red',async()=>{
+ const {runFit,runSlideAt}=await import(file('static/twin/kitchen_runs.js'));
+ for(const tier of ['high','low'])for(const side of ['left','right'])for(const faces of ['front','end']){
+  const p=plan([{type:'pantry',width_in:9,faces,upper:{type:'none'}}],{at:32+2/12});
+  const b=p.buildings[0],r=b.runs[0];
+  b.rooms[0].polygon=b.levels[0].outline=[[0,-28],[34,-28],[34,28],[0,28]];
+  b.walls=[{id:'south',level:'L',from:[0,0],to:[32,0],height:9,thickness:4/12},
+   {id:'return',level:'L',from:[32,0],to:[32,side==='left'?-4:4],height:9,thickness:4/12}];
+  r.host.side=side;if(side==='right')r.at-=9/12;
+  const f=runFrame(b,r);near(f.line.end,32+2/12);
+  near(runSlideAt(r,f,100),r.at);
+  assert.ok(!runFit(b,r).some(i=>i.kind==='wall_end'));
+  assert.equal(slot(await build(p,tier),'red').length,0,'flush pantry stays clear at either orientation');
+  r.at+=.5/12;
+  assert.deepEqual(runFit(b,r).filter(i=>i.kind==='wall_end'),[{element:0,kind:'wall_end',overrun_in:.5,message:'Pantry runs 0.5 in past the wall end.'}]);
+  const red=slot(await build(p,tier),'red');assert.ok(red.length);
+  assert.ok(verts(red).every(v=>v[0]>=32+2/12-1e-4),'red starts at the actual outer edge');
+ }
 });
 await regression('Task47 filler returns beside open uppers and covered neighbours',async()=>{
  for(const tier of ['high','low'])for(const type of ['none','hood','floating_shelf','cabinet','glass','shelf','stacked','filler','niche','microwave','pantry']){
@@ -3546,6 +3592,7 @@ if __name__ == '__main__':
     sys.exit(run(DRIVER, {'kit': kit,'fixtureDemo':flatten(kitchen_fixtures_demo_model()),'appliancesDemo':flatten(kitchen_appliances_demo_model()),
                           'kitchenDemo':flatten(kitchen_demo_model()),'islandDemo':flatten(island_demo_model()),
                           'stackedTallDemo':flatten(demo_seed.kitchen_stacked_tall_demo_model()),
+                           'endPantryDemo':flatten(demo_seed.kitchen_end_pantry_demo_model()),
                           'bathDemo':flatten(demo_seed.bath_vanities_demo_model()),
                           'wetBathDemo':flatten(demo_seed.bath_vanities_demo_model(wet=True)),
                           'tableDemo':flatten(demo_seed.kitchen_table_demo_model()) if hasattr(demo_seed,'kitchen_table_demo_model') else None}))

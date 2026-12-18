@@ -738,9 +738,9 @@ def run_frame(building, run):
     parsed = kitchen_run(value)
     span=run_span(building,value)
     start=span['hi_ft'] if value['host']['side']=='left' else span['lo_ft']
-    frame = wall_face_frame(building, value['host'], start)
+    frame = wall_face_frame(building, value['host'], start, outside_corners=True)
     if frame is None: return None
-    line = wall_face_line(building, value['host'])
+    line = wall_face_line(building, value['host'], outside_corners=True)
     direction = -1 if value['host']['side'] == 'left' else 1
     elem_start = start if (value.get('kind') in ('built_in','bath') and value.get('fill')) else value['at']
     cursor = elem_start; elements = []
@@ -762,7 +762,7 @@ def run_frame(building, run):
     # The authored end can lie on a room boundary or outside the wall. Prefer
     # the midpoint's room and floor, keeping the face at the authored position.
     probe_at = max(line['start']+EPS, min(line['end']-EPS, (left_ft+right_ft)/2))
-    probe = wall_face_frame(building, value['host'], probe_at)
+    probe = wall_face_frame(building, value['host'], probe_at, outside_corners=True)
     if probe and probe['room'] is not None:
         frame.update(room=probe['room'], floor=probe['floor'])
     return {**frame, 'line':line, 'start_ft':start, 'width_ft':width, 'left_ft':left_ft, 'right_ft':right_ft, 'elements':elements, 'extension':ext}
@@ -1397,7 +1397,7 @@ def bath_preset(building,wall,side,name,at=None):
     return [r]
 
 def _free_spans(building,wall,side,exclude=None,ignore_fill=False):
-    f=wall_face_line(building,dict(wall=wall,side=side))
+    f=wall_face_line(building,dict(wall=wall,side=side), outside_corners=True)
     if not f: return []
     blocked=[]
     for o in building.get('openings',[]):
@@ -1419,7 +1419,7 @@ def _free_spans(building,wall,side,exclude=None,ignore_fill=False):
     cursor=f['start']; spans=[]
     for a,b in sorted(blocked)+[(f['end'],f['end'])]:
         stop=min(a,f['end'])
-        if stop>cursor+EPS and wall_face_frame(building,dict(wall=wall,side=side),(cursor+stop)/2)['room']:
+        if stop>cursor+EPS and wall_face_frame(building,dict(wall=wall,side=side),(cursor+stop)/2, outside_corners=True)['room']:
             spans.append((cursor,stop))
         cursor=max(cursor,b)
     return spans
@@ -1479,7 +1479,7 @@ def built_in_preset(building,wall,side,name,at=None):
     """Return editable authored records; refusals are ValueError sentences."""
     wall=wall.get('id') if isinstance(wall,dict) else wall
     if name not in BUILT_IN_PRESETS: raise ValueError('Choose a built-in preset.')
-    host=dict(wall=wall,side=side); line=wall_face_line(building,host)
+    host=dict(wall=wall,side=side); line=wall_face_line(building,host, outside_corners=True)
     if not line: raise ValueError('Choose a wall for the built-in.')
     if at is not None and not porch._number(at): raise ValueError('Choose a finite built-in position.')
     probe=at if at is not None else (line['start']+line['end'])/2
@@ -1541,7 +1541,7 @@ def default_run_at(building,wall,side='left',width_ft=3):
 def _default_fill_at(building,wall,side='left',line=None):
     span=_widest_span(building,wall,side,0)
     if span: return (span[0]+span[1])/2
-    line=wall_face_line(building,dict(wall=wall,side=side)) if line is None else line
+    line=wall_face_line(building,dict(wall=wall,side=side), outside_corners=True) if line is None else line
     return (line['start']+line['end'])/2 if line else 0
 
 
@@ -1565,7 +1565,7 @@ def fill_off_at(building, run, width_ft=None):
     if width_ft is None:
         p = kitchen_run({**run, 'fill': False})
         width_ft = sum(e.get('width_in', element_spec(p, e)['width_in'][2]) for e in p['elements']) / 12
-    line = wall_face_line(building, run['host'])
+    line = wall_face_line(building, run['host'], outside_corners=True)
     obstacles = []
     if line:
         for o in building.get('fireplaces', []):
@@ -1715,7 +1715,7 @@ def apply_op(model,op,actor='person'):
                 width=sum(e.get('width_in',element_spec(r,e)['width_in'][2]) for e in kitchen_run(r)['elements'])/12
                 at=default_run_at(b,r['host']['wall'],r['host']['side'],width)
                 if at is None:
-                    f=wall_face_line(b,r['host'])
+                    f=wall_face_line(b,r['host'], outside_corners=True)
                     at=(f['end'] if r['host']['side']=='left' else f['start']) if f else 0
                 r['at']=at
         if error:=run_error(b,r): porch._fail(error)
