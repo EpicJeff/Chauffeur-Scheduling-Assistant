@@ -171,12 +171,16 @@ for(const preset of ['single_vanity','double_vanity','vanity_tower'])for(const s
   near(at[0],10-.2-1.25/12,.0001);
  }
 });
-await test('Wall-end limits, outside sconces, framed glass and both ceiling sources',async()=>{
+await test('Wall-end limits, outside sconces, glass clearance and both ceiling sources',async()=>{
  const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
  const {runFrame}=await import(file('static/twin/kitchen_runs.js'));
  const {buildingBase}=await import(file('static/twin/twin_ground.js'));
  const p=bathPlan(),b=p.buildings[0],r=b.runs[0];r.at=5;r.elements=[{type:'vanity',width_in:60,upper:{type:'mirror',width_in:60}}];
  let f=runFrame(b,r);for(const style of ['sconces','pendants'])for(const v of mirrorFixtures(p,b,r,0,style))assert.ok(v.at[1]>=Math.max(f.elements[0].lo_ft,f.line.start)+.25-1e-8);
+ r.at=4.5;r.elements[0].upper.width_in=36;f=runFrame(b,r);
+ const sconces=mirrorFixtures(p,b,r,0,'sconces');
+ near(sconces[0].at[0],sconces[1].at[0],1e-8);
+ near((sconces[0].at[1]+sconces[1].at[1])/2,(f.elements[0].lo_ft+f.elements[0].hi_ft)/2,1e-8);
  r.at=8;r.elements[0].upper={type:'mirror',width_in:24};
  for(const v of mirrorFixtures(p,b,r,0,'sconces'))near(v.at[0],10-.2-4/12,.0001);
  r.elements=[{type:'vanity',width_in:18,upper:{type:'mirror',width_in:18,frame:'framed'}}];
@@ -187,12 +191,43 @@ await test('Wall-end limits, outside sconces, framed glass and both ceiling sour
  r.uppers.bottom_in=40;room.flat_ceiling=true;room.ceiling=7.5;level.ceiling=12;
  for(const at of mirrorFixtures(p,b,r,0,'bar')[0].path)near(at[2],buildingBase(p,b)+runFrame(b,r).floor+87/12,.0001);
 });
+await test('Lights use the drawn mirror width after the element narrows',async()=>{
+ const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
+ const {runFrame}=await import(file('static/twin/kitchen_runs.js'));
+ const p=bathPlan(),b=p.buildings[0],r=b.runs[0];
+ // Fill shrinks a valid stored mirror to the available 30 in element span.
+ const wall=b.walls.find(w=>w.id==='middle');delete wall.joints;wall.from=[10,3];wall.to=[10,5.5];
+ r.fill=true;r.at=1;r.elements=[{type:'vanity',upper:{type:'mirror',width_in:36}}];
+ const f=runFrame(b,r),span=f.elements[0],centre=(span.lo_ft+span.hi_ft)/2;
+ for(const [i,v] of mirrorFixtures(p,b,r,0,'sconces').entries())near(v.at[1]-3,centre+[-1,1][i]*(30/2-4)/12,1e-8);
+});
+await test('HA link reads rebuild the tree only when used light names change',async()=>{
+ const p=bathPlan();p.light_fixtures={'light.vanity':[{id:'named',ref:'absolute',shape:'point',at:[3,3,4]}]};
+ const h=await mountRealEditor(p);try{
+  let name='Vanity',unused='Other';
+  h.tools.haLink.state=()=>({available:true,devices:[{entity_id:'light.vanity',attributes:{friendly_name:name}},{entity_id:'light.unused',name:unused}]});
+  h.tools.haLink.refresh=async()=>h.tools.haLink.state();
+  const tree=document.getElementById('scene-tree'),replace=tree.replaceChildren.bind(tree);let rebuilds=0;
+  tree.replaceChildren=(...args)=>{rebuilds++;return replace(...args);};
+  await h.tools.refreshLink();await h.tools.refreshLink();assert.equal(rebuilds,1);
+  unused='Other renamed';await h.tools.refreshLink();assert.equal(rebuilds,1);
+  name='Vanity renamed';await h.tools.refreshLink();assert.equal(rebuilds,2);
+  assert.ok(tree.textContent.includes('Vanity renamed'));
+  name=null;await h.tools.refreshLink();assert.equal(rebuilds,3);assert.ok(tree.textContent.includes('light.vanity'));
+ }finally{h.dispose();}
+});
 await test('Mirror-preserving element type keeps light ownership without a question',async()=>{
  const h=await mountRealEditor(bathPlan());try{
   fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});await press('Sconces');
   const before=structuredClone(h.getPlan()),lights=before.buildings[0].runs[0].elements[0].upper.lights;
   window.promptChoice=async()=>{throw new Error('mirror is still present');};
-  await change('Element 1 type','vessel_vanity');assert.deepEqual(h.getPlan().buildings[0].runs[0].elements[0].upper.lights,lights);assert.deepEqual(h.getPlan().light_fixtures,before.light_fixtures);
+  const n=h.ops.length;await change('Element 1 type','vessel_vanity');
+  const p=h.getPlan(),b=p.buildings[0],r=b.runs[0];assert.deepEqual(r.elements[0].upper.lights,lights);
+  const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
+  assert.deepEqual(p.light_fixtures[lights.entity],mirrorFixtures(p,b,r,0,lights.style).map((f,i)=>({...f,id:lights.ids[i]})));
+  assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'batch');
+  assert.equal(h.ops.at(-1).ops.filter(o=>o.op==='update_light_fixture').length,2);
+  assert.equal(h.ops.at(-1).ops.filter(o=>o.op==='update_run').length,1);
  }finally{h.dispose();}
 });
 for(const path of ['upper','type','remove'])for(const choice of ['keep','delete',null])await test(`${path} mirror removal ${choice||'cancel'} preserves one undo step`,async()=>{

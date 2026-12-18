@@ -29,8 +29,8 @@ export function drawRunShelf(host,record,options) {
     if(!canEdit())return false;
     error.textContent='';if(!latest())throw new Error(bath?'That bathroom is missing.':island?'That island is missing.':built?'That built-in is missing.':'That kitchen run is missing.');
     const next=await (typeof patch==='function'?patch():patch);if(next===false)return false;
-    const {lightDeletes,...fields}=next,update=operation(fields);
-    await op(lightDeletes?.length?{op:'batch',ops:[...lightDeletes,update]}:update);afterSave?.();onSaved?.();return true;
+    const {lightDeletes,lightUpdates,...fields}=next,update=operation(fields),lightOps=[...(lightDeletes||[]),...(lightUpdates||[])];
+    await op(lightOps.length?{op:'batch',ops:[...lightOps,update]}:update);afterSave?.();onSaved?.();return true;
   })).catch(err=>{fail(err);return false;});
   const section=name=>{const s=document.createElement('section');s.setAttribute('aria-label',name);const h=document.createElement('h4');h.textContent=name;s.append(h);root.append(s);return s;};
   const controls=[],disabledControls=new Set();
@@ -181,16 +181,19 @@ export function drawRunShelf(host,record,options) {
   const editElement=(index,edit)=>change(async()=>{
     const original=latest(),elements=structuredClone(original.elements),edited=elements[index],lights=edited.upper?.lights;
     edit(edited,elements);
-    let lightDeletes;
+    let lightDeletes,lightUpdates;
     if(bath&&lights&&(!elements.includes(edited)||kitchenRun({...original,elements}).elements[index]?.upper.type!=='mirror')){
       const choice=await window.promptChoice('Keep its lights?','The mirror can leave its lights in place.',[{value:'keep',label:'Keep'},{value:'delete',label:'Delete'}]);
       if(!choice)return false;
       if(choice==='delete')lightDeletes=mirrorLightDeletes(getPlan(),[{kind:'bath',elements:[original.elements[index]]}]);
       if(edited.upper)delete edited.upper.lights;
     }
+    if(bath&&lights&&elements.includes(edited)&&edited.upper?.lights&&edited.type!==original.elements[index].type){
+      lightUpdates=mirrorLightBatch(getPlan(),building(),{...original,elements},index,'replace').ops;
+    }
     const element=elements[index];
     if(!bath&&!built&&!island&&element?.upper?.type==='niche'&&(element.width_in??typeMap[element.type].width_in[2])<24)element.upper={type:'none'};
-    return {elements,lightDeletes};
+    return {elements,lightDeletes,lightUpdates};
   });
   for(const [index,e] of p.elements.entries()){
     const row=document.createElement('section');row.dataset.runElement=String(index);row.setAttribute('aria-label',`Element ${index+1}`);elements.append(row);

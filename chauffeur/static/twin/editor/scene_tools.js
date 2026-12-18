@@ -26,7 +26,7 @@ import { moveToAction } from './move_to_action.js';
 import { icon } from './icons.js';
 import { drawMaterialsList, materialSelectionActions } from './selection_card.js';
 import { pieceMaterialSlots, materialIdForSurface } from './selection_materials.js';
-import { createSceneTree } from './scene_tree.js';
+import { createSceneTree, lightFixtureNamesSignature } from './scene_tree.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { createLayers } from './dock.js';
 import { shapeOperation, shapeCentre, transformShape } from './site_shapes.js';
@@ -332,7 +332,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   }
   // Area picks and placements wait behind the card's own field saves (cards.queue).
   const haLink = createHaLink({ api, onCommit: operation => cards.queue(() => op(operation)), signal, getPlan, canEdit });
-  let linkReadAt = 0;
+  let linkReadAt = 0, lightNamesSignature = lightFixtureNamesSignature(getPlan(),haLink.state());
   const cards = createCards({ getPlan, getModel, getKit, getLabel, getSelection: roomSelection.current, getFieldLabels: () => getSheets().field_labels || {}, edit: change => change.op === 'set' && change.field === 'rotation'
     ? rotate(change.building, change.value - (getPlan().buildings.find(b => b.id === change.building)?.rotation || 0)) : edit(change),
     dock, op, applyBatch, focusRoom: pick => roomSelection.focusRoom(pick), leaveRoom: () => roomSelection.leaveRoom(), selectionStore, visibility, view, chooseDestination, addDormer, canEdit, select, setTool, library, haLink, onDrawFeature, openHouseMaterials, removeSelection: () => selectionStore.members().length > 1 ? removeSelected() : null, splitWall: armSplit, loadMaterialNames: readMaterialNames, preview: plan => view.rebuild(plan, { preserveYard: true }), ask: item => panel.focusSelection(item, getLabel(item)) });
@@ -882,7 +882,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   }
   if (dock && visibility) {
     const searchInput = el('scene-search-input');
-    sceneTree = createSceneTree({ host: el('scene-tree'), getPlan, getHaState:()=>haLink.state(),
+    sceneTree = createSceneTree({ host: el('scene-tree'), getPlan, getHaState:()=>{const state=haLink.state();lightNamesSignature=lightFixtureNamesSignature(getPlan(),state);return state;},
       frame: row => view.frameSelection?.(treeFrameRef(row)),
       focusScene() { if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '-1'); canvas.focus({ preventScroll: true }); },
       search: { input: searchInput, count: el('scene-search-count'), selectAll: el('scene-search-all') },
@@ -1542,7 +1542,12 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       const open = ['room', 'building', 'anchor'].includes(record?.kind);
       if (!changed && !open && haLink.state() && Date.now() - linkReadAt < idleInterval) return Promise.resolve(haLink.state());
       linkReadAt = Date.now();
-      return haLink.refresh().then(() => { if (!signal?.aborted) {cards.draw(selection);sceneTree?.refresh();} }).catch(report);
+      return haLink.refresh().then(() => {
+        if (signal?.aborted) return;
+        cards.draw(selection);
+        const signature=lightFixtureNamesSignature(getPlan(),haLink.state());
+        if(signature!==lightNamesSignature){lightNamesSignature=signature;sceneTree?.refresh();}
+      }).catch(report);
     },
   };
 }

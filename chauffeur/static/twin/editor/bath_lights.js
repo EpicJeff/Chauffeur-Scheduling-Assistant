@@ -7,7 +7,7 @@ import { pointAnchor } from './point_snap.js';
 export function mirrorFixtures(plan, building, run, index, style) {
   const p=kitchenRun(run),e=p.elements[index],f=runFrame(building,run),span=f?.elements[index];
   if(!span||e.upper.type!=='mirror')throw new Error('Lights go on a mirror.');
-  const centre=(span.lo_ft+span.hi_ft)/2,w=e.upper.width_in/12,h=e.upper.height_in/12,bottom=p.uppers.bottom_in/12;
+  const centre=(span.lo_ft+span.hi_ft)/2,w=Math.min(e.upper.width_in/12,span.hi_ft-span.lo_ft),h=e.upper.height_in/12,bottom=p.uppers.bottom_in/12;
   const lo=Math.max(span.lo_ft,f.line.start)+3/12,hi=Math.min(span.hi_ft,f.line.end)-3/12;
   if(lo>hi)throw new Error('Move the mirror inside the wall to place its lights.');
   const clamp=x=>Math.max(lo,Math.min(hi,x));
@@ -26,13 +26,13 @@ export function mirrorFixtures(plan, building, run, index, style) {
     return [{shape:'line',ref:'absolute',path,anchors:path.map(anchor),facing:'out',width_in:.5}];
   }
   if(!['sconces','pendants'].includes(style))throw new Error('Choose sconces, bar or pendants for the lights.');
+  const outside=w/2+4/12;
+  const onMirror=style==='sconces'&&(centre-outside<lo||centre+outside>hi);
+  // A pair shares its mounting surface; wall-end clearance narrows both sides.
+  const inset=Math.max(0,Math.min(w/2-4/12,centre-lo,hi-centre));
   return [-1,1].map(sign=>{
-    let x=centre+sign*(w/2+(style==='sconces'?4:6)/12),off=style==='sconces'?4/12:8/12;
-    if(style==='sconces'&&(x<lo||x>hi)){
-      x=clamp(centre+sign*(w/2-4/12));
-      const onFrame=e.upper.frame==='framed'&&Math.abs(x-centre)>=w/2-1.5/12;
-      off=(1+(onFrame ? .75 : .25))/12;
-    }else x=clamp(x);
+    const x=clamp(centre+sign*(style==='sconces'?(onMirror?inset:outside):w/2+6/12));
+    const off=style==='sconces'?(onMirror?1.25:4)/12:8/12;
     const at=point(x,style==='sconces'?bottom+h/2:bottom+h-6/12,off);
     return {shape:'point',ref:'absolute',at,anchor:anchor(at)};
   });

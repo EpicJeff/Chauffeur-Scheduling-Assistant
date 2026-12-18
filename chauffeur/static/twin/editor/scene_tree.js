@@ -13,6 +13,20 @@ import { porchStairs } from '../porch_stairs.js';
 const label = (piece, kind) => piece.name || (kind === 'roof' && isSupported(piece) ? `Awning ${piece.id}` : `${kind[0].toUpperCase() + kind.slice(1).replaceAll('_', ' ')} ${piece.id}`);
 const list = value => Array.isArray(value) ? value : value ? [value] : [];
 
+function haEntityNames(state) {
+  const names=new Map();
+  for(const device of state?.devices||[])for(const entity of [device,...(device.entities||[]),...(device.controls||[])]){
+    const id=entity?.entity_id,name=entity?.attributes?.friendly_name||entity?.friendly_name||entity?.name;
+    if(id&&name)names.set(id,name);
+  }
+  return names;
+}
+
+export function lightFixtureNamesSignature(plan, state) {
+  const names=haEntityNames(state);
+  return JSON.stringify(Object.keys(plan?.light_fixtures||{}).sort().map(id=>[id,names.get(id)||null]));
+}
+
 // One ordered ownership tree. Shared walls get one home (the first adjoining
 // room); unassigned pieces remain on their floor, never silently disappear.
 export function sceneRows(plan, haState = null) {
@@ -23,15 +37,17 @@ export function sceneRows(plan, haState = null) {
   const fixtures = Object.entries(plan?.light_fixtures || {}).flatMap(([entity_id, fs]) => fs.map(f => ({ ...f, entity_id, sceneKind: 'light_fixture' })))
     .concat((plan?.effect_fixtures || []).map(f => ({ ...f, sceneKind: 'effect_fixture' })));
   const assignedFixtures = new Set();
-  const vanityNames = new Map(), entityNames = new Map();
-  for(const b of plan?.buildings||[])for(const run of b.runs||[])if(run.kind==='bath')for(const e of run.elements||[]){
-    const lights=e.upper?.lights;if(!lights)continue;
-    const noun={sconces:'sconce',bar:'bar',pendants:'pendant'}[lights.style];
-    for(const [i,id] of lights.ids.entries())vanityNames.set(JSON.stringify([lights.entity,id]),`Vanity ${noun}${lights.ids.length>1?' '+(i+1):''}`);
-  }
-  for(const device of haState?.devices||[])for(const entity of [device,...(device.entities||[]),...(device.controls||[])]){
-    const id=entity?.entity_id,name=entity?.attributes?.friendly_name||entity?.friendly_name||entity?.name;
-    if(id&&name)entityNames.set(id,name);
+  const vanityNames = new Map(), vanityRooms = new Map(), entityNames = haEntityNames(haState);
+  for(const b of plan?.buildings||[])for(const run of b.runs||[])if(run.kind==='bath'){
+    const room=runFrame(b,run)?.room?.id;
+    for(const e of run.elements||[]){
+      const lights=e.upper?.lights;if(!lights)continue;
+      const noun={sconces:'sconce',bar:'bar',pendants:'pendant'}[lights.style];
+      for(const [i,id] of lights.ids.entries()){
+        vanityNames.set(JSON.stringify([lights.entity,id]),`Vanity ${noun}${lights.ids.length>1?' '+(i+1):''}`);
+        vanityRooms.set(JSON.stringify([b.id,lights.entity,id]),room);
+      }
+    }
   }
   const fixtureName=p=>p.sceneKind==='light_fixture'?(vanityNames.get(JSON.stringify([p.entity_id,p.id]))||p.name||entityNames.get(p.entity_id)||p.entity_id):label(p,'effect');
   const anchorHost=p=>p.anchor?.host||p.anchors?.find(Boolean)?.host;
@@ -40,18 +56,30 @@ export function sceneRows(plan, haState = null) {
     for (const [i, l] of [...(b.levels || [])].sort((a, c) => a.elevation - c.elevation).entries())
       levels.set(l.id, add(l, 'level', building, b.id, ((plan.buildings.length > 1 ? `${b.name || b.id} · ` : '') + (l.name || `Floor ${i + 1}`)), { floorKey: `${b.id}:${l.id}` }));
     for (const r of b.rooms || []) rooms.set(r.id, add(r, 'room', levels.get(r.level) || building, b.id));
-    const wallRoom = w => (b.rooms || []).find(r => r.walls?.includes(w.id) || w.joints?.length === 2 && r.joints?.some((id, i, cycle) =>
-      [id, cycle[(i + 1) % cycle.length]].every(j => w.joints.includes(j))));
+    const boundsWall = (r,w) => r.walls?.includes(w.id) || w.joints?.length === 2 && r.joints?.some((id, i, cycle) =>
+      [id, cycle[(i + 1) % cycle.length]].every(j => w.joints.includes(j)));
+    const wallRoom = w => (b.rooms || []).find(r => boundsWall(r,w));
+    const radians=(b.rotation||0)*Math.PI/180,c=Math.cos(radians),s=Math.sin(radians),position=b.position||[0,0];
+    const localPoint=point=>{const x=point[0]-position[0],y=point[1]-position[1];return [x*c+y*s,-x*s+y*c];};
     const parentFor = p => {
       const host = p.host || {}, anchored=anchorHost(p), wall = (b.walls || []).find(w => w.id === (p.wall || host.wall || (anchored?.kind==='wall'?anchored.id:null)));
       const anchor = (b.anchors || []).find(a => a.id === host.anchor);
       const opening = (b.openings || []).find(o => o.id === host.opening);
       if (anchor) return pieces.get(anchor.id)?.parent || parentFor({ ...anchor, host: { ...anchor.host, anchor: null } });
       if (opening) return pieces.get(opening.id)?.parent || building;
+      const fixture=!!p.sceneKind;
+      const point = [p.position, p.at, p.path?.[0]].find(v => Array.isArray(v) && v.length >= 2 && v.every(Number.isFinite));
+      // Lot fixtures use world feet; the building's own pieces use local feet.
+      const local=point&&(fixture?localPoint(point):point);
+      const vanityRoom=rooms.get(vanityRooms.get(JSON.stringify([b.id,p.entity_id,p.id])));
+      if(vanityRoom)return vanityRoom;
+      if(fixture&&anchored?.kind==='wall'&&wall){
+        const room=local&&(b.rooms||[]).find(r=>boundsWall(r,wall)&&r.polygon&&contains(r.polygon,local));
+        return rooms.get(room?.id)||levels.get(wall.level)||building;
+      }
       const room = rooms.get(host.floor || host.ceiling || p.room) || rooms.get(wall && wallRoom(wall)?.id);
       if (room) return room;
-      const point = [p.position, p.at, p.path?.[0]].find(v => Array.isArray(v) && v.length >= 2 && v.every(Number.isFinite));
-      const spatial = point && (b.rooms || []).find(r => (!p.level || r.level === p.level) && r.polygon && contains(r.polygon, point));
+      const spatial = local && (b.rooms || []).find(r => (!p.level || r.level === p.level) && r.polygon && contains(r.polygon, local));
       return rooms.get(spatial?.id) || levels.get(p.level || wall?.level) || building;
     };
     for (const [collection, kind] of [[b.walls,'wall'],[b.openings,'opening'],[b.items,'item'],
