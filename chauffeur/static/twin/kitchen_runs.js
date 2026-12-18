@@ -776,9 +776,11 @@ function islandFit(building,run){
   if(parsed.kind==='island'&&parsed.form!=='table'){
     const needed=['left','right'].filter(side=>storageEnd(parsed.ends[side])).length*(parsed.ends.depth_in??12)-parsed.elements.reduce((n,e)=>n+e.width_in,0);
     if(needed>=.05){const inches=roundTenth(needed);issues.push({element:null,kind:'end',overrun_in:inches,message:`End cabinets need ${inches} in more island length.`});}
+    if(parsed.faces==='both'&&-needed>EPS&&-needed<6-EPS)issues.push({element:null,kind:'end',message:'The space between the end cabinets is under 6 in; no back cabinet fits.'});
   }
   if(parsed.kind==='island'&&parsed.form!=='table')for(const side of ['left','right']){
-    if(storageEnd(parsed.ends[side])&&f.counter.hi[1]-SIZES.base_depth_in/12-(parsed.faces==='front'?.75/12:0)<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
+    const zoneEnd=parsed.faces==='both'&&parsed.seating.side!=='back'?f.box.hi[1]:f.counter.hi[1];
+    if(storageEnd(parsed.ends[side])&&zoneEnd-SIZES.base_depth_in/12-(parsed.faces==='front'?.75/12:0)<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
   }
   let hasRoomIssue=false;
   if(poly.length>=3){

@@ -547,9 +547,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const backDepth=p.back.depth_in*I,span=islandBackSpan(p),start=span.start*I,end=span.end*I;
         const outer=(a,b)=>({left:['cabinet','shelves'].includes(p.ends.left)&&Math.abs(a-start)<EPS?false:undefined,
           right:['cabinet','shelves'].includes(p.ends.right)&&Math.abs(b-end)<EPS?false:undefined});
-        if(span.width>EPS&&p.back.elements?.length){
+        if(span.width>=6-EPS&&p.back.elements?.length){
           let x=start;for(const e of p.back.elements){const next=x+e.width_in*I;storage(e,x,next,backDepth,true,outer(x,next));x=next;}
-        }else if(span.width>EPS){
+        }else if(span.width>=6-EPS){
           const bays=Math.ceil((end-start)/(36*I)-EPS),w=(end-start)/bays;
           for(let j=0;j<bays;j++)storage({type:'base',splitIn:24},start+j*w,start+(j+1)*w,backDepth);
         }
@@ -582,7 +582,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Ends: panel, waterfall, legs (+ 4 in apron), or none.
       const backPanelZ=p.faces==='front'?.75*I:0,leg=3.5*I,apronH=4*I,apronT=1.5*I,thk=SIZES.counter_thickness_in*I;
       for(const side of ['left','right']){
-        const requested=p.ends[side],zoneStart=baseDepth+backPanelZ,zoneEnd=hiZ;
+        const requested=p.ends[side],zoneStart=baseDepth+backPanelZ,zoneEnd=p.faces==='both'&&p.seating.side!=='back'?bd:hiZ;
         const kind=['cabinet','shelves'].includes(requested)&&zoneEnd-zoneStart<9*I-EPS?'panel':requested;
         const endColumn=columns[side==='left'?0:columns.length-1],front=-(endColumn.e.forward_in??0)*I;
         const counterFront=front-(SIZES.counter_depth_in-SIZES.base_depth_in)*I;

@@ -34,7 +34,7 @@ await test('Task50 shower controls only where applicable',async()=>{
    assert.equal(!!card().querySelector('[aria-label="Element 1 Tile top"]'),wet);
    if(e.type!=='vanity')assert.equal(!!card().querySelector('[aria-label="Element 1 Frame"]'),wet);
    assert.equal(!!card().querySelector('[aria-label="Element 1 Front"]'),walk);
-   assert.ok(card().querySelector('[data-material-slot="Shower floor"]'));assert.ok(card().querySelector('[data-material-slot="Frame"]'));
+   assert.equal(!!card().querySelector('[data-material-slot="Shower floor"]'),e.type==='shower');assert.equal(!!card().querySelector('[data-material-slot="Frame"]'),wet);
    if(wet){await change('Element 1 Tile top','glass');await change('Element 1 Frame','framed');assert.equal(h.getPlan().buildings[0].runs[0].elements[0].tile_top,'glass');assert.equal(h.getPlan().buildings[0].runs[0].elements[0].frame,'framed');}
    if(walk){await change('Element 1 Front','door');await change('Element 1 variant','alcove');assert.ok(!h.getPlan().buildings[0].runs[0].elements[0].front);}
   }finally{h.dispose();}

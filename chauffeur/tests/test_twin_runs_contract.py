@@ -109,6 +109,21 @@ assert.deepEqual(runFit(config.b,config.r).filter(i=>i.message.startsWith('End c
 assert.ok(islandBackSpan(kitchenRun(config.r)).width>=0);
 """,dict(b=b,r=r,issues=issues)),0)
 
+    def test_tiny_island_rear_span_mirrors(self):
+        b=building();b['rooms']=[dict(id='room',level='ground',polygon=[[0,0],[24,0],[24,24],[0,24]])]
+        cases=[]
+        message='The space between the end cabinets is under 6 in; no back cabinet fits.'
+        for width in (24,24.125,25,29.999,30,31):
+            for custom in (False,True):
+                r=dict(id='run:0',kind='island',host=dict(floor='room'),at=[10,10],faces='both',
+                       ends=dict(left='cabinet',right='shelves',depth_in=12),elements=[dict(type='base',width_in=width)],
+                       back=dict(depth_in=12,**(dict(elements=[dict(type='base',width_in=9)]) if custom else {})))
+                self.assertIsNone(runs.run_error(b,r))
+                self.assertEqual([i for i in runs.run_fit(b,r) if i['message']==message],
+                                 [dict(element=None,kind='end',message=message)] if 24<width<30 else [])
+                cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
     def test_walk_in_door_swing_mirrors(self):
         b=joined_building()
         b['walls'].append(dict(id='obstacle',level='ground',thickness=.5,**{'from':[0,4.25],'to':[18,4.25]}))
@@ -269,7 +284,7 @@ assert.equal(r.runError(config.b,config.b.runs[1]),config.message);assert.equal(
 for(const c of config.cases)assert.deepEqual(r.runFit(config.b,c.record),c.fit);
 ''',dict(b=b,message=message,cases=cases)),0)
 
-    def test_storage_end_shallow_zone_uses_counter_back_edge_mirrors(self):
+    def test_storage_end_shallow_zone_uses_rear_doors_or_seating_edge_mirrors(self):
         b=joined_building(); cases=[]
         for faces in ('front','both'):
             for depth in (9,12,24):
@@ -280,7 +295,8 @@ for(const c of config.cases)assert.deepEqual(r.runFit(config.b,c.record),c.fit);
                                seating=dict(side='none') if overhang is None else dict(side='back',overhang_in=overhang),
                                ends=dict(left=kind,right=kind,depth_in=15),elements=[dict(type='base',width_in=48)]*2)
                         f=runs.island_frame(b,r); fit=runs.run_fit(b,r)
-                        zone_in=f['counter']['hi'][1]*12-24-(.75 if faces=='front' else 0)
+                        zone_end=f['box']['hi'][1] if faces=='both' and overhang is None else f['counter']['hi'][1]
+                        zone_in=zone_end*12-24-(.75 if faces=='front' else 0)
                         warnings=[i for i in fit if i['message'].startswith('No room behind the front run')]
                         self.assertEqual([i['message'] for i in warnings],[
                             f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.'

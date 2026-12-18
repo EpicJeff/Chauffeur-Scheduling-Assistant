@@ -165,7 +165,7 @@ def island_end_keys():
     return run(r'''
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
 const stamp=r=>keyInputs({plan:{buildings:[{...config.building,runs:r?[r]:[]}]}}).generator;
-const marker='+island-end-behind-3',old='+island-end-behind-2';
+const marker='+island-end-behind-4',old='+island-end-behind-3';
 const base={id:'run:0',kind:'island',host:{floor:'room'},at:[9,6],elements:[{type:'base',width_in:48}]};
 assert.ok(!stamp(null).includes(marker));assert.ok(!stamp(base).includes(marker));
 for(const faces of ['front','both'])for(const kind of ['cabinet','shelves'])for(const side of ['left','right']){
@@ -176,7 +176,7 @@ for(const faces of ['front','both'])for(const kind of ['cabinet','shelves'])for(
  assert.ok(!stamp({...r,elements:[{type:'bad'}]}).includes(marker));
 }
 for(const kind of ['panel','full_panel','waterfall','legs','none'])assert.ok(!stamp({...base,ends:{left:kind}}).includes(marker));
-console.log('PASS island storage-end conditional bake migration -3');
+console.log('PASS island storage-end conditional bake migration -4');
 ''',dict(building=dict(id='b',levels=[dict(id='L',elevation=0,ceiling=9)],
                        rooms=[dict(id='room',level='L',polygon=[[0,0],[20,0],[20,16],[0,16]])],walls=[])))
 

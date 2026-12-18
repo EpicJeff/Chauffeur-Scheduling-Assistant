@@ -60,17 +60,25 @@ await regression('Task50 shower slots, caps, frames and door at both tiers',asyn
   const boxes=draw(p),top=(kind==='tub'?84:kind==='walk_in'?76.5:80)/12;
   const tile=boxes.filter(b=>b[0]==='tile');assert.ok(tile.some(b=>Math.abs(b[4]-top)<1e-6));assert.ok(tile.some(b=>Math.abs(b[4]-b[3]-.5/12)<1e-6&&Math.abs(b[4]-top)<1e-6),'bullnose cap at tile edge');
   const glass=boxes.filter(b=>b[0]==='glass'),frame=boxes.filter(b=>b[0]==='frame');assert.ok(frame.length>=glass.length*3+1,'posts and bottoms per pane plus shared top rails');
+  assert.ok(frame.every(b=>b[1]>=-1e-6&&b[2]<=w+1e-6),'all frame members stay inside the element x bounds');
+  const rails=frame.filter(b=>Math.abs(b[4]-top)<1e-6&&Math.abs(b[4]-b[3]-1/12)<1e-6);
+  const sideRails=rails.filter(b=>b[6]-b[5]>b[2]-b[1]);
+  assert.equal(sideRails.length,kind==='tub'||against?0:2,'side rails only above side glass');
+  if(kind==='tub'){assert.equal(rails.length,1);near(rails[0][2],w/2);near(rails[0][1],(against?.5:4.5)/12);}
   for(const g of glass){
    const front=g[2]-g[1]>g[6]-g[5];
-   for(const [edge,k] of [[front?g[1]:g[5],front?1:5],[front?g[2]:g[6],front?2:6]])assert.ok(frame.some(b=>Math.abs(b[k]-edge)<1e-6&&Math.abs(b[3]-g[3])<1e-6&&Math.abs(b[4]-(g[4]-1/12))<1e-6),'vertical edge framed');
-   assert.ok(frame.some(b=>Math.abs(b[4]-g[4])<1e-6&&Math.abs(b[4]-b[3]-1/12)<1e-6&&b[1]<=g[1]+1e-6&&b[2]>=g[2]-1e-6&&b[5]<=g[5]+1e-6&&b[6]>=g[6]-.7/12),'shared rail frames top');
+   for(const [edge,k,sign] of [[front?g[1]:g[5],front?1:5,-1],[front?g[2]:g[6],front?2:6,1]])assert.ok(frame.some(b=>(b[k]-edge)*sign>0&&Math.abs(b[k]-edge-sign/192)<1e-6&&b[3]<g[3]&&Math.abs(b[4]-(g[4]+1/192-1/12))<1e-6),'post outer face strictly beyond glass end');
+   assert.ok(frame.some(b=>b[4]>g[4]&&Math.abs(b[4]-g[4]-1/192)<1e-6&&Math.abs(b[4]-b[3]-1/12)<1e-6&&b[1]<=g[1]+1e-6&&b[2]>=g[2]-1e-6&&b[5]<=g[5]+1e-6&&b[6]>=g[6]-.7/12),'top rail strictly above glass');
+   assert.ok(frame.some(b=>b[3]<g[3]&&Math.abs(g[3]-b[3]-1/192)<1e-6&&Math.abs(b[4]-b[3]-1/12)<1e-6),'bottom rail strictly below glass');
   }
   if(kind==='walk_in'){
-   const front=glass.filter(b=>b[2]-b[1]>.4/12&&Math.abs(b[6]-p.elements[0].depth_in/12)<1e-6);assert.equal(front.length,2);assert.ok(front.some(b=>Math.abs(b[2]-b[1]-showerDoorIn(f.elements[0],f)/12)<1e-6),'shared swing width');
+   const front=glass.filter(b=>b[2]-b[1]>.4/12&&Math.abs(b[6]-p.elements[0].depth_in/12)<1e-6);assert.equal(front.length,2);assert.ok(front.some(b=>Math.abs(b[2]-b[1]+2/192-showerDoorIn(f.elements[0],f)/12)<1e-6),'member bounds retain shared swing width');
   }
   if(kind!=='tub')assert.ok(boxes.some(b=>b[0]==='pan'&&b[3]===0));
   const plain=structuredClone(p);delete plain.elements[0].frame;delete plain.materials.pan;
   const unframed=draw(plain);assert.equal(unframed.filter(b=>b[0]==='frame'||b[0]==='pan').length,0);
+  const oldGlass=unframed.filter(b=>b[0]==='glass');assert.equal(glass.length,oldGlass.length);
+  glass.forEach((g,i)=>{const old=oldGlass[i],front=old[2]-old[1]>old[6]-old[5];for(let k=1;k<=6;k++)near(g[k],old[k]+(k===3||front&&k===1||!front&&k===5?1/192:k===4||front&&k===2||!front&&k===6?-1/192:0));});
   if(kind!=='tub')assert.ok(unframed.some(b=>b[0]==='tile'&&b[3]===0&&b[4]<=2/12));
   if(high)assert.ok(unframed.filter(b=>b[0]==='hardware').length>boxes.filter(b=>b[0]==='hardware').length,'frameless clamps and hinges dropped');
  }
@@ -88,9 +96,9 @@ await regression('Task50 back filler position, spout and model orientation at bo
 });
 await regression('Task50 conditional bake markers',async()=>{
  const stamp=p=>keyInputs({plan:p}).generator,base=plan([{type:'shower',variant:'walk_in'}],{kind:'bath'});
- assert.ok(!stamp(base).includes('+shower-frame-1'));assert.ok(!stamp(base).includes('+tub-back-filler-1'));
- for(const patch of [{tile_top:'glass'},{frame:'framed'},{front:'door'}]){const q=structuredClone(base);Object.assign(q.buildings[0].runs[0].elements[0],patch);assert.ok(stamp(q).includes('+shower-frame-1'));q.buildings[0].runs[0].state='proposal';assert.ok(!stamp(q).includes('+shower-frame-1'));}
- const q=structuredClone(base);q.buildings[0].runs[0].materials={pan:{color:'#aaaaaa'}};assert.ok(stamp(q).includes('+shower-frame-1'));
+ assert.ok(!stamp(base).includes('+shower-frame-2'));assert.ok(!stamp(base).includes('+tub-back-filler-1'));
+ for(const patch of [{tile_top:'glass'},{frame:'framed'},{front:'door'}]){const q=structuredClone(base);Object.assign(q.buildings[0].runs[0].elements[0],patch);assert.ok(stamp(q).includes('+shower-frame-2'));q.buildings[0].runs[0].state='proposal';assert.ok(!stamp(q).includes('+shower-frame-2'));}
+ const q=structuredClone(base);q.buildings[0].runs[0].materials={pan:{color:'#aaaaaa'}};assert.ok(stamp(q).includes('+shower-frame-2'));
  const tub=plan([{type:'freestanding_tub',filler:'back'}],{kind:'bath_floor',host:{floor:'room'},at:[15,12]});assert.ok(stamp(tub).includes('+tub-back-filler-1'));tub.buildings[0].runs[0].elements[0].filler='left';assert.ok(!stamp(tub).includes('+tub-back-filler-1'));
 });
 await regression('Task50 overlapping end cabinets leave no rear bay',async()=>{
@@ -104,6 +112,14 @@ await regression('Task50 overlapping end cabinets leave no rear bay',async()=>{
 await regression('Task50 wet demo cost',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
  for(const tier of ['high','low']){const base=await build(config.wetBathDemo,tier),o=await build(config.showerOptionsDemo,tier),before=kitchenStats(base.root,{tier}),after=kitchenStats(o.root,{tier});console.log('TASK50_DEMO_COST '+JSON.stringify({shot:['twin-bath-shower','twin-bath-tub'],tier,before,after}));assert.equal(after.draws-before.draws,2,'pan and frame each add one draw');}
+});
+await regression('Rear spans below six inches omit automatic and custom cabinets at both tiers',async()=>{
+ for(const tier of ['high','low'])for(const width of [24,24.125,25,29.999,30])for(const custom of [false,true]){
+  const p=plan([{type:'base',width_in:width}],{kind:'island',host:{floor:'room'},at:[15,12],faces:'both',back:{depth_in:12,...(custom?{elements:[{type:'base',width_in:9}]}:{})},ends:{left:'cabinet',right:'shelves',depth_in:12}});
+  const o=await build(p,tier),rear=islandLocalTriangles(o,p,'doors').filter(t=>t.n[2]>.99&&Math.abs(t.c[2]-3)<1e-4&&t.c[0]>1+1e-6&&t.c[0]<(width-12)/12-1e-6);
+  assert.equal(rear.length>0,width>=30,'six inches is the minimum rear cabinet span');
+  assert.ok(source(o).every(x=>Array.from(x.geometry.attributes.position.array).every(Number.isFinite)));
+ }
 });
 await regression('Task50 tile height and door alone add no draws',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
@@ -184,7 +200,7 @@ await regression('Task47 turned pantry, upper filler, hutch and conditional bake
   const chimney=plan([{type:'base',width_in:30,upper:{type:'cabinet',hutch:true}},{type:'range',width_in:36,upper:{type:'chimney_hood'}},{type:'base',width_in:30}]),co=await build(chimney,tier);
   const canopySide=localTriangles(co,chimney,'backsplash').filter(t=>t.c[0]>17.5&&t.c[0]<17.75);assert.ok(canopySide.length);near(Math.min(...canopySide.flatMap(t=>t.v.map(v=>v[1]))),3);
  }
- const features=[['+run-end-turn-2',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-3',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}]];
+ const features=[['+run-end-turn-2',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-4',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}]];
  for(const [marker,e,extra] of features){
   assert.ok(!keyInputs({plan:plan()}).generator.includes(marker));
   const p=plan(e,extra);assert.ok(keyInputs({plan:p}).generator.includes(marker));p.buildings[0].runs[0].state='ghost';assert.ok(!keyInputs({plan:p}).generator.includes(marker));
@@ -3316,7 +3332,7 @@ await regression('Task 31 back depth, equal even doors, custom drawers shelves a
   assert.ok(shelves.length>=6,'two open shelves and their bottom');
  }
 });
-await regression('Storage ends reach the counter back edge and squeeze even and custom back rows',async()=>{
+await regression('Storage ends meet rear doors or seating edge and squeeze even and custom back rows',async()=>{
  const {runFit}=await import(file('static/twin/kitchen_runs.js'));
  for(const tier of ['high','low'])for(const overhang of [0,12,18])for(const backDepth of [9,12,24])for(const sides of [['cabinet','shelves'],['cabinet','panel'],['panel','shelves']])for(const custom of [false,true]){
   const d=15,bw=96,start=sides[0]==='cabinet'?d:0,end=bw-(sides[1]==='shelves'?d:0),span=end-start;
@@ -3332,7 +3348,7 @@ await regression('Storage ends reach the counter back edge and squeeze even and 
    const face=doors.filter(t=>t.n[0]*(side===0?-1:1)>.99&&Math.abs(t.c[0]-outer)<1e-4&&t.c[2]>2+1e-4);
    assert.ok(face.length,'storage front on end plane');
    const v=face.flatMap(t=>t.v);near(Math.min(...v.map(v=>v[2])),2+(tier==='high'&&kind==='cabinet'?1/192:0));
-   near(Math.max(...v.map(v=>v[2])),f.counter.hi[1]-(tier==='high'&&kind==='cabinet'?1/192:0));
+   near(Math.max(...v.map(v=>v[2])),(overhang?f.counter.hi[1]:f.box.hi[1])-(tier==='high'&&kind==='cabinet'?1/192:0));
    const endBoxes=boxes.filter(t=>t.v.every(v=>v[2]>=2-1e-4&&v[0]>=Math.min(outer,inner)-1e-4&&v[0]<=Math.max(outer,inner)+1e-4));
    assert.ok(endBoxes.length,'storage carcass present, no fallback panel');
    near(Math.min(...endBoxes.flatMap(t=>t.v.map(v=>v[0]))),Math.min(outer,inner)+(side===0?.75/12:0));
@@ -3357,14 +3373,14 @@ await regression('Storage ends reach the counter back edge and squeeze even and 
   }
  }
 });
-await regression('Storage end bounds and finished backs meet the counter at both tiers',async()=>{
+await regression('Storage end bounds and finished backs meet rear doors or seating edge at both tiers',async()=>{
  for(const tier of ['high','low'])for(const faces of ['front','both'])for(const kind of ['cabinet','shelves'])for(const overhang of [0,12]){
   if(faces==='front'&&!overhang)continue; // Covered by the shallow-panel regression.
   // No seating keeps the standard 1.5 in counter lip; authored seating is 6-24 in.
   const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],faces,back:{depth_in:12},
    seating:{side:overhang?'back':'none',overhang_in:overhang||12},ends:{left:kind,right:kind,depth_in:15},
    elements:[{type:'base',width_in:48},{type:'base',width_in:48}]}]);
-  const b=p.buildings[0],f=islandFrame(b,b.runs[0]),o=await build(p,tier),lo=2+(faces==='front'?.75/12:0),hi=f.counter.hi[1];
+  const b=p.buildings[0],f=islandFrame(b,b.runs[0]),o=await build(p,tier),lo=2+(faces==='front'?.75/12:0),hi=faces==='both'&&!overhang?f.box.hi[1]:f.counter.hi[1];
   const boxes=islandLocalTriangles(o,p,'box'),doors=islandLocalTriangles(o,p,'doors'),all=[...boxes,...doors];
   const exact=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${tier} ${faces} ${kind}: ${a} != ${b}`);
   for(const side of ['left','right']){

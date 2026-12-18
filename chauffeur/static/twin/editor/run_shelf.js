@@ -358,7 +358,8 @@ export function drawRunShelf(host,record,options) {
   }
   }
   const materials=section('Materials'),roles={fixture:'counter',mirror:'stainless',pan:'shower_tile',frame:'stainless',base:'cabinet',box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',top:table?'counter':'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
-  for(const key of (tub?['fixture','hardware']:bath?BATH_SLOTS:table?TABLE_SLOTS:island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='pan'?'Shower floor':key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='pan'?'Same as tile':key==='frame'?'Matte black':key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
+  const bathSlots=bath?BATH_SLOTS.filter(key=>key==='pan'?p.elements.some(e=>e.type==='shower'):key==='frame'?p.elements.some(e=>e.type==='shower'||e.type==='tub'&&e.shower==='glass'):true):[];
+  for(const key of (tub?['fixture','hardware']:bath?bathSlots:table?TABLE_SLOTS:island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='pan'?'Shower floor':key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='pan'?'Same as tile':key==='frame'?'Matte black':key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
     resolve:ref=>{
       const q=parsed(),inheritedSink=key==='sink'&&!ref;
       if((bath||tub)&&!ref&&['fixture','mirror'].includes(key)){

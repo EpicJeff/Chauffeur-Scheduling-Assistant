@@ -160,15 +160,16 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
     }
     const drop=e.type==='tub'&&e.variant==='drop_in',shower=e.type==='shower',framed=e.frame==='framed',glassTop=(shower?(e.variant==='walk_in'?76.5:80):84)*I;
     const top=e.tile_top==='glass'?glassTop:(shower?wetTop:84)*I,panSlot=p.materials.pan?'pan':'tile';
-    // Members stay in one finish batch at both tiers; the panes keep their old bounds.
-    const pane=(a,b,y0,y1,z0,z1)=>{
-      box('glass',a,b,y0,y1,z0,z1);
+    // Members keep their bounds; glass sits strictly inside every framed edge.
+    let frontRail=null;
+    const pane=(pa,pb,y0,y1,z0,z1)=>{
+      const t=.5*I,inset=framed?I/16:0,front=pb-pa>z1-z0;
+      box('glass',pa+(front?inset:0),pb-(front?inset:0),y0+inset,y1-inset,z0+(front?0:inset),z1-(front?0:inset));
       if(!framed)return;
-      const t=.5*I,front=b-a>z1-z0;
       // The continuous rail below supplies every pane's top member. Keeping
       // the posts inside the pane bounds also preserves the door's swing width.
-      if(front){const z=(z0+z1)/2;for(const x of [a+t,b-t])box('frame',x-t,x+t,y0,y1-I,z-t,z+t);box('frame',a+I,b-I,y0,y0+I,z-t,z+t);}
-      else{const x=(a+b)/2;for(const z of [z0+t,z1-t])box('frame',x-t,x+t,y0,y1-I,z-t,z+t);box('frame',x-t,x+t,y0,y0+I,z0+I,z1-I);}
+      if(front){const z=(z0+z1)/2;for(const x of [pa+t,pb-t])box('frame',x-t,x+t,y0,y1-I,z-t,z+t);box('frame',pa+I,pb-I,y0,y0+I,z-t,z+t);frontRail=frontRail?[Math.min(frontRail[0],pa),Math.max(frontRail[1],pb)]:[pa,pb];}
+      else{const x=Math.max(a+t,Math.min(b-t,(pa+pb)/2));for(const z of [z0+t,z1-t])box('frame',x-t,x+t,y0,y1-I,z-t,z+t);box('frame',x-t,x+t,y0,y0+I,z0+I,z1-I);}
     };
     const tileEdge=e.tile_top==='glass'?top-.5*I:top;
     const cap=(a,b,z0,z1,side=0)=>{
@@ -238,10 +239,11 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       showerHead(e,s.index,head);box('hardware',l+I,r-I,pan,pan+.125*I,I,2*I);
     }
     if(framed){
-      box('frame',l,r,glassTop-I,glassTop,depth-.6875*I,depth+.3125*I);
+      if(frontRail)box('frame',...frontRail,glassTop-I,glassTop,depth-.6875*I,depth+.3125*I);
       for(const [left,edge] of [[true,a],[false,b]]){
         const against=Math.abs(edge-(left?f.line.start:f.line.end))<=I+EPS;
-        const x=against||!shower?(left?l+.5*I:r-.5*I):edge+(left?1:-1)*.1875*I;
+        if(!shower||against)continue;
+        const x=edge+(left?1:-1)*.5*I;
         box('frame',x-.5*I,x+.5*I,glassTop-I,glassTop,face,depth-.6875*I);
       }
     }
