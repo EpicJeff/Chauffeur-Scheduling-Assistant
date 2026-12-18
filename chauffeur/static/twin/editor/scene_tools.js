@@ -1,3 +1,4 @@
+import { mirrorLightDeletes } from './bath_lights.js';
 import { runFrame, runSlideAt, runError } from '../kitchen_runs.js';
 import { roomFireplaceHandleChange } from '../room_fireplaces.js';
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
@@ -115,7 +116,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const label = getSheets().piece_labels?.find(p => p.piece === item.pieceId && p.building === item.buildingId)?.label;
     const record = findPiece(getPlan(), item.pieceId, item.buildingId);
     if (record?.kind === 'porch_post') return `Post ${record.index + 1}`;
-    if(record?.kind==='run')return record.piece.kind==='island'?(record.piece.form==='table'?'Table':'Island'):record.piece.kind==='built_in'?'Built-in':'Kitchen';
+    if(record?.kind==='run')return record.piece.kind==='island'?(record.piece.form==='table'?'Table':'Island'):record.piece.kind==='built_in'?'Built-in':record.piece.kind==='bath'?'Bathroom':'Kitchen';
     if (['porch_fireplace','room_fireplace'].includes(record?.kind)) return 'Fireplace';
     if (record?.kind === 'porch_door') return record.piece.width_ft>4?'Double door':'Door';
     if (record?.kind === 'porch_stair') return `Stairs ${record.index + 1}`;
@@ -536,7 +537,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       || !!(nearest.level && visibility.isLocked(nearest.level)));
     if (!locked) { delete status.dataset.lockedHint; return; }
     if (picked && (picked.id ?? picked.pieceId) === nearestId) return;
-    const lockedLabel = nearest.kind === 'run' && rec?.piece?.kind === 'island' ? 'This island' : nearest.kind === 'run' && rec?.piece?.kind === 'built_in' ? 'This built-in' : (LOCKED_WORDS[nearest.kind] || 'This piece');
+    const lockedLabel = nearest.kind === 'run' && rec?.piece?.kind === 'island' ? 'This island' : nearest.kind === 'run' && rec?.piece?.kind === 'built_in' ? 'This built-in' : nearest.kind === 'run' && rec?.piece?.kind === 'bath' ? 'This bathroom' : (LOCKED_WORDS[nearest.kind] || 'This piece');
     status.textContent = `${lockedLabel} ${nearest.kind === 'porch_stair' ? 'are' : 'is'} locked. Unlock it in Layers or the Scene tree to select it here.`;
     status.dataset.lockedHint = nearestId;
   }
@@ -693,9 +694,15 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const allStairs = refs.every(r => r.kind === 'porch_stair');
     const allRuns = refs.every(r => r.kind === 'run');
     const runKinds = allRuns ? new Set(refs.map(r => findPiece(getPlan(), r.pieceId, r.buildingId)?.piece?.kind || 'kitchen')) : null;
-    const runWord = allRuns ? (runKinds.size === 1 ? (runKinds.has('island') ? 'islands' : runKinds.has('built_in') ? 'built-ins' : 'kitchens') : 'pieces') : null;
+    const runWord = allRuns ? (runKinds.size === 1 ? (runKinds.has('island') ? 'islands' : runKinds.has('built_in') ? 'built-ins' : runKinds.has('bath') ? 'bathrooms' : 'kitchens') : 'pieces') : null;
     if (!await window.promptConfirm(`Delete ${refs.length} selected ${runWord || (allFireplaces ? 'fireplaces' : allDoors ? 'doors' : allStairs ? 'stairs' : allPosts ? 'posts' : 'pieces')}?`,
       allHosted ? 'Undo restores the whole selection.' : 'Attached doors or windows may also be removed. Undo restores the whole selection.', 'Delete', 'Cancel')) return;
+    const lightOps=mirrorLightDeletes(getPlan(),refs.map(r=>findPiece(getPlan(),r.pieceId,r.buildingId)?.piece));
+    let deleteLights=false;
+    if(refs.some(r=>{const p=findPiece(getPlan(),r.pieceId,r.buildingId)?.piece;return p?.kind==='bath'&&p.elements.some(e=>e.upper?.lights);})){
+      const choice=await window.promptChoice('Keep its lights?','The bathrooms can leave their lights in place.',[{value:'keep',label:'Keep'},{value:'delete',label:'Delete'}]);
+      if(!choice)return;deleteLights=choice==='delete';
+    }
     const postPorches = allHosted
       ? new Set(refs.map(r => {
         const rec = findPiece(getPlan(), r.pieceId, r.buildingId);
@@ -704,7 +711,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       : null;
     return cards.queue(async () => {
       if (!canEdit()) return;
-      await applyBatch(deleteOperations(getPlan(), refs, getModel?.()));
+      await applyBatch([...(deleteLights?lightOps:[]),...deleteOperations(getPlan(), refs, getModel?.())]);
       if (postPorches?.size === 1) {
         const [bid, pid] = JSON.parse([...postPorches][0]);
         if (pid && findPiece(getPlan(), pid, bid)) { select({ pieceId: pid, buildingId: bid, fallbackFrom: refs }); return; }
@@ -740,8 +747,8 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     cancelSplit();
     if (name !== 'select') haLink.cancelPlacement();
     tool = name; onInteract?.();
-    for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-island', 'add-table', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
-    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-run','add-built-in','add-island','add-table','add-fireplace','add-chimney'].includes(name)));
+    for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-fireplace', 'add-run', 'add-built-in', 'add-bath', 'add-island', 'add-table', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock', 'add-robot-vacuum', 'add-robot-mop', 'add-cleaner-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
+    document.querySelector('#editor-structure-menu > summary')?.setAttribute('aria-pressed', String(['add-run','add-built-in', 'add-bath','add-island','add-table','add-fireplace','add-chimney'].includes(name)));
     gizmo.draw(); handles.refresh();
     for (const source of delegate?.handleSources || []) source.draw?.();
     canvas.style.cursor = name === 'move' ? 'grab' : name === 'select' ? '' : 'crosshair';

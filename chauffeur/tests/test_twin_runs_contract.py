@@ -60,6 +60,30 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_bath_lights_contract_mirrors(self):
+        cases=[]
+        def check(lights, error=None, upper='mirror'):
+            src=dict(record(),kind='bath',elements=[dict(type='vanity',upper=dict(type=upper,lights=lights))])
+            value=copy.deepcopy(src)
+            self.assertEqual(runs.record_error(value),error,src)
+            cases.append(dict(source=src,value=value,error=error))
+            return value
+        for style in ('sconces','bar','pendants'):
+            lights=dict(style=style,entity='light.bath_vanity',ids=['fixture:one','fixture:two'])
+            self.assertEqual(check(lights)['elements'][0]['upper']['lights'],lights)
+        check(dict(style='candles',entity='light.bath',ids=[]),'Choose sconces, bar or pendants for the lights.')
+        for upper in ('medicine','shelf','none'):
+            check(dict(style='bar',entity='light.bath',ids=[]),'Lights go on a mirror.',upper)
+        for entity in ('switch.bath','light.','light.Bad','light.bad\n',None,3):
+            check(dict(style='bar',entity=entity,ids=[]),'Choose a light entity for the mirror lights.')
+        for ids in ('fixture:one',[3],None):
+            check(dict(style='bar',entity='light.bath',ids=ids),'Choose fixture ids for the mirror lights.')
+        check(None,'Choose sconces, bar or pendants for the lights.')
+        self.assertEqual(node(r"""
+const {recordError}=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.source);assert.equal(recordError(v),c.error);if(!c.error)assert.deepEqual(v,c.value);}
+""",dict(cases=cases)),0)
+
     def test_bath_contract_mirrors(self):
         cases=[]
         def check(extra, error=None, element=None):
@@ -153,7 +177,7 @@ for(const c of config.cases){const r=structuredClone(c.source);assert.equal(reco
             for bottom in (36,41.9,42):
                 b=joined_building();r=dict(record(at=8),kind='bath',counter_in=38,uppers=dict(bottom_in=bottom),elements=[dict(type='vanity',upper=dict(type=upper))]);b['runs']=[r]
                 issues=[i for i in runs.run_fit(b,r) if i['kind']=='uppers']
-                self.assertEqual(issues,[dict(element=0,kind='uppers',message='The mirror starts below the backsplash. Raise the uppers bottom.')] if upper!='none' and bottom<42 else [])
+                self.assertEqual(issues,[dict(element=0,kind='uppers',message='The mirror starts below the backsplash. Raise the uppers bottom.')] if upper in ('mirror','medicine') and bottom<42 else [])
                 cases.append(shared_case(b,r))
         self.assertEqual(compare_node(cases),0)
 

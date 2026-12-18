@@ -76,7 +76,7 @@ export function sceneRows(plan) {
       const parent=rooms.get(fireplace.porchId) || porchRows.get(fireplace.porchId) || levels.get(fireplace.porch.level) || building;
       add({...fireplace.piece,id:fireplace.id},'porch_fireplace',parent,b.id,'Fireplace', {piece:fireplace.piece,porchId:fireplace.porchId,level:b.rooms?.find(r=>r.id===fireplace.porchId)?.level || fireplace.porch.level || b.levels?.[0]?.id});
     }
-    for(const piece of b.runs||[]){const island=piece.kind==='island',f=island?islandFrame(b,piece):runFrame(b,piece),level=island?f?.room.level:f?.wall.level;add(piece,'run',rooms.get(f?.room?.id)||levels.get(level)||building,b.id,island?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':'Kitchen',{level,parentPieceId:f?.room?.id});}
+    for(const piece of b.runs||[]){const island=piece.kind==='island',f=island?islandFrame(b,piece):runFrame(b,piece),level=island?f?.room.level:f?.wall.level;add(piece,'run',rooms.get(f?.room?.id)||levels.get(level)||building,b.id,island?(piece.form==='table'?'Table':'Island'):piece.kind==='built_in'?'Built-in':piece.kind==='bath'?'Bathroom':'Kitchen',{level,parentPieceId:f?.room?.id});}
     for(const piece of b.fireplaces||[]){const f=roomFireplaceFrame(b,piece);add(piece,'room_fireplace',rooms.get(f?.room?.id)||levels.get(f?.wall.level)||building,b.id,'Fireplace',{level:f?.wall.level,parentPieceId:f?.room?.id});}
     for (const p of fixtures.filter(p => p.building === b.id)) {
       assignedFixtures.add(p.id); add(p, p.sceneKind, parentFor(p), b.id, label(p, p.sceneKind === 'effect_fixture' ? 'effect' : 'light'), { piece: p });
@@ -136,7 +136,7 @@ export function sceneSearch(rows, query, { modelName } = {}) {
     if (row.kind === 'anchor' && piece?.object_kind === 'lamp') type += ' lamp fixture light';
     if (['anchor', 'device'].includes(row.kind) && piece?.device) type += ' device';
     if (row.kind === 'roof' && (row.name.startsWith('Awning') || isSupported(piece || {}))) type += ' awning roof';
-    if (row.kind === 'run') type = piece?.kind === 'island' ? (piece?.form==='table'?'run table top legs':'run island kitchen counter seating') : piece?.kind === 'built_in' ? 'run built-in bookcase bench shelves laundry desk cabinet' : 'run kitchen cabinet sink appliance';
+    if (row.kind === 'run') type = piece?.kind === 'island' ? (piece?.form==='table'?'run table top legs':'run island kitchen counter seating') : piece?.kind === 'built_in' ? 'run built-in bookcase bench shelves laundry desk cabinet' : piece?.kind === 'bath' ? 'run bathroom vanity vessel mirror medicine sink' : 'run kitchen cabinet sink appliance';
     if (row.kind === 'opening') type += ` ${piece?.kind || ''}`;
     const fields = [name, fieldFor(type), fieldFor(piece?.entity_id), fieldFor(piece?.model),
       fieldFor(piece?.model && modelName?.(piece.model)), ...parentFields(row.parent)];

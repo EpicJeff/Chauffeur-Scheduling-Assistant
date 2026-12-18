@@ -1,0 +1,172 @@
+"""Bathroom tool, mounted card and atomic mirror light operations."""
+import json
+import sys
+from pathlib import Path
+from twin_editor_dom import run_node
+from test_twin_builtins_editor_js import DRIVER as BUILTINS_DRIVER
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+DRIVER=BUILTINS_DRIVER.split("await test(")[0]+r"""
+const bathPlan=()=>{const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'bath',host:{wall:'middle',side:'left'},at:8,elements:[{type:'vanity',width_in:60}]}];return p;};
+// The normal editor sends unsupported fixture ops to the server. This mounted
+// rig supplies the server answer; contract/edit parity tests validate it in Python.
+function fixtureServer(h){
+ h.setOnOp(async operation=>{
+  const apply=(p,o)=>{
+   if(o.op==='batch'){for(const child of o.ops)p=apply(p,child);return p;}
+   if(['add_light_fixture','delete_light_fixture','update_light_fixture'].includes(o.op)){
+    p=structuredClone(p);p.light_fixtures||={};const rows=p.light_fixtures[o.entity_id]||=[];
+    if(o.op==='add_light_fixture')rows.push(structuredClone(o.fixture));
+    else if(o.op==='delete_light_fixture'){p.light_fixtures[o.entity_id]=rows.filter(f=>f.id!==o.id);if(!p.light_fixtures[o.entity_id].length)delete p.light_fixtures[o.entity_id];}
+    else Object.assign(rows.find(f=>f.id===o.id),o.change);
+    return p;
+   }
+   return applyLocal(p,o).plan;
+  };
+  await h.setPlan(apply(h.getPlan(),operation));h.tools.refresh();
+ });
+}
+await test('Bathroom tool, menu, hint, pressed state, wall and all presets',async()=>{
+ const html=readFileSync(new URL(file('templates/house_editor.html')),'utf8');assert.ok(html.includes("tool_button('add-bath', 'Bathroom')"));
+ for(const [preset,label] of [['single_vanity','Single vanity'],['double_vanity','Double vanity'],['vanity_tower','Vanity and tower']]){
+  const h=await mountRealEditor(roomPlan());let draw;try{
+   const menu=document.createElement('details');menu.id='editor-structure-menu';const summary=document.createElement('summary');menu.append(summary,document.getElementById('rail-add-bath'));document.body.append(menu);
+   h.view.setPlanCamera('demo:ground');h.view.setView('demo:ground');
+   draw=createDraw({view:h.view,tools:h.tools,getPlan:h.getPlan,canEdit:()=>true,signal:h.abort.signal,visibility:h.visibility,panel:{message(){}},gesture:fn=>fn(),
+    op:async o=>{h.ops.push(o);await h.setPlan(applyLocal(h.getPlan(),o).plan);h.tools.refresh();},
+    surfaceAt:()=>({kind:'wall',piece:h.getPlan().buildings[0].walls.find(w=>w.id==='middle'),building:h.getPlan().buildings[0],side:'left',point:[10,8,4]})});
+   document.getElementById('rail-add-bath').click();await flush();assert.equal(summary.getAttribute('aria-pressed'),'true');
+   assert.equal(document.getElementById('rail-add-bath').getAttribute('aria-pressed'),'true');
+   assert.equal(document.getElementById('draw-note').textContent,'Click a wall inside a room where the bathroom goes.');
+   const [clientX,clientY]=h.view.screenOfFloor(10,8,'demo:ground');
+   const place=async()=>{draw.pointerDown({pointerId:9,clientX,clientY});draw.pointerUp({pointerId:9,clientX,clientY},false);await flush();};
+   await place();assert.ok(document.getElementById('bath-preset-picker'));fire(document.body,'keydown',{key:'Escape'});await flush();assert.equal(document.querySelector('#bath-preset-picker'),null);assert.equal(h.ops.length,0);
+   await place();await press(label,document.getElementById('bath-preset-picker'));
+   assert.equal(h.ops.length,1);assert.equal(h.ops[0].kind,'bath');assert.equal(h.ops[0].preset,preset);assert.equal(h.getPlan().buildings[0].runs.length,1);
+   assert.equal(h.tools.selected().pieceId,'run:0');assert.equal(document.activeElement.id,'rail-add-bath');
+  }finally{draw?.cancel();h.dispose();}
+ }
+});
+await test('Bathroom labels, every card setting, models, materials and scene row',async()=>{
+ const h=await mountRealEditor(bathPlan());try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.equal(card().querySelector('h3').textContent,'Bathroom');assert.equal(sceneRows(h.getPlan()).find(r=>r.id==='run:0').name,'Bathroom');
+  const {propertyPath}=await import(file('static/twin/editor/dock.js'));assert.equal(propertyPath(findPiece(h.getPlan(),'run:0','demo')).crumbs.at(-1),'Bathroom');
+  for(const [label,key,value] of [['Counter height (in)','counter_in',36],['Depth (in)','depth_in',22]]){await change(label,value);assert.equal(h.getPlan().buildings[0].runs[0][key],value);}
+  for(const [label,key,value] of [['Uppers bottom (in)','bottom_in',44],['Uppers top (in)','top_in',90]]){await change(label,value);assert.equal(h.getPlan().buildings[0].runs[0].uppers[key],value);}
+  const run=()=>h.getPlan().buildings[0].runs[0],el=()=>run().elements[0];
+  for(const [label,key,value] of [['Door','door','slab'],['Hardware','hardware','knob'],['Toe kick','toe_kick',false]]){await change(label,value);assert.equal(run().style[key],value);}
+  for(const name of ['Box','Doors','Counter','Hardware','Fixture','Mirror']){
+   const slot=card().querySelector(`[data-material-slot="${name}"]`);assert.ok(slot,name);
+   const count=h.ops.length;fire(slot,'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'porch_brick',kind:'material',name:'Brick'}}});await flush();
+   assert.equal(h.ops.length,count+1);assert.deepEqual(h.getPlan().buildings[0].runs[0].materials[name.toLowerCase()],{id:'porch_brick'});
+  }
+  assert.ok(card().querySelector('[data-run-cost]').textContent.includes('triangles'));
+  await change('Element 1 Sinks',2);assert.equal(el().sinks,2);
+  await change('Element 1 variant','floating');assert.equal(el().variant,'floating');
+  await change('Element 1 Frame','framed');assert.equal(el().upper.frame,'framed');
+  await change('Element 1 Width (in)',48);assert.equal(el().upper.width_in,48);
+  await change('Element 1 Height (in)',30);assert.equal(el().upper.height_in,30);
+  assert.ok(card().textContent.includes('Basin model'));assert.ok(card().textContent.includes('Faucet model'));assert.ok(card().textContent.includes('Mirror model'));
+  for(const [label,key] of [['Basin model','model'],['Faucet model','faucet_model'],['Mirror model','upper']]){
+   const count=h.ops.length;fire(card().querySelector(`[data-library-slot="${label}"]`),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-model',kind:'model'}}});await flush();
+   assert.equal(h.ops.length,count+1);assert.equal(key==='upper'?el().upper.model:el()[key],'demo-model');
+  }
+  await change('Element 1 upper','medicine');await change('Element 1 Mount','recessed');assert.equal(el().upper.mount,'recessed');
+  await change('Element 1 Width (in)',22);await change('Element 1 Height (in)',28);assert.equal(el().upper.width_in,22);assert.equal(el().upper.height_in,28);
+  for(const type of ['vessel_vanity','drawers','tower','knee','filler','vanity']){await change('Element 1 type',type);assert.equal(el().type,type);assert.ok(!el().sinks,'type switch removes sink count');}
+  await press('Add element');assert.equal(run().elements.length,2);await change('Element 2 width (in)',24);assert.equal(run().elements[1].width_in,24);
+  await press('Move left',card().querySelector('[data-run-element="1"]'));assert.equal(run().elements[0].width_in,24);
+  await press('Remove',card().querySelector('[data-run-element="1"]'));assert.equal(run().elements.length,1);
+ }finally{h.dispose();}
+});
+for(const style of ['sconces','bar','pendants'])await test(`Mirror ${style}: exact positions, entity, anchors, re-place and remove in one step`,async()=>{
+ const h=await mountRealEditor(bathPlan());try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const input=card().querySelector('[aria-label="Element 1 Light entity"]');assert.equal(input.value,'light.left_vanity');input.value='light.invented_vanity';
+  const before=h.ops.length;await press({sconces:'Sconces',bar:'Bar',pendants:'Pendants'}[style]);assert.equal(h.ops.length,before+1);assert.equal(h.ops.at(-1).op,'batch');
+  const p=h.getPlan(),b=p.buildings[0],r=b.runs[0],u=r.elements[0].upper;
+  assert.equal(u.lights.style,style);assert.equal(u.lights.entity,'light.invented_vanity');
+  const rows=p.light_fixtures[u.lights.entity];assert.equal(rows.length,style==='bar'?1:2);assert.deepEqual(u.lights.ids,rows.map(f=>f.id));
+  const {buildingBase}=await import(file('static/twin/twin_ground.js'));const {runFrame,kitchenRun}=await import(file('static/twin/kitchen_runs.js'));const f=runFrame(b,r),e=kitchenRun(r).elements[0],centre=(f.elements[0].lo_ft+f.elements[0].hi_ft)/2,w=e.upper.width_in/12,top=(40+36)/12;
+  const expected=style==='bar'?[[centre-(w-4/12)/2,top+3/12,0],[centre+(w-4/12)/2,top+3/12,0]]:[-1,1].map(sign=>[centre+sign*(w/2+(style==='sconces'?4:6)/12),style==='sconces'?58/12:top-6/12,(style==='sconces'?4:8)/12]);
+  const points=style==='bar'?rows[0].path:rows.map(v=>v.at);
+  // This fixture's wall is x=10, facing left (west), room floor zero.
+  for(let i=0;i<points.length;i++){near(points[i][0],10-b.walls.find(w=>w.id==='middle').thickness/2-expected[i][2],.01);near(points[i][1],expected[i][0],.01);near(points[i][2],buildingBase(p,b)+f.floor+expected[i][1],.01);}
+  for(const row of rows){assert.equal(row.shape,style==='bar'?'line':'point');for(const anchor of row.anchors||[row.anchor]){assert.equal(anchor.host.kind,'wall');assert.equal(anchor.host.id,'middle');assert.equal(anchor.host.building,'demo');}}
+  if(style==='bar')assert.equal(rows[0].facing,'out');
+  assert.ok(card().textContent.includes('Lights stay where placed; Re-place lights moves them to the mirror.'));
+  const moved=structuredClone(p);moved.buildings[0].runs[0].at+=1;await h.setPlan(moved);h.tools.refresh();const n=h.ops.length;
+  await press('Re-place lights');assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'batch');const movedRows=h.getPlan().light_fixtures[u.lights.entity];
+  const movedPoints=style==='bar'?movedRows[0].path:movedRows.map(v=>v.at);for(let i=0;i<points.length;i++)near(movedPoints[i][1],points[i][1]+1,.01);
+  // A manually removed fixture is harmless on Re-place and Remove.
+  const missing=structuredClone(h.getPlan());missing.light_fixtures[u.lights.entity].shift();await h.setPlan(missing);h.tools.refresh();
+  await press('Re-place lights');await press('Remove lights');assert.equal(h.ops.at(-1).op,'batch');assert.ok(!h.getPlan().light_fixtures[u.lights.entity]?.length);assert.ok(!h.getPlan().buildings[0].runs[0].elements[0].upper?.lights);
+ }finally{h.dispose();}
+});
+for(const keep of [true,false])await test(`Delete Bathroom ${keep?'keeps':'deletes'} mirror lights atomically`,async()=>{
+ const h=await mountRealEditor(bathPlan());try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});await press('Sconces');const entity=h.getPlan().buildings[0].runs[0].elements[0].upper.lights.entity;
+  window.promptChoice=async(title,body,choices)=>{assert.equal(title,'Keep its lights?');assert.deepEqual(choices.map(c=>c.label),['Keep','Delete']);return keep?'keep':'delete';};
+  const n=h.ops.length;await press('Delete');assert.equal(h.ops.length,n+1);assert.equal(h.getPlan().buildings[0].runs.length,0);assert.equal(!!h.getPlan().light_fixtures[entity]?.length,keep);
+  assert.deepEqual(h.confirms.at(-1),['Delete this bathroom?','Undo restores the bathroom.','Delete','Cancel']);if(!keep)assert.equal(h.ops.at(-1).op,'batch');
+ }finally{h.dispose();}
+});
+for(const keep of [true,false])await test(`Multi-delete bathrooms ${keep?'keeps':'deletes'} shared light ids once`,async()=>{
+ const h=await mountRealEditor(bathPlan());try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});await press('Sconces');
+  const p=structuredClone(h.getPlan()),entity=p.buildings[0].runs[0].elements[0].upper.lights.entity;
+  p.buildings[0].runs.push({...structuredClone(p.buildings[0].runs[0]),id:'run:1',at:14});await h.setPlan(p);h.tools.refresh();
+  const {selectionSummary}=await import(file('static/twin/editor/selection_card.js'));
+  const refs=p.buildings[0].runs.map(r=>({pieceId:r.id,buildingId:'demo',kind:'run'}));assert.equal(selectionSummary(p,refs)[0].kind,'bath');
+  window.promptChoice=async()=>keep?'keep':'delete';h.tools.selectionStore.set(refs);const n=h.ops.length;
+  fire(document.body,'keydown',{key:'Delete'});await flush();assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'batch');
+  assert.equal(h.confirms.at(-1)[0],'Delete 2 selected bathrooms?');assert.equal(h.getPlan().buildings[0].runs.length,0);assert.equal(!!h.getPlan().light_fixtures[entity]?.length,keep);
+  if(!keep)assert.equal(h.ops.at(-1).ops.filter(o=>o.op==='delete_light_fixture').length,2);
+ }finally{h.dispose();}
+});
+await test('Changing a light style replaces fixtures in one batch, and cancelling Keep leaves the bathroom',async()=>{
+ const h=await mountRealEditor(bathPlan());try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.equal(card().querySelector('[aria-label="Element 1 House light"]'),null);
+  await press('Sconces');const old=h.getPlan().buildings[0].runs[0].elements[0].upper.lights.ids;const n=h.ops.length;
+  await press('Bar');assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).ops.filter(o=>o.op==='delete_light_fixture').length,2);
+  const lights=h.getPlan().buildings[0].runs[0].elements[0].upper.lights,rows=h.getPlan().light_fixtures[lights.entity];assert.equal(rows.length,1);assert.ok(!old.includes(rows[0].id));
+  window.promptChoice=async()=>null;const count=h.ops.length;await press('Delete');assert.equal(h.ops.length,count);assert.equal(h.getPlan().buildings[0].runs.length,1);
+ }finally{h.dispose();}
+});
+await test('Light entity choices put room lights first and work without HA',async()=>{
+ const {bathroomLightEntities}=await import(file('static/twin/editor/bath_lights.js'));
+ const state={available:true,areas:[{area_id:'bath',name:'Bathroom'}],devices:[{entity_id:'light.a_other',area_id:'other'},{entities:['switch.bad',{entity_id:'light.z_room'}],area_id:'bath'}]};
+ assert.deepEqual(bathroomLightEntities(state,{id:'bathroom',ha_area:'bath'},{id:'demo'}),['light.z_room','light.a_other']);
+ assert.deepEqual(bathroomLightEntities(state,{id:'bathroom',ha_area:'Bathroom'},{id:'demo'}),['light.z_room','light.a_other']);
+ assert.deepEqual(bathroomLightEntities({...state,available:false},{},{}),[]);assert.deepEqual(bathroomLightEntities(null,{},{}),[]);
+ const p=bathPlan();p.buildings[0].rooms.find(r=>r.id==='left').ha_area='bath';const h=await mountRealEditor(p);try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.equal(card().querySelector('[aria-label="Element 1 House light"]'),null);
+  h.tools.haLink.state=()=>state;h.tools.refresh();
+  const pick=card().querySelector('[aria-label="Element 1 House light"]');assert.ok(pick,'late HA catalogue redraws Bathroom card');
+  assert.deepEqual([...pick.children].map(o=>o.value),['','light.z_room','light.a_other']);pick.value='light.z_room';fire(pick,'change');await press('Sconces');
+  assert.equal(h.getPlan().buildings[0].runs[0].elements[0].upper.lights.entity,'light.z_room');
+ }finally{h.dispose();}
+});
+await test('Clearance warning is amber, never danger, and a read-only card cannot save',async()=>{
+ const p=bathPlan();p.buildings[0].walls.push({id:'obstacle',level:'ground',from:[6.1,0],to:[6.1,16],thickness:.4});
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});const fit=card().querySelector('[data-run-fit]');
+  const warning=[...fit.querySelectorAll('p')].find(n=>n.textContent==='Under 21 in of space in front of the vanity.');assert.ok(warning);assert.equal(warning.dataset.danger,undefined);assert.equal(warning.dataset.warning,'');
+ }finally{h.dispose();}
+ const p2=bathPlan(),host=document.createElement('div');document.body.append(host);
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ drawRunShelf(host,{kind:'run',building:p2.buildings[0],piece:p2.buildings[0].runs[0]},{getPlan:()=>p2,getKit:()=>baseKit,canEdit:()=>false,queue:fn=>fn(),op:()=>{throw new Error('read-only saved');},report:e=>{throw e;}});
+ assert.ok(host.querySelector('[aria-label="Counter height (in)"]').disabled);const sconces=[...host.querySelectorAll('button')].find(b=>b.textContent==='Sconces');assert.ok(sconces.disabled);fire(sconces,'click');await flush();host.remove();
+});
+finish();
+"""
+if __name__=='__main__':
+ from test_twin_room_fireplaces_contract import building
+ from services import twin_model, twin_model_bridge as bridge
+ model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={},buildings=[building()]))[0]
+ plan=bridge.flatten(model)
+ kit=json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
+ code,output=run_node(DRIVER,dict(root=ROOT.as_posix(),roomPlan=plan,patioPlan=plan,household={},kit=kit),timeout=150)
+ print(output if code else '\n'.join(line for line in output.splitlines() if line.startswith('  ok ') or line.endswith('passed')))
+ sys.exit(code)

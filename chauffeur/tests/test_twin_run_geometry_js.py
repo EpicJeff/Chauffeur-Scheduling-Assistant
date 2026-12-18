@@ -163,14 +163,22 @@ await regression('Bath Library fixture and mirror keep material maps and propert
   }
  }finally{THREE.TextureLoader.prototype.load=original;delete config.kit.manifest[id];}
 });
+await regression('Bath fixture shares the counter household material instance',async()=>{
+ const id='bath-shared-test';config.kit.manifest[id]={kind:'material',household:true,revision:1,params:{tint:'#bbbbbb',roughness:.37,metalness:0}};
+ try{
+  const p=plan([{type:'vanity'}],{kind:'bath',materials:{fixture:{id},counter:{id}}}),o=await build(p,'high');
+  const fixtures=slot(o,'fixture'),counters=slot(o,'counter');assert.ok(fixtures.length&&counters.length);
+  assert.equal(fixtures[0].material,counters[0].material,'one household finish is one material instance');
+ }finally{delete config.kit.manifest[id];}
+});
 await regression('Bath backsplash fit colours only the affected upper red',async()=>{
  const {runFit}=await import(file('static/twin/kitchen_runs.js'));
  for(const tier of ['high','low'])for(const type of ['mirror','medicine','shelf','none']){
   const p=plan([{type:'vanity',upper:{type}}],{kind:'bath',counter_in:38,uppers:{bottom_in:36}});
   const issues=runFit(p.buildings[0],p.buildings[0].runs[0]).filter(i=>i.kind==='uppers');
-  assert.equal(issues.length,type==='none'?0:1);
+  assert.equal(issues.length,['mirror','medicine'].includes(type)?1:0);
   if(issues.length)assert.equal(issues[0].message,'The mirror starts below the backsplash. Raise the uppers bottom.');
-  const o=await build(p,tier),red=localTriangles(o,p,'red');assert.equal(red.length>0,type!=='none');
+  const o=await build(p,tier),red=localTriangles(o,p,'red');assert.equal(red.length>0,['mirror','medicine'].includes(type));
   assert.ok(red.every(t=>t.v.every(v=>v[1]>=(type==='shelf'?54:36)/12-1e-4)),'lower cabinet is not red');
   const clear=structuredClone(p);clear.buildings[0].runs[0].uppers.bottom_in=42;
   const baseline=await build(clear,tier);
@@ -179,6 +187,8 @@ await regression('Bath backsplash fit colours only the affected upper red',async
 });
 await regression('Bath demo costs pinned separately from existing scenes',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ assert.equal(Object.values(config.bathDemo.light_fixtures||{}).flat().length,2,'demo adds two sconces');
+ console.log('BATH_DEMO_LIGHTS 2 (was 0)');
  for(const tier of ['high','low']){
   const o=await build(config.bathDemo,tier),stats=kitchenStats(o.root,{tier});
   const rows=meshes(o).filter(x=>x.userData.kitchenBatch||x.userData.bakePart?.startsWith('kitchen-run-')||x.geometry.userData.snapRanges?.some(r=>r.bakePart?.startsWith('kitchen-run-')));

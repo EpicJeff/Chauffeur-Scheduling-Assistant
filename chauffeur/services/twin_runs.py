@@ -452,7 +452,15 @@ def _bath_record_error(value):
             u=e['upper']
             if not isinstance(u,dict) or u.get('type') not in s['uppers']: return f'Choose a valid upper for {name}.'
             mirror=u['type']=='mirror'; medicine=u['type']=='medicine'
-            allowed={'type','frame','width_in','height_in','model'} if mirror else {'type','mount','width_in','height_in'} if medicine else {'type'}
+            allowed={'type','frame','width_in','height_in','model','lights'} if mirror else {'type','mount','width_in','height_in'} if medicine else {'type'}
+            if 'lights' in u:
+                if not mirror: return 'Lights go on a mirror.'
+                lights=u['lights']
+                if not isinstance(lights,dict) or set(lights)-{'style','entity','ids'} or lights.get('style') not in ('sconces','bar','pendants'):
+                    return 'Choose sconces, bar or pendants for the lights.'
+                import re
+                if not isinstance(lights.get('entity'),str) or not re.fullmatch(r'light\.[a-z0-9_]+',lights['entity']): return 'Choose a light entity for the mirror lights.'
+                if not isinstance(lights.get('ids'),list) or any(not isinstance(fid,str) for fid in lights['ids']): return 'Choose fixture ids for the mirror lights.'
             if set(u)-allowed: return f'Choose a valid upper for {name}.'
             defaults=bath_upper_defaults(e,width)
             if 'frame' in u and u['frame'] not in ('frameless','framed'): return 'Choose frameless or framed for the mirror.'
@@ -1083,7 +1091,7 @@ def run_fit(building,run,corners=None):
                 add(s['index'],'fill',minimum-(s['hi_ft']-s['lo_ft'])*12,'needs {inches} in more width to reach its minimum.')
     for e,s in zip(parsed['elements'],f['elements']):
         i=s['index']; lo=s['lo_ft']; hi=s['hi_ft']
-        if bath and e['upper']['type'] in ('mirror','medicine','shelf') and parsed['uppers']['bottom_in']<parsed['counter_in']+4:
+        if bath and e['upper']['type'] in ('mirror','medicine') and parsed['uppers']['bottom_in']<parsed['counter_in']+4:
             issues.append(dict(element=i,kind='uppers',message='The mirror starts below the backsplash. Raise the uppers bottom.'))
         if e['upper']['type']=='microwave':
             height=e['upper'].get('height_in',17)

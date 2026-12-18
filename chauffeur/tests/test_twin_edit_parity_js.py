@@ -36,6 +36,8 @@ function renderDifferences(a,b,path=''){
   .filter(k=>k!=='src').flatMap(k=>renderDifferences(a[k],b[k],path+'.'+k));
  return [{path,local:a,server:b}];
 }
+const mirrorFixture={id:'fixture:00000000-0000-4000-8000-000000000037',shape:'line',ref:'absolute',path:[[4,.25,6.58],[6,.25,6.58]],anchors:[{host:{kind:'wall',id:'w0',building:'a'},local:[4,.25,6.58]},{host:{kind:'wall',id:'w0',building:'a'},local:[6,.25,6.58]}],facing:'out',width_in:.5};
+const mirrorLights={style:'bar',entity:'light.demo_vanity',ids:[mirrorFixture.id]};
 function corpusFixture(){
  if(input.parityPlan)return input.parityPlan;
  const p=fixture(),b=p.buildings[0];
@@ -50,7 +52,8 @@ function corpusFixture(){
  if(input.case==='update_panels'||input.case==='update_forward'||input.case==='update_sink_style'||input.case==='update_upper_microwave')b.runs=[{id:'run:0',kind:'kitchen',host:{wall:'w0',side:'left'},at:8,elements:[{type:input.case==='update_forward'?'base':input.case==='update_sink_style'?'sink':'range',width_in:30}]}];
  if(input.case?.startsWith('update_island_back_'))b.runs=[{id:'run:0',kind:'island',host:{floor:'room'},at:[6,6],faces:'both',back:{depth_in:9,elements:[{type:'base',width_in:36}]},ends:{left:'cabinet',depth_in:15},elements:[{type:'base',width_in:36}]}];
  if(['update_table','table_to_island','table_to_default_island'].includes(input.case))b.runs=[{id:'run:0',kind:'island',form:'table',host:{floor:'room'},at:[6,6],length_in:84}];
- if(input.case==='update_bath_element')b.runs=[{id:'run:0',kind:'bath',host:{wall:'w0',side:'left'},at:8,elements:[{type:'vanity'}]}];
+ if(['update_bath_element','add_bath_lights','delete_bath_lights'].includes(input.case))b.runs=[{id:'run:0',kind:'bath',host:{wall:'w0',side:'left'},at:8,elements:[{type:'vanity'}]}];
+ if(input.case==='delete_bath_lights'){b.runs[0].elements[0].upper={type:'mirror',lights:mirrorLights};p.light_fixtures={'light.demo_vanity':[structuredClone(mirrorFixture)]};}
  if(input.case==='island_to_table')b.runs=[{id:'run:0',kind:'island',host:{floor:'room'},at:[6,6],elements:[{type:'base',width_in:36}],faces:'both'}];
  if(input.case==='update_island_room')b.runs=[{id:'run:0',kind:'island',host:{floor:'upper'},at:[4,4],elements:[{type:'base',width_in:36}]}];
  b.walls.push(...b.walls.map(w=>({...structuredClone(w),id:'upper-'+w.id,level:'L2',joints:w.joints.map(id=>'upper-'+id)})));
@@ -191,7 +194,7 @@ function corpusFixture(){
   for(const w of b.walls.filter(w=>w.level==='L2')){w.from[0]+=30;w.to[0]+=30;}
   for(const j of b.joints.filter(j=>j.level==='L2'))j.at[0]+=30;
  }
- p.light_fixtures={'light.test':[{id:'lamp',shape:'point',ref:'ceiling',building:'a',level:'L1',at:[6,6,0]}]};
+ p.light_fixtures=input.case==='delete_bath_lights'?{'light.demo_vanity':[structuredClone(mirrorFixture)]}:input.case==='add_bath_lights'?{}:{'light.test':[{id:'lamp',shape:'point',ref:'ceiling',building:'a',level:'L1',at:[6,6,0]}]};
  p.effect_fixtures=[{id:'effect',type:'fountain',shape:'point',ref:'ground',at:[25,25,0]}];
  p.site={lot:square(-10,-10,80),terraces:[{id:'pad',polygon:square(18,0,6),height:.5,blend:0}],
   beds:[{id:'bed',polygon:square(24,24,4),elevation:2}],
@@ -231,6 +234,8 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ add_bath_lights:{op:'batch',ops:[{op:'add_light_fixture',entity_id:mirrorLights.entity,fixture:mirrorFixture},{op:'update_run',building:'a',run:'run:0',elements:[{type:'vanity',upper:{type:'mirror',lights:mirrorLights}}]}]},
+ delete_bath_lights:{op:'batch',ops:[{op:'delete_light_fixture',entity_id:mirrorLights.entity,id:mirrorFixture.id},{op:'delete_run',building:'a',run:'run:0'}]},
  add_bath_preset:{op:'add_run',building:'a',kind:'bath',wall:'w0',side:'left',at:8,preset:'double_vanity'},
  update_bath_element:{op:'update_run',building:'a',run:'run:0',elements:[{type:'vessel_vanity',variant:'floating',upper:{type:'medicine',mount:'recessed'}}]},
  add_table:{op:'add_run',building:'a',kind:'island',form:'table',host:{floor:'room'},at:[6,6]},
@@ -383,10 +388,12 @@ const cases={
  batch:{op:'batch',ops:[{op:'move_hosted',building:'a',id:'door',at:5},{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4]}]},
 };
 const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','utf8').matchAll(/operation\.op === '([^']+)'/g)].map(m=>m[1]);
-if(!['add_bath_preset','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_island','add_island_back_ends','update_island_back_even','update_island_back_ends','update_island_room','add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels'].includes(input.case))for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
+if(!['add_bath_preset','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_island','add_island_back_ends','update_island_back_even','update_island_back_ends','update_island_room','add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels'].includes(input.case))for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
   "add_bath_preset":true,
+  "add_bath_lights":true,
+  "delete_bath_lights":true,
   "update_bath_element":true,
   "update_sink_style":true,
   "update_upper_microwave":true,
@@ -650,6 +657,13 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
+  if(['add_bath_lights','delete_bath_lights'].includes(id)){
+   assert.ok(input.answer,'mirror lights batch has an authoritative server answer');
+   assert.equal(local,null,'fixture batches use the existing server save path');
+   local={plan:input.answer,building:'a',level:'L1',touched:null};
+   const count=Object.values(local.plan.light_fixtures||{}).flat().length;
+   assert.equal(count,id==='add_bath_lights'?1:0,'fixture count after batch');
+  }
   if(['add_bath_preset','update_bath_element'].includes(id)){
    assert.ok(input.answer,'bath edit has an authoritative server answer');
    assert.deepEqual(local.plan.buildings[0].runs,input.answer.buildings[0].runs);
@@ -868,7 +882,8 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   }
   const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','add_porch_door','update_porch_door','delete_porch_door','add_porch_fireplace','update_porch_fireplace','delete_porch_fireplace','update_porch_sides','set_room_kind','batch'].includes(operation.op)
    || ['set_porch_beam','set_porch_beam_room','set_gable_ends','set_porch_beam_edge_band','set_gable_ends_edge_band'].includes(id);
-  if(porchScope){
+  if(['add_bath_lights','delete_bath_lights'].includes(id))assert.equal(settled.path,'rebuild','fixture batch uses the existing server rebuild path');
+  if(porchScope&&!['add_bath_lights','delete_bath_lights'].includes(id)){
    assert.equal(settled.path,'patch',id+' uses the porch scope');
    assert.equal(v.groups.levels['a:L1'],retainedLevel,'porch patch retains the edited level');
    assert.equal(v.groups.levels['b:L1'],retainedBuilding,'porch patch retains the neighbour');
@@ -982,14 +997,14 @@ def run_case(case):
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'update_chimney', 'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
     pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise' or 'grade_mark' in case
-    if case in ('add_bath_preset','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels') or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    if case in ('add_bath_preset','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels') or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started
         prepared = json.loads(next(line[8:] for line in out.splitlines() if line.startswith('PREPARE ')))
         from services import twin_model_bridge as bridge, twin_model_ops as ops
         prepared['plan']['units'] = 'ft'
-        model, _ = bridge.assemble(prepared['plan'])
+        model, _ = bridge.assemble(prepared['plan'], previous={'light_fixtures': prepared['plan'].get('light_fixtures', {})} if case in ('add_bath_lights','delete_bath_lights') else None)
         if structure_case or '_site_planting' in case:
             from services import twin_model
             model, _ = twin_model.normalize(model, preserve_room_polygons=True)
@@ -1025,7 +1040,7 @@ if __name__ == '__main__':
         refresh = '-' if r['refresh_ms'] is None else f"{r['refresh_ms']:.1f}"
         print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {r['preview_ms']:.1f} | {r['release_ms']:.1f} | {refresh} | {r['largest_step_ms']:.1f} |")
     # Run cases prove one preset, not every run variant: runs keep the safety refresh.
-    RUN_CASE_PREFIXES = ('add_bath_preset','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels')
+    RUN_CASE_PREFIXES = ('add_bath_preset','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels')
     proven = sorted(key for key in {r['key'] for r in rows if not r['case'].startswith(RUN_CASE_PREFIXES)} if key != 'set' and all(r['ok'] for r in rows if r['key'] == key))
     # Exact membership is derived across every variant, never a single happy path.
     source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')

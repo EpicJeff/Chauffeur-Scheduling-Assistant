@@ -189,6 +189,7 @@ SURFACE_LABELS['twin-porch-door'] = 'porch door card'
 SURFACE_LABELS['twin-porch-fireplace'] = 'porch fireplace card'
 SURFACE_LABELS['twin-room-fireplace'] = 'living room fireplace with stone band and full mantel'
 SURFACE_LABELS['twin-room-fireplace-card'] = 'room fireplace card'
+SURFACE_LABELS['twin-bath-card'] = 'Bathroom card with vanity controls and mirror lights'
 SURFACE_LABELS['twin-bath-vanities'] = 'Double bath vanity, counter tower and floating vessel vanity'
 SURFACE_LABELS['twin-kitchen'] = 'L kitchen, window and blind corner'
 SURFACE_LABELS['twin-kitchen-card'] = 'Kitchen element and style card'
@@ -851,6 +852,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && window.__editor.selected()?.pieceId === 'pieces-window-0'
       && seen('#piece-card [aria-label="Window type"]') && seen('#piece-card [aria-label="Grilles"]');
   }
+  if (shot === 'twin-bath-card') ready = seen('#piece-card [aria-label="Counter height (in)"]') && seen('#piece-card [aria-label="Element 1 Mirror lights"]');
   if (shot === 'twin-bath-vanities') ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true
     && view.plan?.buildings?.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state)));
   if (shot === 'twin-kitchen' || shot === 'twin-kitchen-card' || shot === 'twin-kitchen-hood' || shot === 'twin-kitchen-appliances' || shot === 'twin-kitchen-panels' || shot === 'twin-kitchen-stacked-tall' || shot === 'twin-kitchen-fixtures' || shot === 'twin-kitchen-fixtures-card') {
@@ -1926,7 +1928,7 @@ def _capture_sound(page, save, goto_surface, out, autoplay='gesture'):
 
 
 def _still_names(shots):
-    return [name for shot in shots for name in (('twin-kitchen-fixtures', 'twin-kitchen-fixtures-card') if shot == 'twin-kitchen-fixtures' else ('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-island', 'twin-island-card') if shot == 'twin-island' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
+    return [name for shot in shots for name in (('twin-bath-vanities', 'twin-bath-card') if shot == 'twin-bath-vanities' else ('twin-kitchen-fixtures', 'twin-kitchen-fixtures-card') if shot == 'twin-kitchen-fixtures' else ('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-island', 'twin-island-card') if shot == 'twin-island' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
             PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
@@ -3558,6 +3560,10 @@ def _capture_pages(served, data, token, out, shots):
                         save(editor, 'twin-built-ins-picker', True)
                         editor.keyboard.press('Escape')
                         editor.keyboard.press('Escape')
+                    if shot == 'twin-bath-vanities':
+                        editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
+                        editor.get_by_label('Counter height (in)', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
+                        save(editor, 'twin-bath-card', True)
                     if shot == 'twin-room-fireplace':
                         editor.evaluate("() => window.__editor.clickPiece('fire:0','synth-house')")
                         editor.get_by_label('Placement', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)

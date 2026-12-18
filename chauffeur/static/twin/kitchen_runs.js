@@ -360,7 +360,14 @@ function bathRecordError(value){
     if('upper' in e){
       const u=e.upper;
       if(!object(u)||!s.uppers.includes(u.type))return `Choose a valid upper for ${name}.`;
-      const mirror=u.type==='mirror',medicine=u.type==='medicine',allowed=mirror?['type','frame','width_in','height_in','model']:medicine?['type','mount','width_in','height_in']:['type'];
+      const mirror=u.type==='mirror',medicine=u.type==='medicine',allowed=mirror?['type','frame','width_in','height_in','model','lights']:medicine?['type','mount','width_in','height_in']:['type'];
+      if('lights' in u){
+        if(!mirror)return 'Lights go on a mirror.';
+        const lights=u.lights;
+        if(!object(lights)||Object.keys(lights).some(k=>!['style','entity','ids'].includes(k))||!['sconces','bar','pendants'].includes(lights.style))return 'Choose sconces, bar or pendants for the lights.';
+        if(typeof lights.entity!=='string'||!/^light\.[a-z0-9_]+$/.test(lights.entity)||lights.entity.trim()!==lights.entity)return 'Choose a light entity for the mirror lights.';
+        if(!Array.isArray(lights.ids)||lights.ids.some(id=>typeof id!=='string'))return 'Choose fixture ids for the mirror lights.';
+      }
       if(Object.keys(u).some(k=>!allowed.includes(k)))return `Choose a valid upper for ${name}.`;
       const defaults=bathUpperDefaults(e,width);
       if('frame' in u&&!['frameless','framed'].includes(u.frame))return 'Choose frameless or framed for the mirror.';
@@ -783,7 +790,7 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   }
   for(const s of f.elements){
     const i=s.index,e=p.elements[i],lo=s.lo_ft,hi=s.hi_ft;
-    if(bath&&['mirror','medicine','shelf'].includes(e.upper.type)&&p.uppers.bottom_in<p.counter_in+4)
+    if(bath&&['mirror','medicine'].includes(e.upper.type)&&p.uppers.bottom_in<p.counter_in+4)
       issues.push({element:i,kind:'uppers',message:'The mirror starts below the backsplash. Raise the uppers bottom.'});
     if(e.upper.type==='microwave'){
       const h=e.upper.height_in??17;

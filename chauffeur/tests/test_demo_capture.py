@@ -45,6 +45,12 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertTrue(any(o['wall']=='w0' and o['kind']=='window' for o in b['openings']))
         self.assertIn('twin-bath-vanities',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-vanities',demo_capture.SURFACE_LABELS)
+        self.assertEqual(demo_capture._still_names(['twin-bath-vanities']),['twin-bath-vanities','twin-bath-card'])
+        self.assertIn('twin-bath-card',demo_capture.SURFACE_LABELS)
+        lights=b['runs'][0]['elements'][0]['upper']['lights']
+        self.assertEqual(lights['style'],'sconces')
+        self.assertEqual(lights['ids'],[f['id'] for f in model['light_fixtures'][lights['entity']]])
+        self.assertEqual(len(lights['ids']),2)
         from twin_editor_dom import PRELUDE, run_node
         code,output=run_node(PRELUDE+r'''
 location.pathname='/house/editor';document.body.append(document.createElement('canvas'));

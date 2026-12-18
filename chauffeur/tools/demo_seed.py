@@ -462,9 +462,22 @@ def bath_vanities_demo_model():
     model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w2',side='left',at=10,
         elements=[dict(type='vanity',width_in=72,sinks=2,upper=dict(type='mirror',frame='framed',width_in=68)),dict(type='tower',width_in=18)],
         materials=dict(doors=dict(id='floor',color='#6b4a2f'),counter=dict(id='granite',color='#ddd9cf'))))[0]
-    return twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w1',side='left',at=6,
+    model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w1',side='left',at=6,
         materials=dict(doors=dict(id='floor',color='#6b4a2f'),counter=dict(id='granite',color='#ddd9cf')),
         elements=[dict(type='vessel_vanity',width_in=36,variant='floating',upper=dict(type='medicine',mount='surface'))]))[0]
+
+    # Invented sconces on the framed mirror, stored through the same one-batch
+    # fixture + upper.lights contract used by the card (no live HA required).
+    entity='light.demo_bathroom_vanity'
+    ids=[f'fixture:00000000-0000-4000-8000-00000000003{i}' for i in (7,8)]
+    lights=[]
+    for fid,x in zip(ids,(1+10/12,8+2/12)):
+        at=[x,10-.25-4/12,58/12]
+        lights.append(dict(op='add_light_fixture',entity_id=entity,fixture=dict(id=fid,shape='point',ref='absolute',at=at,
+            anchor=dict(host=dict(kind='wall',id='w2',building='synth-house',frame='piece'),local=[12-x,10-at[1],at[2]]))))
+    elements=copy.deepcopy(model['buildings'][0]['runs'][0]['elements'])
+    elements[0]['upper']['lights']=dict(style='sconces',entity=entity,ids=ids)
+    return twin_model_ops.apply(model,dict(op='batch',ops=[*lights,dict(op='update_run',building='synth-house',run='run:0',elements=elements)]))[0]
 
 
 def seed_bath_vanities():

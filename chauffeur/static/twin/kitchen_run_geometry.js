@@ -900,9 +900,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(ctx.settledFinish)({finish,ref}=ctx.settledFinish(bucketSlot,run));
       else if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
       else if(bath&&['fixture','mirror'].includes(slot)){
-        const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter';
+        const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter',kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
         if(own){
-          finish=material(()=>materialSlot(own,role,materialKit,tier,materials,r=>mat(r,level)));
+          finish=material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level)));
           ref=surfaceRef(role,level,own);
         }else{
           const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=`bath-${slot}:${color}`;
