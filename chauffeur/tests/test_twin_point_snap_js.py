@@ -198,6 +198,10 @@ aim([18,13,1.33]);const rim=real.pick(event([18,13,1.33],1,1));near(rim.at,[18,1
  frameChecks.push({plan:p,anchor,at});
  const legacy=pointAnchor(p,{kind:'wall',id:'host',building:'wall-frame'},at);assert.equal(legacy.host.frame,undefined);frameChecks.push({plan:p,anchor:legacy,at});
  console.log('ok bathroom rigid wall frame and legacy wall frame round-trip');
+ for(const ids of [[],['j0'],['j0','j1','j2']]){
+  const malformed=structuredClone(p),b=malformed.buildings[0];b.joints=[{id:'j0',at:[2,3]},{id:'j1',at:[8,3]},{id:'j2',at:[10,4]}];delete b.walls[0].from;delete b.walls[0].to;b.walls[0].joints=ids;
+  assert.equal(pointAnchor(malformed,{kind:'wall',id:'host',building:b.id,frame:'piece'},at),null);
+ }
 }
 console.log('FRAME_CHECKS '+JSON.stringify(frameChecks));
 console.log('Passed: performance/cache, generated yard/house owners, source filtering, host priority and terrain occlusion');
@@ -219,4 +223,13 @@ if __name__ == '__main__':
             point = _anchor_transform(check['anchor']['local'], frame[1])
             assert all(abs(a-b) < 1e-6 for a, b in zip(point, check['at'])), check
         print(f'ok FRAME_CHECKS real generated geometry matches server: {len(frames)}/{len(frames)}')
+        import copy
+        wall_check = next(c for c in frames if c['anchor']['host'].get('kind') == 'wall' and c['anchor']['host'].get('frame') == 'piece')
+        for ids in ([], ['j0'], ['j0', 'j1', 'j2']):
+            malformed = copy.deepcopy(wall_check['plan'])
+            b = malformed['buildings'][0]
+            b['joints'] = [dict(id='j0', at=[2,3]), dict(id='j1', at=[8,3]), dict(id='j2', at=[10,4])]
+            wall = b['walls'][0]
+            wall.pop('from'); wall.pop('to'); wall['joints'] = ids
+            assert _anchor_frame(malformed, wall_check['anchor']['host']) is None, ids
     sys.exit(code or 0)

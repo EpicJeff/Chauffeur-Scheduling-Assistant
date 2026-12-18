@@ -471,8 +471,8 @@ def bath_vanities_demo_model():
     entity='light.demo_bathroom_vanity'
     ids=[f'fixture:00000000-0000-4000-8000-00000000003{i}' for i in (7,8)]
     lights=[]
-    for fid,x in zip(ids,(1+10/12,8+2/12)):
-        at=[x,10-.25-4/12,58/12]
+    for fid,x in zip(ids,(7+6/12,2+6/12)):
+        at=[x,10-.25-1.25/12,58/12]
         lights.append(dict(op='add_light_fixture',entity_id=entity,fixture=dict(id=fid,shape='point',ref='absolute',at=at,
             anchor=dict(host=dict(kind='wall',id='w2',building='synth-house',frame='piece'),local=[12-x,10-at[1],at[2]]))))
     elements=copy.deepcopy(model['buildings'][0]['runs'][0]['elements'])

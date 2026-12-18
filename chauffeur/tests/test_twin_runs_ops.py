@@ -48,6 +48,13 @@ const b=input.plan.buildings[0];console.log('BATCH '+JSON.stringify(mirrorLightB
                     self.assertEqual(anchor['host'],dict(kind='wall',id='middle',building='demo',frame='piece'))
             slid,_=ops.apply(changed,command('update',run='run:0',at=9))
             self.assertEqual(slid['light_fixtures'],changed['light_fixtures'],'run slides leave lights placed')
+            thickened=copy.deepcopy(changed)
+            wall=next(w for w in thickened['buildings'][0]['walls'] if w['id']=='middle')
+            wall['thickness']+=.25
+            twin_fixtures.follow_host_moves(changed,thickened)
+            for old,new in zip(fixtures,thickened['light_fixtures'][lights['entity']]):
+                self.assertEqual(new.get('path',new.get('at')),old.get('path',old.get('at')))
+                self.assertFalse(new.get('anchor') or any(new.get('anchors',[])),'wall thickness reshapes and detaches the rigid anchors')
             moved,_=ops.apply(changed,dict(op='move_wall',building='demo',wall='middle',by=1))
             a=moved['light_fixtures'][lights['entity']][0]
             b=fixtures[0]

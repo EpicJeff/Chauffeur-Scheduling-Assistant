@@ -92,6 +92,7 @@ export function pointAnchor(plan, hit, point, {preserveFrame = false} = {}) {
         ['item','fixture'].includes(kind) && !p.host && !p.rect)) host.frame = 'piece';
     frame.makeRotationZ((b.rotation || 0)*Math.PI/180); frame.setPosition(...(b.position || [0,0]),buildingBase(plan,b));
     if(kind==='wall' && host.frame === 'piece') {
+      if(!(p.from&&p.to)&&p.joints?.length!==2)return null;
       const a=p.from||b.joints?.find(j=>j.id===p.joints?.[0])?.at,end=p.to||b.joints?.find(j=>j.id===p.joints?.[1])?.at;
       if(!a||!end||Math.hypot(end[0]-a[0],end[1]-a[1])<1e-9)return null;
       const local=new THREE.Matrix4().makeRotationZ(Math.atan2(end[1]-a[1],end[0]-a[0]));

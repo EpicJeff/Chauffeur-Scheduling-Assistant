@@ -1,4 +1,4 @@
-import { mirrorLightBatch, bathroomLightEntities } from './bath_lights.js';
+import { mirrorLightBatch, mirrorLightDeletes, bathroomLightEntities } from './bath_lights.js';
 import { twinDanger, twinAttention } from '../palette.js';
 import { kitchenRun, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BATH_SLOTS, BATH_RANGES, BATH_UPPERS, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
@@ -28,7 +28,9 @@ export function drawRunShelf(host,record,options) {
   const change=(patch,afterSave)=>Promise.resolve(queue(async()=>{
     if(!canEdit())return false;
     error.textContent='';if(!latest())throw new Error(bath?'That bathroom is missing.':island?'That island is missing.':built?'That built-in is missing.':'That kitchen run is missing.');
-    await op(operation(typeof patch==='function'?patch():patch));afterSave?.();onSaved?.();return true;
+    const next=await (typeof patch==='function'?patch():patch);if(next===false)return false;
+    const {lightDeletes,...fields}=next,update=operation(fields);
+    await op(lightDeletes?.length?{op:'batch',ops:[...lightDeletes,update]}:update);afterSave?.();onSaved?.();return true;
   })).catch(err=>{fail(err);return false;});
   const section=name=>{const s=document.createElement('section');s.setAttribute('aria-label',name);const h=document.createElement('h4');h.textContent=name;s.append(h);root.append(s);return s;};
   const controls=[],disabledControls=new Set();
@@ -176,11 +178,19 @@ export function drawRunShelf(host,record,options) {
   let elements=null;
   if(!table){
   elements=section('Elements');const span=built&&p.fill?runSpan(record.building,record.piece):null;
-  const editElement=(index,edit)=>change(()=>{
-    const elements=structuredClone(latest().elements);edit(elements[index],elements);
+  const editElement=(index,edit)=>change(async()=>{
+    const original=latest(),elements=structuredClone(original.elements),edited=elements[index],lights=edited.upper?.lights;
+    edit(edited,elements);
+    let lightDeletes;
+    if(bath&&lights&&(!elements.includes(edited)||kitchenRun({...original,elements}).elements[index]?.upper.type!=='mirror')){
+      const choice=await window.promptChoice('Keep its lights?','The mirror can leave its lights in place.',[{value:'keep',label:'Keep'},{value:'delete',label:'Delete'}]);
+      if(!choice)return false;
+      if(choice==='delete')lightDeletes=mirrorLightDeletes(getPlan(),[{kind:'bath',elements:[original.elements[index]]}]);
+      if(edited.upper)delete edited.upper.lights;
+    }
     const element=elements[index];
     if(!bath&&!built&&!island&&element?.upper?.type==='niche'&&(element.width_in??typeMap[element.type].width_in[2])<24)element.upper={type:'none'};
-    return {elements};
+    return {elements,lightDeletes};
   });
   for(const [index,e] of p.elements.entries()){
     const row=document.createElement('section');row.dataset.runElement=String(index);row.setAttribute('aria-label',`Element ${index+1}`);elements.append(row);
@@ -193,7 +203,7 @@ export function drawRunShelf(host,record,options) {
       if(island||!next.uppers.includes(element.upper?.type))delete element.upper;
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;delete element.sinks;
-      if(bath)delete element.upper;
+      if(bath){const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
       delete element.style;delete element.faucet_model;delete element.alcove;delete element.panels;
       if(['oven_tower','pantry','fridge','wine_column'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,bath?typeMap[t].name:labels[t]]));
@@ -255,7 +265,7 @@ export function drawRunShelf(host,record,options) {
         const entityWrap=document.createElement('label');entityWrap.textContent='Light entity';
         const input=document.createElement('input');input.type='text';input.setAttribute('aria-label',label('Light entity'));
         const slug=String(frame()?.room?.name||frame()?.room?.id||'bathroom').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
-        input.value=lights?.entity||`light.${slug}_vanity`;input.disabled=!canEdit();controls.push(input);entityWrap.append(input);
+        input.value=lights?.entity||`light.${slug||'bathroom'}_vanity`;input.disabled=!canEdit();controls.push(input);entityWrap.append(input);
         const entities=bathroomLightEntities(getHaState?.(),frame()?.room,building());
         if(entities.length){
           const pick=document.createElement('select');pick.setAttribute('aria-label',label('House light'));pick.disabled=!canEdit();controls.push(pick);

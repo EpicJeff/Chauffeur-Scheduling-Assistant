@@ -997,8 +997,11 @@ def _anchor_frame(model, host):
             # Opt-in rigid wall frame. Historical unmarked wall anchors keep
             # their building frame and detach-on-reshape behaviour below.
             joints = {j['id']: j['at'] for j in b.get('joints', [])}
-            a = p.get('from') or joints.get((p.get('joints') or [None])[0])
-            end = p.get('to') or joints.get((p.get('joints') or [None, None])[-1])
+            ids = p.get('joints') or []
+            if not (p.get('from') is not None and p.get('to') is not None) and len(ids) != 2:
+                return None
+            a = p.get('from') if p.get('from') is not None else joints.get(ids[0])
+            end = p.get('to') if p.get('to') is not None else joints.get(ids[1])
             if a is None or end is None or math.dist(a, end) < 1e-9:
                 return None
             level = next((l for l in b.get('levels', []) if l['id'] == p.get('level')), {})

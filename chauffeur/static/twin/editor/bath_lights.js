@@ -8,6 +8,9 @@ export function mirrorFixtures(plan, building, run, index, style) {
   const p=kitchenRun(run),e=p.elements[index],f=runFrame(building,run),span=f?.elements[index];
   if(!span||e.upper.type!=='mirror')throw new Error('Lights go on a mirror.');
   const centre=(span.lo_ft+span.hi_ft)/2,w=e.upper.width_in/12,h=e.upper.height_in/12,bottom=p.uppers.bottom_in/12;
+  const lo=Math.max(span.lo_ft,f.line.start)+3/12,hi=Math.min(span.hi_ft,f.line.end)-3/12;
+  if(lo>hi)throw new Error('Move the mirror inside the wall to place its lights.');
+  const clamp=x=>Math.max(lo,Math.min(hi,x));
   const rotation=(building.rotation||0)*Math.PI/180,c=Math.cos(rotation),s=Math.sin(rotation),pos=building.position||[0,0];
   const point=(x,z,off)=>{
     const local=f.face.map((v,i)=>v+f.along[i]*(x-f.start_ft)+f.inward[i]*off);
@@ -15,12 +18,22 @@ export function mirrorFixtures(plan, building, run, index, style) {
   };
   const anchor=at=>pointAnchor(plan,{kind:'wall',id:run.host.wall,building:building.id,frame:'piece'},at);
   if(style==='bar'){
-    const path=[point(centre-(w-4/12)/2,bottom+h+3/12,0),point(centre+(w-4/12)/2,bottom+h+3/12,0)];
+    let ceiling=f.room?.flat_ceiling!==false?f.room?.ceiling:null;
+    if(!Number.isFinite(ceiling))ceiling=f.level?.ceiling;
+    const ceilingZ=Number.isFinite(ceiling)?(f.level?.elevation||0)+ceiling-f.floor:Infinity;
+    const z=bottom+h+3/12>=ceilingZ-3/12?bottom+h-1/12:bottom+h+3/12;
+    const path=[point(clamp(centre-(w-4/12)/2),z,1/12),point(clamp(centre+(w-4/12)/2),z,1/12)];
     return [{shape:'line',ref:'absolute',path,anchors:path.map(anchor),facing:'out',width_in:.5}];
   }
   if(!['sconces','pendants'].includes(style))throw new Error('Choose sconces, bar or pendants for the lights.');
   return [-1,1].map(sign=>{
-    const at=point(centre+sign*(w/2+(style==='sconces'?4:6)/12),style==='sconces'?bottom+h/2:bottom+h-6/12,(style==='sconces'?4:8)/12);
+    let x=centre+sign*(w/2+(style==='sconces'?4:6)/12),off=style==='sconces'?4/12:8/12;
+    if(style==='sconces'&&(x<lo||x>hi)){
+      x=clamp(centre+sign*(w/2-4/12));
+      const onFrame=e.upper.frame==='framed'&&Math.abs(x-centre)>=w/2-1.5/12;
+      off=(1+(onFrame ? .75 : .25))/12;
+    }else x=clamp(x);
+    const at=point(x,style==='sconces'?bottom+h/2:bottom+h-6/12,off);
     return {shape:'point',ref:'absolute',at,anchor:anchor(at)};
   });
 }

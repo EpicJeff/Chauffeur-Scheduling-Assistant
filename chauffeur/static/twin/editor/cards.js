@@ -591,7 +591,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         if(!choice)return;deleteLights=choice==='delete';
       }
       const operation = deleteOperation(getPlan(), deleted, getModel?.());
-      if(deleteLights)await op({op:'batch',ops:[...lightOps,operation]});
+      if(deleteLights)await (op || edit)({op:'batch',ops:[...lightOps,operation]});
       else await (operation.piece || !op ? edit : op)(operation);
       select(['room_fireplace','run'].includes(kind) ? record.room?.id ? {pieceId:record.room.id,buildingId:building.id,fallbackFrom:[deleted]} : null : ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(kind) ? { pieceId: record.porchId, buildingId: building.id, fallbackFrom: [deleted] } : null);
 

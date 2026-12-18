@@ -32,6 +32,17 @@ console.log('  ok a wall-hosted piece whose at is a distance along the wall is n
 const porchPlan={buildings:[{id:'b3',levels:[{id:'L3',elevation:0}],rooms:[{id:'porch:p',kind:'porch',level:'L3',polygon:[[0,0],[8,0],[8,6],[0,6]]}],porches:[{id:'porch:p',level:'L3',polygon:[[0,0],[8,0],[8,6],[0,6]]}],walls:[],openings:[]}],site:{}};
 assert.equal(sceneRows(porchPlan).filter(r=>r.id==='porch:p').length,1);
 console.log('  ok a porch that is also a room is listed once');
+{
+ const p=structuredClone(plan);p.light_fixtures={
+  'light.hall':[{id:'anchored-point',ref:'absolute',at:[100,100,4],anchor:{host:{kind:'wall',id:'w',building:'b'},local:[1,0,4]}}],
+  'light.bar':[{id:'anchored-line',ref:'absolute',path:[[100,100,4],[101,100,4]],anchors:[null,{host:{kind:'wall',id:'w',building:'b'},local:[1,0,4]}]}]
+ };
+ const rows=sceneRows(p,{devices:[{entity_id:'light.hall',name:'Hall friendly name'}]});
+ for(const id of ['anchored-point','anchored-line']){const row=rows.find(r=>r.id===id);assert.equal(row.parent.id,'r');assert.equal(row.building,'b');}
+ assert.equal(rows.find(r=>r.id==='anchored-point').name,'Hall friendly name');assert.equal(rows.find(r=>r.id==='anchored-line').name,'light.bar');
+ const {sceneSearch}=await import(file('static/twin/editor/scene_tree.js'));assert.ok(sceneSearch(rows,'hall friendly').matches.has(rows.find(r=>r.id==='anchored-point').key));
+ console.log('  ok anchored fixtures resolve room and entity names');
+}
 const pane=document.createElement('div');pane.id='dock-pane-scene';document.body.append(pane);
 const floorHost=document.createElement('aside');floorHost.id='editor-floors';pane.append(floorHost);
 const host=document.createElement('div');host.clientHeight=160;floorHost.append(host);

@@ -36,7 +36,11 @@ function renderDifferences(a,b,path=''){
   .filter(k=>k!=='src').flatMap(k=>renderDifferences(a[k],b[k],path+'.'+k));
  return [{path,local:a,server:b}];
 }
-const mirrorFixture={id:'fixture:00000000-0000-4000-8000-000000000037',shape:'line',ref:'absolute',path:[[4,.25,6.58],[6,.25,6.58]],anchors:[{host:{kind:'wall',id:'w0',building:'a'},local:[4,.25,6.58]},{host:{kind:'wall',id:'w0',building:'a'},local:[6,.25,6.58]}],facing:'out',width_in:.5};
+const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
+const mirrorPlan=fixture(),mirrorBuilding=mirrorPlan.buildings[0],mirrorRun={id:'run:0',kind:'bath',host:{wall:'w0',side:'left'},at:8,elements:[{type:'vanity'}]};
+mirrorBuilding.runs=[mirrorRun];
+const mirrorFixture={...mirrorFixtures(mirrorPlan,mirrorBuilding,mirrorRun,0,'bar')[0],id:'fixture:00000000-0000-4000-8000-000000000037'};
+assert.ok(mirrorFixture.anchors.every(a=>a.host.frame==='piece'));
 const mirrorLights={style:'bar',entity:'light.demo_vanity',ids:[mirrorFixture.id]};
 function corpusFixture(){
  if(input.parityPlan)return input.parityPlan;

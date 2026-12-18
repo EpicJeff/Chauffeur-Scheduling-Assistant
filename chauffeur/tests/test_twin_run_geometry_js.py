@@ -188,6 +188,16 @@ await regression('Bath backsplash fit colours only the affected upper red',async
 await regression('Bath demo costs pinned separately from existing scenes',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
  assert.equal(Object.values(config.bathDemo.light_fixtures||{}).flat().length,2,'demo adds two sconces');
+ const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
+ const {sceneRows,sceneSearch}=await import(file('static/twin/editor/scene_tree.js'));
+ const b=config.bathDemo.buildings[0],r=b.runs[0],lights=r.elements[0].upper.lights;
+ const expected=mirrorFixtures(config.bathDemo,b,r,0,'sconces'),actual=config.bathDemo.light_fixtures[lights.entity];
+ for(let i=0;i<2;i++)for(let k=0;k<3;k++)near(actual[i].at[k],expected[i].at[k]);
+ const rows=sceneRows(config.bathDemo);
+ for(const [i,id] of lights.ids.entries()){
+  const row=rows.find(r=>r.id===id);assert.equal(row.name,`Vanity sconce ${i+1}`);assert.equal(row.parent.id,'rm1');assert.equal(row.building,b.id);
+  assert.ok(sceneSearch(rows,'vanity sconce').matches.has(row.key));
+ }
  console.log('BATH_DEMO_LIGHTS 2 (was 0)');
  for(const tier of ['high','low']){
   const o=await build(config.bathDemo,tier),stats=kitchenStats(o.root,{tier});

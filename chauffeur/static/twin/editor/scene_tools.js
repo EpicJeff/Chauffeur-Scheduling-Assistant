@@ -882,7 +882,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   }
   if (dock && visibility) {
     const searchInput = el('scene-search-input');
-    sceneTree = createSceneTree({ host: el('scene-tree'), getPlan,
+    sceneTree = createSceneTree({ host: el('scene-tree'), getPlan, getHaState:()=>haLink.state(),
       frame: row => view.frameSelection?.(treeFrameRef(row)),
       focusScene() { if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '-1'); canvas.focus({ preventScroll: true }); },
       search: { input: searchInput, count: el('scene-search-count'), selectAll: el('scene-search-all') },
@@ -1542,7 +1542,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       const open = ['room', 'building', 'anchor'].includes(record?.kind);
       if (!changed && !open && haLink.state() && Date.now() - linkReadAt < idleInterval) return Promise.resolve(haLink.state());
       linkReadAt = Date.now();
-      return haLink.refresh().then(() => { if (!signal?.aborted) cards.draw(selection); }).catch(report);
+      return haLink.refresh().then(() => { if (!signal?.aborted) {cards.draw(selection);sceneTree?.refresh();} }).catch(report);
     },
   };
 }

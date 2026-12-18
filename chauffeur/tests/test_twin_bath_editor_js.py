@@ -89,7 +89,7 @@ for(const style of ['sconces','bar','pendants'])await test(`Mirror ${style}: exa
   assert.equal(u.lights.style,style);assert.equal(u.lights.entity,'light.invented_vanity');
   const rows=p.light_fixtures[u.lights.entity];assert.equal(rows.length,style==='bar'?1:2);assert.deepEqual(u.lights.ids,rows.map(f=>f.id));
   const {buildingBase}=await import(file('static/twin/twin_ground.js'));const {runFrame,kitchenRun}=await import(file('static/twin/kitchen_runs.js'));const f=runFrame(b,r),e=kitchenRun(r).elements[0],centre=(f.elements[0].lo_ft+f.elements[0].hi_ft)/2,w=e.upper.width_in/12,top=(40+36)/12;
-  const expected=style==='bar'?[[centre-(w-4/12)/2,top+3/12,0],[centre+(w-4/12)/2,top+3/12,0]]:[-1,1].map(sign=>[centre+sign*(w/2+(style==='sconces'?4:6)/12),style==='sconces'?58/12:top-6/12,(style==='sconces'?4:8)/12]);
+  const expected=style==='bar'?[[centre-(w-4/12)/2,top+3/12,1/12],[centre+(w-4/12)/2,top+3/12,1/12]]:[-1,1].map(sign=>[centre+sign*(style==='sconces'?w/2-4/12:2.5-3/12),style==='sconces'?58/12:top-6/12,(style==='sconces'?1.25:8)/12]);
   const points=style==='bar'?rows[0].path:rows.map(v=>v.at);
   // This fixture's wall is x=10, facing left (west), room floor zero.
   for(let i=0;i<points.length;i++){near(points[i][0],10-b.walls.find(w=>w.id==='middle').thickness/2-expected[i][2],.01);near(points[i][1],expected[i][0],.01);near(points[i][2],buildingBase(p,b)+f.floor+expected[i][1],.01);}
@@ -158,6 +158,70 @@ await test('Clearance warning is amber, never danger, and a read-only card canno
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  drawRunShelf(host,{kind:'run',building:p2.buildings[0],piece:p2.buildings[0].runs[0]},{getPlan:()=>p2,getKit:()=>baseKit,canEdit:()=>false,queue:fn=>fn(),op:()=>{throw new Error('read-only saved');},report:e=>{throw e;}});
  assert.ok(host.querySelector('[aria-label="Counter height (in)"]').disabled);const sconces=[...host.querySelectorAll('button')].find(b=>b.textContent==='Sconces');assert.ok(sconces.disabled);fire(sconces,'click');await flush();host.remove();
+});
+for(const preset of ['single_vanity','double_vanity','vanity_tower'])for(const style of ['sconces','bar','pendants'])await test(`${preset} ${style} stays inside its element`,async()=>{
+ const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
+ const {applyRunOperation,runFrame,kitchenRun}=await import(file('static/twin/kitchen_runs.js'));
+ const p=roomPlan(),b=p.buildings[0];b.runs=[];assert.equal(applyRunOperation(b,{op:'add_run',kind:'bath',wall:'middle',side:'left',at:8,preset}),null);
+ const r=b.runs[0],f=runFrame(b,r),e=kitchenRun(r).elements[0],span=f.elements[0],centre=(span.lo_ft+span.hi_ft)/2;
+ const fixtures=mirrorFixtures(p,b,r,0,style),points=fixtures.flatMap(v=>v.path||[v.at]);
+ for(const at of points)assert.ok(at[1]>=span.lo_ft+3/12-1e-8&&at[1]<=span.hi_ft-3/12+1e-8,JSON.stringify({at,span}));
+ if(style==='sconces')for(const [i,at] of points.entries()){
+  near(at[1],centre+[-1,1][i]*(e.upper.width_in/2-4)/12,.0001);
+  near(at[0],10-.2-1.25/12,.0001);
+ }
+});
+await test('Wall-end limits, outside sconces, framed glass and both ceiling sources',async()=>{
+ const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
+ const {runFrame}=await import(file('static/twin/kitchen_runs.js'));
+ const {buildingBase}=await import(file('static/twin/twin_ground.js'));
+ const p=bathPlan(),b=p.buildings[0],r=b.runs[0];r.at=5;r.elements=[{type:'vanity',width_in:60,upper:{type:'mirror',width_in:60}}];
+ let f=runFrame(b,r);for(const style of ['sconces','pendants'])for(const v of mirrorFixtures(p,b,r,0,style))assert.ok(v.at[1]>=Math.max(f.elements[0].lo_ft,f.line.start)+.25-1e-8);
+ r.at=8;r.elements[0].upper={type:'mirror',width_in:24};
+ for(const v of mirrorFixtures(p,b,r,0,'sconces'))near(v.at[0],10-.2-4/12,.0001);
+ r.elements=[{type:'vanity',width_in:18,upper:{type:'mirror',width_in:18,frame:'framed'}}];
+ for(const v of mirrorFixtures(p,b,r,0,'sconces'))near(v.at[0],10-.2-1.25/12,.0001);
+ r.elements=[{type:'vanity',width_in:60,upper:{type:'mirror',height_in:48}}];r.uppers={bottom_in:60};
+ const room=runFrame(b,r).room,level=b.levels[0];level.ceiling=9;room.flat_ceiling=false;room.ceiling=12;
+ for(const at of mirrorFixtures(p,b,r,0,'bar')[0].path)near(at[2],buildingBase(p,b)+runFrame(b,r).floor+107/12,.0001);
+ r.uppers.bottom_in=40;room.flat_ceiling=true;room.ceiling=7.5;level.ceiling=12;
+ for(const at of mirrorFixtures(p,b,r,0,'bar')[0].path)near(at[2],buildingBase(p,b)+runFrame(b,r).floor+87/12,.0001);
+});
+await test('Mirror-preserving element type keeps light ownership without a question',async()=>{
+ const h=await mountRealEditor(bathPlan());try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});await press('Sconces');
+  const before=structuredClone(h.getPlan()),lights=before.buildings[0].runs[0].elements[0].upper.lights;
+  window.promptChoice=async()=>{throw new Error('mirror is still present');};
+  await change('Element 1 type','vessel_vanity');assert.deepEqual(h.getPlan().buildings[0].runs[0].elements[0].upper.lights,lights);assert.deepEqual(h.getPlan().light_fixtures,before.light_fixtures);
+ }finally{h.dispose();}
+});
+for(const path of ['upper','type','remove'])for(const choice of ['keep','delete',null])await test(`${path} mirror removal ${choice||'cancel'} preserves one undo step`,async()=>{
+ const p=bathPlan();p.buildings[0].runs[0].elements.push({type:'tower',width_in:18});
+ const h=await mountRealEditor(p);try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});await press('Sconces');
+  const before=structuredClone(h.getPlan()),n=h.ops.length;let asked=0;
+  window.promptChoice=async(title,body,choices)=>{asked++;assert.equal(title,'Keep its lights?');assert.deepEqual(choices.map(c=>c.label),['Keep','Delete']);return choice;};
+  if(path==='upper')await change('Element 1 upper','medicine');else if(path==='type')await change('Element 1 type','tower');else await press('Remove',card().querySelector('[data-run-element="0"]'));
+  assert.equal(asked,1);assert.equal(h.ops.length,n+(choice?1:0));
+  if(!choice){assert.deepEqual(h.getPlan(),before);return;}
+  assert.ok(!h.getPlan().buildings[0].runs[0].elements[0].upper?.lights);
+  if(choice==='keep')assert.deepEqual(h.getPlan().light_fixtures,before.light_fixtures);
+  else {assert.equal(h.ops.at(-1).op,'batch');assert.equal(h.ops.at(-1).ops.filter(o=>o.op==='delete_light_fixture').length,2);assert.equal(h.ops.at(-1).ops.filter(o=>o.op==='update_run').length,1);assert.ok(!Object.keys(h.getPlan().light_fixtures).length);}
+ }finally{h.dispose();}
+});
+await test('Delete lights uses edit when cards have no op callback',async()=>{
+ const h=await mountRealEditor(bathPlan());let cards;try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});await press('Sconces');const calls=[];
+  const {createCards}=await import(file('static/twin/editor/cards.js'));
+  cards=createCards({getPlan:h.getPlan,getKit:()=>baseKit,getLabel:()=> 'Bathroom',edit:async o=>calls.push(o),canEdit:()=>true,select:()=>{},setTool:()=>{}});
+  cards.draw({pieceId:'run:0',buildingId:'demo'});window.promptChoice=async()=> 'delete';await cards.remove();
+  assert.equal(calls.length,1);assert.equal(calls[0].op,'batch');assert.equal(calls[0].ops.filter(o=>o.op==='delete_light_fixture').length,2);assert.equal(calls[0].ops.at(-1).op,'delete_run');
+ }finally{cards?.dispose();h.dispose();}
+});
+await test('Non-ASCII room name uses bathroom entity fallback',async()=>{
+ const p=bathPlan();p.buildings[0].rooms.find(r=>r.id==='left').name='浴室';const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.equal(card().querySelector('[aria-label="Element 1 Light entity"]').value,'light.bathroom_vanity');
+ }finally{h.dispose();}
 });
 finish();
 """
