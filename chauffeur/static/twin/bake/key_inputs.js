@@ -65,6 +65,8 @@ const generatorStamp = plan => {
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!floorPiece(r)&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='built_in'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+built-ins-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+bath-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&(r.materials?.pan||(r.elements||[]).some(e=>e.tile_top==='glass'||e.frame==='framed'||e.front==='door')))) ? '+shower-frame-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath_floor'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.filler==='back'))) ? '+tub-back-filler-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&(r.kind==='bath_floor'||r.kind==='bath'&&(r.elements||[]).some(e=>['toilet','tub','shower'].includes(e.type))))) ? '+bath-wet-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&(r.kind==='island'||!!r.extension)&&runError(b,r)===null)) ? '+islands-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>(r.kind??'kitchen')==='kitchen'&&!['ghost','proposal'].includes(r.state)&&(r.backsplash==='full'||r.elements?.some(e=>e.upper?.hutch===true||e.upper?.type==='hutch'||KITCHEN_DETAIL_UPPERS.includes(e.upper?.type)))&&runError(b,r)===null)) ? '+kitchen-details-1' : '')

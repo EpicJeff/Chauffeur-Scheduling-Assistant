@@ -31,7 +31,7 @@ const storageEnd=type=>['cabinet','shelves'].includes(type);
 export function islandBackSpan(run){
   const depth=run.ends?.depth_in??12,start=storageEnd(run.ends?.left)?depth:0;
   const end=run.elements.reduce((n,e)=>n+e.width_in,0)-(storageEnd(run.ends?.right)?depth:0);
-  return {start,end,width:end-start};
+  return {start,end:Math.max(start,end),width:Math.max(0,end-start)};
 }
 const WALKWAY_MIN_IN=36,PENINSULA_GAP_IN=1,WALKWAY_SIDES={front:'in front of',back:'behind',left:'left of',right:'right of'};
 export const SIZES={counter_top_in:36,counter_thickness_in:1.5,base_depth_in:24,counter_depth_in:25.5,
@@ -73,7 +73,7 @@ for(const [type,name,width,variants,depth,top,upper] of [
   BUILT_IN_TYPES[type]={name,width_in:width,variants,depth_in:depth,top_in:top,upper,
     uppers:['tall','bookcase','filler','hook_rail'].includes(type)?['none']:BUILT_IN_UPPERS,model:type==='laundry'};
 }
-export const BATH_SLOTS=['box','doors','counter','hardware','fixture','mirror','tile'];
+export const BATH_SLOTS=['box','doors','counter','hardware','fixture','mirror','tile','pan','frame'];
 export const BATH_RANGES={counter_in:[30,38,34],depth_in:[16,24,21]};
 export const BATH_UPPERS={bottom_in:[36,60,40],top_in:[66,96,84]};
 export const BATH_PRESETS=['single_vanity','double_vanity','vanity_tower','toilet','alcove_tub','walk_in_shower','tub_shower'];
@@ -393,7 +393,7 @@ function bathRecordError(value){
   }
   for(const e of r.elements){
     if(!object(e)||!Object.hasOwn(BATH_TYPES,e.type))return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.';
-    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side'].includes(k)))return 'Choose a valid bathroom element.';
+    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','front'].includes(k)))return 'Choose a valid bathroom element.';
     const s=BATH_TYPES[e.type],name=s.name,width='width_in' in e?e.width_in:s.width_in[2];
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(width)||width<lo||width>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(width===d&&!r.fill)delete e.width_in;}
     if('variant' in e){if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}
@@ -416,6 +416,11 @@ function bathRecordError(value){
       if(e.type!=='shower'||e.variant!=='walk_in')return 'Only a walk-in shower takes a glass side.';
       if(!['left','right'].includes(e.glass_side))return 'Choose left or right for the glass side.';
       if(e.glass_side==='left')delete e.glass_side;
+    }
+    for(const [key,choices,label] of [['tile_top',['ceiling','glass'],'a tile top'],['frame',['none','framed'],'a shower frame'],['front',['panel','door'],'a front']])if(key in e){
+      if(key==='front'?(e.type!=='shower'||e.variant!=='walk_in'):!(e.type==='shower'||e.type==='tub'&&e.shower==='glass'))return key==='front'?'Only a walk-in shower takes a front.':`Only a shower or tub with glass takes ${label}.`;
+      if(!choices.includes(e[key]))return key==='tile_top'?'Choose ceiling or glass for the tile top.':key==='frame'?'Choose none or framed for the shower frame.':'Choose panel or door for the walk-in front.';
+      if(e[key]===choices[0])delete e[key];
     }
     if('sinks' in e){if(![1,2].includes(e.sinks))return 'Choose 1 or 2 sinks.';if(e.sinks===2&&width<60)return 'Choose a double vanity width of at least 60 in.';if(e.sinks===1)delete e.sinks;}
     for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model.';}
@@ -490,7 +495,7 @@ function bathFloorRecordError(value){
   const r=structuredClone(value),e=r.elements[0];
   if(!object(e)||e.type!=='freestanding_tub'||Object.keys(e).some(k=>!['type','width_in','variant','filler','model','faucet_model'].includes(k)))return settings;
   if('width_in' in e){if(!Number.isFinite(e.width_in)||e.width_in<54||e.width_in>72)return 'Choose a freestanding tub width from 54 to 72 in.';if(e.width_in===66)delete e.width_in;}
-  for(const [key,choices,words] of [['variant',['oval','slipper'],'Choose oval or slipper for the tub shape.'],['filler',['left','right','none'],'Choose left, right or none for the tub filler.']])if(key in e){if(!choices.includes(e[key]))return words;if(e[key]===choices[0])delete e[key];}
+  for(const [key,choices,words] of [['variant',['oval','slipper'],'Choose oval or slipper for the tub shape.'],['filler',['left','right','back','none'],'Choose left, right, back or none for the tub filler.']])if(key in e){if(!choices.includes(e[key]))return words;if(e[key]===choices[0])delete e[key];}
   if(e.filler==='none')delete e.faucet_model;
   for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model.';}
   if('rotation' in r){if(!Number.isFinite(r.rotation))return 'Choose a finite tub rotation in degrees.';r.rotation=((r.rotation%360)+360)%360+0;if(r.rotation===0)delete r.rotation;}
@@ -540,8 +545,9 @@ export function floorPieceFrame(building,run){
   const along=[c+0,s+0],inward=[-s+0,c+0];
   if(p.kind==='bath_floor'){
     const e=p.elements[0],w=e.width_in/12,d=32/12,lo=e.filler==='left'?-10/12:0,hi=w+(e.filler==='right'?10/12:0),centre=p.at.map(v=>v+0),cx=(lo+hi)/2;
-    const toPlan=(x,z)=>centre.map((v,i)=>v+(x-cx)*along[i]+(z-d/2)*inward[i]+0);
-    return {room,level,floor,centre,along,inward,box:{lo:[0,0],hi:[w,d]},counter:{lo:[lo,0],hi:[hi,d]},footprint:[toPlan(lo,0),toPlan(hi,0),toPlan(hi,d),toPlan(lo,d)]};
+    const back=e.filler==='back'?-10/12:0,cz=(back+d)/2;
+    const toPlan=(x,z)=>centre.map((v,i)=>v+(x-cx)*along[i]+(z-cz)*inward[i]+0);
+    return {room,level,floor,centre,along,inward,box:{lo:[0,0],hi:[w,d]},counter:{lo:[lo,back],hi:[hi,d]},footprint:[toPlan(lo,back),toPlan(hi,back),toPlan(hi,d),toPlan(lo,d)]};
   }
   if(p.form==='table'){
     const w=p.length_in/12,d=p.width_in/12,centre=p.at.map(v=>v+0);
@@ -768,6 +774,10 @@ function islandFit(building,run){
     const span=islandBackSpan(parsed),delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-span.width;
     const space=['left','right'].some(side=>storageEnd(parsed.ends[side]))?'space between the end cabinets':'island box';
     if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the ${space}.`});}
+  }
+  if(parsed.kind==='island'&&parsed.form!=='table'){
+    const needed=['left','right'].filter(side=>storageEnd(parsed.ends[side])).length*(parsed.ends.depth_in??12)-parsed.elements.reduce((n,e)=>n+e.width_in,0);
+    if(needed>=.05){const inches=roundTenth(needed);issues.push({element:null,kind:'end',overrun_in:inches,message:`End cabinets need ${inches} in more island length.`});}
   }
   if(parsed.kind==='island'&&parsed.form!=='table')for(const side of ['left','right']){
     if(parsed.faces==='front'&&storageEnd(parsed.ends[side])&&f.counter.hi[1]-f.box.hi[1]-.75/12<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
@@ -1013,7 +1023,7 @@ function bathClearance(building,run,p,f){
     const ds=obstacles.map(poly=>clipStripMinV(poly,front,f.along,f.inward,width/12)).filter(d=>d!==null);
     const warn=message=>issues.push({element:s.index,kind:'clearance',message});
     if(['vanity','vessel_vanity','knee','toilet'].includes(e.type)&&ds.some(d=>d*12<21-EPS))warn(e.type==='toilet'?'Under 21 in of space in front of the toilet.':'Under 21 in of space in front of the vanity.');
-    if(e.type==='shower'&&e.variant!=='walk_in'){
+    if(e.type==='shower'&&(e.variant!=='walk_in'||e.front==='door')){
       const swing=showerDoorIn(s,f);
       if(ds.some(d=>d*12<swing-EPS))warn(`The shower door needs ${roundTenth(swing)} in to swing open.`);
     }

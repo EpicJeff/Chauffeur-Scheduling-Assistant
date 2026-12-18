@@ -131,7 +131,7 @@ await test('porch_door_add_update_delete_match_cold_builds',async()=>{
 });
 await test('freestanding_tub_add_and_rotation_match_cold_builds',async()=>{
  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));const v=await mount(fixture());
- try{for(const operation of [{op:'add_run',building:'a',kind:'bath_floor',room:'room',at:[6,6]}, {op:'update_run',building:'a',run:'run:0',rotation:37}]){
+ try{for(const operation of [{op:'add_run',building:'a',kind:'bath_floor',room:'room',at:[6,6]}, {op:'update_run',building:'a',run:'run:0',rotation:37}, {op:'update_run',building:'a',run:'run:0',elements:[{type:'freestanding_tub',filler:'back'}]}]){
   const local=applyLocal(v.plan,operation);assert.ok(local);await v.settle(local.plan);
   while(v.yardSettling||v.houseSettling)await new Promise(r=>setTimeout(r,5));
   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity));
@@ -145,6 +145,7 @@ await test('bath_preset_and_element_update_match_cold_builds',async()=>{
   {op:'update_run',building:'a',run:'run:0',elements:[{type:'vessel_vanity',variant:'floating',upper:{type:'medicine',mount:'surface'}}]},
   {op:'update_run',building:'a',run:'run:0',elements:[{type:'tub',shower:'glass'}]},
   {op:'update_run',building:'a',run:'run:0',elements:[{type:'shower',variant:'walk_in',glass_side:'right'}]},
+  {op:'update_run',building:'a',run:'run:0',elements:[{type:'shower',variant:'walk_in',glass_side:'right',front:'door',tile_top:'glass',frame:'framed'}],materials:{pan:{color:'#334455'},frame:{color:'#112233'}}},
   {op:'update_run',building:'a',run:'run:0',elements:[{type:'toilet',variant:'wall_hung'}]}]){
   const local=applyLocal(v.plan,operation);assert.ok(local,JSON.stringify(operation));await v.settle(local.plan);
   while(v.yardSettling||v.houseSettling)await new Promise(r=>setTimeout(r,5));

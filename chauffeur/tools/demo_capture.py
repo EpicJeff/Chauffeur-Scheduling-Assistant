@@ -196,7 +196,9 @@ SURFACE_LABELS['twin-bath-card'] = 'Bathroom card with vanity controls and mirro
 SURFACE_LABELS['twin-bath-mirror'] = 'Bathroom mirror reflecting the room from an oblique angle'
 SURFACE_LABELS['twin-bath-wet'] = 'Toilet and alcove tub with shower, tile and fixed glass'
 SURFACE_LABELS['twin-bath-tub'] = 'Freestanding slipper tub and floor filler in the second bathroom'
-SURFACE_LABELS['twin-bath-shower'] = 'Walk-in shower and toilet in the second bathroom'
+SURFACE_LABELS['twin-bath-shower'] = 'Framed walk-in door, glass-height tile and hex mosaic shower floor'
+SURFACE_LABELS['twin-bath-shower-low'] = SURFACE_LABELS['twin-bath-shower'] + ' at Low'
+SURFACE_LABELS['twin-bath-tub-low'] = 'Freestanding tub with back filler at Low'
 SURFACE_LABELS['twin-bath-vanities'] = 'Double bath vanity, counter tower and floating vessel vanity'
 SURFACE_LABELS['twin-kitchen'] = 'L kitchen, window and blind corner'
 SURFACE_LABELS['twin-kitchen-card'] = 'Kitchen element and style card'
@@ -864,6 +866,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'twin-bath-card') ready = seen('#piece-card [aria-label="Counter height (in)"]') && seen('#piece-card [aria-label="Element 1 Mirror lights"]');
   if (['twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-tub'].includes(shot)) ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true
     && view.plan?.buildings?.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state)));
+  if (['twin-bath-shower-low', 'twin-bath-tub-low'].includes(shot)) ready = path.endsWith('/house/editor') && twin && view.tier === 'low' && window.__editor?.ready === true;
   if (shot === 'twin-bath-tub' && ready) ready = view.plan.buildings.some(b => b.runs?.some(r => r.kind === 'bath_floor' && !['ghost', 'proposal'].includes(r.state)));
   if (shot === 'twin-bath-shower' && ready) ready = view.plan.buildings.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state) && r.elements?.some(e => e.type === 'shower' && e.variant === 'walk_in')));
   if (shot === 'twin-bath-wet' && ready) ready = view.plan.buildings.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state) && r.elements?.some(e => ['toilet','tub','shower'].includes(e.type))));
@@ -1958,6 +1961,7 @@ def _still_names(shots):
             ('twin-speaker-playing', 'twin-speaker-idle') if shot == 'twin-speaker' else
             LIGHT_ON_MODEL_STILLS if shot == 'twin-light-on-model' else
             ALPHA_STONE_STILLS if shot == 'twin-alpha-stone' else
+            (shot, shot + '-low') if shot in ('twin-bath-shower', 'twin-bath-tub') else
             EDITOR_LIGHT_PREVIEW_STILLS if shot == 'twin-editor-light-preview' else
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             SKY_ORBIT_STILLS if shot == 'twin-sky-orbit' else
@@ -3622,6 +3626,16 @@ def _capture_pages(served, data, token, out, shots):
                                     '(spec) => (' + SURFACE_STATE + ')(spec).ready',
                                     arg=dict(shot=shot, final=True), timeout=BAKE_TIMEOUT)
                         save(editor, shot, True)
+                        if shot in ('twin-bath-shower', 'twin-bath-tub'):
+                            pose=editor.evaluate('() => window.__twin.cameraState()')
+                            low=shot+'-low'
+                            goto_surface(editor, low, 'house/editor?tier=low&test=1')
+                            _wait_surface(editor, low)
+                            editor.evaluate("""({pose,noon}) => {const v=window.__twin;v.setView('synth-house:L1');v.setClock(noon);v.setCameraState(pose);v.render();}""",dict(pose=pose,noon=noon))
+                            save(editor, low, True)
+                            # Restore the editor tier before the next shared shot.
+                            goto_surface(editor, shot, 'house/editor?tier=high&test=1')
+                            _wait_surface(editor, shot)
                     if shot in ('twin-kitchen', 'twin-kitchen-fixtures'):
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                         editor.get_by_label('Element 1 type', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)

@@ -83,7 +83,7 @@ for _type, _name, _width, _variants, _depth, _top, _upper in [
     BUILT_IN_TYPES[_type] = dict(name=_name,width_in=_width,variants=_variants,depth_in=_depth,top_in=_top,
         upper=_upper,uppers=('none',) if _type in ('tall','bookcase','filler','hook_rail') else BUILT_IN_UPPERS,model=_type=='laundry')
 
-BATH_SLOTS = ('box','doors','counter','hardware','fixture','mirror','tile')
+BATH_SLOTS = ('box','doors','counter','hardware','fixture','mirror','tile','pan','frame')
 BATH_RANGES = dict(counter_in=(30,38,34),depth_in=(16,24,21))
 BATH_UPPERS = dict(bottom_in=(36,60,40),top_in=(66,96,84))
 BATH_PRESETS = ('single_vanity','double_vanity','vanity_tower','toilet','alcove_tub','walk_in_shower','tub_shower')
@@ -476,7 +476,7 @@ def _bath_record_error(value):
     for e in r['elements']:
         if not isinstance(e,dict) or not isinstance(e.get('type'),str) or e['type'] not in BATH_TYPES:
             return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.'
-        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side'}: return 'Choose a valid bathroom element.'
+        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','front'}: return 'Choose a valid bathroom element.'
         s=BATH_TYPES[e['type']]; name=s['name']; width=e.get('width_in',s['width_in'][2])
         if 'width_in' in e:
             lo,hi,default=s['width_in']
@@ -502,6 +502,12 @@ def _bath_record_error(value):
             if e['type']!='shower' or e.get('variant')!='walk_in': return 'Only a walk-in shower takes a glass side.'
             if e['glass_side'] not in ('left','right'): return 'Choose left or right for the glass side.'
             if e['glass_side']=='left': del e['glass_side']
+        for key,choices,label in [('tile_top',('ceiling','glass'),'a tile top'),('frame',('none','framed'),'a shower frame'),('front',('panel','door'),'a front')]:
+            if key not in e: continue
+            allowed=(e['type']=='shower' and e.get('variant')=='walk_in') if key=='front' else (e['type']=='shower' or e['type']=='tub' and e.get('shower')=='glass')
+            if not allowed: return 'Only a walk-in shower takes a front.' if key=='front' else f'Only a shower or tub with glass takes {label}.'
+            if e[key] not in choices: return {'tile_top':'Choose ceiling or glass for the tile top.','frame':'Choose none or framed for the shower frame.','front':'Choose panel or door for the walk-in front.'}[key]
+            if e[key]==choices[0]: del e[key]
         if 'sinks' in e:
             if not porch._number(e['sinks']) or e['sinks'] not in (1,2): return 'Choose 1 or 2 sinks.'
             if e['sinks']==2 and width<60: return 'Choose a double vanity width of at least 60 in.'
@@ -586,7 +592,7 @@ def _bath_floor_record_error(value):
     if 'width_in' in e:
         if not porch._number(e['width_in']) or not 54<=e['width_in']<=72: return 'Choose a freestanding tub width from 54 to 72 in.'
         if e['width_in']==66: del e['width_in']
-    for key,choices,words in [('variant',('oval','slipper'),'Choose oval or slipper for the tub shape.'),('filler',('left','right','none'),'Choose left, right or none for the tub filler.')]:
+    for key,choices,words in [('variant',('oval','slipper'),'Choose oval or slipper for the tub shape.'),('filler',('left','right','back','none'),'Choose left, right, back or none for the tub filler.')]:
         if key in e:
             if e[key] not in choices: return words
             if e[key]==choices[0]: del e[key]
@@ -664,10 +670,11 @@ def floor_piece_frame(building, run):
         e=parsed['elements'][0];w=e['width_in']/12;d=32/12
         lo=-10/12 if e['filler']=='left' else 0;hi=w+(10/12 if e['filler']=='right' else 0)
         centre=[v+0 for v in parsed['at']];cx=(lo+hi)/2
-        def to_plan(x,z): return [v+(x-cx)*along[i]+(z-d/2)*inward[i]+0 for i,v in enumerate(centre)]
+        back=-10/12 if e['filler']=='back' else 0;cz=(back+d)/2
+        def to_plan(x,z): return [v+(x-cx)*along[i]+(z-cz)*inward[i]+0 for i,v in enumerate(centre)]
         return dict(room=room,level=level,floor=floor,centre=centre,along=along,inward=inward,
-                    box=dict(lo=[0,0],hi=[w,d]),counter=dict(lo=[lo,0],hi=[hi,d]),
-                    footprint=[to_plan(lo,0),to_plan(hi,0),to_plan(hi,d),to_plan(lo,d)])
+                    box=dict(lo=[0,0],hi=[w,d]),counter=dict(lo=[lo,back],hi=[hi,d]),
+                    footprint=[to_plan(lo,back),to_plan(hi,back),to_plan(hi,d),to_plan(lo,d)])
     if parsed.get('form')=='table':
         w,d=parsed['length_in']/12,parsed['width_in']/12
         centre=[v+0 for v in parsed['at']]
@@ -994,7 +1001,7 @@ def _island_fit(building, run):
     issues = [] if parsed.get('form')=='table' else _sink_issues(parsed)
     if parsed.get('back',{}).get('elements'):
         storage_ends=sum(_storage_end(parsed['ends'][side]) for side in ('left','right'))
-        span=sum(e['width_in'] for e in parsed['elements'])-storage_ends*parsed['ends'].get('depth_in',12)
+        span=max(0,sum(e['width_in'] for e in parsed['elements'])-storage_ends*parsed['ends'].get('depth_in',12))
         space='space between the end cabinets' if storage_ends else 'island box'
         delta=sum(e['width_in'] for e in parsed['back']['elements'])-span
         if abs(delta)>=.05:
@@ -1002,6 +1009,10 @@ def _island_fit(building, run):
             issues.append(dict(element=None,kind='overrun' if delta>0 else 'underfill',overrun_in=inches,
                                message=f"Back row {'runs' if delta>0 else 'is'} {inches:g} in {'past' if delta>0 else 'short of'} the {space}."))
     if parsed.get('kind')=='island' and parsed.get('form')!='table':
+        needed=sum(_storage_end(parsed['ends'][side]) for side in ('left','right'))*parsed['ends'].get('depth_in',12)-sum(e['width_in'] for e in parsed['elements'])
+        if needed>=.05:
+            inches=_round_tenth(needed)
+            issues.append(dict(element=None,kind='end',overrun_in=inches,message=f'End cabinets need {inches:g} in more island length.'))
         for side in ('left','right'):
             if parsed['faces']=='front' and _storage_end(parsed['ends'][side]) and f['counter']['hi'][1]-f['box']['hi'][1]-.75/12<9/12-EPS:
                 issues.append(dict(element=None,kind='end',message=f'No room behind the front run for the {side} end cabinet; it needs 9 in of counter overhang.'))
@@ -1361,7 +1372,7 @@ def _bath_clearance(building,run,p,f):
         def warn(message): issues.append(dict(element=s['index'],kind='clearance',message=message))
         if e['type'] in ('vanity','vessel_vanity','knee','toilet') and any(d is not None and d*12<21-EPS for d in ds):
             warn('Under 21 in of space in front of the toilet.' if e['type']=='toilet' else 'Under 21 in of space in front of the vanity.')
-        if e['type']=='shower' and e.get('variant')!='walk_in':
+        if e['type']=='shower' and (e.get('variant')!='walk_in' or e.get('front')=='door'):
             swing=shower_door_in(s,f)
             if any(d is not None and d*12<swing-EPS for d in ds): warn(f'The shower door needs {_round_tenth(swing):g} in to swing open.')
         if e['type']=='toilet':

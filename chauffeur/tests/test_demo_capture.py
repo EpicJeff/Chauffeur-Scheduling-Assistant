@@ -108,9 +108,26 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         self.assertEqual(demo_capture._still_names(['twin-bath-wet']),['twin-bath-wet'])
         self.assertIn('twin-bath-shower',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-shower',demo_capture.SURFACE_LABELS)
-        self.assertEqual(demo_capture._still_names(['twin-bath-shower']),['twin-bath-shower'])
+        self.assertEqual(demo_capture._still_names(['twin-bath-shower']),['twin-bath-shower','twin-bath-shower-low'])
         self.assertIn('twin-bath-tub',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-tub',demo_capture.SURFACE_LABELS)
+
+    def test_shower_4a_demo_fields_and_mosaic(self):
+        sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
+        from tools import demo_seed,demo_capture
+        from services.twin_model_bridge import flatten
+        b=flatten(demo_seed.bath_vanities_demo_model(wet=True,shower_options=True))['buildings'][0]
+        shower=b['runs'][3]['elements'][0]
+        self.assertEqual({k:shower[k] for k in ('frame','tile_top','front')},dict(frame='framed',tile_top='glass',front='door'))
+        self.assertIn('pan',b['runs'][3]['materials'])
+        self.assertEqual(b['runs'][4]['elements'][0]['filler'],'back')
+        from services.twin_runs import run_fit
+        self.assertFalse([i for r in b['runs'][3:] for i in run_fit(b,r)])
+        self.assertEqual(demo_capture._still_names(['twin-bath-tub']),['twin-bath-tub','twin-bath-tub-low'])
+        for name in ('twin-bath-shower-low','twin-bath-tub-low'):self.assertIn(name,demo_capture.SURFACE_LABELS)
+        colors={demo_seed._hex_mosaic(x,y) for x in range(64) for y in range(64)}
+        self.assertGreater(len(colors),3)
+        for x in range(256):self.assertEqual(demo_seed._hex_mosaic(x,0),demo_seed._hex_mosaic(x,256))
 
     def test_bath_seed_is_wet_only_for_opt_in_shots(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]

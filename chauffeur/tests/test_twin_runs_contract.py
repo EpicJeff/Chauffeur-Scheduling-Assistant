@@ -60,6 +60,65 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_shower_4a_contract_mirrors(self):
+        cases=[]
+        def check(e, error=None, kind='bath', **extra):
+            raw=dict(id='run:0',kind=kind,host=dict(floor='room') if kind=='bath_floor' else dict(wall='south',side='left'),at=[8,8] if kind=='bath_floor' else 8,elements=[e],**extra)
+            value=copy.deepcopy(raw)
+            self.assertEqual(runs.record_error(value),error)
+            cases.append(dict(raw=raw,value=value,error=error))
+            return value
+        for e in [dict(type='shower'),dict(type='shower',variant='walk_in'),dict(type='tub',shower='glass')]:
+            for key,default,other,words in [('tile_top','ceiling','glass','Choose ceiling or glass for the tile top.'),('frame','none','framed','Choose none or framed for the shower frame.')]:
+                self.assertNotIn(key,check(dict(e,**{key:default}))['elements'][0])
+                self.assertEqual(check(dict(e,**{key:other}))['elements'][0][key],other)
+                check(dict(e,**{key:'invalid'}),words)
+        for key in ['tile_top','frame']:
+            for e in [dict(type='vanity'),dict(type='tub'),dict(type='tub',shower='head')]:
+                check(dict(e,**{key:'glass' if key=='tile_top' else 'framed'}),'Only a shower or tub with glass takes '+('a tile top.' if key=='tile_top' else 'a shower frame.'))
+        for value in ['panel','door']:
+            e=check(dict(type='shower',variant='walk_in',front=value))['elements'][0]
+            self.assertEqual(e.get('front','panel'),value)
+            if value=='panel':self.assertNotIn('front',e)
+        check(dict(type='shower',variant='walk_in',front='bad'),'Choose panel or door for the walk-in front.')
+        for e in [dict(type='shower'),dict(type='tub',shower='glass')]:check(dict(e,front='panel'),'Only a walk-in shower takes a front.')
+        check(dict(type='shower'),materials=dict(pan=dict(color='#aaaaaa'),frame=dict(color='#111111')))
+        for filler in ['left','right','back','none']:
+            check(dict(type='freestanding_tub',filler=filler),kind='bath_floor')
+        check(dict(type='freestanding_tub',filler='bad'),'Choose left, right, back or none for the tub filler.',kind='bath_floor')
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.raw);assert.equal(r.recordError(v),c.error);if(!c.error)assert.deepEqual(v,c.value);}
+""",dict(cases=cases)),0)
+        b=building();b['rooms']=[dict(id='room',level='ground',polygon=[[0,0],[24,0],[24,24],[0,24]])]
+        r=check(dict(type='freestanding_tub',filler='back'),kind='bath_floor')
+        f=runs.island_frame(b,r);self.assertEqual(f['counter']['lo'],[0,-10/12]);self.assertEqual(f['counter']['hi'],[5.5,32/12])
+        self.assertEqual(node(r"""
+const {islandFrame}=await import(file('static/twin/kitchen_runs.js'));assert.deepEqual(islandFrame(config.b,config.r),config.f);
+""",dict(b=b,r=r,f=f)),0)
+
+    def test_overlapping_island_storage_ends(self):
+        b=building();b['rooms']=[dict(id='room',level='ground',polygon=[[0,0],[24,0],[24,24],[0,24]])]
+        for width in (24,29.25,30,36):
+            r=dict(id='run:0',kind='island',host=dict(floor='room'),at=[10,10],faces='both',ends=dict(left='cabinet',right='shelves',depth_in=15),elements=[dict(type='base',width_in=width)])
+            issues=[i for i in runs.run_fit(b,r) if i['message'].startswith('End cabinets need')]
+            self.assertEqual([i['message'] for i in issues],[f'End cabinets need {runs._round_tenth(30-width):g} in more island length.'] if width<30 else [])
+            self.assertEqual(node(r"""
+const {runFit,islandBackSpan,kitchenRun}=await import(file('static/twin/kitchen_runs.js'));
+assert.deepEqual(runFit(config.b,config.r).filter(i=>i.message.startsWith('End cabinets need')),config.issues);
+assert.ok(islandBackSpan(kitchenRun(config.r)).width>=0);
+""",dict(b=b,r=r,issues=issues)),0)
+
+    def test_walk_in_door_swing_mirrors(self):
+        b=joined_building()
+        b['walls'].append(dict(id='obstacle',level='ground',thickness=.5,**{'from':[0,4.25],'to':[18,4.25]}))
+        r=record(at=5);r.update(kind='bath',elements=[dict(type='shower',variant='walk_in',front='door')]);b['runs']=[r]
+        self.assertTrue(any(i['message']=='The shower door needs 30 in to swing open.' for i in runs.run_fit(b,r)))
+        self.assertEqual(compare_node([shared_case(b,r)]),0)
+        del r['elements'][0]['front']
+        self.assertFalse(any('swing open' in i['message'] for i in runs.run_fit(b,r)))
+        self.assertEqual(compare_node([shared_case(b,r)]),0)
+
     def test_runs_reach_outside_corners_without_changing_other_wall_face_users(self):
         from services.twin_room_fireplaces import room_fireplace_frame
         cases=[]; placements=[]
@@ -276,7 +335,7 @@ for(const c of config.cases){const value=structuredClone(c.raw);assert.equal(f.r
             ({'width_in':53},'Choose a freestanding tub width from 54 to 72 in.'),
             ({'width_in':73},'Choose a freestanding tub width from 54 to 72 in.'),
             ({'variant':'bad'},'Choose oval or slipper for the tub shape.'),
-            ({'filler':'bad'},'Choose left, right or none for the tub filler.'),
+            ({'filler':'bad'},'Choose left, right, back or none for the tub filler.'),
             ({'upper':{'type':'none'}},'Choose valid freestanding tub settings.'),
             ({'model':''},'Choose a Library model.'),({'faucet_model':3},'Choose a Library model.')]:
             check(dict(base,elements=[{**dict(type='freestanding_tub'),**element}]),error)

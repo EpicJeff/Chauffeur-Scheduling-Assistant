@@ -90,7 +90,7 @@ export function drawRunShelf(host,record,options) {
     const elementChange=(key,value)=>change(()=>{const element={...latest().elements[0],[key]:value};if(element.filler==='none')delete element.faucet_model;return {elements:[element]};});
     field(size,'Width (in)',e.width_in,value=>elementChange('width_in',value),null,[54,72]);
     field(size,'Shape',e.variant,value=>elementChange('variant',value),[['oval','Oval'],['slipper','Slipper']]);
-    field(size,'Filler',e.filler,value=>elementChange('filler',value),[['left','Left'],['right','Right'],['none','None']]);
+    field(size,'Filler',e.filler,value=>elementChange('filler',value),[['left','Left'],['right','Right'],['back','Back'],['none','None']]);
     field(size,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
     const models=section('Models');
     for(const [key,modelLabel] of [['model','Tub model'],...(e.filler==='none'?[]:[['faucet_model','Filler model']])])drawOpeningModelSlot(models,{...record,piece:{model:e[key]}},{...options,report:fail,showParts:false,expectedKind:key==='model'?'freestanding_tub':'faucet',generatedLabel:'None (built-in)',modelLabel,
@@ -230,13 +230,13 @@ export function drawRunShelf(host,record,options) {
       if(STACKED_TALL_TYPES.includes(type)&&element.upper?.glass==='lower'){if(parsed().style.door==='glass')element.upper.glass='solid';else delete element.upper.glass;}
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;delete element.sinks;
-      if(bath){delete element.depth_in;delete element.shower;delete element.glass_side;const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
+      if(bath){delete element.depth_in;delete element.shower;delete element.glass_side;delete element.tile_top;delete element.frame;delete element.front;const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
       delete element.style;delete element.faucet_model;delete element.alcove;delete element.panels;
       if(['oven_tower','pantry','fridge','wine_column'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,bath?typeMap[t].name:labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{
       element.variant=value;
-      if(bath){if(element.type==='tub'&&value==='drop_in')delete element.shower;if(element.type==='shower'&&value==='alcove')delete element.glass_side;}
+      if(bath){if(element.type==='tub'&&value==='drop_in'){delete element.shower;delete element.tile_top;delete element.frame;}if(element.type==='shower'&&value==='alcove'){delete element.glass_side;delete element.front;}}
       if(element.type==='wine_column'&&value==='double'&&(element.width_in??24)<36)element.width_in=36;
       if(element.type==='fridge'&&value==='panel'){delete element.alcove;delete element.panels;}
       if(built&&element.type==='laundry'){
@@ -280,7 +280,12 @@ export function drawRunShelf(host,record,options) {
     }
     if(bath){
       if(['tub','shower'].includes(e.type))field(row,label('Depth (in)'),e.depth_in,value=>editElement(index,element=>{element.depth_in=value;}),null,e.type==='tub'?[30,32]:[32,60]);
-      if(e.type==='tub'&&e.variant!=='drop_in')field(row,label('Shower'),e.shower,value=>editElement(index,element=>{element.shower=value;}),[['none','None'],['head','Head'],['glass','Head and glass']]);
+      if(e.type==='tub'&&e.variant!=='drop_in')field(row,label('Shower'),e.shower,value=>editElement(index,element=>{element.shower=value;if(value!=='glass'){delete element.tile_top;delete element.frame;}}),[['none','None'],['head','Head'],['glass','Head and glass']]);
+      if(e.type==='shower'||e.type==='tub'&&e.shower==='glass'){
+        field(row,label('Tile top'),e.tile_top??'ceiling',value=>editElement(index,element=>{if(value==='ceiling')delete element.tile_top;else element.tile_top=value;}),[['ceiling','Ceiling'],['glass','Glass top']]);
+        field(row,label('Frame'),e.frame??'none',value=>editElement(index,element=>{if(value==='none')delete element.frame;else element.frame=value;}),[['none','None'],['framed','Framed']]);
+      }
+      if(e.type==='shower'&&e.variant==='walk_in')field(row,label('Front'),e.front??'panel',value=>editElement(index,element=>{if(value==='panel')delete element.front;else element.front=value;}),[['panel','Panel'],['door','Door']]);
       if(e.type==='shower'&&e.variant==='walk_in')field(row,label('Glass side'),e.glass_side,value=>editElement(index,element=>{element.glass_side=value;}),[['left','Left'],['right','Right']]);
       if(['vanity','vessel_vanity'].includes(e.type))field(row,label('Sinks'),e.sinks,value=>editElement(index,element=>{
         element.sinks=Number(value);if(Number(value)===2&&(element.width_in??spec.width_in[2])<60)element.width_in=60;
@@ -352,18 +357,20 @@ export function drawRunShelf(host,record,options) {
     }}
   }
   }
-  const materials=section('Materials'),roles={fixture:'counter',mirror:'stainless',base:'cabinet',box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',top:table?'counter':'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
-  for(const key of (tub?['fixture','hardware']:bath?BATH_SLOTS:table?TABLE_SLOTS:island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
+  const materials=section('Materials'),roles={fixture:'counter',mirror:'stainless',pan:'shower_tile',frame:'stainless',base:'cabinet',box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',top:table?'counter':'cabinet',back:'cabinet',seat:'stair_tread',hardware:'stainless',appliance:'stainless',sink:'stainless'};
+  for(const key of (tub?['fixture','hardware']:bath?BATH_SLOTS:table?TABLE_SLOTS:island?ISLAND_SLOTS:built?BUILT_IN_SLOTS:SLOTS))materials.append(materialSlot({library,ownSlot,label:key==='pan'?'Shower floor':key==='hood'?'Hood and shelves':key[0].toUpperCase()+key.slice(1),value:p.materials[key]||null,defaultLabel:key==='pan'?'Same as tile':key==='frame'?'Matte black':key==='hood'?'Same as box':'Built-in',kit:getKit(),readOnly:()=>!canEdit(),report:fail,
     resolve:ref=>{
       const q=parsed(),inheritedSink=key==='sink'&&!ref;
       if((bath||tub)&&!ref&&['fixture','mirror'].includes(key)){
         const name=key==='fixture'?'Vitreous china':'Mirror',color=key==='fixture'?'#f7f7f5':'#fafbfc';
         return {ref:{color},current:{name,color,thumb:null},inherited:true,text:`House default: ${name}`};
       }
+      if(bath&&!ref&&key==='frame')return {ref:{color:'#17191b'},current:{name:'Matte black',color:'#17191b',thumb:null},inherited:true,text:'House default: Matte black'};
       const sinks=inheritedSink?(q?.elements||[]).filter(e=>e.type==='sink'):[],allApron=sinks.length>0&&sinks.every(e=>e.style==='apron');
       if(inheritedSink&&allApron)return {ref:{color:'#f2f3f5'},current:{name:'Ceramic',color:'#f2f3f5',thumb:null},inherited:true,text:'House default: Ceramic'};
-      const fallback=key==='hood'?q?.materials.box:inheritedSink?q?.materials.appliance:null;
+      const fallback=key==='pan'?q?.materials.tile:key==='hood'?q?.materials.box:inheritedSink?q?.materials.appliance:null;
       const description=surfaceDescription(getPlan(),{ref:ref??fallback,role:roles[key],building:building(),level:frame()?.level},getKit());
+      if(key==='pan'&&!ref)return {...description,inherited:true,text:`Same as tile: ${description.current.name}`};
       if(inheritedSink){
         const name=sinks.some(e=>e.style==='apron')?'Ceramic (apron) / appliance finish':'Appliance finish';
         return {...description,current:{...description.current,name},inherited:true,text:`House default: ${name}`};

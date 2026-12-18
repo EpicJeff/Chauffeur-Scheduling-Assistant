@@ -38,7 +38,7 @@ The owner's other configuration, a cabinet standing on the counter, is the `hutc
 
 - The body box is the same as a front pantry's.
 - The door goes on the end face (the face pointing out of the run), not the front.
-  - It is one door the full run depth, minus the usual reveals.
+  - It is one door the full run depth, minus the usual reveals; when the face is over 21 in it is a pair, on both the body and a stacked topper (v2.499.1178).
   - It is hinged at the wall side, with the pull near the room side.
   - High gets shaker rails and a pull; Low gets a flat panel and no pull, following the existing tier rules.
 - The front face (toward the room) becomes a finished end panel in the door material. The back end touches the next element, as before.

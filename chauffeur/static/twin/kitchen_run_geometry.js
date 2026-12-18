@@ -12,7 +12,7 @@ import { reflectionMaterial } from './reflection_probes.js';
 const EPS=1e-6, I=1/12, gap=I/8;
 const lost=r=>['ghost','proposal'].includes(r.state);
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1];
-const roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
+const roles={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',pan:'shower_tile',frame:'stainless',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread'};
 // Shared rectangular sink cut and two-piece faucet; legacy kitchen buffers stay exact.
 export const cutCounter=(rects,l,r,back,front)=>rects.flatMap(([x0,x1,z0,z1])=>r<=x0||l>=x1?[[x0,x1,z0,z1]]:
   [[x0,l,z0,z1],[r,x1,z0,z1],[l,r,z0,back],[l,r,front,z1]]);
@@ -37,7 +37,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,whiteAppliance,buildApplianceModel}=ctx;
   let container=null;
-  const hoodFinishes=new Map(),sinkFinishes=new Map();
+  const hoodFinishes=new Map(),sinkFinishes=new Map(),panFinishes=new Map(),frameFinishes=new Map();
   const pairs=corners.filter(c=>{
     if(c.butt)return false;
     const owner=building.runs.find(r=>r.id===c.owner),parsed=kitchenRun(owner),elements=parsed.elements;
@@ -547,9 +547,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const backDepth=p.back.depth_in*I,span=islandBackSpan(p),start=span.start*I,end=span.end*I;
         const outer=(a,b)=>({left:['cabinet','shelves'].includes(p.ends.left)&&Math.abs(a-start)<EPS?false:undefined,
           right:['cabinet','shelves'].includes(p.ends.right)&&Math.abs(b-end)<EPS?false:undefined});
-        if(p.back.elements?.length){
+        if(span.width>EPS&&p.back.elements?.length){
           let x=start;for(const e of p.back.elements){const next=x+e.width_in*I;storage(e,x,next,backDepth,true,outer(x,next));x=next;}
-        }else{
+        }else if(span.width>EPS){
           const bays=Math.ceil((end-start)/(36*I)-EPS),w=(end-start)/bays;
           for(let j=0;j<bays;j++)storage({type:'base',splitIn:24},start+j*w,start+(j+1)*w,backDepth);
         }
@@ -943,6 +943,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       let finish,ref=null;
       if(ctx.settledFinish)({finish,ref}=ctx.settledFinish(bucketSlot,run));
       else if(slot==='dark')finish=dark;else if(slot==='glass')finish=glass;else if(slot==='red')finish=red();
+      else if(bath&&slot==='frame'&&!p.materials.frame){
+        finish=material(()=>{const key='bath-frame-default';if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:'bath-frame',color:'#17191b',roughness:.75,metalness:.8}));return materials.get(key);});
+      }
       else if(bath&&['fixture','mirror'].includes(slot)){
         const owner=`${building.id}:${f.room?.id??level.id}`;
         const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter',kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
@@ -990,6 +993,14 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(slot==='sink'&&!ctx.settledFinish){
         if(!sinkFinishes.has(finish))sinkFinishes.set(finish,cloneMaterial(finish));
         finish=sinkFinishes.get(finish);
+      }
+      if(slot==='pan'&&!ctx.settledFinish){
+        if(!panFinishes.has(finish))panFinishes.set(finish,cloneMaterial(finish));
+        finish=panFinishes.get(finish);
+      }
+      if(slot==='frame'&&!ctx.settledFinish){
+        if(!frameFinishes.has(finish))frameFinishes.set(finish,cloneMaterial(finish));
+        finish=frameFinishes.get(finish);
       }
       const part=tagPart(mesh(container,geometry,finish,null,seed,ref,`${bakePrefix}-${slot}`),'run');
       if(slot==='sink')part.userData.runFinishSlot=bucketSlot;
