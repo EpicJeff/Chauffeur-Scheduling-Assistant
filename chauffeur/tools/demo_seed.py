@@ -494,10 +494,10 @@ def bath_vanities_demo_model(wet=False):
     return model
 
 
-def seed_bath_vanities(fake=None):
+def seed_bath_vanities(fake=None, wet=False):
     _require_demo_storage('demo bathroom seed')
     from services import twin_store
-    twin_store.update_model(lambda _: bath_vanities_demo_model(wet=True), 'edit', note='demo bath vanities')
+    twin_store.update_model(lambda _: bath_vanities_demo_model(wet=wet), 'edit', note='demo bath vanities')
     if fake is None:
         return
     # The invented vanity light exists and is on, so the bathroom bakes it.

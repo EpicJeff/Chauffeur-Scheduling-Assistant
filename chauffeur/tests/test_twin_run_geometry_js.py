@@ -107,6 +107,9 @@ await regression('Bath types, basins, floating fronts, uppers, slots and fit at 
   const warning=plan([{type:'vanity'}],{kind:'bath'});warning.buildings[0].runs.push({id:'run:1',kind:'island',host:{floor:'room'},at:[18.5,4],elements:[{type:'base',width_in:36}]});
   assert.equal(runFit(warning.buildings[0],warning.buildings[0].runs[0]).find(i=>i.kind==='clearance')?.message,'Under 21 in of space in front of the vanity.');
   assert.equal(slot(await build(warning,tier),'red').length,0,'clearance never red');
+  const plate=plan([{type:'toilet',variant:'wall_hung',upper:{type:'medicine'}}],{kind:'bath'});
+  assert.ok(runFit(plate.buildings[0],plate.buildings[0].runs[0]).some(i=>i.kind==='clearance'&&i.message==='The medicine cabinet covers the flush plate.'));
+  assert.equal(slot(await build(plate,tier),'red').length,0,'flush plate warning stays card-only');
  }
 });
 await regression('Wet fixtures variants, interrupted counters, tile and glass at both tiers',async()=>{
@@ -121,13 +124,74 @@ await regression('Wet fixtures variants, interrupted counters, tile and glass at
  for(const tier of ['high','low'])for(const glass_side of ['left','right']){
   const p=plan([{type:'shower',variant:'walk_in',glass_side}],{kind:'bath'}),o=await build(p,tier),f=runFrame(p.buildings[0],p.buildings[0].runs[0]);
   const v=localTriangles(o,p,'glass').flatMap(t=>t.v);const xs=v.map(v=>v[0]);
-  near(glass_side==='left'?Math.min(...xs):Math.max(...xs),glass_side==='left'?f.elements[0].lo_ft:f.elements[0].hi_ft);
+  near(glass_side==='left'?Math.min(...xs):Math.max(...xs),glass_side==='left'?f.elements[0].lo_ft+4.5/12:f.elements[0].hi_ft-4.5/12);
  }
  const {buildBathParts}=await import(file('static/twin/bath_parts.js')), {kitchenRun}=await import(file('static/twin/kitchen_runs.js'));
- for(const high of [true,false])for(const [type,variant,h,d] of [['toilet','floor',30,28],['toilet','wall_hung',16,22],['tub','alcove',15,30],['tub','drop_in',22,30],['shower','walk_in',6,6]]){
+ for(const high of [true,false])for(const [type,variant,h,d] of [['toilet','floor',30,28],['toilet','wall_hung',16,22],['tub','alcove',15,30],['tub','drop_in',22,26],['shower','walk_in',6,6]]){
   const p=plan([{type,variant,model:'model'}],{kind:'bath'}),b=p.buildings[0],r=b.runs[0],f=runFrame(b,r),calls=[];
   buildBathParts({THREE,box(){},route(){},front(){},doors(){},fitted:(...args)=>calls.push(args),cutCounter:()=>[],faucet(){}},{p:kitchenRun(r),f,high,counts:{counters:0},wetTop:108});
   const call=calls.find(c=>c[0]==='model');assert.ok(call);near(call[5]-call[4],h/12);near(call[7]-call[6],d/12);
+ }
+});
+await regression('Wet solids attach, clear tile and stay inside the finished interior',async()=>{
+ const {buildBathParts}=await import(file('static/twin/bath_parts.js')),{kitchenRun,showerDoorIn}=await import(file('static/twin/kitchen_runs.js'));
+ const overlap=(a,b,axes)=>axes.every(k=>Math.min(a[k+1],b[k+1])-Math.max(a[k],b[k])>1e-6);
+ for(const high of [true,false])for(const against of [false,true])for(const e of [
+  {type:'toilet'},{type:'toilet',variant:'wall_hung'},
+  {type:'tub',shower:'glass'},{type:'tub',variant:'drop_in'},
+  {type:'shower',width_in:32},{type:'shower'},
+  {type:'shower',variant:'walk_in'},{type:'shower',variant:'walk_in',glass_side:'right'}]){
+  const p=kitchenRun({kind:'bath',elements:[e]}),width=p.elements[0].width_in/12,s={index:0,lo_ft:0,hi_ft:width};
+  const f={elements:[s],line:{start:against?0:-1,end:against?width:width+1}},boxes=[],routes=[];
+  buildBathParts({THREE,box:(...a)=>boxes.push(a),route:(g,slot)=>routes.push({g,slot}),front(){},doors(){},fitted(){},cutCounter:()=>[],faucet(){}},{p,f,high,counts:{counters:0}});
+  const tile=boxes.filter(b=>b[0]==='tile'),glass=boxes.filter(b=>b[0]==='glass');
+  for(const b of boxes.filter(b=>['hardware','glass'].includes(b[0])))for(const t of tile)
+   assert.ok(!overlap(b,t,[1,3,5]),`${JSON.stringify(e)} ${b[0]} overlaps tile: ${b}`);
+  for(const b of boxes.filter(b=>b[0]==='hardware'))for(const t of tile.filter(t=>t[5]===0&&Math.abs(t[6]-.5/12)<1e-6))
+   if(overlap(b,t,[1,3]))assert.ok(b[5]>=t[6]-1e-6&&b[6]>t[6]+1e-6,'hardware sits proud of tiled wall');
+  for(const {g,slot} of routes)if(slot==='hardware'){
+   g.computeBoundingBox();assert.ok(g.boundingBox.min.z>=.5/12-1e-6,'valve is outside tile');
+  }
+  if(e.type==='toilet'){
+   const fixture=boxes.filter(b=>b[0]==='fixture');
+   assert.ok(fixture.some(b=>b[5]===0&&b[3]<15/12&&b[4]>=15/12),'rear body supports tank or attaches bowl to wall');
+   if(high){
+    const a=routes[0].g.attributes.position,points=Array.from({length:a.count},(_,i)=>[a.getX(i),a.getY(i),a.getZ(i)]);
+    const mx=Math.max(...points.map(v=>Math.abs(v[0]-width/2))),wide=points.filter(v=>Math.abs(v[0]-width/2)>mx-.0001);
+    assert.ok(Math.min(...wide.map(v=>v[1]))>.8*15.5/12,'ovoid widest just below rim');
+    if(e.variant!=='wall_hung'){
+     const foot=points.filter(v=>v[1]<.001);assert.ok(Math.max(...foot.map(v=>Math.abs(v[0]-width/2)))/mx<.62,'narrow trapway foot');
+    }else{
+     const block=fixture.find(b=>b[5]===0);near(block[4]-block[3],13.5/12);
+     const front=points.filter(v=>v[2]>12.5/12);near(Math.min(...front.map(v=>v[1])),7/12);
+    }
+   }else assert.ok(fixture.some(b=>b[5]===0&&Math.abs(b[6]-(e.variant==='wall_hung'?22:28)/12)<1e-6),'Low bowl reaches wall');
+  }else if(e.variant==='drop_in'){
+   const tops=boxes.filter(b=>b[0]==='fixture').map(b=>[b[1],b[2],b[5],b[6],b[4]]);
+   for(const {g,slot} of routes)if(slot==='fixture'){
+    const a=g.attributes.position;
+    for(let i=0;i<a.count;i+=3){const v=[0,1,2].map(j=>[a.getX(i+j),a.getY(i+j),a.getZ(i+j)]);
+     if(v.every(p=>Math.abs(p[1]-22/12)<1e-6))tops.push([Math.min(...v.map(p=>p[0])),Math.max(...v.map(p=>p[0])),Math.min(...v.map(p=>p[2])),Math.max(...v.map(p=>p[2])),22/12]);
+    }
+   }
+   for(const [l,r,z0,z1,y] of tops)for(const t of tile)if(Math.abs(y-t[4])<1e-6)
+    assert.ok(!overlap(['top',l,r,0,0,z0,z1],t,[1,5]),'fixture top cannot fight deck top');
+  }else{
+   const inset=(against?.5:4.5)/12,l=inset,r=width-inset;
+   for(const b of glass){assert.ok(b[1]>=l-1e-6&&b[2]<=r+1e-6,'glass inside panels');}
+   if(e.type==='shower'&&e.variant!=='walk_in')near(glass[0][2]-glass[0][1],showerDoorIn(s,f)/12);
+   if(e.variant==='walk_in'){
+    near(glass[0][2]-glass[0][1],Math.max(0,r-l-2));
+    const arm=boxes.find(b=>b[0]==='hardware'&&Math.abs(b[3]-79.5/12)<1e-6);
+    near((arm[1]+arm[2])/2,e.glass_side==='right'?l+(r-l)/4:l+3*(r-l)/4);
+   }
+   if(e.type==='tub'&&high){
+    const a=routes.find(r=>r.slot==='fixture').g.attributes.position;
+    assert.ok(Array.from({length:a.count},(_,i)=>[a.getX(i),a.getY(i),a.getZ(i)]).some(v=>Math.abs(v[0]-l)<1e-6&&Math.abs(v[2])<1e-6),'outer back corner meets wall');
+    const clamp=boxes.find(b=>b[0]==='hardware'&&Math.abs(b[3]-15/12)<1e-6);near(clamp[1],l);near(clamp[2],l+1/12);
+   }
+  }
+  for(const {g} of routes)g.dispose();
  }
 });
 await regression('Toilet Library models stay back to the wall at either tier',async()=>{
@@ -169,7 +233,7 @@ await regression('Wet demo costs and conditional slot draws',async()=>{
   const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   const draws=part=>rows.filter(x=>x.userData.bakePart==='kitchen-run-'+part||x.geometry.userData.snapRanges?.some(r=>r.bakePart==='kitchen-run-'+part)).length;
   console.log('BATH_WET_DEMO_COST '+JSON.stringify({...stats,programs:programs.size,textures:textures.size,tileDraws:draws('tile'),glassDraws:draws('glass')}));
-  assert.equal(programs.size,tier==='high'?3:2);assert.equal(stats.draws,8);assert.equal(stats.triangles,tier==='high'?3200:1076);assert.equal(textures.size,0);assert.equal(draws('tile'),1);assert.equal(draws('glass'),1);
+  assert.equal(programs.size,tier==='high'?3:2);assert.equal(stats.draws,8);assert.equal(stats.triangles,tier==='high'?3736:1076);assert.equal(textures.size,0);assert.equal(draws('tile'),1);assert.equal(draws('glass'),1);
  }
 });
 await regression('Bath Library fit boxes replace basin faucet and mirror',async()=>{

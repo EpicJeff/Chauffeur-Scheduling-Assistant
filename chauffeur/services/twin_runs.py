@@ -1095,6 +1095,7 @@ def run_fit(building,run,corners=None):
     if not porch._number(ceiling): ceiling=(f['level'] or {}).get('ceiling')
     ceiling_in=((f['level'] or {}).get('elevation',0)+ceiling-f['floor'])*12 if porch._number(ceiling) else None
     bath=parsed['kind']=='bath'
+    wet_top=run_top(building,run)['top_in'] if bath else 108
     built=parsed['kind']=='built_in'
     built_top=run_top(building,run)['top_in'] if built else None
     kitchen_ceiling=run_top(building,{**run,'top':'ceiling'})['top_in'] if not built and any(e['upper']['type'] in ('stacked','chimney_hood') for e in parsed['elements']) else None
@@ -1140,14 +1141,14 @@ def run_fit(building,run,corners=None):
             if lower_top is None: lower_top=built_top
             if e['type']=='hook_rail': lower_top=HOOK_RAIL_BAND_IN[1]
             top=built_top if e['upper']['type']!='none' else lower_top
-        if bath: top=bath_element_top(parsed,e,run_top(building,run)['top_in'])
+        if bath: top=bath_element_top(parsed,e,wet_top)
         for o,span in opening_spans:
             overlap=_overlap(lo,hi,*span)
             if overlap<=EPS: continue
             if o.get('kind')!='window': add(i,'door',overlap*12,'overlaps a door by {inches} in.')
             elif bath:
                 off=(f['floor']-(f['level'] or {}).get('elevation',0))*12; sill=o['sill']*12-off; head=o.get('head',math.inf)*12-off
-                if any(b>sill+EPS and a<head-EPS for a,b in bath_bands(parsed,e,run_top(building,run)['top_in'])): add(i,'window',overlap*12,'crosses a window by {inches} in.')
+                if any(b>sill+EPS and a<head-EPS for a,b in bath_bands(parsed,e,wet_top)): add(i,'window',overlap*12,'crosses a window by {inches} in.')
             elif built:
                 sill=o['sill']*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
                 head=o.get('head',math.inf)*12-(f['floor']-(f['level'] or {}).get('elevation',0))*12
@@ -1211,6 +1212,12 @@ def bath_bands(p,e,wet_top=108):
 
 def bath_element_top(p,e,wet_top=108): return max(b for a,b in bath_bands(p,e,wet_top))
 
+def shower_door_in(s,f):
+    width=(s['hi_ft']-s['lo_ft'])*12
+    left=.5 if abs(s['lo_ft']-f['line']['start'])<=1/12+EPS else 4.5
+    right=.5 if abs(s['hi_ft']-f['line']['end'])<=1/12+EPS else 4.5
+    return min(width-4,30,width-left-right-2)
+
 def _bath_clearance(building,run,p,f):
     obstacles=list(wall_face_rects(building,f['room']['level']))
     for other in building.get('runs',[]):
@@ -1234,9 +1241,11 @@ def _bath_clearance(building,run,p,f):
         if e['type'] in ('vanity','vessel_vanity','knee','toilet') and any(d is not None and d*12<21-EPS for d in ds):
             warn('Under 21 in of space in front of the toilet.' if e['type']=='toilet' else 'Under 21 in of space in front of the vanity.')
         if e['type']=='shower' and e.get('variant')!='walk_in':
-            swing=min(width-4,30)
+            swing=shower_door_in(s,f)
             if any(d is not None and d*12<swing-EPS for d in ds): warn(f'The shower door needs {_round_tenth(swing):g} in to swing open.')
         if e['type']=='toilet':
+            if e.get('variant')=='wall_hung' and e['upper']['type']=='medicine' and p['uppers']['bottom_in']<46-EPS and p['uppers']['bottom_in']+e['upper']['height_in']>40+EPS:
+                warn('The medicine cabinet covers the flush plate.')
             center=(s['lo_ft']+s['hi_ft'])/2
             side_origin=[v+width/24*f['along'][j] for j,v in enumerate(origin)]
             side=False
@@ -1247,6 +1256,7 @@ def _bath_clearance(building,run,p,f):
             for other in f['elements']:
                 n=p['elements'][other['index']]
                 if other['index']==s['index'] or n['type'] not in ('tub','shower','tower','vanity','vessel_vanity'): continue
+                # Vanities are already deeper than the counter; taller than 34 in is the meaningful gate.
                 if bath_element_depth(p,n)<=p['depth_in']+EPS or bath_element_top(p,n)<=34+EPS: continue
                 if max(other['lo_ft']-center,center-other['hi_ft'],0)*12<15-EPS: side=True
             if side: warn('Under 15 in from the toilet centre to the side.')

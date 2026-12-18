@@ -60,11 +60,61 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_wet_neighbour_bands_and_flush_plate_mirrors(self):
+        cases=[]
+        side_message='Under 15 in from the toilet centre to the side.'
+        for neighbour in [dict(type='tub',width_in=60),dict(type='shower',width_in=48),
+                          dict(type='tower',width_in=18),dict(type='vanity',width_in=36),
+                          dict(type='tub',variant='drop_in',width_in=60)]:
+            for distance in (14,15):
+                for reverse in (False,True):
+                    b=joined_building();width=2*distance+neighbour['width_in']
+                    # A legal fill record can be squeezed below its minimum;
+                    # its fit warnings must still protect the toilet's sides.
+                    b['openings']=[dict(id='d1',wall='before',kind='door',at=5.5,width=1),
+                                   dict(id='d2',wall='after',kind='door',at=width/12-6+.5,width=1)]
+                    elements=[dict(type='toilet'),copy.deepcopy(neighbour)]
+                    if reverse: elements.reverse()
+                    r=dict(record(at=2),kind='bath',fill=True,elements=elements);b['runs']=[r]
+                    f=runs.run_frame(b,r);toilet=next(s for s in f['elements'] if s['type']=='toilet')
+                    self.assertAlmostEqual((toilet['hi_ft']-toilet['lo_ft'])*6,distance)
+                    warnings=[i for i in runs.run_fit(b,r) if i['element']==toilet['index'] and i['message']==side_message]
+                    self.assertEqual(bool(warnings),distance==14 and neighbour.get('variant')!='drop_in')
+                    cases.append(shared_case(b,r))
+        for element,top in [(dict(type='toilet'),30),(dict(type='toilet',variant='wall_hung'),48),
+                            (dict(type='tub',variant='drop_in'),34),(dict(type='tub'),84),(dict(type='shower'),102)]:
+            for sill in (top-1,top):
+                b=joined_building();r=dict(record(at=8),kind='bath',elements=[element]);b['runs']=[r]
+                if element['type']=='shower': b['levels'][0]['ceiling']=top/12
+                b['openings']=[dict(id='win',wall='south',kind='window',at=6.5,width=3,sill=sill/12,head=(top+12)/12)]
+                self.assertEqual(any(i['kind']=='window' for i in runs.run_fit(b,r)),sill<top)
+                cases.append(shared_case(b,r))
+        # A wall 14.5 in from centre, outside a 29 in fill-compressed slot:
+        # it crosses the side strip without entering the front strip.
+        b=joined_building();r=dict(record(at=1),kind='bath',fill=True,elements=[dict(type='toilet')]);b['runs']=[r]
+        b['openings']=[dict(id='d1',wall='before',kind='door',at=5.5,width=1),
+                       dict(id='d2',wall='south',kind='door',at=29/12+.5,width=1)]
+        f=runs.run_frame(b,r);s=f['elements'][0];center=(s['lo_ft']+s['hi_ft'])/2
+        x=f['face'][0]+center-f['start_ft']+14.5/12+.1
+        y=f['face'][1]+28/12+1/12
+        b['walls'].append(dict(id='isolated',level='ground',**{'from':[x,y],'to':[x,y+1]},thickness=.2))
+        self.assertEqual([i['message'] for i in runs.run_fit(b,r) if i['kind']=='clearance'],[side_message])
+        cases.append(shared_case(b,r))
+        for bottom,variant,upper,warn in [(40,'wall_hung','medicine',True),(45,'wall_hung','medicine',True),
+                                          (46,'wall_hung','medicine',False),(40,'floor','medicine',False),
+                                          (40,'wall_hung','shelf',False)]:
+            b=joined_building();r=dict(record(at=8),kind='bath',uppers=dict(bottom_in=bottom),
+                elements=[dict(type='toilet',variant=variant,upper=dict(type=upper))]);b['runs']=[r]
+            self.assertEqual(any(i['kind']=='clearance' and i['message']=='The medicine cabinet covers the flush plate.' for i in runs.run_fit(b,r)),warn)
+            cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
     def test_bath_wet_clearance_boundaries(self):
         cases=[]
-        def check(typ,front=None,side=None,variant=None,expected=()):
+        def check(typ,front=None,side=None,variant=None,expected=(),width=None):
             b=joined_building();e=dict(type=typ)
             if variant: e['variant']=variant
+            if width: e['width_in']=width
             r=dict(record(at=8),kind='bath',elements=[e]);b['runs']=[r]
             f=runs.run_frame(b,r);p=runs.kitchen_run(r);depth=runs.bath_element_depth(p,p['elements'][0])/12
             if front is not None:
@@ -83,6 +133,8 @@ class Contract(unittest.TestCase):
         check('toilet',side=15)
         check('shower',front=29,expected=['The shower door needs 30 in to swing open.'])
         check('shower',front=30)
+        check('shower',front=20,width=32,expected=['The shower door needs 21 in to swing open.'])
+        check('shower',front=21,width=32)
         check('shower',front=20,variant='walk_in')
         check('toilet');check('shower')
         # A deep shower elsewhere in a mixed run must not move the vanity's

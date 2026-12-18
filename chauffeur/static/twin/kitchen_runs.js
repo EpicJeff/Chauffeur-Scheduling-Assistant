@@ -799,6 +799,7 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   let ceiling=f.room.flat_ceiling!==false?f.room.ceiling:null;if(!Number.isFinite(ceiling))ceiling=f.level?.ceiling;
   const ceilingIn=Number.isFinite(ceiling)?((f.level?.elevation||0)+ceiling-f.floor)*12:null;
   const bath=p.kind==='bath',built=p.kind==='built_in',builtTop=built?runTop(building,run).top_in:null;
+  const wetTop=bath?(runTop(building,run)?.top_in??108):108;
   const kitchenCeiling=!built&&p.elements.some(e=>['stacked','chimney_hood'].includes(e.upper.type))?runTop(building,{...run,top:'ceiling'}).top_in:null;
   const ceilingLimit=built?(object(run.top)?runTop(building,{...run,top:'ceiling'}).top_in:builtTop):ceilingIn;
   if((built||bath)&&run.fill){
@@ -833,13 +834,13 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
     }
     let lowerTop=null;
     if(built){lowerTop=spec(p,e).top_in??builtTop;if(e.type==='hook_rail')lowerTop=HOOK_RAIL_BAND_IN[1];top=e.upper.type!=='none'?builtTop:lowerTop;}
-    if(bath)top=bathElementTop(p,e,runTop(building,run)?.top_in??108);
+    if(bath)top=bathElementTop(p,e,wetTop);
     for(const [o,span] of openingSpans){
       const hit=overlap(lo,hi,...span);if(hit<=EPS)continue;
       if(o.kind!=='window')add(i,'door',hit*12,'overlaps a door by {inches} in.');
       else if(bath){
         const off=(f.floor-(f.level?.elevation||0))*12,sill=o.sill*12-off,head=(o.head??Infinity)*12-off;
-        if(bathBands(p,e,runTop(building,run)?.top_in??108).some(([a,b])=>b>sill+EPS&&a<head-EPS))add(i,'window',hit*12,'crosses a window by {inches} in.');
+        if(bathBands(p,e,wetTop).some(([a,b])=>b>sill+EPS&&a<head-EPS))add(i,'window',hit*12,'crosses a window by {inches} in.');
       }else if(built){
         const sill=o.sill*12-(f.floor-(f.level?.elevation||0))*12,head=(o.head??Infinity)*12-(f.floor-(f.level?.elevation||0))*12;
         const lowerBottom=e.type==='hook_rail'?HOOK_RAIL_BAND_IN[0]:0;
@@ -890,6 +891,12 @@ export function bathBands(p,e,wetTop=108){
   return bands;
 }
 export const bathElementTop=(p,e,wetTop=108)=>Math.max(...bathBands(p,e,wetTop).map(b=>b[1]));
+export function showerDoorIn(s,f){
+  const width=(s.hi_ft-s.lo_ft)*12;
+  const left=Math.abs(s.lo_ft-f.line.start)<=1/12+EPS?.5:4.5;
+  const right=Math.abs(s.hi_ft-f.line.end)<=1/12+EPS?.5:4.5;
+  return Math.min(width-4,30,width-left-right-2);
+}
 function bathClearance(building,run,p,f){
   const obstacles=[...wallFaceRects(building,f.room.level)];
   for(const other of building.runs||[]){
@@ -905,10 +912,12 @@ function bathClearance(building,run,p,f){
     const warn=message=>issues.push({element:s.index,kind:'clearance',message});
     if(['vanity','vessel_vanity','knee','toilet'].includes(e.type)&&ds.some(d=>d*12<21-EPS))warn(e.type==='toilet'?'Under 21 in of space in front of the toilet.':'Under 21 in of space in front of the vanity.');
     if(e.type==='shower'&&e.variant!=='walk_in'){
-      const swing=Math.min(width-4,30);
+      const swing=showerDoorIn(s,f);
       if(ds.some(d=>d*12<swing-EPS))warn(`The shower door needs ${roundTenth(swing)} in to swing open.`);
     }
     if(e.type==='toilet'){
+      if(e.variant==='wall_hung'&&e.upper.type==='medicine'&&p.uppers.bottom_in<46-EPS&&p.uppers.bottom_in+e.upper.height_in>40+EPS)
+        warn('The medicine cabinet covers the flush plate.');
       const center=(s.lo_ft+s.hi_ft)/2,origin=front.map((v,j)=>v+width/24*f.along[j]);
       let side=false;
       for(const sign of [-1,1]){
@@ -918,6 +927,7 @@ function bathClearance(building,run,p,f){
       }
       for(const other of f.elements){
         const n=p.elements[other.index];if(other.index===s.index||!['tub','shower','tower','vanity','vessel_vanity'].includes(n.type))continue;
+        // Vanities are already deeper than the counter; taller than 34 in is the meaningful gate.
         if(bathElementDepth(p,n)<=p.depth_in+EPS||bathElementTop(p,n)<=34+EPS)continue;
         if(Math.max(other.lo_ft-center,center-other.hi_ft,0)*12<15-EPS)side=true;
       }
