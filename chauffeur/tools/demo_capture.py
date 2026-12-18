@@ -3292,9 +3292,10 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-yard-fireplace':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('ext');
-                              // Patio side, looking away from the house: the full
-                              // chimney fills about half the 38 degree frame.
-                              v.setCameraState({position:[10.1,2.4,3.35],target:[9.144,1.9,13.716]});v.render();
+                              // South of the patio looking north at the south-facing
+                              // firebox: the sun stays behind the camera and the
+                              // full chimney fills about half the 38 degree frame.
+                              v.setCameraState({position:[10.06,1.6,14.63],target:[9.144,1.9,5.4864]});v.render();
                             }""")
                         elif shot == 'twin-room-fireplace':
                             editor.evaluate("""() => {
