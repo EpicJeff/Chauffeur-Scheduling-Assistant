@@ -270,6 +270,82 @@ eval('('+input.pose+')')();assert.deepEqual(pose,{position:[0.305,1.524,-0.844],
         self.assertEqual(demo._still_names(['twin-kitchen-fixtures']),['twin-kitchen-fixtures','twin-kitchen-fixtures-card'])
         for shot in demo._still_names(['twin-kitchen-fixtures']): self.assertIn(shot,demo.SURFACE_LABELS)
 
+    def test_kitchen_models_scene_and_named_shot(self):
+        sys.path[:0] = [str(ROOT), str(ROOT/'tests')]
+        from tools import demo_capture as demo, demo_seed
+        from services.twin_model_bridge import flatten
+        from services import twin_runs
+        b = flatten(demo_seed.kitchen_models_demo_model())['buildings'][0]
+        r = b['runs'][0]
+        self.assertFalse(twin_runs.run_fit(b, r))
+        self.assertEqual([e['type'] for e in r['elements']], ['fridge', 'range'])
+        self.assertEqual(twin_runs.kitchen_run(r)['elements'][0]['width_in'], 36)
+        self.assertEqual(r['elements'][0]['model'], 'demo-fridge')
+        self.assertEqual(r['elements'][1]['upper'], dict(type='microwave', model='demo-microwave'))
+        self.assertIn('twin-kitchen-models', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-kitchen-models', demo.SHOTS)
+        self.assertIn('twin-kitchen-models', demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['twin-kitchen-models']), ['twin-kitchen-models'])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-overview', 'twin-kitchen-models'])
+            self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-kitchen-models']])
+
+    def test_kitchen_models_seed_registers_rotated_invented_glbs(self):
+        code = r'''
+from datetime import date
+import json, os, struct
+from pathlib import Path
+from unittest.mock import patch
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed, seed_kitchen_models, INVENTED_TEXT
+os.environ.pop('CHAUFFEUR_DATA_DIR', None)
+try:
+    seed_kitchen_models()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed requires isolated demo storage')
+with isolated_data() as root:
+    seed(date(2026, 12, 18))
+    from services import twin_imports, twin_model_records, twin_store
+    from services.twin_model_bridge import flatten
+    assets = seed_kitchen_models()
+    b = flatten(twin_store.current_model())['buildings'][0]
+    elements = b['runs'][0]['elements']
+    assert elements[0]['model'] == assets['fridge']
+    assert elements[1]['upper']['model'] == assets['microwave']
+    for key, inches, turn, front_sign in [('fridge', (30,70,30), 270, 1), ('microwave', (15.5,17,30), 90, -1)]:
+        record = twin_model_records.get(assets[key])
+        assert record['name'] == 'Demo '+key and record['name'] in INVENTED_TEXT
+        assert record['fix']['turn'] == turn
+        assert all(abs(actual-expected*.0254) < 1e-6 for actual, expected in zip(record['size'], inches))
+        payload = (twin_imports.root()/assets[key]/record['model']).read_bytes()
+        length = struct.unpack_from('<I', payload, 12)[0]
+        gltf = json.loads(payload[20:20+length])
+        binary = 20+length+8
+        positions = []
+        for primitive in gltf['meshes'][0]['primitives']:
+            a = gltf['accessors'][primitive['attributes']['POSITION']]
+            view = gltf['bufferViews'][a['bufferView']]
+            offset = binary+view.get('byteOffset', 0)+a.get('byteOffset', 0)
+            vertices = list(struct.iter_unpack('<fff', payload[offset:offset+a['count']*12]))
+            positions.extend(vertices)
+            if gltf['materials'][primitive['material']]['name'] == 'Front door':
+                assert all(p[0]*front_sign > 0 for p in vertices), 'coloured front is on authored +/-X'
+        for axis, dimension in enumerate(inches):
+            assert abs(max(p[axis] for p in positions)-min(p[axis] for p in positions)-dimension*.0254) < 1e-6
+    with patch.object(twin_store, 'DATA_DIR', str(Path(root).parent/'not-demo')):
+        try:
+            seed_kitchen_models()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('seed refuses non-demo twin store')
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_mix_library_and_bed_card_shots(self):
         from tools import demo_capture as demo
         for shot in ('library-mixes', 'twin-bed-card', 'twin-plant-costs'):
@@ -3786,7 +3862,7 @@ try {
         inventory.remove('twin-grade-marks-close')
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-yard-fireplace', 'twin-kitchen', 'twin-kitchen-card', 'twin-kitchen-hood', 'twin-kitchen-panels', 'twin-kitchen-appliances', 'twin-kitchen-fixtures', 'twin-kitchen-fixtures-card', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-yard-fireplace', 'twin-kitchen', 'twin-kitchen-card', 'twin-kitchen-hood', 'twin-kitchen-panels', 'twin-kitchen-appliances', 'twin-kitchen-models', 'twin-kitchen-fixtures', 'twin-kitchen-fixtures-card', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-window-types'), 'twin-shutters')
         at = inventory.index('twin-porch-screened')

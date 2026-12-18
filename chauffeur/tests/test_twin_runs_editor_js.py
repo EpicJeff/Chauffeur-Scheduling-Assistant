@@ -30,6 +30,39 @@ await test('Task45 Library shrink warning appears before rendering and uses fix 
   }finally{owned.forEach(s=>s.dispose?.());host.remove();}
  }
 });
+await test('Task45 bath fixture warnings name the slot and keep Down mounts upright',async()=>{
+ const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
+ for(const [type,extra,field,size,label,limit] of [
+  ['vanity',{},'faucet_model',[8,6,6],'Faucet',4],
+  ['tub',{},'faucet_model',[8,4,4],'Faucet',4],
+  ['shower',{},'model',[12,4,4],'Shower head',6]
+ ]){
+  const id='task45-bath-'+type,p=withRun([{type,...extra,[field]:id}]),b=p.buildings[0],r=b.runs[0];r.kind='bath';
+  const host=document.createElement('div'),owned=[];document.body.append(host);
+  try{drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:()=>({...kit(),manifest:{[id]:{kind:'model',size:size.map(v=>v*.0254),anchors:[{kind:'mount',at:[0,0,0],dir:[0,-1,0]}]}}}),canEdit:()=>true,queue:fn=>fn(),op:async()=>{},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
+   const warnings=[...host.querySelectorAll('[data-run-fit] [data-warning]')].map(p=>p.textContent).filter(s=>s.includes('model is'));
+   assert.deepEqual(warnings,[`${label} model is ${size[0]} in wide; shrunk to the ${limit} in slot.`]);
+  }finally{owned.forEach(s=>s.dispose?.());host.remove();}
+ }
+});
+await test('Task45 warning cache tracks records and building geometry and stays bounded',async()=>{
+ const {runModelFitMessages}=await import(file('static/twin/run_model_fit.js'));
+ const p=withRun([{type:'fridge',width_in:36,panels:'none',model:'task45-cache',upper:{type:'none'}}]),b=p.buildings[0],r=b.runs[0];
+ const record={kind:'model',size:[38,70,30].map(v=>v*.0254)},k={...kit(),manifest:{'task45-cache':record}};
+ const add=THREE.Group.prototype.add;let builds=0;
+ THREE.Group.prototype.add=function(...args){builds++;return add.apply(this,args);};
+ try{
+  const first=runModelFitMessages(b,r,k);assert.equal(first.length,1);const n=builds;assert.ok(n>0);
+  first.length=0;assert.equal(runModelFitMessages(b,r,k).length,1);assert.equal(builds,n,'cached refresh skips builders and returns an independent list');
+  record.size[0]=30*.0254;assert.deepEqual(runModelFitMessages(b,r,k),[]);assert.ok(builds>n);
+  record.fix={turn:90};assert.deepEqual(runModelFitMessages(b,r,k),[]);let last=builds;
+  record.anchors=[{kind:'mount',at:[0,0,0],dir:[-1,0,0]}];runModelFitMessages(b,r,k);assert.ok(builds>last);last=builds;
+  b.levels[0].elevation=1;runModelFitMessages(b,r,k);assert.ok(builds>last);last=builds;
+  b.rooms[0].name='Cache room';runModelFitMessages(b,r,k);assert.ok(builds>last);last=builds;
+  for(let i=0;i<33;i++){r.at=8+i/100;runModelFitMessages(b,r,k);}
+  r.at=8;last=builds;runModelFitMessages(b,r,k);assert.ok(builds>last,'oldest entry evicted after 32 keys');
+ }finally{THREE.Group.prototype.add=add;}
+});
 await test('tub filler None removes the filler model from the submitted record',async()=>{
  const p=roomPlan();p.buildings[0].runs=[{id:'run:0',kind:'bath_floor',host:{floor:'left'},at:[5,8],elements:[{type:'freestanding_tub',faucet_model:'demo-filler'}]}];
  const h=await mountRealEditor(p);try{
