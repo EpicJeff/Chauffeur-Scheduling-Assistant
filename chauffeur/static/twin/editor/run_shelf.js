@@ -96,8 +96,8 @@ export function drawRunShelf(host,record,options) {
       field(back,'Back layout',p.back.elements?'custom':'even',value=>change(()=>{
         const next={...latest().back};
         if(value==='custom'){
-          const width=parsed().elements.reduce((n,e)=>n+e.width_in,0),n=Math.ceil(width/36);
-          next.elements=Array.from({length:n},()=>({type:'base',width_in:Math.max(9,width/n)}));
+          const width=parsed().elements.reduce((n,e)=>n+e.width_in,0),n=Math.ceil(width/36-1e-6),bay=Math.round(width/n*8)/8;
+          next.elements=Array.from({length:n},(_,i)=>({type:'base',width_in:i===n-1?width-bay*(n-1):bay}));
         }else delete next.elements;
         return {back:next};
       }),[['even','Even doors'],['custom','Set my own']]);
@@ -119,14 +119,24 @@ export function drawRunShelf(host,record,options) {
       if(p.back.elements)button(back,'Add back element',()=>change(()=>({back:{...latest().back,elements:[...latest().back.elements,{type:'base',width_in:18}]}})));
     }
     const seating=section('Seating');
-    field(seating,'Seating side',p.seating.side,value=>change(()=>({seating:{...parsed().seating,side:value}})),[['back','Back'],['left','Left'],['right','Right'],['none','None']]);
+    const seatingSide=field(seating,'Seating side',p.seating.side,value=>change(()=>({seating:{...parsed().seating,side:value}})),[['back','Back'],['left','Left'],['right','Right'],['none','None']]);
+    for(const side of ['left','right'])if(['cabinet','shelves'].includes(p.ends[side])){
+      [...seatingSide.children].find(o=>o.value===side).disabled=true;
+      const reason=document.createElement('small');reason.textContent=`Choose legs, a panel or nothing on the ${side} end for seating there.`;seating.append(reason);
+    }
     const overhang=field(seating,'Seating overhang (in)',p.seating.overhang_in,value=>change(()=>({seating:{...parsed().seating,overhang_in:value}})),null,[6,24]);
     if(p.seating.side==='none'){
       disabledControls.add(overhang);
       const reason=document.createElement('small');reason.textContent='Choose a seating side to set its overhang.';seating.append(reason);
     }
     const ends=section('Ends');
-    for(const key of ['left','right'])field(ends,key==='left'?'Left end':'Right end',p.ends[key],value=>change(()=>({ends:{...parsed().ends,[key]:value}})),[['panel','Panel'],['full_panel','Full panel'],['waterfall','Waterfall'],['legs','Legs'],['cabinet','Cabinet'],['shelves','Shelves'],['none','None']]);
+    for(const key of ['left','right']){
+      const end=field(ends,key==='left'?'Left end':'Right end',p.ends[key],value=>change(()=>({ends:{...parsed().ends,[key]:value}})),[['panel','Panel'],['full_panel','Full panel'],['waterfall','Waterfall'],['legs','Legs'],['cabinet','Cabinet'],['shelves','Shelves'],['none','None']]);
+      if(p.seating.side===key){
+        for(const kind of ['cabinet','shelves'])[...end.children].find(o=>o.value===kind).disabled=true;
+        const reason=document.createElement('small');reason.textContent=`Choose another seating side to use a cabinet or shelves on the ${key}.`;ends.append(reason);
+      }
+    }
     if(['left','right'].some(k=>['cabinet','shelves'].includes(p.ends[k])))field(ends,'End depth (in)',p.ends.depth_in,value=>change(()=>({ends:{...parsed().ends,depth_in:value}})),null,[9,18]);
     field(layout,'Rotation (degrees)',p.rotation,value=>change({rotation:(value%360+360)%360}),null,[-36000,36000]);
   }else if(!built){

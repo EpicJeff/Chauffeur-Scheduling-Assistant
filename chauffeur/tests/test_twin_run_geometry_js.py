@@ -2417,7 +2417,9 @@ await regression('Task 31 back depth, equal even doors, custom drawers shelves a
   r.back.elements=[{type:'base',width_in:30,variant:'drawers'},{type:'shelves',width_in:24},{type:'filler',width_in:6}];
   const c=await build(custom,tier),cd=islandLocalTriangles(c,custom,'doors').filter(t=>t.n[2]>.9&&t.c[2]>d-1e-4);
   assert.ok(cd.some(t=>t.c[0]<2.5),'custom drawers drawn');
-  assert.ok(!cd.some(t=>t.c[0]>2.5&&t.c[0]<4.5),'open shelves have no doors');
+   const edging=cd.filter(t=>t.c[0]>2.5&&t.c[0]<4.5);
+   assert.equal(edging.length,10,'open shelves have five finished doors-slot edges, with no door faces');
+   assert.ok(edging.every(t=>Math.max(...t.v.map(v=>v[0]))-Math.min(...t.v.map(v=>v[0]))<.07||Math.max(...t.v.map(v=>v[1]))-Math.min(...t.v.map(v=>v[1]))<.07),'only narrow gable and shelf edging');
   assert.ok(cd.some(t=>t.c[0]>4.5),'custom filler drawn');
   const shelves=islandLocalTriangles(c,custom,'box').filter(t=>t.n[1]>.9&&t.c[0]>2.6&&t.c[0]<4.4&&t.c[2]>2);
   assert.ok(shelves.length>=6,'two open shelves and their bottom');
@@ -2444,6 +2446,55 @@ await regression('Task 31 full panel and storage ends cover grown counter at Hig
   const cb=volumeBounds(slot(o,'counter'));near(cb[0][1]-cb[0][0],f.counter.hi[0]-f.counter.lo[0]);
  }
 });
+await regression('Task 31 unchecked even back rows tolerate fractional widths and empty elements',async()=>{
+ const {mergeGeometries}=await import('three/addons/utils/BufferGeometryUtils.js');
+ const raw=(elements,back,tier)=>{
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],faces:'both',back,
+   seating:{side:'none'},ends:{left:'none',right:'none'},elements}]),b=p.buildings[0],parts={},finish=new THREE.MeshStandardMaterial();
+  const ctx={THREE,boxGeometry:(...d)=>new THREE.BoxGeometry(...d),bakeMatrix:(g,m)=>g.applyMatrix4(m),
+   mergeParts:gs=>{const flat=gs.map(g=>g.index?g.toNonIndexed():g),merged=mergeGeometries(flat);for(const g of new Set([...gs,...flat]))g.dispose();return merged;},
+   mesh:(parent,g,m,_x,_seed,_ref,part)=>{parts[part]=g;return new THREE.Mesh(g,m);},tagPart:o=>o,
+   mat:()=>finish,kindMat:()=>finish,kindRef:()=>null,surfaceRef:()=>null,use(){},batch(){},dark:finish,glass:finish,red:()=>finish};
+  buildKitchenRuns(ctx,{building:b,runs:b.runs,level:b.levels[0],group:new THREE.Group(),tier,seed:'unchecked'});
+  const result={doors:parts['kitchen-run-doors'].userData.kitchenDoors,positions:Object.fromEntries(Object.entries(parts).map(([k,g])=>[k,Array.from(g.attributes.position.array)]))};
+  for(const g of Object.values(parts))g.dispose();finish.dispose();return result;
+ };
+ for(const tier of ['high','low']){
+  const widths=Array(3).fill(24.0000001),rounded=widths.map(w=>Math.round(w*8)/8);
+  rounded[2]=72-rounded[0]-rounded[1];
+  for(const ws of [widths,rounded]){
+   const elements=ws.map(width_in=>({type:'base',width_in})),even=raw(elements,{depth_in:12},tier);
+   assert.equal(even.doors,10,'six front doors plus four doors in two even back bays');
+   assert.deepEqual(raw(elements,{depth_in:12,elements:[]},tier),even,'unchecked empty custom list draws the even row');
+  }
+ }
+});
+await regression('Task 31 storage ends use even supported bays and finished cabinet outer gables',async()=>{
+ for(const tier of ['high','low'])for(const kind of ['cabinet','shelves'])for(const side of ['left','right'])for(const [faces,backDepth,overhang] of [['front',24,0],['front',24,12],['both',12,12],['both',24,24]]){
+  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],faces,back:{depth_in:backDepth},
+   seating:{side:overhang?'back':'none',overhang_in:overhang||12},style:{door:'slab'},ends:{left:'none',right:'none',[side]:kind,depth_in:15},elements:[{type:'base',width_in:36}]}]);
+  const o=await build(p,tier),f=islandFrame(p.buildings[0],p.buildings[0].runs[0]),lo=f.counter.lo[1],hi=f.counter.hi[1],length=hi-lo,n=Math.ceil(length*12/36-1e-6),w=length/n;
+  const end=s=>islandLocalTriangles(o,p,s).filter(t=>side==='left'?t.c[0]<-1e-4:t.c[0]>3+1e-4),outward=t=>side==='left'?t.n[0]<-.9:t.n[0]>.9;
+  if(kind==='cabinet'){
+   const doorPlane=side==='left'?-15/12:3+15/12,fronts=end('doors').filter(t=>outward(t)&&Math.abs(t.c[0]-doorPlane)<1e-4);
+   const doorsPerBay=w*12>24+1e-6?2:1;
+   assert.equal(fronts.length,n*doorsPerBay*2,'each equal end bay has one door up to 24 in, otherwise a pair');
+   for(let j=0;j<n*doorsPerBay;j++){
+    const a=lo+j*length/(n*doorsPerBay),b=a+length/(n*doorsPerBay),v=fronts.filter(t=>t.c[2]>a&&t.c[2]<b).flatMap(t=>t.v);
+    assert.ok(v.length);near(Math.max(...v.map(v=>v[2]))-Math.min(...v.map(v=>v[2])),length/(n*doorsPerBay)-(tier==='high'?1/96:0));
+   }
+   for(const z of [lo,hi]){
+    assert.ok(end('doors').some(t=>Math.abs(t.n[2])>.9&&Math.abs(t.c[2]-z)<1e-4&&t.c[1]>.5),'outer gables have the doors finish');
+    assert.ok(!end('box').some(t=>Math.abs(t.n[2])>.9&&Math.abs(t.c[2]-z)<1e-4&&t.c[1]>.5),'no raw outer cabinet gable');
+   }
+  }else{
+   const tops=end('box').filter(t=>t.n[1]>.9&&t.c[1]>4.5/12&&t.c[1]<2.5);
+   assert.equal(tops.length,n*6,'bottom and two shelves per bay');
+   assert.ok(tops.every(t=>Math.max(...t.v.map(v=>v[2]))-Math.min(...t.v.map(v=>v[2]))<=36/12),'no shelf spans more than 36 in');
+  }
+  for(let j=1;j<n;j++)assert.ok(end('box').some(t=>Math.abs(t.n[2])>.9&&Math.abs(t.c[2]-(lo+j*w))<.8/12&&t.c[1]>1),'interior gables stay in box');
+ }
+});
 await regression('Task 31 conditional bake marker',async()=>{
  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],elements:[{type:'base',width_in:36}]}]);
  const stamp=p=>keyInputs({plan:p}).generator,r=p.buildings[0].runs[0];
@@ -2457,12 +2508,11 @@ await regression('Task 31 conditional bake marker',async()=>{
 await regression('Task 31 second demo island cost pin',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
  for(const tier of ['high','low']){
-  const p=kitchen(),base=await build(p,tier),before=kitchenStats(base.root,{tier});
-  p.buildings[0].runs.push({id:'run:2',kind:'island',host:{floor:'room'},at:[12,10],faces:'both',back:{depth_in:12},
-   seating:{side:'back',overhang_in:12},ends:{left:'cabinet',right:'full_panel'},elements:[{type:'base',width_in:36},{type:'base',width_in:24}]});
+   const p=structuredClone(config.islandDemo),base=await build(config.kitchenDemo,tier),before=kitchenStats(base.root,{tier});
+   assert.equal(p.buildings[0].runs.length,config.kitchenDemo.buildings[0].runs.length+1,'real demo seed adds the second island');
   const o=await build(p,tier),stats=kitchenStats(o.root,{tier});
   console.log('ISLAND_BACK_ENDS_COST '+JSON.stringify({tier,before,after:stats,deltaTriangles:stats.triangles-before.triangles}));
-  assert.equal(stats.triangles-before.triangles,tier==='high'?1008:288,'new demo island triangle pin');
+   assert.equal(stats.triangles-before.triangles,tier==='high'?1200:360,'new demo island triangle pin: equal end bays and finished outer gables');
   assert.equal(stats.draws,before.draws,'0 new draws');
   const materials=o=>[...new Set(meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run').map(x=>{const {uuid,metadata,...m}=x.material.toJSON();return JSON.stringify(m);} ))].sort();
   assert.deepEqual(materials(o),materials(base),'0 new programs');
@@ -2572,8 +2622,9 @@ console.log('PASS kitchen and built-in elements, styles, tiers, windows, corners
 
 if __name__ == '__main__':
     sys.path.insert(0,str(ROOT))
-    from tools.demo_seed import kitchen_fixtures_demo_model, kitchen_appliances_demo_model
+    from tools.demo_seed import kitchen_fixtures_demo_model, kitchen_appliances_demo_model, kitchen_demo_model, island_demo_model
     from services.twin_model_bridge import flatten
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
-    sys.exit(run(DRIVER, {'kit': kit,'fixtureDemo':flatten(kitchen_fixtures_demo_model()),'appliancesDemo':flatten(kitchen_appliances_demo_model())}))
+    sys.exit(run(DRIVER, {'kit': kit,'fixtureDemo':flatten(kitchen_fixtures_demo_model()),'appliancesDemo':flatten(kitchen_appliances_demo_model()),
+                          'kitchenDemo':flatten(kitchen_demo_model()),'islandDemo':flatten(island_demo_model())}))

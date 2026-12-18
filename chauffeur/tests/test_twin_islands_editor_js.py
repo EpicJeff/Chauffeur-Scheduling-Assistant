@@ -111,6 +111,38 @@ await test('Task 31 back layout and end controls save and hint without red',asyn
   assert.deepEqual(h.alerts,[]);
  }finally{h.dispose();}
 });
+await test('Task 31 custom back seeds eighth-inch bays with an exact total',async()=>{
+ const p=withIsland();p.buildings[0].runs[0].elements=[{type:'base',width_in:36},{type:'base',width_in:36},{type:'base',width_in:28}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Faces','both');await change('Back layout','custom');
+  const widths=h.ops.at(-1).back.elements.map(e=>e.width_in);
+  assert.deepEqual(widths,[33.375,33.375,33.25]);assert.equal(widths.reduce((a,b)=>a+b,0),100);
+  for(const [i,w] of widths.entries()){assert.equal(w*8,Math.round(w*8));assert.equal(card().querySelector(`[aria-label="Back element ${i+1} width (in)"]`).value,String(w));}
+  assert.deepEqual(h.alerts,[]);
+ }finally{h.dispose();}
+});
+await test('Task 31 seating and storage end choices disable incompatible options with reasons',async()=>{
+ const h=await mountRealEditor(withIsland());try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const option=(label,value)=>[...card().querySelector(`[aria-label="${label}"]`).children].find(o=>o.value===value);
+  const reason=text=>assert.ok([...card().querySelectorAll('small')].some(s=>s.textContent===text),text);
+  for(const side of ['left','right']){
+   const label=side==='left'?'Left end':'Right end',other=side==='left'?'Right end':'Left end';
+   await change('Seating side',side);
+   for(const kind of ['cabinet','shelves']){assert.equal(option(label,kind).disabled,true);assert.ok(!option(other,kind).disabled);}
+   for(const kind of ['panel','full_panel','waterfall','legs','none'])assert.ok(!option(label,kind).disabled,kind);
+   reason(`Choose another seating side to use a cabinet or shelves on the ${side}.`);
+   await change('Seating side','back');
+   for(const kind of ['cabinet','shelves']){
+    await change(label,kind);assert.equal(option('Seating side',side).disabled,true);
+    assert.ok(!option('Seating side','back').disabled);assert.ok(!option('Seating side','none').disabled);
+    reason(`Choose legs, a panel or nothing on the ${side} end for seating there.`);
+   }
+   await change(label,'none');assert.ok(!option('Seating side',side).disabled);
+  }
+  assert.deepEqual(h.alerts,[]);
+ }finally{h.dispose();}
+});
 await test('Counter extension is kitchen only and sends null when removed',async()=>{
  const h=await mountRealEditor(withRun());try{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Counter extension','start');assert.deepEqual(h.ops.at(-1).extension,{end:'start',length_in:36});
