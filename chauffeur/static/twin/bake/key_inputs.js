@@ -77,6 +77,7 @@ const generatorStamp = plan => {
       &&runError(b,r)===null)) ? '+island-back-ends-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='island'&&r.form==='table'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+island-table-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.upper?.glass||['oven_tower','pantry','wine_column','fridge'].includes(e.type)&&e.upper?.type==='stacked'||ovenRail(r,e))&&runError(b,r)===null)) ? '+stacked-tall-glass-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.model||e.upper?.model||e.faucet_model)&&runError(b,r)===null)) ? '+run-model-mount-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='fridge'&&(e.variant??'bare')==='bare'&&((e.panels??'both')!=='none'||e.alcove&&(e.forward_in??0)>0))&&runError(b,r)===null)) ? '+fridge-panels-flush-1' : '')
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (fireplaces.length ? '+fireplace-battens-1' : '')
