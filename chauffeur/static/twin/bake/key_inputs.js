@@ -6,6 +6,7 @@ import { porchFireplace, porchFireplaceFrame } from '../porch_fireplaces.js';
 import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
+import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
 import { runError, takesPanels, KITCHEN_DETAIL_UPPERS } from '../kitchen_runs.js';
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
@@ -47,6 +48,7 @@ const generatorStamp = plan => {
   }));
   const shutters = (plan?.buildings || []).some(b => b.openings?.some(o => o.state !== 'ghost' && o.kind === 'window' && o.shutters));
   return BAKE_GENERATOR_VERSION + (openDormers ? '+dormer-open-1' : '')
+    + ((plan?.buildings||[]).some(flatCeilingRoofChanges) ? '+flat-ceiling-bearing-1' : '')
     + (flatDormers ? '+dormer-flat-1' : '')
     + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')
     + (porches.some(p => p?.foundation?.type === 'enclosed') ? '+porch-skirt-2' : '')

@@ -44,7 +44,7 @@ import { groundAt, buildingBase, foundationShape } from './twin_ground.js';
 import { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry, panelPrism } from './twin_porch_foundation.js';
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
-import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
+import { flatCeilingOn, vaultedCeilingSlot, roomCeilingZ, roofLowersCeiling } from './ceiling_slots.js';
 import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildDoorLeaf, leafHinges } from './door_leaf.js';
@@ -1719,6 +1719,30 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       else { sections.push(section); sectionIndices.push(index); }
     });
     const roofSidePlanes = sections.map(planes);
+    const flatRoomClippers = new Map();
+    // Trim the physical slab too: leaving its underside below a newly flat
+    // ceiling exposes a narrow soffit sliver from inside the room. Exterior
+    // eaves, knee walls and vaulted rooms retain their existing shell.
+    const outsideFlatRooms = (positions, section) => {
+      if (!positions.length) return positions;
+      if (!flatRoomClippers.has(section)) {
+        const rooms=(b.rooms||[]).filter(r=>r.kind!=='porch' && !['ghost','proposal'].includes(r.state)
+          && r.polygon?.length>=3 && levels[r.level] && flatCeilingOn(r) && !roofLowersCeiling(section,r,levels[r.level]));
+        const faces=rooms.flatMap(r=>THREE.ShapeUtils.triangulateShape(r.polygon.map(p=>new THREE.Vector2(...p)),[])
+          .map(t=>({section:r,polygon:t.map(i=>r.polygon[i]),plane:[0,0,roomCeilingZ(r,levels[r.level])]})));
+        flatRoomClippers.set(section,createSectionClipper(rooms,{faces,tuck:0}));
+      }
+      const clip=flatRoomClippers.get(section);
+      if (!clip) return positions;
+      const output=[];
+      for(let i=0;i<positions.length;i+=9){
+        const tri=[0,3,6].map(k=>positions.slice(i+k,i+k+3)),polys=clip(...tri);
+        if(polys===null){output.push(...positions.slice(i,i+9));continue;}
+        for(const poly of polys)for(let j=1;j+1<poly.length;j++)for(const [u,v] of [poly[0],poly[j],poly[j+1]])
+          output.push(...tri[0].map((x,k)=>x+u*(tri[1][k]-x)+v*(tri[2][k]-x)));
+      }
+      return output;
+    };
     const roofLevel = section => levels[section.level] || (isSupported(section) ? first
       : [...ordered].reverse().find(l => l.elevation + .5 < section.plate));
     const roofRef = (section, edge = null) => surfaceRef('roof', roofLevel(section),
@@ -3885,11 +3909,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // The skin is already trimmed at the parent's top. Its underside must
       // reach the parent's underside at the opening, rather than stop .25 ft
       // above it and expose an attic slot along their sloping intersection.
-      const drawnUnderside = underside;
+      const drawnUnderside = outsideFlatRooms(underside, section);
       if (!boxed && !coplanarFlatUnderside && (!fullyClosedShedBox || extended) && drawnUnderside.length) mesh(roofGroup, roofGeometry(drawnUnderside), bare ? mat('roof', roofLevel(section), roofRef(section)) : kindMat('soffit', section), null, null, bare ? roofRef(section) : kindRef('soffit', section), dormerParents ? 'dormer-underside' : bare ? planePart(finishes.values().next().value?.edge) : '');
       // These outward-facing shell edges are the visible covering thickness.
       for (const finish of finishes.values()) if (!boxed && finish.stitching.length) {
-        const stitching = dormerParents ? clipTrianglesAboveSections(finish.stitching, dormerParents) : finish.stitching;
+        const stitching = outsideFlatRooms(dormerParents ? clipTrianglesAboveSections(finish.stitching, dormerParents) : finish.stitching, section);
         if (stitching.length) {
           // Reserve traversal order while the later ceilings determine overlap.
           const slot = new THREE.Object3D(); roofGroup.add(slot);
@@ -4595,9 +4619,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
     };
     let closedRoofLayers=null;
-    const roofUndersideFor = (level, flat = false, all = false, closed = false) => {
+    const roofUndersideFor = (level, flat = false, all = false, closed = false, room = null) => {
       closed=closed && !!dormerParentsBySection;
-      const key = `${level.id}:${flat}:${all}:${closed}`;
+      const key = `${level.id}:${flat}:${all}:${closed}:${room ? roomCeilingZ(room,level) : ''}`;
       if (!roofUndersides.has(key)) {
         if (!flat) {
           // Ceiling coverage consumes supports in order. Parent roofs claim
@@ -4643,7 +4667,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const section = (all ? allSections : sections)[drawn.section[i / 9]];
             const thickness = isSupported(section) ? section.thickness_ft ?? ROOF_THICKNESS : ROOF_THICKNESS;
             const depth = thickness * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, nz) / Math.abs(nz);
-            positions.push(...tri.map((v, j) => j % 3 === 2 ? v - depth : v));
+            // Retain roof coverage, but a bearing above the room contributes
+            // the flat plane rather than an artificial slab-thickness bevel.
+            const flatZ = room && !roofLowersCeiling(section,room,level) ? roomCeilingZ(room,level)+.02 : null;
+            positions.push(...tri.map((v, j) => j % 3 === 2 ? flatZ ?? v - depth : v));
           }
           roofUndersides.set(key, positions);
         }
@@ -4685,7 +4712,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch, captureOnly = false) => {
       const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
         .sort((a, c) => a.elevation - c.elevation);
-      const levelLine = level.elevation + level.ceiling;
+      const levelLine = isPorch ? level.elevation + level.ceiling : roomCeilingZ(piece,level);
       const porchSpec = isPorch ? { state: piece.state, flat_ceiling: piece.flat_ceiling, polygon: piece.polygon, floorZ, levelLine } : null;
       const overheadFlatCovers = porchSpec
         ? supportedFlatCovers
@@ -4696,7 +4723,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         ? supportedFlatCovers
           .filter(c => coverOverPorch(porchSpec, c.poly, c.ceilingZ) && !porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
         : [];
-      const roofSupport = { group: local.roof, positions: roofUndersideFor(level, true, !isPorch, !isPorch) };
+      const roofSupport = { group: local.roof, positions: roofUndersideFor(level, true, !isPorch, !isPorch, isPorch ? null : piece) };
       const porchSupSupports = isPorch ? supportedRoofUndersides : [];
       const roofSupports = [...overheadFlatCovers, roofSupport, ...porchSupSupports];
       supports.push(...roofSupports);

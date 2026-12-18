@@ -4,6 +4,7 @@ import { recordError as fireplaceRecordError } from './room_fireplaces.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { planes } from './twin_roof.js';
 import { roofPoint, isSupported } from './roof_supports.js';
+import { roofLowersCeiling } from './ceiling_slots.js';
 
 export const OPS=['add_run','update_run','delete_run'];
 export const FIELDS=['kind','host','at','elements','style','uppers','corners','materials','fill','top',
@@ -719,6 +720,7 @@ export function runTop(building,run){
   // JS receives derived roof.sections; Python also accepts authored roofs via to_sections.
   for(const section of building.roof?.sections||[]){
     if(lost(section)||!section.rect)continue;
+    if(!roofLowersCeiling(section,f.room,f.level))continue;
     let poly=polygon.map(p=>roofPoint(section,p,true));const rect=section.rect;
     for(const [axis,edge,sign] of [[0,rect[0],1],[0,rect[2],-1],[1,rect[1],1],[1,rect[3],-1]]){
       const clipped=[];

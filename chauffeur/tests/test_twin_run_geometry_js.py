@@ -2342,20 +2342,19 @@ await regression('ceiling-height built-ins stay below the drawn flat bevel and v
   assert.ok(top>lowest-.03,'top still reaches the drawn ceiling');
  }
 });
-await regression('4b follow-up: flat-ceiling built-in stops at eave bevel and Low bare fridge keeps door split line',async()=>{
- // Flat ceiling at 10 ft under a 6:12 gable roof with plate 10 ft: eave bevel at y=0.25 dips below 10 ft.
+await regression('flat-ceiling bearing stays flat and Low bare fridge keeps door split line',async()=>{
+ // A 6:12 roof bearing at the 10 ft ceiling never lowers the room ceiling.
  const p=builtInPlan([{type:'bookcase',width_in:36}],{at:18}),b=p.buildings[0];
  b.levels[0].ceiling=10;b.walls.forEach(w=>w.height=10);
  b.roof.sections=[{id:'r',kind:'gable',ridge:'x',rect:[0,0,32,28],plate:10,pitch:6,overhang:0}];
  const expected=runTop(b,b.runs[0]).top_in/12;
- assert.ok(expected<10-1e-3&&expected>9.5,'flat ceiling eave bevel lowers runTop below 10 ft: '+expected);
+ near(expected,10);
  const o=await build(p);
  near(volumeBounds(source(o))[1][1],expected);
  assert.equal(slot(o,'red').length,0);
  const fixedOver=structuredClone(p);fixedOver.buildings[0].runs[0].top={height_in:120};
  const ov=await build(fixedOver);
- assert.ok(slot(ov,'red').length>0,'fixed top poking into eave bevel draws red');
- assert.ok(verts(slot(ov,'red')).every(v=>v[1]>=expected-1e-4),'red starts at bevel height');
+ assert.equal(slot(ov,'red').length,0,'120 in fixed top fits the flat ceiling');
  // Low bare fridge keeps its vertical French-door split line (gap = 1/8 in = 1/96 ft).
  const fp=plan([{type:'fridge',variant:'bare',width_in:36,upper:{type:'none'}}]);
  const fHi=await build(fp,'high'),fLo=await build(fp,'low');

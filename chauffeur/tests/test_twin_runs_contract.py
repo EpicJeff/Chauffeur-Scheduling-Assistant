@@ -589,18 +589,17 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
         self.assertAlmostEqual(bevel_top['top_in'],expected_bevel_in,places=6)
         self.assertLess(bevel_top['top_in'],(4+0.5*(12-0.25)-0.25*math.hypot(0,-0.5,1)-.02)*12)
         cases.append(shared_case(b_bevel,r))
-        # Flat-ceiling gable eave bevel at wall face (y=0.25): plate=10, pitch=6, flat ceiling=10 -> dips below 120 in.
+        # A bearing at the flat ceiling keeps the ceiling flat, including slab thickness.
         b_eave=copy.deepcopy(b)
         b_eave['rooms'][0]['ceiling']=10;b_eave['levels'][0]['ceiling']=10
         b_eave['roof']=dict(sections=[dict(id='roof',kind='gable',ridge='x',rect=[0,0,18,12],plate=10,pitch=6,overhang=0)])
         eave_top=runs.run_top(b_eave,r)
         self.assertFalse(eave_top['vaulted'])
-        self.assertAlmostEqual(eave_top['top_in'],(10+0.5*0.25-0.25*math.hypot(0,0.5,1)-.02)*12,places=6)
-        self.assertLess(eave_top['top_in'],120)
+        self.assertEqual(eave_top['top_in'],120)
         cases.append(shared_case(b_eave,r))
         b_supported=copy.deepcopy(b_eave)
         b_supported['roof']['sections'][0].update(plate=10.6,pitch=24,support=dict(kind='post',count=0),thickness_ft=.5)
-        self.assertAlmostEqual(runs.run_top(b_supported,r)['top_in'],(10.6+2*.25-.5*math.hypot(0,2,1)-.02)*12)
+        self.assertEqual(runs.run_top(b_supported,r)['top_in'],120)
         cases.append(shared_case(b_supported,r))
         b['rooms'][0]['flat_ceiling']=False
         b['roof']=dict(sections=[dict(id='roof',kind='shed',rect=[0,0,18,12],plate=9,pitch=6,low_side='x0',overhang=0)])
