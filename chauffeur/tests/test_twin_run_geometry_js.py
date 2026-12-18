@@ -155,6 +155,8 @@ await regression('O1 flush fridge bake marker excludes ghost proposal invalid an
   r.host.wall='missing';assert.ok(!stamp().includes('+fridge-panels-flush-1'));
  }
  assert.ok(!keyInputs({plan:plan([{type:'fridge',variant:'panel'}])}).generator.includes('+fridge-panels-flush-1'));
+ assert.ok(keyInputs({plan:plan([{type:'fridge',alcove:true,panels:'none',forward_in:2}])}).generator.includes('+fridge-panels-flush-1'));
+ assert.ok(!keyInputs({plan:plan([{type:'fridge',alcove:true,panels:'none',forward_in:0}])}).generator.includes('+fridge-panels-flush-1'));
 });
 await regression('Task 34 Library appliances fit wholly below the tall split',async()=>{
  for(const type of ['oven_tower','wine_column'])for(const tier of ['high','low']){
