@@ -1987,18 +1987,25 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
     def test_yard_fireplace_camera_faces_firebox_with_sun_behind(self):
         import math
         import re
+        sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_seed
         source=(ROOT/'tools/demo_capture.py').read_text(encoding='utf-8')
         branch=source.split("elif shot == 'twin-yard-fireplace':",1)[1].split('elif shot',1)[0]
         pose=re.search(r'position:\s*(\[[^]]+\]),\s*target:\s*(\[[^]]+\])',branch)
         position,target=[json.loads(v) for v in pose.groups()]
-        fp=demo_seed.yard_fireplace_demo_model()['site']['fireplaces'][0]
+        model=demo_seed.yard_fireplace_demo_model()
+        fp=model['site']['fireplaces'][0]
         self.assertAlmostEqual(target[0],fp['at'][0]*.3048)
         self.assertAlmostEqual(target[2],-fp['at'][1]*.3048)
-        self.assertEqual(fp['rotation'],180,'firebox faces south, toward the sun')
+        self.assertEqual(fp['rotation'],270,'firebox faces east, toward the morning sun')
         self.assertGreater(target[2],8*.3048,'fireplace stands beyond the house and porch')
-        self.assertGreater(position[2],target[2],'camera south of the fireplace: sun behind it')
-        self.assertGreater(position[2],-(fp['at'][1]-1.5)*.3048,'camera sees the front firebox')
+        self.assertGreater(position[0],target[0]+(3+1.5)*.3048,'camera east of the firebox: sun behind it')
+        lot=model['site']['lot']
+        xs=[p[0] for p in lot]; ys=[p[1] for p in lot]
+        inside=lambda x,y: min(xs)<=x<=max(xs) and min(ys)<=y<=max(ys)
+        self.assertTrue(inside(position[0]/.3048,-position[2]/.3048),'camera stands inside the lot')
+        patio=next(s for s in model['site']['hardscape'] if s.get('material')=='paving')
+        self.assertTrue(all(inside(x,y) for x,y in patio['polygon']),'patio stays inside the lot')
         distance=math.dist(position,target)
         frame_fraction=(7+5+4/12)*.3048/(2*distance*math.tan(math.radians(38/2)))
         self.assertTrue(.45<frame_fraction<.6,frame_fraction)

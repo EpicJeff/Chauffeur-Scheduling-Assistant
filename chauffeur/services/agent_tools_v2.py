@@ -10666,7 +10666,7 @@ def handle_house_design(args: dict, actor=None) -> dict:
                         selected.add(operation['id'])
                     elif operation.get('op') == 'add_site_shape':
                         selected.update(f['id'] for f in rows if f['id'] not in prior_fireplace_ids)
-                    elif 0 <= operation.get('index', 0) < len(rows):
+                    elif 'index' in operation and 0 <= operation['index'] < len(rows):
                         selected.add(rows[operation.get('index', 0)]['id'])
                 result = {**result, 'fit': list(dict.fromkeys(i['message'] for f in rows if f['id'] in selected
                           for i in twin_yard_fireplaces.fit_issues(plan, f)))}
