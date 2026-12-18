@@ -30,6 +30,8 @@ _SEATING_OVERHANG = (6, 24, 12)
 _ISLAND_ENDS = ('panel', 'full_panel', 'waterfall', 'legs', 'cabinet', 'shelves', 'none')
 def _storage_end(value): return value in ('cabinet', 'shelves')
 _TALL_KITCHEN_TYPES = ('oven_tower', 'pantry', 'fridge', 'wine_column')
+# Tall bodies whose stacked upper is only a topper: no lower tier to glaze.
+_STACKED_TALL_TYPES = ('oven_tower', 'pantry', 'wine_column')
 _WALKWAY_MIN_IN = 36
 _PENINSULA_GAP_IN = 1
 _WALKWAY_SIDES = dict(front='in front of', back='behind', left='left of', right='right of')
@@ -369,7 +371,7 @@ def record_error(value):
             if 'glass' in u:
                 if u['type']!='stacked': return 'Glass doors are for stacked uppers; use the Glass upper for a single cabinet.'
                 if u['glass'] not in ('solid','lower','top','both'): return 'Choose solid, lower, top or both for stacked glass doors.'
-                if u['glass']=='lower' and e['type'] in _TALL_KITCHEN_TYPES: return 'Glass lower needs an upper cabinet below the stacked top; tall elements only take solid, top or both.'
+                if u['glass']=='lower' and e['type'] in _STACKED_TALL_TYPES: return 'Glass lower needs an upper cabinet below the stacked top; tall elements only take solid, top or both.'
             if 'height_in' in u:
                 if u['type']!='microwave' or not porch._number(u['height_in']) or not 14<=u['height_in']<=20: return 'Choose a microwave height from 14 to 20 in.'
                 if u['height_in']==17: del u['height_in']

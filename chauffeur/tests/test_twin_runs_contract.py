@@ -453,7 +453,7 @@ for(const c of config.cases){const r=structuredClone(c.source);assert.equal(reco
                         if glass!='absent': upper['glass']=glass
                         src=dict(record(),kind=kind,elements=[dict(type=typ,upper=upper)])
                         error=None if glass=='absent' else ('Glass doors are for stacked uppers; use the Glass upper for a single cabinet.' if upper_type!='stacked' else None if glass in ('solid','lower','top','both') else 'Choose solid, lower, top or both for stacked glass doors.')
-                        if upper_type=='stacked' and glass=='lower' and typ in ('oven_tower','pantry','wine_column','fridge'):
+                        if upper_type=='stacked' and glass=='lower' and typ in ('oven_tower','pantry','wine_column'):
                             error='Glass lower needs an upper cabinet below the stacked top; tall elements only take solid, top or both.'
                         value=copy.deepcopy(src)
                         actual=runs.record_error(value)

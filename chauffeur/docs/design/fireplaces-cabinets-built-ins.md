@@ -64,7 +64,7 @@ Contract (Python and JS mirror), ops, geometry (breast, flush chase and wall cut
 
 - **Record:** `building.runs[]`, `{id "run:<n>", kind "kitchen", host {wall, side}, at (run start), elements[], style{}, materials{}}`. Each element is `{type, width_in, upper?: {type, ...}, model?}`. The run is as wide as its elements add up to.
 - **Base element types:** base (doors or a drawer stack), sink base, dishwasher, range, cooktop base, oven tower (wall oven plus microwave, or a double oven), fridge (bare or panelled), tall pantry, filler, corner (blind or lazy susan; set automatically).
-- **Upper types:** cabinet, glass cabinet, open shelf, hood, none. Stacked uppers offer Doors: Solid / Glass lower / Glass top / Glass both. Glass lower glazes only the lower tier and keeps the top solid; tall kitchen elements (oven tower, pantry, wine column and fridge) keep Solid / Glass top / Glass both.
+- **Upper types:** cabinet, glass cabinet, open shelf, hood, none. Stacked uppers offer Doors: Solid / Glass lower / Glass top / Glass both. Glass lower glazes only the lower tier and keeps the top solid; the oven tower, pantry and wine column keep Solid / Glass top / Glass both (a fridge's over-fridge cabinet takes all four).
 - **Counter and backsplash:** the counter is continuous across base elements and breaks at tall elements. The backsplash runs up to the uppers.
 - **Windows and doors:** uppers stop at a window. Base elements continue under a sill that clears the counter height. A door blocks the run, and the fit check reports it.
 - **Corners:** two runs that meet at a wall corner are detected. The counter is mitred and the corner element is set for you.

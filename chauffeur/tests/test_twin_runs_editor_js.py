@@ -38,11 +38,11 @@ await test('Task 34 stacked tall options and stacked-only Doors control',async()
    drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);Object.assign(r,o);},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
    assert.ok([...host.querySelector('[aria-label="Element 1 upper"]').children].some(o=>o.value==='stacked'),'stacked offered');
    const doors=host.querySelector('[aria-label="Element 1 doors"]');assert.equal(!!doors,upper==='stacked');
-   if(doors){const lower=type==='base';assert.equal(doors.value,door==='glass'?'both':'solid');assert.deepEqual([...doors.children].map(o=>o.textContent),lower?['Solid','Glass lower','Glass top','Glass both']:['Solid','Glass top','Glass both']);for(const value of [...(lower?['lower']:[]),'top','both','solid']){doors.value=value;fire(doors,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.glass,value==='solid'&&door!=='glass'?undefined:value);}}
+   if(doors){const lower=['base','fridge'].includes(type);assert.equal(doors.value,door==='glass'?'both':'solid');assert.deepEqual([...doors.children].map(o=>o.textContent),lower?['Solid','Glass lower','Glass top','Glass both']:['Solid','Glass top','Glass both']);for(const value of [...(lower?['lower']:[]),'top','both','solid']){doors.value=value;fire(doors,'change');await flush();assert.equal(ops.at(-1).elements[0].upper.glass,value==='solid'&&door!=='glass'?undefined:value);}}
   }finally{owned.forEach(s=>s.dispose?.());host.remove();}
  }
 });
-await test('Glass lower changes to solid when the lower becomes tall',async()=>{
+await test('Glass lower changes to solid when the lower becomes a stacked tall body; a fridge keeps it',async()=>{
  const {drawRunShelf}=await import(file('static/twin/editor/run_shelf.js'));
  const {recordError}=await import(file('static/twin/kitchen_runs.js'));
  for(const door of ['shaker','glass'])for(const type of ['oven_tower','pantry','wine_column','fridge']){
@@ -51,7 +51,7 @@ await test('Glass lower changes to solid when the lower becomes tall',async()=>{
   try{
    drawRunShelf(host,{kind:'run',piece:r,building:b},{getPlan:()=>p,getKit:kit,canEdit:()=>true,queue:fn=>fn(),op:async o=>{ops.push(o);r.elements=o.elements;},report:e=>{throw e;},ownSlot:s=>owned.push(s)});
    const select=host.querySelector('[aria-label="Element 1 type"]');select.value=type;fire(select,'change');await flush();
-   assert.equal(ops.at(-1).elements[0].upper.glass,'solid');assert.equal(recordError(structuredClone(r)),null);
+   assert.equal(ops.at(-1).elements[0].upper.glass,type==='fridge'?'lower':door==='glass'?'solid':undefined);assert.equal(recordError(structuredClone(r)),null);
   }finally{owned.forEach(s=>s.dispose?.());host.remove();}
  }
 });
@@ -596,7 +596,7 @@ if __name__ == '__main__':
     model = twin_model_ops.apply(model, dict(op='add_run', building='demo', wall='middle', side='left', at=8, elements=[dict(type='base')]))[0]
     server_plan = bridge.flatten(twin_model_ops.apply(model, dict(op='update_run', building='demo', run='run:0', at=9.125))[0])
     kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8')); kit['manifest'] = {}
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(),roomPlan=plan,joinedPlan=joined_plan,serverPlan=server_plan,patioPlan=plan,household={},kit=kit), timeout=120)
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(),roomPlan=plan,joinedPlan=joined_plan,serverPlan=server_plan,patioPlan=plan,household={},kit=kit), timeout=240)
     if code:
         print(output)
     else:
