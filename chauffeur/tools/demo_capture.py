@@ -3193,12 +3193,12 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-kitchen-table':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              v.setCameraState({position:[7.4,2.4,-2.7],target:[9.7,0.7,-5.2]});v.render();
+                              v.setCameraState({position:[5.6,3.1,-1.0],target:[9.7,0.5,-5.1]});v.render();
                             }""")
                         elif shot in ('twin-island', 'twin-island-card'):
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              v.setCameraState({position:[3.5,2.8,1],target:[6.7,0.7,-3.65]});v.render();
+                              v.setCameraState({position:[1.6,2.3,-0.45],target:[5.0,0.6,-3.2]});v.render();
                             }""")
                             if shot == 'twin-island-card':
                                 editor.evaluate("() => window.__editor.clickPiece('run:3','synth-house')")
