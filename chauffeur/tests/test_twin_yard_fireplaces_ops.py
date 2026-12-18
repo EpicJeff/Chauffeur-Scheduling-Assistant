@@ -59,6 +59,23 @@ assert.throws(()=>applyLocal(config.plan,config.op),e=>e.message===config.error)
         self.assertEqual(model['site']['fireplaces'],[])
         self.assertTrue(any('Choose valid outdoor fireplace settings.' in n for n in notes))
 
+    def test_rotated_add_checks_the_rotated_footprint(self):
+        lot=[[0,0],[30,0],[30,30],[0,30]]
+        model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site=dict(lot=lot),buildings=[building()]))[0]
+        added=ops.apply(copy.deepcopy(model),dict(op='add_site_shape',list='fireplaces',at=[3.5,15],width_ft=12,rotation=90,require_inside=True))[0]
+        self.assertEqual(added['site']['fireplaces'][0]['rotation'],90)
+        with self.assertRaisesRegex(ops.Refused,'stay inside'):
+            ops.apply(copy.deepcopy(model),dict(op='add_site_shape',list='fireplaces',at=[15,2],rotation=180,hearth={},require_inside=True))
+        with self.assertRaisesRegex(ops.Refused,'no elevation'):
+            ops.apply(copy.deepcopy(model),dict(op='add_site_shape',list='fireplaces',at=[15,15],elevation=2))
+        self.assertEqual(run(r'''
+const {applyLocal,LocalMissing}=await import(file('static/twin/editor/local_ops.js'));
+assert.equal(applyLocal(config.plan,{op:'add_site_shape',list:'fireplaces',at:[3.5,15],width_ft:12,rotation:90,require_inside:true}).plan.site.fireplaces[0].rotation,90);
+assert.throws(()=>applyLocal(config.plan,{op:'add_site_shape',list:'fireplaces',at:[15,2],rotation:180,hearth:{},require_inside:true}),e=>e.message==='The yard shape must stay inside the lot.');
+const one=applyLocal(config.plan,{op:'add_site_shape',list:'fireplaces',at:[15,15]}).plan;
+assert.throws(()=>applyLocal(one,{op:'update_site_shape',list:'fireplaces',at:[16,15]}),e=>e instanceof LocalMissing);
+''',dict(plan=bridge.flatten(model))),0)
+
     def test_lifecycle_and_preview(self):
         model=twin_model.normalize(dict(schema=twin_model.SCHEMA,units='ft',site={'lot':[[0,0],[80,0],[80,80],[0,80]]},buildings=[]))[0]
         cases=[]

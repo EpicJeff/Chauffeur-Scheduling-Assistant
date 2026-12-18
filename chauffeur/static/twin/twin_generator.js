@@ -1,5 +1,4 @@
 import { buildFireplaceBody, fireplaceEnds } from './fireplace_body.js';
-
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
 import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';

@@ -2000,9 +2000,9 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
         self.assertEqual(fp['rotation'],270,'firebox faces east, toward the morning sun')
         self.assertGreater(target[2],8*.3048,'fireplace stands beyond the house and porch')
         self.assertGreater(position[0],target[0]+(3+1.5)*.3048,'camera east of the firebox: sun behind it')
+        from services.twin_terrain import inside as in_poly
         lot=model['site']['lot']
-        xs=[p[0] for p in lot]; ys=[p[1] for p in lot]
-        inside=lambda x,y: min(xs)<=x<=max(xs) and min(ys)<=y<=max(ys)
+        inside=lambda x,y: in_poly(lot,[x,y])
         self.assertTrue(inside(position[0]/.3048,-position[2]/.3048),'camera stands inside the lot')
         patio=next(s for s in model['site']['hardscape'] if s.get('material')=='paving')
         self.assertTrue(all(inside(x,y) for x,y in patio['polygon']),'patio stays inside the lot')

@@ -2506,11 +2506,14 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
         if name == 'pool' and pieces:
             raise Refused('A pool already exists. Edit or delete it before drawing another.')
         try:
-            skip_create = {'op', 'list', 'id', 'materials', 'rotation', 'elevation', 'require_inside', *(('plants',) if name == 'beds' else ())}
+            if name == 'fireplaces' and 'elevation' in op:
+                raise Refused('Outdoor fireplaces sit on the ground; they take no elevation.')
+            # Outdoor fireplaces take rotation in create, so the lot check sees the rotated footprint.
+            skip_create = {'op', 'list', 'id', 'materials', 'elevation', 'require_inside', *(('rotation',) if name != 'fireplaces' else ()), *(('plants',) if name == 'beds' else ())}
             piece, words = twin_site_shapes.create(name, {k: v for k, v in op.items() if k not in skip_create}, model['site'].get('lot'), require_inside=op.get('require_inside') is True)
             if 'materials' in op:
                 twin_site_shapes.update(name, piece, {'materials': op['materials']}, model['site'].get('lot'))
-            if 'rotation' in op:
+            if 'rotation' in op and name != 'fireplaces':
                 geometry = next((k for k in ('polygon', 'points', 'polyline') if k in piece), None)
                 # The clipboard already translated the authored footprint. The
                 # existing updater validates its dial without rotating it twice.
