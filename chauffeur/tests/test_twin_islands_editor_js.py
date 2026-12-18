@@ -199,6 +199,17 @@ await test('Task 31 custom back seeds eighth-inch bays with an exact total',asyn
   assert.deepEqual(h.alerts,[]);
  }finally{h.dispose();}
 });
+await test('Storage ends seed custom back widths over the squeezed span with exact eighths',async()=>{
+ for(const [left,right,total,expected] of [['cabinet','shelves',130,[33.375,33.375,33.25]],['cabinet','panel',115,[33.375,33.375,33.25]],['panel','shelves',115,[33.375,33.375,33.25]]]){
+  const p=withIsland(),r=p.buildings[0].runs[0];r.elements=[{type:'base',width_in:48},{type:'base',width_in:48},{type:'base',width_in:total-96}];r.ends={left,right,depth_in:15};r.faces='both';
+  const h=await mountRealEditor(p);try{
+   h.tools.select({pieceId:'run:0',buildingId:'demo'});await change('Back layout','custom');
+   const widths=h.ops.at(-1).back.elements.map(e=>e.width_in);assert.deepEqual(widths,expected);assert.equal(widths.reduce((a,b)=>a+b,0),100);
+   assert.ok(widths.every(w=>w*8===Math.round(w*8)));assert.deepEqual(h.alerts,[]);
+   assert.ok(card().textContent.includes('rear cabinets fit between the two end cabinets'));
+  }finally{h.dispose();}
+ }
+});
 await test('Task 31 seating and storage end choices disable incompatible options with reasons',async()=>{
  const h=await mountRealEditor(withIsland());try{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});

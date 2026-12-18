@@ -27,6 +27,12 @@ const ISLAND_ENDS=['panel','full_panel','waterfall','legs','cabinet','shelves','
 // Tall bodies whose stacked upper is only a topper: no lower tier to glaze.
 export const STACKED_TALL_TYPES=['oven_tower','pantry','wine_column'];
 const storageEnd=type=>['cabinet','shelves'].includes(type);
+// Inches along the rear row; storage ends retain their own inward depth.
+export function islandBackSpan(run){
+  const depth=run.ends?.depth_in??12,start=storageEnd(run.ends?.left)?depth:0;
+  const end=run.elements.reduce((n,e)=>n+e.width_in,0)-(storageEnd(run.ends?.right)?depth:0);
+  return {start,end,width:end-start};
+}
 const WALKWAY_MIN_IN=36,PENINSULA_GAP_IN=1,WALKWAY_SIDES={front:'in front of',back:'behind',left:'left of',right:'right of'};
 export const SIZES={counter_top_in:36,counter_thickness_in:1.5,base_depth_in:24,counter_depth_in:25.5,
   upper_depth_in:12,tall_depth_in:24,toe_kick_height_in:4,toe_kick_depth_in:3,crown_in:3,
@@ -580,8 +586,8 @@ export function runFrame(building,run){
   if(floorPiece(run))return null;
   const value=Object.fromEntries(Object.entries(run).filter(([k])=>[...FIELDS,'id'].includes(k)));
   if(recordError(value))return null;
-  const p=kitchenRun(value),span=runSpan(building,value),start=value.host.side==='left'?span.hi_ft:span.lo_ft,f=wallFaceFrame(building,value.host,start);if(!f)return null;
-  const line=wallFaceLine(building,value.host),direction=value.host.side==='left'?-1:1;
+  const p=kitchenRun(value),span=runSpan(building,value),start=value.host.side==='left'?span.hi_ft:span.lo_ft,f=wallFaceFrame(building,value.host,start,false,{outsideCorners:true});if(!f)return null;
+  const line=wallFaceLine(building,value.host,{outsideCorners:true}),direction=value.host.side==='left'?-1:1;
   const elemStart=['built_in','bath'].includes(value.kind)&&value.fill?start:value.at;
   let cursor=elemStart;
   const elements=p.elements.map((e,index)=>{const end=cursor+direction*span.widths_in[index]/12,s={index,type:e.type,lo_ft:Math.min(cursor,end),hi_ft:Math.max(cursor,end)};cursor=end;return s;});
@@ -594,7 +600,7 @@ export function runFrame(building,run){
   const left_ft=extension?Math.min(elemStart,cursor,extension.lo_ft):Math.min(elemStart,cursor);
   const right_ft=extension?Math.max(elemStart,cursor,extension.hi_ft):Math.max(elemStart,cursor);
   const width=right_ft-left_ft;
-  const at=Math.max(line.start+EPS,Math.min(line.end-EPS,(left_ft+right_ft)/2)),probe=wallFaceFrame(building,value.host,at);
+  const at=Math.max(line.start+EPS,Math.min(line.end-EPS,(left_ft+right_ft)/2)),probe=wallFaceFrame(building,value.host,at,false,{outsideCorners:true});
   if(probe?.room){f.room=probe.room;f.floor=probe.floor;}
   return {...f,line,start_ft:start,width_ft:width,left_ft,right_ft,elements,extension};
 }
@@ -759,11 +765,12 @@ function islandFit(building,run){
   const parsed=kitchenRun(run),issues=parsed.form==='table'?[]:sinkIssues(parsed),poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
   const noun=parsed.kind==='bath_floor'?'tub':parsed.form==='table'?'table':'island',title=noun[0].toUpperCase()+noun.slice(1);
   if(parsed.back?.elements){
-    const delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-f.box.hi[0]*12;
-    if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the island box.`});}
+    const span=islandBackSpan(parsed),delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-span.width;
+    const space=['left','right'].some(side=>storageEnd(parsed.ends[side]))?'space between the end cabinets':'island box';
+    if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the ${space}.`});}
   }
   if(parsed.kind==='island'&&parsed.form!=='table')for(const side of ['left','right']){
-    if(storageEnd(parsed.ends[side])&&f.counter.hi[1]-f.box.hi[1]-(parsed.faces==='front'?.75/12:0)<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
+    if(parsed.faces==='front'&&storageEnd(parsed.ends[side])&&f.counter.hi[1]-f.box.hi[1]-.75/12<9/12-EPS)issues.push({element:null,kind:'end',message:`No room behind the front run for the ${side} end cabinet; it needs 9 in of counter overhang.`});
   }
   let hasRoomIssue=false;
   if(poly.length>=3){
@@ -1042,13 +1049,13 @@ export function bathPreset(building,wall,side,name,at=null){
   const err=recordError(r)||runError(building,r);return err||[r];
 }
 function freeSpans(building,wall,side,exclude=null,ignoreFill=false){
-  const f=wallFaceLine(building,{wall,side});if(!f)return [];
+  const f=wallFaceLine(building,{wall,side},{outsideCorners:true});if(!f)return [];
   const blocked=[];
   for(const o of building.openings||[])if(!lost(o)&&o.kind!=='window'&&['at','width'].every(k=>Number.isFinite(o[k]))){const span=lineSpan(f,o.wall,o.at-o.width/2,o.at+o.width/2);if(span)blocked.push(span);}
   for(const o of building.fireplaces||[])if(!lost(o)&&Number.isFinite(o.at)){const half=porchFireplace(o).width_ft/2,span=hostSpan(f,o,o.at-half,o.at+half);if(span)blocked.push(span);}
   for(const o of building.runs||[])if(o!==exclude&&!(exclude&&o.id!=null&&o.id===exclude.id)&&!floorPiece(o)&&!(ignoreFill&&['built_in','bath'].includes(o.kind)&&o.fill)&&!lost(o)){const g=runFrame(building,o),span=g&&hostSpan(f,o,g.left_ft,g.right_ft);if(span)blocked.push(span);}
   let cursor=f.start;const spans=[];
-  for(const [a,b] of [...blocked.sort((a,b)=>a[0]-b[0]||a[1]-b[1]),[f.end,f.end]]){const stop=Math.min(a,f.end);if(stop>cursor+EPS&&wallFaceFrame(building,{wall,side},(cursor+stop)/2).room)spans.push([cursor,stop]);cursor=Math.max(cursor,b);}
+  for(const [a,b] of [...blocked.sort((a,b)=>a[0]-b[0]||a[1]-b[1]),[f.end,f.end]]){const stop=Math.min(a,f.end);if(stop>cursor+EPS&&wallFaceFrame(building,{wall,side},(cursor+stop)/2,false,{outsideCorners:true}).room)spans.push([cursor,stop]);cursor=Math.max(cursor,b);}
   return spans;
 }
 export function runTop(building,run){
@@ -1088,7 +1095,7 @@ export function runTop(building,run){
 export function builtInPreset(building,wall,side,name,at=null){
   wall=object(wall)?wall.id:wall;
   if(!BUILT_IN_PRESETS.includes(name))return 'Choose a built-in preset.';
-  const host={wall,side},line=wallFaceLine(building,host);if(!line)return 'Choose a wall for the built-in.';
+  const host={wall,side},line=wallFaceLine(building,host,{outsideCorners:true});if(!line)return 'Choose a wall for the built-in.';
   if(at!==null&&!Number.isFinite(at))return 'Choose a finite built-in position.';
   const probe=at??(line.start+line.end)/2;
   if(name==='fireplace_alcoves'){
@@ -1132,7 +1139,7 @@ export function defaultRunAt(building,wall,side='left',width_ft=3){
 function defaultFillAt(building,wall,side='left',line=null){
   const s=widestSpan(building,wall,side,0);
   if(s)return (s[0]+s[1])/2;
-  line??=wallFaceLine(building,{wall,side});
+  line??=wallFaceLine(building,{wall,side},{outsideCorners:true});
   return line?(line.start+line.end)/2:0;
 }
 export function defaultRunElements(span_ft){return span_ft>=6.5-EPS?[{type:'sink',width_in:36},{type:'dishwasher',width_in:24},{type:'base',width_in:18,variant:'drawers'}]:[{type:'base',width_in:36}];}
@@ -1145,7 +1152,7 @@ export function fillOffAt(building,run,widthFt=null){
     const p=kitchenRun({...run,fill:false});
     widthFt=p.elements.reduce((n,e)=>n+(e.width_in??spec(p,e).width_in[2]),0)/12;
   }
-  const line=wallFaceLine(building,run.host),obstacles=[];
+  const line=wallFaceLine(building,run.host,{outsideCorners:true}),obstacles=[];
   if(line){
     for(const o of building.fireplaces||[])if(!lost(o)&&Number.isFinite(o.at)){
       const half=porchFireplace(o).width_ft/2,sp=hostSpan(line,o,o.at-half,o.at+half);if(sp)obstacles.push(sp);
@@ -1254,7 +1261,7 @@ export function applyRunOperation(building,op){
         const rm=(building.rooms||[]).find(rm=>rm.id===r.host.floor&&!lost(rm));
         if(rm?.polygon?.length)r.at=polygonCentroid(rm.polygon);
       }else if(['built_in','bath'].includes(r.kind)&&r.fill)r.at=defaultFillAt(building,r.host.wall,r.host.side);
-      else{const width=kitchenRun(r).elements.reduce((n,e)=>n+(e.width_in??spec(r,e).width_in[2]),0)/12;let at=defaultRunAt(building,r.host.wall,r.host.side,width);if(at===null){const f=wallFaceLine(building,r.host);at=f?(r.host.side==='left'?f.end:f.start):0;}r.at=at;}
+      else{const width=kitchenRun(r).elements.reduce((n,e)=>n+(e.width_in??spec(r,e).width_in[2]),0)/12;let at=defaultRunAt(building,r.host.wall,r.host.side,width);if(at===null){const f=wallFaceLine(building,r.host,{outsideCorners:true});at=f?(r.host.side==='left'?f.end:f.start):0;}r.at=at;}
     }
     error=runError(building,r);if(error)return error;
     for(const [k,v] of Object.entries(previous))if(![...FIELDS,'id','state','why','ghost_by','normalize_why'].includes(k))r[k]=v;

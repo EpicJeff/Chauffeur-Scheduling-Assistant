@@ -556,7 +556,7 @@ def island_demo_model():
     return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
         host=dict(floor='rm1'), at=[16, 10], rotation=180, faces='both', back=dict(depth_in=12),
         elements=[dict(type='base', width_in=36), dict(type='base', width_in=24)],
-        seating=dict(side='back', overhang_in=12), ends=dict(left='cabinet', right='full_panel')))[0]
+        seating=dict(side='back', overhang_in=12), ends=dict(left='cabinet', right='shelves')))[0]
 
 
 def kitchen_table_demo_model():
