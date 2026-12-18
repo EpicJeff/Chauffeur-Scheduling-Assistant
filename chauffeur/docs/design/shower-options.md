@@ -57,7 +57,17 @@ Once it lands, the owner can give the pan its own tile, stop the wall tile at th
 - Cost: the same parts as an end filler; no new draws.
 - Tests: contract (both mirrors, `back` accepted, error text "Choose left, right, back or none for the tub filler."), frame footprint grows at the back, geometry High and Low (standpipe at x = w/2, z = -6 in; spout tip over the rim), editor option, marker. Demo `twin-bath-tub` gains a second freestanding tub with a back filler if it has room; otherwise switch its tub to `back`.
 
-**Bake:** marker `+shower-frame-1`, present only when any of these four is set.
+**6. Frame style and tile trim (owner, 2026-12-18 evening).**
+
+- `frame: 'none' | 'semi' | 'framed'`, shown as **Frameless / Semi-frameless / Framed** (default `none`).
+  - Frameless: bare glass with clamps and hinges (as today).
+  - Semi-frameless: metal only at the outside edges: a U-channel where glass meets a wall, a channel along the curb or pan at the glass bottom, and a header across the glass top (front and glass sides). The door and the joints between panes are bare glass; the door keeps its hinges. Glass sits 1/16 in inside the channels.
+  - Framed: as built (members round every pane, glass inset 1/16 in).
+- All shower metal uses the **Frame** slot: frame members, channels, header, and the frameless or semi-frameless clamps and hinges. When the Frame slot is unset on a frameless shower, the clamps and hinges keep today's hardware finish, so existing houses look the same.
+- `trim: 'bullnose' | 'metal' | 'none'`, shown as **Tile trim** (default `bullnose`). It finishes every exposed tile edge: the top edge when the tile stops below the ceiling, and each vertical edge where the tile ends on a wall rather than in a corner or behind glass. Bullnose is a 1/2 in rounded tile edge in the tile slot. Metal is a 3/8 in edge profile in the Frame slot (owner: one slot for all shower metal). None leaves a raw edge. Default bullnose now also appears on exposed vertical edges of existing showers (a visual fix; the bake key marker changes).
+- Cost: no new draws (channels and metal trim join the frame batch; bullnose joins tile).
+
+**Bake:** marker `+shower-frame-3`, present only when any of these is set or a shower has an exposed tile edge.
 
 **Demo** `twin-bath-shower` gains a framed walk-in with a door, tile to the glass, and a contrasting hex mosaic pan in demo materials. It is captured at High and Low.
 
