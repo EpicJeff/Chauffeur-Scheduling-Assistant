@@ -224,14 +224,12 @@ assert.ok(pose.position[0] > 14*.3048 && pose.position[0] < 24*.3048);
 assert.ok(pose.target[0] > 14*.3048 && pose.target[0] < 24*.3048);
 assert.ok(pose.position[1] > 1.5 && pose.position[1] < 1.9);
 if(input.shot==='twin-bath-shower'){
- assert.deepEqual(pose,{position:[6.9,1.75,-.35],target:[5.5,1.05,-2.9]},'existing framed shot pose stays unchanged');
+ assert.deepEqual(pose,{position:[5.2,1.85,-.4],target:[6.55,1.3,-2.85]},'framed shower pose looks through the door at the bench');
  const T=await import(file('static/vendor/three-r187/three.module.js'));
  const camera=new T.PerspectiveCamera(38,1600/900,.1,1000);camera.position.set(...pose.position);camera.lookAt(...pose.target);camera.updateMatrixWorld(true);
- // The semi shower's open side wall has metal trim at eye height. Its front
- // edge is in the shot and the camera stays inside the room's front wall.
- assert.ok(pose.position[2]<-.25*.3048);
- for(const point of [[14.25*.3048,48/12*.3048,-(9.75-32/12)*.3048]]){
-  const p=new T.Vector3(...point).project(camera);assert.ok(Math.abs(p.x)<.95&&Math.abs(p.y)<.95&&p.z<1,'exposed metal edge stays visible');
+ // Bench centre and the back-wall head (72x42 framed shower, x 17.75-23.75 ft, back at y 9.75 ft) are in frame.
+ for(const point of [[20.75*.3048,18/12*.3048,-9.2*.3048],[(17.75+58/12)*.3048,80/12*.3048,-9.7*.3048]]){
+  const p=new T.Vector3(...point).project(camera);assert.ok(Math.abs(p.x)<.95&&Math.abs(p.y)<.95&&p.z<1,'bench and head stay in frame');
  }
 }
 ''',dict(root=ROOT.as_posix(),shot=shot,pose=editor.evaluate.call_args.args[0]))

@@ -3250,7 +3250,9 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-bath-shower':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              v.setCameraState({position:[6.9,1.75,-0.35],target:[5.5,1.05,-2.9]});v.render();
+                              // From the room's south-west, through the framed door at the back bench,
+                              // ceiling rain, left handheld and back head (semi has its own shot).
+                              v.setCameraState({position:[5.2,1.85,-0.4],target:[6.55,1.3,-2.85]});v.render();
                             }""")
                         elif shot == 'twin-bath-shower-semi':
                             editor.evaluate("""() => {

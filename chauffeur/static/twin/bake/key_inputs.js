@@ -18,8 +18,8 @@ const ovenRail=(r,e)=>e.type==='oven_tower'&&e.upper?.type!=='stacked'&&(r.kind?
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
 // generated receiving geometry changes (including changes outside atlas.js).
-export const ATLAS_VERSION = 'reach-atlas-13';
-export const ATLAS_WORKER_VERSION = 'atlas-worker-reach-13';
+import { ATLAS_VERSION, ATLAS_WORKER_VERSION } from './atlas_versions.js';
+export { ATLAS_VERSION, ATLAS_WORKER_VERSION };
 // Real window panes change the receiver geometry; rebake once.
 export const BAKE_GENERATOR_VERSION = 'real-windows-1';
 
