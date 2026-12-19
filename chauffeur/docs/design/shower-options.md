@@ -73,7 +73,9 @@ Once it lands, the owner can give the pan its own tile, stop the wall tile at th
 
 ### Piece 4b: "Shower bench and fixtures"
 
-**Pending:** the owner approved 4a on 2026-12-18 and decides on 4b after seeing 4a landed. Nothing below is built until then.
+**Approved:** the owner saw 4a landed (v2.499.1179) and said to continue with 4b on 2026-12-18.
+
+Notes settled for the build: whether a side is tiled depends on the run layout (a side against a wall is tile, a free side is glass), so a bench or fixture on a glass side is a red fit issue with the refusal text, and that part is not drawn; the contract refuses only what it can see in the element. The bench's exposed front top edge takes the shower's tile trim (bullnose, metal or none), as other exposed tile edges do.
 
 Once it lands, the owner can add a tiled bench on a chosen wall and lay out the shower's fixtures: rain head, wall heads, handheld and valves.
 
