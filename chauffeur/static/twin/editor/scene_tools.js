@@ -273,7 +273,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           : record.piece.level
             || record.porch?.level
             || (record.porchId && record.building.rooms?.find(r => r.id === record.porchId)?.level)
-            || record.building.walls?.find(w => w.id === (record.piece.wall || record.piece.host?.wall))?.level
+            || record.building.walls?.find(w => w.id === (record.piece.wall || record.piece.host?.wall || record.building.fireplaces?.find(f=>f.id===record.piece.host?.fireplace)?.host?.wall))?.level
             || record.building.rooms?.find(r => r.id === (record.piece.host?.floor || record.piece.host?.ceiling))?.level
             || picked.level || null;
         if (level != null) ref.level = level;
@@ -381,7 +381,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       else cards.showRoofEdge(handle);
     }, signal });
   const gizmoLayer = document.createElement('div'); gizmoLayer.className = 'editor-handles'; canvas.parentElement.append(gizmoLayer);
-  gizmo = createGizmo3d({ view, layer: gizmoLayer, getPlan, getSelection: gizmoSelection, getMembers: () => selectionStore.members(), isPickable, getStructuralHandles: () => handles.handles(), getTool: () => tool, getSpace: () => space, canEdit, applyBatch,
+  gizmo = createGizmo3d({ view, layer: gizmoLayer, getPlan, surfaceAt, getSelection: gizmoSelection, getMembers: () => selectionStore.members(), isPickable, getStructuralHandles: () => handles.handles(), getTool: () => tool, getSpace: () => space, canEdit, applyBatch,
     onSelect: select,
     onPreview: plan => {
       cards.previewRuns(plan);
@@ -444,7 +444,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const level = record.kind === 'level' ? record.piece.id : record.piece.level
       || record.porch?.level
       || (record.porchId && record.building.rooms?.find(r => r.id === record.porchId)?.level)
-      || record.building.walls.find(w => w.id === (record.piece.wall || record.piece.host?.wall))?.level;
+      || record.building.walls.find(w => w.id === (record.piece.wall || record.piece.host?.wall || record.building.fireplaces?.find(f=>f.id===record.piece.host?.fireplace)?.host?.wall))?.level;
     if (['roof', 'dormer', 'solar_zone', 'building', 'level'].includes(record.kind) && roomSelection.current().room) roomSelection.clear();
     const nextPick = { ...(item.kind === 'porch_side' ? {edge:item.edge,porch:record.piece.id} : {}), kind: item.kind === 'porch_side' ? 'porch_side' : record.kind, id: record.piece.id, building: record.building.id, level, ...(record.porchId ? { porchId: record.porchId } : {}) };
     if (item.fallbackFrom) {
@@ -877,7 +877,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     // Placed device sprites have no selection box. Frame their rendered host;
     // keep this adaptation out of the shared selection and camera layers.
     const host = row.piece?.host || {};
-    const id = host.wall || host.opening || host.floor || host.ceiling || host.roof || host.yard_room;
+    const id = host.fireplace || host.wall || host.opening || host.floor || host.ceiling || host.roof || host.yard_room;
     return toSelectionRef({ id, building: row.building }) || ref;
   }
   if (dock && visibility) {

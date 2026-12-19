@@ -1179,6 +1179,8 @@ def _place_device(model, op, actor):
         return
     building = _find(model, 'buildings', op.get('building'))
     host = deepcopy(op.get('host'))
+    if isinstance(host, dict) and 'fireplace' in host:
+        raise Refused('Devices need a wall, floor, ceiling or door; only items hang on a fireplace.')
     reason = twin_model._host_error(host, building)
     if reason:
         raise Refused('Pick a wall, floor, ceiling or door for it.')
@@ -1239,6 +1241,9 @@ def _opening_clear(building, piece, noun):
 
 def _rehost(building, piece, host, opening=False):
     host = deepcopy(host)
+    if (isinstance(host, dict) and 'fireplace' in host
+            and not any(p is piece for p in building.get('items', []))):
+        raise Refused('Only items can hang on a fireplace.')
     if (not opening and (piece.get('pitch', 0) or piece.get('roll', 0))
             and not hosts.same_host_surface(piece.get('host'), host)):
         raise Refused('Clear pitch and roll before choosing a host surface.')

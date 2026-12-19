@@ -120,10 +120,12 @@ await test('lamp_drop_on_roof_refused', () => {
   assert.throws(() => itemOperation(roofSurface, lamp, [20, 20]), /wall, ceiling, floor or the ground/);
 });
 
-await test('non_lamp_import_still_refuses_wall_and_ceiling_with_same_message', () => {
+await test('non_lamp_import_accepts_wall_and_refuses_ceiling', () => {
   for (const item of [chair, decor]) {
-    assert.throws(() => itemOperation(wallSurface, item, [20, 20]), /^Error: Drop this model onto a floor or the ground\.$/);
-    assert.throws(() => itemOperation(ceilingSurface, item, [20, 20]), /^Error: Drop this model onto a floor or the ground\.$/);
+    const mounted = itemOperation(wallSurface, item, [20, 20]);
+    assert.deepEqual(mounted.host, {wall:wall.id,side:'left',at:4,z:5.5});
+    assert.equal(mounted.object_kind,item.kind);
+    assert.throws(() => itemOperation(ceilingSurface, item, [20, 20]), /^Error: Drop this model onto a floor, wall, fireplace or the ground\.$/);
     const floorOp = itemOperation(floorSurface, item, [20, 20]);
     assert.equal(floorOp.op, 'add_item');
     assert.equal(floorOp.host.floor, 'room-1');
@@ -225,6 +227,32 @@ await test('empty_merged_bed_over_hardscape_or_yard_room_accepts_mix_drop',async
    await drag();assert.equal(ops.length,1,kind+' underneath does not steal bed drop');assert.equal(ops[0].id,bed.id);
   });
  }
+});
+await test('fireplace_drop_clamps_models_and_rejects_other_kinds',()=>{
+ const fp={id:'fire:0',host:{wall:wall.id,side:'left'},at:6,width_ft:6,depth_ft:2};
+ const b={...building,walls:[wall],fireplaces:[fp]},s={building:b,piece:fp,kind:'fireplace',point:[20,2,7]};
+ for(const item of [lamp,chair,decor,{id:'box',kind:'furniture'},{id:'import-other',kind:'other'}]){
+  const op=itemOperation(s,item);assert.equal(op.op,'add_item');assert.deepEqual(op.host,{fireplace:fp.id,at:3,z:6});
+ }
+ for(const kind of ['door','window','plant','mix'])assert.throws(()=>itemOperation(s,{id:'import-test',kind},[20,20]));
+});
+await test('mounted_library_projects_every_fireplace_body_hit_to_the_face',async()=>{
+ const THREE=await import('three'),{createLibrary}=await import(file('static/twin/editor/library.js'));
+ const fp={id:'fire:0',host:{wall:wall.id,side:'left'},at:6,depth_ft:2};
+ const b={...building,walls:[{...wall,thickness:.5}],rooms:[room],fireplaces:[fp]},plan={buildings:[b],site:{}};
+ const canvas=document.createElement('canvas');document.body.append(canvas);
+ const camera=new THREE.PerspectiveCamera();camera.updateMatrixWorld();let hit;
+ const view={scene:new THREE.Scene(),renderer3:{domElement:canvas},camera,controls:new EventTarget(),pick:()=>hit};
+ const abort=new AbortController();
+ const lib=createLibrary({view,kit:{},getPlan:()=>plan,tools:{selection:()=>({})},op:async()=>{},canEdit:()=>true,signal:abort.signal});
+ try{
+  for(const y of [0,1,3]){
+   hit={kind:'room_fireplace',pieceId:fp.id,buildingId:b.id,point:[7*.3048,7*.3048,-y*.3048]};
+   const s=lib.surfaceAt({clientX:20,clientY:20},{modelParts:false});
+   assert.equal(s.kind,'fireplace');assert.ok(Math.abs(s.point[0]-7)<1e-6);assert.ok(Math.abs(s.point[1]-2.25)<1e-6);assert.ok(Math.abs(s.point[2]-7)<1e-6);
+   assert.match(s.label,/fireplace$/);
+  }
+ }finally{abort.abort();canvas.remove();}
 });
 finish();
 """

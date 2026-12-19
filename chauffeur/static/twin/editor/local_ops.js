@@ -1039,7 +1039,10 @@ function applyOne(plan, operation, mutable = false) {
     if(!adding&&index<0)throw new LocalMissing('That fireplace is missing.');
     const previous=adding?{}:records[index];
     let frame=adding?null:roomFireplaceFrame(building,previous);
-    if(operation.op==='delete_fireplace')records.splice(index,1);
+    if(operation.op==='delete_fireplace'){
+      records.splice(index,1);
+      building.items=(building.items||[]).filter(p=>p.host?.fireplace!==operation.fireplace);
+    }
     else {
       if(!adding&&!ROOM_FIREPLACE_FIELDS.some(k=>k in operation))return null;
       const record=Object.fromEntries(Object.entries(previous).filter(([k])=>[...ROOM_FIREPLACE_FIELDS,'id'].includes(k)));
@@ -1598,6 +1601,7 @@ function applyOne(plan, operation, mutable = false) {
     const properties = operation.op === 'move_hosted' ? {
       host: { ...(operation.host || piece.host), ...Object.fromEntries(['at', 'z'].filter(k => k in operation).map(k => [k, operation[k]])) },
       ...('offset' in operation ? { offset: operation.offset } : {}) } : operation.properties;
+    if (properties?.host?.fireplace && list !== 'items') throw new LocalMissing('Only items can hang on a fireplace.');
     if (!properties || Object.keys(properties).some(k => !['pitch', 'roll', 'rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host',
       ...(operation.op === 'move_hosted' ? ['offset'] : [])].includes(k))) return null;
     if (piece.device && Object.keys(properties).some(k => !['host', 'rotation', 'elevation'].includes(k)
@@ -1611,7 +1615,8 @@ function applyOne(plan, operation, mutable = false) {
       try { piece.position = hostPoint(building, piece.host, piece.offset || 0); } catch { /* Server judges missing hosts. */ }
     }
     const opening = building?.openings?.find(p => p.id === piece.host?.opening);
-    return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall || opening?.wall || opening?.host?.wall))?.level
+    const fp = building?.fireplaces?.find(f => f.id === piece.host?.fireplace);
+    return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall || fp?.host?.wall || opening?.wall || opening?.host?.wall))?.level
       || building?.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level
       || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || (!piece.host && piece.level) || building?.levels[0]?.id || null,
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };

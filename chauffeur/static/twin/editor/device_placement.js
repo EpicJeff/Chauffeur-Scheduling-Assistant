@@ -118,6 +118,7 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
     }
     const surface = surfaceKind === 'ceiling' ? library.ceilingAt(event)
       : library.surfaceAt(event) || (!surfaceKind && library.ceilingAt(event, true));
+    if (surface?.kind === 'fireplace') throw new Error('Only Library items hang on a fireplace. Pick a wall, floor, ceiling or door for this device.');
     if (!surfaceKind && !['wall', 'room'].includes(surface?.kind)) {
       const yard = yardOperation(device, event);
       if (yard) return yard;

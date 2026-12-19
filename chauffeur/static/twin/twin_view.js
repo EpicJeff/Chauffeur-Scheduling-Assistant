@@ -31,7 +31,8 @@ import { groundAt, groundSamples, buildingGround, buildingBase } from './twin_gr
 import { buildYard, yardKey, yardMaterialKey, yardPartKeys } from './twin_yard.js';
 import { applyYardLook } from './yard_look.js';
 import { applyWaterLook } from './effects/water_surface.js';
-import { base, disposeObject, manifest, materialSlot, kitMaterial, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
+import { base, disposeObject, manifest, materialSlot, kitMaterial, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha, cachedModelRecord } from './twin_library.js';
+import { hostedLampTransform, itemScale } from './model_anchors.js';
 import { watchMaterialCatalogue } from './material_watch.js';
 import { watchPlantSpecies } from './plant_watch.js';
 import { watchPlantMixes } from './plant_mix_watch.js';
@@ -2748,6 +2749,24 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             const record = twin.pieceBounds.get(`${buildingId}:${piece.id}`);
             let parent = record?.group;
             while (parent && !parent.userData.levelKey) parent = parent.parent;
+            if (list === 'items' && a && b && parent?.userData.levelKey === key) {
+              const frame = cachedModelRecord(piece.asset, kit);
+              const ma = hostedLampTransform(before, old, a, frame), mb = hostedLampTransform(after, piece, b, frame);
+              if (ma || mb) {
+                // A mounted copy's root is displaced by its back anchor and
+                // spins about the surface normal. Carry the complete root
+                // transform, including transitions to legacy wall placement.
+                const matrix = (p, point, mount) => new THREE.Matrix4().compose(
+                  mount ? mount.position.clone().divideScalar(FT) : new THREE.Vector3(point[0],point[2]+(p.elevation||0),-point[1]),
+                  mount?.quaternion || new THREE.Quaternion().setFromEuler(new THREE.Euler(
+                    ...[p.pitch||0,p.rotation||0,p.roll||0].map(v=>v*Math.PI/180),'YXZ')),
+                  new THREE.Vector3(...itemScale(p)));
+                const delta = matrix(piece,b,mb).multiply(matrix(old,a,ma).invert());
+                const normal = new THREE.Matrix3().getNormalMatrix(delta), v = new THREE.Vector3();
+                update(piece.id,(x,y,z)=>{v.set(x,z,-y).applyMatrix4(delta);return [v.x,-v.z,v.y];},null,normal);
+                continue;
+              }
+            }
             const wallId = piece.host?.wall || piece.wall;
             const oldWall = wallsBefore.get(old.host?.wall || old.wall), wall = after.walls.find(w => w.id === wallId);
             let angle = (list !== 'items' || piece.object_kind === 'lamp') && oldWall && wall ? Math.atan2(wall.to[1] - wall.from[1], wall.to[0] - wall.from[0])

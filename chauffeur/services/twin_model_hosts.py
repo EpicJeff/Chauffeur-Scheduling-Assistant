@@ -12,7 +12,7 @@ def same_host_surface(before, after):
     """Coordinates, sides and offsets do not change a host's surface identity."""
     if not isinstance(before, dict) or not isinstance(after, dict):
         return False
-    keys = ('wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room')
+    keys = ('wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room', 'fireplace')
     old = {key: before[key] for key in keys if key in before}
     new = {key: after[key] for key in keys if key in after}
     return len(old) == 1 and old == new
@@ -39,6 +39,8 @@ def snapshot(building) -> dict:
                                  'bounds': [min(p[0] for p in polygon), min(p[1] for p in polygon),
                                             max(p[0] for p in polygon), max(p[1] for p in polygon)]}
     return {'walls': walls, 'rooms': rooms,
+            'fireplaces': {f['id']: deepcopy(f) for f in building.get('fireplaces', [])
+                           if f.get('state') != 'ghost'},
             'openings': {o['id']: deepcopy(o) for o in building.get('openings', [])
                          if o.get('state') != 'ghost'},
             'roofs': {r['id']: deepcopy(r) for r in building.get('roofs', [])
@@ -47,6 +49,10 @@ def snapshot(building) -> dict:
 
 
 def _surface(geometry, host):
+    if 'fireplace' in host:
+        fp = geometry.get('fireplaces', {}).get(host['fireplace'])
+        surface = _surface(geometry, fp['host']) if fp else None
+        return {'fireplace': fp, 'surface': surface, 'level': surface.get('level')} if surface else None
     if 'opening' in host:
         opening = geometry.get('openings', {}).get(host['opening'])
         if opening is not None:
@@ -102,6 +108,12 @@ def _point(geometry, host, offset=0):
         raise ValueError('The host surface is missing.')
     level = geometry['levels'].get(surface.get('level'), {})
     elevation = level.get('elevation', 0)
+    if 'fireplace' in host:
+        from services.twin_room_fireplaces import room_fireplace
+        fp = surface['fireplace']
+        parsed = room_fireplace(fp)
+        depth = parsed['depth_ft'] if parsed['placement'] == 'breast' else 0
+        return _point(geometry, {**fp['host'], 'at': fp['at'] + host['at'], 'z': host['z']}, offset + depth)
     if 'opening' in host:
         opening = surface['opening']
         opening_host = deepcopy(_host(opening, True))
@@ -441,6 +453,8 @@ def rehost(building, piece_id, host: dict) -> None:
         if piece is None:
             continue
         host = deepcopy(host)
+        if 'fireplace' in host and collection != 'items':
+            raise ValueError('Only items can hang on a fireplace.')
         if 'gable' in host:
             host = {**host['gable'], 'at': host['at']}
         opening = collection == 'openings'

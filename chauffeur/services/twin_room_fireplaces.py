@@ -140,6 +140,8 @@ def apply_op(model, op, actor='person'):
     kind, adding = op['op'], op['op'] == OPS[0]
     if kind == OPS[2]:
         records.pop(index)
+        building['items'] = [p for p in building.get('items', [])
+                             if p.get('host', {}).get('fireplace') != op['fireplace']]
     else:
         if kind == OPS[1] and not any(k in op for k in FIELDS):
             porch._fail('Choose fireplace settings to change.')

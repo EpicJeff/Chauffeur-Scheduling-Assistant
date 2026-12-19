@@ -65,6 +65,10 @@ export function sceneRows(plan, haState = null) {
       const host = p.host || {}, anchored=anchorHost(p), wall = (b.walls || []).find(w => w.id === (p.wall || host.wall || (anchored?.kind==='wall'?anchored.id:null)));
       const anchor = (b.anchors || []).find(a => a.id === host.anchor);
       const opening = (b.openings || []).find(o => o.id === host.opening);
+      if (host.fireplace) {
+        const fp = b.fireplaces?.find(f => f.id === host.fireplace), frame = fp && roomFireplaceFrame(b,fp);
+        return rooms.get(frame?.room?.id) || levels.get(frame?.wall.level) || building;
+      }
       if (anchor) return pieces.get(anchor.id)?.parent || parentFor({ ...anchor, host: { ...anchor.host, anchor: null } });
       if (opening) return pieces.get(opening.id)?.parent || building;
       const fixture=!!p.sceneKind;

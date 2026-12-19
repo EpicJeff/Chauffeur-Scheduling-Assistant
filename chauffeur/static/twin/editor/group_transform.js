@@ -10,6 +10,7 @@ import { sitePieces, sitePoints, objectOperation } from '../objects.js';
 import { fixtureReference, resolveFixture } from '../live/emitters.js';
 import { transformShape, shapeCentre, shapeOperation } from './site_shapes.js';
 import { findPost } from '../porch_posts.js';
+import { hostedAt } from './lot_frame.js';
 
 const FT = .3048, rad = a => a * Math.PI / 180;
 const wrap = a => (a % 360 + 360) % 360;
@@ -128,6 +129,7 @@ export function hosted(r, at, { strict = false } = {}) {
     if ((r.piece.pitch || r.piece.roll) && !sameHostSurface(r.piece.host, next)) throw new Error('Clear pitch and roll before choosing a host surface.');
     return next;
   };
+  if (host.fireplace) return checked(hostedAt(r.building, host, at));
   if (host.ground) return checked({ ...host, at });
   if (host.wall || host.roof) {
     const w = r.building.walls.find(w => w.id === host.wall), roof = r.building.roofs?.find(p => p.id === host.roof);
@@ -278,7 +280,7 @@ export function deleteOperations(plan, refs, model = null) {
     return m ? Number(m[1]) : -1;
   };
   // Children before hosts: all still exist when their own delete is applied.
-  const priority = op => op.op === 'unplace_device' || ['delete_fireplace','delete_porch_post','delete_porch_stair','delete_porch_door','delete_porch_fireplace'].includes(op.op) ? 0 : op.op === 'delete_site_item' && ['pool', 'yard_rooms'].includes(op.list) ? 3
+  const priority = op => op.op === 'delete_fireplace' ? 1.5 : op.op === 'unplace_device' || ['delete_porch_post','delete_porch_stair','delete_porch_door','delete_porch_fireplace'].includes(op.op) ? 0 : op.op === 'delete_site_item' && ['pool', 'yard_rooms'].includes(op.list) ? 3
     : op.op === 'delete' && ['walls', 'rooms'].some(list => plan.buildings.find(p => p.id === op.building)?.[list]?.some(p => p.id === (op.id ?? op.piece))) ? 2
       : op.op === 'delete' && plan.buildings.some(b => b.id === op.piece) ? 4 : 1;
   return ops.sort((a, b) => {

@@ -72,7 +72,7 @@ export function createHaLink({ api, onCommit, signal, getPlan, canEdit = () => t
 
   // An unnamed spot says what it is for and where it sits: 'Light spot 1 on the ceiling'.
   function spotName(kind, index, host = {}) {
-    const where = host.ceiling ? ' on the ceiling' : host.floor ? ' on the floor' : host.wall ? ' on a wall' : host.opening ? ' by a door' : '';
+    const where = host.ceiling ? ' on the ceiling' : host.floor ? ' on the floor' : host.fireplace ? ' on a fireplace' : host.wall ? ' on a wall' : host.opening ? ' by a door' : '';
     return `${String(kind || 'device').charAt(0).toUpperCase()}${String(kind || 'device').slice(1)} spot ${index + 1}${where}`;
   }
 

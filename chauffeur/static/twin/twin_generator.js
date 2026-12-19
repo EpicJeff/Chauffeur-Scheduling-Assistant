@@ -6275,6 +6275,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     }
     function hostLevel(host) {
       host ||= {};
+      if (host.fireplace) {
+        const fp = b.fireplaces?.find(f => f.id === host.fireplace);
+        return fp ? hostLevel(fp.host) : first;
+      }
       const surface = 'wall' in host ? b.walls.find(w => w.id === host.wall)
         : 'floor' in host || 'ceiling' in host ? (b.rooms || []).find(r => r.id === (host.floor ?? host.ceiling))
         : (b.roofs || []).find(r => r.id === host.roof);

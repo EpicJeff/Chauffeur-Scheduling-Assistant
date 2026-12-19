@@ -131,8 +131,10 @@ let members = [];
 let tool = 'select';
 const ops = [];
 const typed = createTypedValue(layer);
+let pointerSurface = null;
 const gizmo = createGizmo3d({
   view, layer, typed,
+  surfaceAt: () => pointerSurface,
   getPlan: () => plan,
   getSelection: () => selected,
   getMembers: () => members,
@@ -440,6 +442,27 @@ setOrtho('top', [10, 10, 0]);
 op = await drag('gizmo_move_x', h => [h.at[0] + 4, h.at[1], h.at[2]], false);
 assert.equal(op.op, 'move_building');
 assert.deepEqual(op.to, [4, 0]);
+
+// A real pointer gesture crosses wall -> fireplace -> wall, while floor items
+// ignore a face under the pointer and retain their original movement rules.
+{
+ const saved=structuredClone(plan),b=plan.buildings[0],chair=b.items.find(i=>i.id==='chair'),wall=b.walls[0];
+ const fp={id:'fire:0',host:{wall:wall.id,side:'left'},at:5,width_ft:6,depth_ft:2};b.fireplaces=[fp];
+ chair.host={wall:wall.id,side:'left',at:5,z:6};
+ selected={kind:'item',id:chair.id,building:b.id};tool='move';setPerspective();
+ pointerSurface={kind:'fireplace',building:b,piece:fp,point:[6,2.25,6]};
+ let result=await drag('gizmo_move_free',h=>[h.at[0]+1,h.at[1],h.at[2]],true);
+ assert.equal(result.op,'move_hosted');assert.deepEqual(result.host,{fireplace:fp.id,at:1,z:6});
+ chair.host=result.host;
+ pointerSurface={kind:'wall',building:b,piece:wall,side:'left',point:[9,.25,5]};
+ result=await drag('gizmo_move_free',h=>[h.at[0]+1,h.at[1],h.at[2]],true);
+ assert.deepEqual(result.host,{wall:wall.id,side:'left',at:9,z:5});
+ chair.host={floor:b.rooms[0].id,u:.5,v:.5};
+ pointerSurface={kind:'fireplace',building:b,piece:fp,point:[6,2.25,6]};
+ result=await drag('gizmo_move_free',h=>[h.at[0]+1,h.at[1],h.at[2]],true);
+ assert.ok(result.host.floor,'floor item stays on its floor');
+ pointerSurface=null;plan=saved;
+}
 
 // Item rotate + typed angle + scale uniform/per-axis/clamping (ported from test_twin_gizmo_js.py).
 selected = { kind: 'item', id: 'chair', building: 'b', level: 'L' }; tool = 'rotate';
