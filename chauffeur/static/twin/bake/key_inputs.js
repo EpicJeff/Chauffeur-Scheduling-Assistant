@@ -8,6 +8,8 @@ import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
 import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
 import { floorPiece, runError, takesPanels, KITCHEN_DETAIL_UPPERS, UPPERS } from '../kitchen_runs.js';
+import { cachedModelRecord } from '../twin_library.js';
+import { resolvePart, occluderInputs } from '../model_parts.js';
 
 // A non-stacked oven tower whose run upper top sits under 4 in above its oven
 // fronts now draws a rail there instead of a sliver door.
@@ -28,7 +30,7 @@ export const BAKE_GENERATOR_VERSION = 'real-windows-1';
 // materials and feet UVs invalidate houses with non-solid foundations once;
 // a porch with no stored foundation builds posts. Only ghosts skip the bake;
 // a proposal porch's posts are baked receivers.
-const generatorStamp = plan => {
+const generatorStamp = (plan, modelMirror = false) => {
   const porches = (plan?.buildings || []).flatMap(b => [...allPorches(b), ...(b.porches_detail || [])]);
   const dormerBuildings=(plan?.buildings || []).filter(b=>b.dormers?.some(d=>!['ghost','proposal'].includes(d.state))
     || dormerParentsMap((b.roof?.sections || []).filter(s=>!['ghost','proposal'].includes(s.state))));
@@ -65,6 +67,7 @@ const generatorStamp = plan => {
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!floorPiece(r)&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='built_in'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+built-ins-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+bath-1' : '')
+    + (modelMirror ? '+model-mirror-part-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&(r.materials?.pan||(r.elements||[]).some(e=>e.tile_top||e.frame||e.trim||e.front||e.type==='shower'||e.type==='tub'&&e.shower==='glass')))) ? '+shower-frame-3' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.type==='shower'&&(e.bench||e.fixtures)))) ? '+shower-fixtures-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath_floor'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.filler==='back'))) ? '+tub-back-filler-1' : '')
@@ -100,14 +103,30 @@ const generatorStamp = plan => {
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };
 export function keyInputs(view) {
   const plan = view.bakePlan || view.plan;
+  // Only marked bath uppers change the old model receiver/occluder inputs.
+  // Resolve the same record and copy overrides as the drawing path; frame-only
+  // models and other rooms retain their existing persisted bake keys.
+  const mirrorModels = (plan?.buildings || []).flatMap(b => (b.runs || []).flatMap(r => {
+    if (r.kind !== 'bath' || ['ghost','proposal'].includes(r.state) || runError(b,r) !== null) return [];
+    return (r.elements || []).flatMap((e,i) => {
+      const u=e.upper,record=u?.model && ['mirror','medicine'].includes(u.type)
+        && cachedModelRecord(u.model,{manifest:view.materialManifest || view.kit?.manifest || {}});
+      if (!record?.parts?.some(p => resolvePart(p,record.materials,r.model_materials).material === 'mirror')) return [];
+      return [{id:[b.id,r.id,i],record,copy:r.model_materials}];
+    });
+  }));
   // reach.js uses colour, material id and revision; alpha classification also
   // controls which surfaces exist. Never inspect drawn/faded editor materials.
   const materials = Object.entries(view.materialManifest || {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([id, e]) => [id, e.revision ?? null, e.params?.tint ?? null, e.params?.alpha_mode || 'opaque',
       e.params?.opacity ?? null, e.params?.alpha_cutoff ?? null]);
+  for (const {id,record,copy} of mirrorModels) {
+    const inputs=occluderInputs(record,copy,view.materialManifest);
+    if (inputs) materials.push(['model-mirror-part',...id,inputs]);
+  }
   // Site (lat/lon/bearing) only drives sun and sky; it never feeds the atlas key.
   const stage = view.stage;
-  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan),
+  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan,mirrorModels.length > 0),
     planGenerator: plan?.generatorVersion ?? null, materials: hash(materials),
     stage: hash([stage?.centre ?? null, stage?.radius ?? null]) };
 }

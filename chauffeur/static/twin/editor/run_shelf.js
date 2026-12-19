@@ -356,7 +356,7 @@ export function drawRunShelf(host,record,options) {
       }
     }
     if(e.type==='sink'||bath&&['vanity','vessel_vanity','tub'].includes(e.type))modelSlot(e.type==='tub'?'Spout model':'Faucet model',e.faucet_model,(element,model)=>{if(model)element.faucet_model=model;else delete element.faucet_model;},'faucet');
-    if(bath&&e.upper.type==='mirror')modelSlot('Mirror model',e.upper.model,(element,model)=>{element.upper={type:'mirror',...element.upper};if(model)element.upper.model=model;else delete element.upper.model;},'mirror');
+    if(bath&&['mirror','medicine'].includes(e.upper.type))modelSlot(e.upper.type==='medicine'?'Medicine cabinet model':'Mirror model',e.upper.model,(element,model)=>{element.upper={type:'mirror',...element.upper};if(model)element.upper.model=model;else delete element.upper.model;},'mirror');
     const fixtureLabel={hood:'Hood',chimney_hood:'Chimney hood',microwave:'Microwave'}[e.upper.type];
     if(fixtureLabel)modelSlot(`${fixtureLabel} model`,e.upper.model,(element,model)=>{
       element.upper={type:e.upper.type,...element.upper};if(model)element.upper.model=model;else delete element.upper.model;

@@ -11,6 +11,7 @@ import { padHeightRange, padMaxBlend } from './pad_surface.js';
 import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
+import { resolvePart } from './model_parts.js';
 import { reflectionMaterial } from './reflection_probes.js';
 import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
@@ -3519,7 +3520,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
     // Hoisted for opening-only kitchens; shared with both fireplace builders.
     // boxFit selects a uniform floor-based fit without changing fireplace fit.
-    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, boxFitFrontMin=null, boxFitTopMin=null, modelPart='fireplace', modelId='', routeModelGeometry=null }) {
+    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, boxFitFrontMin=null, boxFitTopMin=null, modelPart='fireplace', modelId='', routeModelGeometry=null, partFinish=null }) {
       const { hasFirebox, fbW, fbH, fbD, fbBot, fpMatrix } = body;
       if (!parsed.model || !hasFirebox) return;
       const phGeo = boxFit ? bakeMatrix(boxGeometry(fbW,fbH,fbD).translate(0,fbH/2,fbD/2),boxFit)
@@ -3600,6 +3601,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         applyPartMaterials(source, source.userData.modelRecord, fp.model_materials || {}, modelKit);
         const record = source.userData.modelRecord || {};
+        const finishFor=(object,slot)=>{
+          if(slot==='red')return plain('error',twinDanger);
+          if(partFinish){
+            const key=object.userData.partKey,part=record.parts?.find(p=>p.key===key);
+            const look=part&&resolvePart(part,record.materials,fp.model_materials).material;
+            if(partFinish[look])return partFinish[look]();
+          }
+          return object.material;
+        };
         const size = record.size || source.userData.modelSize || source.levels?.[0]?.object?.userData?.modelSize;
         const modelFrame = size && size !== record.size ? { ...record, size } : record;
         // Fire anchors and back mounts use the full normalised copy
@@ -3641,7 +3651,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const inverse=object.matrixWorld.clone().invert(),parent=object.parent;
             routeModelGeometry(geometry,(g,slot)=>{
               const leaf=object.clone(false);leaf.geometry=bakeMatrix(g,inverse);
-              leaf.material=slot==='red'?plain('error',twinDanger):object.material;
+              leaf.material=finishFor(object,slot);
               leaf.userData.bakePart=`${bakePrefix}-${slot==='red'?'red':'model'}`;
               parent.add(leaf);
             });
@@ -3682,7 +3692,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               if (object.isMesh) {
                 const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);
                 geometry.userData.partKey = object.userData.partKey;
-                if(routeModelGeometry)routeModelGeometry(geometry,(g,slot)=>addAdopted(g,slot==='red'?plain('error',twinDanger):object.material,null,`${bakePrefix}-${slot==='red'?'red':'model'}`));
+                if(routeModelGeometry)routeModelGeometry(geometry,(g,slot)=>addAdopted(g,finishFor(object,slot),null,`${bakePrefix}-${slot==='red'?'red':'model'}`));
                 else addAdopted(geometry, object.material);
               }
             });
@@ -3701,7 +3711,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               if (object.isMesh) {
                 const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);
                 geometry.userData.partKey = object.userData.partKey;
-                if(routeModelGeometry)routeModelGeometry(geometry,(g,slot)=>tagPart(mesh(liveGroup,g,slot==='red'?plain('error',twinDanger):object.material,null,fpSeed,null,`${bakePrefix}-${slot==='red'?'red':'model'}`),modelPart));
+                if(routeModelGeometry)routeModelGeometry(geometry,(g,slot)=>tagPart(mesh(liveGroup,g,finishFor(object,slot),null,fpSeed,null,`${bakePrefix}-${slot==='red'?'red':'model'}`),modelPart));
                 else tagPart(mesh(liveGroup, geometry, object.material, null, fpSeed), modelPart);
               }
             });
@@ -6164,10 +6174,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           dark:plain('firebox','#161618',{roughness:.95}),glass,
           red:()=>plain('error',twinDanger),
           whiteAppliance:()=>plain('appliance','#f2f3f5',{roughness:.25,metalness:.05}),
-          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,group,seed,bakePrefix,routeGeometry})=>{
+          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,group,seed,bakePrefix,routeGeometry,partFinish=null})=>{
             buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
               parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,
-              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry});
+              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
           },
         },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
       }

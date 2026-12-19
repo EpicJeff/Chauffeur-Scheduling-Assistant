@@ -467,7 +467,7 @@ function bathRecordError(value){
     if('upper' in e){
       const u=e.upper;
       if(!object(u)||!s.uppers.includes(u.type))return `Choose a valid upper for ${name}.`;
-      const mirror=u.type==='mirror',medicine=u.type==='medicine',allowed=mirror?['type','frame','width_in','height_in','model','lights']:medicine?['type','mount','width_in','height_in']:['type'];
+      const mirror=u.type==='mirror',medicine=u.type==='medicine',allowed=mirror?['type','frame','width_in','height_in','model','lights']:medicine?['type','mount','width_in','height_in','model']:['type'];
       if('lights' in u){
         if(!mirror)return 'Lights go on a mirror.';
         const lights=u.lights;

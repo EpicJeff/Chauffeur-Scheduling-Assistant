@@ -157,6 +157,8 @@ await test('Bathroom labels, every card setting, models, materials and scene row
    assert.equal(h.ops.length,count+1);assert.equal(key==='upper'?el().upper.model:el()[key],'demo-model');
   }
   await change('Element 1 upper','medicine');await change('Element 1 Mount','recessed');assert.equal(el().upper.mount,'recessed');
+  fire(card().querySelector('[data-library-slot="Medicine cabinet model"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-model',kind:'model'}}});await flush();
+  assert.equal(el().upper.type,'medicine');assert.equal(el().upper.model,'demo-model');
   await change('Element 1 Width (in)',22);await change('Element 1 Height (in)',28);assert.equal(el().upper.width_in,22);assert.equal(el().upper.height_in,28);
   for(const type of ['vessel_vanity','drawers','tower','knee','filler','vanity']){await change('Element 1 type',type);assert.equal(el().type,type);assert.ok(!el().sinks,'type switch removes sink count');}
   await press('Add element');assert.equal(run().elements.length,2);await change('Element 2 width (in)',24);assert.equal(run().elements[1].width_in,24);

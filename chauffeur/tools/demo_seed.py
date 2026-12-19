@@ -33,7 +33,7 @@ INVENTED_TEXT = frozenset((
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Lounge speaker', 'Lounge speaker Crossfade', 'Lounge speaker Loudness', 'Demo Morning', 'The Invented Band',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
-    'Demo sofa', 'Demo fridge', 'Demo microwave', 'Kitchen models', 'Front door', 'Handle', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
+    'Demo mirror', 'Pane', 'Demo sofa', 'Demo fridge', 'Demo microwave', 'Kitchen models', 'Front door', 'Handle', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
     'Kitchen', 'Family room', 'Hall', 'Pebble vacuum', 'Cloud mop', 'Pebble vacuum dock', 'Cloud mop dock',
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
@@ -504,6 +504,45 @@ def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None)
         model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,2.0 if shower_options else 3],
             elements=[dict(type='freestanding_tub',variant='slipper',filler='back' if shower_options else 'left')]))[0]
     return model
+
+
+def bath_model_mirror_demo_model(asset='demo-mirror'):
+    """The existing invented bathroom, with marked Library glass on both uppers."""
+    model=bath_vanities_demo_model()
+    for run in model['buildings'][0]['runs']:
+        upper=run['elements'][0]['upper']
+        upper['model']=asset
+        if upper['type']=='mirror': upper['frame']='frameless'
+    return model
+
+
+def _bath_mirror_parts():
+    materials=[dict(_pbr((.98,.985,.99),roughness=.03,metallic=1),name='Pane'),
+               dict(_pbr((.08,.08,.09),roughness=.65),name='Frame')]
+    pane,frame=parts=[_MeshPart(i) for i in range(2)]
+    pane.add_beveled_box(0,.45,.005,1.55,.85,.005,bevel=.001,steps=1)
+    for x in [-.79,.79]: frame.add_beveled_box(x,.45,0,.03,.9,.015,bevel=.002,steps=1)
+    for y in [.015,.885]: frame.add_beveled_box(0,y,0,1.55,.03,.015,bevel=.002,steps=1)
+    return materials,parts
+
+
+def seed_bath_model_mirror():
+    from pathlib import Path
+    root=_require_demo_storage('demo model mirror seed')
+    from services import twin_imports,twin_model_records,twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo model mirror seed refused non-demo twin store')
+    label='Demo mirror'
+    materials,parts=_bath_mirror_parts()
+    if not {label,*(m['name'] for m in materials)} <= INVENTED_TEXT:
+        raise RuntimeError('demo mirror text must be invented')
+    entry=twin_imports.create({'demo_mirror.glb':_pack_glb(materials,parts)},label,'furniture')
+    record=twin_model_records.update(entry['id'],dict(parts_version=1,
+        parts=[dict(key=m['name'],name=m['name'],triangles=len(p.indices)//3,has_uv=p.uvs is not None,opaque=True)
+               for m,p in zip(materials,parts)]),entry['revision'])
+    twin_model_records.update(entry['id'],dict(materials={'Pane':dict(material='mirror')}),record['revision'])
+    twin_store.update_model(lambda _:bath_model_mirror_demo_model(entry['id']),'edit',note='demo Library mirror glass')
+    return entry['id']
 
 
 def seed_bath_vanities(fake=None, wet=False):

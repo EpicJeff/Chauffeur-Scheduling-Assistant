@@ -27,6 +27,45 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_bath_model_mirror_seed_and_shot(self):
+        code = r'''
+import os
+from pathlib import Path
+from unittest.mock import patch
+from tools.demo_capture import isolated_data, OPT_IN_SHOTS, SURFACE_LABELS
+from tools.demo_seed import seed_bath_model_mirror, bath_vanities_demo_model, INVENTED_TEXT
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try:
+    seed_bath_model_mirror()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed requires isolated demo storage')
+with isolated_data() as root:
+    from services import twin_model_records, twin_store, twin_runs
+    from services.twin_model_bridge import flatten
+    twin_store.push_round(flatten(bath_vanities_demo_model()),'edit')
+    asset=seed_bath_model_mirror()
+    record=twin_model_records.get(asset)
+    assert record['name'] in INVENTED_TEXT
+    assert record['materials']['Pane']['material']=='mirror'
+    assert [p['key'] for p in record['parts']]==['Pane','Frame']
+    b=flatten(twin_store.current_model())['buildings'][0]
+    assert all(twin_runs.run_error(b,r) is None for r in b['runs'])
+    assert all(r['elements'][0]['upper']['model']==asset for r in b['runs'])
+    with patch.object(twin_store,'DATA_DIR',str(Path(root).parent/'not-demo')):
+        try:
+            seed_bath_model_mirror()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('seed refuses non-demo twin store')
+assert 'twin-bath-model-mirror' in OPT_IN_SHOTS
+assert 'twin-bath-model-mirror' in SURFACE_LABELS
+'''
+        result=subprocess.run([sys.executable,'-B','-c',code],cwd=ROOT,capture_output=True,text=True,timeout=60)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_bath_scene_is_separate_and_registered(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_seed, demo_capture

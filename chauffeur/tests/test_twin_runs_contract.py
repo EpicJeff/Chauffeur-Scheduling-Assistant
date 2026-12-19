@@ -784,6 +784,8 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(reco
         for typ in ['mirror','medicine']:
             check({},'A mirror cannot be wider than its element.',dict(type='vanity',width_in=18,upper=dict(type=typ,width_in=20)))
             check({},element=dict(type='vanity',upper=dict(type=typ)))
+            check({},element=dict(type='vanity',upper=dict(type=typ,model='invented-mirror')))
+            check({},'Choose a Library model.',dict(type='vanity',upper=dict(type=typ,model='')))
         for key,lo,hi in [('counter_in',30,38),('depth_in',16,24)]:
             for value in [lo,hi,lo-1,hi+1,True,None]:
                 label='counter height' if key=='counter_in' else 'depth'

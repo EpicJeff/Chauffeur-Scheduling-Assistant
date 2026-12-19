@@ -569,7 +569,7 @@ def _bath_record_error(value):
             u=e['upper']
             if not isinstance(u,dict) or u.get('type') not in s['uppers']: return f'Choose a valid upper for {name}.'
             mirror=u['type']=='mirror'; medicine=u['type']=='medicine'
-            allowed={'type','frame','width_in','height_in','model','lights'} if mirror else {'type','mount','width_in','height_in'} if medicine else {'type'}
+            allowed={'type','frame','width_in','height_in','model','lights'} if mirror else {'type','mount','width_in','height_in','model'} if medicine else {'type'}
             if 'lights' in u:
                 if not mirror: return 'Lights go on a mirror.'
                 lights=u['lights']
