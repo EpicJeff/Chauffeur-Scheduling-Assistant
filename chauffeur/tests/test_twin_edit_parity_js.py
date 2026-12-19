@@ -247,7 +247,7 @@ const cases={
  add_bath_floor:{op:'add_run',building:'a',kind:'bath_floor',room:'room',at:[6,6],elements:[{type:'freestanding_tub',variant:'slipper',filler:'right'}]},
  rotate_bath_floor:{op:'update_run',building:'a',run:'run:0',rotation:397},
  add_bath_preset:{op:'add_run',building:'a',kind:'bath',wall:'w0',side:'left',at:8,preset:'double_vanity'},
- update_bath_glass_side:{op:'update_run',building:'a',run:'run:0',elements:[{type:'shower',variant:'walk_in',glass_side:'right'}]},
+ update_bath_glass_side:{op:'update_run',building:'a',run:'run:0',elements:[{type:'shower',variant:'walk_in',glass_side:'right',front:'door',frame:'semi',trim:'metal',tile_top:'glass'}],materials:{frame:{color:'#aa7733'}}},
  update_bath_element:{op:'update_run',building:'a',run:'run:0',elements:[{type:'vessel_vanity',variant:'floating',upper:{type:'medicine',mount:'recessed'}}]},
  add_table:{op:'add_run',building:'a',kind:'island',form:'table',host:{floor:'room'},at:[6,6]},
  update_table:{op:'update_run',building:'a',run:'run:0',length_in:96,width_in:42,height_in:30,legs:'inset'},
