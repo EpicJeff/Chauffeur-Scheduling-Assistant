@@ -16,9 +16,9 @@ const orientation=frame=>{
 export function runModelPlacement(copyBox,frame,{width,height,depth,frontMin=null,topMin=null,restOn=null}) {
   const quaternion=orientation(frame),box=copyBox.clone().applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(quaternion));
   const size=box.getSize(new THREE.Vector3()).divideScalar(FT);
-  // Deck fixtures fit horizontally; all existing box fits retain width/height.
+  // Deck fixtures fit width only; all existing box fits retain width/height.
   // Loaded copies already have the Library fix and must never be enlarged.
-  const shrink=Math.min(1,width/size.x,restOn?depth/size.z:height/size.y),scale=shrink/FT;
+  const shrink=Math.min(1,width/size.x,restOn?1:height/size.y),scale=shrink/FT;
   // Depth can push the front proud, but cannot put the back behind its box.
   const front=Math.max(frontMin??depth,size.z*shrink);
   let bottom=topMin===null?0:Math.max(0,topMin-size.y*shrink);
@@ -66,9 +66,11 @@ export function runModelFitMessages(building,run,kit) {
     const type=fixture?fixture.kind:/:faucet|:spout|:filler/.test(index)?'faucet':index.includes(':head')?'shower_head':index.includes(':upper')?e.upper.type:e.type;
     const label=type.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()),fmt=v=>Math.round(v*10)/10;
     // Report the controlling axis, the one that actually sets the uniform fit.
-    const other=slot.restOn?'depth':'height',axis=slot.width/size.x<=slot[other]/size[other==='depth'?'z':'y']?'width':other;
-    const actual=size[axis==='width'?'x':axis==='depth'?'z':'y'],limit=slot[axis]*12;
-    if(actual>limit+1e-4)messages.push(`${label} model is ${fmt(actual)} in ${axis==='width'?'wide':axis==='depth'?'deep':'tall'}; shrunk to the ${fmt(limit)} in slot.`);
+    const axis=slot.restOn||slot.width/size.x<=slot.height/size.y?'width':'height';
+    const actual=size[axis==='width'?'x':'y'],limit=slot[axis]*12;
+    if(actual>limit+1e-4)messages.push(`${label} model is ${fmt(actual)} in ${axis==='width'?'wide':'tall'}; shrunk to the ${fmt(limit)} in slot.`);
+    const depth=size.z*fit.scale*FT,overhang=depth-slot.depth*12;
+    if(slot.restOn&&overhang>.05)messages.push(`${label} model is ${depth.toFixed(1)} in deep; its front sits ${overhang.toFixed(1)} in past the counter.`);
     if(slot.restOn?.cabinetMin!=null&&fit.bottom<slot.restOn.cabinetMin-1e-6)messages.push('This rangetop model is deeper than the cabinet below it.');
     return fit;
   }},{building,runs:[run],level,group:new THREE.Group(),tier:'low'});
