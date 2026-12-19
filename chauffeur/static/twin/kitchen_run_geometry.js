@@ -427,8 +427,6 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       return [a+left,b-right];
     };
     const rangeModelTop=e=>Math.min(ct+12*I,!island&&e.upper.type!=='none'?ub:Infinity);
-    // Island fronts are reflected about the base depth; their edge includes the deepest pull-forward.
-    const counterFront=()=>island?baseDepth-f.counter.lo[1]:cd;
     // The same lower builders serve wall runs, island fronts and live drags.
     const newLower=(e,index,a,b,toe)=>{
       const model=!!e.model&&!!buildApplianceModel;
@@ -437,7 +435,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         box('box',a,b,toe,baseTop,0,depth-.75*I);filler(e,a,b,toe);return true;
       }
       if(e.type==='rangetop'){
-        const fit=model?fitted(e.model,index,a,b,0,ct,0,cd,null,null,'appliance',null,{plane:ct,front:counterFront(),top:ct+2*I,cabinetMin:toe+8*I}):null;
+        const fit=model?fitted(e.model,index,a,b,0,ct,0,cd,null,null,'appliance',null,{plane:ct,front:cd,top:ct+2*I,cabinetMin:toe+8*I}):null;
         const low=Number.isFinite(fit?.bottom)?Math.max(toe+8*I,Math.min(ct-6*I,fit.bottom)):ct-6*I;
         box('box',a,b,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
         box('box',a,b,toe,low,0,depth-.75*I);
@@ -544,7 +542,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
             else{front(a,b,baseTop-6*I,baseTop,depth,true);doors(a,b,toe+I,baseTop-6*I,depth);}
           }
           if(model){
-            if(e.type==='cooktop')fitted(e.model,index,a+I,b-I,ct,ct+2*I,I,depth-I,null,null,'appliance',null,{plane:ct,front:counterFront()});
+            if(e.type==='cooktop')fitted(e.model,index,a+I,b-I,ct,ct+2*I,I,depth-I,null,null,'appliance',null,{plane:ct,front:cd});
             else if(e.type!=='sink')fitted(e.model,index,a,b,0,e.type==='range'?rangeModelTop(e):baseTop,0,depth);
           }else if(e.type==='dishwasher'){
             box('appliance',a,b,0,baseTop,0,depth);handle(a,b,baseTop-4*I,baseTop-2*I,depth,true,false,1,true);

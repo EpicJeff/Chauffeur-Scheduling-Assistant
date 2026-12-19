@@ -2312,13 +2312,13 @@ await regression('Ordinary loads retain their initial sky cover and flattened li
    for(const type of ['cooktop','rangetop'])for(const island of [false,true])for(const tier of ['high','low'])for(const spec of [
     {height:10},{height:10,mount:true},{height:10,mount:true,authored:90,turn:270,fixScale:2},
     {height:10,mount:true,side:true},{height:10,mount:true,authored:90,side:'left'},
-    {height:10,wide:true},{height:10,deep:true},{height:10,wide:true,deep:true},{height:10,small:true},...(type==='rangetop'?[{height:3,depth:27},{height:10,mount:true,mountIn:3},{height:20},{height:30},{height:30,deep:true}]:[{height:3,depth:23.5}]),...(island?[{height:3,depth:27,neighbourForward:3},{height:3,depth:36,neighbourForward:3}]:[])
+    {height:10,wide:true},{height:10,deep:true},{height:10,wide:true,deep:true},{height:10,small:true},...(type==='rangetop'?[{height:3,depth:27},{height:10,mount:true,mountIn:3},{height:20},{height:30},{height:30,deep:true}]:[{height:3,depth:23.5}]),...(island?[{height:3,depth:27,neighbourForward:3},{height:3,depth:36,neighbourForward:3}]:[]),{height:3,depth:30,ownForward:3},{height:3,depth:27,ownForward:3}
    ]){
-    const width=type==='cooktop'?28:36,w=spec.wide?width*2:spec.small?width/2:width,d=spec.depth??(spec.deep?48:20),s=Math.min(1,width/w),slotDepth=type==='cooktop'?22:25.5,id='task63-'+fixtures.size;
+    const width=type==='cooktop'?28:36,w=spec.wide?width*2:spec.small?width/2:width,d=spec.depth??(spec.deep?48:20),s=Math.min(1,width/w),fw=spec.ownForward??0,slotDepth=(type==='cooktop'?22:25.5)+fw,id='task63-'+fixtures.size;
     fixture(id,[w,spec.height,d],spec);
     const record=config.kit.manifest[id],mountHeight=spec.mountIn??(type==='cooktop'?3:spec.height-2);
     if(spec.mount){record.anchors=[{id:'mount',kind:'mount',at:[0,mountHeight*.0254/(spec.fixScale||1),0],dir:spec.side==='left'?[-1,0,0]:spec.side?[0,0,-1]:[0,-1,0]}];rememberImport(record);}
-    const e={type,width_in:type==='cooktop'?30:36,model:id,upper:{type:'none'},...(type==='rangetop'?{variant:'doors'}:{})};
+    const e={type,width_in:type==='cooktop'?30:36,model:id,upper:{type:'none'},...(type==='rangetop'?{variant:'doors'}:{}),...(fw?{forward_in:fw}:{})};
     const p=island?islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],rotation:37,elements:[e]}]):plan([e]);
     if(spec.neighbourForward)p.buildings[0].runs[0].elements.push({type:'base',width_in:36,forward_in:spec.neighbourForward,upper:{type:'none'}});
     const b=p.buildings[0],o=await build(p,tier),read=slot=>(island?islandLocalTriangles(o,p,slot).filter(t=>slot==='model'||t.c[2]<.1&&t.c[0]>.1&&t.c[0]<2.9):localTriangles(o,p,slot)).flatMap(t=>t.v),v=read('model'),bottom=spec.mount?36-mountHeight*s:type==='cooktop'?36:38-spec.height*s;
@@ -2339,7 +2339,8 @@ await regression('Ordinary loads retain their initial sky cover and flattened li
     const label=type==='cooktop'?'Cooktop':'Rangetop';
     assert.equal(messages.some(m=>m.includes('shrunk to')),!!spec.wide,'deck models shrink only for width');
     if(spec.wide)assert.ok(messages.includes(`${label} model is ${w} in wide; shrunk to the ${width} in slot.`));
-    const overhang=(type==='cooktop'?1:0)+d*s-25.5-(spec.neighbourForward??0);
+    // Each column's counter edge is its own: a neighbour's pull-forward never hides the note.
+    const overhang=(type==='cooktop'?1:0)+d*s-25.5-fw;
     assert.equal(messages.some(m=>m.includes('past the counter')),overhang>.05,'warn only for scaled depth beyond the counter edge');
     if(overhang>.05)assert.ok(messages.includes(`${label} model is ${(d*s).toFixed(1)} in deep; its front sits ${overhang.toFixed(1)} in past the counter.`));
    }
