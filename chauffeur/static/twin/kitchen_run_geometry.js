@@ -551,7 +551,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           let x=start;for(const e of p.back.elements){const next=x+elementFootprintIn(p,e)*I;storage(e,x,next,backDepth,true,outer(x,next));x=next;}
         }else if(span.width>=6-EPS){
           const bays=Math.ceil((end-start)/(36*I)-EPS),w=(end-start)/bays;
-          for(let j=0;j<bays;j++)storage({type:'base',splitIn:24},start+j*w,start+(j+1)*w,backDepth);
+          for(let j=0;j<bays;j++)storage({type:'base',splitIn:21},start+j*w,start+(j+1)*w,backDepth);
         }
         localTransform=null;
       }else{
@@ -599,7 +599,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
             new THREE.Vector3(0,1,0),new THREE.Vector3(side==='left'?-1:1,0,0))
             .setPosition(side==='left'?p.ends.depth_in*I:bw-p.ends.depth_in*I,0,side==='left'?zoneStart:zoneEnd);
           const length=zoneEnd-zoneStart,bays=Math.ceil(length/(36*I)-EPS),w=length/bays;
-          for(let j=0;j<bays;j++)storage({type:kind==='cabinet'?'base':'shelves',splitIn:24},j*w,(j+1)*w,p.ends.depth_in*I,true,{left:j===0,right:j===bays-1});
+          for(let j=0;j<bays;j++)storage({type:kind==='cabinet'?'base':'shelves',splitIn:21},j*w,(j+1)*w,p.ends.depth_in*I,true,{left:j===0,right:j===bays-1});
           localTransform=null;
         }else if(kind==='waterfall'){
           if(side==='left')box('counter',loX,loX+thk,0,baseTop,counterFront,hiZ);

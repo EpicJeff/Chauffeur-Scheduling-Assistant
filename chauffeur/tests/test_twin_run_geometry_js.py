@@ -324,7 +324,7 @@ await regression('Task47 turned pantry, upper filler, hutch and conditional bake
   const chimney=plan([{type:'base',width_in:30,upper:{type:'cabinet',hutch:true}},{type:'range',width_in:36,upper:{type:'chimney_hood'}},{type:'base',width_in:30}]),co=await build(chimney,tier);
   const canopySide=localTriangles(co,chimney,'backsplash').filter(t=>t.c[0]>17.5&&t.c[0]<17.75);assert.ok(canopySide.length);near(Math.min(...canopySide.flatMap(t=>t.v.map(v=>v[1]))),3);
  }
- const features=[['+run-end-turn-2',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-4',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}]];
+ const features=[['+run-end-turn-2',[{type:'pantry',faces:'end',width_in:9}],{}],['+run-filler-upper-1',[{type:'filler'}],{}],['+hutch-upper-1',[{type:'base',upper:{type:'cabinet',hutch:true}}],{}],['+island-end-behind-4',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}],['+island-doors-21-1',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],ends:{left:'cabinet'}}],['+island-doors-21-1',[{type:'base'}],{kind:'island',host:{floor:'room'},at:[12,12],faces:'both'}]];
  for(const [marker,e,extra] of features){
   assert.ok(!keyInputs({plan:plan()}).generator.includes(marker));
   const p=plan(e,extra);assert.ok(keyInputs({plan:p}).generator.includes(marker));p.buildings[0].runs[0].state='ghost';assert.ok(!keyInputs({plan:p}).generator.includes(marker));
@@ -3601,8 +3601,8 @@ await regression('Task 31 storage ends use even supported bays and finished cabi
   }
   if(kind==='cabinet'){
    const doorPlane=side==='left'?0:3,fronts=end('doors').filter(t=>outward(t)&&Math.abs(t.c[0]-doorPlane)<1e-4);
-   const doorsPerBay=w*12>24+1e-6?2:1;
-   assert.equal(fronts.length,n*doorsPerBay*2,'each equal end bay has one door up to 24 in, otherwise a pair');
+   const doorsPerBay=w*12>21+1e-6?2:1;
+   assert.equal(fronts.length,n*doorsPerBay*2,'each equal end bay has one door up to 21 in, otherwise a pair');
    for(let j=0;j<n*doorsPerBay;j++){
     const a=lo+j*length/(n*doorsPerBay),b=a+length/(n*doorsPerBay),v=fronts.filter(t=>t.c[2]>a&&t.c[2]<b).flatMap(t=>t.v);
     assert.ok(v.length);near(Math.max(...v.map(v=>v[2]))-Math.min(...v.map(v=>v[2])),length/(n*doorsPerBay)-(tier==='high'?1/96:0));
@@ -3717,7 +3717,7 @@ await regression('Task 31 second demo island cost pin',async()=>{
    assert.equal(p.buildings[0].runs.length,config.kitchenDemo.buildings[0].runs.length+1,'real demo seed adds the second island');
   const o=await build(p,tier),stats=kitchenStats(o.root,{tier});
   console.log('ISLAND_BACK_ENDS_COST '+JSON.stringify({tier,before,after:stats,deltaTriangles:stats.triangles-before.triangles}));
-   assert.equal(stats.triangles-before.triangles,tier==='high'?948:408,'rear row fits between two storage ends inside the island length');
+   assert.equal(stats.triangles-before.triangles,tier==='high'?1020:420,'rear row fits between two storage ends inside the island length');
   assert.equal(stats.draws,before.draws,'0 new draws');
   const materials=o=>[...new Set(meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run').map(x=>{const {uuid,metadata,...m}=x.material.toJSON();return JSON.stringify(m);} ))].sort();
   assert.deepEqual(materials(o),materials(base),'0 new programs');
