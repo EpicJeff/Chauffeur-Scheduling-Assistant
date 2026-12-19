@@ -69,7 +69,7 @@ export function runModelFitMessages(building,run,kit) {
     const axis=slot.restOn||slot.width/size.x<=slot.height/size.y?'width':'height';
     const actual=size[axis==='width'?'x':'y'],limit=slot[axis]*12;
     if(actual>limit+1e-4)messages.push(`${label} model is ${fmt(actual)} in ${axis==='width'?'wide':'tall'}; shrunk to the ${fmt(limit)} in slot.`);
-    const depth=size.z*fit.scale*FT,overhang=depth-slot.depth*12;
+    const depth=size.z*fit.scale*FT,overhang=slot.restOn?Math.max(slot.depth*12,depth)-slot.restOn.front*12:0;
     if(slot.restOn&&overhang>.05)messages.push(`${label} model is ${depth.toFixed(1)} in deep; its front sits ${overhang.toFixed(1)} in past the counter.`);
     if(slot.restOn?.cabinetMin!=null&&fit.bottom<slot.restOn.cabinetMin-1e-6)messages.push('This rangetop model is deeper than the cabinet below it.');
     return fit;

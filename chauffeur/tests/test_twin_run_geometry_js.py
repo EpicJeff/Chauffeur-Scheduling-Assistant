@@ -1102,7 +1102,7 @@ await regression('Task63 rangetop doors and default drawers share both run build
  }
  for(const [marker,e] of [['+cooktop-rest-2',{type:'cooktop',model:'test'}],['+cooktop-rest-2',{type:'rangetop',model:'test'}],['+rangetop-doors-1',{type:'rangetop',variant:'doors'}]])for(const island of [false,true]){
   const p=plan([structuredClone(e)],island?{kind:'island',host:{floor:'room'},at:[12,12]}:{}),stamp=()=>keyInputs({plan:p}).generator.includes(marker);
-  assert.ok(stamp());for(const state of ['ghost','proposal']){p.buildings[0].runs[0].state=state;assert.ok(!stamp());}
+  assert.ok(stamp());assert.ok(!keyInputs({plan:p}).generator.includes('+cooktop-rest-1'));for(const state of ['ghost','proposal']){p.buildings[0].runs[0].state=state;assert.ok(!stamp());}
   delete p.buildings[0].runs[0].state;p.buildings[0].runs[0].elements[0].width_in=-1;assert.ok(!stamp());
  }
  for(const e of [{type:'cooktop'},{type:'rangetop'},{type:'range',model:'test'}])assert.ok(!keyInputs({plan:plan([e])}).generator.includes('+cooktop-rest-2'));
@@ -2312,7 +2312,7 @@ await regression('Ordinary loads retain their initial sky cover and flattened li
    for(const type of ['cooktop','rangetop'])for(const island of [false,true])for(const tier of ['high','low'])for(const spec of [
     {height:10},{height:10,mount:true},{height:10,mount:true,authored:90,turn:270,fixScale:2},
     {height:10,mount:true,side:true},{height:10,mount:true,authored:90,side:'left'},
-    {height:10,wide:true},{height:10,deep:true},{height:10,wide:true,deep:true},{height:10,small:true},...(type==='rangetop'?[{height:3,depth:27},{height:10,mount:true,mountIn:3},{height:20},{height:30},{height:30,deep:true}]:[])
+    {height:10,wide:true},{height:10,deep:true},{height:10,wide:true,deep:true},{height:10,small:true},...(type==='rangetop'?[{height:3,depth:27},{height:10,mount:true,mountIn:3},{height:20},{height:30},{height:30,deep:true}]:[{height:3,depth:23.5}]),...(island?[{height:3,depth:27,neighbourForward:3},{height:3,depth:36,neighbourForward:3}]:[])
    ]){
     const width=type==='cooktop'?28:36,w=spec.wide?width*2:spec.small?width/2:width,d=spec.depth??(spec.deep?48:20),s=Math.min(1,width/w),slotDepth=type==='cooktop'?22:25.5,id='task63-'+fixtures.size;
     fixture(id,[w,spec.height,d],spec);
@@ -2320,6 +2320,7 @@ await regression('Ordinary loads retain their initial sky cover and flattened li
     if(spec.mount){record.anchors=[{id:'mount',kind:'mount',at:[0,mountHeight*.0254/(spec.fixScale||1),0],dir:spec.side==='left'?[-1,0,0]:spec.side?[0,0,-1]:[0,-1,0]}];rememberImport(record);}
     const e={type,width_in:type==='cooktop'?30:36,model:id,upper:{type:'none'},...(type==='rangetop'?{variant:'doors'}:{})};
     const p=island?islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],rotation:37,elements:[e]}]):plan([e]);
+    if(spec.neighbourForward)p.buildings[0].runs[0].elements.push({type:'base',width_in:36,forward_in:spec.neighbourForward,upper:{type:'none'}});
     const b=p.buildings[0],o=await build(p,tier),read=slot=>(island?islandLocalTriangles(o,p,slot).filter(t=>slot==='model'||t.c[2]<.1&&t.c[0]>.1&&t.c[0]<2.9):localTriangles(o,p,slot)).flatMap(t=>t.v),v=read('model'),bottom=spec.mount?36-mountHeight*s:type==='cooktop'?36:38-spec.height*s;
     near(Math.min(...v.map(v=>v[1])),bottom/12);near(Math.max(...v.map(v=>v[1])),(bottom+spec.height*s)/12);
     near(Math.max(...v.map(v=>v[0]))-Math.min(...v.map(v=>v[0])),w*s/12);
@@ -2338,8 +2339,8 @@ await regression('Ordinary loads retain their initial sky cover and flattened li
     const label=type==='cooktop'?'Cooktop':'Rangetop';
     assert.equal(messages.some(m=>m.includes('shrunk to')),!!spec.wide,'deck models shrink only for width');
     if(spec.wide)assert.ok(messages.includes(`${label} model is ${w} in wide; shrunk to the ${width} in slot.`));
-    const overhang=d*s-slotDepth;
-    assert.equal(messages.some(m=>m.includes('past the counter')),overhang>.05,'warn only for scaled depth beyond the slot');
+    const overhang=(type==='cooktop'?1:0)+d*s-25.5-(spec.neighbourForward??0);
+    assert.equal(messages.some(m=>m.includes('past the counter')),overhang>.05,'warn only for scaled depth beyond the counter edge');
     if(overhang>.05)assert.ok(messages.includes(`${label} model is ${(d*s).toFixed(1)} in deep; its front sits ${overhang.toFixed(1)} in past the counter.`));
    }
   });

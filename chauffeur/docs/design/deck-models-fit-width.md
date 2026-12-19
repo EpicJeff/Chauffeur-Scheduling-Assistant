@@ -2,7 +2,7 @@
 
 ## Problem
 
-A Library rangetop model sits at the right height now, but it comes out too narrow for its opening. Deck models (rangetop, cooktop) are scaled uniformly to fit both the opening width and the counter depth (25.5 in for a rangetop, 22 in for a cooktop). Real rangetops with knobs run 26-28 in deep, so depth sets the scale and the width ends up short of the opening.
+A Library rangetop model sits at the right height now, but it comes out too narrow for its opening. Deck models (rangetop, cooktop) are scaled uniformly to fit both the opening width and the slot depth: a rangetop slot spans the 25.5 in counter depth, while a cooktop fits a 22 in cut-out. Real rangetops with knobs run 26-28 in deep, so depth sets the scale and the width ends up short of the opening.
 
 ## Change
 
