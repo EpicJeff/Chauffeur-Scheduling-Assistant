@@ -2423,6 +2423,23 @@ piece.querySelector('[aria-label="Right end"]').hidden=true;assert.equal(check(c
             self.assertEqual([call.args[1] for call in worker.call_args_list],
                              [['twin-overview'], ['twin-built-ins'], ['twin-mudroom']])
 
+    def test_single_laundry_seed_and_capture_contract(self):
+        from tools import demo_seed, demo_capture as demo
+        from services import twin_runs
+        from services.twin_model_bridge import flatten
+        for variant in ('single','side_by_side'):
+            b=flatten(demo_seed.laundry_demo_model(variant))['buildings'][0]
+            r=next(r for r in b['runs'] if any(e['type']=='laundry' for e in r['elements']))
+            self.assertEqual(r['elements'][0]['variant'],variant)
+            self.assertEqual(r['elements'][0]['width_in'],27 if variant=='single' else 60)
+            self.assertEqual(twin_runs.run_fit(b,r),[])
+        self.assertIn('twin-laundry-single',demo.OPT_IN_SHOTS)
+        self.assertIn('twin-laundry-single',demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['twin-laundry-single']),['twin-laundry-single'])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo,'_capture_staged') as worker:
+            demo.capture(out,['twin-overview','twin-laundry-single'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list],[['twin-overview'],['twin-laundry-single']])
+
     def test_porch_fireplace_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo

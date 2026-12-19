@@ -1,4 +1,4 @@
-import { runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset, BATH_PRESETS, bathPreset, elementSpec, faceWindows } from '../kitchen_runs.js';
+import { elementFootprintIn, runFrame, runError, runFit, runSlideAt, defaultRunAt, defaultRunElements, BUILT_IN_PRESETS, builtInPreset, BATH_PRESETS, bathPreset, elementSpec, faceWindows } from '../kitchen_runs.js';
 import { roomFireplaceFrame, roomFireplaceError, defaultRoomFireplaceAt } from '../room_fireplaces.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
@@ -326,8 +326,9 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         const at=point.reduce((n,v,i)=>n+(v-wall.from[i])*d[i]/length,0),host={wall:wall.id,side};
         // Ask the same defaults as add_run: use the widest clear span, then
         // clamp the clicked left end. A blocked clicked spot leaves at to the op.
-        const defaultAt=defaultRunAt(b,wall,side,6.5),elements=defaultRunElements(defaultAt===null?0:6.5);
-        const r={host,at,elements},f=runFrame(b,r),width=elements.reduce((n,e)=>n+e.width_in,0)/12;
+        const defaults=defaultRunElements(Infinity),defaultWidth=defaults.reduce((n,e)=>n+elementFootprintIn({},e),0)/12;
+        const defaultAt=defaultRunAt(b,wall,side,defaultWidth),elements=defaultAt===null?defaultRunElements(0):defaults;
+        const r={host,at,elements},f=runFrame(b,r),width=elements.reduce((n,e)=>n+elementFootprintIn(r,e),0)/12;
         if(f)r.at=runSlideAt(r,f,at);
         const reason=runError(b,r);if(reason){note(reason);return;}
         const fits=f.line.end-f.line.start>=width&&!runFit(b,r).some(i=>['wall_end','door','fireplace','run'].includes(i.kind));
@@ -370,7 +371,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
                   place={at};
                 }else{
                   first.at=runSlideAt(first,f,at);
-                  const width=first.elements.reduce((n,e)=>n+(e.width_in??elementSpec(first,e).width_in[2]),0)/12;
+                  const width=first.elements.reduce((n,e)=>n+elementFootprintIn(first,e),0)/12;
                   const fits=f.line.end-f.line.start>=width&&!runFit(curBuilding,first).some(i=>['wall_end','door','fireplace','run'].includes(i.kind));
                   place=fits?{at:first.at}:{};
                 }

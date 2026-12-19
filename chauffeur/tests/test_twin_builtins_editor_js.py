@@ -252,6 +252,29 @@ await test('Laundry variant switch drops upper for stacked and raises width to 5
   await change('Element 1 variant','side_by_side');
   assert.equal(h.ops.at(-1).elements[0].variant,'side_by_side');
   assert.equal(h.ops.at(-1).elements[0].width_in,54);
+  const variants=card().querySelector('[aria-label="Element 1 variant"]');
+  assert.deepEqual([...variants.children].map(o=>[o.value,o.textContent]),[['side_by_side','Side by side'],['stacked','Stacked'],['single','Single unit']]);
+  await change('Element 1 variant','single');
+  assert.equal(h.ops.at(-1).elements[0].width_in,27,'single snaps an out-of-range opening');
+  let width=card().querySelector('[aria-label="Element 1 width (in)"]');
+  assert.equal(width.min,'24');assert.equal(width.max,'36');
+  await change('Element 1 width (in)',32);
+  await change('Element 1 variant','stacked');
+  await change('Element 1 variant','single');
+  assert.equal(h.ops.at(-1).elements[0].width_in,32,'single keeps an opening in range');
+ }finally{h.dispose();}
+});
+await test('Single laundry Auto and Fill off retain opening inches and label its footprint',async()=>{
+ const {runSpan}=await import(file('static/twin/kitchen_runs.js'));
+ const p=roomPlan(),b=p.buildings[0],r={id:'run:0',kind:'built_in',host:{wall:'middle',side:'left'},at:8,fill:true,elements:[{type:'laundry',variant:'single'}]};b.runs=[r];
+ const span=runSpan(b,r),fixed=((span.hi_ft-span.lo_ft)*12-28.5)/2;
+ r.elements.push({type:'filler',width_in:fixed},{type:'filler',width_in:fixed});
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  assert.equal(card().querySelector('[aria-label="Element 1 width (in)"]').placeholder,'Auto (27 in)');
+  assert.ok(card().querySelector('[data-run-element="0"]').textContent.includes('28.5 in with panels'));
+  await change('Fill space',false);
+  assert.equal(h.ops.at(-1).elements[0].width_in,27,'panels are subtracted before saving the opening');
  }finally{h.dispose();}
 });
 await test('Scene Built-in row, search, crumbs, locked hint, single and multi-delete wording',async()=>{

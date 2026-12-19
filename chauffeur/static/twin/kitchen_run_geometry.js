@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, islandBackSpan, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
+import { kitchenRun, elementFootprintIn, islandBackSpan, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
 import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
 import { buildBathParts, buildFreestandingTub } from './bath_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
@@ -479,7 +479,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       const columns=[];
       let cursor=0;
       for(let index=0;index<p.elements.length;index++){
-        const e=p.elements[index],a=cursor,b=cursor+e.width_in*I;cursor=b;
+        const e=p.elements[index],a=cursor,b=cursor+elementFootprintIn(p,e)*I;cursor=b;
         columns.push({index,e,a,b});
       }
       localTransform=frontTransform;
@@ -548,7 +548,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const outer=(a,b)=>({left:['cabinet','shelves'].includes(p.ends.left)&&Math.abs(a-start)<EPS?false:undefined,
           right:['cabinet','shelves'].includes(p.ends.right)&&Math.abs(b-end)<EPS?false:undefined});
         if(span.width>=6-EPS&&p.back.elements?.length){
-          let x=start;for(const e of p.back.elements){const next=x+e.width_in*I;storage(e,x,next,backDepth,true,outer(x,next));x=next;}
+          let x=start;for(const e of p.back.elements){const next=x+elementFootprintIn(p,e)*I;storage(e,x,next,backDepth,true,outer(x,next));x=next;}
         }else if(span.width>=6-EPS){
           const bays=Math.ceil((end-start)/(36*I)-EPS),w=(end-start)/bays;
           for(let j=0;j<bays;j++)storage({type:'base',splitIn:24},start+j*w,start+(j+1)*w,backDepth);

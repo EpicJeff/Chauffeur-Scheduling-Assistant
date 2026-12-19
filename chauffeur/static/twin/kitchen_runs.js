@@ -30,7 +30,7 @@ const storageEnd=type=>['cabinet','shelves'].includes(type);
 // Inches along the rear row; storage ends retain their own inward depth.
 export function islandBackSpan(run){
   const depth=run.ends?.depth_in??12,start=storageEnd(run.ends?.left)?depth:0;
-  const end=run.elements.reduce((n,e)=>n+e.width_in,0)-(storageEnd(run.ends?.right)?depth:0);
+  const end=run.elements.reduce((n,e)=>n+elementFootprintIn(run,e),0)-(storageEnd(run.ends?.right)?depth:0);
   return {start,end:Math.max(start,end),width:Math.max(0,end-start)};
 }
 const WALKWAY_MIN_IN=36,PENINSULA_GAP_IN=1,WALKWAY_SIDES={front:'in front of',back:'behind',left:'left of',right:'right of'};
@@ -66,7 +66,7 @@ for(const [type,name,width,variants,depth,top,upper] of [
   ['bookcase','Bookcase',[12,48,30],[],12,null,'none'],['desk','Desk',[30,72,42],[],24,30,'shelf'],
   ['seat','Seat',[24,96,48],['cubbies','drawers','doors','open'],18,18,'none'],
   ['media','Media',[36,96,60],['doors','open'],18,24,'panel'],
-  ['laundry','Laundry',[27,66,60],['side_by_side','stacked'],30,40,'cabinet'],
+  ['laundry','Laundry',[24,66,60],['side_by_side','stacked','single'],30,40,'cabinet'],
   ['hook_rail','Hook rail',[12,96,36],[],1,0,'none'],['filler','Filler',[1,96,3],[],null,null,'none']]){
   BUILT_IN_TYPES[type]={name,width_in:width,variants,depth_in:depth,top_in:top,upper,
     uppers:['tall','bookcase','filler','hook_rail'].includes(type)?['none']:BUILT_IN_UPPERS,model:type==='laundry'};
@@ -168,6 +168,9 @@ export function kitchenRun(run){
 
 export const takesPanels=e=>['dishwasher','beverage_fridge','wine_column','laundry'].includes(e.type)||e.type==='fridge'&&(e.variant??'bare')==='bare';
 export const panelInsets=e=>takesPanels(e)?[(e.panels??'both')==='both'||e.panels==='left'?.75/12:0,(e.panels??'both')==='both'||e.panels==='right'?.75/12:0]:[0,0];
+// Authored widths are openings; the run reserves the finished panels outside.
+export const elementFootprintIn=(run,e)=>(e.width_in??spec(run,e).width_in[2])+panelInsets(e).reduce((n,v)=>n+v*12,0);
+export const laundryMinimumIn=e=>e.variant==='stacked'?27:e.variant==='single'?24:54;
 
 export function recordError(value){
   if(object(value)&&value.kind==='bath_floor')return bathFloorRecordError(value);
@@ -323,10 +326,13 @@ export function recordError(value){
     }
     if(!built&&('depth_in' in e||object(e.upper)&&'depth_in' in e.upper))return 'Element and upper depth are for built-ins only.';
     if('depth_in' in e){if(e.type==='hook_rail')return 'Hook rails have no depth setting.';if(!Number.isFinite(e.depth_in)||e.depth_in<6||e.depth_in>36)return 'Choose a built-in depth from 6 to 36 in.';if(e.depth_in===s.depth_in)delete e.depth_in;}
+    if(built&&e.type==='laundry'&&e.variant==='single'&&Number.isFinite(e.width_in)&&(e.width_in<24||e.width_in>36))return 'Choose a single Laundry width from 24 to 36 in.';
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(e.width_in)||e.width_in<lo||e.width_in>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(e.width_in===d&&!(built&&r.fill))delete e.width_in;}
     if('variant' in e){if(built&&e.type==='laundry'&&e.variant===null)delete e.variant;else{if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}}
     if(e.type==='wine_column'&&e.variant==='double'&&(e.width_in??s.width_in[2])<36)return 'Choose a double Wine column width of at least 36 in.';
     if(built&&e.type==='laundry'&&(e.variant??'side_by_side')==='side_by_side'&&(e.width_in??s.width_in[2])<54)return 'Choose a side-by-side Laundry width of at least 54 in.';
+    if(built&&e.type==='laundry'&&e.variant==='stacked'&&(e.width_in??s.width_in[2])<27)return 'Choose a stacked Laundry width of at least 27 in.';
+    if(built&&e.type==='laundry'&&e.variant==='single'&&((e.width_in??s.width_in[2])<24||(e.width_in??s.width_in[2])>36)&&!(r.fill&&!('width_in' in e)))return 'Choose a single Laundry width from 24 to 36 in.';
     if(!built&&!island&&e.upper?.type==='niche'&&(e.width_in??s.width_in[2])<24)return 'A niche needs an upper at least 24 in wide.';
     if('upper' in e){
       if(!object(e.upper)||Object.keys(e.upper).some(k=>!['type','depth_in','height_in','model','glass','hutch'].includes(k))||!s.uppers.includes(e.upper.type))return island?"Islands can't have uppers.":`Choose a valid upper for ${name}.`;
@@ -588,7 +594,7 @@ export function floorPieceFrame(building,run){
     const toPlan=(x,z)=>centre.map((v,i)=>v+(x-w/2)*along[i]+(z-d/2)*inward[i]+0);
     return {room,level,floor,centre,along,inward,box:{lo:[0,0],hi:[w,d]},counter:{lo:[0,0],hi:[w,d]},footprint:[toPlan(0,0),toPlan(w,0),toPlan(w,d),toPlan(0,d)]};
   }
-  const bw=p.elements.reduce((n,e)=>n+e.width_in,0)/12,bd=(24+(p.faces==='both'?p.back.depth_in:0))/12;
+  const bw=p.elements.reduce((n,e)=>n+elementFootprintIn(p,e),0)/12,bd=(24+(p.faces==='both'?p.back.depth_in:0))/12;
   const ov=(SIZES.counter_depth_in-SIZES.base_depth_in)/12,side=p.seating.side,so=p.seating.overhang_in/12;
   const legOv=(3.5+1.5)/12;
   const forward=Math.max(0,...p.elements.map(e=>e.forward_in??0))/12;
@@ -603,13 +609,14 @@ export function floorPieceFrame(building,run){
 
 export const islandFrame=floorPieceFrame;
 
+// widths_in reserves footprints, including panels; an Auto opening is its share minus panels.
 export function runSpan(building,run){
   if(floorPiece(run))return null;
-  const widths=run.elements.map(e=>e.width_in??spec(run,e).width_in[2]),direction=run.host.side==='left'?-1:1;
+  const widths=run.elements.map(e=>elementFootprintIn(run,e)),direction=run.host.side==='left'?-1:1;
   let start=run.at;
   if(['built_in','bath'].includes(run.kind)&&run.fill){
     const span=freeSpans(building,run.host.wall,run.host.side,run,true).find(([a,b])=>start>=a-EPS&&start<=b+EPS),[lo,hi]=span||[start,start];
-    const shared=run.elements.map((e,i)=>'width_in' in e?null:i).filter(i=>i!==null),remaining=(hi-lo)*12-run.elements.reduce((n,e)=>n+(e.width_in??0),0);
+    const shared=run.elements.map((e,i)=>'width_in' in e?null:i).filter(i=>i!==null),remaining=(hi-lo)*12-run.elements.reduce((n,e)=>n+('width_in' in e?elementFootprintIn(run,e):0),0);
     for(const i of shared)widths[i]=Math.max(0,remaining/shared.length);
     return {lo_ft:lo,hi_ft:hi,widths_in:widths};
   }
@@ -805,12 +812,12 @@ function islandFit(building,run){
   const parsed=kitchenRun(run),issues=[],poly=f.room.polygon||[],fp=f.footprint,levelId=f.room.level;
   const noun=parsed.kind==='bath_floor'?'tub':parsed.form==='table'?'table':'island',title=noun[0].toUpperCase()+noun.slice(1);
   if(parsed.back?.elements){
-    const span=islandBackSpan(parsed),delta=parsed.back.elements.reduce((n,e)=>n+e.width_in,0)-span.width;
+    const span=islandBackSpan(parsed),delta=parsed.back.elements.reduce((n,e)=>n+elementFootprintIn(parsed,e),0)-span.width;
     const space=['left','right'].some(side=>storageEnd(parsed.ends[side]))?'space between the end cabinets':'island box';
     if(Math.abs(delta)>=.05){const inches=roundTenth(Math.abs(delta));issues.push({element:null,kind:delta>0?'overrun':'underfill',overrun_in:inches,message:`Back row ${delta>0?'runs':'is'} ${inches} in ${delta>0?'past':'short of'} the ${space}.`});}
   }
   if(parsed.kind==='island'&&parsed.form!=='table'){
-    const needed=['left','right'].filter(side=>storageEnd(parsed.ends[side])).length*(parsed.ends.depth_in??12)-parsed.elements.reduce((n,e)=>n+e.width_in,0);
+    const needed=['left','right'].filter(side=>storageEnd(parsed.ends[side])).length*(parsed.ends.depth_in??12)-parsed.elements.reduce((n,e)=>n+elementFootprintIn(parsed,e),0);
     if(needed>=.05){const inches=roundTenth(needed);issues.push({element:null,kind:'end',overrun_in:inches,message:`End cabinets need ${inches} in more island length.`});}
     if(parsed.faces==='both'&&-needed>EPS&&-needed<6-EPS)issues.push({element:null,kind:'end',message:'The space between the end cabinets is under 6 in; no back cabinet fits.'});
   }
@@ -954,8 +961,10 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
     if(!free)issues.push({element:0,kind:'fill',overrun_in:0,message:bath?'No free span at the bathroom position.':'No free span at the built-in position.'});
     else add(0,'fill',f.width_ft*12-(free[1]-free[0])*12,'needs {inches} in more free space.');
     for(const s of f.elements)if(!('width_in' in run.elements[s.index])){
-      const e=p.elements[s.index],minimum=e.type==='laundry'&&e.variant==='side_by_side'?54:spec(p,e).width_in[0];
-      add(s.index,'fill',minimum-(s.hi_ft-s.lo_ft)*12,'needs {inches} in more width to reach its minimum.');
+      const e=p.elements[s.index],minimum=e.type==='laundry'?laundryMinimumIn(e):spec(p,e).width_in[0];
+      const opening=(s.hi_ft-s.lo_ft)*12-(elementFootprintIn(p,{...e,width_in:0}));
+      add(s.index,'fill',minimum-opening,'needs {inches} in more width to reach its minimum.');
+      if(e.type==='laundry'&&e.variant==='single')add(s.index,'fill',opening-36,'exceeds its maximum width by {inches} in.');
     }
   }
   for(const s of f.elements){
@@ -1188,7 +1197,7 @@ export function builtInPreset(building,wall,side,name,at=null){
   const r={kind:'built_in',host,at:probe,elements};
   if(['bookcase_wall','laundry_wall'].includes(name))r.fill=true;
   if(name==='mudroom_bench')r.top={height_in:84};if(name==='laundry_wall')r.style={crown:true};if(name==='hook_rail')r.style={face_frame:false};
-  const width=elements.reduce((n,e)=>n+(e.width_in??BUILT_IN_TYPES[e.type].width_in[2]),0)/12;
+  const width=elements.reduce((n,e)=>n+elementFootprintIn(r,e),0)/12;
   if(at===null)r.at=r.fill?defaultFillAt(building,wall,side,line):defaultRunAt(building,wall,side,width)??(side==='left'?line.end:line.start);
   if(name==='window_seat'){
     const windows=faceWindows(line,building);
@@ -1212,15 +1221,18 @@ function defaultFillAt(building,wall,side='left',line=null){
   line??=wallFaceLine(building,{wall,side},{outsideCorners:true});
   return line?(line.start+line.end)/2:0;
 }
-export function defaultRunElements(span_ft){return span_ft>=6.5-EPS?[{type:'sink',width_in:36},{type:'dishwasher',width_in:24},{type:'base',width_in:18,variant:'drawers'}]:[{type:'base',width_in:36}];}
-export function defaultIslandElements(shortSideFt){return defaultRunElements(shortSideFt>=10-EPS?6.5:0);}
+export function defaultRunElements(span_ft){
+  const elements=[{type:'sink',width_in:36},{type:'dishwasher',width_in:24},{type:'base',width_in:18,variant:'drawers'}];
+  return span_ft>=elements.reduce((n,e)=>n+elementFootprintIn({},e),0)/12-EPS?elements:[{type:'base',width_in:36}];
+}
+export function defaultIslandElements(shortSideFt){return defaultRunElements(shortSideFt>=10-EPS?Infinity:0);}
 export function fillOffAt(building,run,widthFt=null){
   const span=runSpan(building,run);if(!span)return run.at??0;
   const {lo_ft:lo,hi_ft:hi}=span,side=run.host.side;
   if(hi-lo<=EPS)return side==='left'?hi:lo;
   if(widthFt==null){
     const p=kitchenRun({...run,fill:false});
-    widthFt=p.elements.reduce((n,e)=>n+(e.width_in??spec(p,e).width_in[2]),0)/12;
+    widthFt=p.elements.reduce((n,e)=>n+elementFootprintIn(p,e),0)/12;
   }
   const line=wallFaceLine(building,run.host,{outsideCorners:true}),obstacles=[];
   if(line){
@@ -1323,7 +1335,7 @@ export function applyRunOperation(building,op){
     const defaulting=adding&&r.at==null;if(defaulting)r.at=isIsland?[0,0]:0;
     let error=recordError(r);if(error)return error;
     if(!adding&&['built_in','bath'].includes(currentKind)&&previous.fill&&'fill' in op&&!op.fill&&!('at' in op)){
-      const newWidth=kitchenRun(r).elements.reduce((n,e)=>n+(e.width_in??spec(r,e).width_in[2]),0)/12;
+      const newWidth=kitchenRun(r).elements.reduce((n,e)=>n+elementFootprintIn(r,e),0)/12;
       r.at=fillOffAt(building,{...previous,host:r.host},newWidth);
     }
     if(defaulting){
@@ -1331,7 +1343,7 @@ export function applyRunOperation(building,op){
         const rm=(building.rooms||[]).find(rm=>rm.id===r.host.floor&&!lost(rm));
         if(rm?.polygon?.length)r.at=polygonCentroid(rm.polygon);
       }else if(['built_in','bath'].includes(r.kind)&&r.fill)r.at=defaultFillAt(building,r.host.wall,r.host.side);
-      else{const width=kitchenRun(r).elements.reduce((n,e)=>n+(e.width_in??spec(r,e).width_in[2]),0)/12;let at=defaultRunAt(building,r.host.wall,r.host.side,width);if(at===null){const f=wallFaceLine(building,r.host,{outsideCorners:true});at=f?(r.host.side==='left'?f.end:f.start):0;}r.at=at;}
+      else{const width=kitchenRun(r).elements.reduce((n,e)=>n+elementFootprintIn(r,e),0)/12;let at=defaultRunAt(building,r.host.wall,r.host.side,width);if(at===null){const f=wallFaceLine(building,r.host,{outsideCorners:true});at=f?(r.host.side==='left'?f.end:f.start):0;}r.at=at;}
     }
     error=runError(building,r);if(error)return error;
     for(const [k,v] of Object.entries(previous))if(![...FIELDS,'id','state','why','ghost_by','normalize_why'].includes(k))r[k]=v;

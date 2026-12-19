@@ -537,13 +537,13 @@ def kitchen_demo_model():
     plan['buildings'] = [building]
     building['rooms'][0]['name'] = 'Kitchen'
     building['openings'].append(dict(id='kitchen-window', wall='w2', kind='window',
-                                    at=8.25, width=3, sill=3.5, head=7))
+                                    at=8.375, width=3, sill=3.5, head=7))
     model = assemble(plan)[0]
     # w2 runs west, w1 north. The lower id owns the back/east blind corner;
     # the returning base starts 24 in away from that corner square.
-    # Six extra inches on the owner and window keep the sink centred.
+    # Keep the sink centred and the corner end flush after its outside panels.
     for wall, at, elements in [
-        ('w2', 9.75, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
+        ('w2', 9.875, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
                       dict(type='base', width_in=18, variant='drawers'), dict(type='base', width_in=36, upper=dict(type='floating_shelf'))]),
         ('w1', 19.75, [dict(type='base', width_in=18, upper=dict(type='stacked')), dict(type='range', width_in=30, upper=dict(type='chimney_hood')),
                        dict(type='base', width_in=18, variant='drawers', upper=dict(type='stacked')), dict(type='pantry', width_in=24),
@@ -580,7 +580,7 @@ def kitchen_table_demo_model():
     from services import twin_model_ops
     model = kitchen_demo_model()
     return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
-        form='table', host=dict(floor='rm1'), at=[32.0625, 16.625], rotation=90,
+        form='table', host=dict(floor='rm1'), at=[32.125, 16.625], rotation=90,
         length_in=72, width_in=36, height_in=36, legs='corner'))[0]
 
 
@@ -784,6 +784,21 @@ def seed_built_ins():
     _require_demo_storage('demo built-ins seed')
     from services import twin_store
     twin_store.update_model(lambda _: built_ins_demo_model(), 'edit', note='demo fireplace alcoves and mudroom bench')
+
+
+def laundry_demo_model(variant='single'):
+    """Invented mudroom laundry, sharing the built-in demo's wall and camera."""
+    model=built_ins_demo_model()
+    run=next(r for r in model['buildings'][0]['runs'] if any(e['type']=='seat' for e in r['elements']))
+    run['elements']=[dict(type='laundry',variant=variant,width_in=27 if variant=='single' else 60,
+                          upper=dict(type='cabinet'))]
+    return model
+
+
+def seed_laundry_single():
+    _require_demo_storage('demo single laundry seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: laundry_demo_model(), 'edit', note='demo single-unit laundry')
 
 
 def seed_room_fireplace():

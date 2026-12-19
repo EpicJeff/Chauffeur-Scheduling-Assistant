@@ -549,7 +549,7 @@ await test('Kitchen tool uses clicked wall face, side, left end, default and ref
    // At a blocked clicked end, leave placement to the op's free-span default.
    point=[10,8,6];await add();assert.equal('at' in h.ops[1],false);assert.equal(h.ops[1].op,'add_run');
    // Clamp the clicked left end to the clear wall span in either direction.
-   await h.setPlan(roomPlan());h.tools.refresh();point=[10,side==='left'?1:15,6];await add();const placed=h.ops.at(-1);near(placed.at,side==='left'?6.75:9.25);
+   await h.setPlan(roomPlan());h.tools.refresh();point=[10,side==='left'?1:15,6];await add();const placed=h.ops.at(-1);near(placed.at,side==='left'?6.875:9.125);
    refuse=true;await add();assert.equal(document.getElementById('draw-note').textContent,'Kitchen refused.');draw.cancel();
   }finally{draw?.cancel();h.dispose();}
  }

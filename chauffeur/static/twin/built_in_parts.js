@@ -428,7 +428,7 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     }
 
     if (e.type === 'laundry') {
-      const stacked = e.variant === 'stacked';
+      const stacked = e.variant === 'stacked', single = e.variant === 'single';
       const lt = Math.min(top, specE.top_in * I);
       const bayH = stacked ? lt : Math.max(0, lt - TOP_THK);
       const [left,right]=panelInsets(e),bayA=a+left,bayB=b-right,panelH=stacked?colTop:bayH;
@@ -459,6 +459,8 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
         const midY = bayH / 2;
         frontLoader(bayA + .5 * I, bayB - .5 * I, 0, midY - .25 * I, d);
         frontLoader(bayA + .5 * I, bayB - .5 * I, midY + .25 * I, bayH, d);
+      } else if (single) {
+        frontLoader(bayA + .5 * I, bayB - .5 * I, 0, bayH - .5 * I, d);
       } else {
         const midX = (bayA + bayB) / 2;
         frontLoader(bayA + .5 * I, midX - .5 * I, 0, bayH - .5 * I, d);
@@ -480,8 +482,8 @@ export function buildBuiltInParts(ctx, { building, run, p, f, top, high, frame, 
     const lowerTop = Math.min(top, (specE.top_in || 0) * I);
     const uBot = upperBottom(p, e) * I;
 
-    // Closed uppers over a seat or side-by-side laundry get a back panel filling the 18 in gap.
-    if ((e.type === 'seat' || (e.type === 'laundry' && e.variant === 'side_by_side')) && ['cabinet', 'glass', 'stacked'].includes(type)) {
+    // Closed uppers over a seat or under-counter laundry get a back panel filling the 18 in gap.
+    if ((e.type === 'seat' || (e.type === 'laundry' && e.variant !== 'stacked')) && ['cabinet', 'glass', 'stacked'].includes(type)) {
       const gapTop = Math.min(uBot, top);
       if (gapTop > lowerTop + EPS) box('back', a, b, lowerTop, gapTop, 0, T);
     }

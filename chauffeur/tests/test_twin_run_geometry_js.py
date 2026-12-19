@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 const {buildTwin,buildOpeningPatch}=await import(file('static/twin/twin_generator.js'));
 const {buildKitchenRuns}=await import(file('static/twin/kitchen_run_geometry.js'));
-const {runCorners,runFrame,islandFrame,runTop,runDepth,BUILT_IN_TYPES,BUILT_IN_UPPERS,ELEMENT_TYPES,HOOK_RAIL_BAND_IN}=await import(file('static/twin/kitchen_runs.js'));
+const {runCorners,runFit,runFrame,islandFrame,runTop,runDepth,BUILT_IN_TYPES,BUILT_IN_UPPERS,ELEMENT_TYPES,HOOK_RAIL_BAND_IN}=await import(file('static/twin/kitchen_runs.js'));
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-4,`${a} != ${b}`);
 function plan(elements=[{type:'base',width_in:36}],extra={}) {
@@ -951,7 +951,7 @@ await regression('Task 34 glass reuses the glass slot with one draw only when ne
   if(existingGlass){const signature=m=>[m.type,m.transparent,m.opacity,m.side,m.defines,m.vertexColors,m.customProgramCacheKey()];assert.deepEqual(signature(material(glazed)),signature(material(solid)),'same glass shader configuration');}
  }
 });
-await regression('Task 33 side panels narrow machines and models at both tiers',async()=>{
+await regression('Task 59 side panels preserve opening widths for machines and models at both tiers',async()=>{
  for(const tier of ['high','low'])for(const type of ['dishwasher','beverage_fridge','fridge','wine_column'])for(const panels of ['both','none','left','right']){
   const e={type,width_in:24,panels,upper:{type:'none'}},p=plan([e]),o=await build(p,tier);
   const doorTriangles=localTriangles(o,p,'doors'),panel=[];
@@ -960,13 +960,20 @@ await regression('Task 33 side panels narrow machines and models at both tiers',
   const left=panels==='both'||panels==='left',right=panels==='both'||panels==='right';
   const machine=localTriangles(o,p,'appliance').flatMap(t=>t.v);
   const lo=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0].lo_ft;
-  near(Math.min(...machine.map(v=>v[0])),lo+(left?.75/12:0));near(Math.max(...machine.map(v=>v[0])),lo+2-(right?.75/12:0));
+  near(Math.min(...machine.map(v=>v[0])),lo+(left?.75/12:0));near(Math.max(...machine.map(v=>v[0])),lo+(left?.75/12:0)+2);
   if(n){const v=panel.flatMap(t=>t.v);near(Math.min(...v.map(v=>v[1])),0);near(Math.max(...v.map(v=>v[1])),['fridge','wine_column'].includes(type)?7.5:34.5/12);near(Math.max(...v.map(v=>v[2])),2);}
   if(panels==='both'){
    const calls=[],ctx={THREE,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),mergeParts:parts=>parts[0],mesh:()=>new THREE.Mesh(),tagPart:o=>o,use(){},batch(){},bakeMatrix:(g,m)=>g.applyMatrix4(m),settledFinish:()=>({finish:new THREE.MeshStandardMaterial()}),buildApplianceModel:fit=>calls.push(fit)};
    const b=p.buildings[0],r=structuredClone(b.runs[0]);r.elements[0].model='test-panel-fit';
    buildKitchenRuns(ctx,{building:b,runs:[r],level:b.levels[0],group:new THREE.Group(),tier,seed:'panel-fit'});
-   near(calls[0].width,22.5/12);
+   near(calls[0].width,24/12);
+   if(type==='dishwasher'){
+    const {runModelPlacement}=await import(file('static/twin/run_model_fit.js'));
+    const box=new THREE.Box3(new THREE.Vector3(-.3048,0,0),new THREE.Vector3(.3048,34.5/12*.3048,.6));
+    const fit=runModelPlacement(box,{},calls[0]);
+    near(calls[0].height,34.5/12);near(fit.scale*.3048,1);
+    near(fit.position.y+box.max.y*fit.scale,34.5/12);
+   }
     if(type==='fridge')near(calls[0].frontMin,30/12);
   }
  }
@@ -1061,16 +1068,16 @@ await regression('Task 25 separate appliances demo cost at High and Low',async()
 await regression('Task 33 panel bake marker invalidates settled appliances once',async()=>{
  const stamp=p=>keyInputs({plan:p,kit:config.kit}).generator;
  for(const e of [{type:'dishwasher'},{type:'fridge'},{type:'beverage_fridge'},{type:'wine_column'}]){
-  const p=plan([e]);assert.ok(stamp(p).includes('+appliance-panels-1'));
-  e.panels='none';assert.ok(!stamp(p).includes('+appliance-panels-1'));delete e.panels;
-  for(const state of ['ghost','proposal']){p.buildings[0].runs[0].state=state;assert.ok(!stamp(p).includes('+appliance-panels-1'));}
+  const p=plan([e]);assert.ok(stamp(p).includes('+appliance-panels-1+panels-outside-1'));
+  e.panels='none';assert.ok(!stamp(p).includes('+appliance-panels-1+panels-outside-1'));delete e.panels;
+  for(const state of ['ghost','proposal']){p.buildings[0].runs[0].state=state;assert.ok(!stamp(p).includes('+appliance-panels-1+panels-outside-1'));}
  }
  assert.ok(!stamp(plan()).includes('+appliance-panels-1'));
  for(const p of [builtInPlan([{type:'laundry',variant:'stacked'}]),builtInPlan([{type:'laundry',variant:'side_by_side'}]),...['dishwasher','beverage_fridge'].map(type=>islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[12,12],elements:[{type}]}]))]){
-  const r=p.buildings[0].runs[0],e=r.elements[0];assert.ok(stamp(p).includes('+appliance-panels-1'));
-  e.panels='none';assert.ok(!stamp(p).includes('+appliance-panels-1'));delete e.panels;
-  for(const state of ['ghost','proposal']){r.state=state;assert.ok(!stamp(p).includes('+appliance-panels-1'));}
-  delete r.state;r.host={wall:'missing'};assert.ok(!stamp(p).includes('+appliance-panels-1'));
+  const r=p.buildings[0].runs[0],e=r.elements[0];assert.ok(stamp(p).includes('+appliance-panels-1+panels-outside-1'));
+  e.panels='none';assert.ok(!stamp(p).includes('+appliance-panels-1+panels-outside-1'));delete e.panels;
+  for(const state of ['ghost','proposal']){r.state=state;assert.ok(!stamp(p).includes('+appliance-panels-1+panels-outside-1'));}
+  delete r.state;r.host={wall:'missing'};assert.ok(!stamp(p).includes('+appliance-panels-1+panels-outside-1'));
  }
 });
 await regression('Task 25 appliances stamp is conditional on settled valid use',async()=>{
@@ -1758,14 +1765,14 @@ await regression('wall-run slot fingerprints include Task 33 panels and preserve
    {id:'run:3',kind:'built_in',host:{wall:'north',side:'left'},at:9,fill:true,style:{crown:true},elements:[{type:'tall'},{type:'laundry',width_in:60,variant:'side_by_side',upper:{type:'cabinet'}},{type:'tall'}]}];
   return p;
  };
- // Task 33 panels and the narrowed bare-fridge bridge move only their own slot buffers.
+ // Task 59 panels outside the opening move these run slot buffers; unrelated fixtures stay pinned.
  const expected={
   // Task 25 moves basin triangles from appliance to sink; their union is pinned below.
-  kitchen_high:{sink:'fb3d52df353be670',appliance:'9512d267d4e3df63',backsplash:'871fb8ca9032744e',box:'4e455f4d3871b1ee',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'beb33c0c47641813',hardware:'1598c03dfb9b6e30'},
-  kitchen_low_non_fridge:{sink:'fb3d52df353be670',backsplash:'871fb8ca9032744e',box:'4e455f4d3871b1ee',counter:'692f110842426a3c',dark:'b300efe7d3137556',doors:'3aae4bfaac426bc9'},
+  kitchen_high:{"appliance":"6893c29219486571","backsplash":"e151e790d9afcf64","box":"816e8f80eae9423c","counter":"b28fe84e6e18cf3e","dark":"42f9dfb5a67edfe7","doors":"8c68d2692ac12e41","hardware":"279dea7d6e6f340c","red":"e40d172459961e8e","sink":"fb3d52df353be670"},
+  kitchen_low_non_fridge:{"backsplash":"e151e790d9afcf64","box":"816e8f80eae9423c","counter":"b28fe84e6e18cf3e","dark":"42f9dfb5a67edfe7","doors":"7dbaa3e6b274207e","red":"4fcc884453acec0c","sink":"fb3d52df353be670"},
   lazy_susan_high:{backsplash:'af840e672bfa209f',box:'6e8df07a50b4283d',counter:'de91faeed2899317',doors:'67e783049e1acfd0',hardware:'c1fe689434257ee8'},
-  built_in_high:{appliance:'3a8284ad373b6af8',back:'5c130574354d0803',box:'d16cc269e378a6ab',dark:'ae6331e6fbd25e9f',doors:'6b9d41c01ba769ac',hardware:'38a6fb2656fd2910',seat:'1176d5943ced577a',top:'d8de82215606b5bb'},
-  built_in_low:{appliance:'6ed80d24838be859',back:'5c130574354d0803',box:'d5a18c95929983f5',dark:'1c970d84005daebc',doors:'ac7facff61f01ef4',seat:'1176d5943ced577a',top:'d8de82215606b5bb'},
+  built_in_high:{"appliance":"fee6f6145fdb44e4","back":"1485f12375e2e06b","box":"39478c8b7023256f","dark":"2d576e4a0235d3f8","doors":"0bd37deb214661fe","hardware":"3ec2857eb6259078","seat":"1176d5943ced577a","top":"91c14238c018fdf6"},
+  built_in_low:{"appliance":"8c22e264dd4de6ec","back":"1485f12375e2e06b","box":"d4068bea7fc0dff4","dark":"76c82393b90a9c91","doors":"5a28b6230cc2f51f","seat":"1176d5943ced577a","top":"91c14238c018fdf6"},
   single_high:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'2bc5eb5c64258fd6',hardware:'742213860abd8a20'},
   single_low:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'e07b966a0c267a57'},
  };
@@ -1773,21 +1780,21 @@ await regression('wall-run slot fingerprints include Task 33 panels and preserve
  const stackedLaundry=builtInPlan([{type:'laundry',variant:'stacked',width_in:30}],{style:{crown:true}});
  // New fixtures pin the pulled-forward corner and the closed laundry bridge.
  const fixes={
-  "stacked_fridge_high":{"appliance": "3f1b2c90b02abe2b", "box": "235d998a3491001c", "doors": "a9c3a03bc7f2f249", "hardware": "7720eb8584f8c069"},
-  "stacked_fridge_low":{"appliance": "3f1b2c90b02abe2b", "box": "235d998a3491001c", "doors": "3fc42be99ebec127"},
+  "stacked_fridge_high":{"appliance":"aadee1770de7c001","box":"af6460f3ff118fef","doors":"da8df62f18e8ed1b","hardware":"af0985f007ca637e"},
+  "stacked_fridge_low":{"appliance":"aadee1770de7c001","box":"af6460f3ff118fef","doors":"9015deddb19a215d"},
   "glass_stacked_high":{"backsplash": "b9640339e2f6700e", "box": "3ec3271e7cb6682c", "counter": "7c71bbb3f8f4445b", "doors": "9db4342165df0e2d", "glass": "4ffa894fac9e14ff", "hardware": "3b4e6c151a7e773b"},
   "glass_stacked_low":{"backsplash": "b9640339e2f6700e", "box": "3ec3271e7cb6682c", "counter": "7c71bbb3f8f4445b", "doors": "cc308cf57c1b65d9", "glass": "48b01dcde8d0a580"},
-  "forward_fridge_high":{"appliance": "e1c083b3feedde33", "box": "39c9591d31e6dcd1", "doors": "6e7d4804805ae089", "hardware": "e1f86b0b8ed13362"},
-  "forward_fridge_low":{"appliance": "e1c083b3feedde33", "box": "58542a4e0f8241ab", "doors": "33c531f1dec24742"},
+  "forward_fridge_high":{"appliance":"1335de727f5d33e3","box":"9fe50441f85bd27d","doors":"291f50dbce1e15f4","hardware":"e76dc6747f868a91"},
+  "forward_fridge_low":{"appliance":"1335de727f5d33e3","box":"1a17c9b1e3bcd681","doors":"e85da869c18b7489"},
 
-  "one_panel_fridge_high":{"appliance": "2cc8fdf43e83796d", "box": "7bad67d105a2acfa", "doors": "d4ded871a114f850", "hardware": "99296e091e38e256"},
-  "one_panel_fridge_low":{"appliance": "2cc8fdf43e83796d", "box": "eef9a9e3058b11d6", "doors": "bd0b8a0e881a8799"},
-  "short_laundry_high":{"appliance": "441df812811a4330", "dark": "58e00a181b4d56ce", "hardware": "c07f960d166521cd"},
-  "short_laundry_low":{"appliance": "8cf60d8ea4e891a1", "dark": "f23f9f4cae0d18ea"},
+  "one_panel_fridge_high":{"appliance":"6c6d6e37064fe6ce","box":"c551029d0c956fe9","doors":"3ba1938f90a5e106","hardware":"ef434a4a87257001"},
+  "one_panel_fridge_low":{"appliance":"6c6d6e37064fe6ce","box":"0a5c61bd8baec502","doors":"899308a134f3a9df"},
+  "short_laundry_high":{"appliance":"441df812811a4330","dark":"58e00a181b4d56ce","hardware":"c07f960d166521cd"},
+  "short_laundry_low":{"appliance":"8cf60d8ea4e891a1","dark":"f23f9f4cae0d18ea"},
   forward_corner_high:{'backsplash':'af840e672bfa209f','box':'2b70809c55b120cb','counter':'2bf964bb6c7cd238','doors':'999258de7a835e77','hardware':'d454bc638a9527cc'},
   forward_corner_low:{'backsplash':'af840e672bfa209f','box':'2b70809c55b120cb','counter':'2bf964bb6c7cd238','doors':'bb17ab679c7aa9c8'},
-  stacked_laundry_high:{'appliance':'7b3b6c1b81005dfc','back':'d58edde98de6b84c','box':'b439a5d84ce6c861','dark':'2a26dc6f40850dbf','doors':'240da43d40eea942','hardware':'a8b9d858de4310d3'},
-  stacked_laundry_low:{'appliance':'3a01c2bfc9119b64','back':'d58edde98de6b84c','box':'cd2a1615a0830f3f','dark':'92f76d59773679d0','doors':'656dc7f9ad9bd2c3'},
+  stacked_laundry_high:{"appliance":"df35d79dac9efeef","back":"df57645c6ec2eb2f","box":"04b29c145fbc4d45","dark":"d24611151b8b0497","doors":"c2e2a43cc3398529","hardware":"717c2b06596c2771"},
+  stacked_laundry_low:{"appliance":"42e35f24b1165b78","back":"df57645c6ec2eb2f","box":"ef8023251d0d66b2","dark":"e0e60490c0b377cf","doors":"79ad83084849ddcd"},
  };
  const actualFixes={};
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
@@ -1796,11 +1803,12 @@ await regression('wall-run slot fingerprints include Task 33 panels and preserve
   console.log('FINGERPRINT_SCENE '+JSON.stringify({name,tier,...stats,hashes}));
   if(['forward_corner','stacked_laundry','one_panel_fridge','short_laundry','stacked_fridge','glass_stacked','forward_fridge'].includes(name))actualFixes[name+'_'+tier]=hashes;
  }
+ for(const tier of ['high','low'])console.log('PANEL_OPENING_UNION '+tier+' '+(await slotHashes(kitchen(),tier,true)).appliance);
  for(const [name,pin] of Object.entries(fixes))assert.deepEqual(actualFixes[name],pin,name);
- for(const tier of ['high','low'])assert.equal((await slotHashes(kitchen(),tier,true)).appliance,'3d1b275ec2735d7b','Task 33 narrowed appliances plus sink fingerprint');
+ for(const tier of ['high','low'])assert.equal((await slotHashes(kitchen(),tier,true)).appliance,'5d958cd8d26df379','Task 59 full-width appliances plus sink fingerprint');
  assert.deepEqual(await slotHashes(kitchen(),'high'),expected.kitchen_high,'kitchen_high');
   // Separate pin captured from the task-20 head after the intended bare-fridge split fix.
- const kitchenLowAppliance='9512d267d4e3df63';
+ const kitchenLowAppliance='6893c29219486571';
   const kLow=await slotHashes(kitchen(),'low');assert.equal(kLow.appliance,kitchenLowAppliance,'Low kitchen appliances');delete kLow.appliance;
  assert.deepEqual(kLow,expected.kitchen_low_non_fridge,'kitchen_low non-appliance');
  assert.deepEqual(await slotHashes(cornerPlan('lazy_susan'),'high'),expected.lazy_susan_high,'lazy_susan_high');
@@ -2148,12 +2156,13 @@ for(const tier of ['high','low']){
  assert.deepEqual(kitchenStats(o.root,{tier}),measured,'house cost survives hiding a level');
  assert.deepEqual(kitchenStats(o.root,{tier,visibleOnly:true}),{triangles:0,draws:0,tier},'slow-frame cost excludes hidden kitchens');o.root.visible=true;
  assert.ok(rows.length<=8,'slots plus dark and sink');
- assert.equal(rows.length,6,'20-door kitchen adds one sink finish draw');
+ assert.equal(rows.length,7,'21-door kitchen adds sink finish and outside-panel overflow draws');
+ assert.ok(runFit(p.buildings[0],p.buildings[0].runs[0]).some(i=>i.kind==='wall_end'&&i.overrun_in===1.5),'a formerly full run now overflows by its panels');
  for(const id of ['run:0','run:1'])assert.ok(source(o,id).length);
  const doorCount=['run:0','run:1'].reduce((n,id)=>n+source(o,id).reduce((s,x)=>s+(x.geometry.userData.kitchenDoors||0),0),0);
- assert.equal(doorCount,20,'invented cost fixture has exactly 20 doors');
+ assert.equal(doorCount,21,'full fridge opening adds a bridge door to the former 20-door fixture');
  const added=tris(meshes(o))-tris(meshes(base));assert.ok(added<4000,'kitchen triangle budget');
- assert.equal(added,tier==='high'?2988:1284,'kitchen triangle pin (Task 33 panels +48)');
+ assert.equal(added,tier==='high'?3192:1368,'kitchen triangle pin (Task 59 includes overflow warning geometry)');
  // Run materials reuse scene Standard materials; no maps, defines or shader hooks are introduced by this builder.
  const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
  assert.equal(textures.size,0);assert.ok(rows.every(x=>x.material.isMeshStandardMaterial));
@@ -2323,13 +2332,13 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
     assert.ok(bounds[0][1]-bounds[0][0]>=28/12,'real '+type+' fills at least 28 in');
     assert.ok(bounds[2][0]>=.375/12-1e-4,'hood offset retained');near(bounds[2][1],(type==='hood'?21.375:21)/12);
    }else{
-     const scale=28.5/30,depth=sizes[type][2]*scale,front=30/12;
+     const depth=sizes[type][2],front=30/12;
     near(bounds[2][1],front);near(bounds[2][0],front-depth);near(bounds[2][1]-bounds[2][0],depth);
-    near(bounds[0][1]-bounds[0][0],28.5/12);
+    near(bounds[0][1]-bounds[0][0],30/12);
      for(const forward_in of [0,3])for(const panels of ['both','left','right','none']){
       const q=plan([{...e,forward_in,panels}]),built=await build(q,tier),vs=localTriangles(built,q,'model').flatMap(t=>t.v);
       const zMin=Math.min(...vs.map(v=>v[2])),zMax=Math.max(...vs.map(v=>v[2]));
-      const fittedDepth=sizes[type][2]*(panels==='none'?1:panels==='both'?28.5/30:29.25/30);
+      const fittedDepth=sizes[type][2];
       const fridgeFront=(30+forward_in)/12,panelFront=(24+forward_in)/12;
       if(panels!=='none'){
        const actualPanelFront=Math.max(...localTriangles(built,q,'doors').flatMap(t=>t.v.map(v=>v[2])));
@@ -2371,7 +2380,7 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
    if(task25){
     const bounds=[0,1,2].map(k=>[Math.min(...v.map(v=>v[k])),Math.max(...v.map(v=>v[k]))]);
     const bot=type==='rangetop'?30:type==='appliance_bay'?4.75:0,cap=type==='rangetop'?48:type==='wine_column'?84:type==='appliance_bay'?28.5:34.5;
-    near(bounds[1][0],bot/12);near(bounds[1][1],(bot+Math.min(cap-bot,(['appliance_bay','beverage_fridge','wine_column'].includes(type)?e.width_in-1.5:e.width_in)*2))/12);
+    near(bounds[1][0],bot/12);near(bounds[1][1],(bot+Math.min(cap-bot,(type==='appliance_bay'?e.width_in-1.5:e.width_in)*2))/12);
     near((bounds[0][1]-bounds[0][0])*2,bounds[1][1]-bounds[1][0]);
     near((bounds[2][1]-bounds[2][0])*4,bounds[1][1]-bounds[1][0]);
     if(type==='rangetop'){assert.equal(source(o).reduce((n,m)=>n+(m.geometry.userData.kitchenDrawers||0),0),2);assert.equal(slot(o,'dark').length,0);}
@@ -2395,7 +2404,7 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
   const v=verts(slot(o,'model')),bounds=[0,1,2].map(k=>[Math.min(...v.map(p=>p[k])),Math.max(...v.map(p=>p[k]))]);
   near(bounds[1][0],0);near(bounds[0][1]-bounds[0][0],(bounds[1][1]-bounds[1][0])/2);
   near(bounds[2][1]-bounds[2][0],(bounds[1][1]-bounds[1][0])/4);
-  near((bounds[0][0]+bounds[0][1])/2,18.5);near(bounds[2][1],.25+30/12);
+  near((bounds[0][0]+bounds[0][1])/2,18.4375);near(bounds[2][1],.25+30/12);
   assert.ok(bounds[1][1]<=70/12+1e-4);assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
   const importedId='import-kitchen-fridge';
   rememberImport({id:importedId,kind:'furniture',model:'kitchen-fridge.gltf',files:{'kitchen-fridge.gltf':{}},size:[1,2,.5]});
@@ -2554,7 +2563,7 @@ function builtInLocalTriangles(o,p,s,id='run:0'){
 await regression('built-in every lower type and variant draws with expected slots and dimensions',async()=>{
  const specDepths={cabinet:15,shelves:12,desk:24,seat:18,media:18,laundry:30,hook_rail:1,tall:15,bookcase:12,filler:24};
  for(const [type,spec] of Object.entries(BUILT_IN_TYPES))for(const variant of spec.variants.length?spec.variants:[null]){
-  const els=type==='filler'?[{type:'desk',width_in:42,upper:{type:'none'}},{type:'filler',width_in:3}]:[{type,...(variant?{variant}:{}),upper:{type:'none'}}];
+  const els=type==='filler'?[{type:'desk',width_in:42,upper:{type:'none'}},{type:'filler',width_in:3}]:[{type,...(variant?{variant}:{}),...(type==='laundry'&&variant==='single'?{width_in:27}:{}),upper:{type:'none'}}];
   const p=builtInPlan(els),o=await build(p);
   assert.ok(source(o).length,`${type}/${variant} drawn`);
   assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
@@ -2683,7 +2692,7 @@ await regression('built-in nook back panel fills closed-upper gap over seat and 
   assert.ok(backs.length,'side_by_side laundry + '+upper+' draws back panel in 40..58 in gap');
   near(Math.min(...backs.flatMap(t=>t.v.map(v=>v[1]))),40/12);
   near(Math.max(...backs.flatMap(t=>t.v.map(v=>v[1]))),58/12);
-  near(Math.min(...backs.flatMap(t=>t.v.map(v=>v[0]))),15);
+  near(Math.min(...backs.flatMap(t=>t.v.map(v=>v[0]))),14.875);
   near(Math.max(...backs.flatMap(t=>t.v.map(v=>v[0]))),20);
  }
  {
@@ -2977,15 +2986,15 @@ await regression('built-ins share per-level kitchen slot batches and only top/ba
  b.runs.push({id:'run:2',kind:'built_in',host:{wall:'east',side:'left'},at:10,elements:[{type:'cabinet',width_in:36,upper:{type:'shelf'}}]});
  const withCab=await build(p,'high',{editableLevel:'b:L'});
  const countDraws=o=>meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
- assert.equal(countDraws(withCab).length,6,'default built-in merges completely into kitchen slot batches');
+ assert.equal(countDraws(withCab).length,7,'default built-in merges completely into kitchen slot batches');
  // Add a seat -> adds 1 draw for wood seat slot.
  b.runs.push({id:'run:3',kind:'built_in',host:{wall:'east',side:'left'},at:18,elements:[{type:'seat',width_in:48,variant:'cubbies',upper:{type:'lockers'}}]});
  const withSeat=await build(p,'high',{editableLevel:'b:L'});
- assert.equal(countDraws(withSeat).length,7,'seat adds 1 draw when used');
+ assert.equal(countDraws(withSeat).length,8,'seat adds 1 draw when used');
  // Author distinct top and back -> adds 2 draws (top + back).
  b.runs[2].materials={top:{id:'floor',color:'#775533'},back:{id:'interior_wall',color:'#eeeeee'}};
  const withTopBack=await build(p,'high',{editableLevel:'b:L'});
- assert.equal(countDraws(withTopBack).length,9,'distinct top and back add 1 draw each');
+ assert.equal(countDraws(withTopBack).length,10,'distinct top and back add 1 draw each');
 });
 // Measure the brief's built-in test building (fireplace alcoves + mudroom bench + laundry wall) at High and Low.
 {
@@ -3190,7 +3199,7 @@ await regression('island legs and aprons never intersect cabinet, door, drawer o
   const endCount=Object.values(ends).filter(e=>e==='legs').length;
   assert.equal(legs.length,endCount*2);
   assert.equal(aprons.length,endCount);
-  const bw=p.buildings[0].runs[0].elements.reduce((n,e)=>n+e.width_in/12,0),bd=faces==='both'?4:2,
+  const bw=p.buildings[0].runs[0].elements.reduce((n,e)=>n+(e.width_in+(['dishwasher'].includes(e.type)?1.5:0))/12,0),bd=faces==='both'?4:2,
    back=faces==='front'?bd+12/12-1.5/12:bd,leg=3.5/12,apronT=1.5/12;
   const expected=[],expectedAprons=[];
   for(const side of ['left','right'])if(ends[side]==='legs'){
@@ -3396,20 +3405,20 @@ await regression('flat-ceiling bearing stays flat and Low bare fridge keeps door
 await regression('Task47 storage-end fingerprints; unrelated island fixture pins unchanged',async()=>{
  const {mergeGeometries}=await import('three/addons/utils/BufferGeometryUtils.js');
  const pins={
-  "cabinet_end_high":{"kitchen-run-box":"19febb03e3b4a09d","kitchen-run-doors":"12381481600c8693","kitchen-run-hardware":"64291bf3610f4825","kitchen-run-sink":"301cac91cbcfa1e1","kitchen-run-appliance":"e2215435d0da1519","kitchen-run-counter":"0574b0112d928d20"},
-  "shelves_end_high":{"kitchen-run-box":"c9174c25fbb010a8","kitchen-run-doors":"5a1ef0b5261c68df","kitchen-run-hardware":"936ae8cb4461761f","kitchen-run-sink":"301cac91cbcfa1e1","kitchen-run-appliance":"e2215435d0da1519","kitchen-run-counter":"0574b0112d928d20"},
-  "cabinet_end_low":{"kitchen-run-box":"19febb03e3b4a09d","kitchen-run-doors":"ef5fbd379c84d04a","kitchen-run-sink":"301cac91cbcfa1e1","kitchen-run-appliance":"e2215435d0da1519","kitchen-run-counter":"0574b0112d928d20"},
-  "shelves_end_low":{"kitchen-run-box":"c9174c25fbb010a8","kitchen-run-doors":"4d12d218a230ccd2","kitchen-run-sink":"301cac91cbcfa1e1","kitchen-run-appliance":"e2215435d0da1519","kitchen-run-counter":"0574b0112d928d20"},
-  "panel_high":{"kitchen-run-box":"0e8029acb45a030e","kitchen-run-doors":"73621e5c4be0d51f","kitchen-run-hardware":"4dbbdd872ac81810","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"369e29b2c7e8465d"},
-  "waterfall_high":{"kitchen-run-box":"0e8029acb45a030e","kitchen-run-doors":"aec1c1550f6d15c5","kitchen-run-hardware":"4dbbdd872ac81810","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"9101da6e86e64b09"},
-  "legs_no_seating_high":{"kitchen-run-box":"e09e8517703d7d4d","kitchen-run-doors":"aec1c1550f6d15c5","kitchen-run-hardware":"4dbbdd872ac81810","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"b98ffea6ce46a232"},
-  "legs_left_seating_high":{"kitchen-run-box":"23fe66278872abfc","kitchen-run-doors":"7f7062cc2ec6b179","kitchen-run-hardware":"ebbd40b99e81fdea","kitchen-run-sink":"e7723c412232a4cf","kitchen-run-appliance":"36a7d72ce15f0b18","kitchen-run-counter":"a7371f0720a65fbe"},
-  "legs_with_back_seating_high":{"kitchen-run-box":"44f9f72b166a7654","kitchen-run-doors":"6f6f4bbddf3ef94e","kitchen-run-hardware":"e06c6faea184bfa1","kitchen-run-sink":"91ee0b969ec77bf3","kitchen-run-appliance":"3a905d100c0a47f2","kitchen-run-counter":"87f6301dc74c974b"},
-  "panel_low":{"kitchen-run-box":"0e8029acb45a030e","kitchen-run-doors":"3030ceb564d1d313","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"369e29b2c7e8465d"},
-  "waterfall_low":{"kitchen-run-box":"0e8029acb45a030e","kitchen-run-doors":"1266711e81a5d413","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"9101da6e86e64b09"},
-  "legs_no_seating_low":{"kitchen-run-box":"e09e8517703d7d4d","kitchen-run-doors":"1266711e81a5d413","kitchen-run-sink":"ffd53761b558df42","kitchen-run-appliance":"53477b3561782a2f","kitchen-run-counter":"b98ffea6ce46a232"},
-  "legs_left_seating_low":{"kitchen-run-box":"23fe66278872abfc","kitchen-run-doors":"5449ddbb8d49ad7f","kitchen-run-sink":"e7723c412232a4cf","kitchen-run-appliance":"36a7d72ce15f0b18","kitchen-run-counter":"a7371f0720a65fbe"},
-  "legs_with_back_seating_low":{"kitchen-run-box":"44f9f72b166a7654","kitchen-run-doors":"b59e6b5e6eabe56a","kitchen-run-sink":"91ee0b969ec77bf3","kitchen-run-appliance":"3a905d100c0a47f2","kitchen-run-counter":"87f6301dc74c974b"}
+  "cabinet_end_high":{"kitchen-run-box":"73c03ad6b91bc2c5","kitchen-run-doors":"0c889cac3c35f978","kitchen-run-hardware":"c96b85651332ef9e","kitchen-run-sink":"18129886cec345df","kitchen-run-appliance":"c6450ba73dfbf76f","kitchen-run-counter":"64201ce1bca2ea5f"},
+  "shelves_end_high":{"kitchen-run-box":"c512d0f5f5c09dc6","kitchen-run-doors":"af7ff8d2a225280b","kitchen-run-hardware":"0cdc3a55b99b98ee","kitchen-run-sink":"18129886cec345df","kitchen-run-appliance":"c6450ba73dfbf76f","kitchen-run-counter":"64201ce1bca2ea5f"},
+  "cabinet_end_low":{"kitchen-run-box":"73c03ad6b91bc2c5","kitchen-run-doors":"12a5745db5ba7e53","kitchen-run-sink":"18129886cec345df","kitchen-run-appliance":"c6450ba73dfbf76f","kitchen-run-counter":"64201ce1bca2ea5f"},
+  "shelves_end_low":{"kitchen-run-box":"c512d0f5f5c09dc6","kitchen-run-doors":"d00e87b6ff37f234","kitchen-run-sink":"18129886cec345df","kitchen-run-appliance":"c6450ba73dfbf76f","kitchen-run-counter":"64201ce1bca2ea5f"},
+  "panel_high":{"kitchen-run-box":"98ed6479a8371bea","kitchen-run-doors":"92cb7b7ac543d038","kitchen-run-hardware":"5a6b5297ed074fa5","kitchen-run-sink":"b3cf1bf5b6e5afc9","kitchen-run-appliance":"06af3af6bf1059fe","kitchen-run-counter":"bb7f6a7b8f123183"},
+  "waterfall_high":{"kitchen-run-box":"98ed6479a8371bea","kitchen-run-doors":"d802a808bbac874c","kitchen-run-hardware":"5a6b5297ed074fa5","kitchen-run-sink":"b3cf1bf5b6e5afc9","kitchen-run-appliance":"06af3af6bf1059fe","kitchen-run-counter":"1e58056c88c0b9d6"},
+  "legs_no_seating_high":{"kitchen-run-box":"3e962f36c5bafbe5","kitchen-run-doors":"d802a808bbac874c","kitchen-run-hardware":"5a6b5297ed074fa5","kitchen-run-sink":"b3cf1bf5b6e5afc9","kitchen-run-appliance":"06af3af6bf1059fe","kitchen-run-counter":"ece8194cc3896dd5"},
+  "legs_left_seating_high":{"kitchen-run-box":"eb55cb05080f67d8","kitchen-run-doors":"6ae2ce5a524a0974","kitchen-run-hardware":"66cc0f439e473a61","kitchen-run-sink":"d8189103aeb4cad9","kitchen-run-appliance":"97ee2998f2b499b0","kitchen-run-counter":"247896b8d77c5722"},
+  "legs_with_back_seating_high":{"kitchen-run-box":"897b0a8dd68da210","kitchen-run-doors":"0689fa4968ca1ca7","kitchen-run-hardware":"7a3796db516ac2e2","kitchen-run-sink":"ff54f39f937dd55a","kitchen-run-appliance":"3d150f937b981e79","kitchen-run-counter":"b1503ab7c8c61846"},
+  "panel_low":{"kitchen-run-box":"98ed6479a8371bea","kitchen-run-doors":"fd831cd559868eba","kitchen-run-sink":"b3cf1bf5b6e5afc9","kitchen-run-appliance":"06af3af6bf1059fe","kitchen-run-counter":"bb7f6a7b8f123183"},
+  "waterfall_low":{"kitchen-run-box":"98ed6479a8371bea","kitchen-run-doors":"12ab29ba4c601b0e","kitchen-run-sink":"b3cf1bf5b6e5afc9","kitchen-run-appliance":"06af3af6bf1059fe","kitchen-run-counter":"1e58056c88c0b9d6"},
+  "legs_no_seating_low":{"kitchen-run-box":"3e962f36c5bafbe5","kitchen-run-doors":"12ab29ba4c601b0e","kitchen-run-sink":"b3cf1bf5b6e5afc9","kitchen-run-appliance":"06af3af6bf1059fe","kitchen-run-counter":"ece8194cc3896dd5"},
+  "legs_left_seating_low":{"kitchen-run-box":"eb55cb05080f67d8","kitchen-run-doors":"255a99c36d22723f","kitchen-run-sink":"d8189103aeb4cad9","kitchen-run-appliance":"97ee2998f2b499b0","kitchen-run-counter":"247896b8d77c5722"},
+  "legs_with_back_seating_low":{"kitchen-run-box":"897b0a8dd68da210","kitchen-run-doors":"12c78b0b3dc41bb3","kitchen-run-sink":"ff54f39f937dd55a","kitchen-run-appliance":"3d150f937b981e79","kitchen-run-counter":"b1503ab7c8c61846"}
  };
  for(const tier of ['high','low'])for(const [name,seating,ends] of [
   ['panel',{side:'none'},{left:'panel',right:'panel'}],['waterfall',{side:'none'},{left:'waterfall',right:'waterfall'}],
@@ -3436,7 +3445,7 @@ await regression('Task 31 back depth, equal even doors, custom drawers shelves a
   const o=await build(p,tier),d=33/12;
   near(Math.max(...islandLocalTriangles(o,p,'box').flatMap(t=>t.v.map(v=>v[2]))),d-.75/12);
   const faces=islandLocalTriangles(o,p,'doors').filter(t=>t.n[2]>.9&&Math.abs(t.c[2]-d)<1e-4);
-  const n=Math.ceil(length/36),doors=n*(length/n>24?2:1),width=length/12/doors;
+  const footprint=length+(length===78?1.5:0),n=Math.ceil(footprint/36),doors=n*(footprint/n>24?2:1),width=footprint/12/doors;
   assert.ok(faces.length,'back door faces drawn');
   for(let j=0;j<doors;j++){
    const v=faces.filter(t=>t.c[0]>j*width&&t.c[0]<(j+1)*width).flatMap(t=>t.v);
