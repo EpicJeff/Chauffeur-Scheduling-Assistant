@@ -53,7 +53,7 @@ for _type, _name, _width, _variants in [
     ('cooktop','Cooktop',(24,48,36),()), ('oven_tower','Oven tower',(27,33,30),('oven_micro','double_oven')),
     ('fridge','Fridge',(24,48,36),('bare','panel')), ('pantry','Pantry',(6,36,24),()),
     ('filler','Filler',(1,96,3),('plain','fluted')),
-    ('rangetop','Rangetop',(24,48,36),()), ('beverage_fridge','Beverage fridge',(15,24,24),()),
+    ('rangetop','Rangetop',(24,48,36),('drawers','doors')), ('beverage_fridge','Beverage fridge',(15,24,24),()),
     ('wine_column','Wine column',(18,48,24),('single','double')), ('appliance_bay','Appliance bay',(18,36,24),())]:
     _upper = 'hood' if _type in ('range','cooktop','rangetop') else 'none' if _type in ('oven_tower','pantry','wine_column') else 'filler' if _type=='filler' else 'cabinet'
     ELEMENT_TYPES[_type] = dict(name=_name, width_in=_width, variants=_variants, upper=_upper,

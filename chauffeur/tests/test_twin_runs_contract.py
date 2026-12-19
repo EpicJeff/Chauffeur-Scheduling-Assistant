@@ -1131,6 +1131,9 @@ assert.deepEqual(r.wallRunFootprint(config.run,r.runFrame(config.building,config
             else: check(dict(type=typ,forward_in=3,model='fixture'),kind='island')
         for upper in ['hood','chimney_hood','microwave']: check(dict(type='rangetop',upper=dict(type=upper)))
         for kind in ['kitchen','island']:
+            self.assertNotIn('variant',check(dict(type='rangetop',variant='drawers'),kind=kind))
+            self.assertEqual(check(dict(type='rangetop',variant='doors'),kind=kind)['variant'],'doors')
+            check(dict(type='rangetop',variant='bad'),kind=kind,error='Choose a valid Rangetop variant.')
             self.assertNotIn('forward_in',check(dict(type='base',forward_in=0),kind=kind))
             for val in [1,2,3]: check(dict(type='base',forward_in=val),kind=kind)
             for val in [-1,4,None,True,'2']:

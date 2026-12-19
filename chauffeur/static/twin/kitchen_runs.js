@@ -50,7 +50,7 @@ for(const [type,name,width,variants] of [
   ['dishwasher','Dishwasher',[18,24,24],[]],['range','Range',[24,48,30],[]],
   ['cooktop','Cooktop',[24,48,36],[]],['oven_tower','Oven tower',[27,33,30],['oven_micro','double_oven']],
   ['fridge','Fridge',[24,48,36],['bare','panel']],['pantry','Pantry',[6,36,24],[]],['filler','Filler',[1,96,3],['plain','fluted']],
-  ['rangetop','Rangetop',[24,48,36],[]],['beverage_fridge','Beverage fridge',[15,24,24],[]],
+  ['rangetop','Rangetop',[24,48,36],['drawers','doors']],['beverage_fridge','Beverage fridge',[15,24,24],[]],
   ['wine_column','Wine column',[18,48,24],['single','double']],['appliance_bay','Appliance bay',[18,36,24],[]]]){
   const hood=['range','cooktop','rangetop'].includes(type),tall=['oven_tower','pantry','wine_column'].includes(type);
   ELEMENT_TYPES[type]={name,width_in:width,variants,upper:hood?'hood':tall?'none':type==='filler'?'filler':'cabinet',

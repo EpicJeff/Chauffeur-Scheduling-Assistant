@@ -1,6 +1,6 @@
 // Run models use the porch mount convention, in a right-handed roomward box.
 import * as THREE from '../vendor/three-r187/three.module.js';
-import { copyBackMount, copyDir, mountOf, mountTransform } from './model_anchors.js';
+import { anchorsOf, copyBackMount, copyDir, copyPoint, mountOf, mountTransform } from './model_anchors.js';
 import { fixScale, fixTurnRadians } from './model_parts.js';
 import { FT } from './twin_light_math.js';
 import { cachedModelRecord } from './twin_library.js';
@@ -13,16 +13,33 @@ const orientation=frame=>{
   const upright=Math.abs(copyDir(frame,mount.dir).y)<0.5?frame:{...frame,anchors:[]};
   return mountTransform({at:[0,0,0],normal:[0,-1,0],fallbackMount},upright).quaternion;
 };
-export function runModelPlacement(copyBox,frame,{width,height,depth,frontMin=null,topMin=null}) {
+export function runModelPlacement(copyBox,frame,{width,height,depth,frontMin=null,topMin=null,restOn=null}) {
   const quaternion=orientation(frame),box=copyBox.clone().applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(quaternion));
   const size=box.getSize(new THREE.Vector3()).divideScalar(FT);
-  // Loaded copies already have the Library fix. Only width/height can shrink
-  // their real metres into the slot's feet; depth never changes their scale.
-  const shrink=Math.min(1,width/size.x,height/size.y),scale=shrink/FT;
+  // Deck fixtures fit horizontally; all existing box fits retain width/height.
+  // Loaded copies already have the Library fix and must never be enlarged.
+  const shrink=Math.min(1,width/size.x,restOn?depth/size.z:height/size.y),scale=shrink/FT;
   // Depth can push the front proud, but cannot put the back behind its box.
   const front=Math.max(frontMin??depth,size.z*shrink);
-  const bottom=topMin===null?0:Math.max(0,topMin-size.y*shrink);
-  return {quaternion,scale,position:new THREE.Vector3(-box.getCenter(new THREE.Vector3()).x*scale,bottom-box.min.y*scale,front-box.max.z*scale)};
+  let bottom=topMin===null?0:Math.max(0,topMin-size.y*shrink);
+  if(restOn){
+    const mount=anchorsOf(frame,'mount')[0];
+    bottom=mount?restOn.plane-(copyPoint(frame,mount.at).applyQuaternion(quaternion).y-box.min.y)*scale
+      :restOn.top!=null?restOn.top-size.y*shrink:restOn.plane;
+  }
+  return {quaternion,scale,bottom,position:new THREE.Vector3(-box.getCenter(new THREE.Vector3()).x*scale,bottom-box.min.y*scale,front-box.max.z*scale)};
+}
+
+// The cabinet and warnings can fit cached metadata before the mesh loads.
+export function runModelRecordPlacement(record,slot) {
+  const raw=record?.size;
+  if(!Array.isArray(raw)||raw.length<3||!raw.slice(0,3).every(v=>Number.isFinite(v)&&v>0))return null;
+  const s=fixScale(record.fix,raw),turn=fixTurnRadians(record.fix);
+  const copy=new THREE.Box3(new THREE.Vector3(-raw[0]/2,0,-raw[2]/2),new THREE.Vector3(raw[0]/2,raw[1],raw[2]/2))
+    .applyMatrix4(new THREE.Matrix4().makeRotationY(turn).scale(new THREE.Vector3(s,s,s)));
+  const fit=runModelPlacement(copy,record,slot);
+  const size=copy.clone().applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(fit.quaternion)).getSize(new THREE.Vector3()).multiplyScalar(12/FT);
+  return {...fit,size};
 }
 
 // Metadata only: the Python/JS validators intentionally do not know Library
@@ -42,19 +59,18 @@ export function runModelFitMessages(building,run,kit) {
   const level=building.levels?.find(l=>l.id===f?.room?.level);if(!level)return [];
   const p=kitchenRun(run),messages=[];
   buildKitchenRuns({THREE,modelSlotsOnly:true,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),bakeMatrix:(g,m)=>g.applyMatrix4(m),use(){},buildApplianceModel:slot=>{
-    const record=cachedModelRecord(slot.element.model,kit),raw=record?.size;
-    if(!Array.isArray(raw)||raw.length<3||!raw.slice(0,3).every(v=>Number.isFinite(v)&&v>0))return;
-    const s=fixScale(record.fix,raw),turn=fixTurnRadians(record.fix);
-    const copy=new THREE.Box3(new THREE.Vector3(-raw[0]/2,0,-raw[2]/2),new THREE.Vector3(raw[0]/2,raw[1],raw[2]/2))
-      .applyMatrix4(new THREE.Matrix4().makeRotationY(turn).scale(new THREE.Vector3(s,s,s)));
-    const size=copy.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(orientation(record))).getSize(new THREE.Vector3()).multiplyScalar(12/FT);
+    const fit=runModelRecordPlacement(cachedModelRecord(slot.element.model,kit),slot);if(!fit)return;
+    const {size}=fit;
     const e=p.elements[parseInt(slot.index,10)],index=String(slot.index);
     const fixture=index.includes(':fixture:')?e.fixtures?.[Number(index.split(':fixture:')[1])]:null;
     const type=fixture?fixture.kind:/:faucet|:spout|:filler/.test(index)?'faucet':index.includes(':head')?'shower_head':index.includes(':upper')?e.upper.type:e.type;
     const label=type.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()),fmt=v=>Math.round(v*10)/10;
     // Report the controlling axis, the one that actually sets the uniform fit.
-    const axis=slot.width/size.x<=slot.height/size.y?'width':'height',actual=axis==='width'?size.x:size.y,limit=slot[axis]*12;
-    if(actual>limit+1e-4)messages.push(`${label} model is ${fmt(actual)} in ${axis==='width'?'wide':'tall'}; shrunk to the ${fmt(limit)} in slot.`);
+    const other=slot.restOn?'depth':'height',axis=slot.width/size.x<=slot[other]/size[other==='depth'?'z':'y']?'width':other;
+    const actual=size[axis==='width'?'x':axis==='depth'?'z':'y'],limit=slot[axis]*12;
+    if(actual>limit+1e-4)messages.push(`${label} model is ${fmt(actual)} in ${axis==='width'?'wide':axis==='depth'?'deep':'tall'}; shrunk to the ${fmt(limit)} in slot.`);
+    if(slot.restOn?.cabinetMin!=null&&fit.bottom<slot.restOn.cabinetMin-1e-6)messages.push('This rangetop model is deeper than the cabinet below it.');
+    return fit;
   }},{building,runs:[run],level,group:new THREE.Group(),tier:'low'});
   if(fitMessages.size>=32)fitMessages.delete(fitMessages.keys().next().value);
   fitMessages.set(key,messages);

@@ -18,7 +18,7 @@ import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseMod
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialSlotAsset, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams } from './twin_library.js';
+import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialSlotAsset, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams, cachedModelRecord } from './twin_library.js';
 import { postRef } from './porch_posts.js';
 import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, framingLineAt, framingCornerAt, BEAM_WIDTH, BEAM_DEPTH } from './porch_beams.js';
 import { porchStairFrame, roomSide, stairRef } from './porch_stairs.js';
@@ -55,7 +55,7 @@ import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/firepla
 import { buildFixtureModels } from './fixture_models.js';
 import { hostedGlowParts, hostedGlowPartsByHost } from './own_glow.js';
 import { hostedLampTransform } from './model_anchors.js';
-import { runModelPlacement } from './run_model_fit.js';
+import { runModelPlacement, runModelRecordPlacement } from './run_model_fit.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
@@ -3520,7 +3520,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
     // Hoisted for opening-only kitchens; shared with both fireplace builders.
     // boxFit selects a uniform floor-based fit without changing fireplace fit.
-    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, boxFitFrontMin=null, boxFitTopMin=null, modelPart='fireplace', modelId='', routeModelGeometry=null, partFinish=null }) {
+    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, boxFitFrontMin=null, boxFitTopMin=null, boxFitRestOn=null, modelPart='fireplace', modelId='', routeModelGeometry=null, partFinish=null }) {
       const { hasFirebox, fbW, fbH, fbD, fbBot, fpMatrix } = body;
       if (!parsed.model || !hasFirebox) return;
       const phGeo = boxFit ? bakeMatrix(boxGeometry(fbW,fbH,fbD).translate(0,fbH/2,fbD/2),boxFit)
@@ -3623,7 +3623,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           copySizeMeters: copySize,
         });
         if(boxFit){
-          const fit=runModelPlacement(innerBox,modelFrame,{width:fbW,height:fbH,depth:fbD,frontMin:boxFitFrontMin,topMin:boxFitTopMin});
+          const fit=runModelPlacement(innerBox,modelFrame,{width:fbW,height:fbH,depth:fbD,frontMin:boxFitFrontMin,topMin:boxFitTopMin,restOn:boxFitRestOn});
           fitted.scale.setScalar(fit.scale);
           fitted.quaternion.copy(fit.quaternion);
           fitted.position.copy(fit.position);
@@ -6174,10 +6174,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           dark:plain('firebox','#161618',{roughness:.95}),glass,
           red:()=>plain('error',twinDanger),
           whiteAppliance:()=>plain('appliance','#f2f3f5',{roughness:.25,metalness:.05}),
-          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,group,seed,bakePrefix,routeGeometry,partFinish=null})=>{
+          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,restOn=null,group,seed,bakePrefix,routeGeometry,partFinish=null})=>{
             buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
               parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,
-              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
+              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,boxFitRestOn:restOn,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
+            return restOn?runModelRecordPlacement(cachedModelRecord(element.model,kit),{width,height,depth,frontMin,topMin,restOn}):null;
           },
         },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
       }

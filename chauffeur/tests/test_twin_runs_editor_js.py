@@ -14,6 +14,15 @@ const withRun=(elements=[{type:'base'}],at=8)=>{const p=roomPlan();p.buildings[0
 const card=()=>document.getElementById('piece-card');
 const change=async(label,value)=>{const el=card().querySelector(`[aria-label="${label}"]`);assert.ok(el,label);if(el.type==='checkbox')el.checked=value;else el.value=String(value);fire(el,'change');await flush();};
 const press=async(text,host=card())=>{const b=[...host.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(b,text);fire(b,'click');await flush();};
+await test('Task63 rangetop front choice saves through the existing variant control',async()=>{
+ const h=await mountRealEditor(withRun([{type:'rangetop'}]));try{
+  h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  const select=card().querySelector('[aria-label="Element 1 variant"]');assert.ok(select);
+  assert.deepEqual([...select.children].map(o=>[o.value,o.textContent]),[['drawers','Drawers'],['doors','Doors']]);assert.equal(select.value,'drawers');
+  await change('Element 1 variant','doors');assert.equal(h.ops.at(-1).elements[0].variant,'doors');
+  await change('Element 1 variant','drawers');assert.ok(!h.getPlan().buildings[0].runs[0].elements[0].variant);
+ }finally{h.dispose();}
+});
 await test('Task47 Faces and Hutch controls normalize edits and moves',async()=>{
  const p=withRun([{type:'pantry',width_in:9},{type:'base',width_in:30},{type:'base',width_in:30}]);
  const h=await mountRealEditor(p);try{
