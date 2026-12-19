@@ -26,6 +26,32 @@ function fixtureServer(h){
   await h.setPlan(apply(h.getPlan(),operation));h.tools.refresh();
  });
 }
+await test('Task57 shower bench and fixtures card uses actual edits and model slots',async()=>{
+ for(const type of ['shower','tub','vanity','toilet']){
+  const p=bathPlan();p.buildings[0].runs[0].elements=[{type}];const h=await mountRealEditor(p);try{
+   h.tools.select({pieceId:'run:0',buildingId:'demo'});
+   assert.equal(!!card().querySelector('[aria-label="Element 1 Bench"]'),type==='shower');
+   assert.equal(!!card().querySelector('[aria-label="Element 1 Fixtures"]'),type==='shower');
+   if(type!=='shower')continue;
+   const el=()=>h.getPlan().buildings[0].runs[0].elements[0];
+   assert.ok(!card().querySelector('[aria-label="Element 1 Bench depth (in)"]'));
+   await change('Element 1 Bench','back');assert.deepEqual(el().bench,{wall:'back'});
+   await change('Element 1 Bench depth (in)',20);await change('Element 1 Bench height (in)',20);assert.deepEqual(el().bench,{wall:'back',depth_in:20,height_in:20});
+   await change('Element 1 Bench depth (in)',15);await change('Element 1 Bench height (in)',18);assert.deepEqual(el().bench,{wall:'back'});
+   await change('Element 1 Bench','none');assert.ok(!el().bench);assert.ok(!card().querySelector('[aria-label="Element 1 Bench height (in)"]'));
+   await press('Add fixture');assert.deepEqual(el().fixtures,[{kind:'head',wall:'back'}]);
+   await change('Element 1 Fixture 1 Wall','left');await change('Element 1 Fixture 1 Position (in)',12);assert.equal(el().fixtures[0].at_in,12);
+   assert.ok([...card().querySelectorAll('[data-run-fit] [data-danger]')].some(p=>p.textContent==='A fixture needs a tiled wall; that side is glass.'));
+   await change('Element 1 Fixture 1 Position (in)','');assert.ok(!('at_in' in el().fixtures[0]));
+   fire(card().querySelector('[data-library-slot="Fixture 1 model"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-fixture',kind:'model'}}});await flush();assert.equal(el().fixtures[0].model,'demo-fixture');
+   await change('Element 1 Add fixture kind','rain');await press('Add fixture');assert.equal(el().fixtures[1].wall,'ceiling');
+   assert.deepEqual([...card().querySelector('[aria-label="Element 1 Fixture 2 Wall"]').children].map(o=>o.value),['ceiling']);
+   await press('Remove fixture',card().querySelector('[aria-label="Element 1 Fixture 1"]'));assert.deepEqual(el().fixtures,[{kind:'rain',wall:'ceiling'}]);
+   for(let i=1;i<6;i++)await press('Add fixture');assert.equal(el().fixtures.length,6);assert.ok([...card().querySelectorAll('button')].find(b=>b.textContent==='Add fixture').disabled);
+   await change('Element 1 Bench','back');await change('Element 1 type','toilet');assert.ok(!el().fixtures&&!el().bench);
+  }finally{h.dispose();}
+ }
+});
 await test('Task50 shower controls only where applicable',async()=>{
  for(const e of [{type:'shower',variant:'walk_in'},{type:'shower'},{type:'tub',shower:'glass'},{type:'tub',shower:'head'},{type:'vanity'}]){
   const p=bathPlan();p.buildings[0].runs[0].elements=[e];const h=await mountRealEditor(p);try{
@@ -131,6 +157,8 @@ await test('Bathroom labels, every card setting, models, materials and scene row
    assert.equal(h.ops.length,count+1);assert.equal(key==='upper'?el().upper.model:el()[key],'demo-model');
   }
   await change('Element 1 upper','medicine');await change('Element 1 Mount','recessed');assert.equal(el().upper.mount,'recessed');
+  fire(card().querySelector('[data-library-slot="Medicine cabinet model"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-model',kind:'model'}}});await flush();
+  assert.equal(el().upper.type,'medicine');assert.equal(el().upper.model,'demo-model');
   await change('Element 1 Width (in)',22);await change('Element 1 Height (in)',28);assert.equal(el().upper.width_in,22);assert.equal(el().upper.height_in,28);
   for(const type of ['vessel_vanity','drawers','tower','knee','filler','vanity']){await change('Element 1 type',type);assert.equal(el().type,type);assert.ok(!el().sinks,'type switch removes sink count');}
   await press('Add element');assert.equal(run().elements.length,2);await change('Element 2 width (in)',24);assert.equal(run().elements[1].width_in,24);

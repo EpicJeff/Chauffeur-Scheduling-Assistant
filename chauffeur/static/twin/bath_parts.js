@@ -1,5 +1,5 @@
 // Bathroom parts in the shared run's wall-local feet and material batches.
-import {showerDoorIn} from './kitchen_runs.js';
+import {showerDoorIn,showerLayout} from './kitchen_runs.js';
 const I=1/12,T=.75*I,EPS=1e-6,face=.5*I;
 
 // Floor pieces use the same local x/z feet and slot batches as wall bathrooms.
@@ -125,6 +125,88 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       box('hardware',x-.5*I,x+.5*I,79.5*I,80.5*I,face,6*I);
       if(high)route(new THREE.CylinderGeometry(3*I,3*I,.5*I,16).translate(x,79.5*I,6*I),'hardware');
       else box('hardware',x-3*I,x+3*I,79*I,80*I,3*I,9*I);
+    }
+  };
+  const showerFixtures=(s,layout)=>{
+    // Each wall uses u along the wall and v into the shower. Turn the same
+    // right-handed primitive/model frame across the tiled side walls.
+    const wallMatrix=v=>new THREE.Matrix4().makeRotationY(v.wall==='left'?Math.PI/2:-Math.PI/2).setPosition(v.x*I,0,v.z*I);
+    const point=(v,u,y,d)=>v.wall==='left'?[v.x*I+d,y,v.z*I-u]:v.wall==='right'?[v.x*I-d,y,v.z*I+u]:[v.x*I+u,y,v.z*I+d];
+    const wb=(v,u0,u1,y0,y1,d0,d1)=>{
+      const a=point(v,u0,y0,d0),b=point(v,u1,y1,d1);
+      box('hardware',Math.min(a[0],b[0]),Math.max(a[0],b[0]),y0,y1,Math.min(a[2],b[2]),Math.max(a[2],b[2]));
+    };
+    const wr=(v,g)=>{
+      if(v.wall==='back')g.translate(v.x*I,0,v.z*I);else g.applyMatrix4(wallMatrix(v));
+      route(g,'hardware');
+    };
+    const disk=(v,r,y,d=.25*I)=>{
+      if(high)wr(v,new THREE.CylinderGeometry(r,r,.5*I,16).rotateX(Math.PI/2).translate(0,y,d));
+      else wb(v,-r,r,y-r,y+r,0,.5*I);
+    };
+    const fit=(v,u0,u1,y0,y1,d0,d1)=>{
+      const id=`${s.index}:fixture:${v.index}`;
+      if(v.wall==='back'||v.wall==='ceiling')fitted(v.model,id,v.x*I+u0,v.x*I+u1,y0,y1,v.z*I+d0,v.z*I+d1,null,null,'hardware');
+      else fitted(v.model,id,u0,u1,y0,y1,d0,d1,null,null,'hardware',wallMatrix(v));
+    };
+    // Automatic controls merge; standalone valves remain independently editable.
+    for(const v of layout.valves){
+      if(v.kind==='valve'&&v.model)fit(v,-3.5*I,3.5*I,44.5*I,51.5*I,0,I);
+      else disk(v,3.5*I,48*I);
+    }
+    for(const v of layout.fixtures){
+      if(v.kind==='valve')continue;
+      if(v.kind==='head'){
+        if(v.model){fit(v,-3*I,3*I,77*I,83*I,0,8.5*I);continue;}
+        wb(v,-.5*I,.5*I,79.5*I,80.5*I,0,6*I);
+        if(high)wr(v,new THREE.CylinderGeometry(3*I,3*I,.5*I,16).translate(0,79.5*I,6*I));
+        else wb(v,-3*I,3*I,79*I,80*I,3*I,9*I);
+      }else if(v.kind==='rain'){
+        const y=Math.min(82,wetTop-6)*I;
+        if(v.model){fit(v,-6*I,6*I,y-.5*I,wetTop*I,-6*I,6*I);continue;}
+        box('hardware',(v.x-6)*I,(v.x+6)*I,y-.5*I,y,(v.z-6)*I,(v.z+6)*I);
+        if(high)route(new THREE.CylinderGeometry(.5*I,.5*I,wetTop*I-y,12).translate(v.x*I,(wetTop*I+y)/2,v.z*I),'hardware');
+        else box('hardware',(v.x-.5)*I,(v.x+.5)*I,y,wetTop*I,(v.z-.5)*I,(v.z+.5)*I);
+      }else if(v.kind==='handheld'){
+        if(v.model){fit(v,-3*I,3*I,30*I,68*I,0,4*I);continue;}
+        if(high)wr(v,new THREE.CylinderGeometry(.375*I,.375*I,30*I,12).translate(0,51*I,1.5*I));
+        else wb(v,-.375*I,.375*I,36*I,66*I,1.125*I,1.875*I);
+        for(const y of [36,66])wb(v,-.75*I,.75*I,(y-.75)*I,(y+.75)*I,0,2*I);
+        wb(v,-I,I,56*I,63*I,2*I,3*I);
+        disk(v,1.25*I,64.25*I,3*I);
+        const pts=[[-.5,56,3],[-2.5,40,3],[-2,30,2],[2.5,32,2],[1,45,1]];
+        if(high){const curve=new THREE.CatmullRomCurve3(pts.map(p=>new THREE.Vector3(...p.map(n=>n*I))));wr(v,new THREE.TubeGeometry(curve,16,.2*I,6));}
+        else for(let i=1;i<pts.length;i++){
+          const a=new THREE.Vector3(...pts[i-1].map(n=>n*I)),b=new THREE.Vector3(...pts[i].map(n=>n*I)),delta=b.clone().sub(a);
+          const g=new THREE.BoxGeometry(.4*I,delta.length(),.4*I).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),delta.clone().normalize())).translate(...a.add(b).multiplyScalar(.5).toArray());wr(v,g);
+        }
+      }else if(v.kind==='body_spray'){
+        if(v.model){fit(v,-I,I,35*I,53*I,0,I);continue;}
+        for(const y of [36,44,52])disk(v,I,y*I);
+      }
+    }
+  };
+  const showerBench=(e,layout)=>{
+    const bench=e.bench;if(!bench||!layout.tiled(bench.wall))return;
+    const side=bench.wall!=='back',right=bench.wall==='right',depth=(bench.depth_in??15)*I,h=(bench.height_in??18)*I;
+    const a=layout.left*I,b=layout.right*I,z0=face,z1=(layout.front-1)*I;
+    // Two tile solids: vertical front and the cap. Keep their join internal.
+    const trim=e.trim??'bullnose',band=(trim==='bullnose'?.25:trim==='metal'?.375:0)*I,capHeight=band||.5*I;
+    const emit=(u0,u1,y0,y1,d0,d1)=>side?box('tile',right?b-d1:a+d0,right?b-d0:a+d1,y0,y1,u0,u1):box('tile',u0,u1,y0,y1,z0+d0,z0+d1);
+    const lo=side?z0:a,hi=side?z1:b;
+    emit(lo,hi,0,h-capHeight,0,depth);emit(lo,hi,h-capHeight,h,0,depth-band);
+    if(trim==='none')return;
+    const edge=side?(right?b-depth:a+depth):z0+depth;
+    if(trim==='metal'){
+      const skin=I/16;
+      if(side){box('frame',right?edge:edge-band,right?edge+band:edge,h-.5*I,h,z0,z1);box('frame',edge-skin,edge+skin,h-.375*I,h+skin,z0,z1);}
+      else {box('frame',a,b,h-.5*I,h,z0+depth-band,edge);box('frame',a,b,h-.375*I,h+skin,edge-skin,edge+skin);}
+    }else{
+      const radius=.25*I,g=new THREE.CylinderGeometry(radius,radius,hi-lo,8);
+      // The quarter-inch radius meets the cap and the front at their inner edges.
+      if(side)g.rotateX(Math.PI/2).translate(right?edge+radius:edge-radius,h-radius,(lo+hi)/2);
+      else g.rotateZ(Math.PI/2).translate((lo+hi)/2,h-radius,edge-radius);
+      route(g,'tile');
     }
   };
   const wet=(e,s,a,b)=>{
@@ -318,7 +400,7 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
         if(fittings&&!framed)for(const yy of [12,64])box(metalSlot,rightDoor?r-I:l,rightDoor?r:l+I,yy*I,(yy+2)*I,depth-.5*I,depth+.5*I);
       }
       const head=walk?(e.glass_side==='right'?l+(r-l)/4:l+3*(r-l)/4):x;
-      showerHead(e,s.index,head);box('hardware',l+I,r-I,pan,pan+.125*I,I,2*I);
+      if(!('fixtures' in e))showerHead(e,s.index,head);else showerFixtures(s,showerLayout(e,s,f));box('hardware',l+I,r-I,pan,pan+.125*I,I,2*I);
     }
     if(semi){
       const header=(lo,hi,normal,front)=>{
@@ -337,6 +419,7 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
         box('frame',x-.5*I,x+.5*I,glassTop-I,glassTop,face,depth-.6875*I);
       }
     }
+    if(shower)showerBench(e,showerLayout(e,s,f));
   };
   for(const s of f.elements){
     const e=p.elements[s.index],a=s.lo_ft,b=s.hi_ft,w=b-a,x=(a+b)/2;

@@ -19,7 +19,7 @@ const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
 {
  const stamp=plan=>keyInputs({plan}).generator;
  const ordinary={buildings:[],site:{}};
- assert.equal(stamp(ordinary),'real-windows-1','unmarked plan keeps exact stamp');
+ assert.equal(stamp(ordinary),'windows-wall-cap-1','unmarked plan keeps exact stamp');
  assert.equal(stamp({...ordinary,site:{grade_marks:[]}}),stamp(ordinary));
  assert.equal(stamp({...ordinary,site:{grade_marks:[{kind:'point',points:[[0,0]],heights:[4],blends:[10]}]}}),
   stamp(ordinary)+'+marks-over-pads-1');

@@ -14,6 +14,8 @@ import { GIZMO_LAYER, markGizmoOverlay } from '../view_modes.js';
 import { roofPoint } from '../roof_supports.js';
 import { roomFloor } from '../twin_floors.js';
 import { fixtureRotation, facingNormal } from '../live/fixture_geometry.js';
+import { itemDragOperation } from './library.js';
+import { sameHostSurface } from '../twin_hosts.js';
 
 const FT = 0.3048;
 const TARGET_PX = 90;
@@ -155,6 +157,7 @@ export function createGizmo3d({
   onPreview,
   onSelect,
   getSpace,
+  surfaceAt,
 }) {
   const canvas = view.renderer3.domElement;
   const raycaster = new THREE.Raycaster();
@@ -419,7 +422,8 @@ export function createGizmo3d({
     }
     if (rec.building && p?.wall) return rec.building.walls?.find(w => w.id === p.wall)?.level || null;
     if (rec.building && p?.host) {
-      return rec.building.walls?.find(w => w.id === p.host.wall)?.level
+      const fp = rec.building.fireplaces?.find(f => f.id === p.host.fireplace);
+      return rec.building.walls?.find(w => w.id === (p.host.wall || fp?.host?.wall))?.level
         || rec.building.rooms?.find(rm => rm.id === (p.host.floor || p.host.ceiling))?.level
         || rec.building.roofs?.find(rf => rf.id === p.host.roof)?.level
         || null;
@@ -1183,7 +1187,21 @@ export function createGizmo3d({
 
     let operation;
     try {
-      operation = transformOperation(g.source, r.ref, delta);
+      // Pointer moves can cross from the backing wall onto a fireplace face.
+      // Typed distances retain their original host and axis constraints.
+      operation = null;
+      const surface = !Number.isFinite(exact) && g.handle.kind === 'gizmo_move_free'
+        && delta.move && r.kind === 'item' && r.building
+        && (r.piece.host?.wall || r.piece.host?.fireplace)
+        ? surfaceAt?.(event, {modelParts:false, skip:['room','porch_post','porch_stair','porch_door','porch_fireplace','run']}) : null;
+      const host = surface?.kind === 'wall' ? {wall:surface.piece.id, side:surface.side}
+        : surface?.kind === 'fireplace' ? {fireplace:surface.piece.id} : null;
+      if (host && surface.building.id === r.building.id && !sameHostSurface(r.piece.host, host)) {
+        const grab = worldDeltaToPlanDelta(r.building, g.startPt.clone().sub(g.originWorld));
+        const point = surface.point.map((v, i) => v - grab[i]);
+        operation = itemDragOperation({...surface, point}, r.building, r.piece);
+      }
+      operation ||= transformOperation(g.source, r.ref, delta);
     } catch (error) {
       g.changed = false;
       g.operation = null;

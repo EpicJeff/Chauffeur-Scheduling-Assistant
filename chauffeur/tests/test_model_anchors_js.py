@@ -147,6 +147,15 @@ const cDefault = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { ceil
 nearV(m.worldToLot(cDefault.position), [5, 5, 9]);
 nearV(m.copyDir({}, [0, 1, 0]).applyQuaternion(cDefault.quaternion).toArray(), [0, -1, 0]);
 console.log('ok hostedLampTransform_wall_ceiling_and_defaults');
+bldg.fireplaces=[{id:'fire:0',host:{wall:'w1',side:'left'},at:5,depth_ft:2}];
+for(const item of [{asset:'import-tv',host:{wall:'w1',side:'left',at:5,z:6}},
+                   {asset:'box',host:{fireplace:'fire:0',at:0,z:6}}]) {
+ const point=[5,2.25,6], frame={size:[1,2,.2]}, t=m.hostedLampTransform(bldg,item,point,frame);
+ assert.ok(t,'wall imports and fireplace models use the shared mounted path');
+ nearV(new THREE.Vector3(0,1,-.1).applyQuaternion(t.quaternion).add(t.position).toArray(),m.lotToWorld(point).toArray());
+ nearV(new THREE.Vector3(0,0,1).applyQuaternion(t.quaternion).toArray(),[0,0,-1]);
+}
+console.log('ok fireplace_and_import_mount_back_plane');
 {
  // copyBackMount: copy -Z back centre for every library turn; the copy-frame mount dir is always -Z.
  const raw={size:[.4,.8,1]};

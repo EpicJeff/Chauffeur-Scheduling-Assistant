@@ -33,6 +33,34 @@ import { prepareModelParts } from './model_records.js';
 import { fixtureModelHit } from '../fixture_models.js';
 import { cleanerEntries, cleanerKind } from '../live/cleaner_models.js';
 import { mowerEntries, mowerKind } from '../live/mower_models.js';
+import { roomFireplace, roomFireplaceFrame } from '../room_fireplaces.js';
+import { hostPoint, sameHostSurface } from '../twin_hosts.js';
+
+// Every body hit (including a mantel or side) projects to the front plane.
+export function fireplaceSurface(building, piece, point) {
+  const wall = building.walls?.find(w => w.id === piece.host.wall && w.state !== 'ghost');
+  if (!wall || piece.state === 'ghost' || !point) return null;
+  const d = wall.to.map((v, i) => v - wall.from[i]), length = Math.hypot(...d);
+  if (!length) return null;
+  const at = point.slice(0, 2).reduce((n, v, i) => n + (v - wall.from[i]) * d[i] / length, 0) - piece.at;
+  const level = building.levels?.find(l => l.id === wall.level);
+  const elevation = level?.elevation || 0;
+  const z = Math.max(0, Math.min(wall.height ?? level?.ceiling ?? 9, point[2] - elevation));
+  const room = roomFireplaceFrame(building, piece)?.room;
+  return {building, kind:'fireplace', piece, level:wall.level, room,
+    point:hostPoint(building, {fireplace:piece.id, at, z}),
+    label:`${room?.name || room?.id || 'Room'} fireplace`};
+}
+
+// Pointer rehosting is restricted to items already mounted on these surfaces.
+export function itemDragOperation(surface, building, item) {
+  if (!(item.host?.wall || item.host?.fireplace) || !['wall','fireplace'].includes(surface?.kind)
+      || surface.building.id !== building.id) return null;
+  const {host} = itemOperation(surface, {id:item.asset, kind:'furniture'});
+  if ((item.pitch || item.roll) && !sameHostSurface(item.host,host))
+    throw new Error('Clear pitch and roll before choosing a host surface.');
+  return {op:'move_hosted',building:building.id,id:item.id,host};
+}
 import { markEditorOverlay } from '../view_modes.js';
 
 import { materialName, describeMaterial, readLibraryCatalog, surfaceDescription } from './material_catalog.js';
@@ -260,6 +288,7 @@ export function scopeChoices(surface) {
 
 export function surfaceOperation(surface, scope, material) {
   const { building, piece, kind, side, room, role } = surface;
+  if (kind === 'fireplace') throw new Error('Choose a fireplace finish in its card.');
   if (kind === 'model-part' && scope === 'copy') return objectOperation(surface.record,
     { model_materials: { ...piece.model_materials, [surface.partKey]: { material: material.id } } });
   if (role === 'water' && ['pool', 'spa'].includes(kind)) return kind === 'pool'
@@ -288,6 +317,9 @@ export function mixDropOperation(plan, hits, nearer, mix) {
 }
 
 export function itemOperation(surface, item, ground) {
+  if (surface?.kind === 'fireplace' && !(item.kind === 'furniture'
+      || item.id?.startsWith('import-') && ['furniture','decor','other','lamp'].includes(item.kind)
+      || item.kind === 'lamp')) throw new Error('This model cannot hang on a fireplace.');
   if (item.kind === 'mix') {
     if (surface?.kind !== 'beds') throw new Error('Drop a mix onto a bed.');
     return {op:'set_bed_plants', list:'beds', id:surface.piece.id, plants:{mix:item.id, seed:surface.piece.plants?.seed ?? 1}};
@@ -316,15 +348,26 @@ export function itemOperation(surface, item, ground) {
       return { op: 'add_site_item', list: item.kind === 'plant' ? 'planting' : 'furniture', asset: item.id, object_kind: item.kind, at: ground };
     }
     if (item.kind === 'lamp') {
-      if (surface.kind !== 'wall' && surface.kind !== 'room') throw new Error('Drop this lamp onto a wall, ceiling, floor or the ground.');
-    } else if (surface.kind !== 'room' || surface.surface === 'ceiling') throw new Error('Drop this model onto a floor or the ground.');
+      if (!['wall','room','fireplace'].includes(surface.kind)) throw new Error('Drop this lamp onto a wall, ceiling, floor or the ground.');
+    } else if (!(surface.kind === 'room' && surface.surface !== 'ceiling')
+        && !(['furniture','decor','other'].includes(item.kind) && ['wall','fireplace'].includes(surface.kind)))
+      throw new Error('Drop this model onto a floor, wall, fireplace or the ground.');
     return { ...itemOperation(surface, { ...item, id: 'placement-proxy', kind: 'furniture' }, ground), asset: item.id, object_kind: item.kind };
   }
-  if (item.kind !== 'furniture' || !surface) return { op: 'add_site_item',
-    list: item.kind === 'furniture' ? 'furniture' : 'planting', asset: item.id, at: ground };
+  if (!['furniture','lamp'].includes(item.kind) || !surface) return { op: 'add_site_item',
+    list: ['furniture','lamp'].includes(item.kind) ? 'furniture' : 'planting', asset: item.id, at: ground,
+    ...(item.kind === 'lamp' ? {object_kind:'lamp'} : {}) };
   const { building, piece, kind, point, side } = surface;
   let host;
-  if (kind === 'wall') {
+  if (kind === 'fireplace') {
+    const wall = building.walls.find(w => w.id === piece.host.wall);
+    const d = wall.to.map((v, i) => v - wall.from[i]), length = Math.hypot(...d);
+    const at = point.slice(0,2).reduce((n,v,i) => n + (v-wall.from[i])*d[i]/length, 0) - piece.at;
+    const half = roomFireplace(piece).width_ft / 2;
+    const level = building.levels.find(l => l.id === wall.level);
+    host = {fireplace:piece.id, at:Math.max(-half,Math.min(half,at)),
+      z:Math.max(0,Math.min(wall.height ?? level?.ceiling ?? 9,point[2] - (level?.elevation || 0)))};
+  } else if (kind === 'wall') {
     const d = piece.to.map((v, i) => v - piece.from[i]), length = Math.hypot(...d);
     const elevation = building.levels.find(l => l.id === piece.level)?.elevation || 0;
     host = { wall: piece.id, side, at: point.slice(0, 2).reduce((n, v, i) => n + (v - piece.from[i]) * d[i] / length, 0), z: point[2] - elevation };
@@ -342,7 +385,8 @@ export function itemOperation(surface, item, ground) {
     }).sort((a, b) => a.distance - b.distance);
     host = { roof: piece.roof || piece.id, edge: edges[0].edge, at: edges[0].at, z: point[2] - (piece.plate || 0) };
   }
-  return { op: 'add_item', building: building.id, asset: item.id, host };
+  return { op: 'add_item', building: building.id, asset: item.id, host,
+    ...(item.kind === 'lamp' ? {object_kind:'lamp'} : {}) };
 }
 
 // One detached canvas serves all thumbnails; only images remain in the panel.
@@ -399,12 +443,12 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     ghost.geometry.dispose(); ghost.material.dispose();
   }
   function showDropGhost(spot, event) {
-    const wall = spot.kind === 'wall', height = (wall ? 7 : 2) * FT;
+    const wall = ['wall','fireplace'].includes(spot.kind), height = (wall ? 7 : 2) * FT;
     const box = new THREE.BoxGeometry((wall ? 3 : 2) * FT, height, (wall ? .5 : 2) * FT);
     const ghost = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: '#6ee7b7' }));
     box.dispose();
     const picked = view.pick(event.clientX, event.clientY, { modelParts: false });
-    const point = spot.building !== undefined && picked?.point;
+    const point = spot.kind !== 'fireplace' && spot.building !== undefined && picked?.point;
     if (point) ghost.position.fromArray(point);
     else if (spot.point && spot.building !== undefined) {
       // surfaceAt can intersect the wall/floor plane even when the pick proxy
@@ -418,12 +462,13 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     else if (spot.ground) ghost.position.set(spot.ground[0] * FT, groundAt(getPlan(), ...spot.ground) * FT, -spot.ground[1] * FT);
     if (wall) {
       const building = getPlan().buildings.find(b => b.id === spot.building);
-      const piece = building.walls.find(w => w.id === spot.piece);
+      const fp = spot.kind === 'fireplace' && building.fireplaces?.find(f => f.id === spot.piece);
+      const piece = building.walls.find(w => w.id === (fp ? fp.host.wall : spot.piece));
       ghost.rotation.y = (building.rotation || 0) * Math.PI / 180 + Math.atan2(piece.to[1] - piece.from[1], piece.to[0] - piece.from[0]);
       const elevation = building.levels.find(l => l.id === piece.level)?.elevation || 0;
-      ghost.position.y = ((building.base || 0) + buildingGround(getPlan(), building) + elevation) * FT;
+      if (!fp) ghost.position.y = ((building.base || 0) + buildingGround(getPlan(), building) + elevation) * FT;
     }
-    ghost.position.y += height / 2;
+    if (spot.kind !== 'fireplace') ghost.position.y += height / 2;
     ghost.name = 'editor-online-drop';
     view.scene.add(markEditorOverlay(ghost)); dropGhosts.set(spot, ghost);
   }
@@ -569,9 +614,14 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     if (['opening', 'anchor', 'item', 'fixture', 'light'].includes(kind)) {
       const attached = ['openings', 'anchors', 'items', 'fixtures', 'lights'].flatMap(name => building?.[name] || []).find(p => p.id === id);
       const host = attached?.host;
-      if (host?.wall || attached?.wall) { kind = 'wall'; id = host?.wall || attached.wall; }
+      if (host?.fireplace) { kind = 'room_fireplace'; id = host.fireplace; }
+      else if (host?.wall || attached?.wall) { kind = 'wall'; id = host?.wall || attached.wall; }
       else if (host?.floor || host?.ceiling) { kind = 'room'; id = host.floor || host.ceiling; }
       else if (host?.roof) { kind = 'roof'; id = host.roof; }
+    }
+    if (kind === 'room_fireplace') {
+      const fp = building?.fireplaces?.find(f => f.id === id);
+      return fp && picked.point ? fireplaceSurface(building, fp, local(building, new THREE.Vector3(...picked.point)).toArray()) : null;
     }
     const piece = building?.[kind === 'wall' ? 'walls' : kind === 'room' ? 'rooms' : 'unused']?.find(p => p.id === id)
       || (['roof', 'dormer'].includes(kind) && building?.roof?.sections.find(p => p.id === id || p.roof === id));
@@ -975,9 +1025,9 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         if (signal.aborted) throw new DOMException('Import cancelled.', 'AbortError');
         if (spot && entry) {
           let surface = spot.kind ? { kind: spot.kind } : null;
-          if (['wall', 'room', 'roof', 'dormer'].includes(spot.kind)) {
+          if (['wall', 'room', 'roof', 'dormer', 'fireplace'].includes(spot.kind)) {
             const building = getPlan().buildings.find(b => b.id === spot.building);
-            const piece = building?.[spot.kind === 'wall' ? 'walls' : spot.kind === 'room' ? 'rooms' : 'unused']?.find(p => p.id === spot.piece)
+            const piece = building?.[spot.kind === 'wall' ? 'walls' : spot.kind === 'room' ? 'rooms' : spot.kind === 'fireplace' ? 'fireplaces' : 'unused']?.find(p => p.id === spot.piece)
               || (['roof', 'dormer'].includes(spot.kind) && building?.roof?.sections?.find(p => p.id === spot.piece));
             if (!building || !piece) throw new Error('The spot you dropped on has changed. Drag the model from Items.');
             surface = { ...spot, building, piece };
@@ -1057,7 +1107,10 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         op(operation).catch(report); return;
       }
       const surface = surfaceAt(event, { modelParts:!!moved.material });
-      if (moved.material) { if (surface) choose(surface, moved.entry, event); return; }
+      if (moved.material) {
+        if (surface?.kind === 'fireplace') { el('library-status').textContent = 'Choose a fireplace finish in its card.'; return; }
+        if (surface) choose(surface, moved.entry, event); return;
+      }
       const at = ground(event); if (!surface && (!at || !contains(getPlan().site?.lot || [], at))) return;
       if (moved.online) {
         const spot = { building: surface?.building?.id, kind: surface?.kind, piece: surface?.piece?.id,

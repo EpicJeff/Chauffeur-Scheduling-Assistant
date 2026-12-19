@@ -17,7 +17,7 @@ const {authoredGeometry} = await import(file('static/twin/bake/geometry_key.js')
 const {placedCopies, occluderHash, MODEL_REACH_MARGIN_M} = await import(file('static/twin/bake/model_occluders.js'));
 const {lightKey, gridKey, bakeLayout} = await import(file('static/twin/bake/baker.js'));
 const {lightSource} = await import(file('static/twin/bake/reach.js'));
-const {ATLAS_VERSION, ATLAS_WORKER_VERSION} = await import(file('static/twin/bake/key_inputs.js'));
+const {keyInputs, ATLAS_VERSION, ATLAS_WORKER_VERSION} = await import(file('static/twin/bake/key_inputs.js'));
 const rect=[[0,0],[12,0],[12,12],[0,12]], options={room:{density:1,page:256,gutter:2}};
 const plan={buildings:[{id:'house',position:[0,0],base:0,
  levels:[{id:'L1',elevation:0,ceiling:8,outline:rect}],
@@ -39,6 +39,16 @@ const atMetres=x=>({buildings:[{id:'b',items:[{id:'i',asset:'chair',host:{ground
 const hash=p=>occluderHash(placedCopies(p),origin,6);
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);
 const tests={
+ test_import_wall_mount_stamp_only_for_settled_imports() {
+  const p=structuredClone(plan),b=p.buildings[0],stamp=()=>keyInputs({plan:p}).generator;
+  const marker='+import-wall-mount-1';
+  assert.ok(!stamp().includes(marker));
+  b.items=[{id:'wall-import',asset:'import-test',host:{wall:'wall',side:'left',at:3,z:4}}];
+  assert.ok(stamp().includes(marker));
+  for(const state of ['ghost','proposal']){b.items[0].state=state;assert.ok(!stamp().includes(marker));}
+  delete b.items[0].state;b.items[0].asset='chair';assert.ok(!stamp().includes(marker));
+  b.items[0].asset='import-test';b.items[0].host={floor:'room',u:.5,v:.5};assert.ok(!stamp().includes(marker));
+ },
  async test_procedural_tilt_uses_authored_axes_and_changes_bake_key() {
   const {buildYard}=await import(file('static/twin/twin_yard.js'));
   const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));

@@ -52,8 +52,9 @@ def test_catalogue_lists_code_builtins_read_only():
         kit_assets = [ref['asset'] for ref in twin_library.kit('modern_farmhouse')['materials'].values()]
         expected_ids = list(dict.fromkeys([*manifest_ids, *kit_assets, *surfaces.BUILTIN_LOOKS]))
         assert [row['id'] for row in builtins] == expected_ids
-        assert [r['id'] for r in builtins[-6:]] == ['glass', 'screen', 'water', 'chain_link', 'black_metal', 'satin_nickel']
-        assert [r['id'] for r in twin_library.material_choices()][-6:] == ['glass', 'screen', 'water', 'chain_link', 'black_metal', 'satin_nickel']
+        assert [r['id'] for r in builtins[-7:]] == ['glass', 'screen', 'water', 'chain_link', 'black_metal', 'satin_nickel', 'mirror']
+        assert [r['id'] for r in twin_library.material_choices()][-7:] == ['glass', 'screen', 'water', 'chain_link', 'black_metal', 'satin_nickel', 'mirror']
+        assert next(r for r in builtins if r['id'] == 'mirror')['name'] == 'Mirror glass'
         kit_id = builtins[0]['id']
         for method, payload in (('patch', {'name': 'No'}), ('delete', None)):
             def call(mid):
@@ -67,7 +68,7 @@ def test_catalogue_lists_code_builtins_read_only():
                 row = next(r for r in builtins if r['id'] == mid)
                 assert row['source'] == 'builtin' and row['revision'] == 0
                 assert call(mid).status_code == expected
-                assert materials.get(mid)['params']['alpha_mode'] == {'chain_link': 'cutout', 'black_metal': 'opaque', 'satin_nickel': 'opaque'}.get(mid, 'blend')
+                assert materials.get(mid)['params']['alpha_mode'] == {'chain_link': 'cutout', 'black_metal': 'opaque', 'satin_nickel': 'opaque', 'mirror': 'opaque'}.get(mid, 'blend')
 
 
 def test_black_metal_is_an_opaque_named_look_and_copies_as_one():

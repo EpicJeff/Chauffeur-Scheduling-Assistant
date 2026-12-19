@@ -33,7 +33,7 @@ INVENTED_TEXT = frozenset((
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Lounge speaker', 'Lounge speaker Crossfade', 'Lounge speaker Loudness', 'Demo Morning', 'The Invented Band',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
-    'Demo sofa', 'Demo fridge', 'Demo microwave', 'Kitchen models', 'Front door', 'Handle', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
+    'Demo mirror', 'Pane', 'Demo sofa', 'Demo fridge', 'Demo microwave', 'Kitchen models', 'Front door', 'Handle', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
     'Kitchen', 'Family room', 'Hall', 'Pebble vacuum', 'Cloud mop', 'Pebble vacuum dock', 'Cloud mop dock',
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
@@ -493,15 +493,56 @@ def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None)
                 # beside the tiled wall: that wall's front edge exposes metal
                 # trim at eye height. The framed door stays next to it.
                 ('wet-w2',9.75 if shower_options else 8.5,
-                    [dict(type='shower',variant='walk_in',width_in=32,depth_in=32,frame='semi',trim='metal'),
-                     dict(type='shower',variant='walk_in',front='door',frame='framed',tile_top='glass',trim='metal')]
+                    [dict(type='shower',variant='walk_in',width_in=42,depth_in=32,frame='semi',trim='metal'),
+                     # Only the left side is tiled. Head and valve use the back.
+                     dict(type='shower',variant='walk_in',width_in=72,depth_in=42,front='door',frame='framed',tile_top='glass',trim='metal',
+                          bench=dict(wall='back'),fixtures=[dict(kind='rain',wall='ceiling'),dict(kind='handheld',wall='left',at_in=24),dict(kind='head',wall='back',at_in=58)])]
                     if shower_options else [dict(type='shower',variant='walk_in'),dict(type='toilet')])]:
             materials=dict(pan=pan_material or dict(color='#40535d')) if shower_options and wall=='wet-w2' else {}
             model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall=wall,side='left',at=at,elements=items,materials=materials))[0]
         # The back filler grows the footprint; keep the new door's 30 in swing clear.
-        model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,2.4 if shower_options else 3],
+        model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,2.0 if shower_options else 3],
             elements=[dict(type='freestanding_tub',variant='slipper',filler='back' if shower_options else 'left')]))[0]
     return model
+
+
+def bath_model_mirror_demo_model(asset='demo-mirror'):
+    """The existing invented bathroom, with marked Library glass on both uppers."""
+    model=bath_vanities_demo_model()
+    for run in model['buildings'][0]['runs']:
+        upper=run['elements'][0]['upper']
+        upper['model']=asset
+        if upper['type']=='mirror': upper['frame']='frameless'
+    return model
+
+
+def _bath_mirror_parts():
+    materials=[dict(_pbr((.98,.985,.99),roughness=.03,metallic=1),name='Pane'),
+               dict(_pbr((.08,.08,.09),roughness=.65),name='Frame')]
+    pane,frame=parts=[_MeshPart(i) for i in range(2)]
+    pane.add_beveled_box(0,.45,.005,1.55,.85,.005,bevel=.001,steps=1)
+    for x in [-.79,.79]: frame.add_beveled_box(x,.45,0,.03,.9,.015,bevel=.002,steps=1)
+    for y in [.015,.885]: frame.add_beveled_box(0,y,0,1.55,.03,.015,bevel=.002,steps=1)
+    return materials,parts
+
+
+def seed_bath_model_mirror():
+    from pathlib import Path
+    root=_require_demo_storage('demo model mirror seed')
+    from services import twin_imports,twin_model_records,twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo model mirror seed refused non-demo twin store')
+    label='Demo mirror'
+    materials,parts=_bath_mirror_parts()
+    if not {label,*(m['name'] for m in materials)} <= INVENTED_TEXT:
+        raise RuntimeError('demo mirror text must be invented')
+    entry=twin_imports.create({'demo_mirror.glb':_pack_glb(materials,parts)},label,'furniture')
+    record=twin_model_records.update(entry['id'],dict(parts_version=1,
+        parts=[dict(key=m['name'],name=m['name'],triangles=len(p.indices)//3,has_uv=p.uvs is not None,opaque=True)
+               for m,p in zip(materials,parts)]),entry['revision'])
+    twin_model_records.update(entry['id'],dict(materials={'Pane':dict(material='mirror')}),record['revision'])
+    twin_store.update_model(lambda _:bath_model_mirror_demo_model(entry['id']),'edit',note='demo Library mirror glass')
+    return entry['id']
 
 
 def seed_bath_vanities(fake=None, wet=False):
@@ -535,13 +576,13 @@ def kitchen_demo_model():
     plan['buildings'] = [building]
     building['rooms'][0]['name'] = 'Kitchen'
     building['openings'].append(dict(id='kitchen-window', wall='w2', kind='window',
-                                    at=8.25, width=3, sill=3.5, head=7))
+                                    at=8.375, width=3, sill=3.5, head=7))
     model = assemble(plan)[0]
     # w2 runs west, w1 north. The lower id owns the back/east blind corner;
     # the returning base starts 24 in away from that corner square.
-    # Six extra inches on the owner and window keep the sink centred.
+    # Keep the sink centred and the corner end flush after its outside panels.
     for wall, at, elements in [
-        ('w2', 9.75, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
+        ('w2', 9.875, [dict(type='sink', width_in=36), dict(type='dishwasher', width_in=24),
                       dict(type='base', width_in=18, variant='drawers'), dict(type='base', width_in=36, upper=dict(type='floating_shelf'))]),
         ('w1', 19.75, [dict(type='base', width_in=18, upper=dict(type='stacked')), dict(type='range', width_in=30, upper=dict(type='chimney_hood')),
                        dict(type='base', width_in=18, variant='drawers', upper=dict(type='stacked')), dict(type='pantry', width_in=24),
@@ -578,7 +619,7 @@ def kitchen_table_demo_model():
     from services import twin_model_ops
     model = kitchen_demo_model()
     return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', kind='island',
-        form='table', host=dict(floor='rm1'), at=[32.0625, 16.625], rotation=90,
+        form='table', host=dict(floor='rm1'), at=[32.125, 16.625], rotation=90,
         length_in=72, width_in=36, height_in=36, legs='corner'))[0]
 
 
@@ -782,6 +823,21 @@ def seed_built_ins():
     _require_demo_storage('demo built-ins seed')
     from services import twin_store
     twin_store.update_model(lambda _: built_ins_demo_model(), 'edit', note='demo fireplace alcoves and mudroom bench')
+
+
+def laundry_demo_model(variant='single'):
+    """Invented mudroom laundry, sharing the built-in demo's wall and camera."""
+    model=built_ins_demo_model()
+    run=next(r for r in model['buildings'][0]['runs'] if any(e['type']=='seat' for e in r['elements']))
+    run['elements']=[dict(type='laundry',variant=variant,width_in=27 if variant=='single' else 60,
+                          upper=dict(type='cabinet'))]
+    return model
+
+
+def seed_laundry_single():
+    _require_demo_storage('demo single laundry seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: laundry_demo_model(), 'edit', note='demo single-unit laundry')
 
 
 def seed_room_fireplace():

@@ -576,7 +576,8 @@ export function structurePatch(before, after, stretched = null) {
     const roofIds = new Set((b.roof?.sections || []).filter(s => roofs.has(s.id)).map(s => s.roof || s.id));
     for (const p of b.solar_zones || []) if (roofIds.has(p.roof)) owners.add(p.id);
     for (const p of [...b.items || [], ...b.anchors || [], ...b.fixtures || []])
-      if (walls.has(p.host?.wall) || rooms.has(p.host?.floor ?? p.host?.ceiling) || roofIds.has(p.host?.roof)) {
+      if (walls.has(p.host?.wall) || rooms.has(p.host?.floor ?? p.host?.ceiling) || roofIds.has(p.host?.roof)
+          || p.host?.fireplace && owners.has(p.host.fireplace)) {
         children.add(p.id); owners.add(p.id);
       }
   }

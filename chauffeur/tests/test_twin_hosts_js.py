@@ -29,6 +29,7 @@ Run from chauffeur/:  env -u HA_BASE_URL python tests/test_twin_hosts_js.py
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -74,8 +75,19 @@ def run(cases):
         raise AssertionError(f'static/twin/twin_hosts.js does not exist yet ({MODULE})')
     d = tempfile.mkdtemp(prefix='twin_hosts_js_')
     shutil.copy(MODULE, os.path.join(d, 'twin_hosts.mjs'))
-    shutil.copy(os.path.join(ROOT, 'static', 'twin', 'twin_ground.js'), os.path.join(d, 'twin_ground.js'))
-    shutil.copy(os.path.join(ROOT, 'static', 'twin', 'twin_floors.js'), os.path.join(d, 'twin_floors.js'))
+    # Follow the pure host module's relative dependencies (including the shared
+    # fireplace parser), rather than maintain a second parser in the harness.
+    copied = set()
+    def dependencies(path):
+        if path in copied:
+            return
+        copied.add(path)
+        with open(path, encoding='utf-8') as source:
+            for name in re.findall(r"from ['\"]\./([^'\"]+)['\"]", source.read()):
+                dep = os.path.join(os.path.dirname(path), name)
+                shutil.copy(dep, os.path.join(d, name))
+                dependencies(dep)
+    dependencies(MODULE)
     with open(os.path.join(d, 'driver.mjs'), 'w', encoding='utf-8') as f:
         f.write(DRIVER)
     job = os.path.join(d, 'job.json')

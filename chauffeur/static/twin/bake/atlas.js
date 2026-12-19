@@ -6,7 +6,7 @@ import { bakeSource, bakeReceiverRoots, withAuthoredMaterials } from './source.j
 import { bindReceivers } from './bindings.js';
 export { fingerprint } from './geometry_key.js';
 
-import { ATLAS_VERSION as VERSION } from './key_inputs.js';
+import { ATLAS_VERSION as VERSION } from './atlas_versions.js';
 const EPS = 1e-6;
 const prepared = new WeakMap();
 const bankPacking = new WeakMap();

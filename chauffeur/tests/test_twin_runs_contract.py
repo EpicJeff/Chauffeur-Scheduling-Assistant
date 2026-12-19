@@ -60,6 +60,149 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_panel_footprints_and_single_laundry(self):
+        cases=[]
+        b=joined_building()
+        for panels,extra in [('none',0),('left',.75),('right',.75),('both',1.5)]:
+            for kind in ('dishwasher','beverage_fridge','wine_column','fridge','laundry'):
+                e=dict(type=kind,width_in=24,panels=panels)
+                if kind=='laundry': e['variant']='single'
+                r=record(at=10);r['elements']=[e]
+                if kind=='laundry':r['kind']='built_in'
+                self.assertEqual(runs.element_footprint_in(r,e),24+extra)
+                self.assertEqual(runs.run_span(b,r)['widths_in'],[24+extra])
+                cases.append(shared_case(b,r))
+                if kind!='laundry':
+                    r['extension']=dict(end='end',length_in=12)
+                    span=runs.run_span(b,r)
+                    self.assertAlmostEqual((span['hi_ft']-span['lo_ft'])*12,36+extra)
+                    cases.append(shared_case(b,r))
+        r=record(at=10);r.update(kind='built_in',fill=True,elements=[dict(type='laundry',variant='single',width_in=27),dict(type='bookcase')])
+        span=runs.run_span(b,r)
+        self.assertEqual(span['widths_in'][0],28.5)
+        self.assertAlmostEqual(sum(span['widths_in']),(span['hi_ft']-span['lo_ft'])*12)
+        cases.append(shared_case(b,r))
+        r['elements']=[dict(type='laundry',variant='single'),dict(type='bookcase',width_in=96)]
+        cases.append(shared_case(b,r))
+        r=record(at=wall_face_line(b,dict(wall='south',side='left'),outside_corners=True)['start']+2)
+        r['elements']=[dict(type='dishwasher',width_in=24,panels='none')]
+        self.assertEqual(runs.run_fit(b,r),[])
+        del r['elements'][0]['panels']
+        self.assertTrue(any(i['kind']=='wall_end' and i['overrun_in']==1.5 for i in runs.run_fit(b,r)))
+        cases.append(shared_case(b,r))
+        island=dict(id='run:0',kind='island',host=dict(floor='room'),at=[9,6],elements=[dict(type='dishwasher',width_in=24)])
+        self.assertAlmostEqual(runs.island_frame(b,island)['box']['hi'][0]*12,25.5)
+        self.assertEqual(compare_node(cases),0)
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const panels of ['none','left','right','both'])assert.equal(r.elementFootprintIn({}, {type:'dishwasher',width_in:24,panels}),24+({none:0,left:.75,right:.75,both:1.5}[panels]));
+assert.equal(r.islandFrame(config.b,config.island).box.hi[0]*12,25.5);
+assert.equal(r.islandBackSpan(r.kitchenRun({...config.island,faces:'both'})).width,25.5);
+""",dict(b=b,island=island)),0)
+
+    def test_single_laundry_width_refusals_mirror(self):
+        cases=[]
+        for variant,width,error in [('single',24,None),('single',27,None),('single',36,None),
+                ('single',23,'Choose a single Laundry width from 24 to 36 in.'),
+                ('single',67,'Choose a single Laundry width from 24 to 36 in.'),
+                ('single',37,'Choose a single Laundry width from 24 to 36 in.'),
+                ('single',60,'Choose a single Laundry width from 24 to 36 in.'),
+                ('stacked',24,'Choose a stacked Laundry width of at least 27 in.'),('stacked',27,None),
+                ('side_by_side',24,'Choose a side-by-side Laundry width of at least 54 in.'),('side_by_side',54,None)]:
+            raw=dict(kind='built_in',host=dict(wall='south',side='left'),at=10,elements=[dict(type='laundry',variant=variant,width_in=width)])
+            value=copy.deepcopy(raw);self.assertEqual(runs.record_error(value),error)
+            cases.append(dict(raw=raw,value=value,error=error))
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.raw);assert.equal(r.recordError(v),c.error);if(!c.error)assert.deepEqual(v,c.value);}
+""",dict(cases=cases)),0)
+
+    def test_shower_4b_contract_mirrors(self):
+        cases=[]
+        def check(e,error=None):
+            raw=dict(kind='bath',host=dict(wall='south',side='left'),at=5,elements=[e])
+            value=copy.deepcopy(raw)
+            self.assertEqual(runs.record_error(value),error)
+            cases.append(dict(raw=raw,value=value,error=error,parsed=runs.kitchen_run(raw) if error is None else None))
+            return value['elements'][0]
+        self.assertEqual(check(dict(type='shower',bench=dict(wall='back',depth_in=15,height_in=18)))['bench'],dict(wall='back'))
+        for wall in ('back','left','right'):
+            for depth in (12,20):
+                for height in (16,20):check(dict(type='shower',bench=dict(wall=wall,depth_in=depth,height_in=height)))
+        for bench,error in [(None,'Choose a valid shower bench.'),({},'Choose back, left or right for the bench wall.'),
+                (dict(wall='ceiling'),'Choose back, left or right for the bench wall.'),
+                (dict(wall='back',extra=1),'Choose a valid shower bench.')]:check(dict(type='shower',bench=bench),error)
+        for key,lo,hi in [('depth_in',12,20),('height_in',16,20)]:
+            for n in (lo-1,hi+1,None,True,'15'):
+                check(dict(type='shower',bench=dict(wall='back',**{key:n})),f"Choose a bench {'depth' if key=='depth_in' else 'height'} from {lo} to {hi} in.")
+        for key,value,words in [('bench',dict(wall='back'),'Only a shower takes a bench.'),('fixtures',[],'Only a shower takes fixtures.')]:
+            for kind in ('vanity','tub','toilet'):check(dict(type=kind,**{key:value}),words)
+        for kind in ('head','rain','handheld','valve','body_spray'):
+            for wall in (('ceiling',) if kind=='rain' else ('back','left','right')):
+                check(dict(type='shower',fixtures=[dict(kind=kind,wall=wall,at_in=0,model='invented-fixture')]))
+        check(dict(type='shower',fixtures=[]))
+        check(dict(type='shower',fixtures=[dict(kind='head',wall='back')]*6))
+        check(dict(type='shower',fixtures=[dict(kind='head',wall='back')]*7),'Choose at most 6 shower fixtures.')
+        check(dict(type='shower',fixtures=None),'Choose a list of shower fixtures.')
+        for fixture,error in [(None,'Choose a valid shower fixture.'),(dict(kind='head',wall='back',extra=1),'Choose a valid shower fixture.'),
+                (dict(kind='bad',wall='back'),'Choose head, rain, handheld, valve or body_spray for the fixture kind.'),
+                (dict(kind='head',wall='bad'),'Choose back, left, right or ceiling for the fixture wall.'),
+                (dict(kind='head',wall='ceiling'),'Only a rain fixture goes on the ceiling.'),
+                (dict(kind='rain',wall='back'),'A rain fixture goes on the ceiling.')]:check(dict(type='shower',fixtures=[fixture]),error)
+        for n in (-1,None,True,'4'):
+            check(dict(type='shower',fixtures=[dict(kind='head',wall='back',at_in=n)]),'Choose a finite fixture position of at least 0 in.')
+        for model in ('',3,'x'*201):check(dict(type='shower',fixtures=[dict(kind='head',wall='back',model=model)]),'Choose a Library model.')
+        self.assertNotIn('model',check(dict(type='shower',fixtures=[dict(kind='head',wall='back',model=None)]))['fixtures'][0])
+        for head_model in (None,'new-head'):
+            e=dict(type='shower',model='old-head',fixtures=[dict(kind='rain',wall='ceiling'),dict(kind='head',wall='back',**({'model':head_model} if head_model else {}))])
+            parsed=runs.kitchen_run(dict(kind='bath',elements=[e]))['elements'][0]
+            self.assertNotIn('model',parsed);self.assertEqual(parsed['fixtures'][1]['model'],head_model or 'old-head')
+            saved=check(e);self.assertNotIn('model',saved);self.assertEqual(saved['fixtures'][1]['model'],head_model or 'old-head')
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.raw);assert.equal(r.recordError(v),c.error);if(!c.error){assert.deepEqual(v,c.value);assert.deepEqual(r.kitchenRun(c.raw),c.parsed);}}
+for(const bad of [NaN,Infinity,-Infinity]){for(const key of ['depth_in','height_in']){const e={type:'shower',bench:{wall:'back',[key]:bad}},v={kind:'bath',host:{wall:'south',side:'left'},at:5,elements:[e]};assert.ok(r.recordError(v));}
+const v={kind:'bath',host:{wall:'south',side:'left'},at:5,elements:[{type:'shower',fixtures:[{kind:'head',wall:'back',at_in:bad}]}]};assert.equal(r.recordError(v),'Choose a finite fixture position of at least 0 in.');}
+""",dict(cases=cases)),0)
+        b=joined_building();r=record(at=5);r.update(kind='bath',elements=[dict(type='shower',bench=dict(wall='left'),fixtures=[dict(kind='head',wall='left'),dict(kind='head',wall='back'),dict(kind='head',wall='back',at_in=25)])]);b['runs']=[r]
+        messages=[i['message'] for i in runs.run_fit(b,r)]
+        for text in ['A bench needs a tiled wall; that side is glass.','A fixture needs a tiled wall; that side is glass.','Two fixtures overlap on the back wall.']:self.assertIn(text,messages)
+        self.assertEqual(compare_node([shared_case(b,r)]),0)
+        r['elements'][0]=dict(type='shower',bench=dict(wall='back'))
+        self.assertIn('The bench leaves under 24 in to stand.',[i['message'] for i in runs.run_fit(b,r)])
+        self.assertEqual(compare_node([shared_case(b,r)]),0)
+
+    def test_shower_4b_layout_and_fit_boundaries(self):
+        cases=[]
+        b=joined_building()
+        probe=record(at=5);probe.update(kind='bath',elements=[dict(type='shower')]);line=runs.run_frame(b,probe)['line']
+        for wall in ('back','left','right','ceiling'):
+            at=line['start']+4 if wall=='left' else line['end'] if wall=='right' else 5
+            kinds=('rain','rain') if wall=='ceiling' else ('head','head')
+            for distance,overlap in ((4,True),(20,False)):
+                r=record(at=at);r.update(kind='bath',elements=[dict(type='shower',fixtures=[dict(kind=kinds[0],wall=wall,at_in=4),dict(kind=kinds[1],wall=wall,at_in=distance)])]);b['runs']=[r]
+                messages=[i['message'] for i in runs.run_fit(b,r)]
+                self.assertEqual(f'Two fixtures overlap on the {wall} wall.' in messages,overlap)
+                self.assertFalse(any('side is glass' in m for m in messages))
+                cases.append(shared_case(b,r))
+        for wall in ('back','left','right'):
+            for extra,warn in ((-.001,True),(0,False),(.001,False)):
+                e=dict(type='shower',depth_in=39.875+extra,bench=dict(wall=wall))
+                if wall!='back': e.update(width_in=39.875+extra,depth_in=48)
+                at=line['start']+e.get('width_in',48)/12 if wall=='left' else line['end'] if wall=='right' else 5
+                r=record(at=at);r.update(kind='bath',elements=[e]);b['runs']=[r]
+                messages=[i['message'] for i in runs.run_fit(b,r)]
+                self.assertEqual('The bench leaves under 24 in to stand.' in messages,warn)
+                cases.append(shared_case(b,r))
+        # Heights are disjoint: a head and body sprays can share a position.
+        r=record(at=5);r.update(kind='bath',elements=[dict(type='shower',fixtures=[dict(kind='head',wall='back'),dict(kind='body_spray',wall='back')])]);b['runs']=[r]
+        self.assertFalse(any('overlap on' in i['message'] for i in runs.run_fit(b,r)));cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+        for n in (math.nan,math.inf,-math.inf):
+            for field in ('depth_in','height_in'):
+                r=record();r.update(kind='bath',elements=[dict(type='shower',bench=dict(wall='back',**{field:n}))]);self.assertIsNotNone(runs.record_error(r))
+            r=record();r.update(kind='bath',elements=[dict(type='shower',fixtures=[dict(kind='head',wall='back',at_in=n)])]);self.assertEqual(runs.record_error(r),'Choose a finite fixture position of at least 0 in.')
+
     def test_shower_4a_contract_mirrors(self):
         cases=[]
         def check(e, error=None, kind='bath', **extra):
@@ -641,6 +784,8 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(reco
         for typ in ['mirror','medicine']:
             check({},'A mirror cannot be wider than its element.',dict(type='vanity',width_in=18,upper=dict(type=typ,width_in=20)))
             check({},element=dict(type='vanity',upper=dict(type=typ)))
+            check({},element=dict(type='vanity',upper=dict(type=typ,model='invented-mirror')))
+            check({},'Choose a Library model.',dict(type='vanity',upper=dict(type=typ,model='')))
         for key,lo,hi in [('counter_in',30,38),('depth_in',16,24)]:
             for value in [lo,hi,lo-1,hi+1,True,None]:
                 label='counter height' if key=='counter_in' else 'depth'
@@ -986,6 +1131,9 @@ assert.deepEqual(r.wallRunFootprint(config.run,r.runFrame(config.building,config
             else: check(dict(type=typ,forward_in=3,model='fixture'),kind='island')
         for upper in ['hood','chimney_hood','microwave']: check(dict(type='rangetop',upper=dict(type=upper)))
         for kind in ['kitchen','island']:
+            self.assertNotIn('variant',check(dict(type='rangetop',variant='drawers'),kind=kind))
+            self.assertEqual(check(dict(type='rangetop',variant='doors'),kind=kind)['variant'],'doors')
+            check(dict(type='rangetop',variant='bad'),kind=kind,error='Choose a valid Rangetop variant.')
             self.assertNotIn('forward_in',check(dict(type='base',forward_in=0),kind=kind))
             for val in [1,2,3]: check(dict(type='base',forward_in=val),kind=kind)
             for val in [-1,4,None,True,'2']:
@@ -1280,6 +1428,7 @@ for(const c of config.cases){const v=structuredClone(c.source);assert.equal(r.re
                     self.assertEqual(parsed['elements'][0]['upper']['type'], 'none' if type_=='laundry' and variant=='stacked' else spec['upper'])
                     for upper in allowed:
                         value=copy.deepcopy(p);value['elements'][0]['upper']=dict(type=upper)
+                        if type_=='laundry' and variant=='single': value['elements'][0]['width_in']=27
                         if kind=='kitchen' and upper=='niche':
                             if spec['width_in'][1]<24: continue
                             value['elements'][0]['width_in']=max(24,spec['width_in'][2])
@@ -2378,8 +2527,8 @@ assert.equal(fillOffAt(config.b_none,config.r_high,3),11.75);
         self.assertIsNone(runs.default_run_at(b,'south','right',3))
         b['openings'] = [dict(id='d',wall='south',at=10,width=4,kind='door',sill=0,head=7)]
         self.assertEqual(runs.default_run_at(b,'south','left',3),19.75)
-        self.assertEqual(runs.default_run_elements(6.5), [dict(type='sink',width_in=36),dict(type='dishwasher',width_in=24),dict(type='base',width_in=18,variant='drawers')])
-        self.assertEqual(runs.default_run_elements(6), [dict(type='base',width_in=36)])
+        self.assertEqual(runs.default_run_elements(79.5/12), [dict(type='sink',width_in=36),dict(type='dishwasher',width_in=24),dict(type='base',width_in=18,variant='drawers')])
+        self.assertEqual(runs.default_run_elements(6.5), [dict(type='base',width_in=36)])
         self.assertEqual(runs.run_error(b,record('bad')), 'Choose a wall for the kitchen run.')
         b['walls'][0]['kind']='separator'
         self.assertEqual(runs.run_error(b,record()), 'Choose a wall for the kitchen run.')
@@ -2388,8 +2537,8 @@ const r=await import(file('static/twin/kitchen_runs.js'));
 assert.equal(r.defaultRunAt(config.b,'south','left',6.5),19.75);
 assert.equal(r.defaultRunAt(config.b,'middle','right',3),.25);
 assert.equal(r.defaultRunAt(config.b,'south','right',3),null);
-assert.deepEqual(r.defaultRunElements(6.5),config.long);assert.deepEqual(r.defaultRunElements(6),config.short);
-""",dict(b=building(),long=runs.default_run_elements(6.5),short=runs.default_run_elements(6))),0)
+assert.deepEqual(r.defaultRunElements(79.5/12),config.long);assert.deepEqual(r.defaultRunElements(6),config.short);
+""",dict(b=building(),long=runs.default_run_elements(79.5/12),short=runs.default_run_elements(6))),0)
 
 
 if __name__ == '__main__': unittest.main()

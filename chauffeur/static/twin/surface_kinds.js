@@ -9,6 +9,7 @@ export const BUILTIN_LOOKS = {
   // Powder coat is a paint film over the metal, so it shades as a dielectric.
   black_metal: { color: '#1b1c1e', opacity: 1, roughness: 0.42, metalness: 0 },
   satin_nickel: { color: '#b8b6b0', opacity: 1, roughness: 0.35, metalness: 1 },
+  mirror: { color: '#fafbfc', opacity: 1, roughness: 0.03, metalness: 1 },
 };
 
 export const builtinAlphaMode = id => BUILTIN_LOOKS[id].alphaTest > 0 ? 'cutout' : BUILTIN_LOOKS[id].transparent ? 'blend' : 'opaque';

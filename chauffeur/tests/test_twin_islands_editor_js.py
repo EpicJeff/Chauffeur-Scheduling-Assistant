@@ -108,6 +108,11 @@ await test('Task 25 appliance card controls save records',async()=>{
    const forward=host.querySelector('[aria-label="Element 1 pull-forward (in)"]');assert.equal(forward.placeholder,'0');
    await save('pull-forward (in)',2);assert.equal(ops.at(-1).elements[0].forward_in,2);
    if(type==='filler'){await save('variant','fluted');assert.equal(ops.at(-1).elements[0].variant,'fluted');}
+   if(type==='rangetop'){
+    const select=host.querySelector('[aria-label="Element 1 variant"]');assert.equal(select.value,'drawers');
+    assert.deepEqual([...select.children].map(o=>[o.value,o.textContent]),[['drawers','Drawers'],['doors','Doors']]);
+    await save('variant','doors');assert.equal(ops.at(-1).elements[0].variant,'doors');
+   }
    if(type==='wine_column'){await save('variant','double');assert.equal(ops.at(-1).elements[0].variant,'double');assert.ok(ops.at(-1).elements[0].width_in>=36);}
    if(type==='fridge'){await save('Alcove',true);assert.equal(ops.at(-1).elements[0].alcove,true);owned.forEach(s=>s.dispose?.());host.replaceChildren();draw();assert.equal(host.querySelector('[aria-label="Element 1 upper"]'),null);}
    assert.ok(host.querySelector('[data-material-slot="Sink"]'),'Sink material control');

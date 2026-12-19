@@ -11,13 +11,14 @@ import { padHeightRange, padMaxBlend } from './pad_surface.js';
 import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
+import { resolvePart } from './model_parts.js';
 import { reflectionMaterial } from './reflection_probes.js';
 import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialSlotAsset, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams } from './twin_library.js';
+import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialSlotAsset, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams, cachedModelRecord } from './twin_library.js';
 import { postRef } from './porch_posts.js';
 import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, framingLineAt, framingCornerAt, BEAM_WIDTH, BEAM_DEPTH } from './porch_beams.js';
 import { porchStairFrame, roomSide, stairRef } from './porch_stairs.js';
@@ -54,7 +55,7 @@ import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/firepla
 import { buildFixtureModels } from './fixture_models.js';
 import { hostedGlowParts, hostedGlowPartsByHost } from './own_glow.js';
 import { hostedLampTransform } from './model_anchors.js';
-import { runModelPlacement } from './run_model_fit.js';
+import { runModelPlacement, runModelRecordPlacement } from './run_model_fit.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
@@ -737,7 +738,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       const role={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread',fixture:'counter',mirror:'stainless'}[slot];
       if(role)finishes.push(['kitchen-run',run.id,slot,resolved(role,ref)]);
     }
-    for(const [index,e] of (run.elements||[]).entries())for(const [part,id] of [['model',e.model],['faucet',e.faucet_model],['upper',e.upper?.model]])if(id){
+    for(const [index,e] of (run.elements||[]).entries())for(const [part,id] of [['model',e.model],['faucet',e.faucet_model],['upper',e.upper?.model],...(e.fixtures||[]).map((v,i)=>['fixture:'+i,v.model])])if(id){
       const inputs=modelMaterialInputs(id,null,kit);
       if(inputs?.length)finishes.push(['model-parts',run.id,index,part,inputs]);
     }
@@ -857,7 +858,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     ...(b.openings || []).filter(o => o.model).map(o => o.model),
     ...porchDoorsList.filter(d => d.model).map(d => d.model),
     ...porchFireplacesList.filter(f => f.model).map(f => f.model),
-    ...(b.runs||[]).flatMap(r=>(r.elements||[]).flatMap(e=>[e.model,e.faucet_model,e.upper?.model].filter(Boolean)))].map(id => [id, modelAssetKey(id, kit)]);
+    ...(b.runs||[]).flatMap(r=>(r.elements||[]).flatMap(e=>[e.model,e.faucet_model,e.upper?.model,...(e.fixtures||[]).map(v=>v.model)].filter(Boolean)))].map(id => [id, modelAssetKey(id, kit)]);
   const editorObjects = !!(b.items?.length || b.fixtures?.length)
     || [...(b.lights || []), ...(b.anchors || [])].some(o => !o.device)
     || (b.openings || []).some(o => o.model)
@@ -935,6 +936,9 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);
   next.gutters = placement;
   const reused = [], rebuilt = [];
+  const deckRecords = b => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
+    .filter(e => e.type === 'rangetop' && e.model).map(e => [e.model, cachedModelRecord(e.model, kit)])));
+  let bakeOwned, makeBakeSource;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
       if (name === 'roofSurfaces' ? key === entry.id : key.startsWith(entry.id + ':')) next[name].set(key, value);
@@ -964,6 +968,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     const reuse = old?.key === key && !old.model.stale && !old.model.degraded;
     const reuseMaterials = old && !old.model.degraded && old.finishes === inputs.finishes ? old.model.materials : opts.reuseMaterials;
     const entry = { id: b.id, key, inputs: inputs.fixed, finishes: inputs.finishes,
+      deckRecords: deckRecords(b),
       model: reuse ? old.model : generateTwin({ ...plan, buildings: [b] }, kit, tier, { ...bOpts, reuseMaterials }) };
     entry.domains = reuse ? old.domains : Object.fromEntries(['roof', 'gableFull', 'gableCut', 'lights', 'cleaners'].map(name => [name, [...entry.model.groups[name].children]]));
     next.buildings.set(b.id, entry); (reuse ? reused : rebuilt).push(b.id);
@@ -992,9 +997,45 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     adopted = true;
     previous = null; // Do not retain a chain of disposed twins across edits.
   };
-  next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(() => {
+  next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(async () => {
+    // Rangetop cabinet fronts read cached model bounds synchronously. The mesh
+    // load can discover those bounds later; rebuild before exposing this twin
+    // rather than certifying the fallback cabinet under the resolved asset key.
+    let rebuiltAfterLoad = false;
+    for (const b of plan.buildings || []) {
+      const entry = next.buildings.get(b.id);
+      if (reused.includes(b.id) || entry.deckRecords === deckRecords(b) || root.userData.disposed) continue;
+      const old = entry.model;
+      const { timing, ...rebuildOpts } = opts;
+      const fresh = generateTwin({...plan, buildings:[b]}, kit, tier, {...rebuildOpts,
+        gutters:sliceForBuilding(placement,b.id), reuseMaterials:old.materials,
+        onFireplaceModelLoaded:(k,v) => {next.fireplaceModelFrames.set(k,v);refreshEffects();opts.onFireplaceModelLoaded?.(k,v);} });
+      await fresh.ready;
+      if (root.userData.disposed) {
+        fresh.discard?.();
+        continue;
+      }
+      for (const pending of old.pendingFireplaceModels?.values() || []) pending.cancel?.();
+      for (const name of registries) {
+        old[name].owner = null;
+        for (const key of [...next[name].keys()]) if (name === 'roofSurfaces' ? key === b.id : key.startsWith(b.id + ':')) next[name].delete(key);
+      }
+      const keepMaterials = expandKeepMaterials(fresh.materials.values());
+      for (const group of new Set([old.root, ...Object.values(old.groups.levels), ...Object.values(entry.domains).flat()])) {
+        group.removeFromParent(); disposeObject(group,{keepMaterials});
+      }
+      entry.model = fresh; entry.deckRecords = deckRecords(b);
+      entry.domains = Object.fromEntries(['roof','gableFull','gableCut','lights','cleaners'].map(name => [name,[...fresh.groups[name].children]]));
+      attach(entry);
+      rebuiltAfterLoad = true;
+    }
+    if (rebuiltAfterLoad) {
+      next.roomLights = [...next.buildings.values()].flatMap(e => e.model.roomLights);
+      next.notes = [...next.buildings.values()].flatMap(e => e.model.notes);
+    }
     if (!adopted) for (const entry of next.buildings.values()) copy(entry, reused.includes(entry.id) ? previous : entry.model);
     else for (const entry of next.buildings.values()) for (const [k, v] of entry.model.fireplaceModelFrames || []) next.fireplaceModelFrames.set(k, v);
+    if (rebuiltAfterLoad) next.skyCover = createSkyCover(plan, next.roofSurfaces, next.skyCover);
     refreshEffects();
     // Import discovery may fill in model metadata during the asset wait. Never
     // certify a changed manifest/plan as the input that generated these buffers.
@@ -1004,16 +1045,23 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     }
     writeWeatherOpen(root, next.skyCover);
     if (!opts.bakeSource) captureBakeMaterials(root);
+    if (rebuiltAfterLoad && !opts.bakeSource) {
+      bakeOwned.splice(0,bakeOwned.length,...root.children,...[...next.buildings.values()].map(e=>e.model.root),...Object.values(groups.levels));
+      // Registration snapshots owned children; replace it after adopting fresh
+      // groups so the bake does not clone those groups again as scene extras.
+      registerBakeSource(root, makeBakeSource, {children:bakeOwned});
+    }
   });
   next.updateGhosts = () => { for (const entry of next.buildings.values()) entry.model.updateGhosts(); };
   next.buildingsReused = reused; next.buildingsRebuilt = rebuilt;
   if (opts.timing) { opts.timing.buildings_reused = reused; opts.timing.buildings_rebuilt = rebuilt; }
   if (!opts.bakeSource) captureBakeMaterials(root);
   if (!opts.bakeSource) {
-    const owned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
-    registerBakeSource(root, () => !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
+    const owned=bakeOwned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
+    makeBakeSource = () => !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
       : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
-        {viewing: !!opts.viewing, bakeSource: true, gutters: placement}).root, {children:owned});
+        {viewing: !!opts.viewing, bakeSource: true, gutters: placement}).root;
+    registerBakeSource(root, makeBakeSource, {children:owned});
   }
   return next;
 }
@@ -1542,8 +1590,10 @@ export function buildStructurePatch(plan, building, patch, kit, tier, options = 
 
 function generateTwin(...args) {
   const steps = generateTwinSteps(...args);
+  const partial = steps.next().value;
   let step;
   do { step = steps.next(); } while (!step.done);
+  Object.defineProperty(step.value, 'discard', {value: partial.discard});
   return step.value;
 }
 
@@ -3546,7 +3596,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
     // Hoisted for opening-only kitchens; shared with both fireplace builders.
     // boxFit selects a uniform floor-based fit without changing fireplace fit.
-    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, boxFitFrontMin=null, boxFitTopMin=null, modelPart='fireplace', modelId='', routeModelGeometry=null }) {
+    function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, boxFitFrontMin=null, boxFitTopMin=null, boxFitRestOn=null, modelPart='fireplace', modelId='', routeModelGeometry=null, partFinish=null }) {
       const { hasFirebox, fbW, fbH, fbD, fbBot, fpMatrix } = body;
       if (!parsed.model || !hasFirebox) return;
       const phGeo = boxFit ? bakeMatrix(boxGeometry(fbW,fbH,fbD).translate(0,fbH/2,fbD/2),boxFit)
@@ -3627,6 +3677,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         applyPartMaterials(source, source.userData.modelRecord, fp.model_materials || {}, modelKit);
         const record = source.userData.modelRecord || {};
+        const finishFor=(object,slot)=>{
+          if(slot==='red')return plain('error',twinDanger);
+          if(partFinish){
+            const key=object.userData.partKey,part=record.parts?.find(p=>p.key===key);
+            const look=part&&resolvePart(part,record.materials,fp.model_materials).material;
+            if(partFinish[look])return partFinish[look]();
+          }
+          return object.material;
+        };
         const size = record.size || source.userData.modelSize || source.levels?.[0]?.object?.userData?.modelSize;
         const modelFrame = size && size !== record.size ? { ...record, size } : record;
         // Fire anchors and back mounts use the full normalised copy
@@ -3640,7 +3699,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           copySizeMeters: copySize,
         });
         if(boxFit){
-          const fit=runModelPlacement(innerBox,modelFrame,{width:fbW,height:fbH,depth:fbD,frontMin:boxFitFrontMin,topMin:boxFitTopMin});
+          const fit=runModelPlacement(innerBox,modelFrame,{width:fbW,height:fbH,depth:fbD,frontMin:boxFitFrontMin,topMin:boxFitTopMin,restOn:boxFitRestOn});
           fitted.scale.setScalar(fit.scale);
           fitted.quaternion.copy(fit.quaternion);
           fitted.position.copy(fit.position);
@@ -3668,7 +3727,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const inverse=object.matrixWorld.clone().invert(),parent=object.parent;
             routeModelGeometry(geometry,(g,slot)=>{
               const leaf=object.clone(false);leaf.geometry=bakeMatrix(g,inverse);
-              leaf.material=slot==='red'?plain('error',twinDanger):object.material;
+              leaf.material=finishFor(object,slot);
               leaf.userData.bakePart=`${bakePrefix}-${slot==='red'?'red':'model'}`;
               parent.add(leaf);
             });
@@ -3709,7 +3768,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               if (object.isMesh) {
                 const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);
                 geometry.userData.partKey = object.userData.partKey;
-                if(routeModelGeometry)routeModelGeometry(geometry,(g,slot)=>addAdopted(g,slot==='red'?plain('error',twinDanger):object.material,null,`${bakePrefix}-${slot==='red'?'red':'model'}`));
+                if(routeModelGeometry)routeModelGeometry(geometry,(g,slot)=>addAdopted(g,finishFor(object,slot),null,`${bakePrefix}-${slot==='red'?'red':'model'}`));
                 else addAdopted(geometry, object.material);
               }
             });
@@ -3728,7 +3787,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               if (object.isMesh) {
                 const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);
                 geometry.userData.partKey = object.userData.partKey;
-                if(routeModelGeometry)routeModelGeometry(geometry,(g,slot)=>tagPart(mesh(liveGroup,g,slot==='red'?plain('error',twinDanger):object.material,null,fpSeed,null,`${bakePrefix}-${slot==='red'?'red':'model'}`),modelPart));
+                if(routeModelGeometry)routeModelGeometry(geometry,(g,slot)=>tagPart(mesh(liveGroup,g,finishFor(object,slot),null,fpSeed,null,`${bakePrefix}-${slot==='red'?'red':'model'}`),modelPart));
                 else tagPart(mesh(liveGroup, geometry, object.material, null, fpSeed), modelPart);
               }
             });
@@ -6191,10 +6250,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           dark:plain('firebox','#161618',{roughness:.95}),glass,
           red:()=>plain('error',twinDanger),
           whiteAppliance:()=>plain('appliance','#f2f3f5',{roughness:.25,metalness:.05}),
-          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,group,seed,bakePrefix,routeGeometry})=>{
+          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,restOn=null,group,seed,bakePrefix,routeGeometry,partFinish=null})=>{
             buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
               parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,
-              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry});
+              bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,boxFitRestOn:restOn,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
+            return restOn?runModelRecordPlacement(cachedModelRecord(element.model,kit),{width,height,depth,frontMin,topMin,restOn}):null;
           },
         },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
       }
@@ -6292,6 +6352,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     }
     function hostLevel(host) {
       host ||= {};
+      if (host.fireplace) {
+        const fp = b.fireplaces?.find(f => f.id === host.fireplace);
+        return fp ? hostLevel(fp.host) : first;
+      }
       const surface = 'wall' in host ? b.walls.find(w => w.id === host.wall)
         : 'floor' in host || 'ceiling' in host ? (b.rooms || []).find(r => r.id === (host.floor ?? host.ceiling))
         : (b.roofs || []).find(r => r.id === host.roof);

@@ -822,6 +822,20 @@ await test('conflict_reloads', async () => {
   c.cleanup(page);
 });
 
+await test('mirror_glass_in_part_palette_applies_builtin_look', async () => {
+  const c = createHarness();
+  c.materials.set('mirror', {...makeMaterial('mirror','Mirror glass','#fafbfc'), source:'builtin', revision:0});
+  const page = mountLibraryPage(c.host, {api:c.api});
+  try {
+    await page.ready; await pause(30);
+    const choice=c.host.querySelector('[data-palette-material="mirror"]');
+    assert.ok(choice); assert.ok(choice.textContent.includes('Mirror glass'));
+    await click(choice);
+    await click(c.host.querySelector('[data-model-part="Glass"] [data-slot-use]')); await pause(40);
+    assert.equal(c.models.get(MODEL_ID).materials.Glass.material,'mirror');
+  } finally { c.cleanup(page); }
+});
+
 await test('part_rows', async () => {
   const c = createHarness({ initialSearch: '?model=' + MODEL_ID });
   const page = mountLibraryPage(c.host, { api: c.api });

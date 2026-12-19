@@ -4,6 +4,7 @@ import { inPolygon } from '../twin_ground.js';
 import { toLot, toLocal, hostedAt } from './lot_frame.js';
 
 const WALL_ROOF = 'Wall and roof pieces stay on their wall or roof.';
+const FIREPLACE = 'Fireplace items stay on their fireplace. Drag onto a wall to move them off it.';
 const normalRotation = angle => ((angle % 360) + 360) % 360;
 function properties(piece) {
   const copy = structuredClone(Object.fromEntries(Object.entries(piece)
@@ -41,11 +42,12 @@ function place(record) {
 export function moveTargets(plan, refs) {
   if (!refs.length) return [];
   const records = refs.map(ref => record(plan, ref));
-  const disabled = records.some(r => r?.piece.host?.wall || r?.piece.host?.roof);
+  const fireplace = records.some(r => r?.piece.host?.fireplace);
+  const disabled = fireplace || records.some(r => r?.piece.host?.wall || r?.piece.host?.roof);
   return [{ key: 'site', label: 'Site' }, ...(plan.buildings || []).flatMap(building =>
     (building.levels || []).map(level => ({ key: `${building.id}:${level.id}`, label: `${building.name} · ${level.name}` })))]
     .filter(target => !records.every(r => place(r) === target.key))
-    .map(target => ({ ...target, disabled, ...(disabled ? { reason: WALL_ROOF } : {}) }));
+    .map(target => ({ ...target, disabled, ...(disabled ? { reason: fireplace ? FIREPLACE : WALL_ROOF } : {}) }));
 }
 
 /** Build one flat applyBatch payload; a single blocker discards every operation. */
@@ -59,6 +61,7 @@ export function moveOps(plan, refs, targetKey) {
     if (ref.kind === 'planting') reason = 'Plants stay on the site.';
     else if (!['item', 'furniture'].includes(ref.kind)) reason = 'This piece cannot move between places.';
     else if (!r) reason = 'That piece is missing.';
+    else if (r.piece.host?.fireplace) reason = FIREPLACE;
     else if (r.piece.host?.wall || r.piece.host?.roof) reason = WALL_ROOF;
     else if (targetKey === 'site' && r.piece.host?.ceiling) reason = 'Ceiling pieces cannot go to the site.';
     else if (targetKey !== 'site' && !level) reason = 'That destination is missing.';

@@ -227,7 +227,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
           for (let i=0;i<(detail.doors || []).length;i++) ids.add(doorRef(detail,i));
           for (let i=0;i<(detail.fireplaces || []).length;i++) ids.add(fireplaceRef(detail,i)); }
       for (const list of ['openings', 'anchors', 'items']) for (const p of b[list] || [])
-        if (p.level === pick.id || ids.has(p.wall || p.host?.wall || p.host?.floor || p.host?.ceiling)) ids.add(p.id);
+        if (p.level === pick.id || ids.has(p.wall || p.host?.wall || p.host?.fireplace || p.host?.floor || p.host?.ceiling)) ids.add(p.id);
       return { kind: 'level', id: pick.id, building: b.id, level: pick.id, walls: [], allowed: [...ids] };
     }
     const r = [...(b?.rooms || []), ...allPorches(b || {})].find(r => r.id === pick.id);
@@ -242,6 +242,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     }
     for(const run of b.runs||[])if((floorPiece(run)?islandFrame(b,run):runFrame(b,run))?.room?.id===r.id)ids.add(run.id);
     for(const fp of b.fireplaces||[])if(roomFireplaceFrame(b,fp)?.room?.id===r.id)ids.add(fp.id);
+    for(const item of b.items||[])if(ids.has(item.host?.fireplace))ids.add(item.id);
     const sources = [getModel?.()?.buildings?.find(x => x.id === pick.building), getPlan?.()?.buildings?.find(x => x.id === pick.building)].filter(Boolean);
     for (const src of sources) {
       for (const post of [...porchPosts(src), ...porchStairs(src), ...porchDoors(src), ...porchFireplaces(src)]) if (post.porchId === r.id) ids.add(post.id);

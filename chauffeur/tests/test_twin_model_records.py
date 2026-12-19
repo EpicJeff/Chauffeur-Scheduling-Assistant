@@ -74,6 +74,17 @@ class RecordTests(unittest.TestCase):
     def override(self):
         return {'Wood': {'material': self.material, 'texture': 'model', 'tiles': 2}}
 
+    def test_mirror_part_material_validates_through_record_and_copy(self):
+        from services.twin_model_records import validate_materials
+        from services.twin_objects import validate_model_materials_shape
+        value = {'Wood': {'material': 'mirror'}}
+        for per_copy in (False, True):
+            self.assertEqual(validate_materials(value, PARTS, per_copy=per_copy),
+                             {'Wood': {'material': 'mirror', 'texture': 'real'}})
+        validate_model_materials_shape(value)
+        record = self.change({'materials': value})
+        self.assertEqual(record['materials']['Wood']['material'], 'mirror')
+
     def upload_start(self, level, percent):
         raw = glb()
         r = self.client.post('/api/house/editor/imports/uploads', headers=self.parent, json={
