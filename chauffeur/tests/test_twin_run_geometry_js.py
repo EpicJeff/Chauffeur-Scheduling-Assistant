@@ -10,6 +10,8 @@ const {buildTwin,buildOpeningPatch}=await import(file('static/twin/twin_generato
 const {buildKitchenRuns}=await import(file('static/twin/kitchen_run_geometry.js'));
 const {runCorners,runFit,runFrame,islandFrame,runTop,runDepth,BUILT_IN_TYPES,BUILT_IN_UPPERS,ELEMENT_TYPES,HOOK_RAIL_BAND_IN}=await import(file('static/twin/kitchen_runs.js'));
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const {bakeSource}=await import(file('static/twin/bake/source.js'));
+const {beginEdit}=await import(file('static/twin/edit_timing.js'));
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-4,`${a} != ${b}`);
 function plan(elements=[{type:'base',width_in:36}],extra={}) {
  const outline=[[0,0],[32,0],[32,28],[0,28]];
@@ -2219,6 +2221,16 @@ for(const tier of ['high','low']){
  writeWeatherOpen(live.root,createSkyCover(after,live.roofSurfaces));
  assert.deepEqual(diffFingerprints(fingerprintScene(live.root),fingerprintScene(cold.root)),[]);
 }
+await regression('Ordinary loads retain their initial sky cover and flattened lists',async()=>{
+ for(const elements of [[{type:'base',width_in:36}],[{type:'rangetop',width_in:36}]]){
+  const o=buildTwin(plan(elements),config.kit,'high');
+  const cover=o.skyCover,lights=o.roomLights,notes=o.notes;
+  await o.ready;
+  assert.equal(o.skyCover,cover,'ready does not regenerate the ordinary-load sky cover');
+  assert.equal(o.roomLights,lights,'ready retains ordinary-load room lights');
+  assert.equal(o.notes,notes,'ready retains ordinary-load notes');
+ }
+});
 // Invented asymmetric fronts exercise the loaded copy, not just a fit matrix.
 {
  const savedFetch=globalThis.fetch,savedBase=window.chfBase,fixtures=new Map();
@@ -2242,9 +2254,8 @@ for(const tier of ['high','low']){
  globalThis.fetch=async url=>{const u=typeof url==='string'?url:url?.url||String(url);for(const [id,gltf] of fixtures)if(u.includes(id+'.gltf'))return new Response(gltf,{status:200,headers:{'content-type':'model/gltf+json'}});if(u.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected task45 fetch '+u);};
  window.chfBase='http://localhost/';
  try{
-  await regression('Rangetop cold metadata rebuilds cabinet before ready and survives reuse',async()=>{
+  for(const id of ['rangetop-cold-record','import-rangetop-cold-record'])await regression('Rangetop cold metadata rebuilds cabinet before ready and survives reuse: '+id,async()=>{
    const {forgetImport,modelAssetKey}=await import(file('static/twin/twin_library.js'));
-   for(const id of ['rangetop-cold-record','import-rangetop-cold-record']){
    fixture(id,[36,20,20]);
    const record={...config.kit.manifest[id],model:id+'.gltf',revision:1};
    forgetImport(id);delete config.kit.manifest[id];
@@ -2254,17 +2265,47 @@ for(const tier of ['high','low']){
     const p=plan([{type:'rangetop',width_in:36,model:id,variant:'doors',upper:{type:'none'}}]);
     p.buildings.push({...structuredClone(p.buildings[0]),id:'other',position:[40,0],runs:[]});
     const before=JSON.stringify(modelAssetKey(id,config.kit));
-    const first=buildTwin(p,config.kit,'high'),untouched=first.buildings.get('other').model;
+    const timing=beginEdit({op:'rangetop-cold-record'});
+    const first=buildTwin(p,config.kit,'high',{timing}),untouched=first.buildings.get('other').model;
     await first.ready;
     assert.equal(first.buildings.get('other').model,untouched,'record discovery rebuilds only the affected building');
     assert.notEqual(JSON.stringify(modelAssetKey(id,config.kit)),before,'record discovery changes model key');
     near(Math.max(...localTriangles(first,p,'box').flatMap(t=>t.v).map(v=>v[1])),18/12);
     near(Math.min(...localTriangles(first,p,'model').flatMap(t=>t.v).map(v=>v[1])),18/12);
+    const cached=await build(p);
+    const bakeCounts=o=>{const rows=meshes({root:bakeSource(o.root)});return {meshes:rows.length,triangles:tris(rows)};};
+    assert.deepEqual(bakeCounts(first),bakeCounts(cached),'cold rebuild bake has exactly the cached-first meshes and triangles');
+    assert.deepEqual(timing.buildings.map(b=>b.id),['b','other'],'metadata rebuild does not add a second timing row');
+    assert.equal(timing.counts.buildings,2,'metadata rebuild does not double-count buildings');
+    assert.equal(timing.counts.levels,2,'metadata rebuild does not double-count levels');
     const again=await build(p,'high',{previous:first});again.adoptBuildings();
     assert.deepEqual(again.buildingsReused,['b','other']);
     assert.deepEqual(volumeBounds(slot(again,'box')),volumeBounds(slot(first,'box')));
    }finally{globalThis.fetch=baseFetch;forgetImport(id);}
-   }
+  });
+  await regression('Disposed cold rangetop rebuild discards never-attached materials',async()=>{
+   const {forgetImport}=await import(file('static/twin/twin_library.js'));
+   const id='rangetop-discard-record';fixture(id,[36,20,20]);
+   const record={...config.kit.manifest[id],model:id+'.gltf',revision:1};
+   forgetImport(id);delete config.kit.manifest[id];
+   const baseFetch=globalThis.fetch,dispose=THREE.LineDashedMaterial.prototype.dispose;
+   let discardedEdges=0,sharedDisposals=0;
+   globalThis.fetch=async url=>String(url).endsWith('/models/'+id)?new Response(JSON.stringify(record)):baseFetch(url);
+   THREE.LineDashedMaterial.prototype.dispose=function(){++discardedEdges;return dispose.call(this);};
+   try{
+    const first=buildTwin(plan([{type:'rangetop',width_in:36,model:id}]),config.kit,'high');
+    const old=first.buildings.get('b').model;
+    // An incomplete reuse cache forces a new, never-attached edge material.
+    old.materials.delete('ghostEdges');
+    for(const m of old.materials.values())m.addEventListener('dispose',()=>++sharedDisposals);
+    // Promise.all's ready handler starts the fresh generation first; this
+    // microtask cancels the twin while that generation's asset wait is pending.
+    old.ready.then(()=>queueMicrotask(()=>{first.root.userData.disposed=true;}));
+    await first.ready;
+    assert.equal(first.buildings.get('b').model,old,'discarded replacement is never adopted');
+    assert.equal(discardedEdges,1,'generator discard frees the replacement\'s unattached edge material');
+    assert.equal(sharedDisposals,0,'discard preserves the original model\'s shared materials');
+   }finally{globalThis.fetch=baseFetch;THREE.LineDashedMaterial.prototype.dispose=dispose;forgetImport(id);}
   });
   await regression('Task63 loaded deck models honour mounts, horizontal fit and cabinet depth',async()=>{
    const {runModelFitMessages}=await import(file('static/twin/run_model_fit.js'));
