@@ -23,7 +23,7 @@ DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
-    'Demo bathroom',
+    'Demo bathroom', 'Demo hex mosaic',
     'Demo Border Shrub', 'Demo Border Mix', 'Demo border',
     'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough', 'Demo firebox', 'Demo side firebox', 'Fire',
     'Front lawn', 'Back lawn',
@@ -447,7 +447,7 @@ def room_fireplace_demo_model():
         materials={'surround': {'id': 'granite'}, 'mantel': {'id': 'floor', 'color': '#6b4a2f'}, 'hearth': {'id': 'granite'}}))[0]
 
 
-def bath_vanities_demo_model(wet=False):
+def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None):
     """Separate invented bathroom; existing demo fixtures stay byte-identical."""
     from services.twin_model_bridge import assemble
     from services import twin_model_ops
@@ -489,17 +489,31 @@ def bath_vanities_demo_model(wet=False):
             b['walls'].append(dict(id=f'wet-w{i}',level='L1',exterior=True,**{'from':second[i],'to':second[(i+1)%4]},height=9,thickness=.5))
         model=assemble(plan,previous=model)[0]
         for wall,at,items in [('w3',9.75,[dict(type='toilet'),dict(type='tub',shower='glass')]),
-                ('wet-w2',8.5,[dict(type='shower',variant='walk_in'),dict(type='toilet')])]:
-            model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall=wall,side='left',at=at,elements=items))[0]
-        model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,3],
-            elements=[dict(type='freestanding_tub',variant='slipper',filler='left')]))[0]
+                # The compact semi shower sits in the corner with its opening
+                # beside the tiled wall: that wall's front edge exposes metal
+                # trim at eye height. The framed door stays next to it.
+                ('wet-w2',9.75 if shower_options else 8.5,
+                    [dict(type='shower',variant='walk_in',width_in=32,depth_in=32,frame='semi',trim='metal'),
+                     dict(type='shower',variant='walk_in',front='door',frame='framed',tile_top='glass',trim='metal')]
+                    if shower_options else [dict(type='shower',variant='walk_in'),dict(type='toilet')])]:
+            materials=dict(pan=pan_material or dict(color='#40535d')) if shower_options and wall=='wet-w2' else {}
+            model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall=wall,side='left',at=at,elements=items,materials=materials))[0]
+        # The back filler grows the footprint; keep the new door's 30 in swing clear.
+        model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,2.4 if shower_options else 3],
+            elements=[dict(type='freestanding_tub',variant='slipper',filler='back' if shower_options else 'left')]))[0]
     return model
 
 
 def seed_bath_vanities(fake=None, wet=False):
     _require_demo_storage('demo bathroom seed')
     from services import twin_store
-    twin_store.update_model(lambda _: bath_vanities_demo_model(wet=wet), 'edit', note='demo bath vanities')
+    if wet:
+        from services import twin_materials
+        # A repeating invented hex mosaic, made here rather than fetched.
+        if not (twin_materials.root()/'demo_hex_mosaic'/'material.json').exists():
+            twin_materials.create(dict(name='Demo hex mosaic',params=dict(tint='#ffffff',roughness=.8,tile_ft=[1,1])), 'demo',material_id='demo_hex_mosaic')
+            twin_materials.set_image('demo_hex_mosaic','base_color',_demo_png(256,_hex_mosaic,False),'demo')
+    twin_store.update_model(lambda _: bath_vanities_demo_model(wet=wet,shower_options=wet,pan_material=dict(id='demo_hex_mosaic')), 'edit', note='demo bath vanities')
     if fake is None:
         return
     # The invented vanity light exists and is on, so the bathroom bakes it.
@@ -2776,6 +2790,17 @@ def seed_fireplace_model(variant):
 
     twin_store.update_model(place, 'edit', note='demo side firebox placement')
     return asset
+
+
+def _hex_mosaic(x,y):
+    """Eight seamless rows of invented dark hex tiles and light grout."""
+    for row in range(y//32-1,y//32+2):
+        for col in range(x//32-1,x//32+2):
+            dx=abs(x-(col+(row%2)/2)*32);dy=abs(y-row*32)
+            if max(dx,.5*dx+.75*dy)<15:
+                tone=54+((row%8)*13+(col%8)*7)%25
+                return (tone,tone+13,tone+19)
+    return (194,193,184)
 
 
 def _demo_png(size, pixel, alpha):

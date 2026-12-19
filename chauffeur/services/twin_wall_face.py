@@ -43,7 +43,7 @@ def _clear(record, point, inward, resolved, include_far_side=False, outside_corn
             continue
         if abs(along[0]*other['along'][1]-along[1]*other['along'][0]) <= 1e-4:
             continue
-        half = other['wall'].get('thickness', 0)/2
+        half = other['wall'].get('thickness', 0)/2  # thickness/2 assumes a square join.
         if not include_far_side and max(sum((p[i]-point[i])*inward[i] for i in (0, 1)) for p in (c, d)) <= EPS:
             if outside_corners:
                 outside = max(outside, half)

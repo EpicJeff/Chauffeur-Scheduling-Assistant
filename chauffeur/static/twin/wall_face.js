@@ -28,7 +28,7 @@ function clearance(record,point,inward,resolved,includeFarSide=false,outsideCorn
     const {a:c,b:d,along}=other;
     if(segDist(point,c,d)>EPS)continue;
     if(Math.abs(record.along[0]*along[1]-record.along[1]*along[0])<=1e-4)continue;
-    const half=(other.wall.thickness||0)/2;
+    const half=(other.wall.thickness||0)/2; // thickness/2 assumes a square join.
     if(!includeFarSide&&Math.max((c[0]-point[0])*inward[0]+(c[1]-point[1])*inward[1],(d[0]-point[0])*inward[0]+(d[1]-point[1])*inward[1])<=EPS){
       if(outsideCorners)outside=Math.max(outside,half);
       continue;
