@@ -63,6 +63,11 @@ assert.equal(check({shot:'twin-bath-vanities'}).ready,true);
 assert.equal(check({shot:'twin-bath-wet'}).ready,false);
 window.__twin.plan.buildings[0].runs[0].elements=[{type:'tub',shower:'glass'}];assert.equal(check({shot:'twin-bath-wet'}).ready,true);
 window.__twin.plan.buildings[0].runs[0].elements.push({type:'shower',variant:'walk_in'});
+assert.equal(check({shot:'twin-bath-shower-semi'}).ready,false,'semi shot requires its own shower');
+window.__twin.plan.buildings[0].runs[0].elements.push({type:'shower',variant:'walk_in',frame:'semi'});
+assert.equal(check({shot:'twin-bath-shower-semi'}).ready,true);
+window.__twin.tier='high';assert.equal(check({shot:'twin-bath-shower-semi-low'}).ready,false);
+window.__twin.tier='low';assert.equal(check({shot:'twin-bath-shower-semi-low'}).ready,true);
 assert.equal(check({shot:'twin-bath-tub'}).ready,false);
 window.__twin.plan.buildings[0].runs.push({kind:'bath_floor',state:'settled'});
 assert.equal(check({shot:'twin-bath-tub'}).ready,true);
@@ -70,7 +75,7 @@ const reflections={tier:'high',probes:[],pending:false};window.__twin.reflection
 window.__demoBathProbeAfter=3;
 window.__twin.bake={state:()=>({key:'fresh-bath',baking:false}),fresh:()=>['light.demo_bathroom_vanity']};
 const final=shot=>check({shot,final:true}).ready;
-for(const shot of ['twin-bath-mirror','twin-bath-vanities','twin-bath-wet','twin-bath-shower', 'twin-bath-tub']){
+for(const shot of ['twin-bath-mirror','twin-bath-vanities','twin-bath-wet','twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub']){
  reflections.probes=[];
  assert.equal(final(shot),false,'wait for the queued room capture');
  reflections.probes=[{id:'mirror:synth-house:rm1',fresh:true,captures:3}];assert.equal(final(shot),false,'pre-bake cube cannot pass');
@@ -146,7 +151,7 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
             isinstance(c,ast.Call) and isinstance(c.func,ast.Name) and c.func.id=='seed_bath_vanities' for c in ast.walk(n))
             and isinstance(n.test,ast.Call) and ast.unparse(n.test).startswith('any((name in shots'))
         for shots,wet in [(['twin-bath-vanities'],False),(['twin-bath-mirror'],False),
-                          (['twin-bath-wet'],True),(['twin-bath-shower'],True),(['twin-bath-tub'],True),
+                          (['twin-bath-wet'],True),(['twin-bath-shower'],True),(['twin-bath-shower-semi'],True),(['twin-bath-tub'],True),
                           (['twin-bath-mirror','twin-bath-wet'],True)]:
             with patch.object(demo_seed,'seed_bath_vanities') as call:
                 exec(compile(ast.Module(body=[seed],type_ignores=[]),'<bath-seed>','exec'),dict(shots=shots,fake=None))
@@ -159,6 +164,8 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
                 self.assertEqual(len(b['rooms']),2 if wet else 1)
                 if not wet:
                     self.assertEqual(b['levels'][0]['outline'],[[0,0],[12,0],[12,10],[0,10]])
+                else:
+                    self.assertTrue(any(e.get('frame')=='semi' and e.get('trim')=='metal' for r in b['runs'] for e in r['elements']))
 
     def test_bath_shower_pose_frames_second_room(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
@@ -175,6 +182,7 @@ assert.ok(pose.position[0] > 14*.3048 && pose.position[0] < 24*.3048);
 assert.ok(pose.target[0] > 14*.3048 && pose.target[0] < 24*.3048);
 assert.ok(pose.position[1] > 1.5 && pose.position[1] < 1.9);
 if(input.shot==='twin-bath-shower'){
+ assert.deepEqual(pose,{position:[6.9,1.75,-.35],target:[5.5,1.05,-2.9]},'existing framed shot pose stays unchanged');
  const T=await import(file('static/vendor/three-r187/three.module.js'));
  const camera=new T.PerspectiveCamera(38,1600/900,.1,1000);camera.position.set(...pose.position);camera.lookAt(...pose.target);camera.updateMatrixWorld(true);
  // The semi shower's open side wall has metal trim at eye height. Its front
@@ -187,12 +195,106 @@ if(input.shot==='twin-bath-shower'){
 ''',dict(root=ROOT.as_posix(),shot=shot,pose=editor.evaluate.call_args.args[0]))
             self.assertEqual(code,0,output)
 
+    def test_bath_semi_shot_registration_and_unoccluded_pose(self):
+        sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
+        from tools import demo_capture as demo, demo_seed
+        from services.twin_model_bridge import flatten
+        from twin_editor_dom import PRELUDE,run_node
+        shot='twin-bath-shower-semi'
+        self.assertIn(shot,demo.OPT_IN_SHOTS)
+        self.assertEqual(demo._still_names([shot]),[shot,shot+'-low'])
+        for name in (shot,shot+'-low'):self.assertIn(name,demo.SURFACE_LABELS)
+        tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        pose=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)==f"shot == '{shot}'")
+        editor=Mock();exec(compile(ast.Module(body=pose.body,type_ignores=[]),'<semi-pose>','exec'),dict(editor=editor))
+        code,output=run_node(PRELUDE+r'''
+const T=await import(file('static/vendor/three-r187/three.module.js'));
+const {runFrame,islandFrame,kitchenRun}=await import(file('static/twin/kitchen_runs.js'));
+const {buildBathParts}=await import(file('static/twin/bath_parts.js'));
+let pose;window.__twin={setView:id=>assert.equal(id,'synth-house:L1'),setCameraState:p=>pose=p,render(){}};
+eval('('+input.pose+')')();
+const camera=new T.PerspectiveCamera(38,1600/900,.1,1000);camera.position.set(...pose.position);camera.lookAt(...pose.target);camera.updateMatrixWorld(true);
+const b=input.plan.buildings[0],r=b.runs.find(r=>r.elements.some(e=>e.frame==='semi')),f=runFrame(b,r),p=kitchenRun(r);
+const world=(f,x,y,z)=>new T.Vector3((f.face[0]+(x-f.start_ft)*f.along[0]+z*f.inward[0])*.3048,(f.floor+y)*.3048,-(f.face[1]+(x-f.start_ft)*f.along[1]+z*f.inward[1])*.3048);
+const bounds=(f,s,e)=>new T.Box3().setFromPoints([s.lo_ft,s.hi_ft].flatMap(x=>[0,9].flatMap(y=>[0,(e.depth_in??(e.type==='shower'?36:30))/12].map(z=>world(f,x,y,z)))));
+assert.ok(pose.position[0]>14.25*.3048&&pose.position[0]<23.75*.3048);
+assert.ok(pose.position[2]<-.25*.3048&&pose.position[2]>-9.75*.3048,'camera inside room walls');
+const eye=[camera.position.x/.3048,-camera.position.z/.3048];
+for(const wall of b.walls){
+ const a=new T.Vector2(...wall.from),end=new T.Vector2(...wall.to),delta=end.clone().sub(a),point=new T.Vector2(...eye);
+ const nearest=a.clone().addScaledVector(delta,Math.max(0,Math.min(1,point.clone().sub(a).dot(delta)/delta.lengthSq())));
+ assert.ok(point.distanceTo(nearest)>wall.thickness/2,'camera outside every wall box');
+}
+for(const run of b.runs){
+ const rf=runFrame(b,run);
+ if(rf?.elements){for(const s of rf.elements)assert.ok(!bounds(rf,s,kitchenRun(run).elements[s.index]).containsPoint(camera.position),'camera outside every wall-run element');}
+ else{
+  const floor=islandFrame(b,run);if(!floor)continue;
+  const dx=eye[0]-floor.centre[0],dz=eye[1]-floor.centre[1],local=[dx*floor.along[0]+dz*floor.along[1]+(floor.counter.lo[0]+floor.counter.hi[0])/2,dx*floor.inward[0]+dz*floor.inward[1]+(floor.counter.lo[1]+floor.counter.hi[1])/2];
+  assert.ok(local.some((v,k)=>v<floor.counter.lo[k]||v>floor.counter.hi[k]),'camera outside floor-run box, including filler');
+ }
+}
+const semi=f.elements.find(s=>r.elements[s.index].frame==='semi'),framed=f.elements.find(s=>r.elements[s.index].frame==='framed'),obstacle=bounds(f,framed,r.elements[framed.index]);
+const depth=p.elements[semi.index].depth_in/12,top=76.5/12;
+const opening=[semi.lo_ft,semi.hi_ft].flatMap(x=>[.5/12,top].map(y=>world(f,x,y,depth)));
+assert.ok(['x','y','z'].some(axis=>[camera.position,...opening].every(v=>v[axis]<=obstacle.min[axis]+1e-6)||[camera.position,...opening].every(v=>v[axis]>=obstacle.max[axis]-1e-6)),
+ 'a separating plane keeps the entire opening viewing pyramid outside the framed box');
+// Clip a feature's centreline against all six homogeneous frustum planes.
+// Partial channels/header are permitted; the trim must show the full 3–5.1 ft section.
+const clip=(a,b)=>{
+ const matrix=new T.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+ const ca=new T.Vector4(a.x,a.y,a.z,1).applyMatrix4(matrix),cb=new T.Vector4(b.x,b.y,b.z,1).applyMatrix4(matrix);
+ let lo=0,hi=1;
+ for(const axis of ['x','y','z'])for(const sign of [-1,1]){
+  const fa=ca.w+sign*ca[axis],fb=cb.w+sign*cb[axis];
+  if(fa<0&&fb<0)return null;
+  if(fa<0)lo=Math.max(lo,fa/(fa-fb));
+  if(fb<0)hi=Math.min(hi,fa/(fa-fb));
+ }
+ return lo<=hi?[a.clone().lerp(b,lo),a.clone().lerp(b,hi)]:null;
+};
+// Sample the entire front opening, rather than just its centre ray.
+for(let ix=0;ix<=8;ix++)for(let iy=0;iy<=8;iy++){
+ const point=world(f,semi.lo_ft+(semi.hi_ft-semi.lo_ft)*ix/8,.5/12+(top-.5/12)*iy/8,depth);
+ const delta=point.clone().sub(camera.position),hit=new T.Ray(camera.position,delta.clone().normalize()).intersectBox(obstacle,new T.Vector3());
+ assert.ok(!hit||hit.distanceTo(camera.position)>=delta.length()-1e-6,'framed shower cannot obscure semi opening');
+}
+for(const high of [true,false]){
+ const boxes=[];buildBathParts({THREE:T,box:(...b)=>boxes.push(b),route:g=>g.dispose(),front(){},doors(){},fitted(){},cutCounter:()=>[],faucet(){}},{p:{...p,elements:[p.elements[semi.index]]},f:{...f,elements:[{...semi,index:0}]},high,wetTop:108,counts:{counters:0}});
+ const metal=boxes.filter(b=>b[0]==='frame'),features={
+  header:metal.filter(b=>b[4]>top-.01&&b[4]<=top+1e-6&&b[3]>top-1.1/12),
+  wall:metal.filter(b=>b[4]-b[3]>5&&b[6]<1/12),
+  bottom:metal.filter(b=>b[3]<1/12&&b[4]<2/12&&Math.max(b[2]-b[1],b[6]-b[5])>.5/12),
+  trim:metal.filter(b=>b[4]-b[3]>5&&b[5]>=depth-1e-6)
+ };
+ const projected=[];
+ for(const [name,parts] of Object.entries(features)){
+  assert.ok(parts.length,name+' exists');
+  const visible=[];
+  for(const part of parts){
+   const center=[(part[1]+part[2])/2,(part[3]+part[4])/2,(part[5]+part[6])/2];
+   const axis=name==='trim'?1:[0,1,2].sort((a,b)=>(part[2*b+2]-part[2*b+1])-(part[2*a+2]-part[2*a+1]))[0];
+   const a=[...center],b=[...center];a[axis]=name==='trim'?3:part[2*axis+1];b[axis]=name==='trim'?5.1:part[2*axis+2];
+   const start=world(f,...a),end=world(f,...b),section=clip(start,end);
+   if(!section)continue;
+   if(name==='trim')assert.ok(section[0].distanceTo(start)<1e-6&&section[1].distanceTo(end)<1e-6,'full 2.1 ft metal edge section from 3 to 5.1 ft inside frame');
+   if(section[0].distanceTo(section[1])>=.125*.3048)visible.push(...section);
+  }
+  assert.ok(visible.length,name+' has a visible section of at least 1.5 in');
+  projected.push(...visible.map(p=>p.project(camera)));
+ }
+ const fraction=(Math.max(...projected.map(v=>v.x))-Math.min(...projected.map(v=>v.x)))/2;
+ assert.ok(fraction>=.35,'semi shower features fill at least 35% width');console.log('SEMI_POSE_WIDTH '+high+' '+fraction);
+}
+''',dict(root=ROOT.as_posix(),pose=editor.evaluate.call_args.args[0],plan=flatten(demo_seed.bath_vanities_demo_model(wet=True,shower_options=True))))
+        self.assertEqual(code,0,output)
+
     def test_bath_bake_reports_blocked_failed_and_strip_timeout(self):
         sys.path.insert(0,str(ROOT))
         from tools import demo_capture as demo
         from playwright.sync_api import TimeoutError as BrowserTimeout
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-tub')))")
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub')))")
         code=compile(ast.Module(body=[bake],type_ignores=[]),'<bath-bake>','exec')
         for index in (0,1):
             for field,reason,label in [('blocked','Baking needs High or Max quality','blocked'),('error','atlas failed','error')]:
@@ -227,8 +329,8 @@ assert.ok(wait(),'settled blocked state ends the wait');
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_capture as demo
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-tub')))")
-        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-tub')")
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub')))")
+        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub')")
         editor=Mock()
         editor.evaluate.return_value={}
         scope=dict(editor=editor,editor_shots=['twin-bath-mirror','twin-bath-vanities'],first_editor_shot='twin-bath-mirror',shot='twin-bath-mirror',

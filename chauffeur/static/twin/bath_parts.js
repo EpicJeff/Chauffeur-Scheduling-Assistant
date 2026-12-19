@@ -182,8 +182,10 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
           cb(start?lo:hi-skin,start?lo+skin:hi,y0,y1,normal-.25*I,normal+.25*I);
           for(const sign of [-1,1])cb(u0,u1,y0,y1,normal+sign*.25*I-(sign>0?skin:0),normal+sign*.25*I+(sign<0?skin:0));
         }
-        cb(lo,hi,y0,y0+skin,normal-.25*I,normal+.25*I);
-        for(const sign of [-1,1])cb(lo,hi,y0,y0+.75*I,normal+sign*.25*I-(sign>0?skin:0),normal+sign*.25*I+(sign<0?skin:0));
+        if(!door){
+          cb(lo,hi,y0,y0+skin,normal-.25*I,normal+.25*I);
+          for(const sign of [-1,1])cb(lo,hi,y0,y0+.75*I,normal+sign*.25*I-(sign>0?skin:0),normal+sign*.25*I+(sign<0?skin:0));
+        }
         if(front){
           box('glass',pa+(wallLo?gap:0),pb-(wallHi?gap:0),y0+gap,y1-gap,z0,z1);
           frontRail=frontRail?[Math.min(frontRail[0],pa),Math.max(frontRail[1],pb)]:[pa,pb];
@@ -220,18 +222,40 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       const width=(trim==='metal'?.375:.5)*I,skin=I/16;
       const x0=left?a:b-(side?thickness:width),x1=left?a+(side?thickness:width):b;
       if(trim==='metal'){
-        box('frame',x0,x1,y0,y1,side?depth-width:0,side?depth:face);
-        box('frame',left?x0:x1-skin,left?x0+skin:x1,y0,y1,side?depth:face,side?depth+skin:face+skin);
+        if(side){
+          box('frame',x0,x1,y0,y1,depth-width,depth);
+          box('frame',x0,x1,y0,y1,depth,depth+skin);
+        }else{
+          // Keep the end lip inside the element. The leg starts one sheet
+          // inward, and the full-thickness lip stands proud of that end face.
+          box('frame',left?x0+skin:x0,left?x1:x1-skin,y0,y1,0,face+skin);
+          box('frame',left?x0:x1-skin,left?x0+skin:x1,y0,y1,0,face+skin);
+        }
       }else{
-        const radius=.25*I,g=new THREE.CylinderGeometry(radius,radius,y1-y0,8);
-        const cx=side?(left?x1-radius:x0+radius):(left?x0+radius:x1-radius),z=side?depth-radius:face-radius;
-        box('tile',x0,x1,y0,y1,side?depth-width:0,z);
-        g.translate(cx,(y0+y1)/2,z);route(g,'tile');
+        const radius=.25*I,z=side?depth-radius:face-radius;
+        if(side){
+          box('tile',x0,x1,y0,y1,depth-width,z);
+          // A wing wall has two exposed corners, not just the glass side.
+          if(thickness>2*radius+EPS)box('tile',x0+radius,x1-radius,y0,y1,z,depth);
+        }else box('tile',left?x0+radius:x0,left?x1:x1-radius,y0,y1,0,face);
+        const centers=side&&thickness>2*radius+EPS?[x0+radius,x1-radius]:[side?(left?x1-radius:x0+radius):(left?x0+radius:x1-radius)];
+        for(const cx of centers)route(new THREE.CylinderGeometry(radius,radius,y1-y0,8).translate(cx,(y0+y1)/2,z),'tile');
       }
+    };
+    // Split only at exposed-height boundaries. The tile ends at the profile's
+    // inner edge; its top cap owns the final band at glass-height tile tops.
+    const trimWidth=trim==='none'?0:(trim==='metal'?.375:.5)*I;
+    const bands=(bottom,intervals,emit)=>{
+      const cuts=[bottom,tileEdge,...intervals.flatMap(([lo,hi])=>[Math.max(bottom,lo),Math.min(tileEdge,hi)])].filter(y=>y>=bottom&&y<=tileEdge).sort((a,b)=>a-b);
+      for(let i=1;i<cuts.length;i++)if(cuts[i]-cuts[i-1]>EPS){const mid=(cuts[i]+cuts[i-1])/2;emit(cuts[i-1],cuts[i],intervals.filter(([lo,hi])=>mid>lo&&mid<hi).map(v=>v[2]));}
     };
     let l=a,r=b,pl=a,pr=b;
     if(!drop){
-      box('tile',a,b,shower?0:15*I,tileEdge,0,face);
+      const backEdges=trimWidth&&shower?[true,false].filter(left=>!against(left)).map(left=>[glassTop,tileEdge,left]):[];
+      bands(shower?0:15*I,backEdges,(lo,hi,edges)=>{
+        box('tile',a+(edges.includes(true)?trimWidth:0),b-(edges.includes(false)?trimWidth:0),lo,hi,0,face);
+        for(const left of edges)vertical(left,lo,hi);
+      });
       cap(a,b,0,face);
       for(const [left,edge] of [[true,a],[false,b]]){
         const wall=against(left),t=(wall?.5:shower?.375:4.5)*I;
@@ -239,7 +263,6 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
           // Side glass stands on the pan and tops out level with the front glass.
           const pan=(e.variant==='walk_in'?.5:2)*I,lo=left?a:b-t,hi=left?a+t:b,glassTop=(e.variant==='walk_in'?.5:4)*I+76*I;
           pane(lo,hi,pan,glassTop,face,depth);
-          vertical(left,glassTop,top);
           if(fittings&&!framed&&!semi){
             box(metalSlot,left?a:b-.5*I,left?a+.5*I:b,pan,glassTop,face,face+.5*I);
             const clamp=(e.variant==='walk_in'?.5:4)*I;
@@ -247,12 +270,14 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
           }
         }else{
           const bottom=wall&&!shower?15*I:0;
-          box('tile',left?a:b-t,left?a+t:b,bottom,tileEdge,0,depth);
-          cap(left?a:b-t,left?a+t:b,0,depth,left?1:-1);
-          const covered=shower?(e.variant!=='walk_in'||e.front==='door'||(e.glass_side!=='right')===left):left;
+          const covered=shower?(e.variant!=='walk_in'||e.front==='door'||(e.glass_side!=='right')===left):wall&&left;
           const glassBottom=(shower?(e.variant==='walk_in'?.5:4):15)*I;
-          if(covered){vertical(left,bottom,Math.min(top,glassBottom),true,t);vertical(left,glassTop,top,true,t);}
-          else vertical(left,bottom,top,true,t);
+          const exposed=!trimWidth?[]:covered?[[bottom,glassBottom,left],[glassTop,tileEdge,left]]:[[bottom,tileEdge,left]];
+          bands(bottom,exposed,(lo,hi,edges)=>{
+            box('tile',left?a:b-t,left?a+t:b,lo,hi,0,depth-(edges.length?trimWidth:0));
+            if(edges.length)vertical(left,lo,hi,true,t);
+          });
+          cap(left?a:b-t,left?a+t:b,0,depth,left?1:-1);
           if(shower){if(left)pl=a+t;else pr=b-t;}
         }
         if(left)l+=t;else r-=t;
@@ -276,7 +301,7 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       if(e.shower&&e.shower!=='none')showerHead(e,s.index,head);
       if(e.shower==='glass'){
         pane(l,(l+r)/2,15*I,84*I,depth-.375*I,depth);
-        if(fittings&&!framed)for(const [lo,hi] of [[l,l+I],[(l+r)/2-.5*I,(l+r)/2+.5*I]])box(metalSlot,lo,hi,15*I,16*I,depth-.5*I,depth+.5*I);
+        if(fittings&&!framed&&!semi)for(const [lo,hi] of [[l,l+I],[(l+r)/2-.5*I,(l+r)/2+.5*I]])box(metalSlot,lo,hi,15*I,16*I,depth-.5*I,depth+.5*I);
       }
     }else{
       const walk=e.variant==='walk_in',pan=(walk?.5:2)*I,y=(walk?.5:4)*I;
@@ -289,7 +314,7 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
         const door=showerDoorIn(s,f)*I,rightDoor=walk&&e.glass_side!=='right',split=rightDoor?r-door:l+door;
         pane(rightDoor?split:l,rightDoor?r:split,y,y+76*I,depth-.375*I,depth,true);
         pane(rightDoor?l:split+.125*I,rightDoor?split-.125*I:r,y,y+76*I,depth-.375*I,depth);
-        if(high)box(metalSlot,rightDoor?split+2*I:split-3*I,rightDoor?split+3*I:split-2*I,36*I,44*I,depth,depth+1.5*I);
+        if(high)box(framed||semi?'frame':metalSlot,rightDoor?split+2*I:split-3*I,rightDoor?split+3*I:split-2*I,36*I,44*I,depth,depth+1.5*I);
         if(fittings&&!framed)for(const yy of [12,64])box(metalSlot,rightDoor?r-I:l,rightDoor?r:l+I,yy*I,(yy+2)*I,depth-.5*I,depth+.5*I);
       }
       const head=walk?(e.glass_side==='right'?l+(r-l)/4:l+3*(r-l)/4):x;

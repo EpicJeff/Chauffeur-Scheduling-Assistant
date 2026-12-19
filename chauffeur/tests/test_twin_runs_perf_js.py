@@ -75,7 +75,7 @@ for(const tier of ['high','low']){
 for(const tier of ['high','low'])for(const name of ['bathDemo','wetBathDemo']){
  const o=buildTwin(config[name],config.kit,tier);await o.ready;
  const stats=kitchenStats(o.root,{tier}),wet=name==='wetBathDemo';
- assert.deepEqual(stats,{draws:wet?8:6,triangles:wet?(tier==='high'?4694:1404):(tier==='high'?1628:740),tier});
+ assert.deepEqual(stats,{draws:wet?8:6,triangles:wet?(tier==='high'?4794:1504):(tier==='high'?1628:740),tier});
  console.log('BATH_COST_PIN '+JSON.stringify({name,...stats}));
 }
 // The tub shares island transform/fallback machinery and settled slot programs.
