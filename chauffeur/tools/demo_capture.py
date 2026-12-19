@@ -3252,9 +3252,9 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-bath-shower-semi':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
-                              // Crop the side channels/header while keeping 3–5.1 ft
-                              // of the exposed metal tile edge in the 38 degree view.
-                              v.setCameraState({position:[5.075,1.219,-0.107],target:[5.563,1.006,-2.743]});v.render();
+                              // Face the semi opening: header, fixed-panel channel and
+                              // the metal-trimmed wall edge; the side bottom channel may crop.
+                              v.setCameraState({position:[4.663,1.600,-0.457],target:[4.98,1.40,-2.44]});v.render();
                             }""")
                         elif shot == 'twin-bath-vanities':
                             editor.evaluate("""() => {

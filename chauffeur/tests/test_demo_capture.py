@@ -213,7 +213,8 @@ const {runFrame,islandFrame,kitchenRun}=await import(file('static/twin/kitchen_r
 const {buildBathParts}=await import(file('static/twin/bath_parts.js'));
 let pose;window.__twin={setView:id=>assert.equal(id,'synth-house:L1'),setCameraState:p=>pose=p,render(){}};
 eval('('+input.pose+')')();
-const camera=new T.PerspectiveCamera(38,1600/900,.1,1000);camera.position.set(...pose.position);camera.lookAt(...pose.target);camera.updateMatrixWorld(true);
+// The editor's 3D view in the 1600 x 900 still is about 1236 x 740.
+const VW=1236,VH=740,camera=new T.PerspectiveCamera(38,VW/VH,.1,1000);camera.position.set(...pose.position);camera.lookAt(...pose.target);camera.updateMatrixWorld(true);
 const b=input.plan.buildings[0],r=b.runs.find(r=>r.elements.some(e=>e.frame==='semi')),f=runFrame(b,r),p=kitchenRun(r);
 const world=(f,x,y,z)=>new T.Vector3((f.face[0]+(x-f.start_ft)*f.along[0]+z*f.inward[0])*.3048,(f.floor+y)*.3048,-(f.face[1]+(x-f.start_ft)*f.along[1]+z*f.inward[1])*.3048);
 const bounds=(f,s,e)=>new T.Box3().setFromPoints([s.lo_ft,s.hi_ft].flatMap(x=>[0,9].flatMap(y=>[0,(e.depth_in??(e.type==='shower'?36:30))/12].map(z=>world(f,x,y,z)))));
@@ -241,6 +242,7 @@ assert.ok(['x','y','z'].some(axis=>[camera.position,...opening].every(v=>v[axis]
  'a separating plane keeps the entire opening viewing pyramid outside the framed box');
 // Clip a feature's centreline against all six homogeneous frustum planes.
 // Partial channels/header are permitted; the trim must show the full 3–5.1 ft section.
+// The bottom channel along the side glass may fall below the frame.
 const clip=(a,b)=>{
  const matrix=new T.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
  const ca=new T.Vector4(a.x,a.y,a.z,1).applyMatrix4(matrix),cb=new T.Vector4(b.x,b.y,b.z,1).applyMatrix4(matrix);
@@ -277,10 +279,12 @@ for(const high of [true,false]){
    const a=[...center],b=[...center];a[axis]=name==='trim'?3:part[2*axis+1];b[axis]=name==='trim'?5.1:part[2*axis+2];
    const start=world(f,...a),end=world(f,...b),section=clip(start,end);
    if(!section)continue;
-   if(name==='trim')assert.ok(section[0].distanceTo(start)<1e-6&&section[1].distanceTo(end)<1e-6,'full 2.1 ft metal edge section from 3 to 5.1 ft inside frame');
-   if(section[0].distanceTo(section[1])>=.125*.3048)visible.push(...section);
+   if(name==='trim'){assert.ok(section[0].distanceTo(start)<1e-6&&section[1].distanceTo(end)<1e-6,'full 2.1 ft metal edge section from 3 to 5.1 ft inside frame');for(const v of section)assert.ok(Math.abs(v.clone().project(camera).x)<.9,'trim centreline inside the frame with a margin');}
+   const [s0,s1]=section.map(v=>v.clone().project(camera));
+   if(Math.hypot((s1.x-s0.x)*VW/2,(s1.y-s0.y)*VH/2)>=20)visible.push(...section);
   }
-  assert.ok(visible.length,name+' has a visible section of at least 1.5 in');
+  if(name==='bottom')continue;
+  assert.ok(visible.length,name+' has a visible section of at least 20 px');
   projected.push(...visible.map(p=>p.project(camera)));
  }
  const fraction=(Math.max(...projected.map(v=>v.x))-Math.min(...projected.map(v=>v.x)))/2;
