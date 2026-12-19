@@ -32,10 +32,20 @@ await test('Task50 shower controls only where applicable',async()=>{
    h.tools.select({pieceId:'run:0',buildingId:'demo'});
    const wet=e.type==='shower'||e.type==='tub'&&e.shower==='glass',walk=e.variant==='walk_in';
    assert.equal(!!card().querySelector('[aria-label="Element 1 Tile top"]'),wet);
+   assert.equal(!!card().querySelector('[aria-label="Element 1 Tile trim"]'),wet);
    if(e.type!=='vanity')assert.equal(!!card().querySelector('[aria-label="Element 1 Frame"]'),wet);
    assert.equal(!!card().querySelector('[aria-label="Element 1 Front"]'),walk);
    assert.equal(!!card().querySelector('[data-material-slot="Shower floor"]'),e.type==='shower');assert.equal(!!card().querySelector('[data-material-slot="Frame"]'),wet);
-   if(wet){await change('Element 1 Tile top','glass');await change('Element 1 Frame','framed');assert.equal(h.getPlan().buildings[0].runs[0].elements[0].tile_top,'glass');assert.equal(h.getPlan().buildings[0].runs[0].elements[0].frame,'framed');}
+   if(wet){
+    assert.deepEqual([...card().querySelector('[aria-label="Element 1 Frame"]').children].map(o=>o.textContent),['Frameless','Semi-frameless','Framed']);
+    assert.deepEqual([...card().querySelector('[aria-label="Element 1 Tile trim"]').children].map(o=>o.textContent),['Bullnose','Metal','None']);
+    await change('Element 1 Tile top','glass');await change('Element 1 Frame','semi');await change('Element 1 Tile trim','metal');
+    const el=()=>h.getPlan().buildings[0].runs[0].elements[0];assert.equal(el().frame,'semi');assert.equal(el().trim,'metal');
+    await change('Element 1 Tile trim','bullnose');assert.ok(!('trim' in el()));await change('Element 1 Tile trim','none');assert.equal(el().trim,'none');await change('Element 1 Tile trim','metal');
+    await change('Element 1 Frame','framed');assert.equal(el().tile_top,'glass');assert.equal(el().frame,'framed');
+    if(e.type==='tub'){await change('Element 1 Shower','head');for(const k of ['tile_top','frame','trim'])assert.ok(!(k in el()));await change('Element 1 Shower','glass');await change('Element 1 Tile trim','metal');await change('Element 1 variant','drop_in');assert.ok(!('trim' in el()));}
+    else {await change('Element 1 type','toilet');for(const k of ['tile_top','frame','trim'])assert.ok(!(k in el()));await change('Element 1 type','shower');if(walk)await change('Element 1 variant','walk_in');}
+   }
    if(walk){await change('Element 1 Front','door');await change('Element 1 variant','alcove');assert.ok(!h.getPlan().buildings[0].runs[0].elements[0].front);}
   }finally{h.dispose();}
  }

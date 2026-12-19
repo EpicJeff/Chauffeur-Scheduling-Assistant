@@ -146,6 +146,7 @@ await test('bath_preset_and_element_update_match_cold_builds',async()=>{
   {op:'update_run',building:'a',run:'run:0',elements:[{type:'tub',shower:'glass'}]},
   {op:'update_run',building:'a',run:'run:0',elements:[{type:'shower',variant:'walk_in',glass_side:'right'}]},
   {op:'update_run',building:'a',run:'run:0',elements:[{type:'shower',variant:'walk_in',glass_side:'right',front:'door',tile_top:'glass',frame:'framed'}],materials:{pan:{color:'#334455'},frame:{color:'#112233'}}},
+  ...['none','semi','framed'].flatMap(frame=>['bullnose','metal','none'].map(trim=>({op:'update_run',building:'a',run:'run:0',elements:[{type:'shower',variant:'walk_in',front:'door',frame,trim,tile_top:'glass'}]}))),
   {op:'update_run',building:'a',run:'run:0',elements:[{type:'toilet',variant:'wall_hung'}]}]){
   const local=applyLocal(v.plan,operation);assert.ok(local,JSON.stringify(operation));await v.settle(local.plan);
   while(v.yardSettling||v.houseSettling)await new Promise(r=>setTimeout(r,5));

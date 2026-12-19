@@ -117,8 +117,15 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         from tools import demo_seed,demo_capture
         from services.twin_model_bridge import flatten
         b=flatten(demo_seed.bath_vanities_demo_model(wet=True,shower_options=True))['buildings'][0]
-        shower=b['runs'][3]['elements'][0]
+        shower=next(e for e in b['runs'][3]['elements'] if e.get('frame')=='framed')
         self.assertEqual({k:shower[k] for k in ('frame','tile_top','front')},dict(frame='framed',tile_top='glass',front='door'))
+        self.assertEqual(shower['trim'],'metal')
+        second=b['runs'][3]['elements'][0]
+        self.assertEqual((second['type'],second['frame'],second['trim']),('shower','semi','metal'))
+        from services.twin_runs import run_frame
+        frame=run_frame(b,b['runs'][3])
+        self.assertEqual(frame['elements'][0]['hi_ft'],frame['line']['end'],'semi shower tile ends on the corner wall with its opening beside it')
+        self.assertIn('metal tile edges',demo_capture.SURFACE_LABELS['twin-bath-shower'])
         self.assertIn('pan',b['runs'][3]['materials'])
         self.assertEqual(b['runs'][4]['elements'][0]['filler'],'back')
         from services.twin_runs import run_fit
@@ -167,7 +174,17 @@ eval('('+input.pose+')')();
 assert.ok(pose.position[0] > 14*.3048 && pose.position[0] < 24*.3048);
 assert.ok(pose.target[0] > 14*.3048 && pose.target[0] < 24*.3048);
 assert.ok(pose.position[1] > 1.5 && pose.position[1] < 1.9);
-''',dict(root=ROOT.as_posix(),pose=editor.evaluate.call_args.args[0]))
+if(input.shot==='twin-bath-shower'){
+ const T=await import(file('static/vendor/three-r187/three.module.js'));
+ const camera=new T.PerspectiveCamera(38,1600/900,.1,1000);camera.position.set(...pose.position);camera.lookAt(...pose.target);camera.updateMatrixWorld(true);
+ // The semi shower's open side wall has metal trim at eye height. Its front
+ // edge is in the shot and the camera stays inside the room's front wall.
+ assert.ok(pose.position[2]<-.25*.3048);
+ for(const point of [[14.25*.3048,48/12*.3048,-(9.75-32/12)*.3048]]){
+  const p=new T.Vector3(...point).project(camera);assert.ok(Math.abs(p.x)<.95&&Math.abs(p.y)<.95&&p.z<1,'exposed metal edge stays visible');
+ }
+}
+''',dict(root=ROOT.as_posix(),shot=shot,pose=editor.evaluate.call_args.args[0]))
             self.assertEqual(code,0,output)
 
     def test_bath_bake_reports_blocked_failed_and_strip_timeout(self):

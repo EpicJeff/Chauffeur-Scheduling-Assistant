@@ -489,7 +489,13 @@ def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None)
             b['walls'].append(dict(id=f'wet-w{i}',level='L1',exterior=True,**{'from':second[i],'to':second[(i+1)%4]},height=9,thickness=.5))
         model=assemble(plan,previous=model)[0]
         for wall,at,items in [('w3',9.75,[dict(type='toilet'),dict(type='tub',shower='glass')]),
-                ('wet-w2',8.5,[dict(type='shower',variant='walk_in',**(dict(front='door',frame='framed',tile_top='glass') if shower_options else {})),dict(type='toilet')])]:
+                # The compact semi shower sits in the corner with its opening
+                # beside the tiled wall: that wall's front edge exposes metal
+                # trim at eye height. The framed door stays next to it.
+                ('wet-w2',9.75 if shower_options else 8.5,
+                    [dict(type='shower',variant='walk_in',width_in=32,depth_in=32,frame='semi',trim='metal'),
+                     dict(type='shower',variant='walk_in',front='door',frame='framed',tile_top='glass',trim='metal')]
+                    if shower_options else [dict(type='shower',variant='walk_in'),dict(type='toilet')])]:
             materials=dict(pan=pan_material or dict(color='#40535d')) if shower_options and wall=='wet-w2' else {}
             model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall=wall,side='left',at=at,elements=items,materials=materials))[0]
         # The back filler grows the footprint; keep the new door's 30 in swing clear.

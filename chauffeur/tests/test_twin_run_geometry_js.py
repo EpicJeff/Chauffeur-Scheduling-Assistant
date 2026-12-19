@@ -50,6 +50,50 @@ function localTriangles(o,p,s,id='run:0'){
 }
 const regressions=[];
 async function regression(name,fn){try{await fn();console.log('  ok '+name);}catch(e){regressions.push(name+': '+e.message);console.log('  FAIL '+name+': '+e.message);}}
+await regression('Semi channels, bare door/joints, metal ownership and exposed trim at High and Low',async()=>{
+ const {buildBathParts}=await import(file('static/twin/bath_parts.js')),{kitchenRun}=await import(file('static/twin/kitchen_runs.js'));
+ const draw=(e,high,materials={},walls=[true,true])=>{
+  const p=kitchenRun({kind:'bath',materials,elements:[e]}),w=p.elements[0].width_in/12,boxes=[],curves=[];
+  const f={elements:[{index:0,lo_ft:0,hi_ft:w}],line:{start:walls[0]?0:-1,end:walls[1]?w:w+1}};
+  buildBathParts({THREE,box:(...b)=>boxes.push(b),route:(g,s)=>{g.computeBoundingBox();curves.push({slot:s,min:g.boundingBox.min.clone(),max:g.boundingBox.max.clone()});g.dispose();},front(){},doors(){},fitted(){},cutCounter:()=>[],faucet(){}},{p,f,high,counts:{counters:0},wetTop:108});return {boxes,curves,w};
+ };
+ for(const high of [true,false])for(const kind of ['walk_in','alcove','tub'])for(const walls of [[true,true],[false,false],[true,false],[false,true]])for(const side of ['left','right']){
+  const e=kind==='tub'?{type:'tub',shower:'glass'}:{type:'shower',variant:kind,...(kind==='walk_in'?{front:'door',glass_side:side}:{})};
+  const {boxes,w}=draw({...e,frame:'semi',trim:'none'},high,{},walls),glass=boxes.filter(b=>b[0]==='glass'),metal=boxes.filter(b=>b[0]==='frame');
+  assert.ok(metal.length,'semi uses frame batch at both tiers');assert.ok(boxes.every(b=>b[1]>=-1e-6&&b[2]<=w+1e-6),'all boxes inside element');
+  const overlap=(a,b)=>[1,3,5].every(k=>Math.min(a[k+1],b[k+1])-Math.max(a[k],b[k])>1e-7);
+  for(const g of glass){
+   assert.ok(!metal.some(b=>overlap(g,b)&&(b[4]-b[3]>5||b[4]-b[3]<=1/12+1e-7&&(b[2]-b[1]>2/12||b[6]-b[5]>2/12))),`glass has no solid channel/header intersections ${kind} ${walls} ${side}: ${JSON.stringify(g)} vs ${JSON.stringify(metal.filter(b=>overlap(g,b)))}`);
+   assert.ok(metal.some(b=>Math.abs(g[3]-b[3]-1/192)<1e-6),'glass inset 1/16 above channel bottom');
+   assert.ok(metal.some(b=>Math.abs(b[4]-g[4]-1/192)<1e-6),'glass inset 1/16 below header');
+  }
+  // No full-height post at either front pane joint, including the door edge.
+  const fronts=glass.filter(g=>g[2]-g[1]>g[6]-g[5]);
+  if(kind!=='tub'){
+   assert.equal(fronts.length,2);const ends=fronts.flatMap(g=>[g[1],g[2]]).filter(x=>x>1/12&&x<w-1/12);
+   assert.ok(!metal.some(b=>b[4]-b[3]>5&&ends.some(x=>b[1]<=x&&b[2]>=x)&&b[5]>2),'pane/door joints bare');
+   assert.ok(metal.some(b=>Math.abs(b[4]-b[3]-2/12)<1e-6&&Math.abs(b[3]-12/12)<1e-6),'semi door keeps hinges even at Low');
+  }
+  if(!walls[0]&&kind!=='tub')assert.ok(metal.some(b=>b[4]-b[3]>6&&Math.abs(b[6]-b[5]-.75/12)<1e-6&&Math.abs(b[5]-.5/12)<1e-6),'back wall U-channel spans full side glass height');
+ }
+ for(const high of [true,false]){
+  const e={type:'shower',variant:'walk_in',front:'door',trim:'none'},plain=draw(e,high,{},[false,false]).boxes,owned=draw(e,high,{frame:{color:'#cc8800'}},[false,false]).boxes;
+  assert.equal(plain.filter(b=>b[0]==='frame').length,0);assert.ok(owned.some(b=>b[0]==='frame'),'Frame finish owns clamps/hinges');
+  if(high)assert.ok(plain.filter(b=>b[0]==='hardware').length>owned.filter(b=>b[0]==='hardware').length,'unset frameless fittings retain hardware');
+  for(const trim of ['bullnose','metal','none']){
+   const raw={type:'shower',variant:'walk_in',tile_top:'glass',trim};
+   const out=draw(raw,high,{},[true,true]),slot=trim==='metal'?'frame':'tile';
+   const vertical=out.boxes.filter(b=>b[0]===slot&&b[4]-b[3]>6&&b[6]-b[5]<=.51/12&&b[5]>2);
+   assert.equal(vertical.length,trim==='none'?0:trim==='metal'?2:1,'one open front wall tile edge (L profile has two legs)');
+   if(trim!=='none')assert.ok(out.boxes.some(b=>b[0]===slot&&Math.abs(b[4]-76.5/12)<1e-6),'top trim');
+   const corners=draw({...raw,front:'door'},high,{},[true,true]);assert.ok(!corners.boxes.some(b=>b[0]===slot&&b[4]-b[3]>6&&b[5]<1/12&&b[6]-b[5]<1/12&&b[2]-b[1]<1/12),'no trim in back corners');
+   const capped=draw(raw,high,{},[false,false]),tall=draw({...raw,tile_top:'ceiling'},high,{},[false,false]);
+   assert.equal(capped.boxes.filter(b=>b[0]===slot&&b[4]-b[3]>1&&b[5]<1/12&&b[2]-b[1]<1/12).length,0,'tile ends behind side glass have no vertical trim');
+   assert.equal(tall.boxes.filter(b=>b[0]===slot&&b[4]-b[3]>1&&b[5]<1/12&&b[2]-b[1]<1/12).length,trim==='none'?0:trim==='metal'?4:2,'back tile above side glass has two exposed ends');
+   assert.ok(tall.boxes.every(b=>b[1]>=-1e-6&&b[2]<=tall.w+1e-6));
+  }
+ }
+});
 await regression('Task50 shower slots, caps, frames and door at both tiers',async()=>{
  const {buildBathParts}=await import(file('static/twin/bath_parts.js')),{kitchenRun,showerDoorIn}=await import(file('static/twin/kitchen_runs.js'));
  for(const high of [true,false])for(const kind of ['walk_in','alcove','tub'])for(const against of [true,false])for(const side of ['left','right']){
@@ -96,9 +140,9 @@ await regression('Task50 back filler position, spout and model orientation at bo
 });
 await regression('Task50 conditional bake markers',async()=>{
  const stamp=p=>keyInputs({plan:p}).generator,base=plan([{type:'shower',variant:'walk_in'}],{kind:'bath'});
- assert.ok(!stamp(base).includes('+shower-frame-2'));assert.ok(!stamp(base).includes('+tub-back-filler-1'));
- for(const patch of [{tile_top:'glass'},{frame:'framed'},{front:'door'}]){const q=structuredClone(base);Object.assign(q.buildings[0].runs[0].elements[0],patch);assert.ok(stamp(q).includes('+shower-frame-2'));q.buildings[0].runs[0].state='proposal';assert.ok(!stamp(q).includes('+shower-frame-2'));}
- const q=structuredClone(base);q.buildings[0].runs[0].materials={pan:{color:'#aaaaaa'}};assert.ok(stamp(q).includes('+shower-frame-2'));
+ assert.ok(stamp(base).includes('+shower-frame-3'));const dry=plan([{type:'vanity'}],{kind:'bath'});assert.ok(!stamp(dry).includes('+shower-frame-3'));assert.ok(!stamp(base).includes('+tub-back-filler-1'));
+ for(const patch of [{tile_top:'glass'},{frame:'framed'},{frame:'semi'},{trim:'metal'},{trim:'none'},{front:'door'}]){const q=structuredClone(base);Object.assign(q.buildings[0].runs[0].elements[0],patch);assert.ok(stamp(q).includes('+shower-frame-3'));q.buildings[0].runs[0].state='proposal';assert.ok(!stamp(q).includes('+shower-frame-3'));}
+ const q=structuredClone(base);q.buildings[0].runs[0].materials={pan:{color:'#aaaaaa'}};assert.ok(stamp(q).includes('+shower-frame-3'));
  const tub=plan([{type:'freestanding_tub',filler:'back'}],{kind:'bath_floor',host:{floor:'room'},at:[15,12]});assert.ok(stamp(tub).includes('+tub-back-filler-1'));tub.buildings[0].runs[0].elements[0].filler='left';assert.ok(!stamp(tub).includes('+tub-back-filler-1'));
 });
 await regression('Task50 overlapping end cabinets leave no rear bay',async()=>{
@@ -494,12 +538,12 @@ await regression('Free shower sides are glass; wall sides are tile at both tiers
    const side=boxes.find(b=>b[0]===(against?'tile':'glass')&&Math.abs(b[1]-lo)<1e-6&&Math.abs(b[2]-hi)<1e-6&&Math.abs(b[6]-depth)<1e-6);
    assert.ok(side);near(side[3],against?0:pan);near(side[4],against?9:glassTop);near(side[5],against?0:.5/12);
   }
-  assert.equal(boxes.filter(b=>b[0]==='tile'&&b[6]>2&&b[4]>1).length,Number(leftWall)+Number(rightWall),'no tile wings on free sides');
+  assert.equal(boxes.filter(b=>b[0]==='tile'&&b[5]===0&&b[6]>2&&b[4]>1).length,Number(leftWall)+Number(rightWall),'no tile wings on free sides');
   const front=boxes.filter(b=>b[0]==='glass'&&Math.abs(b[5]-(depth-.375/12))<1e-6);
   assert.ok(front.every(b=>b[1]>=l-1e-6&&b[2]<=r+1e-6));
   if(variant==='alcove'){near(showerDoorIn(s,f),28);near((front[0][2]-front[0][1])*12,28);}
   else {near(front[0][2]-front[0][1],r-l-2);if(glass_side==='right')near(front[0][2],r);else near(front[0][1],l);}
-  const panBox=boxes.find(b=>b[0]==='tile'&&Math.abs(b[4]-pan)<1e-6);assert.ok(panBox);
+  const panBox=boxes.find(b=>b[0]==='tile'&&b[2]-b[1]>1&&Math.abs(b[5]-.5/12)<1e-6&&Math.abs(b[4]-pan)<1e-6);assert.ok(panBox);
   near(panBox[1],leftWall?.5/12:0);near(panBox[2],rightWall?width-.5/12:width);near(panBox[5],.5/12);
   for(const g of sides)assert.ok(boxes.some(b=>b[0]==='tile'&&Math.abs(b[4]-g[3])<1e-6&&b[1]<=g[1]+1e-6&&b[2]>=g[2]-1e-6&&b[5]<=g[5]+1e-6&&b[6]>=g[6]-1e-6),'pan runs under the side glass');
   assert.equal(boxes.filter(b=>b[0]==='hardware'&&Math.abs(b[3]-pan)<1e-6&&Math.abs(b[4]-glassTop)<1e-6).length,high?sides.length:0,'High wall channels only');
@@ -548,7 +592,7 @@ await regression('Wet demo costs and conditional slot draws',async()=>{
   const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   const draws=part=>rows.filter(x=>x.userData.bakePart==='kitchen-run-'+part||x.geometry.userData.snapRanges?.some(r=>r.bakePart==='kitchen-run-'+part)).length;
   console.log('BATH_WET_DEMO_COST '+JSON.stringify({...stats,programs:programs.size,textures:textures.size,tileDraws:draws('tile'),glassDraws:draws('glass')}));
-  assert.equal(programs.size,tier==='high'?3:2);assert.equal(stats.draws,8);assert.equal(stats.triangles,tier==='high'?4518:1228);assert.equal(textures.size,0);assert.equal(draws('tile'),1);assert.equal(draws('glass'),1);
+  assert.equal(programs.size,tier==='high'?3:2);assert.equal(stats.draws,8);assert.equal(stats.triangles,tier==='high'?4694:1404);assert.equal(textures.size,0);assert.equal(draws('tile'),1);assert.equal(draws('glass'),1);
  }
 });
 await regression('Bath Library fit boxes replace basin faucet and mirror',async()=>{

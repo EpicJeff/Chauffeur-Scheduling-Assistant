@@ -69,13 +69,13 @@ class Contract(unittest.TestCase):
             cases.append(dict(raw=raw,value=value,error=error))
             return value
         for e in [dict(type='shower'),dict(type='shower',variant='walk_in'),dict(type='tub',shower='glass')]:
-            for key,default,other,words in [('tile_top','ceiling','glass','Choose ceiling or glass for the tile top.'),('frame','none','framed','Choose none or framed for the shower frame.')]:
+            for key,default,other,words in [('tile_top','ceiling','glass','Choose ceiling or glass for the tile top.'),('frame','none','framed','Choose frameless, semi-frameless or framed for the shower frame.'),('frame','none','semi','Choose frameless, semi-frameless or framed for the shower frame.'),('trim','bullnose','metal','Choose bullnose, metal or none for the tile trim.'),('trim','bullnose','none','Choose bullnose, metal or none for the tile trim.')]:
                 self.assertNotIn(key,check(dict(e,**{key:default}))['elements'][0])
                 self.assertEqual(check(dict(e,**{key:other}))['elements'][0][key],other)
                 check(dict(e,**{key:'invalid'}),words)
-        for key in ['tile_top','frame']:
+        for key in ['tile_top','frame','trim']:
             for e in [dict(type='vanity'),dict(type='tub'),dict(type='tub',shower='head')]:
-                check(dict(e,**{key:'glass' if key=='tile_top' else 'framed'}),'Only a shower or tub with glass takes '+('a tile top.' if key=='tile_top' else 'a shower frame.'))
+                check(dict(e,**{key:dict(tile_top='glass',frame='semi',trim='metal')[key]}),'Only a shower or tub with glass takes '+dict(tile_top='a tile top.',frame='a shower frame.',trim='a tile trim.')[key])
         for value in ['panel','door']:
             e=check(dict(type='shower',variant='walk_in',front=value))['elements'][0]
             self.assertEqual(e.get('front','panel'),value)

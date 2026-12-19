@@ -391,7 +391,7 @@ function bathRecordError(value){
   }
   for(const e of r.elements){
     if(!object(e)||!Object.hasOwn(BATH_TYPES,e.type))return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.';
-    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','front'].includes(k)))return 'Choose a valid bathroom element.';
+    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','trim','front'].includes(k)))return 'Choose a valid bathroom element.';
     const s=BATH_TYPES[e.type],name=s.name,width='width_in' in e?e.width_in:s.width_in[2];
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(width)||width<lo||width>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(width===d&&!r.fill)delete e.width_in;}
     if('variant' in e){if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}
@@ -415,9 +415,9 @@ function bathRecordError(value){
       if(!['left','right'].includes(e.glass_side))return 'Choose left or right for the glass side.';
       if(e.glass_side==='left')delete e.glass_side;
     }
-    for(const [key,choices,label] of [['tile_top',['ceiling','glass'],'a tile top'],['frame',['none','framed'],'a shower frame'],['front',['panel','door'],'a front']])if(key in e){
+    for(const [key,choices,label] of [['tile_top',['ceiling','glass'],'a tile top'],['frame',['none','semi','framed'],'a shower frame'],['trim',['bullnose','metal','none'],'a tile trim'],['front',['panel','door'],'a front']])if(key in e){
       if(key==='front'?(e.type!=='shower'||e.variant!=='walk_in'):!(e.type==='shower'||e.type==='tub'&&e.shower==='glass'))return key==='front'?'Only a walk-in shower takes a front.':`Only a shower or tub with glass takes ${label}.`;
-      if(!choices.includes(e[key]))return key==='tile_top'?'Choose ceiling or glass for the tile top.':key==='frame'?'Choose none or framed for the shower frame.':'Choose panel or door for the walk-in front.';
+      if(!choices.includes(e[key]))return key==='tile_top'?'Choose ceiling or glass for the tile top.':key==='frame'?'Choose frameless, semi-frameless or framed for the shower frame.':key==='trim'?'Choose bullnose, metal or none for the tile trim.':'Choose panel or door for the walk-in front.';
       if(e[key]===choices[0])delete e[key];
     }
     if('sinks' in e){if(![1,2].includes(e.sinks))return 'Choose 1 or 2 sinks.';if(e.sinks===2&&width<60)return 'Choose a double vanity width of at least 60 in.';if(e.sinks===1)delete e.sinks;}

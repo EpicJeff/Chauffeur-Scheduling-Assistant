@@ -158,12 +158,38 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       else if(!e.model&&high)box('hardware',x+5*I,x+8*I,26*I,27*I,8*I,8.5*I);
       return;
     }
-    const drop=e.type==='tub'&&e.variant==='drop_in',shower=e.type==='shower',framed=e.frame==='framed',glassTop=(shower?(e.variant==='walk_in'?76.5:80):84)*I;
+    const drop=e.type==='tub'&&e.variant==='drop_in',shower=e.type==='shower',framed=e.frame==='framed',semi=e.frame==='semi',glassTop=(shower?(e.variant==='walk_in'?76.5:80):84)*I;
     const top=e.tile_top==='glass'?glassTop:(shower?wetTop:84)*I,panSlot=p.materials.pan?'pan':'tile';
+    const metalSlot=p.materials.frame||semi?'frame':'hardware',fittings=high||semi||!!p.materials.frame;
+    const against=left=>Math.abs((left?a:b)-(left?f.line.start:f.line.end))<=I+EPS;
+    const trimmed=shower||e.shower==='glass',trim=trimmed?(e.trim??'bullnose'):'none';
     // Members keep their bounds; glass sits strictly inside every framed edge.
     let frontRail=null;
-    const pane=(pa,pb,y0,y1,z0,z1)=>{
+    const pane=(pa,pb,y0,y1,z0,z1,door=false)=>{
       const t=.5*I,inset=framed?I/16:0,front=pb-pa>z1-z0;
+      if(semi){
+        // U profiles have a 3/4 in leg, 1/2 in depth and 1/32 in sheet.
+        // The glass clears their closed ends by 1/16 in and their cheeks by
+        // 1/32 in. No vertical metal at a door edge or pane-to-pane joint.
+        const normal=front?(z0+z1)/2:Math.max(a+.25*I,Math.min(b-.25*I,(pa+pb)/2));
+        const lo=front?pa:z0,hi=front?pb:z1-.4375*I,skin=I/32,gap=I/16;
+        const cb=(u0,u1,low,high,v0,v1)=>front?box('frame',u0,u1,low,high,v0,v1):box('frame',v0,v1,low,high,u0,u1);
+        const wallLo=!door&&(front?(!shower||against(true))&&Math.abs(pa-(a+(shower?.5:against(true)?.5:4.5)*I))<EPS:Math.abs(z0-face)<EPS);
+        const wallHi=!door&&front&&against(false)&&Math.abs(pb-(b-.5*I))<EPS;
+        for(const start of [true,false]){
+          if(!(start?wallLo:wallHi))continue;
+          const u0=start?lo:hi-.75*I,u1=start?lo+.75*I:hi;
+          cb(start?lo:hi-skin,start?lo+skin:hi,y0,y1,normal-.25*I,normal+.25*I);
+          for(const sign of [-1,1])cb(u0,u1,y0,y1,normal+sign*.25*I-(sign>0?skin:0),normal+sign*.25*I+(sign<0?skin:0));
+        }
+        cb(lo,hi,y0,y0+skin,normal-.25*I,normal+.25*I);
+        for(const sign of [-1,1])cb(lo,hi,y0,y0+.75*I,normal+sign*.25*I-(sign>0?skin:0),normal+sign*.25*I+(sign<0?skin:0));
+        if(front){
+          box('glass',pa+(wallLo?gap:0),pb-(wallHi?gap:0),y0+gap,y1-gap,z0,z1);
+          frontRail=frontRail?[Math.min(frontRail[0],pa),Math.max(frontRail[1],pb)]:[pa,pb];
+        }else box('glass',normal-.1875*I,normal+.1875*I,y0+gap,y1-gap,z0+(wallLo?gap:0),z1-.5*I);
+        return;
+      }
       box('glass',pa+(front?inset:0),pb-(front?inset:0),y0+inset,y1-inset,z0+(front?0:inset),z1-(front?0:inset));
       if(!framed)return;
       // The continuous rail below supplies every pane's top member. Keeping
@@ -171,32 +197,62 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       if(front){const z=(z0+z1)/2;for(const x of [pa+t,pb-t])box('frame',x-t,x+t,y0,y1-I,z-t,z+t);box('frame',pa+I,pb-I,y0,y0+I,z-t,z+t);frontRail=frontRail?[Math.min(frontRail[0],pa),Math.max(frontRail[1],pb)]:[pa,pb];}
       else{const x=Math.max(a+t,Math.min(b-t,(pa+pb)/2));for(const z of [z0+t,z1-t])box('frame',x-t,x+t,y0,y1-I,z-t,z+t);box('frame',x-t,x+t,y0,y0+I,z0+I,z1-I);}
     };
-    const tileEdge=e.tile_top==='glass'?top-.5*I:top;
+    const tileEdge=e.tile_top==='glass'&&trim!=='none'?top-(trim==='metal'?.375:.5)*I:top;
     const cap=(a,b,z0,z1,side=0)=>{
-      if(e.tile_top!=='glass')return;
+      if(e.tile_top!=='glass'||trim==='none')return;
+      if(trim==='metal'){
+        // Square L: one leg covers the tile edge, one is 1/16 in proud.
+        const skin=I/16;
+        box('frame',a,b,tileEdge,top,z0,z1);
+        if(side)box('frame',side>0?b-skin:a,side>0?b:a+skin,tileEdge,top+skin,z0,z1);
+        else box('frame',a,b,tileEdge,top+skin,z1-skin,z1+skin);
+        return;
+      }
       const radius=.25*I,g=new THREE.CylinderGeometry(radius,radius,side?z1-z0:b-a,8);
       if(side){const x=side>0?b-radius:a+radius;box('tile',side>0?a:x,side>0?x:b,tileEdge,top,z0,z1);g.rotateX(Math.PI/2).translate(x,top-radius,(z0+z1)/2);}
       else{box('tile',a,b,tileEdge,top,z0,z1-radius);g.rotateZ(Math.PI/2).translate((a+b)/2,top-radius,z1-radius);}
       route(g,'tile');
+    };
+    // Vertical trim follows the exposed intervals only. A side pane hides the
+    // back tile below its top; a front pane/door hides a side tile's front edge.
+    const vertical=(left,y0,y1,side=false,thickness=.5*I)=>{
+      if(trim==='none'||y1-y0<=EPS)return;
+      const width=(trim==='metal'?.375:.5)*I,skin=I/16;
+      const x0=left?a:b-(side?thickness:width),x1=left?a+(side?thickness:width):b;
+      if(trim==='metal'){
+        box('frame',x0,x1,y0,y1,side?depth-width:0,side?depth:face);
+        box('frame',left?x0:x1-skin,left?x0+skin:x1,y0,y1,side?depth:face,side?depth+skin:face+skin);
+      }else{
+        const radius=.25*I,g=new THREE.CylinderGeometry(radius,radius,y1-y0,8);
+        const cx=side?(left?x1-radius:x0+radius):(left?x0+radius:x1-radius),z=side?depth-radius:face-radius;
+        box('tile',x0,x1,y0,y1,side?depth-width:0,z);
+        g.translate(cx,(y0+y1)/2,z);route(g,'tile');
+      }
     };
     let l=a,r=b,pl=a,pr=b;
     if(!drop){
       box('tile',a,b,shower?0:15*I,tileEdge,0,face);
       cap(a,b,0,face);
       for(const [left,edge] of [[true,a],[false,b]]){
-        const against=Math.abs(edge-(left?f.line.start:f.line.end))<=I+EPS,t=(against?.5:shower?.375:4.5)*I;
-        if(shower&&!against){
+        const wall=against(left),t=(wall?.5:shower?.375:4.5)*I;
+        if(shower&&!wall){
           // Side glass stands on the pan and tops out level with the front glass.
           const pan=(e.variant==='walk_in'?.5:2)*I,lo=left?a:b-t,hi=left?a+t:b,glassTop=(e.variant==='walk_in'?.5:4)*I+76*I;
           pane(lo,hi,pan,glassTop,face,depth);
-          if(high&&!framed){
-            box('hardware',left?a:b-.5*I,left?a+.5*I:b,pan,glassTop,face,face+.5*I);
+          vertical(left,glassTop,top);
+          if(fittings&&!framed&&!semi){
+            box(metalSlot,left?a:b-.5*I,left?a+.5*I:b,pan,glassTop,face,face+.5*I);
             const clamp=(e.variant==='walk_in'?.5:4)*I;
-            box('hardware',left?a:b-I,left?a+I:b,clamp,clamp+I,depth-.5*I,depth+.5*I);
+            box(metalSlot,left?a:b-I,left?a+I:b,clamp,clamp+I,depth-.5*I,depth+.5*I);
           }
         }else{
-          box('tile',left?a:b-t,left?a+t:b,against&&!shower?15*I:0,tileEdge,0,depth);
+          const bottom=wall&&!shower?15*I:0;
+          box('tile',left?a:b-t,left?a+t:b,bottom,tileEdge,0,depth);
           cap(left?a:b-t,left?a+t:b,0,depth,left?1:-1);
+          const covered=shower?(e.variant!=='walk_in'||e.front==='door'||(e.glass_side!=='right')===left):left;
+          const glassBottom=(shower?(e.variant==='walk_in'?.5:4):15)*I;
+          if(covered){vertical(left,bottom,Math.min(top,glassBottom),true,t);vertical(left,glassTop,top,true,t);}
+          else vertical(left,bottom,top,true,t);
           if(shower){if(left)pl=a+t;else pr=b-t;}
         }
         if(left)l+=t;else r-=t;
@@ -220,7 +276,7 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
       if(e.shower&&e.shower!=='none')showerHead(e,s.index,head);
       if(e.shower==='glass'){
         pane(l,(l+r)/2,15*I,84*I,depth-.375*I,depth);
-        if(high&&!framed)for(const [lo,hi] of [[l,l+I],[(l+r)/2-.5*I,(l+r)/2+.5*I]])box('hardware',lo,hi,15*I,16*I,depth-.5*I,depth+.5*I);
+        if(fittings&&!framed)for(const [lo,hi] of [[l,l+I],[(l+r)/2-.5*I,(l+r)/2+.5*I]])box(metalSlot,lo,hi,15*I,16*I,depth-.5*I,depth+.5*I);
       }
     }else{
       const walk=e.variant==='walk_in',pan=(walk?.5:2)*I,y=(walk?.5:4)*I;
@@ -231,14 +287,23 @@ export function buildBathParts({THREE,box,route,front,doors,fitted,cutCounter,fa
         if(length>EPS)pane(left?l:r-length,left?l+length:r,y,y+76*I,depth-.375*I,depth);
       }else{
         const door=showerDoorIn(s,f)*I,rightDoor=walk&&e.glass_side!=='right',split=rightDoor?r-door:l+door;
-        pane(rightDoor?split:l,rightDoor?r:split,y,y+76*I,depth-.375*I,depth);
+        pane(rightDoor?split:l,rightDoor?r:split,y,y+76*I,depth-.375*I,depth,true);
         pane(rightDoor?l:split+.125*I,rightDoor?split-.125*I:r,y,y+76*I,depth-.375*I,depth);
-        if(high){box('hardware',rightDoor?split+2*I:split-3*I,rightDoor?split+3*I:split-2*I,36*I,44*I,depth,depth+1.5*I);if(!framed)for(const yy of [12,64])box('hardware',rightDoor?r-I:l,rightDoor?r:l+I,yy*I,(yy+2)*I,depth-.5*I,depth+.5*I);}
+        if(high)box(metalSlot,rightDoor?split+2*I:split-3*I,rightDoor?split+3*I:split-2*I,36*I,44*I,depth,depth+1.5*I);
+        if(fittings&&!framed)for(const yy of [12,64])box(metalSlot,rightDoor?r-I:l,rightDoor?r:l+I,yy*I,(yy+2)*I,depth-.5*I,depth+.5*I);
       }
       const head=walk?(e.glass_side==='right'?l+(r-l)/4:l+3*(r-l)/4):x;
       showerHead(e,s.index,head);box('hardware',l+I,r-I,pan,pan+.125*I,I,2*I);
     }
-    if(framed){
+    if(semi){
+      const header=(lo,hi,normal,front)=>{
+        const cb=(u0,u1,y0,y1,v0,v1)=>front?box('frame',u0,u1,y0,y1,v0,v1):box('frame',v0,v1,y0,y1,u0,u1),skin=I/32;
+        cb(lo,hi,glassTop-skin,glassTop,normal-.25*I,normal+.25*I);
+        for(const sign of [-1,1])cb(lo,hi,glassTop-I,glassTop,normal+sign*.25*I-(sign>0?skin:0),normal+sign*.25*I+(sign<0?skin:0));
+      };
+      if(frontRail)header(...frontRail,depth-.1875*I,true);
+      if(shower)for(const left of [true,false])if(!against(left))header(face,depth-.4375*I,left?a+.25*I:b-.25*I,false);
+    }else if(framed){
       if(frontRail)box('frame',...frontRail,glassTop-I,glassTop,depth-.6875*I,depth+.3125*I);
       for(const [left,edge] of [[true,a],[false,b]]){
         const against=Math.abs(edge-(left?f.line.start:f.line.end))<=I+EPS;

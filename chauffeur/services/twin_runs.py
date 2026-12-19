@@ -472,7 +472,7 @@ def _bath_record_error(value):
     for e in r['elements']:
         if not isinstance(e,dict) or not isinstance(e.get('type'),str) or e['type'] not in BATH_TYPES:
             return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.'
-        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','front'}: return 'Choose a valid bathroom element.'
+        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','trim','front'}: return 'Choose a valid bathroom element.'
         s=BATH_TYPES[e['type']]; name=s['name']; width=e.get('width_in',s['width_in'][2])
         if 'width_in' in e:
             lo,hi,default=s['width_in']
@@ -498,11 +498,11 @@ def _bath_record_error(value):
             if e['type']!='shower' or e.get('variant')!='walk_in': return 'Only a walk-in shower takes a glass side.'
             if e['glass_side'] not in ('left','right'): return 'Choose left or right for the glass side.'
             if e['glass_side']=='left': del e['glass_side']
-        for key,choices,label in [('tile_top',('ceiling','glass'),'a tile top'),('frame',('none','framed'),'a shower frame'),('front',('panel','door'),'a front')]:
+        for key,choices,label in [('tile_top',('ceiling','glass'),'a tile top'),('frame',('none','semi','framed'),'a shower frame'),('trim',('bullnose','metal','none'),'a tile trim'),('front',('panel','door'),'a front')]:
             if key not in e: continue
             allowed=(e['type']=='shower' and e.get('variant')=='walk_in') if key=='front' else (e['type']=='shower' or e['type']=='tub' and e.get('shower')=='glass')
             if not allowed: return 'Only a walk-in shower takes a front.' if key=='front' else f'Only a shower or tub with glass takes {label}.'
-            if e[key] not in choices: return {'tile_top':'Choose ceiling or glass for the tile top.','frame':'Choose none or framed for the shower frame.','front':'Choose panel or door for the walk-in front.'}[key]
+            if e[key] not in choices: return {'tile_top':'Choose ceiling or glass for the tile top.','frame':'Choose frameless, semi-frameless or framed for the shower frame.','trim':'Choose bullnose, metal or none for the tile trim.','front':'Choose panel or door for the walk-in front.'}[key]
             if e[key]==choices[0]: del e[key]
         if 'sinks' in e:
             if not porch._number(e['sinks']) or e['sinks'] not in (1,2): return 'Choose 1 or 2 sinks.'

@@ -215,6 +215,12 @@ const floor=structuredClone(b);floor.runs=[{id:'run:0',kind:'bath_floor',host:{f
 assert.ok(stamp(floor).includes('+bath-wet-1'));for(const marker of ['+runs-1','+bath-1','+islands-1'])assert.ok(!stamp(floor).includes(marker));
 for(const state of ['ghost','proposal']){const c=structuredClone(floor);c.runs[0].state=state;assert.ok(!stamp(c).includes('+bath-wet-1'));}
 for(const type of ['toilet','tub','shower']){const c=structuredClone(b);c.runs[0].elements=[{type}];assert.ok(stamp(c).includes('+bath-wet-1'));for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+bath-wet-1'));}}
+assert.ok(!stamp(b).includes('+shower-frame-3'));
+for(const element of [{type:'shower'},{type:'tub',shower:'glass'},{type:'shower',frame:'semi',trim:'metal'}]){
+ const c=structuredClone(b);c.runs[0].elements=[element];assert.ok(stamp(c).includes('+shower-frame-3'),'default exposed edges also migrate');assert.ok(!stamp(c).includes('+shower-frame-2'));
+ for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+shower-frame-3'));}
+ delete c.runs[0].state;c.runs[0].elements[0].width_in=-1;assert.ok(!stamp(c).includes('+shower-frame-3'));
+}
 console.log('PASS conditional bath bake stamp');
 ''',dict(building=bath_building))==0
     if '--synthetic-only' in sys.argv:

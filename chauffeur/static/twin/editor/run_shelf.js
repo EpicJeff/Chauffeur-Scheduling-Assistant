@@ -230,13 +230,13 @@ export function drawRunShelf(host,record,options) {
       if(STACKED_TALL_TYPES.includes(type)&&element.upper?.glass==='lower'){if(parsed().style.door==='glass')element.upper.glass='solid';else delete element.upper.glass;}
       if(type==='hook_rail')delete element.depth_in;
       delete element.model;delete element.sinks;
-      if(bath){delete element.depth_in;delete element.shower;delete element.glass_side;delete element.tile_top;delete element.frame;delete element.front;const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
+      if(bath){delete element.depth_in;delete element.shower;delete element.glass_side;delete element.tile_top;delete element.frame;delete element.trim;delete element.front;const lights=element.upper?.lights;delete element.upper;if(lights&&next.uppers.includes('mirror'))element.upper={type:'mirror',lights};}
       delete element.style;delete element.faucet_model;delete element.alcove;delete element.panels;
       if(['oven_tower','pantry','fridge','wine_column'].includes(type))delete element.backsplash;
     }),Object.keys(typeMap).map(t=>[t,bath?typeMap[t].name:labels[t]]));
     if(spec.variants.length)field(row,label('variant'),e.variant,value=>editElement(index,element=>{
       element.variant=value;
-      if(bath){if(element.type==='tub'&&value==='drop_in'){delete element.shower;delete element.tile_top;delete element.frame;}if(element.type==='shower'&&value==='alcove'){delete element.glass_side;delete element.front;}}
+      if(bath){if(element.type==='tub'&&value==='drop_in'){delete element.shower;delete element.tile_top;delete element.frame;delete element.trim;}if(element.type==='shower'&&value==='alcove'){delete element.glass_side;delete element.front;}}
       if(element.type==='wine_column'&&value==='double'&&(element.width_in??24)<36)element.width_in=36;
       if(element.type==='fridge'&&value==='panel'){delete element.alcove;delete element.panels;}
       if(built&&element.type==='laundry'){
@@ -280,10 +280,11 @@ export function drawRunShelf(host,record,options) {
     }
     if(bath){
       if(['tub','shower'].includes(e.type))field(row,label('Depth (in)'),e.depth_in,value=>editElement(index,element=>{element.depth_in=value;}),null,e.type==='tub'?[30,32]:[32,60]);
-      if(e.type==='tub'&&e.variant!=='drop_in')field(row,label('Shower'),e.shower,value=>editElement(index,element=>{element.shower=value;if(value!=='glass'){delete element.tile_top;delete element.frame;}}),[['none','None'],['head','Head'],['glass','Head and glass']]);
+      if(e.type==='tub'&&e.variant!=='drop_in')field(row,label('Shower'),e.shower,value=>editElement(index,element=>{element.shower=value;if(value!=='glass'){delete element.tile_top;delete element.frame;delete element.trim;}}),[['none','None'],['head','Head'],['glass','Head and glass']]);
       if(e.type==='shower'||e.type==='tub'&&e.shower==='glass'){
         field(row,label('Tile top'),e.tile_top??'ceiling',value=>editElement(index,element=>{if(value==='ceiling')delete element.tile_top;else element.tile_top=value;}),[['ceiling','Ceiling'],['glass','Glass top']]);
-        field(row,label('Frame'),e.frame??'none',value=>editElement(index,element=>{if(value==='none')delete element.frame;else element.frame=value;}),[['none','None'],['framed','Framed']]);
+        field(row,label('Frame'),e.frame??'none',value=>editElement(index,element=>{if(value==='none')delete element.frame;else element.frame=value;}),[['none','Frameless'],['semi','Semi-frameless'],['framed','Framed']]);
+        field(row,label('Tile trim'),e.trim??'bullnose',value=>editElement(index,element=>{if(value==='bullnose')delete element.trim;else element.trim=value;}),[['bullnose','Bullnose'],['metal','Metal'],['none','None']]);
       }
       if(e.type==='shower'&&e.variant==='walk_in')field(row,label('Front'),e.front??'panel',value=>editElement(index,element=>{if(value==='panel')delete element.front;else element.front=value;}),[['panel','Panel'],['door','Door']]);
       if(e.type==='shower'&&e.variant==='walk_in')field(row,label('Glass side'),e.glass_side,value=>editElement(index,element=>{element.glass_side=value;}),[['left','Left'],['right','Right']]);
