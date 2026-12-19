@@ -28,6 +28,10 @@ export function roomInQuestion(plan, selected = {}, host = null, { host: include
   const piece = host?.piece || (host?.building ? null : host) || ['anchors', 'devices', 'items', 'fixtures', 'lights', 'openings', 'walls'].flatMap(list => owner?.[list] || [])
     .find(p => p.id === (selected.id ?? selected.pieceId));
   const binding = piece?.host || piece;
+  if (binding?.fireplace) {
+    const fp=owner?.fireplaces?.find(f=>f.id===binding.fireplace),frame=fp&&roomFireplaceFrame(owner,fp);
+    if(frame?.room)return {building:owner,room:frame.room};
+  }
   const hosted = owner?.rooms?.find(r => r.state !== 'ghost' && [binding?.floor, binding?.ceiling].includes(r.id));
   if (hosted) return { building: owner, room: hosted };
   const opening = owner?.openings?.find(o => o.id === binding?.opening);

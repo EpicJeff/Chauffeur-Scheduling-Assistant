@@ -8,6 +8,8 @@ import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
 import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
 import { floorPiece, runError, takesPanels, KITCHEN_DETAIL_UPPERS, UPPERS } from '../kitchen_runs.js';
+import { cachedModelRecord } from '../twin_library.js';
+import { resolvePart, occluderInputs } from '../model_parts.js';
 
 // A non-stacked oven tower whose run upper top sits under 4 in above its oven
 // fronts now draws a rail there instead of a sliver door.
@@ -16,8 +18,8 @@ const ovenRail=(r,e)=>e.type==='oven_tower'&&e.upper?.type!=='stacked'&&(r.kind?
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
 // generated receiving geometry changes (including changes outside atlas.js).
-export const ATLAS_VERSION = 'reach-atlas-13';
-export const ATLAS_WORKER_VERSION = 'atlas-worker-reach-13';
+import { ATLAS_VERSION, ATLAS_WORKER_VERSION } from './atlas_versions.js';
+export { ATLAS_VERSION, ATLAS_WORKER_VERSION };
 // Real window panes change the receiver geometry; rebake once.
 export const BAKE_GENERATOR_VERSION = 'real-windows-1';
 
@@ -28,7 +30,7 @@ export const BAKE_GENERATOR_VERSION = 'real-windows-1';
 // materials and feet UVs invalidate houses with non-solid foundations once;
 // a porch with no stored foundation builds posts. Only ghosts skip the bake;
 // a proposal porch's posts are baked receivers.
-const generatorStamp = plan => {
+const generatorStamp = (plan, modelMirror = false) => {
   const porches = (plan?.buildings || []).flatMap(b => [...allPorches(b), ...(b.porches_detail || [])]);
   const dormerBuildings=(plan?.buildings || []).filter(b=>b.dormers?.some(d=>!['ghost','proposal'].includes(d.state))
     || dormerParentsMap((b.roof?.sections || []).filter(s=>!['ghost','proposal'].includes(s.state))));
@@ -61,18 +63,25 @@ const generatorStamp = plan => {
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
     + (roomFireplaces.length ? '+room-fireplaces-1' : '')
+    + ((plan?.buildings||[]).some(b=>b.items?.some(i=>i.state!=='ghost'&&i.host?.fireplace)) ? '+fireplace-items-1' : '')
+    + ((plan?.buildings||[]).some(b=>b.items?.some(i=>!['ghost','proposal'].includes(i.state)&&i.asset?.startsWith('import-')&&i.host?.wall)) ? '+import-wall-mount-1' : '')
     + (plan?.site?.fireplaces?.some(fp=>!['ghost','proposal'].includes(fp.state)) ? '+yard-fireplaces-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!floorPiece(r)&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='built_in'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+built-ins-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+bath-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>['kitchen','island'].includes(r.kind??'kitchen')&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>['cooktop','rangetop'].includes(e.type)&&e.model)&&runError(b,r)===null)) ? '+cooktop-rest-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>['kitchen','island'].includes(r.kind??'kitchen')&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='rangetop'&&e.variant==='doors')&&runError(b,r)===null)) ? '+rangetop-doors-1' : '')
+    + (modelMirror ? '+model-mirror-part-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&(r.materials?.pan||(r.elements||[]).some(e=>e.tile_top||e.frame||e.trim||e.front||e.type==='shower'||e.type==='tub'&&e.shower==='glass')))) ? '+shower-frame-3' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.type==='shower'&&(e.bench||e.fixtures)))) ? '+shower-fixtures-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath_floor'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.filler==='back'))) ? '+tub-back-filler-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&(r.kind==='bath_floor'||r.kind==='bath'&&(r.elements||[]).some(e=>['toilet','tub','shower'].includes(e.type))))) ? '+bath-wet-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&(r.kind==='island'||!!r.extension)&&runError(b,r)===null)) ? '+islands-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>(r.kind??'kitchen')==='kitchen'&&!['ghost','proposal'].includes(r.state)&&(r.backsplash==='full'||r.elements?.some(e=>e.upper?.hutch===true||e.upper?.type==='hutch'||KITCHEN_DETAIL_UPPERS.includes(e.upper?.type)))&&runError(b,r)===null)) ? '+kitchen-details-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='sink'||e.model||e.faucet_model||e.upper?.model||e.upper?.type==='microwave'||e.backsplash==='full')&&runError(b,r)===null)) ? '+kitchen-fixtures-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>['kitchen','island'].includes(r.kind??'kitchen')&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>['rangetop','beverage_fridge','wine_column','appliance_bay'].includes(e.type)||e.forward_in>0||e.type==='filler'&&e.variant==='fluted'||e.alcove===true||e.type==='sink'&&e.style==='apron')&&runError(b,r)===null)) ? '+kitchen-appliances-1' : '')
-    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>takesPanels(e)&&(e.panels??'both')!=='none')&&runError(b,r)===null)) ? '+appliance-panels-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>takesPanels(e)&&(e.panels??'both')!=='none')&&runError(b,r)===null)) ? '+appliance-panels-1+panels-outside-1' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='built_in'&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='laundry'&&e.variant==='single')&&runError(b,r)===null)) ? '+laundry-single-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='island'&&!['ghost','proposal'].includes(r.state)
       // Even default back rows and the moved legacy back-seating legs are receivers too.
       &&(r.faces==='both'||['left','right'].some(k=>['full_panel','cabinet','shelves'].includes(r.ends?.[k])||(r.seating?.side??'back')==='back'&&r.ends?.[k]==='legs')||r.ends?.depth_in!=null)
@@ -83,6 +92,7 @@ const generatorStamp = plan => {
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.faces==='end')&&runError(b,r)===null)) ? '+run-end-turn-2' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>(r.kind??'kitchen')==='kitchen'&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='filler'&&(e.upper?.type??'filler')==='filler')&&runError(b,r)===null)) ? '+run-filler-upper-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='island'&&!['ghost','proposal'].includes(r.state)&&['left','right'].some(k=>['cabinet','shelves'].includes(r.ends?.[k]))&&runError(b,r)===null)) ? '+island-end-behind-4' : '')
+    + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='island'&&r.form!=='table'&&!['ghost','proposal'].includes(r.state)&&(r.faces==='both'||['left','right'].some(k=>['cabinet','shelves'].includes(r.ends?.[k])))&&runError(b,r)===null)) ? '+island-doors-21-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.upper?.hutch===true||e.upper?.type==='hutch')&&runError(b,r)===null)) ? '+hutch-upper-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='fridge'&&(e.variant??'bare')==='bare'&&((e.panels??'both')!=='none'||e.alcove&&(e.forward_in??0)>0))&&runError(b,r)===null)) ? '+fridge-panels-flush-1' : '')
     + ([...fireplaces,...roomFireplaces].some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
@@ -97,14 +107,30 @@ const generatorStamp = plan => {
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };
 export function keyInputs(view) {
   const plan = view.bakePlan || view.plan;
+  // Only marked bath uppers change the old model receiver/occluder inputs.
+  // Resolve the same record and copy overrides as the drawing path; frame-only
+  // models and other rooms retain their existing persisted bake keys.
+  const mirrorModels = (plan?.buildings || []).flatMap(b => (b.runs || []).flatMap(r => {
+    if (r.kind !== 'bath' || ['ghost','proposal'].includes(r.state) || runError(b,r) !== null) return [];
+    return (r.elements || []).flatMap((e,i) => {
+      const u=e.upper,record=u?.model && ['mirror','medicine'].includes(u.type)
+        && cachedModelRecord(u.model,{manifest:view.materialManifest || view.kit?.manifest || {}});
+      if (!record?.parts?.some(p => resolvePart(p,record.materials,r.model_materials).material === 'mirror')) return [];
+      return [{id:[b.id,r.id,i],record,copy:r.model_materials}];
+    });
+  }));
   // reach.js uses colour, material id and revision; alpha classification also
   // controls which surfaces exist. Never inspect drawn/faded editor materials.
   const materials = Object.entries(view.materialManifest || {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([id, e]) => [id, e.revision ?? null, e.params?.tint ?? null, e.params?.alpha_mode || 'opaque',
       e.params?.opacity ?? null, e.params?.alpha_cutoff ?? null]);
+  for (const {id,record,copy} of mirrorModels) {
+    const inputs=occluderInputs(record,copy,view.materialManifest);
+    if (inputs) materials.push(['model-mirror-part',...id,inputs]);
+  }
   // Site (lat/lon/bearing) only drives sun and sky; it never feeds the atlas key.
   const stage = view.stage;
-  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan),
+  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan,mirrorModels.length > 0),
     planGenerator: plan?.generatorVersion ?? null, materials: hash(materials),
     stage: hash([stage?.centre ?? null, stage?.radius ?? null]) };
 }

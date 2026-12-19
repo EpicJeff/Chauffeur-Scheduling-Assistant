@@ -1,4 +1,5 @@
 import { contains } from '../twin_generator.js';
+import { roomFireplace } from '../room_fireplaces.js';
 
 const rotate = (p, degrees) => {
   const a = degrees * Math.PI / 180;
@@ -11,6 +12,12 @@ export const toLot = (b, p) => rotate(p, b?.rotation || 0).map((v, i) => v + (b?
 export const toLocal = (b, p) => rotate(p.map((v, i) => v - (b?.position?.[i] || 0)), -(b?.rotation || 0));
 
 export function hostedAt(b, host, at) {
+  if (host.fireplace) {
+    const fp = b.fireplaces?.find(f => f.id === host.fireplace && f.state !== 'ghost');
+    if (!fp) throw new Error('The original fireplace is gone. Choose a surface first.');
+    const wallHost = hostedAt(b, {...fp.host, at:fp.at}, at), half = roomFireplace(fp).width_ft / 2;
+    return {...host, at:Math.max(-half,Math.min(half,wallHost.at - fp.at))};
+  }
   if (host.ground) return { ...host, at: at.slice(0, 2) };
   if (host.wall || host.roof) {
     const w = b.walls.find(w => w.id === host.wall), roof = b.roofs?.find(r => r.id === host.roof);

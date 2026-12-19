@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, islandBackSpan, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
+import { kitchenRun, elementFootprintIn, islandBackSpan, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
 import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
 import { buildBathParts, buildFreestandingTub } from './bath_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
@@ -308,17 +308,54 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       box('appliance',a,b,y0,y1,d-.75*I,d);box('dark',a+3*I,b-3*I,y0+4*I,y1-5*I,d,d+.05*I);
       handle(a+I,b-I,y1-4*I,y1-2*I,d,true,false,1,true);
     };
+    // The plate and marked Library parts share one finish and probe binding.
+    const bathFinish=slot=>{
+      if(ctx.settledFinish)return ctx.settledFinish(slot,run);
+      let finish,ref=null;
+      const owner=`${building.id}:${f.room?.id??level.id}`;
+      const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter',kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
+      if(own){
+        finish=material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level)));
+        if(slot==='mirror'&&tier!=='low'){
+          const source=finish,key=`bath-mirror:${owner}:${source.uuid}`;
+          finish=material(()=>{
+            if(!materials.has(key)){
+              const target=cloneMaterial(source);
+              target.onBeforeCompile=source.onBeforeCompile;target.customProgramCacheKey=source.customProgramCacheKey;
+              reflectionMaterial(target,'mirror',owner);
+              // Library maps load after batching; update every presentation
+              // clone without ever patching the shared Library source.
+              const sync=()=>{for(const m of target.userData.reflection?.materials??[target])copyMaterialParams(source,m);};
+              source.addEventListener('materialparamschange',sync);
+              target.addEventListener('dispose',()=>source.removeEventListener('materialparamschange',sync));
+              target.userData.ready=Promise.resolve(source.userData.ready).then(sync);
+              materials.set(key,target);
+            }
+            return materials.get(key);
+          });
+        }
+        ref=surfaceRef(role,level,own);
+      }else{
+        const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=slot==='mirror'&&tier!=='low'?`bath-mirror:${owner}:${color}`:`bath-${slot}:${color}`;
+        finish=material(()=>{if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:`bath-${slot}`,color,roughness:slot==='mirror'?.03:.2,metalness:slot==='mirror'?1:0}));return materials.get(key);});
+        if(slot==='mirror'&&tier!=='low')reflectionMaterial(finish,'mirror',owner);
+      }
+      return {finish,ref};
+    };
     // All fixture fits share the same roomward front plane, even on the
     // reflected island front. The model matrix itself stays right handed.
-    const fitted=(model,index,a,b,y0,y1,z0,z1,frontMin=null,topMin=null,modelSlot='appliance')=>{
+    const fitted=(model,index,a,b,y0,y1,z0,z1,frontMin=null,topMin=null,modelSlot='appliance',modelTransform=null,restOn=null)=>{
       if(!model||!buildApplianceModel||y1<=y0+EPS)return;
-      const transform=frame.clone();if(localTransform)transform.multiply(localTransform);
+      const transform=frame.clone();if(localTransform)transform.multiply(localTransform);if(modelTransform)transform.multiply(modelTransform);
       const outward=new THREE.Vector3(0,0,1).transformDirection(transform),up=new THREE.Vector3(0,1,0);
       const matrix=new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up,outward),up,outward);
       matrix.setPosition(new THREE.Vector3((a+b)/2,y0,z0).applyMatrix4(transform));
       // Callers use run-local planes; model fit minima are relative to the box origin.
-      buildApplianceModel({element:{model},index,run,frame:f,width:b-a,height:y1-y0,depth:z1-z0,
-        matrix,frontMin:frontMin===null?null:frontMin-z0,topMin:topMin===null?null:topMin-y0,group:container,seed,bakePrefix,
+      // Deck callbacks return the cached placement so the cabinet can follow it.
+      return buildApplianceModel({element:{model},index,run,frame:f,width:b-a,height:y1-y0,depth:z1-z0,
+        partFinish:bath&&modelSlot==='mirror'?{mirror:()=>bathFinish('mirror').finish}:null,
+        matrix,frontMin:frontMin===null?null:frontMin-z0,topMin:topMin===null?null:topMin-y0,
+        restOn:restOn?{...restOn,plane:restOn.plane-y0,...(restOn.top!=null?{top:restOn.top-y0}:{}),...(restOn.cabinetMin!=null?{cabinetMin:restOn.cabinetMin-y0}:{})}:null,group:container,seed,bakePrefix,
         routeGeometry:(g,emit)=>{
           bakeMatrix(g,frame.clone().invert());const previous=localTransform;localTransform=null;
           try{route(g,modelSlot,emit);}finally{localTransform=previous;}
@@ -398,12 +435,13 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         box('box',a,b,toe,baseTop,0,depth-.75*I);filler(e,a,b,toe);return true;
       }
       if(e.type==='rangetop'){
-        const low=ct-6*I;
+        const fit=model?fitted(e.model,index,a,b,0,ct,0,cd,null,null,'appliance',null,{plane:ct,top:ct+2*I,cabinetMin:toe+8*I}):null;
+        const low=Number.isFinite(fit?.bottom)?Math.max(toe+8*I,Math.min(ct-6*I,fit.bottom)):ct-6*I;
         box('box',a,b,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
         box('box',a,b,toe,low,0,depth-.75*I);
-        for(let j=0;j<2;j++)front(a,b,toe+(low-toe)*j/2,toe+(low-toe)*(j+1)/2,depth,true);
-        if(model)fitted(e.model,index,a,b,low,rangeModelTop(e),0,cd);
-        else{
+        if(e.variant==='doors')doors(a,b,toe,low,depth);
+        else for(let j=0;j<2;j++)front(a,b,toe+(low-toe)*j/2,toe+(low-toe)*(j+1)/2,depth,true);
+        if(!model){
           box('appliance',a,b,low,ct+I,0,cd);
           box('dark',a+I,b-I,ct+I,ct+1.75*I,2*I,cd-I);
           if(high){const n=Math.max(4,Math.round(e.width_in/6)),y=ct-3.25*I;
@@ -479,7 +517,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       const columns=[];
       let cursor=0;
       for(let index=0;index<p.elements.length;index++){
-        const e=p.elements[index],a=cursor,b=cursor+e.width_in*I;cursor=b;
+        const e=p.elements[index],a=cursor,b=cursor+elementFootprintIn(p,e)*I;cursor=b;
         columns.push({index,e,a,b});
       }
       localTransform=frontTransform;
@@ -504,7 +542,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
             else{front(a,b,baseTop-6*I,baseTop,depth,true);doors(a,b,toe+I,baseTop-6*I,depth);}
           }
           if(model){
-            if(e.type==='cooktop')fitted(e.model,index,a+I,b-I,ct-4*I,ct+2*I,I,depth-I,null,ct+.25*I);
+            if(e.type==='cooktop')fitted(e.model,index,a+I,b-I,ct,ct+2*I,I,depth-I,null,null,'appliance',null,{plane:ct});
             else if(e.type!=='sink')fitted(e.model,index,a,b,0,e.type==='range'?rangeModelTop(e):baseTop,0,depth);
           }else if(e.type==='dishwasher'){
             box('appliance',a,b,0,baseTop,0,depth);handle(a,b,baseTop-4*I,baseTop-2*I,depth,true,false,1,true);
@@ -548,10 +586,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const outer=(a,b)=>({left:['cabinet','shelves'].includes(p.ends.left)&&Math.abs(a-start)<EPS?false:undefined,
           right:['cabinet','shelves'].includes(p.ends.right)&&Math.abs(b-end)<EPS?false:undefined});
         if(span.width>=6-EPS&&p.back.elements?.length){
-          let x=start;for(const e of p.back.elements){const next=x+e.width_in*I;storage(e,x,next,backDepth,true,outer(x,next));x=next;}
+          let x=start;for(const e of p.back.elements){const next=x+elementFootprintIn(p,e)*I;storage(e,x,next,backDepth,true,outer(x,next));x=next;}
         }else if(span.width>=6-EPS){
           const bays=Math.ceil((end-start)/(36*I)-EPS),w=(end-start)/bays;
-          for(let j=0;j<bays;j++)storage({type:'base',splitIn:24},start+j*w,start+(j+1)*w,backDepth);
+          for(let j=0;j<bays;j++)storage({type:'base',splitIn:21},start+j*w,start+(j+1)*w,backDepth);
         }
         localTransform=null;
       }else{
@@ -599,7 +637,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
             new THREE.Vector3(0,1,0),new THREE.Vector3(side==='left'?-1:1,0,0))
             .setPosition(side==='left'?p.ends.depth_in*I:bw-p.ends.depth_in*I,0,side==='left'?zoneStart:zoneEnd);
           const length=zoneEnd-zoneStart,bays=Math.ceil(length/(36*I)-EPS),w=length/bays;
-          for(let j=0;j<bays;j++)storage({type:kind==='cabinet'?'base':'shelves',splitIn:24},j*w,(j+1)*w,p.ends.depth_in*I,true,{left:j===0,right:j===bays-1});
+          for(let j=0;j<bays;j++)storage({type:kind==='cabinet'?'base':'shelves',splitIn:21},j*w,(j+1)*w,p.ends.depth_in*I,true,{left:j===0,right:j===bays-1});
           localTransform=null;
         }else if(kind==='waterfall'){
           if(side==='left')box('counter',loX,loX+thk,0,baseTop,counterFront,hiZ);
@@ -705,7 +743,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         if(model){
           const bottom=e.type==='oven_tower'?24*I:0;
           const h=e.type==='fridge'?(e.variant==='panel'?top:SIZES.fridge_height_in*I):e.type==='oven_tower'?Math.min(top,(e.variant==='double_oven'?84:72)*I)-bottom:e.type==='range'?rangeModelTop(e):baseTop;
-          if(e.type==='cooktop')fitted(e.model,s.index,a+I,b-I,ct-4*I,ct+2*I,I,depth-I,null,ct+.25*I);
+          if(e.type==='cooktop')fitted(e.model,s.index,a+I,b-I,ct,ct+2*I,I,depth-I,null,null,'appliance',null,{plane:ct});
           else if(e.type!=='sink')fitted(e.model,s.index,a,b,bottom,bottom+h,0,
             e.type==='fridge'&&e.variant==='bare'?(SIZES.fridge_depth_in+(e.forward_in??0))*I:depth,
              e.type==='fridge'&&e.variant==='bare'?(panelInsets(e).some(Boolean)?(SIZES.fridge_depth_in+(e.forward_in??0))*I:depth):null);
@@ -946,36 +984,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       else if(bath&&slot==='frame'&&!p.materials.frame){
         finish=material(()=>{const key='bath-frame-default';if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:'bath-frame',color:'#17191b',roughness:.75,metalness:.8}));return materials.get(key);});
       }
-      else if(bath&&['fixture','mirror'].includes(slot)){
-        const owner=`${building.id}:${f.room?.id??level.id}`;
-        const own=p.materials[slot],role=slot==='mirror'?'stainless':'counter',kind=['cabinet','counter','shower_tile','stair_tread'].includes(role);
-        if(own){
-          finish=material(()=>materialSlot(own,role,materialKit,tier,materials,r=>kind&&r===role?kindMat(r,{level:level.id}):mat(r,level)));
-          if(slot==='mirror'&&tier!=='low'){
-            const source=finish,key=`bath-mirror:${owner}:${source.uuid}`;
-            finish=material(()=>{
-              if(!materials.has(key)){
-                const target=cloneMaterial(source);
-                target.onBeforeCompile=source.onBeforeCompile;target.customProgramCacheKey=source.customProgramCacheKey;
-                reflectionMaterial(target,'mirror',owner);
-                // Library maps load after batching; update every presentation
-                // clone without ever patching the shared Library source.
-                const sync=()=>{for(const m of target.userData.reflection?.materials??[target])copyMaterialParams(source,m);};
-                source.addEventListener('materialparamschange',sync);
-                target.addEventListener('dispose',()=>source.removeEventListener('materialparamschange',sync));
-                target.userData.ready=Promise.resolve(source.userData.ready).then(sync);
-                materials.set(key,target);
-              }
-              return materials.get(key);
-            });
-          }
-          ref=surfaceRef(role,level,own);
-        }else{
-          const color=slot==='mirror'?'#fafbfc':'#f7f7f5',key=slot==='mirror'&&tier!=='low'?`bath-mirror:${owner}:${color}`:`bath-${slot}:${color}`;
-          finish=material(()=>{if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({name:`bath-${slot}`,color,roughness:slot==='mirror'?.03:.2,metalness:slot==='mirror'?1:0}));return materials.get(key);});
-          if(slot==='mirror'&&tier!=='low')reflectionMaterial(finish,'mirror',owner);
-        }
-      }
+      else if(bath&&['fixture','mirror'].includes(slot))({finish,ref}=bathFinish(slot));
       else if(ceramic&&!p.materials.sink)finish=whiteAppliance?.()??mat('stainless',level);
       else if(built&&slot==='appliance'&&!p.materials[slot])finish=whiteAppliance?.()??mat('stainless',level);
       else{

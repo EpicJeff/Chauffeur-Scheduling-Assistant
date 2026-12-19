@@ -3,12 +3,13 @@
 // Outdoor parking follows the lot surface rather than the building platform.
 import { buildingBase } from './twin_ground.js';
 import { roomFloor, openingFloor } from './twin_floors.js';
+import { roomFireplace } from './room_fireplaces.js';
 // Match services/twin_model_hosts.same_host_surface. Position and side are
 // coordinates on a surface; a legacy tilt only blocks changing its identity.
 export function sameHostSurface(before, after) {
   if (!before || !after || typeof before !== 'object' || typeof after !== 'object'
       || Array.isArray(before) || Array.isArray(after)) return false;
-  const keys = ['wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room'];
+  const keys = ['wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room', 'fireplace'];
   const old = keys.filter(key => key in before), next = keys.filter(key => key in after);
   return old.length === 1 && next.length === 1 && old[0] === next[0] && before[old[0]] === after[next[0]];
 }
@@ -29,6 +30,13 @@ export function parkingPoint(building, piece, plan, offset = 0, groundAt = () =>
   return point;
 }
 export function hostPoint(building, host, offset = 0) {
+  if ('fireplace' in host) {
+    const fp = (building.fireplaces || []).find(f => f.id === host.fireplace && f.state !== 'ghost');
+    if (!fp) throw new Error('The host fireplace is missing.');
+    const parsed = roomFireplace(fp);
+    return hostPoint(building, { ...fp.host, at: fp.at + host.at, z: host.z },
+      offset + (parsed.placement === 'breast' ? parsed.depth_ft : 0));
+  }
   if (host.ground === true) return [...host.at, offset];
   const wall = (building.walls || []).find(w => w.id === host.wall && w.state !== 'ghost');
   const room = (building.rooms || []).find(r => r.id === (host.floor ?? host.ceiling) && r.state !== 'ghost');

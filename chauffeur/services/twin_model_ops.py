@@ -954,6 +954,11 @@ def _merge_joint(building, joint, before):
                 if sum((old_line['b'][i] - old_line['a'][i]) * (line['b'][i] - line['a'][i])
                        for i in (0, 1)) < 0:
                     piece['host']['side'] = 'right' if host['side'] == 'left' else 'left'
+                    if name == 'fireplaces':
+                        for item in building.get('items', []):
+                            item_host = item.get('host') or {}
+                            if item_host.get('fireplace') == piece['id']:
+                                item_host['at'] = -item_host.get('at', 0)
                 piece['host']['wall'] = keep['id']
                 piece['at'] = at
             else:
@@ -1032,6 +1037,8 @@ def _delete(building, pid, before):
             if name == 'anchors':
                 release_anchor_device(building, piece, before)
             building[name].remove(piece)
+            if name == 'fireplaces':
+                twin_room_fireplaces.remove_hung_items(building, pid)
             if name == 'roofs':
                 building['solar_zones'] = [z for z in building.get('solar_zones', []) if z.get('roof') != pid]
                 _follow_dormers(building, before)
@@ -1179,6 +1186,8 @@ def _place_device(model, op, actor):
         return
     building = _find(model, 'buildings', op.get('building'))
     host = deepcopy(op.get('host'))
+    if isinstance(host, dict) and 'fireplace' in host:
+        raise Refused('Devices need a wall, floor, ceiling or door; only items hang on a fireplace.')
     reason = twin_model._host_error(host, building)
     if reason:
         raise Refused('Pick a wall, floor, ceiling or door for it.')
@@ -1239,6 +1248,9 @@ def _opening_clear(building, piece, noun):
 
 def _rehost(building, piece, host, opening=False):
     host = deepcopy(host)
+    if (isinstance(host, dict) and 'fireplace' in host
+            and not any(p is piece for p in building.get('items', []))):
+        raise Refused('Only items can hang on a fireplace.')
     if (not opening and (piece.get('pitch', 0) or piece.get('roll', 0))
             and not hosts.same_host_surface(piece.get('host'), host)):
         raise Refused('Clear pitch and roll before choosing a host surface.')

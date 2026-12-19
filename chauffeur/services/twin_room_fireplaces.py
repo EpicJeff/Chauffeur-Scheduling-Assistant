@@ -133,6 +133,11 @@ def validate_target(model, op):
     return building, index
 
 
+def remove_hung_items(building, fireplace):
+    building['items'] = [p for p in building.get('items', [])
+                         if (p.get('host') or {}).get('fireplace') != fireplace]
+
+
 def apply_op(model, op, actor='person'):
     from services.twin_model_ops import _person
     building, index = validate_target(model, op)
@@ -140,6 +145,7 @@ def apply_op(model, op, actor='person'):
     kind, adding = op['op'], op['op'] == OPS[0]
     if kind == OPS[2]:
         records.pop(index)
+        remove_hung_items(building, op['fireplace'])
     else:
         if kind == OPS[1] and not any(k in op for k in FIELDS):
             porch._fail('Choose fireplace settings to change.')

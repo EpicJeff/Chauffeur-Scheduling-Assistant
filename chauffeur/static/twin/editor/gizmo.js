@@ -13,6 +13,7 @@ import { applyLocal } from './local_ops.js';
 import { groupTransform, transformOperations, previewTransforms } from './group_transform.js';
 import { isSupported, roofPoint, supportPoints } from '../roof_supports.js';
 import { findPost } from '../porch_posts.js';
+import { hostedAt } from './lot_frame.js';
 
 const FT = .3048, clamp = v => Math.max(.05, Math.min(20, v));
 const wrap = v => (v % 360 + 360) % 360;
@@ -59,7 +60,8 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
       const building = plan.buildings.find(b => b.id === selected.building), list = selected.kind === 'item' ? 'items' : 'anchors';
       const piece = building?.[list]?.find(p => p.id === selected.id);
       if (!piece || piece.device || piece.state === 'ghost') return null;
-      const level = building.walls.find(w => w.id === piece.host?.wall)?.level
+      const fp = building.fireplaces?.find(f => f.id === piece.host?.fireplace);
+      const level = building.walls.find(w => w.id === (piece.host?.wall || fp?.host?.wall))?.level
         || building.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level
         || selected.level || building.levels[0]?.id;
       return { piece, building, list, level };
@@ -213,6 +215,7 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
   }
   function moveHost(g, by) {
     const { piece, building } = g.record, host = piece.host;
+    if (host.fireplace) return hostedAt(building, host, g.centre.map((v,i)=>v+(by[i]||0)));
     if (host.ground) return { ...host, at: host.at.map((v, i) => v + (by[i] || 0)) };
     if (host.wall || host.roof) {
       const wall = building.walls.find(w => w.id === host.wall), roof = building.roofs?.find(r => r.id === host.roof);

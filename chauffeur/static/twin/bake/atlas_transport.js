@@ -5,7 +5,7 @@ import { plantSpeciesRevisions, plantSpeciesMap } from '../plant_species.js';
 import { plantMixMap, plantMixRevisions } from '../plant_mixes.js';
 import { bakeSource, bakeReceiverRoots } from './source.js';
 import { bindReceivers } from './bindings.js';
-import { ATLAS_WORKER_VERSION } from './key_inputs.js';
+import { ATLAS_WORKER_VERSION } from './atlas_versions.js';
 
 export function covered(root) {
   const meshes = [];

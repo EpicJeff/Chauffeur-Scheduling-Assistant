@@ -191,6 +191,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
     if (e.pool) return t.kind === 'pool' && (t.piece.id || 'pool:0') === (e.pool || 'pool:0');
     if (e.kind.endsWith('_fixture')) return surfaceKinds.includes(t.kind) && !['pane', 'glass', 'shower_glass'].includes(t.surface?.slot || t.surface?.part);
     if (e.kind === 'anchor' || e.kind === 'device') return !!t.building && ['wall', 'room', 'porch'].includes(t.kind);
+    if (e.kind === 'item' && ['wall','room_fireplace','fireplace'].includes(t.kind)) return true;
     return ['room', 'porch', 'floor', 'terraces', 'hardscape', 'beds', 'ground'].includes(t.kind);
   }
   function refusal(e) {
@@ -226,6 +227,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
   }
   function hostFor(t, at, original = {}) {
     const b = t.building, p = local(b, at);
+    if (['room_fireplace','fireplace'].includes(t.kind)) return hostedAt(b, {fireplace:t.piece.id,z:original.z || 0}, p);
     if (t.kind === 'wall') return hostedAt(b, { wall: t.piece.id, side: t.surface?.side || 'left', z: original.z || 0 }, p);
     return hostedAt(b, { [original.ceiling ? 'ceiling' : 'floor']: t.piece.id }, p);
   }

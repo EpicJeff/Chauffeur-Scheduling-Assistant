@@ -27,6 +27,45 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_bath_model_mirror_seed_and_shot(self):
+        code = r'''
+import os
+from pathlib import Path
+from unittest.mock import patch
+from tools.demo_capture import isolated_data, OPT_IN_SHOTS, SURFACE_LABELS
+from tools.demo_seed import seed_bath_model_mirror, bath_vanities_demo_model, INVENTED_TEXT
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try:
+    seed_bath_model_mirror()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed requires isolated demo storage')
+with isolated_data() as root:
+    from services import twin_model_records, twin_store, twin_runs
+    from services.twin_model_bridge import flatten
+    twin_store.push_round(flatten(bath_vanities_demo_model()),'edit')
+    asset=seed_bath_model_mirror()
+    record=twin_model_records.get(asset)
+    assert record['name'] in INVENTED_TEXT
+    assert record['materials']['Pane']['material']=='mirror'
+    assert [p['key'] for p in record['parts']]==['Pane','Frame']
+    b=flatten(twin_store.current_model())['buildings'][0]
+    assert all(twin_runs.run_error(b,r) is None for r in b['runs'])
+    assert all(r['elements'][0]['upper']['model']==asset for r in b['runs'])
+    with patch.object(twin_store,'DATA_DIR',str(Path(root).parent/'not-demo')):
+        try:
+            seed_bath_model_mirror()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('seed refuses non-demo twin store')
+assert 'twin-bath-model-mirror' in OPT_IN_SHOTS
+assert 'twin-bath-model-mirror' in SURFACE_LABELS
+'''
+        result=subprocess.run([sys.executable,'-B','-c',code],cwd=ROOT,capture_output=True,text=True,timeout=60)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_bath_scene_is_separate_and_registered(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_seed, demo_capture
@@ -125,6 +164,9 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         shower=next(e for e in b['runs'][3]['elements'] if e.get('frame')=='framed')
         self.assertEqual({k:shower[k] for k in ('frame','tile_top','front')},dict(frame='framed',tile_top='glass',front='door'))
         self.assertEqual(shower['trim'],'metal')
+        self.assertEqual(shower['bench'],dict(wall='back'))
+        self.assertEqual(shower['fixtures'],[dict(kind='rain',wall='ceiling'),dict(kind='handheld',wall='left',at_in=24),dict(kind='head',wall='back',at_in=58)])
+        self.assertEqual((shower['width_in'],shower['depth_in']),(72,42))
         second=b['runs'][3]['elements'][0]
         self.assertEqual((second['type'],second['frame'],second['trim']),('shower','semi','metal'))
         from services.twin_runs import run_frame
@@ -182,14 +224,12 @@ assert.ok(pose.position[0] > 14*.3048 && pose.position[0] < 24*.3048);
 assert.ok(pose.target[0] > 14*.3048 && pose.target[0] < 24*.3048);
 assert.ok(pose.position[1] > 1.5 && pose.position[1] < 1.9);
 if(input.shot==='twin-bath-shower'){
- assert.deepEqual(pose,{position:[6.9,1.75,-.35],target:[5.5,1.05,-2.9]},'existing framed shot pose stays unchanged');
+ assert.deepEqual(pose,{position:[5.2,1.85,-.4],target:[6.55,1.3,-2.85]},'framed shower pose looks through the door at the bench');
  const T=await import(file('static/vendor/three-r187/three.module.js'));
  const camera=new T.PerspectiveCamera(38,1600/900,.1,1000);camera.position.set(...pose.position);camera.lookAt(...pose.target);camera.updateMatrixWorld(true);
- // The semi shower's open side wall has metal trim at eye height. Its front
- // edge is in the shot and the camera stays inside the room's front wall.
- assert.ok(pose.position[2]<-.25*.3048);
- for(const point of [[14.25*.3048,48/12*.3048,-(9.75-32/12)*.3048]]){
-  const p=new T.Vector3(...point).project(camera);assert.ok(Math.abs(p.x)<.95&&Math.abs(p.y)<.95&&p.z<1,'exposed metal edge stays visible');
+ // Bench centre and the back-wall head (72x42 framed shower, x 17.75-23.75 ft, back at y 9.75 ft) are in frame.
+ for(const point of [[20.75*.3048,18/12*.3048,-9.2*.3048],[(17.75+58/12)*.3048,80/12*.3048,-9.7*.3048]]){
+  const p=new T.Vector3(...point).project(camera);assert.ok(Math.abs(p.x)<.95&&Math.abs(p.y)<.95&&p.z<1,'bench and head stay in frame');
  }
 }
 ''',dict(root=ROOT.as_posix(),shot=shot,pose=editor.evaluate.call_args.args[0]))
@@ -2419,6 +2459,23 @@ piece.querySelector('[aria-label="Right end"]').hidden=true;assert.equal(check(c
             demo.capture(out, ['twin-overview', 'twin-built-ins', 'twin-mudroom'])
             self.assertEqual([call.args[1] for call in worker.call_args_list],
                              [['twin-overview'], ['twin-built-ins'], ['twin-mudroom']])
+
+    def test_single_laundry_seed_and_capture_contract(self):
+        from tools import demo_seed, demo_capture as demo
+        from services import twin_runs
+        from services.twin_model_bridge import flatten
+        for variant in ('single','side_by_side'):
+            b=flatten(demo_seed.laundry_demo_model(variant))['buildings'][0]
+            r=next(r for r in b['runs'] if any(e['type']=='laundry' for e in r['elements']))
+            self.assertEqual(r['elements'][0]['variant'],variant)
+            self.assertEqual(r['elements'][0]['width_in'],27 if variant=='single' else 60)
+            self.assertEqual(twin_runs.run_fit(b,r),[])
+        self.assertIn('twin-laundry-single',demo.OPT_IN_SHOTS)
+        self.assertIn('twin-laundry-single',demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['twin-laundry-single']),['twin-laundry-single'])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo,'_capture_staged') as worker:
+            demo.capture(out,['twin-overview','twin-laundry-single'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list],[['twin-overview'],['twin-laundry-single']])
 
     def test_porch_fireplace_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]

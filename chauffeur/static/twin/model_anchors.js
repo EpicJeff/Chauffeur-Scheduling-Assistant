@@ -171,6 +171,10 @@ export function itemScale(item) {
 // Outward host surface normal in building-local plan coordinates for wall or ceiling hosts.
 export function hostSurfaceNormal(building, host) {
   if (!host) return null;
+  if ('fireplace' in host) {
+    const fp = building?.fireplaces?.find(f => f.id === host.fireplace && f.state !== 'ghost');
+    return fp ? hostSurfaceNormal(building, fp.host) : null;
+  }
   if ('ceiling' in host) return [0, 0, -1];
   if ('wall' in host) {
     const wall = (building?.walls || []).find(w => w.id === host.wall && w.state !== 'ghost');
@@ -184,14 +188,16 @@ export function hostSurfaceNormal(building, host) {
 }
 
 // Building-local Three.js transform (position in metres, quaternion, unitless item scale)
-// for a wall- or ceiling-hosted lamp item, or null for floor lamps and non-lamp items.
+// for lamps, fireplace items and imported wall items. The historical name is
+// retained for generator and bake callers; all share the same mounted path.
 export function hostedLampTransform(building, item, point, frame) {
-  if (item?.object_kind !== 'lamp' || !point) return null;
+  if (!point || !(item?.object_kind === 'lamp' || item?.host?.fireplace
+      || item?.asset?.startsWith('import-') && item?.host?.wall)) return null;
   const normal = hostSurfaceNormal(building, item.host);
   if (!normal) return null;
   const scale = itemScale(item);
   const at = [point[0], point[1], point[2] + (item.elevation || 0)];
-  const fallbackMount = 'wall' in item.host ? defaultWallMount(frame) : DEFAULT_MOUNT;
+  const fallbackMount = 'wall' in item.host || 'fireplace' in item.host ? defaultWallMount(frame) : DEFAULT_MOUNT;
   const { position, quaternion } = mountTransform(
     { at, normal, rotationDeg: item.rotation || 0, scale, fallbackMount }, frame);
   return { position, quaternion, scale };

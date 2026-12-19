@@ -221,6 +221,12 @@ for(const element of [{type:'shower'},{type:'tub',shower:'glass'},{type:'shower'
  for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+shower-frame-3'));}
  delete c.runs[0].state;c.runs[0].elements[0].width_in=-1;assert.ok(!stamp(c).includes('+shower-frame-3'));
 }
+for(const field of [{bench:{wall:'back'}},{fixtures:[]}]){
+ const c=structuredClone(b);c.runs[0].elements=[{type:'shower',...field}];assert.ok(stamp(c).includes('+shower-fixtures-1'));
+ for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+shower-fixtures-1'));}
+ delete c.runs[0].state;c.runs[0].elements[0]={type:'shower'};assert.ok(!stamp(c).includes('+shower-fixtures-1'));
+}
+assert.ok(!stamp(b).includes('+shower-fixtures-1'));
 console.log('PASS conditional bath bake stamp');
 ''',dict(building=bath_building))==0
     if '--synthetic-only' in sys.argv:
@@ -258,8 +264,11 @@ console.log('PASS conditional bath bake stamp');
     # exact compatibility promise. Keys must match unless this tree
     # deliberately migrated the atlas (a different ATLAS_VERSION), in which
     # case they must differ: an unchanged key would mean the bump never landed.
-    version=lambda root:re.search(r"ATLAS_VERSION\s*=\s*'([^']+)'",(Path(root)/'static/twin/bake/key_inputs.js').read_text(encoding='utf8')).group(1)
-    old_version=re.search(r"ATLAS_VERSION\s*=\s*'([^']+)'",subprocess.check_output(['git','show',BASELINE+':chauffeur/static/twin/bake/key_inputs.js'],cwd=S.ROOT,encoding='utf8')).group(1)
+    # The constants moved from key_inputs.js to atlas_versions.js; read whichever holds them.
+    pick=lambda text:re.search(r"ATLAS_VERSION\s*=\s*'([^']+)'",text)
+    version=lambda root:pick((Path(root)/'static/twin/bake/atlas_versions.js').read_text(encoding='utf8')).group(1)
+    shown=lambda name:subprocess.run(['git','show',BASELINE+':chauffeur/static/twin/bake/'+name],cwd=S.ROOT,encoding='utf8',capture_output=True).stdout
+    old_version=(pick(shown('key_inputs.js')) or pick(shown('atlas_versions.js'))).group(1)
     migrated=version(S.ROOT)!=old_version
     assert [r['charts'] for r in results[0]]==[r['charts'] for r in results[1]],f'No-attachment viewer chart count regression against {BASELINE}: {results}'
     for ours,theirs in zip(results[0],results[1]):
