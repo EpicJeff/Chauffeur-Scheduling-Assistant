@@ -52,6 +52,49 @@ assert.ok(sameHostSurface({fireplace:'fire:0',at:0,z:1},{fireplace:'fire:0',at:2
 assert.ok(!sameHostSurface({fireplace:'fire:0'},{fireplace:'fire:1'}));
 """, dict(cases=cases)), 0)
 
+    def test_reversed_merge_keeps_hung_item_world_position(self):
+        model = house(); b = model['buildings'][0]
+        b['joints'].append(dict(id='split', level='ground', at=[20,8]))
+        wall = next(w for w in b['walls'] if w['id'] == 'east')
+        wall['joints'] = ['j1','split']
+        b['walls'].append(dict(wall,id='east~1',joints=['j2','split']))
+        model,_ = ops.apply(model,command('add',wall='east~1',side='right',at=4,width_ft=3))
+        b = model['buildings'][0]
+        b['items'] = [dict(id='hung',asset='box',host=dict(fireplace='fire:0',at=1,z=6),offset=.5),
+                      dict(id='unrelated',asset='box',host=dict(wall='west',side='left',at=5,z=4))]
+        before = hosts.world_point(b,b['items'][0]['host'],.5)
+        operation = dict(op='delete',building='demo',id='split')
+        after,_ = ops.apply(model,operation); ab = after['buildings'][0]
+        self.assertEqual(ab['items'][0]['host']['at'],-1)
+        self.assertEqual(ab['items'][1]['host'],b['items'][1]['host'])
+        self.assertEqual(hosts.world_point(ab,ab['items'][0]['host'],.5),before)
+        self.assertEqual(run(r"""
+const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+// Joint deletion has no local mirror: the queue always takes the server path.
+assert.equal(applyLocal(config.before,config.op),null);
+for(const p of [config.before,config.after]){const b=p.buildings[0];assert.deepEqual(hostPoint(b,b.items[0].host,.5),config.point);}
+""",dict(before=bridge.flatten(model),after=bridge.flatten(after),op=operation,point=before)),0)
+
+    def test_null_host_cascade_and_wall_preview(self):
+        from services import twin_room_fireplaces
+        model=self.model(); b=model['buildings'][0]
+        b['items'].append(dict(id='unhosted',host=None))
+        twin_room_fireplaces.apply_op(model,command('delete',fireplace='fire:0'))
+        self.assertEqual([i['id'] for i in b['items']],['item:1','unhosted'])
+        self.assertEqual(run(r"""
+const {piecesOnMovedJoints,moveGesture,movePreview}=await import(file('static/twin/editor/local_ops.js'));
+const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+const b=config.plan.buildings[0],wall=b.walls.find(w=>w.id==='east');
+const touched=piecesOnMovedJoints(b,wall.joints);
+assert.ok(touched.fireplaces.includes('fire:0'));assert.ok(touched.items.includes('item:0'));
+assert.ok(!touched.items.includes('item:1'),'unmoved fireplace child stays outside preview');
+const gesture=moveGesture(config.plan,{kind:'wall',id:'east',building:b.id});
+const next=movePreview(config.plan,gesture,[-1,0]),nb=next.buildings[0],item=nb.items.find(i=>i.id==='item:0');
+assert.deepEqual(item.position,hostPoint(nb,item.host,item.offset));
+assert.notDeepEqual(item.position,hostPoint(b,b.items[0].host,b.items[0].offset));
+""",dict(plan=bridge.flatten(self.model()))),0)
+
     def test_validation(self):
         b = self.model()['buildings'][0]; valid = dict(fireplace='fire:0', at=0, z=6)
         self.assertIsNone(twin_model._host_error(valid, b))
@@ -70,14 +113,15 @@ assert.ok(!sameHostSurface({fireplace:'fire:0'},{fireplace:'fire:1'}));
         from test_twin_house_save_stable import MemoryHouse, TestClient, main
         from test_twin_model_ops_more import _people
         from services import twin_store
-        with MemoryHouse(model,persist=True):
-            prior=twin_store.current_id(); before=copy.deepcopy(twin_store.current_model())
-            response=TestClient(main.app).post('/api/house/editor/op',headers=_people()['parent'],
-                json={'op':command('delete',fireplace='fire:0')})
-            self.assertEqual(response.status_code,200,response.text)
-            self.assertEqual([i['id'] for i in twin_store.current_model()['buildings'][0]['items']],['item:1'])
-            twin_store.revert(prior)
-            self.assertEqual(twin_store.current_model(),before)
+        for operation in [command('delete',fireplace='fire:0'), dict(op='delete',building='demo',id='fire:0')]:
+            with MemoryHouse(model,persist=True):
+                prior=twin_store.current_id(); before=copy.deepcopy(twin_store.current_model())
+                response=TestClient(main.app).post('/api/house/editor/op',headers=_people()['parent'],
+                    json={'op':operation})
+                self.assertEqual(response.status_code,200,response.text)
+                self.assertEqual([i['id'] for i in twin_store.current_model()['buildings'][0]['items']],['item:1'])
+                twin_store.revert(prior)
+                self.assertEqual(twin_store.current_model(),before)
 
     def test_bake_marker_and_clipboard(self):
         plan=bridge.flatten(self.model())
@@ -114,7 +158,8 @@ assert.equal(deletes[0].op,'delete');assert.equal(deletes[1].op,'delete_fireplac
 
     def test_delete_and_move_edit_parity(self):
         model = self.model(); cases = []
-        for operation in [command('delete', fireplace='fire:0'),
+        for operation in [dict(op='delete',building='demo',id='fire:0'),
+                          command('delete', fireplace='fire:0'),
                           command('update', fireplace='fire:0', at=5, host=dict(wall='south', side='left')),
                           command('update', fireplace='fire:0', at=8, host=dict(wall='middle', side='right'), depth_ft=3),
                           dict(op='move_hosted', building='demo', id='item:0', host=dict(wall='east',side='left',at=6,z=5)),
@@ -122,7 +167,7 @@ assert.equal(deletes[0].op,'delete');assert.equal(deletes[1].op,'delete_fireplac
             saved = copy.deepcopy(model)
             after, _ = ops.apply(model, operation)
             self.assertEqual(model, saved, 'undo source remains intact')
-            if operation['op'] == 'delete_fireplace':
+            if operation['op'] in ('delete','delete_fireplace'):
                 self.assertEqual([i['id'] for i in after['buildings'][0]['items']], ['item:1'])
             else:
                 self.assertNotEqual(after['buildings'][0]['items'][0].get('state'), 'ghost')

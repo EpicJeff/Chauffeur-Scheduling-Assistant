@@ -954,6 +954,11 @@ def _merge_joint(building, joint, before):
                 if sum((old_line['b'][i] - old_line['a'][i]) * (line['b'][i] - line['a'][i])
                        for i in (0, 1)) < 0:
                     piece['host']['side'] = 'right' if host['side'] == 'left' else 'left'
+                    if name == 'fireplaces':
+                        for item in building.get('items', []):
+                            item_host = item.get('host') or {}
+                            if item_host.get('fireplace') == piece['id']:
+                                item_host['at'] = -item_host.get('at', 0)
                 piece['host']['wall'] = keep['id']
                 piece['at'] = at
             else:
@@ -1032,6 +1037,8 @@ def _delete(building, pid, before):
             if name == 'anchors':
                 release_anchor_device(building, piece, before)
             building[name].remove(piece)
+            if name == 'fireplaces':
+                twin_room_fireplaces.remove_hung_items(building, pid)
             if name == 'roofs':
                 building['solar_zones'] = [z for z in building.get('solar_zones', []) if z.get('roof') != pid]
                 _follow_dormers(building, before)

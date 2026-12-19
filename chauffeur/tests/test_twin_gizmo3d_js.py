@@ -404,9 +404,9 @@ plan.buildings[0].items[0].rotation = 10;
 // 8. Full drag through begin/update/pointerUp emits transformOperation op (plus ported gizmo.js checks).
 setOrtho('top', [0, 0, 0]);
 const handle = kind => { gizmo.draw(); const h = gizmo.handles().find(h => h.kind === kind); assert.ok(h, kind); return h; };
-async function drag(kind, target, free = false, exact, building = null) {
+async function drag(kind, target, free = false, exact, building = null, startOffset = [0,0,0]) {
   const h = handle(kind);
-  assert.ok(gizmo.begin(projectEvent(h.at, building), h), `begin ${kind}`);
+  assert.ok(gizmo.begin(projectEvent(h.at.map((v,i)=>v+startOffset[i]), building), h), `begin ${kind}`);
   gizmo.update(projectEvent(target(h), building), { free });
   if (exact !== undefined) await gizmo.commit(exact);
   else await gizmo.pointerUp(projectEvent(target(h), building), false);
@@ -450,13 +450,32 @@ assert.deepEqual(op.to, [4, 0]);
  const fp={id:'fire:0',host:{wall:wall.id,side:'left'},at:5,width_ft:6,depth_ft:2};b.fireplaces=[fp];
  chair.host={wall:wall.id,side:'left',at:5,z:6};
  selected={kind:'item',id:chair.id,building:b.id};tool='move';setPerspective();
+ const sameWall={kind:'wall',building:b,piece:wall,side:'left',point:[15,.25,8]};
+ for(const kind of ['gizmo_move_x','gizmo_move_z','gizmo_move_free','gizmo_move_xy']) {
+  const target=h=>kind==='gizmo_move_z'?[h.at[0],h.at[1],h.at[2]+1.2]:[h.at[0]+2.2,h.at[1],h.at[2]];
+  pointerSurface=null;const expected=await drag(kind,target,false);
+  pointerSurface=sameWall;const actual=await drag(kind,target,false);
+  assert.deepEqual(actual,expected,kind+' preserves transform and snapping on same wall');
+  if(kind==='gizmo_move_x'){near(actual.host.z,6);near(actual.host.at,7);}
+  if(kind==='gizmo_move_z'){const moved=applyLocal(plan,actual).plan.buildings[0].items.find(i=>i.id===chair.id);near(moved.host.at,5);near(moved.host.z,6);near(moved.elevation,1);}
+ }
+ const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+ const startOffset=[.25,.1,0],start=handle('gizmo_move_free').at.map((v,i)=>v+startOffset[i]),origin=hostPoint(b,chair.host,chair.offset||0);
+ const grab=start.map((v,i)=>v-origin[i]);
+ assert.ok(Math.hypot(...grab)>0,'free handle has a nonzero grab offset');
  pointerSurface={kind:'fireplace',building:b,piece:fp,point:[6,2.25,6]};
- let result=await drag('gizmo_move_free',h=>[h.at[0]+1,h.at[1],h.at[2]],true);
- assert.equal(result.op,'move_hosted');assert.deepEqual(result.host,{fireplace:fp.id,at:1,z:6});
+ let result=await drag('gizmo_move_free',h=>[h.at[0]+1,h.at[1],h.at[2]],true,undefined,null,startOffset);
+ assert.equal(result.op,'move_hosted');near(result.host.at,1-grab[0]);near(result.host.z,6-grab[2]);assert.equal(result.host.fireplace,fp.id);
  chair.host=result.host;
+ const backStart=handle('gizmo_move_free').at,backOrigin=hostPoint(b,chair.host,chair.offset||0),backGrab=backStart.map((v,i)=>v-backOrigin[i]);
  pointerSurface={kind:'wall',building:b,piece:wall,side:'left',point:[9,.25,5]};
  result=await drag('gizmo_move_free',h=>[h.at[0]+1,h.at[1],h.at[2]],true);
- assert.deepEqual(result.host,{wall:wall.id,side:'left',at:9,z:5});
+ assert.equal(result.host.wall,wall.id);assert.equal(result.host.side,'left');near(result.host.at,9-backGrab[0]);near(result.host.z,5-backGrab[2]);
+ chair.host=result.host;
+ const otherWall=b.walls[1];
+ pointerSurface={kind:'wall',building:b,piece:otherWall,side:'left',point:[19.75,8,6]};
+ result=await drag('gizmo_move_free',h=>[h.at[0]+30,h.at[1],h.at[2]],true);
+ assert.equal(result.host.wall,otherWall.id);near(result.host.at,8);
  chair.host={floor:b.rooms[0].id,u:.5,v:.5};
  pointerSurface={kind:'fireplace',building:b,piece:fp,point:[6,2.25,6]};
  result=await drag('gizmo_move_free',h=>[h.at[0]+1,h.at[1],h.at[2]],true);

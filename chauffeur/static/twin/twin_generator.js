@@ -936,6 +936,9 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);
   next.gutters = placement;
   const reused = [], rebuilt = [];
+  const deckRecords = b => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
+    .filter(e => e.type === 'rangetop' && e.model).map(e => [e.model, cachedModelRecord(e.model, kit)])));
+  let bakeOwned;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
       if (name === 'roofSurfaces' ? key === entry.id : key.startsWith(entry.id + ':')) next[name].set(key, value);
@@ -965,6 +968,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     const reuse = old?.key === key && !old.model.stale && !old.model.degraded;
     const reuseMaterials = old && !old.model.degraded && old.finishes === inputs.finishes ? old.model.materials : opts.reuseMaterials;
     const entry = { id: b.id, key, inputs: inputs.fixed, finishes: inputs.finishes,
+      deckRecords: deckRecords(b),
       model: reuse ? old.model : generateTwin({ ...plan, buildings: [b] }, kit, tier, { ...bOpts, reuseMaterials }) };
     entry.domains = reuse ? old.domains : Object.fromEntries(['roof', 'gableFull', 'gableCut', 'lights', 'cleaners'].map(name => [name, [...entry.model.groups[name].children]]));
     next.buildings.set(b.id, entry); (reuse ? reused : rebuilt).push(b.id);
@@ -993,9 +997,42 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     adopted = true;
     previous = null; // Do not retain a chain of disposed twins across edits.
   };
-  next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(() => {
+  next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(async () => {
+    // Rangetop cabinet fronts read cached model bounds synchronously. The mesh
+    // load can discover those bounds later; rebuild before exposing this twin
+    // rather than certifying the fallback cabinet under the resolved asset key.
+    for (const b of plan.buildings || []) {
+      const entry = next.buildings.get(b.id);
+      if (reused.includes(b.id) || entry.deckRecords === deckRecords(b) || root.userData.disposed) continue;
+      const old = entry.model;
+      const fresh = generateTwin({...plan, buildings:[b]}, kit, tier, {...opts,
+        gutters:sliceForBuilding(placement,b.id), reuseMaterials:old.materials,
+        onFireplaceModelLoaded:(k,v) => {next.fireplaceModelFrames.set(k,v);refreshEffects();opts.onFireplaceModelLoaded?.(k,v);} });
+      await fresh.ready;
+      if (root.userData.disposed) {
+        for (const pending of fresh.pendingFireplaceModels?.values() || []) pending.cancel?.();
+        disposeObject(fresh.root,{keepMaterials:expandKeepMaterials(old.materials.values())});
+        continue;
+      }
+      for (const pending of old.pendingFireplaceModels?.values() || []) pending.cancel?.();
+      for (const name of registries) {
+        old[name].owner = null;
+        for (const key of [...next[name].keys()]) if (name === 'roofSurfaces' ? key === b.id : key.startsWith(b.id + ':')) next[name].delete(key);
+      }
+      const keepMaterials = expandKeepMaterials(fresh.materials.values());
+      for (const group of new Set([old.root, ...Object.values(old.groups.levels), ...Object.values(entry.domains).flat()])) {
+        group.removeFromParent(); disposeObject(group,{keepMaterials});
+      }
+      entry.model = fresh; entry.deckRecords = deckRecords(b);
+      entry.domains = Object.fromEntries(['roof','gableFull','gableCut','lights','cleaners'].map(name => [name,[...fresh.groups[name].children]]));
+      attach(entry);
+    }
+    next.roomLights = [...next.buildings.values()].flatMap(e => e.model.roomLights);
+    next.notes = [...next.buildings.values()].flatMap(e => e.model.notes);
+    if (bakeOwned) bakeOwned.splice(0,bakeOwned.length,...root.children,...[...next.buildings.values()].map(e=>e.model.root),...Object.values(groups.levels));
     if (!adopted) for (const entry of next.buildings.values()) copy(entry, reused.includes(entry.id) ? previous : entry.model);
     else for (const entry of next.buildings.values()) for (const [k, v] of entry.model.fireplaceModelFrames || []) next.fireplaceModelFrames.set(k, v);
+    next.skyCover = createSkyCover(plan, next.roofSurfaces);
     refreshEffects();
     // Import discovery may fill in model metadata during the asset wait. Never
     // certify a changed manifest/plan as the input that generated these buffers.
@@ -1011,7 +1048,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   if (opts.timing) { opts.timing.buildings_reused = reused; opts.timing.buildings_rebuilt = rebuilt; }
   if (!opts.bakeSource) captureBakeMaterials(root);
   if (!opts.bakeSource) {
-    const owned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
+    const owned=bakeOwned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
     registerBakeSource(root, () => !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
       : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
         {viewing: !!opts.viewing, bakeSource: true, gutters: placement}).root, {children:owned});

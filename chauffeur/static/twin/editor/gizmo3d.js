@@ -15,6 +15,7 @@ import { roofPoint } from '../roof_supports.js';
 import { roomFloor } from '../twin_floors.js';
 import { fixtureRotation, facingNormal } from '../live/fixture_geometry.js';
 import { itemDragOperation } from './library.js';
+import { sameHostSurface } from '../twin_hosts.js';
 
 const FT = 0.3048;
 const TARGET_PX = 90;
@@ -1188,11 +1189,19 @@ export function createGizmo3d({
     try {
       // Pointer moves can cross from the backing wall onto a fireplace face.
       // Typed distances retain their original host and axis constraints.
-      const surface = !Number.isFinite(exact) && delta.move && r.kind === 'item' && r.building
+      operation = null;
+      const surface = !Number.isFinite(exact) && g.handle.kind === 'gizmo_move_free'
+        && delta.move && r.kind === 'item' && r.building
         && (r.piece.host?.wall || r.piece.host?.fireplace)
         ? surfaceAt?.(event, {modelParts:false, skip:['room','porch_post','porch_stair','porch_door','porch_fireplace','run']}) : null;
-      operation = (surface && itemDragOperation(surface, r.building, r.piece))
-        || transformOperation(g.source, r.ref, delta);
+      const host = surface?.kind === 'wall' ? {wall:surface.piece.id, side:surface.side}
+        : surface?.kind === 'fireplace' ? {fireplace:surface.piece.id} : null;
+      if (host && surface.building.id === r.building.id && !sameHostSurface(r.piece.host, host)) {
+        const grab = worldDeltaToPlanDelta(r.building, g.startPt.clone().sub(g.originWorld));
+        const point = surface.point.map((v, i) => v - grab[i]);
+        operation = itemDragOperation({...surface, point}, r.building, r.piece);
+      }
+      operation ||= transformOperation(g.source, r.ref, delta);
     } catch (error) {
       g.changed = false;
       g.operation = null;

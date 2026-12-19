@@ -333,6 +333,7 @@ const cases={
  move_hosted_gable:{op:'move_hosted',building:'a',id:'upwin',sill:2,head:4},
  move_room_fireplace:{op:'update_fireplace',building:'a',fireplace:'fire:0',host:{wall:'w2',side:'left'},at:8,depth_ft:3},
  delete_room_fireplace:{op:'delete_fireplace',building:'a',fireplace:'fire:0'},
+ delete_room_fireplace_generic:{op:'delete',building:'a',id:'fire:0'},
  rehost_room_fireplace_item:{op:'move_hosted',building:'a',id:'hung:0',host:{wall:'w2',side:'left',at:5,z:5}},
  mount_room_fireplace_item:{op:'move_hosted',building:'a',id:'item',host:{fireplace:'fire:0',at:-.5,z:6}},
  spin_room_fireplace_item:{op:'set_object',building:'a',id:'hung:0',properties:{rotation:45}},
@@ -417,7 +418,7 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 if(!['add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_laundry_single','add_island','add_island_back_ends','update_island_back_even','update_island_back_ends','update_island_room','add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels'].includes(input.case))for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
-  "move_room_fireplace":true,"delete_room_fireplace":true,"rehost_room_fireplace_item":true,"rehost_room_fireplace_item_kept":true,
+  "move_room_fireplace":true,"delete_room_fireplace":true,"delete_room_fireplace_generic":true,"rehost_room_fireplace_item":true,"rehost_room_fireplace_item_kept":true,
   "mount_room_fireplace_item":true,"mount_room_fireplace_item_kept":true,"spin_room_fireplace_item":true,"spin_room_fireplace_item_kept":true,
   "add_yard_fireplace":true,"move_yard_fireplace":true,"update_yard_fireplace":true,"delete_yard_fireplace":true,
   "add_bath_floor":true,
@@ -1075,7 +1076,8 @@ if __name__ == '__main__':
         print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {r['preview_ms']:.1f} | {r['release_ms']:.1f} | {refresh} | {r['largest_step_ms']:.1f} |")
     # Run cases prove one preset, not every run variant: runs keep the safety refresh.
     RUN_CASE_PREFIXES = ('add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_laundry_single', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels')
-    proven = sorted(key for key in {r['key'] for r in rows if not r['case'].startswith(RUN_CASE_PREFIXES)} if key != 'set' and all(r['ok'] for r in rows if r['key'] == key))
+    ROOM_FIREPLACE_CASE_PREFIXES = ('move_room_fireplace', 'delete_room_fireplace')
+    proven = sorted(key for key in {r['key'] for r in rows if not r['case'].startswith(RUN_CASE_PREFIXES + ROOM_FIREPLACE_CASE_PREFIXES)} if key != 'set' and all(r['ok'] for r in rows if r['key'] == key))
     # Exact membership is derived across every variant, never a single happy path.
     source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')
     declared = json.loads(re.search(r'PARITY_PROVEN = new Set\((\[.*?\])\)', source).group(1))

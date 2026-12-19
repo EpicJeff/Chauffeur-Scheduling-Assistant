@@ -281,6 +281,9 @@ export function piecesOnMovedJoints(building, joints) {
   for (const list of ['openings', 'anchors', 'items', 'fireplaces', 'runs']) result[list] = (building[list] || []).filter(piece =>
     wallIds.has(piece.wall) || wallIds.has(piece.host?.wall)
       || roomIds.has(piece.host?.floor) || roomIds.has(piece.host?.ceiling)).map(piece => piece.id);
+  const fireplaces = new Set(result.fireplaces);
+  result.items = [...new Set([...result.items, ...(building.items || [])
+    .filter(piece => fireplaces.has(piece.host?.fireplace)).map(piece => piece.id)])];
   return result;
 }
 
@@ -845,6 +848,11 @@ function followLocalPosts(before, after) {
 
 function applyOne(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
+  // Other generic deletes retain the server's structural validation path.
+  if (operation.op === 'delete' && plan.buildings?.find(b => b.id === operation.building)
+      ?.fireplaces?.some(fp => fp.id === operation.id)) {
+    return applyOne(plan, {op:'delete_fireplace', building:operation.building, fireplace:operation.id}, mutable);
+  }
   if (operation.op === 'update_chimney') {
     const preview=copy(),b=preview.buildings.find(b=>b.id===operation.building),p=b?.chimneys?.find(p=>p.id===(operation.chimney??operation.id));
     if(!p)return null;

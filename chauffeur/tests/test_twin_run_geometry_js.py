@@ -2242,6 +2242,30 @@ for(const tier of ['high','low']){
  globalThis.fetch=async url=>{const u=typeof url==='string'?url:url?.url||String(url);for(const [id,gltf] of fixtures)if(u.includes(id+'.gltf'))return new Response(gltf,{status:200,headers:{'content-type':'model/gltf+json'}});if(u.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected task45 fetch '+u);};
  window.chfBase='http://localhost/';
  try{
+  await regression('Rangetop cold metadata rebuilds cabinet before ready and survives reuse',async()=>{
+   const {forgetImport,modelAssetKey}=await import(file('static/twin/twin_library.js'));
+   for(const id of ['rangetop-cold-record','import-rangetop-cold-record']){
+   fixture(id,[36,20,20]);
+   const record={...config.kit.manifest[id],model:id+'.gltf',revision:1};
+   forgetImport(id);delete config.kit.manifest[id];
+   const baseFetch=globalThis.fetch;
+   globalThis.fetch=async url=>String(url).endsWith('/models/'+id)?new Response(JSON.stringify(record)):String(url).endsWith('/twin/imports')?new Response(JSON.stringify([record])):baseFetch(url);
+   try {
+    const p=plan([{type:'rangetop',width_in:36,model:id,variant:'doors',upper:{type:'none'}}]);
+    p.buildings.push({...structuredClone(p.buildings[0]),id:'other',position:[40,0],runs:[]});
+    const before=JSON.stringify(modelAssetKey(id,config.kit));
+    const first=buildTwin(p,config.kit,'high'),untouched=first.buildings.get('other').model;
+    await first.ready;
+    assert.equal(first.buildings.get('other').model,untouched,'record discovery rebuilds only the affected building');
+    assert.notEqual(JSON.stringify(modelAssetKey(id,config.kit)),before,'record discovery changes model key');
+    near(Math.max(...localTriangles(first,p,'box').flatMap(t=>t.v).map(v=>v[1])),18/12);
+    near(Math.min(...localTriangles(first,p,'model').flatMap(t=>t.v).map(v=>v[1])),18/12);
+    const again=await build(p,'high',{previous:first});again.adoptBuildings();
+    assert.deepEqual(again.buildingsReused,['b','other']);
+    assert.deepEqual(volumeBounds(slot(again,'box')),volumeBounds(slot(first,'box')));
+   }finally{globalThis.fetch=baseFetch;forgetImport(id);}
+   }
+  });
   await regression('Task63 loaded deck models honour mounts, horizontal fit and cabinet depth',async()=>{
    const {runModelFitMessages}=await import(file('static/twin/run_model_fit.js'));
    for(const type of ['cooktop','rangetop'])for(const island of [false,true])for(const tier of ['high','low'])for(const spec of [

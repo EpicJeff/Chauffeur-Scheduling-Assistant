@@ -43,10 +43,12 @@ export function fireplaceSurface(building, piece, point) {
   const d = wall.to.map((v, i) => v - wall.from[i]), length = Math.hypot(...d);
   if (!length) return null;
   const at = point.slice(0, 2).reduce((n, v, i) => n + (v - wall.from[i]) * d[i] / length, 0) - piece.at;
-  const elevation = building.levels?.find(l => l.id === wall.level)?.elevation || 0;
+  const level = building.levels?.find(l => l.id === wall.level);
+  const elevation = level?.elevation || 0;
+  const z = Math.max(0, Math.min(wall.height ?? level?.ceiling ?? 9, point[2] - elevation));
   const room = roomFireplaceFrame(building, piece)?.room;
   return {building, kind:'fireplace', piece, level:wall.level, room,
-    point:hostPoint(building, {fireplace:piece.id, at, z:point[2]-elevation}),
+    point:hostPoint(building, {fireplace:piece.id, at, z}),
     label:`${room?.name || room?.id || 'Room'} fireplace`};
 }
 
@@ -362,8 +364,9 @@ export function itemOperation(surface, item, ground) {
     const d = wall.to.map((v, i) => v - wall.from[i]), length = Math.hypot(...d);
     const at = point.slice(0,2).reduce((n,v,i) => n + (v-wall.from[i])*d[i]/length, 0) - piece.at;
     const half = roomFireplace(piece).width_ft / 2;
+    const level = building.levels.find(l => l.id === wall.level);
     host = {fireplace:piece.id, at:Math.max(-half,Math.min(half,at)),
-      z:point[2] - (building.levels.find(l => l.id === wall.level)?.elevation || 0)};
+      z:Math.max(0,Math.min(wall.height ?? level?.ceiling ?? 9,point[2] - (level?.elevation || 0)))};
   } else if (kind === 'wall') {
     const d = piece.to.map((v, i) => v - piece.from[i]), length = Math.hypot(...d);
     const elevation = building.levels.find(l => l.id === piece.level)?.elevation || 0;

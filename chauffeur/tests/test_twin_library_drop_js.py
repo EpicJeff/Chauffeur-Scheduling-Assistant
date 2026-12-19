@@ -228,12 +228,17 @@ await test('empty_merged_bed_over_hardscape_or_yard_room_accepts_mix_drop',async
   });
  }
 });
-await test('fireplace_drop_clamps_models_and_rejects_other_kinds',()=>{
+await test('fireplace_drop_clamps_models_and_rejects_other_kinds',async()=>{
  const fp={id:'fire:0',host:{wall:wall.id,side:'left'},at:6,width_ft:6,depth_ft:2};
  const b={...building,walls:[wall],fireplaces:[fp]},s={building:b,piece:fp,kind:'fireplace',point:[20,2,7]};
  for(const item of [lamp,chair,decor,{id:'box',kind:'furniture'},{id:'import-other',kind:'other'}]){
   const op=itemOperation(s,item);assert.equal(op.op,'add_item');assert.deepEqual(op.host,{fireplace:fp.id,at:3,z:6});
  }
+ for(const [height,z] of [[-5,0],[30,9]]) {
+  const op=itemOperation({...s,point:[6,2,height]},chair);assert.equal(op.host.z,z);
+ }
+ const {fireplaceSurface}=await import(file('static/twin/editor/library.js'));
+ for(const [height,z] of [[-5,1],[30,10]])assert.equal(fireplaceSurface(b,fp,[6,2,height]).point[2],z);
  for(const kind of ['door','window','plant','mix'])assert.throws(()=>itemOperation(s,{id:'import-test',kind},[20,20]));
 });
 await test('mounted_library_projects_every_fireplace_body_hit_to_the_face',async()=>{

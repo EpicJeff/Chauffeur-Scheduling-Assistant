@@ -64,6 +64,7 @@ const generatorStamp = (plan, modelMirror = false) => {
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
     + (roomFireplaces.length ? '+room-fireplaces-1' : '')
     + ((plan?.buildings||[]).some(b=>b.items?.some(i=>i.state!=='ghost'&&i.host?.fireplace)) ? '+fireplace-items-1' : '')
+    + ((plan?.buildings||[]).some(b=>b.items?.some(i=>!['ghost','proposal'].includes(i.state)&&i.asset?.startsWith('import-')&&i.host?.wall)) ? '+import-wall-mount-1' : '')
     + (plan?.site?.fireplaces?.some(fp=>!['ghost','proposal'].includes(fp.state)) ? '+yard-fireplaces-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!floorPiece(r)&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='built_in'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+built-ins-1' : '')
