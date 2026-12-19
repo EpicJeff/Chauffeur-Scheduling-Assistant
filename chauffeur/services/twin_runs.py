@@ -193,6 +193,7 @@ def kitchen_run(run):
             if e['type']=='shower':
                 e.setdefault('depth_in',36)
                 if e['variant']=='walk_in': e.setdefault('glass_side','left')
+                _migrate_shower_model(e)
             if e['upper']['type'] in ('mirror','medicine'): e['upper']={**bath_upper_defaults(e),**e['upper']}
     return r
 
@@ -455,6 +456,41 @@ def record_error(value):
     return None
 
 
+def _migrate_shower_model(e):
+    if not isinstance(e.get('fixtures'),list): return
+    head=next((v for v in e['fixtures'] if isinstance(v,dict) and v.get('kind')=='head'),None)
+    if head is not None and e.get('model') and not head.get('model'): head['model']=e['model']
+    e.pop('model',None)
+
+
+def _shower_record_error(e):
+    if 'bench' in e:
+        if e['type']!='shower': return 'Only a shower takes a bench.'
+        b=e['bench']
+        if not isinstance(b,dict) or set(b)-{'wall','depth_in','height_in'}: return 'Choose a valid shower bench.'
+        if b.get('wall') not in ('back','left','right'): return 'Choose back, left or right for the bench wall.'
+        for k,lo,hi,default,label in [('depth_in',12,20,15,'depth'),('height_in',16,20,18,'height')]:
+            if k in b:
+                if not porch._number(b[k]) or not lo<=b[k]<=hi: return f'Choose a bench {label} from {lo} to {hi} in.'
+                if b[k]==default: del b[k]
+    if 'fixtures' in e:
+        if e['type']!='shower': return 'Only a shower takes fixtures.'
+        if not isinstance(e['fixtures'],list): return 'Choose a list of shower fixtures.'
+        if len(e['fixtures'])>6: return 'Choose at most 6 shower fixtures.'
+        for v in e['fixtures']:
+            if not isinstance(v,dict) or set(v)-{'kind','wall','at_in','model'}: return 'Choose a valid shower fixture.'
+            if v.get('kind') not in ('head','rain','handheld','valve','body_spray'): return 'Choose head, rain, handheld, valve or body_spray for the fixture kind.'
+            if v.get('wall') not in ('back','left','right','ceiling'): return 'Choose back, left, right or ceiling for the fixture wall.'
+            if v['wall']=='ceiling' and v['kind']!='rain': return 'Only a rain fixture goes on the ceiling.'
+            if v['kind']=='rain' and v['wall']!='ceiling': return 'A rain fixture goes on the ceiling.'
+            if 'at_in' in v and (not porch._number(v['at_in']) or v['at_in']<0): return 'Choose a finite fixture position of at least 0 in.'
+            if 'model' in v:
+                if v['model'] is None: del v['model']
+                elif not isinstance(v['model'],str) or not v['model'] or len(v['model'])>200: return 'Choose a Library model.'
+        _migrate_shower_model(e)
+    return None
+
+
 def _bath_record_error(value):
     r=deepcopy(value)
     if any(k in r for k in ('top','corners','extension','rotation','faces','seating','ends','backsplash','back','form',*_TABLE_FIELDS)):
@@ -472,7 +508,7 @@ def _bath_record_error(value):
     for e in r['elements']:
         if not isinstance(e,dict) or not isinstance(e.get('type'),str) or e['type'] not in BATH_TYPES:
             return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.'
-        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','trim','front'}: return 'Choose a valid bathroom element.'
+        if set(e)-{'type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','trim','front','bench','fixtures'}: return 'Choose a valid bathroom element.'
         s=BATH_TYPES[e['type']]; name=s['name']; width=e.get('width_in',s['width_in'][2])
         if 'width_in' in e:
             lo,hi,default=s['width_in']
@@ -512,6 +548,7 @@ def _bath_record_error(value):
             if key in e:
                 if e[key] is None: del e[key]
                 elif not isinstance(e[key],str) or not e[key] or len(e[key])>200: return 'Choose a Library model.'
+        if error:=_shower_record_error(e): return error
         if 'upper' in e:
             u=e['upper']
             if not isinstance(u,dict) or u.get('type') not in s['uppers']: return f'Choose a valid upper for {name}.'
@@ -1349,6 +1386,32 @@ def shower_door_in(s,f):
     right=.5 if abs(s['hi_ft']-f['line']['end'])<=1/12+EPS else .375
     return min(width-4,30,width-left-right-2)
 
+def shower_layout(e,s,f):
+    """Mirror showerLayout: inches along each finished wall, before rendering."""
+    def tiled(wall):
+        return wall=='back' or wall=='left' and abs(s['lo_ft']-f['line']['start'])<=1/12+EPS or wall=='right' and abs(s['hi_ft']-f['line']['end'])<=1/12+EPS
+    left=s['lo_ft']*12+(.5 if tiled('left') else .375)
+    right=s['hi_ft']*12-(.5 if tiled('right') else .375)
+    back=.5; front=e.get('depth_in',36)-.375
+    fixtures=[]
+    for index,v in enumerate(e.get('fixtures',[])):
+        if v['wall']!='ceiling' and not tiled(v['wall']): continue
+        length=right-left if v['wall']=='back' else front-back
+        at=max(4,min(length-4,v.get('at_in',length/2)))
+        x=left+at if v['wall']=='back' else (left+right)/2 if v['wall']=='ceiling' else left if v['wall']=='left' else right
+        z=back if v['wall']=='back' else back+at
+        extent={'head':[3,77,83],'handheld':[3,30,68],'body_spray':[1,35,53],'rain':[6,0,0]}.get(v['kind'])
+        fixtures.append(dict(v,index=index,at=at,x=x,z=z,extent=extent))
+    valves=[]
+    for v in fixtures:
+        if v['kind']=='valve' or v['kind'] in ('head','handheld') and not any(o['kind']!='valve' and o['wall']==v['wall'] and abs(o['at']-v['at'])<=8+EPS for o in valves): valves.append(v)
+    overlaps=[]
+    for wall in ('back','left','right','ceiling'):
+        if any(v['wall']==wall and v['extent'] and o['wall']==wall and o['extent'] and abs(v['at']-o['at'])<v['extent'][0]+o['extent'][0]-EPS and (wall=='ceiling' or min(v['extent'][2],o['extent'][2])-max(v['extent'][1],o['extent'][1])>EPS)
+               for i,v in enumerate(fixtures) for o in fixtures[i+1:]): overlaps.append(wall)
+    return dict(left=left,right=right,back=back,front=front,tiled=tiled,fixtures=fixtures,valves=valves,overlaps=overlaps)
+
+
 def _bath_clearance(building,run,p,f):
     obstacles=list(wall_face_rects(building,f['room']['level']))
     for other in building.get('runs',[]):
@@ -1374,6 +1437,14 @@ def _bath_clearance(building,run,p,f):
         if e['type']=='shower' and (e.get('variant')!='walk_in' or e.get('front')=='door'):
             swing=shower_door_in(s,f)
             if any(d is not None and d*12<swing-EPS for d in ds): warn(f'The shower door needs {_round_tenth(swing):g} in to swing open.')
+        if e['type']=='shower':
+            layout=shower_layout(e,s,f)
+            if e.get('bench'):
+                bench=e['bench']
+                if not layout['tiled'](bench['wall']): issues.append(dict(element=s['index'],kind='bench',message='A bench needs a tiled wall; that side is glass.'))
+                elif (layout['front']-layout['back'] if bench['wall']=='back' else layout['right']-layout['left'])-bench.get('depth_in',15)<24-EPS: warn('The bench leaves under 24 in to stand.')
+            if any(v['wall']!='ceiling' and not layout['tiled'](v['wall']) for v in e.get('fixtures',[])): issues.append(dict(element=s['index'],kind='fixture',message='A fixture needs a tiled wall; that side is glass.'))
+            for wall in layout['overlaps']: warn(f'Two fixtures overlap on the {wall} wall.')
         if e['type']=='toilet':
             if e.get('variant')=='wall_hung' and e['upper']['type']=='medicine' and p['uppers']['bottom_in']<46-EPS and p['uppers']['bottom_in']+e['upper']['height_in']>40+EPS:
                 warn('The medicine cabinet covers the flush plate.')

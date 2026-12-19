@@ -30,8 +30,8 @@ export function runModelPlacement(copyBox,frame,{width,height,depth,frontMin=nul
 // without loading a model, creating meshes or requiring a rendered scene.
 const fitMessages=new Map();
 export function runModelFitMessages(building,run,kit) {
-  if(!(run.elements||[]).some(e=>e.model||e.faucet_model||e.upper?.model))return [];
-  const ids=[...new Set(run.elements.flatMap(e=>[e.model,e.faucet_model,e.upper?.model]).filter(Boolean))];
+  if(!(run.elements||[]).some(e=>e.model||e.faucet_model||e.upper?.model||e.fixtures?.some(v=>v.model)))return [];
+  const ids=[...new Set(run.elements.flatMap(e=>[e.model,e.faucet_model,e.upper?.model,...(e.fixtures||[]).map(v=>v.model)]).filter(Boolean))];
   // Slot builders also read neighbouring runs, walls, openings and room/level geometry.
   // Cached sizes may arrive after the first refresh, without a kit revision change.
   const key=JSON.stringify([run,building,ids.map(id=>{
@@ -49,7 +49,8 @@ export function runModelFitMessages(building,run,kit) {
       .applyMatrix4(new THREE.Matrix4().makeRotationY(turn).scale(new THREE.Vector3(s,s,s)));
     const size=copy.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(orientation(record))).getSize(new THREE.Vector3()).multiplyScalar(12/FT);
     const e=p.elements[parseInt(slot.index,10)],index=String(slot.index);
-    const type=/:faucet|:spout|:filler/.test(index)?'faucet':index.includes(':head')?'shower_head':index.includes(':upper')?e.upper.type:e.type;
+    const fixture=index.includes(':fixture:')?e.fixtures?.[Number(index.split(':fixture:')[1])]:null;
+    const type=fixture?fixture.kind:/:faucet|:spout|:filler/.test(index)?'faucet':index.includes(':head')?'shower_head':index.includes(':upper')?e.upper.type:e.type;
     const label=type.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()),fmt=v=>Math.round(v*10)/10;
     // Report the controlling axis, the one that actually sets the uniform fit.
     const axis=slot.width/size.x<=slot.height/size.y?'width':'height',actual=axis==='width'?size.x:size.y,limit=slot[axis]*12;

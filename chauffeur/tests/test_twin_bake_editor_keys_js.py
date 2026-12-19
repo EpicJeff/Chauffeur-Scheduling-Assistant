@@ -221,6 +221,12 @@ for(const element of [{type:'shower'},{type:'tub',shower:'glass'},{type:'shower'
  for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+shower-frame-3'));}
  delete c.runs[0].state;c.runs[0].elements[0].width_in=-1;assert.ok(!stamp(c).includes('+shower-frame-3'));
 }
+for(const field of [{bench:{wall:'back'}},{fixtures:[]}]){
+ const c=structuredClone(b);c.runs[0].elements=[{type:'shower',...field}];assert.ok(stamp(c).includes('+shower-fixtures-1'));
+ for(const state of ['ghost','proposal']){c.runs[0].state=state;assert.ok(!stamp(c).includes('+shower-fixtures-1'));}
+ delete c.runs[0].state;c.runs[0].elements[0]={type:'shower'};assert.ok(!stamp(c).includes('+shower-fixtures-1'));
+}
+assert.ok(!stamp(b).includes('+shower-fixtures-1'));
 console.log('PASS conditional bath bake stamp');
 ''',dict(building=bath_building))==0
     if '--synthetic-only' in sys.argv:

@@ -125,6 +125,9 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         shower=next(e for e in b['runs'][3]['elements'] if e.get('frame')=='framed')
         self.assertEqual({k:shower[k] for k in ('frame','tile_top','front')},dict(frame='framed',tile_top='glass',front='door'))
         self.assertEqual(shower['trim'],'metal')
+        self.assertEqual(shower['bench'],dict(wall='back'))
+        self.assertEqual(shower['fixtures'],[dict(kind='rain',wall='ceiling'),dict(kind='handheld',wall='left',at_in=24),dict(kind='head',wall='back',at_in=58)])
+        self.assertEqual((shower['width_in'],shower['depth_in']),(72,42))
         second=b['runs'][3]['elements'][0]
         self.assertEqual((second['type'],second['frame'],second['trim']),('shower','semi','metal'))
         from services.twin_runs import run_frame

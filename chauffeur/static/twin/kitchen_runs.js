@@ -160,7 +160,7 @@ export function kitchenRun(run){
   if(r.kind==='bath')for(const e of r.elements){
     if(['vanity','vessel_vanity'].includes(e.type))e.sinks??=1;
     if(e.type==='tub'){e.depth_in??=30;e.shower??='none';}
-    if(e.type==='shower'){e.depth_in??=36;if(e.variant==='walk_in')e.glass_side??='left';}
+    if(e.type==='shower'){e.depth_in??=36;if(e.variant==='walk_in')e.glass_side??='left';migrateShowerModel(e);}
     if(['mirror','medicine'].includes(e.upper.type))e.upper={...bathUpperDefaults(e),...e.upper};
   }
   return r;
@@ -379,6 +379,41 @@ export function recordError(value){
   for(const k of Object.keys(value))delete value[k];Object.assign(value,r);return null;
 }
 
+function migrateShowerModel(e){
+  if(!Array.isArray(e.fixtures))return;
+  const head=e.fixtures.find(v=>v?.kind==='head');
+  if(head&&e.model&&!head.model)head.model=e.model;
+  delete e.model;
+}
+function showerRecordError(e){
+  if('bench' in e){
+    if(e.type!=='shower')return 'Only a shower takes a bench.';
+    const b=e.bench;
+    if(!object(b)||Object.keys(b).some(k=>!['wall','depth_in','height_in'].includes(k)))return 'Choose a valid shower bench.';
+    if(!['back','left','right'].includes(b.wall))return 'Choose back, left or right for the bench wall.';
+    for(const [k,lo,hi,d,label] of [['depth_in',12,20,15,'depth'],['height_in',16,20,18,'height']])if(k in b){
+      if(!Number.isFinite(b[k])||b[k]<lo||b[k]>hi)return `Choose a bench ${label} from ${lo} to ${hi} in.`;
+      if(b[k]===d)delete b[k];
+    }
+  }
+  if('fixtures' in e){
+    if(e.type!=='shower')return 'Only a shower takes fixtures.';
+    if(!Array.isArray(e.fixtures))return 'Choose a list of shower fixtures.';
+    if(e.fixtures.length>6)return 'Choose at most 6 shower fixtures.';
+    for(const v of e.fixtures){
+      if(!object(v)||Object.keys(v).some(k=>!['kind','wall','at_in','model'].includes(k)))return 'Choose a valid shower fixture.';
+      if(!['head','rain','handheld','valve','body_spray'].includes(v.kind))return 'Choose head, rain, handheld, valve or body_spray for the fixture kind.';
+      if(!['back','left','right','ceiling'].includes(v.wall))return 'Choose back, left, right or ceiling for the fixture wall.';
+      if(v.wall==='ceiling'&&v.kind!=='rain')return 'Only a rain fixture goes on the ceiling.';
+      if(v.kind==='rain'&&v.wall!=='ceiling')return 'A rain fixture goes on the ceiling.';
+      if('at_in' in v&&(!Number.isFinite(v.at_in)||v.at_in<0))return 'Choose a finite fixture position of at least 0 in.';
+      if('model' in v){if(v.model===null)delete v.model;else if(typeof v.model!=='string'||!v.model||v.model.length>200)return 'Choose a Library model.';}
+    }
+    migrateShowerModel(e);
+  }
+  return null;
+}
+
 function bathRecordError(value){
   const r=structuredClone(value);
   if(['top','corners','extension','rotation','faces','seating','ends','backsplash','back','form',...TABLE_FIELDS].some(k=>k in r))return 'Choose valid bathroom settings.';
@@ -391,7 +426,7 @@ function bathRecordError(value){
   }
   for(const e of r.elements){
     if(!object(e)||!Object.hasOwn(BATH_TYPES,e.type))return 'Choose a vanity, vessel vanity, drawers, tower, knee, toilet, tub, shower or filler.';
-    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','trim','front'].includes(k)))return 'Choose a valid bathroom element.';
+    if(Object.keys(e).some(k=>!['type','width_in','variant','sinks','upper','model','faucet_model','depth_in','shower','glass_side','tile_top','frame','trim','front','bench','fixtures'].includes(k)))return 'Choose a valid bathroom element.';
     const s=BATH_TYPES[e.type],name=s.name,width='width_in' in e?e.width_in:s.width_in[2];
     if('width_in' in e){const [lo,hi,d]=s.width_in;if(!Number.isFinite(width)||width<lo||width>hi)return `Choose a ${name} width from ${lo} to ${hi} in.`;if(width===d&&!r.fill)delete e.width_in;}
     if('variant' in e){if(!s.variants.includes(e.variant))return `Choose a valid ${name} variant.`;if(e.variant===s.variants[0])delete e.variant;}
@@ -422,6 +457,7 @@ function bathRecordError(value){
     }
     if('sinks' in e){if(![1,2].includes(e.sinks))return 'Choose 1 or 2 sinks.';if(e.sinks===2&&width<60)return 'Choose a double vanity width of at least 60 in.';if(e.sinks===1)delete e.sinks;}
     for(const key of ['model','faucet_model'])if(key in e){if(e[key]===null)delete e[key];else if(typeof e[key]!=='string'||!e[key]||e[key].length>200)return 'Choose a Library model.';}
+    const showerError=showerRecordError(e);if(showerError)return showerError;
     if('upper' in e){
       const u=e.upper;
       if(!object(u)||!s.uppers.includes(u.type))return `Choose a valid upper for ${name}.`;
@@ -1009,6 +1045,21 @@ export function showerDoorIn(s,f){
   const right=Math.abs(s.hi_ft-f.line.end)<=1/12+EPS?.5:.375;
   return Math.min(width-4,30,width-left-right-2);
 }
+// Placement and collision extents in inches, shared by fit and the part builder.
+export function showerLayout(e,s,f){
+  const tiled=wall=>wall==='back'||wall==='left'&&Math.abs(s.lo_ft-f.line.start)<=1/12+EPS||wall==='right'&&Math.abs(s.hi_ft-f.line.end)<=1/12+EPS;
+  const left=s.lo_ft*12+(tiled('left')?.5:.375),right=s.hi_ft*12-(tiled('right')?.5:.375),back=.5,front=(e.depth_in??36)-.375;
+  const fixtures=(e.fixtures||[]).map((v,index)=>({...v,index})).filter(v=>v.wall==='ceiling'||tiled(v.wall)).map(v=>{
+    const length=v.wall==='back'?right-left:front-back,at=Math.max(4,Math.min(length-4,v.at_in??length/2));
+    const x=v.wall==='back'?left+at:v.wall==='ceiling'?(left+right)/2:v.wall==='left'?left:right,z=v.wall==='back'?back:back+at;
+    const extent={head:[3,77,83],handheld:[3,30,68],body_spray:[1,35,53],rain:[6,0,0]}[v.kind];
+    return {...v,at,x,z,extent};
+  });
+  const valves=[];
+  for(const v of fixtures)if(v.kind==='valve'||['head','handheld'].includes(v.kind)&&!valves.some(o=>o.kind!=='valve'&&o.wall===v.wall&&Math.abs(o.at-v.at)<=8+EPS))valves.push(v);
+  const overlaps=['back','left','right','ceiling'].filter(wall=>fixtures.some((v,i)=>v.wall===wall&&v.extent&&fixtures.slice(i+1).some(o=>o.wall===wall&&o.extent&&Math.abs(v.at-o.at)<v.extent[0]+o.extent[0]-EPS&&(wall==='ceiling'||Math.min(v.extent[2],o.extent[2])-Math.max(v.extent[1],o.extent[1])>EPS))));
+  return {left,right,back,front,tiled,fixtures,valves,overlaps};
+}
 function bathClearance(building,run,p,f){
   const obstacles=[...wallFaceRects(building,f.room.level)];
   for(const other of building.runs||[]){
@@ -1026,6 +1077,15 @@ function bathClearance(building,run,p,f){
     if(e.type==='shower'&&(e.variant!=='walk_in'||e.front==='door')){
       const swing=showerDoorIn(s,f);
       if(ds.some(d=>d*12<swing-EPS))warn(`The shower door needs ${roundTenth(swing)} in to swing open.`);
+    }
+    if(e.type==='shower'){
+      const layout=showerLayout(e,s,f);
+      if(e.bench){
+        if(!layout.tiled(e.bench.wall))issues.push({element:s.index,kind:'bench',message:'A bench needs a tiled wall; that side is glass.'});
+        else if((e.bench.wall==='back'?layout.front-layout.back:layout.right-layout.left)-(e.bench.depth_in??15)<24-EPS)warn('The bench leaves under 24 in to stand.');
+      }
+      if((e.fixtures||[]).some(v=>v.wall!=='ceiling'&&!layout.tiled(v.wall)))issues.push({element:s.index,kind:'fixture',message:'A fixture needs a tiled wall; that side is glass.'});
+      for(const wall of layout.overlaps)warn(`Two fixtures overlap on the ${wall} wall.`);
     }
     if(e.type==='toilet'){
       if(e.variant==='wall_hung'&&e.upper.type==='medicine'&&p.uppers.bottom_in<46-EPS&&p.uppers.bottom_in+e.upper.height_in>40+EPS)

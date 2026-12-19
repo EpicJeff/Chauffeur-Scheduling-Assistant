@@ -310,9 +310,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     };
     // All fixture fits share the same roomward front plane, even on the
     // reflected island front. The model matrix itself stays right handed.
-    const fitted=(model,index,a,b,y0,y1,z0,z1,frontMin=null,topMin=null,modelSlot='appliance')=>{
+    const fitted=(model,index,a,b,y0,y1,z0,z1,frontMin=null,topMin=null,modelSlot='appliance',modelTransform=null)=>{
       if(!model||!buildApplianceModel||y1<=y0+EPS)return;
-      const transform=frame.clone();if(localTransform)transform.multiply(localTransform);
+      const transform=frame.clone();if(localTransform)transform.multiply(localTransform);if(modelTransform)transform.multiply(modelTransform);
       const outward=new THREE.Vector3(0,0,1).transformDirection(transform),up=new THREE.Vector3(0,1,0);
       const matrix=new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up,outward),up,outward);
       matrix.setPosition(new THREE.Vector3((a+b)/2,y0,z0).applyMatrix4(transform));

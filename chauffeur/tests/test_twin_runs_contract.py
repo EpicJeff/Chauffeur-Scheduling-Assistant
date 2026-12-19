@@ -60,6 +60,92 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_shower_4b_contract_mirrors(self):
+        cases=[]
+        def check(e,error=None):
+            raw=dict(kind='bath',host=dict(wall='south',side='left'),at=5,elements=[e])
+            value=copy.deepcopy(raw)
+            self.assertEqual(runs.record_error(value),error)
+            cases.append(dict(raw=raw,value=value,error=error,parsed=runs.kitchen_run(raw) if error is None else None))
+            return value['elements'][0]
+        self.assertEqual(check(dict(type='shower',bench=dict(wall='back',depth_in=15,height_in=18)))['bench'],dict(wall='back'))
+        for wall in ('back','left','right'):
+            for depth in (12,20):
+                for height in (16,20):check(dict(type='shower',bench=dict(wall=wall,depth_in=depth,height_in=height)))
+        for bench,error in [(None,'Choose a valid shower bench.'),({},'Choose back, left or right for the bench wall.'),
+                (dict(wall='ceiling'),'Choose back, left or right for the bench wall.'),
+                (dict(wall='back',extra=1),'Choose a valid shower bench.')]:check(dict(type='shower',bench=bench),error)
+        for key,lo,hi in [('depth_in',12,20),('height_in',16,20)]:
+            for n in (lo-1,hi+1,None,True,'15'):
+                check(dict(type='shower',bench=dict(wall='back',**{key:n})),f"Choose a bench {'depth' if key=='depth_in' else 'height'} from {lo} to {hi} in.")
+        for key,value,words in [('bench',dict(wall='back'),'Only a shower takes a bench.'),('fixtures',[],'Only a shower takes fixtures.')]:
+            for kind in ('vanity','tub','toilet'):check(dict(type=kind,**{key:value}),words)
+        for kind in ('head','rain','handheld','valve','body_spray'):
+            for wall in (('ceiling',) if kind=='rain' else ('back','left','right')):
+                check(dict(type='shower',fixtures=[dict(kind=kind,wall=wall,at_in=0,model='invented-fixture')]))
+        check(dict(type='shower',fixtures=[]))
+        check(dict(type='shower',fixtures=[dict(kind='head',wall='back')]*6))
+        check(dict(type='shower',fixtures=[dict(kind='head',wall='back')]*7),'Choose at most 6 shower fixtures.')
+        check(dict(type='shower',fixtures=None),'Choose a list of shower fixtures.')
+        for fixture,error in [(None,'Choose a valid shower fixture.'),(dict(kind='head',wall='back',extra=1),'Choose a valid shower fixture.'),
+                (dict(kind='bad',wall='back'),'Choose head, rain, handheld, valve or body_spray for the fixture kind.'),
+                (dict(kind='head',wall='bad'),'Choose back, left, right or ceiling for the fixture wall.'),
+                (dict(kind='head',wall='ceiling'),'Only a rain fixture goes on the ceiling.'),
+                (dict(kind='rain',wall='back'),'A rain fixture goes on the ceiling.')]:check(dict(type='shower',fixtures=[fixture]),error)
+        for n in (-1,None,True,'4'):
+            check(dict(type='shower',fixtures=[dict(kind='head',wall='back',at_in=n)]),'Choose a finite fixture position of at least 0 in.')
+        for model in ('',3,'x'*201):check(dict(type='shower',fixtures=[dict(kind='head',wall='back',model=model)]),'Choose a Library model.')
+        self.assertNotIn('model',check(dict(type='shower',fixtures=[dict(kind='head',wall='back',model=None)]))['fixtures'][0])
+        for head_model in (None,'new-head'):
+            e=dict(type='shower',model='old-head',fixtures=[dict(kind='rain',wall='ceiling'),dict(kind='head',wall='back',**({'model':head_model} if head_model else {}))])
+            parsed=runs.kitchen_run(dict(kind='bath',elements=[e]))['elements'][0]
+            self.assertNotIn('model',parsed);self.assertEqual(parsed['fixtures'][1]['model'],head_model or 'old-head')
+            saved=check(e);self.assertNotIn('model',saved);self.assertEqual(saved['fixtures'][1]['model'],head_model or 'old-head')
+        self.assertEqual(node(r"""
+const r=await import(file('static/twin/kitchen_runs.js'));
+for(const c of config.cases){const v=structuredClone(c.raw);assert.equal(r.recordError(v),c.error);if(!c.error){assert.deepEqual(v,c.value);assert.deepEqual(r.kitchenRun(c.raw),c.parsed);}}
+for(const bad of [NaN,Infinity,-Infinity]){for(const key of ['depth_in','height_in']){const e={type:'shower',bench:{wall:'back',[key]:bad}},v={kind:'bath',host:{wall:'south',side:'left'},at:5,elements:[e]};assert.ok(r.recordError(v));}
+const v={kind:'bath',host:{wall:'south',side:'left'},at:5,elements:[{type:'shower',fixtures:[{kind:'head',wall:'back',at_in:bad}]}]};assert.equal(r.recordError(v),'Choose a finite fixture position of at least 0 in.');}
+""",dict(cases=cases)),0)
+        b=joined_building();r=record(at=5);r.update(kind='bath',elements=[dict(type='shower',bench=dict(wall='left'),fixtures=[dict(kind='head',wall='left'),dict(kind='head',wall='back'),dict(kind='head',wall='back',at_in=25)])]);b['runs']=[r]
+        messages=[i['message'] for i in runs.run_fit(b,r)]
+        for text in ['A bench needs a tiled wall; that side is glass.','A fixture needs a tiled wall; that side is glass.','Two fixtures overlap on the back wall.']:self.assertIn(text,messages)
+        self.assertEqual(compare_node([shared_case(b,r)]),0)
+        r['elements'][0]=dict(type='shower',bench=dict(wall='back'))
+        self.assertIn('The bench leaves under 24 in to stand.',[i['message'] for i in runs.run_fit(b,r)])
+        self.assertEqual(compare_node([shared_case(b,r)]),0)
+
+    def test_shower_4b_layout_and_fit_boundaries(self):
+        cases=[]
+        b=joined_building()
+        probe=record(at=5);probe.update(kind='bath',elements=[dict(type='shower')]);line=runs.run_frame(b,probe)['line']
+        for wall in ('back','left','right','ceiling'):
+            at=line['start']+4 if wall=='left' else line['end'] if wall=='right' else 5
+            kinds=('rain','rain') if wall=='ceiling' else ('head','head')
+            for distance,overlap in ((4,True),(20,False)):
+                r=record(at=at);r.update(kind='bath',elements=[dict(type='shower',fixtures=[dict(kind=kinds[0],wall=wall,at_in=4),dict(kind=kinds[1],wall=wall,at_in=distance)])]);b['runs']=[r]
+                messages=[i['message'] for i in runs.run_fit(b,r)]
+                self.assertEqual(f'Two fixtures overlap on the {wall} wall.' in messages,overlap)
+                self.assertFalse(any('side is glass' in m for m in messages))
+                cases.append(shared_case(b,r))
+        for wall in ('back','left','right'):
+            for extra,warn in ((-.001,True),(0,False),(.001,False)):
+                e=dict(type='shower',depth_in=39.875+extra,bench=dict(wall=wall))
+                if wall!='back': e.update(width_in=39.875+extra,depth_in=48)
+                at=line['start']+e.get('width_in',48)/12 if wall=='left' else line['end'] if wall=='right' else 5
+                r=record(at=at);r.update(kind='bath',elements=[e]);b['runs']=[r]
+                messages=[i['message'] for i in runs.run_fit(b,r)]
+                self.assertEqual('The bench leaves under 24 in to stand.' in messages,warn)
+                cases.append(shared_case(b,r))
+        # Heights are disjoint: a head and body sprays can share a position.
+        r=record(at=5);r.update(kind='bath',elements=[dict(type='shower',fixtures=[dict(kind='head',wall='back'),dict(kind='body_spray',wall='back')])]);b['runs']=[r]
+        self.assertFalse(any('overlap on' in i['message'] for i in runs.run_fit(b,r)));cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+        for n in (math.nan,math.inf,-math.inf):
+            for field in ('depth_in','height_in'):
+                r=record();r.update(kind='bath',elements=[dict(type='shower',bench=dict(wall='back',**{field:n}))]);self.assertIsNotNone(runs.record_error(r))
+            r=record();r.update(kind='bath',elements=[dict(type='shower',fixtures=[dict(kind='head',wall='back',at_in=n)])]);self.assertEqual(runs.record_error(r),'Choose a finite fixture position of at least 0 in.')
+
     def test_shower_4a_contract_mirrors(self):
         cases=[]
         def check(e, error=None, kind='bath', **extra):

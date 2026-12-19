@@ -222,6 +222,17 @@ await regression('Task50 overlapping end cabinets leave no rear bay',async()=>{
   const other=structuredClone(p);other.buildings[0].runs[0].back={depth_in:12};const prior=await build(other,tier);assert.equal(tris(source(o)),tris(source(prior)));
  }
 });
+await regression('Task57 demo bench and fixture costs keep the existing draws',async()=>{
+ const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
+ for(const tier of ['high','low']){
+  const after=kitchenStats((await build(config.showerOptionsDemo,tier)).root,{tier});
+  const before={draws:10,triangles:tier==='high'?4670:1944};
+  assert.equal(after.draws,before.draws);
+  const plain=structuredClone(config.showerOptionsDemo);for(const r of plain.buildings[0].runs||[])for(const e of r.elements||[]){delete e.bench;delete e.fixtures;}
+  const withoutParts=kitchenStats((await build(plain,tier)).root,{tier});assert.equal(after.draws,withoutParts.draws,'new parts add no draws');
+  console.log('TASK57_DEMO_COST '+JSON.stringify({shot:'twin-bath-shower',tier,before,withoutParts,after}));
+ }
+});
 await regression('Task50 wet demo cost',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
  for(const tier of ['high','low']){const base=await build(config.wetBathDemo,tier),o=await build(config.showerOptionsDemo,tier),before=kitchenStats(base.root,{tier}),after=kitchenStats(o.root,{tier});console.log('TASK50_DEMO_COST '+JSON.stringify({shot:['twin-bath-shower','twin-bath-tub'],tier,before,after}));assert.equal(after.draws-before.draws,2,'pan and frame each add one draw');}

@@ -737,7 +737,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       const role={box:'cabinet',doors:'cabinet',hood:'cabinet',counter:'counter',backsplash:'shower_tile',tile:'shower_tile',hardware:'stainless',appliance:'stainless',sink:'stainless',top:'cabinet',back:'cabinet',seat:'stair_tread',fixture:'counter',mirror:'stainless'}[slot];
       if(role)finishes.push(['kitchen-run',run.id,slot,resolved(role,ref)]);
     }
-    for(const [index,e] of (run.elements||[]).entries())for(const [part,id] of [['model',e.model],['faucet',e.faucet_model],['upper',e.upper?.model]])if(id){
+    for(const [index,e] of (run.elements||[]).entries())for(const [part,id] of [['model',e.model],['faucet',e.faucet_model],['upper',e.upper?.model],...(e.fixtures||[]).map((v,i)=>['fixture:'+i,v.model])])if(id){
       const inputs=modelMaterialInputs(id,null,kit);
       if(inputs?.length)finishes.push(['model-parts',run.id,index,part,inputs]);
     }
@@ -857,7 +857,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     ...(b.openings || []).filter(o => o.model).map(o => o.model),
     ...porchDoorsList.filter(d => d.model).map(d => d.model),
     ...porchFireplacesList.filter(f => f.model).map(f => f.model),
-    ...(b.runs||[]).flatMap(r=>(r.elements||[]).flatMap(e=>[e.model,e.faucet_model,e.upper?.model].filter(Boolean)))].map(id => [id, modelAssetKey(id, kit)]);
+    ...(b.runs||[]).flatMap(r=>(r.elements||[]).flatMap(e=>[e.model,e.faucet_model,e.upper?.model,...(e.fixtures||[]).map(v=>v.model)].filter(Boolean)))].map(id => [id, modelAssetKey(id, kit)]);
   const editorObjects = !!(b.items?.length || b.fixtures?.length)
     || [...(b.lights || []), ...(b.anchors || [])].some(o => !o.device)
     || (b.openings || []).some(o => o.model)

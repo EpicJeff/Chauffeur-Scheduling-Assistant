@@ -2391,7 +2391,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const keys = new Set([...regenerated].map(id => `${buildingId}:${id}`));
         const gableOnly = gableSections.size ? new Set([...gableSections].map(id => `${buildingId}:${id}`)) : null;
         const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model)
-          || (after.runs||[]).some(r=>regenerated.has(r.id)&&r.elements?.some(e=>e.model));
+          || (after.runs||[]).some(r=>regenerated.has(r.id)&&r.elements?.some(e=>e.model||e.fixtures?.some(v=>v.model)));
         const install = () => {
           if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
             if (imported) { pieceVisibility?.restore({ keepHiddenPads: true }); restoreSelection(); focusStyle.restore(); restoreMode(); }

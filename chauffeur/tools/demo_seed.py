@@ -493,13 +493,15 @@ def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None)
                 # beside the tiled wall: that wall's front edge exposes metal
                 # trim at eye height. The framed door stays next to it.
                 ('wet-w2',9.75 if shower_options else 8.5,
-                    [dict(type='shower',variant='walk_in',width_in=32,depth_in=32,frame='semi',trim='metal'),
-                     dict(type='shower',variant='walk_in',front='door',frame='framed',tile_top='glass',trim='metal')]
+                    [dict(type='shower',variant='walk_in',width_in=42,depth_in=32,frame='semi',trim='metal'),
+                     # Only the left side is tiled. Head and valve use the back.
+                     dict(type='shower',variant='walk_in',width_in=72,depth_in=42,front='door',frame='framed',tile_top='glass',trim='metal',
+                          bench=dict(wall='back'),fixtures=[dict(kind='rain',wall='ceiling'),dict(kind='handheld',wall='left',at_in=24),dict(kind='head',wall='back',at_in=58)])]
                     if shower_options else [dict(type='shower',variant='walk_in'),dict(type='toilet')])]:
             materials=dict(pan=pan_material or dict(color='#40535d')) if shower_options and wall=='wet-w2' else {}
             model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall=wall,side='left',at=at,elements=items,materials=materials))[0]
         # The back filler grows the footprint; keep the new door's 30 in swing clear.
-        model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,2.4 if shower_options else 3],
+        model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath_floor',room='rm2',at=[19,2.0 if shower_options else 3],
             elements=[dict(type='freestanding_tub',variant='slipper',filler='back' if shower_options else 'left')]))[0]
     return model
 
