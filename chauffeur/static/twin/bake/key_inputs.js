@@ -56,6 +56,9 @@ const generatorStamp = (plan, modelMirror = false) => {
   }));
   const shutters = (plan?.buildings || []).some(b => b.openings?.some(o => o.state !== 'ghost' && o.kind === 'window' && o.shutters));
   return BAKE_GENERATOR_VERSION + (openDormers ? '+dormer-open-1' : '')
+    // Glow changes receivers; the inset bar source and safe cord fitting also need a fresh bake.
+    + (Object.values(plan?.light_fixtures||{}).some(rows=>rows.some(f=>['house_sconce','house_vanity_bar','house_pendant'].includes(f.model?.replace(/^polyhaven:/,''))))
+      || [...(plan?.buildings||[]).flatMap(b=>b.items||[]),...(plan?.site?.furniture||[])].some(i=>(i.asset||i.model)?.replace(/^polyhaven:/,'')==='house_sconce') ? '+vanity-lamps-2' : '')
     + ((plan?.buildings||[]).some(flatCeilingRoofChanges) ? '+flat-ceiling-bearing-1' : '')
     + (flatDormers ? '+dormer-flat-1' : '')
     + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')
@@ -74,6 +77,7 @@ const generatorStamp = (plan, modelMirror = false) => {
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>['kitchen','island'].includes(r.kind??'kitchen')&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>['cooktop','rangetop'].includes(e.type)&&e.model)&&runError(b,r)===null)) ? '+cooktop-rest-2' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>['kitchen','island'].includes(r.kind??'kitchen')&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='rangetop'&&e.variant==='doors')&&runError(b,r)===null)) ? '+rangetop-doors-1' : '')
     + (modelMirror ? '+model-mirror-part-1' : '')
+    + (Object.values(plan?.light_fixtures||{}).some(rows=>rows.some(f=>f.shape==='model'&&(f.scale_axes||f.pendant_drop_ft!=null))) ? '+vanity-fixtures-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&(r.materials?.pan||(r.elements||[]).some(e=>e.tile_top||e.frame||e.trim||e.front||e.type==='shower'||e.type==='tub'&&e.shower==='glass')))) ? '+shower-frame-3' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.type==='shower'&&(e.bench||e.fixtures)))) ? '+shower-fixtures-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath_floor'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.filler==='back'))) ? '+tub-back-filler-1' : '')

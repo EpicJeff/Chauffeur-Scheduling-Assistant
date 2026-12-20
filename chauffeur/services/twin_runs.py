@@ -573,10 +573,20 @@ def _bath_record_error(value):
             if 'lights' in u:
                 if not mirror: return 'Lights go on a mirror.'
                 lights=u['lights']
-                if not isinstance(lights,dict) or set(lights)-{'style','entity','ids'} or lights.get('style') not in ('sconces','bar','pendants'):
+                if not isinstance(lights,dict) or set(lights)-{'style','entity','ids','model'} or lights.get('style') not in ('sconces','bar','pendants'):
                     return 'Choose sconces, bar or pendants for the lights.'
                 if not isinstance(lights.get('entity'),str) or not re.fullmatch(r'light\.[a-z0-9_]+',lights['entity']): return 'Choose a light entity for the mirror lights.'
                 if not isinstance(lights.get('ids'),list) or any(not isinstance(fid,str) for fid in lights['ids']): return 'Choose fixture ids for the mirror lights.'
+                if 'model' in lights:
+                    from services import twin_model_records
+                    if lights['model'] is None: del lights['model']
+                    else:
+                        asset=twin_model_records.canonical_asset_id(lights['model'])
+                        try: lamp=twin_model_records.get(asset) if isinstance(asset,str) and re.fullmatch(r'[A-Za-z0-9_-]+',asset) else None
+                        except (KeyError, ValueError): lamp=None
+                        from services.twin_bath_lights import lamp_error
+                        if error:=lamp_error(lamp,lights['style']): return error
+                        lights['model']=asset
             if set(u)-allowed: return f'Choose a valid upper for {name}.'
             defaults=bath_upper_defaults(e,width)
             if 'frame' in u and u['frame'] not in ('frameless','framed'): return 'Choose frameless or framed for the mirror.'
@@ -1297,8 +1307,15 @@ def run_fit(building,run,corners=None):
                 if e['type']=='laundry' and e['variant']=='single': add(s['index'],'fill',opening-36,'exceeds its maximum width by {inches} in.')
     for e,s in zip(parsed['elements'],f['elements']):
         i=s['index']; lo=s['lo_ft']; hi=s['hi_ft']
+        if bath and e['upper']['type']=='mirror' and e['upper'].get('lights') and max(lo,f['line']['start'])+3/12>min(hi,f['line']['end'])-3/12:
+            issues.append(dict(element=i,kind='lights',message='The mirror lights cannot be placed; move the mirror inside the wall.'))
         if bath and e['upper']['type'] in ('mirror','medicine') and parsed['uppers']['bottom_in']<parsed['counter_in']+4:
             issues.append(dict(element=i,kind='uppers',message='The mirror starts below the backsplash. Raise the uppers bottom.'))
+        if bath and e['upper'].get('lights',{}).get('style')=='pendants' and ceiling_in is not None:
+            from services.twin_bath_lights import pendant_min_drop
+            target=max(70,parsed['uppers']['bottom_in']+e['upper'].get('height_in',30)-4)
+            if ceiling_in-target < pendant_min_drop()*12:
+                issues.append(dict(element=i,kind='lights',message='Ceiling too low for the pendant shade target; using the minimum safe drop.'))
         if e['upper']['type']=='microwave':
             height=e['upper'].get('height_in',17)
             for bad,message in zip((parsed['uppers']['bottom_in']+height<66,
@@ -1800,6 +1817,9 @@ def apply_op(model,op,actor='person'):
             r['elements'] = default_island_elements(short_side)
         defaulting=adding and r.get('at') is None
         if defaulting: r['at']=[0,0] if is_island else 0
+        if not adding and r.get('kind')=='bath':
+            from services.twin_bath_lights import reset_style_model
+            reset_style_model(previous,r)
         if error:=record_error(r): porch._fail(error)
         if not adding and current_kind in ('built_in','bath') and previous.get('fill') and 'fill' in op and not op['fill'] and 'at' not in op:
             new_width = sum(element_footprint_in(r,e) for e in kitchen_run(r)['elements']) / 12

@@ -723,7 +723,7 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
 
 
 @_edit_timed('apply')
-def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=None, _batch_inplace=False, _column_changes=None, _bed_notes=None):
+def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=None, _batch_inplace=False, _column_changes=None, _bed_notes=None, _bath_replaced=None):
     """Translate the old editor vocabulary at the connected-model boundary."""
     from services import twin_model_ops as ops, twin_model_bridge as bridge
     from services import twin_model_hosts as hosts, twin_model_roofs as roofs, twin_model, twin_objects
@@ -742,14 +742,14 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
         anchors = [(b, a) for b in model['buildings'] for a in b.get('anchors', [])
                    if a['id'] == edit['piece'] and (not edit.get('building') or b['id'] == edit['building'])]
         if len(anchors) == 1:
-            return ops.apply(model, {**edit, 'building': anchors[0][0]['id'], 'id': edit['piece']}, _normalized=_normalized, _batch_inplace=_batch_inplace)
+            return ops.apply(model, {**edit, 'building': anchors[0][0]['id'], 'id': edit['piece']}, _normalized=_normalized, _batch_inplace=_batch_inplace, _bath_replaced=_bath_replaced)
     # A flag_ok set names a building's check, not a piece, so it carries no id.
     if (op in ops.MORE_OPS and (op not in ('set', 'add_opening') or 'id' in edit
                                 or op == 'set' and edit.get('field') == 'flag_ok'
                                 or op == 'add_opening' and ('panels' in edit or any(field in edit for field in twin_objects.SCHEMA['opening'])))
             or op in ('move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall', 'draw_room', 'split_room')
             or op == 'delete' and 'id' in edit):
-        return ops.apply(model, edit, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace, _bed_notes=_bed_notes)
+        return ops.apply(model, edit, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace, _bed_notes=_bed_notes, _bath_replaced=_bath_replaced)
 
     flat = bridge.flatten(model)
     checked = deepcopy(edit)
@@ -776,29 +776,29 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
             else:
                 translated.update(op='move_' + kind)
                 translated[kind] = pid
-            result, _ = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace)
+            result, _ = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace, _bath_replaced=_bath_replaced)
             return result, summary
         if op == 'rotate':
             translated.update(op='rotate_building', rotation=edit.get('to'))
             if 'about' in edit:
                 translated['about'] = twin_register.to_world(flat_building, edit['about'])
-            result, _ = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace)
+            result, _ = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace, _bath_replaced=_bath_replaced)
             return result, summary
         if op in ('add_wall', 'add_opening') or op == 'set' and (kind != 'roof' or edit.get('field') == 'gambrel'):
-            result, _ = ops.apply(model, translated, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace)
+            result, _ = ops.apply(model, translated, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace, _bath_replaced=_bath_replaced)
             return result, summary
         if op == 'delete' and kind == 'run':
             result, _ = ops.apply(model, dict(op='delete_run', building=bid, run=pid),
-                                  _normalized=_normalized, _batch_inplace=_batch_inplace)
+                                  _normalized=_normalized, _batch_inplace=_batch_inplace, _bath_replaced=_bath_replaced)
             return result, summary
         if op == 'delete' and kind == 'room_fireplace':
             result, _ = ops.apply(model, dict(op='delete_fireplace', building=bid, fireplace=pid),
-                                  _normalized=_normalized, _batch_inplace=_batch_inplace)
+                                  _normalized=_normalized, _batch_inplace=_batch_inplace, _bath_replaced=_bath_replaced)
             return result, summary
         if op == 'delete' and kind in ('wall', 'room', 'opening', 'roof', 'porch'):
             # The legacy delete explicitly removes its dependants. New model
             # deletes retain lost hosts as ghosts, preserving the new UI's path.
-            result, words = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace)
+            result, words = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace, _bath_replaced=_bath_replaced)
             if kind == 'porch' or (kind == 'roof' and words.startswith('Deleted the roof and its solar zones.')):
                 summary = words
             building = next(b for b in result['buildings'] if b['id'] == bid)

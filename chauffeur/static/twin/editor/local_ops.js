@@ -1,9 +1,11 @@
+import { mirrorPlacementSnapshot, followMirrorPlacements, mirrorLightOwner } from './bath_lights.js';
 import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { cascadePieceItems, pieceFrame, pieceIdentities } from '../piece_frames.js';
 import { followPieceFixtures, updatePieceFixtureNormal } from '../piece_fixture_hosts.js';
 import { cachedModelRecord } from '../twin_library.js';
+import { modelFrame } from '../model_anchors.js';
 import { OPS as ROOM_FIREPLACE_OPS, FIELDS as ROOM_FIREPLACE_FIELDS, roomFireplace, roomFireplaceFrame, roomFireplaceError, recordError as roomFireplaceRecordError, defaultRoomFireplaceAt, nextId as roomFireplaceId, normalizeRoomFireplaces } from '../room_fireplaces.js';
 import { FIELDS as YARD_FIRE_FIELDS, recordError as yardFireRecordError, nextId as yardFireId, yardFireplaceOutline } from '../yard_fireplaces.js';
 import { gambrelProblem } from '../house_pieces.js';
@@ -859,7 +861,31 @@ function followLocalPosts(before, after) {
 }
 
 function applyOne(plan, operation, mutable = false) {
+  const before=mirrorPlacementSnapshot(plan,operation.building??null);
+  const result=applyOneUnfollowed(plan,operation,mutable);
+  if(result&&!followMirrorPlacements(before,result.plan,operation.building??null))return null;
+  return result;
+}
+
+function applyOneUnfollowed(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
+  if(operation.op==='set'&&['ceiling','flat_ceiling','thickness'].includes(operation.field)){
+    const owner=plan.buildings.find(b=>b.id===operation.building);
+    if(!owner?.runs?.some(r=>r.kind==='bath'&&r.elements?.some(e=>e.upper?.type==='mirror'&&e.upper.lights)))return null;
+    const preview=copy(),b=preview.buildings.find(b=>b.id===operation.building);
+    const collection={ceiling:'levels',flat_ceiling:'rooms',thickness:'walls'}[operation.field];
+    const p=b?.[collection]?.find(p=>p.id===operation.id);
+    if(!p||['ghost','proposal'].includes(p.state))return null;
+    if(operation.field==='flat_ceiling'){
+      if(typeof operation.value!=='boolean')return null;
+      if(operation.value)delete p.flat_ceiling;else p.flat_ceiling=false;
+    }else{
+      if(!Number.isFinite(operation.value)||operation.value<=0)return null;
+      p[operation.field]=operation.value;
+    }
+    p.src={...p.src,person:true};
+    return {plan:preview,building:b.id,level:p.level||p.id,touched:null};
+  }
   if(operation.op==='delete_chimney' || operation.op==='delete' && plan.buildings?.find(b=>b.id===operation.building)
       ?.chimneys?.some(p=>p.id===operation.id)) {
     const preview=copy(),b=preview.buildings.find(b=>b.id===operation.building),id=operation.chimney??operation.id;
@@ -1798,12 +1824,20 @@ function applyOne(plan, operation, mutable = false) {
     return { plan: preview, building: null, level: null, touched: { site: [operation.list] }, ...(bed_note ? { bed_note } : {}) };
   }
   if (['update_light_fixture', 'update_effect_fixture'].includes(operation.op)) {
-    if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'mount_normal', 'size_ft', 'path', 'snap', 'anchor', 'anchors', 'facing'].includes(k))) return null;
+    if(operation.op==='update_light_fixture'&&Object.keys(operation.change).length===1&&'model' in operation.change&&mirrorLightOwner(plan,operation.entity_id,operation.id))return null;
+    if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'scale_axes', 'pendant_drop_ft', 'model', 'mount_normal', 'size_ft', 'path', 'snap', 'anchor', 'anchors', 'facing'].includes(k))) return null;
     const preview = copy(), piece = (operation.op === 'update_effect_fixture' ? preview.effect_fixtures : preview.light_fixtures?.[operation.entity_id])?.find(f => f.id === operation.id);
     if (!piece) throw new LocalMissing(`Missing light fixture: ${operation.id}`);
+    const hasModel='model' in operation.change,selectedModel=hasModel&&typeof operation.change.model==='string'?operation.change.model.replace(/^polyhaven:/,''):null;
+    if(hasModel&&(operation.op!=='update_light_fixture'||piece.shape!=='model'||!selectedModel||!/^[A-Za-z0-9_-]+$/.test(selectedModel)))return null;
+    if(hasModel&&piece.model!==selectedModel){
+      for(const k of ['scale_axes','pendant_drop_ft'])if(!(k in operation.change))delete piece[k];
+      if('model_frame' in piece)piece.model_frame=modelFrame(cachedModelRecord(selectedModel));
+    }
     Object.assign(piece, structuredClone(operation.change));
+    if(hasModel)piece.model=selectedModel;
     if ('at' in operation.change && !('anchor' in operation.change)) delete piece.anchor;
-    for (const k of ['snap', 'anchor', 'anchors']) if (piece[k] === null) delete piece[k];
+    for (const k of ['snap', 'anchor', 'anchors', 'scale_axes', 'pendant_drop_ft']) if (piece[k] === null) delete piece[k];
     if (!piece.anchor) delete piece.glow_part;
     updatePieceFixtureNormal(preview,piece,operation.change);
     return { plan: preview, building: null, level: null, touched: { light_fixtures: [operation.id] } };
