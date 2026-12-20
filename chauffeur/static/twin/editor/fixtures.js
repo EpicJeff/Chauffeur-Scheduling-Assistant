@@ -491,7 +491,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   function surface(event, standOff = false) {
     const { standOff: gap = false, onSurface = gap } = typeof standOff === 'object' && standOff
       ? standOff : { standOff: !!standOff, onSurface: !!standOff };
-    const hit = library.surfaceAt(event) || library.ceilingAt?.(event, true);
+    const hit = library.surfaceAt(event,{pieceSurfaces:true}) || library.ceilingAt?.(event, true);
     if ((!hit || ['roof', 'dormer'].includes(hit.kind)) && upwardInRoom(event, hit)) {
       if (!aiming) {
         const note = el('device-note');

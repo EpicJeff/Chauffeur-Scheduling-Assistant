@@ -458,6 +458,27 @@ def piece_hosts_demo_model():
     return model
 
 
+def piece_hosts_porch_camera(model=None):
+    """Outside the porch's left edge, facing its fireplace and both sconces."""
+    import math
+    from services.twin_porch_fireplaces import porch_fireplace_frame
+    from services.twin_model_hosts import world_point
+    model = model if model is not None else piece_hosts_demo_model()
+    b = model['buildings'][0]
+    porch = next(p for p in b['porches_detail'] if p['id'] == 'front-porch')
+    room = next(r for r in b['rooms'] if r['id'] == porch['id'])
+    frame = porch_fireplace_frame(b, room, porch['fireplaces'][0])
+    points = [world_point(b, i['host']) for i in b['items'] if i.get('host', {}).get('piece', {}).get('porch') == porch['id']]
+    target = [sum(p[i] for p in points)/len(points) for i in range(3)]
+    eye = [frame['face'][i]+frame['inward'][i]*8-frame['axis'][i]*14 for i in (0, 1)] + [target[2]+1]
+    def world(p):
+        a = math.radians(b.get('rotation', 0)); c, s = math.cos(a), math.sin(a)
+        x = c*p[0]-s*p[1]+b.get('position', [0, 0])[0]
+        y = s*p[0]+c*p[1]+b.get('position', [0, 0])[1]
+        return [x*.3048, (p[2]+b.get('base', 0))*.3048, -y*.3048]
+    return dict(position=world(eye), target=world(target))
+
+
 def seed_piece_hosts():
     _require_demo_storage('demo piece hosts seed')
     from services import twin_store, twin_library

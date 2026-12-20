@@ -45,6 +45,22 @@ def host(ref, at=None, normal=None):
 
 
 class PieceHosts(unittest.TestCase):
+    def test_lean_host_and_delete_snapshots(self):
+        from services.twin_piece_frames import piece_identities, cascade_piece_items
+        b=fixture();b['items']=[dict(id='hung',asset='box',host=host(REFS[0]))]
+        snapshot=hosts.snapshot(b)
+        self.assertNotIn('piece_building',snapshot)
+        self.assertEqual(set(snapshot['piece_frames'][('run','run:0',None)]),{'origin','yaw_deg','level'})
+        identities=piece_identities(dict(buildings=[b]))
+        self.assertEqual(set(identities['buildings'][0]),{'id','piece_identities'})
+        self.assertTrue(all(isinstance(i,tuple) and len(i)==3 for i in identities['buildings'][0]['piece_identities']))
+        after=copy.deepcopy(dict(buildings=[b]));after['buildings'][0]['runs']=[]
+        cascade_piece_items(identities,after);self.assertEqual(after['buildings'][0]['items'],[])
+        model=twin_model.normalize(dict(schema=3,units='ft',site={},buildings=[b]))[0]
+        with patch.object(ops,'deepcopy',wraps=copy.deepcopy) as clone:
+            ops.apply(model,dict(op='delete_run',building=b['id'],run='run:0'))
+        self.assertFalse(any(call.args[0] is model for call in clone.call_args_list),'the untouched input is already held')
+
     def test_frames_and_points_match_js(self):
         b = fixture()
         flat = bridge.flatten(dict(schema=3, units='ft', site={}, buildings=[b]))['buildings'][0]
@@ -142,7 +158,7 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
     def test_parent_deletes(self):
         model = twin_model.normalize(dict(schema=3, units='ft', site={}, buildings=[fixture()]))[0]
         b = model['buildings'][0]
-        b['items'] = [dict(id='hung:'+str(i), asset='box', host=host(ref)) for i, ref in enumerate(REFS)]
+        b['items'] = [dict(id='hung:'+str(i), asset='box', host=host(ref)) for i, ref in enumerate([*REFS,dict(kind='porch',id='porch')])]
         b['items'].append(dict(id='hung:porch',asset='box',host=host(dict(kind='porch',id='porch'))))
         # A legacy standalone porch has no connected room walls to remove.
         b['rooms'] = [r for r in b['rooms'] if r['id'] != 'porch']
@@ -201,6 +217,11 @@ hostedAt(b,item.host,hostPoint(b,item.host,item.offset),item.offset).at.forEach(
 const topHost={...item.host,normal:[0,0,1]};near(hostedAt(b,topHost,hostPoint(b,topHost,item.offset).slice(0,2),item.offset).at[2],topHost.at[2]);
 const stamp=()=>keyInputs({plan}).generator;
 assert.ok(stamp().includes('+piece-host-1'));item.state='ghost';assert.ok(!stamp().includes('+piece-host-1'));delete item.state;
+const {placedCopies,occluderHash}=await import(file('static/twin/bake/model_occluders.js'));
+const {lightKey}=await import(file('static/twin/bake/baker.js'));
+const bakeKey=()=>lightKey({key:'atlas'},{device:'nearby-light',at:[0,0,0],reach:'room',occluders:occluderHash(placedCopies(plan),{x:0,y:0,z:0},100)},{bank:0,channel:0});
+const oldHost=structuredClone(item.host),oldKey=bakeKey();item.host.at[0]+=1;
+assert.notEqual(bakeKey(),oldKey,'moving a hung item invalidates the nearby light bake key');item.host=oldHost;
 const selection=createSelection(),batches=[],ref={kind:'item',pieceId:'hung',buildingId:b.id};selection.set([ref]);
 const cb=createClipboard({getPlan:()=>plan,selection,applyBatch:async ops=>batches.push(ops)});
 assert.ok(cb.copy().ok);assert.ok((await cb.paste()).ok);assert.deepEqual(batches.at(-1)[0].host.piece,item.host.piece);
@@ -262,13 +283,25 @@ console.log('piece mount/reseat/marker/clipboard checks passed');
         from test_twin_scene_parity_js import PREFIX
         model = twin_model.normalize(dict(schema=3, units='ft', site={}, buildings=[fixture()]))[0]
         b = model['buildings'][0]
-        b['items'] = [dict(id='hung:'+str(i), asset='box', host=host(ref)) for i, ref in enumerate(REFS)]
+        b['items'] = [dict(id='hung:'+str(i), asset='box', host=host(ref)) for i, ref in enumerate([*REFS,dict(kind='porch',id='porch')])]
+        from services.twin_piece_frames import resolve_piece_host, piece_bounds
+        b['items'][1]['host'] = host(REFS[1], at=[2.5,0,4.8], normal=[0,0,1])
+        b['items'][2]['host'] = resolve_piece_host(b,dict(piece=REFS[2],face='front',z=piece_bounds(b,REFS[2])[1][2]-1))
+        b['items'][7]['host'] = host(dict(kind='porch',id='porch'),at=[10,5,0],normal=[0,0,1])
         commands = [dict(op='update_run', building='demo', run='run:0', at=11),
                     dict(op='update_porch_post', building='demo', porch='porch', post='post:0', at=[1, 26]),
                     dict(op='update_porch_fireplace', building='demo', porch='porch', fireplace='pfire:0', at=[15, 26]),
                     dict(op='update_porch_stair', building='demo', porch='porch', stair='pstair:0', at=[3, 26]),
                     dict(op='update_porch_door', building='demo', porch='porch', door='pdoor:0', at=[10, 26]),
-                    dict(op='set_object', building='demo', id='hung:0', properties=dict(rotation=30))]
+                    dict(op='set_object', building='demo', id='hung:0', properties=dict(rotation=30)),
+                    dict(op='set_object', building='demo', id='hung:0', properties=dict(scale=1.2)),
+                    dict(op='move_hosted', building='demo', id='hung:1', host=copy.deepcopy(b['items'][1]['host']), offset=.15),
+                    dict(op='set_object', building='demo', id='hung:2', properties=dict(rotation=30)),
+                    dict(op='move_hosted', building='demo', id='hung:7', host=copy.deepcopy(b['items'][7]['host']), offset=.15),
+                    dict(op='update_chimney',building='demo',chimney='chimney:0',at=[6,5]),
+                    dict(op='update_stair',building='demo',id='stair:0',to=[17,2]),
+                    dict(op='add_item',building='demo',asset='box',host=host(REFS[2])),
+                    dict(op='delete',building='demo',id='hung:0')]
         cases = [dict(op=op, after=bridge.flatten(ops.apply(model, op)[0])) for op in commands]
         code, output = run_node(PREFIX+r'''
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
@@ -280,21 +313,22 @@ globalThis.fetch=async()=>new Response('{}',{status:404});
 kit.manifest.box={model:'model.gltf',files:{'model.gltf':true}};
 GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(.3,.6,.1),new T.MeshStandardMaterial()))});
 const host=document.createElement('div');document.body.append(host);
-const v=await mountTwin(host,{plan:input.plan,kit,tier:'low',editor:true,showAnchors:true});
+const v=await mountTwin(host,{plan:input.plan,kit,tier:'low',editor:true,bake:false,showAnchors:true});
 await v.rebuild(input.plan);
+assert.equal(pieceHostChecks(input.plan).filter(c=>['hung:1','hung:2','hung:7'].some(id=>c.id.endsWith(id))).length,0,'new host parity cases start on drawn faces');
 assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner==='demo:hung:0'),'the hung item has real render geometry');
 // Runs use their dedicated drag builder and keep the existing safety refresh.
 // Porch pieces use rebuildLevel, including its retained-preview release path.
 for(const c of input.cases)for(const keep of c.op.op.startsWith('update_porch_')?[false,true]:[false]){
  await v.rebuild(input.plan);
- const next=applyLocal(input.plan,c.op);assert.ok(next,JSON.stringify(c.op));
+ const next=applyLocal(input.plan,c.op) || (['add_item','delete'].includes(c.op.op)?{plan:c.after}:null);assert.ok(next,JSON.stringify(c.op));
  if(keep)v.rebuildLevel('demo','ground',next.plan,next.touched,{keep:true});
  const result=await v.settle(next.plan,{op:c.op.op});
- if(c.op.op==='update_porch_post')assert.equal(result.path,'patch','post edits keep their existing local patch');
+ if(c.op.op==='update_porch_post'||['set_object','add_item','delete','move_hosted'].includes(c.op.op))assert.equal(result.path,'patch','hosted child edits take a patch: '+JSON.stringify(c.op));
  for(let i=0;i<100&&(v.yardSettling||v.houseSettling);i++)await new Promise(r=>setTimeout(r,10));
  const actualChecks=pieceHostChecks(next.plan).map(c=>c.id).sort(),referencePlan=structuredClone(next.plan);
  const reference=buildTwin(referencePlan,kit,'low',{showAnchors:true,viewing:false});await reference.ready;
- assert.deepEqual(actualChecks,pieceHostChecks(referencePlan).map(c=>c.id).sort(),'partial edits retain unrelated surface checks');disposeObject(reference.root);
+ assert.deepEqual(actualChecks,pieceHostChecks(referencePlan).map(c=>c.id).sort(),'partial edits retain unrelated surface checks '+JSON.stringify(c.op));disposeObject(reference.root);
  const proof=await v.verifyParity();assert.equal(proof.ok,true,c.op.op+' kept='+keep+' '+JSON.stringify(proof));
  await v.settle(c.after,{op:c.op.op});
  for(let i=0;i<100&&(v.yardSettling||v.houseSettling);i++)await new Promise(r=>setTimeout(r,10));

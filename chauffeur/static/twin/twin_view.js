@@ -1692,7 +1692,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (const hit of waterHits) { const i=ordered.findIndex(h=>h.distance>hit.distance); ordered.splice(i<0?ordered.length:i,0,hit); }
       return ordered.flatMap(hit => {
         const { kind, pieceId, parentPieceId, buildingId = null, part, bedId, bedPlantKey } = hit.object.userData;
-        const key = JSON.stringify([buildingId, pieceId]); if (seen.has(key)) return [];
+        const key = JSON.stringify([buildingId, kind, parentPieceId, pieceId]); if (seen.has(key)) return [];
         seen.add(key);
         let level = null;
         for (let p = hit.object; p; p = p.parent) if (p.userData.levelKey) { level = p.userData.levelKey.slice(buildingId.length + 1); break; }
@@ -3129,6 +3129,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
             showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
             reuseMaterials: entry.model.materials,
+            pieceHostRoot: view.scene,
             gutters: nextGutters,
             slices: {isCurrent: current},
             onFireplaceModelLoaded,

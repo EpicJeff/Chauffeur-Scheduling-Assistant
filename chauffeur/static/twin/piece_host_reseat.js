@@ -4,9 +4,9 @@ const PICK_LAYER = 31;
 
 // A piece may share a merged mesh. Filter each triangle by its retained owner,
 // and use exactly these render meshes for placement and reseating.
-export function pieceRenderMeshes(root, building, ref) {
+export function pieceRenderMeshes(root, building, ref, {includeHidden = false} = {}) {
   const meshes=[];
-  root.traverseVisible(o=>{
+  root[includeHidden?'traverse':'traverseVisible'](o=>{
     if (!o.isMesh || o.layers.isEnabled(PICK_LAYER) || o.userData.preview || o.userData.ghost) return;
     const ranges=o.userData.snapRanges || o.geometry?.userData.snapRanges;
     if ((ranges || [o.userData]).some(d=>pieceMeshOwner(d,building,ref))) meshes.push(o);
@@ -16,7 +16,7 @@ export function pieceRenderMeshes(root, building, ref) {
 export function pieceMeshOwner(data, building, ref) {
   return data.buildingId===building && (ref.kind==='porch'
     ? data.pieceId===ref.id || data.parentPieceId===ref.id && data.kind==='porch_post'
-    : data.pieceId===ref.id && data.kind===ref.kind);
+    : data.pieceId===ref.id && data.kind===ref.kind && (!ref.kind.startsWith('porch_') || data.parentPieceId===ref.porch));
 }
 export function pieceRayHit(ray, objects, building, ref) {
   const caster=new THREE.Raycaster();caster.ray.copy(ray);

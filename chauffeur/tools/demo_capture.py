@@ -115,6 +115,8 @@ OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
 OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before')
 OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
 OPT_IN_SHOTS += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-dormer-interior', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
+PIECE_HOST_SHOTS = ('twin-piece-hosts', 'twin-piece-hosts-porch')
+OPT_IN_SHOTS += PIECE_HOST_SHOTS
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -189,8 +191,6 @@ SURFACE_LABELS['twin-dormer-interior'] = 'dormer open into the vaulted room'
 SURFACE_LABELS['twin-porch-screened'] = 'screened porch sides card'
 SURFACE_LABELS['twin-porch-door'] = 'porch door card'
 SURFACE_LABELS['twin-porch-fireplace'] = 'porch fireplace card'
-PIECE_HOST_SHOTS = ('twin-piece-hosts', 'twin-piece-hosts-porch')
-OPT_IN_SHOTS += PIECE_HOST_SHOTS
 SURFACE_LABELS['twin-piece-hosts'] = 'Library TV mounted on a built-in media panel'
 SURFACE_LABELS['twin-piece-hosts-porch'] = 'Library sconces mounted on a porch fireplace and post'
 SURFACE_LABELS['twin-room-fireplace'] = 'living room fireplace with stone band and full mantel'
@@ -3339,10 +3339,11 @@ def _capture_pages(served, data, token, out, shots):
                               v.setCameraState({position:[5.5,1.8,-2.4],target:[5.5,1.65,-6.5]});v.render();
                             }""")
                         elif shot == 'twin-piece-hosts-porch':
-                            editor.evaluate("""() => {
+                            from tools.demo_seed import piece_hosts_porch_camera
+                            editor.evaluate("""pose => {
                               const v=window.__twin;v.setView('ext');
-                              v.setCameraState({position:[8,3.2,-.6],target:[2.4,1.9,2.1]});v.render();
-                            }""")
+                              v.setCameraState(pose);v.render();
+                            }""", piece_hosts_porch_camera())
                         elif shot == 'twin-room-fireplace':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');

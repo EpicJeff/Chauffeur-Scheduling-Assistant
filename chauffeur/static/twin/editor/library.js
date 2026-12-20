@@ -39,7 +39,7 @@ import { pieceFrame, pieceVector, pieceRecord, PIECE_KINDS } from '../piece_fram
 import { pieceRenderMeshes, pieceRayHit } from '../piece_host_reseat.js';
 import { hostedLampTransform } from '../model_anchors.js';
 
-export function pieceSurfaceAt(building, picked, ray, scene, {worldToLocal, worldNormalToLocal = n=>[n.x,-n.z,n.y]} = {}) {
+export function pieceSurfaceAt(building, picked, ray, scene, {worldToLocal, worldNormalToLocal = n=>[n.x,-n.z,n.y], cache = null} = {}) {
   if (!building) return null;
   let ref={kind:picked.kind,id:picked.id || picked.pieceId};
   if (ref.kind.startsWith('porch_')) ref.porch=picked.parentPieceId || picked.porchId;
@@ -47,8 +47,14 @@ export function pieceSurfaceAt(building, picked, ray, scene, {worldToLocal, worl
     ref={kind:'porch',id:ref.porch || picked.parentPieceId || picked.porchId || ref.id};
   const frame=pieceFrame(building,ref),piece=pieceRecord(building,ref);
   if (!frame || !piece) return null;
-  scene.updateMatrixWorld(true);
-  const hit=pieceRayHit(ray,pieceRenderMeshes(scene,building.id,ref),building.id,ref);
+  const key=JSON.stringify([building.id,ref.kind,ref.id,ref.porch]);
+  if(!cache || cache.key!==key || cache.building!==building || cache.scene!==scene) {
+    scene.updateMatrixWorld(true);
+    const meshes=pieceRenderMeshes(scene,building.id,ref);
+    if(cache)Object.assign(cache,{key,building,scene,meshes});
+    else cache={meshes};
+  }
+  const hit=pieceRayHit(ray,cache.meshes,building.id,ref);
   if (!hit?.face) return null;
   const point=worldToLocal(hit.point);
   const n=hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
@@ -76,6 +82,7 @@ export function fireplaceSurface(building, piece, point) {
 
 // Pointer rehosting is restricted to items already mounted on these surfaces.
 export function itemDragOperation(surface, building, item) {
+  if (['room','ground'].includes(surface?.kind) && !item.host?.piece) return null;
   if (!item.host || !['wall','fireplace','piece','room','ground'].includes(surface?.kind)
       || surface.building?.id !== building.id) return null;
   if(item.elevation && ['wall','fireplace','piece'].includes(surface.kind))
@@ -345,7 +352,8 @@ export function mixDropOperation(plan, hits, nearer, mix) {
 }
 
 export function itemOperation(surface, item, ground) {
-  if (surface?.kind === 'ground') return {op:'add_item',building:surface.building.id,asset:item.id,host:{ground:true,at:surface.point.slice(0,2)}};
+  if (surface?.kind === 'ground') return {op:'add_item',building:surface.building.id,asset:item.id,host:{ground:true,at:surface.point.slice(0,2)},
+    ...(['lamp','decor','other'].includes(item.kind)?{object_kind:item.kind}:{})};
   if (surface?.kind === 'fireplace' && !(item.kind === 'furniture'
       || item.id?.startsWith('import-') && ['furniture','decor','other','lamp'].includes(item.kind)
       || item.kind === 'lamp')) throw new Error('This model cannot hang on a fireplace.');
@@ -514,7 +522,10 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     view.scene.add(markEditorOverlay(ghost)); dropGhosts.set(spot, ghost);
   }
   const hint = 'Drag a thumbnail onto the house or yard.';
+  const pieceSurfaceCache={};
   const listen = (node, type, action, options = {}) => node.addEventListener(type, action, { ...options, signal });
+  for(const type of ['twinrebuilt','twinlevelrebuilt','twinviewchange'])
+    if(canvas.parentElement)listen(canvas.parentElement,type,()=>{pieceSurfaceCache.key=null;});
   const rowMenu = createMenu?.({ signal, items: target => target.actions.map(node => ({ label: node.textContent,
     disabled: node.disabled, run: () => node.click() })) });
   const asset = (entry, material = entry.kind === 'material') => ({ ...entry,
@@ -630,9 +641,10 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     if (!picked) return null;
     const building = getPlan().buildings.find(b => b.id === (picked.building || picked.buildingId));
     let kind = picked.kind, id = picked.id || picked.pieceId;
-    if (options?.modelParts !== true && (PIECE_KINDS.includes(kind) || ['porch_side','porch_floor_edge'].includes(kind))) {
+    if (options?.pieceSurfaces && (PIECE_KINDS.includes(kind) || ['porch_side','porch_floor_edge'].includes(kind))) {
       const record=findPiece(getPlan(),id,building?.id);
       const result=pieceSurfaceAt(building,{...picked,parentPieceId:picked.parentPieceId || record?.porchId},ray(event),view.scene,{
+        cache:pieceSurfaceCache,
         worldToLocal:p=>local(building,p).toArray(),
         worldNormalToLocal:n=>local(building,n.clone().add(raycaster.ray.origin)).sub(local(building,raycaster.ray.origin)).normalize().toArray()});
       if (result) return result;
@@ -1155,7 +1167,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         if (!operation) { el('library-status').textContent = 'Drop a mix onto a bed.'; return; }
         op(operation).catch(report); return;
       }
-      const surface = surfaceAt(event, { modelParts:!!moved.material });
+      const surface = surfaceAt(event, { modelParts:!!moved.material, pieceSurfaces:!moved.material });
       if (moved.material) {
         if (surface?.kind === 'fireplace') { el('library-status').textContent = 'Choose a fireplace finish in its card.'; return; }
         if (surface) choose(surface, moved.entry, event); return;

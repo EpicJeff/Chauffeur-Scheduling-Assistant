@@ -916,6 +916,19 @@ def apply_op(model, op, *, _defer_resolve=False):
         if 'anchors' in change and change['anchors'] is None:
             candidate.pop('anchors', None)
         value = validate(candidate)
+        field = 'mount_normal' if value['shape'] == 'model' else 'facing' if value['shape'] == 'area' else None
+        anchor = value.get('anchor')
+        if field in change and (anchor or {}).get('host', {}).get('kind') == 'piece':
+            normal = value[field]
+            resolved = piece_fixture_point(model, anchor)
+            if resolved is not None:
+                if isinstance(normal, str):
+                    normal = [0, 0, -1 if normal == 'down' else 1] if normal in ('down', 'up') else resolved[1]
+                from services.twin_piece_frames import piece_frame, piece_vector
+                h = anchor['host']
+                b = next(b for b in model['buildings'] if b['id'] == h['building'])
+                frame = piece_frame(b, dict(kind=h['piece_kind'], id=h['id'], **({'porch': h['porch']} if 'porch' in h else {})))
+                anchor['normal'] = piece_vector(dict(yaw_deg=-b.get('rotation', 0)-frame['yaw_deg']), normal)
     _in_lot(model, value)
     if not _defer_resolve:
         _resolve(model, value)

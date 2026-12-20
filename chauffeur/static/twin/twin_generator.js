@@ -1602,7 +1602,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostRoot = null } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -2091,6 +2091,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     };
     const supportedCoverSections = allSections.filter(isSupported);
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
+    // Preserve existing unique-owner keys; authored ids repeated on different
+    // porches need distinct render registries and pick proxies.
+    const porchIds=new Map();
+    for(const porch of allPorches(b))for(const list of ['columns','stairs','doors','fireplaces'])
+      for(const p of porch[list] || [])if(p.id) {
+        if(!porchIds.has(p.id))porchIds.set(p.id,new Set());
+        porchIds.get(p.id).add(porch.id);
+      }
+    const ownerKey=data=>`${b.id}:${data.pieceId}`+(data.kind?.startsWith('porch_') && porchIds.get(data.pieceId)?.size>1?`:${data.parentPieceId}`:'');
+
     const setProxyCover = (proxy, cover, box) => {
       if (cover.equals(box)) { delete proxy.userData.coverPositions; return; }
       const size = cover.getSize(new THREE.Vector3()), centre = cover.getCenter(new THREE.Vector3());
@@ -2133,7 +2143,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     // seed: a random-offset origin shared by several pieces (one per level for floors).
     const mesh = (group, geometry, material, retained = null, seed = null, ref = null, part = '', rakeClipped = false) => {
       const data = activePiece || { pieceId: 'structure', kind: 'building', buildingId: b.id };
-      const key = `${b.id}:${data.pieceId}`;
+      const key = ownerKey(data);
       // Fascia and soffit inherit the shared trim/porch-ceiling material names.
       if (!retained && !rakeClipped && data.kind==='roof' && ['roof','fascia','soffit','trim','porch_ceiling'].includes(material.name)) {
         const faces=(['soffit','porch_ceiling'].includes(material.name)?rakeInteriorClipFaces:rakeClipFaces).get(activeSurface);
@@ -2205,7 +2215,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const tagPart = (object, part) => {
       object.userData.part = part;
       if (part === 'ceiling' && activeSurface?.state === 'proposal') object.userData.proposal = true;
-      const key = `${b.id}:${object.userData.pieceId}`, record = records.get(key);
+      const key = ownerKey(object.userData), record = records.get(key);
       (record.partObjects ||= []).push({ object, group: object.parent });
       return object;
     };
@@ -5471,7 +5481,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!fullBox) continue;
         const porchId = activePiece.pieceId;
         activePiece = { ...activePiece, kind: 'porch_post', pieceId: postRef(po, columnIndex), parentPieceId: porchId, part: 'column' };
-        const postKey = `${b.id}:${activePiece.pieceId}`;
+        const postKey = ownerKey(activePiece);
         if (geometry) {
           tagPart(mesh(local[first.id], geometry, kindMat('column', po), null, `${b.id}:${porchId}`, kindRef('column', po), 'column'), 'column');
           records.get(postKey).box.union(fullBox);
@@ -6060,7 +6070,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 if (!source) return;
                 if (installed || root.userData.disposed || placeholder?.userData.disposed) { disposeObject(source); return; }
                 installed = true;
-                const key = `${b.id}:${doorData.pieceId}`;
+                const key = ownerKey(doorData);
                 const objects = pieces.get(key);
                 const livePlaceholder = objects?.find(o => o === placeholder);
                 if (livePlaceholder?.parent) {
@@ -6538,7 +6548,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (point && item.host?.piece && item.state !== 'ghost') {
         const frame=pieceFrame(b,item.host.piece), normal=pieceVector(frame,item.host.normal);
         const stored=hostPoint(b,item.host),ref=item.host.piece;
-        const objects=ref.kind==='porch'?pieceRenderMeshes(root,b.id,ref):pieces.get(`${b.id}:${ref.id}`);
+        // Display cutaways may hide an unchanged host. Its retained geometry
+        // still defines the attachment, independent of the current view.
+        const objects=pieceRenderMeshes(patch?.childrenOnly && pieceHostRoot || root,b.id,ref,{includeHidden:true});
         const seated=reseatPiecePoint(stored,normal,objects,local[first.id],{building:b.id,ref});
         point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
         setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);

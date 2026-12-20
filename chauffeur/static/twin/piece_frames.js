@@ -11,6 +11,20 @@ const live = p => p && !['ghost', 'proposal'].includes(p.state);
 const frame = (origin, axis, level) => ({origin, yaw_deg: Math.atan2(axis[1], axis[0]) * 180 / Math.PI, level});
 export const pieceIdentity = ref => JSON.stringify([ref?.kind, ref?.id, ref?.porch ?? null]);
 
+export function pieceIdentities(plan) {
+  return {buildings:(plan.buildings || []).map(b=>{
+    const refs=[];
+    for(const [kind,list] of [['run','runs'],['stair','stairs'],['chimney','chimneys']])
+      for(const p of b[list] || [])if(p.id)refs.push({kind,id:p.id});
+    for(const p of allPorches(b))if(p.id) {
+      refs.push({kind:'porch',id:p.id});
+      for(const [kind,list] of [['porch_post','columns'],['porch_stair','stairs'],['porch_door','doors'],['porch_fireplace','fireplaces']])
+        for(const child of p[list] || [])if(child.id)refs.push({kind,id:child.id,porch:p.id});
+    }
+    return {id:b.id,pieceIdentities:new Set(refs.map(pieceIdentity))};
+  })};
+}
+
 export function pieceRecord(b, ref) {
   if (!ref || !PIECE_KINDS.includes(ref.kind)) return null;
   if (ref.kind === 'porch') return allPorches(b).find(p=>p.id===ref.id) || null;
@@ -77,7 +91,7 @@ export function pieceVector(frame, vector) {
 
 // Cascade only real deletions. A lost/ghost frame is a check, not deletion.
 export function cascadePieceItems(before, after) {
-  const exists = (b,ref) => !!pieceRecord(b,ref);
+  const exists = (b,ref) => b.pieceIdentities ? b.pieceIdentities.has(pieceIdentity(ref)) : !!pieceRecord(b,ref);
   for (const b of after.buildings || []) {
     const old=before.buildings?.find(p=>p.id===b.id);
     if (old) {

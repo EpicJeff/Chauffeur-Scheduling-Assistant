@@ -12,6 +12,17 @@ export function pieceFixturePoint(plan, anchor) {
   const lot={yaw_deg:b.rotation || 0},at=pieceVector(lot,p),n=pieceVector(lot,pieceVector(f,anchor.normal || [0,0,1]));
   return {at:[at[0]+(b.position?.[0] || 0),at[1]+(b.position?.[1] || 0),at[2]+buildingBase(plan,b)],normal:n,yaw:(b.rotation || 0)+f.yaw_deg};
 }
+
+export function updatePieceFixtureNormal(plan, fixture, change) {
+  const field=fixture.shape==='model'?'mount_normal':fixture.shape==='area'?'facing':null;
+  if(!field || !(field in change) || fixture.anchor?.host?.kind!=='piece')return;
+  const resolved=pieceFixturePoint(plan,fixture.anchor);
+  if(!resolved)return;
+  const value=fixture[field],normal=Array.isArray(value)?value:value==='down'?[0,0,-1]:value==='up'?[0,0,1]:resolved.normal;
+  const length=Math.hypot(...normal);
+  if(!length || !Number.isFinite(length))throw new Error('Choose a finite facing normal.');
+  fixture.anchor.normal=pieceVector({yaw_deg:-resolved.yaw},normal.map(v=>v/length));
+}
 const dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 const unit=v=>{const n=Math.hypot(...v);return v.map(x=>x/n);};

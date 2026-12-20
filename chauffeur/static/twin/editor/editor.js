@@ -1160,7 +1160,7 @@ export async function boot() {
     library.materialMenu = (...args) => slotLibrary.materialMenu?.(...args);
     // Adding objects/devices still targets the wall or floor beneath a model.
     // Part surfaces belong only to the material-drop path.
-    const placementLibrary = { ...library, surfaceAt:(event, options) => library.surfaceAt(event, { ...options, modelParts:false }) };
+    const placementLibrary = { ...library, surfaceAt:(event, options) => library.surfaceAt(event, { ...options, modelParts:false, pieceSurfaces:true }) };
     flags = createFlags({ view, getModel: () => snapshot.model, getPlan: shownPlan,
       tools, panel, op: applyOp, canEdit, signal: lifecycle.signal, onInteract, managed: true,
       onReview: item => checks?.show(item) });

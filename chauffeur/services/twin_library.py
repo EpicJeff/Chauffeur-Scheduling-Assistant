@@ -1,5 +1,6 @@
 """Vetted twin assets and style kits, with an atomic generate/fetch-once cache."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -96,6 +97,15 @@ def ensure(asset_id: str) -> str:
     # Authored images are immutable per recipe revision. Keep earlier cache
     # directories intact while a new revision is generated/published atomically.
     revision = asset.get('recipe_revision', 0) if asset.get('source') == 'authored' else 0
+    if asset.get('source') == 'bundled':
+        bundled = (_ROOT / 'twin_library' / 'bundled').resolve()
+        content = hashlib.sha256(str(asset.get('revision', '')).encode())
+        for name, filename in sorted(asset['files'].items()):
+            source = (bundled / filename).resolve()
+            if not source.is_relative_to(bundled):
+                raise ValueError('Bundled model files must stay in their asset folders.')
+            content.update(name.encode()); content.update(source.read_bytes())
+        revision = content.hexdigest()[:20]
     target = library / (f'{asset_id}-r{revision}' if revision else asset_id)
     # Published directories are complete (atomic rename below). Cached reads
     # never wait for an unrelated asset's download or even the lock registry.

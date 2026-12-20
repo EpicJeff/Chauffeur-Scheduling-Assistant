@@ -117,7 +117,7 @@ def test_library_route_lists_materials_and_items():
     kinds = {i['id']: i['kind'] for i in items}
     models = {k for k, v in manifest.items() if v.get('kind') == 'model'}
     for asset in models | set(kit['furniture'].values()):
-        check(kinds.get(asset) == 'furniture', (f'{asset} is a furniture item', kinds.get(asset)))
+        check(kinds.get(asset) == manifest.get(asset, {}).get('object_kind', 'furniture'), (f'{asset} is a furniture item', kinds.get(asset)))
     for preset in kit['shrubs']:
         check(kinds.get(preset) == 'shrub', (f'{preset} is a shrub item', kinds.get(preset)))
     for preset in kit['backdrop_trees'] + kit['specimen_trees']:
@@ -154,9 +154,20 @@ def test_authored_library_names_and_generated_image_route():
             check(image.size == (1024, 1024), image.size)
 
 
+def test_bundled_model_names_and_kinds():
+    client, people = _client(), _people()
+    with _enforced(), patch.object(twin_library,'_urlopen',_no_download):
+        response=client.get('/api/house/editor/library',headers=people['parent'])
+    check(response.status_code==200,response.status_code)
+    rows={r['id']:r for r in response.json()['items']}
+    check(rows['house_tv']['name']=='Television',rows['house_tv'])
+    check(rows['house_sconce']['name']=='Wall sconce' and rows['house_sconce']['kind']=='lamp',rows['house_sconce'])
+
+
 TESTS = (
     test_library_route_lists_materials_and_items,
     test_authored_library_names_and_generated_image_route,
+    test_bundled_model_names_and_kinds,
 )
 
 

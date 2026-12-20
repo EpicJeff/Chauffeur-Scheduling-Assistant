@@ -51,9 +51,34 @@ class DemoCaptureTests(unittest.TestCase):
         for shot in demo.PIECE_HOST_SHOTS:
             self.assertIn(shot,demo.OPT_IN_SHOTS);self.assertIn(shot,demo.SURFACE_LABELS)
             self.assertEqual(demo._still_names([shot]),[shot])
+            with patch('sys.stdout',new=io.StringIO()):
+                self.assertEqual(demo.main(['--shot',shot,'--list']),0)
         with tempfile.TemporaryDirectory() as out, patch.object(demo,'_capture_staged') as worker:
             demo.capture(out,['twin-overview',*demo.PIECE_HOST_SHOTS])
             self.assertEqual([c.args[1] for c in worker.call_args_list],[['twin-overview'],['twin-piece-hosts'],['twin-piece-hosts-porch']])
+
+    def test_piece_hosts_porch_camera_outside_and_framed(self):
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_porch_fireplaces import porch_fireplace_frame
+        from services.twin_model_hosts import world_point
+        import math
+        model=demo_seed.piece_hosts_demo_model();b=model['buildings'][0]
+        porch=next(p for p in b['porches_detail'] if p['id']=='front-porch')
+        room=next(r for r in b['rooms'] if r['id']==porch['id'])
+        frame=porch_fireplace_frame(b,room,porch['fireplaces'][0])
+        camera=demo_seed.piece_hosts_porch_camera(model)
+        eye=[camera['position'][0]/.3048,-camera['position'][2]/.3048,camera['position'][1]/.3048]
+        self.assertLess(eye[0],min(p[0] for p in porch['polygon']))
+        self.assertGreater(sum((eye[i]-frame['face'][i])*frame['inward'][i] for i in (0,1)),0)
+        target=camera['target'];forward=[target[i]-camera['position'][i] for i in range(3)]
+        length=math.hypot(*forward);forward=[v/length for v in forward]
+        for item in b['items']:
+            if item['host']['piece'].get('porch')!=porch['id']:continue
+            at=world_point(b,item['host']);world=[at[0]*.3048,at[2]*.3048,-at[1]*.3048]
+            ray=[world[i]-camera['position'][i] for i in range(3)]
+            self.assertGreater(sum(a*v for a,v in zip(ray,forward))/math.hypot(*ray),math.cos(math.radians(15)))
+        source=Path(demo.__file__).read_text(encoding='utf-8')
+        self.assertIn('piece_hosts_porch_camera()',source)
 
     def test_bath_model_mirror_seed_and_shot(self):
         code = r'''

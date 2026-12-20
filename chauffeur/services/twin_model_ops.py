@@ -332,7 +332,9 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
 
     def compose(inplace):
         from services import twin_fixtures
+        from services.twin_piece_frames import piece_identities, cascade_piece_items
         work = deepcopy(prepared)
+        identities = piece_identities(work) if any(str(m.get('op', '')).startswith('delete') for m in members) else None
         column_changes.clear()
         if _bed_notes is not None:
             _bed_notes.clear()
@@ -351,6 +353,10 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
             observe_columns = _column_changes is not None and member.get('op') in (*twin_porch_posts.OPS, 'move_posts_to_roof')
             prior_columns = column_snapshot(work, member) if observe_columns else None
             work, _ = checked(work, member, index, (work, []), inplace)
+            if identities is not None and str(member.get('op', '')).startswith('delete'):
+                cascade_piece_items(identities, work)
+            if identities is not None:
+                identities = piece_identities(work)
             if observe_columns:
                 column_changes.append((prior_columns,column_snapshot(work, member)))
             if inplace:
@@ -963,7 +969,7 @@ def _merge_joint(building, joint, before):
                 piece['at'] = at
                 if name == 'runs' and sum((old_line['b'][i]-old_line['a'][i])*(line['b'][i]-line['a'][i]) for i in (0, 1)) < 0:
                     from services.twin_piece_frames import reframe_piece_items
-                    reframe_piece_items(building, before.get('piece_building', {}), dict(kind='run', id=piece['id']))
+                    reframe_piece_items(building, before, dict(kind='run', id=piece['id']))
             else:
                 hosts.rehost(building, piece['id'], {**host, 'wall': keep['id'], 'at': at})
     for roof in building.get('roofs', []):
@@ -3208,13 +3214,8 @@ def roof_support_noop(model, op):
 def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
     if isinstance(op, dict) and op.get('op') == 'batch':
         return apply_batch(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized, _bed_notes=_bed_notes)
-    # Capture before an in-place batch member can delete and later reuse an id.
-    piece_before = (deepcopy(model) if isinstance(op, dict) and str(op.get('op', '')).startswith('delete') else None)
     result, words = _apply(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized,
                            _batch_inplace=_batch_inplace, _bed_notes=_bed_notes)
-    if piece_before is not None:
-        from services.twin_piece_frames import cascade_piece_items
-        cascade_piece_items(piece_before, result)
     if not _batch_inplace and not roof_support_noop(model, op):
         _finish_model(_normalized[0] if _normalized is not None else model, result)
     return result, words

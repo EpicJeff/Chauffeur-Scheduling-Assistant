@@ -1,8 +1,8 @@
 import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
-import { cascadePieceItems, pieceFrame } from '../piece_frames.js';
-import { followPieceFixtures } from '../piece_fixture_hosts.js';
+import { cascadePieceItems, pieceFrame, pieceIdentities } from '../piece_frames.js';
+import { followPieceFixtures, updatePieceFixtureNormal } from '../piece_fixture_hosts.js';
 import { cachedModelRecord } from '../twin_library.js';
 import { OPS as ROOM_FIREPLACE_OPS, FIELDS as ROOM_FIREPLACE_FIELDS, roomFireplace, roomFireplaceFrame, roomFireplaceError, recordError as roomFireplaceRecordError, defaultRoomFireplaceAt, nextId as roomFireplaceId, normalizeRoomFireplaces } from '../room_fireplaces.js';
 import { FIELDS as YARD_FIRE_FIELDS, recordError as yardFireRecordError, nextId as yardFireId, yardFireplaceOutline } from '../yard_fireplaces.js';
@@ -488,12 +488,13 @@ export function applyLocal(plan, operation) {
     if (porch && !mintStairs(porch)) return null;
   }
   const bedNotes = [];
+  let identities=members.some(m=>m.op.startsWith('delete'))?pieceIdentities(result.plan):null;
   for (const member of members) {
     const before = FOLLOW_OPS.includes(member.op) ? structuredClone(result.plan) : null;
-    const deleted = member.op.startsWith('delete') ? structuredClone(result.plan) : null;
     const next = applyOne(result.plan, member, true);
     if (!next) return null;
-    if(deleted)cascadePieceItems(deleted,next.plan);
+    if(identities && member.op.startsWith('delete'))cascadePieceItems(identities,next.plan);
+    if(identities)identities=pieceIdentities(next.plan);
     if (before) cascadePieceItems(before,next.plan);
     if (before) {
       if (followLocalStructure(before, next.plan) === null) return null;
@@ -1630,7 +1631,7 @@ function applyOne(plan, operation, mutable = false) {
   if (operation.op === 'set_object' || operation.op === 'move_hosted') {
     // Opening slides use {at}, not a replacement object host.
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
-    const list = building && ['items', 'anchors', 'openings'].find(name => building[name]?.some(p => p.id === operation.id));
+    const list = building && ['items', 'anchors', 'openings', ...(operation.op==='move_hosted'?['devices']:[])].find(name => building[name]?.some(p => p.id === operation.id));
     const site = !operation.building && sitePieces(preview.site?.[operation.list]);
     const piece = list ? building[list].find(p => p.id === operation.id) : site && (operation.id ? site.find(p => p.id === operation.id) : site[operation.index]);
     if (!piece) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
@@ -1640,7 +1641,7 @@ function applyOne(plan, operation, mutable = false) {
       ...('offset' in operation ? { offset: operation.offset } : {}) } : operation.properties;
     if (properties?.host?.fireplace && list !== 'items') throw new LocalMissing('Only items can hang on a fireplace.');
     if (properties?.host?.piece) {
-      if (list !== 'items') throw new LocalMissing('Only items can hang on a piece.');
+      if (!['items','devices'].includes(list)) throw new LocalMissing('Only items and devices can hang on a piece.');
       const h=properties.host,vector=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
       if (!pieceFrame(building,h.piece)) throw new LocalMissing('The host piece is missing.');
       if (!vector(h.at)||!vector(h.normal)||Math.abs(Math.hypot(...h.normal)-1)>1e-3) return null;
@@ -1804,6 +1805,7 @@ function applyOne(plan, operation, mutable = false) {
     if ('at' in operation.change && !('anchor' in operation.change)) delete piece.anchor;
     for (const k of ['snap', 'anchor', 'anchors']) if (piece[k] === null) delete piece[k];
     if (!piece.anchor) delete piece.glow_part;
+    updatePieceFixtureNormal(preview,piece,operation.change);
     return { plan: preview, building: null, level: null, touched: { light_fixtures: [operation.id] } };
   }
   const kind = operation.op === 'move_wall' ? 'wall' : operation.op === 'move_joint' ? 'joint'

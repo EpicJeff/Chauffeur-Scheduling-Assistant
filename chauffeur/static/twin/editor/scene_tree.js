@@ -1,3 +1,4 @@
+import { cachedModelRecord } from '../twin_library.js';
 import { floorPiece, runFrame, islandFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
 import { pieceFrame } from '../piece_frames.js';
@@ -11,7 +12,7 @@ import { allPorches } from '../gutter_presence.js';
 import { porchPosts } from '../porch_posts.js';
 import { porchStairs } from '../porch_stairs.js';
 
-const label = (piece, kind) => piece.name || (kind === 'roof' && isSupported(piece) ? `Awning ${piece.id}` : `${kind[0].toUpperCase() + kind.slice(1).replaceAll('_', ' ')} ${piece.id}`);
+const label = (piece, kind) => piece.name || (kind==='item' && (cachedModelRecord(piece.asset)?.name || window.twinManifest?.[piece.asset]?.name || (piece.object_kind || 'item').replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()))) || (kind === 'roof' && isSupported(piece) ? `Awning ${piece.id}` : `${kind[0].toUpperCase() + kind.slice(1).replaceAll('_', ' ')} ${piece.id}`);
 const list = value => Array.isArray(value) ? value : value ? [value] : [];
 
 function haEntityNames(state) {

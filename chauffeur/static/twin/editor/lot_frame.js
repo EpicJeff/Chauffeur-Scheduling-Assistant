@@ -1,6 +1,16 @@
 import { contains } from '../twin_generator.js';
 import { roomFireplace } from '../room_fireplaces.js';
 import { pieceFrame, pieceVector } from '../piece_frames.js';
+import { hostPoint } from '../twin_hosts.js';
+
+// A move is a delta from the stored attachment, never the elevated draw centre.
+export function movePieceHost(building, piece, by) {
+  const frame=pieceFrame(building,piece.host.piece);
+  if(!frame)throw new Error('The host piece is missing.');
+  const normal=pieceVector(frame,piece.host.normal),dot=normal.reduce((s,v,i)=>s+v*(by[i] || 0),0);
+  const at=hostPoint(building,piece.host,piece.offset || 0).map((v,i)=>v+(by[i] || 0)-dot*normal[i]);
+  return hostedAt(building,piece.host,at,piece.offset || 0);
+}
 
 const rotate = (p, degrees) => {
   const a = degrees * Math.PI / 180;

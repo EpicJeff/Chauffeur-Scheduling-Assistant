@@ -43,9 +43,9 @@ def snapshot(building) -> dict:
                                  'polygon': deepcopy(polygon),
                                  'bounds': [min(p[0] for p in polygon), min(p[1] for p in polygon),
                                             max(p[0] for p in polygon), max(p[1] for p in polygon)]}
+    from services.twin_piece_frames import piece_refs, piece_identity, piece_frame
     return {'walls': walls, 'rooms': rooms,
-            'piece_building': deepcopy({k: building[k] for k in
-                ('id', 'state', 'joints', 'walls', 'rooms', 'levels', 'openings', 'fireplaces', 'runs', 'porches_detail', 'porches', 'porch', 'stairs', 'chimneys') if k in building}),
+            'piece_frames': {piece_identity(ref): piece_frame(building, ref) for ref in piece_refs(building)},
             'fireplaces': {f['id']: deepcopy(f) for f in building.get('fireplaces', [])
                            if f.get('state') != 'ghost'},
             'openings': {o['id']: deepcopy(o) for o in building.get('openings', [])
@@ -57,8 +57,8 @@ def snapshot(building) -> dict:
 
 def _surface(geometry, host):
     if 'piece' in host:
-        from services.twin_piece_frames import piece_frame
-        return piece_frame(geometry.get('piece_building', {}), host['piece'])
+        from services.twin_piece_frames import piece_identity
+        return geometry.get('piece_frames', {}).get(piece_identity(host['piece']))
     if 'fireplace' in host:
         fp = geometry.get('fireplaces', {}).get(host['fireplace'])
         surface = _surface(geometry, fp['host']) if fp else None

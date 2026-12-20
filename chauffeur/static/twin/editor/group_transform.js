@@ -10,9 +10,8 @@ import { sitePieces, sitePoints, objectOperation } from '../objects.js';
 import { fixtureReference, resolveFixture } from '../live/emitters.js';
 import { transformShape, shapeCentre, shapeOperation } from './site_shapes.js';
 import { findPost } from '../porch_posts.js';
-import { hostedAt } from './lot_frame.js';
+import { hostedAt, movePieceHost } from './lot_frame.js';
 import { transformOperation } from './transform_caps.js';
-import { pieceFrame, pieceVector } from '../piece_frames.js';
 
 const FT = .3048, rad = a => a * Math.PI / 180;
 const wrap = a => (a % 360 + 360) % 360;
@@ -137,9 +136,8 @@ export function hosted(r, at, { strict = false } = {}) {
     return next;
   };
   if(host.piece) {
-    const f=pieceFrame(r.building,host.piece),n=pieceVector(f,host.normal),origin=hostPoint(r.building,host,r.piece.offset || 0);
-    const target=[at[0],at[1],at[2] ?? origin[2]],dot=target.reduce((s,v,i)=>s+(v-origin[i])*n[i],0);
-    return checked(hostedAt(r.building,host,target.map((v,i)=>v-dot*n[i]),r.piece.offset || 0));
+    const origin=hostPoint(r.building,host,r.piece.offset || 0);
+    return checked(movePieceHost(r.building,r.piece,origin.map((v,i)=>(at[i] ?? v)-v)));
   }
   if (host.fireplace) return checked(hostedAt(r.building, host, at, r.piece.offset || 0));
   if (host.ground) return checked({ ...host, at });

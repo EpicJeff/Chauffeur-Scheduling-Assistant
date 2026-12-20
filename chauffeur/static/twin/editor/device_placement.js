@@ -111,13 +111,13 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
       if (anchor) return { op: 'place_device', device: device.device_id, anchor: anchor.id };
       const opening = building.openings?.find(o => o.id === id && o.kind !== 'window' && o.state !== 'ghost');
       if (opening) {
-        const surface = library.surfaceAt(event);
+        const surface = library.surfaceAt(event,{pieceSurfaces:true});
         const host = surface && openingHost(building, opening, surface.side);
         if (host) return { op: 'place_device', device: device.device_id, building: building.id, host };
       }
     }
     const surface = surfaceKind === 'ceiling' ? library.ceilingAt(event)
-      : library.surfaceAt(event) || (!surfaceKind && library.ceilingAt(event, true));
+      : library.surfaceAt(event,{pieceSurfaces:true}) || (!surfaceKind && library.ceilingAt(event, true));
     if (surface?.kind === 'fireplace') throw new Error('Only Library items hang on a fireplace. Pick a wall, floor, ceiling or door for this device.');
     if (!surfaceKind && !['wall', 'room', 'piece'].includes(surface?.kind)) {
       const yard = yardOperation(device, event);

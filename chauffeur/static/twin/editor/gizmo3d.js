@@ -182,6 +182,13 @@ export function createGizmo3d({
   let activePickers = [];
   let currentHandles = [];
   let hoveredKind = null;
+  function dragPieceMeshes(g, building, ref) {
+    const key=JSON.stringify([building,ref.kind,ref.id,ref.porch]);
+    if(g.pieceMeshKey!==key) {
+      g.pieceMeshKey=key;g.pieceMeshes=pieceRenderMeshes(view.scene,building,ref);
+    }
+    return g.pieceMeshes;
+  }
   let gesture = null;
   let preview = null;
   let lastFrameMs = null;
@@ -1205,7 +1212,7 @@ export function createGizmo3d({
       let surface = !Number.isFinite(exact) && g.handle.kind === 'gizmo_move_free'
         && delta.move && r.kind === 'item' && r.building
         && (r.piece.host?.wall || r.piece.host?.fireplace || r.piece.host?.piece)
-        ? surfaceAt?.(event, {modelParts:false, skip:['item','anchor','device']}) : null;
+        ? surfaceAt?.(event, {modelParts:false, pieceSurfaces:true, skip:['item','anchor','device',...(!r.piece.host?.piece?['room']:[])]}) : null;
       if(!surface && surfaceAt && !Number.isFinite(exact) && g.handle.kind==='gizmo_move_free' && r.kind==='item' && r.building && r.piece.host?.piece) {
         setRay(event);
         const p=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),new THREE.Vector3());
@@ -1214,6 +1221,7 @@ export function createGizmo3d({
           if(inPolygon(g.source.site?.lot || [],p.x/FT,-p.z/FT))surface={kind:'ground',building:r.building,point:worldToPlan(r.building,p,g.source)};
         }
       }
+      if(['room','ground'].includes(surface?.kind) && !r.piece.host?.piece)surface=null;
       const host = surface?.kind === 'wall' ? {wall:surface.piece.id, side:surface.side}
         : surface?.kind === 'fireplace' ? {fireplace:surface.piece.id} : surface?.kind==='piece'?{piece:surface.ref}
         : surface?.kind==='room'?{[surface.surface || 'floor']:surface.piece.id}:surface?.kind==='ground'?{ground:true}:null;
@@ -1230,7 +1238,7 @@ export function createGizmo3d({
         const at=hostPointFor(h),origin=planToWorld(r.building,at,g.source);
         const normal=pieceVector({yaw_deg:r.building.rotation || 0},n),direction=new THREE.Vector3(normal[0],normal[2],-normal[1]);
         const ray=new THREE.Ray(origin.clone().addScaledVector(direction,.5*FT),direction.clone().negate());
-        const hit=pieceRayHit(ray,pieceRenderMeshes(view.scene,r.building.id,h.piece),r.building.id,h.piece);
+        const hit=pieceRayHit(ray,dragPieceMeshes(g,r.building.id,h.piece),r.building.id,h.piece);
         if(hit && hit.distance<=FT)operation.host=hostedAt(r.building,h,worldToPlan(r.building,hit.point,g.source),0);
       }
     } catch (error) {

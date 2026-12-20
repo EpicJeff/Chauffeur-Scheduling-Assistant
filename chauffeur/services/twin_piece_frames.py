@@ -93,11 +93,39 @@ def piece_vector(frame, vector):
     return [c*vector[0]-s*vector[1], s*vector[0]+c*vector[1], vector[2]]
 
 
+def piece_refs(building):
+    for kind, collection in (('run', 'runs'), ('stair', 'stairs'), ('chimney', 'chimneys')):
+        for p in building.get(collection, []):
+            if p.get('id'):
+                yield dict(kind=kind, id=p['id'])
+    for porch in _porches(building):
+        if not porch.get('id'):
+            continue
+        yield dict(kind='porch', id=porch['id'])
+        for kind, collection in PORCH_COLLECTIONS.items():
+            for p in porch.get(collection, []):
+                if p.get('id'):
+                    yield dict(kind=kind, id=p['id'], porch=porch['id'])
+
+
+def piece_identity(ref):
+    return ref.get('kind'), ref.get('id'), ref.get('porch')
+
+
+def piece_identities(model):
+    """Deletion history needs identities, including retained ghost records only."""
+    return {'buildings': [dict(id=b['id'], piece_identities={piece_identity(r) for r in piece_refs(b)})
+                          for b in model.get('buildings', [])]}
+
+
 def cascade_piece_items(before, after):
     """Delete dependents in the same transaction, including generic deletes.
 
     Ghost/lost pieces still have records and must retain their items.
     """
+    def existed(building, ref):
+        return (piece_identity(ref) in building['piece_identities'] if 'piece_identities' in building
+                else piece_record(building, ref) is not None)
     for b in after.get('buildings', []):
         old = next((p for p in before.get('buildings', []) if p['id'] == b['id']), None)
         if old is not None:
@@ -106,7 +134,7 @@ def cascade_piece_items(before, after):
                 prior = {i['id'] for i in b.get(collection, [])}
                 if collection in b:
                     b[collection] = [i for i in b[collection] if not (ref := (i.get('host') or {}).get('piece'))
-                                     or piece_record(old, ref) is None or piece_record(b, ref) is not None]
+                                     or not existed(old, ref) or piece_record(b, ref) is not None]
                 removed.update(prior - {i['id'] for i in b.get(collection, [])})
             for name in ('flags', 'checked_flags'):
                 if removed and name in b:
@@ -118,7 +146,7 @@ def cascade_piece_items(before, after):
         ref = dict(kind=h.get('piece_kind'), id=h.get('id'), **({'porch': h['porch']} if 'porch' in h else {}))
         old = next((b for b in before.get('buildings', []) if b['id'] == h.get('building')), None)
         new = next((b for b in after.get('buildings', []) if b['id'] == h.get('building')), None)
-        return old is not None and piece_record(old, ref) is not None and (new is None or piece_record(new, ref) is None)
+        return old is not None and existed(old, ref) and (new is None or piece_record(new, ref) is None)
     for rows in after.get('light_fixtures', {}).values():
         rows[:] = [f for f in rows if not any(deleted(a) for a in [f.get('anchor'), *f.get('anchors', [])])]
 
@@ -172,7 +200,7 @@ def piece_bounds(building, ref):
     """Authored body bounds in the registered frame, for agent face placement.
 
     Render hits remain authoritative for hand placement and build-time reseating.
-    x runs along the piece; front is +y (the exposed side of a wall run).
+    x runs along the piece; front follows its exposed/inward side.
     """
     p, f = piece_record(building, ref), piece_frame(building, ref)
     if p is None or f is None:
@@ -261,10 +289,22 @@ def resolve_piece_host(building, host):
         raise ValueError('Choose front, top, left or right for the piece face.')
     lo, hi = piece_bounds(building, host['piece'])
     at = [(a+b)/2 for a,b in zip(lo, hi)]
-    axis, end, normal = {'front':(1, 1, [0,1,0]), 'top':(2, 1, [0,0,1]),
-                         'left':(0, 0, [-1,0,0]), 'right':(0, 1, [1,0,0])}[face]
-    if host['piece']['kind'] == 'run' and not floor_piece(piece_record(building, host['piece'])) and piece_record(building, host['piece'])['host']['side'] == 'right' and face == 'front':
-        end, normal = 0, [0,-1,0]
+    ref = host['piece']; p = piece_record(building, ref)
+    sign = 1
+    if ref['kind'] == 'run' and not floor_piece(p):
+        sign = 1 if p['host']['side'] == 'left' else -1
+    elif ref['kind'] in ('porch_fireplace', 'porch_door', 'porch_stair'):
+        f = piece_frame(building, ref)
+        po = next(po for po in _porches(building) if po['id'] == ref['porch'])
+        room = next((r for r in building.get('rooms', []) if r['id'] == ref['porch']), dict(po, kind='porch', level=f['level']))
+        fr = dict(porch_fireplace=porch_fireplace_frame, porch_door=porch_door_frame,
+                  porch_stair=porch_stair_frame)[ref['kind']](building, room, p)
+        inward = piece_vector(dict(f, yaw_deg=-f['yaw_deg']), [*fr.get('inward', [-v for v in fr['out']])[:2], 0])
+        sign = 1 if inward[1] > 0 else -1
+    # Viewer faces the front: their left is +x when front is +y.
+    axis, end, normal = {'front':(1, int(sign > 0), [0,sign,0]), 'top':(2, 1, [0,0,1]),
+                         'left':(0, int(sign > 0), [sign,0,0]),
+                         'right':(0, int(sign < 0), [-sign,0,0])}[face]
     at[axis] = (lo, hi)[end][axis]
     for key, coordinate in (('u', 1 if axis == 0 else 0), ('z', 2)):
         if key in host:
@@ -285,7 +325,8 @@ def reframe_piece_items(building, before, ref):
     Convert through the old plan point/normal, rather than assuming a fixed
     handedness or zero origin shift. A reversal negates both plan components.
     """
-    old, new = piece_frame(before, ref), piece_frame(building, ref)
+    old = before['piece_frames'].get(piece_identity(ref)) if 'piece_frames' in before else piece_frame(before, ref)
+    new = piece_frame(building, ref)
     if old is None or new is None:
         return
     inverse = dict(new, yaw_deg=-new['yaw_deg'])

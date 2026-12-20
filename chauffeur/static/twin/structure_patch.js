@@ -390,14 +390,7 @@ export function structurePatch(before, after, stretched = null) {
     }
   }
   if (!walls.size && !rooms.size && !porches.size && !roofs.size && !changedRuns.size) {
-    // An item-only deform omits the host's meshes. Keep generation for these
-    // edits; structural patches below already include each affected host and
-    // its children, so post and porch edits retain their existing local path.
-    const pieceChildren=new Set([...changedIds(before.items||[],after.items||[])].filter(id=>
-      [before,after].some(b=>b.items?.some(i=>i.id===id&&i.host?.piece))));
-    if(pieceChildren.size)return {walls:new Set(),rooms:new Set(),floors:new Set(),children:pieceChildren,
-      owners:new Set(pieceChildren),roofs:new Set(),porches:new Set(),foundation:false,
-      fallback:'piece host reseating',allowFollow:false};
+    // Hosted child records can be generated alone using the live host meshes.
     // Non-deformable hosted object transforms (scale, rotation, scale_axes,
     // mirror) patch only their own item/anchor owners without rebuilding.
     const children = new Set();
@@ -405,6 +398,7 @@ export function structurePatch(before, after, stretched = null) {
     for (const list of ['items', 'anchors']) {
       for (const id of changedIds(before[list] || [], after[list] || [])) {
         const a = before[list]?.find(p => p.id === id), b = after[list]?.find(p => p.id === id);
+        if (list==='items' && (a?.host?.piece || b?.host?.piece) && !a?.device && !b?.device) {children.add(id);continue;}
         if (!a || !b || a.device || b.device || a.state === 'ghost' || b.state === 'ghost'
             || same(stripFields(a, ITEM_DEFORMABLE), stripFields(b, ITEM_DEFORMABLE))
             || !same(stripFields(a, OBJECT_PATCH_FIELDS), stripFields(b, OBJECT_PATCH_FIELDS))) {
@@ -417,7 +411,8 @@ export function structurePatch(before, after, stretched = null) {
     if (eligible && children.size && !changedOpenings.size
         && !changedIds(before.fixtures || [], after.fixtures || []).size
         && !sectionChanges.size && !roofRecordChanges.size) {
-      const fallback = [before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))
+      const pieceOnly=[...children].every(id=>[before,after].some(b=>b.items?.some(i=>i.id===id&&i.host?.piece)));
+      const fallback = !pieceOnly && [before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))
         ? 'implicit fixture hosts' : null;
       return {walls: new Set(), rooms: new Set(), floors: new Set(), children, owners: new Set(children),
         roofs: new Set(), porches: new Set(), foundation: false, fallback, allowFollow: false, childrenOnly: true};
