@@ -10,9 +10,9 @@ The Lights tool reads the facing from the surface it hit. A wall hit carries its
 
 When the Lights tool hits a room fireplace, it takes the fireplace's outward facing from the wall the fireplace is built on (the same rule the Library already uses for items hung on a fireplace), turned with the building. The point is already on the fireplace's front face, so the model sits flush on the chimney breast.
 
-This covers placing, moving and Re-placing a model fixture, and area lights set to face out.
+This covers placing or moving (Move) a model fixture, and area lights on Clicked face. Explicit Out keeps the fixed lot direction, as on walls. Line fixtures drawn on a fireplace now default to Out/In as on a wall.
 
-Fixtures already saved flat on a fireplace keep their stored facing. Re-place (or move) them once to fix them.
+Fixtures already saved flat on a fireplace keep their stored facing until moved. Use Move once to fix them.
 
 ## Out of scope
 

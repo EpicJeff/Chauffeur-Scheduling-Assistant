@@ -137,17 +137,18 @@ const nearVector=(actual,expected)=>{
  assert.equal(actual?.length,expected.length);
  actual.forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<1e-9,`${actual} != ${expected}`));
 };
-async function fireplaceSetup(rotation){
+async function fireplaceSetup(rotation,side='left',placement='breast'){
  const s=setup(),{fireplaceSurface}=await import(file('static/twin/editor/library.js'));
- const wall={id:'w1',from:[0,0],to:[20,0],thickness:.5,level:'L1'};
- const piece={id:'fp1',host:{wall:'w1',side:'left'},at:10,placement:'breast',width_ft:6,depth_ft:2};
+ const wall={id:'w1',from:[0,0],to:[20,0],thickness:.5,level:'L1',...(placement==='flush'?{exterior:true}:{})};
+ const piece={id:'fp1',host:{wall:'w1',side},at:10,placement,width_ft:6,depth_ft:2};
  const b={id:'house',position:[40,30],rotation,base:2,levels:[{id:'L1',elevation:0,ceiling:9}],walls:[wall],fireplaces:[piece],
-  rooms:[{id:'room',level:'L1',polygon:[[0,0],[20,0],[20,15],[0,15]]}]};
+  rooms:[{id:'room',level:'L1',polygon:[[0,0],[20,0],[20,15],[0,15]].map(([x,y])=>[x,side==='right'?-y:y])}]};
  s.plan.buildings=[b];
  s.library.surfaceAt=ev=>fireplaceSurface(b,piece,[ev.clientX,0,ev.clientY]);
  s.library.ground=()=>{throw Error('fireplace click fell to ground');};
  const a=rotation*Math.PI/180;
- return {...s,b,wall,normal:[-Math.sin(a),Math.cos(a),0],
+ const sign=side==='right'?-1:1;
+ return {...s,b,wall,normal:[-Math.sin(a)*sign,Math.cos(a)*sign,0],
   lotPoint:(x,y,z)=>[40+x*Math.cos(a)-y*Math.sin(a),30+x*Math.sin(a)+y*Math.cos(a),z]};
 }
 for(const rotation of [0,90])for(const kind of ['fireplace','wall'])await test(`lamp_model_on_${kind}_rotation_${rotation}_faces_out_without_gap`,async()=>{
@@ -161,6 +162,19 @@ for(const rotation of [0,90])for(const kind of ['fireplace','wall'])await test(`
   assert.deepEqual(s.errors,[]);assert.equal(s.sent.length,1);assert.equal(s.sent[0].op,'add_light_fixture');
   const f=s.sent[0].fixture;assert.equal(f.shape,'model');assert.equal(f.ref,'floor');assert.equal(f.building,'house');assert.equal(f.level,'L1');
   nearVector(f.mount_normal,s.normal);nearVector(f.at,s.lotPoint(10,kind==='wall'?.25:2.25,6));
+ }finally{s.signal.abort();window.twinManifest=previous;window.promptChoice=previousChoice;}
+});
+for(const [side,placement,y] of [['right','breast',-2.25],['left','flush',.25]])await test(`lamp_model_on_${side}_${placement}_fireplace_front`,async()=>{
+ const {createFixtureEditor}=await modules(),s=await fireplaceSetup(0,side,placement),previous=window.twinManifest,previousChoice=window.promptChoice;
+ window.twinManifest={lamp:{kind:'lamp',name:'Lamp'}};window.promptChoice=async()=> 'lamp';
+ const e=createFixtureEditor({...s,signal:s.signal.signal,report:err=>s.errors.push(err)});
+ try{
+  const hit=s.library.surfaceAt(evt(10,6));nearVector(hit.point,[10,y,6]);
+  assert.equal(hit.room?.id,'room');if(placement==='flush')assert.equal(s.wall.exterior,true);
+  await e.addLampModel('light.a');e.pointerDown(evt(10,6));await e.pointerUp(evt(10,6));
+  assert.deepEqual(s.errors,[]);assert.equal(s.sent.length,1);assert.equal(s.sent[0].op,'add_light_fixture');
+  const f=s.sent[0].fixture;assert.equal(f.shape,'model');assert.equal(f.ref,'floor');assert.equal(f.building,'house');assert.equal(f.level,'L1');
+  nearVector(f.mount_normal,side==='right'?[0,-1,0]:[0,1,0]);nearVector(f.at,s.lotPoint(10,y,6));
  }finally{s.signal.abort();window.twinManifest=previous;window.promptChoice=previousChoice;}
 });
 for(const rotation of [0,90])await test(`move_model_to_fireplace_rotation_${rotation}_faces_out_without_gap`,async()=>{
