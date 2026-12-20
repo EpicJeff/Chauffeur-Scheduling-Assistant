@@ -15,7 +15,7 @@ import { propertyPath } from './dock.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { libUrl, modelRecord } from '../twin_library.js';
 import { glowHostModel } from '../own_glow.js';
-import { anchorsOf, lightShape } from '../model_anchors.js';
+import { anchorsOf, lightShape, hostSurfaceNormal } from '../model_anchors.js';
 import { libraryModelHref } from './library.js';
 import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
 import { PICK_LAYER, contains } from '../twin_generator.js';
@@ -539,6 +539,13 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
           x -= dy / length * offset; y += dx / length * offset;
         }
         normal = length ? [sign * (-dy * Math.cos(a) - dx * Math.sin(a)) / length, sign * (-dy * Math.sin(a) + dx * Math.cos(a)) / length, 0] : normal;
+      } else if (hit.kind === 'fireplace' && hit.piece) {
+        const local = hostSurfaceNormal(b, {fireplace: hit.piece.id});
+        if (local) {
+          // Fireplace hits already include the wall face and breast depth.
+          if (gap) { x += local[0] / 12; y += local[1] / 12; z += local[2] / 12; }
+          normal = [local[0] * Math.cos(a) - local[1] * Math.sin(a), local[0] * Math.sin(a) + local[1] * Math.cos(a), local[2]];
+        }
       } else if (gap && hit.kind === 'room') z += (hit.surface === 'ceiling' ? -1 : 1) / 12;
       return { at: [p[0] + x * Math.cos(a) - y * Math.sin(a), p[1] + x * Math.sin(a) + y * Math.cos(a),
         z + (b.base || 0) + buildingGround(getPlan(), b)], building: b.id, level: hit.level, normal,
