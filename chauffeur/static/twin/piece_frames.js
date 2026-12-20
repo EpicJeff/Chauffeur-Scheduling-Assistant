@@ -141,13 +141,37 @@ function segmentChanges(before, after) {
   return changes;
 }
 
+function polygonFrameChanges(before, after) {
+  const changes=new Map();
+  for(const ref of sitePieceRefs(before)) {
+    if(!['pad','pool','spa'].includes(ref.kind)||'segment' in ref)continue;
+    const a=sitePieceRecord(before,ref).polygon || [],b=sitePieceRecord(after,ref)?.polygon || [];
+    if(JSON.stringify(a)===JSON.stringify(b))continue;
+    const old=pieceFrame(before,ref),next=pieceFrame(after,ref);
+    if(!old||!next||old.yaw_deg===next.yaw_deg&&old.origin.every((v,i)=>v===next.origin[i]))continue;
+    const turn={yaw_deg:next.yaw_deg-old.yaw_deg};
+    const follows=(p,i)=>{const d=pieceVector(turn,[p[0]-a[0][0],p[1]-a[0][1],0]);
+      return Math.hypot(b[0][0]+d[0]-b[i][0],b[0][1]+d[1]-b[i][1])<=1e-7;};
+    // The same polygon moved rigidly: keep every local host record untouched.
+    if(a.length===b.length&&a.every(follows))continue;
+    changes.set(JSON.stringify([ref.kind,ref.id]),[old,next]);
+  }
+  return changes;
+}
+
 // Cascade only real deletions. A lost/ghost frame is a check, not deletion.
 export function cascadePieceItems(before, after, {reindexSite=true}={}) {
   const exists = (b,ref) => b.pieceIdentities ? b.pieceIdentities.has(pieceIdentity(ref)) : !!pieceRecord(b,ref);
   const siteExists=(p,r)=>p.site?.pieceIdentities ? p.site.pieceIdentities.has(pieceIdentity(r)) : !!sitePieceRecord(p,r)&&siteSegmentExists(p,r);
   const changes=reindexSite?segmentChanges(before,after):new Map();
+  const polygonFrames=reindexSite?polygonFrameChanges(before,after):new Map();
   const keepSegment=(r,point,vectors=[])=>{
     if(!r?.site)return true;
+    const frames=!('segment' in r)&&polygonFrames.get(JSON.stringify([r.kind,r.id]));
+    if(frames&&point){const [old,next]=frames,inverse={yaw_deg:-next.yaw_deg},world=pieceVector(old,point);
+      point.splice(0,3,...pieceVector(inverse,world.map((v,i)=>old.origin[i]+v-next.origin[i])));
+      for(const v of vectors)if(v)v.splice(0,3,...pieceVector(inverse,pieceVector(old,v)));
+    }
     const choices=changes.get(JSON.stringify([r.kind,r.id]))?.get(r.segment);
     if(!choices)return true;if(!choices.length)return false;
     const old=pieceFrame(before,r),world=old&&point?pieceVector(old,point).map((v,i)=>old.origin[i]+v):null;let target=choices[0];
@@ -161,9 +185,11 @@ export function cascadePieceItems(before, after, {reindexSite=true}={}) {
     }
     r.segment=target;
     const next=old&&point?pieceFrame(after,r):null;
-    if(next&&(old.yaw_deg!==next.yaw_deg||old.origin.some((v,i)=>v!==next.origin[i]))){const inverse={yaw_deg:-next.yaw_deg};
-      point.splice(0,3,...pieceVector(inverse,world.map((v,i)=>v-next.origin[i])));
-      for(const v of vectors)if(v)v.splice(0,3,...pieceVector(inverse,pieceVector(old,v)));
+    if(next&&(old.yaw_deg!==next.yaw_deg||old.origin.some((v,i)=>v!==next.origin[i]))){
+      const record=sitePieceRecord(after,r),points=record.polyline || record.points || record.polygon,a=points[target],b=points[(target+1)%points.length];
+      const along=pieceVector({yaw_deg:-next.yaw_deg},world.map((v,i)=>v-next.origin[i]))[0];
+      // Keep across, height and vectors relative to the turned face.
+      point[0]=Math.max(0,Math.min(Math.hypot(b[0]-a[0],b[1]-a[1]),along));
     }
     return true;
   };

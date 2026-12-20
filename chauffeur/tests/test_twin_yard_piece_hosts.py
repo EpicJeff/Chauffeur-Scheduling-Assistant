@@ -373,6 +373,7 @@ assert.deepEqual(p.site.furniture,config.expected);
 """,dict(plan=initial,ops=operations,expected=free['site']['furniture'])),0)
 
     def test_segment_edits_all_kinds_and_vertices(self):
+        from services.twin_piece_frames import piece_vector
         cases=[]
         for kind,collection,field,closed in [('fence','fence','polyline',False),('pad','hardscape','points',False),('retaining_wall','terraces','polygon',True)]:
             for edit in ('insert','remove'):
@@ -406,7 +407,16 @@ assert.deepEqual(p.site.furniture,config.expected);
                             self.assertEqual([f['id'] for f in q['light_fixtures']['light.invented']],[i['id'] for i in items])
                             for item in items:
                                 prior=next(i for i in p['site']['furniture'] if i['id']==item['id'])
-                                self.assertAlmostEqual(math.dist(hosts.world_point(p,prior['host']),hosts.world_point(q,item['host'])),0)
+                                world=hosts.world_point(p,prior['host']);frame=piece_frame(q,item['host']['piece'])
+                                if piece_frame(p,prior['host']['piece'])['yaw_deg']==frame['yaw_deg']:
+                                    self.assertAlmostEqual(math.dist(world,hosts.world_point(q,item['host'])),0)
+                                else:
+                                    segment=item['host']['piece']['segment'];points=new[field]
+                                    along=piece_vector(dict(yaw_deg=-frame['yaw_deg']),[world[i]-frame['origin'][i] for i in range(3)])[0]
+                                    expected=max(0,min(math.dist(points[segment],points[(segment+1)%len(points)]),along))
+                                    self.assertAlmostEqual(item['host']['at'][0],expected)
+                                    self.assertEqual(item['host']['at'][1:],prior['host']['at'][1:])
+                                    self.assertEqual(item['host']['normal'],prior['host']['normal'])
                         elif vertex==2:
                             self.assertEqual([i['host']['piece']['segment'] for i in items],list(range(0,1))+[2]+list(range(3,count+1)))
                             self.assertAlmostEqual(items[1]['host']['at'][0],2)
@@ -421,7 +431,7 @@ const stable=v=>JSON.parse(JSON.stringify(v,(_,x)=>typeof x==='number'?Math.roun
 for(const c of config.cases){cascadePieceItems(c.before,c.after);assert.deepEqual(stable(c.after),stable(c.expected));}
 """,dict(cases=cases)),0)
 
-    def test_topology_preserves_world_points_and_vectors(self):
+    def test_topology_projects_along_and_keeps_face_coordinates(self):
         from services.twin_piece_frames import piece_vector
         cases=[]
         for kind,collection,field in [('fence','fence','polyline'),('pad','hardscape','points')]:
@@ -438,31 +448,52 @@ for(const c of config.cases){cascadePieceItems(c.before,c.after);assert.deepEqua
                 if edit in ('split','tie'):q['site'][collection][0][field].insert(2,[12,.04 if edit=='split' else 0])
                 else:q['site'][collection][0][field].pop(1)
                 target=2 if edit=='split' else 1 if edit=='tie' else 0
-                case=dict(before=p,after=copy.deepcopy(q),target=target,point=hosts.world_point(p,h),normal=piece_vector(piece_frame(p,ref),h['normal']),facing=piece_vector(piece_frame(p,ref),[1,0,0]))
+                world=hosts.world_point(p,h);frame=piece_frame(q,dict(ref,segment=target))
+                local=piece_vector(dict(yaw_deg=-frame['yaw_deg']),[world[i]-frame['origin'][i] for i in range(3)])
+                a,b=q['site'][collection][0][field][target:target+2]
+                expected=[max(0,min(math.dist(a,b),local[0])),*h['at'][1:]]
+                case=dict(before=p,after=copy.deepcopy(q),target=target,at=expected,normal=h['normal'],facing=[1,0,0])
                 cases.append(case);cascade_piece_items(p,q)
                 with self.subTest(kind=kind,edit=edit):
                     for item in q['site']['furniture']+q['site']['devices']:
                         self.assertEqual(item['host']['piece']['segment'],target)
-                        self.assertAlmostEqual(math.dist(hosts.world_point(q,item['host']),case['point']),0)
-                        self.assertAlmostEqual(math.dist(piece_vector(piece_frame(q,item['host']['piece']),item['host']['normal']),case['normal']),0)
+                        self.assertAlmostEqual(math.dist(item['host']['at'],expected),0)
+                        self.assertEqual(item['host']['normal'],h['normal'])
+                        if edit in ('merge','tie'):
+                            self.assertAlmostEqual(math.dist(hosts.world_point(q,item['host']),world),0)
+                        if edit=='merge-turn':self.assertAlmostEqual(hosts.world_point(q,item['host'])[1],0)
                     if edit=='split':self.assertTrue(0<=q['site']['furniture'][0]['host']['at'][0]<=math.hypot(4,.04))
                     anchor=q['light_fixtures']['light.invented'][0]['anchor']
                     self.assertEqual(anchor['host']['segment'],target)
-                    frame=piece_frame(q,dict(ref,segment=target))
+                    self.assertAlmostEqual(math.dist(anchor['local'],expected),0)
                     for name in ('normal','facing'):
-                        self.assertAlmostEqual(math.dist(piece_vector(frame,anchor[name]),case[name]),0)
+                        self.assertEqual(anchor[name],case[name])
         self.assertEqual(run(r"""
-const {cascadePieceItems,pieceFrame,pieceVector}=await import(file('static/twin/piece_frames.js'));
-const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
 const near=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-7));
 for(const c of config.cases){cascadePieceItems(c.before,c.after);
  for(const item of [...c.after.site.furniture,...c.after.site.devices]){
-  const h=item.host;assert.equal(h.piece.segment,c.target);near(hostPoint(c.after,h),c.point);near(pieceVector(pieceFrame(c.after,h.piece),h.normal),c.normal);
+  const h=item.host;assert.equal(h.piece.segment,c.target);near(h.at,c.at);assert.deepEqual(h.normal,c.normal);
   if(c.target===2)assert.ok(h.at[0]>=0&&h.at[0]<=Math.hypot(4,.04));
  }
- const a=c.after.light_fixtures['light.invented'][0].anchor,h={piece:{kind:a.host.piece_kind,id:a.host.id,site:true,segment:a.host.segment},at:a.local,normal:a.normal};
- assert.equal(a.host.segment,c.target);near(hostPoint(c.after,h),c.point);near(pieceVector(pieceFrame(c.after,h.piece),a.normal),c.normal);near(pieceVector(pieceFrame(c.after,h.piece),a.facing),c.facing);
+ const a=c.after.light_fixtures['light.invented'][0].anchor;
+ assert.equal(a.host.segment,c.target);near(a.local,c.at);assert.deepEqual(a.normal,c.normal);assert.deepEqual(a.facing,c.facing);
 }
+""",dict(cases=cases)),0)
+
+    def test_topology_projection_clamps_to_segment_ends(self):
+        cases=[]
+        for along,expected in [(-30,0),(30,16)]:
+            p=fixture();p['site']['fence'][0]['polyline']=[[0,0],[8,4],[16,0],[24,0]]
+            h=host(dict(REFS[3],segment=1));h['at'][0]=along
+            p['site']['furniture']=[dict(id='lamp',host=h)]
+            q=copy.deepcopy(p);q['site']['fence'][0]['polyline'].pop(1);original=copy.deepcopy(q)
+            cascade_piece_items(p,q);actual=q['site']['furniture'][0]['host']
+            self.assertEqual(actual['at'],[expected,.1,1]);self.assertEqual(actual['normal'],h['normal'])
+            cases.append(dict(before=p,after=original,expected=actual))
+        self.assertEqual(run(r"""
+const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
+for(const c of config.cases){cascadePieceItems(c.before,c.after);assert.deepEqual(c.after.site.furniture[0].host,c.expected);}
 """,dict(cases=cases)),0)
 
     def test_terrace_editor_removal_retains_surviving_wall(self):
@@ -472,18 +503,127 @@ for(const c of config.cases){cascadePieceItems(c.before,c.after);
             pad['edges']=[dict(edge='sharp',wall=dict(material='stone')) if i in (segment,vertex) else dict(edge='slope') for i in range(4)]
             h=host(dict(REFS[2],segment=segment));p['site']['furniture']=[dict(id='lamp',host=h),dict(id='removed',host=host(dict(REFS[2],segment=vertex)))]
             q=copy.deepcopy(p);q['site']['terraces'][0]['polygon'].pop(vertex);q['site']['terraces'][0]['edges'].pop(vertex)
-            cases.append(dict(before=p,after=copy.deepcopy(q),target=target,point=hosts.world_point(p,h)))
+            cases.append(dict(before=p,after=copy.deepcopy(q),target=target,at=h['at']))
             cascade_piece_items(p,q)
             with self.subTest(vertex=vertex):
                 self.assertEqual([i['id'] for i in q['site']['furniture']],['lamp'])
                 self.assertEqual(q['site']['furniture'][0]['host']['piece']['segment'],target)
-                self.assertAlmostEqual(math.dist(hosts.world_point(q,q['site']['furniture'][0]['host']),hosts.world_point(p,h)),0)
+                self.assertEqual(q['site']['furniture'][0]['host']['at'][1:],h['at'][1:])
         self.assertEqual(run(r"""
 const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
 const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
 for(const c of config.cases){cascadePieceItems(c.before,c.after);assert.deepEqual(c.after.site.furniture.map(i=>i.id),['lamp']);
- const h=c.after.site.furniture[0].host;assert.equal(h.piece.segment,c.target);hostPoint(c.after,h).forEach((v,i)=>assert.ok(Math.abs(v-c.point[i])<1e-7));}
+ const h=c.after.site.furniture[0].host;assert.equal(h.piece.segment,c.target);assert.deepEqual(h.at.slice(1),c.at.slice(1));}
 """,dict(cases=cases)),0)
+
+    def test_terrace_corner_lamp_stays_inside_wall_bounds(self):
+        from services.twin_piece_frames import piece_bounds
+        p=twin_model.normalize(fixture())[0];pad=p['site']['terraces'][0]
+        pad['edges']=[dict(edge='sharp',wall=dict(material='stone')) if i==1 else dict(edge='slope') for i in range(4)]
+        h=host(dict(REFS[2],segment=1))
+        p,_=ops.apply(p,dict(op='add_site_item',list='furniture',id='furniture:lamp',asset='box',host=h))
+        polygon=copy.deepcopy(pad['polygon']);edges=copy.deepcopy(pad['edges']);polygon.pop(2);edges.pop(2)
+        operation=dict(op='update_pad',id='pad:0',polygon=polygon,edges=edges)
+        q,_=ops.apply(p,operation);actual=q['site']['furniture'][0]['host']
+        lo,hi=piece_bounds(q,actual['piece'])
+        self.assertTrue(lo[1]<=actual['at'][1]<=hi[1],(actual,lo,hi))
+        self.assertEqual(actual['at'][1:],h['at'][1:]);self.assertEqual(actual['normal'],h['normal'])
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const q=applyLocal(config.plan,config.op).plan,h=q.site.furniture[0].host,[lo,hi]=config.bounds;
+assert.ok(lo[1]<=h.at[1]&&h.at[1]<=hi[1]);h.at.forEach((v,i)=>assert.ok(Math.abs(v-config.expected.at[i])<1e-7));assert.deepEqual(h.normal,config.expected.normal);
+""",dict(plan=p,op=operation,expected=actual,bounds=[lo,hi])),0)
+
+    def test_polygon_frame_edits_preserve_world_pose_both_mirrors(self):
+        from services.twin_piece_frames import site_piece_record, piece_vector
+        cases=[]
+        for ref in [REFS[i] for i in (0,1,4,5)]:
+            for edit in ('remove0','drag0','drag1','drag2','move','rotate'):
+                p=fixture();h=dict(piece=copy.deepcopy(ref),at=[2,1,0],normal=[0,.6,.8])
+                p['site']['furniture']=[dict(id='lamp',host=copy.deepcopy(h))]
+                p['site']['devices']=[dict(id='sensor',host=copy.deepcopy(h))]
+                p['light_fixtures']={'light.invented':[dict(id='fixture',anchor=dict(host=dict(kind='piece',piece_kind=ref['kind'],id=ref['id'],site=True),local=h['at'][:],normal=h['normal'][:],facing=[1,0,0]))]}
+                q=copy.deepcopy(p);polygon=site_piece_record(q,ref)['polygon']
+                if edit=='remove0':polygon.pop(0)
+                elif edit.startswith('drag'):
+                    vertex=int(edit[-1]);polygon[vertex][1]+=1 if ref['kind']=='spa' else 4
+                else:
+                    for point in polygon:
+                        v=piece_vector(dict(yaw_deg=37 if edit=='rotate' else 0),[*point,0]);point[:]=[v[0]+3,v[1]+4]
+                original=copy.deepcopy(q);cascade_piece_items(p,q)
+                with self.subTest(ref=ref,edit=edit):
+                    if edit in ('move','rotate','drag2'):
+                        self.assertEqual(q,original)
+                    else:
+                        old_frame=piece_frame(p,ref);new_frame=piece_frame(q,ref)
+                        for item in q['site']['furniture']+q['site']['devices']:
+                            self.assertAlmostEqual(math.dist(hosts.world_point(q,item['host']),hosts.world_point(p,h)),0)
+                            self.assertAlmostEqual(math.dist(piece_vector(new_frame,item['host']['normal']),piece_vector(old_frame,h['normal'])),0)
+                        anchor=q['light_fixtures']['light.invented'][0]['anchor']
+                        self.assertAlmostEqual(math.dist(hosts.world_point(q,dict(piece=ref,at=anchor['local'],normal=anchor['normal'])),hosts.world_point(p,h)),0)
+                        for key in ('normal','facing'):
+                            self.assertAlmostEqual(math.dist(piece_vector(new_frame,anchor[key]),piece_vector(old_frame,p['light_fixtures']['light.invented'][0]['anchor'][key])),0)
+                cases.append(dict(before=p,after=original,expected=q))
+        self.assertEqual(run(r"""
+const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
+const stable=v=>JSON.parse(JSON.stringify(v,(_,x)=>typeof x==='number'?Math.round(x*1e8)/1e8:x));
+for(const c of config.cases){cascadePieceItems(c.before,c.after);assert.deepEqual(stable(c.after),stable(c.expected));}
+""",dict(cases=cases)),0)
+
+    def test_polygon_frame_edits_through_operations_and_batches(self):
+        from services.twin_piece_frames import site_piece_record
+        cases=[]
+        for ref in [REFS[i] for i in (0,1,4,5)]:
+            for edit in ('remove0','drag0','drag1','batch','move','rotate'):
+                p=fixture()
+                if ref['kind']!='spa':p['site']['pool']['features']=[]
+                p=twin_model.normalize(p)[0];h=dict(piece=copy.deepcopy(ref),at=[2,1,0],normal=[0,.6,.8])
+                p,_=ops.apply(p,dict(op='add_site_item',list='furniture',id='furniture:lamp',asset='box',host=h))
+                p,_=ops.apply(p,dict(op='place_device',device='invented_sensor',host=h))
+                p,_=ops.apply(p,dict(op='add_light_fixture',entity_id='light.invented',fixture=dict(shape='point',host=h)))
+                polygon=copy.deepcopy(site_piece_record(p,ref)['polygon'])
+                def operation(points):
+                    if ref==REFS[1]:return dict(op='update_pad',id=ref['id'],polygon=copy.deepcopy(points),edges=copy.deepcopy(p['site']['terraces'][0]['edges'][1:] if len(points)==3 else p['site']['terraces'][0]['edges']))
+                    if ref['kind']=='spa':return dict(op='update_pool_feature',id=ref['id'],polygon=copy.deepcopy(points))
+                    return dict(op='update_site_shape',list='pool' if ref['kind']=='pool' else 'hardscape',id=ref['id'],polygon=copy.deepcopy(points))
+                if edit in ('remove0','batch'):polygon.pop(0)
+                elif edit.startswith('drag'):polygon[int(edit[-1])][1]+=1 if ref['kind']=='spa' else 4
+                else:
+                    from services.twin_piece_frames import piece_vector
+                    polygon=[[v[0]+.1,v[1]+.1] for point in polygon for v in [piece_vector(dict(yaw_deg=1 if edit=='rotate' else 0),[*point,0])]]
+                op=operation(polygon)
+                if edit=='batch':
+                    polygon[1][1]+=.5;op=dict(op='batch',ops=[op,operation(polygon)])
+                q,_=ops.apply(p,op)
+                with self.subTest(ref=ref,edit=edit):
+                    for list_name in ('furniture','devices'):
+                        actual=q['site'][list_name][0]['host']
+                        if edit in ('move','rotate'):self.assertEqual(actual,h)
+                        else:self.assertAlmostEqual(math.dist(hosts.world_point(q,actual),hosts.world_point(p,h)),0)
+                    if edit not in ('move','rotate'):
+                        anchor=q['light_fixtures']['light.invented'][0]['anchor']
+                        self.assertAlmostEqual(math.dist(hosts.world_point(q,dict(piece=ref,at=anchor['local'],normal=anchor['normal'])),hosts.world_point(p,h)),0)
+                cases.append(dict(plan=p,op=op,expected=q))
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const near=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-7,`${v} != ${b[i]}`));
+for(const c of config.cases){const result=applyLocal(c.plan,c.op);assert.ok(result,JSON.stringify(c.op));const q=result.plan;
+ for(const list of ['furniture','devices']){near(q.site[list][0].host.at,c.expected.site[list][0].host.at);near(q.site[list][0].host.normal,c.expected.site[list][0].host.normal);}
+ near(q.light_fixtures['light.invented'][0].anchor.local,c.expected.light_fixtures['light.invented'][0].anchor.local);
+}
+""",dict(cases=cases)),0)
+
+    def test_cascade_words_exclude_unplaced_devices_and_scope_explicit_ids(self):
+        p=twin_model.normalize(fixture())[0]
+        p,_=ops.apply(p,dict(op='place_device',device='invented_sensor',host=host(REFS[3])))
+        for op in [dict(op='unplace_device',device='invented_sensor'),dict(op='batch',ops=[dict(op='unplace_device',device='invented_sensor')])]:
+            q,words=ops.apply(p,op);self.assertEqual(q['site']['devices'],[]);self.assertNotIn('hosted item',words)
+        # A hand-authored id collision across collections must not mask a cascade.
+        p['site']['furniture']=[dict(id='shared',host=host(REFS[3]))]
+        p['site']['devices'][0]['id']='shared'
+        q=copy.deepcopy(p);q['site']['furniture']=[];q['site']['devices']=[]
+        for op in [dict(op='delete_site_item',list='furniture',id='shared'),dict(op='batch',ops=[dict(op='delete_site_item',list='furniture',id='shared'),dict(op='delete',id='fence:0')])]:
+            self.assertIn('1 hosted item',ops._yard_cascade_words(p,q,'Deleted.',op))
 
     def test_cascade_words_exclude_explicit_deletes_and_keep_collection_identity(self):
         p=twin_model.normalize(fixture())[0]

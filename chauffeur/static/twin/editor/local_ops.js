@@ -499,7 +499,7 @@ export function applyLocal(plan, operation) {
   let identities=members.some(m=>m.op.startsWith('delete'))?pieceIdentities(result.plan):null;
   for (const member of members) {
     const before = FOLLOW_OPS.includes(member.op) ? structuredClone(result.plan) : null;
-    const topology=member.op==='update_pad'&&'polygon' in member || member.op==='update_site_shape'&&['fence','hardscape'].includes(member.list);
+    const topology=['update_pad','update_pool_feature'].includes(member.op)&&'polygon' in member || member.op==='update_site_shape'&&['fence','hardscape','pool'].includes(member.list);
     const priorSite=topology?{site:structuredClone(result.plan.site)}:null;
     const next = applyOne(result.plan, member, true);
     if (!next) return null;

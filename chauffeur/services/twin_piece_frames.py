@@ -161,6 +161,29 @@ def _segment_changes(before, after):
     return changes
 
 
+def _polygon_frame_changes(before, after):
+    """Reshapes can move the polygon datum; rigid transforms carry the hosts."""
+    changes = {}
+    for ref in site_piece_refs(before):
+        if ref['kind'] not in ('pad', 'pool', 'spa') or 'segment' in ref:
+            continue
+        a = site_piece_record(before, ref).get('polygon', [])
+        b = (site_piece_record(after, ref) or {}).get('polygon', [])
+        if a == b:
+            continue
+        old, new = piece_frame(before, ref), piece_frame(after, ref)
+        if not old or not new or old == new:
+            continue
+        turn = dict(yaw_deg=new['yaw_deg']-old['yaw_deg'])
+        def follows(i):
+            delta = piece_vector(turn, [a[i][0]-a[0][0], a[i][1]-a[0][1], 0])
+            return math.dist([b[0][j]+delta[j] for j in (0, 1)], b[i]) <= 1e-7
+        if len(a) == len(b) and all(follows(i) for i in range(len(a))):
+            continue
+        changes[ref['kind'], ref['id']] = old, new
+    return changes
+
+
 def cascade_piece_items(before, after, *, reindex_site=True):
     """Delete dependents in the same transaction, including generic deletes.
 
@@ -173,9 +196,19 @@ def cascade_piece_items(before, after, *, reindex_site=True):
         identities = plan.get('site', {}).get('piece_identities')
         return piece_identity(ref) in identities if identities is not None else site_piece_record(plan, ref) is not None and site_segment_exists(plan, ref)
     changes = _segment_changes(before, after) if reindex_site else {}
+    polygon_frames = _polygon_frame_changes(before, after) if reindex_site else {}
     def keep_segment(ref, point=None, vectors=()):
         if not ref or ref.get('site') is not True:
             return True
+        frames = polygon_frames.get((ref.get('kind'), ref.get('id'))) if 'segment' not in ref else None
+        if frames and point is not None:
+            old, new = frames
+            inverse = dict(yaw_deg=-new['yaw_deg'])
+            world = piece_vector(old, point)
+            point[:] = piece_vector(inverse, [old['origin'][i]+world[i]-new['origin'][i] for i in range(3)])
+            for vector in vectors:
+                if vector is not None:
+                    vector[:] = piece_vector(inverse, piece_vector(old, vector))
         choices = changes.get((ref.get('kind'), ref.get('id')), {}).get(ref.get('segment'))
         if choices is None:
             return True
@@ -197,11 +230,12 @@ def cascade_piece_items(before, after, *, reindex_site=True):
             target = min(choices, key=distance)
         ref['segment'] = target
         if world is not None and (new := piece_frame(after, ref)) and old != new:
-            inverse = dict(yaw_deg=-new['yaw_deg'])
-            point[:] = piece_vector(inverse, [world[i]-new['origin'][i] for i in range(3)])
-            for vector in vectors:
-                if vector is not None:
-                    vector[:] = piece_vector(inverse, piece_vector(old, vector))
+            record = site_piece_record(after, ref)
+            points = record.get('polyline', record.get('points', record.get('polygon', [])))
+            length = math.dist(points[target], points[(target+1) % len(points)])
+            along = piece_vector(dict(yaw_deg=-new['yaw_deg']), [world[i]-new['origin'][i] for i in range(3)])[0]
+            # The face turned: retain across/height and face-relative vectors.
+            point[0] = max(0, min(length, along))
         return True
     for collection in ('furniture', 'devices'):
         if collection in after.get('site', {}):

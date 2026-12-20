@@ -358,8 +358,8 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
                     continue
             observe_columns = _column_changes is not None and member.get('op') in (*twin_porch_posts.OPS, 'move_posts_to_roof')
             prior_columns = column_snapshot(work, member) if observe_columns else None
-            topology = (member.get('op') == 'update_pad' and 'polygon' in member or
-                        member.get('op') == 'update_site_shape' and member.get('list') in ('fence', 'hardscape'))
+            topology = (member.get('op') in ('update_pad', 'update_pool_feature') and 'polygon' in member or
+                        member.get('op') == 'update_site_shape' and member.get('list') in ('fence', 'hardscape', 'pool'))
             prior_site = {'site': deepcopy(work.get('site', {}))} if topology else None
             work, _ = checked(work, member, index, (work, []), inplace)
             if prior_site is not None and inplace:
@@ -3294,17 +3294,35 @@ def _yard_cascade_words(before, after, words, op=None):
     remaining = {(c, i.get('id')) for c in ('furniture', 'devices') for i in after.get('site', {}).get(c, [])}
     remaining.update(('fixture', entity, f.get('id')) for entity, rows in after.get('light_fixtures', {}).items() for f in rows)
     operation = op or {}
-    explicit = {operation.get('id', operation.get('piece'))}
-    for member in operation.get('ops', []):
-        if str(member.get('op', '')).startswith('delete'):
-            explicit.add(member.get('id', member.get('piece')))
-    # The hand editor may address its own target by list index instead of id.
-    if operation.get('list') in ('furniture', 'devices') and 'id' not in operation:
-        rows = before.get('site', {}).get(operation['list'], [])
-        index = operation.get('index', 0)
-        if type(index) is int and 0 <= index < len(rows):
-            explicit.add(rows[index].get('id'))
-    removed = sum(identity not in remaining and identity[-1] not in explicit for identity in _yard_hosted_ids(before))
+    explicit = set()
+    for member in operation.get('ops', []) if operation.get('op') == 'batch' else [operation]:
+        kind = member.get('op')
+        if kind == 'unplace_device':
+            explicit.update(('devices', i.get('id')) for i in before.get('site', {}).get('devices', [])
+                            if i.get('device') == member.get('device'))
+        elif kind == 'delete_light_fixture':
+            explicit.add(('fixture', member.get('entity_id'), member.get('id')))
+        elif kind == 'delete_site_item':
+            collection = member.get('list')
+            pid = member.get('id')
+            # The hand editor may address its own target by list index.
+            if pid is None and collection in ('furniture', 'devices'):
+                rows = before.get('site', {}).get(collection, [])
+                index = member.get('index', 0)
+                if type(index) is int and 0 <= index < len(rows):
+                    pid = rows[index].get('id')
+            explicit.add((collection, pid))
+        elif kind == 'delete' and not member.get('building'):
+            from services.twin_site_shapes import pieces
+            pid = member.get('id', member.get('piece'))
+            site = before.get('site', {})
+            if any(p.get('id') == pid for p in (site.get('pool') or {}).get('features', [])):
+                continue
+            for collection in ('terraces', 'hardscape', 'fence', 'pool', 'fire_pit', 'fireplaces', 'furniture'):
+                if any(p.get('id') == pid for p in pieces(site.get(collection))):
+                    explicit.add((collection, pid))
+                    break
+    removed = sum(identity not in remaining and identity not in explicit for identity in _yard_hosted_ids(before))
     return words + (f' Removed {removed} hosted item' + ('s.' if removed != 1 else '.') if removed else '')
 
 
