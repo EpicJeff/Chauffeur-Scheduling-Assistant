@@ -597,7 +597,7 @@ def seed_bath_model_mirror():
     return entry['id']
 
 
-def seed_bath_vanities(fake=None, wet=False):
+def seed_bath_vanities(fake=None, wet=False, publish=False):
     _require_demo_storage('demo bathroom seed')
     from services import twin_store
     if wet:
@@ -606,7 +606,10 @@ def seed_bath_vanities(fake=None, wet=False):
         if not (twin_materials.root()/'demo_hex_mosaic'/'material.json').exists():
             twin_materials.create(dict(name='Demo hex mosaic',params=dict(tint='#ffffff',roughness=.8,tile_ft=[1,1])), 'demo',material_id='demo_hex_mosaic')
             twin_materials.set_image('demo_hex_mosaic','base_color',_demo_png(256,_hex_mosaic,False),'demo')
-    twin_store.update_model(lambda _: bath_vanities_demo_model(wet=wet,shower_options=wet,pan_material=dict(id='demo_hex_mosaic')), 'edit', note='demo bath vanities')
+    seeded = twin_store.update_model(lambda _: bath_vanities_demo_model(wet=wet,shower_options=wet,pan_material=dict(id='demo_hex_mosaic')), 'edit', note='demo bath vanities')
+    # The viewer shows the published house, so viewer shots need it published.
+    if publish:
+        twin_store.publish(seeded)
     if fake is None:
         return
     # The invented vanity light exists and is on, so the bathroom bakes it.

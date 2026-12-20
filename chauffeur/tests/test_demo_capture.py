@@ -170,7 +170,7 @@ assert 'twin-bath-model-mirror' in SURFACE_LABELS
         self.assertIn('twin-bath-vanity-lights',demo_capture.ALL_SHOTS)
         self.assertIn('twin-bath-vanity-lights',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-vanity-lights',demo_capture.SURFACE_LABELS)
-        self.assertEqual(demo_capture._still_names(['twin-bath-vanity-lights']),['twin-bath-vanity-lights'])
+        self.assertEqual(demo_capture._still_names(['twin-bath-vanity-lights']),list(demo_capture.BATH_VANITY_LIGHT_STILLS))
         self.assertIn('twin-bath-vanities',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-mirror',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-mirror',demo_capture.SURFACE_LABELS)
@@ -219,6 +219,117 @@ for(const state of ['ghost','proposal']){window.__twin.plan.buildings[0].runs[0]
 window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vanities'}).ready,false);
 ''',dict(root=ROOT.as_posix(),check=demo_capture.SURFACE_STATE))
         self.assertEqual(code,0,output)
+
+    def test_vanity_lights_viewer_capture_and_three_stills(self):
+        sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
+        from tools import demo_capture as demo, demo_seed
+        shot='twin-bath-vanity-lights'
+        names=(shot,shot+'-close',shot+'-overview')
+        self.assertEqual(demo.BATH_VANITY_LIGHT_STILLS,names)
+        self.assertEqual(demo._still_names([shot]),list(names))
+        self.assertIn(shot,demo.ALL_SHOTS)
+        self.assertIn(shot,demo.OPT_IN_SHOTS)
+        self.assertNotIn(shot,demo.SHOTS)
+        self.assertTrue(all(n in demo.SURFACE_LABELS for n in names))
+        model=demo_seed.bath_vanities_demo_model()
+        self.assertEqual(list(demo.BATH_VANITY_LIGHT_IDS),model['buildings'][0]['runs'][0]['elements'][0]['upper']['lights']['ids'])
+        with tempfile.TemporaryDirectory() as stage_dir,tempfile.TemporaryDirectory() as out_dir:
+            stage,out=Path(stage_dir),Path(out_dir)
+            for name in names:(stage/(name+'.png')).write_bytes(name.encode())
+            demo._publish_stills(stage,out,[shot])
+            self.assertEqual(sorted(p.stem for p in out.iterdir()),sorted(names))
+            demo._clear_shots(out,[shot])
+            self.assertEqual(list(out.iterdir()),[])
+        with tempfile.TemporaryDirectory() as out,patch.object(demo,'_capture_staged') as worker:
+            demo.capture(out,['twin-overview',shot])
+            self.assertEqual([c.args[1] for c in worker.call_args_list],[['twin-overview'],[shot]])
+        tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        editor_shots=next(n for n in ast.walk(tree) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='editor_shots' for t in n.targets))
+        scope=dict(shots=[shot])
+        exec(compile(ast.Module(body=[editor_shots],type_ignores=[]),'<editor-shots>','exec'),scope)
+        self.assertEqual(scope['editor_shots'],[])
+        dispatch=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)==repr(shot)+' in shots')
+        capture=Mock();desktop=Mock();setup=Mock();goto=Mock();save=Mock()
+        exec(compile(ast.Module(body=[dispatch],type_ignores=[]),'<vanity-dispatch>','exec'),
+             dict(shots=[shot],desktop=desktop,setup_page=setup,goto_surface=goto,save=save,_capture_bath_vanity_lights=capture))
+        capture.assert_called_once_with(desktop.context.browser,setup,goto,save)
+        browser=Mock();editor=Mock();viewer=Mock()
+        overview=dict(position=[6,8,9],target=[1,0,-1])
+        editor.evaluate.return_value={}
+        viewer.evaluate.side_effect=[overview,None,None,None,None,None,None]
+        browser.new_context.side_effect=[nullcontext(Mock(new_page=Mock(return_value=editor))),nullcontext(Mock(new_page=Mock(return_value=viewer)))]
+        demo._capture_bath_vanity_lights(browser,setup,goto,save)
+        self.assertEqual(goto.call_args_list[-2].args,(editor,'twin-bath-mirror','house/editor?tier=high&test=1'))
+        self.assertEqual(goto.call_args.args,(viewer,shot,'house/twin?tier=high&test=1&panel=true&kiosk=true'))
+        self.assertEqual(setup.call_args.args,(viewer,'family'))
+        editor.get_by_role.assert_called_once_with('button',name='Bake lighting',exact=True)
+        self.assertEqual([c.args for c in save.call_args_list],[(viewer,n,True) for n in names])
+        poses=[c.args[1] for c in viewer.evaluate.call_args_list if len(c.args)==2]
+        self.assertEqual(poses[0]['pose'],dict(position=[0.305,1.524,-0.844],target=[1.524,1.402,-2.957]))
+        self.assertLess(abs(poses[1]['pose']['position'][2]-poses[1]['pose']['target'][2]),abs(poses[0]['pose']['position'][2]-poses[0]['pose']['target'][2]))
+        self.assertEqual(poses[-1],dict(pose=overview,overview=True))
+        self.assertEqual(viewer.wait_for_function.call_count,6)
+        from twin_editor_dom import PRELUDE,run_node
+        code,output=run_node(PRELUDE+r'''
+location.pathname='/house/twin';document.body.append(document.createElement('canvas'));
+const check=eval('('+input.check+')'),pose=eval('('+input.pose+')'),probe=eval('('+input.probe+')'),wait=eval('('+input.wait+')');
+const {resolveEmitters}=await import(file('static/twin/live/emitters.js'));
+const emitters=resolveEmitters({light_fixtures:input.fixtures},{'light.demo_bathroom_vanity':{state:'on',attributes:{brightness:255}}});
+let lights=emitters.map(e=>({fixture_id:e.fixture_id,intensity:e.brightness,baked:true}));
+assert.equal(lights.length,2);assert.ok(lights.every(l=>input.ids.some(id=>l.fixture_id.startsWith(id+'#'))),'bundled model lamps have anchor suffixes');
+let captures=3,fresh=true,pending=false,baking=false,baked=true,refreshes=0,renders=0;
+const moves=[],views=[],cameras=[];
+const v=window.__twin={ready:true,tier:'high',stats:()=>({triangles:100}),state:{time:'now'},controls:{},
+ plan:{buildings:[{id:'synth-house',runs:[{kind:'bath'}]}]},
+ levels:{go:(...args)=>moves.push(args)},setView:id=>views.push(id),
+ setTime:t=>v.state.time=t,setNightBrightness:(n,opts)=>{assert.equal(n,0);assert.equal(opts.persist,false);},
+ setCameraState:p=>cameras.push(p),render:()=>renders++,live:{refresh:async force=>{assert.ok(force);refreshes++;},lights:()=>lights},
+ bake:{state:()=>({key:'bath-key',baking}),fresh:()=>baked?['light.demo_bathroom_vanity']:[]},
+ reflectionInfo:()=>({pending,probes:[{id:'mirror:synth-house:rm1',fresh,captures}]}),
+ reflectionsChanged:reason=>assert.equal(reason,'bake')};
+for(const shot of input.names){
+ location.pathname='/house/editor';assert.equal(check({shot}).ready,false,'editor cannot capture this shot');
+ location.pathname='/house/twin';assert.ok(check({shot}).ready);
+}
+for(const [i,spec] of input.poses.entries()){
+ await pose(spec);assert.deepEqual(cameras[i],spec.pose);
+ probe();assert.equal(window.__demoBathProbeAfter,captures);
+ assert.ok(wait(input.ids),'both seeded sconces are lit and baked');
+ const final=()=>check({shot:input.names[i],final:true}).ready;
+ assert.equal(final(),false,'pre-refresh mirror cannot pass');captures++;assert.ok(final());
+ for(const field of ['intensity','baked','fixture_id']){
+  const saved=lights[1][field];lights[1][field]=field==='fixture_id'?'other':0;
+  assert.equal(wait(input.ids),false,'each seeded lamp must be lit and baked');assert.equal(final(),false);lights[1][field]=saved;
+ }
+ fresh=false;assert.equal(final(),false);fresh=true;
+ pending=true;assert.equal(final(),false);pending=false;
+ baking=true;assert.equal(wait(input.ids),false);assert.equal(final(),false);baking=false;
+ baked=false;assert.equal(wait(input.ids),false);assert.equal(final(),false);baked=true;
+ v.state.time='day';assert.equal(final(),false);v.state.time='night';
+ v.tier='low';assert.equal(final(),false);v.tier='high';
+}
+assert.equal(refreshes,3);assert.equal(renders,6);
+assert.deepEqual(moves,Array(2).fill([{building:'synth-house',floor:'L1'},{immediate:true}]));
+assert.deepEqual(views,['ext']);assert.equal(v.controls.minDistance,.2);assert.equal(v.controls.maxPolarAngle,Math.PI);
+''',dict(root=ROOT.as_posix(),check=demo.SURFACE_STATE,names=names,ids=demo.BATH_VANITY_LIGHT_IDS,
+          fixtures=model['light_fixtures'],poses=poses,pose=viewer.evaluate.call_args_list[1].args[0],probe=viewer.evaluate.call_args_list[2].args[0],
+          wait=viewer.wait_for_function.call_args_list[0].args[0]))
+        self.assertEqual(code,0,output)
+
+    def test_vanity_lights_bake_failure_does_not_open_viewer(self):
+        sys.path.insert(0,str(ROOT))
+        from tools import demo_capture as demo
+        for index in (0,1):
+            for field in ('blocked','error'):
+                with self.subTest(wait=index,field=field):
+                    browser=Mock();editor=Mock();save=Mock()
+                    browser.new_context.return_value=nullcontext(Mock(new_page=Mock(return_value=editor)))
+                    editor.evaluate.side_effect=[{}, {field:'bath bake refused'}] if index else [{field:'bath bake refused'}]
+                    with self.assertRaisesRegex(RuntimeError,f'twin-bath-vanity-lights: bake {field}: bath bake refused'):
+                        demo._capture_bath_vanity_lights(browser,Mock(),Mock(),save)
+                    self.assertEqual(editor.wait_for_function.call_count,index+1)
+                    browser.new_context.assert_called_once()
+                    save.assert_not_called()
 
     def test_bath_wet_scene_and_shot(self):
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
@@ -283,10 +394,16 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
             and isinstance(n.test,ast.Call) and ast.unparse(n.test).startswith('any((name in shots'))
         for shots,wet in [(['twin-bath-vanities'],False),(['twin-bath-mirror'],False),
                           (['twin-bath-wet'],True),(['twin-bath-shower'],True),(['twin-bath-shower-semi'],True),(['twin-bath-tub'],True),
-                          (['twin-bath-mirror','twin-bath-wet'],True)]:
+                          (['twin-bath-mirror','twin-bath-wet'],True),(['twin-bath-vanity-lights'],False)]:
             with patch.object(demo_seed,'seed_bath_vanities') as call:
                 exec(compile(ast.Module(body=[seed],type_ignores=[]),'<bath-seed>','exec'),dict(shots=shots,fake=None))
-                call.assert_called_once_with(None,wet=wet)
+                # Only the viewer-page vanity lights shot needs the bathroom published.
+                call.assert_called_once_with(None,wet=wet,publish=shots==['twin-bath-vanity-lights'])
+        for publish in (False,True):
+            with patch.object(demo_seed,'_require_demo_storage'),patch.object(twin_store,'update_model') as update,patch.object(twin_store,'publish') as published:
+                demo_seed.seed_bath_vanities(publish=publish)
+                if publish: published.assert_called_once_with(update.return_value)
+                else: published.assert_not_called()
         for kwargs,wet in [({},False),({'wet':False},False),({'wet':True},True)]:
             with patch.object(demo_seed,'_require_demo_storage'),patch.object(twin_store,'update_model') as update:
                 demo_seed.seed_bath_vanities(**kwargs)
