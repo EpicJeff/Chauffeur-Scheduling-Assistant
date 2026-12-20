@@ -99,6 +99,11 @@ import { buildYardFireplaces } from './yard_fireplaces.js';
 import { porchFoundationRole } from './twin_porch_foundation.js';
 import { retainingWallGeometry, retainingWallRole } from './twin_retaining_wall.js';
 import { buildFence } from './fence_geometry.js';
+import { pieceFrame, pieceVector } from './piece_frames.js';
+import { hostPoint } from './twin_hosts.js';
+import { hostedLampTransform } from './model_anchors.js';
+import { reseatPiecePoint, pieceRenderMeshIndex, pieceHostKey, clearYardSeats, copyYardSeats, cacheYardSeat, yardSeat } from './piece_host_reseat.js';
+import { clearPieceHostChecks, setPieceHostCheck, copyPieceHostChecks } from './piece_host_checks.js';
 import { buildPadEdge, stairTopLift } from './pad_edge_geometry.js';
 import { buildPoolFeatures, cutSurface, offsetOutline, outlineNormal, waterlineMaterial, WATERLINE_BELOW } from './pool_features.js';
 import { waterBodies, rippleSources, updateRipples, updateChop } from './effects/water_ripples.js';
@@ -555,6 +560,7 @@ export const yardMaterialKey = (plan, kit, tier) => JSON.stringify([tier, yardMa
 
 const fields = (value, names) => names.split(' ').map(k => value?.[k]);
 const objectFields = 'id kind asset at elevation visible_in scale scale_axes pitch rotation roll tint casts_shadow object_kind emissive emissive_color light_entity mower_entity dock deck_width_m gps_anchor bearing_fix_deg preset height seed model_materials';
+const objectInputs=p=>[...fields(p,objectFields),...(p.host?.piece?.site===true?[p.host,p.offset]:[])];
 function yardSiteInputs(site) {
   return [site.lot, (site.terraces || []).map(p => [p.id, p.polygon, p.height, p.blend,
     ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : []),
@@ -567,7 +573,7 @@ function yardSiteInputs(site) {
     (site.beds || []).map(b => fields(b, 'id polygon elevation material materials')),
     (site.edges || []).map(e => fields(e, 'id polygon points polyline elevation material materials')),
     sitePieces(site.fence).map(f => fields(f, 'id polyline height elevation materials' + ('type' in f ? ' type' : ''))),
-    (site.planting || []).map(p => fields(p, objectFields)), (site.furniture || []).map(f => fields(f, objectFields)),
+    (site.planting || []).map(p => objectInputs(p)), (site.furniture || []).map(f => objectInputs(f)),
     ...(site.grade_marks?.length ? [site.grade_marks.map(m => fields(m, 'id kind points heights blends'))] : []),
     ...(site.fireplaces?.length ? [site.fireplaces] : [])];
 }
@@ -678,7 +684,8 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // footprint (lowest level or room/wall fallback), first level id, allPorches
     // polygon/level/floor (including alias dedup), porch room level/state/polygon/
     // floor_offset_ft. These place models on porches, never shape lawn.
-    furniture: bakeSource ? key(null) : key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => fields(p, objectFields)),
+    furniture: bakeSource ? key(null) : key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => objectInputs(p)),
+      ...([...(site.furniture || []),...(site.devices || [])].some(f=>f.host?.piece?.site) || Object.values(plan.light_fixtures || {}).flat().some(f=>[f.anchor,...f.anchors || []].some(a=>a?.host?.site===true))?[site.terraces,site.hardscape,site.fence,site.pool,site.fire_pit,site.fireplaces,site.devices,Object.values(plan.light_fixtures || {}).flat().filter(f=>[f.anchor,...f.anchors || []].some(a=>a?.host?.site===true))]:[]),
       buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : []),
       ...(modelGlows.length ? [modelGlows] : []), ...mixInputs,
       ...(mixAssets.length ? [mixAssets.map(id => [id, modelAssetKey(id, kit)])] : [])),
@@ -1130,7 +1137,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             material.userData.surfaceDoubleSide = true; material.side = THREE.DoubleSide;
             material.forceSinglePass = true;
           }
-          return surfaceMesh(group, drapeGeometry(geometry, plan, f.elevation || 0), material, seedOf(f, part, ...seed), {kind:'fence', pieceId:f.id}, yardRef('fence',f.materials?.[part]), part);
+          return surfaceMesh(group, drapeGeometry(geometry, plan, f.elevation || 0), material, seedOf(f, part, ...seed), {kind:'fence', pieceId:f.id,segment:seed[0]}, yardRef('fence',f.materials?.[part]), part);
         };
         if (['picket', 'metal', 'panel'].includes(f.type)) { buildFence(f, fenceMesh); continue; }
         for (let i = 0; i < f.polyline.length - 1; i++) {
@@ -1361,6 +1368,39 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     },
     furniture: async group => {
       const stopModels = part('furniture');
+      clearPieceHostChecks(plan,null);
+      const hasYardHosts=[...(site.furniture || []),...(site.devices || [])].some(i=>i.host?.piece?.site===true)
+        || Object.values(plan.light_fixtures || {}).flat().some(f=>[f.anchor,...f.anchors || []].some(a=>a?.host?.site===true));
+      // Retained parts still belong to the live yard until adoption. Seat on
+      // copies of their matrices in yard feet, without reparenting live meshes.
+      const retained=new THREE.Group();
+      // The bake's model-only yard still seats against the same generated
+      // structure faces. This neutral build omits furniture, grass and plants.
+      const seatingSource=modelSource&&hasYardHosts
+        ? (await buildYard(plan,{...kit,manifest:{}},tier,{bakeSource:true,stage,skyCover})).group:null;
+      if(seatingSource)retained.add(seatingSource);
+      if(previous&&hasYardHosts){previous.updateWorldMatrix(true,true);const inverse=previous.matrixWorld.clone().invert();
+        for(const [part,objects] of reused)if(part!=='furniture')for(const object of objects)object.traverse(o=>{if(!o.isMesh)return;
+          const mesh=new THREE.Mesh(o.geometry,o.material);mesh.userData=o.userData;mesh.layers.mask=o.layers.mask;
+          mesh.matrixAutoUpdate=false;mesh.matrix.multiplyMatrices(inverse,o.matrixWorld);retained.add(mesh);
+        });}
+      const hostMeshes=hasYardHosts?pieceRenderMeshIndex(root,{includeHidden:true,plan}):new Map();
+      if(hasYardHosts&&retained.children.length)for(const [key,objects] of pieceRenderMeshIndex(retained,{includeHidden:true,plan}))hostMeshes.set(key,[...hostMeshes.get(key) || [],...objects]);
+      clearYardSeats(plan);
+      const dependents=[...(site.furniture || []),...(site.devices || [])];
+      for(const fixture of Object.values(plan.light_fixtures || {}).flat())for(const a of [fixture.anchor,...fixture.anchors || []])if(a?.host?.kind==='piece'&&a.host.site===true){
+        const h=a.host;dependents.push({...fixture,host:{piece:{kind:h.piece_kind,id:h.id,site:true,...(h.segment!==undefined?{segment:h.segment}:{})},at:a.local,normal:a.normal || [0,0,1]}});
+      }
+      const missing=new Set();
+      for(const item of dependents)if(item.host?.piece?.site===true){
+        const h=item.host,f=pieceFrame(plan,h.piece);if(!f)continue;
+        const point=hostPoint(plan,h),normal=pieceVector(f,h.normal);
+        const hit=reseatPiecePoint(point,normal,hostMeshes.get(pieceHostKey(null,h.piece)) || [],root,{building:null,ref:h.piece,plan});
+        cacheYardSeat(plan,h.piece,h.at,h.normal,hit);
+        if(!hit.hit)missing.add(item.id);
+        setPieceHostCheck(plan,null,item,f,point,missing.has(item.id));
+      }
+      if(seatingSource)disposeObject(seatingSource);
       const models = new Map(), latePlacements = new Map();
       const onLate = id => source => {
         const beds = new Set();
@@ -1391,7 +1431,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           if (root.userData.disposed) { disposeObject(model); return; }
           applyPartMaterials(model, model.userData.modelRecord, f.model_materials || {}, modelKit);
           const own_glow = hostedGlowParts(plan,{kind:(site.planting || []).includes(f)?'planting':'furniture',id:f.id},glowPartsByHost);
-          applyObject(model, {...f,own_glow}, { id: `site:${f.id || f.at.join(',')}` });
+          applyObject(model, {...f,own_glow}, { id: `site:${f.id || f.at.join(',')}`,rotate:!f.host?.piece });
           cacheModelMaterials(model, 'yard:' + assetId + ':' + JSON.stringify([model.userData.modelMaterialKey, f.model_materials || {}])
             + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`, model.userData.modelRecord) + ':' + JSON.stringify(own_glow), mats);
           syncObjectLight(model);
@@ -1406,7 +1446,16 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
               elevation = buildingBase(plan, b) + porch.floor + (room?.floor_offset_ft || 0);
             }
           }
-          model.position.set(f.at[0], elevation + (f.elevation || 0), -f.at[1]);
+          if(f.host?.piece?.site===true){
+            const frame=pieceFrame(plan,f.host.piece);if(!frame){disposeObject(model);return;}
+            const point=hostPoint(plan,f.host),normal=pieceVector(frame,f.host.normal);
+            const hit=yardSeat(plan,f.host.piece,f.host.at,f.host.normal) || {point,hit:false};
+            setPieceHostCheck(plan,null,f,frame,point,!hit.hit);
+            const at=hit.point.map((v,i)=>v+normal[i]*(f.offset || 0));
+            const transform=hostedLampTransform(plan,f,at,model.userData.modelRecord);
+            if(transform){model.position.copy(transform.position).multiplyScalar(1/FT);model.quaternion.copy(transform.quaternion);}
+            else model.position.set(at[0],at[2]+(f.elevation || 0),-at[1]);
+          }else model.position.set(f.at[0], elevation + (f.elevation || 0), -f.at[1]);
           model.traverse(object => {
             Object.assign(object.userData, {pieceId:f.id, kind:(site.planting || []).includes(f) ? 'planting' : 'furniture', visibilityKind: f.object_kind === 'lamp' ? 'fixture' : undefined});
           });
@@ -1585,6 +1634,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     if (modelSource && !['furniture','fireplaces'].includes(name)) continue;
     if (bakeSource && ['plants', 'grass', 'furniture'].includes(name)) continue;
     if (previous && previousKeys[name] === keys[name]) {
+      if(name==='furniture'){copyPieceHostChecks(previous.userData.pieceHostSite,site);copyYardSeats(previous.userData.pieceHostPlan,plan);}
       reused.set(name, previous.children.filter(o => o.userData.yardPart === name));
       if (name === 'grass') {
         Object.defineProperty(root.userData, 'grass', {value:previous.userData.grass});
@@ -1769,6 +1819,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   // Keys are taken after the builds: furniture's key includes imported-model metadata
   // that its loads resolve. Reused parts keep the key they were built with.
   const built = !bakeSource && (!reused.has('furniture') || !reused.has('fireplaces')) ? yardPartKeys(plan, kit, tier, { viewing, stage, glowPartsByHost }) : keys;
+  root.userData.pieceHostSite=site;
+  root.userData.pieceHostPlan=plan;
   root.userData.yardPartKeys = Object.fromEntries(YARD_PARTS.map(name => [name, reused.has(name) ? previousKeys[name] : built[name]]));
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));

@@ -292,6 +292,16 @@ def yard_spot(model, placement):
     """A floor-like yard host in lot feet; z is height above local ground."""
     from services import twin_site_shapes
     host = placement.get('host', {})
+    if (host.get('piece') or {}).get('site') is True:
+        from services.twin_model_hosts import world_point
+        from services.twin_terrain import ground_at
+        try:
+            at=world_point(model,host,placement.get('offset',0))
+            site=model.get('site',{})
+            return dict(building=None,level=None,room=None,yard=True,outdoor=True,at=at[:2],
+                        z=at[2]-ground_at(site.get('terraces',[]),at[:2],site.get('grade_marks')),location_valid=True)
+        except (ValueError,KeyError,TypeError):
+            return None
     room = next((r for r in model.get('site', {}).get('yard_rooms', [])
                  if r['id'] == host.get('yard_room')), None)
     if room is None:

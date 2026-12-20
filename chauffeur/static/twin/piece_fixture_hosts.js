@@ -3,9 +3,16 @@
 // piece-local aim. at remains the existing lot-foot fallback.
 import { pieceFrame, pieceVector } from './piece_frames.js';
 import { buildingBase, groundAt } from './twin_ground.js';
+import { yardSeat } from './piece_host_reseat.js';
 
 export function pieceFixturePoint(plan, anchor) {
   const h=anchor?.host;if(h?.kind!=='piece')return null;
+  if(h.site===true){
+    const f=pieceFrame(plan,{kind:h.piece_kind,id:h.id,site:true,...(h.segment!==undefined?{segment:h.segment}:{})});if(!f)return null;
+    const v=pieceVector(f,anchor.local),ref={kind:h.piece_kind,id:h.id,site:true,...(h.segment!==undefined?{segment:h.segment}:{})};
+    const seated=yardSeat(plan,ref,anchor.local,anchor.normal || [0,0,1]);
+    return {at:seated?.point || f.origin.map((x,i)=>x+v[i]),normal:pieceVector(f,anchor.facing || anchor.normal || [0,0,1]),yaw:f.yaw_deg};
+  }
   const b=plan.buildings?.find(b=>b.id===h.building);
   const f=b && pieceFrame(b,{kind:h.piece_kind,id:h.id,...(h.porch?{porch:h.porch}:{})});
   if(!f)return null;

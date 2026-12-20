@@ -6,6 +6,7 @@ from services.twin_porch_doors import porch_door_frame
 from services.twin_porch_fireplaces import porch_fireplace_frame
 
 PIECE_KINDS = ('run', 'porch', 'porch_fireplace', 'porch_post', 'porch_stair', 'porch_door', 'stair', 'chimney')
+SITE_PIECE_KINDS = ('pad', 'retaining_wall', 'fence', 'pool', 'spa', 'fire_pit', 'yard_fireplace')
 PORCH_COLLECTIONS = dict(porch_post='columns', porch_stair='stairs', porch_door='doors', porch_fireplace='fireplaces')
 
 
@@ -20,6 +21,8 @@ def _porches(b):
 
 def piece_record(building, ref):
     """Stable authored ids only; no mutable index-derived pick references."""
+    if isinstance(ref, dict) and ref.get('site') is True:
+        return site_piece_record(building, ref)
     if not isinstance(ref, dict) or ref.get('kind') not in PIECE_KINDS or not isinstance(ref.get('id'), str):
         return None
     kind = ref['kind']
@@ -40,6 +43,8 @@ def _frame(origin, axis, level):
 
 
 def piece_frame(building, ref):
+    if isinstance(ref, dict) and ref.get('site') is True:
+        return site_piece_frame(building, ref)
     p = piece_record(building, ref)
     if not _live(p) or not _live(building):
         return None
@@ -109,12 +114,14 @@ def piece_refs(building):
 
 
 def piece_identity(ref):
-    return ref.get('kind'), ref.get('id'), ref.get('porch')
+    base = ref.get('kind'), ref.get('id'), ref.get('porch')
+    return (*base, True, ref.get('segment')) if ref.get('site') is True else base
 
 
 def piece_identities(model):
     """Deletion history needs identities, including retained ghost records only."""
-    return {'buildings': [dict(id=b['id'], piece_identities={piece_identity(r) for r in piece_refs(b)})
+    return {'site': dict(piece_identities={piece_identity(r) for r in site_piece_refs(model)}),
+            'buildings': [dict(id=b['id'], piece_identities={piece_identity(r) for r in piece_refs(b)})
                           for b in model.get('buildings', [])]}
 
 
@@ -126,6 +133,34 @@ def cascade_piece_items(before, after):
     def existed(building, ref):
         return (piece_identity(ref) in building['piece_identities'] if 'piece_identities' in building
                 else piece_record(building, ref) is not None)
+    def site_exists(plan, ref):
+        identities = plan.get('site', {}).get('piece_identities')
+        return piece_identity(ref) in identities if identities is not None else site_piece_record(plan, ref) is not None and site_segment_exists(plan, ref)
+    # Removing vertex i removes its incoming segment (0 for the first vertex).
+    # Later segment indices shift down; ordinary point drags rewrite nothing.
+    removed_segments = {}
+    for old in _rows(before.get('site', {}).get('fence')):
+        new = next((p for p in _rows(after.get('site', {}).get('fence')) if p.get('id')==old.get('id')),None)
+        a,b=old.get('polyline',[]),(new or {}).get('polyline',[])
+        if len(a)==len(b)+1:
+            index=next((i for i in range(len(a)) if a[:i]+a[i+1:]==b),None)
+            if index is not None:
+                removed_segments[old.get('id')]=max(0,index-1)
+    def keep_segment(ref):
+        if not ref or ref.get('site') is not True or ref.get('kind')!='fence' or ref.get('id') not in removed_segments:
+            return True
+        removed=removed_segments[ref['id']]; segment=ref.get('segment',-1)
+        if segment==removed:
+            return False
+        if segment>removed:
+            ref['segment']-=1
+        return True
+    for collection in ('furniture', 'devices'):
+        if collection in after.get('site', {}):
+            after['site'][collection]=[i for i in after['site'][collection] if keep_segment((i.get('host') or {}).get('piece'))]
+            after['site'][collection] = [i for i in after['site'][collection]
+                if not (ref := (i.get('host') or {}).get('piece')) or ref.get('site') is not True
+                or not site_exists(before, ref) or site_exists(after, ref)]
     for b in after.get('buildings', []):
         old = next((p for p in before.get('buildings', []) if p['id'] == b['id']), None)
         if old is not None:
@@ -144,11 +179,112 @@ def cascade_piece_items(before, after):
         if h.get('kind') != 'piece':
             return False
         ref = dict(kind=h.get('piece_kind'), id=h.get('id'), **({'porch': h['porch']} if 'porch' in h else {}))
+        if h.get('site') is True:
+            ref.update(site=True, **({'segment':h['segment']} if 'segment' in h else {}))
+            if not keep_segment(ref):
+                return True
+            if 'segment' in ref:
+                h['segment']=ref['segment']
+            return site_exists(before, ref) and not site_exists(after, ref)
         old = next((b for b in before.get('buildings', []) if b['id'] == h.get('building')), None)
         new = next((b for b in after.get('buildings', []) if b['id'] == h.get('building')), None)
         return old is not None and existed(old, ref) and (new is None or piece_record(new, ref) is None)
     for rows in after.get('light_fixtures', {}).values():
         rows[:] = [f for f in rows if not any(deleted(a) for a in [f.get('anchor'), *(f.get('anchors') or [])])]
+
+
+def _rows(value):
+    return value if isinstance(value, list) else [value] if isinstance(value, dict) else []
+
+
+def site_piece_record(plan, ref):
+    """Only real authored yard records; never fallback pick ids or shed guesses."""
+    if not isinstance(ref, dict) or ref.get('site') is not True or ref.get('kind') not in SITE_PIECE_KINDS or not isinstance(ref.get('id'), str):
+        return None
+    site = plan.get('site', {})
+    kind = ref['kind']
+    rows = (_rows(site.get('pool')) if kind == 'pool' else
+            [f for f in (site.get('pool') or {}).get('features', []) if f.get('kind') == 'spa'] if kind == 'spa' else
+            _rows(site.get('fence')) if kind == 'fence' else
+            _rows(site.get('fire_pit')) if kind == 'fire_pit' else
+            site.get('fireplaces', []) if kind == 'yard_fireplace' else
+            site.get('terraces', []) if kind == 'retaining_wall' else
+            [*site.get('terraces', []), *[r for r in site.get('hardscape', []) if r.get('kind') in (None, 'pad', 'path')]])
+    matches = [r for r in rows if r.get('id') == ref['id']]
+    return matches[0] if len(matches) == 1 else None
+
+
+def site_segment_exists(plan, ref):
+    p = site_piece_record(plan, ref)
+    if p is None:
+        return False
+    path = ref['kind']=='pad' and p.get('kind')=='path'
+    if ref['kind'] not in ('fence', 'retaining_wall') and not path:
+        return 'segment' not in ref
+    points = p.get('points', []) if path else p.get('polyline', []) if ref['kind'] == 'fence' else p.get('polygon', [])
+    i = ref.get('segment')
+    valid=type(i) is int and 0 <= i < len(points)-(1 if ref['kind'] == 'fence' or path else 0)
+    return valid and (ref['kind']!='retaining_wall' or bool(((p.get('edges') or [])[i:i+1] or [{}])[0].get('wall')) and ((p.get('edges') or [])[i:i+1] or [{}])[0].get('edge')=='sharp')
+
+
+def site_piece_refs(plan):
+    site = plan.get('site', {})
+    for kind, rows in [('pad', [*site.get('terraces', []), *[r for r in site.get('hardscape', []) if r.get('kind') in (None,'pad','path')]]),
+                       ('retaining_wall', site.get('terraces', [])), ('fence', _rows(site.get('fence'))),
+                       ('pool', _rows(site.get('pool'))), ('spa', (site.get('pool') or {}).get('features', [])),
+                       ('fire_pit', _rows(site.get('fire_pit'))), ('yard_fireplace', site.get('fireplaces', []))]:
+        for p in rows:
+            if not p.get('id') or kind == 'spa' and p.get('kind') != 'spa':
+                continue
+            path=kind=='pad' and p.get('kind')=='path'
+            for extra in ([dict(segment=i) for i in range(len(p.get('points' if path else 'polyline' if kind == 'fence' else 'polygon', []))-(1 if kind == 'fence' or path else 0))]
+                          if kind in ('fence','retaining_wall') or path else [{}]):
+                ref=dict(kind=kind, id=p['id'], site=True, **extra)
+                if site_segment_exists(plan,ref):
+                    yield ref
+
+
+def site_piece_frame(plan, ref):
+    from services.twin_terrain import ground_at
+    p = site_piece_record(plan, ref)
+    if not _live(p) or not site_segment_exists(plan, ref):
+        return None
+    site = plan['site']; kind = ref['kind']
+    if kind=='spa' and not _live(site.get('pool')):
+        return None
+    ground = lambda at: ground_at(site.get('terraces', []), at, site.get('grade_marks'))
+    if kind=='pad' and p.get('kind')=='path':
+        # Swept paving: authored segment start at draped ground + elevation.
+        a,b=p['points'][ref['segment']:ref['segment']+2]
+        return _frame([*a,ground(a)+p.get('elevation',0)],[b[j]-a[j] for j in (0,1)],None) if math.dist(a,b)>1e-9 else None
+    if kind in ('fence', 'retaining_wall'):
+        points = p['polyline' if kind == 'fence' else 'polygon']; i=ref['segment']
+        a, b = points[i], points[(i+1)%len(points)]
+        if math.dist(a,b) < 1e-9:
+            return None
+        if kind == 'retaining_wall' and not ((p.get('edges') or [])[i:i+1] or [{}])[0].get('wall'):
+            return None
+        # Fence: segment start at draped ground + elevation. Retaining wall:
+        # terrace edge start at pad surface (the generator's top datum).
+        return _frame([*a, ground(a)+(p.get('elevation',0) if kind=='fence' else 0)], [b[j]-a[j] for j in (0,1)], None)
+    if kind in ('pad', 'pool', 'spa'):
+        points=p.get('polygon', [])
+        if len(points)<3 or math.dist(points[0],points[1])<1e-9:
+            return None
+        # Pad: first polygon vertex on draped ground/elevation. Pool/spa:
+        # first outline vertex at the shared pool datum; coping is local z.
+        datum = (site.get('pool') or {}).get('polygon',points)[0] if kind in ('pool','spa') else points[0]
+        elevation = (site.get('pool') or {}).get('elevation',0) if kind in ('pool','spa') else p.get('elevation',0)
+        seat = .12 if kind in ('pool','spa') and (site['pool'].get('coping',1) or 0)>0 else 0
+        return _frame([*points[0],ground(datum)+elevation-seat], [points[1][j]-points[0][j] for j in (0,1)], None)
+    if kind == 'yard_fireplace':
+        from services.twin_yard_fireplaces import outline
+        # Footprint centre at highest body corner, same floor as its generator.
+        return dict(origin=[*p['at'],max(ground(q) for q in outline(p,False))],yaw_deg=p.get('rotation',0),level=None)
+    # Fire pit: ring centroid on ground + elevation, yaw authored on the ring.
+    points=p.get('polygon')
+    at=[sum(q[j] for q in points)/len(points) for j in (0,1)] if points else p.get('at')
+    return dict(origin=[*at,ground(at)+p.get('elevation',0)],yaw_deg=p.get('rotation',0),level=None) if at else None
 
 
 def _chimney_top(building, p):
@@ -196,6 +332,17 @@ def _chimney_top(building, p):
     return max(highest,nearby if nearby is not None else -math.inf)+p.get('top_ft',3)
 
 
+def _site_wall_sides(plan, ref):
+    """Generator's high-ground side at the agent's centred wall-face point."""
+    from services.twin_terrain import ground_at
+    p=site_piece_record(plan,ref); i=ref['segment']; points=p['polygon']
+    a,b=points[i],points[(i+1)%len(points)]; length=math.dist(a,b)
+    left=[-(b[1]-a[1])/length,(b[0]-a[0])/length]; mid=[(a[j]+b[j])/2 for j in (0,1)]
+    site=plan['site']; sides=[ground_at(site.get('terraces',[]),[mid[j]+sign*left[j]*1e-5 for j in (0,1)],site.get('grade_marks')) for sign in (-1,1)]
+    inward=1 if sum(q[0]*points[(j+1)%len(points)][1]-q[1]*points[(j+1)%len(points)][0] for j,q in enumerate(points))>0 else -1
+    return (inward if abs(sides[1]-sides[0])<1e-9 else 1 if sides[1]>sides[0] else -1),sides
+
+
 def piece_bounds(building, ref):
     """Authored body bounds in the registered frame, for agent face placement.
 
@@ -205,6 +352,35 @@ def piece_bounds(building, ref):
     p, f = piece_record(building, ref), piece_frame(building, ref)
     if p is None or f is None:
         raise ValueError('The host piece is missing.')
+    if ref.get('site') is True:
+        kind = ref['kind']
+        if kind == 'yard_fireplace':
+            w,d=p.get('width_ft',6),p.get('depth_ft',3)
+            return [-w/2,-d/2,0],[w/2,d/2,p.get('height_ft',7)]
+        if kind == 'fence':
+            points=p['polyline']; i=ref['segment']; length=math.dist(points[i],points[i+1])
+            post = 2.5/12 if p.get('type')=='panel' else 2/12 if p.get('type')=='metal' else 4/12
+            # Default front targets a post face, a real surface even for open infill.
+            return [-post/2,-post/2,0],[post/2,post/2,p.get('height',6)]
+        if kind == 'retaining_wall':
+            points=p['polygon']; i=ref['segment']; wall=p['edges'][i]['wall']
+            from services.twin_terrain import wall_top
+            site=building['site']; pads=site.get('terraces',[]); marks=site.get('grade_marks')
+            top=wall_top(pads,p,i,.5,marks)-f['origin'][2]
+            side,heights=_site_wall_sides(building,ref)
+            ys=[-side*.04,side*wall.get('thickness_in',8)/12]
+            return [0,min(ys),min(heights)-.5-f['origin'][2]],[math.dist(points[i],points[(i+1)%len(points)]),max(ys),top]
+        if kind == 'fire_pit' and not p.get('polygon'):
+            r=p.get('radius',2)
+            return [-r,-r,0],[r,r,p.get('height_in',18)/12+.16]
+        if kind=='pad' and p.get('kind')=='path':
+            i=ref['segment']; length=math.dist(p['points'][i],p['points'][i+1]); half=p.get('width',3)/2
+            return [0,-half,0],[length,half,.3]
+        inverse=dict(yaw_deg=-f['yaw_deg'])
+        points=[piece_vector(inverse,[q[0]-f['origin'][0],q[1]-f['origin'][1],0]) for q in p['polygon']]
+        z = (.45 if kind=='pool' else .45+((p.get('raise_in',12)/12) if p.get('mode','raised')=='raised' else 0) if kind=='spa'
+             else p.get('height_in',18)/12+.16 if kind=='fire_pit' else .3)
+        return [min(q[0] for q in points),min(q[1] for q in points),0],[max(q[0] for q in points),max(q[1] for q in points),z]
     kind = ref['kind']
     level = next((l for l in building.get('levels', []) if l['id'] == f['level']), {})
     height = level.get('ceiling', 9)
@@ -291,7 +467,9 @@ def resolve_piece_host(building, host):
     at = [(a+b)/2 for a,b in zip(lo, hi)]
     ref = host['piece']; p = piece_record(building, ref)
     sign = 1
-    if ref['kind'] == 'run' and not floor_piece(p):
+    if ref.get('site') is True and ref['kind']=='retaining_wall':
+        sign=-_site_wall_sides(building,ref)[0]
+    elif ref['kind'] == 'run' and not floor_piece(p):
         sign = 1 if p['host']['side'] == 'left' else -1
     elif ref['kind'] in ('porch_fireplace', 'porch_door', 'porch_stair'):
         f = piece_frame(building, ref)

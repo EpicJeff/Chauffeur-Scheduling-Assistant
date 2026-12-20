@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { intersectDragPlane, isSideView } from './drag_plane.js';
 import { hostPoint } from '../twin_hosts.js';
+import { movePieceHost } from './lot_frame.js';
 import { groundAt, buildingGround, edgeDistance } from '../twin_ground.js';
 import { contains } from '../twin_generator.js';
 import { objectOperation, siteRecord, siteShapeKinds, sitePoints, sitePieces } from '../objects.js';
@@ -111,6 +112,7 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
   function centre(r, plan = getPlan()) {
     if (r.group) return gesture?.previewCentre || r.group.centre;
     const p = r.piece;
+    if(p.host?.piece?.site===true){const at=hostPoint(plan,p.host,p.offset || 0);at[2]+=p.elevation || 0;return at;}
     if (r.post) {
       const room = r.building.rooms?.find(rm => rm.id === r.porchId);
       const level = r.building.levels?.find(l => l.id === r.level);
@@ -295,6 +297,7 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
           ...(piece.roof_frame ? { roof_frame: { ...piece.roof_frame, origin: piece.roof_frame.origin.map((v, i) => v+by[i]) } } : {}) };
         g.operation = { op: 'move_roof', building: r.building.id, id: piece.id, by };
       }
+      else if(piece.host?.piece?.site===true){change={host:movePieceHost(g.source || getPlan(),piece,[...by,0])};g.operation={op:'move_site_item',list:'furniture',id:piece.id,...change};}
       else if (r.building) { const host = moveHost(g, by); if (!host) return; change = { host }; g.operation = { op: 'move_hosted', building: r.building.id, id: piece.id, host }; }
       else if (r.fixture) {
         change = { at: piece.at.map((v, i) => v + (by[i] || 0)), ...(piece.aim ? { aim: piece.aim.map((v, i) => v + (by[i] || 0)) } : {}) };

@@ -83,7 +83,7 @@ def _anchors(value, path):
         if not isinstance(entry, dict) or not {'host', 'local'} <= set(entry) or set(entry) - {'host', 'local', 'normal', 'facing'}:
             raise ValueError('An anchor needs a stable host and local coordinates.')
         host = entry['host']
-        if (not isinstance(host, dict) or set(host) - {'kind', 'id', 'building', 'frame', 'piece_kind', 'porch'}
+        if (not isinstance(host, dict) or set(host) - {'kind', 'id', 'building', 'frame', 'piece_kind', 'porch', 'site', 'segment'}
                 or host.get('kind') not in _ANCHOR_KINDS
                 or not isinstance(host.get('id'), str) or not host['id']
                 or 'building' in host and (not isinstance(host['building'], str) or not host['building'])
@@ -91,8 +91,11 @@ def _anchors(value, path):
             raise ValueError('Choose a stable anchor host kind, id and optional building id.')
         anchor = {'host': dict(host), 'local': _vector(entry['local'], 3, 'Anchor local point')}
         if host['kind'] == 'piece':
-            from services.twin_piece_frames import PIECE_KINDS
-            if host.get('piece_kind') not in PIECE_KINDS or not host.get('building') or (host['piece_kind'].startswith('porch_') and not isinstance(host.get('porch'), str)):
+            from services.twin_piece_frames import PIECE_KINDS, SITE_PIECE_KINDS
+            yard = host.get('site') is True
+            if (host.get('piece_kind') not in (SITE_PIECE_KINDS if yard else PIECE_KINDS)
+                    or (bool(host.get('building')) if yard else not host.get('building'))
+                    or (not yard and host['piece_kind'].startswith('porch_') and not isinstance(host.get('porch'), str))):
                 raise ValueError('Choose a stable piece kind, id and building for the anchor.')
             normal = _vector(entry.get('normal', [0, 0, 1]), 3, 'Piece anchor normal')
             if abs(math.hypot(*normal)-1) > 1e-3:
@@ -103,7 +106,7 @@ def _anchors(value, path):
                 if abs(math.hypot(*facing)-1) > 1e-3:
                     raise ValueError('Piece anchor facing must have unit length.')
                 anchor['facing'] = facing
-        elif set(entry) & {'normal', 'facing'} or set(host) & {'piece_kind', 'porch'}:
+        elif set(entry) & {'normal', 'facing'} or set(host) & {'piece_kind', 'porch', 'site', 'segment'}:
             raise ValueError('Piece coordinates belong to a piece anchor.')
         result.append(anchor)
     return result
@@ -639,6 +642,13 @@ def piece_fixture_point(model, anchor):
     if h.get('kind') != 'piece':
         return None
     from services.twin_piece_frames import piece_frame, piece_vector
+    if h.get('site') is True:
+        ref = dict(kind=h.get('piece_kind'),id=h.get('id'),site=True,**({'segment':h['segment']} if 'segment' in h else {}))
+        frame=piece_frame(model,ref)
+        if not frame:
+            return None
+        at=piece_vector(frame,anchor['local'])
+        return [frame['origin'][i]+at[i] for i in range(3)],piece_vector(frame,anchor.get('facing',anchor.get('normal',[0,0,1])))
     b = next((b for b in model.get('buildings', []) if b['id'] == h.get('building')), None)
     frame = b and piece_frame(b, dict(kind=h.get('piece_kind'), id=h.get('id'), **({'porch': h['porch']} if 'porch' in h else {})))
     if not frame:
@@ -842,13 +852,19 @@ def _piece_host_input(model, value):
     from services.twin_piece_frames import resolve_piece_host
     from services.twin_model import _host_error
     building = next((b for b in model.get('buildings', []) if b['id'] == value.get('building')), None)
+    yard = (value.get('host', {}).get('piece') or {}).get('site') is True
+    if yard:
+        if value.get('building'):
+            raise ValueError('A building fixture cannot host on a site piece.')
+        building = model
     if building is None:
         raise ValueError('Choose the building containing the fixture host piece.')
     h = resolve_piece_host(building, value.pop('host'))
     if not isinstance(h, dict) or 'piece' not in h or (reason := _host_error(h, building)):
         raise ValueError('Choose an existing piece with a face or finite at and unit normal.')
     ref = h['piece']
-    value['anchor'] = dict(host=dict(kind='piece', id=ref['id'], piece_kind=ref['kind'], building=building['id'],
+    value['anchor'] = dict(host=dict(kind='piece', id=ref['id'], piece_kind=ref['kind'],
+                                     **(dict(site=True,**({'segment':ref['segment']} if 'segment' in ref else {})) if yard else dict(building=building['id'])),
                                      **({'porch':ref['porch']} if 'porch' in ref else {})), local=h['at'], normal=h['normal'])
     value['ref'] = 'absolute'
     point, normal = piece_fixture_point(model, value['anchor'])
@@ -951,8 +967,8 @@ def apply_op(model, op, *, _defer_resolve=False):
                     normal = [0, 0, -1 if normal == 'down' else 1] if normal in ('down', 'up') else resolved[1]
                 from services.twin_piece_frames import piece_frame, piece_vector
                 h = anchor['host']
-                b = next(b for b in model['buildings'] if b['id'] == h['building'])
-                frame = piece_frame(b, dict(kind=h['piece_kind'], id=h['id'], **({'porch': h['porch']} if 'porch' in h else {})))
+                b = model if h.get('site') is True else next(b for b in model['buildings'] if b['id'] == h['building'])
+                frame = piece_frame(b, dict(kind=h['piece_kind'], id=h['id'], **{k:h[k] for k in ('porch','site','segment') if k in h}))
                 if change[field] == 'out':
                     anchor.pop('facing', None)
                 else:
@@ -1041,6 +1057,9 @@ def _anchor_frame(model, host):
     kind, hid = host['kind'], host['id']
     if kind == 'piece':
         from services.twin_piece_frames import piece_frame
+        if host.get('site') is True:
+            f=piece_frame(model,dict(kind=host.get('piece_kind'),id=hid,site=True,**({'segment':host['segment']} if 'segment' in host else {})))
+            return ({}, [(f['origin'],[f['yaw_deg'],0,0])]) if f else None
         b = next((b for b in model.get('buildings', []) if b['id'] == host.get('building')), None)
         f = b and piece_frame(b, dict(kind=host.get('piece_kind'), id=hid, **({'porch':host['porch']} if 'porch' in host else {})))
         if not f:

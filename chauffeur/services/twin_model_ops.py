@@ -51,6 +51,10 @@ def _batch_preflight(model, members):
             raise Refused('Choose a piece id.')
         if any(pid in values for bid, values in ids.items() if scope is None or scope == bid):
             return True
+        from services.twin_site_shapes import pieces as site_pieces
+        if scope is None and any(p.get('id')==pid for name in ('terraces','hardscape','fence','pool','fire_pit','fireplaces','furniture')
+                                 for p in site_pieces(model.get('site',{}).get(name))):
+            return True
         # Flat-only roofs/porches retain the same hand path as single Delete.
         if legacy_ids is None:
             from services.twin_model_bridge import flatten
@@ -1179,9 +1183,14 @@ def _unplace_device(model, device, actor):
 
 def _place_device(model, op, actor):
     device = _device_id(op.get('device'))
-    if isinstance(op.get('host'), dict) and 'yard_room' in op['host']:
+    if isinstance(op.get('host'), dict) and ('yard_room' in op['host'] or (op['host'].get('piece') or {}).get('site') is True and not op.get('building')):
         from services import twin_site_shapes
-        piece = {'id': f'device:{device}', 'device': device, 'host': deepcopy(op['host']), 'offset': op.get('offset', 0), **_placement_angles(op)}
+        from services.twin_piece_frames import resolve_piece_host
+        try:
+            host = resolve_piece_host(model, deepcopy(op['host']))
+        except ValueError as exc:
+            raise Refused(str(exc)) from exc
+        piece = {'id': f'device:{device}', 'device': device, 'host': host, 'offset': op.get('offset', 0), **_placement_angles(op)}
         try:
             twin_site_shapes.yard_device_point(model['site'], piece)
         except ValueError as exc:
@@ -2541,7 +2550,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
     name = op.get('list', 'beds' if op['op'] in _BED_OPS else None)
     if op['op'] in _BED_OPS and name != 'beds':
         raise Refused('Choose a planting bed.')
-    if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fireplaces', 'fence', 'yard_rooms', 'mow_zones'):
+    if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fireplaces', 'fence', 'yard_rooms', 'mow_zones') and not (name=='terraces' and op['op']=='delete_site_item'):
         raise Refused('Choose a yard item.')
     singleton = name in ('pool', 'fire_pit', 'fence') and not isinstance(model['site'].get(name), list)
     pieces = ([model['site'][name]] if model['site'].get(name) else []) if singleton else model['site'].setdefault(name, [])
@@ -2602,7 +2611,26 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
         if name not in ('planting', 'furniture'):
             raise Refused('Add plants and furniture through the library.')
         asset = _text(op.get('asset'))
-        piece = {'id': _create_id(model['site'], name, op), 'asset': asset, 'at': _point(op.get('at'))}
+        piece = {'id': _create_id(model['site'], name, op), 'asset': asset}
+        if 'host' in op:
+            if name != 'furniture':
+                raise Refused('Only furniture and lamps can hang on a yard piece.')
+            from services.twin_piece_frames import resolve_piece_host
+            try:
+                host = resolve_piece_host(model, deepcopy(op['host']))
+                reason = twin_model._host_error(host, model)
+                if reason:
+                    raise ValueError(reason)
+                piece.update(host=host, at=hosts.world_point(model,host)[:2])
+            except ValueError as exc:
+                raise Refused(str(exc)) from exc
+            if 'offset' in op:
+                offset = _number(op['offset'])
+                if not 0 <= offset <= 100:
+                    raise Refused('Choose a distance from the surface from 0 to 100 feet.')
+                piece['offset'] = offset
+        else:
+            piece['at'] = _point(op.get('at'))
         from services import twin_terrain
         if op.get('require_inside') is True and model['site'].get('lot') and not twin_terrain.inside(model['site']['lot'], piece['at']):
             raise Refused('The yard item must stay inside the lot.')
@@ -2880,6 +2908,31 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                 pieces[index].setdefault('src', {})['person'] = True
         elif op['op'] == 'move_site_item':
             piece = pieces[index]
+            if 'host' in op or piece.get('host', {}).get('piece'):
+                from services.twin_piece_frames import resolve_piece_host, piece_frame, piece_vector
+                try:
+                    h = resolve_piece_host(model, deepcopy(op.get('host', piece.get('host'))))
+                    if reason := twin_model._host_error(h, model):
+                        raise ValueError(reason)
+                    if (piece.get('pitch') or piece.get('roll')) and not hosts.same_host_surface(piece.get('host'),h):
+                        raise ValueError('Clear pitch and roll before choosing a host surface.')
+                    if 'host' not in op:
+                        f=piece_frame(model,h['piece']); n=piece_vector(f,h['normal'])
+                        by=op.get('by') or ([op['at'][i]-hosts.world_point(model,h)[i] for i in (0,1)] if 'at' in op else [0,0])
+                        by=[*by[:2],0]; dot=sum(by[i]*n[i] for i in range(3))
+                        delta=piece_vector(dict(yaw_deg=-f['yaw_deg']),[by[i]-dot*n[i] for i in range(3)])
+                        h['at']=[h['at'][i]+delta[i] for i in range(3)]
+                    piece['host']=h
+                    if 'offset' in op:
+                        offset=_number(op['offset'])
+                        if not 0 <= offset <= 100:
+                            raise ValueError('Choose a distance from the surface from 0 to 100 feet.')
+                        piece['offset']=offset
+                except ValueError as exc:
+                    raise Refused(str(exc)) from exc
+                if actor == 'person':
+                    piece.setdefault('src', {})['person'] = True
+                return model, 'Moved the item on its surface.'
             if 'by' in op:
                 by = _point(op['by'])
                 for key in ('at', 'polygon', 'points', 'polyline'):
@@ -3295,6 +3348,19 @@ def _apply_unfollowed(model, op: dict, actor: str = 'person', *, ha_catalogue=No
         notes = []
     else:
         model, notes = twin_model.normalize(model, preserve_room_polygons=normalization_preserves_room_polygons(op), building_ids=normalization_buildings(op, model)) if _normalized is None else deepcopy(_normalized)
+    if kind == 'delete' and not op.get('building'):
+        from services.twin_site_shapes import pieces
+        pid=op.get('id',op.get('piece'))
+        pool=model.get('site',{}).get('pool')
+        if pool and any(p.get('id')==pid for p in pool.get('features',[])):
+            pool['features']=[p for p in pool['features'] if p.get('id')!=pid]
+            return model,'Deleted the pool feature.'
+        for name in ('terraces','hardscape','fence','pool','fire_pit','fireplaces','furniture'):
+            if any(p.get('id')==pid for p in pieces(model.get('site',{}).get(name))):
+                if name=='terraces':
+                    model['site']['terraces']=[p for p in model['site']['terraces'] if p.get('id')!=pid]
+                    return model,'Deleted the pad.'
+                return _site_op(model,dict(op='delete_site_item',list=name,id=pid),actor,_batch_inplace=_batch_inplace)
     if kind in twin_house_pieces.OPS:
         return model, twin_house_pieces.apply_op(model, op, actor)
     if kind in twin_porch_sides.OPS:

@@ -1,0 +1,334 @@
+"""Yard piece hosts on invented site records; executable Python/Node mirrors."""
+import copy
+import json
+import math
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.pop('HA_BASE_URL', None)
+os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='chauffeur_yard_hosts_')
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+from services import twin_model, twin_model_hosts as hosts, twin_model_ops as ops
+from services.twin_piece_frames import piece_frame, cascade_piece_items
+from twin_live_node_rig import run
+from test_twin_room_fireplaces_contract import building
+
+
+def fixture():
+    house=building();house['position']=[-100,-100]
+    return dict(schema=3, units='ft', buildings=[house], site=dict(
+        hardscape=[dict(id='hardscape:0', polygon=[[0,0],[10,0],[10,10],[0,10]]),
+                   dict(id='hardscape:path',kind='path',points=[[0,32],[10,32],[15,35]],width=3)],
+        terraces=[dict(id='pad:0', polygon=[[20,0],[30,0],[30,10],[20,10]], height=2,
+                       blend=0, edges=[dict(edge='sharp', wall=dict(material='stone')), *[dict(edge='slope') for _ in range(3)]])],
+        fence=[dict(id='fence:0', type='panel', height=6, polyline=[[0,20],[8,20],[8,28],[16,28]])],
+        pool=dict(id='pool:0', polygon=[[40,0],[50,0],[50,10],[40,10]], features=[
+            dict(id='spa:0', kind='spa', polygon=[[42,2],[46,2],[46,6],[42,6]], raise_in=12)]),
+        fire_pit=[dict(id='fire_pit:0', at=[20,20], radius=2, shape='round')],
+        fireplaces=[dict(id='yard_fire:0', at=[30,20], rotation=30)], furniture=[], devices=[]))
+
+
+REFS = [dict(kind=k, id=i, site=True, **extra) for k,i,extra in [
+    ('pad','hardscape:0',{}), ('pad','pad:0',{}), ('retaining_wall','pad:0',dict(segment=0)),
+    ('fence','fence:0',dict(segment=0)), ('pool','pool:0',{}), ('spa','spa:0',{}),
+    ('fire_pit','fire_pit:0',{}), ('yard_fireplace','yard_fire:0',{}), ('pad','hardscape:path',dict(segment=1))]]
+
+
+def host(ref):
+    return dict(piece=copy.deepcopy(ref), at=[1,.1,1], normal=[0,1,0])
+
+
+class YardPieceHosts(unittest.TestCase):
+    def test_frames_world_points_and_normals_match_js(self):
+        p=fixture(); cases=[]
+        for ref in REFS:
+            f=piece_frame(p,ref); self.assertIsNotNone(f,ref)
+            cases.append(dict(ref=ref, frame=f, host=host(ref), point=hosts.world_point(p,host(ref),.12)))
+        self.assertEqual(run(r'''
+const {pieceFrame}=await import(file('static/twin/piece_frames.js'));
+const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+const {hostSurfaceNormal}=await import(file('static/twin/model_anchors.js'));
+for(const c of config.cases){const f=pieceFrame(config.plan,c.ref);assert.ok(f,c.ref.kind);
+ f.origin.forEach((v,i)=>assert.ok(Math.abs(v-c.frame.origin[i])<1e-6));
+ assert.ok(Math.abs(f.yaw_deg-c.frame.yaw_deg)<1e-6);
+ hostPoint(config.plan,c.host,.12).forEach((v,i)=>assert.ok(Math.abs(v-c.point[i])<1e-6));
+ assert.ok(Math.abs(Math.hypot(...hostSurfaceNormal(config.plan,c.host))-1)<1e-6);}
+''',dict(plan=p,cases=cases)),0)
+
+    def test_validation_and_scope(self):
+        p=fixture()
+        for ref in REFS: self.assertIsNone(twin_model._host_error(host(ref),p),ref)
+        for ref in [dict(REFS[0],kind='unknown'),dict(REFS[0],id='missing'),
+                    dict(REFS[3],segment=-1),dict(REFS[3],segment=8),dict(REFS[3],segment=True)]:
+            self.assertIsNotNone(twin_model._host_error(host(ref),p))
+        p['site']['fence'][0]['state']='ghost'
+        self.assertIsNotNone(twin_model._host_error(host(REFS[3]),p))
+        self.assertIn('site',twin_model._host_error(host(REFS[0]),dict(id='house')))
+        self.assertIsNotNone(twin_model._host_error(host(dict(kind='chimney',id='x')),p))
+        h=host(REFS[0]); h['normal']=[0,2,0]
+        self.assertIsNotNone(twin_model._host_error(h,p))
+        h['normal']=[0,1,0]; h['at'][0]=float('nan')
+        self.assertIsNotNone(twin_model._host_error(h,p))
+
+    def test_follow_keeps_records_and_adjacent_segments(self):
+        p=fixture(); items=[dict(id=str(i),host=host(dict(REFS[3],segment=i))) for i in range(3)]
+        saved=copy.deepcopy(items); points=[hosts.world_point(p,i['host']) for i in items]
+        p['site']['fence'][0]['polyline'][1]=[9,21]
+        self.assertNotEqual(points[0],hosts.world_point(p,items[0]['host']))
+        self.assertNotEqual(points[1],hosts.world_point(p,items[1]['host']))
+        self.assertEqual(points[2],hosts.world_point(p,items[2]['host']))
+        self.assertEqual(items,saved)
+
+    def test_each_structure_follows_rigid_edits_without_record_changes(self):
+        from services.twin_piece_frames import site_piece_record, piece_vector
+        cases=[]
+        for ref in REFS:
+            p=fixture();h=host(ref);item=dict(id='hung',host=h)
+            p['site']['furniture']=[item];saved=copy.deepcopy(item)
+            old=hosts.world_point(p,h);q=copy.deepcopy(p);record=site_piece_record(q,ref)
+            turn=dict(yaw_deg=37)
+            def moved(at):
+                v=piece_vector(turn,[*at,0]);return [v[0]+3,v[1]+4]
+            for key in ('polygon','polyline','points'):
+                if key in record: record[key]=[moved(at) for at in record[key]]
+            if 'at' in record:record['at']=moved(record['at'])
+            record['rotation']=record.get('rotation',0)+37
+            expected=piece_vector(turn,old);expected[0]+=3;expected[1]+=4
+            actual=hosts.world_point(q,h)
+            for a,b in zip(actual,expected):self.assertAlmostEqual(a,b,places=6)
+            self.assertEqual(q['site']['furniture'][0],saved)
+            cases.append(dict(plan=q,host=h,point=actual))
+        self.assertEqual(run(r'''
+const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+for(const c of config.cases)hostPoint(c.plan,c.host).forEach((v,i)=>assert.ok(Math.abs(v-c.point[i])<1e-6));
+''',dict(cases=cases)),0)
+
+    def test_cascade_both_mirrors_and_ghost_retention(self):
+        p=fixture()
+        for ref in REFS:
+            before=copy.deepcopy(p); before['site']['furniture']=[dict(id='hung',host=host(ref))]
+            before['site']['devices']=[dict(id='device:test',device='test',host=host(ref))]
+            after=copy.deepcopy(before)
+            from services.twin_piece_frames import site_piece_record
+            record=site_piece_record(after,ref)
+            record['state']='ghost'; cascade_piece_items(before,after)
+            self.assertEqual(len(after['site']['furniture']),1)
+            for key in ('hardscape','terraces','fence','fire_pit','fireplaces'):
+                after['site'][key]=[r for r in after['site'][key] if r is not record]
+            if record is after['site']['pool']: after['site']['pool']=None
+            elif record in (after['site']['pool'] or {}).get('features',[]): after['site']['pool']['features'].remove(record)
+            js=copy.deepcopy(after); cascade_piece_items(before,after)
+            self.assertEqual(after['site']['furniture'],[],ref); self.assertEqual(after['site']['devices'],[],ref)
+            self.assertEqual(run(r'''
+const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
+cascadePieceItems(config.before,config.after);assert.deepEqual(config.after.site.furniture,[]);assert.deepEqual(config.after.site.devices,[]);
+''',dict(before=before,after=js)),0)
+
+    def test_bake_marker_is_conditional(self):
+        p=fixture()
+        self.assertEqual(run(r'''
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const stamp=()=>keyInputs({plan:config.plan}).generator;
+assert.ok(!stamp().includes('+yard-piece-host-1'));
+config.plan.site.furniture=[{id:'hung',asset:'box',host:config.host}];
+assert.ok(stamp().includes('+yard-piece-host-1'));
+config.plan.site.furniture[0].state='ghost';assert.ok(!stamp().includes('+yard-piece-host-1'));
+''',dict(plan=p,host=host(REFS[0]))),0)
+
+    def test_operations_hang_follow_delete_and_undo(self):
+        from services.twin_piece_frames import resolve_piece_host
+        from services import twin_fixtures
+        p=twin_model.normalize(fixture())[0]
+        for ref in [REFS[0],REFS[3],REFS[7]]:
+            h=resolve_piece_host(p,dict(piece=ref,face='top') if ref['kind']=='pad' else dict(piece=ref,face='front',z=1))
+            q,_=ops.apply(p,dict(op='add_site_item',list='furniture',id='furniture:lamp',asset='house_sconce',host=h))
+            self.assertEqual(q['site']['furniture'][0]['host'],h)
+            q,_=ops.apply(q,dict(op='place_device',device='invented_sensor',host=h))
+            q,_=ops.apply(q,dict(op='add_light_fixture',entity_id='light.invented',fixture=dict(id='fixture:00000000-0000-4000-8000-000000000073',shape='point',host=h)))
+            self.assertIsNotNone(twin_fixtures.piece_fixture_point(q,q['light_fixtures']['light.invented'][0]['anchor']))
+            old=copy.deepcopy(q); saved=copy.deepcopy(q['site']['furniture'][0]); point=hosts.world_point(q,h)
+            name={'pad':'hardscape','fence':'fence','yard_fireplace':'fireplaces'}[ref['kind']]
+            q,_=ops.apply(q,dict(op='move_site_item',list=name,id=ref['id'],by=[2,3]))
+            self.assertEqual(q['site']['furniture'][0],saved)
+            self.assertAlmostEqual(math.dist(hosts.world_point(q,h),[point[0]+2,point[1]+3,point[2]]),0)
+            for delete in [dict(op='delete_site_item',list=name,id=ref['id']),dict(op='delete',id=ref['id'])]:
+                after,_=ops.apply(q,delete)
+                self.assertEqual(after['site']['furniture'],[])
+                self.assertEqual(after['site']['devices'],[])
+                self.assertEqual(after['light_fixtures'].get('light.invented',[]),[])
+                self.assertEqual(q['site']['furniture'][0],saved,'undo input includes structure and children')
+            self.assertEqual(run(r'''
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {pieceFixturePoint}=await import(file('static/twin/piece_fixture_hosts.js'));
+const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+const {markerLotPoint}=await import(file('static/twin/live/marker_position.js'));
+const fixture=config.plan.light_fixtures['light.invented'][0];
+const point=pieceFixturePoint(config.plan,fixture.anchor);
+point.at.forEach((v,i)=>assert.ok(Math.abs(v-fixture.at[i])<1e-6));
+const device=config.plan.site.devices[0],at=markerLotPoint(config.plan,{yard:true,device_id:device.device,at:[0,0,0]});
+assert.deepEqual(at,hostPoint(config.plan,device.host,device.offset || 0));
+for(const op of config.ops){const r=applyLocal(config.plan,op);assert.ok(r,JSON.stringify(op));assert.deepEqual(r.plan.site.furniture,[]);assert.deepEqual(r.plan.site.devices,[]);assert.deepEqual(r.plan.light_fixtures['light.invented'],[]);}
+''',dict(plan=q,ops=[dict(op='delete_site_item',list=name,id=ref['id']),dict(op='delete',id=ref['id'])])),0)
+
+    def test_demo_has_three_live_yard_hosts(self):
+        from tools.demo_seed import yard_piece_hosts_demo_model
+        p=yard_piece_hosts_demo_model()
+        items=[i for i in p['site']['furniture'] if (i.get('host') or {}).get('piece',{}).get('site') is True]
+        self.assertEqual(len(items),3)
+        for i in items:self.assertIsNone(twin_model._host_error(i['host'],p))
+
+    def test_delete_is_one_history_step_for_all_dependents(self):
+        from test_twin_house_save_stable import MemoryHouse, TestClient, main
+        from test_twin_model_ops_more import _people
+        from services import twin_store
+        p=twin_model.normalize(fixture())[0]; h=host(REFS[3])
+        p,_=ops.apply(p,dict(op='add_site_item',list='furniture',asset='house_sconce',host=h))
+        p,_=ops.apply(p,dict(op='place_device',device='invented_sensor',host=h))
+        p,_=ops.apply(p,dict(op='add_light_fixture',entity_id='light.invented',fixture=dict(shape='point',host=h)))
+        with MemoryHouse(p,persist=True):
+            prior=twin_store.current_id(); saved=copy.deepcopy(twin_store.current_model())
+            response=TestClient(main.app).post('/api/house/editor/op',headers=_people()['parent'],
+                json=dict(op=dict(op='delete_site_item',list='fence',id='fence:0')))
+            self.assertEqual(response.status_code,200,response.text)
+            now=twin_store.current_model()
+            self.assertEqual(now['site']['furniture'],[]);self.assertEqual(now['site']['devices'],[])
+            self.assertFalse(now.get('light_fixtures'))
+            twin_store.revert(prior)
+            self.assertEqual(twin_store.current_model(),saved)
+
+    def test_retaining_wall_cap_reseats_then_reports_a_miss(self):
+        from twin_editor_dom import run_node
+        from test_twin_yard_reuse_js import PREFIX
+        from services.twin_piece_frames import resolve_piece_host
+        p=fixture();p['site']={'terraces':p['site']['terraces']}
+        h=resolve_piece_host(p,dict(piece=REFS[2],face='top'))
+        front=resolve_piece_host(p,dict(piece=REFS[2],face='front'))
+        self.assertEqual(front['normal'],[0,-1,0])
+        self.assertAlmostEqual(front['at'][1],-.04)
+        p['site']['furniture']=[dict(id='cap-lamp',name='Cap lamp',asset='unavailable',at=[25,0],host=h)]
+        code,output=run_node(PREFIX+r'''
+const {buildYard}=await import(file('static/twin/twin_yard.js'));
+const {yardSeat}=await import(file('static/twin/piece_host_reseat.js'));
+const {pieceHostChecks}=await import(file('static/twin/piece_host_checks.js'));
+const {disposeObject}=await import(file('static/twin/twin_library.js'));
+const plan=input.plan,h=plan.site.furniture[0].host,saved=structuredClone(plan.site.furniture[0]);
+const build=p=>buildYard(p,{materials:{},manifest:{}},'low',{stage:{centre:[25,0,0],radius:5,neighbourhood:false}});
+let a=(await build(plan)).group;assert.equal(pieceHostChecks(plan).length,0);
+const next=structuredClone(plan);next.site.terraces[0].edges[0].wall.above_in=3;
+let b=(await build(next)).group;
+assert.ok(Math.abs(yardSeat(next,h.piece,h.at,h.normal).point[2]-2.25)<1e-5);
+const miss=structuredClone(next);miss.site.terraces[0].polygon[1][0]=24;miss.site.terraces[0].polygon[2][0]=24;
+let c=(await build(miss)).group;
+assert.deepEqual(pieceHostChecks(miss).map(c=>c.text),['Cap lamp is off its surface']);
+assert.deepEqual(next.site.furniture[0],saved);assert.deepEqual(miss.site.furniture[0],saved);
+for(const g of [a,b,c])disposeObject(g);
+''',dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=p),timeout=45)
+        self.assertEqual(code,0,output)
+
+    def test_fence_point_removal_cascades_one_segment(self):
+        p=fixture();p['site']['furniture']=[dict(id=str(i),host=host(dict(REFS[3],segment=i))) for i in range(3)]
+        q=copy.deepcopy(p);q['site']['fence'][0]['polyline'].pop(1)
+        js=copy.deepcopy(q);cascade_piece_items(p,q)
+        self.assertEqual([i['id'] for i in q['site']['furniture']],['1','2'])
+        self.assertEqual([i['host']['piece']['segment'] for i in q['site']['furniture']],[0,1])
+        self.assertEqual(run(r'''
+const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
+cascadePieceItems(config.before,config.after);assert.deepEqual(config.after,config.expected);
+''',dict(before=p,after=js,expected=q)),0)
+
+    def test_each_kind_delete_entry_points(self):
+        cases=[]
+        for ref in REFS:
+            p=twin_model.normalize(fixture())[0]
+            p,_=ops.apply(p,dict(op='add_site_item',list='furniture',asset='house_sconce',host=host(ref)))
+            name={'pad':'terraces' if ref['id']=='pad:0' else 'hardscape','retaining_wall':'terraces',
+                  'fence':'fence','pool':'pool','fire_pit':'fire_pit','yard_fireplace':'fireplaces'}.get(ref['kind'])
+            specific=dict(op='delete_pool_feature',id=ref['id']) if ref['kind']=='spa' else dict(op='delete_site_item',list=name,id=ref['id'])
+            for operation in [specific,dict(op='delete',id=ref['id'])]:
+                after,_=ops.apply(p,operation)
+                self.assertEqual(after['site']['furniture'],[],operation)
+                cases.append(dict(plan=p,op=operation))
+        self.assertEqual(run(r'''
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){const r=applyLocal(c.plan,c.op);assert.ok(r,JSON.stringify(c.op));assert.deepEqual(r.plan.site.furniture,[]);}
+''',dict(cases=cases)),0)
+
+    def test_render_mesh_reseat_picker_clipboard_and_reuse(self):
+        from twin_editor_dom import run_node
+        import subprocess
+        from test_twin_yard_reuse_js import PREFIX
+        from services.twin_model_bridge import flatten
+        p=flatten(twin_model.normalize(fixture())[0])
+        p['site']['lot']=[[-5,-5],[55,-5],[55,35],[-5,35]]
+        p['site']['furniture']=[dict(id='furniture:hung',asset='box',name='Patio lamp',at=[10,5],
+            host=dict(piece=REFS[0],at=[10,5,.15],normal=[1,0,0]))]
+        kit=json.loads((Path(__file__).resolve().parents[1]/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
+        def run_checked(*args,**kwargs):
+            try:return run_node(*args,**kwargs)
+            except subprocess.TimeoutExpired as exc:
+                print((exc.stdout or b'').decode('utf-8',errors='replace') if isinstance(exc.stdout,bytes) else exc.stdout)
+                raise
+        code,output=run_checked(PREFIX+r'''
+const THREE=await import('three');
+const {buildYard}=await import(file('static/twin/twin_yard.js'));
+const {pieceHostChecks}=await import(file('static/twin/piece_host_checks.js'));
+const {yardSeat}=await import(file('static/twin/piece_host_reseat.js'));
+const {sitePieceSurfaceAt,itemOperation}=await import(file('static/twin/editor/library.js'));
+const {createClipboard}=await import(file('static/twin/editor/clipboard.js'));
+const {createSelection}=await import(file('static/twin/editor/selection.js'));
+const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+const {disposeObject}=await import(file('static/twin/twin_library.js'));
+const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {fingerprintScene}=await import(file('static/twin/scene_parity.js'));
+// Grass blades and plants are covered by their own parity corpus; compare all structural and furniture geometry here.
+const signature=root=>fingerprintScene(root,{skip:o=>['grass','plants'].includes(o.userData.yardPart)});
+GLTFLoader.prototype.loadAsync=async()=>({scene:new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(.3,.6,.1),new THREE.MeshStandardMaterial()))});
+input.kit.manifest.box={model:'model.gltf',files:{'model.gltf':true}};
+window.location={href:'http://test/house/twin'};
+globalThis.fetch=async()=>new Response('{}',{status:404});
+for(const tier of ['low','high']){
+ const plan=structuredClone(input.plan),item=plan.site.furniture[0],saved=structuredClone(item),h=item.host;
+ const opts={stage:{centre:[25,0,-15],radius:45,neighbourhood:false}};
+ const root=(await buildYard(plan,input.kit,tier,opts)).group;
+ const drawn=[];root.traverse(o=>{if(o.isMesh&&(o.userData.pieceId===item.id||(o.userData.snapRanges || []).some(r=>r.pieceId===item.id)))drawn.push(o);});
+ assert.ok(drawn.length,'hosted furniture has real render geometry');
+ assert.equal(pieceHostChecks(plan).length,0);
+ assert.ok(yardSeat(plan,h.piece,h.at,h.normal).hit);
+ root.scale.setScalar(.3048);root.updateMatrixWorld(true);
+ const ray=new THREE.Ray(new THREE.Vector3(12*.3048,.15*.3048,-5*.3048),new THREE.Vector3(-1,0,0));
+ const picked=sitePieceSurfaceAt(plan,{kind:'hardscape',id:'hardscape:0'},ray,root);assert.ok(picked);
+ const op=itemOperation(picked,{id:'box',kind:'furniture'});assert.equal(op.list,'furniture');assert.equal(op.host.piece.site,true);
+ const proxy=new THREE.Mesh(new THREE.BoxGeometry(100,100,100),new THREE.MeshBasicMaterial());proxy.layers.set(31);Object.assign(proxy.userData,{kind:'hardscape',pieceId:'hardscape:0'});root.add(proxy);
+ assert.ok(sitePieceSurfaceAt(plan,{kind:'hardscape',id:'hardscape:0'},ray,root).point[0]<10.001,'proxy cannot replace render hit');root.remove(proxy);
+ const batches=[],selection=createSelection();selection.set([{kind:'furniture',pieceId:item.id}]);
+ const clipboard=createClipboard({getPlan:()=>plan,selection,applyBatch:async ops=>batches.push(ops)});
+ assert.ok(clipboard.copy().ok);assert.ok((await clipboard.duplicate(selection.members())).ok);
+ assert.deepEqual(batches.at(-1)[0].host.piece,h.piece);
+ const slide=transformOperation(plan,{kind:'furniture',pieceId:item.id},{move:[0,1,0]});assert.equal(slide.op,'move_site_item');assert.equal(slide.host.at[1],6);
+ for(const op of [slide,{op:'move_site_item',list:'fence',id:'fence:0',by:[2,1]},
+     {op:'update_site_shape',list:'fireplaces',id:'yard_fire:0',rotation:57}]){
+   const edited=applyLocal(plan,op);assert.ok(edited);
+   const base=(await buildYard(structuredClone(plan),input.kit,tier,opts)).group;
+   const warm=(await buildYard(edited.plan,input.kit,tier,{...opts,previous:base})).group;warm.userData.adoptParts();
+   const cold=(await buildYard(structuredClone(edited.plan),input.kit,tier,opts)).group;
+   assert.deepEqual(signature(warm),signature(cold),'yard edit with hung items matches cold geometry '+JSON.stringify(op));
+   disposeObject(base,{keepMaterials:new Set(warm.userData.materials.values())});disposeObject(warm);disposeObject(cold);
+ }
+ const grow=structuredClone(plan);grow.site.hardscape[0].polygon[1][0]=10.25;grow.site.hardscape[0].polygon[2][0]=10.25;
+ const next=(await buildYard(grow,input.kit,tier,{...opts,previous:root})).group;next.userData.adoptParts();
+ assert.ok(Math.abs(yardSeat(grow,h.piece,h.at,h.normal).point[0]-10.25)<1e-5,'render face grows outwards');
+ assert.deepEqual(grow.site.furniture[0],saved,'reseating never rewrites items');
+ const shrink=structuredClone(grow);shrink.site.hardscape[0].polygon[1][0]=4;shrink.site.hardscape[0].polygon[2][0]=4;
+ const miss=(await buildYard(shrink,input.kit,tier,{...opts,previous:next})).group;miss.userData.adoptParts();
+ assert.deepEqual(pieceHostChecks(shrink).map(c=>c.text),['Patio lamp is off its surface']);
+ for(const r of [root,next,miss])disposeObject(r);
+}
+''',dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=p,kit=kit),timeout=240)
+        self.assertEqual(code,0,output)
+
+
+if __name__=='__main__': unittest.main()

@@ -1,3 +1,4 @@
+import { movePieceHost } from './lot_frame.js';
 import { mirrorPlacementSnapshot, followMirrorPlacements, mirrorLightOwner } from './bath_lights.js';
 import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
@@ -1667,9 +1668,10 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
       ...('offset' in operation ? { offset: operation.offset } : {}) } : operation.properties;
     if (properties?.host?.fireplace && list !== 'items') throw new LocalMissing('Only items can hang on a fireplace.');
     if (properties?.host?.piece) {
-      if (!['items','devices'].includes(list)) throw new LocalMissing('Only items and devices can hang on a piece.');
+      if (!['items','devices'].includes(list) && !(operation.list==='furniture'&&!building)) throw new LocalMissing('Only items and devices can hang on a piece.');
       const h=properties.host,vector=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
-      if (!pieceFrame(building,h.piece)) throw new LocalMissing('The host piece is missing.');
+      if (!!h.piece.site===!!building)throw new LocalMissing('Building and site items need surfaces in their own space.');
+      if (!pieceFrame(building || preview,h.piece)) throw new LocalMissing('The host piece is missing.');
       if (!vector(h.at)||!vector(h.normal)||Math.abs(Math.hypot(...h.normal)-1)>1e-3) return null;
     }
     if (!properties || Object.keys(properties).some(k => !['pitch', 'roll', 'rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host',
@@ -1853,14 +1855,35 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
     if (preview) weldMove(preview, gesture.building.id, gesture.moved);
     return preview && { plan: preview, building: gesture.building.id, level: gesture.piece.level, touched: gesture.touched };
   }
+  if(operation.op==='delete_site_item' || operation.op==='delete'&&!operation.building || operation.op==='delete_pool_feature'){
+    const preview=copy(),id=operation.id ?? operation.piece;
+    if(['delete','delete_pool_feature'].includes(operation.op)&&preview.site?.pool?.features?.some(p=>p.id===id)){
+      preview.site.pool.features=preview.site.pool.features.filter(p=>p.id!==id);
+      return {plan:preview,building:null,level:null,touched:{site:['pool']}};
+    }
+    const names=operation.list?[operation.list]:['terraces','hardscape','fence','pool','fire_pit','fireplaces','furniture'];
+    for(const name of names){const value=preview.site?.[name],rows=sitePieces(value),i=id?rows.findIndex(p=>p.id===id):operation.index;
+      if(!Number.isInteger(i)||i<0||i>=rows.length)continue;
+      if(Array.isArray(value))value.splice(i,1);else preview.site[name]=null;
+      return {plan:preview,building:null,level:null,touched:{site:[name]}};
+    }
+    return null;
+  }
   if (operation.op !== 'move_site_item') return null;
   const name = operation.list, value = plan.site?.[name];
   const singleton = ['pool', 'fire_pit', 'fence'].includes(name) && !Array.isArray(value);
   const pieces = singleton ? value ? [value] : [] : value || [];
   const index = operation.id ? pieces.findIndex(p => p.id === operation.id) : operation.index ?? (singleton ? 0 : null);
   if (!Number.isInteger(index) || index < 0 || index >= pieces.length) throw new LocalMissing(`Missing site item: ${name}`);
-  if (!('by' in operation) && !('at' in pieces[index])) return null;
+  if (!operation.host && !('by' in operation) && !('at' in pieces[index])) return null;
   const preview = copy(), piece = singleton ? preview.site[name] : preview.site[name][index];
+  if(operation.host || piece.host?.piece){
+    const h=operation.host || movePieceHost(preview,piece,operation.by || (operation.at?[operation.at[0]-hostPoint(preview,piece.host)[0],operation.at[1]-hostPoint(preview,piece.host)[1],0]:[0,0,0]));
+    if(name!=='furniture'||h.piece?.site!==true||!pieceFrame(preview,h.piece))throw new LocalMissing('A site item needs a yard surface.');
+    piece.host=structuredClone(h);
+    if('offset' in operation){if(!Number.isFinite(operation.offset)||operation.offset<0||operation.offset>100)return null;piece.offset=operation.offset;}
+    return {plan:preview,building:null,level:null,touched:{site:[name]}};
+  }
   if ('by' in operation) {
     // As the server does: plan x and y only.
     const by = p => [p[0] + operation.by[0], p[1] + operation.by[1]];

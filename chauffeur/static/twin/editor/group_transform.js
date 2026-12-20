@@ -32,7 +32,7 @@ export function groupRecord(plan, ref) {
   }
   if (ref.kind === 'device') {
     const piece = (building?.devices || (!bid && plan.site?.devices))?.find(p => p.id === id);
-    return piece && { piece, kind: 'device', building, ref };
+    return piece && { piece, kind: 'device', building, ref, plan };
   }
   if (ref.kind === 'porch_post' && building) {
     const post = findPost(building, id);
@@ -49,7 +49,7 @@ export function groupRecord(plan, ref) {
   }
   if (![...shapes, 'planting', 'furniture'].includes(ref.kind)) return null;
   const pieces = sitePieces(plan.site?.[ref.kind]), index = pieces.findIndex((p, i) => (p.id || `${ref.kind}:${i}`) === id);
-  return index < 0 ? null : { piece: pieces[index], kind: ref.kind, index, shape: shapes.includes(ref.kind), ref };
+  return index < 0 ? null : { piece: pieces[index], kind: ref.kind, index, shape: shapes.includes(ref.kind), ref, plan };
 }
 
 export function canTransform(r, tool) {
@@ -75,6 +75,7 @@ function toLocal(r, at) {
 }
 function points(r) {
   const p = r.piece;
+  if(p.host?.piece?.site===true)return [hostPoint(r.plan,p.host,p.offset || 0)];
   if(r.structural)return [p.at?.length===2?p.at:p.polygon?.[0] || p.from || [0,0]];
   if (r.kind === 'porch_post') {
     const room = r.building.rooms?.find(rm => rm.id === r.porchId);
@@ -239,6 +240,10 @@ export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = 
         if(p.host.piece && g.records.some(h=>h.building===r.building && h.piece.id===p.host.piece.id))continue;
         if (!g.records.some(w => w.kind === 'wall' && w.building === r.building && w.piece.id === p.host?.wall))
           ops.push({ op: 'move_hosted', building: r.building.id, id: p.id, host: hosted(onGeometry(r), target) });
+      } else if (!r.building && p.host?.piece?.site===true){
+        if(g.records.some(h=>!h.building&&h.piece.id===p.host.piece.id))continue;
+        const source=hostPoint(g.plan,p.host,p.offset || 0),host=movePieceHost(g.plan,p,[target[0]-source[0],target[1]-source[1],0]);
+        ops.push(r.kind==='device'?{op:'place_device',device:p.device,host,offset:p.offset || 0}:{op:'move_site_item',list:'furniture',id:p.id,host});
       } else if (!r.building) ops.push({ op: 'move_site_item', list: r.kind, id: p.id, index: r.index, at: target });
     }
   }
@@ -247,6 +252,7 @@ export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = 
 
 function pose(r, plan) {
   const p = r.piece;
+  if(p.host?.piece?.site===true)return hostPoint(plan,p.host,p.offset || 0).map((v,i)=>v+(i===2?p.elevation || 0:0));
   if (r.fixture) {
     if (['point', 'spot'].includes(p.shape)) return resolveFixture(p, plan).at;
     const at = p.path?.[0] || p.at;

@@ -116,7 +116,8 @@ OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-sta
 OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
 OPT_IN_SHOTS += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-dormer-interior', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
 PIECE_HOST_SHOTS = ('twin-piece-hosts', 'twin-piece-hosts-porch')
-OPT_IN_SHOTS += PIECE_HOST_SHOTS
+YARD_PIECE_HOST_SHOTS = ('twin-yard-piece-hosts',)
+OPT_IN_SHOTS += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -195,6 +196,7 @@ SURFACE_LABELS['twin-porch-screened'] = 'screened porch sides card'
 SURFACE_LABELS['twin-porch-door'] = 'porch door card'
 SURFACE_LABELS['twin-porch-fireplace'] = 'porch fireplace card'
 SURFACE_LABELS['twin-piece-hosts'] = 'Library TV mounted on a built-in media panel'
+SURFACE_LABELS['twin-yard-piece-hosts'] = 'Lantern and lamps mounted on yard structures'
 SURFACE_LABELS['twin-piece-hosts-porch'] = 'Library sconces mounted on a porch fireplace and post'
 SURFACE_LABELS['twin-room-fireplace'] = 'living room fireplace with stone band and full mantel'
 SURFACE_LABELS['twin-room-fireplace-card'] = 'room fireplace card'
@@ -926,6 +928,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final && shot === 'twin-built-ins-picker') ready = ready && seen('#built-in-preset-picker [data-built-in-preset="fireplace_alcoves"]');
   }
   if (shot === 'twin-yard-fireplace') ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && !!view.plan.site?.fireplaces?.length;
+  if (shot === 'twin-yard-piece-hosts') ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && view.plan.site?.furniture?.filter(i => i.host?.piece?.site === true).length === 3;
   if (shot === 'twin-piece-hosts' || shot === 'twin-piece-hosts-porch') ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && view.plan.buildings?.some(b => b.items?.filter(i => i.host?.piece).length === 3);
   if (shot === 'twin-room-fireplace' || shot === 'twin-room-fireplace-card') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1501,7 +1504,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake')
         isolated += ('config-bake-runner',)
-        isolated += PIECE_HOST_SHOTS
+        isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
         isolated += ('twin-bake-runner',)
         isolated += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-window-types', 'twin-shutters', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
         isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
@@ -3096,7 +3099,7 @@ def _capture_pages(served, data, token, out, shots):
         if 'twin-bath-vanity-lights' in shots:
             _capture_bath_vanity_lights(desktop.context.browser, setup_page, goto_surface, save)
         editor_shots = [name for name in ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
-        editor_shots.extend(name for name in PIECE_HOST_SHOTS if name in shots)
+        editor_shots.extend(name for name in PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS if name in shots)
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
         if 'twin-shutters' in shots:
@@ -3430,6 +3433,11 @@ def _capture_pages(served, data, token, out, shots):
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
                               v.setCameraState({position:[5.5,1.8,-2.4],target:[5.5,1.65,-6.5]});v.render();
+                            }""")
+                        elif shot == 'twin-yard-piece-hosts':
+                            editor.evaluate("""() => {
+                              const v=window.__twin;v.setView('ext');
+                              v.setCameraState({position:[14,2.4,3],target:[11,1.4,6.8]});v.render();
                             }""")
                         elif shot == 'twin-piece-hosts-porch':
                             from tools.demo_seed import piece_hosts_porch_camera
@@ -4879,6 +4887,9 @@ def _run_worker(out, shots, now, guard):
         if any(name in shots for name in PIECE_HOST_SHOTS):
             from tools.demo_seed import seed_piece_hosts
             seed_piece_hosts()
+        if any(name in shots for name in YARD_PIECE_HOST_SHOTS):
+            from tools.demo_seed import seed_yard_piece_hosts
+            seed_yard_piece_hosts()
         if 'twin-room-fireplace' in shots:
             from tools.demo_seed import seed_room_fireplace
             seed_room_fireplace()

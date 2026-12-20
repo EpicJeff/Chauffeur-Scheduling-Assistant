@@ -520,7 +520,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       const level = hit.level || hit.piece?.level || b?.walls?.find(w=>w.id===hit.piece?.wall)?.level
         || section?.level || (section && b.roofs?.find(r=>r.id===(section.roof || section.id))?.level)
         || (section && [...(b.levels || [])].filter(l=>l.elevation + .5 < section.plate).sort((a,b)=>b.elevation-a.elevation)[0]?.id);
-      const model = hit.kind === 'piece' ? {kind:'piece',id:hit.ref.id,piece_kind:hit.ref.kind,porch:hit.ref.porch,building:b.id,normal:hit.local.normal}
+      const model = hit.kind === 'piece' ? {kind:'piece',id:hit.ref.id,piece_kind:hit.ref.kind,...(hit.ref.site?{site:true,...(hit.ref.segment!==undefined?{segment:hit.ref.segment}:{})}:{porch:hit.ref.porch,building:b.id}),normal:hit.local.normal}
         : hit.kind === 'model-part' ? {kind:hit.pieceKind,id:hit.pieceId,...(b ? {building:b.id} : {})} : null;
       return {at,normal,ground:false,model,partKey:hit.partKey,...(b ? {building:b.id,level,floor:(b.levels?.find(l=>l.id===level)?.elevation || 0)+(b.base || 0)+buildingGround(getPlan(),b)} : {}),
         ...(model ? {snapped:true,pointAnchor:pointAnchor(getPlan(),model,at)} : {})};
@@ -558,9 +558,9 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
           && fixture.facing.reduce((sum,v,i)=>sum+v*hit.normal[i],0)/(Math.hypot(...fixture.facing)*Math.hypot(...hit.normal))>=Math.cos(Math.PI/180));
         if(anchor && hit.model.kind==='piece' && fixture.shape==='area' && !facesOut) {
           const normal=Array.isArray(fixture.facing)?fixture.facing:fixture.facing==='up'?[0,0,1]:fixture.facing==='down'?[0,0,-1]:hit.normal.map(v=>v*(fixture.facing==='in'?-1:1));
-          const b=getPlan().buildings.find(b=>b.id===hit.model.building),h=hit.model,f=pieceFrame(b,{kind:h.piece_kind,id:h.id,...(h.porch?{porch:h.porch}:{})});
+          const b=getPlan().buildings.find(b=>b.id===hit.model.building),h=hit.model,f=pieceFrame(h.site?getPlan():b,{kind:h.piece_kind,id:h.id,...(h.site?{site:true,...(h.segment!==undefined?{segment:h.segment}:{})}:{}),...(h.porch?{porch:h.porch}:{})});
           anchor.facing=fixture.facing==='in' ? anchor.normal.map(v=>-v)
-            : pieceVector({yaw_deg:-f.yaw_deg},pieceVector({yaw_deg:-(b.rotation || 0)},normal));
+            : pieceVector({yaw_deg:-f.yaw_deg},pieceVector({yaw_deg:-(b?.rotation || 0)},normal));
         }
         return {...fixture,...context,...(fixture.path ? {path:fixture.path.map(local)}
           : {at:local(fixture.at),anchor,
