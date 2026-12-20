@@ -34,6 +34,156 @@ def install(style='sconces',sinks=1,model=None):
 
 
 class BathLights(unittest.TestCase):
+    def test_unplaceable_mirror_does_not_lock_building_and_can_recover(self):
+        cases=[]
+        p,b,r=install();r['at']=30
+        operation=dict(op='set',building=b['id'],id='west',field='thickness',value=.75)
+        changed,_=ops.apply(p,operation)
+        self.assertEqual(changed['light_fixtures'],p['light_fixtures'])
+        cases.append(dict(plan=bridge.flatten(p),operation=operation,expected=changed['light_fixtures']))
+        message='The mirror lights cannot be placed; move the mirror inside the wall.'
+        self.assertIn(message,[i['message'] for i in twin_runs.run_fit(b,r)])
+        operation=command('update',run=r['id'],at=8)
+        changed,_=ops.apply(p,operation);self.assert_placed(changed)
+        cases.append(dict(plan=bridge.flatten(p),operation=operation,expected=changed['light_fixtures']))
+        p,b,r=install();wall=next(w for w in b['walls'] if w['id']=='middle')
+        operation=dict(op='move_joint',building=b['id'],joint=wall['joints'][1],to=[10,2])
+        changed,_=ops.apply(p,operation)
+        self.assertEqual([f['at'] for f in changed['light_fixtures']['light.vanity']],[f['at'] for f in p['light_fixtures']['light.vanity']])
+        # Server normalization releases anchors outside the shortened wall;
+        # the local preview leaves these unchanged for the server to judge.
+        cases.append(dict(plan=bridge.flatten(p),operation=operation,expected=p['light_fixtures']))
+        self.assertIn(message,[i['message'] for i in twin_runs.run_fit(changed['buildings'][0],changed['buildings'][0]['runs'][0])])
+        code,output=run_node(PRELUDE+r"""
+window.twinManifest=JSON.parse(readFileSync(input.root+'/twin_library/manifest.json'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {runFit}=await import(file('static/twin/kitchen_runs.js'));
+const close=(a,b)=>{if(typeof a==='number')assert.ok(Math.abs(a-b)<1e-8);else if(Array.isArray(a)){assert.equal(a.length,b.length);a.forEach((v,i)=>close(v,b[i]));}else if(a&&typeof a==='object'){assert.deepEqual(Object.keys(a).sort(),Object.keys(b).sort());for(const k in a)close(a[k],b[k]);}else assert.equal(a,b);};
+for(const c of input.cases){const got=applyLocal(c.plan,c.operation);assert.ok(got,JSON.stringify(c.operation));close(got.plan.light_fixtures,c.expected);}
+const b=input.cases[0].plan.buildings[0];assert.ok(runFit(b,b.runs[0]).some(i=>i.message===input.message));
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),cases=cases,message=message))
+        self.assertEqual(code,0,output)
+
+    def test_missing_mount_is_wall_compatible_only(self):
+        lamp=dict(kind='lamp',anchors=[dict(kind='light',at=[0,0,0])])
+        for style in ('sconces','bar'): self.assertIsNone(bath.lamp_error(lamp,style))
+        self.assertEqual(bath.lamp_error(lamp,'pendants'),'Choose a ceiling lamp for pendants.')
+        code,output=run_node(PRELUDE+r"""
+const {lampModelError}=await import(file('static/twin/bath_lamp.js'));
+for(const style of ['sconces','bar'])assert.equal(lampModelError(input.lamp,style),null);
+assert.equal(lampModelError(input.lamp,'pendants'),'Choose a ceiling lamp for pendants.');
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),lamp=lamp))
+        self.assertEqual(code,0,output)
+
+    def test_reused_run_id_does_not_collide_with_kept_pendants(self):
+        p,b,r=install('pendants');elements=copy.deepcopy(r['elements']);elements[0].update(sinks=2,width_in=72)
+        p,_=ops.apply(p,command('update',run=r['id'],elements=elements))
+        p,_=ops.apply(p,command('delete',run=r['id']))
+        p,_=ops.apply(p,command('add',kind='bath',wall='middle',side='left',at=8,preset='single_vanity'))
+        b=p['buildings'][0];new=b['runs'][0];self.assertEqual(new['id'],r['id'])
+        first='fixture:00000000-0000-4000-8000-000000000099'
+        new['elements'][0]['upper']=dict(type='mirror',lights=dict(style='pendants',entity='light.vanity',ids=[first]))
+        p['light_fixtures']['light.vanity'].append({**bath.mirror_fixtures(p,b,new,0)[0],'id':first})
+        elements=copy.deepcopy(new['elements']);elements[0].update(sinks=2,width_in=72)
+        changed,_=ops.apply(p,command('update',run=new['id'],elements=elements))
+        ids=[f['id'] for rows in changed['light_fixtures'].values() for f in rows]
+        self.assertEqual(len(ids),4,'both kept lamps and both new lamps survive normalization')
+        self.assertEqual(len(ids),len(set(ids)))
+        kept={f['id'] for f in p['light_fixtures']['light.vanity'] if f['id']!=first}
+        owned=set(changed['buildings'][0]['runs'][0]['elements'][0]['upper']['lights']['ids'])
+        self.assertTrue(kept.isdisjoint(owned))
+        self.assertEqual(changed['light_fixtures'],ops.apply(p,command('update',run=new['id'],elements=elements))[0]['light_fixtures'])
+
+    def test_unplaced_owned_lamps_follow_generic_host_including_batch(self):
+        for state in ('ghost','proposal'):
+            for batch in (False,True):
+                p,b,r=install();r['state']=state
+                move=dict(op='move_wall',building=b['id'],wall='middle',by=[1,0])
+                operation=dict(op='batch',ops=[move,dict(op='set_yard_look',part='lawn',values={'tint':'#326534'})]) if batch else move
+                changed,_=ops.apply(p,operation)
+                for old,new in zip(p['light_fixtures']['light.vanity'],changed['light_fixtures']['light.vanity']):
+                    self.assertAlmostEqual(new['at'][0],old['at'][0]+1)
+
+    def test_batch_skip_set_unions_only_replaced_ids_through_editor(self):
+        from services import twin_edit
+        p,b,r=install()
+        operation=dict(op='batch',ops=[command('update',run=r['id'],at=9),
+            dict(op='set_yard_look',part='lawn',values={'tint':'#326534'})])
+        for apply in (ops.apply,twin_edit.apply_model):
+            with patch.object(twin_fixtures,'follow_host_moves',wraps=twin_fixtures.follow_host_moves) as follow:
+                changed,_=apply(p,operation)
+            self.assert_placed(changed)
+            self.assertEqual(follow.call_args.kwargs['_skip_ids'],set(r['elements'][0]['upper']['lights']['ids']))
+
+    def test_invalid_mirror_does_not_stop_other_mirrors_following(self):
+        p,b,r=install();second=copy.deepcopy(r['elements'][0])
+        second['upper']['lights']['ids']=[f'fixture:00000000-0000-4000-8000-{i:012d}' for i in (3,4)]
+        r['elements'].append(second);r['elements'][0]['width_in']=72;r['at']=6
+        for fid in second['upper']['lights']['ids']:
+            p['light_fixtures']['light.vanity'].append({**copy.deepcopy(p['light_fixtures']['light.vanity'][0]),'id':fid})
+        before=bath.placement_snapshot(p)
+        self.assertIsNone(before[b['id'],r['id']][0][1][3])
+        r['at']=5
+        second_ids=set(second['upper']['lights']['ids'])
+        untouched=copy.deepcopy(p['light_fixtures']['light.vanity'][2:])
+        replaced=bath.follow_placements(before,p)
+        self.assertEqual(replaced,set(r['elements'][0]['upper']['lights']['ids']))
+        self.assertEqual(p['light_fixtures']['light.vanity'][2:],untouched)
+        self.assertTrue(replaced.isdisjoint(second_ids))
+        code,output=run_node(PRELUDE+r"""
+const {mirrorPlacementSnapshot,followMirrorPlacements}=await import(file('static/twin/editor/bath_lights.js'));
+const p=input.plan,b=p.buildings[0],before=mirrorPlacementSnapshot(p),kept=structuredClone(p.light_fixtures['light.vanity'].slice(2));
+b.runs[0].at-=1;assert.equal(followMirrorPlacements(before,p),true);
+assert.deepEqual(p.light_fixtures['light.vanity'].slice(2),kept);
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=bridge.flatten(p)))
+        self.assertEqual(code,0,output)
+
+    def test_local_structural_set_requires_lit_bath_in_target_building(self):
+        p=bridge.flatten(house())
+        code,output=run_node(PRELUDE+r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const [field,id,value] of [['thickness','middle',.8],['ceiling','ground',10],['flat_ceiling','left',false]])
+ assert.equal(applyLocal(input.plan,{op:'set',building:'demo',id,field,value}),null);
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=p))
+        self.assertEqual(code,0,output)
+
+    def test_stored_short_pendant_is_clamped(self):
+        p,b,r=install('pendants');f=p['light_fixtures']['light.vanity'][0];f['pendant_drop_ft']=.125
+        self.assertAlmostEqual(twin_fixtures.validate(f)['pendant_drop_ft'],bath.pendant_min_drop())
+        changed,_=ops.apply(p,dict(op='set_yard_look',part='lawn',values={'tint':'#326534'}))
+        self.assertAlmostEqual(changed['light_fixtures']['light.vanity'][0]['pendant_drop_ft'],bath.pendant_min_drop())
+
+    def test_uncached_carried_model_survives_light_batch(self):
+        p,b,r=install(model='import-uncached')
+        code,output=run_node(PRELUDE+r"""
+const {mirrorLightBatch}=await import(file('static/twin/editor/bath_lights.js'));
+const p=input.plan,b=p.buildings[0],r=b.runs[0];
+for(const style of ['sconces','pendants']){
+ const batch=mirrorLightBatch(p,b,r,0,'add',{style,entity:'light.vanity'});
+ assert.equal(batch.ops.at(-1).elements[0].upper.lights.model,'import-uncached');
+ assert.ok(batch.ops.filter(o=>o.op==='add_light_fixture').every(o=>o.fixture.model==='import-uncached'));
+}
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=bridge.flatten(p)))
+        self.assertEqual(code,0,output)
+
+    def test_argyle_owned_model_pick_names_bathroom_card(self):
+        p,b,r=install()
+        with self.assertRaisesRegex(ValueError,'Bathroom card'):
+            ops.apply(p,dict(op='update_light_fixture',entity_id='light.vanity',id=r['elements'][0]['upper']['lights']['ids'][0],change={'model':'house_pendant'}),actor='argyle')
+
+    def test_snapshot_ignores_sub_micrometre_noise(self):
+        p,b,r=install();before=bath.placement_snapshot(p);p['light_fixtures']['light.vanity'][0]['at'][2]+=.3
+        r['at']+=1e-8
+        hand=copy.deepcopy(p['light_fixtures'])
+        self.assertEqual(bath.follow_placements(before,p),set())
+        self.assertEqual(p['light_fixtures'],hand)
+        code,output=run_node(PRELUDE+r"""
+const {mirrorPlacementSnapshot,followMirrorPlacements}=await import(file('static/twin/editor/bath_lights.js'));
+const p=input.plan,b=p.buildings[0],before=mirrorPlacementSnapshot(p),hand=structuredClone(p.light_fixtures);
+b.runs[0].at+=1e-8;assert.equal(followMirrorPlacements(before,p),true);assert.deepEqual(p.light_fixtures,hand);
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=bridge.flatten(p)))
+        self.assertEqual(code,0,output)
+
     def assert_placed(self, p):
         b=p['buildings'][0];r=b['runs'][0];lights=r['elements'][0]['upper']['lights']
         self.assertEqual(p['light_fixtures'][lights['entity']],
@@ -93,6 +243,8 @@ for(const c of input.cases){const got=applyLocal(c.plan,c.operation);assert.ok(g
         cases=[]
         for style in ('pendants','bar'):
             p,b,r=install(style)
+            # Generic fixture swaps remain available after ownership is removed.
+            del r['elements'][0]['upper']['lights']
             fixture=p['light_fixtures']['light.vanity'][0]
             change=dict(model='house_sconce')
             operation=dict(op='update_light_fixture',entity_id='light.vanity',id=fixture['id'],change=change)
@@ -149,6 +301,7 @@ const {fixtureCard}=await import(file('static/twin/editor/fixtures.js'));
 const p=input.plan,operations=[],errors=[],slots=[],selected={...manifest.house_sconce,id:'house_sconce'};
 const library={selected:()=>selected,onSelect:()=>()=>{},reveal:async()=>{}};
 const card=fixtureCard({entity_id:'light.vanity',getPlan:()=>p,canEdit:()=>true,op:async o=>operations.push(o),library,report:e=>errors.push(e),ownSlot:s=>slots.push(s)});document.body.append(card);
+assert.ok(card.textContent.includes('Changes every lamp on this mirror'));
 const use=card.querySelector('[data-library-slot="Model"] [data-slot-use]');assert.ok(use);assert.equal(use.disabled,false);
 fire(use,'click');for(let i=0;i<10;i++)await new Promise(resolve=>setTimeout(resolve,0));
 assert.equal(errors.length,0,errors.map(e=>e.message).join(','));assert.equal(operations.length,1);
@@ -418,20 +571,22 @@ assert.deepEqual(keyInputs({plan:bare}),oldKeyInputs({plan:bare}),'bare fixtures
     def test_js_python_parity(self):
         cases=[]
         for style,width,mirror,ceiling,sinks in [('sconces',60,24,9,1),('sconces',36,36,9,1),
-                ('bar',60,40,9,1),('bar',60,40,6,1),('pendants',36,30,8,1),('pendants',72,68,10,2)]:
+                ('bar',60,40,9,1),('bar',60,40,6,1),('pendants',36,30,6,1),('pendants',36,30,8,1),('pendants',72,68,10,2)]:
             p,b,r=vanity(sinks);r['elements'][0].update(width_in=width,upper=dict(type='mirror',width_in=mirror))
             b['position']=[3,4];b['rotation']=37;b['base']=2
             for room in b['rooms']:room.update(flat_ceiling=True,ceiling=ceiling)
             expected=bath.mirror_fixtures(p,b,r,0,style)
-            cases.append(dict(plan=bridge.flatten(p),style=style,expected=expected))
+            r['elements'][0]['upper']['lights']=dict(style=style,entity='light.vanity',ids=[])
+            cases.append(dict(plan=bridge.flatten(p),style=style,expected=expected,fit=twin_runs.run_fit(b,r)))
         code,output=run_node(PRELUDE+r"""
 window.twinManifest=JSON.parse(readFileSync(input.root+'/twin_library/manifest.json'));
 const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
+const {runFit}=await import(file('static/twin/kitchen_runs.js'));
 const close=(a,b)=>{if(typeof a==='number')assert.ok(Math.abs(a-b)<1e-8,`${a} != ${b}`);
 else if(Array.isArray(a)){assert.equal(a.length,b.length);a.forEach((v,i)=>close(v,b[i]));}
 else if(a&&typeof a==='object'){assert.deepEqual(Object.keys(a).sort(),Object.keys(b).sort());for(const k in a)close(a[k],b[k]);}
 else assert.equal(a,b);};
-for(const c of input.cases){const b=c.plan.buildings[0];close(mirrorFixtures(c.plan,b,b.runs[0],0,c.style),c.expected);}
+for(const c of input.cases){const b=c.plan.buildings[0];close(mirrorFixtures(c.plan,b,b.runs[0],0,c.style),c.expected);close(runFit(b,b.runs[0]),c.fit);}
 """,dict(root=Path(__file__).resolve().parents[1].as_posix(),cases=cases))
         self.assertEqual(code,0,output)
 

@@ -1,4 +1,4 @@
-import { mirrorPlacementSnapshot, followMirrorPlacements } from './bath_lights.js';
+import { mirrorPlacementSnapshot, followMirrorPlacements, mirrorLightOwner } from './bath_lights.js';
 import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
@@ -870,6 +870,8 @@ function applyOne(plan, operation, mutable = false) {
 function applyOneUnfollowed(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
   if(operation.op==='set'&&['ceiling','flat_ceiling','thickness'].includes(operation.field)){
+    const owner=plan.buildings.find(b=>b.id===operation.building);
+    if(!owner?.runs?.some(r=>r.kind==='bath'&&r.elements?.some(e=>e.upper?.type==='mirror'&&e.upper.lights)))return null;
     const preview=copy(),b=preview.buildings.find(b=>b.id===operation.building);
     const collection={ceiling:'levels',flat_ceiling:'rooms',thickness:'walls'}[operation.field];
     const p=b?.[collection]?.find(p=>p.id===operation.id);
@@ -1822,6 +1824,7 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
     return { plan: preview, building: null, level: null, touched: { site: [operation.list] }, ...(bed_note ? { bed_note } : {}) };
   }
   if (['update_light_fixture', 'update_effect_fixture'].includes(operation.op)) {
+    if(operation.op==='update_light_fixture'&&Object.keys(operation.change).length===1&&'model' in operation.change&&mirrorLightOwner(plan,operation.entity_id,operation.id))return null;
     if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'scale_axes', 'pendant_drop_ft', 'model', 'mount_normal', 'size_ft', 'path', 'snap', 'anchor', 'anchors', 'facing'].includes(k))) return null;
     const preview = copy(), piece = (operation.op === 'update_effect_fixture' ? preview.effect_fixtures : preview.light_fixtures?.[operation.entity_id])?.find(f => f.id === operation.id);
     if (!piece) throw new LocalMissing(`Missing light fixture: ${operation.id}`);

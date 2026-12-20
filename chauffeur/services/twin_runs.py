@@ -1307,6 +1307,8 @@ def run_fit(building,run,corners=None):
                 if e['type']=='laundry' and e['variant']=='single': add(s['index'],'fill',opening-36,'exceeds its maximum width by {inches} in.')
     for e,s in zip(parsed['elements'],f['elements']):
         i=s['index']; lo=s['lo_ft']; hi=s['hi_ft']
+        if bath and e['upper']['type']=='mirror' and e['upper'].get('lights') and max(lo,f['line']['start'])+3/12>min(hi,f['line']['end'])-3/12:
+            issues.append(dict(element=i,kind='lights',message='The mirror lights cannot be placed; move the mirror inside the wall.'))
         if bath and e['upper']['type'] in ('mirror','medicine') and parsed['uppers']['bottom_in']<parsed['counter_in']+4:
             issues.append(dict(element=i,kind='uppers',message='The mirror starts below the backsplash. Raise the uppers bottom.'))
         if bath and e['upper'].get('lights',{}).get('style')=='pendants' and ceiling_in is not None:

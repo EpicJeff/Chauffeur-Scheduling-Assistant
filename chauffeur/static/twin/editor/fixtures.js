@@ -238,6 +238,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
         clear: { label: 'No model', enabled: () => current().shape === 'model', run: clearModel },
       });
       const slotActions = slot.element.querySelector('.editor-material-actions');
+      if(mirrorLightOwner(getPlan(),entity_id,f.id))row.append(element('p','Changes every lamp on this mirror'));
       if (slotActions) {
         const choose = button(slotActions, 'Choose…', () => {
           if (!canEdit()) return;

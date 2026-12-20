@@ -979,6 +979,8 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   }
   for(const s of f.elements){
     const i=s.index,e=p.elements[i],lo=s.lo_ft,hi=s.hi_ft;
+    if(bath&&e.upper.type==='mirror'&&e.upper.lights&&Math.max(lo,f.line.start)+3/12>Math.min(hi,f.line.end)-3/12)
+      issues.push({element:i,kind:'lights',message:'The mirror lights cannot be placed; move the mirror inside the wall.'});
     if(bath&&['mirror','medicine'].includes(e.upper.type)&&p.uppers.bottom_in<p.counter_in+4)
       issues.push({element:i,kind:'uppers',message:'The mirror starts below the backsplash. Raise the uppers bottom.'});
     if(bath&&e.upper.lights?.style==='pendants'&&ceilingIn!==null){

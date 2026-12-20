@@ -56,19 +56,33 @@ export function mirrorPlacementSnapshot(plan, buildingId=null) {
     for(const r of b.runs||[]){
       if(r.kind!=='bath'||['ghost','proposal'].includes(r.state))continue;
       const expected=[];
-      for(const [i,e] of (r.elements||[]).entries())if(e.upper?.type==='mirror'&&e.upper.lights&&runFrame(b,r))
-        expected.push([i,e.upper.lights.entity,e.upper.lights.ids,mirrorFixtures(plan,b,r,i,null,DEFAULT_MODELS[e.upper.lights.style])]);
-      if(expected.length)result.set(JSON.stringify([b.id,r.id]),{expected:JSON.stringify(expected),run:structuredClone(r)});
+      for(const [i,e] of (r.elements||[]).entries())if(e.upper?.type==='mirror'&&e.upper.lights&&runFrame(b,r)){
+        let fixtures=null;
+        try{fixtures=mirrorFixtures(plan,b,r,i,null,DEFAULT_MODELS[e.upper.lights.style]);}catch{}
+        expected.push([i,e.upper.lights.entity,[...e.upper.lights.ids],fixtures]);
+      }
+      if(expected.length)result.set(JSON.stringify([b.id,r.id]),{expected,run:structuredClone(r)});
     }
   }
   return result;
 }
 
+function placementsEqual(a,b){
+  if(typeof a==='number'&&typeof b==='number')return Math.abs(a-b)<=1e-6;
+  if(Array.isArray(a)&&Array.isArray(b))return a.length===b.length&&a.every((v,i)=>placementsEqual(v,b[i]));
+  if(a&&b&&typeof a==='object'&&typeof b==='object')return Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&placementsEqual(a[k],b[k]));
+  return a===b;
+}
+
 export function followMirrorPlacements(before, plan, buildingId=null) {
   for(const [key,current] of mirrorPlacementSnapshot(plan,buildingId)){
     const [bid,rid]=JSON.parse(key),b=plan.buildings.find(b=>b.id===bid),r=b.runs.find(r=>r.id===rid),old=before.get(key);
-    if(!old||old.expected!==current.expected){if(!followMirrorLights(plan,b,r))return false;}
-    else if(!syncMirrorModels(plan,b,old.run,r))return false;
+    for(const entry of current.expected){
+      const index=entry[0];if(entry[3]===null)continue;
+      if(!placementsEqual(old?.expected.find(e=>e[0]===index),entry)){
+        if(!followMirrorLights(plan,b,r,new Set([index])))return false;
+      }else if(!syncMirrorModels(plan,b,old.run,r,new Set([index])))return false;
+    }
   }
   return true;
 }
@@ -80,9 +94,10 @@ export function mirrorLightOwner(plan, entity, id) {
   return null;
 }
 
-export function followMirrorLights(plan,building,run){
+export function followMirrorLights(plan,building,run,indices=null){
   if(run?.kind!=='bath')return true;
   for(const [index,e] of run.elements.entries()){
+    if(indices&&!indices.has(index))continue;
     const lights=e.upper?.lights;if(!lights||e.upper.type!=='mirror')continue;
     const rows=plan.light_fixtures?.[lights.entity]||[],fixtures=mirrorFixtures(plan,building,run,index);
     const intact=lights.ids.length>0&&lights.ids.every(id=>rows.some(f=>f.id===id));
@@ -101,11 +116,12 @@ export function followMirrorLights(plan,building,run){
   return true;
 }
 
-export function syncMirrorModels(plan,building,before,run){
+export function syncMirrorModels(plan,building,before,run,indices=null){
   if(run?.kind!=='bath')return true;
   const old=new Map();
   for(const e of before?.elements||[]){const l=e.upper?.lights;if(l)for(const id of l.ids)old.set(`${l.entity}/${id}`,l.model);}
   for(const [index,e] of run.elements.entries()){
+    if(indices&&!indices.has(index))continue;
     const l=e.upper?.lights;if(!l)continue;
     for(const id of l.ids){
       const key=`${l.entity}/${id}`;if(old.has(key)&&old.get(key)===l.model)continue;
@@ -167,7 +183,7 @@ export function mirrorLightBatch(plan, building, run, index, action, {style,enti
     if(!/^light\.[a-z0-9_]+$/.test(entity||''))throw new Error('Choose a light entity for the mirror lights.');
     ops.push(...mirrorLightDeletes(plan,[{kind:'bath',elements:[e]}]));
     let chosen=model||lights?.model;
-    if(chosen){chosen=chosen.replace(/^polyhaven:/,'');const error=lampModelError(cachedModelRecord(chosen),style);
+    if(chosen){chosen=chosen.replace(/^polyhaven:/,'');const record=cachedModelRecord(chosen),error=record||model?lampModelError(record,style):null;
       if(error){if(!model&&lights?.style!==style)chosen=null;else throw new Error(error);}}
     const fixtures=mirrorFixtures(plan,building,run,index,style,chosen||DEFAULT_MODELS[style]).map(f=>({...f,id:`fixture:${crypto.randomUUID()}`}));
     for(const fixture of fixtures)ops.push({op:'add_light_fixture',entity_id:entity,fixture});

@@ -161,7 +161,7 @@ def validate(fixture):
             from services import twin_library
             if not twin_library.manifest().get(asset,{}).get('cord'): raise ValueError('Only the bundled pendant has an adjustable cord.')
             from services.twin_bath_lights import pendant_min_drop
-            f['pendant_drop_ft'] = _number(f['pendant_drop_ft'], 'pendant drop in feet', pendant_min_drop(), 50)
+            f['pendant_drop_ft'] = max(pendant_min_drop(), _number(f['pendant_drop_ft'], 'pendant drop in feet', 0, 50))
         if 'scale_axes' in f:
             f['scale_axes'] = [_number(v, 'model axis scale', .05, 20) for v in _vector(f['scale_axes'], 3, 'Model axis scale')]
         normal = _vector(f.get('mount_normal', [0, 0, 1]), 3, 'Mount normal')
