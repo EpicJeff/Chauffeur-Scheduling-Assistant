@@ -55,6 +55,9 @@ const generatorStamp = (plan, modelMirror = false) => {
   }));
   const shutters = (plan?.buildings || []).some(b => b.openings?.some(o => o.state !== 'ghost' && o.kind === 'window' && o.shutters));
   return BAKE_GENERATOR_VERSION + (openDormers ? '+dormer-open-1' : '')
+    // Glow changes receivers; the inset bar source and safe cord fitting also need a fresh bake.
+    + (Object.values(plan?.light_fixtures||{}).some(rows=>rows.some(f=>['house_sconce','house_vanity_bar','house_pendant'].includes(f.model?.replace(/^polyhaven:/,''))))
+      || [...(plan?.buildings||[]).flatMap(b=>b.items||[]),...(plan?.site?.furniture||[])].some(i=>(i.asset||i.model)?.replace(/^polyhaven:/,'')==='house_sconce') ? '+vanity-lamps-2' : '')
     + ((plan?.buildings||[]).some(flatCeilingRoofChanges) ? '+flat-ceiling-bearing-1' : '')
     + (flatDormers ? '+dormer-flat-1' : '')
     + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')

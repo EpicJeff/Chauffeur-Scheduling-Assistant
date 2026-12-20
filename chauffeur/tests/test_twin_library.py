@@ -86,6 +86,12 @@ def scenario_manifest_is_licensed_and_complete():
             from pathlib import Path
             check(e['kind'] == 'model' and e.get('name') and e.get('anchors'), (aid, 'named bundled model with mount'))
             folder=Path(__file__).resolve().parents[1]/'twin_library/bundled'
+            if aid=='house_sconce':
+                import struct
+                raw=(folder/e['files']['model.glb']).read_bytes()
+                size=struct.unpack_from('<I',raw,12)[0];doc=json.loads(raw[20:20+size])
+                check('Shade' in [m.get('name') for m in doc['materials']],(aid,'authored Shade part'))
+                check(e.get('glow')==['Shade'],(aid,'shade glows for wall and piece hosted copies'))
             if aid in ('house_vanity_bar','house_pendant'):
                 import struct
                 from tools.build_vanity_lamps import lamps, _pack_glb
@@ -100,6 +106,13 @@ def scenario_manifest_is_licensed_and_complete():
                 lights=[a for a in e['anchors'] if a['kind']=='light']
                 check(len(lights)==1 and lights[0]['shape']==('line' if aid=='house_vanity_bar' else 'point'),(aid,'one light source'))
                 check(e['glow']==['Diffuser'] and e['object_kind']=='lamp',(aid,'opal diffuser glows when on'))
+                if aid=='house_pendant':
+                    check(e['cord']==dict(bottom=6.5*.0254,top=29*.0254,shade_height=7*.0254),(aid,'authored cord range'))
+                    generated=(Path(__file__).resolve().parents[1]/'static/twin/vanity_lamp_data.js').read_text()
+                    data=json.loads(generated.split('export const PENDANT_FRAME = ')[1].rstrip(';\n'))
+                    check(data=={k:e[k] for k in ('anchors','cord')},(aid,'cache-independent metadata matches manifest'))
+                else:
+                    check(lights[0]['at'][2]==1.25*.0254,(aid,'source quarter inch inside diffuser'))
                 recipe=next(v for v in lamps() if v[0]==aid)
                 check(raw==_pack_glb(recipe[2],recipe[3]),(aid,'reproducible invented asset'))
             for name,filename in e['files'].items():

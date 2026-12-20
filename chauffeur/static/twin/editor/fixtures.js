@@ -21,6 +21,8 @@ import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
 import { PICK_LAYER, contains } from '../twin_generator.js';
 import { heightAt, joinedSections, mitredSections } from '../twin_roof.js';
 import { pointAnchor } from './point_snap.js';
+import { mirrorLightOwner, mirrorLightBatch } from './bath_lights.js';
+import { lampModelError } from '../bath_lamp.js';
 import { pieceFrame, pieceVector } from '../piece_frames.js';
 
 const FT = .3048;
@@ -30,6 +32,7 @@ const knownImports = new Map();
 const isLampModel = entry => !!entry && (entry.kind === 'lamp'
   || ['model', 'furniture'].includes(entry.kind) && (entry.object_kind === 'lamp' || entry.category === 'lamp'));
 const normalizeModelEntry = (id, entry = {}) => ({
+  ...entry,
   id,
   kind: entry.kind || 'lamp',
   name: entry.name || id.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()),
@@ -185,6 +188,13 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
       };
       const clearMountHint = () => { mountHint?.remove(); mountHint = null; };
       const applyModel = entry => save(async () => {
+        const owner=mirrorLightOwner(getPlan(),entity_id,f.id);
+        if(owner){
+          const error=lampModelError(entry,owner.style);if(error)throw new Error(error);
+          await modelRecord(entry.id);
+          await op(mirrorLightBatch(getPlan(),owner.building,owner.run,owner.index,'model',{model:entry.id}));
+          return;
+        }
         const cur = current();
         localEntries.set(entry.id, normalizeModelEntry(entry.id, entry));
         const isModel = cur.shape === 'model';
@@ -217,7 +227,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
         subject: 'lamp model',
         library,
         readOnly: () => !canEdit(),
-        accepts: isLampModel,
+        accepts: entry => {const owner=mirrorLightOwner(getPlan(),entity_id,f.id);return owner?!lampModelError(entry,owner.style):isLampModel(entry);},
         current: () => {
           const cur = current();
           if (cur.shape !== 'model' || !cur.model) return { name: 'None' };

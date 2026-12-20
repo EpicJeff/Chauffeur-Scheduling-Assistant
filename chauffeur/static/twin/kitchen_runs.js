@@ -1,4 +1,5 @@
 import { cachedModelRecord } from './twin_library.js';
+import { lampModelError, pendantMinDrop } from './bath_lamp.js';
 // Kitchen runs; keep services/twin_runs.py in step with this file.
 import { wallFaceFrame, wallFaceLine, wallFaceRects, segDist, contains } from './wall_face.js';
 import { recordError as fireplaceRecordError } from './room_fireplaces.js';
@@ -479,8 +480,7 @@ function bathRecordError(value){
           if(lights.model===null)delete lights.model;
           else{
             const asset=typeof lights.model==='string'?lights.model.replace(/^polyhaven:/,''):null;
-            const lamp=asset&&cachedModelRecord(asset);
-            if(!lamp||![lamp.kind,lamp.object_kind,lamp.category].includes('lamp')||!lamp.anchors?.some(a=>a.kind==='light'))return 'Choose a lamp model with a light point.';
+            if(!asset||!/^[A-Za-z0-9_-]+$/.test(asset))return 'Choose a lamp model with a light point.';
             lights.model=asset;
           }
         }
@@ -981,6 +981,10 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
     const i=s.index,e=p.elements[i],lo=s.lo_ft,hi=s.hi_ft;
     if(bath&&['mirror','medicine'].includes(e.upper.type)&&p.uppers.bottom_in<p.counter_in+4)
       issues.push({element:i,kind:'uppers',message:'The mirror starts below the backsplash. Raise the uppers bottom.'});
+    if(bath&&e.upper.lights?.style==='pendants'&&ceilingIn!==null){
+      const target=Math.max(70,p.uppers.bottom_in+(e.upper.height_in??30)-4);
+      if(ceilingIn-target<pendantMinDrop()*12)issues.push({element:i,kind:'lights',message:'Ceiling too low for the pendant shade target; using the minimum safe drop.'});
+    }
     if(e.upper.type==='microwave'){
       const h=e.upper.height_in??17;
       for(const [bad,message] of [[p.uppers.bottom_in+h<66,MICROWAVE_MESSAGES[0]],
@@ -1343,6 +1347,13 @@ export function applyRunOperation(building,op){
       r.elements=defaultIslandElements(shortSide);
     }
     const defaulting=adding&&r.at==null;if(defaulting)r.at=isIsland?[0,0]:0;
+    if(!adding&&r.kind==='bath')for(const [i,e] of (r.elements||[]).entries()){
+      const lights=e.upper?.lights,old=previous.elements?.[i]?.upper?.lights;
+      if(lights?.model&&old?.style!==lights.style&&old?.model===lights.model){
+        const lamp=cachedModelRecord(lights.model.replace(/^polyhaven:/,''));
+        if(lamp&&lampModelError(lamp,lights.style))delete lights.model;
+      }
+    }
     let error=recordError(r);if(error)return error;
     if(!adding&&['built_in','bath'].includes(currentKind)&&previous.fill&&'fill' in op&&!op.fill&&!('at' in op)){
       const newWidth=kitchenRun(r).elements.reduce((n,e)=>n+elementFootprintIn(r,e),0)/12;

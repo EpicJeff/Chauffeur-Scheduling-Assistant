@@ -3239,7 +3239,8 @@ def _finish_model(before, result, *, _references=None):
                           if owner is None or b['id'] == owner for r in b.get('roofs', [])):
         result['solar_source_roof'] = result['solar_source_building'] = None
     if result.get('light_fixtures') or result.get('effect_fixtures'):
-        twin_fixtures.follow_host_moves(before, result, _references=_references)
+        from services.twin_bath_lights import owned_ids
+        twin_fixtures.follow_host_moves(before, result, _references=_references, _skip_ids=owned_ids(result))
         twin_fixtures.normalize(result, [])
         from services import twin_effect_fixtures
         twin_effect_fixtures.normalize(result, [])
@@ -3247,6 +3248,16 @@ def _finish_model(before, result, *, _references=None):
 
 
 def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
+    from services.twin_bath_lights import placement_snapshot, follow_placements
+    scope=op.get('building') if isinstance(op,dict) else None
+    before=placement_snapshot(model,scope)
+    result,words=_apply_unfollowed(model,op,actor,ha_catalogue=ha_catalogue,_normalized=_normalized,
+                                 _batch_inplace=_batch_inplace,_bed_notes=_bed_notes)
+    follow_placements(before,result,scope)
+    return result,words
+
+
+def _apply_unfollowed(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
     """Return an edited model and plain words, leaving the input untouched."""
     if not isinstance(op, dict):
         raise Refused('Choose an operation.')
@@ -3288,16 +3299,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     if kind in twin_porch_fireplaces.OPS:
         return model, twin_porch_fireplaces.apply_op(model, op, actor)
     if kind in twin_runs.OPS:
-        from services.twin_bath_lights import mirror_layout
-        before = next((r for b in model['buildings'] if b['id'] == op['building'] for r in b.get('runs',[]) if r['id'] == op.get('run')), None)
-        layout = mirror_layout(before)
         words = twin_runs.apply_op(model, op, actor)
-        if kind == 'update_run':
-            from services.twin_bath_lights import follow_run, sync_models
-            building = next(b for b in model['buildings'] if b['id'] == op['building'])
-            run = next(r for r in building['runs'] if r['id'] == op['run'])
-            if layout != mirror_layout(run): follow_run(model, building, run)
-            else: sync_models(model, building, before, run)
         return model, words
     if kind in twin_room_fireplaces.OPS:
         return model, twin_room_fireplaces.apply_op(model, op, actor)

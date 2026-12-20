@@ -129,7 +129,8 @@ VIEW_MODE_STILLS = (
 LINE_CORNER_STILLS = ('twin-line-corner', 'twin-line-corner-close')
 TV_GLOW_STILLS = tuple(f'twin-tv-glow-{phase}-{state}-{frame}' for phase in ('live','baked')
                       for state in ('off','on','dim','blue','day') for frame in ('room','close'))
-BATH_VANITY_LIGHT_STILLS = ('twin-bath-vanity-lights', 'twin-bath-vanity-lights-close', 'twin-bath-vanity-lights-overview')
+BATH_VANITY_LIGHT_STILLS = tuple('twin-bath-vanity-lights'+suffix for suffix in ('','-close','-room','-bar','-bar-close','-pendants','-pendants-close'))
+BATH_VANITY_LIGHT_ROOM_CAMERA = dict(position=[.61,1.524,-.30], target=[1.83,1.25,-2.74])
 BATH_VANITY_LIGHT_IDS = tuple(f'fixture:00000000-0000-4000-8000-00000000003{i}' for i in (7, 8))
 LIGHT_ON_MODEL_STILLS = ('twin-light-on-model', 'twin-light-on-model-close', 'twin-light-on-model-moved')
 EDITOR_LIGHT_PREVIEW_STILLS = tuple(f'twin-editor-light-preview-{tier}-{state}'
@@ -202,8 +203,12 @@ SURFACE_LABELS['twin-bath-card'] = 'Bathroom card with vanity controls and mirro
 SURFACE_LABELS['twin-bath-model-mirror'] = 'Library mirror glass reflecting the room, with an authored dark frame'
 SURFACE_LABELS.update(dict(zip(BATH_VANITY_LIGHT_STILLS, (
     'Vanity and mirror with bundled lamp fixtures at night, High tier',
-    'Close vanity, glowing sconces and mirror reflection at night',
-    'Default house overview with vanity lights at night',
+    'Close vanity and glowing sconces at night',
+    'Whole demo bathroom at night from near the door, eye height 5 ft',
+    'Double vanity and bar fixture at night',
+    'Close vanity and glowing bar at night',
+    'Double vanity with one pendant per sink at night',
+    'Close double vanity and glowing pendants at night',
 ))))
 SURFACE_LABELS['twin-bath-mirror'] = 'Bathroom mirror reflecting the room from an oblique angle'
 SURFACE_LABELS['twin-bath-wet'] = 'Toilet and alcove tub with shower, tile and fixed glass'
@@ -886,12 +891,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'twin-bath-shower' && ready) ready = view.plan.buildings.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state) && r.elements?.some(e => e.type === 'shower' && e.variant === 'walk_in')));
   if (['twin-bath-shower-semi', 'twin-bath-shower-semi-low'].includes(shot) && ready) ready = view.plan?.buildings?.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state) && r.elements?.some(e => e.type === 'shower' && e.frame === 'semi')));
   if (shot === 'twin-bath-wet' && ready) ready = view.plan.buildings.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state) && r.elements?.some(e => ['toilet','tub','shower'].includes(e.type))));
-  const vanityLights = ['twin-bath-vanity-lights', 'twin-bath-vanity-lights-close', 'twin-bath-vanity-lights-overview'].includes(shot);
+  const vanityLights = /^twin-bath-vanity-lights(?:-(?:close|room|bar(?:-close)?|pendants(?:-close)?))?$/.test(shot);
   if (vanityLights) {
     ready = path.endsWith('/house/twin') && twin && view.tier === 'high'
       && view.plan?.buildings?.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state)));
     if (ready && final) {
-      const ids = ['fixture:00000000-0000-4000-8000-000000000037', 'fixture:00000000-0000-4000-8000-000000000038'];
+      const ids = ['fixture:00000000-0000-4000-8000-000000000037', ...(!shot.includes('-bar') ? ['fixture:00000000-0000-4000-8000-000000000038'] : [])];
       ready = view.state?.time === 'night' && ids.every(id => view.live?.lights?.().some(l => (l.fixture_id === id || l.fixture_id?.startsWith(id + '#')) && l.intensity > 0 && l.baked));
     }
   }
@@ -2664,6 +2669,13 @@ def _capture_light_on_model(served, data, token, out, browser):
 
 
 def _capture_bath_vanity_lights(browser, setup_page, goto_surface, save):
+    from tools.demo_seed import seed_bath_vanities
+    for style,stills in [('sconces',BATH_VANITY_LIGHT_STILLS[:3]),('bar',BATH_VANITY_LIGHT_STILLS[3:5]),('pendants',BATH_VANITY_LIGHT_STILLS[5:])]:
+        seed_bath_vanities(lights_style=style,publish=True)
+        _capture_bath_lamp_style(browser,setup_page,goto_surface,save,style,stills)
+
+
+def _capture_bath_lamp_style(browser, setup_page, goto_surface, save, style, stills):
     """Bake in an adult editor, then photograph the family viewer at night."""
     from tools.demo_seed import DEMO_TIMEZONE
     shot = 'twin-bath-vanity-lights'
@@ -2694,15 +2706,13 @@ def _capture_bath_vanity_lights(browser, setup_page, goto_surface, save):
         viewer = context.new_page()
         setup_page(viewer, 'family')
         goto_surface(viewer, shot, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
-        overview = viewer.evaluate('() => window.__twin.cameraState()')
         poses = (dict(position=[0.305,1.524,-0.844], target=[1.524,1.402,-2.957]),
-                 dict(position=[0.60,1.6,-1.35], target=[1.524,1.4,-2.957]), overview)
-        for still, pose in zip(BATH_VANITY_LIGHT_STILLS, poses):
+                 dict(position=[0.60,1.6,-1.35], target=[1.524,1.4,-2.957]), BATH_VANITY_LIGHT_ROOM_CAMERA)
+        for still, pose in zip(stills, poses):
             with _shot_stage(still, 'night vanity lights', timeout=BAKE_TIMEOUT):
-                viewer.evaluate("""async ({pose, overview}) => {
+                viewer.evaluate("""async ({pose}) => {
                   const v = window.__twin;
-                  if (overview) v.setView('ext');
-                  else v.levels.go({building:'synth-house', floor:'L1'}, {immediate:true});
+                  v.levels.go({building:'synth-house', floor:'L1'}, {immediate:true});
                   v.setTime('night');
                   v.setNightBrightness(0, {persist:false});
                   v.controls.minPolarAngle = 0;
@@ -2712,12 +2722,12 @@ def _capture_bath_vanity_lights(browser, setup_page, goto_surface, save):
                   v.setCameraState(pose);
                   await v.live.refresh(true);
                   v.render();
-                }""", dict(pose=pose, overview=still.endswith('-overview')))
+                }""", dict(pose=pose))
                 viewer.wait_for_function("""(ids) => {
                   const v=window.__twin, b=v?.bake, s=b?.state?.();
                   return !!s?.key && !s.baking && b.fresh().includes('light.demo_bathroom_vanity')
                     && ids.every(id => v.live.lights().some(l => (l.fixture_id === id || l.fixture_id?.startsWith(id + '#')) && l.intensity > 0 && l.baked));
-                }""", arg=BATH_VANITY_LIGHT_IDS, timeout=BAKE_TIMEOUT)
+                }""", arg=BATH_VANITY_LIGHT_IDS[:1] if style=='bar' else BATH_VANITY_LIGHT_IDS, timeout=BAKE_TIMEOUT)
             with _shot_stage(still, 'fresh bathroom reflection after bake', timeout=BAKE_TIMEOUT):
                 viewer.evaluate("""() => {const v=window.__twin;
                   window.__demoBathProbeAfter=v.reflectionInfo().probes.find(p=>p.id==='mirror:synth-house:rm1')?.captures ?? 0;

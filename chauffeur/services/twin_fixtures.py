@@ -158,8 +158,10 @@ def validate(fixture):
         if 'scale' in f:
             f['scale'] = _number(f['scale'], 'model scale', .05, 20)
         if 'pendant_drop_ft' in f:
-            if asset != 'house_pendant': raise ValueError('Only the bundled pendant has an adjustable cord.')
-            f['pendant_drop_ft'] = _number(f['pendant_drop_ft'], 'pendant drop in feet', .125, 50)
+            from services import twin_library
+            if not twin_library.manifest().get(asset,{}).get('cord'): raise ValueError('Only the bundled pendant has an adjustable cord.')
+            from services.twin_bath_lights import pendant_min_drop
+            f['pendant_drop_ft'] = _number(f['pendant_drop_ft'], 'pendant drop in feet', pendant_min_drop(), 50)
         if 'scale_axes' in f:
             f['scale_axes'] = [_number(v, 'model axis scale', .05, 20) for v in _vector(f['scale_axes'], 3, 'Model axis scale')]
         normal = _vector(f.get('mount_normal', [0, 0, 1]), 3, 'Mount normal')
@@ -925,8 +927,11 @@ def apply_op(model, op, *, _defer_resolve=False):
             candidate.pop('share', None)
         if 'anchors' in change and change['anchors'] is None:
             candidate.pop('anchors', None)
+        selected_model=change.get('model')
+        model_changed='model' in change and (selected_model.removeprefix('polyhaven:') if isinstance(selected_model,str) else selected_model)!=previous.get('model')
         for optional in ('scale_axes', 'pendant_drop_ft'):
-            if optional in change and change[optional] is None: candidate.pop(optional, None)
+            if optional in change and change[optional] is None or model_changed and optional not in change:
+                candidate.pop(optional, None)
         requested_normal = candidate.get('mount_normal')
         if (candidate.get('shape') == 'model' and isinstance(requested_normal, str)
                 and requested_normal in ('out', 'down', 'up')
@@ -1543,7 +1548,7 @@ def _follow_point_anchor(before, after, fixture, cache, explicit=None):
     fixture['at'] = [*point[:2], point[2]-_anchor_reference(after, fixture, point)]
 
 
-def follow_host_moves(before, after, *, _references=None):
+def follow_host_moves(before, after, *, _references=None, _skip_ids=()):
     """Carry endpoint references through rigid host moves before re-resolution.
 
     Match the old endpoints first. Only a verified whole-host translation or
@@ -1555,6 +1560,7 @@ def follow_host_moves(before, after, *, _references=None):
     anchor_frames = {}
     for rows in rows_by_owner:
         for f in rows:
+            if f['id'] in _skip_ids: continue  # Mirror ownership already placed these in the new frame.
             explicit = (_references or {}).get(f['id'], {})
             _follow_point_anchor(before, after, f, anchor_frames, explicit.get('anchor'))
             _follow_anchors(before, after, f, anchor_frames, explicit.get('anchors'))

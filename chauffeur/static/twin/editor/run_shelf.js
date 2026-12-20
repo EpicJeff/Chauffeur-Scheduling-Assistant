@@ -1,5 +1,6 @@
 import { modelRecord } from '../twin_library.js';
 import { mirrorLightBatch, mirrorLightDeletes, bathroomLightEntities } from './bath_lights.js';
+import { lampModelError } from '../bath_lamp.js';
 import { twinDanger, twinAttention } from '../palette.js';
 import { kitchenRun, elementFootprintIn, laundryMinimumIn, islandBackSpan, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BATH_SLOTS, BATH_RANGES, BATH_UPPERS, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt, STACKED_TALL_TYPES } from '../kitchen_runs.js';
 import { drawOpeningModelSlot } from './object_shelf.js';
@@ -327,8 +328,8 @@ export function drawRunShelf(host,record,options) {
         if(lights){
           drawOpeningModelSlot(group,{...record,piece:{model:lights.model}},{...options,report:fail,showParts:false,expectedKind:'lamp',
             generatedLabel:'Built-in fixture',modelLabel:'Fixture model',subject:'mirror fixture',
-            acceptModel:entry=>[entry.kind,entry.object_kind,entry.category].includes('lamp')&&entry.anchors?.some(a=>a.kind==='light'),
-            rejectedModelReason:()=> 'Choose a lamp model with a light point.',
+            acceptModel:entry=>!lampModelError(entry,lights.style),
+            rejectedModelReason:entry=>lampModelError(entry,lights.style),
             assign:model=>queue(async()=>{
               if(!canEdit()||!latest())return;
               if(model)await modelRecord(model);

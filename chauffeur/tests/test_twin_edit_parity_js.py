@@ -206,6 +206,13 @@ function corpusFixture(){
   for(const j of b.joints.filter(j=>j.level==='L2'))j.at[0]+=30;
  }
  p.light_fixtures=input.case==='delete_bath_lights'?{'light.demo_vanity':[structuredClone(mirrorFixture)]}:input.case==='add_bath_lights'?{}:{'light.test':[{id:'lamp',shape:'point',ref:'ceiling',building:'a',level:'L1',at:[6,6,0]}]};
+ if(input.case?.startsWith('set_bath_')){
+  const style=input.case==='set_bath_ceiling'?'pendants':'bar';
+  const r={...structuredClone(mirrorRun),elements:[{type:'vanity',upper:{type:'mirror'}}]};b.runs=[r];
+  const fixtures=mirrorFixtures(p,b,r,0,style).map((f,i)=>({...f,id:`fixture:00000000-0000-4000-8000-${String(40+i).padStart(12,'0')}`}));
+  r.elements[0].upper.lights={style,entity:'light.demo_vanity',ids:fixtures.map(f=>f.id)};
+  p.light_fixtures={'light.demo_vanity':fixtures};
+ }
  p.effect_fixtures=[{id:'effect',type:'fountain',shape:'point',ref:'ground',at:[25,25,0]}];
  p.site={lot:square(-10,-10,80),terraces:[{id:'pad',polygon:square(18,0,6),height:.5,blend:0}],
   beds:[{id:'bed',polygon:square(24,24,4),elevation:2}],
@@ -286,6 +293,8 @@ const cases={
  move_roof_with_dormer:{op:'move_roof',building:'a',id:'roof',by:[1,2]},
  update_stair:{op:'update_stair',building:'a',id:'stairs',from:[1,5],to:[11,5]},
  set_building_base:{op:'set',building:'a',id:'a',field:'base',value:1},
+ set_bath_ceiling:{op:'set',building:'a',id:'L1',field:'ceiling',value:10},
+ set_bath_wall_thickness:{op:'set',building:'a',id:'w0',field:'thickness',value:.8},
  set_room_floor_offset:{op:'set',building:'a',id:'room',field:'floor_offset_ft',value:1},
  place_device:{op:'place_device',building:'a',device:'sensor.floor',host:{floor:'room',u:.6,v:.5},offset:2},
  set_foundation:{op:'set_foundation',building:'a',foundation:{mode:'auto',offset_ft:1,thickness_ft:1}},
@@ -578,6 +587,8 @@ const expected={
   "move_hosted_roof_kept": true,
   "update_site_shape_bed": true,
   "set_room_kind": true,
+  "set_bath_ceiling": true,
+  "set_bath_wall_thickness": true,
   "set_yard_look": true,
   "split_wall": true,
   "update_effect_fixture": true,
@@ -685,13 +696,23 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   // These field edits arrive as saved server plans; they have no gesture or
   // applyLocal path. Exercise the same mounted settle/cold comparison.
   let local;
-  if(operation.op==='set' && !structureCase && !id.startsWith('set_roof_') && !id.startsWith('set_porch_wrap')){
+  if(operation.op==='set' && !id.startsWith('set_bath_') && !structureCase && !id.startsWith('set_roof_') && !id.startsWith('set_porch_wrap')){
    const next=structuredClone(plan),b=next.buildings.find(b=>b.id===operation.building);
    const lists=id.includes('_porch_beam_room')?['rooms']:['porches','walls','roofs'];
    for(const list of lists)for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
+  if(id.startsWith('set_bath_')){
+   assert.ok(local,'bath dependency edit previews locally');
+   assert.ok(input.answer,'bath dependency edit has server answer');
+   const round=v=>JSON.parse(JSON.stringify(v,(k,n)=>typeof n==='number'?Math.round(n*1e8)/1e8:n));
+   assert.deepEqual(round(local.plan.light_fixtures),round(input.answer.light_fixtures));
+   assert.notDeepEqual(round(local.plan.light_fixtures),round(plan.light_fixtures),'dependency edit re-places owned fixtures');
+   // Settle the normalized server answer too, including connected-wall
+   // footprints that the local field preview does not regenerate.
+   local={...local,plan:input.answer};
+  }
   if(['add_bath_lights','delete_bath_lights'].includes(id)){
    assert.ok(input.answer,'mirror lights batch has an authoritative server answer');
    assert.equal(local,null,'fixture batches use the existing server save path');
@@ -885,7 +906,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
   if(id==='split_wall_porch_room')assert.equal(settled.path,'patch','pulled porch corner retains the patch path');
-  if(operation.op==='set' && !structureCase)assert.equal(settled.path,serverRoofGable?'rebuild':'patch',
+  if(operation.op==='set' && !id.startsWith('set_bath_') && !structureCase)assert.equal(settled.path,serverRoofGable?'rebuild':'patch',
    serverRoofGable?'displaced gable window takes the server rebuild path':'porch beam, gable ends and supplying wall patch');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
   largest_step_ms=Math.max(largest_step_ms,performance.now()-lastStep);clearInterval(stepTimer);
@@ -1032,14 +1053,14 @@ def run_case(case):
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'update_chimney', 'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
     pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise' or 'grade_mark' in case
-    if case in ('add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_laundry_single', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels') or '_room_fireplace' in case or '_yard_fireplace' in case or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    if case in ('add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_laundry_single', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels') or case.startswith('set_bath_') or '_room_fireplace' in case or '_yard_fireplace' in case or structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started
         prepared = json.loads(next(line[8:] for line in out.splitlines() if line.startswith('PREPARE ')))
         from services import twin_model_bridge as bridge, twin_model_ops as ops
         prepared['plan']['units'] = 'ft'
-        model, _ = bridge.assemble(prepared['plan'], previous={'light_fixtures': prepared['plan'].get('light_fixtures', {})} if case in ('add_bath_lights','delete_bath_lights') else None)
+        model, _ = bridge.assemble(prepared['plan'], previous={'light_fixtures': prepared['plan'].get('light_fixtures', {})} if case in ('add_bath_lights','delete_bath_lights') or case.startswith('set_bath_') else None)
         if structure_case or '_site_planting' in case:
             from services import twin_model
             model, _ = twin_model.normalize(model, preserve_room_polygons=True)
@@ -1075,7 +1096,7 @@ if __name__ == '__main__':
         refresh = '-' if r['refresh_ms'] is None else f"{r['refresh_ms']:.1f}"
         print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {r['preview_ms']:.1f} | {r['release_ms']:.1f} | {refresh} | {r['largest_step_ms']:.1f} |")
     # Run cases prove one preset, not every run variant: runs keep the safety refresh.
-    RUN_CASE_PREFIXES = ('add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_laundry_single', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels')
+    RUN_CASE_PREFIXES = ('set_bath_','add_bath_floor','rotate_bath_floor','add_bath_preset','add_bath_wet_preset','update_bath_glass_side','add_bath_lights','delete_bath_lights','update_bath_element','add_table','update_table','table_to_island','table_to_default_island','island_to_table','add_built_in_preset','add_laundry_single', 'add_island','add_island_back_ends','update_island_back_even','update_island_back_ends', 'update_island_room', 'add_kitchen_extension','add_stacked_tower','add_stacked_glass','add_stacked_tower_double','add_stacked_tower_micro','add_stacked_tower_wine','add_stacked_glass_solid','add_kitchen_details','update_sink_style','update_upper_microwave','add_rangetop','update_forward','update_panels')
     ROOM_FIREPLACE_CASE_PREFIXES = ('move_room_fireplace', 'delete_room_fireplace')
     proven = sorted(key for key in {r['key'] for r in rows if not r['case'].startswith(RUN_CASE_PREFIXES + ROOM_FIREPLACE_CASE_PREFIXES)} if key != 'set' and all(r['ok'] for r in rows if r['key'] == key))
     # Exact membership is derived across every variant, never a single happy path.

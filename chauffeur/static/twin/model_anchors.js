@@ -14,6 +14,9 @@ import { fixtureRotation } from './live/fixture_geometry.js';
 
 export const DEFAULT_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, -1, 0] });
 export const DEFAULT_WALL_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, 0, -1] });
+
+export const modelFrame = record => record ? {anchors:record.anchors||[],glow:record.glow||[],fix:record.fix||{},size:record.size||[],
+  ...(record.cord?{cord:record.cord}:{})} : null;
 const Y = new THREE.Vector3(0, 1, 0);
 
 export function normalizeRotation(value) {
@@ -162,7 +165,7 @@ export function mountTransform({ at, normal = [0, 0, 1], rotationDeg = 0, scale 
 // The bundled pendant has a telescoping cord: shade and canopy keep their
 // authored dimensions. Its mount rises with the cord; its bulb stays in shade.
 export function fixtureModelFrame(fixture, frame) {
-  if(fixture.model!=='house_pendant'||fixture.pendant_drop_ft==null||!frame)return frame;
+  if(!frame?.cord||fixture.pendant_drop_ft==null)return frame;
   const height=fixture.pendant_drop_ft*FT/fixScale(frame.fix,frame.size);
   return {...frame,anchors:(frame.anchors||[]).map(a=>a.kind==='mount'?{...a,at:[a.at[0],height,a.at[2]]}:a)};
 }

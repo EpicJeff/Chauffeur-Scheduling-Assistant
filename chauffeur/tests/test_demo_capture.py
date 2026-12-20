@@ -224,7 +224,7 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_capture as demo, demo_seed
         shot='twin-bath-vanity-lights'
-        names=(shot,shot+'-close',shot+'-overview')
+        names=tuple(shot+suffix for suffix in ('','-close','-room','-bar','-bar-close','-pendants','-pendants-close'))
         self.assertEqual(demo.BATH_VANITY_LIGHT_STILLS,names)
         self.assertEqual(demo._still_names([shot]),list(names))
         self.assertIn(shot,demo.ALL_SHOTS)
@@ -254,20 +254,20 @@ window.__twin.plan.buildings[0].runs=[];assert.equal(check({shot:'twin-bath-vani
              dict(shots=[shot],desktop=desktop,setup_page=setup,goto_surface=goto,save=save,_capture_bath_vanity_lights=capture))
         capture.assert_called_once_with(desktop.context.browser,setup,goto,save)
         browser=Mock();editor=Mock();viewer=Mock()
-        overview=dict(position=[6,8,9],target=[1,0,-1])
         editor.evaluate.return_value={}
-        viewer.evaluate.side_effect=[overview,None,None,None,None,None,None]
+        viewer.evaluate.return_value=None
         browser.new_context.side_effect=[nullcontext(Mock(new_page=Mock(return_value=editor))),nullcontext(Mock(new_page=Mock(return_value=viewer)))]
-        demo._capture_bath_vanity_lights(browser,setup,goto,save)
+        demo._capture_bath_lamp_style(browser,setup,goto,save,'sconces',names[:3])
         self.assertEqual(goto.call_args_list[-2].args,(editor,'twin-bath-mirror','house/editor?tier=high&test=1'))
         self.assertEqual(goto.call_args.args,(viewer,shot,'house/twin?tier=high&test=1&panel=true&kiosk=true'))
         self.assertEqual(setup.call_args.args,(viewer,'family'))
         editor.get_by_role.assert_called_once_with('button',name='Bake lighting',exact=True)
-        self.assertEqual([c.args for c in save.call_args_list],[(viewer,n,True) for n in names])
+        self.assertEqual([c.args for c in save.call_args_list],[(viewer,n,True) for n in names[:3]])
         poses=[c.args[1] for c in viewer.evaluate.call_args_list if len(c.args)==2]
         self.assertEqual(poses[0]['pose'],dict(position=[0.305,1.524,-0.844],target=[1.524,1.402,-2.957]))
         self.assertLess(abs(poses[1]['pose']['position'][2]-poses[1]['pose']['target'][2]),abs(poses[0]['pose']['position'][2]-poses[0]['pose']['target'][2]))
-        self.assertEqual(poses[-1],dict(pose=overview,overview=True))
+        self.assertEqual(poses[-1],dict(pose=demo.BATH_VANITY_LIGHT_ROOM_CAMERA))
+        self.assertEqual(poses[-1]['pose']['position'][1],5*.3048)
         self.assertEqual(viewer.wait_for_function.call_count,6)
         from twin_editor_dom import PRELUDE,run_node
         code,output=run_node(PRELUDE+r'''
@@ -308,13 +308,32 @@ for(const [i,spec] of input.poses.entries()){
  v.state.time='day';assert.equal(final(),false);v.state.time='night';
  v.tier='low';assert.equal(final(),false);v.tier='high';
 }
+const allLights=lights;lights=lights.slice(0,1);
+assert.ok(check({shot:'twin-bath-vanity-lights-bar',final:true}).ready,'bar needs only its one fixture');
+assert.equal(check({shot:'twin-bath-vanity-lights-pendants',final:true}).ready,false,'pendants still need both sinks');lights=allLights;
 assert.equal(refreshes,3);assert.equal(renders,6);
-assert.deepEqual(moves,Array(2).fill([{building:'synth-house',floor:'L1'},{immediate:true}]));
-assert.deepEqual(views,['ext']);assert.equal(v.controls.minDistance,.2);assert.equal(v.controls.maxPolarAngle,Math.PI);
+assert.deepEqual(moves,Array(3).fill([{building:'synth-house',floor:'L1'},{immediate:true}]));
+assert.deepEqual(views,[]);assert.equal(v.controls.minDistance,.2);assert.equal(v.controls.maxPolarAngle,Math.PI);
 ''',dict(root=ROOT.as_posix(),check=demo.SURFACE_STATE,names=names,ids=demo.BATH_VANITY_LIGHT_IDS,
-          fixtures=model['light_fixtures'],poses=poses,pose=viewer.evaluate.call_args_list[1].args[0],probe=viewer.evaluate.call_args_list[2].args[0],
+          fixtures=model['light_fixtures'],poses=poses,pose=viewer.evaluate.call_args_list[0].args[0],probe=viewer.evaluate.call_args_list[1].args[0],
           wait=viewer.wait_for_function.call_args_list[0].args[0]))
         self.assertEqual(code,0,output)
+
+    def test_vanity_styles_seed_rebake_and_capture_each_style(self):
+        from tools import demo_capture as demo, demo_seed
+        browser,setup,goto,save=Mock(),Mock(),Mock(),Mock()
+        with patch.object(demo_seed,'seed_bath_vanities') as seed,patch.object(demo,'_capture_bath_lamp_style') as capture:
+            demo._capture_bath_vanity_lights(browser,setup,goto,save)
+            self.assertEqual([c.kwargs for c in seed.call_args_list],[dict(lights_style=s,publish=True) for s in ('sconces','bar','pendants')])
+            self.assertEqual([c.args[4] for c in capture.call_args_list],['sconces','bar','pendants'])
+            self.assertEqual(tuple(n for c in capture.call_args_list for n in c.args[5]),demo.BATH_VANITY_LIGHT_STILLS)
+        from services.twin_bath_lights import mirror_fixtures
+        for style in ('sconces','bar','pendants'):
+            model=demo_seed.bath_vanities_demo_model(lights_style=style);b=model['buildings'][0];r=b['runs'][0]
+            lights=r['elements'][0]['upper']['lights'];fixtures=model['light_fixtures'][lights['entity']]
+            self.assertEqual(r['elements'][0]['sinks'],2)
+            self.assertEqual(fixtures,[{**f,'id':fid} for f,fid in zip(mirror_fixtures(model,b,r,0),lights['ids'])])
+            self.assertEqual(len(fixtures),1 if style=='bar' else 2)
 
     def test_vanity_lights_bake_failure_does_not_open_viewer(self):
         sys.path.insert(0,str(ROOT))
@@ -326,7 +345,7 @@ assert.deepEqual(views,['ext']);assert.equal(v.controls.minDistance,.2);assert.e
                     browser.new_context.return_value=nullcontext(Mock(new_page=Mock(return_value=editor)))
                     editor.evaluate.side_effect=[{}, {field:'bath bake refused'}] if index else [{field:'bath bake refused'}]
                     with self.assertRaisesRegex(RuntimeError,f'twin-bath-vanity-lights: bake {field}: bath bake refused'):
-                        demo._capture_bath_vanity_lights(browser,Mock(),Mock(),save)
+                        demo._capture_bath_lamp_style(browser,Mock(),Mock(),save,'sconces',demo.BATH_VANITY_LIGHT_STILLS[:3])
                     self.assertEqual(editor.wait_for_function.call_count,index+1)
                     browser.new_context.assert_called_once()
                     save.assert_not_called()

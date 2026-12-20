@@ -199,7 +199,9 @@ for(const direction of ['right','left'])await test(`Moving a lit vanity ${direct
   const run=h.getPlan().buildings[0].runs[0];
   assert.equal(asked,0);assert.deepEqual(run.elements.map(e=>e.type),direction==='right'?['tower','vanity']:['vanity','tower']);
   assert.deepEqual(run.elements[1-index].upper.lights,lights);
-  assert.notDeepEqual(h.getPlan().light_fixtures,before.light_fixtures,'owned lights follow reordered vanity');
+  const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
+  const plan=h.getPlan(),building=plan.buildings[0];
+  assert.deepEqual(plan.light_fixtures[lights.entity],mirrorFixtures(plan,building,run,1-index).map((f,i)=>({...f,id:lights.ids[i]})));
   assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'update_run');
  }finally{window.promptChoice=prompt;h.dispose();}
 });

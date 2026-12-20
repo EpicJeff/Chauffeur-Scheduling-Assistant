@@ -500,7 +500,7 @@ def room_fireplace_demo_model():
         materials={'surround': {'id': 'granite'}, 'mantel': {'id': 'floor', 'color': '#6b4a2f'}, 'hearth': {'id': 'granite'}}))[0]
 
 
-def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None):
+def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None, lights_style='sconces'):
     """Separate invented bathroom; existing demo fixtures stay byte-identical."""
     from services.twin_model_bridge import assemble
     from services import twin_model_ops
@@ -509,7 +509,8 @@ def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None)
         levels=[dict(id='L1',name='Ground',elevation=0,ceiling=9,outline=outline)],
         rooms=[dict(id='rm1',name='Demo bathroom',level='L1',polygon=outline,flat_ceiling=False)],
         walls=[dict(id=f'w{i}',level='L1',exterior=True,from_=outline[i],to=outline[(i+1)%4],height=9,thickness=.5) for i in range(4)],
-        openings=[dict(id='bath-window',wall='w0',kind='window',at=6,width=5,sill=3,head=7)],runs=[],items=[],fixtures=[],stairs=[],roof=dict(sections=[]))])
+        openings=[dict(id='bath-window',wall='w0',kind='window',at=6,width=5,sill=3,head=7),
+                  dict(id='bath-door',wall='w0',kind='door',at=2,width=2.5,sill=0,head=7)],runs=[],items=[],fixtures=[],stairs=[],roof=dict(sections=[]))])
     for wall in plan['buildings'][0]['walls']: wall['from']=wall.pop('from_')
     model=assemble(plan)[0]
     model=twin_model_ops.apply(model,dict(op='add_run',building='synth-house',kind='bath',wall='w2',side='left',at=10,
@@ -525,10 +526,12 @@ def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None)
     ids=[f'fixture:00000000-0000-4000-8000-00000000003{i}' for i in (7,8)]
     from services.twin_bath_lights import mirror_fixtures
     b=model['buildings'][0];run=b['runs'][0]
+    fixtures=mirror_fixtures(model,b,run,0,lights_style)
+    ids=ids[:len(fixtures)]
     lights=[dict(op='add_light_fixture',entity_id=entity,fixture={**fixture,'id':fid})
-        for fid,fixture in zip(ids,mirror_fixtures(model,b,run,0,'sconces'))]
+        for fid,fixture in zip(ids,fixtures)]
     elements=copy.deepcopy(model['buildings'][0]['runs'][0]['elements'])
-    elements[0]['upper']['lights']=dict(style='sconces',entity=entity,ids=ids)
+    elements[0]['upper']['lights']=dict(style=lights_style,entity=entity,ids=ids)
     model=twin_model_ops.apply(model,dict(op='batch',ops=[*lights,dict(op='update_run',building='synth-house',run='run:0',elements=elements)]))[0]
     if wet:
         from services.twin_model_bridge import flatten
@@ -597,7 +600,7 @@ def seed_bath_model_mirror():
     return entry['id']
 
 
-def seed_bath_vanities(fake=None, wet=False, publish=False):
+def seed_bath_vanities(fake=None, wet=False, publish=False, lights_style='sconces'):
     _require_demo_storage('demo bathroom seed')
     from services import twin_store
     if wet:
@@ -606,7 +609,7 @@ def seed_bath_vanities(fake=None, wet=False, publish=False):
         if not (twin_materials.root()/'demo_hex_mosaic'/'material.json').exists():
             twin_materials.create(dict(name='Demo hex mosaic',params=dict(tint='#ffffff',roughness=.8,tile_ft=[1,1])), 'demo',material_id='demo_hex_mosaic')
             twin_materials.set_image('demo_hex_mosaic','base_color',_demo_png(256,_hex_mosaic,False),'demo')
-    seeded = twin_store.update_model(lambda _: bath_vanities_demo_model(wet=wet,shower_options=wet,pan_material=dict(id='demo_hex_mosaic')), 'edit', note='demo bath vanities')
+    seeded = twin_store.update_model(lambda _: bath_vanities_demo_model(wet=wet,shower_options=wet,pan_material=dict(id='demo_hex_mosaic'),lights_style=lights_style), 'edit', note='demo bath vanities')
     # The viewer shows the published house, so viewer shots need it published.
     if publish:
         twin_store.publish(seeded)

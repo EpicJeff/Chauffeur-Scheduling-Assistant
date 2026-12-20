@@ -134,8 +134,8 @@ function cloneModel(source, fixture, backing, owned) {
     };
     if (mesh.material) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(copy) : copy(mesh.material);
   });
-  if(fixture.model==='house_pendant'&&fixture.pendant_drop_ft!=null){
-    const top=.762,cordBottom=.1651,cordTop=.7366;
+  if(fixture.model_frame?.cord&&fixture.pendant_drop_ft!=null){
+    const top=fixture.model_frame.anchors.find(a=>a.kind==='mount').at[1],{bottom:cordBottom,top:cordTop}=fixture.model_frame.cord;
     const delta=fixture.pendant_drop_ft*FT/fixScale(fixture.model_frame?.fix,fixture.model_frame?.size)-top;
     root.traverse(mesh=>{
       if(!mesh.isMesh||!mesh.geometry?.attributes.position||mesh.userData.partKey==='Diffuser'||mesh.material?.userData.partKey==='Diffuser')return;

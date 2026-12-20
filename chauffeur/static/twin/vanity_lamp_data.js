@@ -1,0 +1,2 @@
+// Generated from manifest.json by tools/build_vanity_lamps.py.
+export const PENDANT_FRAME = {"anchors": [{"id": "mount", "kind": "mount", "name": "Canopy", "at": [0, 0.762, 0], "dir": [0, 1, 0]}, {"id": "bulb", "kind": "light", "name": "Bulb", "shape": "point", "at": [0, 0.08889999999999999, 0], "dir": [0, -1, 0], "share": 1}], "cord": {"bottom": 0.1651, "top": 0.7365999999999999, "shade_height": 0.17779999999999999}};

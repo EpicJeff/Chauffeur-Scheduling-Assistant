@@ -1,6 +1,9 @@
 import { kitchenRun, runFrame } from '../kitchen_runs.js';
 import { buildingBase } from '../twin_ground.js';
 import { pointAnchor } from './point_snap.js';
+import { cachedModelRecord } from '../twin_library.js';
+import { lampModelError, pendantMinDrop } from '../bath_lamp.js';
+import { modelFrame } from '../model_anchors.js';
 
 export const DEFAULT_MODELS={sconces:'house_sconce',bar:'house_vanity_bar',pendants:'house_pendant'};
 // Lot feet, with the same rigid wall anchors as hand-placed fixtures.
@@ -36,7 +39,7 @@ export function mirrorFixtures(plan, building, run, index, style=null, model=nul
   if(style==='pendants'){
     // bath_parts.js uses quarter-span centres for two basins.
     const xs=(e.sinks??1)===2?[span.lo_ft+(span.hi_ft-span.lo_ft)/4,span.lo_ft+3*(span.hi_ft-span.lo_ft)/4]:[centre];
-    const drop=Math.max(.125,ceilingZ-Math.max(70/12,bottom+h-4/12));
+    const drop=Math.max(pendantMinDrop(),ceilingZ-Math.max(70/12,bottom+h-4/12));
     return xs.map(x=>({...fixture(clamp(x),ceilingZ,10/12,true),...(model==='house_pendant'?{pendant_drop_ft:drop}:{})}));
   }
   const outside=w/2+4/12,onMirror=centre-outside<lo||centre+outside>hi;
@@ -44,13 +47,38 @@ export function mirrorFixtures(plan, building, run, index, style=null, model=nul
   return [-1,1].map(sign=>fixture(clamp(centre+sign*(onMirror?inset:outside)),bottom+h/2,(onMirror ? .25/12 : 0)));
 }
 
-// Only geometry changes trigger automatic re-placement. A model pick keeps
+// Geometry and ownership changes trigger automatic re-placement. A model pick keeps
 // even a hand-adjusted fixture's position, in the same batch as ownership.
-export const mirrorLayout = run => JSON.stringify(run?.kind==='bath'?{
-  host:run.host,at:run.at,fill:run.fill,uppers:run.uppers,
-  elements:run.elements?.map(e=>({type:e.type,width_in:e.width_in,sinks:e.sinks,
-    upper:e.upper&&{type:e.upper.type,width_in:e.upper.width_in,height_in:e.upper.height_in,light_style:e.upper.lights?.style}}))
-}:null);
+export function mirrorPlacementSnapshot(plan, buildingId=null) {
+  const result=new Map();
+  for(const b of plan.buildings||[]){
+    if(buildingId!=null&&b.id!==buildingId)continue;
+    for(const r of b.runs||[]){
+      if(r.kind!=='bath'||['ghost','proposal'].includes(r.state))continue;
+      const expected=[];
+      for(const [i,e] of (r.elements||[]).entries())if(e.upper?.type==='mirror'&&e.upper.lights&&runFrame(b,r))
+        expected.push([i,e.upper.lights.entity,e.upper.lights.ids,mirrorFixtures(plan,b,r,i,null,DEFAULT_MODELS[e.upper.lights.style])]);
+      if(expected.length)result.set(JSON.stringify([b.id,r.id]),{expected:JSON.stringify(expected),run:structuredClone(r)});
+    }
+  }
+  return result;
+}
+
+export function followMirrorPlacements(before, plan, buildingId=null) {
+  for(const [key,current] of mirrorPlacementSnapshot(plan,buildingId)){
+    const [bid,rid]=JSON.parse(key),b=plan.buildings.find(b=>b.id===bid),r=b.runs.find(r=>r.id===rid),old=before.get(key);
+    if(!old||old.expected!==current.expected){if(!followMirrorLights(plan,b,r))return false;}
+    else if(!syncMirrorModels(plan,b,old.run,r))return false;
+  }
+  return true;
+}
+
+export function mirrorLightOwner(plan, entity, id) {
+  for(const building of plan.buildings||[])for(const run of building.runs||[])if(run.kind==='bath')
+    for(const [index,e] of (run.elements||[]).entries())if(e.upper?.type==='mirror'&&e.upper.lights?.entity===entity&&e.upper.lights.ids.includes(id))
+      return {building,run,index,style:e.upper.lights.style};
+  return null;
+}
 
 export function followMirrorLights(plan,building,run){
   if(run?.kind!=='bath')return true;
@@ -63,7 +91,10 @@ export function followMirrorLights(plan,building,run){
     if(intact&&fixtures.length>lights.ids.length)return false;
     lights.ids.forEach((id,i)=>{
       const at=rows.findIndex(f=>f.id===id);if(at<0)return;
-      if(i<fixtures.length)rows[at]={...(rows[at].share!=null?{share:rows[at].share}:{}),...fixtures[i],id};else rows.splice(at,1);
+      if(i<fixtures.length){
+        const prior=rows[at],frame='model_frame' in prior?{model_frame:prior.model===fixtures[i].model?prior.model_frame:modelFrame(cachedModelRecord(fixtures[i].model))}:{};
+        rows[at]={...(prior.share!=null?{share:prior.share}:{}),...fixtures[i],id,...frame};
+      }else rows.splice(at,1);
     });
     lights.ids=lights.ids.slice(0,fixtures.length);
   }
@@ -81,6 +112,7 @@ export function syncMirrorModels(plan,building,before,run){
       const f=plan.light_fixtures?.[l.entity]?.find(f=>f.id===id);if(!f)continue;
       if(f.shape!=='model')return false;
       const defaults=mirrorFixtures(plan,building,run,index)[0];f.model=defaults.model;
+      if('model_frame' in f)f.model_frame=modelFrame(cachedModelRecord(f.model));
       for(const k of ['scale_axes','pendant_drop_ft']){if(k in defaults)f[k]=defaults[k];else delete f[k];}
     }
   }
@@ -105,6 +137,7 @@ export function mirrorLightBatch(plan, building, run, index, action, {style,enti
     ops.push(...mirrorLightDeletes(plan,[{kind:'bath',elements:[e]}]));delete e.upper.lights;
   }else if(action==='model'){
     if(!lights)return {op:'batch',ops:[]};
+    if(model){model=model.replace(/^polyhaven:/,'');const error=lampModelError(cachedModelRecord(model),lights.style);if(error)throw new Error(error);}
     if(model)lights.model=model;else delete lights.model;
     const asset=model||DEFAULT_MODELS[lights.style],defaults=mirrorFixtures(plan,building,{...run,elements},index,lights.style,asset)[0];
     for(const id of lights.ids){
@@ -133,8 +166,10 @@ export function mirrorLightBatch(plan, building, run, index, action, {style,enti
   }else{
     if(!/^light\.[a-z0-9_]+$/.test(entity||''))throw new Error('Choose a light entity for the mirror lights.');
     ops.push(...mirrorLightDeletes(plan,[{kind:'bath',elements:[e]}]));
-    const chosen=model||lights?.model;
-    const fixtures=mirrorFixtures(plan,building,run,index,style,chosen).map(f=>({...f,id:`fixture:${crypto.randomUUID()}`}));
+    let chosen=model||lights?.model;
+    if(chosen){chosen=chosen.replace(/^polyhaven:/,'');const error=lampModelError(cachedModelRecord(chosen),style);
+      if(error){if(!model&&lights?.style!==style)chosen=null;else throw new Error(error);}}
+    const fixtures=mirrorFixtures(plan,building,run,index,style,chosen||DEFAULT_MODELS[style]).map(f=>({...f,id:`fixture:${crypto.randomUUID()}`}));
     for(const fixture of fixtures)ops.push({op:'add_light_fixture',entity_id:entity,fixture});
     e.upper={type:'mirror',...e.upper,lights:{style,entity,ids:fixtures.map(f=>f.id),...(chosen?{model:chosen}:{})}};
   }

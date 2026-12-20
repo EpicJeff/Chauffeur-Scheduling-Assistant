@@ -828,7 +828,10 @@
       "triangles": 672
     },
     "category": "lamp",
-    "object_kind": "lamp"
+    "object_kind": "lamp",
+    "glow": [
+      "Shade"
+    ]
   },
   "house_vanity_bar": {
     "kind": "model",
@@ -868,12 +871,12 @@
         "at": [
           -0.29209999999999997,
           0.0508,
-          0.038099999999999995
+          0.03175
         ],
         "to": [
           0.29209999999999997,
           0.0508,
-          0.038099999999999995
+          0.03175
         ],
         "dir": [
           0,
@@ -982,6 +985,11 @@
       "Diffuser"
     ],
     "category": "lamp",
-    "object_kind": "lamp"
+    "object_kind": "lamp",
+    "cord": {
+      "bottom": 0.1651,
+      "top": 0.7365999999999999,
+      "shade_height": 0.17779999999999999
+    }
   }
 }
