@@ -418,9 +418,19 @@ def _host_error(host, building):
         return 'invalid host'
     kind = kinds[0]
     if kind == 'piece':
-        from services.twin_piece_frames import piece_frame, PIECE_KINDS
+        from services.twin_piece_frames import piece_frame, PIECE_KINDS, SITE_PIECE_KINDS
         ref = host['piece']
-        if not isinstance(ref, dict) or ref.get('kind') not in PIECE_KINDS:
+        if not isinstance(ref, dict):
+            return 'unknown piece host kind'
+        if 'site' in ref and ref['site'] is not True:
+            return 'Use site: true for a yard piece.'
+        if ref.get('site') is True and set(ref)-{'kind','id','site','segment'}:
+            return 'Choose a yard piece kind, stable id and optional segment.'
+        if ref.get('site') is True and 'site' not in building:
+            return 'A building item cannot host on a site piece.'
+        if ref.get('site') is not True and 'site' in building:
+            return 'A site item cannot host on a building piece.'
+        if ref.get('kind') not in (SITE_PIECE_KINDS if ref.get('site') is True else PIECE_KINDS):
             return 'unknown piece host kind'
         if piece_frame(building, ref) is None:
             return 'The host piece is missing.'

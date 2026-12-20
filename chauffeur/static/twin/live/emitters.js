@@ -13,6 +13,7 @@ import { effectTarget, EFFECT_TYPES } from '../effects/driver.js';
 import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
 import { modelLightSources } from '../model_anchors.js';
 import { pieceFixturePoint } from '../piece_fixture_hosts.js';
+import { markerLotPoint } from './marker_position.js';
 
 export const DEFAULT_OUTPUT_LM = 503;
 const pieces = value => Array.isArray(value) ? value : value ? [value] : [];
@@ -218,6 +219,9 @@ function legacyEmitter(marker, plan, state) {
   // metres is the old live placement, snapshotted from main in the tests.
   const position = [marker.at[0] * FT,
     (z + (marker.yard ? groundAt(plan, marker.at[0], marker.at[1]) : buildingGround(plan, building))) * FT, -marker.at[1] * FT];
+  if(marker.yard&&plan.site?.devices?.some(d=>d.device===marker.device_id&&d.host?.piece?.site===true)){
+    const at=markerLotPoint(plan,marker);position[0]=at[0]*FT;position[1]=at[2]*FT;position[2]=-at[1]*FT;
+  }
   if (level && !standing && marker.at[2] >= (building?.base || 0) + level.elevation + level.ceiling - .1) position[1] -= .2 * FT;
   // A legacy lamp is a default fixture: same lumens, same point photometry.
   const lumens = DEFAULT_OUTPUT_LM * state.brightness;

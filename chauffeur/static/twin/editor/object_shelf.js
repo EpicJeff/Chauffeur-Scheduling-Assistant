@@ -61,6 +61,20 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   const robot = ['robot_vacuum','robot_mop','cleaner_dock'].includes(piece.object_kind);
   const placement = robot ? document.createElement('div') : section;
   drawClearTilt(placement, record, { canEdit, queue, op, report, getRecord });
+  if(piece.host?.piece?.site===true){
+    for(const [index,title] of ['Along piece (ft)','Across piece (ft)','Height on piece (ft)','Distance from surface (ft)'].entries()){
+      const label=document.createElement('label');label.textContent=title;
+      const input=document.createElement('input');input.type='number';input.step='any';input.disabled=!canEdit();input.setAttribute('aria-label',title);
+      input.value=index===3?piece.offset || 0:piece.host.at[index];
+      input.addEventListener('change',()=>{
+        if(!canEdit()||!input.value.trim())return;const value=Number(input.value);if(!Number.isFinite(value))return;
+        queue(()=>{const current=getRecord()?.piece;if(!current)return;
+          const change=index===3?{offset:value}:{host:{...current.host,at:current.host.at.map((v,i)=>i===index?value:v)}};
+          return op({op:'move_site_item',list:'furniture',id:piece.id,...change});
+        }).catch(report);
+      });label.append(input);placement.append(label);
+    }
+  }
   const s = schema();
   if (!s) return;
   if (kind !== 'opening') {

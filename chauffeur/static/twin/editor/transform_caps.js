@@ -169,7 +169,8 @@ export function transformOperation(plan, ref, delta) {
   if(r.piece.host?.piece && delta.move) {
     const p=r.piece,by=delta.move;
     if(!Array.isArray(by)||by.length!==3||!by.every(Number.isFinite))throw new Error('Choose three finite move distances.');
-    const host=movePieceHost(r.building,p,by);
+    const host=movePieceHost(r.building || plan,p,by);
+    if(!r.building)return same(host,p.host)?null:r.kind==='device'?{op:'place_device',device:p.device,host,offset:p.offset || 0}:{op:'move_site_item',list:'furniture',id:p.id,host};
     return same(host,p.host)?null:r.kind==='device'?{op:'place_device',device:p.device,building:r.building.id,host,offset:p.offset || 0}
       : {op:'move_hosted',building:r.building.id,id:p.id,host};
   }
@@ -359,6 +360,7 @@ export function transformOrigin(plan, r) {
   if(r.kind==='run'){if(floorPiece(r.piece)){const f=islandFrame(r.building,r.piece);return [...f.centre,f.floor];}const f=runFrame(r.building,r.piece);return [...f.face.map((v,i)=>v+f.along[i]*(r.piece.host.side==='left'?-1:1)*f.width_ft/2),f.floor];}
   if(r.kind==='room_fireplace'){const f=roomFireplaceFrame(r.building,r.piece);return [...f.face,f.floor];}
   const p = r.piece;
+  if(p.host?.piece?.site===true){const at=hostPoint(plan,p.host,p.offset || 0);at[2]+=p.elevation || 0;return at;}
   if(r.kind==='chimney')return [...p.at,chimneyTop(p,r.building.roof?.sections || [],r.building)];
   if (r.kind === 'building') {
     const points = buildingFootprint(p), centre = [0, 1].map(i => (Math.min(...points.map(q => q[i])) + Math.max(...points.map(q => q[i]))) / 2);

@@ -67,6 +67,11 @@ export function pointAnchor(plan, hit, point, {preserveFrame = false} = {}) {
   if (typeof id !== 'string' || !id) return null;
   let frame = new THREE.Matrix4(), host = {kind,id};
   if(kind==='piece') {
+    if(hit.site===true){
+      const ref={kind:hit.piece_kind,id,site:true,...(hit.segment!==undefined?{segment:hit.segment}:{})},f=pieceFrame(plan,ref);if(!f)return null;
+      return {host:{kind,id,piece_kind:ref.kind,site:true,...(ref.segment!==undefined?{segment:ref.segment}:{})},
+        local:pieceVector({yaw_deg:-f.yaw_deg},point.map((v,i)=>v-f.origin[i])),normal:hit.normal || [0,0,1]};
+    }
     const b=plan.buildings?.find(b=>b.id===building),ref={kind:hit.piece_kind,id,...(hit.porch?{porch:hit.porch}:{})};
     const f=b && pieceFrame(b,ref);if(!f)return null;
     const local=pieceVector({yaw_deg:-(b.rotation || 0)},[point[0]-(b.position?.[0] || 0),point[1]-(b.position?.[1] || 0),point[2]-buildingBase(plan,b)]);

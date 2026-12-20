@@ -87,6 +87,7 @@ function pointsOf(r, plan) {
     return [world(r.building, w.from.map((v, i) => v + d[i] * r.piece.at / length))];
   }
   if (r.building) return [world(r.building, hostPoint(r.building, resolvedHost(r.building, r.piece.host), r.piece.offset || 0))];
+  if(r.piece.host?.piece?.site===true)return [hostPoint(plan,r.piece.host,r.piece.offset || 0)];
   if (r.kind === 'device') {
     const room = plan?.site?.yard_rooms?.find(p => p.id === r.piece.host?.yard_room), h = r.piece.host;
     if (!room) throw new Error('The original yard device’s room is gone. Choose a surface first.');
@@ -235,6 +236,16 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
   }
   function create(e, id, by, t, mode, openingAt, keepIdentity, destination) {
     const plan = getPlan(); let p = translated(e.piece, by), b = plan.buildings.find(b => b.id === e.building);
+    if(e.piece.host?.piece?.site===true){
+      if(t?.building)throw new Error('A site item needs a yard surface.');
+      const point=hostPoint(plan,e.piece.host,e.piece.offset || 0).map((v,i)=>v+(by[i] || 0));
+      const host=hostedAt(plan,e.piece.host,point,e.piece.offset || 0);
+      if(e.kind==='device'){
+        if(!keepIdentity)throw new Error('Use Cut and Paste to move this yard device with its binding.');
+        return {op:'place_device',device:e.piece.device,host,offset:e.piece.offset || 0};
+      }
+      return {...without(e.piece,['id','src','state']),op:'add_site_item',list:'furniture',id,host,at:point.slice(0,2),asset:e.piece.asset || e.piece.kind};
+    }
     if (e.kind === 'opening') {
       b = mode === 3 ? b : t.building;
       if (b.id !== e.building && e.inheritedMaterials) p.materials = { ...e.inheritedMaterials, ...p.materials };
