@@ -2,6 +2,29 @@ import * as THREE from '../vendor/three-r187/three.module.js';
 // twin_generator's pick proxy layer; keep this leaf free of a generator cycle.
 const PICK_LAYER = 31;
 
+export const pieceHostKey = (building, ref) => JSON.stringify([building, ref.kind, ref.id, ref.porch ?? null]);
+
+// Collect once before seating a batch of children. Include hidden retained
+// faces for builds/patches, while placement keeps its visible-only lookup.
+export function pieceRenderMeshIndex(root, {includeHidden = false} = {}) {
+  const index = new Map();
+  root[includeHidden ? 'traverse' : 'traverseVisible'](function collectPieceHostMesh(object) {
+    if (!object.isMesh || object.layers.isEnabled(PICK_LAYER) || object.userData.preview || object.userData.ghost) return;
+    const keys = new Set();
+    for (const data of object.userData.snapRanges || object.geometry?.userData.snapRanges || [object.userData]) {
+      if (!data.buildingId || !data.pieceId || !data.kind) continue;
+      keys.add(pieceHostKey(data.buildingId, {kind:data.kind, id:data.pieceId, ...(data.kind.startsWith('porch_') ? {porch:data.parentPieceId} : {})}));
+      keys.add(pieceHostKey(data.buildingId, {kind:'porch', id:data.pieceId}));
+      if (data.kind === 'porch_post') keys.add(pieceHostKey(data.buildingId, {kind:'porch', id:data.parentPieceId}));
+    }
+    for (const key of keys) {
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push(object);
+    }
+  });
+  return index;
+}
+
 // A piece may share a merged mesh. Filter each triangle by its retained owner,
 // and use exactly these render meshes for placement and reseating.
 export function pieceRenderMeshes(root, building, ref, {includeHidden = false} = {}) {

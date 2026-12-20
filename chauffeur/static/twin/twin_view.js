@@ -1,3 +1,5 @@
+import { createPieceOwnerKey } from './piece_owner.js';
+import { pieceRenderMeshIndex } from './piece_host_reseat.js';
 import { floorPiece } from './kitchen_runs.js';
 import { copyPieceHostChecks } from './piece_host_checks.js';
 import { yardFireplace, yardFireplaceFrame, yardFireplaceOutline } from './yard_fireplaces.js';
@@ -712,13 +714,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }
     const bldg = buildingId ? plan.buildings.find(b => b.id === buildingId) : null;
     const broad = ['building','roof','level'].includes(pick.kind);
-    const ownKey = `${buildingId}:${id}`, own = !broad && buildingId != null ? twin.pieceBounds.get(ownKey) : null;
+    const ownKey = ownerKey(buildingId, id, pick), own = !broad && buildingId != null ? twin.pieceBounds.get(ownKey) : null;
     const keys = own ? [[ownKey,own]] : !broad && buildingId != null ? [] : [...twin.pieceBounds].filter(([, { data }]) => data.buildingId === buildingId
       && (data.pieceId === id || pick.kind === 'building' && !['porch_post','porch_stair','porch_door','porch_fireplace'].includes(data.kind)
         || (pick.kind === 'roof' && bldg?.roof?.sections?.find(s => s.id === data.pieceId)?.roof === id)
         || pick.kind === 'level'
           && bldg?.levels.some(l => l.id === id)
-          && twin.pickObjects.get(`${data.buildingId}:${data.pieceId}`)?.parent?.userData.levelKey === `${buildingId}:${id}`));
+          && twin.pickObjects.get(ownerKey(data.buildingId, data.pieceId, data))?.parent?.userData.levelKey === `${buildingId}:${id}`));
     for (const [key] of keys) {
       const proxy = twin.pickObjects.get(key); if (!proxy?.geometry.attributes.position?.count) continue;
       const material = new THREE.LineBasicMaterial({ fog: false, color: accent, transparent: true, opacity: isHover ? .65 : 1, depthTest: false });
@@ -810,19 +812,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const r = renderer3.domElement.getBoundingClientRect();
     return [r.left + (p.x + 1) * r.width / 2, r.top + (1 - p.y) * r.height / 2];
   }
-  function pieceKey(id, buildingId) {
+  const pieceOwnerKeys = new WeakMap();
+  function ownerKey(buildingId, id, pick = {}, building = null) {
+    const b = building?.id === buildingId ? building : plan.buildings.find(b => b.id === buildingId);
+    if (!b) return `${buildingId}:${id}`;
+    if (!pieceOwnerKeys.has(b)) pieceOwnerKeys.set(b, createPieceOwnerKey(b));
+    return pieceOwnerKeys.get(b)({...pick, pieceId:id});
+  }
+  function pieceKey(id, buildingId, pick = {}) {
     if (!twin) return null;
     if (buildingId !== undefined) {
-      const key = `${buildingId}:${id}`;
+      const key = ownerKey(buildingId, id, pick);
       return twin.pieces.has(key) ? key : null;
     }
     const matches = [...twin.pieceBounds].filter(([, record]) => record.data.pieceId === id);
     return matches.length === 1 ? matches[0][0] : null;
   }
-  function pieceBox(id, buildingId) {
+  function pieceBox(id, buildingId, pick = {}) {
     if (!twin) return null;
     twin.root.updateMatrixWorld(true);
-    const bounds = twin.pieceBounds.get(pieceKey(id, buildingId));
+    const bounds = twin.pieceBounds.get(pieceKey(id, buildingId, pick));
     return bounds ? bounds.box.clone().applyMatrix4(bounds.group.matrixWorld) : null;
   }
   function pickIntersections(clientX, clientY, { skip = [], skipIds = [], water = false } = {}) {
@@ -1373,8 +1382,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // building's roof counts as shown while it is more than half faded in.
     levelShown(key) { return !viewing || viewing.levelAlpha(key) > .5; },
     roofShown(id) { return !viewing || viewing.roofAlpha(id) > .5; },
-    allowCeilingPlaneFallback(buildingId, pieceId) {
-      const proxy = twin?.pickObjects.get(`${buildingId}:${pieceId}`);
+    allowCeilingPlaneFallback(buildingId, pieceId, pick = {}) {
+      const proxy = twin?.pickObjects.get(ownerKey(buildingId, pieceId, pick));
       if (proxy?.userData.partObjects?.some(({ object, group }) =>
         object.userData.part === 'ceiling' && partPickable(object, group, proxy))) return false;
       if (state.view !== 'ext' || visibleLevels !== null) return true;
@@ -1869,8 +1878,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (let p = proxy; p; p = p.parent) if (p.userData.levelKey) { level = p.userData.levelKey.slice(buildingId.length + 1); break; }
       return { kind, id: pieceId, building: buildingId, level, pieceId, buildingId, part, ...(parentPieceId ? {parentPieceId} : {}), ...(bedId ? {bedId, key: bedPlantKey, bedPlantKey} : {}), point: hit.point.toArray() };
     },
-    worldBox(id, buildingId) {
-      const box = pieceBox(id, buildingId); if (!box) return null;
+    worldBox(id, buildingId, pick = {}) {
+      const box = pieceBox(id, buildingId, pick); if (!box) return null;
       return { min: [box.min.x / FT, -box.max.z / FT, box.min.y / FT], max: [box.max.x / FT, -box.min.z / FT, box.max.y / FT] };
     },
     showLevels(keys, { faint = [] } = {}) {
@@ -2429,8 +2438,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const x = wall.to[0] - wall.from[0], y = wall.to[1] - wall.from[1], length = Math.hypot(x, y);
         return { x: x / length, y: y / length, length };
       };
-      const update = (id, deform, room = null, normalTransform = null) => {
-        const piece = `${buildingId}:${id}`, record = twin.pieceBounds.get(piece);
+      const update = (id, deform, room = null, normalTransform = null, pick = {}) => {
+        const piece = ownerKey(buildingId, id, pick, before), record = twin.pieceBounds.get(piece);
         if (!record) return;
         changedPieces.add(piece);
         const objects = twin.pieces.get(piece) || [], changed = new Set();
@@ -2443,12 +2452,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           let geometry = object.geometry;
           if (!geometry?.attributes.position) continue;
           const ranges = object.userData.snapRanges;
-          const owned = ranges?.filter(r => r.pieceId === id && r.buildingId === buildingId);
+          const owned = ranges?.filter(r => ownerKey(r.buildingId, r.pieceId, r, before) === piece);
           if (ranges && !owned.length) continue;
           // A batch without ownership metadata cannot safely move as a whole.
           // The pick proxy and explicitly tagged single-piece meshes are safe.
           if (!ranges && (object.userData.merged || twin.editableLevel !== key && object !== proxy
-              && (object.userData.pieceId !== id || object.userData.buildingId !== buildingId))) continue;
+              && (ownerKey(object.userData.buildingId, object.userData.pieceId, object.userData, before) !== piece))) continue;
           // Bounds for batches stay conservative during a gesture. Scan the
           // complete buffer only once, then expand them from the changed ranges.
           if (owned && !geometry.boundingBox) geometry.computeBoundingBox();
@@ -2621,7 +2630,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Explicit UV transforms share the porch's UV centre. Regenerate that
         // small set together, copying only its owned ranges into retained batches.
         for(const [id,fresh] of generate.columns(porch)) {
-          const key=`${buildingId}:${id}`, model=twin.buildings.get(buildingId).model;
+          const key=ownerKey(buildingId,id,{kind:'porch_post',parentPieceId:porch.id},after), model=twin.buildings.get(buildingId).model;
           let record=twin.pieceBounds.get(key),proxy=twin.pickObjects.get(key);
           if(!proxy && fresh){
             restorePostStyle();
@@ -2639,7 +2648,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const visited=new Set();
           for(const object of twin.pieces.get(key) || []) {
             const geometry=object.geometry;if(!geometry || visited.has(geometry))continue;visited.add(geometry);
-            const owned=(object.userData.snapRanges || geometry.userData.snapRanges || []).filter(r=>r.pieceId===id && r.buildingId===buildingId);
+            const owned=(object.userData.snapRanges || geometry.userData.snapRanges || []).filter(r=>r.pieceId===id && r.buildingId===buildingId && r.parentPieceId===porch.id);
             if(!owned.length)continue;
             for(const range of owned){
               const count=expanded?.attributes.position.count || 0;
@@ -2686,10 +2695,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         generate.refreshCover(porch);
       }
-      const oldDoors = new Map(porchDoors(before).map(s => [s.id,s]));
+      const oldDoors = new Map(porchDoors(before).map(s => [`${s.porchId}:${s.id}`,s]));
       for (const stair of porchDoors(after)) {
         if (touched && !touched.porch_doors?.includes(stair.id) && !touched.rooms?.includes(stair.porchId)) continue;
-        const old = oldDoors.get(stair.id);
+        const old = oldDoors.get(`${stair.porchId}:${stair.id}`);
         if (!old || same(old.piece,stair.piece)) continue;
         const oldRoom = before.rooms?.find(r => r.id === old.porchId) || old.porch;
         const room = after.rooms?.find(r => r.id === stair.porchId) || stair.porch;
@@ -2700,12 +2709,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const dx=x-old.piece.at[0],dy=y-old.piece.at[1];
           const along=(dx*a.axis[0]+dy*a.axis[1])*scale, out=dx*a.out[0]+dy*a.out[1];
           return [stair.piece.at[0]+along*b.axis[0]+out*b.out[0], stair.piece.at[1]+along*b.axis[1]+out*b.out[1],z];
-        });
+        },null,null,{kind:'porch_door',parentPieceId:stair.porchId});
       }
-      const oldFireplaces = new Map(porchFireplaces(before).map(s => [s.id,s]));
+      const oldFireplaces = new Map(porchFireplaces(before).map(s => [`${s.porchId}:${s.id}`,s]));
       for (const stair of porchFireplaces(after)) {
         if (touched && !touched.porch_fireplaces?.includes(stair.id) && !touched.rooms?.includes(stair.porchId)) continue;
-        const old = oldFireplaces.get(stair.id);
+        const old = oldFireplaces.get(`${stair.porchId}:${stair.id}`);
         if (!old || same(old.piece,stair.piece)) continue;
         const oldRoom = before.rooms?.find(r => r.id === old.porchId) || old.porch;
         const room = after.rooms?.find(r => r.id === stair.porchId) || stair.porch;
@@ -2716,12 +2725,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const dx=x-old.piece.at[0],dy=y-old.piece.at[1];
           const along=(dx*a.axis[0]+dy*a.axis[1])*scale, out=dx*a.out[0]+dy*a.out[1];
           return [stair.piece.at[0]+along*b.axis[0]+out*b.out[0], stair.piece.at[1]+along*b.axis[1]+out*b.out[1],z];
-        });
+        },null,null,{kind:'porch_fireplace',parentPieceId:stair.porchId});
       }
-      const oldStairs = new Map(porchStairs(before).map(s => [s.id,s]));
+      const oldStairs = new Map(porchStairs(before).map(s => [`${s.porchId}:${s.id}`,s]));
       for (const stair of porchStairs(after)) {
         if (touched && !touched.porch_stairs?.includes(stair.id) && !touched.rooms?.includes(stair.porchId)) continue;
-        const old = oldStairs.get(stair.id);
+        const old = oldStairs.get(`${stair.porchId}:${stair.id}`);
         if (!old || same(old.piece,stair.piece)) continue;
         const oldRoom = before.rooms?.find(r => r.id === old.porchId) || old.porch;
         const room = after.rooms?.find(r => r.id === stair.porchId) || stair.porch;
@@ -2732,7 +2741,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const dx=x-old.piece.at[0],dy=y-old.piece.at[1];
           const along=(dx*a.axis[0]+dy*a.axis[1])*scale, out=dx*a.out[0]+dy*a.out[1];
           return [stair.piece.at[0]+along*b.axis[0]+out*b.out[0], stair.piece.at[1]+along*b.axis[1]+out*b.out[1],z];
-        });
+        },null,null,{kind:'porch_stair',parentPieceId:stair.porchId});
       }
       for (const list of ['openings', 'anchors', 'items']) {
         const piecesBefore = new Map((before[list] || []).map(p => [p.id, p]));
@@ -3097,6 +3106,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const stamps = new Map([...structuralPatches.keys()].map(id => [id, openingVersions.get(id)]));
         const current = () => !disposed && version === revision && plan === shownPlan
           && !view.isGestureActive?.() && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp);
+        let pieceHostMeshes;
         for (const [id, scope] of structuralPatches) {
           const entry = twin.buildings.get(id), after = nextPlan.buildings.find(b => b.id === id);
           const onFireplaceModelLoaded = (fpKey, frameData) => {
@@ -3129,7 +3139,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
             showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
             reuseMaterials: entry.model.materials,
-            pieceHostRoot: view.scene,
+            pieceHostMeshes: scope.childrenOnly ? (pieceHostMeshes ||= pieceRenderMeshIndex(view.scene,{includeHidden:true})) : null,
             gutters: nextGutters,
             slices: {isCurrent: current},
             onFireplaceModelLoaded,
@@ -3972,14 +3982,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     pieceIds(buildingId) {
       return [...(twin?.pieceBounds.values() || [])].filter(record => record.data.buildingId === buildingId).map(record => record.data.pieceId);
     },
-    pieceInfo(id, buildingId) {
+    pieceInfo(id, buildingId, pick = {}) {
       twin?.updateGhosts();
-      const objects = twin?.pieces.get(pieceKey(id, buildingId)), object = objects?.[0]; if (!object) return null;
+      const objects = twin?.pieces.get(pieceKey(id, buildingId, pick)), object = objects?.[0]; if (!object) return null;
       return { material: object.material.name, opacity: object.material.opacity, merged: objects.every(o => !!o.userData.merged), depthWrite: object.material.depthWrite,
         drawCalls: objects.filter(o => visible(o) && (o.isMesh || o.isLine)).reduce((sum, o) => sum + (Array.isArray(o.material) ? o.geometry.groups.length : 1), 0), polygonOffset: object.material.polygonOffset };
     },
-    screenOf(id, buildingId) {
-      const box = pieceBox(id, buildingId); if (!box) return null;
+    screenOf(id, buildingId, pick = {}) {
+      const box = pieceBox(id, buildingId, pick); if (!box) return null;
       camera.updateMatrixWorld(true);
       const point = box.getCenter(new THREE.Vector3()).project(camera), rect = renderer3.domElement.getBoundingClientRect();
       return [rect.left + (point.x + 1) * rect.width / 2, rect.top + (1 - point.y) * rect.height / 2];

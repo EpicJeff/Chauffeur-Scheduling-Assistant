@@ -35,7 +35,8 @@ import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, clon
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { pieceFrame, pieceVector } from './piece_frames.js';
-import { reseatPiecePoint, pieceRenderMeshes } from './piece_host_reseat.js';
+import { reseatPiecePoint, pieceRenderMeshIndex, pieceHostKey } from './piece_host_reseat.js';
+import { createPieceOwnerKey } from './piece_owner.js';
 import { clearPieceHostChecks, setPieceHostCheck, copyPieceHostChecks } from './piece_host_checks.js';
 import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, dormerOpeningPolygons, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, sectionFaces, shedRakeHighCuts, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
@@ -1602,7 +1603,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostRoot = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -2091,15 +2092,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     };
     const supportedCoverSections = allSections.filter(isSupported);
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
-    // Preserve existing unique-owner keys; authored ids repeated on different
-    // porches need distinct render registries and pick proxies.
-    const porchIds=new Map();
-    for(const porch of allPorches(b))for(const list of ['columns','stairs','doors','fireplaces'])
-      for(const p of porch[list] || [])if(p.id) {
-        if(!porchIds.has(p.id))porchIds.set(p.id,new Set());
-        porchIds.get(p.id).add(porch.id);
-      }
-    const ownerKey=data=>`${b.id}:${data.pieceId}`+(data.kind?.startsWith('porch_') && porchIds.get(data.pieceId)?.size>1?`:${data.parentPieceId}`:'');
+    const ownerKey = createPieceOwnerKey(b);
 
     const setProxyCover = (proxy, cover, box) => {
       if (cover.equals(box)) { delete proxy.userData.coverPositions; return; }
@@ -6540,6 +6533,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const models = new Map(), lateItems = new Map(), itemGroups = new Map();
     const cleanerGroup = local.cleaners;
     if (!patch) clearPieceHostChecks(plan,b.id);
+    let hostMeshes = patch?.childrenOnly ? pieceHostMeshes : null;
     const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
       let point, source;
@@ -6550,7 +6544,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const stored=hostPoint(b,item.host),ref=item.host.piece;
         // Display cutaways may hide an unchanged host. Its retained geometry
         // still defines the attachment, independent of the current view.
-        const objects=pieceRenderMeshes(patch?.childrenOnly && pieceHostRoot || root,b.id,ref,{includeHidden:true});
+        hostMeshes ||= pieceRenderMeshIndex(root,{includeHidden:true});
+        const objects=hostMeshes.get(pieceHostKey(b.id,ref)) || [];
         const seated=reseatPiecePoint(stored,normal,objects,local[first.id],{building:b.id,ref});
         point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
         setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);

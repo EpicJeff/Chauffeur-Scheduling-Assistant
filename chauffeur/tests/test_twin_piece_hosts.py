@@ -87,6 +87,20 @@ assert.equal(pieceFrame(config.building,{kind:'porch_side',id:'0',porch:'porch'}
 ''', dict(building=flat, cases=cases))
         self.assertEqual(code, 0)
 
+    def test_piece_face_uses_inward_without_out(self):
+        from services import twin_piece_frames as frames
+        b = fixture()
+        request = dict(piece=REFS[-1], face='front')
+        expected = frames.resolve_piece_host(b, request)
+        original = frames.porch_fireplace_frame
+        def inward_only(*args):
+            result = dict(original(*args))
+            result.pop('out', None)
+            return result
+        bounds = frames.piece_bounds(b, request['piece'])
+        with patch.object(frames, 'piece_bounds', return_value=bounds), patch.object(frames, 'porch_fireplace_frame', side_effect=inward_only):
+            self.assertEqual(frames.resolve_piece_host(b, request), expected)
+
     def test_validation_and_identity(self):
         b = fixture()
         for ref in REFS:
@@ -283,6 +297,14 @@ console.log('piece mount/reseat/marker/clipboard checks passed');
         from test_twin_scene_parity_js import PREFIX
         model = twin_model.normalize(dict(schema=3, units='ft', site={}, buildings=[fixture()]))[0]
         b = model['buildings'][0]
+        def with_legacy(model, legacy):
+            plan = bridge.flatten(model)
+            building = plan['buildings'][0]
+            if not legacy:
+                return plan
+            building['lights'].append(dict(id='legacy-light',at=[2,2],level='ground',kind='recessed'))
+            building['fixtures'].append(dict(id='free-counter',kind='counter',level='ground',rect=[1,1,3,3],height=3))
+            return plan
         b['items'] = [dict(id='hung:'+str(i), asset='box', host=host(ref)) for i, ref in enumerate([*REFS,dict(kind='porch',id='porch')])]
         from services.twin_piece_frames import resolve_piece_host, piece_bounds
         b['items'][1]['host'] = host(REFS[1], at=[2.5,0,4.8], normal=[0,0,1])
@@ -302,8 +324,9 @@ console.log('piece mount/reseat/marker/clipboard checks passed');
                     dict(op='update_stair',building='demo',id='stair:0',to=[17,2]),
                     dict(op='add_item',building='demo',asset='box',host=host(REFS[2])),
                     dict(op='delete',building='demo',id='hung:0')]
-        cases = [dict(op=op, after=bridge.flatten(ops.apply(model, op)[0])) for op in commands]
-        code, output = run_node(PREFIX+r'''
+        for legacy in (False, True):
+            cases = [dict(op=op, after=with_legacy(ops.apply(model, op)[0], legacy)) for op in commands if not legacy or op['op'] in ('set_object','move_hosted','add_item','delete')]
+            code, output = run_node(PREFIX+r'''
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const {fingerprintScene}=await import(file('static/twin/scene_parity.js'));
 const {pieceHostChecks}=await import(file('static/twin/piece_host_checks.js'));
@@ -312,9 +335,19 @@ window.location={href:'http://test/house/twin'};
 globalThis.fetch=async()=>new Response('{}',{status:404});
 kit.manifest.box={model:'model.gltf',files:{'model.gltf':true}};
 GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(.3,.6,.1),new T.MeshStandardMaterial()))});
+let collections=0,collectDepth=0;
+const traverse=T.Object3D.prototype.traverse;
+T.Object3D.prototype.traverse=function(callback){
+ if(callback.name!=='collectPieceHostMesh')return traverse.call(this,callback);
+ if(!collectDepth)collections++;
+ collectDepth++;try{return traverse.call(this,callback);}finally{collectDepth--;}
+};
 const host=document.createElement('div');document.body.append(host);
+const beforeCold=collections;
 const v=await mountTwin(host,{plan:input.plan,kit,tier:'low',editor:true,bake:false,showAnchors:true});
 await v.rebuild(input.plan);
+assert.equal(collections-beforeCold,1,'cold build collects host meshes once for all hung items');
+if(input.legacy){assert.ok(v.worldBox('legacy-light','demo'));assert.ok(v.worldBox('free-counter','demo'));}
 assert.equal(pieceHostChecks(input.plan).filter(c=>['hung:1','hung:2','hung:7'].some(id=>c.id.endsWith(id))).length,0,'new host parity cases start on drawn faces');
 assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner==='demo:hung:0'),'the hung item has real render geometry');
 // Runs use their dedicated drag builder and keep the existing safety refresh.
@@ -323,8 +356,10 @@ for(const c of input.cases)for(const keep of c.op.op.startsWith('update_porch_')
  await v.rebuild(input.plan);
  const next=applyLocal(input.plan,c.op) || (['add_item','delete'].includes(c.op.op)?{plan:c.after}:null);assert.ok(next,JSON.stringify(c.op));
  if(keep)v.rebuildLevel('demo','ground',next.plan,next.touched,{keep:true});
+ const beforePatch=collections;
  const result=await v.settle(next.plan,{op:c.op.op});
  if(c.op.op==='update_porch_post'||['set_object','add_item','delete','move_hosted'].includes(c.op.op))assert.equal(result.path,'patch','hosted child edits take a patch: '+JSON.stringify(c.op));
+ if(['set_object','add_item','delete','move_hosted'].includes(c.op.op))assert.equal(collections-beforePatch,1,'children-only patch collects live hosts once');
  for(let i=0;i<100&&(v.yardSettling||v.houseSettling);i++)await new Promise(r=>setTimeout(r,10));
  const actualChecks=pieceHostChecks(next.plan).map(c=>c.id).sort(),referencePlan=structuredClone(next.plan);
  const reference=buildTwin(referencePlan,kit,'low',{showAnchors:true,viewing:false});await reference.ready;
@@ -334,9 +369,9 @@ for(const c of input.cases)for(const keep of c.op.op.startsWith('update_porch_')
  for(let i=0;i<100&&(v.yardSettling||v.houseSettling);i++)await new Promise(r=>setTimeout(r,10));
  assert.equal((await v.verifyParity()).ok,true,'server answer parity '+c.op.op);
 }
-v.dispose();console.log('piece host cold/live parity passed');
-''', dict(root=Path(__file__).resolve().parents[1].as_posix(), plan=bridge.flatten(model), cases=cases), timeout=180)
-        self.assertEqual(code, 0, output)
+v.dispose();T.Object3D.prototype.traverse=traverse;console.log('piece host cold/live parity passed');
+''', dict(root=Path(__file__).resolve().parents[1].as_posix(), plan=with_legacy(model, legacy), cases=cases, legacy=legacy), timeout=180)
+            self.assertEqual(code, 0, output)
 
     def test_follow_and_lost(self):
         b = fixture()

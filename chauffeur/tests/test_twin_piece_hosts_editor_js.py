@@ -39,13 +39,24 @@ assert.deepEqual(transformOperation(plan,refs[0],{move:[2,1,0]}).host.at,[1.5,1,
         kit=twin_library.kit('modern_farmhouse');kit['manifest']={}
         self.assertEqual(run(r'''
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
-const {pieceRenderMeshes,pieceRayHit,pieceMeshOwner}=await import(file('static/twin/piece_host_reseat.js'));
+const {pieceRenderMeshes,pieceRenderMeshIndex,pieceHostKey,pieceRayHit,pieceMeshOwner}=await import(file('static/twin/piece_host_reseat.js'));
 const {pieceSurfaceAt}=await import(file('static/twin/editor/library.js'));
 const {pieceFrame}=await import(file('static/twin/piece_frames.js'));
 const plan=config.plan,b=plan.buildings[0],built=buildTwin(plan,config.kit,'low',{showAnchors:true});await built.ready;
 const proxies=[...built.pickObjects.entries()].filter(([,m])=>m.userData.kind==='porch_post'&&m.userData.pieceId==='post:0');
 assert.equal(proxies.length,2,'duplicate ids have distinct pick proxies');
 assert.ok(proxies.every(([key,m])=>key.includes(m.userData.parentPieceId)));
+let collections=0;const traverse=built.root.traverse.bind(built.root);
+built.root.traverse=fn=>{collections++;return traverse(fn);};
+built.root.visible=false;
+const hidden=pieceRenderMeshIndex(built.root,{includeHidden:true}),visible=pieceRenderMeshIndex(built.root);
+assert.equal(collections,1,'one traversal collects every hidden host');
+built.root.traverse=traverse;built.root.visible=true;
+for(const porch of ['porch','porch-two']){
+ const key=pieceHostKey(b.id,{kind:'porch_post',id:'post:0',porch});
+ assert.ok(hidden.get(key)?.length);assert.ok(!visible.has(key));
+ assert.deepEqual(hidden.get(key),pieceRenderMeshes(built.root,b.id,{kind:'porch_post',id:'post:0',porch},{includeHidden:true}));
+}
 for(const porch of ['porch','porch-two']) {
  const ref={kind:'porch_post',id:'post:0',porch};
  assert.equal(pieceMeshOwner({buildingId:b.id,kind:ref.kind,pieceId:ref.id,parentPieceId:porch==='porch'?'porch-two':'porch'},b.id,ref),false);
@@ -61,24 +72,66 @@ for(const porch of ['porch','porch-two']) {
  assert.equal(traversals,1,'one mesh collection per hover target');root.traverseVisible=traverse;
 }
 ''',dict(plan=bridge.flatten(dict(schema=3,units='ft',site={},buildings=[b])),kit=kit)),0)
+        from twin_editor_dom import run_node
+        from test_twin_scene_parity_js import PREFIX
+        code, output = run_node(PREFIX+r'''
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+window.location={href:'http://test/house/twin'};
+globalThis.fetch=async()=>new Response('{}',{status:404});
+const host=document.createElement('div');document.body.append(host);
+const v=await mountTwin(host,{plan:input.plan,kit,tier:'low',editor:true,bake:false,showAnchors:true});
+await v.rebuild(input.plan);
+const b=input.plan.buildings[0];
+const picks=['porch','porch-two'].map(parentPieceId=>({kind:'porch_post',id:'post:0',building:b.id,parentPieceId}));
+for(const pick of picks){
+ v.setSelection({selected:pick});
+ const lines=[];v.scene.traverse(o=>{if(o.userData.selectionKey===`${b.id}:post:0:${pick.parentPieceId}`)lines.push(o);});
+ assert.equal(lines.length,1,'one outline belongs to the selected porch');
+ assert.ok(v.pieceInfo(pick.id,b.id,pick),'piece registry reader uses pick parent');
+ assert.ok(v.screenOf(pick.id,b.id,pick));assert.ok(v.worldBox(pick.id,b.id,pick));
+}
+const boxes=picks.map(p=>v.worldBox(p.id,b.id,p));
+assert.ok(boxes[0].max[0]<boxes[1].min[0],'bounds stay separate');
+const op={op:'update_porch_post',building:b.id,porch:'porch',post:'post:0',at:[2,26]};
+const next=applyLocal(input.plan,op);assert.ok(next);
+v.rebuildLevel(b.id,'ground',next.plan,next.touched,{keep:true});
+const moved=v.worldBox('post:0',b.id,picks[0]),untouched=v.worldBox('post:0',b.id,picks[1]);
+assert.ok(Math.abs(moved.min[0]-boxes[0].min[0]-2)<1e-5,'drag preview deforms the selected post');
+assert.deepEqual(untouched,boxes[1],'same id on another porch stays unchanged');
+v.dispose();
+''',dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=bridge.flatten(dict(schema=3,units='ft',site={},buildings=[b])),kit=kit),timeout=180)
+        self.assertEqual(code,0,output)
 
     def test_fixture_facing_edits_survive_resolve(self):
         from services import twin_fixtures
         b=fixture(); b['rotation']=37
         model=twin_model.normalize(dict(schema=3,units='ft',site={},buildings=[b]))[0]
-        for shape,field,initial,changed in [('area','facing',[0,0,1],'down'),('area','facing',[0,0,1],[1,0,0]),('model','mount_normal',[0,0,1],[0,1,0])]:
-            f=dict(shape=shape,building=b['id'],host=dict(piece=REFS[0],face='front'),**{field:initial})
+        cases = [('area','facing','down'), ('area','facing',[1,0,0]),
+                 ('model','mount_normal',[0,1,0]), ('model','mount_normal','down'),
+                 ('model','mount_normal',[1,0,0])]
+        for shape,field,changed in cases:
+            f=dict(shape=shape,building=b['id'],host=dict(piece=REFS[0],face='front'),**{field:[0,0,1]})
             if shape=='area':f['size_ft']=[1,1]
             else:f['model']='house_sconce'
             placed,_=ops.apply(model,dict(op='add_light_fixture',entity_id='light.invented',fixture=f))
-            fid=placed['light_fixtures']['light.invented'][0]['id']
+            original=copy.deepcopy(placed['light_fixtures']['light.invented'][0])
+            fid=original['id']
             op=dict(op='update_light_fixture',entity_id='light.invented',id=fid,change={field:changed})
             after,_=ops.apply(placed,op)
             actual=after['light_fixtures']['light.invented'][0]
             expected=[0,0,-1] if changed=='down' else changed
             self.assertTrue(all(abs(a-v)<1e-6 for a,v in zip(actual[field],expected)),actual)
+            self.assertEqual(actual['anchor']['normal'],original['anchor']['normal'])
+            self.assertIn('facing',actual['anchor'])
             twin_fixtures._resolve(after,actual)
             self.assertTrue(all(abs(a-v)<1e-6 for a,v in zip(actual[field],expected)))
+            out_op=dict(op,change={field:'out'})
+            restored,_=ops.apply(after,out_op)
+            restored_fixture=restored['light_fixtures']['light.invented'][0]
+            twin_fixtures._resolve(restored,restored_fixture)
+            self.assertNotIn('facing',restored_fixture['anchor'])
+            self.assertEqual(restored_fixture['anchor']['normal'],original['anchor']['normal'])
+            self.assertTrue(all(abs(a-v)<1e-6 for a,v in zip(restored_fixture[field],original[field])))
             self.assertEqual(run(r'''
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const {resolveFixture}=await import(file('static/twin/live/emitters.js'));
@@ -86,9 +139,14 @@ const {followPieceFixtures}=await import(file('static/twin/piece_fixture_hosts.j
 const next=applyLocal(config.plan,config.op);assert.ok(next);
 followPieceFixtures(next.plan);
 const f=next.plan.light_fixtures['light.invented'][0],resolved=resolveFixture(f,next.plan);
-f[config.field].forEach((v,i)=>assert.ok(Math.abs(v-config.expected[i])<1e-6));
+for(const fixture of [f,resolved])fixture[config.field].forEach((v,i)=>assert.ok(Math.abs(v-config.expected[i])<1e-6));
 assert.deepEqual(f.anchor,config.anchor);
-''',dict(plan=bridge.flatten(placed),op=op,field=field,expected=expected,anchor=actual['anchor'])),0)
+assert.deepEqual(f.anchor.normal,config.original.anchor.normal);
+const out=applyLocal(next.plan,config.outOp);assert.ok(out);followPieceFixtures(out.plan);
+const restored=out.plan.light_fixtures['light.invented'][0];
+assert.ok(!('facing' in restored.anchor));assert.deepEqual(restored.anchor,config.original.anchor);
+for(const fixture of [restored,resolveFixture(restored,out.plan)])fixture[config.field].forEach((v,i)=>assert.ok(Math.abs(v-config.original[config.field][i])<1e-6));
+''',dict(plan=bridge.flatten(placed),op=op,outOp=out_op,field=field,expected=expected,anchor=actual['anchor'],original=original)),0)
 
     def test_gizmo_2d_piece_projection(self):
         from test_twin_gizmo_js import DRIVER

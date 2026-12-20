@@ -299,7 +299,7 @@ def resolve_piece_host(building, host):
         room = next((r for r in building.get('rooms', []) if r['id'] == ref['porch']), dict(po, kind='porch', level=f['level']))
         fr = dict(porch_fireplace=porch_fireplace_frame, porch_door=porch_door_frame,
                   porch_stair=porch_stair_frame)[ref['kind']](building, room, p)
-        inward = piece_vector(dict(f, yaw_deg=-f['yaw_deg']), [*fr.get('inward', [-v for v in fr['out']])[:2], 0])
+        inward = piece_vector(dict(f, yaw_deg=-f['yaw_deg']), [*(fr['inward'] if 'inward' in fr else [-v for v in fr['out']])[:2], 0])
         sign = 1 if inward[1] > 0 else -1
     # Viewer faces the front: their left is +x when front is +y.
     axis, end, normal = {'front':(1, int(sign > 0), [0,sign,0]), 'top':(2, 1, [0,0,1]),

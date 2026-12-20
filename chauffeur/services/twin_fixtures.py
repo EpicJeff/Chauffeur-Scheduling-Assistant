@@ -80,7 +80,7 @@ def _anchors(value, path):
         if entry is None:
             result.append(None)
             continue
-        if not isinstance(entry, dict) or not {'host', 'local'} <= set(entry) or set(entry) - {'host', 'local', 'normal'}:
+        if not isinstance(entry, dict) or not {'host', 'local'} <= set(entry) or set(entry) - {'host', 'local', 'normal', 'facing'}:
             raise ValueError('An anchor needs a stable host and local coordinates.')
         host = entry['host']
         if (not isinstance(host, dict) or set(host) - {'kind', 'id', 'building', 'frame', 'piece_kind', 'porch'}
@@ -98,7 +98,12 @@ def _anchors(value, path):
             if abs(math.hypot(*normal)-1) > 1e-3:
                 raise ValueError('Piece anchor normal must have unit length.')
             anchor['normal'] = normal
-        elif 'normal' in entry or set(host) & {'piece_kind', 'porch'}:
+            if 'facing' in entry:
+                facing = _vector(entry['facing'], 3, 'Piece anchor facing')
+                if abs(math.hypot(*facing)-1) > 1e-3:
+                    raise ValueError('Piece anchor facing must have unit length.')
+                anchor['facing'] = facing
+        elif set(entry) & {'normal', 'facing'} or set(host) & {'piece_kind', 'porch'}:
             raise ValueError('Piece coordinates belong to a piece anchor.')
         result.append(anchor)
     return result
@@ -633,7 +638,7 @@ def piece_fixture_point(model, anchor):
         return None
     v = piece_vector(frame, anchor['local'])
     p = piece_vector(dict(yaw_deg=b.get('rotation', 0)), [v[i]+frame['origin'][i] for i in range(3)])
-    normal = piece_vector(dict(yaw_deg=b.get('rotation', 0)), piece_vector(frame, anchor.get('normal', [0,0,1])))
+    normal = piece_vector(dict(yaw_deg=b.get('rotation', 0)), piece_vector(frame, anchor.get('facing', anchor.get('normal', [0,0,1]))))
     return [p[0]+b.get('position', [0,0])[0], p[1]+b.get('position', [0,0])[1], p[2]+_building_base(model,b)], normal
 
 
@@ -915,6 +920,14 @@ def apply_op(model, op, *, _defer_resolve=False):
             candidate.pop('share', None)
         if 'anchors' in change and change['anchors'] is None:
             candidate.pop('anchors', None)
+        requested_normal = candidate.get('mount_normal')
+        if (candidate.get('shape') == 'model' and isinstance(requested_normal, str)
+                and requested_normal in ('out', 'down', 'up')
+                and (candidate.get('anchor') or {}).get('host', {}).get('kind') == 'piece'):
+            resolved = piece_fixture_point(model, candidate['anchor'])
+            if resolved:
+                candidate['mount_normal'] = ([0, 0, -1 if requested_normal == 'down' else 1]
+                                             if requested_normal != 'out' else resolved[1])
         value = validate(candidate)
         field = 'mount_normal' if value['shape'] == 'model' else 'facing' if value['shape'] == 'area' else None
         anchor = value.get('anchor')
@@ -928,7 +941,10 @@ def apply_op(model, op, *, _defer_resolve=False):
                 h = anchor['host']
                 b = next(b for b in model['buildings'] if b['id'] == h['building'])
                 frame = piece_frame(b, dict(kind=h['piece_kind'], id=h['id'], **({'porch': h['porch']} if 'porch' in h else {})))
-                anchor['normal'] = piece_vector(dict(yaw_deg=-b.get('rotation', 0)-frame['yaw_deg']), normal)
+                if change[field] == 'out':
+                    anchor.pop('facing', None)
+                else:
+                    anchor['facing'] = piece_vector(dict(yaw_deg=-b.get('rotation', 0)-frame['yaw_deg']), normal)
     _in_lot(model, value)
     if not _defer_resolve:
         _resolve(model, value)

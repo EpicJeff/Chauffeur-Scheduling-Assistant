@@ -61,6 +61,7 @@ class DemoCaptureTests(unittest.TestCase):
         from tools import demo_seed, demo_capture as demo
         from services.twin_porch_fireplaces import porch_fireplace_frame
         from services.twin_model_hosts import world_point
+        from services.twin_piece_frames import piece_frame, piece_vector
         import math
         model=demo_seed.piece_hosts_demo_model();b=model['buildings'][0]
         porch=next(p for p in b['porches_detail'] if p['id']=='front-porch')
@@ -75,6 +76,9 @@ class DemoCaptureTests(unittest.TestCase):
         for item in b['items']:
             if item['host']['piece'].get('porch')!=porch['id']:continue
             at=world_point(b,item['host']);world=[at[0]*.3048,at[2]*.3048,-at[1]*.3048]
+            normal=piece_vector(dict(yaw_deg=b.get('rotation',0)),piece_vector(piece_frame(b,item['host']['piece']),item['host']['normal']))
+            world_normal=[normal[0],normal[2],-normal[1]]
+            self.assertGreater(sum((camera['position'][i]-world[i])*world_normal[i] for i in range(3)),0,item['host']['piece'])
             ray=[world[i]-camera['position'][i] for i in range(3)]
             self.assertGreater(sum(a*v for a,v in zip(ray,forward))/math.hypot(*ray),math.cos(math.radians(15)))
         source=Path(demo.__file__).read_text(encoding='utf-8')

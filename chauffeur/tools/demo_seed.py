@@ -450,7 +450,7 @@ def piece_hosts_demo_model():
     placements = [
         ('house_tv', dict(kind='run',id=run['id']), [-3, .75/12, 5], [0,1,0]),
         ('house_sconce', dict(kind='porch_fireplace',id=fireplace['id'],porch=porch['id']), [-2.4,0,5.5], [0,1,0]),
-        ('house_sconce', dict(kind='porch_post',id=post['id'],porch=porch['id']), [0,post.get('size',.5)/2,5], [0,1,0]),
+        ('house_sconce', dict(kind='porch_post',id=post['id'],porch=porch['id']), [-post.get('size',.5)/2,0,5], [-1,0,0]),
     ]
     for asset, ref, at, normal in placements:
         model = twin_model_ops.apply(model,dict(op='add_item',building=b['id'],asset=asset,
