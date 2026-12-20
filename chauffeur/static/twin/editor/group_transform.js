@@ -11,6 +11,8 @@ import { fixtureReference, resolveFixture } from '../live/emitters.js';
 import { transformShape, shapeCentre, shapeOperation } from './site_shapes.js';
 import { findPost } from '../porch_posts.js';
 import { hostedAt } from './lot_frame.js';
+import { transformOperation } from './transform_caps.js';
+import { pieceFrame, pieceVector } from '../piece_frames.js';
 
 const FT = .3048, rad = a => a * Math.PI / 180;
 const wrap = a => (a % 360 + 360) % 360;
@@ -26,6 +28,9 @@ export function groupRecord(plan, ref) {
     return piece && { piece, kind: ref.kind, fixture: true, effect, entity_id, ref };
   }
   const building = bid && plan.buildings.find(b => b.id === bid), list = collections[ref.kind];
+  if(building && ['run','porch','porch_stair','porch_door','porch_fireplace','stair','chimney'].includes(ref.kind)) {
+    const r=findPiece(plan,id,bid);return r?{...r,kind:ref.kind,ref,structural:true}:null;
+  }
   if (ref.kind === 'device') {
     const piece = (building?.devices || (!bid && plan.site?.devices))?.find(p => p.id === id);
     return piece && { piece, kind: 'device', building, ref };
@@ -50,7 +55,7 @@ export function groupRecord(plan, ref) {
 
 export function canTransform(r, tool) {
   if (!r || r.piece.state === 'ghost') return false;
-  if(r.piece.host?.piece)return false; // Shared face editing arrives in task 71.
+  if(r.structural)return tool==='move';
   if(r.kind==='fireplaces')return ['move','rotate'].includes(tool);
   if (r.kind === 'porch_post') return tool === 'move' && r.porch?.state !== 'ghost';
   if (r.kind === 'wall') return tool !== 'scale';
@@ -71,6 +76,7 @@ function toLocal(r, at) {
 }
 function points(r) {
   const p = r.piece;
+  if(r.structural)return [p.at?.length===2?p.at:p.polygon?.[0] || p.from || [0,0]];
   if (r.kind === 'porch_post') {
     const room = r.building.rooms?.find(rm => rm.id === r.porchId);
     const level = r.building.levels?.find(l => l.id === (r.porch.level || room?.level || r.building.levels?.[0]?.id));
@@ -130,7 +136,12 @@ export function hosted(r, at, { strict = false } = {}) {
     if ((r.piece.pitch || r.piece.roll) && !sameHostSurface(r.piece.host, next)) throw new Error('Clear pitch and roll before choosing a host surface.');
     return next;
   };
-  if (host.piece || host.fireplace) return checked(hostedAt(r.building, host, at, r.piece.offset || 0));
+  if(host.piece) {
+    const f=pieceFrame(r.building,host.piece),n=pieceVector(f,host.normal),origin=hostPoint(r.building,host,r.piece.offset || 0);
+    const target=[at[0],at[1],at[2] ?? origin[2]],dot=target.reduce((s,v,i)=>s+(v-origin[i])*n[i],0);
+    return checked(hostedAt(r.building,host,target.map((v,i)=>v-dot*n[i]),r.piece.offset || 0));
+  }
+  if (host.fireplace) return checked(hostedAt(r.building, host, at, r.piece.offset || 0));
   if (host.ground) return checked({ ...host, at });
   if (host.wall || host.roof) {
     const w = r.building.walls.find(w => w.id === host.wall), roof = r.building.roofs?.find(p => p.id === host.roof);
@@ -180,6 +191,11 @@ export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = 
   for (const r of g.records) {
     const p = r.piece, position = points(r)[0];
     if (r.kind === 'wall') continue;
+    if(r.structural) {
+      const origin=toLocal(r,toWorld(r,[0,0]).map((v,i)=>v+by[i]));
+      const operation=transformOperation(g.plan,r.ref,{move:[...origin,0]});
+      if(operation)ops.push(operation);continue;
+    }
     if (r.kind === 'porch_post') {
       const target = toLocal(r, transform(toWorld(r, position)));
       ops.push({ op: 'update_porch_post', building: r.building.id, porch: r.porchId, post: p.id, at: target });
@@ -222,6 +238,7 @@ export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = 
       // Free building positions have no accepted server move operation. Keep
       // their horizontal anchor fixed while the group's other edits proceed.
       if (r.building && p.host) {
+        if(p.host.piece && g.records.some(h=>h.building===r.building && h.piece.id===p.host.piece.id))continue;
         if (!g.records.some(w => w.kind === 'wall' && w.building === r.building && w.piece.id === p.host?.wall))
           ops.push({ op: 'move_hosted', building: r.building.id, id: p.id, host: hosted(onGeometry(r), target) });
       } else if (!r.building) ops.push({ op: 'move_site_item', list: r.kind, id: p.id, index: r.index, at: target });

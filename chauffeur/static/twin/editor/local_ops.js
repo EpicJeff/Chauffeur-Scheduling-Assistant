@@ -2,6 +2,8 @@ import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { cascadePieceItems, pieceFrame } from '../piece_frames.js';
+import { followPieceFixtures } from '../piece_fixture_hosts.js';
+import { cachedModelRecord } from '../twin_library.js';
 import { OPS as ROOM_FIREPLACE_OPS, FIELDS as ROOM_FIREPLACE_FIELDS, roomFireplace, roomFireplaceFrame, roomFireplaceError, recordError as roomFireplaceRecordError, defaultRoomFireplaceAt, nextId as roomFireplaceId, normalizeRoomFireplaces } from '../room_fireplaces.js';
 import { FIELDS as YARD_FIRE_FIELDS, recordError as yardFireRecordError, nextId as yardFireId, yardFireplaceOutline } from '../yard_fireplaces.js';
 import { gambrelProblem } from '../house_pieces.js';
@@ -461,7 +463,7 @@ export function applyLocal(plan, operation) {
       followLocalPosts(plan, result.plan);
       if (porchOverlapProblem(result.plan, operation.building, plan)) return null;
     }
-    if (result) cascadePieceItems(plan,result.plan);
+    if (result) {cascadePieceItems(plan,result.plan);followPieceFixtures(result.plan,plan,cachedModelRecord);}
     if (result) for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
     return result;
   }
@@ -488,7 +490,7 @@ export function applyLocal(plan, operation) {
   const bedNotes = [];
   for (const member of members) {
     const before = FOLLOW_OPS.includes(member.op) ? structuredClone(result.plan) : null;
-    const deleted = member.op.startsWith('delete') && result.plan.buildings?.some(b=>b.items?.some(i=>i.host?.piece)) ? structuredClone(result.plan) : null;
+    const deleted = member.op.startsWith('delete') ? structuredClone(result.plan) : null;
     const next = applyOne(result.plan, member, true);
     if (!next) return null;
     if(deleted)cascadePieceItems(deleted,next.plan);
@@ -503,6 +505,7 @@ export function applyLocal(plan, operation) {
   }
   for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
   cascadePieceItems(plan,result.plan);
+  followPieceFixtures(result.plan,plan,cachedModelRecord);
   if (bedNotes.length) result.bed_note = bedNotes.join(' ');
   return result;
 }

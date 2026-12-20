@@ -6,10 +6,18 @@ import { porchFireplaceFrame } from './porch_fireplaces.js';
 import { porchStairFrame } from './porch_stairs.js';
 import { porchDoorFrame } from './porch_doors.js';
 
-export const PIECE_KINDS = ['run', 'porch_fireplace', 'porch_post', 'porch_stair', 'porch_door', 'stair', 'chimney'];
+export const PIECE_KINDS = ['run', 'porch', 'porch_fireplace', 'porch_post', 'porch_stair', 'porch_door', 'stair', 'chimney'];
 const live = p => p && !['ghost', 'proposal'].includes(p.state);
 const frame = (origin, axis, level) => ({origin, yaw_deg: Math.atan2(axis[1], axis[0]) * 180 / Math.PI, level});
 export const pieceIdentity = ref => JSON.stringify([ref?.kind, ref?.id, ref?.porch ?? null]);
+
+export function pieceRecord(b, ref) {
+  if (!ref || !PIECE_KINDS.includes(ref.kind)) return null;
+  if (ref.kind === 'porch') return allPorches(b).find(p=>p.id===ref.id) || null;
+  if (ref.kind.startsWith('porch_')) return allPorches(b).find(p=>p.id===ref.porch)?.[
+    {porch_post:'columns',porch_stair:'stairs',porch_door:'doors',porch_fireplace:'fireplaces'}[ref.kind]]?.find(p=>p.id===ref.id) || null;
+  return b[{run:'runs',stair:'stairs',chimney:'chimneys'}[ref.kind]]?.find(p=>p.id===ref.id) || null;
+}
 
 export function pieceFrame(building, ref) {
   if (!ref || !PIECE_KINDS.includes(ref.kind) || typeof ref.id !== 'string' || !live(building)) return null;
@@ -23,13 +31,19 @@ export function pieceFrame(building, ref) {
     // the wall face, unaffected by depth edits (same frame as run geometry).
     return frame([...(floorPiece(r) ? f.centre : f.face), f.floor], f.along, f.room?.level ?? f.wall?.level);
   }
-  if (ref.kind.startsWith('porch_')) {
-    if (typeof ref.porch !== 'string') return null;
-    const po = allPorches(building).find(p => p.id === ref.porch && live(p));
-    const room = building.rooms?.find(p => p.id === ref.porch);
+  if (ref.kind === 'porch' || ref.kind.startsWith('porch_')) {
+    const porchId = ref.kind === 'porch' ? ref.id : ref.porch;
+    if (typeof porchId !== 'string') return null;
+    const po = allPorches(building).find(p => p.id === porchId && live(p));
+    const room = building.rooms?.find(p => p.id === porchId);
     if (!po || room && !live(room)) return null;
     const level = room?.level ?? po.level ?? first?.id;
     const floor = (po.floor ?? building.levels?.find(l => l.id === level)?.elevation ?? 0) + (room?.floor_offset_ft || 0);
+    if (ref.kind === 'porch') {
+      const polygon = po.polygon || room?.polygon;
+      return polygon?.length >= 3 && Math.hypot(...polygon[1].map((v,i)=>v-polygon[0][i])) > 1e-9
+        ? frame([...polygon[0],floor],polygon[1].map((v,i)=>v-polygon[0][i]),level) : null;
+    }
     const collection = {porch_post:'columns',porch_stair:'stairs',porch_door:'doors',porch_fireplace:'fireplaces'}[ref.kind];
     // Legacy index-derived pick refs are not stable record ids. Never mint one.
     const p = po[collection]?.find(p => p.id === ref.id && live(p));
@@ -63,19 +77,26 @@ export function pieceVector(frame, vector) {
 
 // Cascade only real deletions. A lost/ghost frame is a check, not deletion.
 export function cascadePieceItems(before, after) {
-  const exists = (b,ref) => {
-    if (!ref || !PIECE_KINDS.includes(ref.kind)) return false;
-    if (!ref.kind.startsWith('porch_')) return (b[ref.kind==='run'?'runs':ref.kind==='stair'?'stairs':'chimneys']||[]).some(p=>p.id===ref.id);
-    const po=allPorches(b).find(p=>p.id===ref.porch);
-    return !!po?.[{porch_post:'columns',porch_stair:'stairs',porch_door:'doors',porch_fireplace:'fireplaces'}[ref.kind]]?.some(p=>p.id===ref.id);
-  };
+  const exists = (b,ref) => !!pieceRecord(b,ref);
   for (const b of after.buildings || []) {
     const old=before.buildings?.find(p=>p.id===b.id);
-    if (old && b.items?.some(i=>i.host?.piece)) {
-      const prior=new Set(b.items.map(i=>i.id));
-      b.items=b.items.filter(i=>!i.host?.piece || !exists(old,i.host.piece) || exists(b,i.host.piece));
-      for(const i of b.items)prior.delete(i.id);
+    if (old) {
+      const prior=new Set();
+      for (const list of ['items','devices']) if (b[list]) {
+        b[list]=b[list].filter(i=>{
+          if (!i.host?.piece || !exists(old,i.host.piece) || exists(b,i.host.piece)) return true;
+          prior.add(i.id); return false;
+        });
+      }
       for(const key of ['flags','checked_flags'])if(b[key])b[key]=b[key].filter(f=>!prior.has(f.piece));
     }
   }
+  const deleted = anchor => {
+    const h=anchor?.host;if(h?.kind!=='piece')return false;
+    const ref={kind:h.piece_kind,id:h.id,...(h.porch?{porch:h.porch}:{})};
+    const old=before.buildings?.find(b=>b.id===h.building),next=after.buildings?.find(b=>b.id===h.building);
+    return old && exists(old,ref) && (!next || !exists(next,ref));
+  };
+  for (const [entity,rows] of Object.entries(after.light_fixtures || {}))
+    after.light_fixtures[entity]=rows.filter(f=>![f.anchor,...f.anchors || []].some(deleted));
 }

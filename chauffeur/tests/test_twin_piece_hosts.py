@@ -116,11 +116,10 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
  assert.deepEqual(c.plan,saved,'undo source retains host and child');}
 ''', dict(cases=cases)), 0)
 
-    def test_items_only_and_history(self):
+    def test_items_and_devices_only_and_history(self):
         model = twin_model.normalize(dict(schema=3, units='ft', site={}, buildings=[fixture()]))[0]
         h = host(REFS[0]); b = model['buildings'][0]
-        for op in [dict(op='add_anchor', building='demo', kind='sensor', host=h),
-                   dict(op='place_device', building='demo', device='test', host=h)]:
+        for op in [dict(op='add_anchor', building='demo', kind='sensor', host=h)]:
             with self.assertRaises(ops.Refused): ops.apply(model, op)
         b['anchors'] = [dict(id='anchor', kind='sensor', host=dict(floor='left', u=.5, v=.5))]
         with self.assertRaisesRegex(ValueError, 'Only items'): hosts.rehost(b, 'anchor', h)
@@ -144,6 +143,7 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
         model = twin_model.normalize(dict(schema=3, units='ft', site={}, buildings=[fixture()]))[0]
         b = model['buildings'][0]
         b['items'] = [dict(id='hung:'+str(i), asset='box', host=host(ref)) for i, ref in enumerate(REFS)]
+        b['items'].append(dict(id='hung:porch',asset='box',host=host(dict(kind='porch',id='porch'))))
         # A legacy standalone porch has no connected room walls to remove.
         b['rooms'] = [r for r in b['rooms'] if r['id'] != 'porch']
         after, _ = ops.apply(model, dict(op='delete', building='demo', id='porch'))

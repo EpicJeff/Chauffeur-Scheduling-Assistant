@@ -578,8 +578,6 @@ def _pieces(building, notes):
         reason = _host_error(item.get('host'), building)
         if isinstance(item.get('host'), dict) and 'fireplace' in item['host']:
             reason = 'only items can hang on a fireplace'
-        if isinstance(item.get('host'), dict) and 'piece' in item['host']:
-            reason = 'only items can hang on a piece'
         if not twin_plan._number(item['offset']):
             reason = reason or 'invalid offset'
         if reason:

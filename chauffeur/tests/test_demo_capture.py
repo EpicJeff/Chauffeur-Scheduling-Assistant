@@ -27,6 +27,34 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_piece_hosts_seed_and_capture_contract(self):
+        sys.path.insert(0,str(ROOT))
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_piece_frames import piece_frame
+        from services import twin_library
+        model=demo_seed.piece_hosts_demo_model();b=model['buildings'][0]
+        items=[i for i in b['items'] if i.get('host',{}).get('piece')]
+        self.assertEqual([i['host']['piece']['kind'] for i in items],['run','porch_fireplace','porch_post'])
+        self.assertEqual(items[0]['asset'],'house_tv')
+        self.assertTrue(all(piece_frame(b,i['host']['piece']) for i in items))
+        manifest=twin_library.manifest()
+        self.assertTrue(all(i['asset'] in manifest and not i['asset'].startswith('import-') for i in items))
+        for i in items:
+            asset=manifest[i['asset']]
+            for name in asset['files'].values():
+                payload=(ROOT/'twin_library/bundled'/name).read_bytes()
+                self.assertEqual(payload[:4],b'glTF')
+        with tempfile.TemporaryDirectory() as data, patch('services.twin_store.DATA_DIR',data), patch.object(twin_library,'_urlopen',side_effect=AssertionError('bundled models must not fetch')):
+            for asset in ('house_tv','house_sconce'):
+                cached=Path(twin_library.ensure(asset))/'model.glb'
+                self.assertEqual(cached.read_bytes(),(ROOT/'twin_library/bundled'/manifest[asset]['files']['model.glb']).read_bytes())
+        for shot in demo.PIECE_HOST_SHOTS:
+            self.assertIn(shot,demo.OPT_IN_SHOTS);self.assertIn(shot,demo.SURFACE_LABELS)
+            self.assertEqual(demo._still_names([shot]),[shot])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo,'_capture_staged') as worker:
+            demo.capture(out,['twin-overview',*demo.PIECE_HOST_SHOTS])
+            self.assertEqual([c.args[1] for c in worker.call_args_list],[['twin-overview'],['twin-piece-hosts'],['twin-piece-hosts-porch']])
+
     def test_bath_model_mirror_seed_and_shot(self):
         code = r'''
 import os
@@ -4120,6 +4148,8 @@ try {
         inventory.extend(['twin-publish-draft', 'twin-editor-pc-bake', 'config-bake-runner', 'twin-bake-runner'])
         inventory.append('twin-grade-marks-close')
         inventory.extend(demo.REFERENCE_SLOPE_SHOTS)
+        at=inventory.index('twin-room-fireplace')
+        inventory[at:at]=demo.PIECE_HOST_SHOTS
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

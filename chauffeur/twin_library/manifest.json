@@ -707,5 +707,127 @@
     "cost": {
       "texture_px": 1024
     }
+  },
+  "house_tv": {
+    "kind": "model",
+    "source": "bundled",
+    "name": "Television",
+    "licence": "CC0",
+    "files": {
+      "model.glb": "house_tv.glb"
+    },
+    "model": "model.glb",
+    "size": [
+      1.2,
+      0.7,
+      0.063
+    ],
+    "anchors": [
+      {
+        "id": "mount",
+        "kind": "mount",
+        "name": "Mount",
+        "at": [
+          0,
+          0.35,
+          -0.03
+        ],
+        "dir": [
+          0,
+          0,
+          -1
+        ]
+      }
+    ],
+    "parts": [
+      {
+        "key": "Frame",
+        "name": "Frame",
+        "triangles": 108,
+        "has_uv": false,
+        "opaque": true
+      },
+      {
+        "key": "Screen",
+        "name": "Screen",
+        "triangles": 108,
+        "has_uv": false,
+        "opaque": true
+      }
+    ],
+    "parts_version": 1,
+    "cost": {
+      "triangles": 216
+    }
+  },
+  "house_sconce": {
+    "kind": "model",
+    "source": "bundled",
+    "name": "Wall sconce",
+    "licence": "CC0",
+    "files": {
+      "model.glb": "house_sconce.glb"
+    },
+    "model": "model.glb",
+    "size": [
+      0.16,
+      0.41,
+      0.22
+    ],
+    "anchors": [
+      {
+        "id": "mount",
+        "kind": "mount",
+        "name": "Mount",
+        "at": [
+          0,
+          0.14,
+          -0.11
+        ],
+        "dir": [
+          0,
+          0,
+          -1
+        ]
+      },
+      {
+        "id": "bulb",
+        "kind": "light",
+        "name": "Bulb",
+        "at": [
+          0,
+          0.28,
+          0.03
+        ],
+        "dir": [
+          0,
+          1,
+          0
+        ],
+        "share": 1
+      }
+    ],
+    "parts": [
+      {
+        "key": "Brass",
+        "name": "Brass",
+        "triangles": 480,
+        "has_uv": false,
+        "opaque": true
+      },
+      {
+        "key": "Shade",
+        "name": "Shade",
+        "triangles": 192,
+        "has_uv": false,
+        "opaque": true
+      }
+    ],
+    "parts_version": 1,
+    "cost": {
+      "triangles": 672
+    },
+    "category": "lamp",
+    "object_kind": "lamp"
   }
 }

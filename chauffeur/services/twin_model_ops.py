@@ -1197,8 +1197,11 @@ def _place_device(model, op, actor):
         return
     building = _find(model, 'buildings', op.get('building'))
     host = deepcopy(op.get('host'))
-    if isinstance(host, dict) and 'piece' in host:
-        raise Refused('Only items can hang on a piece.')
+    from services.twin_piece_frames import resolve_piece_host
+    try:
+        host = resolve_piece_host(building, host)
+    except ValueError as exc:
+        raise Refused(str(exc)) from exc
     if isinstance(host, dict) and 'fireplace' in host:
         raise Refused('Devices need a wall, floor, ceiling or door; only items hang on a fireplace.')
     reason = twin_model._host_error(host, building)
@@ -1261,8 +1264,13 @@ def _opening_clear(building, piece, noun):
 
 def _rehost(building, piece, host, opening=False):
     host = deepcopy(host)
+    from services.twin_piece_frames import resolve_piece_host
+    try:
+        host = resolve_piece_host(building, host)
+    except ValueError as exc:
+        raise Refused(str(exc)) from exc
     if (isinstance(host, dict) and 'piece' in host
-            and not any(p is piece for p in building.get('items', []))):
+            and not any(p is piece for p in [*building.get('items', []), *building.get('devices', [])])):
         raise Refused('Only items can hang on a piece.')
     if (isinstance(host, dict) and 'fireplace' in host
             and not any(p is piece for p in building.get('items', []))):
@@ -3201,8 +3209,7 @@ def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normali
     if isinstance(op, dict) and op.get('op') == 'batch':
         return apply_batch(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized, _bed_notes=_bed_notes)
     # Capture before an in-place batch member can delete and later reuse an id.
-    piece_before = (deepcopy(model) if isinstance(op, dict) and str(op.get('op', '')).startswith('delete')
-                    and any((i.get('host') or {}).get('piece') for b in model.get('buildings', []) for i in b.get('items', [])) else None)
+    piece_before = (deepcopy(model) if isinstance(op, dict) and str(op.get('op', '')).startswith('delete') else None)
     result, words = _apply(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized,
                            _batch_inplace=_batch_inplace, _bed_notes=_bed_notes)
     if piece_before is not None:

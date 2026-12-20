@@ -82,6 +82,13 @@ def scenario_manifest_is_licensed_and_complete():
             names = {f'{aid}_{suffix}_1k.jpg' for suffix in ('diff', 'nor_gl', 'rough')}
             check(set(e['files']) == names and all(v is None for v in e['files'].values()),
                   (aid, e['files']))
+        elif e['source'] == 'bundled':
+            from pathlib import Path
+            check(e['kind'] == 'model' and e.get('name') and e.get('anchors'), (aid, 'named bundled model with mount'))
+            folder=Path(__file__).resolve().parents[1]/'twin_library/bundled'
+            for name,filename in e['files'].items():
+                check(Path(filename).name==filename and name.endswith('.glb'), (aid,filename))
+                check((folder/filename).read_bytes()[:4]==b'glTF',(aid,'bundled GLB'))
         else:
             check(e['source'] and e['source_id'] and e.get('page', '').startswith('http'), (aid, e))
             check(e['files'] and all(u.startswith('https://') for u in e['files'].values()), (aid, e['files']))

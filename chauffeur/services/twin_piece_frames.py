@@ -5,7 +5,7 @@ from services.twin_porch_stairs import porch_stair_frame
 from services.twin_porch_doors import porch_door_frame
 from services.twin_porch_fireplaces import porch_fireplace_frame
 
-PIECE_KINDS = ('run', 'porch_fireplace', 'porch_post', 'porch_stair', 'porch_door', 'stair', 'chimney')
+PIECE_KINDS = ('run', 'porch', 'porch_fireplace', 'porch_post', 'porch_stair', 'porch_door', 'stair', 'chimney')
 PORCH_COLLECTIONS = dict(porch_post='columns', porch_stair='stairs', porch_door='doors', porch_fireplace='fireplaces')
 
 
@@ -23,6 +23,8 @@ def piece_record(building, ref):
     if not isinstance(ref, dict) or ref.get('kind') not in PIECE_KINDS or not isinstance(ref.get('id'), str):
         return None
     kind = ref['kind']
+    if kind == 'porch':
+        return next((p for p in _porches(building) if p.get('id') == ref['id']), None)
     if kind in PORCH_COLLECTIONS:
         if not isinstance(ref.get('porch'), str):
             return None
@@ -51,14 +53,20 @@ def piece_frame(building, ref):
         # the generator's frame; neither origin changes with run depth.
         return _frame([*(f['centre'] if floor_piece(p) else f['face']), f['floor']], f['along'],
                       (f.get('room') or f.get('wall') or {}).get('level'))
-    if kind in PORCH_COLLECTIONS:
-        po = next(p for p in _porches(building) if p.get('id') == ref['porch'])
-        room = next((r for r in building.get('rooms', []) if r['id'] == ref['porch']), None)
+    if kind in PORCH_COLLECTIONS or kind == 'porch':
+        porch_id = ref['id'] if kind == 'porch' else ref['porch']
+        po = next(p for p in _porches(building) if p.get('id') == porch_id)
+        room = next((r for r in building.get('rooms', []) if r['id'] == porch_id), None)
         if not _live(po) or room is not None and not _live(room):
             return None
         level = (room or {}).get('level', po.get('level', first.get('id')))
         elevation = next((l.get('elevation', 0) for l in building.get('levels', []) if l['id'] == level), 0)
         floor = (po.get('floor') if po.get('floor') is not None else elevation) + (room or {}).get('floor_offset_ft', 0)
+        if kind == 'porch':
+            polygon = po.get('polygon') or (room or {}).get('polygon') or []
+            if len(polygon) < 3 or math.dist(polygon[0], polygon[1]) < 1e-9:
+                return None
+            return _frame([*polygon[0], floor], [polygon[1][i]-polygon[0][i] for i in (0, 1)], level)
         # Post: foot centre; unchanged by size and roof-height edits.
         if kind == 'porch_post':
             return _frame([*p['at'], floor], [1, 0], level)
@@ -92,14 +100,183 @@ def cascade_piece_items(before, after):
     """
     for b in after.get('buildings', []):
         old = next((p for p in before.get('buildings', []) if p['id'] == b['id']), None)
-        if old is not None and any((i.get('host') or {}).get('piece') for i in b.get('items', [])):
-            prior = {i['id'] for i in b['items']}
-            b['items'] = [i for i in b['items'] if not (ref := (i.get('host') or {}).get('piece'))
-                          or piece_record(old, ref) is None or piece_record(b, ref) is not None]
-            removed = prior - {i['id'] for i in b['items']}
+        if old is not None:
+            removed = set()
+            for collection in ('items', 'devices'):
+                prior = {i['id'] for i in b.get(collection, [])}
+                if collection in b:
+                    b[collection] = [i for i in b[collection] if not (ref := (i.get('host') or {}).get('piece'))
+                                     or piece_record(old, ref) is None or piece_record(b, ref) is not None]
+                removed.update(prior - {i['id'] for i in b.get(collection, [])})
             for name in ('flags', 'checked_flags'):
                 if removed and name in b:
                     b[name] = [f for f in b[name] if not isinstance(f.get('piece'), str) or f['piece'] not in removed]
+    def deleted(anchor):
+        h = (anchor or {}).get('host', {})
+        if h.get('kind') != 'piece':
+            return False
+        ref = dict(kind=h.get('piece_kind'), id=h.get('id'), **({'porch': h['porch']} if 'porch' in h else {}))
+        old = next((b for b in before.get('buildings', []) if b['id'] == h.get('building')), None)
+        new = next((b for b in after.get('buildings', []) if b['id'] == h.get('building')), None)
+        return old is not None and piece_record(old, ref) is not None and (new is None or piece_record(new, ref) is None)
+    for rows in after.get('light_fixtures', {}).values():
+        rows[:] = [f for f in rows if not any(deleted(a) for a in [f.get('anchor'), *f.get('anchors', [])])]
+
+
+def _chimney_top(building, p):
+    """Mirror house_pieces.chimneyTop's footprint and 10-foot roof reach."""
+    from services.twin_solar import faces, point, clip
+    x,y = p['at']; w,d = p.get('size_ft',[3,3]); highest=nearby=None
+    for face in faces(building):
+        polygon=[point(face['plane'],uv)[:2] for uv in face['polygon']]
+        def height(q):
+            a,b,c=face['plane']
+            return a*q[0]+b*q[1]+c
+        footprint=polygon
+        for line in ([1,0,-x+w/2],[-1,0,x+w/2],[0,1,-y+d/2],[0,-1,y+d/2]):
+            footprint=clip(footprint,line)
+        for q in footprint:
+            highest=max(highest if highest is not None else -math.inf,height(q))
+        near=polygon
+        for i in range(128):
+            angle=i*math.pi/64; a,b=math.cos(angle),math.sin(angle)
+            limit=a*x+b*y+abs(a)*w/2+abs(b)*d/2+10
+            near=clip(near,[-a,-b,limit])
+        for q in near:
+            nearby=max(nearby if nearby is not None else -math.inf,height(q))
+    if highest is None:
+        nearest=math.inf
+        joints={j['id']:j['at'] for j in building.get('joints',[])}
+        for wall in building.get('walls',[]):
+            if not wall.get('exterior'):
+                continue
+            a=wall.get('from') or joints.get((wall.get('joints') or [None])[0])
+            end=wall.get('to') or joints.get((wall.get('joints') or [None,None])[-1])
+            if a is None or end is None:
+                continue
+            delta=[end[i]-a[i] for i in (0,1)]; length2=sum(v*v for v in delta)
+            t=max(0,min(1,sum((p['at'][i]-a[i])*delta[i] for i in (0,1))/(length2 or 1)))
+            distance=math.hypot(x-a[0]-t*delta[0],y-a[1]-t*delta[1])
+            if distance<nearest:
+                nearest=distance
+                level=next((l for l in building.get('levels',[]) if l['id']==wall.get('level')), {})
+                highest=level.get('elevation',0)+wall.get('height',level.get('ceiling',8))
+        if highest is None:
+            from services.twin_model_roofs import to_sections
+            sections=[s for r in building.get('roofs',[]) for s in to_sections(r)]
+            highest=sections[0].get('plate',8) if sections else 8
+    return max(highest,nearby if nearby is not None else -math.inf)+p.get('top_ft',3)
+
+
+def piece_bounds(building, ref):
+    """Authored body bounds in the registered frame, for agent face placement.
+
+    Render hits remain authoritative for hand placement and build-time reseating.
+    x runs along the piece; front is +y (the exposed side of a wall run).
+    """
+    p, f = piece_record(building, ref), piece_frame(building, ref)
+    if p is None or f is None:
+        raise ValueError('The host piece is missing.')
+    kind = ref['kind']
+    level = next((l for l in building.get('levels', []) if l['id'] == f['level']), {})
+    height = level.get('ceiling', 9)
+    if kind == 'run':
+        from services.twin_runs import kitchen_run, run_depth, run_top, element_spec, bath_element_top
+        r = kitchen_run(p)
+        fr = floor_piece_frame(building, p) if floor_piece(p) else run_frame(building, p)
+        depth = run_depth(p)/12
+        width = fr['box']['hi'][0]-fr['box']['lo'][0] if floor_piece(p) else fr['width_ft']
+        top = None if floor_piece(p) else run_top(building,p)
+        cap=(top or {}).get('top_in',height*12)
+        if floor_piece(p):
+            height=(r.get('height_in') or 37.5)/12
+        elif r['kind']=='built_in':
+            height=max((cap if e['upper']['type']!='none' else min(cap,element_spec(r,e)['top_in'] or cap)
+                        for e in r['elements']),default=cap)/12
+        elif r['kind']=='bath':
+            height=max((bath_element_top(r,e,cap) for e in r['elements']),default=cap)/12
+        else:
+            upper_top=r['uppers']['bottom_in']+r['uppers']['height_in']
+            height=max((cap if e['upper']['type'] in ('stacked','chimney_hood') else upper_top
+                        if e['upper']['type']!='none' or e['type'] in ('oven_tower','pantry','wine_column') or e['type']=='fridge' and e['variant']=='panel'
+                        else 70 if e['type']=='fridge' else 37.5 for e in r['elements']),default=37.5)/12
+        if floor_piece(p):
+            inverse=dict(f,yaw_deg=-f['yaw_deg'])
+            corners=[piece_vector(inverse,[q[0]-f['origin'][0],q[1]-f['origin'][1],0]) for q in fr['footprint']]
+            return [min(q[0] for q in corners),min(q[1] for q in corners),0], [max(q[0] for q in corners),max(q[1] for q in corners),height]
+        # runFrame.along is wall direction; a right-side run faces -local y.
+        sign = 1 if p['host']['side'] == 'left' else -1
+        return [min(0, -sign*width), min(0, sign*depth), 0], [max(0, -sign*width), max(0, sign*depth), height]
+    if kind == 'porch_fireplace':
+        from services.twin_porch_fireplaces import porch_fireplace
+        r = porch_fireplace(p); w, d = r['width_ft'], r['depth_ft']
+        # The side axis follows the polygon; compute the actual face in frame.
+        po = next(po for po in _porches(building) if po['id'] == ref['porch'])
+        room = next((r for r in building.get('rooms', []) if r['id'] == ref['porch']), dict(po, kind='porch', level=f['level']))
+        fr = porch_fireplace_frame(building, room, p)
+        inverse = dict(f, yaw_deg=-f['yaw_deg'])
+        face = piece_vector(inverse, [fr['face'][0]-f['origin'][0], fr['face'][1]-f['origin'][1], 0])
+        back = piece_vector(inverse, [fr['out'][0]*d, fr['out'][1]*d, 0])
+        return [-w/2, min(face[1], face[1]+back[1]), 0], [w/2, max(face[1], face[1]+back[1]), height]
+    if kind == 'porch_post':
+        size = p.get('size', .5)
+        return [-size/2, -size/2, 0], [size/2, size/2, p.get('height', height)]
+    if kind == 'chimney':
+        w, d = p.get('size_ft', [3, 3])
+        return [-w/2, -d/2, 0], [w/2, d/2, _chimney_top(building,p)]
+    if kind == 'porch':
+        inverse = dict(f, yaw_deg=-f['yaw_deg'])
+        points = [piece_vector(inverse, [q[0]-f['origin'][0], q[1]-f['origin'][1], 0]) for q in p['polygon']]
+        return [min(q[0] for q in points), min(q[1] for q in points), 0], [max(q[0] for q in points), max(q[1] for q in points), height]
+    if kind == 'stair':
+        path = p.get('path') or [p['from'],p['to']]
+        inverse = dict(f,yaw_deg=-f['yaw_deg'])
+        points = [piece_vector(inverse,[q[0]-f['origin'][0],q[1]-f['origin'][1],0]) for q in path]
+        half = p.get('width',3)/2
+        return [min(q[0] for q in points),min(q[1] for q in points)-half,0], [max(q[0] for q in points),max(q[1] for q in points)+half,p.get('rise_to',height)-f['origin'][2]]
+    if kind in ('porch_door','porch_stair'):
+        po = next(po for po in _porches(building) if po['id'] == ref['porch'])
+        room = next((r for r in building.get('rooms', []) if r['id'] == ref['porch']),dict(po,kind='porch',level=f['level']))
+        fr = (porch_door_frame if kind=='porch_door' else porch_stair_frame)(building,room,p)
+        w = fr['length']
+        if kind=='porch_door':
+            return [-w/2,-.125,0], [w/2,.125,fr['height_ft']]
+        from services.twin_porch_stairs import porch_stair_footprint
+        polygon = porch_stair_footprint(building,room,p,po)
+        inverse = dict(f,yaw_deg=-f['yaw_deg'])
+        points = [piece_vector(inverse,[q[0]-f['origin'][0],q[1]-f['origin'][1],0]) for q in polygon]
+        return [min(q[0] for q in points),min(q[1] for q in points),-max(0,f['origin'][2])], [max(q[0] for q in points),max(q[1] for q in points),0]
+    w = p.get('width_ft', 3)
+    return [-w/2, -.25, 0], [w/2, .25, p.get('height_ft', height)]
+
+
+def resolve_piece_host(building, host):
+    """Expand the agent's face shorthand; stored hosts only contain at/normal."""
+    if not isinstance(host, dict) or 'piece' not in host or 'face' not in host:
+        return host
+    if set(host) - {'piece', 'face', 'u', 'z'}:
+        raise ValueError('Choose a piece face or explicit at and normal.')
+    face = host['face']
+    if face not in ('front', 'top', 'left', 'right'):
+        raise ValueError('Choose front, top, left or right for the piece face.')
+    lo, hi = piece_bounds(building, host['piece'])
+    at = [(a+b)/2 for a,b in zip(lo, hi)]
+    axis, end, normal = {'front':(1, 1, [0,1,0]), 'top':(2, 1, [0,0,1]),
+                         'left':(0, 0, [-1,0,0]), 'right':(0, 1, [1,0,0])}[face]
+    if host['piece']['kind'] == 'run' and not floor_piece(piece_record(building, host['piece'])) and piece_record(building, host['piece'])['host']['side'] == 'right' and face == 'front':
+        end, normal = 0, [0,-1,0]
+    at[axis] = (lo, hi)[end][axis]
+    for key, coordinate in (('u', 1 if axis == 0 else 0), ('z', 2)):
+        if key in host:
+            value = host[key]
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError('Choose finite piece face coordinates.')
+            if coordinate == axis:
+                raise ValueError('Height on the top face is fixed by the piece.')
+            at[coordinate] = lo[coordinate]+value if key == 'u' else value
+            if not lo[coordinate]-1e-6 <= at[coordinate] <= hi[coordinate]+1e-6:
+                raise ValueError('Keep the coordinates within the piece face.')
+    return dict(piece=dict(host['piece']), at=at, normal=normal)
 
 
 def reframe_piece_items(building, before, ref):
@@ -112,7 +289,7 @@ def reframe_piece_items(building, before, ref):
     if old is None or new is None:
         return
     inverse = dict(new, yaw_deg=-new['yaw_deg'])
-    for item in building.get('items', []):
+    for item in [*building.get('items', []), *building.get('devices', [])]:
         h = item.get('host') or {}
         target = h.get('piece')
         if not isinstance(target, dict) or any(target.get(k) != ref.get(k) for k in ('kind', 'id', 'porch')):

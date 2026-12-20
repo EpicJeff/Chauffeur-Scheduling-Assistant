@@ -9,7 +9,7 @@ import { createFixtureEditor } from './fixtures.js';
 import { cameraDirection } from '../live/security.js';
 import { buildingCentre } from '../live/energy_geometry.js';
 
-const FT = .3048, badHost = 'Pick a wall, floor, ceiling or door for it.';
+const FT = .3048, badHost = 'Pick a wall, floor, ceiling, door, built-in or porch part for it.';
 
 // Device placement uses the library's surface ray and host coordinates. It
 // never controls a device: Blink belongs to the guarded identify route.
@@ -119,11 +119,11 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
     const surface = surfaceKind === 'ceiling' ? library.ceilingAt(event)
       : library.surfaceAt(event) || (!surfaceKind && library.ceilingAt(event, true));
     if (surface?.kind === 'fireplace') throw new Error('Only Library items hang on a fireplace. Pick a wall, floor, ceiling or door for this device.');
-    if (!surfaceKind && !['wall', 'room'].includes(surface?.kind)) {
+    if (!surfaceKind && !['wall', 'room', 'piece'].includes(surface?.kind)) {
       const yard = yardOperation(device, event);
       if (yard) return yard;
     }
-    if (!surface || !['wall', 'room'].includes(surface.kind)
+    if (!surface || !['wall', 'room', 'piece'].includes(surface.kind)
       || surfaceKind === 'wall' && surface.kind !== 'wall'
       || surfaceKind === 'ceiling' && (surface.kind !== 'room' || surface.surface !== 'ceiling')) throw new Error(badHost);
     const { host } = itemOperation(surface, { kind: 'furniture' });
@@ -171,7 +171,7 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
     if (!drag || drag.pointer !== event.pointerId || drag.moved
       || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
     drag.moved = true;
-    el('device-note').textContent = `Drop ${drag.device.name} on a wall, the floor, the ceiling or inside a yard room. Escape cancels.`;
+    el('device-note').textContent = `Drop ${drag.device.name} on a wall, floor, ceiling, built-in, porch part or inside a yard room. Escape cancels.`;
     el('device-tools').classList.add('editor-device-dragging');
     el('device-tools').hidden = false; document.body.style.cursor = 'grabbing';
     showOptions(drag.device.name);

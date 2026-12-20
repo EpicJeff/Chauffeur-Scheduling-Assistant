@@ -434,6 +434,38 @@ def seed_porch_fireplace():
     twin_store.update_model(lambda before: porch_fireplace_demo_model(), 'edit', note='demo porch fireplace')
 
 
+def piece_hosts_demo_model():
+    """TV on a media panel and sconces on two distinct porch pieces; invented."""
+    from services import twin_model_ops
+    model = porch_fireplace_demo_model()
+    model = twin_model_ops.apply(model, dict(op='update_porch_sides',building='synth-house',porch='front-porch',type='open'))[0]
+    model = twin_model_ops.apply(model, dict(op='add_run',building='synth-house',wall='w2',side='left',
+        at=18,kind='built_in',elements=[dict(type='media',width_in=72,upper=dict(type='panel'))]))[0]
+    b = model['buildings'][0]
+    run = b['runs'][-1]
+    porch = next(p for p in b['porches_detail'] if p['id']=='front-porch')
+    # Supply a stable id to an authored post, as the normal post editor does.
+    post = porch['columns'][0];post['id'] = 'post:piece-demo'
+    fireplace = porch['fireplaces'][0]
+    placements = [
+        ('house_tv', dict(kind='run',id=run['id']), [-3, .75/12, 5], [0,1,0]),
+        ('house_sconce', dict(kind='porch_fireplace',id=fireplace['id'],porch=porch['id']), [-2.4,0,5.5], [0,1,0]),
+        ('house_sconce', dict(kind='porch_post',id=post['id'],porch=porch['id']), [0,post.get('size',.5)/2,5], [0,1,0]),
+    ]
+    for asset, ref, at, normal in placements:
+        model = twin_model_ops.apply(model,dict(op='add_item',building=b['id'],asset=asset,
+            **({'object_kind':'lamp'} if asset=='house_sconce' else {}),host=dict(piece=ref,at=at,normal=normal)))[0]
+    return model
+
+
+def seed_piece_hosts():
+    _require_demo_storage('demo piece hosts seed')
+    from services import twin_store, twin_library
+    for asset in ('house_tv','house_sconce'):
+        twin_library.ensure(asset)
+    twin_store.update_model(lambda _:piece_hosts_demo_model(),'edit',note='demo pieces hosting TV and lamps')
+
+
 def room_fireplace_demo_model():
     """Invented living room with a lit breast fireplace on its back wall."""
     from services.twin_model_bridge import assemble

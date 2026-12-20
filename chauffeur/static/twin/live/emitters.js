@@ -12,6 +12,7 @@ import { resolveLightColour } from './light_colours.js';
 import { effectTarget, EFFECT_TYPES } from '../effects/driver.js';
 import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
 import { modelLightSources } from '../model_anchors.js';
+import { pieceFixturePoint } from '../piece_fixture_hosts.js';
 
 export const DEFAULT_OUTPUT_LM = 503;
 const pieces = value => Array.isArray(value) ? value : value ? [value] : [];
@@ -136,6 +137,15 @@ export function resolveFixture(fixture, plan) {
   if (f.at) f.at = lift(f.at);
   if (f.aim) f.aim = lift(f.aim);
   if (f.path) f.path = f.path.map(lift);
+  const piece=pieceFixturePoint(plan,f.anchor);
+  if(piece) {
+    const prior=f.at;
+    f.at=piece.at.map((v,i)=>v+(i===2?(f.offset_ft || 0):0));
+    if(f.aim && prior)f.aim=f.aim.map((v,i)=>v+f.at[i]-prior[i]);
+    if(f.shape==='model')f.mount_normal=piece.normal;
+    if(f.shape==='area')f.facing=piece.normal;
+  }
+  if(f.anchors)f.path=f.path.map((p,i)=>{const r=pieceFixturePoint(plan,f.anchors[i]);return r?r.at.map((v,i)=>v+(i===2?(f.offset_ft || 0):0)):p;});
   if (f.ref === 'ground' && ['point', 'spot'].includes(f.shape) && f.at && !f.snap && !f.fire_pit && !f.type) {
     const [x, y, z] = f.at, top = yardSurfaceTopAt(plan, x, y);
     if (top !== null && z >= groundAt(plan, x, y) - .01 && z < top + GROUND_LENS_CLEARANCE_FT)

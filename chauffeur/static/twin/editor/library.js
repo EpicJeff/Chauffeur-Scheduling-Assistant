@@ -35,6 +35,28 @@ import { cleanerEntries, cleanerKind } from '../live/cleaner_models.js';
 import { mowerEntries, mowerKind } from '../live/mower_models.js';
 import { roomFireplace, roomFireplaceFrame } from '../room_fireplaces.js';
 import { hostPoint, sameHostSurface } from '../twin_hosts.js';
+import { pieceFrame, pieceVector, pieceRecord, PIECE_KINDS } from '../piece_frames.js';
+import { pieceRenderMeshes, pieceRayHit } from '../piece_host_reseat.js';
+import { hostedLampTransform } from '../model_anchors.js';
+
+export function pieceSurfaceAt(building, picked, ray, scene, {worldToLocal, worldNormalToLocal = n=>[n.x,-n.z,n.y]} = {}) {
+  if (!building) return null;
+  let ref={kind:picked.kind,id:picked.id || picked.pieceId};
+  if (ref.kind.startsWith('porch_')) ref.porch=picked.parentPieceId || picked.porchId;
+  if (['porch_side','porch_floor_edge'].includes(ref.kind) || ref.kind==='porch_post' && !pieceFrame(building,ref))
+    ref={kind:'porch',id:ref.porch || picked.parentPieceId || picked.porchId || ref.id};
+  const frame=pieceFrame(building,ref),piece=pieceRecord(building,ref);
+  if (!frame || !piece) return null;
+  scene.updateMatrixWorld(true);
+  const hit=pieceRayHit(ray,pieceRenderMeshes(scene,building.id,ref),building.id,ref);
+  if (!hit?.face) return null;
+  const point=worldToLocal(hit.point);
+  const n=hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
+  const normal=worldNormalToLocal(n),inverse={...frame,yaw_deg:-frame.yaw_deg};
+  const labels={run:piece.kind==='built_in'?'Built-in':'Kitchen run',porch:'Porch',porch_fireplace:'Porch fireplace',porch_post:'Porch post',porch_stair:'Porch stair',porch_door:'Porch door',stair:'Stair',chimney:'Chimney'};
+  return {building,kind:'piece',piece,ref,level:frame.level,point,normal,
+    local:{at:pieceVector(inverse,point.map((v,i)=>v-frame.origin[i])),normal:pieceVector(inverse,normal)},label:piece.name || labels[ref.kind]};
+}
 
 // Every body hit (including a mantel or side) projects to the front plane.
 export function fireplaceSurface(building, piece, point) {
@@ -54,8 +76,14 @@ export function fireplaceSurface(building, piece, point) {
 
 // Pointer rehosting is restricted to items already mounted on these surfaces.
 export function itemDragOperation(surface, building, item) {
-  if (!(item.host?.wall || item.host?.fireplace) || !['wall','fireplace'].includes(surface?.kind)
-      || surface.building.id !== building.id) return null;
+  if (!item.host || !['wall','fireplace','piece','room','ground'].includes(surface?.kind)
+      || surface.building?.id !== building.id) return null;
+  if(item.elevation && ['wall','fireplace','piece'].includes(surface.kind))
+    surface={...surface,point:surface.point.map((v,i)=>v-(i===2?item.elevation:0))};
+  if(surface.kind==='piece') {
+    const f=pieceFrame(building,surface.ref);
+    surface={...surface,local:{...surface.local,at:pieceVector({...f,yaw_deg:-f.yaw_deg},surface.point.map((v,i)=>v-f.origin[i]))}};
+  }
   const {host} = itemOperation(surface, {id:item.asset, kind:'furniture'});
   if ((item.pitch || item.roll) && !sameHostSurface(item.host,host))
     throw new Error('Clear pitch and roll before choosing a host surface.');
@@ -317,6 +345,7 @@ export function mixDropOperation(plan, hits, nearer, mix) {
 }
 
 export function itemOperation(surface, item, ground) {
+  if (surface?.kind === 'ground') return {op:'add_item',building:surface.building.id,asset:item.id,host:{ground:true,at:surface.point.slice(0,2)}};
   if (surface?.kind === 'fireplace' && !(item.kind === 'furniture'
       || item.id?.startsWith('import-') && ['furniture','decor','other','lamp'].includes(item.kind)
       || item.kind === 'lamp')) throw new Error('This model cannot hang on a fireplace.');
@@ -344,22 +373,27 @@ export function itemOperation(surface, item, ground) {
         at: Math.max(width / 2, Math.min(length - width / 2, at)), width, sill: item.kind === 'door' ? 0 : 3, head: 7 };
     }
     if (item.kind === 'plant' || !surface) {
+      if(surface?.kind==='piece')throw new Error('Drop this model onto the ground.');
       if (!ground) throw new Error('Drop this model onto the ground.');
       return { op: 'add_site_item', list: item.kind === 'plant' ? 'planting' : 'furniture', asset: item.id, object_kind: item.kind, at: ground };
     }
     if (item.kind === 'lamp') {
-      if (!['wall','room','fireplace'].includes(surface.kind)) throw new Error('Drop this lamp onto a wall, ceiling, floor or the ground.');
+      if (!['wall','room','fireplace','piece'].includes(surface.kind)) throw new Error('Drop this lamp onto a floor, wall, fireplace, built-in, porch part or the ground.');
     } else if (!(surface.kind === 'room' && surface.surface !== 'ceiling')
-        && !(['furniture','decor','other'].includes(item.kind) && ['wall','fireplace'].includes(surface.kind)))
-      throw new Error('Drop this model onto a floor, wall, fireplace or the ground.');
+        && !(['furniture','decor','other'].includes(item.kind) && ['wall','fireplace','piece'].includes(surface.kind)))
+      throw new Error('Drop this model onto a floor, wall, fireplace, built-in, porch part or the ground.');
     return { ...itemOperation(surface, { ...item, id: 'placement-proxy', kind: 'furniture' }, ground), asset: item.id, object_kind: item.kind };
   }
+  if(surface?.kind==='piece' && !['furniture','lamp'].includes(item.kind))
+    throw new Error(item.kind==='plant'?'Drop this model onto the ground.':'This model cannot hang on a house piece.');
   if (!['furniture','lamp'].includes(item.kind) || !surface) return { op: 'add_site_item',
     list: ['furniture','lamp'].includes(item.kind) ? 'furniture' : 'planting', asset: item.id, at: ground,
     ...(item.kind === 'lamp' ? {object_kind:'lamp'} : {}) };
   const { building, piece, kind, point, side } = surface;
   let host;
-  if (kind === 'fireplace') {
+  if (kind === 'piece') {
+    host={piece:{...surface.ref},at:[...surface.local.at],normal:[...surface.local.normal]};
+  } else if (kind === 'fireplace') {
     const wall = building.walls.find(w => w.id === piece.host.wall);
     const d = wall.to.map((v, i) => v - wall.from[i]), length = Math.hypot(...d);
     const at = point.slice(0,2).reduce((n,v,i) => n + (v-wall.from[i])*d[i]/length, 0) - piece.at;
@@ -443,12 +477,12 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     ghost.geometry.dispose(); ghost.material.dispose();
   }
   function showDropGhost(spot, event) {
-    const wall = ['wall','fireplace'].includes(spot.kind), height = (wall ? 7 : 2) * FT;
+    const wall = ['wall','fireplace'].includes(spot.kind) || spot.kind==='piece' && Math.abs(spot.normal?.[2] ?? 1)<.5, height = (wall ? 7 : 2) * FT;
     const box = new THREE.BoxGeometry((wall ? 3 : 2) * FT, height, (wall ? .5 : 2) * FT);
     const ghost = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: '#6ee7b7' }));
     box.dispose();
     const picked = view.pick(event.clientX, event.clientY, { modelParts: false });
-    const point = spot.kind !== 'fireplace' && spot.building !== undefined && picked?.point;
+    const point = !['fireplace','piece'].includes(spot.kind) && spot.building !== undefined && picked?.point;
     if (point) ghost.position.fromArray(point);
     else if (spot.point && spot.building !== undefined) {
       // surfaceAt can intersect the wall/floor plane even when the pick proxy
@@ -460,7 +494,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         .add(new THREE.Vector3(position[0] * FT, ((building.base || 0) + buildingGround(getPlan(), building)) * FT, -position[1] * FT));
     }
     else if (spot.ground) ghost.position.set(spot.ground[0] * FT, groundAt(getPlan(), ...spot.ground) * FT, -spot.ground[1] * FT);
-    if (wall) {
+    if (wall && spot.kind !== 'piece') {
       const building = getPlan().buildings.find(b => b.id === spot.building);
       const fp = spot.kind === 'fireplace' && building.fireplaces?.find(f => f.id === spot.piece);
       const piece = building.walls.find(w => w.id === (fp ? fp.host.wall : spot.piece));
@@ -468,7 +502,14 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       const elevation = building.levels.find(l => l.id === piece.level)?.elevation || 0;
       if (!fp) ghost.position.y = ((building.base || 0) + buildingGround(getPlan(), building) + elevation) * FT;
     }
-    if (spot.kind !== 'fireplace') ghost.position.y += height / 2;
+    if (spot.kind === 'piece') {
+      ghost.geometry.translate(0,height/2,0);
+      const b=getPlan().buildings.find(b=>b.id===spot.building),pose=hostedLampTransform(b,{host:{piece:spot.ref,...spot.local}},spot.point,
+        {size:[(wall?3:2)*FT,height,(wall ? .5 : 2)*FT]});
+      ghost.position.copy(pose.position).applyAxisAngle(new THREE.Vector3(0,1,0),(b.rotation || 0)*Math.PI/180)
+        .add(new THREE.Vector3((b.position?.[0] || 0)*FT,((b.base || 0)+buildingGround(getPlan(),b))*FT,-(b.position?.[1] || 0)*FT));
+      ghost.quaternion.setFromAxisAngle(new THREE.Vector3(0,1,0),(b.rotation || 0)*Math.PI/180).multiply(pose.quaternion);
+    } else if (spot.kind !== 'fireplace') ghost.position.y += height / 2;
     ghost.name = 'editor-online-drop';
     view.scene.add(markEditorOverlay(ghost)); dropGhosts.set(spot, ghost);
   }
@@ -589,6 +630,14 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     if (!picked) return null;
     const building = getPlan().buildings.find(b => b.id === (picked.building || picked.buildingId));
     let kind = picked.kind, id = picked.id || picked.pieceId;
+    if (options?.modelParts !== true && (PIECE_KINDS.includes(kind) || ['porch_side','porch_floor_edge'].includes(kind))) {
+      const record=findPiece(getPlan(),id,building?.id);
+      const result=pieceSurfaceAt(building,{...picked,parentPieceId:picked.parentPieceId || record?.porchId},ray(event),view.scene,{
+        worldToLocal:p=>local(building,p).toArray(),
+        worldNormalToLocal:n=>local(building,n.clone().add(raycaster.ray.origin)).sub(local(building,raycaster.ray.origin)).normalize().toArray()});
+      if (result) return result;
+      return null;
+    }
     if (picked.part === 'water' && ['pool', 'spa'].includes(kind)) {
       const pool = getPlan().site?.pool;
       const piece = kind === 'pool' ? pool : pool?.features?.find(f => f.kind === 'spa' && f.id === id);
@@ -1025,9 +1074,9 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         if (signal.aborted) throw new DOMException('Import cancelled.', 'AbortError');
         if (spot && entry) {
           let surface = spot.kind ? { kind: spot.kind } : null;
-          if (['wall', 'room', 'roof', 'dormer', 'fireplace'].includes(spot.kind)) {
+          if (['wall', 'room', 'roof', 'dormer', 'fireplace','piece'].includes(spot.kind)) {
             const building = getPlan().buildings.find(b => b.id === spot.building);
-            const piece = building?.[spot.kind === 'wall' ? 'walls' : spot.kind === 'room' ? 'rooms' : spot.kind === 'fireplace' ? 'fireplaces' : 'unused']?.find(p => p.id === spot.piece)
+            const piece = (spot.kind==='piece' && building && pieceRecord(building,spot.ref)) || building?.[spot.kind === 'wall' ? 'walls' : spot.kind === 'room' ? 'rooms' : spot.kind === 'fireplace' ? 'fireplaces' : 'unused']?.find(p => p.id === spot.piece)
               || (['roof', 'dormer'].includes(spot.kind) && building?.roof?.sections?.find(p => p.id === spot.piece));
             if (!building || !piece) throw new Error('The spot you dropped on has changed. Drag the model from Items.');
             surface = { ...spot, building, piece };
@@ -1114,7 +1163,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       const at = ground(event); if (!surface && (!at || !contains(getPlan().site?.lot || [], at))) return;
       if (moved.online) {
         const spot = { building: surface?.building?.id, kind: surface?.kind, piece: surface?.piece?.id,
-          surface: surface?.surface, side: surface?.side, point: surface?.point, ground: at };
+          surface: surface?.surface, side: surface?.side, point: surface?.point, ref:surface?.ref,local:surface?.local,normal:surface?.normal,ground: at };
         showDropGhost(spot, event);
         Promise.resolve(moved.start(spot)).finally(() => removeDropGhost(spot)).catch(report);
         return;

@@ -35,7 +35,7 @@ import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, clon
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { pieceFrame, pieceVector } from './piece_frames.js';
-import { reseatPiecePoint } from './piece_host_reseat.js';
+import { reseatPiecePoint, pieceRenderMeshes } from './piece_host_reseat.js';
 import { clearPieceHostChecks, setPieceHostCheck, copyPieceHostChecks } from './piece_host_checks.js';
 import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, dormerOpeningPolygons, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, sectionFaces, shedRakeHighCuts, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
@@ -6537,7 +6537,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       catch { /* Retain any legacy fixture when its host is unavailable. */ }
       if (point && item.host?.piece && item.state !== 'ghost') {
         const frame=pieceFrame(b,item.host.piece), normal=pieceVector(frame,item.host.normal);
-        const stored=hostPoint(b,item.host), seated=reseatPiecePoint(stored,normal,pieces.get(`${b.id}:${item.host.piece.id}`),local[first.id]);
+        const stored=hostPoint(b,item.host),ref=item.host.piece;
+        const objects=ref.kind==='porch'?pieceRenderMeshes(root,b.id,ref):pieces.get(`${b.id}:${ref.id}`);
+        const seated=reseatPiecePoint(stored,normal,objects,local[first.id],{building:b.id,ref});
         point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
         setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);
       }

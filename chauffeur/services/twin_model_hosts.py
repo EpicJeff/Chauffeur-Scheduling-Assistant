@@ -473,7 +473,7 @@ def rehost(building, piece_id, host: dict) -> None:
         if 'fireplace' in host and collection != 'items':
             raise ValueError('Only items can hang on a fireplace.')
         if 'piece' in host:
-            if collection != 'items':
+            if collection not in ('items', 'devices'):
                 raise ValueError('Only items can hang on a piece.')
             from services.twin_model import _host_error
             if reason := _host_error(host, building):

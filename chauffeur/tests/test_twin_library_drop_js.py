@@ -117,7 +117,7 @@ await test('lamp_drop_on_floor_and_ground_unchanged', () => {
 });
 
 await test('lamp_drop_on_roof_refused', () => {
-  assert.throws(() => itemOperation(roofSurface, lamp, [20, 20]), /wall, ceiling, floor or the ground/);
+  assert.throws(() => itemOperation(roofSurface, lamp, [20, 20]), /^Error: Drop this lamp onto a floor, wall, fireplace, built-in, porch part or the ground\.$/);
 });
 
 await test('non_lamp_import_accepts_wall_and_refuses_ceiling', () => {
@@ -125,7 +125,7 @@ await test('non_lamp_import_accepts_wall_and_refuses_ceiling', () => {
     const mounted = itemOperation(wallSurface, item, [20, 20]);
     assert.deepEqual(mounted.host, {wall:wall.id,side:'left',at:4,z:5.5});
     assert.equal(mounted.object_kind,item.kind);
-    assert.throws(() => itemOperation(ceilingSurface, item, [20, 20]), /^Error: Drop this model onto a floor, wall, fireplace or the ground\.$/);
+    assert.throws(() => itemOperation(ceilingSurface, item, [20, 20]), /^Error: Drop this model onto a floor, wall, fireplace, built-in, porch part or the ground\.$/);
     const floorOp = itemOperation(floorSurface, item, [20, 20]);
     assert.equal(floorOp.op, 'add_item');
     assert.equal(floorOp.host.floor, 'room-1');

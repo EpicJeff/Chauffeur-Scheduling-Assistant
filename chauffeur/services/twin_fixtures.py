@@ -25,7 +25,7 @@ _SHAPES = {
     'line': {'path', 'snap', 'anchors', 'facing', 'width_in', 'detached', 'offset_ft'},
     'area': {'at', 'size_ft', 'facing', 'rotation_deg', 'offset_ft', 'anchor', 'glow_part'},
 }
-_ANCHOR_KINDS = ('building', 'wall', 'roof', 'floor', 'room', 'porch', 'stair',
+_ANCHOR_KINDS = ('piece', 'building', 'wall', 'roof', 'floor', 'room', 'porch', 'stair',
                  'opening', 'item', 'fixture', 'light', 'anchor', 'solar_zone',
                  'retaining_wall', 'terrace', 'hardscape', 'fence', 'pool', 'spa', 'ledge', 'steps', 'furniture', 'planting')
 
@@ -80,16 +80,27 @@ def _anchors(value, path):
         if entry is None:
             result.append(None)
             continue
-        if not isinstance(entry, dict) or set(entry) != {'host', 'local'}:
+        if not isinstance(entry, dict) or not {'host', 'local'} <= set(entry) or set(entry) - {'host', 'local', 'normal'}:
             raise ValueError('An anchor needs a stable host and local coordinates.')
         host = entry['host']
-        if (not isinstance(host, dict) or set(host) - {'kind', 'id', 'building', 'frame'}
+        if (not isinstance(host, dict) or set(host) - {'kind', 'id', 'building', 'frame', 'piece_kind', 'porch'}
                 or host.get('kind') not in _ANCHOR_KINDS
                 or not isinstance(host.get('id'), str) or not host['id']
                 or 'building' in host and (not isinstance(host['building'], str) or not host['building'])
                 or 'frame' in host and host['frame'] != 'piece'):
             raise ValueError('Choose a stable anchor host kind, id and optional building id.')
-        result.append({'host': dict(host), 'local': _vector(entry['local'], 3, 'Anchor local point')})
+        anchor = {'host': dict(host), 'local': _vector(entry['local'], 3, 'Anchor local point')}
+        if host['kind'] == 'piece':
+            from services.twin_piece_frames import PIECE_KINDS
+            if host.get('piece_kind') not in PIECE_KINDS or not host.get('building') or (host['piece_kind'].startswith('porch_') and not isinstance(host.get('porch'), str)):
+                raise ValueError('Choose a stable piece kind, id and building for the anchor.')
+            normal = _vector(entry.get('normal', [0, 0, 1]), 3, 'Piece anchor normal')
+            if abs(math.hypot(*normal)-1) > 1e-3:
+                raise ValueError('Piece anchor normal must have unit length.')
+            anchor['normal'] = normal
+        elif 'normal' in entry or set(host) & {'piece_kind', 'porch'}:
+            raise ValueError('Piece coordinates belong to a piece anchor.')
+        result.append(anchor)
     return result
 
 
@@ -555,6 +566,9 @@ def _reference(model, f, point):
 def _context_error(model, f):
     """Describe missing floor/lot context without rejecting a stored fixture."""
     from services.twin_site_shapes import _contained
+    for anchor in [f.get('anchor'), *f.get('anchors', [])]:
+        if (anchor or {}).get('host', {}).get('kind') == 'piece' and piece_fixture_point(model, anchor) is None:
+            return 'The fixture host piece is missing.'
     if f.get('glow_part'):
         from services import twin_model_records, twin_model_anchors
         host = f.get('anchor', {}).get('host', {})
@@ -607,7 +621,40 @@ def _in_lot(model, f):
         raise ValueError(reason)
 
 
+def piece_fixture_point(model, anchor):
+    """Absolute lot feet and facing for a piece-local fixture anchor."""
+    h = (anchor or {}).get('host', {})
+    if h.get('kind') != 'piece':
+        return None
+    from services.twin_piece_frames import piece_frame, piece_vector
+    b = next((b for b in model.get('buildings', []) if b['id'] == h.get('building')), None)
+    frame = b and piece_frame(b, dict(kind=h.get('piece_kind'), id=h.get('id'), **({'porch': h['porch']} if 'porch' in h else {})))
+    if not frame:
+        return None
+    v = piece_vector(frame, anchor['local'])
+    p = piece_vector(dict(yaw_deg=b.get('rotation', 0)), [v[i]+frame['origin'][i] for i in range(3)])
+    normal = piece_vector(dict(yaw_deg=b.get('rotation', 0)), piece_vector(frame, anchor.get('normal', [0,0,1])))
+    return [p[0]+b.get('position', [0,0])[0], p[1]+b.get('position', [0,0])[1], p[2]+_building_base(model,b)], normal
+
+
 def _resolve(model, f):
+    resolved = piece_fixture_point(model, f.get('anchor'))
+    if resolved:
+        point, normal = resolved
+        prior = f.get('at')
+        if f.get('aim') and prior:
+            f['aim'] = [v + point[i] - (_anchor_reference(model, f, point) if i == 2 else 0) - prior[i] for i,v in enumerate(f['aim'])]
+        f['at'] = [*point[:2], point[2]-_anchor_reference(model, f, point)]
+        if f['shape'] == 'model':
+            f['mount_normal'] = normal
+        if f['shape'] == 'area':
+            f['facing'] = normal
+    if f.get('anchors'):
+        for i, anchor in enumerate(f['anchors']):
+            resolved = piece_fixture_point(model, anchor)
+            if resolved:
+                point = resolved[0]
+                f['path'][i] = [*point[:2], point[2]-_anchor_reference(model, f, point)]
     if f['shape'] == 'line' and 'snap' in f:
         path = resolve_snap(model, f['snap'])
         if path is None:
@@ -775,6 +822,34 @@ def validate_climate_zone(entity, value):
     return result if value['scope'] is not None else None
 
 
+def _piece_host_input(model, value):
+    """Agent convenience syntax; persist only the existing fixture anchor form."""
+    value = deepcopy(value)
+    if not isinstance(value, dict) or 'host' not in value:
+        return value
+    from services.twin_piece_frames import resolve_piece_host
+    from services.twin_model import _host_error
+    building = next((b for b in model.get('buildings', []) if b['id'] == value.get('building')), None)
+    if building is None:
+        raise ValueError('Choose the building containing the fixture host piece.')
+    h = resolve_piece_host(building, value.pop('host'))
+    if not isinstance(h, dict) or 'piece' not in h or (reason := _host_error(h, building)):
+        raise ValueError('Choose an existing piece with a face or finite at and unit normal.')
+    ref = h['piece']
+    value['anchor'] = dict(host=dict(kind='piece', id=ref['id'], piece_kind=ref['kind'], building=building['id'],
+                                     **({'porch':ref['porch']} if 'porch' in ref else {})), local=h['at'], normal=h['normal'])
+    value['ref'] = 'absolute'
+    point, normal = piece_fixture_point(model, value['anchor'])
+    value['at'] = point
+    if value.get('shape') == 'model':
+        value['mount_normal'] = normal
+    if value.get('shape') == 'area':
+        value['facing'] = normal
+    if value.get('shape') == 'spot':
+        value.setdefault('aim', [p+20*n for p,n in zip(point,normal)])
+    return value
+
+
 def apply_op(model, op, *, _defer_resolve=False):
     """Mutate the private editor model; validation errors abort its one round."""
     kind = op['op']
@@ -804,7 +879,7 @@ def apply_op(model, op, *, _defer_resolve=False):
     if kind == 'add_light_fixture':
         if len(fixtures) >= MAX_FIXTURES:
             raise ValueError('An entity can have at most 64 fixtures.')
-        value = deepcopy(op.get('fixture'))
+        value = _piece_host_input(model, op.get('fixture'))
         if isinstance(value, dict):
             value.setdefault('id', 'fixture:' + str(uuid4()))
             if value.get('glow_part') is not None and not value.get('anchor'):
@@ -830,7 +905,7 @@ def apply_op(model, op, *, _defer_resolve=False):
             # geometry, but cannot carry stale spot/line parameters with it.
             allowed = _SHAPES.get(change['shape'], set()) if isinstance(change['shape'], str) else set()
             baseline = {k: v for k, v in previous.items() if k in {'id', 'shape', 'share', 'ref', 'building', 'level'} | allowed}
-        candidate = {**baseline, **change}
+        candidate = _piece_host_input(model, {**baseline, **change})
         if 'at' in change and 'anchor' not in change:
             candidate.pop('anchor', None)
             candidate.pop('glow_part', None)
@@ -923,6 +998,13 @@ def _anchor_geometry(value):
 def _anchor_frame(model, host):
     """Return geometry plus nested rigid frames in east/north/up feet."""
     kind, hid = host['kind'], host['id']
+    if kind == 'piece':
+        from services.twin_piece_frames import piece_frame
+        b = next((b for b in model.get('buildings', []) if b['id'] == host.get('building')), None)
+        f = b and piece_frame(b, dict(kind=host.get('piece_kind'), id=hid, **({'porch':host['porch']} if 'porch' in host else {})))
+        if not f:
+            return None
+        return {}, [([*b.get('position', [0,0]), _building_base(model,b)], [b.get('rotation',0),0,0]), (f['origin'], [f['yaw_deg'],0,0])]
     if kind == 'fixture' and not host.get('building'):
         lamps = [p for rows in model.get('light_fixtures', {}).values() for p in rows
                  if p.get('id') == hid and p.get('shape') == 'model']

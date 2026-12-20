@@ -117,6 +117,15 @@ def ensure(asset_id: str) -> str:
                     # Recipe arrays are large; bound memory across distinct ids.
                     with _AUTHORED_GENERATION:
                         generate(asset_id, staged)
+                elif asset.get('source') == 'bundled':
+                    bundled = (_ROOT / 'twin_library' / 'bundled').resolve()
+                    for name, filename in asset['files'].items():
+                        source = (bundled / filename).resolve()
+                        destination = (staged / name).resolve()
+                        if not source.is_relative_to(bundled) or not destination.is_relative_to(staged.resolve()):
+                            raise ValueError('Bundled model files must stay in their asset folders.')
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, destination)
                 else:
                     for name, url in asset['files'].items():
                         destination = Path(staged) / name
