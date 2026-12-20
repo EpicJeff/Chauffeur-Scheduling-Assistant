@@ -2471,6 +2471,79 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
             demo.capture(out, ['twin-overview', 'twin-room-fireplace'])
             self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-room-fireplace']])
 
+    def test_room_fireplace_lamp_registration_and_seed(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed, demo_isolation
+        names = demo.ROOM_FIREPLACE_LAMP_SHOTS
+        self.assertEqual(demo._still_names([names[0]]), list(names))
+        self.assertEqual(demo._still_names([names[1]]), [names[1]])
+        for name in names:
+            self.assertIn(name, demo.OPT_IN_SHOTS)
+            self.assertIn(name, demo.SURFACE_LABELS)
+            with self.subTest(shot=name), tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+                demo.capture(out, ['twin-overview', name])
+                self.assertEqual([c.args[1] for c in worker.call_args_list], [['twin-overview'], [name]])
+            with tempfile.TemporaryDirectory() as out:
+                harness = types.ModuleType('house_editor_model_harness')
+                harness.STATE = {}; harness.serve = Mock(return_value=Mock())
+                services = types.ModuleType('services')
+                services.storage, services.home_board = Mock(), Mock()
+                main = types.ModuleType('main'); main.app = Mock()
+                modules = {'house_editor_model_harness': harness, 'main': main, 'services': services,
+                           'services.storage': services.storage, 'services.home_board': services.home_board}
+                with patch.dict(sys.modules, modules), patch.dict(os.environ, {'CHAUFFEUR_DATA_DIR': out}), \
+                     patch.object(demo_seed, 'seed', return_value=(dict(members=[{'id':'demo-parent'}], panel_name='Demo panel', schedule={}), Mock())), \
+                     patch.object(demo_seed, 'seed_room_fireplace') as seed, \
+                     patch.object(demo_isolation, 'fixed_clock', return_value=nullcontext()), \
+                     patch.object(demo, '_capture_pages') as pages:
+                    demo._run_worker(out, [name], demo_seed.demo_morning(), Mock())
+                seed.assert_called_once_with()
+                self.assertEqual(pages.call_args.args[-1], [name])
+
+    def test_room_fireplace_lamp_placement_runs_picker_pointer_and_model_wait(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        page = Mock()
+        page.evaluate.side_effect = [None, [320, 240], None]
+        demo._place_room_fireplace_lamp(page, 'twin-room-fireplace-lamp')
+        page.locator.assert_called_once_with('#cc-choice-options [data-prompt-choice="house_sconce"]')
+        page.mouse.click.assert_called_once_with(320, 240)
+        self.assertEqual(page.wait_for_function.call_args.args[0], demo.ROOM_FIREPLACE_LAMP_READY)
+        self.assertIn("window.__twinEditor.fixtures.addLampModel", page.evaluate.call_args_list[0].args[0])
+        page = Mock()
+        page.evaluate.side_effect = [None, [320, 240]]
+        from playwright.sync_api import TimeoutError as BrowserTimeout
+        page.wait_for_function.side_effect = [None, BrowserTimeout('not saved')]
+        with self.assertRaisesRegex(Exception, 'fireplace lamp: wait for saved outward fixture and loaded model'):
+            demo._place_room_fireplace_lamp(page, 'twin-room-fireplace-lamp')
+
+    def test_room_fireplace_lamp_ready_requires_new_outward_fixture_and_loaded_mesh(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+const THREE=await import('three'), ready=eval('('+input.ready+')');
+window.__editor={editRefreshIdle:()=>true};
+window.__twin={plan:{light_fixtures:{}},scene:new THREE.Group()};
+assert.equal(ready(),false);
+window.__demoFireplaceLamp={before:['old'],at:[18,19.75,5],normal:[0,-1,0],level:'L1'};
+const f={id:'old',shape:'model',model:'house_sconce',ref:'floor',building:'synth-house',level:'L1',at:[18,19.75,5],mount_normal:[0,-1,0]};
+window.__twin.plan.light_fixtures['light.demo_fireplace_lamp']=[f];
+assert.equal(ready(),false,'old fixture cannot satisfy save wait');
+f.id='new';assert.equal(ready(),false,'plan without loaded model is not ready');
+const root=new THREE.Group();root.userData={fixtureId:f.id,kind:'light_fixture'};
+root.add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial()));window.__twin.scene.add(root);
+assert.equal(ready(),true);
+f.mount_normal=[0,0,1];assert.equal(ready(),false,'flat lamp fails');f.mount_normal=[0,-1,0];
+f.at=[18,22,5];assert.equal(ready(),false,'wall behind breast fails');f.at=[18,19.75,5];
+window.__editor.editRefreshIdle=()=>false;assert.equal(ready(),false);
+window.__editor.editRefreshIdle=()=>true;root.removeFromParent();
+const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());
+mesh.userData.snapRanges=[{fixtureId:f.id}];window.__twin.scene.add(mesh);assert.equal(ready(),true,'merged model accepted');
+window.__demoFireplaceLampError='picker failed';assert.throws(ready,/picker failed/);
+""", {'root': ROOT.as_posix(), 'ready': demo.ROOM_FIREPLACE_LAMP_READY})
+        self.assertEqual(code, 0, output)
+
     def test_yard_fireplace_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -4306,7 +4379,7 @@ try {
         inventory.remove('twin-grade-marks-close')
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-yard-fireplace', 'twin-kitchen', 'twin-kitchen-card', 'twin-kitchen-hood', 'twin-kitchen-panels', 'twin-kitchen-appliances', 'twin-kitchen-end-pantry', 'twin-kitchen-models', 'twin-kitchen-fixtures', 'twin-kitchen-fixtures-card', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-card', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-yard-fireplace', 'twin-kitchen', 'twin-kitchen-card', 'twin-kitchen-hood', 'twin-kitchen-panels', 'twin-kitchen-appliances', 'twin-kitchen-end-pantry', 'twin-kitchen-models', 'twin-kitchen-fixtures', 'twin-kitchen-fixtures-card', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker', 'twin-mudroom', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-window-types'), 'twin-shutters')
         at = inventory.index('twin-porch-screened')

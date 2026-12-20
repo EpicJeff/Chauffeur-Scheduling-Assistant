@@ -114,7 +114,7 @@ OPT_IN_SHOTS += ('twin-window-types', 'twin-shutters')
 OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
 OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before')
 OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
-OPT_IN_SHOTS += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-dormer-interior', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
+OPT_IN_SHOTS += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-dormer-interior', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
 PIECE_HOST_SHOTS = ('twin-piece-hosts', 'twin-piece-hosts-porch')
 YARD_PIECE_HOST_SHOTS = ('twin-yard-piece-hosts',)
 OPT_IN_SHOTS += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
@@ -200,6 +200,8 @@ SURFACE_LABELS['twin-yard-piece-hosts'] = 'Lantern and lamps mounted on yard str
 SURFACE_LABELS['twin-piece-hosts-porch'] = 'Library sconces mounted on a porch fireplace and post'
 SURFACE_LABELS['twin-room-fireplace'] = 'living room fireplace with stone band and full mantel'
 SURFACE_LABELS['twin-room-fireplace-card'] = 'room fireplace card'
+SURFACE_LABELS['twin-room-fireplace-lamp'] = 'wall lamp mounted on the room fireplace front'
+SURFACE_LABELS['twin-room-fireplace-lamp-close'] = 'close-up of the wall lamp facing out of the chimney breast'
 SURFACE_LABELS['twin-yard-fireplace'] = 'Freestanding patio fireplace with stone band, full mantel, fire and chimney'
 SURFACE_LABELS['twin-bath-card'] = 'Bathroom card with vanity controls and mirror lights'
 SURFACE_LABELS['twin-bath-model-mirror'] = 'Library mirror glass reflecting the room, with an authored dark frame'
@@ -930,7 +932,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'twin-yard-fireplace') ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && !!view.plan.site?.fireplaces?.length;
   if (shot === 'twin-yard-piece-hosts') ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && view.plan.site?.furniture?.filter(i => i.host?.piece?.site === true).length === 3;
   if (shot === 'twin-piece-hosts' || shot === 'twin-piece-hosts-porch') ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && view.plan.buildings?.some(b => b.items?.filter(i => i.host?.piece).length === 3);
-  if (shot === 'twin-room-fireplace' || shot === 'twin-room-fireplace-card') {
+  if (['twin-room-fireplace', 'twin-room-fireplace-card', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close'].includes(shot)) {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Placement"]') && window.__editor.selected()?.kind === 'room_fireplace';
   }
@@ -1506,7 +1508,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('config-bake-runner',)
         isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
         isolated += ('twin-bake-runner',)
-        isolated += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-window-types', 'twin-shutters', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
+        isolated += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-window-types', 'twin-shutters', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
         isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
         isolated += ('twin-plant-costs',)
         isolated += ('twin-robot-mower',)
@@ -1986,8 +1988,81 @@ def _capture_sound(page, save, goto_surface, out, autoplay='gesture'):
     (Path(out) / 'twin-sound.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
 
 
+ROOM_FIREPLACE_LAMP_SHOTS = ('twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close')
+
+# The saved fixture must be new, on the projected front plane, and facing out.
+# Source meshes and merged ranges both prove that its actual model has loaded.
+ROOM_FIREPLACE_LAMP_READY = r"""() => {
+  if (window.__demoFireplaceLampError) throw new Error(window.__demoFireplaceLampError);
+  const v=window.__twin, d=window.__demoFireplaceLamp;
+  if (!d) return false;
+  const near=(a,b,epsilon=.001)=>a?.length===b.length && a.every((n,i)=>Math.abs(n-b[i])<epsilon);
+  const f=v?.plan?.light_fixtures?.['light.demo_fireplace_lamp']?.find(f =>
+    !d.before.includes(f.id) && f.shape==='model' && f.model==='house_sconce'
+    && f.building==='synth-house' && f.ref==='floor' && f.level===d.level
+    // Browser pointer coordinates can round to a pixel at the wide camera.
+    && near(f.at,d.at,.05) && near(f.mount_normal,d.normal));
+  if (!f || !window.__editor.editRefreshIdle()) return false;
+  let loaded=false;
+  v.scene.traverse(o => {
+    if (!o.isMesh || !o.geometry?.attributes?.position?.count) return;
+    if (o.userData.snapRanges?.some(r=>r.fixtureId===f.id)) loaded=true;
+    for (let p=o;p;p=p.parent) if (p.userData.fixtureId===f.id && p.userData.kind==='light_fixture') loaded=true;
+  });
+  return loaded;
+}"""
+
+
+def _place_room_fireplace_lamp(editor, shot):
+    """Exercise the real picker, pointer ray, surface() and add_light_fixture save."""
+    import math
+    with _shot_stage(shot, 'fireplace lamp: choose bundled wall model', timeout=READY_TIMEOUT):
+        editor.evaluate("""() => {
+          window.__demoFireplaceLampError=null;
+          window.__twinEditor.fixtures.addLampModel('light.demo_fireplace_lamp')
+            .catch(e=>{window.__demoFireplaceLampError=String(e);});
+        }""")
+        editor.locator('#cc-choice-options [data-prompt-choice="house_sconce"]').click(timeout=READY_TIMEOUT)
+        editor.wait_for_function("() => window.__twinEditor.fixtures.active()", timeout=READY_TIMEOUT)
+    with _shot_stage(shot, 'fireplace lamp: project breast front and click', timeout=READY_TIMEOUT):
+        point = editor.evaluate("""async () => {
+          const {roomFireplaceFrame}=await import('/static/twin/room_fireplaces.js');
+          const {buildingBase}=await import('/static/twin/twin_ground.js');
+          const v=window.__twin, b=v.plan.buildings.find(b=>b.id==='synth-house');
+          const fp=b.fireplaces[0], frame=roomFireplaceFrame(b,fp);
+          if (!frame) throw new Error('Demo fireplace has no wall frame');
+          const front=frame.face.map((n,i)=>n+frame.inward[i]*frame.depth_ft);
+          const z=frame.floor-frame.level.elevation+5, a=(b.rotation||0)*Math.PI/180;
+          const turn=([x,y])=>[x*Math.cos(a)-y*Math.sin(a),x*Math.sin(a)+y*Math.cos(a)];
+          const xy=turn(front).map((n,i)=>n+(b.position?.[i]||0)), normal=turn(frame.inward);
+          window.__demoFireplaceLamp={
+            before:(v.plan.light_fixtures?.['light.demo_fireplace_lamp']||[]).map(f=>f.id),
+            at:[...xy,z], normal:[...normal,0], level:frame.level.id,
+            target:[xy[0]*.3048,(buildingBase(v.plan,b)+frame.floor+5)*.3048,-xy[1]*.3048],
+            out:[normal[0],0,-normal[1]]};
+          // screenOfFloor projects the 3D point through the live __twin camera.
+          return v.screenOfFloor(...front, b.id+':'+frame.level.id,z);
+        }""")
+        if not point or not all(isinstance(n, (int, float)) and math.isfinite(n) for n in point):
+            raise RuntimeError('Fireplace lamp front did not project to a screen point')
+        # Playwright sends real pointer down/up through the editor's canvas handlers.
+        editor.mouse.click(*point)
+    with _shot_stage(shot, 'fireplace lamp: wait for saved outward fixture and loaded model', timeout=READY_TIMEOUT):
+        editor.wait_for_function(ROOM_FIREPLACE_LAMP_READY, timeout=READY_TIMEOUT)
+        editor.evaluate('() => window.__twin.render()')
+
+
+def _close_room_fireplace_lamp(editor):
+    editor.evaluate("""() => {
+      const v=window.__twin, d=window.__demoFireplaceLamp;
+      v.controls.minDistance=.2;
+      v.setCameraState({position:d.target.map((n,i)=>n+d.out[i]*4*.3048),target:d.target});v.render();
+    }""")
+
+
 def _still_names(shots):
     return [name for shot in shots for name in (('twin-bath-vanities', 'twin-bath-card') if shot == 'twin-bath-vanities' else ('twin-kitchen-fixtures', 'twin-kitchen-fixtures-card') if shot == 'twin-kitchen-fixtures' else ('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-island', 'twin-island-card') if shot == 'twin-island' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
+            ROOM_FIREPLACE_LAMP_SHOTS if shot == 'twin-room-fireplace-lamp' else
             PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
@@ -3098,7 +3173,7 @@ def _capture_pages(served, data, token, out, shots):
         _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
         if 'twin-bath-vanity-lights' in shots:
             _capture_bath_vanity_lights(desktop.context.browser, setup_page, goto_surface, save)
-        editor_shots = [name for name in ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        editor_shots = [name for name in ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         editor_shots.extend(name for name in PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS if name in shots)
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
@@ -3452,6 +3527,14 @@ def _capture_pages(served, data, token, out, shots):
                               // the 38 degree view includes hearth, ceiling and surrounding wall.
                               v.setCameraState({position:[4.3,1.62,-0.3],target:[5.6,1.5,-6.0]});v.render();
                             }""")
+                        elif shot in ROOM_FIREPLACE_LAMP_SHOTS:
+                            editor.evaluate("""() => {
+                              const v=window.__twin;v.setView('synth-house:L1');
+                              v.setCameraState({position:[4.3,1.62,-0.3],target:[5.6,1.5,-6.0]});v.render();
+                            }""")
+                            _place_room_fireplace_lamp(editor, shot)
+                            if shot.endswith('-close'):
+                                _close_room_fireplace_lamp(editor)
                         elif shot == 'twin-porch-fireplace':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('ext');
@@ -3800,6 +3883,10 @@ def _capture_pages(served, data, token, out, shots):
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                         editor.get_by_label('Counter height (in)', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         save(editor, 'twin-bath-card', True)
+                    if shot == 'twin-room-fireplace-lamp':
+                        with _shot_stage('twin-room-fireplace-lamp-close', 'fireplace lamp close-up', timeout=READY_TIMEOUT):
+                            _close_room_fireplace_lamp(editor)
+                            save(editor, 'twin-room-fireplace-lamp-close', True)
                     if shot == 'twin-room-fireplace':
                         editor.evaluate("() => window.__editor.clickPiece('fire:0','synth-house')")
                         editor.get_by_label('Placement', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
@@ -4890,7 +4977,7 @@ def _run_worker(out, shots, now, guard):
         if any(name in shots for name in YARD_PIECE_HOST_SHOTS):
             from tools.demo_seed import seed_yard_piece_hosts
             seed_yard_piece_hosts()
-        if 'twin-room-fireplace' in shots:
+        if any(name in shots for name in ('twin-room-fireplace', *ROOM_FIREPLACE_LAMP_SHOTS)):
             from tools.demo_seed import seed_room_fireplace
             seed_room_fireplace()
         if 'twin-yard-fireplace' in shots:
