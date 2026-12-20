@@ -34,6 +34,9 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
+import { pieceFrame, pieceVector } from './piece_frames.js';
+import { reseatPiecePoint } from './piece_host_reseat.js';
+import { clearPieceHostChecks, setPieceHostCheck, copyPieceHostChecks } from './piece_host_checks.js';
 import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, dormerOpeningPolygons, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, sectionFaces, shedRakeHighCuts, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
@@ -968,10 +971,12 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     const reuse = old?.key === key && !old.model.stale && !old.model.degraded;
     const reuseMaterials = old && !old.model.degraded && old.finishes === inputs.finishes ? old.model.materials : opts.reuseMaterials;
     const entry = { id: b.id, key, inputs: inputs.fixed, finishes: inputs.finishes,
+      pieceHostBuilding: b,
       deckRecords: deckRecords(b),
       model: reuse ? old.model : generateTwin({ ...plan, buildings: [b] }, kit, tier, { ...bOpts, reuseMaterials }) };
     entry.domains = reuse ? old.domains : Object.fromEntries(['roof', 'gableFull', 'gableCut', 'lights', 'cleaners'].map(name => [name, [...entry.model.groups[name].children]]));
     next.buildings.set(b.id, entry); (reuse ? reused : rebuilt).push(b.id);
+    if(reuse)copyPieceHostChecks(old.pieceHostBuilding,b);
     // References are safe to copy now; scene ownership stays untouched until
     // twin_view's asynchronous work and revision check have both completed.
     copy(entry, reuse ? previous : entry.model);
@@ -6325,6 +6330,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     }
     function hostLevel(host) {
       host ||= {};
+      if (host.piece) return levels[pieceFrame(b,host.piece)?.level] || first;
       if (host.fireplace) {
         const fp = b.fireplaces?.find(f => f.id === host.fireplace);
         return fp ? hostLevel(fp.host) : first;
@@ -6523,11 +6529,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     for (const [key, { data }] of records) if (data.ghost) ghostBatches.push(batchGhost(root, pieces.get(key), ghost, ghostEdges));
     const models = new Map(), lateItems = new Map(), itemGroups = new Map();
     const cleanerGroup = local.cleaners;
+    if (!patch) clearPieceHostChecks(plan,b.id);
     const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
       let point, source;
       try { point = item.host ? hostPoint(b, item.host, item.offset || 0) : freeObjectPoint(b, item); }
       catch { /* Retain any legacy fixture when its host is unavailable. */ }
+      if (point && item.host?.piece && item.state !== 'ghost') {
+        const frame=pieceFrame(b,item.host.piece), normal=pieceVector(frame,item.host.normal);
+        const stored=hostPoint(b,item.host), seated=reseatPiecePoint(stored,normal,pieces.get(`${b.id}:${item.host.piece.id}`),local[first.id]);
+        point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
+        setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);
+      }
       const fallback = fixtureFallbacks.get(item.id);
       // Keep an expired request's fallback separate from shared batches, so a
       // late model can replace just that item without disturbing its neighbours.

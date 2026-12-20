@@ -16,6 +16,7 @@ import { roomFloor } from '../twin_floors.js';
 import { fixtureRotation, facingNormal } from '../live/fixture_geometry.js';
 import { itemDragOperation } from './library.js';
 import { sameHostSurface } from '../twin_hosts.js';
+import { pieceFrame } from '../piece_frames.js';
 
 const FT = 0.3048;
 const TARGET_PX = 90;
@@ -422,6 +423,7 @@ export function createGizmo3d({
     }
     if (rec.building && p?.wall) return rec.building.walls?.find(w => w.id === p.wall)?.level || null;
     if (rec.building && p?.host) {
+      if(p.host.piece)return pieceFrame(rec.building,p.host.piece)?.level || null;
       const fp = rec.building.fireplaces?.find(f => f.id === p.host.fireplace);
       return rec.building.walls?.find(w => w.id === (p.host.wall || fp?.host?.wall))?.level
         || rec.building.rooms?.find(rm => rm.id === (p.host.floor || p.host.ceiling))?.level

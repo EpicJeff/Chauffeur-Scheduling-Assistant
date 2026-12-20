@@ -59,7 +59,7 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
     if (['item', 'anchor'].includes(selected.kind)) {
       const building = plan.buildings.find(b => b.id === selected.building), list = selected.kind === 'item' ? 'items' : 'anchors';
       const piece = building?.[list]?.find(p => p.id === selected.id);
-      if (!piece || piece.device || piece.state === 'ghost') return null;
+      if (!piece || piece.device || piece.state === 'ghost' || piece.host?.piece) return null;
       const fp = building.fireplaces?.find(f => f.id === piece.host?.fireplace);
       const level = building.walls.find(w => w.id === (piece.host?.wall || fp?.host?.wall))?.level
         || building.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level

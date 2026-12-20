@@ -12,9 +12,14 @@ def same_host_surface(before, after):
     """Coordinates, sides and offsets do not change a host's surface identity."""
     if not isinstance(before, dict) or not isinstance(after, dict):
         return False
-    keys = ('wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room', 'fireplace')
+    keys = ('wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room', 'fireplace', 'piece')
     old = {key: before[key] for key in keys if key in before}
     new = {key: after[key] for key in keys if key in after}
+    if 'piece' in old and 'piece' in new:
+        if not isinstance(before['piece'], dict) or not isinstance(after['piece'], dict):
+            return False
+        old['piece'] = {k: (before['piece'] or {}).get(k) for k in ('kind', 'id', 'porch')}
+        new['piece'] = {k: (after['piece'] or {}).get(k) for k in ('kind', 'id', 'porch')}
     return len(old) == 1 and old == new
 
 
@@ -39,6 +44,8 @@ def snapshot(building) -> dict:
                                  'bounds': [min(p[0] for p in polygon), min(p[1] for p in polygon),
                                             max(p[0] for p in polygon), max(p[1] for p in polygon)]}
     return {'walls': walls, 'rooms': rooms,
+            'piece_building': deepcopy({k: building[k] for k in
+                ('id', 'state', 'joints', 'walls', 'rooms', 'levels', 'openings', 'fireplaces', 'runs', 'porches_detail', 'porches', 'porch', 'stairs', 'chimneys') if k in building}),
             'fireplaces': {f['id']: deepcopy(f) for f in building.get('fireplaces', [])
                            if f.get('state') != 'ghost'},
             'openings': {o['id']: deepcopy(o) for o in building.get('openings', [])
@@ -49,6 +56,9 @@ def snapshot(building) -> dict:
 
 
 def _surface(geometry, host):
+    if 'piece' in host:
+        from services.twin_piece_frames import piece_frame
+        return piece_frame(geometry.get('piece_building', {}), host['piece'])
     if 'fireplace' in host:
         fp = geometry.get('fireplaces', {}).get(host['fireplace'])
         surface = _surface(geometry, fp['host']) if fp else None
@@ -101,6 +111,13 @@ def surface_changed(before, geometry, host, prior_host=None):
 
 
 def _point(geometry, host, offset=0):
+    if 'piece' in host:
+        from services.twin_piece_frames import piece_vector
+        frame = _surface(geometry, host)
+        if frame is None:
+            raise ValueError('The host piece is missing.')
+        at, normal = piece_vector(frame, host['at']), piece_vector(frame, host['normal'])
+        return [frame['origin'][i] + at[i] + normal[i]*offset for i in range(3)]
     if host.get('ground') is True:
         return [*host['at'], offset]
     surface = _surface(geometry, host)
@@ -455,6 +472,12 @@ def rehost(building, piece_id, host: dict) -> None:
         host = deepcopy(host)
         if 'fireplace' in host and collection != 'items':
             raise ValueError('Only items can hang on a fireplace.')
+        if 'piece' in host:
+            if collection != 'items':
+                raise ValueError('Only items can hang on a piece.')
+            from services.twin_model import _host_error
+            if reason := _host_error(host, building):
+                raise ValueError(reason)
         if 'gable' in host:
             host = {**host['gable'], 'at': host['at']}
         opening = collection == 'openings'

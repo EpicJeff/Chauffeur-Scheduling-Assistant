@@ -50,6 +50,7 @@ export function groupRecord(plan, ref) {
 
 export function canTransform(r, tool) {
   if (!r || r.piece.state === 'ghost') return false;
+  if(r.piece.host?.piece)return false; // Shared face editing arrives in task 71.
   if(r.kind==='fireplaces')return ['move','rotate'].includes(tool);
   if (r.kind === 'porch_post') return tool === 'move' && r.porch?.state !== 'ghost';
   if (r.kind === 'wall') return tool !== 'scale';
@@ -129,7 +130,7 @@ export function hosted(r, at, { strict = false } = {}) {
     if ((r.piece.pitch || r.piece.roll) && !sameHostSurface(r.piece.host, next)) throw new Error('Clear pitch and roll before choosing a host surface.');
     return next;
   };
-  if (host.fireplace) return checked(hostedAt(r.building, host, at));
+  if (host.piece || host.fireplace) return checked(hostedAt(r.building, host, at, r.piece.offset || 0));
   if (host.ground) return checked({ ...host, at });
   if (host.wall || host.roof) {
     const w = r.building.walls.find(w => w.id === host.wall), roof = r.building.roofs?.find(p => p.id === host.roof);

@@ -186,6 +186,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
   }
   function accepts(e, t) {
     if (!t) return false;
+    if(e.piece.host?.piece)return t.building?.id===e.building;
     if (e.kind === 'opening') return t.kind === 'wall' && t.piece.kind !== 'separator';
     if (e.kind === 'terraces') return ['ground', 'terraces', 'beds'].includes(t.kind);
     if (e.pool) return t.kind === 'pool' && (t.piece.id || 'pool:0') === (e.pool || 'pool:0');
@@ -195,6 +196,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
     return ['room', 'porch', 'floor', 'terraces', 'hardscape', 'beds', 'ground'].includes(t.kind);
   }
   function refusal(e) {
+    if(e.piece.host?.piece)return 'This item keeps its host piece; paste within the same building.';
     return e.kind === 'opening' ? `A ${e.piece.kind === 'window' ? 'window' : 'door'} needs a wall.`
       : e.kind === 'terraces' ? 'A terrain pad needs ground or another pad.'
       : e.pool ? 'A pool feature must stay within the same pool.' : e.kind.endsWith('_fixture') ? 'A fixture needs a solid surface, not glass.' : 'This piece needs ground, a pad, a deck or a room floor.';
@@ -287,7 +289,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
     if (e.kind === 'item' || e.kind === 'anchor' || e.kind === 'device') {
       const at = e.at.map((v, i) => v + by[i]);
       const rotation = (e.piece.rotation || 0) + e.buildingRotation;
-      if (mode !== 3) b = t.building;
+      if (mode !== 3 && !e.piece.host?.piece) b = t.building;
       if (e.kind === 'item' && !b) return { ...without(e.piece, ['id', 'host', 'src', 'state', 'device', 'device_id']),
         op: 'add_site_item', list: 'furniture', id, at, rotation: (rotation % 360 + 360) % 360 };
       if (!b && e.kind === 'device' && mode === 3) {
@@ -308,7 +310,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
           offset: groundAt(plan, ...at) - buildingGround(plan, b) - (b.base || 0) + (e.piece.offset || 0) };
       }
       if (!b) throw new Error('A device anchor needs a building surface.');
-      const host = mode === 3 ? hostedAt(b, resolvedHost(b, e.piece.host), local(b, at)) : hostFor(t, at, e.piece.host);
+      const host = mode === 3 || e.piece.host?.piece ? hostedAt(b, resolvedHost(b, e.piece.host), local(b, at), e.piece.offset || 0) : hostFor(t, at, e.piece.host);
       if (e.kind === 'device' && keepIdentity) return { op: 'place_device', id, building: b.id, device: e.piece.device, host, offset: e.piece.offset || 0,
         ...fields(e.piece, ['facing_deg', 'orientation', 'rotation']) };
       return { ...without(e.piece, ['id', 'device', 'device_id', 'src', 'state']), op: e.kind === 'item' ? 'add_item'

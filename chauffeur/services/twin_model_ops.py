@@ -357,7 +357,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
                 fixture_id = twin_fixtures.remember_batch_references(work, member, references)
                 if fixture_id is not None:
                     fixture_authors[fixture_id] = index
-            deleted |= member.get('op') == 'delete'
+            deleted |= str(member.get('op', '')).startswith('delete')
         return work
 
     work = compose(True)
@@ -961,6 +961,9 @@ def _merge_joint(building, joint, before):
                                 item_host['at'] = -item_host.get('at', 0)
                 piece['host']['wall'] = keep['id']
                 piece['at'] = at
+                if name == 'runs' and sum((old_line['b'][i]-old_line['a'][i])*(line['b'][i]-line['a'][i]) for i in (0, 1)) < 0:
+                    from services.twin_piece_frames import reframe_piece_items
+                    reframe_piece_items(building, before.get('piece_building', {}), dict(kind='run', id=piece['id']))
             else:
                 hosts.rehost(building, piece['id'], {**host, 'wall': keep['id'], 'at': at})
     for roof in building.get('roofs', []):
@@ -995,6 +998,14 @@ def _drop_porch_records(building, pid):
 
 
 def _delete(building, pid, before):
+    # Generic piece deletion shares the same transaction/cascade as card ops.
+    for detail in building.get('porches_detail', []):
+        for collection, field, module in (
+                ('columns', 'post', twin_porch_posts), ('stairs', 'stair', twin_porch_stairs),
+                ('doors', 'door', twin_porch_doors), ('fireplaces', 'fireplace', twin_porch_fireplaces)):
+            if any(p.get('id') == pid for p in detail.get(collection, [])):
+                return module.apply_op({'buildings': [building]}, dict(op='delete_porch_'+field,
+                    building=building['id'], porch=detail['id'], **{field: pid}))
     wall = next((w for w in building['walls'] if w['id'] == pid), None)
     if wall is not None:
         building['walls'].remove(wall)
@@ -1030,7 +1041,7 @@ def _delete(building, pid, before):
         return f"Deleted the {room['name']}."
     if _drop_porch_records(building, pid):
         return 'Deleted the porch.'
-    for name in ('openings', 'anchors', 'items', 'roofs', 'dormers', 'extensions', 'stairs', 'solar_zones', 'fireplaces', 'runs'):
+    for name in ('openings', 'anchors', 'items', 'roofs', 'dormers', 'extensions', 'stairs', 'solar_zones', 'fireplaces', 'runs', 'chimneys'):
         piece = next((p for p in building.get(name, []) if p['id'] == pid), None)
         if piece is not None:
             deleted_solar = name == 'roofs' and any(z.get('roof') == pid for z in building.get('solar_zones', []))
@@ -1186,6 +1197,8 @@ def _place_device(model, op, actor):
         return
     building = _find(model, 'buildings', op.get('building'))
     host = deepcopy(op.get('host'))
+    if isinstance(host, dict) and 'piece' in host:
+        raise Refused('Only items can hang on a piece.')
     if isinstance(host, dict) and 'fireplace' in host:
         raise Refused('Devices need a wall, floor, ceiling or door; only items hang on a fireplace.')
     reason = twin_model._host_error(host, building)
@@ -1248,6 +1261,9 @@ def _opening_clear(building, piece, noun):
 
 def _rehost(building, piece, host, opening=False):
     host = deepcopy(host)
+    if (isinstance(host, dict) and 'piece' in host
+            and not any(p is piece for p in building.get('items', []))):
+        raise Refused('Only items can hang on a piece.')
     if (isinstance(host, dict) and 'fireplace' in host
             and not any(p is piece for p in building.get('items', []))):
         raise Refused('Only items can hang on a fireplace.')
@@ -3135,7 +3151,7 @@ def normalization_buildings(op, model=None):
             # Direct connected deletes cannot delete the building itself.
             local = 'id' in op and any(p.get('id') == pid for name in (
                 'joints', 'walls', 'rooms', 'openings', 'anchors', 'items', 'roofs',
-                'dormers', 'extensions', 'stairs', 'solar_zones', 'porches_detail', 'fireplaces', 'runs')
+                'dormers', 'extensions', 'stairs', 'solar_zones', 'porches_detail', 'fireplaces', 'runs', 'chimneys')
                 for p in building.get(name, [])) and not any(
                     p.get('id') == pid and p.get('device') for p in building.get('anchors', []))
             if 'id' not in op:
@@ -3184,14 +3200,22 @@ def roof_support_noop(model, op):
 def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
     if isinstance(op, dict) and op.get('op') == 'batch':
         return apply_batch(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized, _bed_notes=_bed_notes)
+    # Capture before an in-place batch member can delete and later reuse an id.
+    piece_before = (deepcopy(model) if isinstance(op, dict) and str(op.get('op', '')).startswith('delete')
+                    and any((i.get('host') or {}).get('piece') for b in model.get('buildings', []) for i in b.get('items', [])) else None)
     result, words = _apply(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized,
                            _batch_inplace=_batch_inplace, _bed_notes=_bed_notes)
+    if piece_before is not None:
+        from services.twin_piece_frames import cascade_piece_items
+        cascade_piece_items(piece_before, result)
     if not _batch_inplace and not roof_support_noop(model, op):
         _finish_model(_normalized[0] if _normalized is not None else model, result)
     return result, words
 
 
 def _finish_model(before, result, *, _references=None):
+    from services.twin_piece_frames import cascade_piece_items
+    cascade_piece_items(before, result)
     from services import twin_fixtures, twin_objects
     twin_objects.clear_deleted_docks(before, result)
     # A changed/deleted wall can invalidate a fireplace without losing its record.

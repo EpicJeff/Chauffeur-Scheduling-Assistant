@@ -413,10 +413,22 @@ def _network(building, levels, notes):
 def _host_error(host, building):
     if not isinstance(host, dict):
         return 'missing host'
-    kinds = [key for key in ('wall', 'floor', 'ceiling', 'ground', 'roof', 'opening', 'fireplace') if key in host]
+    kinds = [key for key in ('wall', 'floor', 'ceiling', 'ground', 'roof', 'opening', 'fireplace', 'piece') if key in host]
     if len(kinds) != 1:
         return 'invalid host'
     kind = kinds[0]
+    if kind == 'piece':
+        from services.twin_piece_frames import piece_frame, PIECE_KINDS
+        ref = host['piece']
+        if not isinstance(ref, dict) or ref.get('kind') not in PIECE_KINDS:
+            return 'unknown piece host kind'
+        if piece_frame(building, ref) is None:
+            return 'The host piece is missing.'
+        vector = lambda v: isinstance(v, list) and len(v) == 3 and all(twin_plan._number(n) for n in v)
+        if not vector(host.get('at')) or not vector(host.get('normal')):
+            return 'invalid piece host coordinates'
+        import math
+        return None if abs(math.hypot(*host['normal']) - 1) <= 1e-3 else 'piece host normal must have unit length'
     if kind == 'ground':
         return None if host['ground'] is True and twin_plan._point(host.get('at')) else 'invalid ground host'
     collection = ('walls' if kind == 'wall' else 'roofs' if kind == 'roof'
@@ -530,6 +542,8 @@ def _pieces(building, notes):
             reason = _host_error(item.get('host'), building)
             if name != 'items' and isinstance(item.get('host'), dict) and 'fireplace' in item['host']:
                 reason = 'only items can hang on a fireplace'
+            if name != 'items' and isinstance(item.get('host'), dict) and 'piece' in item['host']:
+                reason = 'only items can hang on a piece'
             if name == 'anchors':
                 item.setdefault('offset', 0)
                 item.setdefault('device', None)
@@ -564,6 +578,8 @@ def _pieces(building, notes):
         reason = _host_error(item.get('host'), building)
         if isinstance(item.get('host'), dict) and 'fireplace' in item['host']:
             reason = 'only items can hang on a fireplace'
+        if isinstance(item.get('host'), dict) and 'piece' in item['host']:
+            reason = 'only items can hang on a piece'
         if not twin_plan._number(item['offset']):
             reason = reason or 'invalid offset'
         if reason:

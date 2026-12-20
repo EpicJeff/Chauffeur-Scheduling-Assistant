@@ -1,4 +1,5 @@
 import { floorPiece } from './kitchen_runs.js';
+import { copyPieceHostChecks } from './piece_host_checks.js';
 import { yardFireplace, yardFireplaceFrame, yardFireplaceOutline } from './yard_fireplaces.js';
 import { kitchenStats } from './kitchen_cost.js';
 import { createRunDrag } from './run_drag.js';
@@ -3124,6 +3125,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             }
             render();
           };
+          copyPieceHostChecks(previous.get(id),after);
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
             showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
             reuseMaterials: entry.model.materials,

@@ -390,6 +390,14 @@ export function structurePatch(before, after, stretched = null) {
     }
   }
   if (!walls.size && !rooms.size && !porches.size && !roofs.size && !changedRuns.size) {
+    // An item-only deform omits the host's meshes. Keep generation for these
+    // edits; structural patches below already include each affected host and
+    // its children, so post and porch edits retain their existing local path.
+    const pieceChildren=new Set([...changedIds(before.items||[],after.items||[])].filter(id=>
+      [before,after].some(b=>b.items?.some(i=>i.id===id&&i.host?.piece))));
+    if(pieceChildren.size)return {walls:new Set(),rooms:new Set(),floors:new Set(),children:pieceChildren,
+      owners:new Set(pieceChildren),roofs:new Set(),porches:new Set(),foundation:false,
+      fallback:'piece host reseating',allowFollow:false};
     // Non-deformable hosted object transforms (scale, rotation, scale_axes,
     // mirror) patch only their own item/anchor owners without rebuilding.
     const children = new Set();
@@ -577,7 +585,8 @@ export function structurePatch(before, after, stretched = null) {
     for (const p of b.solar_zones || []) if (roofIds.has(p.roof)) owners.add(p.id);
     for (const p of [...b.items || [], ...b.anchors || [], ...b.fixtures || []])
       if (walls.has(p.host?.wall) || rooms.has(p.host?.floor ?? p.host?.ceiling) || roofIds.has(p.host?.roof)
-          || p.host?.fireplace && owners.has(p.host.fireplace)) {
+          || p.host?.fireplace && owners.has(p.host.fireplace)
+          || p.host?.piece && (owners.has(p.host.piece.id) || porches.has(p.host.piece.porch))) {
         children.add(p.id); owners.add(p.id);
       }
   }

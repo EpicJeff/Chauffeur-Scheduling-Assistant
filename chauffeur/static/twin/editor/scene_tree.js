@@ -1,5 +1,6 @@
 import { floorPiece, runFrame, islandFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
+import { pieceFrame } from '../piece_frames.js';
 import { porchFireplaces } from '../porch_fireplaces.js';
 import { porchDoors, porchDoor } from '../porch_doors.js';
 import { icon } from './icons.js';
@@ -65,6 +66,7 @@ export function sceneRows(plan, haState = null) {
       const host = p.host || {}, anchored=anchorHost(p), wall = (b.walls || []).find(w => w.id === (p.wall || host.wall || (anchored?.kind==='wall'?anchored.id:null)));
       const anchor = (b.anchors || []).find(a => a.id === host.anchor);
       const opening = (b.openings || []).find(o => o.id === host.opening);
+      if(host.piece) return rooms.get(host.piece.porch) || levels.get(pieceFrame(b,host.piece)?.level) || building;
       if (host.fireplace) {
         const fp = b.fireplaces?.find(f => f.id === host.fireplace), frame = fp && roomFireplaceFrame(b,fp);
         return rooms.get(frame?.room?.id) || levels.get(frame?.wall.level) || building;

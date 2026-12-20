@@ -80,6 +80,8 @@ const caps = (move, rotate = '', scale = '') => {
 // Keep the design in step.
 function capsFor(r) {
   const p = r.piece;
+  // Face sliding/rehosting belongs to the shared surface editor (task 71).
+  if(p.host?.piece)return caps('','','');
   if(r.kind==='fireplaces')return caps('xy','z');
   if (r.kind === 'bed_plant') return caps('xy');
   if (r.kind === 'building') return caps('xyz', 'z');
@@ -163,6 +165,7 @@ export function transformCaps(plan, ref) {
 export function transformOperation(plan, ref, delta) {
   const r = transformRecord(plan, ref), c = r && capsFor(r);
   if (!c) throw new Error('Choose a piece to transform.');
+  if(r.piece.host?.piece)throw new Error('Move the host piece; surface editing is not available here yet.');
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
   if (r.kind === 'bed_plant') {
     if (!Array.isArray(delta.move) || delta.move.length !== 3 || !delta.move.every(Number.isFinite) || delta.move[2])
