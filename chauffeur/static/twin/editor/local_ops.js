@@ -1,3 +1,4 @@
+import { mirrorLayout, followMirrorLights, syncMirrorModels } from './bath_lights.js';
 import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
@@ -1064,9 +1065,13 @@ function applyOne(plan, operation, mutable = false) {
     if(operation.op!=='add_run'&&!building.runs?.some(r=>r.id===operation.run))throw new LocalMissing('That kitchen or built-in is missing.');
     const prior=building.runs?.find(r=>r.id===operation.run);
     const frameOf=r=>r?(floorPiece(r)?islandFrame(building,r):runFrame(building,r)):null;
-    const oldLevel=frameOf(prior)?.level?.id??null;
+    const oldLevel=frameOf(prior)?.level?.id??null,oldLayout=mirrorLayout(prior);
     if(applyRunOperation(building,operation))return null;
     const current=operation.op==='add_run'?building.runs.at(-1):building.runs.find(r=>r.id===operation.run);
+    if(operation.op==='update_run'){
+      if(oldLayout!==mirrorLayout(current)){if(!followMirrorLights(preview,building,current))return null;}
+      else if(!syncMirrorModels(preview,building,prior,current))return null;
+    }
     return {plan:preview,building:building.id,level:current?frameOf(current)?.level?.id??null:oldLevel,touched:null};
   }
   if (ROOM_FIREPLACE_OPS.includes(operation.op)) {

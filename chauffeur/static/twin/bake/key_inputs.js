@@ -73,6 +73,7 @@ const generatorStamp = (plan, modelMirror = false) => {
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>['kitchen','island'].includes(r.kind??'kitchen')&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>['cooktop','rangetop'].includes(e.type)&&e.model)&&runError(b,r)===null)) ? '+cooktop-rest-2' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>['kitchen','island'].includes(r.kind??'kitchen')&&!['ghost','proposal'].includes(r.state)&&r.elements?.some(e=>e.type==='rangetop'&&e.variant==='doors')&&runError(b,r)===null)) ? '+rangetop-doors-1' : '')
     + (modelMirror ? '+model-mirror-part-1' : '')
+    + (Object.values(plan?.light_fixtures||{}).some(rows=>rows.some(f=>f.shape==='model'&&(f.scale_axes||f.pendant_drop_ft!=null))) ? '+vanity-fixtures-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&(r.materials?.pan||(r.elements||[]).some(e=>e.tile_top||e.frame||e.trim||e.front||e.type==='shower'||e.type==='tub'&&e.shower==='glass')))) ? '+shower-frame-3' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.type==='shower'&&(e.bench||e.fixtures)))) ? '+shower-fixtures-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>r.kind==='bath_floor'&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null&&r.elements?.some(e=>e.filler==='back'))) ? '+tub-back-filler-1' : '')

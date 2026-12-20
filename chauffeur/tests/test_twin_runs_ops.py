@@ -95,14 +95,14 @@ const b=input.plan.buildings[0];console.log('BATCH '+JSON.stringify(mirrorLightB
             self.assertEqual(model,before,'one batch never mutates its input')
             lights=changed['buildings'][0]['runs'][0]['elements'][0]['upper']['lights']
             fixtures=changed['light_fixtures'][lights['entity']]
-            self.assertEqual(len(fixtures),1 if style=='bar' else 2)
+            self.assertEqual(len(fixtures),2 if style=='sconces' else 1)
             self.assertEqual(lights['ids'],[f['id'] for f in fixtures])
             for fixture in fixtures:
                 twin_fixtures.validate(fixture)
                 for anchor in fixture.get('anchors',[fixture.get('anchor')]):
                     self.assertEqual(anchor['host'],dict(kind='wall',id='middle',building='demo',frame='piece'))
             slid,_=ops.apply(changed,command('update',run='run:0',at=9))
-            self.assertEqual(slid['light_fixtures'],changed['light_fixtures'],'run slides leave lights placed')
+            self.assertNotEqual(slid['light_fixtures'],changed['light_fixtures'],'run slides carry the owned model lamps')
             thickened=copy.deepcopy(changed)
             wall=next(w for w in thickened['buildings'][0]['walls'] if w['id']=='middle')
             wall['thickness']+=.25

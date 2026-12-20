@@ -829,5 +829,159 @@
     },
     "category": "lamp",
     "object_kind": "lamp"
+  },
+  "house_vanity_bar": {
+    "kind": "model",
+    "source": "bundled",
+    "name": "Vanity light bar",
+    "licence": "CC0",
+    "files": {
+      "model.glb": "house_vanity_bar.glb"
+    },
+    "model": "model.glb",
+    "size": [
+      0.6095999999999999,
+      0.1016,
+      0.07619999999999999
+    ],
+    "anchors": [
+      {
+        "id": "mount",
+        "kind": "mount",
+        "name": "Mount",
+        "at": [
+          0,
+          0.0508,
+          -0.038099999999999995
+        ],
+        "dir": [
+          0,
+          0,
+          -1
+        ]
+      },
+      {
+        "id": "diffuser",
+        "kind": "light",
+        "name": "Diffuser",
+        "shape": "line",
+        "at": [
+          -0.29209999999999997,
+          0.0508,
+          0.038099999999999995
+        ],
+        "to": [
+          0.29209999999999997,
+          0.0508,
+          0.038099999999999995
+        ],
+        "dir": [
+          0,
+          0,
+          1
+        ],
+        "width_in": 1,
+        "share": 1
+      }
+    ],
+    "parts": [
+      {
+        "key": "Nickel",
+        "name": "Nickel",
+        "triangles": 108,
+        "has_uv": false,
+        "opaque": true
+      },
+      {
+        "key": "Diffuser",
+        "name": "Diffuser",
+        "triangles": 300,
+        "has_uv": false,
+        "opaque": true
+      }
+    ],
+    "parts_version": 1,
+    "cost": {
+      "triangles": 408
+    },
+    "glow": [
+      "Diffuser"
+    ],
+    "category": "lamp",
+    "object_kind": "lamp"
+  },
+  "house_pendant": {
+    "kind": "model",
+    "source": "bundled",
+    "name": "Vanity pendant",
+    "licence": "CC0",
+    "files": {
+      "model.glb": "house_pendant.glb"
+    },
+    "model": "model.glb",
+    "size": [
+      0.17779999999999999,
+      0.762,
+      0.17779999999999999
+    ],
+    "anchors": [
+      {
+        "id": "mount",
+        "kind": "mount",
+        "name": "Canopy",
+        "at": [
+          0,
+          0.762,
+          0
+        ],
+        "dir": [
+          0,
+          1,
+          0
+        ]
+      },
+      {
+        "id": "bulb",
+        "kind": "light",
+        "name": "Bulb",
+        "shape": "point",
+        "at": [
+          0,
+          0.08889999999999999,
+          0
+        ],
+        "dir": [
+          0,
+          -1,
+          0
+        ],
+        "share": 1
+      }
+    ],
+    "parts": [
+      {
+        "key": "Nickel",
+        "name": "Nickel",
+        "triangles": 112,
+        "has_uv": false,
+        "opaque": true
+      },
+      {
+        "key": "Diffuser",
+        "name": "Diffuser",
+        "triangles": 192,
+        "has_uv": false,
+        "opaque": true
+      }
+    ],
+    "parts_version": 1,
+    "cost": {
+      "triangles": 304
+    },
+    "glow": [
+      "Diffuser"
+    ],
+    "category": "lamp",
+    "object_kind": "lamp"
   }
 }

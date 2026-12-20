@@ -523,11 +523,10 @@ def bath_vanities_demo_model(wet=False, shower_options=False, pan_material=None)
     # fixture + upper.lights contract used by the card (no live HA required).
     entity='light.demo_bathroom_vanity'
     ids=[f'fixture:00000000-0000-4000-8000-00000000003{i}' for i in (7,8)]
-    lights=[]
-    for fid,x in zip(ids,(7+6/12,2+6/12)):
-        at=[x,10-.25-1.25/12,58/12]
-        lights.append(dict(op='add_light_fixture',entity_id=entity,fixture=dict(id=fid,shape='point',ref='absolute',at=at,
-            anchor=dict(host=dict(kind='wall',id='w2',building='synth-house',frame='piece'),local=[12-x,10-at[1],at[2]]))))
+    from services.twin_bath_lights import mirror_fixtures
+    b=model['buildings'][0];run=b['runs'][0]
+    lights=[dict(op='add_light_fixture',entity_id=entity,fixture={**fixture,'id':fid})
+        for fid,fixture in zip(ids,mirror_fixtures(model,b,run,0,'sconces'))]
     elements=copy.deepcopy(model['buildings'][0]['runs'][0]['elements'])
     elements[0]['upper']['lights']=dict(style='sconces',entity=entity,ids=ids)
     model=twin_model_ops.apply(model,dict(op='batch',ops=[*lights,dict(op='update_run',building='synth-house',run='run:0',elements=elements)]))[0]

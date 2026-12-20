@@ -159,8 +159,17 @@ export function mountTransform({ at, normal = [0, 0, 1], rotationDeg = 0, scale 
 // World transform of a modelled fixture's model root. `fixture.at` is the mount point in
 // absolute lot feet (after resolveFixture), `mount_normal` the host surface normal (lot frame,
 // out of the surface).
+// The bundled pendant has a telescoping cord: shade and canopy keep their
+// authored dimensions. Its mount rises with the cord; its bulb stays in shade.
+export function fixtureModelFrame(fixture, frame) {
+  if(fixture.model!=='house_pendant'||fixture.pendant_drop_ft==null||!frame)return frame;
+  const height=fixture.pendant_drop_ft*FT/fixScale(frame.fix,frame.size);
+  return {...frame,anchors:(frame.anchors||[]).map(a=>a.kind==='mount'?{...a,at:[a.at[0],height,a.at[2]]}:a)};
+}
+
 export function fixtureModelTransform(fixture, frame) {
-  const scale = [1, 1, 1].map(() => fixture.scale ?? 1);
+  frame = fixtureModelFrame(fixture, frame);
+  const scale = (fixture.scale_axes || [1, 1, 1]).map(v => v * (fixture.scale ?? 1));
   return { ...mountTransform({ at: fixture.at, normal: fixture.mount_normal || [0, 0, 1], rotationDeg: fixture.rotation_deg || 0, scale }, frame), scale };
 }
 
@@ -235,6 +244,7 @@ export function modelFirePoints(frame, { position, quaternion, scale = [1, 1, 1]
 // No light points: one point light at the mount, so a model without anchors still lights.
 // `share` is the fraction of the fixture's own weight (sums to 1).
 export function modelLightSources(fixture, frame) {
+  frame = fixtureModelFrame(fixture, frame);
   const { position, quaternion, scale } = fixtureModelTransform(fixture, frame);
   const lights = anchorsOf(frame, 'light');
   if (!lights.length) return [{ id: `${fixture.id}#mount`, shape: 'point', ref: 'absolute', at: [...fixture.at], share: 1 }];

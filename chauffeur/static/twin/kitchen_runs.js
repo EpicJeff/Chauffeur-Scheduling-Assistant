@@ -1,3 +1,4 @@
+import { cachedModelRecord } from './twin_library.js';
 // Kitchen runs; keep services/twin_runs.py in step with this file.
 import { wallFaceFrame, wallFaceLine, wallFaceRects, segDist, contains } from './wall_face.js';
 import { recordError as fireplaceRecordError } from './room_fireplaces.js';
@@ -471,9 +472,18 @@ function bathRecordError(value){
       if('lights' in u){
         if(!mirror)return 'Lights go on a mirror.';
         const lights=u.lights;
-        if(!object(lights)||Object.keys(lights).some(k=>!['style','entity','ids'].includes(k))||!['sconces','bar','pendants'].includes(lights.style))return 'Choose sconces, bar or pendants for the lights.';
+        if(!object(lights)||Object.keys(lights).some(k=>!['style','entity','ids','model'].includes(k))||!['sconces','bar','pendants'].includes(lights.style))return 'Choose sconces, bar or pendants for the lights.';
         if(typeof lights.entity!=='string'||!/^light\.[a-z0-9_]+$/.test(lights.entity)||lights.entity.trim()!==lights.entity)return 'Choose a light entity for the mirror lights.';
         if(!Array.isArray(lights.ids)||lights.ids.some(id=>typeof id!=='string'))return 'Choose fixture ids for the mirror lights.';
+        if('model' in lights){
+          if(lights.model===null)delete lights.model;
+          else{
+            const asset=typeof lights.model==='string'?lights.model.replace(/^polyhaven:/,''):null;
+            const lamp=asset&&cachedModelRecord(asset);
+            if(!lamp||![lamp.kind,lamp.object_kind,lamp.category].includes('lamp')||!lamp.anchors?.some(a=>a.kind==='light'))return 'Choose a lamp model with a light point.';
+            lights.model=asset;
+          }
+        }
       }
       if(Object.keys(u).some(k=>!allowed.includes(k)))return `Choose a valid upper for ${name}.`;
       const defaults=bathUpperDefaults(e,width);

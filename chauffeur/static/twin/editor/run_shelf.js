@@ -1,3 +1,4 @@
+import { modelRecord } from '../twin_library.js';
 import { mirrorLightBatch, mirrorLightDeletes, bathroomLightEntities } from './bath_lights.js';
 import { twinDanger, twinAttention } from '../palette.js';
 import { kitchenRun, elementFootprintIn, laundryMinimumIn, islandBackSpan, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BATH_SLOTS, BATH_RANGES, BATH_UPPERS, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt, STACKED_TALL_TYPES } from '../kitchen_runs.js';
@@ -30,9 +31,9 @@ export function drawRunShelf(host,record,options) {
     if(!canEdit())return false;
     error.textContent='';if(!latest())throw new Error(bath?'That bathroom is missing.':island?'That island is missing.':built?'That built-in is missing.':'That kitchen run is missing.');
     const next=await (typeof patch==='function'?patch():patch);if(next===false)return false;
-    const {lightDeletes,lightUpdates,...fields}=next;
+    const {lightDeletes,...fields}=next;
     if(fields.elements)for(const [i,e] of fields.elements.entries())if(e.faces&&(e.type!=='pantry'||bath||built||island||i!==0&&i!==fields.elements.length-1))delete e.faces;
-    const update=operation(fields),lightOps=[...(lightDeletes||[]),...(lightUpdates||[])];
+    const update=operation(fields),lightOps=lightDeletes||[];
     await op(lightOps.length?{op:'batch',ops:[...lightOps,update]}:update);afterSave?.();onSaved?.();return true;
   })).catch(err=>{fail(err);return false;});
   const section=name=>{const s=document.createElement('section');s.setAttribute('aria-label',name);const h=document.createElement('h4');h.textContent=name;s.append(h);root.append(s);return s;};
@@ -199,15 +200,12 @@ export function drawRunShelf(host,record,options) {
     const original=latest(),elements=structuredClone(original.elements),edited=elements[index],lights=edited.upper?.lights;
     edit(edited,elements);
     const at=elements.indexOf(edited);
-    let lightDeletes,lightUpdates;
+    let lightDeletes;
     if(bath&&lights&&(at<0||kitchenRun({...original,elements}).elements[at]?.upper.type!=='mirror')){
       const choice=await window.promptChoice('Keep its lights?','The mirror can leave its lights in place.',[{value:'keep',label:'Keep'},{value:'delete',label:'Delete'}]);
       if(!choice)return false;
       if(choice==='delete')lightDeletes=mirrorLightDeletes(getPlan(),[{kind:'bath',elements:[original.elements[index]]}]);
       if(edited.upper)delete edited.upper.lights;
-    }
-    if(bath&&lights&&at>=0&&edited.upper?.lights&&edited.type!==original.elements[index].type){
-      lightUpdates=mirrorLightBatch(getPlan(),building(),{...original,elements},at,'replace').ops;
     }
     for(const [i,el] of elements.entries()){
       if(bath||built||island||el.type!=='pantry'||i!==0&&i!==elements.length-1)delete el.faces;
@@ -215,7 +213,7 @@ export function drawRunShelf(host,record,options) {
     }
     const element=elements[index];
     if(!bath&&!built&&!island&&element?.upper?.type==='niche'&&(element.width_in??typeMap[element.type].width_in[2])<24)element.upper={type:'none'};
-    return {elements,lightDeletes,lightUpdates};
+    return {elements,lightDeletes};
   });
   for(const [index,e] of p.elements.entries()){
     const row=document.createElement('section');row.dataset.runElement=String(index);row.setAttribute('aria-label',`Element ${index+1}`);elements.append(row);
@@ -327,7 +325,16 @@ export function drawRunShelf(host,record,options) {
         })).catch(err=>{fail(err);return false;});
         for(const [style,text] of [['sconces','Sconces'],['bar','Bar'],['pendants','Pendants']])button(group,text,()=>saveLights('add',style));
         if(lights){
-          const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent='Lights stay where placed; Re-place lights moves them to the mirror.';group.append(note);
+          drawOpeningModelSlot(group,{...record,piece:{model:lights.model}},{...options,report:fail,showParts:false,expectedKind:'lamp',
+            generatedLabel:'Built-in fixture',modelLabel:'Fixture model',subject:'mirror fixture',
+            acceptModel:entry=>[entry.kind,entry.object_kind,entry.category].includes('lamp')&&entry.anchors?.some(a=>a.kind==='light'),
+            rejectedModelReason:()=> 'Choose a lamp model with a light point.',
+            assign:model=>queue(async()=>{
+              if(!canEdit()||!latest())return;
+              if(model)await modelRecord(model);
+              await op(mirrorLightBatch(getPlan(),building(),latest(),index,'model',{model}));onSaved?.();
+            })});
+          const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent='Lights follow the mirror. Re-place lights resets them.';group.append(note);
           button(group,'Re-place lights',()=>saveLights('replace'));button(group,'Remove lights',()=>saveLights('remove'));
         }
       }

@@ -573,10 +573,20 @@ def _bath_record_error(value):
             if 'lights' in u:
                 if not mirror: return 'Lights go on a mirror.'
                 lights=u['lights']
-                if not isinstance(lights,dict) or set(lights)-{'style','entity','ids'} or lights.get('style') not in ('sconces','bar','pendants'):
+                if not isinstance(lights,dict) or set(lights)-{'style','entity','ids','model'} or lights.get('style') not in ('sconces','bar','pendants'):
                     return 'Choose sconces, bar or pendants for the lights.'
                 if not isinstance(lights.get('entity'),str) or not re.fullmatch(r'light\.[a-z0-9_]+',lights['entity']): return 'Choose a light entity for the mirror lights.'
                 if not isinstance(lights.get('ids'),list) or any(not isinstance(fid,str) for fid in lights['ids']): return 'Choose fixture ids for the mirror lights.'
+                if 'model' in lights:
+                    from services import twin_model_records
+                    if lights['model'] is None: del lights['model']
+                    else:
+                        asset=twin_model_records.canonical_asset_id(lights['model'])
+                        try: lamp=twin_model_records.get(asset) if isinstance(asset,str) and re.fullmatch(r'[A-Za-z0-9_-]+',asset) else None
+                        except (KeyError, ValueError): lamp=None
+                        if not lamp or not (lamp.get('object_kind')=='lamp' or lamp.get('category')=='lamp' or lamp.get('kind')=='lamp') or not any(a.get('kind')=='light' for a in (lamp.get('anchors') or [])):
+                            return 'Choose a lamp model with a light point.'
+                        lights['model']=asset
             if set(u)-allowed: return f'Choose a valid upper for {name}.'
             defaults=bath_upper_defaults(e,width)
             if 'frame' in u and u['frame'] not in ('frameless','framed'): return 'Choose frameless or framed for the mirror.'

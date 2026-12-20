@@ -3288,7 +3288,17 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     if kind in twin_porch_fireplaces.OPS:
         return model, twin_porch_fireplaces.apply_op(model, op, actor)
     if kind in twin_runs.OPS:
-        return model, twin_runs.apply_op(model, op, actor)
+        from services.twin_bath_lights import mirror_layout
+        before = next((r for b in model['buildings'] if b['id'] == op['building'] for r in b.get('runs',[]) if r['id'] == op.get('run')), None)
+        layout = mirror_layout(before)
+        words = twin_runs.apply_op(model, op, actor)
+        if kind == 'update_run':
+            from services.twin_bath_lights import follow_run, sync_models
+            building = next(b for b in model['buildings'] if b['id'] == op['building'])
+            run = next(r for r in building['runs'] if r['id'] == op['run'])
+            if layout != mirror_layout(run): follow_run(model, building, run)
+            else: sync_models(model, building, before, run)
+        return model, words
     if kind in twin_room_fireplaces.OPS:
         return model, twin_room_fireplaces.apply_op(model, op, actor)
     if kind in twin_porch_doors.OPS:

@@ -167,6 +167,10 @@ assert 'twin-bath-model-mirror' in SURFACE_LABELS
         self.assertEqual(b['runs'][0]['materials'],b['runs'][1]['materials'])
         self.assertEqual(b['runs'][0]['materials']['doors']['color'],'#6b4a2f')
         self.assertTrue(any(o['wall']=='w0' and o['kind']=='window' for o in b['openings']))
+        self.assertIn('twin-bath-vanity-lights',demo_capture.ALL_SHOTS)
+        self.assertIn('twin-bath-vanity-lights',demo_capture.OPT_IN_SHOTS)
+        self.assertIn('twin-bath-vanity-lights',demo_capture.SURFACE_LABELS)
+        self.assertEqual(demo_capture._still_names(['twin-bath-vanity-lights']),['twin-bath-vanity-lights'])
         self.assertIn('twin-bath-vanities',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-mirror',demo_capture.OPT_IN_SHOTS)
         self.assertIn('twin-bath-mirror',demo_capture.SURFACE_LABELS)
@@ -423,7 +427,7 @@ for(const high of [true,false]){
         from tools import demo_capture as demo
         from playwright.sync_api import TimeoutError as BrowserTimeout
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub')))")
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test).startswith('any((name in editor_shots') and 'twin-bath-mirror' in ast.unparse(n.test))
         code=compile(ast.Module(body=[bake],type_ignores=[]),'<bath-bake>','exec')
         for index in (0,1):
             for field,reason,label in [('blocked','Baking needs High or Max quality','blocked'),('error','atlas failed','error')]:
@@ -458,8 +462,8 @@ assert.ok(wait(),'settled blocked state ends the wait');
         sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
         from tools import demo_capture as demo
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="any((name in editor_shots for name in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub')))")
-        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot in ('twin-bath-mirror', 'twin-bath-vanities', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub')")
+        bake=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test).startswith('any((name in editor_shots') and 'twin-bath-mirror' in ast.unparse(n.test))
+        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test).startswith('shot in (') and 'twin-bath-mirror' in ast.unparse(n.test) and 'twin-bath-vanities' in ast.unparse(n.test))
         editor=Mock()
         editor.evaluate.return_value={}
         scope=dict(editor=editor,editor_shots=['twin-bath-mirror','twin-bath-vanities'],first_editor_shot='twin-bath-mirror',shot='twin-bath-mirror',
@@ -470,7 +474,7 @@ assert.ok(wait(),'settled blocked state ends the wait');
         self.assertEqual(editor.wait_for_function.call_count,3)
         self.assertEqual(editor.wait_for_function.call_args.kwargs['timeout'],demo.BAKE_TIMEOUT)
         self.assertIn("v.reflectionsChanged('bake')",editor.evaluate.call_args.args[0])
-        pose=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="shot == 'twin-bath-mirror'")
+        pose=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test).startswith('shot in (') and 'twin-bath-mirror' in ast.unparse(n.test) and 'twin-bath-vanities' not in ast.unparse(n.test))
         editor.reset_mock();exec(compile(ast.Module(body=pose.body,type_ignores=[]),'<bath-pose>','exec'),scope)
         from twin_editor_dom import PRELUDE,run_node
         code,output=run_node(PRELUDE+r'''

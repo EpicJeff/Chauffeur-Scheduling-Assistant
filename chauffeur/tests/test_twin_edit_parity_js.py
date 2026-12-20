@@ -40,7 +40,7 @@ const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
 const mirrorPlan=fixture(),mirrorBuilding=mirrorPlan.buildings[0],mirrorRun={id:'run:0',kind:'bath',host:{wall:'w0',side:'left'},at:8,elements:[{type:'vanity'}]};
 mirrorBuilding.runs=[mirrorRun];
 const mirrorFixture={...mirrorFixtures(mirrorPlan,mirrorBuilding,mirrorRun,0,'bar')[0],id:'fixture:00000000-0000-4000-8000-000000000037'};
-assert.ok(mirrorFixture.anchors.every(a=>a.host.frame==='piece'));
+assert.ok(mirrorFixture.anchor.host.frame==='piece');
 const mirrorLights={style:'bar',entity:'light.demo_vanity',ids:[mirrorFixture.id]};
 function corpusFixture(){
  if(input.parityPlan)return input.parityPlan;

@@ -20,7 +20,7 @@ MAX_SHARE = 1e6
 OPS = ('add_light_fixture', 'update_light_fixture', 'delete_light_fixture', 'set_light_output', 'set_camera_view', 'set_climate_zone')
 _SHAPES = {
     'point': {'at', 'offset_ft', 'rotation_deg', 'anchor'},
-    'model': {'at', 'model', 'mount_normal', 'rotation_deg', 'offset_ft', 'scale', 'anchor'},
+    'model': {'at', 'model', 'mount_normal', 'rotation_deg', 'offset_ft', 'scale', 'scale_axes', 'pendant_drop_ft', 'anchor'},
     'spot': {'at', 'aim', 'cone_deg', 'softness', 'offset_ft', 'rotation_deg', 'anchor'},
     'line': {'path', 'snap', 'anchors', 'facing', 'width_in', 'detached', 'offset_ft'},
     'area': {'at', 'size_ft', 'facing', 'rotation_deg', 'offset_ft', 'anchor', 'glow_part'},
@@ -157,6 +157,11 @@ def validate(fixture):
         f['model'] = asset
         if 'scale' in f:
             f['scale'] = _number(f['scale'], 'model scale', .05, 20)
+        if 'pendant_drop_ft' in f:
+            if asset != 'house_pendant': raise ValueError('Only the bundled pendant has an adjustable cord.')
+            f['pendant_drop_ft'] = _number(f['pendant_drop_ft'], 'pendant drop in feet', .125, 50)
+        if 'scale_axes' in f:
+            f['scale_axes'] = [_number(v, 'model axis scale', .05, 20) for v in _vector(f['scale_axes'], 3, 'Model axis scale')]
         normal = _vector(f.get('mount_normal', [0, 0, 1]), 3, 'Mount normal')
         length = math.hypot(*normal)
         if length == 0:
@@ -920,6 +925,8 @@ def apply_op(model, op, *, _defer_resolve=False):
             candidate.pop('share', None)
         if 'anchors' in change and change['anchors'] is None:
             candidate.pop('anchors', None)
+        for optional in ('scale_axes', 'pendant_drop_ft'):
+            if optional in change and change[optional] is None: candidate.pop(optional, None)
         requested_normal = candidate.get('mount_normal')
         if (candidate.get('shape') == 'model' and isinstance(requested_normal, str)
                 and requested_normal in ('out', 'down', 'up')

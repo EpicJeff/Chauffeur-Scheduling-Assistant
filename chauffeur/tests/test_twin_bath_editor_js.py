@@ -199,7 +199,7 @@ for(const direction of ['right','left'])await test(`Moving a lit vanity ${direct
   const run=h.getPlan().buildings[0].runs[0];
   assert.equal(asked,0);assert.deepEqual(run.elements.map(e=>e.type),direction==='right'?['tower','vanity']:['vanity','tower']);
   assert.deepEqual(run.elements[1-index].upper.lights,lights);
-  assert.deepEqual(h.getPlan().light_fixtures,before.light_fixtures,'a pure move leaves fixture positions intact');
+  assert.notDeepEqual(h.getPlan().light_fixtures,before.light_fixtures,'owned lights follow reordered vanity');
   assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'update_run');
  }finally{window.promptChoice=prompt;h.dispose();}
 });
@@ -210,18 +210,19 @@ for(const style of ['sconces','bar','pendants'])await test(`Mirror ${style}: exa
   const before=h.ops.length;await press({sconces:'Sconces',bar:'Bar',pendants:'Pendants'}[style]);assert.equal(h.ops.length,before+1);assert.equal(h.ops.at(-1).op,'batch');
   const p=h.getPlan(),b=p.buildings[0],r=b.runs[0],u=r.elements[0].upper;
   assert.equal(u.lights.style,style);assert.equal(u.lights.entity,'light.invented_vanity');
-  const rows=p.light_fixtures[u.lights.entity];assert.equal(rows.length,style==='bar'?1:2);assert.deepEqual(u.lights.ids,rows.map(f=>f.id));
+  const rows=p.light_fixtures[u.lights.entity];assert.equal(rows.length,style==='sconces'?2:1);assert.deepEqual(u.lights.ids,rows.map(f=>f.id));
   const {buildingBase}=await import(file('static/twin/twin_ground.js'));const {runFrame,kitchenRun}=await import(file('static/twin/kitchen_runs.js'));const f=runFrame(b,r),e=kitchenRun(r).elements[0],centre=(f.elements[0].lo_ft+f.elements[0].hi_ft)/2,w=e.upper.width_in/12,top=(40+36)/12;
-  const expected=style==='bar'?[[centre-(w-4/12)/2,top+3/12,1/12],[centre+(w-4/12)/2,top+3/12,1/12]]:[-1,1].map(sign=>[centre+sign*(style==='sconces'?w/2-4/12:2.5-3/12),style==='sconces'?58/12:top-6/12,(style==='sconces'?1.25:8)/12]);
-  const points=style==='bar'?rows[0].path:rows.map(v=>v.at);
+  const expected=style==='bar'?[[centre,top+3/12,0]]:style==='pendants'?[[centre,8.5,10/12]]:[-1,1].map(sign=>[centre+sign*(w/2-4/12),58/12,.25/12]);
+  const points=rows.map(v=>v.at);
   // This fixture's wall is x=10, facing left (west), room floor zero.
   for(let i=0;i<points.length;i++){near(points[i][0],10-b.walls.find(w=>w.id==='middle').thickness/2-expected[i][2],.01);near(points[i][1],expected[i][0],.01);near(points[i][2],buildingBase(p,b)+f.floor+expected[i][1],.01);}
-  for(const row of rows){assert.equal(row.shape,style==='bar'?'line':'point');for(const anchor of row.anchors||[row.anchor]){assert.equal(anchor.host.kind,'wall');assert.equal(anchor.host.id,'middle');assert.equal(anchor.host.building,'demo');}}
-  if(style==='bar')assert.equal(rows[0].facing,'out');
-  assert.ok(card().textContent.includes('Lights stay where placed; Re-place lights moves them to the mirror.'));
+  for(const row of rows){assert.equal(row.shape,'model');assert.equal(row.model,{sconces:'house_sconce',bar:'house_vanity_bar',pendants:'house_pendant'}[style]);for(const anchor of row.anchors||[row.anchor]){assert.equal(anchor.host.kind,'wall');assert.equal(anchor.host.id,'middle');assert.equal(anchor.host.building,'demo');}}
+  if(style==='bar')assert.deepEqual(rows[0].scale_axes,[(w-4/12)/2,1,1]);
+  if(style==='pendants'){assert.deepEqual(rows[0].mount_normal,[0,0,-1]);near(rows[0].pendant_drop_ft,2.5,.01);}
+  assert.ok(card().textContent.includes('Lights follow the mirror. Re-place lights resets them.'));
   const moved=structuredClone(p);moved.buildings[0].runs[0].at+=1;await h.setPlan(moved);h.tools.refresh();const n=h.ops.length;
   await press('Re-place lights');assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'batch');const movedRows=h.getPlan().light_fixtures[u.lights.entity];
-  const movedPoints=style==='bar'?movedRows[0].path:movedRows.map(v=>v.at);for(let i=0;i<points.length;i++)near(movedPoints[i][1],points[i][1]+1,.01);
+  const movedPoints=movedRows.map(v=>v.at);for(let i=0;i<points.length;i++)near(movedPoints[i][1],points[i][1]+1,.01);
   // A manually removed fixture is harmless on Re-place and Remove.
   const missing=structuredClone(h.getPlan());missing.light_fixtures[u.lights.entity].shift();await h.setPlan(missing);h.tools.refresh();
   await press('Re-place lights');await press('Remove lights');assert.equal(h.ops.at(-1).op,'batch');assert.ok(!h.getPlan().light_fixtures[u.lights.entity]?.length);assert.ok(!h.getPlan().buildings[0].runs[0].elements[0].upper?.lights);
@@ -291,7 +292,7 @@ for(const preset of ['single_vanity','double_vanity','vanity_tower'])for(const s
  for(const at of points)assert.ok(at[1]>=span.lo_ft+3/12-1e-8&&at[1]<=span.hi_ft-3/12+1e-8,JSON.stringify({at,span}));
  if(style==='sconces')for(const [i,at] of points.entries()){
   near(at[1],centre+[-1,1][i]*(e.upper.width_in/2-4)/12,.0001);
-  near(at[0],10-.2-1.25/12,.0001);
+  near(at[0],10-.2-.25/12,.0001);
  }
 });
 await test('Wall-end limits, outside sconces, glass clearance and both ceiling sources',async()=>{
@@ -305,14 +306,14 @@ await test('Wall-end limits, outside sconces, glass clearance and both ceiling s
  near(sconces[0].at[0],sconces[1].at[0],1e-8);
  near((sconces[0].at[1]+sconces[1].at[1])/2,(f.elements[0].lo_ft+f.elements[0].hi_ft)/2,1e-8);
  r.at=8;r.elements[0].upper={type:'mirror',width_in:24};
- for(const v of mirrorFixtures(p,b,r,0,'sconces'))near(v.at[0],10-.2-4/12,.0001);
+ for(const v of mirrorFixtures(p,b,r,0,'sconces'))near(v.at[0],10-.2,.0001);
  r.elements=[{type:'vanity',width_in:18,upper:{type:'mirror',width_in:18,frame:'framed'}}];
- for(const v of mirrorFixtures(p,b,r,0,'sconces'))near(v.at[0],10-.2-1.25/12,.0001);
+ for(const v of mirrorFixtures(p,b,r,0,'sconces'))near(v.at[0],10-.2-.25/12,.0001);
  r.elements=[{type:'vanity',width_in:60,upper:{type:'mirror',height_in:48}}];r.uppers={bottom_in:60};
  const room=runFrame(b,r).room,level=b.levels[0];level.ceiling=9;room.flat_ceiling=false;room.ceiling=12;
- for(const at of mirrorFixtures(p,b,r,0,'bar')[0].path)near(at[2],buildingBase(p,b)+runFrame(b,r).floor+107/12,.0001);
+ for(const at of [mirrorFixtures(p,b,r,0,'bar')[0].at])near(at[2],buildingBase(p,b)+runFrame(b,r).floor+107/12,.0001);
  r.uppers.bottom_in=40;room.flat_ceiling=true;room.ceiling=7.5;level.ceiling=12;
- for(const at of mirrorFixtures(p,b,r,0,'bar')[0].path)near(at[2],buildingBase(p,b)+runFrame(b,r).floor+87/12,.0001);
+ for(const at of [mirrorFixtures(p,b,r,0,'bar')[0].at])near(at[2],buildingBase(p,b)+runFrame(b,r).floor+87/12,.0001);
 });
 await test('Lights use the drawn mirror width after the element narrows',async()=>{
  const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
@@ -348,9 +349,7 @@ await test('Mirror-preserving element type keeps light ownership without a quest
   const p=h.getPlan(),b=p.buildings[0],r=b.runs[0];assert.deepEqual(r.elements[0].upper.lights,lights);
   const {mirrorFixtures}=await import(file('static/twin/editor/bath_lights.js'));
   assert.deepEqual(p.light_fixtures[lights.entity],mirrorFixtures(p,b,r,0,lights.style).map((f,i)=>({...f,id:lights.ids[i]})));
-  assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'batch');
-  assert.equal(h.ops.at(-1).ops.filter(o=>o.op==='update_light_fixture').length,2);
-  assert.equal(h.ops.at(-1).ops.filter(o=>o.op==='update_run').length,1);
+  assert.equal(h.ops.length,n+1);assert.equal(h.ops.at(-1).op,'update_run');
  }finally{h.dispose();}
 });
 for(const path of ['upper','type','remove'])for(const choice of ['keep','delete',null])await test(`${path} mirror removal ${choice||'cancel'} preserves one undo step`,async()=>{
