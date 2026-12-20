@@ -289,13 +289,14 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
                     raise BatchRefused(index, member, exc) from exc
     original = (twin_model.normalize(model, preserve_room_polygons=normalization_preserves_room_polygons(op), building_ids=normalization_buildings(op, model))
                 if _normalized is None else _normalized)
+    bath_replaced=set()
 
     def checked(value, member, index, normalized, inplace=False):
         try:
             if not isinstance(member, dict) or member.get('op') == 'batch':
                 raise Refused('Choose a single operation; batches cannot be nested.')
             return apply_member(value, member, ha_catalogue=ha_catalogue, _normalized=normalized,
-                                _batch_inplace=inplace, _bed_notes=_bed_notes)
+                                _batch_inplace=inplace, _bed_notes=_bed_notes, _bath_replaced=bath_replaced)
         except ValueError as exc:
             raise BatchRefused(index, member, exc) from exc
 
@@ -336,6 +337,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
         work = deepcopy(prepared)
         identities = piece_identities(work) if any(str(m.get('op', '')).startswith('delete') for m in members) else None
         column_changes.clear()
+        bath_replaced.clear()
         if _bed_notes is not None:
             _bed_notes.clear()
         deleted = False
@@ -370,7 +372,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
     try:
         from services import twin_plan, twin_terrain
         twin_plan.record_compose_overrides(original[0], work, _inplace=True)
-        _finish_model(original[0], work, _references=references)
+        _finish_model(original[0], work, _references=references, _bath_replaced=bath_replaced)
         from services import twin_fixtures, twin_effect_fixtures
         for rows in [*work.get('light_fixtures', {}).values(), work.get('effect_fixtures', [])]:
             for fixture in rows:
@@ -3211,17 +3213,18 @@ def roof_support_noop(model, op):
     return _already_walled(_find(building, 'roofs', op.get('id')), op)
 
 
-def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
+def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None, _bath_replaced=None) -> tuple[dict, str]:
     if isinstance(op, dict) and op.get('op') == 'batch':
         return apply_batch(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized, _bed_notes=_bed_notes)
+    replaced=set() if _bath_replaced is None else _bath_replaced
     result, words = _apply(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized,
-                           _batch_inplace=_batch_inplace, _bed_notes=_bed_notes)
+                           _batch_inplace=_batch_inplace, _bed_notes=_bed_notes, _bath_replaced=replaced)
     if not _batch_inplace and not roof_support_noop(model, op):
-        _finish_model(_normalized[0] if _normalized is not None else model, result)
+        _finish_model(_normalized[0] if _normalized is not None else model, result, _bath_replaced=replaced)
     return result, words
 
 
-def _finish_model(before, result, *, _references=None):
+def _finish_model(before, result, *, _references=None, _bath_replaced=()):
     from services.twin_piece_frames import cascade_piece_items
     cascade_piece_items(before, result)
     from services import twin_fixtures, twin_objects
@@ -3239,14 +3242,25 @@ def _finish_model(before, result, *, _references=None):
                           if owner is None or b['id'] == owner for r in b.get('roofs', [])):
         result['solar_source_roof'] = result['solar_source_building'] = None
     if result.get('light_fixtures') or result.get('effect_fixtures'):
-        twin_fixtures.follow_host_moves(before, result, _references=_references)
+        twin_fixtures.follow_host_moves(before, result, _references=_references, _skip_ids=_bath_replaced)
         twin_fixtures.normalize(result, [])
         from services import twin_effect_fixtures
         twin_effect_fixtures.normalize(result, [])
     return result
 
 
-def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
+def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None, _bath_replaced=None) -> tuple[dict, str]:
+    from services.twin_bath_lights import placement_snapshot, follow_placements
+    scope=op.get('building') if isinstance(op,dict) else None
+    before=placement_snapshot(model,scope)
+    result,words=_apply_unfollowed(model,op,actor,ha_catalogue=ha_catalogue,_normalized=_normalized,
+                                 _batch_inplace=_batch_inplace,_bed_notes=_bed_notes)
+    replaced=follow_placements(before,result,scope)
+    if _bath_replaced is not None: _bath_replaced.update(replaced)
+    return result,words
+
+
+def _apply_unfollowed(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None) -> tuple[dict, str]:
     """Return an edited model and plain words, leaving the input untouched."""
     if not isinstance(op, dict):
         raise Refused('Choose an operation.')
@@ -3288,7 +3302,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     if kind in twin_porch_fireplaces.OPS:
         return model, twin_porch_fireplaces.apply_op(model, op, actor)
     if kind in twin_runs.OPS:
-        return model, twin_runs.apply_op(model, op, actor)
+        words = twin_runs.apply_op(model, op, actor)
+        return model, words
     if kind in twin_room_fireplaces.OPS:
         return model, twin_room_fireplaces.apply_op(model, op, actor)
     if kind in twin_porch_doors.OPS:
@@ -3320,6 +3335,12 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     from services import twin_fixtures
     if kind in twin_fixtures.OPS:
         try:
+            if kind=='update_light_fixture' and isinstance(op.get('change'),dict) and set(op['change'])=={'model'}:
+                if any(lights.get('entity')==op.get('entity_id') and op.get('id') in lights.get('ids',[])
+                       for b in model['buildings'] for r in b.get('runs',[]) if r.get('kind')=='bath'
+                       for e in r.get('elements',[]) if e.get('upper',{}).get('type')=='mirror'
+                       for lights in [e['upper'].get('lights',{})]):
+                    raise ValueError('Change this mirror\'s lamp model in the Bathroom card; it changes every lamp on the mirror.')
             words = twin_fixtures.apply_op(model, op, _defer_resolve=_batch_inplace)
         except ValueError as exc:
             raise Refused(str(exc)) from exc

@@ -151,4 +151,5 @@ def model_frame(record):
     if not record:
         return None
     return {'anchors': list(record.get('anchors') or []), 'glow': list(record.get('glow') or []),
-            'fix': dict(record.get('fix') or {}), 'size': list(record.get('size') or [])}
+            'fix': dict(record.get('fix') or {}), 'size': list(record.get('size') or []),
+            **({'cord': dict(record['cord'])} if record.get('cord') else {})}

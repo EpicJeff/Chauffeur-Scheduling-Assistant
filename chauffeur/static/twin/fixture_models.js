@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { bakeMatrix } from './objects.js';
 import { loadModel, disposeObject, copyMaterialParams, modelAssetKey, modelMaterialInputs, modelMaterialKit } from './twin_library.js';
 import { fixtureModelTransform } from './model_anchors.js';
+import { fixScale } from './model_parts.js';
 import { resolveFixture } from './live/emitters.js';
 import { FT } from './twin_light_math.js';
 import { ownGlow, emissiveCopy, hostedGlowParts } from './own_glow.js';
@@ -133,6 +134,21 @@ function cloneModel(source, fixture, backing, owned) {
     };
     if (mesh.material) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(copy) : copy(mesh.material);
   });
+  if(fixture.model_frame?.cord&&fixture.pendant_drop_ft!=null){
+    const top=fixture.model_frame.anchors.find(a=>a.kind==='mount').at[1],{bottom:cordBottom,top:cordTop}=fixture.model_frame.cord;
+    const delta=fixture.pendant_drop_ft*FT/fixScale(fixture.model_frame?.fix,fixture.model_frame?.size)-top;
+    root.traverse(mesh=>{
+      if(!mesh.isMesh||!mesh.geometry?.attributes.position||mesh.userData.partKey==='Diffuser'||mesh.material?.userData.partKey==='Diffuser')return;
+      mesh.geometry=mesh.geometry.clone();
+      const position=mesh.geometry.attributes.position;
+      for(let i=0;i<position.count;i++){
+        const y=position.getY(i),fraction=Math.max(0,Math.min(1,(y-cordBottom)/(cordTop-cordBottom)));
+        position.setY(i,y+delta*fraction);
+      }
+      position.needsUpdate=true;mesh.geometry.computeVertexNormals();
+      mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();
+    });
+  }
   root.name = `fixture-model:${fixture.id}`;
   root.userData.fixtureModel = fixture.id;
   return root;
@@ -459,7 +475,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
       const model = cloneModel(state.source, fixture, backing, owned);
       const transform = fixtureModelTransform(resolveFixture(fixture, plan), fixture.model_frame);
       model.position.copy(transform.position); model.quaternion.copy(transform.quaternion);
-      model.scale.multiplyScalar(fixture.scale ?? 1);
+      model.scale.multiply(new THREE.Vector3(...transform.scale));
       entry.batched = canBatch(state.source);
       prepareSource(model, entry, entry.batched);
       const replaced = entry.model;
