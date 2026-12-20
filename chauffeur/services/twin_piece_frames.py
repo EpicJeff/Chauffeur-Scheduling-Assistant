@@ -148,7 +148,7 @@ def cascade_piece_items(before, after):
         new = next((b for b in after.get('buildings', []) if b['id'] == h.get('building')), None)
         return old is not None and existed(old, ref) and (new is None or piece_record(new, ref) is None)
     for rows in after.get('light_fixtures', {}).values():
-        rows[:] = [f for f in rows if not any(deleted(a) for a in [f.get('anchor'), *f.get('anchors', [])])]
+        rows[:] = [f for f in rows if not any(deleted(a) for a in [f.get('anchor'), *(f.get('anchors') or [])])]
 
 
 def _chimney_top(building, p):
@@ -339,7 +339,7 @@ def reframe_piece_items(building, before, ref, fixtures=()):
         h['at'] = piece_vector(inverse, [old['origin'][i]+at[i]-new['origin'][i] for i in range(3)])
         h['normal'] = piece_vector(inverse, normal)
     for fixture in fixtures:
-        for anchor in [fixture.get('anchor'), *fixture.get('anchors', [])]:
+        for anchor in [fixture.get('anchor'), *(fixture.get('anchors') or [])]:
             h = (anchor or {}).get('host', {})
             if (h.get('kind') != 'piece' or h.get('building') != building['id']
                     or h.get('piece_kind') != ref['kind'] or h.get('id') != ref['id']

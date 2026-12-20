@@ -90,6 +90,7 @@ export function pieceVector(frame, vector) {
 }
 
 // A wall merge may reverse a run frame while its physical face stays put.
+// Contract mirror of server reframe_piece_items; wall merges are server-authoritative, so only tests import this.
 export function reframePieceItems(building, before, ref, fixtures = []) {
   const old = pieceFrame(before, ref), next = pieceFrame(building, ref);
   if (!old || !next) return;

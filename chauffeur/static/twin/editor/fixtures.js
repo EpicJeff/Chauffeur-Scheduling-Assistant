@@ -543,7 +543,9 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
         const context = hit.building && hit.level ? {ref:'floor',building:hit.building,level:hit.level} : {ref:'absolute'};
         const local = p => [p[0],p[1],p[2]-height(context,p)];
         const anchor=!fixture.path && pointAnchor(getPlan(),hit.model,fixture.at);
-        if(anchor && hit.model.kind==='piece' && fixture.shape==='area' && fixture.facing!=='out') {
+        const facesOut=fixture.facing==='out' || fixture.facing==='surface' || (Array.isArray(fixture.facing)
+          && fixture.facing.reduce((sum,v,i)=>sum+v*hit.normal[i],0)/(Math.hypot(...fixture.facing)*Math.hypot(...hit.normal))>=Math.cos(Math.PI/180));
+        if(anchor && hit.model.kind==='piece' && fixture.shape==='area' && !facesOut) {
           const normal=Array.isArray(fixture.facing)?fixture.facing:fixture.facing==='up'?[0,0,1]:fixture.facing==='down'?[0,0,-1]:hit.normal.map(v=>v*(fixture.facing==='in'?-1:1));
           const b=getPlan().buildings.find(b=>b.id===hit.model.building),h=hit.model,f=pieceFrame(b,{kind:h.piece_kind,id:h.id,...(h.porch?{porch:h.porch}:{})});
           anchor.facing=fixture.facing==='in' ? anchor.normal.map(v=>-v)
@@ -901,7 +903,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     if (active.kind === 'move') {
       const context = { ref, ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
       const change = { ...context, at: [hit.at[0], hit.at[1], hit.at[2] - base],anchor:null,...attachment };
-      if (active.f.shape === 'area') change.facing = active.f.facing;
+      if (active.f.shape === 'area' && !(active.f.anchor?.host?.kind === 'piece' && !active.f.anchor.facing)) change.facing = active.f.facing;
       if (active.f.shape === 'model') change.mount_normal = hit.normal;
       if (active.f.aim) { const target = absolute(active.f, active.f.aim); change.aim = [target[0], target[1], target[2] - height(context, target)]; }
       const hadHint = active.f.shape === 'model' && convertedFixtures.has(active.f.id);

@@ -8,6 +8,15 @@ from test_twin_piece_hosts import fixture, host, REFS, run, bridge, twin_model, 
 
 class PieceEditor(unittest.TestCase):
     def test_area_draw_out_and_move_preserve_surface_and_aim(self):
+        self._area_draw_and_move('down')
+
+    def test_area_draw_out_moves_to_another_face(self):
+        self._area_draw_and_move('out')
+
+    def test_area_default_draw_moves_to_another_face(self):
+        self._area_draw_and_move(None)
+
+    def _area_draw_and_move(self, facing):
         from twin_editor_dom import PRELUDE, run_node
         b=fixture();b['rotation']=37
         model=twin_model.normalize(dict(schema=3,units='ft',site={},buildings=[b]))[0]
@@ -23,8 +32,10 @@ const b=plan.buildings[0],ref={kind:'chimney',id:'chimney:0'},frame=pieceFrame(b
 const canvas=document.createElement('canvas');document.body.append(canvas);
 const view={scene:new THREE.Group(),renderer3:{domElement:canvas},controls:{enabled:true},camera:new THREE.PerspectiveCamera(),pick:()=>null};
 const signal=new AbortController(),event=(x,y)=>({clientX:x,clientY:y,button:0,pointerId:1});
+let faceNormal=[0,1,0];
 const library={surfaceAt:e=>({kind:'piece',building:plan.buildings[0],ref,piece:b.chimneys[0],level:'ground',
- point:[frame.origin[0]+e.clientX/100,frame.origin[1]+1.5,4+e.clientY/100],normal:[0,1,0],local:{normal:[0,1,0]}}),ground:()=>null};
+ point:faceNormal[0] ? [frame.origin[0]+1.5,frame.origin[1]+e.clientX/100,4+e.clientY/100]
+ : [frame.origin[0]+e.clientX/100,frame.origin[1]+1.5,4+e.clientY/100],normal:faceNormal,local:{normal:faceNormal}}),ground:()=>null};
 const op=async operation=>{
  const next=applyLocal(plan,operation);
  if(next)plan=next.plan;
@@ -44,22 +55,34 @@ const editor=createFixtureEditor({view,library,getPlan:()=>plan,op,canEdit:()=>t
  report:e=>errors.push(String(e)),prepare(){},tools:{setTool(){},select(){},selection:()=>({}),haLink:{state:()=>({devices:[]})}}});
 editor.add('light.invented','area');
 const select=document.getElementById('device-tools').querySelector('[aria-label="Facing"]');
-select.value='down';await fire(select,'change');
+if(input.facing){select.value=input.facing;await fire(select,'change');}
 editor.pointerDown(event(10,10));editor.pointerMove(event(16,14));await editor.pointerUp(event(16,14));
 await click(document.getElementById('device-tools').querySelectorAll('button').find(n=>textOf(n)==='Finish'));
 assert.deepEqual(errors,[]);assert.equal(operations.length,1,'draw committed through encode');
 const drawn=plan.light_fixtures['light.invented'][0],normal=pieceVector({yaw_deg:b.rotation},[0,1,0]);
 const near=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-6,`${a} != ${b}`));
-near(drawn.anchor.normal,[0,1,0]);near(drawn.anchor.facing,[0,0,-1]);near(drawn.facing,[0,0,-1]);
+near(drawn.anchor.normal,[0,1,0]);
+if(input.facing==='down'){near(drawn.anchor.facing,[0,0,-1]);near(drawn.facing,[0,0,-1]);}
+else {assert.equal(drawn.anchor.facing,undefined);near(drawn.facing,normal);}
+faceNormal=[1,0,0];
 editor.move('light.invented',drawn);editor.pointerDown(event(30,20));await editor.pointerUp(event(30,20));
-const moved=plan.light_fixtures['light.invented'][0];near(moved.facing,[0,0,-1]);near(moved.anchor.normal,[0,1,0]);
+const moved=plan.light_fixtures['light.invented'][0],sideNormal=pieceVector({yaw_deg:b.rotation},faceNormal);
+near(moved.anchor.normal,faceNormal);
+if(input.facing==='down'){near(moved.facing,[0,0,-1]);near(moved.anchor.facing,[0,0,-1]);assert.ok('facing' in operations.at(-1).change);}
+else {near(moved.facing,sideNormal);assert.equal(moved.anchor.facing,undefined);assert.ok(!('facing' in operations.at(-1).change));}
 assert.notDeepEqual(moved.anchor.local,drawn.anchor.local,'move changes the mount');
-near(resolveFixture(moved,plan).facing,[0,0,-1]);
+near(resolveFixture(moved,plan).facing,moved.facing);
 await op({op:'update_light_fixture',entity_id:'light.invented',id:drawn.id,change:{facing:'out'}});
 const restored=plan.light_fixtures['light.invented'][0];assert.equal(restored.anchor.facing,undefined);
-near(restored.anchor.normal,[0,1,0]);near(restored.facing,normal);near(resolveFixture(restored,plan).facing,normal);
+near(restored.anchor.normal,faceNormal);near(restored.facing,sideNormal);near(resolveFixture(restored,plan).facing,sideNormal);
+faceNormal=[0,1,0];
+editor.move('light.invented',restored);editor.pointerDown(event(40,30));await editor.pointerUp(event(40,30));
+const movedOut=plan.light_fixtures['light.invented'][0];
+assert.equal(movedOut.anchor.facing,undefined);assert.ok(!('facing' in operations.at(-1).change));
+near(movedOut.anchor.normal,faceNormal);near(movedOut.facing,normal);near(resolveFixture(movedOut,plan).facing,normal);
+assert.deepEqual(errors,[]);
 signal.abort();console.log('DRAW_OPERATIONS '+JSON.stringify({operations,snapshots}));
-''',dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=bridge.flatten(model)))
+''',dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=bridge.flatten(model),facing=facing))
         self.assertEqual(code,0,output)
         captured=json.loads(next(line.removeprefix('DRAW_OPERATIONS ') for line in output.splitlines() if line.startswith('DRAW_OPERATIONS ')))
         for operation,expected in zip(captured['operations'],captured['snapshots']):
