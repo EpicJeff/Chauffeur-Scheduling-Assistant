@@ -1320,7 +1320,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     if (!Number.isFinite(exact) && !siteDrag.operation && Math.hypot(event.clientX - siteDrag.x, event.clientY - siteDrag.y) < DRAG_THRESHOLD_PX) return true;
     const at = ground(event);
     if (at) {
-      const g = siteDrag, piece = structuredClone(g.piece);
+      const g = siteDrag, plan = getPlan(), piece = {...g.piece};
       let by = at.map((v, i) => v - g.start[i]);
       if (Number.isFinite(exact)) { const length = Math.hypot(...by); by = by.map((v, i) => exact * (length ? v / length : i === 0 ? 1 : 0)); }
       else by = by.map(v => snapValue('move', v, !!event.shiftKey));
@@ -1329,13 +1329,20 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       if(g.kind==='furniture'&&!Number.isFinite(exact)){
         const surface=surfaceAt(event,{modelParts:false,pieceSurfaces:true,skip:['item','furniture','device']});
         if(surface?.ref?.site)g.operation=itemDragOperation(surface,null,piece);
-        else if(piece.host?.piece?.site===true&&(!surface||['ground','lawn'].includes(surface.kind)))
-          g.operation=itemDragOperation({kind:'ground',point:hostPoint(getPlan(),piece.host).map((v,i)=>v+(by[i] || 0))},null,piece);
+        else if(piece.host?.piece?.site===true&&(!surface||['ground','lawn'].includes(surface.kind))){
+          const source=pieceFrame(plan,piece.host.piece)?hostPoint(plan,piece.host):[...(piece.at || g.start),0];
+          g.operation=itemDragOperation({kind:'ground',point:source.map((v,i)=>v+(by[i] || 0))},null,piece);
+        }
       }
       typed.show('length', Math.hypot(...by), [event.clientX, event.clientY]);
       for (const key of ['at', 'polygon', 'points', 'polyline']) if (piece[key])
         piece[key] = key === 'at' ? piece[key].map((v, i) => v + by[i]) : piece[key].map(p => p.map((v, i) => v + by[i]));
-      if('host' in g.operation){const moved=applyLocal(getPlan(),g.operation)?.plan.site.furniture.find(i=>i.id===piece.id);if(moved)Object.assign(piece,moved);}
+      if('host' in g.operation){
+        if(g.operation.host){
+          piece.host=g.operation.host;
+          if(pieceFrame(plan,piece.host.piece))piece.at=hostPoint(plan,piece.host).slice(0,2);
+        }else {piece.at=g.operation.at;delete piece.host;piece.elevation=0;}
+      }
       view.previewSelectionBox?.(g.id, { box: siteBox(piece, g.kind), delta: [by[0] * FT, 0, -by[1] * FT] });
     }
     return true;

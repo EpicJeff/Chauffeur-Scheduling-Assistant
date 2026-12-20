@@ -5,7 +5,6 @@ const PICK_LAYER = 31;
 const yardSeats=new WeakMap();
 const seatKey=(ref,at,normal)=>JSON.stringify([pieceHostKey(null,ref),at,normal]);
 export function clearYardSeats(plan){yardSeats.set(plan,new Map());}
-export function copyYardSeats(before,after){if(before&&yardSeats.has(before))yardSeats.set(after,new Map(yardSeats.get(before)));}
 export function cacheYardSeat(plan,ref,at,normal,result){
   if(!yardSeats.has(plan))yardSeats.set(plan,new Map());
   yardSeats.get(plan).set(seatKey(ref,at,normal),result);

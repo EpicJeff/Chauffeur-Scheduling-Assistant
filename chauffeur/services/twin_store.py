@@ -1163,9 +1163,14 @@ def _leaf(plan, path):
     return deepcopy(value)
 
 
-def _fix_kind(path):
+def _fix_kind(path, plan=None):
     if path.startswith('site.compose_overrides'):
         return None
+    match = re.fullmatch(r'(site\.(?:furniture|devices)\[[^\]]+\])\.at(?:\[\d+\])?', path)
+    if match and plan is not None:
+        item = _leaf(plan, match[1]) or {}
+        if (item.get('host') or {}).get('piece', {}).get('site') is True:
+            return None  # Yard-hosted at is derived; host-local edits log normally.
     if path.startswith('site.'):
         feature = path[5:].split('.', 1)[0].split('[', 1)[0]
         return 'extraction' if feature in ('lot', 'hardscape', 'pool', 'fire_pit', 'fireplaces') else 'yard'
@@ -1199,10 +1204,10 @@ def save_hand_edit(plan: dict, reason: str, base: int | None = None) -> int:
         # Log the person's edits before normalization drops dependent geometry
         # (e.g. an opening on a removed wall) and shifts positional list items.
         changes = [] if before is None else [
-            {'path': path, 'kind': _fix_kind(path), 'before': _leaf(before, path), 'after': _leaf(plan, path),
+            {'path': path, 'kind': kind, 'before': _leaf(before, path), 'after': _leaf(plan, path),
              'reason': reason}
             for path in twin_plan.diff_paths(before, plan)
-            if _fix_kind(path) is not None
+            if (kind := _fix_kind(path, plan)) is not None
         ]
         model, _ = twin_model_bridge.assemble(normalized, previous=previous)
         return _append_round(row, model, 'hand', note=reason, base=base, changes=changes)

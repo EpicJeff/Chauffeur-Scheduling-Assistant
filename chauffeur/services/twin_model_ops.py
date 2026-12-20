@@ -412,7 +412,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
         work = compose(False)
     if _column_changes is not None:
         _column_changes.extend(column_changes)
-    return work, _yard_cascade_words(model, work, 'Applied the changes.')
+    return work, _yard_cascade_words(model, work, 'Applied the changes.', op)
 
 
 def _find(building, collection, pid):
@@ -3283,17 +3283,28 @@ def roof_support_noop(model, op):
 
 
 def _yard_hosted_ids(model):
-    return {(collection, i['id']) for collection in ('furniture', 'devices')
-            for i in model.get('site', {}).get(collection, []) if (i.get('host') or {}).get('piece', {}).get('site') is True} | {
-                ('fixture', entity, f['id']) for entity, rows in model.get('light_fixtures', {}).items() for f in rows
-                if any((a or {}).get('host', {}).get('site') is True for a in [f.get('anchor'), *f.get('anchors', [])])}
+    return {(collection, i.get('id')) for collection in ('furniture', 'devices')
+            for i in model.get('site', {}).get(collection, []) if i.get('id') is not None and (i.get('host') or {}).get('piece', {}).get('site') is True} | {
+                ('fixture', entity, f.get('id')) for entity, rows in model.get('light_fixtures', {}).items() for f in rows
+                if f.get('id') is not None and any((a or {}).get('host', {}).get('site') is True for a in [f.get('anchor'), *f.get('anchors', [])])}
 
 
-def _yard_cascade_words(before, after, words):
+def _yard_cascade_words(before, after, words, op=None):
     # A free rehost is retained, not a cascade deletion.
-    remaining = {i.get('id') for c in ('furniture', 'devices') for i in after.get('site', {}).get(c, [])}
-    remaining.update(f.get('id') for rows in after.get('light_fixtures', {}).values() for f in rows)
-    removed = sum(identity[-1] not in remaining for identity in _yard_hosted_ids(before))
+    remaining = {(c, i.get('id')) for c in ('furniture', 'devices') for i in after.get('site', {}).get(c, [])}
+    remaining.update(('fixture', entity, f.get('id')) for entity, rows in after.get('light_fixtures', {}).items() for f in rows)
+    operation = op or {}
+    explicit = {operation.get('id', operation.get('piece'))}
+    for member in operation.get('ops', []):
+        if str(member.get('op', '')).startswith('delete'):
+            explicit.add(member.get('id', member.get('piece')))
+    # The hand editor may address its own target by list index instead of id.
+    if operation.get('list') in ('furniture', 'devices') and 'id' not in operation:
+        rows = before.get('site', {}).get(operation['list'], [])
+        index = operation.get('index', 0)
+        if type(index) is int and 0 <= index < len(rows):
+            explicit.add(rows[index].get('id'))
+    removed = sum(identity not in remaining and identity[-1] not in explicit for identity in _yard_hosted_ids(before))
     return words + (f' Removed {removed} hosted item' + ('s.' if removed != 1 else '.') if removed else '')
 
 
@@ -3305,7 +3316,7 @@ def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normali
                            _batch_inplace=_batch_inplace, _bed_notes=_bed_notes, _bath_replaced=replaced)
     if not _batch_inplace and not roof_support_noop(model, op):
         _finish_model(_normalized[0] if _normalized is not None else model, result, _bath_replaced=replaced)
-        words = _yard_cascade_words(model, result, words)
+        words = _yard_cascade_words(model, result, words, op)
     return result, words
 
 

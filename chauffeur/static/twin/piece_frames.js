@@ -132,7 +132,8 @@ function segmentChanges(before, after) {
         const match=newSegments.findIndex(pair=>JSON.stringify(pair)===JSON.stringify(ends));
         if(match>=0)mapping.set(i,[match]);
         else if(inserting)mapping.set(i,[(vertex-1+b.length)%b.length,vertex]);
-        else {const removed=Math.max(0,vertex-1);mapping.set(i,i===removed?[]:[i>removed?i-1:i]);}
+        // Terrace edge records follow terrain_tools' outgoing edges.splice.
+        else {const removed=closed?vertex:Math.max(0,vertex-1);mapping.set(i,i===removed?[]:[i>removed?i-1:i]);}
       });
       changes.set(JSON.stringify([kind,old.id]),mapping);
     }
@@ -149,16 +150,19 @@ export function cascadePieceItems(before, after, {reindexSite=true}={}) {
     if(!r?.site)return true;
     const choices=changes.get(JSON.stringify([r.kind,r.id]))?.get(r.segment);
     if(!choices)return true;if(!choices.length)return false;
-    const old=choices.length===2?pieceFrame(before,r):null;let target=choices[0];
-    if(old&&point){
-      const second=pieceFrame(after,{...r,segment:choices[1]});
-      if(second){const cut=pieceVector({yaw_deg:-old.yaw_deg},second.origin.map((v,i)=>v-old.origin[i]));
-        if(Math.abs(cut[1])<1e-6&&cut[0]>1e-6&&point[0]>=cut[0])target=choices[1];}
+    const old=pieceFrame(before,r),world=old&&point?pieceVector(old,point).map((v,i)=>old.origin[i]+v):null;let target=choices[0];
+    if(world&&choices.length===2){
+      const record=sitePieceRecord(after,r),points=record.polyline || record.points || record.polygon;
+      const distance=segment=>{const a=points[segment],b=points[(segment+1)%points.length],d=b.map((v,i)=>v-a[i]);
+        const t=Math.max(0,Math.min(1,d.reduce((s,v,i)=>s+(world[i]-a[i])*v,0)/(d.reduce((s,v)=>s+v*v,0)||1)));
+        return d.reduce((s,v,i)=>s+(world[i]-a[i]-t*v)**2,0);};
+      // Clamped segment projections; strict comparison keeps ties on half 1.
+      if(distance(choices[1])<distance(choices[0]))target=choices[1];
     }
     r.segment=target;
     const next=old&&point?pieceFrame(after,r):null;
-    if(next){const inverse={yaw_deg:-next.yaw_deg},world=pieceVector(old,point);
-      point.splice(0,3,...pieceVector(inverse,world.map((v,i)=>old.origin[i]+v-next.origin[i])));
+    if(next&&(old.yaw_deg!==next.yaw_deg||old.origin.some((v,i)=>v!==next.origin[i]))){const inverse={yaw_deg:-next.yaw_deg};
+      point.splice(0,3,...pieceVector(inverse,world.map((v,i)=>v-next.origin[i])));
       for(const v of vectors)if(v)v.splice(0,3,...pieceVector(inverse,pieceVector(old,v)));
     }
     return true;

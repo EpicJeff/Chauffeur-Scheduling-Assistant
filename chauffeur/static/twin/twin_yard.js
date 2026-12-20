@@ -577,7 +577,10 @@ function yardHostInputs(plan, dependents = yardHostDependents(plan)) {
     if(used.has(key))continue;
     let record=p;
     if(p&&ref.kind==='fence')record={...p,polyline:p.polyline.slice(ref.segment,ref.segment+2)};
-    if(p&&ref.kind==='pad'&&p.kind==='path')record={...p,points:p.points.slice(ref.segment,ref.segment+2),...(p.widths?{widths:p.widths.slice(ref.segment,ref.segment+2)}:{})};
+    if(p&&ref.kind==='pad'&&p.kind==='path'){
+      const curved=p.corner==='rounded'||p.smooth,start=Math.max(0,ref.segment-(curved?1:0)),end=ref.segment+(curved?3:2);
+      record={...p,points:p.points.slice(start,end),...(p.widths?{widths:p.widths.slice(start,end)}:{})};
+    }
     if(p&&ref.kind==='retaining_wall')record={...p,edges:p.edges?.[ref.segment]};
     if(p&&ref.kind==='spa')record=[p,fields(plan.site.pool,'polygon elevation coping')];
     used.set(key,[ref,record]);
@@ -1861,8 +1864,6 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   // Keys are taken after the builds: furniture's key includes imported-model metadata
   // that its loads resolve. Reused parts keep the key they were built with.
   const built = !bakeSource && (!reused.has('furniture') || !reused.has('fireplaces')) ? yardPartKeys(plan, kit, tier, { viewing, stage, glowPartsByHost }) : keys;
-  root.userData.pieceHostSite=site;
-  root.userData.pieceHostPlan=plan;
   root.userData.yardPartKeys = Object.fromEntries(YARD_PARTS.map(name => [name, reused.has(name) ? previousKeys[name] : built[name]]));
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));

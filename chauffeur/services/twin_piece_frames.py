@@ -153,7 +153,9 @@ def _segment_changes(before, after):
                     first = (vertex-1) % len(b)
                     mapping[i] = [first, vertex]
                 else:
-                    removed = max(0, vertex-1)
+                    # Terrace edges carry wall attributes: the editor splices
+                    # the outgoing edge, retaining the incoming wall record.
+                    removed = vertex if closed else max(0, vertex-1)
                     mapping[i] = [] if i == removed else [i-1 if i > removed else i]
             changes[kind, old.get('id')] = mapping
     return changes
@@ -179,20 +181,24 @@ def cascade_piece_items(before, after, *, reindex_site=True):
             return True
         if not choices:
             return False
-        old = piece_frame(before, ref) if len(choices) == 2 else None
+        old = piece_frame(before, ref)
         target = choices[0]
-        if old and point is not None:
-            second = piece_frame(after, dict(ref, segment=choices[1]))
-            # Only a point on the old line makes the split half unambiguous.
-            if second:
-                cut = piece_vector(dict(yaw_deg=-old['yaw_deg']), [second['origin'][i]-old['origin'][i] for i in range(3)])
-                if abs(cut[1]) < 1e-6 and cut[0] > 1e-6 and point[0] >= cut[0]:
-                    target = choices[1]
+        world = [old['origin'][i]+v for i,v in enumerate(piece_vector(old, point))] if old and point is not None else None
+        if world is not None and len(choices) == 2:
+            record = site_piece_record(after, ref)
+            points = record.get('polyline', record.get('points', record.get('polygon', [])))
+            def distance(segment):
+                a, b = points[segment], points[(segment+1) % len(points)]
+                delta = [b[i]-a[i] for i in (0,1)]
+                t = max(0, min(1, sum((world[i]-a[i])*delta[i] for i in (0,1))/(sum(v*v for v in delta) or 1)))
+                return sum((world[i]-a[i]-t*delta[i])**2 for i in (0,1))
+            # Pointer inserts need not be collinear. min keeps the first half
+            # on ties, including a point exactly at the inserted vertex.
+            target = min(choices, key=distance)
         ref['segment'] = target
-        if old and point is not None and (new := piece_frame(after, ref)):
+        if world is not None and (new := piece_frame(after, ref)) and old != new:
             inverse = dict(yaw_deg=-new['yaw_deg'])
-            world = piece_vector(old, point)
-            point[:] = piece_vector(inverse, [old['origin'][i]+world[i]-new['origin'][i] for i in range(3)])
+            point[:] = piece_vector(inverse, [world[i]-new['origin'][i] for i in range(3)])
             for vector in vectors:
                 if vector is not None:
                     vector[:] = piece_vector(inverse, piece_vector(old, vector))

@@ -237,7 +237,9 @@ for(const g of [a,b,c])disposeObject(g);
         self.assertEqual([i['host']['piece']['segment'] for i in q['site']['furniture']],[0,1])
         self.assertEqual(run(r'''
 const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
-cascadePieceItems(config.before,config.after);assert.deepEqual(config.after,config.expected);
+// Reframing uses trig in both runtimes; compare at the established mirror precision.
+const stable=v=>JSON.parse(JSON.stringify(v,(_,x)=>typeof x==='number'?Math.round(x*1e8)/1e8:x));
+cascadePieceItems(config.before,config.after);assert.deepEqual(stable(config.after),stable(config.expected));
 ''',dict(before=p,after=js,expected=q)),0)
 
     def test_each_kind_delete_entry_points(self):
@@ -394,14 +396,17 @@ assert.deepEqual(p.site.furniture,config.expected);
                             if closed:new['edges'].insert(vertex,dict(edge='sharp',wall=dict(material='stone')))
                         else:
                             new[field].pop(vertex)
-                            if closed:new['edges'].pop(max(0,vertex-1))
+                            if closed:new['edges'].pop(vertex)  # terrain_tools removes the outgoing edge record
                         js=copy.deepcopy(q);cascade_piece_items(p,q)
                         items=q['site']['furniture']
                         if edit=='remove':
-                            removed=max(0,vertex-1)
+                            removed=vertex if closed else max(0,vertex-1)
                             self.assertEqual([i['id'] for i in items],[str(i) for i in range(count) if i!=removed])
                             self.assertEqual([i['host']['piece']['segment'] for i in items],list(range(count-1)))
                             self.assertEqual([f['id'] for f in q['light_fixtures']['light.invented']],[i['id'] for i in items])
+                            for item in items:
+                                prior=next(i for i in p['site']['furniture'] if i['id']==item['id'])
+                                self.assertAlmostEqual(math.dist(hosts.world_point(p,prior['host']),hosts.world_point(q,item['host'])),0)
                         elif vertex==2:
                             self.assertEqual([i['host']['piece']['segment'] for i in items],list(range(0,1))+[2]+list(range(3,count+1)))
                             self.assertAlmostEqual(items[1]['host']['at'][0],2)
@@ -415,6 +420,105 @@ const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
 const stable=v=>JSON.parse(JSON.stringify(v,(_,x)=>typeof x==='number'?Math.round(x*1e8)/1e8:x));
 for(const c of config.cases){cascadePieceItems(c.before,c.after);assert.deepEqual(stable(c.after),stable(c.expected));}
 """,dict(cases=cases)),0)
+
+    def test_topology_preserves_world_points_and_vectors(self):
+        from services.twin_piece_frames import piece_vector
+        cases=[]
+        for kind,collection,field in [('fence','fence','polyline'),('pad','hardscape','points')]:
+            for edit in ('split','merge','merge-turn','tie'):
+                p=fixture();points=[[0,0],[8,0],[16,0],[24,0]]
+                if edit=='merge-turn':points[1]=[8,4]
+                p['site'][collection]=[dict(id='segments',kind='path',width=3,**{field:points})]
+                ref=dict(kind=kind,id='segments',site=True,segment=1)
+                h=dict(piece=ref,at=[6 if edit=='split' else 4 if edit=='tie' else 2,0,1],normal=[0,.6,.8])
+                p['site']['furniture']=[dict(id='lamp',host=h)]
+                p['site']['devices']=[dict(id='sensor',host=copy.deepcopy(h))]
+                p['light_fixtures']={'light.invented':[dict(id='fixture',anchor=dict(host=dict(kind='piece',piece_kind=kind,id='segments',site=True,segment=1),local=h['at'][:],normal=h['normal'][:],facing=[1,0,0]))]}
+                q=copy.deepcopy(p)
+                if edit in ('split','tie'):q['site'][collection][0][field].insert(2,[12,.04 if edit=='split' else 0])
+                else:q['site'][collection][0][field].pop(1)
+                target=2 if edit=='split' else 1 if edit=='tie' else 0
+                case=dict(before=p,after=copy.deepcopy(q),target=target,point=hosts.world_point(p,h),normal=piece_vector(piece_frame(p,ref),h['normal']),facing=piece_vector(piece_frame(p,ref),[1,0,0]))
+                cases.append(case);cascade_piece_items(p,q)
+                with self.subTest(kind=kind,edit=edit):
+                    for item in q['site']['furniture']+q['site']['devices']:
+                        self.assertEqual(item['host']['piece']['segment'],target)
+                        self.assertAlmostEqual(math.dist(hosts.world_point(q,item['host']),case['point']),0)
+                        self.assertAlmostEqual(math.dist(piece_vector(piece_frame(q,item['host']['piece']),item['host']['normal']),case['normal']),0)
+                    if edit=='split':self.assertTrue(0<=q['site']['furniture'][0]['host']['at'][0]<=math.hypot(4,.04))
+                    anchor=q['light_fixtures']['light.invented'][0]['anchor']
+                    self.assertEqual(anchor['host']['segment'],target)
+                    frame=piece_frame(q,dict(ref,segment=target))
+                    for name in ('normal','facing'):
+                        self.assertAlmostEqual(math.dist(piece_vector(frame,anchor[name]),case[name]),0)
+        self.assertEqual(run(r"""
+const {cascadePieceItems,pieceFrame,pieceVector}=await import(file('static/twin/piece_frames.js'));
+const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+const near=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-7));
+for(const c of config.cases){cascadePieceItems(c.before,c.after);
+ for(const item of [...c.after.site.furniture,...c.after.site.devices]){
+  const h=item.host;assert.equal(h.piece.segment,c.target);near(hostPoint(c.after,h),c.point);near(pieceVector(pieceFrame(c.after,h.piece),h.normal),c.normal);
+  if(c.target===2)assert.ok(h.at[0]>=0&&h.at[0]<=Math.hypot(4,.04));
+ }
+ const a=c.after.light_fixtures['light.invented'][0].anchor,h={piece:{kind:a.host.piece_kind,id:a.host.id,site:true,segment:a.host.segment},at:a.local,normal:a.normal};
+ assert.equal(a.host.segment,c.target);near(hostPoint(c.after,h),c.point);near(pieceVector(pieceFrame(c.after,h.piece),a.normal),c.normal);near(pieceVector(pieceFrame(c.after,h.piece),a.facing),c.facing);
+}
+""",dict(cases=cases)),0)
+
+    def test_terrace_editor_removal_retains_surviving_wall(self):
+        cases=[]
+        for vertex,segment,target in [(2,1,1),(0,3,2)]:
+            p=fixture();pad=p['site']['terraces'][0]
+            pad['edges']=[dict(edge='sharp',wall=dict(material='stone')) if i in (segment,vertex) else dict(edge='slope') for i in range(4)]
+            h=host(dict(REFS[2],segment=segment));p['site']['furniture']=[dict(id='lamp',host=h),dict(id='removed',host=host(dict(REFS[2],segment=vertex)))]
+            q=copy.deepcopy(p);q['site']['terraces'][0]['polygon'].pop(vertex);q['site']['terraces'][0]['edges'].pop(vertex)
+            cases.append(dict(before=p,after=copy.deepcopy(q),target=target,point=hosts.world_point(p,h)))
+            cascade_piece_items(p,q)
+            with self.subTest(vertex=vertex):
+                self.assertEqual([i['id'] for i in q['site']['furniture']],['lamp'])
+                self.assertEqual(q['site']['furniture'][0]['host']['piece']['segment'],target)
+                self.assertAlmostEqual(math.dist(hosts.world_point(q,q['site']['furniture'][0]['host']),hosts.world_point(p,h)),0)
+        self.assertEqual(run(r"""
+const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
+const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
+for(const c of config.cases){cascadePieceItems(c.before,c.after);assert.deepEqual(c.after.site.furniture.map(i=>i.id),['lamp']);
+ const h=c.after.site.furniture[0].host;assert.equal(h.piece.segment,c.target);hostPoint(c.after,h).forEach((v,i)=>assert.ok(Math.abs(v-c.point[i])<1e-7));}
+""",dict(cases=cases)),0)
+
+    def test_cascade_words_exclude_explicit_deletes_and_keep_collection_identity(self):
+        p=twin_model.normalize(fixture())[0]
+        p,_=ops.apply(p,dict(op='add_site_item',list='furniture',id='furniture:lamp',asset='box',host=host(REFS[3])))
+        for operation in [dict(op='delete_site_item',list='furniture',id='furniture:lamp'),dict(op='delete',id='furniture:lamp'),dict(op='batch',ops=[dict(op='delete',id='furniture:lamp'),dict(op='delete',id='fence:0')])]:
+            with self.subTest(operation=operation):
+                _,words=ops.apply(p,operation);self.assertNotIn('hosted item',words)
+        q=copy.deepcopy(p);q['site']['devices']=[dict(id='furniture:lamp')];q['site']['furniture']=[]
+        self.assertIn('1 hosted item',ops._yard_cascade_words(p,q,'Changed.'))
+        p['site']['devices']=[dict(host=host(REFS[3]))]
+        self.assertIsInstance(ops._yard_hosted_ids(p),set)
+
+    def test_hand_edit_omits_derived_yard_at_corrections(self):
+        from test_twin_house_save_stable import MemoryHouse
+        from services import twin_store, twin_model_bridge
+        p=twin_model.normalize(fixture())[0]
+        p,_=ops.apply(p,dict(op='add_site_item',list='furniture',id='furniture:lamp',asset='box',host=host(REFS[3])))
+        p,_=ops.apply(p,dict(op='place_device',device='invented_sensor',host=host(REFS[3])))
+        p,_=ops.apply(p,dict(op='add_site_item',list='furniture',id='furniture:free',asset='box',at=[3,3]))
+        with MemoryHouse(p,persist=True):
+            start=len(twin_store.fixes())
+            q,_=ops.apply(p,dict(op='move_site_item',list='fence',id='fence:0',by=[5,0]))
+            q['site']['furniture'][1]['at']=[4,3]
+            twin_store.save_hand_edit(twin_model_bridge.flatten(q),'Move the fence and free bench',base=twin_store.current_id())
+            paths=[f['path'] for f in twin_store.fixes()[start:]]
+            self.assertTrue(any(path.startswith('site.fence') for path in paths),paths)
+            self.assertIn('site.furniture[id=furniture:free].at[0]',paths)
+            self.assertFalse(any(path.startswith(('site.furniture[id=furniture:lamp].at','site.devices[')) for path in paths),paths)
+            saved=twin_store.current_model()
+            self.assertEqual(saved['site']['furniture'][0]['at'],q['site']['furniture'][0]['at'])
+            # A person moving on a host still has a host-local correction.
+            moved,_=ops.apply(saved,dict(op='move_site_item',list='furniture',id='furniture:lamp',by=[1,0]))
+            start=len(twin_store.fixes())
+            twin_store.save_hand_edit(twin_model_bridge.flatten(moved),'Slide the lamp',base=twin_store.current_id())
+            self.assertTrue(any(f['path'].startswith('site.furniture[id=furniture:lamp].host.at') for f in twin_store.fixes()[start:]))
 
     def test_delete_preview_device_key_and_scope_refusal(self):
         p=fixture()
@@ -442,6 +546,8 @@ for(const list of ['yard_rooms','mow_zones','beds','planting']){
 
     def test_library_body_drag_pad_then_lawn(self):
         self.assertEqual(run(r"""
+globalThis.previewApplyLocalCalls=0;
+registerHooks({load(url,ctx,next){const loaded=next(url,ctx);if(url.endsWith('/editor/local_ops.js'))return {...loaded,source:String(loaded.source).replace('export function applyLocal(plan, operation) {','export function applyLocal(plan, operation) { globalThis.previewApplyLocalCalls++;')};return loaded;}});
 const {createLibrary}=await import(file('static/twin/editor/library.js'));
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 for(const id of ['library-panel','rail-move','rail-library','piece-card','device-tools','device-options','device-note','device-cancel','device-options-note','editor-scene'])if(!document.getElementById(id)){
@@ -461,19 +567,26 @@ view.controls.enabled=true;
 const library=createLibrary({view,kit:{},getPlan:()=>plan,tools:{selection:()=>({kind:'furniture',id:'bench'})},canEdit:()=>true,signal:signal.signal,
  op:async op=>{sent.push(op);plan=applyLocal(plan,op).plan;}});
 const event=x=>({clientX:x,clientY:500,button:0,pointerId:7});
+const clone=globalThis.structuredClone;
+const move=x=>{let clones=0;const calls=globalThis.previewApplyLocalCalls;
+ globalThis.structuredClone=(...args)=>{clones++;return clone(...args);};
+ try{library.pointerMove(event(x));}finally{globalThis.structuredClone=clone;}
+ assert.equal(clones,0,'pointer move does not clone');assert.equal(globalThis.previewApplyLocalCalls,calls,'pointer move does not applyLocal');};
 for(const lawnFirst of [false,true]){
  plan.site.furniture=[{id:'bench',asset:'box',at:[0,0]}];sent.length=0;previews.length=0;
  assert.equal(library.pointerDown(event(500)),true);
- if(lawnFirst){picked=null;library.pointerMove(event(520));}
- picked={kind:'hardscape',id:'patio'};library.pointerMove(event(550));
+ if(lawnFirst){picked=null;move(520);}
+ picked={kind:'hardscape',id:'patio'};move(550);
  assert.ok(previews.some(p=>p[0]==='bench'),'yard hover previews selection');
  library.pointerUp(event(550));await wait(1);
  assert.equal(sent.length,1);assert.equal(sent[0].host.piece.id,'patio');
  // Pick the bench at its derived point, then drop it on ordinary ground.
  assert.equal(library.pointerDown(event(550)),true);picked=null;
- library.pointerMove(event(590));library.pointerUp(event(590));await wait(1);
+ move(590);library.pointerUp(event(590));await wait(1);
  assert.equal(sent.length,2);assert.equal(sent[1].host,null);assert.ok(!plan.site.furniture[0].host);
 }
+plan.site.furniture=[{id:'bench',asset:'box',at:[0,0],host:{piece:{kind:'pad',id:'missing',site:true},at:[0,0,0],normal:[0,0,1]}}];
+assert.equal(library.pointerDown(event(500)),true);picked=null;move(560);library.pointerUp(event(560),true);
 assert.deepEqual(escaped,[]);assert.deepEqual(domErrors,[]);signal.abort();
 """),0)
 
@@ -491,6 +604,12 @@ q=structuredClone(p);q.site.devices=[{id:'d',host:{piece:{kind:'pool',id:'pool:0
 assert.notEqual(yardKey(q,kit,'low'),yardKey(p,kit,'low'),'device seats still invalidate the whole-yard reuse guard');
 q=structuredClone(p);q.site.fence[0].polyline[3][0]+=2;assert.equal(key(q),original,'unused fence segment');
 q=structuredClone(p);q.site.fence[0].polyline[1][0]+=2;assert.notEqual(key(q),original,'used segment changes');
+for(const style of [{corner:'rounded'},{smooth:true}]){
+ const pathPlan=structuredClone(p);pathPlan.site.hardscape=[{id:'path',kind:'path',points:[[0,0],[8,0],[16,0],[24,0],[32,0]],width:3,...style}];
+ pathPlan.site.furniture[0].host.piece={kind:'pad',id:'path',site:true,segment:1};const before=key(pathPlan);
+ for(const vertex of [0,3]){const next=structuredClone(pathPlan);next.site.hardscape[0].points[vertex][1]+=2;assert.notEqual(key(next),before,'path neighbour '+vertex);}
+ const next=structuredClone(pathPlan);next.site.hardscape[0].points[4][1]+=2;assert.equal(key(next),before,'distant path point');
+}
 const stage={centre:[25,0,-15],radius:45,neighbourhood:false},start=performance.now();
 const root=(await buildYard(p,kit,'low',{modelSource:true,stage})).group;
 assert.ok(root.userData.hostSeatingCost);assert.equal(root.userData.hostSeatingCost.waterSimulations,0);
