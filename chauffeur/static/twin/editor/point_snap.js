@@ -5,6 +5,7 @@ import { padSurfaceAt } from '../pad_surface.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { roomFloor, roomAt } from '../twin_floors.js';
 import { resolveFixture } from '../live/emitters.js';
+import { pieceFrame, pieceVector } from '../piece_frames.js';
 
 const FT = .3048, RADIUS = 12, cache = new WeakMap(), boundsCache = new WeakMap();
 const scratch = new THREE.Vector3(), end = new THREE.Vector3(), projected = new THREE.Vector3(), boxHit = new THREE.Vector3();
@@ -65,6 +66,13 @@ export function pointAnchor(plan, hit, point, {preserveFrame = false} = {}) {
   const kind = hit?.kind, id = hit?.id || hit?.pieceId, building = hit?.building || hit?.buildingId;
   if (typeof id !== 'string' || !id) return null;
   let frame = new THREE.Matrix4(), host = {kind,id};
+  if(kind==='piece') {
+    const b=plan.buildings?.find(b=>b.id===building),ref={kind:hit.piece_kind,id,...(hit.porch?{porch:hit.porch}:{})};
+    const f=b && pieceFrame(b,ref);if(!f)return null;
+    const local=pieceVector({yaw_deg:-(b.rotation || 0)},[point[0]-(b.position?.[0] || 0),point[1]-(b.position?.[1] || 0),point[2]-buildingBase(plan,b)]);
+    return {host:{kind,id,piece_kind:ref.kind,building,...(ref.porch?{porch:ref.porch}:{})},
+      local:pieceVector({...f,yaw_deg:-f.yaw_deg},local.map((v,i)=>v-f.origin[i])),normal:hit.normal || [0,0,1]};
+  }
   // Modelled light fixtures live at plan scope, including lamps mounted on a
   // building. Use their mount frame in lot feet, independent of model buffers.
   const fixture = kind === 'fixture' && !building && Object.values(plan.light_fixtures || {}).flat().find(f => f.id === id && f.shape === 'model');

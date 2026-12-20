@@ -7,6 +7,7 @@
 // - copy frame: the loaded model as twin_library.js returns it (fix applied, bottom centre at 0);
 // - lot frame: fixtures, feet, z up; three world = fixturePoint(lot).
 import * as THREE from '../vendor/three-r187/three.module.js';
+import { pieceFrame, pieceVector } from './piece_frames.js';
 import { fixScale, fixTurnRadians } from './model_parts.js';
 import { FT } from './twin_light_math.js';
 import { fixtureRotation } from './live/fixture_geometry.js';
@@ -171,6 +172,10 @@ export function itemScale(item) {
 // Outward host surface normal in building-local plan coordinates for wall or ceiling hosts.
 export function hostSurfaceNormal(building, host) {
   if (!host) return null;
+  if ('piece' in host) {
+    const frame=pieceFrame(building,host.piece);
+    return frame ? pieceVector(frame,host.normal) : null;
+  }
   if ('fireplace' in host) {
     const fp = building?.fireplaces?.find(f => f.id === host.fireplace && f.state !== 'ghost');
     return fp ? hostSurfaceNormal(building, fp.host) : null;
@@ -191,13 +196,14 @@ export function hostSurfaceNormal(building, host) {
 // for lamps, fireplace items and imported wall items. The historical name is
 // retained for generator and bake callers; all share the same mounted path.
 export function hostedLampTransform(building, item, point, frame) {
-  if (!point || !(item?.object_kind === 'lamp' || item?.host?.fireplace
+  if (!point || !(item?.object_kind === 'lamp' || item?.host?.fireplace || item?.host?.piece
       || item?.asset?.startsWith('import-') && item?.host?.wall)) return null;
   const normal = hostSurfaceNormal(building, item.host);
   if (!normal) return null;
   const scale = itemScale(item);
   const at = [point[0], point[1], point[2] + (item.elevation || 0)];
-  const fallbackMount = 'wall' in item.host || 'fireplace' in item.host ? defaultWallMount(frame) : DEFAULT_MOUNT;
+  const fallbackMount = 'wall' in item.host || 'fireplace' in item.host
+    || item.host.piece && Math.abs(normal[2]) < 1e-6 ? defaultWallMount(frame) : DEFAULT_MOUNT;
   const { position, quaternion } = mountTransform(
     { at, normal, rotationDeg: item.rotation || 0, scale, fallbackMount }, frame);
   return { position, quaternion, scale };

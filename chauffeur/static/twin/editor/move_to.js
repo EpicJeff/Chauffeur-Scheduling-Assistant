@@ -42,12 +42,13 @@ function place(record) {
 export function moveTargets(plan, refs) {
   if (!refs.length) return [];
   const records = refs.map(ref => record(plan, ref));
+  const pieceHost = records.some(r => r?.piece.host?.piece);
   const fireplace = records.some(r => r?.piece.host?.fireplace);
-  const disabled = fireplace || records.some(r => r?.piece.host?.wall || r?.piece.host?.roof);
+  const disabled = pieceHost || fireplace || records.some(r => r?.piece.host?.wall || r?.piece.host?.roof);
   return [{ key: 'site', label: 'Site' }, ...(plan.buildings || []).flatMap(building =>
     (building.levels || []).map(level => ({ key: `${building.id}:${level.id}`, label: `${building.name} · ${level.name}` })))]
     .filter(target => !records.every(r => place(r) === target.key))
-    .map(target => ({ ...target, disabled, ...(disabled ? { reason: fireplace ? FIREPLACE : WALL_ROOF } : {}) }));
+    .map(target => ({ ...target, disabled, ...(disabled ? { reason: pieceHost ? 'This item stays on its host piece.' : fireplace ? FIREPLACE : WALL_ROOF } : {}) }));
 }
 
 /** Build one flat applyBatch payload; a single blocker discards every operation. */
@@ -61,6 +62,7 @@ export function moveOps(plan, refs, targetKey) {
     if (ref.kind === 'planting') reason = 'Plants stay on the site.';
     else if (!['item', 'furniture'].includes(ref.kind)) reason = 'This piece cannot move between places.';
     else if (!r) reason = 'That piece is missing.';
+    else if (r.piece.host?.piece) reason = 'This item stays on its host piece.';
     else if (r.piece.host?.fireplace) reason = FIREPLACE;
     else if (r.piece.host?.wall || r.piece.host?.roof) reason = WALL_ROOF;
     else if (targetKey === 'site' && r.piece.host?.ceiling) reason = 'Ceiling pieces cannot go to the site.';

@@ -18,6 +18,7 @@ import { applyLocal, moveGesture, movePreview, moveProblem, stairProblem, roofPl
 import { findBedPlant, moveBedPlantOp } from '../bed_plants.js';
 import { bedPlantBase } from '../bed_plant_scene.js';
 import { plantMixMap } from '../plant_mixes.js';
+import { movePieceHost } from './lot_frame.js';
 
 const clamp = v => Math.max(.05, Math.min(20, v));
 const wrap = v => (v % 360 + 360) % 360;
@@ -80,6 +81,7 @@ const caps = (move, rotate = '', scale = '') => {
 // Keep the design in step.
 function capsFor(r) {
   const p = r.piece;
+  if(p.host?.piece)return caps('xy','z',r.kind==='device'||p.device?'':'uniform,x,y,z');
   if(r.kind==='fireplaces')return caps('xy','z');
   if (r.kind === 'bed_plant') return caps('xy');
   if (r.kind === 'building') return caps('xyz', 'z');
@@ -164,6 +166,13 @@ export function transformOperation(plan, ref, delta) {
   const r = transformRecord(plan, ref), c = r && capsFor(r);
   if (!c) throw new Error('Choose a piece to transform.');
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
+  if(r.piece.host?.piece && delta.move) {
+    const p=r.piece,by=delta.move;
+    if(!Array.isArray(by)||by.length!==3||!by.every(Number.isFinite))throw new Error('Choose three finite move distances.');
+    const host=movePieceHost(r.building,p,by);
+    return same(host,p.host)?null:r.kind==='device'?{op:'place_device',device:p.device,building:r.building.id,host,offset:p.offset || 0}
+      : {op:'move_hosted',building:r.building.id,id:p.id,host};
+  }
   if (r.kind === 'bed_plant') {
     if (!Array.isArray(delta.move) || delta.move.length !== 3 || !delta.move.every(Number.isFinite) || delta.move[2])
       throw new Error('Move the plant inside its bed.');

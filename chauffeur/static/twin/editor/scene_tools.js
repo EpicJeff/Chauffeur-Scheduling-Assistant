@@ -1,6 +1,7 @@
 import { mirrorLightDeletes } from './bath_lights.js';
 import { floorPiece, runFrame, runSlideAt, runError } from '../kitchen_runs.js';
 import { roomFireplaceHandleChange } from '../room_fireplaces.js';
+import { pieceFrame } from '../piece_frames.js';
 import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
 import { roomInQuestion } from './room_context.js';
@@ -272,6 +273,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
         const level = record.kind === 'level' ? record.piece.id
           : record.piece.level
             || record.porch?.level
+            || record.piece.host?.piece && pieceFrame(record.building,record.piece.host.piece)?.level
             || (record.porchId && record.building.rooms?.find(r => r.id === record.porchId)?.level)
             || record.building.walls?.find(w => w.id === (record.piece.wall || record.piece.host?.wall || record.building.fireplaces?.find(f=>f.id===record.piece.host?.fireplace)?.host?.wall))?.level
             || record.building.rooms?.find(r => r.id === (record.piece.host?.floor || record.piece.host?.ceiling))?.level
@@ -443,6 +445,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     }
     const level = record.kind === 'level' ? record.piece.id : record.piece.level
       || record.porch?.level
+      || (record.piece.host?.piece && pieceFrame(record.building,record.piece.host.piece)?.level)
       || (record.porchId && record.building.rooms?.find(r => r.id === record.porchId)?.level)
       || record.building.walls.find(w => w.id === (record.piece.wall || record.piece.host?.wall || record.building.fireplaces?.find(f=>f.id===record.piece.host?.fireplace)?.host?.wall))?.level;
     if (['roof', 'dormer', 'solar_zone', 'building', 'level'].includes(record.kind) && roomSelection.current().room) roomSelection.clear();
@@ -877,7 +880,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     // Placed device sprites have no selection box. Frame their rendered host;
     // keep this adaptation out of the shared selection and camera layers.
     const host = row.piece?.host || {};
-    const id = host.fireplace || host.wall || host.opening || host.floor || host.ceiling || host.roof || host.yard_room;
+    const id = host.piece?.id || host.fireplace || host.wall || host.opening || host.floor || host.ceiling || host.roof || host.yard_room;
     return toSelectionRef({ id, building: row.building }) || ref;
   }
   if (dock && visibility) {

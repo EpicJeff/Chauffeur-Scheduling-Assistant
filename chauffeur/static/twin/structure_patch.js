@@ -390,6 +390,7 @@ export function structurePatch(before, after, stretched = null) {
     }
   }
   if (!walls.size && !rooms.size && !porches.size && !roofs.size && !changedRuns.size) {
+    // Hosted child records can be generated alone using the live host meshes.
     // Non-deformable hosted object transforms (scale, rotation, scale_axes,
     // mirror) patch only their own item/anchor owners without rebuilding.
     const children = new Set();
@@ -397,6 +398,7 @@ export function structurePatch(before, after, stretched = null) {
     for (const list of ['items', 'anchors']) {
       for (const id of changedIds(before[list] || [], after[list] || [])) {
         const a = before[list]?.find(p => p.id === id), b = after[list]?.find(p => p.id === id);
+        if (list==='items' && (a?.host?.piece || b?.host?.piece) && !a?.device && !b?.device) {children.add(id);continue;}
         if (!a || !b || a.device || b.device || a.state === 'ghost' || b.state === 'ghost'
             || same(stripFields(a, ITEM_DEFORMABLE), stripFields(b, ITEM_DEFORMABLE))
             || !same(stripFields(a, OBJECT_PATCH_FIELDS), stripFields(b, OBJECT_PATCH_FIELDS))) {
@@ -409,7 +411,8 @@ export function structurePatch(before, after, stretched = null) {
     if (eligible && children.size && !changedOpenings.size
         && !changedIds(before.fixtures || [], after.fixtures || []).size
         && !sectionChanges.size && !roofRecordChanges.size) {
-      const fallback = [before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))
+      const pieceOnly=[...children].every(id=>[before,after].some(b=>b.items?.some(i=>i.id===id&&i.host?.piece)));
+      const fallback = !pieceOnly && [before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))
         ? 'implicit fixture hosts' : null;
       return {walls: new Set(), rooms: new Set(), floors: new Set(), children, owners: new Set(children),
         roofs: new Set(), porches: new Set(), foundation: false, fallback, allowFollow: false, childrenOnly: true};
@@ -577,7 +580,8 @@ export function structurePatch(before, after, stretched = null) {
     for (const p of b.solar_zones || []) if (roofIds.has(p.roof)) owners.add(p.id);
     for (const p of [...b.items || [], ...b.anchors || [], ...b.fixtures || []])
       if (walls.has(p.host?.wall) || rooms.has(p.host?.floor ?? p.host?.ceiling) || roofIds.has(p.host?.roof)
-          || p.host?.fireplace && owners.has(p.host.fireplace)) {
+          || p.host?.fireplace && owners.has(p.host.fireplace)
+          || p.host?.piece && (owners.has(p.host.piece.id) || porches.has(p.host.piece.porch))) {
         children.add(p.id); owners.add(p.id);
       }
   }

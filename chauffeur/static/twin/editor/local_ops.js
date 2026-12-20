@@ -1,6 +1,9 @@
 import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
+import { cascadePieceItems, pieceFrame, pieceIdentities } from '../piece_frames.js';
+import { followPieceFixtures, updatePieceFixtureNormal } from '../piece_fixture_hosts.js';
+import { cachedModelRecord } from '../twin_library.js';
 import { OPS as ROOM_FIREPLACE_OPS, FIELDS as ROOM_FIREPLACE_FIELDS, roomFireplace, roomFireplaceFrame, roomFireplaceError, recordError as roomFireplaceRecordError, defaultRoomFireplaceAt, nextId as roomFireplaceId, normalizeRoomFireplaces } from '../room_fireplaces.js';
 import { FIELDS as YARD_FIRE_FIELDS, recordError as yardFireRecordError, nextId as yardFireId, yardFireplaceOutline } from '../yard_fireplaces.js';
 import { gambrelProblem } from '../house_pieces.js';
@@ -282,8 +285,10 @@ export function piecesOnMovedJoints(building, joints) {
     wallIds.has(piece.wall) || wallIds.has(piece.host?.wall)
       || roomIds.has(piece.host?.floor) || roomIds.has(piece.host?.ceiling)).map(piece => piece.id);
   const fireplaces = new Set(result.fireplaces);
+  const hostPieces = new Set([...result.runs,...result.rooms]);
   result.items = [...new Set([...result.items, ...(building.items || [])
-    .filter(piece => fireplaces.has(piece.host?.fireplace)).map(piece => piece.id)])];
+    .filter(piece => fireplaces.has(piece.host?.fireplace) || hostPieces.has(piece.host?.piece?.id)
+      || roomIds.has(piece.host?.piece?.porch)).map(piece => piece.id)])];
   return result;
 }
 
@@ -458,6 +463,7 @@ export function applyLocal(plan, operation) {
       followLocalPosts(plan, result.plan);
       if (porchOverlapProblem(result.plan, operation.building, plan)) return null;
     }
+    if (result) {cascadePieceItems(plan,result.plan);followPieceFixtures(result.plan,plan,cachedModelRecord);}
     if (result) for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
     return result;
   }
@@ -482,10 +488,14 @@ export function applyLocal(plan, operation) {
     if (porch && !mintStairs(porch)) return null;
   }
   const bedNotes = [];
+  let identities=members.some(m=>m.op.startsWith('delete'))?pieceIdentities(result.plan):null;
   for (const member of members) {
     const before = FOLLOW_OPS.includes(member.op) ? structuredClone(result.plan) : null;
     const next = applyOne(result.plan, member, true);
     if (!next) return null;
+    if(identities && member.op.startsWith('delete'))cascadePieceItems(identities,next.plan);
+    if(identities)identities=pieceIdentities(next.plan);
+    if (before) cascadePieceItems(before,next.plan);
     if (before) {
       if (followLocalStructure(before, next.plan) === null) return null;
       followLocalPosts(before, next.plan);
@@ -495,6 +505,8 @@ export function applyLocal(plan, operation) {
     result = { ...next, building: null, level: null, touched: null };
   }
   for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
+  cascadePieceItems(plan,result.plan);
+  followPieceFixtures(result.plan,plan,cachedModelRecord);
   if (bedNotes.length) result.bed_note = bedNotes.join(' ');
   return result;
 }
@@ -848,6 +860,24 @@ function followLocalPosts(before, after) {
 
 function applyOne(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
+  if(operation.op==='delete_chimney' || operation.op==='delete' && plan.buildings?.find(b=>b.id===operation.building)
+      ?.chimneys?.some(p=>p.id===operation.id)) {
+    const preview=copy(),b=preview.buildings.find(b=>b.id===operation.building),id=operation.chimney??operation.id;
+    if(!b?.chimneys?.some(p=>p.id===id))throw new LocalMissing('That chimney is missing.');
+    b.chimneys=b.chimneys.filter(p=>p.id!==id);
+    return {plan:preview,building:b.id,level:null,touched:null};
+  }
+  if(operation.op==='delete') {
+    const b=plan.buildings?.find(b=>b.id===operation.building);
+    for(const po of b?allPorches(b):[])for(const [collection,field] of [['columns','post'],['stairs','stair'],['doors','door'],['fireplaces','fireplace']])
+      if(po[collection]?.some(p=>p.id===operation.id))return applyOne(plan,{op:'delete_porch_'+field,building:b.id,porch:po.id,[field]:operation.id},mutable);
+    if(b?.runs?.some(p=>p.id===operation.id))return applyOne(plan,{op:'delete_run',building:b.id,run:operation.id},mutable);
+    if(b?.stairs?.some(p=>p.id===operation.id)) {
+      const preview=copy(),building=preview.buildings.find(p=>p.id===b.id);
+      building.stairs=building.stairs.filter(p=>p.id!==operation.id);
+      return {plan:preview,building:b.id,level:null,touched:null};
+    }
+  }
   // Other generic deletes retain the server's structural validation path.
   if (operation.op === 'delete' && plan.buildings?.find(b => b.id === operation.building)
       ?.fireplaces?.some(fp => fp.id === operation.id)) {
@@ -1601,7 +1631,7 @@ function applyOne(plan, operation, mutable = false) {
   if (operation.op === 'set_object' || operation.op === 'move_hosted') {
     // Opening slides use {at}, not a replacement object host.
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
-    const list = building && ['items', 'anchors', 'openings'].find(name => building[name]?.some(p => p.id === operation.id));
+    const list = building && ['items', 'anchors', 'openings', ...(operation.op==='move_hosted'?['devices']:[])].find(name => building[name]?.some(p => p.id === operation.id));
     const site = !operation.building && sitePieces(preview.site?.[operation.list]);
     const piece = list ? building[list].find(p => p.id === operation.id) : site && (operation.id ? site.find(p => p.id === operation.id) : site[operation.index]);
     if (!piece) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
@@ -1610,6 +1640,12 @@ function applyOne(plan, operation, mutable = false) {
       host: { ...(operation.host || piece.host), ...Object.fromEntries(['at', 'z'].filter(k => k in operation).map(k => [k, operation[k]])) },
       ...('offset' in operation ? { offset: operation.offset } : {}) } : operation.properties;
     if (properties?.host?.fireplace && list !== 'items') throw new LocalMissing('Only items can hang on a fireplace.');
+    if (properties?.host?.piece) {
+      if (!['items','devices'].includes(list)) throw new LocalMissing('Only items and devices can hang on a piece.');
+      const h=properties.host,vector=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
+      if (!pieceFrame(building,h.piece)) throw new LocalMissing('The host piece is missing.');
+      if (!vector(h.at)||!vector(h.normal)||Math.abs(Math.hypot(...h.normal)-1)>1e-3) return null;
+    }
     if (!properties || Object.keys(properties).some(k => !['pitch', 'roll', 'rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host',
       ...(operation.op === 'move_hosted' ? ['offset'] : [])].includes(k))) return null;
     if (piece.device && Object.keys(properties).some(k => !['host', 'rotation', 'elevation'].includes(k)
@@ -1624,7 +1660,7 @@ function applyOne(plan, operation, mutable = false) {
     }
     const opening = building?.openings?.find(p => p.id === piece.host?.opening);
     const fp = building?.fireplaces?.find(f => f.id === piece.host?.fireplace);
-    return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall || fp?.host?.wall || opening?.wall || opening?.host?.wall))?.level
+    return { plan: preview, building: building?.id || null, level: (piece.host?.piece && pieceFrame(building,piece.host.piece)?.level) || building?.walls.find(w => w.id === (piece.wall || piece.host?.wall || fp?.host?.wall || opening?.wall || opening?.host?.wall))?.level
       || building?.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level
       || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || (!piece.host && piece.level) || building?.levels[0]?.id || null,
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };
@@ -1769,6 +1805,7 @@ function applyOne(plan, operation, mutable = false) {
     if ('at' in operation.change && !('anchor' in operation.change)) delete piece.anchor;
     for (const k of ['snap', 'anchor', 'anchors']) if (piece[k] === null) delete piece[k];
     if (!piece.anchor) delete piece.glow_part;
+    updatePieceFixtureNormal(preview,piece,operation.change);
     return { plan: preview, building: null, level: null, touched: { light_fixtures: [operation.id] } };
   }
   const kind = operation.op === 'move_wall' ? 'wall' : operation.op === 'move_joint' ? 'joint'

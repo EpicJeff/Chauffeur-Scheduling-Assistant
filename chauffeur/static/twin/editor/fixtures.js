@@ -21,6 +21,7 @@ import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
 import { PICK_LAYER, contains } from '../twin_generator.js';
 import { heightAt, joinedSections, mitredSections } from '../twin_roof.js';
 import { pointAnchor } from './point_snap.js';
+import { pieceFrame, pieceVector } from '../piece_frames.js';
 
 const FT = .3048;
 const MOUNT_HINT = 'Use Move to set the mounting surface.';
@@ -490,7 +491,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   function surface(event, standOff = false) {
     const { standOff: gap = false, onSurface = gap } = typeof standOff === 'object' && standOff
       ? standOff : { standOff: !!standOff, onSurface: !!standOff };
-    const hit = library.surfaceAt(event) || library.ceilingAt?.(event, true);
+    const hit = library.surfaceAt(event,{pieceSurfaces:true}) || library.ceilingAt?.(event, true);
     if ((!hit || ['roof', 'dormer'].includes(hit.kind)) && upwardInRoom(event, hit)) {
       if (!aiming) {
         const note = el('device-note');
@@ -501,13 +502,15 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     if (hit?.point && hit.normal && !['wall','room','ceiling'].includes(hit.kind)) {
       const b = hit.building, p = b?.position || [0,0], a = (b?.rotation || 0)*Math.PI/180;
       const [x,y,z] = hit.point, normal = [...hit.normal];
+      if(b && hit.kind==='piece') {const [nx,ny]=normal;normal[0]=nx*Math.cos(a)-ny*Math.sin(a);normal[1]=nx*Math.sin(a)+ny*Math.cos(a);}
       const at = b ? [p[0]+x*Math.cos(a)-y*Math.sin(a),p[1]+x*Math.sin(a)+y*Math.cos(a),z+(b.base || 0)+buildingGround(getPlan(),b)] : [x,y,z];
       if (gap) for (let i=0;i<3;i++) at[i] += normal[i]/12;
       const section = b?.roof?.sections?.find(s=>s.id===hit.piece?.section);
       const level = hit.level || hit.piece?.level || b?.walls?.find(w=>w.id===hit.piece?.wall)?.level
         || section?.level || (section && b.roofs?.find(r=>r.id===(section.roof || section.id))?.level)
         || (section && [...(b.levels || [])].filter(l=>l.elevation + .5 < section.plate).sort((a,b)=>b.elevation-a.elevation)[0]?.id);
-      const model = hit.kind === 'model-part' ? {kind:hit.pieceKind,id:hit.pieceId,...(b ? {building:b.id} : {})} : null;
+      const model = hit.kind === 'piece' ? {kind:'piece',id:hit.ref.id,piece_kind:hit.ref.kind,porch:hit.ref.porch,building:b.id,normal:hit.local.normal}
+        : hit.kind === 'model-part' ? {kind:hit.pieceKind,id:hit.pieceId,...(b ? {building:b.id} : {})} : null;
       return {at,normal,ground:false,model,partKey:hit.partKey,...(b ? {building:b.id,level,floor:(b.levels?.find(l=>l.id===level)?.elevation || 0)+(b.base || 0)+buildingGround(getPlan(),b)} : {}),
         ...(model ? {snapped:true,pointAnchor:pointAnchor(getPlan(),model,at)} : {})};
     }
@@ -539,8 +542,17 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       if (hit.model) {
         const context = hit.building && hit.level ? {ref:'floor',building:hit.building,level:hit.level} : {ref:'absolute'};
         const local = p => [p[0],p[1],p[2]-height(context,p)];
+        const anchor=!fixture.path && pointAnchor(getPlan(),hit.model,fixture.at);
+        const facesOut=fixture.facing==='out' || fixture.facing==='surface' || (Array.isArray(fixture.facing)
+          && fixture.facing.reduce((sum,v,i)=>sum+v*hit.normal[i],0)/(Math.hypot(...fixture.facing)*Math.hypot(...hit.normal))>=Math.cos(Math.PI/180));
+        if(anchor && hit.model.kind==='piece' && fixture.shape==='area' && !facesOut) {
+          const normal=Array.isArray(fixture.facing)?fixture.facing:fixture.facing==='up'?[0,0,1]:fixture.facing==='down'?[0,0,-1]:hit.normal.map(v=>v*(fixture.facing==='in'?-1:1));
+          const b=getPlan().buildings.find(b=>b.id===hit.model.building),h=hit.model,f=pieceFrame(b,{kind:h.piece_kind,id:h.id,...(h.porch?{porch:h.porch}:{})});
+          anchor.facing=fixture.facing==='in' ? anchor.normal.map(v=>-v)
+            : pieceVector({yaw_deg:-f.yaw_deg},pieceVector({yaw_deg:-(b.rotation || 0)},normal));
+        }
         return {...fixture,...context,...(fixture.path ? {path:fixture.path.map(local)}
-          : {at:local(fixture.at),anchor:pointAnchor(getPlan(),hit.model,fixture.at),
+          : {at:local(fixture.at),anchor,
             ...(fixture.shape === 'area' && hit.partKey && glowHostModel(getPlan(),hit.model) ? {glow_part:hit.partKey} : {})})};
       }
       if (hit.snapped || fixture.anchors?.some(Boolean)) return {...fixture,ref:'absolute'};
@@ -891,6 +903,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     if (active.kind === 'move') {
       const context = { ref, ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
       const change = { ...context, at: [hit.at[0], hit.at[1], hit.at[2] - base],anchor:null,...attachment };
+      if (active.f.shape === 'area' && !(active.f.anchor?.host?.kind === 'piece' && !active.f.anchor.facing)) change.facing = active.f.facing;
       if (active.f.shape === 'model') change.mount_normal = hit.normal;
       if (active.f.aim) { const target = absolute(active.f, active.f.aim); change.aim = [target[0], target[1], target[2] - height(context, target)]; }
       const hadHint = active.f.shape === 'model' && convertedFixtures.has(active.f.id);
@@ -922,7 +935,8 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     const f = { shape: active.shape, ref, at: [hit.at[0], hit.at[1], hit.at[2] - base],
       ...attachment,
       ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
-    if (f.shape === 'spot') Object.assign(f, { aim: hit.ceiling ? [f.at[0], f.at[1], hit.floor - base] : [f.at[0] + 20, f.at[1], f.at[2]], cone_deg: 90, softness: .3 });
+    if (f.shape === 'spot') Object.assign(f, { aim: hit.model?.kind==='piece' ? f.at.map((v,i)=>v+20*hit.normal[i])
+      : hit.ceiling ? [f.at[0], f.at[1], hit.floor - base] : [f.at[0] + 20, f.at[1], f.at[2]], cone_deg: 90, softness: .3 });
     await op(active.effectType ? { op: 'add_effect_fixture', fixture: { ...effectFields(f), type: active.effectType, ...(active.entity_id ? { entity: active.entity_id } : {}) } }
       : { op: 'add_light_fixture', entity_id: active.entity_id, fixture: f });
   }

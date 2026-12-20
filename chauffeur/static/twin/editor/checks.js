@@ -2,9 +2,12 @@ import { createFlags } from './flags.js';
 import { report } from './api.js';
 import { gutterCheckItems, gutterAcknowledgement, gutterOwner } from './gutter_controls.js';
 import { cachedGutterPlacement } from '../gutters.js';
+import { pieceHostChecks } from '../piece_host_checks.js';
+import { twinDanger } from '../palette.js';
 
 const key = item => !item ? '' : item.kind === 'pause' ? `pause:${item.build}:${item.id || item.step}`
-  : item.kind === 'flag' ? `flag:${item.building}:${item.index}:${item.flag.text}` : `proposal:${item.building}:${item.id}`;
+  : item.kind === 'flag' ? `flag:${item.building}:${item.index}:${item.flag.text}`
+  : item.kind === 'piece_host' ? `piece_host:${item.building}:${item.id}` : `proposal:${item.building}:${item.id}`;
 
 export function createChecks(view, { api, getBuild, getModel, getPlan, tools, panel, canEdit,
   signal, op = api.op, flags, pauses, onClose, dock }) {
@@ -47,6 +50,7 @@ export function createChecks(view, { api, getBuild, getModel, getPlan, tools, pa
         stepInfo: build.steps?.find(s => s.id === build.pause.step) }] : []),
       ...buildings.flatMap(b => (b.flags || []).map((flag, index) => ({ kind: 'flag', building: b.id, index, flag }))),
       ...buildings.flatMap(b => (b.proposals || []).map(p => ({ ...p, kind: 'proposal', building: b.id, id: p.id || p.piece.id }))),
+      ...pieceHostChecks(getPlan()),
       ...gutterRows.filter(item => {
         const record = gutterOwner(getPlan(), item.building, item)?.record;
         return record?.gutter && item.flags.some(flag => !record.gutter_ack?.includes(flag));
@@ -79,6 +83,11 @@ export function createChecks(view, { api, getBuild, getModel, getPlan, tools, pa
         tools.select({ id: selected.roof || selected.porch, building: selected.building });
         tools.focusDownspout?.(selected);
       }
+      else if (selected.kind === 'piece_host') {
+        pauses?.dismiss(); review.dismiss();
+        if(selected.level)tools.chooseFloor(`${selected.building}:${selected.level}`);
+        tools.select({id:selected.id,building:selected.building});
+      }
       else { pauses?.dismiss(); review.review(selected); }
     } finally { framing = false; }
   }
@@ -108,10 +117,13 @@ export function createChecks(view, { api, getBuild, getModel, getPlan, tools, pa
     } else {
       const text = document.createElement('p');
       text.textContent = item.kind === 'pause' ? item.why || 'Check this part of your house.'
-        : item.kind === 'flag' ? item.flag.text : 'A new reading suggests a change. Your version stays until you choose Use this.';
+        : item.kind === 'piece_host' ? item.text : item.kind === 'flag' ? item.flag.text : 'A new reading suggests a change. Your version stays until you choose Use this.';
+      if(item.kind==='piece_host')text.style.color=twinDanger;
       card.append(title, close, text);
     }
-    if (item.kind === 'gutter') {
+    if(item.kind === 'piece_host') {
+      card.append(button('Fix it',()=>{focus();dismiss();}));
+    } else if (item.kind === 'gutter') {
       // Use the Check card's existing button builder, with one plain reason per
       // run/downspout issue. Geometry-derived issues disappear when corrected.
       for (const entry of rows.filter(r => r.kind === 'gutter')) {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { intersectDragPlane, isSideView } from './drag_plane.js';
-import { buildingGround } from '../twin_ground.js';
+import { buildingGround, groundAt, inPolygon } from '../twin_ground.js';
 import { sitePoints, sitePieces } from '../objects.js';
 import { yardFireplaceOutline } from '../yard_fireplaces.js';
 import { DRAG_THRESHOLD_PX } from './picking.js';
@@ -16,6 +16,9 @@ import { roomFloor } from '../twin_floors.js';
 import { fixtureRotation, facingNormal } from '../live/fixture_geometry.js';
 import { itemDragOperation } from './library.js';
 import { sameHostSurface } from '../twin_hosts.js';
+import { pieceFrame, pieceVector } from '../piece_frames.js';
+import { pieceRenderMeshes, pieceRayHit } from '../piece_host_reseat.js';
+import { hostedAt } from './lot_frame.js';
 
 const FT = 0.3048;
 const TARGET_PX = 90;
@@ -179,6 +182,13 @@ export function createGizmo3d({
   let activePickers = [];
   let currentHandles = [];
   let hoveredKind = null;
+  function dragPieceMeshes(g, building, ref) {
+    const key=JSON.stringify([building,ref.kind,ref.id,ref.porch]);
+    if(g.pieceMeshKey!==key) {
+      g.pieceMeshKey=key;g.pieceMeshes=pieceRenderMeshes(view.scene,building,ref);
+    }
+    return g.pieceMeshes;
+  }
   let gesture = null;
   let preview = null;
   let lastFrameMs = null;
@@ -422,6 +432,7 @@ export function createGizmo3d({
     }
     if (rec.building && p?.wall) return rec.building.walls?.find(w => w.id === p.wall)?.level || null;
     if (rec.building && p?.host) {
+      if(p.host.piece)return pieceFrame(rec.building,p.host.piece)?.level || null;
       const fp = rec.building.fireplaces?.find(f => f.id === p.host.fireplace);
       return rec.building.walls?.find(w => w.id === (p.host.wall || fp?.host?.wall))?.level
         || rec.building.rooms?.find(rm => rm.id === (p.host.floor || p.host.ceiling))?.level
@@ -542,6 +553,14 @@ export function createGizmo3d({
 
   function frameFor(r, tool = getTool()) {
     if (r.group) return yawFrame(0);
+    if(r.piece.host?.piece && ['move','rotate'].includes(tool)) {
+      const f=pieceFrame(r.building,r.piece.host.piece);
+      const n=pieceVector({yaw_deg:r.building.rotation || 0},pieceVector(f,r.piece.host.normal));
+      const z=new THREE.Vector3(n[0],n[2],-n[1]);
+      const seed=Math.abs(z.y)>.99?new THREE.Vector3(0,0,-1):new THREE.Vector3(0,1,0);
+      const x=seed.cross(z).normalize(),y=z.clone().cross(x).normalize();
+      return {axes:{x,y,z},quaternion:new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,z,y.clone().negate())),rotSignZ:1};
+    }
     const areaLight = isAreaLight(r);
     if (areaLight && (tool === 'scale' || tool === 'rotate')) {
       return areaFixtureFrame(r.piece);
@@ -1190,18 +1209,38 @@ export function createGizmo3d({
       // Pointer moves can cross from the backing wall onto a fireplace face.
       // Typed distances retain their original host and axis constraints.
       operation = null;
-      const surface = !Number.isFinite(exact) && g.handle.kind === 'gizmo_move_free'
+      let surface = !Number.isFinite(exact) && g.handle.kind === 'gizmo_move_free'
         && delta.move && r.kind === 'item' && r.building
-        && (r.piece.host?.wall || r.piece.host?.fireplace)
-        ? surfaceAt?.(event, {modelParts:false, skip:['room','porch_post','porch_stair','porch_door','porch_fireplace','run']}) : null;
+        && (r.piece.host?.wall || r.piece.host?.fireplace || r.piece.host?.piece)
+        ? surfaceAt?.(event, {modelParts:false, pieceSurfaces:true, skip:['item','anchor','device',...(!r.piece.host?.piece?['room']:[])]}) : null;
+      if(!surface && surfaceAt && !Number.isFinite(exact) && g.handle.kind==='gizmo_move_free' && r.kind==='item' && r.building && r.piece.host?.piece) {
+        setRay(event);
+        const p=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),new THREE.Vector3());
+        if(p) {
+          for(let i=0;i<3;i++)raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-groundAt(g.source,p.x/FT,-p.z/FT)*FT),p);
+          if(inPolygon(g.source.site?.lot || [],p.x/FT,-p.z/FT))surface={kind:'ground',building:r.building,point:worldToPlan(r.building,p,g.source)};
+        }
+      }
+      if(['room','ground'].includes(surface?.kind) && !r.piece.host?.piece)surface=null;
       const host = surface?.kind === 'wall' ? {wall:surface.piece.id, side:surface.side}
-        : surface?.kind === 'fireplace' ? {fireplace:surface.piece.id} : null;
-      if (host && surface.building.id === r.building.id && !sameHostSurface(r.piece.host, host)) {
+        : surface?.kind === 'fireplace' ? {fireplace:surface.piece.id} : surface?.kind==='piece'?{piece:surface.ref}
+        : surface?.kind==='room'?{[surface.surface || 'floor']:surface.piece.id}:surface?.kind==='ground'?{ground:true}:null;
+      const changedFace=host?.piece && r.piece.host?.piece && surface.local.normal.reduce((n,v,i)=>n+v*r.piece.host.normal[i],0)<.999;
+      if (host && surface.building.id === r.building.id && (!sameHostSurface(r.piece.host, host) || changedFace)) {
         const grab = worldDeltaToPlanDelta(r.building, g.startPt.clone().sub(g.originWorld));
         const point = surface.point.map((v, i) => v - grab[i]);
         operation = itemDragOperation({...surface, point}, r.building, r.piece);
       }
       operation ||= transformOperation(g.source, r.ref, delta);
+      if(operation?.op==='move_hosted' && operation.host?.piece && r.building) {
+        const h=operation.host,f=pieceFrame(r.building,h.piece),n=pieceVector(f,h.normal);
+        function hostPointFor(host) {const v=pieceVector(f,host.at);return f.origin.map((x,i)=>x+v[i]);}
+        const at=hostPointFor(h),origin=planToWorld(r.building,at,g.source);
+        const normal=pieceVector({yaw_deg:r.building.rotation || 0},n),direction=new THREE.Vector3(normal[0],normal[2],-normal[1]);
+        const ray=new THREE.Ray(origin.clone().addScaledVector(direction,.5*FT),direction.clone().negate());
+        const hit=pieceRayHit(ray,dragPieceMeshes(g,r.building.id,h.piece),r.building.id,h.piece);
+        if(hit && hit.distance<=FT)operation.host=hostedAt(r.building,h,worldToPlan(r.building,hit.point,g.source),0);
+      }
     } catch (error) {
       g.changed = false;
       g.operation = null;
