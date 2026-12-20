@@ -1238,6 +1238,14 @@ export function createGizmo3d({
           if(hit?.ref?.site){
             operation=itemDragOperation(hit,null,r.piece);
             if(r.kind==='device')operation={op:'place_device',device:r.piece.device,host:operation.host,offset:r.piece.offset || 0};
+          } else if(r.kind==='furniture'&&r.piece.host?.piece?.site===true&&(!hit||['ground','lawn'].includes(hit.kind))){
+            // Free move on lawn restores the original free-furniture hand path.
+            setRay(event);
+            const p=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),new THREE.Vector3());
+            if(p){
+              for(let i=0;i<3;i++)raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-groundAt(g.source,p.x/FT,-p.z/FT)*FT),p);
+              operation=itemDragOperation({kind:'ground',point:worldToPlan(null,p,g.source)},null,r.piece);
+            }
           }
         }
         if(operation?.host?.piece){

@@ -125,7 +125,41 @@ def piece_identities(model):
                           for b in model.get('buildings', [])]}
 
 
-def cascade_piece_items(before, after):
+def _segment_changes(before, after):
+    """Endpoint identities for vertex edits only; point drags keep local records."""
+    changes = {}
+    for collection, field, kind, closed in (('fence', 'polyline', 'fence', False),
+            ('hardscape', 'points', 'pad', False), ('terraces', 'polygon', 'retaining_wall', True)):
+        for old in _rows(before.get('site', {}).get(collection)):
+            new = next((p for p in _rows(after.get('site', {}).get(collection)) if p.get('id') == old.get('id')), None)
+            a, b = old.get(field, []), (new or {}).get(field, [])
+            if not a or not b or abs(len(a)-len(b)) != 1:
+                continue
+            inserting = len(b) > len(a)
+            longer, shorter = (b, a) if inserting else (a, b)
+            vertex = next((i for i in range(len(longer)) if longer[:i]+longer[i+1:] == shorter), None)
+            if vertex is None:
+                continue
+            segments = lambda points: [(points[i], points[(i+1) % len(points)]) for i in range(len(points) if closed else len(points)-1)]
+            old_segments, new_segments = segments(a), segments(b)
+            mapping = {}
+            for i, endpoints in enumerate(old_segments):
+                match = next((j for j, pair in enumerate(new_segments) if pair == endpoints), None)
+                if match is not None:
+                    mapping[i] = [match]
+                elif inserting:
+                    # Prepending/appending an open line creates a new segment;
+                    # all old segments already matched above. Polygons wrap.
+                    first = (vertex-1) % len(b)
+                    mapping[i] = [first, vertex]
+                else:
+                    removed = max(0, vertex-1)
+                    mapping[i] = [] if i == removed else [i-1 if i > removed else i]
+            changes[kind, old.get('id')] = mapping
+    return changes
+
+
+def cascade_piece_items(before, after, *, reindex_site=True):
     """Delete dependents in the same transaction, including generic deletes.
 
     Ghost/lost pieces still have records and must retain their items.
@@ -136,31 +170,43 @@ def cascade_piece_items(before, after):
     def site_exists(plan, ref):
         identities = plan.get('site', {}).get('piece_identities')
         return piece_identity(ref) in identities if identities is not None else site_piece_record(plan, ref) is not None and site_segment_exists(plan, ref)
-    # Removing vertex i removes its incoming segment (0 for the first vertex).
-    # Later segment indices shift down; ordinary point drags rewrite nothing.
-    removed_segments = {}
-    for old in _rows(before.get('site', {}).get('fence')):
-        new = next((p for p in _rows(after.get('site', {}).get('fence')) if p.get('id')==old.get('id')),None)
-        a,b=old.get('polyline',[]),(new or {}).get('polyline',[])
-        if len(a)==len(b)+1:
-            index=next((i for i in range(len(a)) if a[:i]+a[i+1:]==b),None)
-            if index is not None:
-                removed_segments[old.get('id')]=max(0,index-1)
-    def keep_segment(ref):
-        if not ref or ref.get('site') is not True or ref.get('kind')!='fence' or ref.get('id') not in removed_segments:
+    changes = _segment_changes(before, after) if reindex_site else {}
+    def keep_segment(ref, point=None, vectors=()):
+        if not ref or ref.get('site') is not True:
             return True
-        removed=removed_segments[ref['id']]; segment=ref.get('segment',-1)
-        if segment==removed:
+        choices = changes.get((ref.get('kind'), ref.get('id')), {}).get(ref.get('segment'))
+        if choices is None:
+            return True
+        if not choices:
             return False
-        if segment>removed:
-            ref['segment']-=1
+        old = piece_frame(before, ref) if len(choices) == 2 else None
+        target = choices[0]
+        if old and point is not None:
+            second = piece_frame(after, dict(ref, segment=choices[1]))
+            # Only a point on the old line makes the split half unambiguous.
+            if second:
+                cut = piece_vector(dict(yaw_deg=-old['yaw_deg']), [second['origin'][i]-old['origin'][i] for i in range(3)])
+                if abs(cut[1]) < 1e-6 and cut[0] > 1e-6 and point[0] >= cut[0]:
+                    target = choices[1]
+        ref['segment'] = target
+        if old and point is not None and (new := piece_frame(after, ref)):
+            inverse = dict(yaw_deg=-new['yaw_deg'])
+            world = piece_vector(old, point)
+            point[:] = piece_vector(inverse, [old['origin'][i]+world[i]-new['origin'][i] for i in range(3)])
+            for vector in vectors:
+                if vector is not None:
+                    vector[:] = piece_vector(inverse, piece_vector(old, vector))
         return True
     for collection in ('furniture', 'devices'):
         if collection in after.get('site', {}):
-            after['site'][collection]=[i for i in after['site'][collection] if keep_segment((i.get('host') or {}).get('piece'))]
-            after['site'][collection] = [i for i in after['site'][collection]
-                if not (ref := (i.get('host') or {}).get('piece')) or ref.get('site') is not True
-                or not site_exists(before, ref) or site_exists(after, ref)]
+            def keep_item(item):
+                h = item.get('host') or {}
+                ref = h.get('piece')
+                if not ref or ref.get('site') is not True:
+                    return True
+                was_present = site_exists(before, ref)
+                return keep_segment(ref, h.get('at'), (h.get('normal'),)) and (not was_present or site_exists(after, ref))
+            after['site'][collection] = [i for i in after['site'][collection] if keep_item(i)]
     for b in after.get('buildings', []):
         old = next((p for p in before.get('buildings', []) if p['id'] == b['id']), None)
         if old is not None:
@@ -181,11 +227,12 @@ def cascade_piece_items(before, after):
         ref = dict(kind=h.get('piece_kind'), id=h.get('id'), **({'porch': h['porch']} if 'porch' in h else {}))
         if h.get('site') is True:
             ref.update(site=True, **({'segment':h['segment']} if 'segment' in h else {}))
-            if not keep_segment(ref):
+            was_present = site_exists(before, ref)
+            if not keep_segment(ref, anchor.get('local'), (anchor.get('normal'), anchor.get('facing'))):
                 return True
             if 'segment' in ref:
                 h['segment']=ref['segment']
-            return site_exists(before, ref) and not site_exists(after, ref)
+            return was_present and not site_exists(after, ref)
         old = next((b for b in before.get('buildings', []) if b['id'] == h.get('building')), None)
         new = next((b for b in after.get('buildings', []) if b['id'] == h.get('building')), None)
         return old is not None and existed(old, ref) and (new is None or piece_record(new, ref) is None)
@@ -359,7 +406,7 @@ def piece_bounds(building, ref):
             return [-w/2,-d/2,0],[w/2,d/2,p.get('height_ft',7)]
         if kind == 'fence':
             points=p['polyline']; i=ref['segment']; length=math.dist(points[i],points[i+1])
-            post = 2.5/12 if p.get('type')=='panel' else 2/12 if p.get('type')=='metal' else 4/12
+            post = 2.5/12 if p.get('type')=='panel' else 2/12 if p.get('type') in ('metal', 'cable') else 4/12
             # Default front targets a post face, a real surface even for open infill.
             return [-post/2,-post/2,0],[post/2,post/2,p.get('height',6)]
         if kind == 'retaining_wall':
@@ -458,6 +505,11 @@ def resolve_piece_host(building, host):
     """Expand the agent's face shorthand; stored hosts only contain at/normal."""
     if not isinstance(host, dict) or 'piece' not in host or 'face' not in host:
         return host
+    if isinstance(host['piece'], dict):
+        if 'site' in building and host['piece'].get('site') is not True:
+            raise ValueError('A site item cannot host on a building piece.')
+        if 'site' not in building and host['piece'].get('site') is True:
+            raise ValueError('A building item cannot host on a site piece.')
     if set(host) - {'piece', 'face', 'u', 'z'}:
         raise ValueError('Choose a piece face or explicit at and normal.')
     face = host['face']

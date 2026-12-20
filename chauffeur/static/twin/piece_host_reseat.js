@@ -67,17 +67,18 @@ export function pieceMeshOwner(data, building, ref, plan = null) {
     ? data.pieceId===ref.id || data.parentPieceId===ref.id && data.kind==='porch_post'
     : data.pieceId===ref.id && data.kind===ref.kind && (!ref.kind.startsWith('porch_') || data.parentPieceId===ref.porch));
 }
-const withinPad=(plan,ref,point)=>{
-  const path=ref.site===true&&ref.kind==='pad'&&plan?.site?.hardscape?.find(p=>p.id===ref.id&&p.kind==='path');
-  if(path){
+function pathSegmentAt(path,point) {
     let best=-1,distance=Infinity;
     for(let i=0;i<path.points.length-1;i++){
       const a=path.points[i],b=path.points[i+1],d=b.map((v,j)=>v-a[j]),length=d[0]*d[0]+d[1]*d[1];
       const t=Math.max(0,Math.min(1,d.reduce((s,v,j)=>s+v*(point[j]-a[j]),0)/(length || 1)));
       const dist=Math.hypot(...a.map((v,j)=>v+d[j]*t-point[j]));if(dist<distance){distance=dist;best=i;}
     }
-    return best===ref.segment;
-  }
+    return best;
+}
+const withinPad=(plan,ref,point)=>{
+  const path=ref.site===true&&ref.kind==='pad'&&plan?.site?.hardscape?.find(p=>p.id===ref.id&&p.kind==='path');
+  if(path)return pathSegmentAt(path,point)===ref.segment;
   const pad=ref.site===true&&ref.kind==='pad'&&plan?.site?.terraces?.find(p=>p.id===ref.id);
   return !pad || inPolygon(pad.polygon,point[0],point[1]);
 };
@@ -89,6 +90,21 @@ export function pieceRayHit(ray, objects, building, ref, plan = null) {
     const data=ranges?.find(r=>(hit.faceIndex ?? 0)*3>=r.start && (hit.faceIndex ?? 0)*3<r.start+r.count) || hit.object.userData;
     return pieceMeshOwner(data,building,ref,plan)&&withinPad(plan,ref,[hit.point.x/.3048,-hit.point.z/.3048]);
   });
+}
+
+// One cast over deduplicated render meshes; the hit range chooses the owner.
+export function sitePieceRayHit(ray, objects, refs, plan) {
+  const caster=new THREE.Raycaster();caster.ray.copy(ray);
+  const path=refs[0]?.kind==='pad'&&plan?.site?.hardscape?.find(p=>p.id===refs[0].id&&p.kind==='path');
+  for(const hit of caster.intersectObjects(objects,false)) {
+    const ranges=hit.object.userData.snapRanges || hit.object.geometry?.userData.snapRanges;
+    const data=ranges?.find(r=>(hit.faceIndex ?? 0)*3>=r.start&&(hit.faceIndex ?? 0)*3<r.start+r.count) || hit.object.userData;
+    const point=[hit.point.x/.3048,-hit.point.z/.3048];
+    const segment=path?pathSegmentAt(path,point):null;
+    const ref=refs.find(ref=>pieceMeshOwner(data,null,ref,plan)&&(path?ref.segment===segment:withinPad(plan,ref,point)));
+    if(ref)return {hit,ref};
+  }
+  return null;
 }
 
 // All inputs and the ray distance are building-local feet. Only the piece's

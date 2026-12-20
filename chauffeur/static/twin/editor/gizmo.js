@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { intersectDragPlane, isSideView } from './drag_plane.js';
 import { hostPoint } from '../twin_hosts.js';
-import { movePieceHost } from './lot_frame.js';
 import { groundAt, buildingGround, edgeDistance } from '../twin_ground.js';
 import { contains } from '../twin_generator.js';
 import { objectOperation, siteRecord, siteShapeKinds, sitePoints, sitePieces } from '../objects.js';

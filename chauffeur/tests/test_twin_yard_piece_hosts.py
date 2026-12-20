@@ -152,7 +152,8 @@ config.plan.site.furniture[0].state='ghost';assert.ok(!stamp().includes('+yard-p
             old=copy.deepcopy(q); saved=copy.deepcopy(q['site']['furniture'][0]); point=hosts.world_point(q,h)
             name={'pad':'hardscape','fence':'fence','yard_fireplace':'fireplaces'}[ref['kind']]
             q,_=ops.apply(q,dict(op='move_site_item',list=name,id=ref['id'],by=[2,3]))
-            self.assertEqual(q['site']['furniture'][0],saved)
+            self.assertEqual(q['site']['furniture'][0],dict(saved,at=hosts.world_point(q,h)[:2]))
+            saved=copy.deepcopy(q['site']['furniture'][0])
             self.assertAlmostEqual(math.dist(hosts.world_point(q,h),[point[0]+2,point[1]+3,point[2]]),0)
             for delete in [dict(op='delete_site_item',list=name,id=ref['id']),dict(op='delete',id=ref['id'])]:
                 after,_=ops.apply(q,delete)
@@ -330,5 +331,269 @@ for(const tier of ['low','high']){
 ''',dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=p,kit=kit),timeout=240)
         self.assertEqual(code,0,output)
 
+
+
+    def test_derived_at_and_free_rehost_roundtrip(self):
+        p=twin_model.normalize(fixture())[0]
+        h=host(REFS[3]);h['normal']=[0,0,1]
+        p,_=ops.apply(p,dict(op='add_site_item',list='furniture',id='furniture:bench',asset='box',host=h))
+        p,_=ops.apply(p,dict(op='place_device',device='invented_sensor',host=h))
+        operations=[dict(op='move_site_item',list='fence',id='fence:0',by=[5,0]),
+                    dict(op='move_site_item',list='furniture',id='furniture:bench',by=[1,0])]
+        initial=copy.deepcopy(p);expected=[]
+        for operation in operations:
+            previous=hosts.world_point(p,p['site']['furniture'][0]['host'])
+            p,_=ops.apply(p,operation)
+            item=p['site']['furniture'][0]
+            self.assertAlmostEqual(hosts.world_point(p,item['host'])[0]-previous[0],5 if operation['list']=='fence' else 1)
+            for item in p['site']['furniture']+p['site']['devices']:
+                self.assertEqual(item['at'],hosts.world_point(p,item['host'])[:2])
+            expected.append(copy.deepcopy(p['site']))
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const stable=v=>JSON.parse(JSON.stringify(v,(_,x)=>typeof x==='number'?Math.round(x*1e8)/1e8:x));
+let p=config.plan;
+for(let i=0;i<config.ops.length;i++){p=applyLocal(p,config.ops[i]).plan;assert.deepEqual(stable(p.site.furniture),stable(config.expected[i].furniture));assert.deepEqual(stable(p.site.devices),stable(config.expected[i].devices));}
+""",dict(plan=initial,ops=operations,expected=expected)),0)
+        free=twin_model.normalize(fixture())[0]
+        free,_=ops.apply(free,dict(op='add_site_item',list='furniture',id='furniture:bench',asset='box',at=[12,12]))
+        initial=copy.deepcopy(free)
+        operations=[dict(op='move_site_item',list='furniture',id='furniture:bench',host=host(REFS[0])),
+                    dict(op='move_site_item',list='furniture',id='furniture:bench',host=None,at=[15,15]),
+                    dict(op='delete_site_item',list='hardscape',id='hardscape:0')]
+        for operation in operations:free,_=ops.apply(free,operation)
+        self.assertEqual(len(free['site']['furniture']),1)
+        self.assertNotIn('host',free['site']['furniture'][0]);self.assertEqual(free['site']['furniture'][0]['at'],[15,15])
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+let p=config.plan;for(const op of config.ops)p=applyLocal(p,op).plan;
+assert.deepEqual(p.site.furniture,config.expected);
+""",dict(plan=initial,ops=operations,expected=free['site']['furniture'])),0)
+
+    def test_segment_edits_all_kinds_and_vertices(self):
+        cases=[]
+        for kind,collection,field,closed in [('fence','fence','polyline',False),('pad','hardscape','points',False),('retaining_wall','terraces','polygon',True)]:
+            for edit in ('insert','remove'):
+                for vertex in (0,2):
+                    with self.subTest(kind=kind,edit=edit,vertex=vertex):
+                        p=fixture();points=[[0,0],[8,0],[16,0],[24,0],[24,8]]
+                        record=dict(id='segments',**{field:points})
+                        if kind=='pad':record.update(kind='path',width=3)
+                        if closed:record.update(height=2,edges=[dict(edge='sharp',wall=dict(material='stone')) for _ in points])
+                        p['site'][collection]=[record]
+                        count=len(points) if closed else len(points)-1
+                        ref=dict(kind=kind,id='segments',site=True)
+                        p['site']['furniture']=[dict(id=str(i),host=dict(piece=dict(ref,segment=i),at=[6,0,1],normal=[0,0,1])) for i in range(count)]
+                        # A second item on the first half of the middle split.
+                        p['site']['devices']=[dict(id='first-half',host=dict(piece=dict(ref,segment=1),at=[1,0,1],normal=[0,0,1]))]
+                        p['light_fixtures']={'light.invented':[dict(id=str(i),anchor=dict(host=dict(kind='piece',piece_kind=kind,id='segments',site=True,segment=i),local=[6,0,1],normal=[0,0,1])) for i in range(count)]}
+                        q=copy.deepcopy(p);new=q['site'][collection][0]
+                        if edit=='insert':
+                            point=[-4,0] if vertex==0 else [12,0]
+                            new[field].insert(vertex,point)
+                            if closed:new['edges'].insert(vertex,dict(edge='sharp',wall=dict(material='stone')))
+                        else:
+                            new[field].pop(vertex)
+                            if closed:new['edges'].pop(max(0,vertex-1))
+                        js=copy.deepcopy(q);cascade_piece_items(p,q)
+                        items=q['site']['furniture']
+                        if edit=='remove':
+                            removed=max(0,vertex-1)
+                            self.assertEqual([i['id'] for i in items],[str(i) for i in range(count) if i!=removed])
+                            self.assertEqual([i['host']['piece']['segment'] for i in items],list(range(count-1)))
+                            self.assertEqual([f['id'] for f in q['light_fixtures']['light.invented']],[i['id'] for i in items])
+                        elif vertex==2:
+                            self.assertEqual([i['host']['piece']['segment'] for i in items],list(range(0,1))+[2]+list(range(3,count+1)))
+                            self.assertAlmostEqual(items[1]['host']['at'][0],2)
+                            self.assertEqual(q['site']['devices'][0]['host']['piece']['segment'],1)
+                            self.assertEqual(q['site']['devices'][0]['host']['at'],[1,0,1])
+                        else:
+                            self.assertEqual([i['host']['piece']['segment'] for i in items][:count-1],list(range(1,count)))
+                        cases.append(dict(before=p,after=js,expected=q))
+        self.assertEqual(run(r"""
+const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
+const stable=v=>JSON.parse(JSON.stringify(v,(_,x)=>typeof x==='number'?Math.round(x*1e8)/1e8:x));
+for(const c of config.cases){cascadePieceItems(c.before,c.after);assert.deepEqual(stable(c.after),stable(c.expected));}
+""",dict(cases=cases)),0)
+
+    def test_delete_preview_device_key_and_scope_refusal(self):
+        p=fixture()
+        with self.assertRaisesRegex(ops.Refused,'site item cannot host on a building piece'):
+            ops.apply(p,dict(op='add_site_item',list='furniture',asset='box',host=dict(piece=dict(kind='chimney',id='x'),face='front')))
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const p=config.plan,stamp=keyInputs({plan:p}).generator;
+p.site.devices=[{id:'d',host:config.host}];assert.equal(keyInputs({plan:p}).generator,stamp);
+for(const list of ['yard_rooms','mow_zones','beds','planting']){
+ p.site[list]=[{id:'delete-me'}];assert.equal(applyLocal(p,{op:'delete_site_item',list,id:'delete-me'}),null);
+}
+""",dict(plan=p,host=host(REFS[0]))),0)
+
+    def test_wall_removal_counts_dependents_and_cable_width(self):
+        from services.twin_piece_frames import piece_bounds
+        p=twin_model.normalize(fixture())[0]
+        p['site']['fence'][0]['type']='cable'
+        lo,hi=piece_bounds(p,REFS[3]);self.assertAlmostEqual(hi[1]-lo[1],2/12)
+        p,_=ops.apply(p,dict(op='add_site_item',list='furniture',asset='box',host=host(REFS[2])))
+        q,words=ops.apply(p,dict(op='update_pad',id='pad:0',edges=[dict(edge='slope') for _ in range(4)]))
+        self.assertEqual(q['site']['furniture'],[]);self.assertRegex(words,r'1.*(hosted|hung|attached)')
+
+
+    def test_library_body_drag_pad_then_lawn(self):
+        self.assertEqual(run(r"""
+const {createLibrary}=await import(file('static/twin/editor/library.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const id of ['library-panel','rail-move','rail-library','piece-card','device-tools','device-options','device-note','device-cancel','device-options-note','editor-scene'])if(!document.getElementById(id)){
+ const node=document.createElement('div');node.id=id;document.body.append(node);
+}
+document.getElementById('rail-move').setAttribute('aria-pressed','true');
+const canvas=document.createElement('canvas');document.body.append(canvas);
+canvas.getBoundingClientRect=()=>({left:0,top:0,width:1000,height:1000});
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(45,1,.001,1000);
+camera.position.set(0,10,0);camera.lookAt(0,0,0);camera.updateMatrixWorld(true);
+const mesh=new THREE.Mesh(new THREE.BoxGeometry(20*.3048,.3*.3048,20*.3048),new THREE.MeshBasicMaterial());
+mesh.position.set(0,0,0);mesh.userData={kind:'hardscape',pieceId:'patio'};scene.add(mesh);
+let plan={buildings:[],site:{hardscape:[{id:'patio',polygon:[[-10,-10],[10,-10],[10,10],[-10,10]]}],furniture:[]}},picked;
+const previews=[],sent=[],signal=new AbortController();
+const view={scene,camera,renderer3:{domElement:canvas},controls:new THREE.EventDispatcher(),pick:()=>picked,pickAll:()=>[],previewSelectionBox:(...args)=>previews.push(args)};
+view.controls.enabled=true;
+const library=createLibrary({view,kit:{},getPlan:()=>plan,tools:{selection:()=>({kind:'furniture',id:'bench'})},canEdit:()=>true,signal:signal.signal,
+ op:async op=>{sent.push(op);plan=applyLocal(plan,op).plan;}});
+const event=x=>({clientX:x,clientY:500,button:0,pointerId:7});
+for(const lawnFirst of [false,true]){
+ plan.site.furniture=[{id:'bench',asset:'box',at:[0,0]}];sent.length=0;previews.length=0;
+ assert.equal(library.pointerDown(event(500)),true);
+ if(lawnFirst){picked=null;library.pointerMove(event(520));}
+ picked={kind:'hardscape',id:'patio'};library.pointerMove(event(550));
+ assert.ok(previews.some(p=>p[0]==='bench'),'yard hover previews selection');
+ library.pointerUp(event(550));await wait(1);
+ assert.equal(sent.length,1);assert.equal(sent[0].host.piece.id,'patio');
+ // Pick the bench at its derived point, then drop it on ordinary ground.
+ assert.equal(library.pointerDown(event(550)),true);picked=null;
+ library.pointerMove(event(590));library.pointerUp(event(590));await wait(1);
+ assert.equal(sent.length,2);assert.equal(sent[1].host,null);assert.ok(!plan.site.furniture[0].host);
+}
+assert.deepEqual(escaped,[]);assert.deepEqual(domErrors,[]);signal.abort();
+"""),0)
+
+
+    def test_host_key_is_scoped_and_seating_skips_water(self):
+        from twin_editor_dom import run_node
+        from test_twin_yard_reuse_js import PREFIX
+        p=fixture();p['buildings']=[];p['site']['furniture']=[dict(id='bench',at=[1,20],asset='unavailable',host=host(REFS[3]))]
+        code,output=run_node(PREFIX+r"""
+const {yardPartKeys,yardKey,buildYard}=await import(file('static/twin/twin_yard.js'));
+const {disposeObject}=await import(file('static/twin/twin_library.js'));
+const p=input.plan,kit={materials:{},manifest:{}},key=p=>yardPartKeys(p,kit,'low').furniture,original=key(p);
+let q=structuredClone(p);q.site.pool.depth=10;assert.equal(key(q),original,'unreferenced pool');
+q=structuredClone(p);q.site.devices=[{id:'d',host:{piece:{kind:'pool',id:'pool:0',site:true},at:[1,0,0],normal:[0,0,1]}}];assert.equal(key(q),original,'devices do not feed furniture');
+assert.notEqual(yardKey(q,kit,'low'),yardKey(p,kit,'low'),'device seats still invalidate the whole-yard reuse guard');
+q=structuredClone(p);q.site.fence[0].polyline[3][0]+=2;assert.equal(key(q),original,'unused fence segment');
+q=structuredClone(p);q.site.fence[0].polyline[1][0]+=2;assert.notEqual(key(q),original,'used segment changes');
+const stage={centre:[25,0,-15],radius:45,neighbourhood:false},start=performance.now();
+const root=(await buildYard(p,kit,'low',{modelSource:true,stage})).group;
+assert.ok(root.userData.hostSeatingCost);assert.equal(root.userData.hostSeatingCost.waterSimulations,0);
+console.log('HOST_SEATING_COST '+JSON.stringify({...root.userData.hostSeatingCost,totalModelMs:performance.now()-start}));disposeObject(root);
+const {yardSeat}=await import(file('static/twin/piece_host_reseat.js'));
+for(const ref of [{kind:'pool',id:'pool:0',site:true},{kind:'retaining_wall',id:'pad:0',site:true,segment:0}]){
+ const q=structuredClone(p);q.site.furniture[0].host={piece:ref,at:[2,0,.4],normal:[0,0,1]};
+ const modeled=(await buildYard(q,kit,'low',{modelSource:true,stage})).group;
+ assert.equal(modeled.userData.hostSeatingCost.waterSimulations,0);
+ const modelSeat=yardSeat(q,ref,q.site.furniture[0].host.at,[0,0,1]);
+ const drawn=(await buildYard(q,kit,'low',{stage})).group,drawnSeat=yardSeat(q,ref,q.site.furniture[0].host.at,[0,0,1]);
+ assert.deepEqual(modelSeat,drawnSeat,'model-only seating matches the full yard for '+ref.kind);
+ console.log('HOST_SEATING_COST '+ref.kind+' '+JSON.stringify(modeled.userData.hostSeatingCost));disposeObject(modeled);disposeObject(drawn);
+}
+const before=(await buildYard(p,kit,'low',{stage})).group,withDevice=structuredClone(p);
+withDevice.site.devices=[{id:'device:invented',device:'invented',host:{piece:{kind:'fence',id:'fence:0',site:true,segment:0},at:[0,0,6],normal:[0,0,1]}}];
+const after=(await buildYard(withDevice,kit,'low',{stage,previous:before})).group;
+assert.ok(after.userData.yardReusedParts.includes('furniture'),'device seating retains furniture meshes');
+assert.ok(yardSeat(withDevice,withDevice.site.devices[0].host.piece,[0,0,6],[0,0,1]),'device seat refreshed while furniture is reused');
+after.userData.adoptParts();disposeObject(before,{keepMaterials:new Set(after.userData.materials.values())});disposeObject(after);
+
+
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=p),timeout=90)
+        print(output);self.assertEqual(code,0,output)
+
+
+    def test_gizmo_free_bench_patio_lawn(self):
+        from twin_editor_dom import PRELUDE, run_node
+        from test_twin_gizmo3d_js import DRIVER
+        extra=r"""
+plan=makePlan();plan.site.hardscape=[{id:'patio',polygon:[[0,0],[10,0],[10,10],[0,10]]}];
+plan.site.furniture=[{id:'bench',asset:'box',at:[3,3]}];selected={kind:'furniture',id:'bench'};tool='move';setOrtho('top',[3,3,0]);
+pointerSurface={kind:'piece',ref:{kind:'pad',id:'patio',site:true},local:{at:[4,4,.3],normal:[0,0,1]}};
+let yardOp=await drag('gizmo_move_free',h=>[h.at[0]+1,h.at[1]+1,h.at[2]],true);
+assert.equal(yardOp.host.piece.id,'patio');plan=applyLocal(plan,yardOp).plan;
+pointerSurface=null;
+yardOp=await drag('gizmo_move_free',h=>[h.at[0]+12,h.at[1],h.at[2]],true);
+assert.equal(yardOp.host,null);plan=applyLocal(plan,yardOp).plan;
+assert.equal(plan.site.furniture[0].elevation,0);assert.ok(!plan.site.furniture[0].host);
+plan=applyLocal(plan,{op:'delete_site_item',list:'hardscape',id:'patio'}).plan;assert.equal(plan.site.furniture.length,1);
+"""
+        driver=DRIVER.replace("console.log('PASS gizmo3d",extra+"\nconsole.log('PASS gizmo3d")
+        code,output=run_node(PRELUDE+driver,dict(root=Path(__file__).resolve().parents[1].as_posix()),timeout=180)
+        self.assertEqual(code,0,output)
+
+    def test_yard_picker_indexes_once_and_casts_once_per_move(self):
+        self.assertEqual(run(r"""
+const {sitePieceSurfaceAt}=await import(file('static/twin/editor/library.js'));
+const p={buildings:[],site:{fence:[{id:'f',polyline:[[0,0],[4,0],[8,0],[12,0]]}]}},sceneRoot=new THREE.Group();sceneRoot.scale.setScalar(.3048);
+for(let segment=0;segment<3;segment++){
+ const m=new THREE.Mesh(new THREE.BoxGeometry(4,4,.2),new THREE.MeshBasicMaterial());m.position.set(segment*4+2,2,0);m.userData={kind:'fence',pieceId:'f',segment};sceneRoot.add(m);
+}
+const ray=new THREE.Ray(new THREE.Vector3(6*.3048,2*.3048,2*.3048),new THREE.Vector3(0,0,-1)),cache={};
+let traversals=0,updates=0,casts=0;
+const traverse=sceneRoot.traverseVisible.bind(sceneRoot),update=sceneRoot.updateMatrixWorld.bind(sceneRoot),cast=THREE.Raycaster.prototype.intersectObjects;
+sceneRoot.traverseVisible=fn=>{traversals++;traverse(fn);};sceneRoot.updateMatrixWorld=(...args)=>{updates++;return update(...args);};
+THREE.Raycaster.prototype.intersectObjects=function(...args){casts++;return cast.apply(this,args);};
+for(let i=0;i<5;i++)assert.equal(sitePieceSurfaceAt(p,{kind:'fence',id:'f'},ray,sceneRoot,{cache}).ref.segment,1);
+assert.equal(traversals,1);assert.equal(updates,1);assert.equal(casts,5);
+THREE.Raycaster.prototype.intersectObjects=cast;
+"""),0)
+
+
+    def test_segment_batch_reindexes_before_later_member(self):
+        p=twin_model.normalize(fixture())[0]
+        p,_=ops.apply(p,dict(op='add_site_item',list='furniture',id='furniture:lamp',asset='box',host=host(dict(REFS[3],segment=2))))
+        operation=dict(op='batch',ops=[
+            dict(op='update_site_shape',list='fence',id='fence:0',polyline=[[0,20],[4,20],[8,20],[8,28],[16,28]]),
+            dict(op='update_site_shape',list='fence',id='fence:0',polyline=[[0,20],[4,20],[8,20],[8,24],[8,28],[16,28]])])
+        q,_=ops.apply(p,operation)
+        self.assertEqual(q['site']['furniture'][0]['host']['piece']['segment'],4)
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const q=applyLocal(config.plan,config.op).plan;assert.equal(q.site.furniture[0].host.piece.segment,4);
+""",dict(plan=p,op=operation)),0)
+        q,words=ops.apply(q,dict(op='update_site_shape',list='fence',id='fence:0',polyline=[[0,20],[4,20],[8,20],[8,24],[16,28]]))
+        self.assertEqual(len(q['site']['furniture']),1)
+        q,words=ops.apply(q,dict(op='update_site_shape',list='fence',id='fence:0',polyline=[[0,20],[4,20],[8,20],[8,24]]))
+        self.assertEqual(q['site']['furniture'],[]);self.assertIn('1 hosted item',words)
+
+
+    def test_reindexed_wall_removal_uses_original_identity(self):
+        p=fixture();p['site']['furniture']=[dict(id='hung',host=host(REFS[2]))]
+        q=copy.deepcopy(p);pad=q['site']['terraces'][0]
+        pad['polygon'].insert(0,[18,0]);pad['edges'].insert(0,dict(edge='slope'));pad['edges'][1]=dict(edge='slope')
+        js=copy.deepcopy(q);cascade_piece_items(p,q)
+        self.assertEqual(q['site']['furniture'],[])
+        self.assertEqual(run(r"""
+const {cascadePieceItems}=await import(file('static/twin/piece_frames.js'));
+cascadePieceItems(config.before,config.after);assert.deepEqual(config.after.site.furniture,[]);
+""",dict(before=p,after=js)),0)
+
+
+    def test_path_pick_projects_segments_once(self):
+        self.assertEqual(run(r"""
+const {sitePieceSurfaceAt}=await import(file('static/twin/editor/library.js'));
+const count=60,points=Array.from({length:count+1},(_,i)=>[i*4,0]);let reads=0;
+const tracked=new Proxy(points,{get(target,key,receiver){if(typeof key==='string'&&/^\d+$/.test(key))reads++;return Reflect.get(target,key,receiver);}});
+const p={buildings:[],site:{hardscape:[{id:'path',kind:'path',points:tracked,width:3}]}},sceneRoot=new THREE.Group();sceneRoot.scale.setScalar(.3048);
+const mesh=new THREE.Mesh(new THREE.BoxGeometry(count*4,.3,3),new THREE.MeshBasicMaterial());mesh.position.set(count*2,.15,0);mesh.userData={kind:'hardscape',pieceId:'path'};sceneRoot.add(mesh);
+const ray=new THREE.Ray(new THREE.Vector3((count*4-2)*.3048,4*.3048,0),new THREE.Vector3(0,-1,0));
+const hit=sitePieceSurfaceAt(p,{kind:'hardscape',id:'path'},ray,sceneRoot,{cache:{}});
+assert.equal(hit.ref.segment,count-1);assert.ok(reads<count*12,`path projection should be linear; ${reads} point reads for ${count} segments`);
+"""),0)
 
 if __name__=='__main__': unittest.main()

@@ -68,7 +68,7 @@ const generatorStamp = (plan, modelMirror = false) => {
     + (roomFireplaces.length ? '+room-fireplaces-1' : '')
     + ((plan?.buildings||[]).some(b=>b.items?.some(i=>i.state!=='ghost'&&i.host?.fireplace)) ? '+fireplace-items-1' : '')
     + ((plan?.buildings||[]).some(b=>b.items?.some(i=>i.state!=='ghost'&&i.host?.piece)) ? '+piece-host-1' : '')
-    + ([...(plan?.site?.furniture||[]),...(plan?.site?.devices||[]),...Object.values(plan?.light_fixtures||{}).flat()].some(i=>!['ghost','proposal'].includes(i.state)&&(i.host?.piece?.site===true || [i.anchor,...i.anchors || []].some(a=>a?.host?.kind==='piece'&&a.host.site===true))) ? '+yard-piece-host-1' : '')
+    + ([...(plan?.site?.furniture||[]),...Object.values(plan?.light_fixtures||{}).flat()].some(i=>!['ghost','proposal'].includes(i.state)&&(i.host?.piece?.site===true || [i.anchor,...i.anchors || []].some(a=>a?.host?.kind==='piece'&&a.host.site===true))) ? '+yard-piece-host-1' : '')
     + ((plan?.buildings||[]).some(b=>b.items?.some(i=>!['ghost','proposal'].includes(i.state)&&i.asset?.startsWith('import-')&&i.host?.wall)) ? '+import-wall-mount-1' : '')
     + (plan?.site?.fireplaces?.some(fp=>!['ghost','proposal'].includes(fp.state)) ? '+yard-fireplaces-1' : '')
     + ((plan?.buildings||[]).some(b=>(b.runs||[]).some(r=>!floorPiece(r)&&!['ghost','proposal'].includes(r.state)&&runError(b,r)===null)) ? '+runs-1' : '')

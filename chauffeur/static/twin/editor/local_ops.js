@@ -458,6 +458,11 @@ function splitWall(plan, operation) {
     openings: (b.openings || []).map(p => p.id), items: (b.items || []).map(p => p.id), anchors: (b.anchors || []).map(p => p.id) } };
 }
 
+function refreshYardItemPoints(plan) {
+  for(const list of ['furniture','devices'])for(const item of plan.site?.[list] || [])
+    if(item.host?.piece?.site===true&&pieceFrame(plan,item.host.piece))item.at=hostPoint(plan,item.host).slice(0,2);
+}
+
 export function applyLocal(plan, operation) {
   if (operation.op !== 'batch') {
     const result = applyOne(plan, operation);
@@ -466,7 +471,7 @@ export function applyLocal(plan, operation) {
       followLocalPosts(plan, result.plan);
       if (porchOverlapProblem(result.plan, operation.building, plan)) return null;
     }
-    if (result) {cascadePieceItems(plan,result.plan);followPieceFixtures(result.plan,plan,cachedModelRecord);}
+    if (result) {cascadePieceItems(plan,result.plan);refreshYardItemPoints(result.plan);followPieceFixtures(result.plan,plan,cachedModelRecord);}
     if (result) for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
     return result;
   }
@@ -494,8 +499,11 @@ export function applyLocal(plan, operation) {
   let identities=members.some(m=>m.op.startsWith('delete'))?pieceIdentities(result.plan):null;
   for (const member of members) {
     const before = FOLLOW_OPS.includes(member.op) ? structuredClone(result.plan) : null;
+    const topology=member.op==='update_pad'&&'polygon' in member || member.op==='update_site_shape'&&['fence','hardscape'].includes(member.list);
+    const priorSite=topology?{site:structuredClone(result.plan.site)}:null;
     const next = applyOne(result.plan, member, true);
     if (!next) return null;
+    if(priorSite)cascadePieceItems(priorSite,next.plan);
     if(identities && member.op.startsWith('delete'))cascadePieceItems(identities,next.plan);
     if(identities)identities=pieceIdentities(next.plan);
     if (before) cascadePieceItems(before,next.plan);
@@ -508,7 +516,8 @@ export function applyLocal(plan, operation) {
     result = { ...next, building: null, level: null, touched: null };
   }
   for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
-  cascadePieceItems(plan,result.plan);
+  cascadePieceItems(plan,result.plan,{reindexSite:false});
+  refreshYardItemPoints(result.plan);
   followPieceFixtures(result.plan,plan,cachedModelRecord);
   if (bedNotes.length) result.bed_note = bedNotes.join(' ');
   return result;
@@ -1856,6 +1865,7 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
     return preview && { plan: preview, building: gesture.building.id, level: gesture.piece.level, touched: gesture.touched };
   }
   if(operation.op==='delete_site_item' || operation.op==='delete'&&!operation.building || operation.op==='delete_pool_feature'){
+    if(operation.op==='delete_site_item'&&!['terraces','hardscape','fence','pool','fire_pit','fireplaces','furniture'].includes(operation.list))return null;
     const preview=copy(),id=operation.id ?? operation.piece;
     if(['delete','delete_pool_feature'].includes(operation.op)&&preview.site?.pool?.features?.some(p=>p.id===id)){
       preview.site.pool.features=preview.site.pool.features.filter(p=>p.id!==id);
@@ -1877,6 +1887,14 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
   if (!Number.isInteger(index) || index < 0 || index >= pieces.length) throw new LocalMissing(`Missing site item: ${name}`);
   if (!operation.host && !('by' in operation) && !('at' in pieces[index])) return null;
   const preview = copy(), piece = singleton ? preview.site[name] : preview.site[name][index];
+  if('host' in operation&&operation.host===null){
+    if(name!=='furniture')return null;
+    const point=piece.host?.piece?hostPoint(preview,piece.host).slice(0,2):piece.at;
+    const at=operation.at || (operation.by?point.map((v,i)=>v+operation.by[i]):null);
+    if(!Array.isArray(at)||at.length!==2||!at.every(Number.isFinite))return null;
+    piece.at=[...at];delete piece.host;delete piece.offset;piece.elevation=0;
+    return {plan:preview,building:null,level:null,touched:{site:[name]}};
+  }
   if(operation.host || piece.host?.piece){
     const h=operation.host || movePieceHost(preview,piece,operation.by || (operation.at?[operation.at[0]-hostPoint(preview,piece.host)[0],operation.at[1]-hostPoint(preview,piece.host)[1],0]:[0,0,0]));
     if(name!=='furniture'||h.piece?.site!==true||!pieceFrame(preview,h.piece))throw new LocalMissing('A site item needs a yard surface.');

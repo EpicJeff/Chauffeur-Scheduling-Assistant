@@ -36,25 +36,32 @@ import { mowerEntries, mowerKind } from '../live/mower_models.js';
 import { roomFireplace, roomFireplaceFrame } from '../room_fireplaces.js';
 import { hostPoint, sameHostSurface } from '../twin_hosts.js';
 import { pieceFrame, pieceVector, pieceRecord, PIECE_KINDS, sitePieceRefs } from '../piece_frames.js';
-import { pieceRenderMeshes, pieceRayHit } from '../piece_host_reseat.js';
+import { pieceRenderMeshes, pieceRayHit, pieceRenderMeshIndex, pieceHostKey, sitePieceRayHit } from '../piece_host_reseat.js';
 import { hostedLampTransform } from '../model_anchors.js';
 
-export function sitePieceSurfaceAt(plan,picked,ray,scene){
+export function sitePieceSurfaceAt(plan,picked,ray,scene,{cache=null}={}){
   const id=picked.id || picked.pieceId;
   const kinds={pad:'pad',terraces:'pad',hardscape:'pad',retaining_wall:'retaining_wall',fence:'fence',pool:'pool',spa:'spa',fire_pit:'fire_pit',fireplaces:'yard_fireplace'};
   if(!kinds[picked.kind] || picked.part==='water')return null;
-  scene.updateMatrixWorld(true);
-  let result=null,distance=Infinity;
-  for(const ref of sitePieceRefs(plan).filter(r=>r.id===id&&r.kind===kinds[picked.kind])){
-    const f=pieceFrame(plan,ref);if(!f)continue;
-    const hit=pieceRayHit(ray,pieceRenderMeshes(scene,null,ref,{plan}),null,ref,plan);if(!hit?.face || hit.distance>=distance)continue;
-    distance=hit.distance;
+  cache ||= {};
+  if(cache.plan!==plan || cache.scene!==scene){
+    scene.updateMatrixWorld(true);
+    Object.assign(cache,{plan,scene,index:pieceRenderMeshIndex(scene,{plan}),targets:new Map()});
+  }
+  const key=JSON.stringify([kinds[picked.kind],id]);
+  if(!cache.targets.has(key)){
+    const refs=sitePieceRefs(plan).filter(r=>r.id===id&&r.kind===kinds[picked.kind]&&pieceFrame(plan,r));
+    cache.targets.set(key,{refs,meshes:[...new Set(refs.flatMap(ref=>cache.index.get(pieceHostKey(null,ref)) || []))]});
+  }
+  const {refs,meshes}=cache.targets.get(key),pickedHit=sitePieceRayHit(ray,meshes,refs,plan);
+  if(pickedHit?.hit?.face){
+    const {ref,hit}=pickedHit,f=pieceFrame(plan,ref);
     const point=[hit.point.x/FT,-hit.point.z/FT,hit.point.y/FT];
     const n=hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize(),normal=[n.x,-n.z,n.y];
-    result={plan,building:null,kind:'piece',piece:pieceRecord(plan,ref),ref,point,normal,label:ref.kind.replaceAll('_',' '),
+    return {plan,building:null,kind:'piece',piece:pieceRecord(plan,ref),ref,point,normal,label:ref.kind.replaceAll('_',' '),
       local:{at:pieceVector({yaw_deg:-f.yaw_deg},point.map((v,i)=>v-f.origin[i])),normal:pieceVector({yaw_deg:-f.yaw_deg},normal)}};
   }
-  return result;
+  return null;
 }
 
 export function pieceSurfaceAt(building, picked, ray, scene, {worldToLocal, worldNormalToLocal = n=>[n.x,-n.z,n.y], cache = null} = {}) {
@@ -98,9 +105,11 @@ export function fireplaceSurface(building, piece, point) {
     label:`${room?.name || room?.id || 'Room'} fireplace`};
 }
 
-// Pointer rehosting is restricted to items already mounted on these surfaces.
+// Yard furniture can return to free ground placement after a surface drop.
 export function itemDragOperation(surface, building, item) {
   if(!building&&surface?.ref?.site===true || item.host?.piece?.site===true){
+    if(!building&&['ground','lawn'].includes(surface?.kind))
+      return {op:'move_site_item',list:'furniture',id:item.id,host:null,at:surface.point.slice(0,2)};
     if(surface?.ref?.site!==true)throw new Error('A site item needs a yard surface.');
     if((item.pitch || item.roll)&&!sameHostSurface(item.host,{piece:surface.ref}))throw new Error('Clear pitch and roll before choosing a host surface.');
     return {op:'move_site_item',list:'furniture',id:item.id,host:{piece:{...surface.ref},at:[...surface.local.at],normal:[...surface.local.normal]}};
@@ -546,10 +555,11 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     view.scene.add(markEditorOverlay(ghost)); dropGhosts.set(spot, ghost);
   }
   const hint = 'Drag a thumbnail onto the house or yard.';
-  const pieceSurfaceCache={};
+  const pieceSurfaceCache={},siteSurfaceCache={};
   const listen = (node, type, action, options = {}) => node.addEventListener(type, action, { ...options, signal });
   for(const type of ['twinrebuilt','twinlevelrebuilt','twinviewchange'])
-    if(canvas.parentElement)listen(canvas.parentElement,type,()=>{pieceSurfaceCache.key=null;});
+    if(canvas.parentElement)listen(canvas.parentElement,type,()=>{pieceSurfaceCache.key=null;siteSurfaceCache.plan=null;});
+  listen(document,'pointerdown',()=>{siteSurfaceCache.plan=null;},{capture:true});
   const rowMenu = createMenu?.({ signal, items: target => target.actions.map(node => ({ label: node.textContent,
     disabled: node.disabled, run: () => node.click() })) });
   const asset = (entry, material = entry.kind === 'material') => ({ ...entry,
@@ -665,7 +675,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     if (!picked) return null;
     const building = getPlan().buildings.find(b => b.id === (picked.building || picked.buildingId));
     let kind = picked.kind, id = picked.id || picked.pieceId;
-    if(options?.pieceSurfaces&&!building){const yard=sitePieceSurfaceAt(getPlan(),picked,ray(event),view.scene);if(yard)return yard;}
+    if(options?.pieceSurfaces&&!building){const yard=sitePieceSurfaceAt(getPlan(),picked,ray(event),view.scene,{cache:siteSurfaceCache});if(yard)return yard;}
     if (options?.pieceSurfaces && (PIECE_KINDS.includes(kind) || ['porch_side','porch_floor_edge'].includes(kind))) {
       const record=findPiece(getPlan(),id,building?.id);
       const result=pieceSurfaceAt(building,{...picked,parentPieceId:picked.parentPieceId || record?.porchId},ray(event),view.scene,{
@@ -1285,6 +1295,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     const { index, piece } = siteRecord(getPlan(), picked.id);
     const start = ground(event); if (!start) return false;
     siteDrag = { ...picked, index, start, piece, pointerId: event.pointerId, event, x: event.clientX, y: event.clientY, enabled: view.controls.enabled };
+    siteSurfaceCache.plan=null;
     view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); return true;
   }
   function finishBody(cancel = false, exact) {
@@ -1310,18 +1321,21 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     const at = ground(event);
     if (at) {
       const g = siteDrag, piece = structuredClone(g.piece);
-      if(g.kind==='furniture'&&!Number.isFinite(exact)){
-        const surface=surfaceAt(event,{modelParts:false,pieceSurfaces:true,skip:['item','furniture','device']});
-        if(surface?.ref?.site){g.operation=itemDragOperation(surface,null,piece);return true;}
-      }
       let by = at.map((v, i) => v - g.start[i]);
       if (Number.isFinite(exact)) { const length = Math.hypot(...by); by = by.map((v, i) => exact * (length ? v / length : i === 0 ? 1 : 0)); }
       else by = by.map(v => snapValue('move', v, !!event.shiftKey));
       g.by = by; g.operation = { op: 'move_site_item', list: g.kind, index: g.index,
-        ...(piece.at ? { at: piece.at.map((v, i) => v + by[i]) } : { by }) };
+        ...(piece.host?.piece ? {by} : piece.at ? { at: piece.at.map((v, i) => v + by[i]) } : { by }) };
+      if(g.kind==='furniture'&&!Number.isFinite(exact)){
+        const surface=surfaceAt(event,{modelParts:false,pieceSurfaces:true,skip:['item','furniture','device']});
+        if(surface?.ref?.site)g.operation=itemDragOperation(surface,null,piece);
+        else if(piece.host?.piece?.site===true&&(!surface||['ground','lawn'].includes(surface.kind)))
+          g.operation=itemDragOperation({kind:'ground',point:hostPoint(getPlan(),piece.host).map((v,i)=>v+(by[i] || 0))},null,piece);
+      }
       typed.show('length', Math.hypot(...by), [event.clientX, event.clientY]);
       for (const key of ['at', 'polygon', 'points', 'polyline']) if (piece[key])
         piece[key] = key === 'at' ? piece[key].map((v, i) => v + by[i]) : piece[key].map(p => p.map((v, i) => v + by[i]));
+      if('host' in g.operation){const moved=applyLocal(getPlan(),g.operation)?.plan.site.furniture.find(i=>i.id===piece.id);if(moved)Object.assign(piece,moved);}
       view.previewSelectionBox?.(g.id, { box: siteBox(piece, g.kind), delta: [by[0] * FT, 0, -by[1] * FT] });
     }
     return true;

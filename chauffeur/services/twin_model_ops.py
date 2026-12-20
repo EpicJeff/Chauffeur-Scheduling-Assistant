@@ -358,7 +358,12 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
                     continue
             observe_columns = _column_changes is not None and member.get('op') in (*twin_porch_posts.OPS, 'move_posts_to_roof')
             prior_columns = column_snapshot(work, member) if observe_columns else None
+            topology = (member.get('op') == 'update_pad' and 'polygon' in member or
+                        member.get('op') == 'update_site_shape' and member.get('list') in ('fence', 'hardscape'))
+            prior_site = {'site': deepcopy(work.get('site', {}))} if topology else None
             work, _ = checked(work, member, index, (work, []), inplace)
+            if prior_site is not None and inplace:
+                cascade_piece_items(prior_site, work)
             if identities is not None and str(member.get('op', '')).startswith('delete'):
                 cascade_piece_items(identities, work)
             if identities is not None:
@@ -376,7 +381,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
     try:
         from services import twin_plan, twin_terrain
         twin_plan.record_compose_overrides(original[0], work, _inplace=True)
-        _finish_model(original[0], work, _references=references, _bath_replaced=bath_replaced)
+        _finish_model(original[0], work, _references=references, _bath_replaced=bath_replaced, _yard_reindexed=True)
         from services import twin_fixtures, twin_effect_fixtures
         for rows in [*work.get('light_fixtures', {}).values(), work.get('effect_fixtures', [])]:
             for fixture in rows:
@@ -407,7 +412,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
         work = compose(False)
     if _column_changes is not None:
         _column_changes.extend(column_changes)
-    return work, 'Applied the changes.'
+    return work, _yard_cascade_words(model, work, 'Applied the changes.')
 
 
 def _find(building, collection, pid):
@@ -2908,6 +2913,17 @@ def _site_op(model, op, actor, *, _batch_inplace=False, _allow_archived=False, _
                 pieces[index].setdefault('src', {})['person'] = True
         elif op['op'] == 'move_site_item':
             piece = pieces[index]
+            if 'host' in op and op['host'] is None:
+                if name != 'furniture':
+                    raise Refused('Only furniture and lamps can leave a yard surface.')
+                point = hosts.world_point(model, piece['host'])[:2] if piece.get('host', {}).get('piece') else piece['at']
+                piece['at'] = _point(op['at']) if 'at' in op else [point[i]+_point(op.get('by'))[i] for i in (0, 1)]
+                piece.pop('host', None)
+                piece.pop('offset', None)
+                piece['elevation'] = 0
+                if actor == 'person':
+                    piece.setdefault('src', {})['person'] = True
+                return model, 'Moved the item onto the ground.'
             if 'host' in op or piece.get('host', {}).get('piece'):
                 from services.twin_piece_frames import resolve_piece_host, piece_frame, piece_vector
                 try:
@@ -3266,6 +3282,21 @@ def roof_support_noop(model, op):
     return _already_walled(_find(building, 'roofs', op.get('id')), op)
 
 
+def _yard_hosted_ids(model):
+    return {(collection, i['id']) for collection in ('furniture', 'devices')
+            for i in model.get('site', {}).get(collection, []) if (i.get('host') or {}).get('piece', {}).get('site') is True} | {
+                ('fixture', entity, f['id']) for entity, rows in model.get('light_fixtures', {}).items() for f in rows
+                if any((a or {}).get('host', {}).get('site') is True for a in [f.get('anchor'), *f.get('anchors', [])])}
+
+
+def _yard_cascade_words(before, after, words):
+    # A free rehost is retained, not a cascade deletion.
+    remaining = {i.get('id') for c in ('furniture', 'devices') for i in after.get('site', {}).get(c, [])}
+    remaining.update(f.get('id') for rows in after.get('light_fixtures', {}).values() for f in rows)
+    removed = sum(identity[-1] not in remaining for identity in _yard_hosted_ids(before))
+    return words + (f' Removed {removed} hosted item' + ('s.' if removed != 1 else '.') if removed else '')
+
+
 def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normalized=None, _batch_inplace=False, _bed_notes=None, _bath_replaced=None) -> tuple[dict, str]:
     if isinstance(op, dict) and op.get('op') == 'batch':
         return apply_batch(model, op, actor, ha_catalogue=ha_catalogue, _normalized=_normalized, _bed_notes=_bed_notes)
@@ -3274,12 +3305,17 @@ def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normali
                            _batch_inplace=_batch_inplace, _bed_notes=_bed_notes, _bath_replaced=replaced)
     if not _batch_inplace and not roof_support_noop(model, op):
         _finish_model(_normalized[0] if _normalized is not None else model, result, _bath_replaced=replaced)
+        words = _yard_cascade_words(model, result, words)
     return result, words
 
 
-def _finish_model(before, result, *, _references=None, _bath_replaced=()):
-    from services.twin_piece_frames import cascade_piece_items
-    cascade_piece_items(before, result)
+def _finish_model(before, result, *, _references=None, _bath_replaced=(), _yard_reindexed=False):
+    from services.twin_piece_frames import cascade_piece_items, piece_frame
+    cascade_piece_items(before, result, reindex_site=not _yard_reindexed)
+    for collection in ('furniture', 'devices'):
+        for item in result.get('site', {}).get(collection, []):
+            if (item.get('host') or {}).get('piece', {}).get('site') is True and piece_frame(result, item['host']['piece']):
+                item['at'] = hosts.world_point(result, item['host'])[:2]
     from services import twin_fixtures, twin_objects
     twin_objects.clear_deleted_docks(before, result)
     # A changed/deleted wall can invalidate a fireplace without losing its record.

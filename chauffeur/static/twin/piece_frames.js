@@ -117,21 +117,55 @@ export function reframePieceItems(building, before, ref, fixtures = []) {
   }
 }
 
+function segmentChanges(before, after) {
+  const changes=new Map();
+  for(const [collection,field,kind,closed] of [['fence','polyline','fence',false],['hardscape','points','pad',false],['terraces','polygon','retaining_wall',true]]) {
+    for(const old of rows(before.site?.[collection])) {
+      const next=rows(after.site?.[collection]).find(p=>p.id===old.id),a=old[field] || [],b=next?.[field] || [];
+      if(!a.length || !b.length || Math.abs(a.length-b.length)!==1)continue;
+      const inserting=b.length>a.length,[longer,shorter]=inserting?[b,a]:[a,b];
+      const vertex=longer.findIndex((_,i)=>JSON.stringify(longer.filter((_,j)=>j!==i))===JSON.stringify(shorter));
+      if(vertex<0)continue;
+      const segments=p=>Array.from({length:closed?p.length:p.length-1},(_,i)=>[p[i],p[(i+1)%p.length]]);
+      const oldSegments=segments(a),newSegments=segments(b),mapping=new Map();
+      oldSegments.forEach((ends,i)=>{
+        const match=newSegments.findIndex(pair=>JSON.stringify(pair)===JSON.stringify(ends));
+        if(match>=0)mapping.set(i,[match]);
+        else if(inserting)mapping.set(i,[(vertex-1+b.length)%b.length,vertex]);
+        else {const removed=Math.max(0,vertex-1);mapping.set(i,i===removed?[]:[i>removed?i-1:i]);}
+      });
+      changes.set(JSON.stringify([kind,old.id]),mapping);
+    }
+  }
+  return changes;
+}
+
 // Cascade only real deletions. A lost/ghost frame is a check, not deletion.
-export function cascadePieceItems(before, after) {
+export function cascadePieceItems(before, after, {reindexSite=true}={}) {
   const exists = (b,ref) => b.pieceIdentities ? b.pieceIdentities.has(pieceIdentity(ref)) : !!pieceRecord(b,ref);
   const siteExists=(p,r)=>p.site?.pieceIdentities ? p.site.pieceIdentities.has(pieceIdentity(r)) : !!sitePieceRecord(p,r)&&siteSegmentExists(p,r);
-  // Removing vertex i removes its incoming segment; later indices shift.
-  // A point drag has equal lengths and leaves every host record untouched.
-  const removedSegments=new Map();
-  for(const old of rows(before.site?.fence)){
-    const next=rows(after.site?.fence).find(p=>p.id===old.id),a=old.polyline || [],b=next?.polyline || [];
-    if(a.length===b.length+1){const i=a.findIndex((_,i)=>JSON.stringify(a.filter((_,j)=>i!==j))===JSON.stringify(b));if(i>=0)removedSegments.set(old.id,Math.max(0,i-1));}
-  }
-  const keepSegment=r=>{if(!r?.site||r.kind!=='fence'||!removedSegments.has(r.id))return true;
-    const removed=removedSegments.get(r.id);if(r.segment===removed)return false;if(r.segment>removed)r.segment--;return true;};
+  const changes=reindexSite?segmentChanges(before,after):new Map();
+  const keepSegment=(r,point,vectors=[])=>{
+    if(!r?.site)return true;
+    const choices=changes.get(JSON.stringify([r.kind,r.id]))?.get(r.segment);
+    if(!choices)return true;if(!choices.length)return false;
+    const old=choices.length===2?pieceFrame(before,r):null;let target=choices[0];
+    if(old&&point){
+      const second=pieceFrame(after,{...r,segment:choices[1]});
+      if(second){const cut=pieceVector({yaw_deg:-old.yaw_deg},second.origin.map((v,i)=>v-old.origin[i]));
+        if(Math.abs(cut[1])<1e-6&&cut[0]>1e-6&&point[0]>=cut[0])target=choices[1];}
+    }
+    r.segment=target;
+    const next=old&&point?pieceFrame(after,r):null;
+    if(next){const inverse={yaw_deg:-next.yaw_deg},world=pieceVector(old,point);
+      point.splice(0,3,...pieceVector(inverse,world.map((v,i)=>old.origin[i]+v-next.origin[i])));
+      for(const v of vectors)if(v)v.splice(0,3,...pieceVector(inverse,pieceVector(old,v)));
+    }
+    return true;
+  };
   for(const list of ['furniture','devices'])if(after.site?.[list])after.site[list]=after.site[list].filter(i=>{
-    const r=i.host?.piece;return keepSegment(r)&&(!r?.site || !siteExists(before,r) || siteExists(after,r));
+    const r=i.host?.piece,wasPresent=r?.site&&siteExists(before,r);
+    return keepSegment(r,i.host?.at,[i.host?.normal])&&(!wasPresent || siteExists(after,r));
   });
   for (const b of after.buildings || []) {
     const old=before.buildings?.find(p=>p.id===b.id);
@@ -149,7 +183,7 @@ export function cascadePieceItems(before, after) {
   const deleted = anchor => {
     const h=anchor?.host;if(h?.kind!=='piece')return false;
     const ref={kind:h.piece_kind,id:h.id,...(h.porch?{porch:h.porch}:{})};
-    if(h.site===true){Object.assign(ref,{site:true},h.segment!==undefined?{segment:h.segment}:{});if(!keepSegment(ref))return true;if(ref.segment!==undefined)h.segment=ref.segment;return siteExists(before,ref)&&!siteExists(after,ref);}
+    if(h.site===true){Object.assign(ref,{site:true},h.segment!==undefined?{segment:h.segment}:{});const wasPresent=siteExists(before,ref);if(!keepSegment(ref,anchor.local,[anchor.normal,anchor.facing]))return true;if(ref.segment!==undefined)h.segment=ref.segment;return wasPresent&&!siteExists(after,ref);}
     const old=before.buildings?.find(b=>b.id===h.building),next=after.buildings?.find(b=>b.id===h.building);
     return old && exists(old,ref) && (!next || !exists(next,ref));
   };
