@@ -89,6 +89,29 @@ export function pieceVector(frame, vector) {
   return [c*vector[0]-s*vector[1],s*vector[0]+c*vector[1],vector[2]];
 }
 
+// A wall merge may reverse a run frame while its physical face stays put.
+export function reframePieceItems(building, before, ref, fixtures = []) {
+  const old = pieceFrame(before, ref), next = pieceFrame(building, ref);
+  if (!old || !next) return;
+  const inverse = {yaw_deg:-next.yaw_deg};
+  const point = at => {
+    const v=pieceVector(old,at);
+    return pieceVector(inverse,v.map((x,i)=>old.origin[i]+x-next.origin[i]));
+  };
+  const vector = v => pieceVector(inverse,pieceVector(old,v));
+  for (const item of [...building.items || [], ...building.devices || []]) {
+    const h=item.host;
+    if (!h?.piece || pieceIdentity(h.piece)!==pieceIdentity(ref)) continue;
+    h.at=point(h.at);h.normal=vector(h.normal);
+  }
+  for (const fixture of fixtures) for (const anchor of [fixture.anchor,...fixture.anchors || []]) {
+    const h=anchor?.host;
+    if (h?.kind!=='piece' || h.building!==building.id || h.piece_kind!==ref.kind || h.id!==ref.id || h.porch!==ref.porch) continue;
+    anchor.local=point(anchor.local);
+    for (const field of ['normal','facing']) if (anchor[field]) anchor[field]=vector(anchor[field]);
+  }
+}
+
 // Cascade only real deletions. A lost/ghost frame is a check, not deletion.
 export function cascadePieceItems(before, after) {
   const exists = (b,ref) => b.pieceIdentities ? b.pieceIdentities.has(pieceIdentity(ref)) : !!pieceRecord(b,ref);

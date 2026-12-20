@@ -61,7 +61,7 @@ class DemoCaptureTests(unittest.TestCase):
         from tools import demo_seed, demo_capture as demo
         from services.twin_porch_fireplaces import porch_fireplace_frame
         from services.twin_model_hosts import world_point
-        from services.twin_piece_frames import piece_frame, piece_vector
+        from services.twin_piece_frames import piece_frame, piece_vector, piece_bounds, piece_refs
         import math
         model=demo_seed.piece_hosts_demo_model();b=model['buildings'][0]
         porch=next(p for p in b['porches_detail'] if p['id']=='front-porch')
@@ -73,6 +73,22 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertGreater(sum((eye[i]-frame['face'][i])*frame['inward'][i] for i in (0,1)),0)
         target=camera['target'];forward=[target[i]-camera['position'][i] for i in range(3)]
         length=math.hypot(*forward);forward=[v/length for v in forward]
+        rays=[]
+        def crosses_box(a,z,lo,hi):
+            first,last=0.,1.
+            for i in range(3):
+                delta=z[i]-a[i]
+                if abs(delta)<1e-9:
+                    if a[i]<lo[i] or a[i]>hi[i]:return False
+                    continue
+                enter,leave=sorted(((lo[i]-a[i])/delta,(hi[i]-a[i])/delta))
+                first,last=max(first,enter),min(last,leave)
+                if first>last:return False
+            return True
+        # Compare rays and authored boxes in each piece's local frame.
+        yaw=dict(yaw_deg=-b.get('rotation',0))
+        local_eye=piece_vector(yaw,[eye[0]-b.get('position',[0,0])[0],eye[1]-b.get('position',[0,0])[1],eye[2]-b.get('base',0)])
+        pieces=[ref for ref in piece_refs(b) if ref.get('porch')==porch['id']]
         for item in b['items']:
             if item['host']['piece'].get('porch')!=porch['id']:continue
             at=world_point(b,item['host']);world=[at[0]*.3048,at[2]*.3048,-at[1]*.3048]
@@ -81,6 +97,18 @@ class DemoCaptureTests(unittest.TestCase):
             self.assertGreater(sum((camera['position'][i]-world[i])*world_normal[i] for i in range(3)),0,item['host']['piece'])
             ray=[world[i]-camera['position'][i] for i in range(3)]
             self.assertGreater(sum(a*v for a,v in zip(ray,forward))/math.hypot(*ray),math.cos(math.radians(15)))
+            surface_normal=piece_vector(piece_frame(b,item['host']['piece']),item['host']['normal'])
+            shade=[at[i]+surface_normal[i]*.4 for i in range(3)]
+            for ref in pieces:
+                f=piece_frame(b,ref);inverse=dict(yaw_deg=-f['yaw_deg'])
+                a,z=[piece_vector(inverse,[p[i]-f['origin'][i] for i in range(3)]) for p in (local_eye,shade)]
+                self.assertFalse(crosses_box(a,z,*piece_bounds(b,ref)),f'{item["host"]["piece"]} hidden by {ref}')
+            world_shade=piece_vector(dict(yaw_deg=b.get('rotation',0)),shade)
+            world_shade=[world_shade[i]+(b.get('position',[0,0])[i] if i<2 else b.get('base',0)) for i in range(3)]
+            direction=[world_shade[i]-eye[i] for i in range(3)]
+            rays.append([v/math.hypot(*direction) for v in direction])
+        self.assertEqual(len(rays),2)
+        self.assertLessEqual(sum(a*v for a,v in zip(*rays)),math.cos(math.radians(5)),'sconces must be at least 5 degrees apart')
         source=Path(demo.__file__).read_text(encoding='utf-8')
         self.assertIn('piece_hosts_porch_camera()',source)
 

@@ -7,6 +7,72 @@ from test_twin_piece_hosts import fixture, host, REFS, run, bridge, twin_model, 
 
 
 class PieceEditor(unittest.TestCase):
+    def test_area_draw_out_and_move_preserve_surface_and_aim(self):
+        from twin_editor_dom import PRELUDE, run_node
+        b=fixture();b['rotation']=37
+        model=twin_model.normalize(dict(schema=3,units='ft',site={},buildings=[b]))[0]
+        code,output=run_node(PRELUDE+r'''
+const THREE=await import('three');
+const {createFixtureEditor}=await import(file('static/twin/editor/fixtures.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {pieceFrame,pieceVector}=await import(file('static/twin/piece_frames.js'));
+const {resolveFixture}=await import(file('static/twin/live/emitters.js'));
+const {updatePieceFixtureNormal,followPieceFixtures}=await import(file('static/twin/piece_fixture_hosts.js'));
+let plan=input.plan;const operations=[],snapshots=[],errors=[];
+const b=plan.buildings[0],ref={kind:'chimney',id:'chimney:0'},frame=pieceFrame(b,ref);
+const canvas=document.createElement('canvas');document.body.append(canvas);
+const view={scene:new THREE.Group(),renderer3:{domElement:canvas},controls:{enabled:true},camera:new THREE.PerspectiveCamera(),pick:()=>null};
+const signal=new AbortController(),event=(x,y)=>({clientX:x,clientY:y,button:0,pointerId:1});
+const library={surfaceAt:e=>({kind:'piece',building:plan.buildings[0],ref,piece:b.chimneys[0],level:'ground',
+ point:[frame.origin[0]+e.clientX/100,frame.origin[1]+1.5,4+e.clientY/100],normal:[0,1,0],local:{normal:[0,1,0]}}),ground:()=>null};
+const op=async operation=>{
+ const next=applyLocal(plan,operation);
+ if(next)plan=next.plan;
+ else {
+  // Adds and context-changing moves await a server answer in the editor.
+  // Resolve their captured payload through the shared JS fixture mirror here;
+  // replay the exact payloads through Python ops below.
+  plan=structuredClone(plan);
+  const rows=(plan.light_fixtures ||= {})['light.invented'] ||= [];
+  if(operation.op==='add_light_fixture')rows.push({id:'fixture:00000000-0000-4000-8000-000000000001',...structuredClone(operation.fixture)});
+  else {assert.equal(operation.op,'update_light_fixture');Object.assign(rows[0],structuredClone(operation.change));updatePieceFixtureNormal(plan,rows[0],operation.change);}
+  followPieceFixtures(plan);
+ }
+ operations.push(operation);snapshots.push(structuredClone(plan.light_fixtures['light.invented'][0]));
+};
+const editor=createFixtureEditor({view,library,getPlan:()=>plan,op,canEdit:()=>true,signal:signal.signal,
+ report:e=>errors.push(String(e)),prepare(){},tools:{setTool(){},select(){},selection:()=>({}),haLink:{state:()=>({devices:[]})}}});
+editor.add('light.invented','area');
+const select=document.getElementById('device-tools').querySelector('[aria-label="Facing"]');
+select.value='down';await fire(select,'change');
+editor.pointerDown(event(10,10));editor.pointerMove(event(16,14));await editor.pointerUp(event(16,14));
+await click(document.getElementById('device-tools').querySelectorAll('button').find(n=>textOf(n)==='Finish'));
+assert.deepEqual(errors,[]);assert.equal(operations.length,1,'draw committed through encode');
+const drawn=plan.light_fixtures['light.invented'][0],normal=pieceVector({yaw_deg:b.rotation},[0,1,0]);
+const near=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-6,`${a} != ${b}`));
+near(drawn.anchor.normal,[0,1,0]);near(drawn.anchor.facing,[0,0,-1]);near(drawn.facing,[0,0,-1]);
+editor.move('light.invented',drawn);editor.pointerDown(event(30,20));await editor.pointerUp(event(30,20));
+const moved=plan.light_fixtures['light.invented'][0];near(moved.facing,[0,0,-1]);near(moved.anchor.normal,[0,1,0]);
+assert.notDeepEqual(moved.anchor.local,drawn.anchor.local,'move changes the mount');
+near(resolveFixture(moved,plan).facing,[0,0,-1]);
+await op({op:'update_light_fixture',entity_id:'light.invented',id:drawn.id,change:{facing:'out'}});
+const restored=plan.light_fixtures['light.invented'][0];assert.equal(restored.anchor.facing,undefined);
+near(restored.anchor.normal,[0,1,0]);near(restored.facing,normal);near(resolveFixture(restored,plan).facing,normal);
+signal.abort();console.log('DRAW_OPERATIONS '+JSON.stringify({operations,snapshots}));
+''',dict(root=Path(__file__).resolve().parents[1].as_posix(),plan=bridge.flatten(model)))
+        self.assertEqual(code,0,output)
+        captured=json.loads(next(line.removeprefix('DRAW_OPERATIONS ') for line in output.splitlines() if line.startswith('DRAW_OPERATIONS ')))
+        for operation,expected in zip(captured['operations'],captured['snapshots']):
+            if operation['op']=='update_light_fixture':
+                operation=dict(operation,id=model['light_fixtures']['light.invented'][0]['id'])
+            model,_=ops.apply(model,operation)
+            actual=model['light_fixtures']['light.invented'][0]
+            for field in ('at','facing'):
+                for a,v in zip(actual[field],expected[field]):self.assertAlmostEqual(a,v)
+            for field in ('local','normal','facing'):
+                self.assertEqual(field in actual['anchor'],field in expected['anchor'])
+                for a,v in zip(actual['anchor'].get(field,[]),expected['anchor'].get(field,[])):self.assertAlmostEqual(a,v)
+
     def test_device_move_group_projection_and_handles(self):
         self.assertEqual(run(r'''
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
@@ -126,6 +192,12 @@ v.dispose();
             twin_fixtures._resolve(after,actual)
             self.assertTrue(all(abs(a-v)<1e-6 for a,v in zip(actual[field],expected)))
             out_op=dict(op,change={field:'out'})
+            if shape=='model':
+                deferred=copy.deepcopy(after)
+                twin_fixtures.apply_op(deferred,out_op,_defer_resolve=True)
+                deferred_fixture=deferred['light_fixtures']['light.invented'][0]
+                self.assertNotIn('facing',deferred_fixture['anchor'])
+                for a,v in zip(deferred_fixture[field],original[field]):self.assertAlmostEqual(a,v)
             restored,_=ops.apply(after,out_op)
             restored_fixture=restored['light_fixtures']['light.invented'][0]
             twin_fixtures._resolve(restored,restored_fixture)

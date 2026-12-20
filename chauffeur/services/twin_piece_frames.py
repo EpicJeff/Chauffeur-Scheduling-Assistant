@@ -319,7 +319,7 @@ def resolve_piece_host(building, host):
     return dict(piece=dict(host['piece']), at=at, normal=normal)
 
 
-def reframe_piece_items(building, before, ref):
+def reframe_piece_items(building, before, ref, fixtures=()):
     """A merged wall can reverse its run frame without moving the actual face.
 
     Convert through the old plan point/normal, rather than assuming a fixed
@@ -338,3 +338,15 @@ def reframe_piece_items(building, before, ref):
         at, normal = piece_vector(old, h['at']), piece_vector(old, h['normal'])
         h['at'] = piece_vector(inverse, [old['origin'][i]+at[i]-new['origin'][i] for i in range(3)])
         h['normal'] = piece_vector(inverse, normal)
+    for fixture in fixtures:
+        for anchor in [fixture.get('anchor'), *fixture.get('anchors', [])]:
+            h = (anchor or {}).get('host', {})
+            if (h.get('kind') != 'piece' or h.get('building') != building['id']
+                    or h.get('piece_kind') != ref['kind'] or h.get('id') != ref['id']
+                    or h.get('porch') != ref.get('porch')):
+                continue
+            at = piece_vector(old, anchor['local'])
+            anchor['local'] = piece_vector(inverse, [old['origin'][i]+at[i]-new['origin'][i] for i in range(3)])
+            for field in ('normal', 'facing'):
+                if field in anchor:
+                    anchor[field] = piece_vector(inverse, piece_vector(old, anchor[field]))

@@ -858,7 +858,7 @@ def _forget_merged_rooms(building):
     building['rooms'] = [r for r in building['rooms'] if r['id'] not in removed]
 
 
-def _merge_joint(building, joint, before):
+def _merge_joint(building, joint, before, fixtures=()):
     pid = joint['id']
     walls = [w for w in building['walls'] if pid in w['joints']]
     text = 'Only a straight joint between two walls can be removed.'
@@ -969,7 +969,7 @@ def _merge_joint(building, joint, before):
                 piece['at'] = at
                 if name == 'runs' and sum((old_line['b'][i]-old_line['a'][i])*(line['b'][i]-line['a'][i]) for i in (0, 1)) < 0:
                     from services.twin_piece_frames import reframe_piece_items
-                    reframe_piece_items(building, before, dict(kind='run', id=piece['id']))
+                    reframe_piece_items(building, before, dict(kind='run', id=piece['id']), fixtures)
             else:
                 hosts.rehost(building, piece['id'], {**host, 'wall': keep['id'], 'at': at})
     for roof in building.get('roofs', []):
@@ -1003,7 +1003,7 @@ def _drop_porch_records(building, pid):
     return found
 
 
-def _delete(building, pid, before):
+def _delete(building, pid, before, fixtures=()):
     # Generic piece deletion shares the same transaction/cascade as card ops.
     for detail in building.get('porches_detail', []):
         for collection, field, module in (
@@ -1021,7 +1021,7 @@ def _delete(building, pid, before):
         return
     joint = next((j for j in building['joints'] if j['id'] == pid), None)
     if joint is not None:
-        _merge_joint(building, joint, before)
+        _merge_joint(building, joint, before, fixtures)
         return
     room = next((r for r in building['rooms'] if r['id'] == pid), None)
     if room is not None:
@@ -3690,7 +3690,9 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             before = hosts.snapshot(building)
         _move(building, op, before, wall_ids)
     elif kind == 'delete':
-        deleted_words = _delete(building, op.get('id'), before)
+        deleted_words = _delete(building, op.get('id'), before,
+                                [f for rows in model.get('light_fixtures', {}).values() for f in rows]
+                                + model.get('effect_fixtures', []))
     else:
         if kind == 'split_wall':
             wall = _find(building, 'walls', op.get('wall'))

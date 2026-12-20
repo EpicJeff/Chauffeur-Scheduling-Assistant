@@ -192,6 +192,7 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
 
     def test_reversed_merge_keeps_world_point_and_normal(self):
         from services.twin_piece_frames import piece_vector
+        from services import twin_fixtures
         b = building(); b['joints'].append(dict(id='split', level='ground', at=[20, 8]))
         wall = next(w for w in b['walls'] if w['id'] == 'east'); wall['joints'] = ['j1', 'split']
         b['walls'].append(dict(wall, id='east~1', joints=['j2', 'split']))
@@ -199,6 +200,25 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
                          elements=[dict(type='base', width_in=36)])]
         b['items'] = [dict(id='hung', asset='box', host=host(REFS[0]), offset=.1)]
         model = twin_model.normalize(dict(schema=3, units='ft', site={}, buildings=[b]))[0]
+        anchor=dict(host=dict(kind='piece',piece_kind='run',id='run:0',building=b['id']),
+                    local=[-1,2,2],normal=[0,1,0],facing=[1,0,0])
+        for shape in ('point','area','model','line'):
+            f=dict(shape=shape,ref='absolute',at=[0,0,0],anchor=copy.deepcopy(anchor))
+            if shape=='area':f.update(size_ft=[1,1],facing=[1,0,0])
+            if shape=='model':f.update(model='house_sconce',mount_normal=[1,0,0])
+            if shape=='line':
+                f.pop('at');f.pop('anchor')
+                f.update(path=[[0,0,0],[1,0,0]],anchors=[copy.deepcopy(anchor),dict(copy.deepcopy(anchor),local=[-2,2,2])],facing='out')
+            model,_=ops.apply(model,dict(op='add_light_fixture',entity_id='light.invented',fixture=f))
+        for shape in ('point','line'):
+            f=dict(shape=shape,type='fire',ref='absolute',at=[0,0,0],anchor=copy.deepcopy(anchor))
+            if shape=='line':
+                f.pop('at');f.pop('anchor')
+                f.update(path=[[0,0,0],[1,0,0]],anchors=[copy.deepcopy(anchor),dict(copy.deepcopy(anchor),local=[-2,2,2])],facing='out')
+            model,_=ops.apply(model,dict(op='add_effect_fixture',fixture=f))
+        def fixtures(m):return [*m['light_fixtures']['light.invented'],*m['effect_fixtures']]
+        def anchors(f):return [a for a in [f.get('anchor'),*f.get('anchors',[])] if a]
+        prior=[[twin_fixtures.piece_fixture_point(model,a) for a in anchors(f)] for f in fixtures(model)]
         b = model['buildings'][0]; h = b['items'][0]['host']
         point, normal = hosts.world_point(b, h, .1), piece_vector(piece_frame(b, h['piece']), h['normal'])
         after, _ = ops.apply(model, dict(op='delete', building='demo', id='split'))
@@ -206,6 +226,32 @@ for(const c of config.cases){const saved=structuredClone(c.plan),r=applyLocal(c.
         for a, v in zip(hosts.world_point(ab, ah, .1), point): self.assertAlmostEqual(a, v)
         for a, v in zip(piece_vector(piece_frame(ab, ah['piece']), ah['normal']), normal): self.assertAlmostEqual(a, v)
         self.assertAlmostEqual(ah['normal'][1], -h['normal'][1])
+        for f,points in zip(fixtures(after),prior):
+            for a,(point,normal) in zip(anchors(f),points):
+                actual=twin_fixtures.piece_fixture_point(after,a)
+                for v,w in zip(actual[0],point):self.assertAlmostEqual(v,w)
+                for v,w in zip(actual[1],normal):self.assertAlmostEqual(v,w)
+                self.assertAlmostEqual(a['normal'][1],-anchor['normal'][1])
+                self.assertAlmostEqual(a['facing'][0],-anchor['facing'][0])
+        self.assertEqual(run(r'''
+const {reframePieceItems}=await import(file('static/twin/piece_frames.js'));
+const {pieceFixturePoint}=await import(file('static/twin/piece_fixture_hosts.js'));
+const before=config.before,next=config.after,b=next.buildings[0];
+const fixtures=p=>[...p.light_fixtures['light.invented'],...p.effect_fixtures];
+const expected=structuredClone(fixtures(next)),actual=structuredClone(fixtures(before));
+const expectedItem=structuredClone(b.items[0]);
+b.items=structuredClone(before.buildings[0].items);
+reframePieceItems(b,before.buildings[0],{kind:'run',id:'run:0'},actual);
+const near=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-6,`${a} != ${b}`));
+const anchors=f=>[f.anchor,...f.anchors || []].filter(Boolean);
+for(let i=0;i<actual.length;i++)for(let j=0;j<anchors(actual[i]).length;j++){
+ const a=anchors(actual[i])[j],e=anchors(expected[i])[j];
+ for(const k of ['local','normal','facing'])near(a[k],e[k]);
+ const old=pieceFixturePoint(before,anchors(fixtures(before)[i])[j]),current=pieceFixturePoint(next,a);
+ near(current.at,old.at);near(current.normal,old.normal);
+}
+near(b.items[0].host.at,expectedItem.host.at);near(b.items[0].host.normal,expectedItem.host.normal);
+''',dict(before=bridge.flatten(model),after=bridge.flatten(after))),0)
 
     def test_mount_reseat_bake_clipboard_and_checks(self):
         plan = bridge.flatten(dict(schema=3, units='ft', site={}, buildings=[fixture()]))
@@ -368,6 +414,23 @@ for(const c of input.cases)for(const keep of c.op.op.startsWith('update_porch_')
  await v.settle(c.after,{op:c.op.op});
  for(let i=0;i<100&&(v.yardSettling||v.houseSettling);i++)await new Promise(r=>setTimeout(r,10));
  assert.equal((await v.verifyParity()).ok,true,'server answer parity '+c.op.op);
+}
+// No rebuild between a structural porch patch and the next child-only patch:
+// the child must use the newly generated post meshes, including its new face.
+// Legacy lights/free fixtures intentionally use a whole-building fallback for
+// structural edits; their child-only patches are exercised above.
+if(!input.legacy){
+await v.rebuild(input.plan);
+const structural=applyLocal(input.plan,{op:'update_porch_post',building:'demo',porch:'porch',post:'post:0',size:.75});assert.ok(structural);
+assert.equal((await v.settle(structural.plan,{op:'update_porch_post'})).path,'patch');
+for(let i=0;i<100&&(v.yardSettling||v.houseSettling);i++)await new Promise(r=>setTimeout(r,10));
+const mounted=structural.plan.buildings[0].items.find(i=>i.id==='hung:3'),h=structuredClone(mounted.host);h.at[2]+=.5;
+const child=applyLocal(structural.plan,{op:'move_hosted',building:'demo',id:mounted.id,host:h});assert.ok(child);
+const beforeChild=collections;
+assert.equal((await v.settle(child.plan,{op:'move_hosted'})).path,'patch');
+assert.equal(collections-beforeChild,1,'child edit collects the current structural meshes once');
+for(let i=0;i<100&&(v.yardSettling||v.houseSettling);i++)await new Promise(r=>setTimeout(r,10));
+const sequenceProof=await v.verifyParity();assert.equal(sequenceProof.ok,true,'structural then child edit matches cold scene '+JSON.stringify(sequenceProof));
 }
 v.dispose();T.Object3D.prototype.traverse=traverse;console.log('piece host cold/live parity passed');
 ''', dict(root=Path(__file__).resolve().parents[1].as_posix(), plan=with_legacy(model, legacy), cases=cases, legacy=legacy), timeout=180)

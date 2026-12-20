@@ -924,7 +924,7 @@ def apply_op(model, op, *, _defer_resolve=False):
         if (candidate.get('shape') == 'model' and isinstance(requested_normal, str)
                 and requested_normal in ('out', 'down', 'up')
                 and (candidate.get('anchor') or {}).get('host', {}).get('kind') == 'piece'):
-            resolved = piece_fixture_point(model, candidate['anchor'])
+            resolved = piece_fixture_point(model, {k: v for k, v in candidate['anchor'].items() if k != 'facing'})
             if resolved:
                 candidate['mount_normal'] = ([0, 0, -1 if requested_normal == 'down' else 1]
                                              if requested_normal != 'out' else resolved[1])
