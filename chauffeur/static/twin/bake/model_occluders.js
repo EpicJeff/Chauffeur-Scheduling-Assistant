@@ -105,6 +105,15 @@ export function placedCopies(plan, records = {}) {
     ['planting', (site.planting || []).filter(p => p.asset?.startsWith('import-'))]]) {
     for (const piece of pieces) {
       if (!piece.at || !(piece.asset || piece.kind)) continue;
+      if(piece.host?.piece?.site===true){
+        try{
+          const asset=(piece.asset || piece.kind).replace(/^polyhaven:/,''),frame=records?.[piece.asset] || records?.[asset] || piece.model_frame || null;
+          const mounted=hostedLampTransform(plan,piece,hostPoint(plan,piece.host,piece.offset || 0),frame);
+          if(mounted){const rotation=new Euler().setFromQuaternion(mounted.quaternion);
+            copies.push({id:`${kind}:${piece.id}`,asset:piece.asset || piece.kind,at:mounted.position.toArray(),rot:[rotation.x,rotation.y,rotation.z].map(v=>v*180/Math.PI),scale:mounted.scale,castsShadow:piece.casts_shadow!==false,...(piece.model_materials?{model_materials:piece.model_materials}:{})});}
+        }catch{/* Missing host is also omitted by the live builder. */}
+        continue;
+      }
       const [x, y] = piece.at;
       add(`${kind}:${piece.id}`, piece, [x * FT, (groundAt(plan, x, y) + (piece.elevation || 0)) * FT, -y * FT]);
     }

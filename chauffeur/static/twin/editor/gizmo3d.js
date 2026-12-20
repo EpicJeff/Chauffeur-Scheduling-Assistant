@@ -15,7 +15,7 @@ import { roofPoint } from '../roof_supports.js';
 import { roomFloor } from '../twin_floors.js';
 import { fixtureRotation, facingNormal } from '../live/fixture_geometry.js';
 import { itemDragOperation } from './library.js';
-import { sameHostSurface } from '../twin_hosts.js';
+import { sameHostSurface, hostPoint } from '../twin_hosts.js';
 import { pieceFrame, pieceVector } from '../piece_frames.js';
 import { pieceRenderMeshes, pieceRayHit } from '../piece_host_reseat.js';
 import { hostedAt } from './lot_frame.js';
@@ -183,9 +183,9 @@ export function createGizmo3d({
   let currentHandles = [];
   let hoveredKind = null;
   function dragPieceMeshes(g, building, ref) {
-    const key=JSON.stringify([building,ref.kind,ref.id,ref.porch]);
+    const key=JSON.stringify([building,ref.kind,ref.id,ref.porch,ref.site,ref.segment]);
     if(g.pieceMeshKey!==key) {
-      g.pieceMeshKey=key;g.pieceMeshes=pieceRenderMeshes(view.scene,building,ref);
+      g.pieceMeshKey=key;g.pieceMeshes=pieceRenderMeshes(view.scene,building,ref,{plan:getPlan()});
     }
     return g.pieceMeshes;
   }
@@ -554,8 +554,8 @@ export function createGizmo3d({
   function frameFor(r, tool = getTool()) {
     if (r.group) return yawFrame(0);
     if(r.piece.host?.piece && ['move','rotate'].includes(tool)) {
-      const f=pieceFrame(r.building,r.piece.host.piece);
-      const n=pieceVector({yaw_deg:r.building.rotation || 0},pieceVector(f,r.piece.host.normal));
+      const f=pieceFrame(r.building || getPlan(),r.piece.host.piece);
+      const n=pieceVector({yaw_deg:r.building?.rotation || 0},pieceVector(f,r.piece.host.normal));
       const z=new THREE.Vector3(n[0],n[2],-n[1]);
       const seed=Math.abs(z.y)>.99?new THREE.Vector3(0,0,-1):new THREE.Vector3(0,1,0);
       const x=seed.cross(z).normalize(),y=z.clone().cross(x).normalize();
@@ -1232,6 +1232,30 @@ export function createGizmo3d({
         operation = itemDragOperation({...surface, point}, r.building, r.piece);
       }
       operation ||= transformOperation(g.source, r.ref, delta);
+      if((r.piece.host?.piece?.site===true || r.kind==='furniture'&&!r.building)&&delta.move){
+        if(!Number.isFinite(exact)&&g.handle.kind==='gizmo_move_free'){
+          const hit=surfaceAt?.(event,{modelParts:false,pieceSurfaces:true,skip:['item','furniture','device']});
+          if(hit?.ref?.site){
+            operation=itemDragOperation(hit,null,r.piece);
+            if(r.kind==='device')operation={op:'place_device',device:r.piece.device,host:operation.host,offset:r.piece.offset || 0};
+          } else if(r.kind==='furniture'&&r.piece.host?.piece?.site===true&&(!hit||['ground','lawn'].includes(hit.kind))){
+            // Free move on lawn restores the original free-furniture hand path.
+            setRay(event);
+            const p=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),new THREE.Vector3());
+            if(p){
+              for(let i=0;i<3;i++)raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-groundAt(g.source,p.x/FT,-p.z/FT)*FT),p);
+              operation=itemDragOperation({kind:'ground',point:worldToPlan(null,p,g.source)},null,r.piece);
+            }
+          }
+        }
+        if(operation?.host?.piece){
+          const h=operation.host,f=pieceFrame(g.source,h.piece),n=pieceVector(f,h.normal),at=hostPoint(g.source,h);
+          const origin=planToWorld(null,at,g.source),direction=new THREE.Vector3(n[0],n[2],-n[1]);
+          const ray=new THREE.Ray(origin.clone().addScaledVector(direction,.5*FT),direction.clone().negate());
+          const hit=pieceRayHit(ray,dragPieceMeshes(g,null,h.piece),null,h.piece,g.source);
+          if(hit&&hit.distance<=FT)operation.host=hostedAt(g.source,h,worldToPlan(null,hit.point,g.source));
+        }
+      }
       if(operation?.op==='move_hosted' && operation.host?.piece && r.building) {
         const h=operation.host,f=pieceFrame(r.building,h.piece),n=pieceVector(f,h.normal);
         function hostPointFor(host) {const v=pieceVector(f,host.at);return f.origin.map((x,i)=>x+v[i]);}

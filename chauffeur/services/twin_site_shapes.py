@@ -207,6 +207,16 @@ def pieces(value):
 def yard_device_point(site, device):
     """Resolve a floor-style bounding-box host, rejecting points outside concave rooms."""
     host = device.get('host')
+    if isinstance(host, dict) and 'piece' in host:
+        from services.twin_model import _host_error
+        from services.twin_model_hosts import world_point
+        plan = dict(site=site)
+        if reason := _host_error(host, plan):
+            raise ValueError(reason)
+        offset = device.get('offset', 0)
+        if not terrain.number(offset) or not 0 <= offset <= 100:
+            raise ValueError('Choose a distance from the surface from 0 to 100 feet.')
+        return world_point(plan, host, offset)[:2]
     if not isinstance(host, dict) or set(host) != {'yard_room', 'u', 'v'}:
         raise ValueError('Pick the ground inside a yard room.')
     room = next((r for r in site.get('yard_rooms', []) if r['id'] == host['yard_room']), None)

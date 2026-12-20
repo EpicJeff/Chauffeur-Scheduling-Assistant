@@ -18,8 +18,8 @@ def same_host_surface(before, after):
     if 'piece' in old and 'piece' in new:
         if not isinstance(before['piece'], dict) or not isinstance(after['piece'], dict):
             return False
-        old['piece'] = {k: (before['piece'] or {}).get(k) for k in ('kind', 'id', 'porch')}
-        new['piece'] = {k: (after['piece'] or {}).get(k) for k in ('kind', 'id', 'porch')}
+        old['piece'] = {k: (before['piece'] or {}).get(k) for k in ('kind', 'id', 'porch', 'site', 'segment')}
+        new['piece'] = {k: (after['piece'] or {}).get(k) for k in ('kind', 'id', 'porch', 'site', 'segment')}
     return len(old) == 1 and old == new
 
 
@@ -176,6 +176,13 @@ def _point(geometry, host, offset=0):
 
 def world_point(building, host, offset=0) -> list[float]:
     """Resolve a host in building-local feet (x, y, then height)."""
+    if isinstance(host.get('piece'), dict) and host['piece'].get('site') is True:
+        from services.twin_piece_frames import piece_frame, piece_vector
+        frame = piece_frame(building, host['piece'])
+        if frame is None:
+            raise ValueError('The host piece is missing.')
+        at, normal = piece_vector(frame, host['at']), piece_vector(frame, host['normal'])
+        return [frame['origin'][i]+at[i]+normal[i]*offset for i in range(3)]
     return _point(snapshot(building), host, offset)
 
 

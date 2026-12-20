@@ -8,6 +8,7 @@ import { report } from './api.js';
 import { createFixtureEditor } from './fixtures.js';
 import { cameraDirection } from '../live/security.js';
 import { buildingCentre } from '../live/energy_geometry.js';
+import { markerLotPoint } from '../live/marker_position.js';
 
 const FT = .3048, badHost = 'Pick a wall, floor, ceiling, door, built-in or porch part for it.';
 
@@ -127,7 +128,7 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
       || surfaceKind === 'wall' && surface.kind !== 'wall'
       || surfaceKind === 'ceiling' && (surface.kind !== 'room' || surface.surface !== 'ceiling')) throw new Error(badHost);
     const { host } = itemOperation(surface, { kind: 'furniture' });
-    return { op: 'place_device', device: device.device_id, building: surface.building.id, host };
+    return { op: 'place_device', device: device.device_id, ...(surface.building?{building:surface.building.id}:{}), host };
   }
 
   function releasePress() {
@@ -240,6 +241,7 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
     }
     const piece = plan?.site?.devices?.find(d => d.device === device.device_id);
     if (piece) {
+      if(piece.host?.piece?.site===true){try{const p=markerLotPoint(plan,{yard:true,device_id:piece.device,at:[...piece.at || [0,0],0]});return {building:null,pieceId:piece.id,point:[p[0],p[1],p[2]-groundAt(plan,...p)],level:null,room:null};}catch{return null;}}
       const room = plan.site.yard_rooms?.find(r => r.id === piece.host?.yard_room);
       if (!room?.polygon?.length) return null;
       const low = [0, 1].map(i => Math.min(...room.polygon.map(p => p[i])));

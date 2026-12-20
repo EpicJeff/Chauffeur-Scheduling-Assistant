@@ -1,3 +1,4 @@
+import { movePieceHost } from './lot_frame.js';
 import { mirrorPlacementSnapshot, followMirrorPlacements, mirrorLightOwner } from './bath_lights.js';
 import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
@@ -457,6 +458,11 @@ function splitWall(plan, operation) {
     openings: (b.openings || []).map(p => p.id), items: (b.items || []).map(p => p.id), anchors: (b.anchors || []).map(p => p.id) } };
 }
 
+function refreshYardItemPoints(plan) {
+  for(const list of ['furniture','devices'])for(const item of plan.site?.[list] || [])
+    if(item.host?.piece?.site===true&&pieceFrame(plan,item.host.piece))item.at=hostPoint(plan,item.host).slice(0,2);
+}
+
 export function applyLocal(plan, operation) {
   if (operation.op !== 'batch') {
     const result = applyOne(plan, operation);
@@ -465,7 +471,7 @@ export function applyLocal(plan, operation) {
       followLocalPosts(plan, result.plan);
       if (porchOverlapProblem(result.plan, operation.building, plan)) return null;
     }
-    if (result) {cascadePieceItems(plan,result.plan);followPieceFixtures(result.plan,plan,cachedModelRecord);}
+    if (result) {cascadePieceItems(plan,result.plan);refreshYardItemPoints(result.plan);followPieceFixtures(result.plan,plan,cachedModelRecord);}
     if (result) for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
     return result;
   }
@@ -493,8 +499,11 @@ export function applyLocal(plan, operation) {
   let identities=members.some(m=>m.op.startsWith('delete'))?pieceIdentities(result.plan):null;
   for (const member of members) {
     const before = FOLLOW_OPS.includes(member.op) ? structuredClone(result.plan) : null;
+    const topology=['update_pad','update_pool_feature'].includes(member.op)&&'polygon' in member || member.op==='update_site_shape'&&['fence','hardscape','pool'].includes(member.list);
+    const priorSite=topology?{site:structuredClone(result.plan.site)}:null;
     const next = applyOne(result.plan, member, true);
     if (!next) return null;
+    if(priorSite)cascadePieceItems(priorSite,next.plan);
     if(identities && member.op.startsWith('delete'))cascadePieceItems(identities,next.plan);
     if(identities)identities=pieceIdentities(next.plan);
     if (before) cascadePieceItems(before,next.plan);
@@ -507,7 +516,8 @@ export function applyLocal(plan, operation) {
     result = { ...next, building: null, level: null, touched: null };
   }
   for (const b of result.plan.buildings || []) { if (b.fireplaces?.length) normalizeRoomFireplaces(b); if(b.runs?.length)normalizeRuns(b); }
-  cascadePieceItems(plan,result.plan);
+  cascadePieceItems(plan,result.plan,{reindexSite:false});
+  refreshYardItemPoints(result.plan);
   followPieceFixtures(result.plan,plan,cachedModelRecord);
   if (bedNotes.length) result.bed_note = bedNotes.join(' ');
   return result;
@@ -1667,9 +1677,10 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
       ...('offset' in operation ? { offset: operation.offset } : {}) } : operation.properties;
     if (properties?.host?.fireplace && list !== 'items') throw new LocalMissing('Only items can hang on a fireplace.');
     if (properties?.host?.piece) {
-      if (!['items','devices'].includes(list)) throw new LocalMissing('Only items and devices can hang on a piece.');
+      if (!['items','devices'].includes(list) && !(operation.list==='furniture'&&!building)) throw new LocalMissing('Only items and devices can hang on a piece.');
       const h=properties.host,vector=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
-      if (!pieceFrame(building,h.piece)) throw new LocalMissing('The host piece is missing.');
+      if (!!h.piece.site===!!building)throw new LocalMissing('Building and site items need surfaces in their own space.');
+      if (!pieceFrame(building || preview,h.piece)) throw new LocalMissing('The host piece is missing.');
       if (!vector(h.at)||!vector(h.normal)||Math.abs(Math.hypot(...h.normal)-1)>1e-3) return null;
     }
     if (!properties || Object.keys(properties).some(k => !['pitch', 'roll', 'rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host',
@@ -1853,14 +1864,44 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
     if (preview) weldMove(preview, gesture.building.id, gesture.moved);
     return preview && { plan: preview, building: gesture.building.id, level: gesture.piece.level, touched: gesture.touched };
   }
+  if(operation.op==='delete_site_item' || operation.op==='delete'&&!operation.building || operation.op==='delete_pool_feature'){
+    if(operation.op==='delete_site_item'&&!['terraces','hardscape','fence','pool','fire_pit','fireplaces','furniture'].includes(operation.list))return null;
+    const preview=copy(),id=operation.id ?? operation.piece;
+    if(['delete','delete_pool_feature'].includes(operation.op)&&preview.site?.pool?.features?.some(p=>p.id===id)){
+      preview.site.pool.features=preview.site.pool.features.filter(p=>p.id!==id);
+      return {plan:preview,building:null,level:null,touched:{site:['pool']}};
+    }
+    const names=operation.list?[operation.list]:['terraces','hardscape','fence','pool','fire_pit','fireplaces','furniture'];
+    for(const name of names){const value=preview.site?.[name],rows=sitePieces(value),i=id?rows.findIndex(p=>p.id===id):operation.index;
+      if(!Number.isInteger(i)||i<0||i>=rows.length)continue;
+      if(Array.isArray(value))value.splice(i,1);else preview.site[name]=null;
+      return {plan:preview,building:null,level:null,touched:{site:[name]}};
+    }
+    return null;
+  }
   if (operation.op !== 'move_site_item') return null;
   const name = operation.list, value = plan.site?.[name];
   const singleton = ['pool', 'fire_pit', 'fence'].includes(name) && !Array.isArray(value);
   const pieces = singleton ? value ? [value] : [] : value || [];
   const index = operation.id ? pieces.findIndex(p => p.id === operation.id) : operation.index ?? (singleton ? 0 : null);
   if (!Number.isInteger(index) || index < 0 || index >= pieces.length) throw new LocalMissing(`Missing site item: ${name}`);
-  if (!('by' in operation) && !('at' in pieces[index])) return null;
+  if (!operation.host && !('by' in operation) && !('at' in pieces[index])) return null;
   const preview = copy(), piece = singleton ? preview.site[name] : preview.site[name][index];
+  if('host' in operation&&operation.host===null){
+    if(name!=='furniture')return null;
+    const point=piece.host?.piece?hostPoint(preview,piece.host).slice(0,2):piece.at;
+    const at=operation.at || (operation.by?point.map((v,i)=>v+operation.by[i]):null);
+    if(!Array.isArray(at)||at.length!==2||!at.every(Number.isFinite))return null;
+    piece.at=[...at];delete piece.host;delete piece.offset;piece.elevation=0;
+    return {plan:preview,building:null,level:null,touched:{site:[name]}};
+  }
+  if(operation.host || piece.host?.piece){
+    const h=operation.host || movePieceHost(preview,piece,operation.by || (operation.at?[operation.at[0]-hostPoint(preview,piece.host)[0],operation.at[1]-hostPoint(preview,piece.host)[1],0]:[0,0,0]));
+    if(name!=='furniture'||h.piece?.site!==true||!pieceFrame(preview,h.piece))throw new LocalMissing('A site item needs a yard surface.');
+    piece.host=structuredClone(h);
+    if('offset' in operation){if(!Number.isFinite(operation.offset)||operation.offset<0||operation.offset>100)return null;piece.offset=operation.offset;}
+    return {plan:preview,building:null,level:null,touched:{site:[name]}};
+  }
   if ('by' in operation) {
     // As the server does: plan x and y only.
     const by = p => [p[0] + operation.by[0], p[1] + operation.by[1]];

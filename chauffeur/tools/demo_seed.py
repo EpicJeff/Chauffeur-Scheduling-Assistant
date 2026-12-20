@@ -487,6 +487,30 @@ def seed_piece_hosts():
     twin_store.update_model(lambda _:piece_hosts_demo_model(),'edit',note='demo pieces hosting TV and lamps')
 
 
+def yard_piece_hosts_demo_model():
+    """Three yard mounts; the authored fireplace substitutes for an unavailable shed."""
+    from services import twin_model_ops as ops
+    model=yard_fireplace_demo_model()
+    model=ops.apply(model,dict(op='add_site_shape',list='fence',id='fence:yard-host-demo',
+        type='panel',height=6,polyline=[[36,-27],[44,-27]]))[0]
+    pad=model['site']['hardscape'][-1]; fireplace=model['site']['fireplaces'][-1]
+    mounts=[('Fence lantern',dict(kind='fence',id='fence:yard-host-demo',site=True,segment=0),[0,2.5/24,5],[0,1,0]),
+            ('Outdoor sconce',dict(kind='yard_fireplace',id=fireplace['id'],site=True),[2.4,1.5,5],[0,1,0]),
+            ('Patio lamp',dict(kind='pad',id=pad['id'],site=True),[17,8,.3],[0,0,1])]
+    for name,ref,at,normal in mounts:
+        model=ops.apply(model,dict(op='add_site_item',list='furniture',asset='house_sconce',object_kind='lamp',
+            host=dict(piece=ref,at=at,normal=normal)))[0]
+        model['site']['furniture'][-1]['name']=name
+    return model
+
+
+def seed_yard_piece_hosts():
+    _require_demo_storage('demo yard piece hosts seed')
+    from services import twin_store, twin_library
+    twin_library.ensure('house_sconce')
+    twin_store.update_model(lambda _:yard_piece_hosts_demo_model(),'edit',note='demo lantern and lamps on yard structures')
+
+
 def room_fireplace_demo_model():
     """Invented living room with a lit breast fireplace on its back wall."""
     from services.twin_model_bridge import assemble
