@@ -434,6 +434,59 @@ def seed_porch_fireplace():
     twin_store.update_model(lambda before: porch_fireplace_demo_model(), 'edit', note='demo porch fireplace')
 
 
+def piece_hosts_demo_model():
+    """TV on a media panel and sconces on two distinct porch pieces; invented."""
+    from services import twin_model_ops
+    model = porch_fireplace_demo_model()
+    model = twin_model_ops.apply(model, dict(op='update_porch_sides',building='synth-house',porch='front-porch',type='open'))[0]
+    model = twin_model_ops.apply(model, dict(op='add_run',building='synth-house',wall='w2',side='left',
+        at=18,kind='built_in',elements=[dict(type='media',width_in=72,upper=dict(type='panel'))]))[0]
+    b = model['buildings'][0]
+    run = b['runs'][-1]
+    porch = next(p for p in b['porches_detail'] if p['id']=='front-porch')
+    # Supply a stable id to an authored post, as the normal post editor does.
+    post = porch['columns'][0];post['id'] = 'post:piece-demo'
+    fireplace = porch['fireplaces'][0]
+    placements = [
+        ('house_tv', dict(kind='run',id=run['id']), [-3, .75/12, 5], [0,1,0]),
+        ('house_sconce', dict(kind='porch_fireplace',id=fireplace['id'],porch=porch['id']), [2.4,0,5.5], [0,1,0]),
+        ('house_sconce', dict(kind='porch_post',id=post['id'],porch=porch['id']), [-post.get('size',.5)/2,0,5], [-1,0,0]),
+    ]
+    for asset, ref, at, normal in placements:
+        model = twin_model_ops.apply(model,dict(op='add_item',building=b['id'],asset=asset,
+            **({'object_kind':'lamp'} if asset=='house_sconce' else {}),host=dict(piece=ref,at=at,normal=normal)))[0]
+    return model
+
+
+def piece_hosts_porch_camera(model=None):
+    """Outside the porch's left edge, facing its fireplace and both sconces."""
+    import math
+    from services.twin_porch_fireplaces import porch_fireplace_frame
+    from services.twin_model_hosts import world_point
+    model = model if model is not None else piece_hosts_demo_model()
+    b = model['buildings'][0]
+    porch = next(p for p in b['porches_detail'] if p['id'] == 'front-porch')
+    room = next(r for r in b['rooms'] if r['id'] == porch['id'])
+    frame = porch_fireplace_frame(b, room, porch['fireplaces'][0])
+    points = [world_point(b, i['host']) for i in b['items'] if i.get('host', {}).get('piece', {}).get('porch') == porch['id']]
+    target = [sum(p[i] for p in points)/len(points) for i in range(3)]
+    eye = [frame['face'][i]+frame['inward'][i]*8-frame['axis'][i]*14 for i in (0, 1)] + [target[2]+1]
+    def world(p):
+        a = math.radians(b.get('rotation', 0)); c, s = math.cos(a), math.sin(a)
+        x = c*p[0]-s*p[1]+b.get('position', [0, 0])[0]
+        y = s*p[0]+c*p[1]+b.get('position', [0, 0])[1]
+        return [x*.3048, (p[2]+b.get('base', 0))*.3048, -y*.3048]
+    return dict(position=world(eye), target=world(target))
+
+
+def seed_piece_hosts():
+    _require_demo_storage('demo piece hosts seed')
+    from services import twin_store, twin_library
+    for asset in ('house_tv','house_sconce'):
+        twin_library.ensure(asset)
+    twin_store.update_model(lambda _:piece_hosts_demo_model(),'edit',note='demo pieces hosting TV and lamps')
+
+
 def room_fireplace_demo_model():
     """Invented living room with a lit breast fireplace on its back wall."""
     from services.twin_model_bridge import assemble

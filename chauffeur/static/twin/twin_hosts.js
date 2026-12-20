@@ -4,14 +4,16 @@
 import { buildingBase } from './twin_ground.js';
 import { roomFloor, openingFloor } from './twin_floors.js';
 import { roomFireplace } from './room_fireplaces.js';
+import { pieceFrame, pieceVector, pieceIdentity } from './piece_frames.js';
 // Match services/twin_model_hosts.same_host_surface. Position and side are
 // coordinates on a surface; a legacy tilt only blocks changing its identity.
 export function sameHostSurface(before, after) {
   if (!before || !after || typeof before !== 'object' || typeof after !== 'object'
       || Array.isArray(before) || Array.isArray(after)) return false;
-  const keys = ['wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room', 'fireplace'];
+  const keys = ['wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room', 'fireplace', 'piece'];
   const old = keys.filter(key => key in before), next = keys.filter(key => key in after);
-  return old.length === 1 && next.length === 1 && old[0] === next[0] && before[old[0]] === after[next[0]];
+  return old.length === 1 && next.length === 1 && old[0] === next[0]
+    && (old[0] === 'piece' ? pieceIdentity(before.piece) === pieceIdentity(after.piece) : before[old[0]] === after[next[0]]);
 }
 // Free building objects retain their building-local position when unhosted.
 // `position` includes height; old at-only records use their level elevation.
@@ -30,6 +32,12 @@ export function parkingPoint(building, piece, plan, offset = 0, groundAt = () =>
   return point;
 }
 export function hostPoint(building, host, offset = 0) {
+  if ('piece' in host) {
+    const frame = pieceFrame(building,host.piece);
+    if (!frame) throw new Error('The host piece is missing.');
+    const at=pieceVector(frame,host.at), normal=pieceVector(frame,host.normal);
+    return frame.origin.map((v,i)=>v+at[i]+normal[i]*offset);
+  }
   if ('fireplace' in host) {
     const fp = (building.fireplaces || []).find(f => f.id === host.fireplace && f.state !== 'ghost');
     if (!fp) throw new Error('The host fireplace is missing.');

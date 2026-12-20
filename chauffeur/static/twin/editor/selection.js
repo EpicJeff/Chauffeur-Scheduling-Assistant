@@ -1,5 +1,6 @@
 import { floorPiece, runFrame, islandFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
+import { pieceFrame } from '../piece_frames.js';
 import { porchFireplaces, fireplaceRef } from '../porch_fireplaces.js';
 import { porchDoors, doorRef } from '../porch_doors.js';
 import { allPorches } from '../gutter_presence.js';
@@ -227,7 +228,8 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
           for (let i=0;i<(detail.doors || []).length;i++) ids.add(doorRef(detail,i));
           for (let i=0;i<(detail.fireplaces || []).length;i++) ids.add(fireplaceRef(detail,i)); }
       for (const list of ['openings', 'anchors', 'items']) for (const p of b[list] || [])
-        if (p.level === pick.id || ids.has(p.wall || p.host?.wall || p.host?.fireplace || p.host?.floor || p.host?.ceiling)) ids.add(p.id);
+        if (p.level === pick.id || p.host?.piece && pieceFrame(b,p.host.piece)?.level===pick.id
+            || ids.has(p.wall || p.host?.piece?.porch || p.host?.piece?.id || p.host?.wall || p.host?.fireplace || p.host?.floor || p.host?.ceiling)) ids.add(p.id);
       return { kind: 'level', id: pick.id, building: b.id, level: pick.id, walls: [], allowed: [...ids] };
     }
     const r = [...(b?.rooms || []), ...allPorches(b || {})].find(r => r.id === pick.id);
@@ -242,7 +244,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     }
     for(const run of b.runs||[])if((floorPiece(run)?islandFrame(b,run):runFrame(b,run))?.room?.id===r.id)ids.add(run.id);
     for(const fp of b.fireplaces||[])if(roomFireplaceFrame(b,fp)?.room?.id===r.id)ids.add(fp.id);
-    for(const item of b.items||[])if(ids.has(item.host?.fireplace))ids.add(item.id);
+    for(const item of b.items||[])if(ids.has(item.host?.fireplace)||ids.has(item.host?.piece?.id)||item.host?.piece?.porch===r.id)ids.add(item.id);
     const sources = [getModel?.()?.buildings?.find(x => x.id === pick.building), getPlan?.()?.buildings?.find(x => x.id === pick.building)].filter(Boolean);
     for (const src of sources) {
       for (const post of [...porchPosts(src), ...porchStairs(src), ...porchDoors(src), ...porchFireplaces(src)]) if (post.porchId === r.id) ids.add(post.id);

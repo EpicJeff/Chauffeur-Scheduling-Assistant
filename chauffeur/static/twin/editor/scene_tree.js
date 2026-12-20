@@ -1,5 +1,7 @@
+import { cachedModelRecord } from '../twin_library.js';
 import { floorPiece, runFrame, islandFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
+import { pieceFrame } from '../piece_frames.js';
 import { porchFireplaces } from '../porch_fireplaces.js';
 import { porchDoors, porchDoor } from '../porch_doors.js';
 import { icon } from './icons.js';
@@ -10,7 +12,7 @@ import { allPorches } from '../gutter_presence.js';
 import { porchPosts } from '../porch_posts.js';
 import { porchStairs } from '../porch_stairs.js';
 
-const label = (piece, kind) => piece.name || (kind === 'roof' && isSupported(piece) ? `Awning ${piece.id}` : `${kind[0].toUpperCase() + kind.slice(1).replaceAll('_', ' ')} ${piece.id}`);
+const label = (piece, kind) => piece.name || (kind==='item' && (cachedModelRecord(piece.asset)?.name || window.twinManifest?.[piece.asset]?.name || (piece.object_kind || 'item').replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()))) || (kind === 'roof' && isSupported(piece) ? `Awning ${piece.id}` : `${kind[0].toUpperCase() + kind.slice(1).replaceAll('_', ' ')} ${piece.id}`);
 const list = value => Array.isArray(value) ? value : value ? [value] : [];
 
 function haEntityNames(state) {
@@ -65,6 +67,7 @@ export function sceneRows(plan, haState = null) {
       const host = p.host || {}, anchored=anchorHost(p), wall = (b.walls || []).find(w => w.id === (p.wall || host.wall || (anchored?.kind==='wall'?anchored.id:null)));
       const anchor = (b.anchors || []).find(a => a.id === host.anchor);
       const opening = (b.openings || []).find(o => o.id === host.opening);
+      if(host.piece) return rooms.get(host.piece.porch) || levels.get(pieceFrame(b,host.piece)?.level) || building;
       if (host.fireplace) {
         const fp = b.fireplaces?.find(f => f.id === host.fireplace), frame = fp && roomFireplaceFrame(b,fp);
         return rooms.get(frame?.room?.id) || levels.get(frame?.wall.level) || building;

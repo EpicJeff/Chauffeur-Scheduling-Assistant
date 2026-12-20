@@ -75,6 +75,15 @@ await test('opening_models_fit_short_walls_and_clamp_at_both_ends', () => {
   }
 });
 
+await test('bundled_sconce_drop_uses_manifest_kind',()=>{
+ const manifest=JSON.parse(readFileSync(new URL(file('twin_library/manifest.json')),'utf8'));
+ const entry=manifest.house_sconce;
+ for(const surface of [wallSurface,{kind:'ground',building,point:[2,3,0]}]) {
+  const operation=itemOperation(surface,{id:'house_sconce',name:entry.name,kind:entry.object_kind});
+  assert.equal(operation.object_kind,'lamp');assert.equal(operation.asset,'house_sconce');
+ }
+});
+
 await test('lamp_drop_on_wall_makes_hosted_add_item', () => {
   const op = itemOperation(wallSurface, lamp, [20, 20]);
   assert.deepEqual(op, {
@@ -117,7 +126,7 @@ await test('lamp_drop_on_floor_and_ground_unchanged', () => {
 });
 
 await test('lamp_drop_on_roof_refused', () => {
-  assert.throws(() => itemOperation(roofSurface, lamp, [20, 20]), /wall, ceiling, floor or the ground/);
+  assert.throws(() => itemOperation(roofSurface, lamp, [20, 20]), /^Error: Drop this lamp onto a floor, wall, fireplace, built-in, porch part or the ground\.$/);
 });
 
 await test('non_lamp_import_accepts_wall_and_refuses_ceiling', () => {
@@ -125,7 +134,7 @@ await test('non_lamp_import_accepts_wall_and_refuses_ceiling', () => {
     const mounted = itemOperation(wallSurface, item, [20, 20]);
     assert.deepEqual(mounted.host, {wall:wall.id,side:'left',at:4,z:5.5});
     assert.equal(mounted.object_kind,item.kind);
-    assert.throws(() => itemOperation(ceilingSurface, item, [20, 20]), /^Error: Drop this model onto a floor, wall, fireplace or the ground\.$/);
+    assert.throws(() => itemOperation(ceilingSurface, item, [20, 20]), /^Error: Drop this model onto a floor, wall, fireplace, built-in, porch part or the ground\.$/);
     const floorOp = itemOperation(floorSurface, item, [20, 20]);
     assert.equal(floorOp.op, 'add_item');
     assert.equal(floorOp.host.floor, 'room-1');

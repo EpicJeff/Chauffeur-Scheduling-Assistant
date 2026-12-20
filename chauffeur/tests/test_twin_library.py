@@ -82,6 +82,13 @@ def scenario_manifest_is_licensed_and_complete():
             names = {f'{aid}_{suffix}_1k.jpg' for suffix in ('diff', 'nor_gl', 'rough')}
             check(set(e['files']) == names and all(v is None for v in e['files'].values()),
                   (aid, e['files']))
+        elif e['source'] == 'bundled':
+            from pathlib import Path
+            check(e['kind'] == 'model' and e.get('name') and e.get('anchors'), (aid, 'named bundled model with mount'))
+            folder=Path(__file__).resolve().parents[1]/'twin_library/bundled'
+            for name,filename in e['files'].items():
+                check(Path(filename).name==filename and name.endswith('.glb'), (aid,filename))
+                check((folder/filename).read_bytes()[:4]==b'glTF',(aid,'bundled GLB'))
         else:
             check(e['source'] and e['source_id'] and e.get('page', '').startswith('http'), (aid, e))
             check(e['files'] and all(u.startswith('https://') for u in e['files'].values()), (aid, e['files']))
@@ -198,6 +205,26 @@ def scenario_files_live_in_the_repo():
         check(json.load(f) == tl.kit('modern_farmhouse'), 'kit() reads twin_kits/<id>.json')
 
 
+def scenario_bundled_revision_replaces_cached_copy():
+    from unittest.mock import patch
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as root:
+        source = Path(root)/'twin_library'/'bundled'
+        source.mkdir(parents=True)
+        payload = source/'test.glb'; payload.write_bytes(b'first')
+        manifest = {'test': dict(kind='model',source='bundled',files={'model.glb':'test.glb'},revision=1)}
+        with patch.object(ts,'DATA_DIR',data), patch.object(tl,'_ROOT',Path(root)), patch.object(tl,'manifest',return_value=manifest), patch.object(tl,'_urlopen',side_effect=AssertionError('no network')):
+            first = Path(tl.ensure('test'))
+            check((first/'model.glb').read_bytes()==b'first','first bundled revision')
+            payload.write_bytes(b'revised'); manifest['test']['revision']=2
+            second = Path(tl.ensure('test'))
+            check(second!=first and (second/'model.glb').read_bytes()==b'revised','revised GLB replaces cached copy')
+            check((first/'model.glb').read_bytes()==b'first','old publication stays intact')
+            payload.write_bytes(b'content change')
+            third = Path(tl.ensure('test'))
+            check(third!=second and (third/'model.glb').read_bytes()==b'content change','content hash catches an unversioned revision')
+
+
 if __name__ == '__main__':
     for fn in (scenario_manifest_is_licensed_and_complete,
                scenario_kit_references_resolve,
@@ -205,6 +232,7 @@ if __name__ == '__main__':
                scenario_ensure_downloads_once,
                scenario_missing_asset_falls_back,
                scenario_routes_serve_cached_files_and_the_kit,
-               scenario_files_live_in_the_repo):
+               scenario_files_live_in_the_repo,
+               scenario_bundled_revision_replaces_cached_copy):
         fn()
         print('  ok ', fn.__name__)

@@ -10084,9 +10084,9 @@ def house_editor_library(request: Request):
     materials, items = twin_library.material_choices(), {}
     for asset, entry in twin_library.manifest().items():
         if entry.get('kind') == 'model':
-            items[asset] = {'id': asset, 'name': words(asset), 'kind': 'furniture'}
+            items[asset] = {'id': asset, 'name': entry.get('name') or words(asset), 'kind': entry.get('object_kind') or 'furniture'}
     for asset in kit['furniture'].values():
-        items[asset] = {'id': asset, 'name': words(asset), 'kind': 'furniture'}
+        items.setdefault(asset, {'id': asset, 'name': words(asset), 'kind': 'furniture'})
     for kind, presets in (('shrub', kit['shrubs']),
                           ('tree', kit['backdrop_trees'] + kit['specimen_trees'])):
         for preset in presets:
