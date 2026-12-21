@@ -30,6 +30,7 @@ import { gradeMarkError, gradeMarkBounds } from '../grade_marks.js';
 import { buildingFootprint, inPolygon, segmentIntersection } from '../twin_ground.js';
 import { stairOpening, polygonsOverlap } from '../twin_ceilings.js';
 import { stairFlights, stairPathProblem, stairFootprint, moveStairPath, stairPolygonOverlap } from '../stair_path.js';
+import { fitStairWidth } from '../twin_stairs.js';
 
 const pointBox = points => points?.length ? {
   x0: Math.min(...points.map(p => p[0])), x1: Math.max(...points.map(p => p[0])),
@@ -102,6 +103,8 @@ const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
 // Stair edits keep the server's rise/run limits. A rigid move/turn also
 // checks its footprint against real walls before the gizmo draws it there.
 export function stairProblem(building, stair, previous = null) {
+  if (stair.width_auto && stair.path?.length >= 3) return 'Auto width works on straight stairs only.';
+  if (!Number.isFinite(stair.width) || stair.width < 2 || stair.width > 8) return 'Choose a stair width from 2 to 8 ft.';
   const level = building.levels.find(l => l.id === stair.level), start = level?.elevation || 0;
   const rise = stair.rise_to - start;
   if (rise <= 0) return 'The stair must reach above its starting level.';
@@ -873,6 +876,15 @@ function followLocalPosts(before, after) {
 function applyOne(plan, operation, mutable = false) {
   const before=mirrorPlacementSnapshot(plan,operation.building??null);
   const result=applyOneUnfollowed(plan,operation,mutable);
+  if(result&&!['add_stair','update_stair'].includes(operation.op)){
+    for(const b of result.plan.buildings||[])for(const stair of b.stairs||[]){
+      if(!stair.width_auto||(stair.state??'settled')!=='settled')continue;
+      const fit=fitStairWidth(b,stair);
+      if(!fit)continue;
+      const previous=structuredClone(b),saved={...stair};Object.assign(stair,fit);
+      if(stairProblem(b,stair,previous))Object.assign(stair,saved);
+    }
+  }
   if(result&&!followMirrorPlacements(before,result.plan,operation.building??null))return null;
   return result;
 }
@@ -958,7 +970,12 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
       const stair = b.stairs?.find(s => s.id === operation.id);
       if (!stair) throw new LocalMissing('That stair is missing.');
       // This preview owns rigid gizmo edits; other stair fields keep their server path.
-      if (Object.keys(operation).some(k => !['op', 'building', 'id', 'from', 'to'].includes(k))) return null;
+      if (Object.keys(operation).some(k => !['op', 'building', 'id', 'from', 'to', 'width', 'width_auto'].includes(k))) return null;
+      let auto=!!stair.width_auto;
+      if ('width' in operation) auto=operation.width==='auto'||operation.width_auto===true;
+      if ('width_auto' in operation) auto=operation.width_auto===true;
+      if ('width' in operation && operation.width!=='auto') stair.width=operation.width;
+      if(auto)stair.width_auto=true;else delete stair.width_auto;
       if (stair.path?.length >= 3) {
         const path = moveStairPath(stair, operation.from || stair.from, operation.to || stair.to);
         if (!path) return null;
@@ -968,6 +985,8 @@ function applyOneUnfollowed(plan, operation, mutable = false) {
       if (stair.path?.length >= 3) { stair.from = [...stair.path[0]]; stair.to = [...stair.path.at(-1)]; }
       const rise = stair.rise_to - (b.levels.find(l => l.id === stair.level)?.elevation || 0);
       stair.risers = Math.ceil(rise / (7.5 / 12));
+      if(stair.width_auto)Object.assign(stair,fitStairWidth(b,stair)||{});
+      if(stairProblem(b,stair,plan.buildings.find(p=>p.id===b.id)))return null;
       return { plan: preview, building: b.id, level: stair.level, touched: { stairs: [stair.id] } };
     }
     if (operation.op === 'move_roof') {

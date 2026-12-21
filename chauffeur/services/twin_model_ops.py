@@ -1670,19 +1670,55 @@ def _proposal(building, op):
     building['proposals'].remove(proposal)
 
 
+def _refit_auto_stairs(building):
+    """Follow final wall geometry inside this operation, keeping invalid fits untouched."""
+    from services.twin_stairs import fit_stair_width, stacking_problem
+    changed = False
+    for stair in building.get('stairs', []):
+        if not stair.get('width_auto') or stair.get('state', 'settled') != 'settled':
+            continue
+        fit = fit_stair_width(building, stair)
+        if not fit:
+            continue
+        previous = deepcopy(building)
+        before = deepcopy(stair)
+        try:
+            # Reuse the same range, path and pitch checks as an explicit stair edit.
+            _more(building, {'op': 'update_stair', 'id': stair['id'], 'width_auto': True})
+            if reason := stacking_problem(building, previous):
+                raise Refused(reason)
+            changed = True
+        except (Refused, ValueError):
+            stair.clear()
+            stair.update(before)
+    return changed
+
+
 def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
     kind = op['op']
     if kind in ('add_stair', 'update_stair'):
         from services.twin_stairs import (RAILING_DEFAULTS, stair_railing, stair_path_shape_problem,
-                                          stair_path_problem, move_stair_path, PATH_DRAG)
+                                          stair_path_problem, move_stair_path, PATH_DRAG,
+                                          fit_stair_width, AUTO_PATH)
         adding = kind == 'add_stair'
         piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'closed', 'opening': 'headroom', 'rail': 'both',
                   'railing': dict(RAILING_DEFAULTS)}
                  if adding else _find(building, 'stairs', op.get('id')))
         before = deepcopy(piece)
+        auto = piece.get('width_auto', False)
+        if 'width' in op:
+            auto = op['width'] == 'auto' or op.get('width_auto') is True
+        if 'width_auto' in op:
+            auto = op['width_auto'] is True
         for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail', 'ceiling', 'opening', 'railing'):
             if field in op:
                 piece[field] = deepcopy(op[field])
+        if piece.get('width') == 'auto':
+            piece['width'] = before['width']
+        if auto:
+            piece['width_auto'] = True
+        else:
+            piece.pop('width_auto', None)
         if 'path' in op:
             if op['path'] is None:
                 piece.pop('path', None)
@@ -1703,11 +1739,18 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
                 raise Refused(PATH_DRAG)
             piece['path'] = path
             piece['from'], piece['to'] = path[0], path[-1]
-        piece['width'] = _number(piece['width'])
-        if not 2 <= piece['width'] <= 8:
-            raise Refused('Choose a stair width from 2 to 8 ft.')
+        if piece.get('width_auto') and piece.get('path'):
+            if not adding and 'path' in op and not any(k in op for k in ('width', 'width_auto')):
+                piece.pop('width_auto')
+            else:
+                raise Refused(AUTO_PATH)
         if 'rise_to' in op and 'to_level' not in op:
             piece.pop('to_level', None)
+        piece['width'] = _number(piece['width'])
+        if piece.get('width_auto'):
+            piece.update(fit_stair_width(building, piece) or {})
+        if not 2 <= piece['width'] <= 8:
+            raise Refused('Choose a stair width from 2 to 8 ft.')
         if 'to_level' in piece:
             target = next((l for l in building['levels'] if l['id'] == piece['to_level']), None)
             if target is None or target['elevation'] <= level['elevation']:
@@ -3373,6 +3416,13 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     before=placement_snapshot(model,scope)
     result,words=_apply_unfollowed(model,op,actor,ha_catalogue=ha_catalogue,_normalized=_normalized,
                                  _batch_inplace=_batch_inplace,_bed_notes=_bed_notes)
+    # Every member of a batch passes here too. Geometry/derive has finished,
+    # but fixtures and the single history record have not yet followed it.
+    if op.get('op') not in ('add_stair', 'update_stair'):
+        from services import twin_floors
+        for building in result['buildings']:
+            if _refit_auto_stairs(building):
+                twin_floors.derive_openings(building)
     replaced=follow_placements(before,result,scope)
     if _bath_replaced is not None: _bath_replaced.update(replaced)
     return result,words

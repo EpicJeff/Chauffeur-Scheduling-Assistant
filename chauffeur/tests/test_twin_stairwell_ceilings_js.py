@@ -429,6 +429,7 @@ await test(name+'_batches_materials_closure_and_overlaps',async()=>{
  const stackedPositions=result=>(b.stairs||[])
   .filter(o=>o!==s&&o.level===upper?.id&&polygonsOverlap(stairOpening(o),opening))
   .flatMap(o=>tris(positionsFor(result,o.id,b.id,'stair',true))
+   .filter(t=>area(t.flat())>1e-8)
    .flatMap(t=>trimHole(t.map(v=>v.slice(0,2)),stairOpening(o))));
  // A retained low roof can already close part of a legacy stair below its
  // authored head height. Count those actual upstairs ceiling faces too.

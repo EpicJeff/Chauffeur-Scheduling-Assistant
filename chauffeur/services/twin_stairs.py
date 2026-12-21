@@ -13,6 +13,67 @@ PATH_SHORT = 'Make each leg of the stair longer than its landings.'
 PATH_RISERS = 'Add more rise or fewer turns.'
 PATH_CROSS = 'The stair would cross itself.'
 PATH_DRAG = 'Drag the landings to reshape an L or U stair.'
+AUTO_PATH = 'Auto width works on straight stairs only.'
+
+
+def fit_stair_width(building, stair):
+    """Fit a straight flight between the nearest overlapping wall faces, in feet."""
+    if stair.get('path') or not stair.get('from') or not stair.get('to'):
+        return None
+    a, b = stair['from'], stair['to']
+    length = math.dist(a, b)
+    if length <= 1e-6:
+        return None
+    u = [(b[i] - a[i]) / length for i in (0, 1)]
+    n = [-u[1], u[0]]
+    levels = {stair['level'], stair.get('to_level')}
+    if not stair.get('to_level'):
+        levels.update(l['id'] for l in building.get('levels', [])
+                      if abs(l['elevation'] - stair.get('rise_to', math.inf)) <= 1e-6)
+    # Resolve ids exactly as wall edits do; import lazily to avoid an import-time cycle.
+    from services.twin_model_ops import _positions
+    positions = _positions(building)
+    sides = {}
+    for wall in building.get('walls', []):
+        if (wall.get('state') in ('ghost', 'proposal') or wall.get('kind') == 'separator'
+                or wall.get('level') not in levels):
+            continue
+        ends = [positions.get(j) for j in wall.get('joints', [])]
+        if len(ends) != 2 or any(p is None for p in ends):
+            continue
+        p, q = ends
+        size = math.dist(p, q)
+        if size <= 1e-6 or abs(sum((q[i] - p[i]) * u[i] for i in (0, 1)) / size) < math.cos(math.pi / 18) - 1e-10:
+            continue
+        along = [sum((r[i] - a[i]) * u[i] for i in (0, 1)) for r in ends]
+        if min(length, max(along)) - max(0, min(along)) <= 1e-6:
+            continue
+        d = sum(((p[i] + q[i]) / 2 - a[i]) * n[i] for i in (0, 1))
+        thickness = wall.get('thickness', .5 if wall.get('exterior') else .33)
+        face = d - math.copysign(thickness / 2, d)
+        # A centreline inside a wall has no usable side face.
+        if abs(face) < 1e-6 or face * d <= 0:
+            continue
+        side = 1 if face > 0 else -1
+        sides[side] = min(sides.get(side, math.inf), abs(face))
+    if not sides:
+        return None
+    width = stair['width']
+    clear = sides.get(1, math.inf) + sides.get(-1, math.inf)
+    if clear < 2:
+        return None
+    if 2 <= clear <= 8:
+        width, shift = clear, (sides[1] - sides[-1]) / 2
+    else:
+        side = min(sides, key=lambda s: (sides[s], -s))
+        shift = side * (sides[side] - width / 2)
+    result = {'width': round(width, 6),
+              'from': [round(a[i] + n[i] * shift, 6) for i in (0, 1)],
+              'to': [round(b[i] + n[i] * shift, 6) for i in (0, 1)]}
+    if (abs(result['width'] - stair['width']) <= 1e-6
+            and all(abs(result[k][i] - stair[k][i]) <= 1e-6 for k in ('from', 'to') for i in (0, 1))):
+        return None
+    return result
 
 
 def _path_distance(a, b):

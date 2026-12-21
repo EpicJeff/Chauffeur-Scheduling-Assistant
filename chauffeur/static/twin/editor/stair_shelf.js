@@ -1,4 +1,4 @@
-import { headClearance, railingStretches } from '../twin_stairs.js';
+import { headClearance, railingStretches, fitStairWidth } from '../twin_stairs.js';
 import { HEADROOM_FT } from '../twin_ceilings.js';
 import { stairShape, stairTurn, stairShapePath } from '../stair_path.js';
 import { stairProblem } from './local_ops.js';
@@ -19,6 +19,7 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
   const targets = building.levels.filter(l => l.elevation > from.elevation).sort((a, b) => a.elevation - b.elevation);
   const target = stair.to_level || targets.find(l => l.elevation === stair.rise_to)?.id || '';
   let current=stair;
+  let widthInput, autoInput;
   const shapeInputs={};
   const refreshShape=()=>{
     const shape=stairShape(current),input=shapeInputs.shape;
@@ -26,6 +27,12 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
     input.querySelector('option[value="custom"]')?.remove();
     if (shape==='custom') { const option=document.createElement('option');option.value='custom';option.textContent='Custom';input.append(option); }
     input.value=shape;shapeInputs.turn.value=stairTurn(current);shapeInputs.turn.parentElement.hidden=!['L','U'].includes(shape);
+    if (autoInput) {
+      autoInput.checked=!!current.width_auto;
+      autoInput.disabled=!canEdit()||shape!=='straight';
+      autoInput.title=shape!=='straight'?'Auto width works on straight stairs only.':'';
+      widthInput.value=String(current.width??3);
+    }
   };
   let railing = stair.railing ? {look: 'wood_spindles', left: 'auto', right: 'auto', guard: true, ...stair.railing}
     : {look: 'posts', left: ['left', 'both'].includes(stair.rail) ? 'open' : 'none',
@@ -54,6 +61,22 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
       const option = document.createElement('option'); option.value = value; option.textContent = text; input.append(option);
     } else { input.type = 'number'; input.min = '2'; input.max = '8'; input.step = 'any'; }
     input.value = String(value); input.setAttribute('aria-label', title); input.disabled = !canEdit(); label.append(input); section.append(label);
+    if (field==='width') {
+      widthInput=input;
+      const autoLabel=document.createElement('label');autoLabel.textContent='Auto';
+      autoInput=document.createElement('input');autoInput.type='checkbox';autoInput.setAttribute('aria-label','Auto width');
+      const row=document.createElement('div');row.className='editor-actions';
+      input.style.width='5rem';autoLabel.append(autoInput);row.append(label,autoLabel);section.append(row);
+      autoInput.addEventListener('change',()=>{
+        if(!canEdit()||stairShape(current)!=='straight'){refreshShape();return;}
+        const enabled=autoInput.checked;
+        if(!draft)current={...current};
+        if(enabled){current.width_auto=true;Object.assign(current,fitStairWidth(building,current)||{});}
+        else delete current.width_auto;
+        refreshShape();
+        Promise.resolve().then(()=>change('width',enabled?'auto':Number(widthInput.value))).catch(report);
+      });
+    }
     if (['shape','turn'].includes(field)) {
       shapeInputs[field]=input;input.disabled=draft||!canEdit();
       if (draft) input.title='Click turns while drawing to make an L or U.';
@@ -65,6 +88,7 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
         if (!path) { refreshShape();return; }
         const extra=shape==='straight'?{from:path[0],to:path.at(-1)}:{};
         const next={...current,from:path[0],to:path.at(-1),path:shape==='straight'?null:path};
+        if(shape!=='straight')delete next.width_auto;
         const problem=stairProblem(building,next,building);
         if (problem) { refreshShape();report(new Error(problem));return; }
         const previous=current;current=next;
@@ -86,6 +110,11 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
         report(new Error('Choose a stair width from 2 to 8 ft.')); return;
       }
       if (field === 'to_level' && !value) return;
+      if(field==='width'){
+        if(draft){current.width=value;delete current.width_auto;}
+        else {current={...current,width:value};delete current.width_auto;}
+        refreshShape();
+      }
       Promise.resolve().then(() => {
         if (!canEdit()) return;
         if (['look', 'left', 'right', 'guard'].includes(field)) {
