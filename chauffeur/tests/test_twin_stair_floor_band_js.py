@@ -37,6 +37,15 @@ await test('openings_keep_their_sill_head',()=>{
  const b=fixture();b.openings=[{wall:'L1',at:5,width:3,sill:0,head:8.5}];
  assert.ok(railingStretches(b,stair).left.some(r=>r.kind==='open'));
 });
+await test('one_storey_wing_wall_keeps_its_own_top',()=>{
+ const b=fixture();b.walls=b.walls.filter(w=>w.level==='L1');
+ b.levels.find(l=>l.id==='L2').outline=[[0,10],[20,10],[20,20],[0,20]];
+ assert.deepEqual(railingStretches(b,stair),railingStretches({...b,levels:b.levels.filter(l=>l.id!=='L2')},stair));
+ assert.ok(railingStretches(b,stair).left.some(r=>r.kind==='open'));
+ b.levels.find(l=>l.id==='L2').outline=[[0,0],[20,0],[20,10],[0,10]];
+ const covered=railingStretches(b,stair);delete b.levels.find(l=>l.id==='L2').outline;
+ assert.deepEqual(covered,railingStretches(b,stair));
+});
 finish();
 """
 

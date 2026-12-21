@@ -421,18 +421,23 @@ await test(name+'_batches_materials_closure_and_overlaps',async()=>{
  assert.equal(overlaps,0);assert.equal(slopedOverlaps,0);assert.ok(flatAbove<1e-4&&slopedAbove<1e-4,'Flat and Sloped stay under drawn roof');
  const pos=positionsFor(out,s.id,b.id);assert.ok(pos.every(Number.isFinite));
  const upper=b.levels.find(l=>l.id===s.to_level)||b.levels.find(l=>Math.abs(l.elevation-s.rise_to)<1e-5);
- const {stairOpening,polygonsOverlap}=await import(file('static/twin/twin_ceilings.js'));
+ const {stairOpening,polygonsOverlap,trimHole}=await import(file('static/twin/twin_ceilings.js'));
  const opening=stairOpening(s);
  const roomPositions=(b.rooms||[]).filter(r=>r.level===upper?.id).flatMap(r=>positionsFor(out,r.id,b.id,'room'));
- // A stacked flight cuts its own opening through the upstairs ceiling; its
- // body (treads and underside) is the closure over that part of the lower flight.
- const stackedPositions=(b.stairs||[]).filter(o=>o!==s&&o.level===upper?.id&&polygonsOverlap(stairOpening(o),opening)).flatMap(o=>positionsFor(out,o.id,b.id,'stair',true));
+ // A stacked flight cuts its own opening through the upstairs ceiling;
+ // its body counts as closure only inside that flight's own opening.
+ const stackedPositions=result=>(b.stairs||[])
+  .filter(o=>o!==s&&o.level===upper?.id&&polygonsOverlap(stairOpening(o),opening))
+  .flatMap(o=>tris(positionsFor(result,o.id,b.id,'stair',true))
+   .flatMap(t=>trimHole(t.map(v=>v.slice(0,2)),stairOpening(o))));
  // A retained low roof can already close part of a legacy stair below its
  // authored head height. Count those actual upstairs ceiling faces too.
- const overhead=tris([...pos,...roomPositions,...stackedPositions]).filter(t=>area(t.flat())>1e-8).map(t=>t.map(v=>v.slice(0,2)));
+ const overhead=[...tris([...pos,...roomPositions]).filter(t=>area(t.flat())>1e-8)
+  .map(t=>t.map(v=>v.slice(0,2))),...stackedPositions(out)];
  const missing=cutPolygons(opening,overhead).reduce((sum,poly)=>sum+Math.abs(poly.reduce((s,a,i)=>{const q=poly[(i+1)%poly.length];return s+a[0]*q[1]-a[1]*q[0];},0))/2,0);
- const slopedOverhead=tris([...positionsFor(slopedOut,s.id,b.id),...(b.stairs||[]).filter(o=>o!==s&&o.level===upper?.id&&polygonsOverlap(stairOpening(o),opening)).flatMap(o=>positionsFor(slopedOut,o.id,b.id,'stair',true)),...(b.rooms||[]).filter(r=>r.level===upper?.id).flatMap(r=>positionsFor(slopedOut,r.id,b.id,'room'))])
-  .filter(t=>area(t.flat())>1e-8).map(t=>t.map(v=>v.slice(0,2)));
+ const slopedOverhead=[...tris([...positionsFor(slopedOut,s.id,b.id),
+  ...(b.rooms||[]).filter(r=>r.level===upper?.id).flatMap(r=>positionsFor(slopedOut,r.id,b.id,'room'))])
+  .filter(t=>area(t.flat())>1e-8).map(t=>t.map(v=>v.slice(0,2))),...stackedPositions(slopedOut)];
  const slopedMissing=cutPolygons(opening,slopedOverhead).reduce((sum,poly)=>sum+Math.abs(poly.reduce((s,a,i)=>{const q=poly[(i+1)%poly.length];return s+a[0]*q[1]-a[1]*q[0];},0))/2,0);
  eligible++;if(missing<.01)closed++;
  console.log(JSON.stringify({fixture:name,stair:eligible,closureArea:area(pos),roomArea:area(roomPositions),missing,slopedMissing,rise:s.rise_to,height:pos.length?[Math.min(...tris(pos).flat().map(v=>v[2])),Math.max(...tris(pos).flat().map(v=>v[2]))]:null}));

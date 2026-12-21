@@ -55,6 +55,37 @@ await test('trim_hole_inside_edge_corner_outside_and_concave',()=>{
  const containedInConcave=square(.1,.1,.5);
  assert.equal(C.trimHole(containedInConcave,notched)[0],containedInConcave);
 });
+await test('disjoint_bbox_and_convex_containment_skip_triangulation',()=>{
+ const original=THREE.ShapeUtils.triangulateShape;let calls=0;
+ THREE.ShapeUtils.triangulateShape=(...args)=>{calls++;return original(...args);};
+ try{
+  const room=square(0,0,10),inside=square(2,2,3);
+  assert.deepEqual(C.trimHole(square(20,20,2),room),[]);
+  assert.equal(C.trimHole(inside,room)[0],inside);
+  assert.equal(calls,0);
+ }finally{THREE.ShapeUtils.triangulateShape=original;}
+});
+await test('crossing_slab_normals_and_uvs_for_both_windings',()=>{
+ for(const reverseRoom of [false,true])for(const reverseHole of [false,true]){
+  const room=square(0,0,20,10),hole=square(2,-1,4,5);
+  if(reverseRoom)room.reverse();if(reverseHole)hole.reverse();
+  const g=G.stairFloorGeometry(room,8.2,8.98,[hole]),p=g.attributes.position,n=g.attributes.normal;
+  for(const a of Object.values(g.attributes))assert.ok([...a.array].every(Number.isFinite));
+  for(let i=0;i<p.count;i+=3){
+   const tri=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(p,i+j));
+   const normal=new THREE.Vector3().fromBufferAttribute(n,i);
+   const wound=tri[1].clone().sub(tri[0]).cross(tri[2].clone().sub(tri[0])).normalize();
+   assert.ok(wound.dot(normal)>.99,'winding agrees with normal');
+   if(Math.abs(normal.y)>.99){
+    near(tri[0].y,normal.y>0?8.98:8.2);continue;
+   }
+   const mid=tri.reduce((s,v)=>s.add(v),new THREE.Vector3()).multiplyScalar(1/3);
+   const solid=sign=>{const q=[mid.x+sign*normal.x*.001,-mid.z-sign*normal.z*.001];
+    return G.contains(room,q)&&!G.contains(hole,q);};
+   assert.ok(!solid(1)&&solid(-1),'side normals point out of solid slab');
+  }
+ }
+});
 await test('fully_inside_uses_identical_polygon_and_ceiling_bytes',async()=>{
  const p=trimFixture('inside'),b=p.buildings[0],hole=C.stairOpening(b.stairs[0]);
  for(const [z0,z1] of [[9,9],[8.2,8.98]]){
@@ -99,6 +130,30 @@ await test('extruded_trimmed_slab_has_only_real_boundary_faces',()=>{
   }
  }
  near(top,24);near(bottom,24);assert.ok(vertical);
+});
+
+for(const extra of [false,true])await test('one_edge_crossing_preserves_all_real_slab_sides'+(extra?'_with_contained_hole':''),()=>{
+ const room=square(0,0,20,10),hole=square(2,-1,4,5),inside=square(10,3,4,4);
+ const g=G.stairFloorGeometry(room,8.2,8.98,extra?[hole,inside]:[hole]);
+ const p=g.attributes.position,n=g.attributes.normal,sides=[];
+ for(let i=0;i<p.count;i+=3)if(Math.abs(n.getY(i))<.99){
+  const tri=[0,1,2].map(j=>[p.getX(i+j),-p.getZ(i+j),p.getY(i+j)]);
+  const a=new THREE.Vector3(...tri[0]),b=new THREE.Vector3(...tri[1]),c=new THREE.Vector3(...tri[2]);
+  sides.push({tri,length:b.sub(a).cross(c.sub(a)).length()/2/(8.98-8.2)});
+ }
+ const on=(tri,axis,value,lo,hi)=>tri.every(v=>Math.abs(v[axis]-value)<1e-5&&v[1-axis]>=lo-1e-5&&v[1-axis]<=hi+1e-5);
+ const length=(axis,value,lo,hi)=>sides.filter(s=>on(s.tri,axis,value,lo,hi)).reduce((s,t)=>s+t.length,0);
+ for(const x of [2,6])near(length(0,x,0,4),4);
+ near(length(1,4,2,6),4);
+ const boundaries=[[0,0,0,10],[0,20,0,10],[1,0,0,2],[1,0,6,20],[1,10,0,20],
+  [0,2,0,4],[0,6,0,4],[1,4,2,6]];
+ if(extra){
+  boundaries.push([0,10,3,7],[0,14,3,7],[1,3,10,14],[1,7,10,14]);
+  for(const [axis,value,lo,hi] of boundaries.slice(-4))near(length(axis,value,lo,hi),4);
+ }
+ for(const {tri} of sides)assert.ok(boundaries.some(args=>on(tri,...args)),
+  'no side face on a cutter-edge extension inside solid slab: '+JSON.stringify(tri));
+ near(sides.reduce((s,t)=>s+t.length,0),68+(extra?16:0));
 });
 await test('stacked_crossing_flight_keeps_its_upper_opening',async()=>{
  const p=trimFixture(),b=p.buildings[0],s=b.stairs[0];

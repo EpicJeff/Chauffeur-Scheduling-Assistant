@@ -50,7 +50,7 @@ import { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT, porchFoundation, porchOnGra
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot, roomCeilingZ, roofLowersCeiling } from './ceiling_slots.js';
-import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, trimHole, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
+import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, trimHole, clipBoundarySegment, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
 import { cutPolygons } from './pool_features.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildDoorLeaf, leafHinges } from './door_leaf.js';
@@ -320,36 +320,60 @@ export function polygon(poly, z0, z1 = z0, holes = []) {
 // Shared by settled slabs and both room previews. Contained holes retain the
 // original Shape/ExtrudeGeometry path, including every attribute byte.
 export function stairFloorGeometry(poly, z0, z1 = z0, holes = []) {
-  const inside = [], crossing = [];
+  const inside = [], crossing = [], crossingHoles = [];
   for (const hole of holes) {
     const parts = trimHole(hole, poly);
     if (parts.length === 1 && parts[0] === hole) inside.push(hole);
-    else crossing.push(...parts);
+    else if (parts.length) { crossing.push(...parts); crossingHoles.push(hole); }
   }
   if (!crossing.length) return polygon(poly, z0, z1, inside);
-  const boundaries = [poly, ...holes].flatMap(p => p.map((a, i) => [a, p[(i + 1) % p.length]]));
-  const onSegment = (p, a, b) => {
-    const dx = b[0] - a[0], dy = b[1] - a[1], size2 = dx * dx + dy * dy;
-    const t = size2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / size2)) : 0;
-    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy) < 1e-5;
-  };
-  const geometries = cutPolygons(poly, crossing, inside).map(part => {
-    const source = polygon(part, z0, z1), g = source.index ? source.toNonIndexed() : source;
-    if (g !== source) source.dispose();
-    if (z0 === z1) return g;
-    const p = g.attributes.position, n = g.attributes.normal, keep = [];
-    for (let i = 0; i < p.count; i += 3) {
-      // Extruding subtraction cells would otherwise create internal walls.
-      const tri = [0, 1, 2].map(j => [p.getX(i + j), -p.getZ(i + j)]);
-      if (Math.abs(n.getY(i)) > .99 || boundaries.some(([a, b]) => tri.every(v => onSegment(v, a, b))))
-        keep.push(i, i + 1, i + 2);
+  const boundaries = [poly, ...inside, ...crossingHoles];
+  const geometries = [];
+  for (const part of cutPolygons(poly, crossing, inside)) {
+    for (const z of z0 === z1 ? [z0] : [z0, z1]) {
+      const source = polygon(part, z), cap = source.toNonIndexed();
+      source.dispose();
+      if (z0 !== z1 && z === z0) {
+        // Bottom cap: reverse winding and normals, retaining the flat UVs.
+        for (const attr of Object.values(cap.attributes)) for (let i = 0; i < attr.count; i += 3)
+          for (let k = 0; k < attr.itemSize; k++) {
+            const v = attr.getComponent(i, k);
+            attr.setComponent(i, k, attr.getComponent(i + 2, k));
+            attr.setComponent(i + 2, k, v);
+          }
+        const n = cap.attributes.normal;
+        for (let i = 0; i < n.array.length; i++) n.array[i] *= -1;
+      }
+      geometries.push(cap);
     }
-    const result = new THREE.BufferGeometry();
-    for (const [name, attr] of Object.entries(g.attributes)) result.setAttribute(name,
-      new THREE.Float32BufferAttribute(keep.flatMap(i => Array.from({length: attr.itemSize}, (_, k) => attr.getComponent(i, k))), attr.itemSize));
-    g.dispose();
-    return result;
-  });
+  }
+  if (z0 !== z1) {
+    const positions = [], uvs = [];
+    for (const [index, boundary] of boundaries.entries()) {
+      const forward = (THREE.ShapeUtils.area(boundary.map(p => new THREE.Vector2(...p))) > 0) === (index === 0);
+      for (let i = 0; i < boundary.length; i++) {
+        const a = boundary[i], b = boundary[(i + 1) % boundary.length];
+        const segments = index === 0 ? clipBoundarySegment(a, b, boundaries.slice(1), false)
+          : clipBoundarySegment(a, b, [poly]).flatMap(([p, q]) =>
+            clipBoundarySegment(p, q, boundaries.slice(1).filter(h => h !== boundary), false));
+        for (const [p, q] of segments) {
+          const length = Math.hypot(q[0] - p[0], q[1] - p[1]);
+          const vertices = [[p[0], z0, -p[1]], [q[0], z0, -q[1]], [q[0], z1, -q[1]], [p[0], z1, -p[1]]];
+          const uv = [[0, 0], [length, 0], [length, z1 - z0], [0, z1 - z0]];
+          for (const ids of [[0, 1, 2], [0, 2, 3]]) for (const j of forward ? ids : ids.slice().reverse()) {
+            positions.push(...vertices[j]); uvs.push(...uv[j]);
+          }
+        }
+      }
+    }
+    if (positions.length) {
+      const sides = new THREE.BufferGeometry()
+        .setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+        .setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      sides.computeVertexNormals();
+      geometries.push(sides);
+    }
+  }
   if (!geometries.length) return new THREE.BufferGeometry()
     .setAttribute('position', new THREE.Float32BufferAttribute([], 3))
     .setAttribute('normal', new THREE.Float32BufferAttribute([], 3))
