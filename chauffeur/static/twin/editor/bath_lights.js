@@ -137,26 +137,30 @@ function placementsEqual(a,b){
   return a===b;
 }
 
+function moveMirrorRows(plan,previous,current){
+  // Card batches already removed source rows; plain update_run has not.
+  for(const [i,id] of current[2].entries()){
+    const source=previous[1][i],target=current[1][i];if(source===target)continue;
+    const rows=plan.light_fixtures?.[source]||[],at=rows.findIndex(f=>f.id===id);if(at<0)continue;
+    (plan.light_fixtures[target]??=[]).push(...rows.splice(at,1));
+    if(!rows.length)delete plan.light_fixtures[source];
+    const output=plan.light_fixtures_meta?.[source]?.output_lm;
+    if(output!=null&&plan.light_fixtures_meta?.[target]?.output_lm==null)
+      ((plan.light_fixtures_meta??={})[target]??={}).output_lm=output;
+  }
+}
+
 export function followMirrorPlacements(before, plan, buildingId=null) {
   for(const [key,current] of mirrorPlacementSnapshot(plan,buildingId)){
     const [bid,rid]=JSON.parse(key),b=plan.buildings.find(b=>b.id===bid),r=b.runs.find(r=>r.id===rid),old=before.get(key);
     for(const entry of current.expected){
       const index=entry[0];if(entry[3]===null)continue;
-      // Rebinding a switch keeps hand placement; only geometry or ids re-place it.
       const previous=old?.expected.find(e=>e[0]===index);
+      if(previous&&placementsEqual(previous[2],entry[2]))moveMirrorRows(plan,previous,entry);
+      // Rebind first, then re-place only when geometry or ids changed.
       if(!placementsEqual(previous&&[previous[0],previous[2],previous[3]],[entry[0],entry[2],entry[3]])){
         if(!followMirrorLights(plan,b,r,new Set([index])))return false;
       }else{
-        // Card batches already moved these rows; plain update_run has not.
-        for(const [i,id] of entry[2].entries()){
-          const source=previous[1][i],target=entry[1][i];if(source===target)continue;
-          const rows=plan.light_fixtures?.[source]||[],at=rows.findIndex(f=>f.id===id);if(at<0)continue;
-          (plan.light_fixtures[target]??=[]).push(...rows.splice(at,1));
-          if(!rows.length)delete plan.light_fixtures[source];
-          const output=plan.light_fixtures_meta?.[source]?.output_lm;
-          if(output!=null&&plan.light_fixtures_meta?.[target]?.output_lm==null)
-            ((plan.light_fixtures_meta??={})[target]??={}).output_lm=output;
-        }
         if(!syncMirrorModels(plan,b,old.run,r,new Set([index])))return false;
       }
     }
@@ -303,7 +307,10 @@ export function bathroomLightEntities(state, room, building) {
   if(!state?.available)return [];
   const area=(state.areas||[]).find(a=>a.area_id===room?.ha_area||a.name?.toLowerCase()===String(room?.ha_area||'').toLowerCase())?.area_id??room?.ha_area;
   const found=new Map();
-  for(const id of state.light_entities||[])if(/^light\.[a-z0-9_]+$/.test(id||''))found.set(id,false);
+  for(const entry of state.light_entities||[]){
+    const id=entry.entity_id;
+    if(/^light\.[a-z0-9_]+$/.test(id||''))found.set(id,!!area&&entry.area_id===area);
+  }
   for(const device of state.devices||[]){
     const here=device.area_id===area&&!!area||device.placed?.room===room?.id&&device.placed?.building===building?.id;
     for(const entry of [device.entity_id,...(device.entities||[])]){

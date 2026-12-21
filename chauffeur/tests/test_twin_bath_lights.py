@@ -239,6 +239,63 @@ for(const [index,c] of input.cases.entries()){
             self.assertEqual(changed['buildings'][0]['runs'][0]['elements'][0]['upper']['lights'],
                              expected['buildings'][0]['runs'][0]['elements'][0]['upper']['lights'])
 
+    def test_geometry_and_rebind_python_js_and_http_undo(self):
+        from test_twin_house_save_stable import MemoryHouse,TestClient,main
+        from test_twin_model_ops_more import _people
+        from services import twin_store
+        cases=[]
+        for each in (False,True):
+            with self.subTest(each=each):
+                p,b,r=install(model='house_sconce')
+                lights=r['elements'][0]['upper']['lights']
+                if each:
+                    rows=p['light_fixtures'].pop('light.vanity')
+                    lights['entities']=['light.old_1','light.old_2']
+                    p['light_fixtures']=dict(zip(lights['entities'],[[f] for f in rows]))
+                p['light_fixtures_meta']={entity:dict(output_lm=825) for entity in p['light_fixtures']}
+                p['light_fixtures_meta']['light.new_1' if each else 'light.new']=dict(output_lm=0)
+                elements=copy.deepcopy(r['elements']);upper=elements[0]['upper']
+                upper['height_in']=24
+                if not each: upper['lights']['entity']='light.new'
+                if each: upper['lights']['entities']=['light.new_1','light.new_2']
+                operation=command('update',run=r['id'],elements=elements)
+                changed,_=ops.apply(p,operation)
+                expected=bath.mirror_fixtures(changed,changed['buildings'][0],changed['buildings'][0]['runs'][0],0)
+                for i,fid in enumerate(lights['ids']):
+                    source=bath.light_entity(lights,i);target=bath.light_entity(upper['lights'],i)
+                    self.assertNotIn(source,changed['light_fixtures'])
+                    actual=next(f for f in changed['light_fixtures'][target] if f['id']==fid)
+                    self.assertEqual(actual['at'],expected[i]['at'])
+                    self.assertNotEqual(actual['at'],p['light_fixtures'][source][0]['at'])
+                    self.assertEqual(changed['light_fixtures_meta'][target]['output_lm'],825 if each and i else 0)
+                cases.append(dict(plan=bridge.flatten(p),op=operation,expected=bridge.flatten(changed)))
+                with MemoryHouse(p,persist=True):
+                    before=copy.deepcopy(twin_store.current_model());prior=twin_store.current_id()
+                    client=TestClient(main.app);headers=_people()['parent']
+                    response=client.post('/api/house/editor/op',headers=headers,json={'op':operation})
+                    self.assertEqual(response.status_code,200,response.text)
+                    after=copy.deepcopy(twin_store.current_model())
+                    self.assertEqual(after['light_fixtures'],changed['light_fixtures'])
+                    undo=client.post('/api/house/twin/revert',headers=headers,json={'round':prior})
+                    self.assertEqual(undo.status_code,200,undo.text)
+                    self.assertEqual(twin_store.current_model(),before)
+                    redo=client.post('/api/house/twin/revert',headers=headers,json={'round':response.json()['round']})
+                    self.assertEqual(redo.status_code,200,redo.text)
+                    self.assertEqual(twin_store.current_model(),after)
+        code,output=run_node(PRELUDE+r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of input.cases){
+ const local=applyLocal(c.plan,c.op);assert.ok(local);
+ assert.deepEqual(local.plan.light_fixtures_meta,c.expected.light_fixtures_meta);
+ assert.deepEqual(Object.keys(local.plan.light_fixtures).sort(),Object.keys(c.expected.light_fixtures).sort());
+ for(const [entity,rows] of Object.entries(c.expected.light_fixtures))for(const expected of rows){
+  const f=local.plan.light_fixtures[entity].find(f=>f.id===expected.id);assert.ok(f);
+  for(let i=0;i<3;i++)assert.ok(Math.abs(f.at[i]-expected.at[i])<1e-8);
+ }
+}
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),cases=cases))
+        self.assertEqual(code,0,output)
+
     def test_ha_link_includes_deviceless_registry_and_state_lights(self):
         from services import twin_ha,ha_api
         from test_twin_house_save_stable import MemoryHouse,TestClient,main
@@ -246,17 +303,19 @@ for(const [index,c] of input.cases.entries()){
         with patch.object(ha_api,'mode',return_value='direct'), \
              patch.object(ha_api,'get_area_registry',return_value=[dict(area_id='bath',name='Bath')]), \
              patch.object(ha_api,'get_floor_registry',return_value=[]), \
-             patch.object(ha_api,'get_entity_registry',return_value=[dict(entity_id='light.registry_only',device_id=None)]), \
+             patch.object(ha_api,'get_entity_registry',return_value=[dict(entity_id='light.registry_only',device_id=None,area_id='bath')]), \
              patch.object(twin_ha.house,'_catalogue',return_value=[]):
             source=twin_ha.catalogue()
         self.assertEqual(source['devices'],[])
-        self.assertEqual(source['light_entities'],['light.registry_only'])
+        self.assertEqual(source['light_entities'],[dict(entity_id='light.registry_only',area_id='bath')])
         p,_,_=install()
         with MemoryHouse(p,persist=True),patch.object(main,'_house_ha_context',return_value=(p,source)), \
-             patch.object(ha_api,'get_states',return_value=[dict(entity_id='light.bathroom_vanity',state='off',attributes={})]):
+             patch.object(ha_api,'get_states',return_value=[dict(entity_id=e,state='off',attributes={})
+                                                          for e in ('light.bathroom_vanity','light.registry_only')]):
             response=TestClient(main.app).get('/api/house/ha/link',headers=_people()['parent'])
             self.assertEqual(response.status_code,200,response.text)
-            self.assertEqual(response.json()['light_entities'],['light.bathroom_vanity','light.registry_only'])
+            self.assertEqual(response.json()['light_entities'],[dict(entity_id='light.bathroom_vanity',area_id=None),
+                                                               dict(entity_id='light.registry_only',area_id='bath')])
 
     def test_shared_switch_warning_python_js_parity(self):
         p,b,r=install()

@@ -266,6 +266,8 @@ await test('Light entity choices put room lights first and work without HA',asyn
  assert.deepEqual(bathroomLightEntities(state,{id:'bathroom',ha_area:'bath'},{id:'demo'}),['light.z_room','light.a_other']);
  assert.deepEqual(bathroomLightEntities(state,{id:'bathroom',ha_area:'Bathroom'},{id:'demo'}),['light.z_room','light.a_other']);
  assert.deepEqual(bathroomLightEntities({...state,available:false},{},{}),[]);assert.deepEqual(bathroomLightEntities(null,{},{}),[]);
+ const withRegistry={...state,light_entities:[{entity_id:'light.zz_group',area_id:'bath'},{entity_id:'light.b_elsewhere',area_id:'other'},{entity_id:'light.c_state_only',area_id:null},{entity_id:'light.z_room',area_id:null}]};
+ for(const ha_area of ['bath','Bathroom'])assert.deepEqual(bathroomLightEntities(withRegistry,{id:'bathroom',ha_area},{id:'demo'}),['light.z_room','light.zz_group','light.a_other','light.b_elsewhere','light.c_state_only']);
  const p=bathPlan();p.buildings[0].rooms.find(r=>r.id==='left').ha_area='bath';const h=await mountRealEditor(p);try{
   fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.equal(card().querySelector('[aria-label="Element 1 House light"]'),null);
   h.tools.haLink.state=()=>state;h.tools.refresh();
@@ -427,7 +429,7 @@ await test('Task94 unique defaults, rebind and idempotent HA-aware repair',async
  current.light_fixtures[first].push(...original.map((f,i)=>({...f,id:'repair:'+i})));
  assert.equal(mirrorSwitchRepair(current,{available:false}),null);
  assert.equal(mirrorSwitchRepair(current,{available:true,devices:[{entities:[{entity_id:first}]}]}),null,'real HA switch stays shared');
- assert.equal(mirrorSwitchRepair(current,{available:true,devices:[],light_entities:[first]}),null,'deviceless real HA switch stays shared');
+ assert.equal(mirrorSwitchRepair(current,{available:true,devices:[],light_entities:[{entity_id:first,area_id:null}]}),null,'deviceless real HA switch stays shared');
  const grouped=structuredClone(current),third=structuredClone(grouped.buildings[0].runs[1]);third.id='run:2';
  third.elements[0].upper.lights.ids=original.map((_,i)=>'grouped:'+i);grouped.buildings[0].runs.push(third);
  grouped.light_fixtures[first].push(...original.map((f,i)=>({...f,id:'grouped:'+i})));
@@ -445,8 +447,8 @@ await test('Task94 unique defaults, rebind and idempotent HA-aware repair',async
   const l=r.elements[0].upper.lights;l.entities=l.ids.map((_,i)=>`light.real_${ri}_${i}`);
   for(const [i,id] of l.ids.entries())baseOnly.light_fixtures[l.entities[i]]=[{...original[i],id}];
  }
- const realBulbs=Object.keys(baseOnly.light_fixtures);
- assert.equal(mirrorSwitchRepair(baseOnly,{available:true,devices:[],light_entities:[first,...realBulbs]}),null,'a real Each-light base stays shared');
+ const realBulbs=Object.keys(baseOnly.light_fixtures).map(entity_id=>({entity_id,area_id:null}));
+ assert.equal(mirrorSwitchRepair(baseOnly,{available:true,devices:[],light_entities:[{entity_id:first,area_id:null},...realBulbs]}),null,'a real Each-light base stays shared');
  const baseFixed=apply(baseOnly,mirrorSwitchRepair(baseOnly,{available:true,devices:[],light_entities:realBulbs}));
  assert.equal(baseFixed.buildings[0].runs[1].elements[0].upper.lights.entity,'light.bathroom_2_vanity','generated Each-light base is repaired even when active bulbs are real');
  assert.deepEqual(baseFixed.light_fixtures,baseOnly.light_fixtures,'base-only repair keeps bulb bindings and rows');
@@ -482,11 +484,20 @@ await test('Task94 mounted card changes switch and placed entities on change',as
   await change('Element 1 Light 1','light.custom');assert.equal(lights().entities[0],'light.custom');
   await change('Element 1 Switch','one');assert.ok(!lights().entities);
   await change('Element 1 Light entity','light.new_switch');assert.equal(lights().entity,'light.new_switch');
+  h.tools.haLink.state=()=>({available:true,light_entities:[{entity_id:'light.refused',area_id:null},{entity_id:'light.listed',area_id:null}]});h.tools.refresh();
   h.setOnOp(async()=>{throw new Error('Rebind refused for test');});
   await change('Element 1 Light entity','light.refused');
   const refused=card().querySelector('[aria-label="Element 1 Light entity"]');
   assert.equal(refused.value,'light.new_switch');assert.equal(refused.getAttribute('aria-invalid'),'true');
   assert.equal(lights().entity,'light.new_switch');
+  await change('Element 1 House light','light.refused');
+  assert.equal(refused.value,'light.new_switch');
+  assert.equal(card().querySelector('[aria-label="Element 1 House light"]').value,'','unlisted saved value restores the placeholder');
+  fixtureServer(h);await change('Element 1 House light','light.listed');assert.equal(lights().entity,'light.listed');
+  h.setOnOp(async()=>{throw new Error('Rebind refused for test');});
+  await change('Element 1 House light','light.refused');
+  assert.equal(card().querySelector('[aria-label="Element 1 Light entity"]').value,'light.listed');
+  assert.equal(card().querySelector('[aria-label="Element 1 House light"]').value,'light.listed','listed saved value restores the select');
   const shared=structuredClone(h.getPlan()),other=structuredClone(shared.buildings[0].runs[0]);
   other.id='run:1';other.host.side='right';other.elements[0].upper.lights.ids=['shared:1','shared:2'];shared.buildings[0].runs.push(other);
   await h.setPlan(shared);h.tools.refresh();

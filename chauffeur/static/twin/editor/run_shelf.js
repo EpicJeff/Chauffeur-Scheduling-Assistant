@@ -337,7 +337,10 @@ export function drawRunShelf(host,record,options) {
               const pick=document.createElement('select');pick.setAttribute('aria-label',label(mode==='each'?`Light ${i+1} House light`:'House light'));pick.disabled=!canEdit();controls.push(pick);
               for(const [id,text] of [['','Type an entity id'],...houseEntities.map(id=>[id,id])]){const option=document.createElement('option');option.value=id;option.textContent=text;pick.append(option);}
               pick.value=houseEntities.includes(value)?value:'';
-              pick.addEventListener('change',()=>{if(canEdit()&&pick.value){input.value=pick.value;commitEntity();}});entityFields.append(pick);
+              pick.addEventListener('change',()=>{if(canEdit()&&pick.value){
+                input.value=pick.value;
+                Promise.resolve(commitEntity()).then(()=>{pick.value=houseEntities.includes(input.value)?input.value:'';});
+              }});entityFields.append(pick);
             }
           }
         };

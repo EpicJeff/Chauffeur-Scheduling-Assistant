@@ -7995,7 +7995,11 @@ def house_ha_link():
     from services import ha_api, twin_display, twin_ha
     model, source = _house_ha_context()
     states = {row['entity_id']: row for row in ha_api.get_states()} if source['available'] else {}
-    light_entities = sorted(set(source.get('light_entities', [])) | {eid for eid in states if eid.startswith('light.')})
+    light_entities = {e['entity_id']: e for e in source.get('light_entities', [])}
+    for eid in states:
+        if eid.startswith('light.'):
+            light_entities.setdefault(eid, dict(entity_id=eid, area_id=None))
+    light_entities = [light_entities[eid] for eid in sorted(light_entities)]
     # The editor lists everything, hidden included, as the house shows it (Show as).
     catalogue = twin_display.catalogue(model, source, states, include_hidden=True)
     names = {d['device_id']: d['name'] for d in source['devices']}
