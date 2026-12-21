@@ -2558,7 +2558,9 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
   near(bounds[1][0],0);near(bounds[0][1]-bounds[0][0],(bounds[1][1]-bounds[1][0])/2);
   near(bounds[2][1]-bounds[2][0],(bounds[1][1]-bounds[1][0])/4);
   near((bounds[0][0]+bounds[0][1])/2,18.4375);near(bounds[2][1],.25+30/12);
-  assert.ok(bounds[1][1]<=70/12+1e-4);assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
+  near(bounds[0][1]-bounds[0][0],36/12);
+  near(bounds[1][1]-bounds[1][0],(bounds[0][1]-bounds[0][0])*2);
+  assert.ok(bounds[1][1]<=p.buildings[0].levels[0].ceiling+1e-4);assert.equal(o.pickObjects.get('b:run:0').userData.kind,'run');
   const importedId='import-kitchen-fridge';
   rememberImport({id:importedId,kind:'furniture',model:'kitchen-fridge.gltf',files:{'kitchen-fridge.gltf':{}},size:[1,2,.5]});
   const imported=await build(plan([{type:'fridge',model:importedId,upper:{type:'none'}}]));
@@ -2583,7 +2585,15 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
    if(type==='oven_tower'){
      near(Math.min(...v.map(v=>v[1])),2);near(Math.max(...v.map(v=>v[1])),7);
      assert.ok(localTriangles(o,p,'doors').every(t=>t.v.every(v=>v[1]<=2.0001)||t.v.every(v=>v[1]>=6.9999)),'loaded full-width oven clears doors');
-   }else assert.equal(slot(o,'box').length,0,'loaded panel fridge replaces box');
+   }else{
+    const eps=1e-4,box=localTriangles(o,p,'box'),s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0];
+    const band=box.filter(t=>Math.abs(Math.min(...t.v.map(v=>v[1])))<eps&&Math.abs(Math.max(...t.v.map(v=>v[1]))-90/12)<eps);
+    assert.ok(band.some(t=>t.v.every(v=>Math.abs(v[2])<eps)),'loaded panel fridge keeps its back through the band');
+    for(const x of [s.lo_ft,s.hi_ft])assert.ok(band.some(t=>t.v.every(v=>Math.abs(v[0]-x)<eps)),'loaded panel fridge keeps both gables through the band');
+    const bounds=[0,1,2].map(k=>[Math.min(...v.map(v=>v[k])),Math.max(...v.map(v=>v[k]))]);
+    const interior=new THREE.Box3(new THREE.Vector3(...bounds.map(b=>b[0]+eps)),new THREE.Vector3(...bounds.map(b=>b[1]-eps)));
+    assert.ok(!box.some(t=>interior.intersectsTriangle(new THREE.Triangle(...t.v.map(v=>new THREE.Vector3(...v))))),'loaded panel fridge carcass clears model volume');
+   }
   }
   const lodId='import-kitchen-lod',record={kind:'model',model:'model.gltf',files:{'model.gltf':{},'lod1.glb':{},'lod2.glb':{}},
    size:[1,2,.5],lods:[{name:'lod1.glb',triangles:12},{name:'lod2.glb',triangles:12}]};
