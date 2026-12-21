@@ -344,15 +344,15 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     };
     // All fixture fits share the same roomward front plane, even on the
     // reflected island front. The model matrix itself stays right handed.
-    const fitted=(model,index,a,b,y0,y1,z0,z1,frontMin=null,topMin=null,modelSlot='appliance',modelTransform=null,restOn=null)=>{
+    const fitted=(model,index,a,b,y0,y1,z0,z1,frontMin=null,topMin=null,modelSlot='appliance',modelTransform=null,restOn=null,options={})=>{
       if(!model||!buildApplianceModel||y1<=y0+EPS)return;
       const transform=frame.clone();if(localTransform)transform.multiply(localTransform);if(modelTransform)transform.multiply(modelTransform);
       const outward=new THREE.Vector3(0,0,1).transformDirection(transform),up=new THREE.Vector3(0,1,0);
       const matrix=new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up,outward),up,outward);
       matrix.setPosition(new THREE.Vector3((a+b)/2,y0,z0).applyMatrix4(transform));
       // Callers use run-local planes; model fit minima are relative to the box origin.
-      // Deck callbacks return the cached placement so the cabinet can follow it.
-      return buildApplianceModel({element:{model},index,run,frame:f,width:b-a,height:y1-y0,depth:z1-z0,
+      // Metadata probes never draw or report notes; the final slot does both once.
+      return buildApplianceModel({...options,element:{model},index,run,frame:f,width:b-a,height:y1-y0,depth:z1-z0,
         partFinish:bath&&modelSlot==='mirror'?{mirror:()=>bathFinish('mirror').finish}:null,
         matrix,frontMin:frontMin===null?null:frontMin-z0,topMin:topMin===null?null:topMin-y0,
         restOn:restOn?{...restOn,plane:restOn.plane-y0,...(restOn.front!=null?{front:restOn.front-z0}:{}),...(restOn.top!=null?{top:restOn.top-y0}:{}),...(restOn.cabinetMin!=null?{cabinetMin:restOn.cabinetMin-y0}:{})}:null,group:container,seed,bakePrefix,
@@ -360,6 +360,36 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           bakeMatrix(g,frame.clone().invert());const previous=localTransform;localTransform=null;
           try{route(g,modelSlot,emit);}finally{localTransform=previous;}
         }});
+    };
+    const modelOpening=(model,index,a,b,low,cap,d,minLow=low)=>{
+      const probe=fitted(model,index,a,b,minLow,cap,0,d,null,null,'appliance',null,null,{measureOnly:true});
+      if(!probe?.size)return null;
+      // Give back lower storage before allowing any height shrink. Width still
+      // controls the uniform scale, so narrow towers do not drop unnecessarily.
+      const naturalH=probe.size.y*I*Math.min(1,(b-a)/(probe.size.x*I));
+      const bottom=Math.max(minLow,Math.min(low,cap-naturalH));
+      const fit=fitted(model,index,a,b,bottom,cap,0,d,null,null,'appliance',null,null,
+        minLow<low?{lowerCabinetTop:bottom}:{});
+      const size=fit?.fittedSize??probe.fittedSize;
+      return {bottom,top:Math.min(cap,bottom+size.y),width:size.x};
+    };
+    const openingStiles=(a,b,opening,d)=>{
+      const w=(b-a-opening.width)/2;
+      if(w<I/16-EPS)return;
+      box('doors',a,a+w,opening.bottom,opening.top,d-.75*I,d);
+      box('doors',b-w,b,opening.bottom,opening.top,d-.75*I,d);
+    };
+    const openingAbove=(a,b,y,cap,d,style=p.style.door)=>{
+      if(cap-y<4*I-EPS)box('doors',a,b,y,cap,d-.75*I,d);
+      else doors(a,b,y,cap,d,true,style);
+    };
+    const openingCarcass=(a,b,bottom,cap,d,opening)=>{
+      const t=.75*I;
+      box('box',a,a+t,bottom,cap,0,d-t);box('box',b-t,b,bottom,cap,0,d-t);
+      box('box',a,b,bottom,cap,0,t);
+      box('box',a,b,Math.max(bottom,opening.bottom-t),opening.bottom,0,d-t);
+      box('box',a,b,opening.top,Math.min(cap,opening.top+t),0,d-t);
+      if(opening.top<cap-t-EPS)box('box',a,b,cap-t,cap,0,d-t);
     };
     const sinkBox=(e,a,b)=>{
       const apron=e.style==='apron',inset=(apron?1.5:3)*I;
@@ -455,6 +485,13 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       if(e.type==='wine_column'){
         const h=Math.min(84*I,top);
+        const opening=model?modelOpening(e.model,index,a,b,0,top-.75*I,depth):null;
+        if(opening){
+          openingCarcass(a,b,0,top,depth,opening);openingStiles(a,b,opening,depth);
+          openingAbove(a,b,opening.top,top,depth,tallStack?stackedStyle(e):p.style.door);
+          if(!tallStack&&!panelInsets(e).some(Boolean))crown(a,b,depth);
+          return true;
+        }
         if(model)fitted(e.model,index,a,b,0,h,0,depth);
         else{
           glassUnit(a,b,h,depth,e.variant==='double');
@@ -704,21 +741,25 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(corner){if(corner.sign>0)ca=Math.max(ca,corner.x+baseDepth);else cb=Math.min(cb,corner.x-baseDepth);}
       const toe=p.style.toe_kick?SIZES.toe_kick_height_in*I:0;
       const turn=e.faces==='end'?endSign(s.index):0,bodyA=ca+(turn<0?.75*I:0),bodyB=cb-(turn>0?.75*I:0);
+      const ovenOpening=model&&e.type==='oven_tower'?modelOpening(e.model,s.index,a,b,24*I,top-.75*I,depth,Math.min(24*I,toe+12*I)):null;
       if(!newLower(e,s.index,a,b,toe)){
         if(!['range','dishwasher','fridge'].includes(e.type)||e.type==='fridge'&&e.variant==='panel'&&!model){
           box('box',bodyA,bodyB,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
           if(tall){
-            // A tower must remain open behind its appliance/model faces.
             const d=depth-.75*I,low=24*I,highTop=Math.min(top,(e.variant==='double_oven'?84:72)*I);
-            // A Library oven owns its whole cavity, including its back and sides.
-            const bands=model&&e.type==='oven_tower'?[[toe,low],[highTop,top]]:[[toe,top]];
+            // Unsized records retain their legacy band gap exactly.
+            const bands=model&&e.type==='oven_tower'&&!ovenOpening?[[toe,low],[highTop,top]]:[[toe,top]];
             for(const [y0,y1] of bands)if(cb>ca+EPS&&y1>y0+EPS){
               const gable=Math.min(.75*I,(bodyB-bodyA)/2);
               box('box',bodyA,bodyA+gable,y0,y1,0,d);box('box',bodyB-gable,bodyB,y0,y1,0,d);
               box('box',bodyA,bodyB,y0,y1,0,.75*I);
             }
             box('box',bodyA,bodyB,toe,toe+.75*I,0,d);
-            if(!model||e.type!=='oven_tower'||highTop<top-EPS)box('box',bodyA,bodyB,top-.75*I,top,0,d);
+            if(!model||e.type!=='oven_tower'||highTop<top-EPS||ovenOpening)box('box',bodyA,bodyB,top-.75*I,top,0,d);
+            if(ovenOpening){
+              box('box',bodyA,bodyB,ovenOpening.bottom-.75*I,ovenOpening.bottom,0,d);
+              box('box',bodyA,bodyB,ovenOpening.top,Math.min(top,ovenOpening.top+.75*I),0,d);
+            }
           }
           else{
             box('box',ca,cb,toe,e.type==='sink'?sinkBox(e,ca,cb).bot:baseTop,0,depth-.75*I);
@@ -744,7 +785,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           const bottom=e.type==='oven_tower'?24*I:0;
           const h=e.type==='fridge'?(e.variant==='panel'?top:SIZES.fridge_height_in*I):e.type==='oven_tower'?Math.min(top,(e.variant==='double_oven'?84:72)*I)-bottom:e.type==='range'?rangeModelTop(e):baseTop;
           if(e.type==='cooktop')fitted(e.model,s.index,a+I,b-I,ct,ct+2*I,I,depth-I,null,null,'appliance',null,{plane:ct,front:cd});
-          else if(e.type!=='sink')fitted(e.model,s.index,a,b,bottom,bottom+h,0,
+          else if(e.type!=='sink'&&!ovenOpening)fitted(e.model,s.index,a,b,bottom,bottom+h,0,
             e.type==='fridge'&&e.variant==='bare'?(SIZES.fridge_depth_in+(e.forward_in??0))*I:depth,
              e.type==='fridge'&&e.variant==='bare'?(panelInsets(e).some(Boolean)?(SIZES.fridge_depth_in+(e.forward_in??0))*I:depth):null);
         }else if(e.type==='dishwasher'){
@@ -764,9 +805,10 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           else{doors(a,b,toe,mid,depth);doors(a,b,mid,top,depth,true,tallStack?stackedStyle(e):p.style.door);}
         }
         if(e.type==='oven_tower'){
-          const low=24*I,mid=54*I,highTop=e.variant==='double_oven'?84*I:72*I;
+          const low=ovenOpening?.bottom??24*I,mid=54*I,highTop=ovenOpening?.top??(e.variant==='double_oven'?84*I:72*I);
           if(!model){applianceFront(a,b,low,Math.min(top,mid),depth);applianceFront(a,b,mid,Math.min(top,highTop),depth);}
           doors(a,b,toe,low,depth);
+          if(ovenOpening)openingStiles(a,b,ovenOpening,depth);
           const frontBottom=Math.min(top,highTop);
           if(top-frontBottom<4*I-EPS)box('doors',a,b,frontBottom,top,depth-.75*I,depth);
           else doors(a,b,frontBottom,top,depth,true,tallStack?stackedStyle(e):p.style.door);
@@ -845,6 +887,11 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const savedTop=top;top=besideStack?ht-3*I:ht;crown(a,b,d);top=savedTop;continue;
       }else if(type==='microwave'){
         const mt=bottom+(e.upper.height_in??17)*I,md=15.5*I;
+        const opening=e.upper.model?modelOpening(e.upper.model,`${s.element}:upper`,a,b,bottom,top-.75*I,md):null;
+        if(opening){
+          openingCarcass(a,b,bottom,top,ud,opening);openingStiles(a,b,opening,ud);
+          openingAbove(a,b,opening.top,top,ud);crown(a,b,ud);continue;
+        }
         if(e.upper.model)fitted(e.upper.model,`${s.element}:upper`,a,b,bottom,mt,0,md);
         else{
           box('appliance',a,b,bottom,mt,0,md);

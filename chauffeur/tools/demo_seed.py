@@ -23,6 +23,7 @@ DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
+    'Kitchen oven models', 'Demo short oven combo', 'Demo tall oven combo',
     'Demo bathroom', 'Demo hex mosaic',
     'Demo Border Shrub', 'Demo Border Mix', 'Demo border',
     'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough', 'Demo firebox', 'Demo side firebox', 'Fire',
@@ -786,6 +787,49 @@ def seed_kitchen_models():
         twin_model_records.update(entry['id'], {'fix': {'turn': turn}}, entry['revision'])
         assets[key] = entry['id']
     twin_store.update_model(lambda _: kitchen_models_demo_model(**assets), 'edit', note='demo Library fridge and microwave fronts')
+    return assets
+
+
+def kitchen_oven_models_demo_model(short='import-demo-oven-short', tall='import-demo-oven-tall'):
+    """Two invented 30 inch towers, with short and tall room-facing models."""
+    from services.twin_model_bridge import assemble
+    from services import twin_model_ops
+    plan = synthetic_plan(gutters_on=False)
+    building = plan['buildings'][0]
+    plan['buildings'] = [building]
+    building['rooms'][0]['name'] = 'Kitchen oven models'
+    building['openings'] = [o for o in building.get('openings', []) if o.get('wall') != 'w2']
+    model = assemble(plan)[0]
+    model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house', wall='w2',
+        side='left', at=20.75, elements=[
+            dict(type='oven_tower', width_in=30, model=short, upper=dict(type='none')),
+            dict(type='oven_tower', width_in=30, model=tall, upper=dict(type='none')),
+        ]))[0]
+    # Neighbouring bases give the wide frame a cabinet scale reference.
+    for at in (15.75, 22.75):
+        model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house', wall='w2',
+            side='left', at=at, elements=[dict(type='base', width_in=24, upper=dict(type='none'))]))[0]
+    return model
+
+
+def seed_kitchen_oven_models():
+    from pathlib import Path
+    root = _require_demo_storage('demo kitchen oven models seed')
+    from services import twin_imports, twin_model_records, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo kitchen oven models seed refused non-demo twin store')
+    assets = {}
+    for key, label, inches in [
+        ('short', 'Demo short oven combo', (27, 40, 24)),
+        ('tall', 'Demo tall oven combo', (29, 54, 24)),
+    ]:
+        if not {label, 'Kitchen oven models', 'Body', 'Front door', 'Handle'} <= INVENTED_TEXT:
+            raise RuntimeError('demo kitchen oven models seed text must be invented')
+        entry = twin_imports.create({f'demo_oven_{key}.glb': demo_kitchen_model_glb(inches, 90)}, label, 'furniture')
+        entry = twin_imports.rename(entry['id'], label, size=[inches[i] * .0254 for i in (2, 1, 0)])
+        twin_model_records.update(entry['id'], {'fix': {'turn': 270}}, entry['revision'])
+        assets[key] = entry['id']
+    twin_store.update_model(lambda _: kitchen_oven_models_demo_model(**assets), 'edit', note='demo Library oven tower openings')
     return assets
 
 
