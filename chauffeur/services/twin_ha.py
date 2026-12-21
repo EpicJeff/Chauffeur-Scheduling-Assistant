@@ -103,7 +103,10 @@ def catalogue() -> dict:
         if device_class:
             row['device_class'] = device_class
         devices.append(row)
-    return {'available': bool(areas), 'areas': areas, 'floors': floors, 'devices': devices}
+    return {'available': bool(areas), 'areas': areas, 'floors': floors, 'devices': devices,
+            'light_entities': sorted((dict(entity_id=e['entity_id'],area_id=e.get('area_id'))
+                                      for e in registry if e['entity_id'].startswith('light.')),
+                                     key=lambda e:e['entity_id'])}
 
 
 def resolve_area(value, areas):

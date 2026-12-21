@@ -1,3 +1,6 @@
+// Mirror ids and optional switch entities are parallel; old mirrors share one switch.
+export function lightEntity(lights,i){return lights.entities?.[i]??lights.entity;}
+
 import { PENDANT_FRAME } from './vanity_lamp_data.js';
 
 export function lampModelError(lamp, style) {

@@ -30,6 +30,32 @@ const model=()=>{
 };
 const rendered = root => {const out=[];root.traverse(o=>{if(o.isMesh && o.layers.isEnabled(0))out.push(o);});return out;};
 const copies = built => [...built.entries.values()].filter(e=>e.model).map(e=>e.model);
+await test('Task94 each-light glow batches isolate preview, One switch shares',async()=>{
+ const {mountLightPreview}=await import(file('static/twin/editor/light_preview.js'));
+ const renderer={getRenderTarget:()=>null,outputColorSpace:T.SRGBColorSpace,toneMapping:T.ACESFilmicToneMapping,
+  state:{buffers:{depth:{getReversed:()=>false}}},shadowMap:{enabled:true,type:T.PCFShadowMap}};
+ const programs=new WebGLPrograms(renderer,{get:()=>null},{has:()=>false},{precision:'highp'}, {},{numPlanes:0,numIntersection:0});
+ const lights=Object.fromEntries(['sun','directional','point','spot','spotLightMap','rectArea','hemi','sunShadowMap','directionalShadowMap','pointShadowMap','spotShadowMap'].map(k=>[k,[]]));
+ Object.assign(lights,{numSpotLightShadowsWithMaps:0,numLightProbes:0});const shaderKeys=[];
+ for(const each of [false,true]){
+  const a={...fixture,id:'one',rotation_deg:0},b={...fixture,id:'two',at:[8,6,7],rotation_deg:0};
+  const p={buildings:[],site:{},light_fixtures:each?{'light.one':[a],'light.two':[b]}:{'light.one':[a,b]}};
+  const built=buildFixtureModels(p,{},'high',{load:async()=>model()});await built.ready;
+  const scene=new T.Scene();scene.add(built.group);
+  const view={scene,tier:'high',groups:{levels:{}},camera:new T.PerspectiveCamera(),frameSteps:new Set(),renderer3:{domElement:{parentElement:new T.EventDispatcher()}},emitterGain:2};
+  const preview=mountLightPreview(view,{getPlan:()=>p,getLayout:()=>p});
+  try{
+   const glows=rendered(built.group).filter(m=>m.material.userData.fixtureModelGlow);
+   shaderKeys.push([...new Set(rendered(built.group).map(mesh=>programs.getProgramCacheKey(programs.getParameters(mesh.material,lights,[],scene,mesh,[]))))].sort());
+   assert.equal(glows.length,each?2:1);assert.equal(rendered(built.group).length,each?3:2);
+   const glow=id=>glows.find(m=>(m.material.userData.fixtureModelGlowIds||[m.material.userData.fixtureModelGlow]).includes(id)).material;
+   const first=glow('one'),second=glow('two');assert.equal(first===second,!each);
+   preview.set('one',true);for(const step of view.frameSteps)step(0);
+   assert.ok(first.emissiveIntensity>0);if(each)assert.equal(second.emissiveIntensity,0,'second light stays dark');
+  }finally{preview.stop();disposeObject(built.group);}
+ }
+ assert.deepEqual(shaderKeys[1],shaderKeys[0],'Each light adds no shader programs');
+});
 await test('unbatched_own_glow_reuses_its_material_for_weather',async()=>{
  const {setFixtureWeatherOpen}=await import(file('static/twin/fixture_models.js'));
  for(const hosted of [false,true]){

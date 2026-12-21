@@ -27,6 +27,26 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_bath_switch_capture_sequence(self):
+        tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        block=next(n for n in ast.walk(tree) if isinstance(n,ast.If)
+            and ast.unparse(n.test)=="shot == 'twin-bath-vanities'"
+            and any(isinstance(c,ast.Call) and isinstance(c.func,ast.Name) and c.func.id=='save'
+                    and len(c.args)>1 and isinstance(c.args[1],ast.Constant) and c.args[1].value=='twin-bath-card'
+                    for c in ast.walk(n)))
+        editor=Mock();save=Mock()
+        exec(compile(ast.Module(body=[block],type_ignores=[]),str(SCRIPT),'exec'),
+             dict(shot='twin-bath-vanities',editor=editor,save=save,READY_TIMEOUT=123))
+        self.assertEqual([c.args[1] for c in save.call_args_list],
+                         ['twin-bath-card','twin-bath-card-lights','twin-bath-card-lights-each'])
+        switch=editor.locator.return_value
+        editor.locator.assert_called_once_with('[aria-label="Element 1 Switch"]')
+        switch.scroll_into_view_if_needed.assert_called_once_with()
+        switch.select_option.assert_called_once_with('each')
+        for name in ('Element 1 Light 1','Element 1 Light 2'):
+            self.assertIn(((name,),dict(exact=True)),editor.get_by_label.call_args_list)
+        self.assertEqual(editor.get_by_label.return_value.wait_for.call_count,3)
+
     def test_stair_band_and_auto_demos(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_seed, demo_capture as demo
@@ -194,8 +214,9 @@ assert 'twin-bath-model-mirror' in SURFACE_LABELS
         self.assertIn('twin-bath-mirror',demo_capture.SURFACE_LABELS)
         self.assertEqual(demo_capture._still_names(['twin-bath-mirror']),['twin-bath-mirror'])
         self.assertIn('twin-bath-vanities',demo_capture.SURFACE_LABELS)
-        self.assertEqual(demo_capture._still_names(['twin-bath-vanities']),['twin-bath-vanities','twin-bath-card'])
-        self.assertIn('twin-bath-card',demo_capture.SURFACE_LABELS)
+        self.assertEqual(demo_capture._still_names(['twin-bath-vanities']),['twin-bath-vanities','twin-bath-card','twin-bath-card-lights','twin-bath-card-lights-each'])
+        for name in ('twin-bath-card','twin-bath-card-lights','twin-bath-card-lights-each'):
+            self.assertIn(name,demo_capture.SURFACE_LABELS)
         lights=b['runs'][0]['elements'][0]['upper']['lights']
         self.assertEqual(lights['style'],'sconces')
         self.assertEqual(lights['ids'],[f['id'] for f in model['light_fixtures'][lights['entity']]])
@@ -205,6 +226,13 @@ assert 'twin-bath-model-mirror' in SURFACE_LABELS
 location.pathname='/house/editor';document.body.append(document.createElement('canvas'));
 const check=eval('('+input.check+')');window.__editor={ready:true};
 window.__twin={ready:true,stats:()=>({triangles:100}),plan:{buildings:[{id:'synth-house',runs:[{kind:'bath'}]}]}};
+const card=document.createElement('div');card.id='piece-card';document.body.append(card);
+const sw=document.createElement('select');sw.setAttribute('aria-label','Element 1 Switch');card.append(sw);
+sw.value='one';assert.equal(check({shot:'twin-bath-card-lights'}).ready,true);
+assert.equal(check({shot:'twin-bath-card-lights-each'}).ready,false);
+sw.value='each';assert.equal(check({shot:'twin-bath-card-lights'}).ready,false);
+for(const name of ['Element 1 Light 1','Element 1 Light 2']){const el=document.createElement('input');el.setAttribute('aria-label',name);card.append(el);}
+assert.equal(check({shot:'twin-bath-card-lights-each'}).ready,true);
 assert.equal(check({shot:'twin-bath-vanities'}).ready,true);
 assert.equal(check({shot:'twin-bath-wet'}).ready,false);
 window.__twin.plan.buildings[0].runs[0].elements=[{type:'tub',shower:'glass'}];assert.equal(check({shot:'twin-bath-wet'}).ready,true);
