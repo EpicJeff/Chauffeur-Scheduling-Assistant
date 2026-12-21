@@ -111,7 +111,7 @@ const generatorStamp = (plan, modelMirror = false) => {
     + (lineCorners ? '+line-corners-1' : '')
     + (shutters ? '+shutters-1' : '')
     + (plan?.site?.grade_marks?.length ? '+marks-over-pads-1' : '')
-    + ((plan?.buildings || []).some(b => b.stairs?.some(s => !['ghost', 'proposal'].includes(s.state))) ? '+stair-wall-fit-1' : '');
+    + ((plan?.buildings || []).some(b => b.stairs?.some(s => !['ghost', 'proposal'].includes(s.state))) ? '+stair-wall-fit-2' : '');
 };
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };

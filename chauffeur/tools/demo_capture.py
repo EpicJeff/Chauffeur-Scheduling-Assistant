@@ -4,6 +4,8 @@ Hub command (180000 ms outer timeout):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --timeout 170 --out "<dir>"
 
 Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-stairs-band-up --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-stairs-auto --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-speaker --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-eave-streams --timeout 170 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-lit-models --timeout 240 --out "<dir>"
@@ -114,7 +116,7 @@ OPT_IN_SHOTS += ('twin-window-types', 'twin-shutters')
 OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
 OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before')
 OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
-WALL_FIT_SHOTS = ('twin-stairs-wallfit', 'twin-stairs-wallfit-up')
+WALL_FIT_SHOTS = ('twin-stairs-wallfit', 'twin-stairs-wallfit-up', 'twin-stairs-band-up', 'twin-stairs-auto')
 OPT_IN_SHOTS += WALL_FIT_SHOTS
 OPT_IN_SHOTS += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-dormer-interior', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-oven-models-close', 'twin-kitchen-appliance-models', 'twin-kitchen-appliance-models-close', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
 PIECE_HOST_SHOTS = ('twin-piece-hosts', 'twin-piece-hosts-porch')
@@ -342,6 +344,7 @@ SURFACE_LABELS['twin-grade-marks-close'] = 'lawn elevation relief at low sun'
 SURFACE_LABELS['twin-reference-slope'] = 'stepped lawn wall and raised pool patio from the lower lawn'
 SURFACE_LABELS['twin-reference-slope-overview'] = 'reference slope and pool patio overview'
 SURFACE_LABELS.update({'twin-stairs-wallfit': 'stair wall rail through the floor band', 'twin-stairs-wallfit-up': 'trimmed stair opening from below'})
+SURFACE_LABELS.update({'twin-stairs-band-up': 'closed ceiling-to-slab band from below', 'twin-stairs-auto': 'Auto stair fitted between hall walls'})
 # Islands stand at plan (12, -16) and (20, -16) ft; the close pose sits between their end faces.
 ALPHA_STONE_FOCUS_CAMERA = dict(position=[4.88, 1.8, 8.8], target=[4.88, .45, 4.88])
 ALPHA_STONE_CLOSE_CAMERA = dict(position=[4.88, .9, 6.6], target=[4.88, .45, 4.88])
@@ -996,7 +999,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#piece-card [aria-label="Front end fill"]')
       && document.querySelector('#piece-card [aria-label="Front end fill"]')?.value === 'pent';
   }
-  if (shot === 'twin-dormer-interior' || shot.startsWith('twin-stairs-stacked') || shot.startsWith('twin-stairs-railings') || shot.startsWith('twin-stairs-landings') || shot.startsWith('twin-stairs-wallfit')) {
+  if (shot === 'twin-dormer-interior' || shot.startsWith('twin-stairs-stacked') || shot.startsWith('twin-stairs-railings') || shot.startsWith('twin-stairs-landings') || shot.startsWith('twin-stairs-wallfit') || ['twin-stairs-band-up', 'twin-stairs-auto'].includes(shot)) {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final) ready = ready && seen('#piece-card');
   }
@@ -3379,8 +3382,9 @@ def _capture_pages(served, data, token, out, shots):
                               v.render();
                             }""", shot.endswith('-close'))
                             editor.locator('#piece-card').wait_for(state='visible', timeout=READY_TIMEOUT)
-                        elif shot.startswith('twin-stairs-wallfit'):
-                            editor.evaluate("""(up) => {
+                        elif shot in WALL_FIT_SHOTS:
+                            editor.evaluate("""(shot) => {
+                              const up = shot.endsWith('-up');
                               const v = window.__twin, FT = .3048;
                               window.__editor.clickPiece('demo-wall-fit', 'synth-house');
                               // Anchor to the stair's plan-feet worldBox and lift OrbitControls' default
@@ -3389,7 +3393,13 @@ def _capture_pages(served, data, token, out, shots):
                               const cx = (a.min[0] + a.max[0]) / 2, frontY = a.min[1], backY = a.max[1], z0 = a.min[2];
                               const world = p => [p[0] * FT, p[2] * FT, -p[1] * FT];
                               v.controls.maxPolarAngle = Math.PI;
-                              if (up) {
+                              if (shot === 'twin-stairs-auto') {
+                                v.showLevels(null);
+                                v.setCameraState({
+                                  position: world([a.min[0] - 4, (frontY + backY) / 2, z0 + 4.2]),
+                                  target: world([cx + 4, (frontY + backY) / 2, z0 + 7]),
+                                });
+                              } else if (up) {
                                 // Ground floor eye height looking up-right into the trimmed ceiling and
                                 // upper-floor opening, clearing the front balustrade to show both the
                                 // back-wall trim and the front cut edge crossing the Hall line.
@@ -3409,7 +3419,7 @@ def _capture_pages(served, data, token, out, shots):
                                 });
                               }
                               v.render();
-                            }""", shot.endswith('-up'))
+                            }""", shot)
                             editor.locator('#piece-card').wait_for(state='visible', timeout=READY_TIMEOUT)
                         elif shot == 'twin-dormer-interior':
                             editor.evaluate("""() => {
@@ -5074,9 +5084,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-dormer-interior' in shots:
             from tools.demo_seed import seed_dormer_open
             seed_dormer_open()
-        if any(shot.startswith('twin-stairs-wallfit') for shot in shots):
+        if any(shot in WALL_FIT_SHOTS for shot in shots):
             from tools.demo_seed import seed_stair_wall_fit
-            seed_stair_wall_fit()
+            seed_stair_wall_fit('band' if 'twin-stairs-band-up' in shots else 'auto' if 'twin-stairs-auto' in shots else 'wallfit')
         if any(shot.startswith('twin-stairs-railings') for shot in shots):
             from tools.demo_seed import seed_stair_railings
             seed_stair_railings(before='twin-stairs-railings-before' in shots)

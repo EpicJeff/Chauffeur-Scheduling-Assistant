@@ -5268,6 +5268,31 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     }
     // Stairwell ceilings begin
     for(const row of dormerOpenings)if(!row.rooms.length)dormerInterior(row);
+    const stairCutEdges = (stair, cut, cutLevel, floor, cutOutlines) => {
+      const below = ordered[ordered.indexOf(cutLevel)-1];
+      const ceilings = below ? (b.rooms || []).filter(r => r.level === below.id && r.polygon?.length >= 3
+        && !['ghost', 'proposal'].includes(r.state) && !['porch', 'open_air', 'open-air', 'outdoor'].includes(r.kind)
+        && flatCeilingOn(r)).map(r => ({polygon:r.polygon, z:roomCeilingZ(r,below)})) : [];
+      // Reuse the actual final wall panels, including roof/room/slab refits.
+      // Ordinary uncovered walls retain their authored height; they do not
+      // automatically rise through a plenum to the slab above.
+      const walls = below ? (b.walls || []).filter(w => w.level === below.id
+        && !['ghost', 'proposal'].includes(w.state) && w.kind !== 'separator').flatMap(w => {
+        const length = Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+        if (!length) return [];
+        const u=w.to.map((v,i)=>(v-w.from[i])/length),n=[-u[1],u[0]],half=(w.thickness??.33)/2;
+        const at=(s,t)=>w.from.map((v,i)=>v+u[i]*s+n[i]*t);
+        const profile=wallProfiles.get(w.id);
+        return (profile?.panels || [[0,length,w.height??below.ceiling,w.height??below.ceiling]])
+          .filter(([a,b])=>b>a).map(([a,b,z0,z1])=>({
+            polygon:[at(a,-half),at(b,-half),at(b,half),at(a,half)],
+            height:p=>below.elevation+z0+(z1-z0)*((p[0]-w.from[0])*u[0]+(p[1]-w.from[1])*u[1]-a)/(b-a),
+          }));
+      }) : [];
+      // Sloped soffit/shaft faces start at the floor and run upward. They
+      // never cover this band below the slab, so it is required for both modes.
+      return stairHoleEdges(stairOpening(stair, .01, cut), floor-FLOOR_SLAB_FT, floor, cutOutlines, {ceilings,walls});
+    };
     for (const [index, stair] of (b.stairs || []).entries()) {
       if (patch && !patch.owners.has(stair.id || `stair:${index}`)) continue;
       if (stair.state === 'ghost' || stair.state === 'proposal') continue;
@@ -5313,7 +5338,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const floor = headFloor(cutLevel);
         // Extruded slabs already wall holes and room notches. Sit the finish
         // just inside the opening so it hides those faces without z-fighting.
-        draw(local[cutLevel.id], stairHoleEdges(stairOpening(stair, .01, cut), floor - FLOOR_SLAB_FT, floor, cutOutlines));
+        draw(local[cutLevel.id], stairCutEdges(stair, cut, cutLevel, floor, cutOutlines));
       }
       const stacked = underUpper && (b.stairs || []).some(s => s.level === upper.id
         && !['ghost', 'proposal'].includes(s.state) && polygonsOverlap(stairOpening(s), opening));
