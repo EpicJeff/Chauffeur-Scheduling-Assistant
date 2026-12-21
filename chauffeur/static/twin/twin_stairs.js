@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { wallRooms, roomAt, roomFloor, openingFloor } from './twin_floors.js';
 import { FLOOR_SLAB_FT, stairOpening, stairNosingLine } from './twin_ceilings.js';
+import { inPolygon, edgeDistance } from './twin_ground.js';
 import { cutPolygons } from './pool_features.js';
 import { stairFlights } from './stair_path.js';
 
@@ -350,8 +351,17 @@ function edgeWallTest(building, a, b) {
     if (!size || Math.abs((wx * dx + wy * dy) / (size * length)) < Math.cos(Math.PI / 18) - 1e-10) return [];
     const level = levels.find(l => l.id === wall.level);
     if (!level || ['ghost', 'proposal'].includes(level.state)) return [];
+    let top = level.elevation + (wall.height || level.ceiling || 8);
+    if (!wall.height || wall.height >= (level.ceiling || 8) - 1e-6) {
+      const next = levels.filter(l => l.elevation > level.elevation && !['ghost', 'proposal'].includes(l.state))
+        .sort((a, b) => a.elevation - b.elevation)[0];
+      const midpoint = wall.from.map((v, i) => (v + wall.to[i]) / 2);
+      if (next && (!next.outline || inPolygon(next.outline, ...midpoint)
+        || next.outline.some((p, i) => edgeDistance(midpoint, p, next.outline[(i + 1) % next.outline.length]) < 1e-7)))
+        top = Math.max(top, next.elevation);
+    }
     return [{wall, size, x: wx / size, y: wy / size, bottom: level.elevation,
-      top: level.elevation + (wall.height || level.ceiling || 8),
+      top,
       openings: (building.openings || []).filter(o => o.wall === wall.id && !['ghost', 'proposal'].includes(o.state))}];
   });
   return (px, py, height) => walls.some(({wall, size, x, y, bottom, top, openings}) => {

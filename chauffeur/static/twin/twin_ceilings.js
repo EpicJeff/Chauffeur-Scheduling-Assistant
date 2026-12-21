@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clipHalf, cutPolygons } from './pool_features.js';
 import { stairFlights, stairOutline } from './stair_path.js';
+import { inPolygon, edgeDistance, segmentIntersection } from './twin_ground.js';
 
 export { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 
@@ -20,6 +21,32 @@ function signedArea(poly) {
 }
 
 const polyArea = poly => Math.abs(signedArea(poly));
+const containsPoint = (poly, p) => inPolygon(poly, ...p)
+  || poly.some((a, i) => edgeDistance(p, a, poly[(i + 1) % poly.length]) < 1e-7);
+
+// Keep contained holes by identity: existing triangulation and bake bytes stay
+// unchanged. Crossing holes may be concave, as may their receiving room.
+export function trimHole(hole, polygon) {
+  if (!(hole?.length >= 3 && polygon?.length >= 3)) return [];
+  const bounds = poly => [0, 1].map(axis => Math.min(...poly.map(p => p[axis])))
+    .concat([0, 1].map(axis => Math.max(...poly.map(p => p[axis]))));
+  const h = bounds(hole), r = bounds(polygon);
+  if ([0, 1].some(axis => h[axis + 2] < r[axis] - 1e-7 || h[axis] > r[axis + 2] + 1e-7)) return [];
+  const cornersInside = [0, 1].every(axis => h[axis] >= r[axis] - 1e-7 && h[axis + 2] <= r[axis + 2] + 1e-7)
+    && hole.every(p => containsPoint(polygon, p));
+  if (cornersInside && isConvex(polygon)) return [hole];
+  const parts = [], masks = triangulate2D(polygon);
+  for (const tri of triangulate2D(hole)) for (const mask of masks) {
+    let part = tri;
+    for (let i = 0; i < 3 && part.length; i++)
+      part = clipHalf(part, mask[i], mask[(i + 1) % 3], Math.sign(signedArea(mask)));
+    if (part.length && polyArea(part) > DEGEN_AREA) parts.push(part);
+  }
+  // In a concave room, contained corners can still bridge an outside notch.
+  if (cornersInside && Math.abs(parts.reduce((sum, p) => sum + polyArea(p), 0) - polyArea(hole)) < 1e-7)
+    return [hole];
+  return parts;
+}
 
 // height(u) = start + step + pitch * (u + nosing), in plan feet.
 export function stairNosingLine(stair, start, run) {
@@ -84,11 +111,40 @@ function stairClosingFace(output, a, b, heightA, heightB, clockwise = true) {
   }
 }
 
-export function stairHoleEdges(polygon, slabBottom, floorTop) {
+// Split an authored edge at polygon crossings, never at triangulation seams.
+// Boundary-coincident intervals belong to neither the interior nor exterior.
+export function clipBoundarySegment(a, b, polygons, keepInside = true) {
+  const d = b.map((v, k) => v - a[k]), size2 = d[0] ** 2 + d[1] ** 2;
+  if (!size2) return [];
+  const ts = [0, 1], at = t => a.map((v, k) => v + d[k] * t), result = [];
+  for (const poly of polygons) for (let j = 0; j < poly.length; j++) {
+    const p = poly[j], q = poly[(j + 1) % poly.length], hit = segmentIntersection(a, b, p, q);
+    for (const v of [hit, edgeDistance(p, a, b) < 1e-7 ? p : null]) if (v)
+      ts.push(Math.max(0, Math.min(1, ((v[0] - a[0]) * d[0] + (v[1] - a[1]) * d[1]) / size2)));
+  }
+  ts.sort((x, y) => x - y);
+  for (let j = 1; j < ts.length; j++) {
+    if (ts[j] - ts[j - 1] < 1e-9) continue;
+    const mid = at((ts[j] + ts[j - 1]) / 2);
+    const onBoundary = poly => poly.some((p, k) => edgeDistance(mid, p, poly[(k + 1) % poly.length]) < 1e-7);
+    const keep = keepInside
+      ? polygons.some(poly => inPolygon(poly, ...mid) && !onBoundary(poly))
+      : !polygons.some(poly => inPolygon(poly, ...mid) || onBoundary(poly));
+    if (keep) result.push([at(ts[j - 1]), at(ts[j])]);
+  }
+  return result;
+}
+
+export function stairHoleEdges(polygon, slabBottom, floorTop, outlines = null) {
   const positions = [];
   if (!(polygon?.length >= 3 && floorTop > slabBottom)) return positions;
-  for (let i = 0; i < polygon.length; i++)
-    stairClosingFace(positions, polygon[i], polygon[(i + 1) % polygon.length], () => slabBottom, () => floorTop, signedArea(polygon) < 0);
+  const contained = !outlines || outlines.some(poly => trimHole(polygon, poly)[0] === polygon);
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i], b = polygon[(i + 1) % polygon.length];
+    const segments = contained ? [[a, b]] : clipBoundarySegment(a, b, outlines);
+    for (const [p, q] of segments)
+      stairClosingFace(positions, p, q, () => slabBottom, () => floorTop, signedArea(polygon) < 0);
+  }
   return positions;
 }
 

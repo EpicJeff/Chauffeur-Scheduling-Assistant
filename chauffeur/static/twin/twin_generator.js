@@ -50,7 +50,8 @@ import { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT, porchFoundation, porchOnGra
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot, roomCeilingZ, roofLowersCeiling } from './ceiling_slots.js';
-import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
+import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, trimHole, clipBoundarySegment, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
+import { cutPolygons } from './pool_features.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildDoorLeaf, leafHinges } from './door_leaf.js';
 import { buildWindowUnit, windowGrilleColumns } from './window_unit.js';
@@ -314,6 +315,72 @@ export function polygon(poly, z0, z1 = z0, holes = []) {
   holes.filter(h => h.length >= 3).forEach(h => s.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(...p)))));
   const g = z1 === z0 ? new THREE.ShapeGeometry(s) : new THREE.ExtrudeGeometry(s, { depth: z1 - z0, bevelEnabled: false, steps: 1 });
   return g.rotateX(-Math.PI / 2).translate(0, z0, 0);
+}
+
+// Shared by settled slabs and both room previews. Contained holes retain the
+// original Shape/ExtrudeGeometry path, including every attribute byte.
+export function stairFloorGeometry(poly, z0, z1 = z0, holes = []) {
+  const inside = [], crossing = [], crossingHoles = [];
+  for (const hole of holes) {
+    const parts = trimHole(hole, poly);
+    if (parts.length === 1 && parts[0] === hole) inside.push(hole);
+    else if (parts.length) { crossing.push(...parts); crossingHoles.push(hole); }
+  }
+  if (!crossing.length) return polygon(poly, z0, z1, inside);
+  const boundaries = [poly, ...inside, ...crossingHoles];
+  const geometries = [];
+  for (const part of cutPolygons(poly, crossing, inside)) {
+    for (const z of z0 === z1 ? [z0] : [z0, z1]) {
+      const source = polygon(part, z), cap = source.toNonIndexed();
+      source.dispose();
+      if (z0 !== z1 && z === z0) {
+        // Bottom cap: reverse winding and normals, retaining the flat UVs.
+        for (const attr of Object.values(cap.attributes)) for (let i = 0; i < attr.count; i += 3)
+          for (let k = 0; k < attr.itemSize; k++) {
+            const v = attr.getComponent(i, k);
+            attr.setComponent(i, k, attr.getComponent(i + 2, k));
+            attr.setComponent(i + 2, k, v);
+          }
+        const n = cap.attributes.normal;
+        for (let i = 0; i < n.array.length; i++) n.array[i] *= -1;
+      }
+      geometries.push(cap);
+    }
+  }
+  if (z0 !== z1) {
+    const positions = [], uvs = [];
+    for (const [index, boundary] of boundaries.entries()) {
+      const forward = (THREE.ShapeUtils.area(boundary.map(p => new THREE.Vector2(...p))) > 0) === (index === 0);
+      for (let i = 0; i < boundary.length; i++) {
+        const a = boundary[i], b = boundary[(i + 1) % boundary.length];
+        const segments = index === 0 ? clipBoundarySegment(a, b, boundaries.slice(1), false)
+          : clipBoundarySegment(a, b, [poly]).flatMap(([p, q]) =>
+            clipBoundarySegment(p, q, boundaries.slice(1).filter(h => h !== boundary), false));
+        for (const [p, q] of segments) {
+          const length = Math.hypot(q[0] - p[0], q[1] - p[1]);
+          const vertices = [[p[0], z0, -p[1]], [q[0], z0, -q[1]], [q[0], z1, -q[1]], [p[0], z1, -p[1]]];
+          const uv = [[0, 0], [length, 0], [length, z1 - z0], [0, z1 - z0]];
+          for (const ids of [[0, 1, 2], [0, 2, 3]]) for (const j of forward ? ids : ids.slice().reverse()) {
+            positions.push(...vertices[j]); uvs.push(...uv[j]);
+          }
+        }
+      }
+    }
+    if (positions.length) {
+      const sides = new THREE.BufferGeometry()
+        .setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+        .setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      sides.computeVertexNormals();
+      geometries.push(sides);
+    }
+  }
+  if (!geometries.length) return new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.Float32BufferAttribute([], 3))
+    .setAttribute('normal', new THREE.Float32BufferAttribute([], 3))
+    .setAttribute('uv', new THREE.Float32BufferAttribute([], 2));
+  const result = mergeGeometries(geometries);
+  geometries.forEach(g => g.dispose());
+  return result;
 }
 export function addMesh(group, geometry, material) {
   const mesh = new THREE.Mesh(geometry, material);
@@ -4516,8 +4583,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const porch = room.kind === 'porch' && porches.find(po => po.polygon && porchRoom(po) === room);
         const elevation = (porch ? porch.floor : l.elevation) + (room.floor_offset_ft || 0);
         use(room.id ? room : { ...l, id: `floor:${l.id}` }, room.id ? 'room' : 'floor', `floor:${l.id}`);
-        // Only insert stair holes fully contained in this footprint.
-        const cuts = holes.filter(h => h.every(p => contains(poly, p)));
         const slabBottom = porch ? elevation - (porchFoundation(porch.foundation).type === 'solid' ? PORCH_SLAB_FT : POST_SLAB_FT)
           : l.id === first.id && !room.floor_offset_ft ? 0 : elevation - FLOOR_SLAB_FT;
         // Rooms stay their own pieces for selection; the level is one floor origin, so a
@@ -4525,7 +4590,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const floorSeed = `${b.id}:floor:${l.id}`;
         // The lowest floor at grade rests on the foundation, which already fills to this line.
         if (slabBottom < elevation - FLOOR_GAP_FT) {
-          const slab = polygon(poly, slabBottom, elevation - FLOOR_GAP_FT, cuts);
+          const slab = stairFloorGeometry(poly, slabBottom, elevation - FLOOR_GAP_FT, holes);
           // A porch slab's edges show, so they wear the floor's own finish.
           if (selected) mesh(local[l.id], slab, porch ? mat('patio_concrete', l, room.floor_material)
             : mat(l.id === first.id ? 'patio_concrete' : 'interior_wall'), null, floorSeed,
@@ -4541,7 +4606,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (!selected) slab.dispose();
         }
         const role = porch ? 'patio_concrete' : 'floor';
-        if (selected) mesh(local[l.id], polygon(poly, elevation, elevation, cuts), mat(role, l, room.floor_material), null, floorSeed,
+        if (selected) mesh(local[l.id], stairFloorGeometry(poly, elevation, elevation, holes), mat(role, l, room.floor_material), null, floorSeed,
           surfaceRef(role, l, room.floor_material));
       }
       // Room boundaries stop at the wall lines. Their slab plus these mitred
@@ -4675,7 +4740,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         let bounded=planPieces(top,cuts,true);
         const plane=level.elevation+level.ceiling;
-        const stairCuts=ceilingStairHoles(level,plane).filter(h=>h.every(p=>contains(room.polygon,p)));
+        const stairCuts=ceilingStairHoles(level,plane).flatMap(h => trimHole(h, room.polygon));
         // The roof cutter takes convex counter-clockwise masks; stair
         // outlines are clockwise and can include turns and landings.
         if(stairCuts.length)bounded=planPieces(bounded,stairCuts.flatMap(h=>
@@ -4833,7 +4898,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const lowestRoof = lowestSupportHeight(piece.polygon, roofSupports, [], floorZ);
         if (Number.isFinite(lowestRoof)) flatZ = Math.min(levelLine, lowestRoof);
       }
-      const cuts = ceilingStairHoles(level, flatZ).filter(h => h.every(p => contains(piece.polygon, p)));
+      const cuts = ceilingStairHoles(level, flatZ).flatMap(h => trimHole(h, piece.polygon));
       const dormerCuts=isPorch?[]:roomDormers(piece).flatMap(row=>row.cuts);
       cuts.push(...dormerCuts);
       for (const cover of unownedFlatCovers) {
@@ -5213,11 +5278,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // This also closes an opening left out of upstairs room polygons,
         // where no individual slab contains a complete cutout. A flight can
         // cut more than one storey; every actual cut needs its thickness face.
-        if (!cutOpening.length || !(outlines.get(cutLevel.id) || []).some(poly => cutOpening.every(p => contains(poly, p)))) continue;
+        const cutOutlines = outlines.get(cutLevel.id) || [];
+        if (!cutOpening.length || !cutOutlines.some(poly => trimHole(cutOpening, poly).length)) continue;
         const floor = headFloor(cutLevel);
         // Extruded slabs already wall holes and room notches. Sit the finish
         // just inside the opening so it hides those faces without z-fighting.
-        draw(local[cutLevel.id], stairHoleEdges(stairOpening(stair, .01, cut), floor - FLOOR_SLAB_FT, floor));
+        draw(local[cutLevel.id], stairHoleEdges(stairOpening(stair, .01, cut), floor - FLOOR_SLAB_FT, floor, cutOutlines));
       }
       const stacked = underUpper && (b.stairs || []).some(s => s.level === upper.id
         && !['ghost', 'proposal'].includes(s.state) && polygonsOverlap(stairOpening(s), opening));
