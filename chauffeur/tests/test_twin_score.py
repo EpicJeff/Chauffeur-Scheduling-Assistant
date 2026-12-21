@@ -44,6 +44,134 @@ def features(result, index=0):
 
 
 class ScorerTests(unittest.TestCase):
+    def test_height_errors_do_not_cascade_to_upper_features(self):
+        h = house()
+        b = h['buildings'][0]
+        b['levels'][0]['ceiling'] = 10
+        b['levels'].append(dict(id='L2', elevation=11.08, ceiling=9,
+                                outline=deepcopy(b['levels'][0]['outline'])))
+        for name in ('walls', 'rooms', 'stairs'):
+            for row in deepcopy(b[name]):
+                row.update(id='upper-'+row['id'], level='L2')
+                b[name].append(row)
+        upper = deepcopy(b['openings'][0])
+        upper.update(id='upper-door', wall='upper-w0')
+        b['openings'].append(upper)
+        g = deepcopy(h)
+        g['buildings'][0]['levels'][0]['ceiling'] = 9
+        g['buildings'][0]['levels'][1]['elevation'] = 10
+        r = score(g, h, worst=0)
+        fs = features(r)
+        self.assertFalse(fs['levels']['pass'])
+        rows = fs['levels']['levels']
+        self.assertEqual(rows[0]['ceiling_error_ft'], -1)
+        self.assertAlmostEqual(rows[1]['elevation_error_ft'], -1.08)
+        for name in ('outline', 'exterior_walls', 'interior_walls', 'rooms', 'openings', 'stairs'):
+            self.assertTrue(fs[name]['pass'], (name, fs[name]))
+        text = format_scorecard(r)
+        self.assertIn('L1 -> L1: elevation error +0.000 ft, ceiling error -1.000 ft', text)
+        self.assertIn('L2 -> L2: elevation error -1.080 ft', text)
+
+    def test_roof_vertical_shift_and_partial_coverage(self):
+        h, g = house(), house()
+        g['buildings'][0]['roof']['sections'][0]['plate'] += 1
+        r = score(g, h)
+        f = features(r)['roofs']
+        self.assertFalse(f['pass'])
+        self.assertEqual(f['surface_shifted']['metric'], 1)
+        self.assertEqual(f['surface_shifted']['offset_ft'], 1)
+        self.assertEqual(f['coverage'], 1)
+        self.assertIn('surface_shifted 1.000 (offset +1.000 ft), coverage 1.000', format_scorecard(r))
+        g['buildings'][0]['roof']['sections'][0].update(kind='flat', rect=[0, 0, 15, 24])
+        h['buildings'][0]['roof']['sections'][0]['kind'] = 'flat'
+        f = features(score(g, h))['roofs']
+        self.assertEqual(f['coverage'], .5)
+        self.assertEqual(f['surface_shifted']['metric'], .5)
+        g['buildings'][0]['roof']['sections'] = []
+        f = features(score(g, h))['roofs']
+        self.assertEqual(f['coverage'], 0)
+        self.assertIsNone(f['surface_shifted']['offset_ft'])
+        self.assertEqual(f['surface_shifted']['metric'], 0)
+
+    def test_miss_reasons_name_failed_rules_and_values(self):
+        h = house()
+        for feature, field, value, expected in (
+                ('stairs', 'risers', 17, 'risers 17 vs 15'),
+                ('openings', 'kind', 'window', 'kind window vs door'),
+                ('openings', 'width', 4, 'width 4.0 vs 3.0'),
+                ('openings', 'sill', 1, 'sill 1.0 vs 0.0'),
+                ('porches', 'floor', .5, 'floor 0.5 vs 0.0'),
+                ('dormers', 'width', 8, 'width 8.0 vs 6.0')):
+            if feature == 'dormers':
+                h = house()
+                h['buildings'][0]['roof']['sections'].append(dict(id='d', kind='gable',
+                    ridge='y', rect=[10, 0, 16, 12], dormer_of=[0, 0, 30, 24],
+                    pitch=8, plate=13, overhang=0))
+                h, _ = twin_model_bridge.assemble(h)
+            g = deepcopy(h)
+            g['buildings'][0][feature][0][field] = value
+            f = features(score(g, h))[feature]
+            self.assertEqual(f['matched'], 0, f)
+            self.assertTrue(all(expected in m['reason'] for m in f['worst']), f)
+        h, g = house(), house()
+        g['buildings'][0]['stairs'][0].update({'from': [12, 14], 'to': [12, 2]})
+        self.assertIn('direction', features(score(g, h))['stairs']['worst'][0]['reason'])
+        g = house()
+        g['buildings'][0]['rooms'][0]['polygon'] = [[0, 0], [6, 0], [6, 20], [0, 20]]
+        self.assertIn('IoU 0.60', features(score(g, h))['rooms']['worst'][0]['reason'])
+        g = house()
+        g['buildings'][0]['openings'][0]['at'] = 7
+        self.assertIn('distance 2.000', features(score(g, h))['openings']['worst'][0]['reason'])
+        g['buildings'][0]['openings'][0]['at'] = 7.01
+        self.assertEqual(features(score(g, h))['openings']['worst'][0]['reason'],
+                         'no eligible one-to-one match')
+
+    def test_level_pair_tolerance_and_placement_detail(self):
+        from tools.twin_score import _level_pairs
+        for delta, count in ((4, 1), (4.001, 0)):
+            pairs = _level_pairs([dict(id='g', elevation=delta)], [dict(id='h', elevation=0)])
+            self.assertEqual(sum(a is not None and b is not None for a, b in pairs), count)
+        h, g = house(), house()
+        g['buildings'][0]['rotation'] = 5
+        # Keep the lot centroid exactly 3 ft away despite the rotation.
+        from tools.twin_score import _centre, _turn
+        c = _centre(h['buildings'][0]['levels'][0]['outline'])
+        rotated = _turn(c, 5)
+        g['buildings'][0]['position'] = [4+c[0]-rotated[0]+3, 7+c[1]-rotated[1]]
+        r = score(g, h)
+        f = features(r)['placement']
+        self.assertAlmostEqual(f['distance'], 3)
+        self.assertEqual(f['rotation_error'], 5)
+        self.assertIn('position error 3.000 ft, rotation error 5.000 deg', format_scorecard(r))
+
+    def test_roof_shift_uses_median_and_preserves_shape_errors(self):
+        h, g = house(), house()
+        h['buildings'][0]['roof']['sections'][0]['kind'] = 'flat'
+        g['buildings'][0]['roof']['sections'] = [
+            dict(id='a', kind='flat', rect=[0, 0, 20, 24], plate=10, overhang=0),
+            dict(id='b', kind='flat', rect=[20, 0, 30, 24], plate=13, overhang=0)]
+        f = features(score(g, h))['roofs']
+        self.assertEqual(f['coverage'], 1)
+        self.assertEqual(f['surface_shifted']['offset_ft'], 1)
+        self.assertAlmostEqual(f['surface_shifted']['metric'], 2/3)
+        self.assertFalse(f['pass'])
+
+    def test_level_wall_and_duplicate_miss_reasons(self):
+        h, g = house(), house()
+        g['buildings'][0]['levels'].append(dict(id='L2', elevation=10, ceiling=9, outline=[]))
+        g['buildings'][0]['rooms'][0]['level'] = 'L2'
+        self.assertIn('level L2 vs L1', features(score(g, h))['rooms']['worst'][0]['reason'])
+        g['buildings'][0]['walls'][0]['level'] = 'L2'
+        self.assertIn('level L2 vs L1', features(score(g, h))['openings']['worst'][0]['reason'])
+        g = house()
+        g['buildings'][0]['walls'][-1]['to'] = [10, 12]
+        self.assertIn('overlap 0.500 < 0.700', features(score(g, h))['interior_walls']['worst'][0]['reason'])
+        g = house()
+        g['buildings'][0]['openings'].append(dict(deepcopy(g['buildings'][0]['openings'][0]), id='duplicate'))
+        f = features(score(g, h))['openings']
+        self.assertEqual(f['matched'], 1)
+        self.assertIn('already used by one-to-one match', f['worst'][0]['reason'])
+
     def test_identical_and_pure(self):
         h = house()
         saved = deepcopy(h)

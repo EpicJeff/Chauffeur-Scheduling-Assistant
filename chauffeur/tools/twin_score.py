@@ -20,6 +20,7 @@ from copy import deepcopy
 import json
 import math
 from pathlib import Path
+from statistics import median
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -158,11 +159,41 @@ def _record(piece, position=None, **fields):
     return p
 
 
-def _miss(piece, side, others):
+def _miss(piece, side, others, near=None, explain=None):
     distances = [math.dist(piece['_position'], p['_position']) for p in others]
+    reason = 'no eligible one-to-one match'
+    if near is not None and explain is not None:
+        # Always describe values generated-first, even for a hand-side miss.
+        candidates = [(d, i, (piece, p) if side == 'generated' else (p, piece))
+                      for i, (d, p) in enumerate(zip(distances, others))
+                      if near(*((piece, p) if side == 'generated' else (p, piece)))]
+        if candidates:
+            _, _, (g, h) = min(candidates, key=lambda c: c[:2])
+            reason = '; '.join(explain(g, h)) or 'eligible candidate already used by one-to-one match'
     return dict(id=piece.get('id', '?'), side=side, position=piece['_position'],
                 nearest_distance=min(distances) if distances else None,
-                reason='no eligible one-to-one match')
+                reason=reason)
+
+
+def _field_errors(g, h, tolerances):
+    def value(key, row):
+        return format(row.get(key, 0), 'g') if key == 'risers' else str(float(row.get(key, 0)))
+    return [f'{key} {value(key, g)} vs {value(key, h)}'
+            for key, tolerance in tolerances.items()
+            if abs(g.get(key, 0)-h.get(key, 0)) > tolerance+EPS]
+
+
+def _level_errors(g, h):
+    return [f"level {g.get('_level_name', g.get('level'))} vs {h.get('_level_name', h.get('level'))}"] if g['_level'] != h['_level'] else []
+
+
+def _distance_errors(g, h, tolerance):
+    d = math.dist(g['_position'], h['_position'])
+    return [f'distance {d:.3f} ft > {tolerance:.3f} ft'] if d > tolerance+EPS else []
+
+
+def _near(g, h, tolerance):
+    return math.dist(g['_position'], h['_position']) <= 2*tolerance+EPS
 
 
 def _prf(matches, generated, hand):
@@ -172,7 +203,7 @@ def _prf(matches, generated, hand):
     return dict(precision=precision, recall=recall, f1=f1)
 
 
-def _match(gs, hs, quality, bar, worst, all_found=False):
+def _match(gs, hs, quality, bar, worst, all_found=False, *, near=None, explain=None):
     """Strongest eligible pair first; stable ids and input indices break ties."""
     candidates = []
     for i, g in enumerate(gs):
@@ -186,7 +217,7 @@ def _match(gs, hs, quality, bar, worst, all_found=False):
             used_g.add(i)
             used_h.add(j)
             pairs.append((i, j))
-    misses = [_miss(p, side, other) for side, rows, used, other in
+    misses = [_miss(p, side, other, near, explain) for side, rows, used, other in
               (('hand', hs, used_h, gs), ('generated', gs, used_g, hs))
               for i, p in enumerate(rows) if i not in used]
     misses.sort(key=lambda p: (-(p['nearest_distance'] if p['nearest_distance'] is not None else 1e30),
@@ -198,7 +229,7 @@ def _match(gs, hs, quality, bar, worst, all_found=False):
                 generated=len(gs), hand=len(hs), worst=misses[:worst]), pairs
 
 
-def _line_quality(g, h, tolerance, overlap):
+def _line_measure(g, h):
     a, b, c, d = g['from'], g['to'], h['from'], h['to']
     length, other = math.dist(a, b), math.dist(c, d)
     if min(length, other) <= EPS:
@@ -206,12 +237,35 @@ def _line_quality(g, h, tolerance, overlap):
     u, v = [(b[i]-a[i])/length for i in (0, 1)], [(d[i]-c[i])/other for i in (0, 1)]
     distance = max(*(abs((p[0]-a[0])*u[1]-(p[1]-a[1])*u[0]) for p in (c, d)),
                    *(abs((p[0]-c[0])*v[1]-(p[1]-c[1])*v[0]) for p in (a, b)))
-    if distance > tolerance+EPS:
-        return None
     lo, hi = sorted(sum((p[i]-a[i])*u[i] for i in (0, 1)) for p in (c, d))
     shared = max(0., min(length, hi)-max(0., lo))
-    fraction = shared/max(length, other)
+    return distance, shared/max(length, other)
+
+
+def _line_quality(g, h, tolerance, overlap):
+    measure = _line_measure(g, h)
+    if measure is None:
+        return None
+    distance, fraction = measure
+    if distance > tolerance+EPS:
+        return None
     return fraction-distance/(10*tolerance) if fraction+EPS >= overlap else None
+
+
+def _line_errors(g, h, tolerance, overlap):
+    measure = _line_measure(g, h)
+    if measure is None:
+        return ['line length is zero']
+    distance, fraction = measure
+    return ([f'line distance {distance:.3f} ft > {tolerance:.3f} ft'] if distance > tolerance+EPS else []) + (
+        [f'overlap {fraction:.3f} < {overlap:.3f}'] if fraction+EPS < overlap else [])
+
+
+def _near_line(g, h, tolerance):
+    measure = _line_measure(g, h)
+    gap = min(math.dist(g[a], h[b]) for a in ('from', 'to') for b in ('from', 'to'))
+    return measure is not None and measure[0] <= 2*tolerance+EPS and (
+        measure[1] > EPS or gap <= 2*tolerance+EPS)
 
 
 def _line_records(b, transform, levels):
@@ -239,7 +293,7 @@ def _openings(b, transform, walls, levels):
         if w is not None:
             length = math.dist(w['from'], w['to'])
             at = [w['from'][i]+(w['to'][i]-w['from'][i])*p['at']/length for i in (0, 1)]
-            line, level = w, w['_level']
+            line, level, level_name = w, w['_level'], w['level']
         else:
             s = sections.get(p.get('section'))
             if not s:
@@ -253,8 +307,9 @@ def _openings(b, transform, walls, levels):
             line = {'from': transform(frame_point(s, a)), 'to': transform(frame_point(s, z))}
             bearing = s.get('level') or twin_model_bridge._bearing_level(b, s['plate'])
             at, level = transform(frame_point(s, at)), ('gable', levels.get(bearing))
+            level_name = f'gable:{bearing}'
         kind = {'slider': 'door', 'passage': 'opening'}.get(p.get('kind'), p.get('kind'))
-        result.append(_record(p, at, _line=line, _level=level, _kind=kind))
+        result.append(_record(p, at, _line=line, _level=level, _level_name=level_name, _kind=kind))
     return result
 
 
@@ -411,7 +466,7 @@ def _roof_score(g, h, forward, inverse, worst):
     gr, hr = _roof_rows(g, forward), _roof_rows(h, lambda p: p)
     points = [p for r in hr for p in r['polygon']]
     count = passed = 0
-    misses = []
+    misses, deltas = [], []
     if points:
         for x in range(math.floor(min(p[0] for p in points)), math.ceil(max(p[0] for p in points))):
             for y in range(math.floor(min(p[1] for p in points)), math.ceil(max(p[1] for p in points))):
@@ -421,6 +476,8 @@ def _roof_score(g, h, forward, inverse, worst):
                     continue
                 gh, gid = _height(gr, inverse(point))
                 count += 1
+                if gh is not None:
+                    deltas.append(gh-hh)
                 error = abs(gh-hh) if gh is not None else None
                 if error is not None and error <= .5+EPS:
                     passed += 1
@@ -429,18 +486,33 @@ def _roof_score(g, h, forward, inverse, worst):
                                        hand_height=hh, generated_height=gh, error=error,
                                        reason='missing roof' if gh is None else 'height differs by more than 0.5 ft'))
     metric = passed/count if count else (1. if not gr and not hr else 0.)
+    offset = median(deltas) if deltas else None
+    shifted = sum(abs(d-offset) <= .5+EPS for d in deltas) if deltas else 0
+    # Use the same hand-grid denominator as the absolute surface score: an
+    # absent generated roof must not look like perfect shape agreement.
+    shifted_metric = shifted/count if count else metric
+    coverage = len(deltas)/count if count else metric
     misses.sort(key=lambda m: (-(m['error'] if m['error'] is not None else 1e30), m['position']))
     ge, gi = _roof_lines(gr, forward)
     he, hi = _roof_lines(hr, lambda p: p)
     return dict(metric=metric, metric_name='surface fraction', bar=.90,
                 **{'pass': metric+EPS >= .90}, samples=count, matched=passed,
                 grid_ft=1, height_tolerance_ft=.5, worst=misses[:worst],
-                eaves=_match(ge, he, lambda a, b: _line_quality(a, b, 1, .8), 0, worst)[0],
-                ridges=_match(gi, hi, lambda a, b: _line_quality(a, b, 1, .8), 0, worst)[0])
+                surface_shifted=dict(metric=shifted_metric, offset_ft=offset, matched=shifted,
+                                     samples=count, covered_samples=len(deltas)), coverage=coverage,
+                eaves=_match(ge, he, lambda a, b: _line_quality(a, b, 1, .8), 0, worst,
+                             near=lambda a, b: _near_line(a, b, 1),
+                             explain=lambda a, b: _line_errors(a, b, 1, .8))[0],
+                ridges=_match(gi, hi, lambda a, b: _line_quality(a, b, 1, .8), 0, worst,
+                              near=lambda a, b: _near_line(a, b, 1),
+                              explain=lambda a, b: _line_errors(a, b, 1, .8))[0])
 
 
 def _level_pairs(gl, hl):
-    """Order-preserving maximum pairing, then minimum elevation error (feet)."""
+    """Pair within half a storey (4 ft), maximizing count then minimizing error.
+
+    This scopes features only; the levels score retains its strict 0.25 ft bar.
+    """
     from functools import lru_cache
 
     @lru_cache(None)
@@ -448,7 +520,7 @@ def _level_pairs(gl, hl):
         if i == len(gl) or j == len(hl):
             return ()
         choices = [pair(i+1, j), pair(i, j+1)]
-        if abs(gl[i]['elevation']-hl[j]['elevation']) <= .25+EPS:
+        if abs(gl[i]['elevation']-hl[j]['elevation']) <= 4+EPS:
             choices.append(((i, j),)+pair(i+1, j+1))
         return min(choices, key=lambda ps: (-len(ps), sum(abs(gl[a]['elevation']-hl[b]['elevation'])
                                                         for a, b in ps), ps))
@@ -474,7 +546,12 @@ def _building(g, h, worst):
         r['_position'] = forward(r['_position'])
     def level_quality(a, b):
         return 1. if a['_index'] == b['_index'] and all(abs(a[k]-b[k]) <= .25+EPS for k in ('elevation', 'ceiling')) else None
-    fs['levels'], _ = _match(grow, hrow, level_quality, 1, worst)
+    fs['levels'], _ = _match(grow, hrow, level_quality, 1, worst,
+        near=lambda a, b: a['_index'] == b['_index'],
+        explain=lambda a, b: _field_errors(a, b, dict(elevation=.25, ceiling=.25)))
+    fs['levels']['levels'] = [dict(generated=a['id'] if a else None, hand=b['id'] if b else None,
+        elevation_error_ft=a['elevation']-b['elevation'] if a and b else None,
+        ceiling_error_ft=a['ceiling']-b['ceiling'] if a and b else None) for a, b in level_pairs]
     outline_rows = []
     for a, b in level_pairs:
         # A level with no outline on both sides (e.g. a roof-bounded half storey) agrees.
@@ -495,24 +572,31 @@ def _building(g, h, worst):
         a = [w for w in gw if bool(w['exterior']) == exterior]
         b = [w for w in hw if bool(w['exterior']) == exterior]
         fs[key], pairs = _match(a, b, lambda a, b: _line_quality(a, b, tolerance, overlap) if a['_level'] == b['_level'] else None,
-                                BARS[key], worst)
+                                BARS[key], worst, near=lambda a, b: _near_line(a, b, tolerance),
+                                explain=lambda a, b: _level_errors(a, b)+_line_errors(a, b, tolerance, overlap))
         wall_pairs.update((a[i]['id'], b[j]['id']) for i, j in pairs)
     go, ho = _openings(g, forward, gw, gm), _openings(h, identity, hw, hm)
-    def opening_quality(a, b):
-        if a['_level'] != b['_level'] or a['_kind'] != b['_kind']:
-            return None
+    def opening_errors(a, b):
+        errors = _level_errors(a, b)
+        if a['_kind'] != b['_kind']:
+            errors.append(f"kind {a['_kind']} vs {b['_kind']}")
         carrier = (a.get('wall'), b.get('wall')) in wall_pairs or _same_carrier(a['_line'], b['_line'])
-        distance = math.dist(a['_position'], b['_position'])
-        return 1-distance if carrier and distance <= 1+EPS and all(abs(a[k]-b[k]) <= .5+EPS for k in ('width', 'sill', 'head')) else None
-    fs['openings'], _ = _match(go, ho, opening_quality, .85, worst)
+        if not carrier:
+            errors.append('wall line differs (distance > 0.5 ft or direction > 2 deg)')
+        return errors+_distance_errors(a, b, 1)+_field_errors(a, b, dict(width=.5, sill=.5, head=.5))
+    fs['openings'], _ = _match(go, ho,
+        lambda a, b: None if opening_errors(a, b) else 1-math.dist(a['_position'], b['_position']),
+        .85, worst, near=lambda a, b: _near(a, b, 1), explain=opening_errors)
     for name, threshold in [('rooms', .7), ('porches', .8)]:
         a, b = _polygons(g, name, forward, gm), _polygons(h, name, identity, hm)
-        def poly_quality(a, b):
-            if name == 'rooms' and a['_level'] != b['_level'] or name == 'porches' and abs(a.get('floor', 0)-b.get('floor', 0)) > .25+EPS:
-                return None
+        def poly_errors(a, b):
+            errors = _level_errors(a, b) if name == 'rooms' else _field_errors(a, b, dict(floor=.25))
             iou = _iou(a['polygon'], b['polygon'])
-            return iou if iou+EPS >= threshold else None
-        fs[name], pairs = _match(a, b, poly_quality, .85, worst)
+            return errors+([f'IoU {iou:.2f} < {threshold:.2f}'] if iou+EPS < threshold else [])
+        fs[name], pairs = _match(a, b,
+            lambda a, b: None if poly_errors(a, b) else _iou(a['polygon'], b['polygon']), .85, worst,
+            near=lambda a, b: _near(a, b, 1) or _iou(a['polygon'], b['polygon']) > EPS,
+            explain=poly_errors)
         if name == 'porches':
             # Column matches are confined to paired porches. Unpaired porch
             # columns remain false positives/negatives in the column score.
@@ -522,21 +606,32 @@ def _building(g, h, worst):
                         for i, r in enumerate(rows) for k, p in enumerate(r.get('columns', []))]
             gc, hc = columns(a, forward), columns(b, identity)
             fs[name]['columns'], _ = _match(gc, hc, lambda p, q: 1-math.dist(p['_position'], q['_position'])
-                if (p['_porch'], q['_porch']) in paired and math.dist(p['_position'], q['_position']) <= 1+EPS else None, .85, worst)
+                if (p['_porch'], q['_porch']) in paired and math.dist(p['_position'], q['_position']) <= 1+EPS else None, .85, worst,
+                near=lambda p, q: _near(p, q, 1), explain=lambda p, q: _distance_errors(p, q, 1)+(
+                    [f"porch {a[p['_porch']]['id']} vs {b[q['_porch']]['id']} not paired"]
+                    if (p['_porch'], q['_porch']) not in paired else []))
             fs[name]['pass'] = fs[name]['pass'] and fs[name]['columns']['pass']
     fs['roofs'] = _roof_score(g, h, forward, inverse, worst)
-    def dormer_quality(a, b):
-        d = math.dist(a['_position'], b['_position'])
-        return 1-d/1.5 if d <= 1.5+EPS and abs(a['width']-b['width']) <= 1+EPS and _same_direction(a['_direction'], b['_direction']) else None
-    fs['dormers'], _ = _match(_dormers(g, forward), _dormers(h, identity), dormer_quality, 1, worst, all_found=True)
-    def stair_quality(a, b):
-        if a['_level'] != b['_level'] or abs(a['risers']-b['risers']) > 1 or len(a['_directions']) != len(b['_directions']) or not all(_same_direction(x, y) for x, y in zip(a['_directions'], b['_directions'])):
-            return None
+    def dormer_errors(a, b):
+        return _distance_errors(a, b, 1.5)+_field_errors(a, b, dict(width=1))+(
+            [f"direction {a['_direction']} vs {b['_direction']}"]
+            if not _same_direction(a['_direction'], b['_direction']) else [])
+    fs['dormers'], _ = _match(_dormers(g, forward), _dormers(h, identity),
+        lambda a, b: None if dormer_errors(a, b) else 1-math.dist(a['_position'], b['_position'])/1.5,
+        1, worst, all_found=True, near=lambda a, b: _near(a, b, 1.5), explain=dormer_errors)
+    def stair_iou(a, b):
         overlap = sum(twin_model._overlap(p, q) for p in a['_polys'] for q in b['_polys'])
         union = sum(_area(p) for p in a['_polys']+b['_polys'])-overlap
-        iou = min(1., overlap/union) if union > EPS else 0.
-        return iou if iou+EPS >= .6 else None
-    fs['stairs'], _ = _match(_stairs(g, forward, gm), _stairs(h, identity, hm), stair_quality, 1, worst, all_found=True)
+        return min(1., overlap/union) if union > EPS else 0.
+    def stair_errors(a, b):
+        errors = _level_errors(a, b)+_field_errors(a, b, dict(risers=1))
+        if len(a['_directions']) != len(b['_directions']) or not all(_same_direction(x, y) for x, y in zip(a['_directions'], b['_directions'])):
+            errors.append(f"direction {a['_directions']} vs {b['_directions']}")
+        iou = stair_iou(a, b)
+        return errors+([f'IoU {iou:.2f} < 0.60'] if iou+EPS < .6 else [])
+    fs['stairs'], _ = _match(_stairs(g, forward, gm), _stairs(h, identity, hm),
+        lambda a, b: None if stair_errors(a, b) else stair_iou(a, b), 1, worst, all_found=True,
+        near=lambda a, b: _near(a, b, 1) or stair_iou(a, b) > EPS, explain=stair_errors)
     gc, hc = _lot(g, _centre(_l1(g).get('outline') or [])), _lot(h, _centre(_l1(h).get('outline') or []))
     distance = math.dist(gc, hc)
     rotation = abs((g['rotation']-h['rotation']+180) % 360-180)
@@ -562,6 +657,9 @@ def _unpaired(b, side, worst):
                 zero(f[key])
     for f in row['features'].values():
         zero(f)
+    roof = row['features']['roofs']
+    roof['coverage'] = 0.
+    roof['surface_shifted'].update(metric=0., offset_ft=None, matched=0, covered_samples=0)
     row.update(generated=None if side == 'hand' else b['id'], hand=b['id'] if side == 'hand' else None,
                name=b.get('name', b['id']), kind=b.get('kind'), fit=None,
                status='missing_generated' if side == 'hand' else 'extra_generated', **{'pass': False})
@@ -610,13 +708,26 @@ def format_scorecard(result) -> str:
         for name in BARS:
             f = b['features'][name]
             numbers = [f"{f[k]:.3f}" if k in f else '-' for k in ('precision', 'recall', 'f1')]
-            lines.append(f"{name:18} {numbers[0]:>6} {numbers[1]:>6} {numbers[2]:>6} {f['metric']:7.3f} {f['bar']:6.2f}  {'PASS' if f['pass'] else 'FAIL'}")
+            detail = ''
+            if name == 'placement':
+                detail = f"; position error {f['distance']:.3f} ft, rotation error {f['rotation_error']:.3f} deg"
+            if name == 'roofs':
+                shifted = f['surface_shifted']
+                offset = f"{shifted['offset_ft']:+.3f} ft" if shifted['offset_ft'] is not None else 'unavailable'
+                detail = f"; surface_shifted {shifted['metric']:.3f} (offset {offset}), coverage {f['coverage']:.3f} (info)"
+            lines.append(f"{name:18} {numbers[0]:>6} {numbers[1]:>6} {numbers[2]:>6} {f['metric']:7.3f} {f['bar']:6.2f}  {'PASS' if f['pass'] else 'FAIL'}{detail}")
+            if name == 'levels':
+                for row in f['levels']:
+                    if row['elevation_error_ft'] is None:
+                        lines.append(f"  {row['generated']} -> {row['hand']}: unpaired level")
+                    else:
+                        lines.append(f"  {row['generated']} -> {row['hand']}: elevation error {row['elevation_error_ft']:+.3f} ft, ceiling error {row['ceiling_error_ft']:+.3f} ft (generated minus hand)")
             for m in f['worst']:
                 lines.append(f"  {m['side']} {m['id']} at {m['position']}: {m.get('reason', 'outline IoU below bar')}")
             if name == 'porches':
                 lines.append(f"  Columns F1: {f['columns']['f1']:.3f}")
                 for m in f['columns']['worst']:
-                    lines.append(f"    {m['side']} {m['id']} at {m['position']}")
+                    lines.append(f"    {m['side']} {m['id']} at {m['position']}: {m['reason']}")
             if name == 'roofs':
                 lines.append(f"  Surface: {f['matched']}/{f['samples']} samples; eave F1 {f['eaves']['f1']:.3f}, ridge F1 {f['ridges']['f1']:.3f} (info)")
     for side, notes in result.get('normalization_notes', {}).items():
