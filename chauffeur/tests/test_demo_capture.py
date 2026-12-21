@@ -27,6 +27,24 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_stair_band_and_auto_demos(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_stairs import fit_stair_width
+        band = demo_seed.stair_band_demo_model()['buildings'][0]
+        self.assertEqual(band['levels'][0]['ceiling'], 8)
+        self.assertEqual(band['levels'][1]['elevation'], 10)
+        auto = demo_seed.stair_auto_demo_model()['buildings'][0]
+        stair = auto['stairs'][0]
+        self.assertTrue(stair['width_auto'])
+        self.assertAlmostEqual(stair['width'], 44 / 12 - .33, places=5)
+        self.assertIsNone(fit_stair_width(auto, stair))
+        self.assertEqual([w['height'] for w in auto['walls'] if w['level'] == 'L1' and w['kind'] != 'separator'], [10, 10])
+        for name in ('twin-stairs-band-up', 'twin-stairs-auto'):
+            self.assertIn(name, demo.WALL_FIT_SHOTS)
+            self.assertIn(name, demo.OPT_IN_SHOTS)
+            self.assertIn(name, demo.SURFACE_LABELS)
+
     def test_piece_hosts_seed_and_capture_contract(self):
         sys.path.insert(0,str(ROOT))
         from tools import demo_seed, demo_capture as demo

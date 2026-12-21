@@ -13,6 +13,93 @@ PATH_SHORT = 'Make each leg of the stair longer than its landings.'
 PATH_RISERS = 'Add more rise or fewer turns.'
 PATH_CROSS = 'The stair would cross itself.'
 PATH_DRAG = 'Drag the landings to reshape an L or U stair.'
+AUTO_PATH = 'Auto width works on straight stairs only.'
+
+
+def stair_width_levels(building, stair):
+    """Levels whose wall geometry can affect this flight."""
+    levels = {stair['level']}
+    target, rise = stair.get('to_level'), stair.get('rise_to')
+    if isinstance(target, str):
+        levels.add(target)
+    elif type(rise) in (int, float) and math.isfinite(rise):
+        levels.update(l['id'] for l in building.get('levels', [])
+                      if abs(l['elevation'] - rise) <= 1e-6)
+    return levels
+
+
+def fit_stair_width(building, stair):
+    """Fit a straight flight to nearby faces; return a stable, conservative fit."""
+    if (stair.get('path') or not stair.get('from') or not stair.get('to')
+            or ('to_level' in stair and not isinstance(stair['to_level'], str))
+            or ('rise_to' in stair and (type(stair['rise_to']) not in (int, float)
+                                      or not math.isfinite(stair['rise_to'])))):
+        return None
+    a, b = stair['from'], stair['to']
+    length = math.dist(a, b)
+    if length <= 1e-6:
+        return None
+    u = [(b[i] - a[i]) / length for i in (0, 1)]
+    n = [-u[1], u[0]]
+    levels = stair_width_levels(building, stair)
+    from services.twin_model_ops import _positions
+    positions = _positions(building)
+    width = stair['width']
+    for _ in range(3):
+        sides = {}
+        for wall in building.get('walls', []):
+            if (wall.get('state') in ('ghost', 'proposal') or wall.get('kind') == 'separator'
+                    or wall.get('level') not in levels):
+                continue
+            ends = [positions.get(j) for j in wall.get('joints', [])]
+            if len(ends) != 2 or any(p is None for p in ends):
+                continue
+            p, q = ends
+            size = math.dist(p, q)
+            if size <= 1e-6 or abs(sum((q[i] - p[i]) * u[i] for i in (0, 1)) / size) < math.cos(math.pi / 18) - 1e-10:
+                continue
+            along = [sum((r[i] - a[i]) * u[i] for i in (0, 1)) for r in ends]
+            lo, hi = max(0, min(along)), min(length, max(along))
+            if hi - lo <= 1e-6:
+                continue
+            lateral = [sum((r[i] - a[i]) * n[i] for i in (0, 1)) for r in ends]
+            offsets = [lateral[0] + (lateral[1] - lateral[0]) * (t - along[0]) / (along[1] - along[0])
+                       for t in (lo, hi)]
+            # The closest point in the overlapping run owns the clearance, not
+            # the midpoint of a possibly much longer, slightly angled wall.
+            if min(offsets) <= 0 <= max(offsets):
+                continue
+            d = min(offsets, key=abs)
+            thickness = wall.get('thickness')
+            if thickness is None:
+                thickness = .5 if wall.get('exterior') else .33
+            face = d - math.copysign(thickness / 2, d)
+            if abs(face) < 1e-6 or face * d <= 0:
+                continue
+            side = 1 if face > 0 else -1
+            sides[side] = min(sides.get(side, math.inf), abs(face))
+        clear = sides.get(1, math.inf) + sides.get(-1, math.inf)
+        if not sides or clear < 2:
+            break
+        snug = clear > 8
+        if not snug:
+            width, shift = math.floor(clear * 1e6) / 1e6, (sides[1] - sides[-1]) / 2
+        else:
+            side = min(sides, key=lambda s: (sides[s], -s))
+            gap = sides[side] - width / 2
+            if gap > 4:
+                break
+            shift = side * gap
+        a = [round(a[i] + n[i] * shift, 6) for i in (0, 1)]
+        b = [round(b[i] + n[i] * shift, 6) for i in (0, 1)]
+        # A snug may expose the other wall after moving off its centreline.
+        if not snug or abs(shift) <= 1e-6:
+            break
+    result = {'width': width, 'from': a, 'to': b}
+    if (abs(width - stair['width']) <= 1e-6
+            and all(abs(result[k][i] - stair[k][i]) <= 1e-6 for k in ('from', 'to') for i in (0, 1))):
+        return None
+    return result
 
 
 def _path_distance(a, b):

@@ -342,6 +342,64 @@ function addPathRailings(s,building,elevation,{frame,cube,round,raked}) {
   return [...ends.values()].filter(end=>end.segments.some(e=>e.kind==='open'&&e.flight)).map(end=>end.p);
 }
 
+export function stairWidthLevels(building, stair) {
+  const levels=new Set([stair.level]);
+  if(typeof stair.to_level==='string')levels.add(stair.to_level);
+  else if(Number.isFinite(stair.rise_to))for(const l of building.levels||[])
+    if(Math.abs(l.elevation-stair.rise_to)<=1e-6)levels.add(l.id);
+  return levels;
+}
+
+// Nearest face on each side of a straight flight (+1 = left walking upstairs).
+export function stairWidthFaces(building, stair) {
+  if (stair.path?.length || !stair.from || !stair.to
+    || ('to_level' in stair && typeof stair.to_level!=='string')
+    || ('rise_to' in stair && !Number.isFinite(stair.rise_to))) return null;
+  const a=stair.from,b=stair.to,length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  if(length<=1e-6)return null;
+  const u=[(b[0]-a[0])/length,(b[1]-a[1])/length],n=[-u[1],u[0]];
+  const levels=stairWidthLevels(building,stair);
+  const sides={};
+  for(const wall of building.walls||[]){
+    if(['ghost','proposal'].includes(wall.state)||wall.kind==='separator'||!levels.has(wall.level)||!wall.from||!wall.to)continue;
+    const p=wall.from,q=wall.to,size=Math.hypot(q[0]-p[0],q[1]-p[1]);
+    if(size<=1e-6||Math.abs(((q[0]-p[0])*u[0]+(q[1]-p[1])*u[1])/size)<Math.cos(Math.PI/18)-1e-10)continue;
+    const along=[p,q].map(r=>(r[0]-a[0])*u[0]+(r[1]-a[1])*u[1]);
+    const lo=Math.max(0,Math.min(...along)),hi=Math.min(length,Math.max(...along));
+    if(hi-lo<=1e-6)continue;
+    const lateral=[p,q].map(r=>(r[0]-a[0])*n[0]+(r[1]-a[1])*n[1]);
+    const offsets=[lo,hi].map(t=>lateral[0]+(lateral[1]-lateral[0])*(t-along[0])/(along[1]-along[0]));
+    if(Math.min(...offsets)<=0&&Math.max(...offsets)>=0)continue;
+    const d=Math.abs(offsets[0])<=Math.abs(offsets[1])?offsets[0]:offsets[1];
+    const face=d-Math.sign(d)*(wall.thickness??(wall.exterior?.5:.33))/2;
+    if(Math.abs(face)<1e-6||face*d<=0)continue;
+    const side=face>0?1:-1;sides[side]=Math.min(sides[side]??Infinity,Math.abs(face));
+  }
+  return {sides,n};
+}
+
+export function fitStairWidth(building, stair) {
+  if(!stair.from||!stair.to)return null;
+  let current=stair;
+  const round=v=>Math.round(v*1e6)/1e6;
+  for(let pass=0;pass<3;pass++){
+    const faces=stairWidthFaces(building,current);
+    if(!faces||!Object.keys(faces.sides).length)break;
+    const {sides,n}=faces,clear=(sides[1]??Infinity)+(sides[-1]??Infinity);
+    if(clear<2)break;
+    let width=current.width,shift;const snug=clear>8;
+    if(!snug){width=Math.floor(clear*1e6)/1e6;shift=(sides[1]-sides[-1])/2;}
+    else {
+      const side=sides[1]!==undefined&&(sides[-1]===undefined||sides[1]<=sides[-1])?1:-1;
+      const gap=sides[side]-width/2;if(gap>4)break;shift=side*gap;
+    }
+    current={...current,width,from:current.from.map((v,i)=>round(v+n[i]*shift)),to:current.to.map((v,i)=>round(v+n[i]*shift))};
+    if(!snug||Math.abs(shift)<=1e-6)break;
+  }
+  if(Math.abs(current.width-stair.width)<=1e-6&&['from','to'].every(k=>current[k].every((v,i)=>Math.abs(v-stair[k][i])<=1e-6)))return null;
+  return {width:current.width,from:current.from,to:current.to};
+}
+
 // Shared by flight and upstairs guard samples, including opening height tests.
 function edgeWallTest(building, a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy), levels = building?.levels || [];
