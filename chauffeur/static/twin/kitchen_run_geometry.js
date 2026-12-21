@@ -361,14 +361,14 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
           try{route(g,modelSlot,emit);}finally{localTransform=previous;}
         }});
     };
-    const modelOpening=(model,index,a,b,low,cap,d,minLow=low,{topAligned=false,frontMin=null}={})=>{
-      const probe=fitted(model,index,a,b,minLow,cap,0,d,frontMin,null,'appliance',null,null,{measureOnly:true});
+    const modelOpening=(model,index,a,b,low,cap,d,minLow=low,{topAligned=false,frontMin=null,back=0}={})=>{
+      const probe=fitted(model,index,a,b,minLow,cap,back,d,frontMin,null,'appliance',null,null,{measureOnly:true});
       if(!probe?.size)return null;
       // Give back lower storage before allowing any height shrink. Width still
       // controls the uniform scale, so narrow towers do not drop unnecessarily.
       const naturalH=probe.size.y*I*Math.min(1,(b-a)/(probe.size.x*I));
       const bottom=topAligned?Math.max(minLow,cap-naturalH):Math.max(minLow,Math.min(low,cap-naturalH));
-      const fit=fitted(model,index,a,b,bottom,cap,0,d,frontMin,null,'appliance',null,null,
+      const fit=fitted(model,index,a,b,bottom,cap,back,d,frontMin,null,'appliance',null,null,
         minLow<low?{lowerCabinetTop:bottom}:{});
       const size=fit?.fittedSize??probe.fittedSize;
       return {bottom,top:Math.min(cap,bottom+size.y),width:size.x};
@@ -376,30 +376,41 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     const openingStiles=(a,b,opening,d,[left,right]=[true,true])=>{
       const w=(b-a-opening.width)/2;
       if(w<I/16-EPS)return;
-      if(left)box('doors',a,a+w,opening.bottom,opening.top,d-.75*I,d);
-      if(right)box('doors',b-w,b,opening.bottom,opening.top,d-.75*I,d);
+      if(left)box('doors',a,opening.left??a+w,opening.bottom,opening.top,d-.75*I,d);
+      if(right)box('doors',opening.right??b-w,b,opening.bottom,opening.top,d-.75*I,d);
+    };
+    const openingToe=(a,b,opening,d,toe,[left,right]=[true,true])=>{
+      const front=d-(p.style.toe_kick?SIZES.toe_kick_depth_in*I:0),t=.75*I,w=(b-a-opening.width)/2;
+      const l=opening.left??a+w,r=opening.right??b-w;
+      box('box',l,r,0,opening.bottom,front-t,front);
+      if(w<I/16-EPS)return;
+      if(left)box('box',a,l,0,toe,front-t,front);
+      if(right)box('box',r,b,0,toe,front-t,front);
     };
     const openingAbove=(a,b,y,cap,d,style=p.style.door)=>{
       if(cap-y<4*I-EPS)box('doors',a,b,y,cap,d-.75*I,d);
       else doors(a,b,y,cap,d,true,style);
     };
-    const openingCarcass=(a,b,bottom,cap,d,opening)=>{
+    const openingCarcass=(a,b,bottom,cap,d,opening,gableBottom=bottom)=>{
       const t=.75*I;
-      box('box',a,a+t,bottom,cap,0,d-t);box('box',b-t,b,bottom,cap,0,d-t);
+      box('box',a,a+t,gableBottom,cap,0,d-t);box('box',b-t,b,gableBottom,cap,0,d-t);
       box('box',a,b,bottom,cap,0,t);
       box('box',a,b,Math.max(bottom,opening.bottom-t),opening.bottom,0,d-t);
       box('box',a,b,opening.top,Math.min(cap,opening.top+t),0,d-t);
       if(opening.top<cap-t-EPS)box('box',a,b,cap-t,cap,0,d-t);
     };
-    const underCounterModel=(e,index,a,b)=>{
-      const opening=modelOpening(e.model,index,a,b,0,baseTop,depth,0,{topAligned:true});
+    const underCounterModel=(e,index,a,b,toe)=>{
+      const [left,right]=panelInsets(e),t=.75*I,fitA=a+(left?0:t),fitB=b-(right?0:t);
+      const opening=modelOpening(e.model,index,fitA,fitB,0,baseTop,depth,0,{topAligned:true});
       if(!opening)return false;
+      opening.left=(fitA+fitB-opening.width)/2;opening.right=(fitA+fitB+opening.width)/2;
       // Levelling legs bring the top to the counter underside. The recessed
-      // toe panel closes the floor gap; face stiles close the full opening.
-      const full={...opening,bottom:0,top:baseTop};
-      openingCarcass(a,b,0,baseTop,depth,full);openingStiles(a,b,full,depth);
-      const toeFront=depth-SIZES.toe_kick_depth_in*I;
-      box('box',a,b,0,opening.bottom,toeFront-.75*I,toeFront);
+      // toe panel closes the floor gap and the feet of the face stiles.
+      // External side panels already close their sides; no back is needed.
+      if(!left)box('box',a,a+t,toe,baseTop,0,depth-t);
+      if(!right)box('box',b-t,b,toe,baseTop,0,depth-t);
+      openingStiles(a,b,{...opening,bottom:toe,top:baseTop},depth);
+      openingToe(a,b,opening,depth,toe);
       return true;
     };
     const sinkBox=(e,a,b)=>{
@@ -457,10 +468,11 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         }
       }
     };
+    const fridgePanelTop=e=>e.upper.type==='stacked'?ceilingTop:Math.max(top,SIZES.fridge_height_in*I);
     const sidePanels=(e,a,b,panelDepth)=>{
       const [left,right]=panelInsets(e),tall=e.type==='fridge'||e.type==='wine_column';
       const fridgeStack=e.type==='fridge'&&e.upper.type==='stacked';
-      const h=fridgeStack?ceilingTop:e.type==='fridge'?Math.max(top,SIZES.fridge_height_in*I):tall?top:baseTop,d=panelDepth;
+      const h=e.type==='fridge'?fridgePanelTop(e):tall?top:baseTop,d=panelDepth;
       if(left)box('doors',a,a+left,0,h,0,d);
       if(right)box('doors',b-right,b,0,h,0,d);
       // Crown spans the gables as well as the narrowed bridge above a tall machine.
@@ -491,11 +503,11 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         return true;
       }
       if(e.type==='beverage_fridge'){
-        if(model){if(!underCounterModel(e,index,a,b))fitted(e.model,index,a,b,0,baseTop,0,depth);}
+        if(model){if(!underCounterModel(e,index,a,b,toe))fitted(e.model,index,a,b,0,baseTop,0,depth);}
         else glassUnit(a,b,baseTop,depth);
         return true;
       }
-      if(e.type==='dishwasher'&&model&&underCounterModel(e,index,a,b))return true;
+      if(e.type==='dishwasher'&&model&&underCounterModel(e,index,a,b,toe))return true;
       if(e.type==='wine_column'){
         const h=Math.min(84*I,top);
         const opening=model?modelOpening(e.model,index,a,b,0,top-.75*I,depth):null;
@@ -761,19 +773,20 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       // Panelled models fit between the retained 0.75 in carcass gables.
       const fridgeInset=e.variant==='panel'?.75*I:0;
       const fridgeOpening=model&&e.type==='fridge'?modelOpening(e.model,s.index,a+fridgeInset,b-fridgeInset,0,
-        fridgeCabinet?fridgeBandTop-.75*I:runTop(building,{...run,top:'ceiling'}).top_in*I,fridgeDepth,0,
-        {frontMin:e.variant==='bare'?(panelInsets(e).some(Boolean)?fridgeDepth:depth):null}):null;
+        fridgeCabinet?fridgeBandTop-.75*I:panelInsets(e).some(Boolean)?fridgePanelTop(e):runTop(building,{...run,top:'ceiling'}).top_in*I,fridgeDepth,0,
+        {frontMin:e.variant==='bare'?(panelInsets(e).some(Boolean)?fridgeDepth:depth):null,back:fridgeInset}):null;
       if(fridgeOpening){
         fridgeOpenings.set(s.index,fridgeOpening);
         if(e.variant==='panel'){
-          openingCarcass(a,b,0,fridgeBandTop,depth,fridgeOpening);
+          openingCarcass(a,b,0,fridgeBandTop,depth,fridgeOpening,toe);
+          openingToe(a,b,fridgeOpening,depth,toe);
           openingAbove(a,b,fridgeOpening.top,fridgeBandTop,depth,e.upper.type==='stacked'?stackedStyle(e):e.upper.type==='glass'?'glass':p.style.door);
           if(e.upper.type==='stacked'){
             cabinet(a,b,fridgeBandTop,ceilingTop,depth,true,'cabinet',21,stackedStyle(e,true));
             if(p.style.crown)box('box',a,b,Math.max(fridgeBandTop,ceilingTop-3*I),ceilingTop,depth-.75*I,depth+.5*I);
           }
         }
-        openingStiles(a,b,fridgeOpening,depth,e.variant==='panel'?[true,true]:panelInsets(e).map(Boolean));
+        openingStiles(a,b,e.variant==='panel'?{...fridgeOpening,bottom:toe}:fridgeOpening,depth,e.variant==='panel'?[true,true]:panelInsets(e).map(Boolean));
       }
       const lowerBuilt=newLower(e,s.index,a,b,toe);
       if(!lowerBuilt){
