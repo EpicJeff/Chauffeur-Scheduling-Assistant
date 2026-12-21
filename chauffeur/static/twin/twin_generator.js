@@ -940,8 +940,11 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);
   next.gutters = placement;
   const reused = [], rebuilt = [];
-  const deckRecords = b => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
-    .filter(e => e.type === 'rangetop' && e.model).map(e => [e.model, cachedModelRecord(e.model, kit)])));
+  const fitRecords = b => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
+    .flatMap(e => [
+      ...(['rangetop', 'oven_tower', 'wine_column'].includes(e.type) && e.model ? [e.model] : []),
+      ...(e.upper?.type === 'microwave' && e.upper.model ? [e.upper.model] : []),
+    ]).map(id => [id, cachedModelRecord(id, kit)])));
   let bakeOwned, makeBakeSource;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
@@ -973,7 +976,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     const reuseMaterials = old && !old.model.degraded && old.finishes === inputs.finishes ? old.model.materials : opts.reuseMaterials;
     const entry = { id: b.id, key, inputs: inputs.fixed, finishes: inputs.finishes,
       pieceHostBuilding: b,
-      deckRecords: deckRecords(b),
+      fitRecords: fitRecords(b),
       model: reuse ? old.model : generateTwin({ ...plan, buildings: [b] }, kit, tier, { ...bOpts, reuseMaterials }) };
     entry.domains = reuse ? old.domains : Object.fromEntries(['roof', 'gableFull', 'gableCut', 'lights', 'cleaners'].map(name => [name, [...entry.model.groups[name].children]]));
     next.buildings.set(b.id, entry); (reuse ? reused : rebuilt).push(b.id);
@@ -1004,13 +1007,13 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     previous = null; // Do not retain a chain of disposed twins across edits.
   };
   next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(async () => {
-    // Rangetop cabinet fronts read cached model bounds synchronously. The mesh
+    // Fitted appliance cabinets read cached model bounds synchronously. The mesh
     // load can discover those bounds later; rebuild before exposing this twin
     // rather than certifying the fallback cabinet under the resolved asset key.
     let rebuiltAfterLoad = false;
     for (const b of plan.buildings || []) {
       const entry = next.buildings.get(b.id);
-      if (reused.includes(b.id) || entry.deckRecords === deckRecords(b) || root.userData.disposed) continue;
+      if (reused.includes(b.id) || entry.fitRecords === fitRecords(b) || root.userData.disposed) continue;
       const old = entry.model;
       const { timing, ...rebuildOpts } = opts;
       const fresh = generateTwin({...plan, buildings:[b]}, kit, tier, {...rebuildOpts,
@@ -1030,7 +1033,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
       for (const group of new Set([old.root, ...Object.values(old.groups.levels), ...Object.values(entry.domains).flat()])) {
         group.removeFromParent(); disposeObject(group,{keepMaterials});
       }
-      entry.model = fresh; entry.deckRecords = deckRecords(b);
+      entry.model = fresh; entry.fitRecords = fitRecords(b);
       entry.domains = Object.fromEntries(['roof','gableFull','gableCut','lights','cleaners'].map(name => [name,[...fresh.groups[name].children]]));
       attach(entry);
       rebuiltAfterLoad = true;

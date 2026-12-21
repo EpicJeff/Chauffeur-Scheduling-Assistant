@@ -2283,7 +2283,39 @@ await regression('Ordinary loads retain their initial sky cover and flattened li
     assert.deepEqual(volumeBounds(slot(again,'box')),volumeBounds(slot(first,'box')));
    }finally{globalThis.fetch=baseFetch;forgetImport(id);}
   });
-  await regression('Disposed cold rangetop rebuild discards never-attached materials',async()=>{
+   for(const type of ['oven_tower','wine_column','microwave'])for(const sized of [true,false])await regression('Appliance opening metadata rebuilds before ready and survives reuse: '+type+' sized='+sized,async()=>{
+    const {forgetImport,cachedModelRecord}=await import(file('static/twin/twin_library.js'));
+    const id='import-cold-opening-'+type+'-'+sized,low=type==='microwave'?54:type==='wine_column'?0:24,H=type==='microwave'?15:40;
+    fixture(id,[24,H,20]);
+    const record={...config.kit.manifest[id],model:id+'.gltf',revision:1};
+    if(!sized)delete record.size;
+    forgetImport(id);delete config.kit.manifest[id];
+    if(!sized)rememberImport(record);
+    const baseFetch=globalThis.fetch;
+    globalThis.fetch=async url=>String(url).endsWith('/models/'+id)?new Response(JSON.stringify(record)):String(url).endsWith('/twin/imports')?new Response(JSON.stringify([record])):baseFetch(url);
+    try{
+     const e=type==='microwave'?{type:'range',width_in:30,upper:{type,model:id}}:{type,width_in:30,model:id,upper:{type:'none'}};
+     const p=plan([e],{style:{door:'slab',hardware:'none'}});
+     p.buildings.push({...structuredClone(p.buildings[0]),id:'other',position:[40,0],runs:[]});
+     assert.ok(!cachedModelRecord(id,config.kit)?.size,'record starts without cached bounds');
+     const timing=beginEdit({op:'cold-opening'}),first=buildTwin(p,config.kit,'high',{timing}),old=first.buildings.get('b').model,untouched=first.buildings.get('other').model;
+     await first.ready;
+     assert.notEqual(first.buildings.get('b').model,old,'metadata or measured size arrival rebuilds cabinet');
+     assert.equal(first.buildings.get('other').model,untouched,'unrelated building is retained');
+     const triangles=s=>localTriangles(first,p,s),span=(t,a,b)=>Math.abs(Math.min(...t.v.map(v=>v[1]))-a/12)<1e-4&&Math.abs(Math.max(...t.v.map(v=>v[1]))-b/12)<1e-4;
+     assert.ok(triangles('doors').filter(t=>span(t,low,low+H)).length>=8,'both stiles span the fitted model');
+     assert.ok(triangles('box').filter(t=>span(t,type==='microwave'?54:type==='wine_column'?0:4,90)).length>=6,'continuous gables and back');
+     if(type==='microwave')assert.ok(['box','doors'].flatMap(triangles).every(t=>t.v.every(v=>v[1]>=54/12-1e-4)),'upper has no ledge below its bottom');
+     const warm=await build(p),bakeCounts=o=>{const rows=meshes({root:bakeSource(o.root)});return {meshes:rows.length,triangles:tris(rows)};};
+     assert.deepEqual(bakeCounts(first),bakeCounts(warm),'cold and warm bake counts match');
+     for(const s of ['box','doors','model'])assert.deepEqual(volumeBounds(slot(first,s)),volumeBounds(slot(warm,s)),'cold and warm '+s+' bounds match');
+     assert.deepEqual(timing.buildings.map(b=>b.id),['b','other'],'discovery does not double-count timing');
+     const again=await build(p,'high',{previous:first});again.adoptBuildings();
+     assert.deepEqual(again.buildingsReused,['b','other']);
+     assert.deepEqual(bakeCounts(again),bakeCounts(warm),'reused bake retains the refitted cabinet');
+    }finally{globalThis.fetch=baseFetch;forgetImport(id);}
+   });
+   await regression('Disposed cold rangetop rebuild discards never-attached materials',async()=>{
    const {forgetImport}=await import(file('static/twin/twin_library.js'));
    const id='rangetop-discard-record';fixture(id,[36,20,20]);
    const record={...config.kit.manifest[id],model:id+'.gltf',revision:1};
@@ -2537,17 +2569,20 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
   const clipped=slot(over,'red').filter(o=>o.geometry.attributes.color);
   assert.ok(clipped.length,'15 clipped Library model retains vertex colour');
   for(const row of clipped){assert.equal(row.geometry.attributes.color.count,row.geometry.attributes.position.count);assert.ok(Array.from(row.geometry.attributes.color.array).every(v=>Math.abs(v-.4)<1e-5));}
-   // This legacy fixed-cavity check applies to unsized records. Sized ovens
-   // follow their real outline (covered by test_twin_run_opening_fit_js.py).
+    // An unsized record starts with the legacy cavity, then measured bounds
+    // close the cabinet before ready, on either wall orientation.
    for(const side of ['left','right'])for(const type of ['oven_tower','fridge']){
     const unsized='import-kitchen-fridge-unsized-'+side;
     rememberImport({id:unsized,kind:'model',model:'kitchen-fridge.gltf',files:{'kitchen-fridge.gltf':{}}});
     const p=plan([{type,model:type==='oven_tower'?unsized:'kitchen-fridge',...(type==='fridge'?{variant:'panel'}:{})}]);
    if(side==='right'){const w=p.buildings[0].walls[0];[w.from,w.to]=[w.to,w.from];p.buildings[0].runs[0].host.side=side;p.buildings[0].runs[0].at=12;}
-   const o=await build(p),v=localTriangles(o,p,'model').flatMap(t=>t.v);assert.ok(v.length);
+    const o=buildTwin(p,config.kit,'high');
+    if(type==='oven_tower')assert.ok(localTriangles(o,p,'box').every(t=>t.v.every(v=>v[1]<=2.0001)||t.v.every(v=>v[1]>=5.9999)),'unknown model begins with legacy bands');
+    await o.ready;
+    const v=localTriangles(o,p,'model').flatMap(t=>t.v);assert.ok(v.length);
    if(type==='oven_tower'){
-    near(Math.min(...v.map(v=>v[1])),2);near(Math.max(...v.map(v=>v[1])),6);
-    assert.ok(localTriangles(o,p,'doors').every(t=>t.v.every(v=>v[1]<=2.0001)||t.v.every(v=>v[1]>=5.9999)),'loaded oven clears doors');
+     near(Math.min(...v.map(v=>v[1])),2);near(Math.max(...v.map(v=>v[1])),7);
+     assert.ok(localTriangles(o,p,'doors').every(t=>t.v.every(v=>v[1]<=2.0001)||t.v.every(v=>v[1]>=6.9999)),'loaded full-width oven clears doors');
    }else assert.equal(slot(o,'box').length,0,'loaded panel fridge replaces box');
   }
   const lodId='import-kitchen-lod',record={kind:'model',model:'model.gltf',files:{'model.gltf':{},'lod1.glb':{},'lod2.glb':{}},

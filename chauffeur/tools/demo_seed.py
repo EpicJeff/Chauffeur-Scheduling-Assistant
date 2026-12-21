@@ -790,7 +790,7 @@ def seed_kitchen_models():
     return assets
 
 
-def kitchen_oven_models_demo_model(short='demo-oven-short', tall='demo-oven-tall'):
+def kitchen_oven_models_demo_model(short='import-demo-oven-short', tall='import-demo-oven-tall'):
     """Two invented 30 inch towers, with short and tall room-facing models."""
     from services.twin_model_bridge import assemble
     from services import twin_model_ops
@@ -800,11 +800,16 @@ def kitchen_oven_models_demo_model(short='demo-oven-short', tall='demo-oven-tall
     building['rooms'][0]['name'] = 'Kitchen oven models'
     building['openings'] = [o for o in building.get('openings', []) if o.get('wall') != 'w2']
     model = assemble(plan)[0]
-    return twin_model_ops.apply(model, dict(op='add_run', building='synth-house', wall='w2',
+    model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house', wall='w2',
         side='left', at=20.75, elements=[
             dict(type='oven_tower', width_in=30, model=short, upper=dict(type='none')),
             dict(type='oven_tower', width_in=30, model=tall, upper=dict(type='none')),
         ]))[0]
+    # Neighbouring bases give the wide frame a cabinet scale reference.
+    for at in (15.75, 22.75):
+        model = twin_model_ops.apply(model, dict(op='add_run', building='synth-house', wall='w2',
+            side='left', at=at, elements=[dict(type='base', width_in=24, upper=dict(type='none'))]))[0]
+    return model
 
 
 def seed_kitchen_oven_models():

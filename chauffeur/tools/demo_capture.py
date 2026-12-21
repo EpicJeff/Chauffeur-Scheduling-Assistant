@@ -114,7 +114,7 @@ OPT_IN_SHOTS += ('twin-window-types', 'twin-shutters')
 OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
 OPT_IN_SHOTS += ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before')
 OPT_IN_SHOTS += ('twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before')
-OPT_IN_SHOTS += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-dormer-interior', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
+OPT_IN_SHOTS += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-dormer-interior', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-oven-models-close', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
 PIECE_HOST_SHOTS = ('twin-piece-hosts', 'twin-piece-hosts-porch')
 YARD_PIECE_HOST_SHOTS = ('twin-yard-piece-hosts',)
 OPT_IN_SHOTS += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
@@ -232,6 +232,7 @@ SURFACE_LABELS['twin-kitchen-appliances'] = 'Kitchen rangetop, fluted pull-forwa
 SURFACE_LABELS['twin-kitchen-end-pantry'] = 'Turned pantry, upper filler and stacked hutch'
 SURFACE_LABELS['twin-kitchen-models'] = 'Kitchen Library fridge and microwave fronts'
 SURFACE_LABELS['twin-kitchen-oven-models'] = 'Kitchen Library oven tower openings'
+SURFACE_LABELS['twin-kitchen-oven-models-close'] = 'Kitchen short oven tower stiles and upper doors'
 SURFACE_LABELS['twin-kitchen-fixtures'] = 'Kitchen apron sink and over-the-range microwave'
 SURFACE_LABELS['twin-kitchen-fixtures-card'] = 'Kitchen sink style, backsplash and fixture model controls'
 SURFACE_LABELS['twin-island'] = 'Two kitchen islands with seating and a rear row between storage ends'
@@ -431,6 +432,14 @@ SHADE_MATCH_PATCHES = {
     'court': [[x, y, 0.1] for x in range(23, 42, 2) for y in range(-23, -5, 2)],
     'slab': [[x, y, 0.53] for x in range(8, 21, 2) for y in (-6, -5, -4, -3, -2, -1)],
     'wall': [[x, -0.27, z] for x in (7, 8, 9, 10, 11, 17, 18, 19, 20, 21) for z in (1, 2, 3, 4, 5, 6)],
+}
+# Square to w2, centred on the pair (x 17.75 ft) or short tower (x 16.5 ft).
+# The wide view stands 12.5 ft from the fronts: the 38 degree lens includes
+# floor, crown and both neighbouring bases. The close view includes the
+# short model, its stiles and the doors above.
+KITCHEN_OVEN_MODEL_CAMERAS = {
+    'twin-kitchen-oven-models': dict(position=[5.4102, 1.2192, -2.2098], target=[5.4102, 1.2192, -6.0198]),
+    'twin-kitchen-oven-models-close': dict(position=[5.0292, 1.524, -3.2766], target=[5.0292, 1.524, -6.0198]),
 }
 # Close-up camera poses for the 3D gizmo opt-in stills (scene metres, L1 cutaway and front yard).
 GIZMO_LAMP_CAMERA = dict(position=[5.4, 2.35, -4.1], target=[3.9624, 1.7069, -6.6294])
@@ -912,7 +921,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         p.id === 'mirror:synth-house:rm1' && p.fresh && p.captures > (window.__demoBathProbeAfter ?? Infinity))
       && !reflections.pending;
   }
-  if (shot === 'twin-kitchen' || shot === 'twin-kitchen-card' || shot === 'twin-kitchen-hood' || shot === 'twin-kitchen-appliances' || shot === 'twin-kitchen-panels' || shot === 'twin-kitchen-stacked-tall' || shot === 'twin-kitchen-models' || shot === 'twin-kitchen-oven-models' || shot === 'twin-kitchen-end-pantry' || shot === 'twin-kitchen-fixtures' || shot === 'twin-kitchen-fixtures-card') {
+  if (shot === 'twin-kitchen' || shot === 'twin-kitchen-card' || shot === 'twin-kitchen-hood' || shot === 'twin-kitchen-appliances' || shot === 'twin-kitchen-panels' || shot === 'twin-kitchen-stacked-tall' || shot === 'twin-kitchen-models' || shot === 'twin-kitchen-oven-models' || shot === 'twin-kitchen-oven-models-close' || shot === 'twin-kitchen-end-pantry' || shot === 'twin-kitchen-fixtures' || shot === 'twin-kitchen-fixtures-card') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final && shot.endsWith('-card')) ready = ready && seen('#piece-card [aria-label="Element 1 type"]') && window.__editor.selected()?.kind === 'run';
   }
@@ -1509,7 +1518,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('config-bake-runner',)
         isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
         isolated += ('twin-bake-runner',)
-        isolated += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-window-types', 'twin-shutters', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
+        isolated += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-window-types', 'twin-shutters', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-oven-models-close', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
         isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
         isolated += ('twin-plant-costs',)
         isolated += ('twin-robot-mower',)
@@ -3174,7 +3183,7 @@ def _capture_pages(served, data, token, out, shots):
         _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
         if 'twin-bath-vanity-lights' in shots:
             _capture_bath_vanity_lights(desktop.context.browser, setup_page, goto_surface, save)
-        editor_shots = [name for name in ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        editor_shots = [name for name in ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-oven-models-close', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         editor_shots.extend(name for name in PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS if name in shots)
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
@@ -3463,11 +3472,16 @@ def _capture_pages(served, data, token, out, shots):
                                 editor.get_by_label('Element 2 side panels', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         elif shot == 'twin-kitchen-end-pantry':
                             editor.evaluate("() => {const v=window.__twin;v.setView('synth-house:L1');v.setCameraState({position:[3.2,2.5,-2.6],target:[6.2,1.4,-5.4]});v.render();}")
-                        elif shot in ('twin-kitchen-models', 'twin-kitchen-oven-models'):
+                        elif shot == 'twin-kitchen-models':
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
                               v.setCameraState({position:[5.49,1.9,-3.9],target:[5.49,1.4,-6.6]});v.render();
                             }""")
+                        elif shot in ('twin-kitchen-oven-models', 'twin-kitchen-oven-models-close'):
+                            editor.evaluate('''pose => {
+                              const v=window.__twin;v.setView('synth-house:L1');
+                              v.setCameraState(pose);v.render();
+                            }''', KITCHEN_OVEN_MODEL_CAMERAS[shot])
                         elif shot in ('twin-kitchen', 'twin-kitchen-fixtures'):
                             editor.evaluate("""() => {
                               const v=window.__twin;v.setView('synth-house:L1');
@@ -4938,7 +4952,7 @@ def _run_worker(out, shots, now, guard):
         if 'twin-porch-door' in shots:
             from tools.demo_seed import seed_porch_door
             seed_porch_door()
-        if any(shot in shots for shot in ('twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card')):
+        if any(shot in shots for shot in ('twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-oven-models-close', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card')):
             from tools.demo_seed import seed_kitchen
             seed_kitchen(back_ends=any(s in shots for s in ('twin-island','twin-island-card')), table='twin-kitchen-table' in shots)
         if any(name in shots for name in ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub')):
@@ -4963,7 +4977,7 @@ def _run_worker(out, shots, now, guard):
         if 'twin-kitchen-models' in shots:
             from tools.demo_seed import seed_kitchen_models
             seed_kitchen_models()
-        if 'twin-kitchen-oven-models' in shots:
+        if any(shot in shots for shot in KITCHEN_OVEN_MODEL_CAMERAS):
             from tools.demo_seed import seed_kitchen_oven_models
             seed_kitchen_oven_models()
         if 'twin-kitchen-fixtures' in shots:

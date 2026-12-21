@@ -370,7 +370,8 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       const bottom=Math.max(minLow,Math.min(low,cap-naturalH));
       const fit=fitted(model,index,a,b,bottom,cap,0,d,null,null,'appliance',null,null,
         minLow<low?{lowerCabinetTop:bottom}:{});
-      return {bottom,top:Math.min(cap,bottom+fit.fittedSize.y),width:fit.fittedSize.x};
+      const size=fit?.fittedSize??probe.fittedSize;
+      return {bottom,top:Math.min(cap,bottom+size.y),width:size.x};
     };
     const openingStiles=(a,b,opening,d)=>{
       const w=(b-a-opening.width)/2;
@@ -386,7 +387,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       const t=.75*I;
       box('box',a,a+t,bottom,cap,0,d-t);box('box',b-t,b,bottom,cap,0,d-t);
       box('box',a,b,bottom,cap,0,t);
-      box('box',a,b,Math.max(0,opening.bottom-t),opening.bottom,0,d-t);
+      box('box',a,b,Math.max(bottom,opening.bottom-t),opening.bottom,0,d-t);
       box('box',a,b,opening.top,Math.min(cap,opening.top+t),0,d-t);
       if(opening.top<cap-t-EPS)box('box',a,b,cap-t,cap,0,d-t);
     };
@@ -484,7 +485,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       }
       if(e.type==='wine_column'){
         const h=Math.min(84*I,top);
-        const opening=model?modelOpening(e.model,index,a,b,0,top,depth):null;
+        const opening=model?modelOpening(e.model,index,a,b,0,top-.75*I,depth):null;
         if(opening){
           openingCarcass(a,b,0,top,depth,opening);openingStiles(a,b,opening,depth);
           openingAbove(a,b,opening.top,top,depth,tallStack?stackedStyle(e):p.style.door);
@@ -740,7 +741,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       if(corner){if(corner.sign>0)ca=Math.max(ca,corner.x+baseDepth);else cb=Math.min(cb,corner.x-baseDepth);}
       const toe=p.style.toe_kick?SIZES.toe_kick_height_in*I:0;
       const turn=e.faces==='end'?endSign(s.index):0,bodyA=ca+(turn<0?.75*I:0),bodyB=cb-(turn>0?.75*I:0);
-      const ovenOpening=model&&e.type==='oven_tower'?modelOpening(e.model,s.index,a,b,24*I,top,depth,Math.min(24*I,toe+12*I)):null;
+      const ovenOpening=model&&e.type==='oven_tower'?modelOpening(e.model,s.index,a,b,24*I,top-.75*I,depth,Math.min(24*I,toe+12*I)):null;
       if(!newLower(e,s.index,a,b,toe)){
         if(!['range','dishwasher','fridge'].includes(e.type)||e.type==='fridge'&&e.variant==='panel'&&!model){
           box('box',bodyA,bodyB,0,toe,0,depth-SIZES.toe_kick_depth_in*I);
@@ -886,7 +887,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
         const savedTop=top;top=besideStack?ht-3*I:ht;crown(a,b,d);top=savedTop;continue;
       }else if(type==='microwave'){
         const mt=bottom+(e.upper.height_in??17)*I,md=15.5*I;
-        const opening=e.upper.model?modelOpening(e.upper.model,`${s.element}:upper`,a,b,bottom,top,md):null;
+        const opening=e.upper.model?modelOpening(e.upper.model,`${s.element}:upper`,a,b,bottom,top-.75*I,md):null;
         if(opening){
           openingCarcass(a,b,bottom,top,ud,opening);openingStiles(a,b,opening,ud);
           openingAbove(a,b,opening.top,top,ud);crown(a,b,ud);continue;

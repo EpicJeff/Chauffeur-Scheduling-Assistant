@@ -783,14 +783,18 @@ with isolated_data() as root:
         self.assertFalse(twin_runs.run_fit(b, r))
         self.assertEqual([e['type'] for e in r['elements']], ['oven_tower'] * 2)
         self.assertEqual([e['width_in'] for e in twin_runs.kitchen_run(r)['elements']], [30, 30])
-        shot = 'twin-kitchen-oven-models'
-        self.assertIn(shot, demo.OPT_IN_SHOTS)
-        self.assertNotIn(shot, demo.SHOTS)
-        self.assertIn(shot, demo.SURFACE_LABELS)
-        self.assertEqual(demo._still_names([shot]), [shot])
-        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
-            demo.capture(out, ['twin-overview', shot])
-            self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], [shot]])
+        self.assertTrue(all(e['model'].startswith('import-') for e in r['elements']))
+        self.assertEqual([e['type'] for run in b['runs'][1:] for e in run['elements']], ['base', 'base'])
+        for neighbour in b['runs'][1:]:
+            self.assertFalse(twin_runs.run_fit(b, neighbour))
+        for shot in ('twin-kitchen-oven-models', 'twin-kitchen-oven-models-close'):
+            self.assertIn(shot, demo.OPT_IN_SHOTS)
+            self.assertNotIn(shot, demo.SHOTS)
+            self.assertIn(shot, demo.SURFACE_LABELS)
+            self.assertEqual(demo._still_names([shot]), [shot])
+            with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+                demo.capture(out, ['twin-overview', shot])
+                self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], [shot]])
         code = r'''
 import os
 from pathlib import Path
@@ -812,6 +816,7 @@ with isolated_data() as root:
     b = flatten(twin_store.current_model())['buildings'][0]
     assert not twin_runs.run_fit(b, b['runs'][0])
     assert [e['model'] for e in b['runs'][0]['elements']] == [assets['short'], assets['tall']]
+    assert all(value.startswith('import-') for value in assets.values()), 'capture uses real cold Library import ids'
     for key, size in [('short', (24, 40, 27)), ('tall', (24, 54, 29))]:
         record = twin_model_records.get(assets[key])
         assert record['name'] in INVENTED_TEXT
@@ -829,6 +834,45 @@ with isolated_data() as root:
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_kitchen_oven_model_frames_include_cabinets(self):
+        sys.path[:0] = [str(ROOT), str(ROOT/'tests')]
+        from tools import demo_capture as demo, demo_seed
+        from services.twin_model_bridge import flatten
+        from twin_editor_dom import PRELUDE, run_node
+        tree = ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        branch = next(n for n in ast.walk(tree) if isinstance(n, ast.If) and
+                      ast.unparse(n.test) == "shot in ('twin-kitchen-oven-models', 'twin-kitchen-oven-models-close')")
+        for shot, pose in demo.KITCHEN_OVEN_MODEL_CAMERAS.items():
+            editor = Mock()
+            exec(compile(ast.Module(body=branch.body, type_ignores=[]), '<oven-pose>', 'exec'),
+                 dict(editor=editor, shot=shot, KITCHEN_OVEN_MODEL_CAMERAS=demo.KITCHEN_OVEN_MODEL_CAMERAS))
+            script, actual = editor.evaluate.call_args.args
+            self.assertEqual(actual, pose)
+            code, output = run_node(PRELUDE+r'''
+let pose;window.__twin={setView:id=>assert.equal(id,'synth-house:L1'),setCameraState:p=>pose=p,render(){}};
+eval('('+input.script+')')(input.pose);
+const T=await import(file('static/vendor/three-r187/three.module.js'));
+assert.equal(pose.position[0],pose.target[0],'square on horizontally');
+assert.equal(pose.position[1],pose.target[1],'square on vertically');
+const camera=new T.PerspectiveCamera(38,1280/800,.1,1000);
+camera.position.fromArray(pose.position);camera.lookAt(new T.Vector3(...pose.target));camera.updateMatrixWorld(true);
+const wide=input.shot==='twin-kitchen-oven-models';
+// Wide includes the floor, both crowns and the adjacent 24 inch base fronts.
+// Close includes both short-model stiles and the entire door/rail above.
+const {runFrame}=await import(file('static/twin/kitchen_runs.js')),b=input.plan.buildings[0];
+for(const r of wide?b.runs:b.runs.slice(0,1)){
+ const f=runFrame(b,r);
+ for(const s of wide?f.elements:f.elements.slice(0,1))for(const u of [s.lo_ft,s.hi_ft])for(const y of wide?[0,7.75]:[2,7.5]){
+  const x=f.face[0]+(u-r.at)*f.along[0]+2*f.inward[0],z=f.face[1]+(u-r.at)*f.along[1]+2*f.inward[1];
+  const p=new T.Vector3(x*.3048,y*.3048,-z*.3048).project(camera);
+  assert.ok(Math.abs(p.x)<.99&&Math.abs(p.y)<.99&&p.z<1,'cabinet edges stay in frame '+JSON.stringify({x,y,p}));
+ }
+}
+assert.ok(Math.abs((pose.position[2]-pose.target[2])/.3048-(wide?12.5:9))<1e-5);
+''', dict(root=ROOT.as_posix(), shot=shot, script=script, pose=actual,
+          plan=flatten(demo_seed.kitchen_oven_models_demo_model())))
+            self.assertEqual(code, 0, output)
 
     def test_mix_library_and_bed_card_shots(self):
         from tools import demo_capture as demo
