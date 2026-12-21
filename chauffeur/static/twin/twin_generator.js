@@ -942,9 +942,12 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const reused = [], rebuilt = [];
   const fitRecords = b => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
     .flatMap(e => [
-      ...(['rangetop', 'oven_tower', 'wine_column'].includes(e.type) && e.model ? [e.model] : []),
+      ...(['rangetop', 'oven_tower', 'wine_column', 'fridge', 'dishwasher', 'beverage_fridge'].includes(e.type) && e.model ? [e.model] : []),
       ...(e.upper?.type === 'microwave' && e.upper.model ? [e.upper.model] : []),
-    ]).map(id => [id, cachedModelRecord(id, kit)])));
+    ]).map(id => {
+      const r = cachedModelRecord(id, kit);
+      return [id, r?.size ?? null, r?.fix ?? null, r?.anchors ?? null];
+    })));
   let bakeOwned, makeBakeSource;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
