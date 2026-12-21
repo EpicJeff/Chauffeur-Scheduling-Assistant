@@ -1205,6 +1205,38 @@ def wall_fit_demo_model():
     return assemble(plan)[0]
 
 
+def stair_band_demo_model():
+    """Invented wall-fit section with a 1.2 ft ceiling-to-slab band."""
+    model = wall_fit_demo_model()
+    b = model['buildings'][0]
+    b['levels'][0]['ceiling'] = 8
+    for wall in b['walls']:
+        if wall['level'] == 'L1':
+            wall['height'] = 8
+    return model
+
+
+def stair_auto_demo_model():
+    """Invented hall: 44 in between wall lines, about 40 in between faces."""
+    from services.twin_model_bridge import assemble, flatten
+    from services.twin_stairs import fit_stair_width
+    plan = flatten(wall_fit_demo_model())
+    b = plan['buildings'][0]
+    low, high = 16, 16 + 44 / 12
+    b['walls'] = [w for w in b['walls'] if w['level'] != 'L1'] + [
+        dict(id=f'auto-hall-{i}', level='L1', **{'from': [0, y], 'to': [20, y]},
+             height=10, thickness=.33, state='settled') for i, y in enumerate((low, high))]
+    b['rooms'] = [r for r in b['rooms'] if r['level'] != 'L1'] + [
+        dict(id='auto-hall', name='Hall', level='L1',
+             polygon=[[0, low], [20, low], [20, high], [0, high]])]
+    b['stairs'][0].update(width=3, width_auto=True,
+                         **{'from': [2, (low + high) / 2], 'to': [16, (low + high) / 2]})
+    model = assemble(plan)[0]
+    b = model['buildings'][0]
+    b['stairs'][0].update(fit_stair_width(b, b['stairs'][0]) or {})
+    return model
+
+
 def landings_demo_model(before=False):
     """Invented two-storey box, 30 by 20 ft, front wall left off as a section. After: an L
     stair and a U stair with a 3 ft well, closed, head clearance, wood spindles and guards.
@@ -1278,10 +1310,11 @@ def seed_stacked_stairs(before=False):
     twin_store.update_model(lambda _: stacked_stairs_demo_model(before), 'edit', note='demo stacked stairs')
 
 
-def seed_stair_wall_fit():
+def seed_stair_wall_fit(variant='wallfit'):
     _require_demo_storage('demo stair wall fit seed')
     from services import twin_store
-    twin_store.update_model(lambda _: wall_fit_demo_model(), 'edit', note='demo stair wall fit')
+    model = {'wallfit': wall_fit_demo_model, 'band': stair_band_demo_model, 'auto': stair_auto_demo_model}[variant]
+    twin_store.update_model(lambda _: model(), 'edit', note='demo stair wall fit')
 
 
 def seed_stair_railings(before=False):
