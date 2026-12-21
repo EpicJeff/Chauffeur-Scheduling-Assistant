@@ -29,7 +29,7 @@ function nextLightEntity(plan,lights){
 }
 export function mirrorSwitchRepair(plan,haState){
   if(haState?.available!==true)return null;
-  const working=structuredClone(plan),real=new Set(bathroomLightEntities(haState)),owners=new Map(),ops=[];
+  const working=structuredClone(plan),real=new Set(bathroomLightEntities(haState)),owners=new Map(),replacements=new Map(),ops=[];
   const ordered=mirrors(working).sort((a,b)=>{
     const order=m=>[working.buildings.indexOf(m.building),m.building.levels?.findIndex(l=>l.id===m.room?.level)??-1,m.building.rooms?.findIndex(r=>r.id===m.room?.id)??-1];
     const aa=order(a),bb=order(b);return aa[0]-bb[0]||aa[1]-bb[1]||aa[2]-bb[2];
@@ -37,16 +37,22 @@ export function mirrorSwitchRepair(plan,haState){
   for(const m of ordered){
     if(!m.room)continue;
     m.lights=m.run.elements[m.index].upper.lights;
-    const room=JSON.stringify([m.building.id,m.room.id]),entities=[...new Set(m.lights.ids.map((_,i)=>lightEntity(m.lights,i)))];
+    // The Each-light base is still a switch default and must be unique too.
+    const room=JSON.stringify([m.building.id,m.room.id]),entities=[...new Set([m.lights.entity,...m.lights.ids.map((_,i)=>lightEntity(m.lights,i))])];
     const shared=new Set(entities.filter(entity=>/^light\.[a-z0-9_]+_vanity(_\d+)?$/.test(entity)&&!real.has(entity)&&owners.has(entity)&&owners.get(entity)!==room));
     if(shared.size){
-      const entity=defaultMirrorEntity(working,m.building.id,m.room.id,m.room.name,m.lights);
+      const roomReplacements=replacements.get(room)||new Map();replacements.set(room,roomReplacements);
+      let entity=m.lights.entity;
+      if(shared.has(entity)){
+        if(!roomReplacements.has(entity))roomReplacements.set(entity,defaultMirrorEntity(working,m.building.id,m.room.id,m.room.name||m.room.id,m.lights));
+        entity=roomReplacements.get(entity);
+      }
       let perLight=null;
       if(m.lights.entities){
-        const next={entity,entities:[]},replacements=new Map();
+        const next={entity,entities:[]};
         for(const old of m.lights.entities){
-          if(shared.has(old)&&!replacements.has(old))replacements.set(old,nextLightEntity(working,next));
-          next.entities.push(replacements.get(old)||old);
+          if(shared.has(old)&&!roomReplacements.has(old))roomReplacements.set(old,nextLightEntity(working,next));
+          next.entities.push(shared.has(old)?roomReplacements.get(old):old);
         }
         perLight=next.entities;
       }
@@ -59,7 +65,7 @@ export function mirrorSwitchRepair(plan,haState){
       }
       m.lights=m.run.elements[m.index].upper.lights;ops.push(...batch.ops);
     }
-    for(const entity of m.lights.ids.map((_,i)=>lightEntity(m.lights,i)))if(!owners.has(entity))owners.set(entity,room);
+    for(const entity of [m.lights.entity,...m.lights.ids.map((_,i)=>lightEntity(m.lights,i))])if(!owners.has(entity))owners.set(entity,room);
   }
   return ops.length?{op:'batch',ops}:null;
 }
@@ -140,7 +146,19 @@ export function followMirrorPlacements(before, plan, buildingId=null) {
       const previous=old?.expected.find(e=>e[0]===index);
       if(!placementsEqual(previous&&[previous[0],previous[2],previous[3]],[entry[0],entry[2],entry[3]])){
         if(!followMirrorLights(plan,b,r,new Set([index])))return false;
-      }else if(!syncMirrorModels(plan,b,old.run,r,new Set([index])))return false;
+      }else{
+        // Card batches already moved these rows; plain update_run has not.
+        for(const [i,id] of entry[2].entries()){
+          const source=previous[1][i],target=entry[1][i];if(source===target)continue;
+          const rows=plan.light_fixtures?.[source]||[],at=rows.findIndex(f=>f.id===id);if(at<0)continue;
+          (plan.light_fixtures[target]??=[]).push(...rows.splice(at,1));
+          if(!rows.length)delete plan.light_fixtures[source];
+          const output=plan.light_fixtures_meta?.[source]?.output_lm;
+          if(output!=null&&plan.light_fixtures_meta?.[target]?.output_lm==null)
+            ((plan.light_fixtures_meta??={})[target]??={}).output_lm=output;
+        }
+        if(!syncMirrorModels(plan,b,old.run,r,new Set([index])))return false;
+      }
     }
   }
   return true;
@@ -180,12 +198,12 @@ export function followMirrorLights(plan,building,run,indices=null){
 export function syncMirrorModels(plan,building,before,run,indices=null){
   if(run?.kind!=='bath')return true;
   const old=new Map();
-  for(const e of before?.elements||[]){const l=e.upper?.lights;if(l)for(const [i,id] of l.ids.entries())old.set(id,l.model);}
+  for(const e of before?.elements||[]){const l=e.upper?.lights;if(l)for(const id of l.ids)old.set(id,l.model);}
   for(const [index,e] of run.elements.entries()){
     if(indices&&!indices.has(index))continue;
     const l=e.upper?.lights;if(!l)continue;
     for(const [i,id] of l.ids.entries()){
-      const key=id;if(old.has(key)&&old.get(key)===l.model)continue;
+      if(old.has(id)&&old.get(id)===l.model)continue;
       const f=plan.light_fixtures?.[lightEntity(l,i)]?.find(f=>f.id===id);if(!f)continue;
       if(f.shape!=='model')return false;
       const defaults=mirrorFixtures(plan,building,run,index)[0];f.model=defaults.model;
@@ -285,6 +303,7 @@ export function bathroomLightEntities(state, room, building) {
   if(!state?.available)return [];
   const area=(state.areas||[]).find(a=>a.area_id===room?.ha_area||a.name?.toLowerCase()===String(room?.ha_area||'').toLowerCase())?.area_id??room?.ha_area;
   const found=new Map();
+  for(const id of state.light_entities||[])if(/^light\.[a-z0-9_]+$/.test(id||''))found.set(id,false);
   for(const device of state.devices||[]){
     const here=device.area_id===area&&!!area||device.placed?.room===room?.id&&device.placed?.building===building?.id;
     for(const entry of [device.entity_id,...(device.entities||[])]){

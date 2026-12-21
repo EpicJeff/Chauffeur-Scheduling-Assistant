@@ -71,13 +71,13 @@ class Contract(unittest.TestCase):
         for values in (None,[],['light.one'],['light.one','switch.two']):
             bad=copy.deepcopy(r);bad['elements'][0]['upper']['lights']['entities']=values
             self.assertEqual(runs.record_error(bad),'Choose a light entity for each mirror light.')
-        self.assertIn(dict(element=0,kind='lights',message='These lights share a switch with right.'),runs.run_fit(b,r))
+        self.assertIn(dict(element=0,kind='switch_share',message='These lights share a switch with right.'),runs.run_fit(b,r))
         cases=[shared_case(b,r)]
         other['host']['side']='left'
-        self.assertFalse(any(i['kind']=='lights' for i in runs.run_fit(b,r)))
+        self.assertFalse(any(i['kind']=='switch_share' for i in runs.run_fit(b,r)))
         cases.append(shared_case(b,r))
         other['host']['side']='right';other['elements'][0]['upper']['lights']['entity']='light.unshared'
-        self.assertFalse(any(i['kind']=='lights' for i in runs.run_fit(b,r)))
+        self.assertFalse(any(i['kind']=='switch_share' for i in runs.run_fit(b,r)))
         cases.append(shared_case(b,r))
         self.assertEqual(compare_node(cases),0)
 

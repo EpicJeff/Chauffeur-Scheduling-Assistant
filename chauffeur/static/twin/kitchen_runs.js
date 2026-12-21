@@ -988,7 +988,7 @@ export function runFit(building,run,corners=null,{buttsIncluded=false,plan=null}
         if(!room||other.id===building.id&&room.id===f.room?.id)continue;
         if((r.elements||[]).some(e=>e.upper?.type==='mirror'&&e.upper.lights?.ids.some((_,j)=>entities.has(lightEntity(e.upper.lights,j))))){
           const key=JSON.stringify([other.id,room.id]);if(seen.has(key))continue;seen.add(key);
-          issues.push({element:i,kind:'lights',message:`These lights share a switch with ${room.name||room.id}.`});
+          issues.push({element:i,kind:'switch_share',message:`These lights share a switch with ${room.name||room.id}.`});
         }
       }
     }

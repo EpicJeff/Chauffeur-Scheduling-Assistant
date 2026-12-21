@@ -44,16 +44,21 @@ class BathLights(unittest.TestCase):
         other['elements'][0]['upper']['lights']['ids']=[f'fixture:00000000-0000-4000-8000-{i:012d}' for i in (3,4)]
         p['light_fixtures'][lights['entity']]+=[{**copy.deepcopy(f),'id':fid} for f,fid in zip(p['light_fixtures'][lights['entity']],other['elements'][0]['upper']['lights']['ids'])]
         b['runs'].append(other)
-        stubs=STUBS.replace('message(){}',"message(text){(globalThis.repairNotes??=[]).push(text);}").replace('available:false,devices:[]','available:!!globalThis.repairAvailable,devices:[]')
+        def replace_fragment(source, fragment, replacement):
+            self.assertIn(fragment,source,f'Editor repair harness fragment missing: {fragment!r}')
+            return source.replace(fragment,replacement)
+        stubs=replace_fragment(STUBS,'message(){}',"message(text){(globalThis.repairNotes??=[]).push(text);}")
+        stubs=replace_fragment(stubs,'available:false,devices:[]','available:!!globalThis.repairAvailable,devices:[]')
         stubs+="""
 export const isSceneSearchTarget=()=>false,parseBedPlantRefId=()=>null,rememberBedPlantNote=()=>{};
 export const mountSlowFrameGuard=()=>{},mountViewMode=()=>{},mountGameView=()=>{};
 export const mountLightPreview=()=>({refresh(){},onChange:()=>()=>{},isAll:()=>false});
 """
+        self.assertIn(' assert.equal(sessionStarts,1);',DRIVER,'Editor repair harness driver split fragment missing')
         driver=DRIVER.split(' assert.equal(sessionStarts,1);')[0]
-        driver=driver.replace("'./device_placement.js']","'./device_placement.js','../scene_parity.js']")
-        driver=driver.replace(' let seq=0', ' plan=structuredClone(config.plan);globalThis.repairAvailable=false;\n let seq=0')
-        driver=driver.replace("else assert.fail('unexpected mutation '+JSON.stringify(op));",r"""
+        driver=replace_fragment(driver,"'./device_placement.js']","'./device_placement.js','../scene_parity.js']")
+        driver=replace_fragment(driver,' let seq=0', ' plan=structuredClone(config.plan);globalThis.repairAvailable=false;\n let seq=0')
+        driver=replace_fragment(driver,"else assert.fail('unexpected mutation '+JSON.stringify(op));",r"""
   else if(op.op==='batch'){
    if(config.refuse)return response(400,{error:'Repair refused for test'});
    for(const child of op.ops){
@@ -153,6 +158,105 @@ console.log('BATCH '+JSON.stringify(batch));
             after=copy.deepcopy(twin_store.current_model())
             twin_store.revert(prior);self.assertEqual(twin_store.current_model(),before)
             twin_store.revert(response.json()['round']);self.assertEqual(twin_store.current_model(),after)
+
+    def test_plain_rebind_python_js_card_and_http_undo(self):
+        cases=[];models=[]
+        from test_twin_house_save_stable import MemoryHouse,TestClient,main
+        from test_twin_model_ops_more import _people
+        from services import twin_store
+        for before_each,after_each in ((False,False),(False,True),(True,True),(True,False)):
+            with self.subTest(before_each=before_each,after_each=after_each):
+                p,b,r=install(model='house_sconce')
+                lights=r['elements'][0]['upper']['lights']
+                if before_each:
+                    rows=p['light_fixtures'].pop('light.vanity')
+                    lights['entities']=['light.old_1','light.old_2']
+                    p['light_fixtures']=dict(zip(lights['entities'],[[f] for f in rows]))
+                for rows in p['light_fixtures'].values():
+                    for f in rows: f['at'][2]+=.5;f['share']=.4
+                p['light_fixtures_meta']={entity:dict(output_lm=825) for entity in p['light_fixtures']}
+                # Existing target output must survive, including zero lumens.
+                p['light_fixtures_meta']['light.new_1' if after_each else 'light.new']=dict(output_lm=0)
+                elements=copy.deepcopy(r['elements']);next_lights=elements[0]['upper']['lights']
+                next_lights['entity']='light.new'
+                if after_each: next_lights['entities']=['light.new_1','light.new_2']
+                else: next_lights.pop('entities',None)
+                operation=command('update',run=r['id'],elements=elements)
+                changed,_=ops.apply(p,operation)
+                for i,fid in enumerate(lights['ids']):
+                    source=bath.light_entity(lights,i);target=bath.light_entity(next_lights,i)
+                    old=next(f for f in p['light_fixtures'][source] if f['id']==fid)
+                    actual=next(f for f in changed['light_fixtures'][target] if f['id']==fid)
+                    self.assertEqual(actual,old)
+                    self.assertEqual(changed['light_fixtures_meta'][target]['output_lm'],0 if i==0 or not after_each else 825)
+                cases.append(dict(plan=bridge.flatten(p),op=operation,expected=bridge.flatten(changed)))
+                models.append(p)
+                with MemoryHouse(p,persist=True):
+                    before=copy.deepcopy(twin_store.current_model());prior=twin_store.current_id()
+                    response=TestClient(main.app).post('/api/house/editor/op',headers=_people()['parent'],json={'op':operation})
+                    self.assertEqual(response.status_code,200,response.text)
+                    after=copy.deepcopy(twin_store.current_model())
+                    self.assertEqual(after['light_fixtures'],changed['light_fixtures'])
+                    twin_store.revert(prior);self.assertEqual(twin_store.current_model(),before)
+                    twin_store.revert(response.json()['round']);self.assertEqual(twin_store.current_model(),after)
+        code,output=run_node(PRELUDE+r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {mirrorLightBatch,mirrorPlacementSnapshot,followMirrorPlacements}=await import(file('static/twin/editor/bath_lights.js'));
+const close=(a,b)=>{if(typeof a==='number')assert.ok(Math.abs(a-b)<1e-8);
+else if(Array.isArray(a)){assert.equal(a.length,b.length);a.forEach((v,i)=>close(v,b[i]));}
+else if(a&&typeof a==='object'){assert.deepEqual(Object.keys(a).sort(),Object.keys(b).sort());for(const k in a)close(a[k],b[k]);}
+else assert.equal(a,b);};
+for(const [index,c] of input.cases.entries()){
+ // model_frame is derived outbound data, present only in the editor plan.
+ for(const p of [c.plan,c.expected])for(const rows of Object.values(p.light_fixtures))for(const f of rows)f.model_frame={glow:['Diffuser']};
+ const before=structuredClone(c.plan),local=applyLocal(c.plan,c.op);assert.ok(local);
+ close(local.plan.light_fixtures,c.expected.light_fixtures);
+ assert.deepEqual(local.plan.light_fixtures_meta,c.expected.light_fixtures_meta);
+ const b=before.buildings[0],r=b.runs[0],lights=c.op.elements[0].upper.lights;
+ const batch=mirrorLightBatch(before,b,r,0,'entities',{entity:lights.entity,entities:lights.entities||null});
+ console.log('CARD '+JSON.stringify({index,batch}));
+ const card=structuredClone(before);
+ for(const o of batch.ops){
+  if(o.op==='delete_light_fixture'){card.light_fixtures[o.entity_id]=card.light_fixtures[o.entity_id].filter(f=>f.id!==o.id);if(!card.light_fixtures[o.entity_id].length)delete card.light_fixtures[o.entity_id];}
+  if(o.op==='add_light_fixture')(card.light_fixtures[o.entity_id]??=[]).push(structuredClone(o.fixture));
+  if(o.op==='set_light_output')((card.light_fixtures_meta??={})[o.entity_id]??={}).output_lm=o.output_lm;
+  if(o.op==='update_run')card.buildings[0].runs[0].elements=structuredClone(o.elements);
+ }
+ assert.ok(followMirrorPlacements(mirrorPlacementSnapshot(before),card));
+ close(card.light_fixtures,local.plan.light_fixtures);
+ assert.deepEqual(card.light_fixtures_meta,local.plan.light_fixtures_meta);
+ close(c.plan,before);
+}
+""",dict(root=Path(__file__).resolve().parents[1].as_posix(),cases=cases))
+        self.assertEqual(code,0,output)
+        cards=[json.loads(line[5:]) for line in output.splitlines() if line.startswith('CARD ')]
+        self.assertEqual(len(cards),len(cases))
+        for card in cards:
+            changed,_=ops.apply(models[card['index']],card['batch'])
+            expected=cases[card['index']]['expected']
+            self.assertEqual(changed['light_fixtures'],expected['light_fixtures'])
+            self.assertEqual(changed['light_fixtures_meta'],expected['light_fixtures_meta'])
+            self.assertEqual(changed['buildings'][0]['runs'][0]['elements'][0]['upper']['lights'],
+                             expected['buildings'][0]['runs'][0]['elements'][0]['upper']['lights'])
+
+    def test_ha_link_includes_deviceless_registry_and_state_lights(self):
+        from services import twin_ha,ha_api
+        from test_twin_house_save_stable import MemoryHouse,TestClient,main
+        from test_twin_model_ops_more import _people
+        with patch.object(ha_api,'mode',return_value='direct'), \
+             patch.object(ha_api,'get_area_registry',return_value=[dict(area_id='bath',name='Bath')]), \
+             patch.object(ha_api,'get_floor_registry',return_value=[]), \
+             patch.object(ha_api,'get_entity_registry',return_value=[dict(entity_id='light.registry_only',device_id=None)]), \
+             patch.object(twin_ha.house,'_catalogue',return_value=[]):
+            source=twin_ha.catalogue()
+        self.assertEqual(source['devices'],[])
+        self.assertEqual(source['light_entities'],['light.registry_only'])
+        p,_,_=install()
+        with MemoryHouse(p,persist=True),patch.object(main,'_house_ha_context',return_value=(p,source)), \
+             patch.object(ha_api,'get_states',return_value=[dict(entity_id='light.bathroom_vanity',state='off',attributes={})]):
+            response=TestClient(main.app).get('/api/house/ha/link',headers=_people()['parent'])
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json()['light_entities'],['light.bathroom_vanity','light.registry_only'])
 
     def test_shared_switch_warning_python_js_parity(self):
         p,b,r=install()

@@ -1320,7 +1320,7 @@ def run_fit(building,run,corners=None,plan=None):
                     if any(any(light_entity(l,j) in entities for j in range(len(l['ids']))) for e in r.get('elements',[]) if e.get('upper',{}).get('type')=='mirror' and (l:=e['upper'].get('lights'))):
                         key=(other['id'],room['id'])
                         if key not in seen:
-                            seen.add(key);issues.append(dict(element=i,kind='lights',message=f"These lights share a switch with {room.get('name') or room['id']}."))
+                            seen.add(key);issues.append(dict(element=i,kind='switch_share',message=f"These lights share a switch with {room.get('name') or room['id']}."))
         if bath and e['upper']['type']=='mirror' and e['upper'].get('lights') and max(lo,f['line']['start'])+3/12>min(hi,f['line']['end'])-3/12:
             issues.append(dict(element=i,kind='lights',message='The mirror lights cannot be placed; move the mirror inside the wall.'))
         if bath and e['upper']['type'] in ('mirror','medicine') and parsed['uppers']['bottom_in']<parsed['counter_in']+4:

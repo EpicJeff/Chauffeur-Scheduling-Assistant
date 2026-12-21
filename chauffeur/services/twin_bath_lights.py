@@ -106,7 +106,23 @@ def follow_placements(before, plan, building_id=None):
             previous=prior.get(index)
             if not _placements_equal((previous[0],previous[2],previous[3]) if previous else None,(entry[0],entry[2],entry[3])):
                 replaced.update(follow_run(plan,b,current,indices={index}))
-            else: sync_models(plan,b,old[1],current,indices={index})
+            else:
+                # Card batches already moved these rows. Plain update_run must
+                # perform the same move without erasing hand placement.
+                fixtures=plan.get('light_fixtures',{})
+                for fid,source,target in zip(entry[2],previous[1],entry[1]):
+                    if source==target: continue
+                    rows=fixtures.get(source,[])
+                    fixture=next((f for f in rows if f['id']==fid),None)
+                    if fixture is None: continue
+                    rows.remove(fixture)
+                    fixtures.setdefault(target,[]).append(fixture)
+                    if not rows: fixtures.pop(source,None)
+                    meta=plan.get('light_fixtures_meta',{})
+                    output=meta.get(source,{}).get('output_lm')
+                    if output is not None and meta.get(target,{}).get('output_lm') is None:
+                        plan.setdefault('light_fixtures_meta',{}).setdefault(target,{})['output_lm']=output
+                sync_models(plan,b,old[1],current,indices={index})
     return replaced
 
 

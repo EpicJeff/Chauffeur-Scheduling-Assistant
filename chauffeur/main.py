@@ -7995,6 +7995,7 @@ def house_ha_link():
     from services import ha_api, twin_display, twin_ha
     model, source = _house_ha_context()
     states = {row['entity_id']: row for row in ha_api.get_states()} if source['available'] else {}
+    light_entities = sorted(set(source.get('light_entities', [])) | {eid for eid in states if eid.startswith('light.')})
     # The editor lists everything, hidden included, as the house shows it (Show as).
     catalogue = twin_display.catalogue(model, source, states, include_hidden=True)
     names = {d['device_id']: d['name'] for d in source['devices']}
@@ -8016,7 +8017,7 @@ def house_ha_link():
         if room['id'] in suggestions:
             row['suggested'] = suggestions[room['id']]
         rooms.append(row)
-    return {**catalogue, 'rooms': rooms,
+    return {**catalogue, 'rooms': rooms, 'light_entities': light_entities,
             'unlinked': [{'area_id': a['area_id'], 'name': a['name']}
                          for a in catalogue['areas'] if a['area_id'] not in linked],
             'devices': [{**d, 'placed': placed.get(d['device_id']), 'auto': auto.get(d['device_id']),
