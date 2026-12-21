@@ -1137,7 +1137,9 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   if (!opts.bakeSource) captureBakeMaterials(root);
   if (!opts.bakeSource) {
     const owned=bakeOwned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
-    makeBakeSource = () => !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
+    // Only High/Max draw the canonical receiving detail. Cheaper tiers rebuild
+    // the neutral house so one atlas serves the editor, runner and every viewer.
+    makeBakeSource = () => (tier === 'high' || tier === 'max') && !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
       : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
         {viewing: !!opts.viewing, bakeSource: true, gutters: placement}).root;
     registerBakeSource(root, makeBakeSource, {children:owned});

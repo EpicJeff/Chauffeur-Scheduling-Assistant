@@ -168,6 +168,29 @@ def test_http_queue_and_bake_uploads():
         assert c.client.get(QUEUE + '/jobs/missing/house', headers=headers).status_code == 404
 
 
+def test_finish_route_keeps_valid_mismatch_and_drops_bad_shape():
+    from services import twin_bake_queue
+    valid = {'key': 'runner', 'parts': [{'id': 'plan', 'label': 'Authored plan', 'key': 'abc'}]}
+    for mismatch in (valid, {'key': [], 'parts': []}, {'key': 'runner', 'parts': [None]}):
+        seed()
+        with Ctx() as c:
+            job = twin_bake_queue.enqueue(ts.current_id(), KEY, False, None)
+            headers = {'X-Runner-Token': mint(c)}
+            claimed = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
+            assert claimed.status_code == 200
+            response = c.client.post(QUEUE + '/jobs/' + job['id'] + '/finish', headers=headers,
+                                     json={'runner': 'pc-test', 'ok': False,
+                                           'error': 'key-mismatch: runner', 'mismatch': mismatch})
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result['error'] == 'key-mismatch: runner'
+            recent = c.client.get(QUEUE, headers=c.mum).json()['recent'][0]
+            if mismatch == valid:
+                assert result['mismatch'] == recent['mismatch'] == valid
+            else:
+                assert 'mismatch' not in result and 'mismatch' not in recent
+
+
 def launch(c, token):
     response = c.client.post(QUEUE + '/launch-code', headers={'X-Runner-Token': token})
     assert response.status_code == 200, response.text

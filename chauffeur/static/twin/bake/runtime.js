@@ -177,6 +177,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let parentProbed = false;
   let stopped = false, allowed = false, permissionChecked = false, atlas = null, pending = null, layout = requestedLayout || options(8);
   let preparedAtlas = null;
+  let keyAtlas = null;
+  let mismatch = null;
   const prepareAtlas = () => atlas || pending ? Promise.resolve(atlas || pending)
     : (preparedAtlas ||= loadAtlas(root, round, layout, {signal: halt.signal, apply: false})
       .catch(error => { preparedAtlas = null; throw error; }));
@@ -213,7 +215,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function clearFailure(source = null) {
     if (authPaused || layerOverflow || source && failureSource !== source) return;
-    failure = ''; failureSource = null; errorReason = null;
+    failure = ''; failureSource = null; errorReason = null; mismatch = null;
     if (!allowed) { clearRetry(); retryAttempts = 0; manualWait = false; }
     showProgress();
   }
@@ -236,6 +238,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const lapsed = source === 'bake' && error?.lapsed === true && lapseStreak++ < 3;
     failureSource = source;
     errorReason = error?.message || String(error);
+    mismatch = errorReason.startsWith('key-mismatch: ') && Array.isArray(error.parts)
+      ? {key: error.key, parts: error.parts} : null;
     authPaused ||= !lapsed && needsResume() && error?.status === 401;
     clearRetry();
     failure = authPaused ? signOutMessage : lapsed ? 'Lighting bake paused while this tab was asleep; resuming.' : source === 'refresh' || !needsResume()
@@ -910,7 +914,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (running) { pendingForce ||= force; pendingRun ||= runningGeneration !== generation; return; }
     clearRetry();
     if (force) forceIntent = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
-    failure = ''; failureSource = null; errorReason = null;
+    failure = ''; failureSource = null; errorReason = null; mismatch = null;
     progress = {...(inspectOnly ? {done: force ? 0 : progress.done, total: lights.length} : {done: 0, total: 0}), grid: progress.grid};
     running = true; runningGeneration = generation; showProgress();
     const mine = generation, input = lightsKey;
@@ -1060,8 +1064,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!recordsConfirmed) await requireModelRecords();
       const prepared = await prepareAtlas();
       check();
+      keyAtlas = prepared;
       return prepared.key;
     },
+    keyParts: () => keyAtlas || atlas || pending,
     get models() { return models; },
     flushFrame: () => models?.flushFrame(),
     isFresh: device => valid() && (fresh.has(device) || fresh.has(groupOf(device)?.device)),
@@ -1083,7 +1089,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
         : !permissionChecked ? 'Checking baked lighting...' : !allowed ? 'Only a parent can bake lighting' : lightsReason),
       staleGrids: [...staleGrids], key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
-      ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || pageReason() }),
+      ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || pageReason(),
+      ...(mismatch ? {mismatch} : {}) }),
     // Members of a fresh shared channel are fresh: the live layer asks by its own lamp ids.
     fresh: () => valid() ? [...fresh].flatMap(id => [id, ...(lights.find(l => l.device === id)?.members || [])]) : [], light, idle, refresh,
     occlusionRoot: () => atlas?.sourceRoot || root,
@@ -1194,7 +1201,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!valid()) return;
       if (job.state === 'cancelled' && background.cancelledForFallback?.(job.id)) return;
       if (job.state === 'done') controller.refresh().catch(error => { if (valid()) { queueError = error.message; showProgress(); } });
-      else if (!(job.error === 'replaced' && background.active())) { queueError = jobMessage(job); showProgress(); }
+      else if (!(job.error === 'replaced' && background.active())) { queueError = jobMessage(job, controller.keyParts()); showProgress(); }
     });
   }
   function initialize() {
@@ -1240,12 +1247,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (!valid()) return;
         text = await readManifest(pending.key);
       }
-      if (expectedKey && (pending?.key || atlas?.key) !== expectedKey)
-        throw new Error(`key-mismatch: ${pending?.key || atlas?.key}`);
+      if (expectedKey && (pending?.key || atlas?.key) !== expectedKey) {
+        const built = pending || atlas;
+        throw Object.assign(new Error(`key-mismatch: ${built.key}`), {key: built.key, parts: built.parts});
+      }
       if (mode !== 'manual') allowed = canBake && await mayBake(api, `api/house/bakes/${pending?.key || atlas.key}`, owner);
       permissionChecked = true;
       if (!valid()) return;
-      failure = ''; errorReason = null;
+      failure = ''; errorReason = null; mismatch = null;
       if (typeof text === 'string' || allowed) { manifestRead = true; await begin(text); }
       else manifestRead = true;
       if (!valid()) return;

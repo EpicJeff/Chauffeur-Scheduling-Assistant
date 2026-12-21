@@ -1359,9 +1359,9 @@ await regression('Task 25 sink defaults inherit authored appliance finish except
 });
 await regression('Task 25 beverage and single wine handles follow the nearest wall end during live drag',async()=>{
  const {createRunDrag}=await import(file('static/twin/run_drag.js')),{boxGeometry}=await import(file('static/twin/twin_generator.js'));
- for(const type of ['beverage_fridge','wine_column']){
-  const p=plan([{type,upper:{type:'none'}}],{at:10}),b=p.buildings[0],r=b.runs[0],o=await build(p),next=structuredClone(p),nr=next.buildings[0].runs[0];nr.at=25;
- const cold=await build(next),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier:'high'});
+ for(const tier of ['high','max'])for(const type of ['beverage_fridge','wine_column']){
+  const p=plan([{type,upper:{type:'none'}}],{at:10}),b=p.buildings[0],r=b.runs[0],o=await build(p,tier),next=structuredClone(p),nr=next.buildings[0].runs[0];nr.at=25;
+ const cold=await build(next,tier),partsFor=id=>source(o,id),drag=createRunDrag({building:b,run:r,parent:o.groups.levels['b:L'],parts:partsFor(r.id),partsFor,boxGeometry,tier});
  try{assert.equal(drag.update(next.buildings[0],nr),false,'handle flips at midpoint');drag.preview(next.buildings[0]);compareDrag(drag,cold);
   const before=localTriangles(o,p,'hardware').filter(t=>t.c[1]<7),after=localTriangles(cold,next,'hardware').filter(t=>t.c[1]<7);
    assert.ok(before.length&&after.length,'appliance handles present below the wine bridge');

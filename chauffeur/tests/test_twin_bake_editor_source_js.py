@@ -37,6 +37,7 @@ try {
  await test('editor_and_viewer_share_atlas_key_and_charts',()=>{
   roots();v=buildAtlas(vr,viewer.plan,layout);e=buildAtlas(er,editor.plan,layout);
   assert.equal(e.key,v.key);assert.equal(e.room.charts.length,v.room.charts.length);
+  assert.deepEqual(e.parts,v.parts,'editor and viewer diagnose the same receiving batches');
   const walls=e.room.charts.filter(c=>c.mesh.material.name==='interior_wall');
   assert.ok(walls.length);assert.ok(walls.every(c=>materialParts(c).length),'editor walls receive the neutral charts');
   console.log('  key '+e.key+' charts '+e.room.charts.length);

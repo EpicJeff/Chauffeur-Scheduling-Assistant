@@ -9,6 +9,28 @@ const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r))
 const poll=async()=>{document.dispatchEvent(new Event('visibilitychange'));await flush();};
 let failures=0;
 async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){failures++;console.error('FAIL '+name,e);}}
+await regression('mismatch names the most specific part, counts peers and logs once',()=>{
+ const part=(id,label,key='same')=>({id,label,key});
+ const own=[part('plan','Authored plan'),part('building:b','Home'),part('building:b/level:L1','Ground'),
+  part('building:b/level:L1/batch:kitchen','Kitchen cabinets on Ground'),part('building:b/level:L1/batch:walls','Walls on Ground')];
+ const error='key-mismatch: runner',job={id:'diagnostic',key:'expected',error,mismatch:{key:'runner',parts:own.slice(0,4).map(p=>({...p,key:'different'})).concat(own[4])}};
+ let logs=[];const warn=console.warn;console.warn=(...args)=>logs.push(args);
+ try{
+  assert.equal(jobMessage(job,{key:'expected',parts:own}),'Bake runner built Kitchen cabinets on Ground differently');
+  jobMessage(job,{key:'expected',parts:own});assert.equal(logs.length,1);assert.deepEqual(logs[0].slice(1),[own,job.mismatch.parts]);
+  const several={...job,id:'several',mismatch:{key:'runner',parts:own.map(p=>({...p,key:'different'}))}};
+  assert.equal(jobMessage(several,{key:'expected',parts:own}),'Bake runner built Kitchen cabinets on Ground differently and 1 more');
+  const folded=own.filter(p=>!p.id.includes('/batch:')).concat(part('site','Yard and site'));
+  const foldedJob={...job,id:'folded-site',mismatch:{key:'runner',parts:folded.map(p=>({...p,key:'different'}))}};
+  assert.equal(jobMessage(foldedJob,{key:'expected',parts:folded}),'Bake runner built Ground differently and 1 more');
+  const missing={...job,id:'missing',mismatch:{key:'runner',parts:[...own,part('building:b/level:L1/batch:extra','Porch on Ground')]}};
+  assert.equal(jobMessage(missing,{key:'expected',parts:own}),'Bake runner sees a part this editor does not: Porch on Ground');
+  const absent={...job,id:'absent',mismatch:{key:'runner',parts:own.slice(0,-1)}};
+  assert.equal(jobMessage(absent,{key:'expected',parts:own}),'Bake runner does not see a part this editor has: Walls on Ground');
+  assert.equal(jobMessage(job),error);assert.equal(jobMessage(job,{key:'new-draft',parts:own}),error);
+  assert.equal(jobMessage({...job,mismatch:null},{key:'expected',parts:own}),error);
+ }finally{console.warn=warn;}
+});
 await regression('history is baseline; live and enqueued finishes emit once across subscribers',async()=>{
  let value={runner:{connected:true},active:null,recent:[{id:'old-fail',state:'failed',publish:true,error:'historic error'},{id:'old-done',state:'done',publish:true,publish_result:'published'}]};
  globalThis.fetch=async(u,i={})=>Response.json(i.method==='POST'?{id:'here',state:'queued',publish:true}:value);
