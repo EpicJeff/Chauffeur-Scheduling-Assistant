@@ -758,7 +758,9 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
       const fridgeBandTop=e.upper.type==='stacked'?stackedSplit(72*I,ceilingTop):top;
       const fridgeCabinet=e.type==='fridge'&&(e.variant==='panel'||e.upper.type!=='none');
       const fridgeDepth=e.variant==='bare'?(SIZES.fridge_depth_in+(e.forward_in??0))*I:depth;
-      const fridgeOpening=model&&e.type==='fridge'?modelOpening(e.model,s.index,a,b,0,
+      // Panelled models fit between the retained 0.75 in carcass gables.
+      const fridgeInset=e.variant==='panel'?.75*I:0;
+      const fridgeOpening=model&&e.type==='fridge'?modelOpening(e.model,s.index,a+fridgeInset,b-fridgeInset,0,
         fridgeCabinet?fridgeBandTop-.75*I:runTop(building,{...run,top:'ceiling'}).top_in*I,fridgeDepth,0,
         {frontMin:e.variant==='bare'?(panelInsets(e).some(Boolean)?fridgeDepth:depth):null}):null;
       if(fridgeOpening){
