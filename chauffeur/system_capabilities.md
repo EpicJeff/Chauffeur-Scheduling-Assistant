@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1188 (2026-12-20).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1189 (2026-12-21).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1189 (2026-12-21, node and Python tests on invented fixtures, demo shots checked, NOT device-verified): stair Auto width and a closed floor band around stair openings, piece 2 of stair wall fit.**
+
+Design `docs/design/stair-wall-fit.md` (piece 2); plan `docs/design/stair-wall-fit-plan.md` Tasks 3-5.
+
+- **Auto width.** A straight stair with `width_auto: true` fits its width to the walls beside it (`fit_stair_width` in `services/twin_stairs.py`, `fitStairWidth` in `static/twin/twin_stairs.js`, kept in parity): both walls 2-8 ft apart: fill the clear width (floored to 1e-6 ft) and centre; under 2 ft: unchanged; over 8 ft or one wall: keep the width and slide snug to the nearer face only if it is within 4 ft of the stair edge. Fits reach a fixed point. New stairs start on Auto when walls stand on both sides (else 3 ft); L and U stairs show Auto greyed with the reason. The stair card has an Auto checkbox on the Width row; typing a width turns Auto off; a rejected change restores the card. Argyle can set width auto.
+- **Re-fit.** Wall, joint and level changes on levels an Auto stair touches re-fit it, scoped to the edited building, on the server and in the editor's local ops; a wall drag release that re-fits a stair settles the whole view at once so the flight and both floor holes redraw before the server answers.
+- **Closed band.** Where a lower room's flat ceiling sits below the slab above, stair opening edges (`stairHoleEdges` in `twin_ceilings.js`, `stairCutEdges` in `twin_generator.js`) now run from that ceiling line to the slab bottom on all sides, contained or trimmed, so no slot is open between the ceiling and the slab. No band: geometry byte-identical. Adjacent flat spans on trimmed edges merge into one quad.
+- **Tests.** `tests/test_twin_stair_auto_width.py`, `tests/test_twin_stair_auto_width_js.py`, `tests/test_twin_stair_band_closure_js.py`, plus updates in the stair draw, editor, ceilings and bake-key tests.
+- **Bake.** Stamp `+stair-wall-fit-2` for houses with a settled stair.
+- **Cost.** No new draws, shaders or texture units. Wall-fit demo: closed band +2 triangles (5212 -> 5214). Demos `twin-stairs-band-up`, `twin-stairs-auto` (opt-in).
 
 **v2.499.1187 (2026-12-20, node tests on invented fixtures, NOT device-verified): stair wall rails through the floor band and stair openings trimmed to the room, piece 1 of stair wall fit.**
 
