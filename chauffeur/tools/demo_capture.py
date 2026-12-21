@@ -208,6 +208,8 @@ SURFACE_LABELS['twin-room-fireplace-lamp'] = 'wall lamp mounted on the room fire
 SURFACE_LABELS['twin-room-fireplace-lamp-close'] = 'close-up of the wall lamp facing out of the chimney breast'
 SURFACE_LABELS['twin-yard-fireplace'] = 'Freestanding patio fireplace with stone band, full mantel, fire and chimney'
 SURFACE_LABELS['twin-bath-card'] = 'Bathroom card with vanity controls and mirror lights'
+SURFACE_LABELS['twin-bath-card-lights'] = 'Mirror lights card with One switch selected'
+SURFACE_LABELS['twin-bath-card-lights-each'] = 'Mirror lights card with Each light selected and two light entities'
 SURFACE_LABELS['twin-bath-model-mirror'] = 'Library mirror glass reflecting the room, with an authored dark frame'
 SURFACE_LABELS.update(dict(zip(BATH_VANITY_LIGHT_STILLS, (
     'Vanity and mirror with bundled lamp fixtures at night, High tier',
@@ -911,6 +913,9 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && seen('#piece-card [aria-label="Window type"]') && seen('#piece-card [aria-label="Grilles"]');
   }
   if (shot === 'twin-bath-card') ready = seen('#piece-card [aria-label="Counter height (in)"]') && seen('#piece-card [aria-label="Element 1 Mirror lights"]');
+  if (shot === 'twin-bath-card-lights') ready = seen('#piece-card [aria-label="Element 1 Switch"]') && document.querySelector('#piece-card [aria-label="Element 1 Switch"]')?.value === 'one';
+  if (shot === 'twin-bath-card-lights-each') ready = seen('#piece-card [aria-label="Element 1 Switch"]') && document.querySelector('#piece-card [aria-label="Element 1 Switch"]')?.value === 'each'
+    && seen('#piece-card [aria-label="Element 1 Light 1"]') && seen('#piece-card [aria-label="Element 1 Light 2"]');
   if (['twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub'].includes(shot)) ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true
     && view.plan?.buildings?.some(b => b.runs?.some(r => r.kind === 'bath' && !['ghost', 'proposal'].includes(r.state)));
   if (['twin-bath-shower-low', 'twin-bath-shower-semi-low', 'twin-bath-tub-low'].includes(shot)) ready = path.endsWith('/house/editor') && twin && view.tier === 'low' && window.__editor?.ready === true;
@@ -2085,7 +2090,7 @@ def _close_room_fireplace_lamp(editor):
 
 
 def _still_names(shots):
-    return [name for shot in shots for name in (('twin-bath-vanities', 'twin-bath-card') if shot == 'twin-bath-vanities' else ('twin-kitchen-fixtures', 'twin-kitchen-fixtures-card') if shot == 'twin-kitchen-fixtures' else ('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-island', 'twin-island-card') if shot == 'twin-island' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
+    return [name for shot in shots for name in (('twin-bath-vanities', 'twin-bath-card', 'twin-bath-card-lights', 'twin-bath-card-lights-each') if shot == 'twin-bath-vanities' else ('twin-kitchen-fixtures', 'twin-kitchen-fixtures-card') if shot == 'twin-kitchen-fixtures' else ('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-island', 'twin-island-card') if shot == 'twin-island' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
             ROOM_FIREPLACE_LAMP_SHOTS if shot == 'twin-room-fireplace-lamp' else
             PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
@@ -3957,6 +3962,14 @@ def _capture_pages(served, data, token, out, shots):
                         editor.evaluate("() => window.__editor.clickPiece('run:0','synth-house')")
                         editor.get_by_label('Counter height (in)', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         save(editor, 'twin-bath-card', True)
+                        switch = editor.locator('[aria-label="Element 1 Switch"]')
+                        switch.scroll_into_view_if_needed()
+                        save(editor, 'twin-bath-card-lights', True)
+                        switch.select_option('each')
+                        editor.get_by_label('Element 1 Light 1', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
+                        editor.get_by_label('Element 1 Light 2', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
+                        editor.get_by_label('Element 1 Switch', exact=True).scroll_into_view_if_needed()
+                        save(editor, 'twin-bath-card-lights-each', True)
                     if shot == 'twin-room-fireplace-lamp':
                         with _shot_stage('twin-room-fireplace-lamp-close', 'fireplace lamp close-up', timeout=READY_TIMEOUT):
                             _close_room_fireplace_lamp(editor)

@@ -1,5 +1,6 @@
 import { movePieceHost } from './lot_frame.js';
 import { mirrorPlacementSnapshot, followMirrorPlacements, mirrorLightOwner } from './bath_lights.js';
+export { mirrorSwitchRepair } from './bath_lights.js';
 import { plantSpeciesMap } from '../plant_species.js';
 import { floorPiece, OPS as RUN_OPS, applyRunOperation, normalizeRuns, runFrame, islandFrame } from '../kitchen_runs.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';

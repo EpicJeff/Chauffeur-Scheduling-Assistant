@@ -573,10 +573,12 @@ def _bath_record_error(value):
             if 'lights' in u:
                 if not mirror: return 'Lights go on a mirror.'
                 lights=u['lights']
-                if not isinstance(lights,dict) or set(lights)-{'style','entity','ids','model'} or lights.get('style') not in ('sconces','bar','pendants'):
+                if not isinstance(lights,dict) or set(lights)-{'style','entity','ids','model','entities'} or lights.get('style') not in ('sconces','bar','pendants'):
                     return 'Choose sconces, bar or pendants for the lights.'
                 if not isinstance(lights.get('entity'),str) or not re.fullmatch(r'light\.[a-z0-9_]+',lights['entity']): return 'Choose a light entity for the mirror lights.'
                 if not isinstance(lights.get('ids'),list) or any(not isinstance(fid,str) for fid in lights['ids']): return 'Choose fixture ids for the mirror lights.'
+                if 'entities' in lights and (not isinstance(lights['entities'],list) or len(lights['entities'])!=len(lights['ids']) or any(not isinstance(v,str) or not re.fullmatch(r'light\.[a-z0-9_]+',v) for v in lights['entities'])):
+                    return 'Choose a light entity for each mirror light.'
                 if 'model' in lights:
                     from services import twin_model_records
                     if lights['model'] is None: del lights['model']
@@ -1228,7 +1230,7 @@ def _corner_pairs(building,include_butts=False):
 def run_corners(building,butts=False): return _corner_pairs(building,bool(butts))
 
 
-def run_fit(building,run,corners=None):
+def run_fit(building,run,corners=None,plan=None):
     if floor_piece(run): return _island_fit(building,run)
     f=run_frame(building,run)
     if f is None or f['room'] is None: return []
@@ -1307,6 +1309,18 @@ def run_fit(building,run,corners=None):
                 if e['type']=='laundry' and e['variant']=='single': add(s['index'],'fill',opening-36,'exceeds its maximum width by {inches} in.')
     for e,s in zip(parsed['elements'],f['elements']):
         i=s['index']; lo=s['lo_ft']; hi=s['hi_ft']
+        if bath and e['upper']['type']=='mirror' and e['upper'].get('lights'):
+            from services.twin_bath_lights import light_entity
+            lights=e['upper']['lights']; entities={light_entity(lights,j) for j in range(len(lights['ids']))}; seen=set()
+            for other in (plan or {}).get('buildings',[building]):
+                for r in other.get('runs',[]):
+                    if r.get('kind')!='bath' or r.get('state') in ('ghost','proposal'): continue
+                    room=(run_frame(other,r) or {}).get('room')
+                    if not room or (other['id']==building['id'] and room['id']==(f.get('room') or {}).get('id')): continue
+                    if any(any(light_entity(l,j) in entities for j in range(len(l['ids']))) for e in r.get('elements',[]) if e.get('upper',{}).get('type')=='mirror' and (l:=e['upper'].get('lights'))):
+                        key=(other['id'],room['id'])
+                        if key not in seen:
+                            seen.add(key);issues.append(dict(element=i,kind='switch_share',message=f"These lights share a switch with {room.get('name') or room['id']}."))
         if bath and e['upper']['type']=='mirror' and e['upper'].get('lights') and max(lo,f['line']['start'])+3/12>min(hi,f['line']['end'])-3/12:
             issues.append(dict(element=i,kind='lights',message='The mirror lights cannot be placed; move the mirror inside the wall.'))
         if bath and e['upper']['type'] in ('mirror','medicine') and parsed['uppers']['bottom_in']<parsed['counter_in']+4:
@@ -1850,7 +1864,7 @@ def apply_op(model,op,actor='person'):
     elif r.get('kind')=='bath_floor': words=words.replace('kitchen run','tub')
     elif r.get('kind')=='bath': words=words.replace('kitchen run','bathroom')
     elif r.get('kind')=='island': words=words.replace('kitchen run','table' if r.get('form')=='table' else 'island')
-    if op['op']!=OPS[2]: words+=''.join(' '+i['message'] for i in run_fit(b,r))
+    if op['op']!=OPS[2]: words+=''.join(' '+i['message'] for i in run_fit(b,r,plan=model))
     return words
 
 

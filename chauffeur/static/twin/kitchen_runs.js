@@ -1,5 +1,5 @@
 import { cachedModelRecord } from './twin_library.js';
-import { lampModelError, pendantMinDrop } from './bath_lamp.js';
+import { lampModelError, pendantMinDrop, lightEntity } from './bath_lamp.js';
 // Kitchen runs; keep services/twin_runs.py in step with this file.
 import { wallFaceFrame, wallFaceLine, wallFaceRects, segDist, contains } from './wall_face.js';
 import { recordError as fireplaceRecordError } from './room_fireplaces.js';
@@ -473,9 +473,10 @@ function bathRecordError(value){
       if('lights' in u){
         if(!mirror)return 'Lights go on a mirror.';
         const lights=u.lights;
-        if(!object(lights)||Object.keys(lights).some(k=>!['style','entity','ids','model'].includes(k))||!['sconces','bar','pendants'].includes(lights.style))return 'Choose sconces, bar or pendants for the lights.';
+        if(!object(lights)||Object.keys(lights).some(k=>!['style','entity','ids','model','entities'].includes(k))||!['sconces','bar','pendants'].includes(lights.style))return 'Choose sconces, bar or pendants for the lights.';
         if(typeof lights.entity!=='string'||!/^light\.[a-z0-9_]+$/.test(lights.entity)||lights.entity.trim()!==lights.entity)return 'Choose a light entity for the mirror lights.';
         if(!Array.isArray(lights.ids)||lights.ids.some(id=>typeof id!=='string'))return 'Choose fixture ids for the mirror lights.';
+        if('entities' in lights&&(!Array.isArray(lights.entities)||lights.entities.length!==lights.ids.length||lights.entities.some(v=>typeof v!=='string'||!/^light\.[a-z0-9_]+$/.test(v)||v.trim()!==v)))return 'Choose a light entity for each mirror light.';
         if('model' in lights){
           if(lights.model===null)delete lights.model;
           else{
@@ -925,7 +926,7 @@ function cornerPairs(building,includeButts=false,involving=null,settledFrames=nu
   return out;
 }
 export function runCorners(building,{butts=false,involving=null,settledFrames=null}={}){return cornerPairs(building,Boolean(butts),involving,settledFrames);}
-export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
+export function runFit(building,run,corners=null,{buttsIncluded=false,plan=null}={}){
   if(floorPiece(run))return islandFit(building,run);
   const f=runFrame(building,run);if(!f?.room)return [];
   const p=kitchenRun(run),issues=[],cornerSpans=[];
@@ -979,6 +980,18 @@ export function runFit(building,run,corners=null,{buttsIncluded=false}={}){
   }
   for(const s of f.elements){
     const i=s.index,e=p.elements[i],lo=s.lo_ft,hi=s.hi_ft;
+    if(bath&&e.upper.type==='mirror'&&e.upper.lights){
+      const entities=new Set(e.upper.lights.ids.map((_,j)=>lightEntity(e.upper.lights,j))),seen=new Set();
+      for(const other of plan?.buildings||[building])for(const r of other.runs||[]){
+        if(r.kind!=='bath'||['ghost','proposal'].includes(r.state))continue;
+        const room=runFrame(other,r)?.room;
+        if(!room||other.id===building.id&&room.id===f.room?.id)continue;
+        if((r.elements||[]).some(e=>e.upper?.type==='mirror'&&e.upper.lights?.ids.some((_,j)=>entities.has(lightEntity(e.upper.lights,j))))){
+          const key=JSON.stringify([other.id,room.id]);if(seen.has(key))continue;seen.add(key);
+          issues.push({element:i,kind:'switch_share',message:`These lights share a switch with ${room.name||room.id}.`});
+        }
+      }
+    }
     if(bath&&e.upper.type==='mirror'&&e.upper.lights&&Math.max(lo,f.line.start)+3/12>Math.min(hi,f.line.end)-3/12)
       issues.push({element:i,kind:'lights',message:'The mirror lights cannot be placed; move the mirror inside the wall.'});
     if(bath&&['mirror','medicine'].includes(e.upper.type)&&p.uppers.bottom_in<p.counter_in+4)

@@ -3533,7 +3533,8 @@ def _apply_unfollowed(model, op: dict, actor: str = 'person', *, ha_catalogue=No
     if kind in twin_fixtures.OPS:
         try:
             if kind=='update_light_fixture' and isinstance(op.get('change'),dict) and set(op['change'])=={'model'}:
-                if any(lights.get('entity')==op.get('entity_id') and op.get('id') in lights.get('ids',[])
+                from services.twin_bath_lights import light_entity
+                if any(any(light_entity(lights,i)==op.get('entity_id') and fid==op.get('id') for i,fid in enumerate(lights.get('ids',[])))
                        for b in model['buildings'] for r in b.get('runs',[]) if r.get('kind')=='bath'
                        for e in r.get('elements',[]) if e.get('upper',{}).get('type')=='mirror'
                        for lights in [e['upper'].get('lights',{})]):
