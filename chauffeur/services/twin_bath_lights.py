@@ -118,9 +118,9 @@ def follow_placements(before, plan, building_id=None):
         prior={e[0]:e for e in old[0]} if old else {}
         for entry in expected:
             index=entry[0]
-            if entry[3] is None: continue
             previous=prior.get(index)
             if previous and previous[2]==entry[2]: _move_rows(plan,previous,entry)
+            if entry[3] is None: continue
             # Rebind first, then re-place only when geometry or ids changed.
             if not _placements_equal((previous[0],previous[2],previous[3]) if previous else None,(entry[0],entry[2],entry[3])):
                 replaced.update(follow_run(plan,b,current,indices={index}))

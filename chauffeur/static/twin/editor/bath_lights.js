@@ -154,9 +154,10 @@ export function followMirrorPlacements(before, plan, buildingId=null) {
   for(const [key,current] of mirrorPlacementSnapshot(plan,buildingId)){
     const [bid,rid]=JSON.parse(key),b=plan.buildings.find(b=>b.id===bid),r=b.runs.find(r=>r.id===rid),old=before.get(key);
     for(const entry of current.expected){
-      const index=entry[0];if(entry[3]===null)continue;
+      const index=entry[0];
       const previous=old?.expected.find(e=>e[0]===index);
       if(previous&&placementsEqual(previous[2],entry[2]))moveMirrorRows(plan,previous,entry);
+      if(entry[3]===null)continue;
       // Rebind first, then re-place only when geometry or ids changed.
       if(!placementsEqual(previous&&[previous[0],previous[2],previous[3]],[entry[0],entry[2],entry[3]])){
         if(!followMirrorLights(plan,b,r,new Set([index])))return false;
@@ -308,7 +309,7 @@ export function bathroomLightEntities(state, room, building) {
   const area=(state.areas||[]).find(a=>a.area_id===room?.ha_area||a.name?.toLowerCase()===String(room?.ha_area||'').toLowerCase())?.area_id??room?.ha_area;
   const found=new Map();
   for(const entry of state.light_entities||[]){
-    const id=entry.entity_id;
+    const id=entry?.entity_id;
     if(/^light\.[a-z0-9_]+$/.test(id||''))found.set(id,!!area&&entry.area_id===area);
   }
   for(const device of state.devices||[]){

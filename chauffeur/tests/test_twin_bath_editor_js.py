@@ -266,7 +266,7 @@ await test('Light entity choices put room lights first and work without HA',asyn
  assert.deepEqual(bathroomLightEntities(state,{id:'bathroom',ha_area:'bath'},{id:'demo'}),['light.z_room','light.a_other']);
  assert.deepEqual(bathroomLightEntities(state,{id:'bathroom',ha_area:'Bathroom'},{id:'demo'}),['light.z_room','light.a_other']);
  assert.deepEqual(bathroomLightEntities({...state,available:false},{},{}),[]);assert.deepEqual(bathroomLightEntities(null,{},{}),[]);
- const withRegistry={...state,light_entities:[{entity_id:'light.zz_group',area_id:'bath'},{entity_id:'light.b_elsewhere',area_id:'other'},{entity_id:'light.c_state_only',area_id:null},{entity_id:'light.z_room',area_id:null}]};
+ const withRegistry={...state,light_entities:[null,{entity_id:'light.zz_group',area_id:'bath'},{entity_id:'light.b_elsewhere',area_id:'other'},{entity_id:'light.c_state_only',area_id:null},{entity_id:'light.z_room',area_id:null}]};
  for(const ha_area of ['bath','Bathroom'])assert.deepEqual(bathroomLightEntities(withRegistry,{id:'bathroom',ha_area},{id:'demo'}),['light.z_room','light.zz_group','light.a_other','light.b_elsewhere','light.c_state_only']);
  const p=bathPlan();p.buildings[0].rooms.find(r=>r.id==='left').ha_area='bath';const h=await mountRealEditor(p);try{
   fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.equal(card().querySelector('[aria-label="Element 1 House light"]'),null);
