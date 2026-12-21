@@ -1,11 +1,12 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { atlasJob, buffers, applyAtlas, encodeAtlas, decodeAtlas } from './atlas_transport.js';
+import { atlasJob, buffers, applyAtlas, encodeAtlas, decodeAtlas, cachedAtlasParts } from './atlas_transport.js';
 import { base } from '../twin_library.js';
 import { CANDELA, FT } from '../twin_light_math.js';
 import { fixturePoint, MAX_LINE_PIECES } from '../live/fixture_geometry.js';
 import { rectPieces } from './fixture_terms.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { materialParts } from './bindings.js';
+import { keyInputs } from './key_inputs.js';
 
 const floatTexture = (width, height) => {
   const t = new THREE.DataTexture(new Float32Array(Math.max(1, width) * Math.max(1, height) * 4),
@@ -482,6 +483,9 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
   const check = () => { if (signal?.aborted) throw new Error('Atlas cancelled.'); };
   check();
   const job = atlasJob(root, plan, layout);
+  // The worker cannot import the Library-backed inputs. Keep this diagnostic
+  // stamp outside layout, whose bytes already participate in the cache key.
+  job.generator = keyInputs({plan}).generator;
   // Coarse terrain has the same bake addresses, but different cached buffers.
   // Never let a Low parent publish those buffers for a 1 ft baking desk, or
   // let that desk read them out of the same browser's local cache.
@@ -510,7 +514,7 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
     // keys must read today's plan, rather than the plan saved with its geometry.
     const current = { ...data, room: { ...data.room, plan } };
     return apply ? applyAtlas(current, root, layout) :
-      { key: data.key, apply: () => { check(); return applyAtlas(current, root, layout); } };
+      { key: data.key, parts: data.parts, apply: () => { check(); return applyAtlas(current, root, layout); } };
   };
   const save = async data => {
     check(); await wait(cached(db, localKey(data.key), data).catch(() => null));
@@ -522,7 +526,8 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
     const stored = key && await wait(cached(db, key).catch(() => null));
     // One layout key can hold geometry from another base uv (random_offset on/off):
     // that copy is not this scene's, so lay out afresh and replace it.
-    const hit = stored?.uvKey === job.uvKey ? stored : null;
+    const hit = stored?.uvKey === job.uvKey && stored.geometries?.length === job.meshes.length
+      && stored.room && typeof stored.key === 'string' ? {...stored, parts: cachedAtlasParts(stored, job)} : null;
     check();
     if (hit) { await wait(remember(db, localKey(hit.key), localInput).catch(() => null)); check(); publish(hit); return answer(hit); }
     try {
@@ -530,6 +535,7 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
       if (response.ok) {
         const data = await wait(decodeAtlas(await wait(response.arrayBuffer()), { signal })); check();
         if (data.uvKey === job.uvKey && data.geometries?.length === job.meshes.length && data.room && typeof data.key === 'string') {
+          data.parts = cachedAtlasParts(data, job);
           await save(data); return answer(data);
         }
       } else if (response.status !== 404 && response.status !== 403) throw new Error(`Atlas download: HTTP ${response.status}`);

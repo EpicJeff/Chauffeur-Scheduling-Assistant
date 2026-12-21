@@ -162,7 +162,20 @@ def progress(job_id, runner, done, total, phase):
         return {'cancel': job['cancel_requested']}
 
 
-def finish(job_id, runner, ok, error=None):
+def _mismatch(value):
+    if (not isinstance(value, dict) or set(value) != {'key', 'parts'}
+            or not isinstance(value['key'], str) or len(value['key']) > 64
+            or not isinstance(value['parts'], list) or len(value['parts']) > 400):
+        return None
+    for part in value['parts']:
+        if (not isinstance(part, dict) or set(part) != {'id', 'label', 'key'}
+                or any(not isinstance(part[field], str) or len(part[field]) > limit
+                       for field, limit in (('id', 200), ('label', 200), ('key', 64)))):
+            return None
+    return deepcopy(value)
+
+
+def finish(job_id, runner, ok, error=None, mismatch=None):
     if type(ok) is not bool or (error is not None and not isinstance(error, str)):
         raise ValueError('Invalid bake result.')
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
@@ -174,6 +187,9 @@ def finish(job_id, runner, ok, error=None):
             job['state'] = 'cancelled'
         elif not ok:
             job.update(state='failed', error=error[:300] if error is not None else None)
+            diagnostic = _mismatch(mismatch)
+            if diagnostic is not None:
+                job['mismatch'] = diagnostic
         else:
             try:
                 manifest = twin_bakes.read_manifest(job['key'])

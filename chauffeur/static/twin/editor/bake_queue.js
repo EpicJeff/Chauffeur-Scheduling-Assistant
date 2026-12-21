@@ -6,7 +6,39 @@ const messages = {
   'manifest-incomplete': 'The PC bake did not finish every light.',
   replaced: 'Replaced by a newer bake.',
 };
-export function jobMessage(job) {
+const warned = new Set();
+function mismatchMessage(job, own) {
+  const other = job.mismatch?.parts;
+  if (!job.error?.startsWith('key-mismatch: ') || own?.key !== job.key
+    || !own?.parts?.length || !other?.length) return;
+  const local = new Map(own.parts.map(p => [p.id, p]));
+  const remote = new Map(other.map(p => [p.id, p]));
+  const specificity = id => id.includes('/batch:') ? 3 : id.includes('/level:') ? 2 : id.startsWith('building:') || id === 'site' ? 1 : 0;
+  const differences = [];
+  for (const part of other) {
+    if (!local.has(part.id)) differences.push({...part, side: 'runner'});
+    else if (local.get(part.id).key !== part.key) differences.push({...part, label: local.get(part.id).label});
+  }
+  for (const part of own.parts) if (!remote.has(part.id)) differences.push({...part, side: 'editor'});
+  if (!differences.length) return;
+  if (!warned.has(job.id)) {
+    warned.add(job.id);
+    if (warned.size > 100) warned.delete(warned.values().next().value);
+    console.warn('Bake key mismatch (editor, runner)', own.parts, other);
+  }
+  differences.sort((a, b) => specificity(b.id) - specificity(a.id));
+  // Ancestors repeat the same cause. Count independent, most-specific parts.
+  const causes = differences.filter(p => !(specificity(p.id) === 0 && differences.some(q => specificity(q.id) > 0))
+    && !differences.some(q => q.id.startsWith(p.id + '/')));
+  const first = causes[0], more = causes.length - 1;
+  const message = first.side === 'runner' ? `Bake runner sees a part this editor does not: ${first.label}`
+    : first.side === 'editor' ? `Bake runner does not see a part this editor has: ${first.label}`
+    : `Bake runner built ${first.label} differently`;
+  return message + (more ? ` and ${more} more` : '');
+}
+export function jobMessage(job, own) {
+  const mismatch = mismatchMessage(job, own);
+  if (mismatch) return mismatch;
   const text = job.error || job.publish_result;
   return (Object.hasOwn(messages, text) ? messages[text] : text)
     || (job.state === 'cancelled' ? 'Cancelled on the PC' : 'PC bake failed');

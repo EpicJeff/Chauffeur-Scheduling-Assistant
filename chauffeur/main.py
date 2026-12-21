@@ -7968,7 +7968,7 @@ def house_bake_queue_finish(job_id: str, request: Request, body: dict = Body(...
     from services import twin_bake_queue
     _house_queue_actor(request, runner=True)
     return _house_queue_call(twin_bake_queue.finish, job_id, body.get('runner'),
-                             body.get('ok'), body.get('error'))
+                             body.get('ok'), body.get('error'), body.get('mismatch'))
 
 
 @app.post('/api/house/bake-queue/jobs/{job_id}/cancel')
