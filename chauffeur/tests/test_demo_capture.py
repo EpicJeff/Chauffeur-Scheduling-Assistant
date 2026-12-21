@@ -4519,6 +4519,7 @@ try {
         inventory.extend(['twin-publish-draft', 'twin-editor-pc-bake', 'config-bake-runner', 'twin-bake-runner'])
         inventory.append('twin-grade-marks-close')
         inventory.extend(demo.REFERENCE_SLOPE_SHOTS)
+        inventory.extend(demo.WALL_FIT_SHOTS)
         at=inventory.index('twin-room-fireplace')
         inventory[at:at]=demo.PIECE_HOST_SHOTS
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)

@@ -109,7 +109,8 @@ const generatorStamp = (plan, modelMirror = false) => {
     + ([...fireplaces,...roomFireplaces].some(fp => !['ghost','proposal'].includes(fp.state) && (porchFireplace(fp).band_in > 0 || fp.mantel?.style === 'full')) ? '+fireplace-full-1' : '')
     + (lineCorners ? '+line-corners-1' : '')
     + (shutters ? '+shutters-1' : '')
-    + (plan?.site?.grade_marks?.length ? '+marks-over-pads-1' : '');
+    + (plan?.site?.grade_marks?.length ? '+marks-over-pads-1' : '')
+    + ((plan?.buildings || []).some(b => b.stairs?.some(s => !['ghost', 'proposal'].includes(s.state))) ? '+stair-wall-fit-1' : '');
 };
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };

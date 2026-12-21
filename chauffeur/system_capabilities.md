@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1174 (2026-12-18).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1187 (2026-12-20).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1187 (2026-12-20, node tests on invented fixtures, NOT device-verified): stair wall rails through the floor band and stair openings trimmed to the room, piece 1 of stair wall fit.**
+
+Design `docs/design/stair-wall-fit.md` (piece 1); plan `docs/design/stair-wall-fit-plan.md` Tasks 1 and 2.
+
+- **Wall rails.** `edgeWallTest` (`static/twin/twin_stairs.js`) runs a full-height wall (no `height`, or `height` >= its level's ceiling) up to the next live level's floor, so the floor band between storeys counts as wall. Straight and L/U railings and the upstairs guard no longer drop a short balustrade with two newels in the middle of a wall handrail. Shorter walls and wall openings keep their own heights.
+- **Openings.** `trimHole(hole, polygon)` (`static/twin/twin_ceilings.js`) intersects a stair opening with the room or outline it cuts. A hole fully inside keeps today's geometry byte for byte; a hole crossing the outline is subtracted with `cutPolygons` (`stairFloorGeometry` in `twin_generator.js`, shared by settled slabs, floor finishes and both room previews in `twin_view.js`). Flat ceilings and roof flat caps take the trimmed cutters; hole edge faces run only inside the outline, never along the wall line. A stair a little wider than its stairwell now always cuts the floor above.
+- **Tests.** `tests/test_twin_stair_floor_band_js.py`, `tests/test_twin_stair_trimmed_hole_js.py`; the stacked-flight closure check in `tests/test_twin_stairwell_ceilings_js.py` counts the upper flight's body inside its own opening as the cover.
+- **Bake.** Stamp `+stair-wall-fit-1` for houses with a settled stair (neither ghost nor proposal); stair-free houses keep their keys.
+- **Cost.** No new draws or materials; contained holes 0 triangle change. Crossing-hole fixture: slab 12 -> 28 (+16), floor finish 2 -> 6 (+4), flat ceiling 2 -> 6 (+4) triangles.
 
 **v2.499.1174 (2026-12-18, node + server tests on invented fixtures and a Chrome look on the invented demo house, NOT device-verified): standalone outdoor fireplace, piece 6 (the last) of fireplaces, cabinets and built-ins.**
 
