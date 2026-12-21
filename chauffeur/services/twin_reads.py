@@ -60,8 +60,10 @@ PROMPTS = {
 have multiple entries for one page, with a crop box for each region. Page is
 one-based; role is floor, roof, plot, survey, landscape, elevation or other;
 level is a name or null; box is null for the full page. Context lists the
-source's part and all parts of the place, and original page_numbers in image
-order. Use those page numbers in the answer. Only when a page clearly shows
+source's part and all parts of the place. A building section, wall section or
+framing section is a height source: when a page's main content is such a
+section, give it role "elevation", never "other". Context also lists the
+original page_numbers in image order. Use those page numbers in the answer. Only when a page clearly shows
 another listed part, include optional elsewhere with that part's id. Return
 {"pages":[{"page":1,"role":"floor","level":"Main floor","box":null}]}.''',
     'outline': 'Read one floor footprint and a readable dimension to set scale. '
@@ -187,10 +189,28 @@ UNITS AND MEASURING
   12^0 x 8^0 SLIDER means 12'-0" wide by 8'-0" tall.
 - Sheet notes (CLG. HGT., SET WINDOWS @ ... for head height, door height,
   PLATE HGT., knee walls), elevations and building sections when present are
-  the sources for heights. When a height is missing, use a typical value
-  checked against the photos, and list each assumed height in notes.
+  the first sources for heights. When no sheet note, section or elevation gives
+  a height, MEASURE it in photos using a printed size visible in the same photo
+  as the scale: window size callout heights first, then door heights (6'-8" or
+  8'-0" only when identifiable), garage door dimensions, then siding courses
+  with known exposure. Measure L1 floor to L1 window head, to the floor line/band
+  between storeys, and to the eave. Take the median over photos for each height.
+  Typical values are the last resort when no usable scale can be established;
+  label them "typical" and list each assumed height in notes.
+- Upper-level elevation = lower elevation + ceiling + floor framing. Use the
+  printed framing depth, or default to 1.08 ft for a 2x10/2x12 deck with subfloor
+  when no framing depth is printed; name that default in notes.
+- Require checks.heights: [{level,field:"elevation"|"ceiling"|"plate",value,
+  source:"note"|"section"|"elevation"|"photo"|"typical",scale_ref,photo?}].
+  Record each height in feet with its level id, source and scale_ref (the printed
+  note or size and how it was used; for typical values state why measurement was
+  impossible). For photo sources include photo, the zero-based attached image
+  index. Distinguish measured heights from framing defaults in scale_ref.
 
 ONE FRAME FOR THE WHOLE BUILDING
+- Repeated floor pages with the same level name (ignoring case and spaces) are
+  extra evidence for ONE level, not additional storeys. Use all of those pages
+  together and register each to that same level id.
 - Origin (0,0) is the front-left corner of the OVERALL dimension box of the
   enclosed ground floor: x=0 at the leftmost exterior wall face, y=0 at the
   frontmost face as seen standing in front. It need not be a wall corner.
@@ -305,8 +325,9 @@ PORCH, STAIRS AND PHOTOS
   Put columns at every drawn post, with size in feet; screened is a boolean.
 - stairs: [{id, level, from:[x,y], to:[x,y], width, risers, rise_to}]. from is
   the bottom, to the top, level the starting level, rise_to the reached elevation.
-- Photos confirm the front, roof forms and look. Never take a dimension from
-  a photo. Example numbers explain the schema, never this building's dimensions.
+- Photos confirm the front, roof forms and look, and supply unprinted HEIGHTS
+  by the measuring rule in UNITS AND MEASURING. Never take a horizontal plan
+  dimension from a photo. Example numbers explain the schema, never this building's dimensions.
 - When a drawing is ambiguous, prefer the reading where walls, floors and roofs meet.
 
 PAGE REGISTRATIONS AND CHECKS
@@ -316,7 +337,7 @@ PAGE REGISTRATIONS AND CHECKS
   origin top-left, u right, v down, in [0,1]; at is the same corner in building
   feet. These anchors align the sheet only; geometry still uses dimensions.
 - checks: {front_edge, level_sizes:{L1:[width,depth]}, upper_offsets:{L2:
-  "which strings placed it"}, wing_y:[{wing,front,rear,strings}]}.
+  "which strings placed it"}, wing_y:[{wing,front,rear,strings}], heights:[...]}.
 - notes lists assumed heights/pitches, scaled elements and strings that disagree.
 '''
 _DRAFT_OUTPUT = '''
@@ -780,6 +801,29 @@ def _parse_draft(kind, answer, v, context=None):
             if parsed is not None:
                 # Do not share mutable checks with the caller's answer.
                 out[name] = json.loads(json.dumps(parsed))
+    if 'heights' in out.get('checks', {}):
+        def nonempty(value, path):
+            text = v.text(value, path)
+            if text is not None and not text.strip():
+                v.bad(path, 'expected nonempty text')
+                return None
+            return text
+
+        def height(value, path):
+            before = len(v.problems)
+            checked = v.fields(value, path, {
+                'level': nonempty,
+                'field': lambda x, p: v.choice(x, p, ('elevation', 'ceiling', 'plate')),
+                'value': signed,
+                'source': lambda x, p: v.choice(x, p, ('note', 'section', 'elevation', 'photo', 'typical')),
+                'scale_ref': nonempty}, {'photo': lambda x, p: integer(x, p) if x is not None else None})
+            return checked if len(v.problems) == before else None
+
+        checked = v.items(out['checks']['heights'], kind + '.checks.heights', height)
+        if checked is None:
+            out['checks'].pop('heights')
+        else:
+            out['checks']['heights'] = checked
     return out
 
 

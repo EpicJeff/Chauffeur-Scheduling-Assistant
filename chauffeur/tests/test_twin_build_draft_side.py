@@ -595,7 +595,8 @@ def test_registration_keeps_person_clears_stale_and_survives_write_error():
     person = dict(twin_register.make(.1), source='person')
     ts.set_registration(sheets, 1, 'L1', person)
     ts.set_registration(sheets, 2, 'L2', dict(twin_register.make(.2), source='draft'))
-    tb._register_draft(result)
+    settled = {'levels': [{'id': 'L1'}, {'id': 'L2'}]}
+    tb._register_draft(result, settled)
     check(ts.registration(sheets, 1, 'L1') == person, 'keep the person registration')
     check(ts.registration(sheets, 2, 'L2') is None, 'unanchored floor loses stale registration')
     ts.clear_registration(sheets, 1, 'L1')
@@ -606,7 +607,7 @@ def test_registration_keeps_person_clears_stale_and_survives_write_error():
             raise OSError('sheet registration unavailable')
         return saved(source, page, level, reg)
     with patch.object(ts, 'set_registration', side_effect=write):
-        tb._register_draft(result)
+        tb._register_draft(result, settled)
     check(ts.registration(sheets, 1, 'L1') is None and ts.registration(sheets, 2, 'L2') is not None,
           'one failed page does not block another page')
 
