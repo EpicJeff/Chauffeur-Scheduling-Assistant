@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1186 (2026-12-20).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1187 (2026-12-20).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1186 (2026-12-20, node tests on invented fixtures, NOT device-verified): stair wall rails through the floor band and stair openings trimmed to the room, piece 1 of stair wall fit.**
+**v2.499.1187 (2026-12-20, node tests on invented fixtures, NOT device-verified): stair wall rails through the floor band and stair openings trimmed to the room, piece 1 of stair wall fit.**
 
 Design `docs/design/stair-wall-fit.md` (piece 1); plan `docs/design/stair-wall-fit-plan.md` Tasks 1 and 2.
 
