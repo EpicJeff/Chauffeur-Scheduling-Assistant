@@ -425,10 +425,14 @@ def _local_build_ids():
     finally:
         # The engine's disposable first look runs on a daemon thread. Drain it
         # before restoring identities/redirection or reading the final ledger.
-        for worker in threading.enumerate():
-            if worker.name.startswith('twin-outline-'):
-                worker.join()
+        _drain_build_outlines()
         uuid.uuid4 = original
+
+
+def _drain_build_outlines():
+    for worker in threading.enumerate():
+        if worker.name.startswith('twin-outline-'):
+            worker.join()
 
 
 class _BuildReader:
@@ -445,6 +449,10 @@ class _BuildReader:
         self.counts, self.failure = {}, None
         self.paired_seen = set()
         self.lock = threading.RLock()
+        self.reserved = 0
+        # The ledger is shared and has no per-call identifier. Keep each read's
+        # ledger slice together, without blocking budget/key bookkeeping on I/O.
+        self.meter_lock = threading.Lock()
         if self.record_dir is not None:
             self.record_dir.mkdir(parents=True, exist_ok=True)
             if any(self.record_dir.glob('*.json')):
@@ -454,15 +462,14 @@ class _BuildReader:
         return math.fsum(entry['usd'] for entry in self.costs.entries()[self.started:])
 
     def __call__(self, kind, images, context, *, run, step, cancel=None, on_text=None, on_reset=None):
-        # First-look outline and draft are concurrent in the product. Serialize
-        # them here so a ceiling reserves the budget until its read is metered.
-        with self.lock:
-            return self._call(kind, images, context, run=run, step=step,
-                              cancel=cancel, on_text=on_text, on_reset=on_reset)
+        # The editor's disposable preview is swallowed by its caller. Refuse it
+        # before bookkeeping in both modes, without marking the build failed.
+        if threading.current_thread().name.startswith('twin-outline-'):
+            raise RuntimeError('Disposable first-look outline is disabled for local builds.')
+        return self._call(kind, images, context, run=run, step=step,
+                          cancel=cancel, on_text=on_text, on_reset=on_reset)
 
-    def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset):
-        if self.failure:
-            raise RuntimeError(self.failure)
+    def _key(self, kind, context, step):
         building = (context.get('building') or context.get('part') or {}).get('id', 'lot')
         stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{step}')
         # Both paired reads carry step='draft'. Reserve their ordinals so OS
@@ -475,8 +482,45 @@ class _BuildReader:
         else:
             count = max(self.counts.get(stem, 0), 2 if paired else 0) + 1
             self.counts[stem] = count
-        key = stem if count == 1 else f'{stem}-{count}'
+        return stem if count == 1 else f'{stem}-{count}'
+
+    def _ceiling(self, kind, images, context, step):
+        if self.ceiling is not None:
+            return self.ceiling(kind)
+        candidates = self.pools.models_for('twin', self.storage.get_settings(), paid=True)
+        user = json.dumps({'step': step, 'context': context}, ensure_ascii=False, allow_nan=False)
+        inputs = math.ceil((len(self.reads.PROMPTS[kind]) + len(user)) / 4)
+        inputs += self.costs.IMAGE_TOKENS.get(kind, 1600) * len(images)
+        estimates = []
+        for candidate in candidates:
+            limit = self.reads.MAX_OUTPUT[kind]
+            if kind in self.reads.THINKING:
+                provider, _ = self.pools.split_model(candidate)
+                cap = self.reads.OUTPUT_CAP.get(provider, 0)
+                if cap:
+                    limit = min(limit, cap)
+                outputs = 2 * limit
+            else:
+                outputs = 3 * limit
+            estimates.append(self.costs.price(candidate, 2 * inputs, outputs)[0])
+        return max(estimates)
+
+    def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset):
+        reservation = 0
         try:
+            with self.lock:
+                if self.failure:
+                    raise RuntimeError(self.failure)
+                if self.replay_dir is None:
+                    estimate = self._ceiling(kind, images, context, step)
+                    if not math.isfinite(estimate) or estimate < 0:
+                        raise ValueError('Read ceiling must be finite and non-negative.')
+                    if self.spent() + self.reserved + estimate > self.budget:
+                        raise ValueError('stopped: budget')
+                    self.costs.require_clear()
+                    reservation = estimate
+                    self.reserved += reservation
+                key = self._key(kind, context, step)
             if self.replay_dir is not None:
                 path = self.replay_dir / f'{key}.json'
                 if not path.is_file():
@@ -485,31 +529,23 @@ class _BuildReader:
                 if recorded['kind'] != kind or recorded['step'] != step:
                     raise ValueError(f'Recording does not match read: {key}')
             else:
-                if self.ceiling is not None:
-                    estimate = self.ceiling(kind)
-                else:
-                    # Cover prompt, context and images, plus both attempts inside
-                    # twin_reads (including a doubled legacy output limit).
-                    candidates = self.pools.models_for('twin', self.storage.get_settings(), paid=True)
-                    inputs = (len(self.reads.PROMPTS[kind])
-                              + len(json.dumps({'step': step, 'context': context})))
-                    inputs += 5000 * len(images) + 1500
-                    estimate = max(2 * self.costs.price(candidate, inputs,
-                        self.reads.MAX_OUTPUT[kind] * 2)[0] for candidate in candidates)
-                if not math.isfinite(estimate) or estimate < 0:
-                    raise ValueError('Read ceiling must be finite and non-negative.')
-                if self.spent() + estimate > self.budget:
-                    raise ValueError('stopped: budget')
-                self.costs.require_clear()
-                before = len(self.costs.entries())
                 stream = []
-                if on_text is not None and (self.stream_reader is not None or self.reader is None):
-                    stream_read = self.stream_reader or self.reads.read_stream
-                    answer = stream_read(kind, context, images, run=run, step=step, cancel=cancel,
-                        on_text=lambda text: stream.append({'text': text}),
-                        on_reset=lambda: stream.append({'reset': True}))
-                else:
-                    answer = (self.reader or self.reads.read)(kind, images, context, run=run, step=step)
+                with self.meter_lock:
+                    with self.lock:
+                        if self.failure:
+                            raise RuntimeError(self.failure)
+                    before = len(self.costs.entries())
+                    if on_text is not None and (self.stream_reader is not None or self.reader is None):
+                        stream_read = self.stream_reader or self.reads.read_stream
+                        answer = stream_read(kind, context, images, run=run, step=step, cancel=cancel,
+                            on_text=lambda text: stream.append({'text': text}),
+                            on_reset=lambda: stream.append({'reset': True}))
+                    else:
+                        answer = (self.reader or self.reads.read)(kind, images, context, run=run, step=step)
+                    with self.lock:
+                        usage = self.costs.entries()[before:]
+                        self.reserved -= reservation
+                        reservation = 0
                 # Buffer by attempt: a credential may span arbitrary deltas.
                 # Reset boundaries are retained for faithful streamed replay.
                 combined = []
@@ -520,7 +556,6 @@ class _BuildReader:
                         combined[-1]['text'] += event['text']
                     else:
                         combined.append(dict(event))
-                usage = self.costs.entries()[before:]
                 recorded = {'answer': answer, 'usage': usage,
                             'model': usage[-1]['model'] if usage else self.model,
                             'kind': kind, 'step': step,
@@ -542,8 +577,12 @@ class _BuildReader:
                         on_text(event['text'])
             return recorded['answer']
         except Exception as exc:
-            self.failure = _redact(f'{type(exc).__name__}: {exc}', self.secrets)
+            with self.lock:
+                self.failure = self.failure or _redact(f'{type(exc).__name__}: {exc}', self.secrets)
             raise RuntimeError(self.failure) from None
+        finally:
+            with self.lock:
+                self.reserved -= reservation
 
 
 def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
@@ -588,7 +627,14 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
             wrapped = _BuildReader(reads=reads, costs=costs, pools=pools, storage=storage,
                 budget=budget, model=models[0], secrets=secrets, record_dir=record_dir,
                 replay_dir=replay_dir, reader=reader, stream_reader=stream_reader, ceiling=ceiling)
+            notes.append('Skipping disposable first-look outline reads on twin-outline-* threads.')
             role_map = json.loads(Path(roles).read_text(encoding='utf-8')) if roles is not None else None
+            if roles is not None:
+                if not isinstance(role_map, dict):
+                    raise ValueError('The --roles file must be an object keyed by building id.')
+                for spec in specs:
+                    if spec['id'] not in role_map:
+                        raise ValueError(f"The --roles file is missing building {spec['id']}.")
             rows, sources = [], {}
             # The editor mints ids from names. The CLI also accepts explicit ids;
             # use the same validated store helpers to preserve those identities.
@@ -612,8 +658,10 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
                     raise ValueError(f"Page outside rendered PDF for {spec['id']}.")
                 if role_map is not None:
                     chosen = role_map[spec['id']]
-                    if any(r.get('role') not in ('floor', 'roof', 'other') or r.get('page') not in pages for r in chosen):
-                        raise ValueError(f"Invalid page role for {spec['id']}.")
+                    if not isinstance(chosen, list) or any(not isinstance(r, dict)
+                            or r.get('role') not in twin_place.BUILDING_ROLES
+                            or r.get('page') not in pages for r in chosen):
+                        raise ValueError(f"Invalid page roles for {spec['id']}.")
                 else:
                     # Same resized pages, context and parser as sheets/suggest.
                     import base64
@@ -683,6 +731,9 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
                     raise ValueError(f"Build {st['part']} ended {st['state']}.")
                 completed.append(st['part'])
                 bid = st.get('next')
+            _drain_build_outlines()
+            if wrapped.failure:
+                raise ValueError(wrapped.failure)
             expected = (['lot'] if plot is not None else []) + [spec['id'] for spec in specs]
             if completed != expected:
                 raise ValueError(f'Build chain incomplete: completed {completed}; expected {expected}.')
@@ -769,7 +820,7 @@ def main(argv=None):
     build.add_argument('--building', action='append', required=True,
                        help='id:kind:name=PDF[:page,page,...]; repeat for each building.')
     build.add_argument('--plot', required=True, help='PDF[:page] for the lot.')
-    build.add_argument('--photos', nargs='*', type=Path, default=[])
+    build.add_argument('--photos', action='extend', nargs='*', type=Path, default=[])
     build.add_argument('--photo-building', action='extend', nargs='+', default=[], help='BUILDING_ID=IMG')
     build.add_argument('--models', default='claude', help='One of gemini, claude, openai.')
     build.add_argument('--key-dir', type=Path)
@@ -809,7 +860,7 @@ def main(argv=None):
     except Exception as exc:
         # Do not echo arbitrary exception text from an entry point that can
         # handle credentials. Per-model diagnostics above are already scrubbed.
-        action = 'Recording' if args.command == 'record-place' else 'Comparison'
+        action = {'build': 'Build', 'record-place': 'Recording', 'compare': 'Comparison'}[args.command]
         print(f'{action} could not finish ({type(exc).__name__}).', file=sys.stderr)
         return 1
 

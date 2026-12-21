@@ -3,14 +3,14 @@ import builtins
 import contextlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import sys
 import subprocess
 import tempfile
 import threading
-import time
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='twin_live_build_')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -57,19 +57,19 @@ class Reader(ReplayReader):
 
 
 def inputs(root):
-    pdf = Path(_pdf())
+    pdf = Path(_pdf(pages=5))
     photo = root / 'photo.jpg'
     photo.write_bytes(_jpeg())
     return dict(buildings=[f'pool-house:pool_house:Pool House={pdf}',
-                           f'main-house:main_house:Main House={pdf}:1,2,3'],
+                           f'main-house:main_house:Main House={pdf}:1,2,3,4,5'],
                 plot=str(pdf) + ':1', photos=[photo],
                 photo_building=[f'main-house={photo}'])
 
 
 def run(root, *, reader=None, replay=None, budget=10, ceiling=lambda kind: .01,
-        stream_reader=None, roles=None):
+        stream_reader=None, roles=None, tool=None):
     engine_tests._fresh()
-    return _tool().build_place(**inputs(root), budget=budget, models=['claude'],
+    return (tool or _tool()).build_place(**inputs(root), budget=budget, models=['claude'],
         key_dir=None if replay else _keys(), record_dir=None if replay else root / 'reads',
         replay_dir=replay, out=root / 'generated.chauffeur-house.json', reader=reader,
         stream_reader=stream_reader, ceiling=ceiling, roles=roles)
@@ -102,6 +102,9 @@ def scenario_record_replay_and_redaction():
     for path in saved:
         row = json.loads(path.read_text())
         check({'answer', 'usage', 'model', 'kind', 'step', 'context_digest'} <= row.keys(), row.keys())
+        check(not (row['kind'] == 'outline' and row['step'] == 'draft'),
+              'disposable first look must not be recorded')
+    check(notes.count('Skipping disposable first-look outline reads') == 1, notes)
     check(SECRET not in output.getvalue(), 'stdout redacted')
     check(all(SECRET not in p.read_text() for p in [*saved, root / 'generated.chauffeur-house.json',
                root / 'generated.chauffeur-house.json.notes.txt']), 'artifacts redacted')
@@ -150,13 +153,62 @@ def scenario_budget_and_unsafe_storage():
         check(run(root, reader=reader, budget=0, ceiling=None) == 1, 'default ceiling stops before read')
     check(not reader.kinds, 'no paid call below the first real ceiling')
     tool = _tool()
-    with patch.dict(os.environ, {'CHAUFFEUR_DATA_DIR': str(tool.ROOT / 'data' / 'scratch')}):
-        try:
-            tool._local_services()
-        except ValueError as exc:
-            check('chauffeur/data' in str(exc), str(exc))
-        else:
-            raise AssertionError('unsafe storage accepted')
+    with patch.dict(os.environ), contextlib.redirect_stdout(output):
+        check(tool.main(['build', '--building', 'house:main_house:House=unused.pdf',
+                         '--plot', 'unused.pdf', '--replay', str(root / 'reads'),
+                         '--out', str(root / 'unsafe.json'), '--data-dir',
+                         str(tool.ROOT / 'data' / 'scratch')]) == 1,
+              'CLI refuses storage inside chauffeur/data')
+    check('chauffeur/data' in output.getvalue(), output.getvalue())
+    check(not (root / 'unsafe.json').exists(), 'unsafe build has no output')
+
+
+def scenario_real_ceiling():
+    tool = _tool()
+    pools, storage, costs, reads, _, _ = tool._local_services()
+    root = Path(tempfile.mkdtemp(prefix='twin_live_build_ceiling_'))
+    context = {'building': {'id': 'a'}, 'label': '\u00e9' * 17}
+    for model in ('claude', 'gemini'):
+        storage.patch_settings({'llm_provider': tool.PROVIDERS[model]['llm_provider'],
+                                'model_pool_pro': ''})
+        candidates = pools.models_for('twin', storage.get_settings(), paid=True)
+        for kind in ('draft', 'outline', 'photo_map'):
+            # Exercise provider caps too, rather than only today's equal limits.
+            with patch.dict(reads.OUTPUT_CAP, {'anthropic': 32000, 'gemini': 48000}):
+                inputs_per_attempt = (math.ceil((len(reads.PROMPTS[kind]) + len(json.dumps(
+                    {'step': kind, 'context': context}, ensure_ascii=False))) / 4)
+                    + costs.IMAGE_TOKENS.get(kind, 1600) * 8)
+                estimates, expected_calls = [], []
+                for candidate in candidates:
+                    provider, _ = pools.split_model(candidate)
+                    limit = reads.MAX_OUTPUT[kind]
+                    if kind in reads.THINKING:
+                        limit = min(limit, reads.OUTPUT_CAP[provider])
+                    outputs = 2 * limit if kind in reads.THINKING else 3 * limit
+                    estimates.append(costs.price(candidate, 2 * inputs_per_attempt, outputs)[0])
+                    expected_calls.append(call(candidate, 2 * inputs_per_attempt, outputs))
+                expected = max(estimates)
+                calls = []
+                wrapper = tool._BuildReader(reads=reads, costs=costs, pools=pools, storage=storage,
+                    budget=expected + 1e-9, model=model, secrets=[],
+                    record_dir=root / f'{model}-{kind}', replay_dir=None,
+                    reader=lambda *a, **kw: calls.append(kind) or {})
+                with patch.object(pools, 'models_for', return_value=candidates), \
+                        patch.object(costs, 'price', wraps=costs.price) as pricing:
+                    wrapper(kind, [{}] * 8, context, run='ceiling', step=kind)
+                check(calls == [kind], (model, kind, calls))
+                check(pricing.call_args_list == expected_calls, pricing.call_args_list)
+        # The real, uncapped draft ceiling must fit the default ten-dollar budget.
+        calls = []
+        wrapper = tool._BuildReader(reads=reads, costs=costs, pools=pools, storage=storage,
+            budget=10, model=model, secrets=[], record_dir=root / f'{model}-default',
+            replay_dir=None, reader=lambda *a, **kw: calls.append('draft') or {})
+        with patch.object(pools, 'models_for', return_value=candidates):
+            estimate = wrapper._ceiling('draft', [{}] * 8, context, 'draft')
+            check(0 < estimate < 10, (model, estimate))
+            wrapper('draft', [{}] * 8, context, run='ceiling', step='draft')
+        check(calls == ['draft'], (model, 'draft with eight images fits under $10'))
+        print(f'  {model} draft / eight images ceiling: ${estimate:.4f}')
 
 
 def scenario_pause_decisions():
@@ -215,15 +267,31 @@ def scenario_roles_and_terminal_pause():
     roles = root / 'roles.json'
     roles.write_text(json.dumps({bid: [{'page': 1, 'role': 'floor', 'level': 'Main'},
                                      {'page': 2, 'role': 'floor', 'level': 'Loft'},
-                                     {'page': 3, 'role': 'roof', 'level': None}]
+                                     {'page': 3, 'role': 'roof', 'level': None},
+                                     {'page': 4, 'role': 'elevation', 'level': None},
+                                     {'page': 5, 'role': 'skip', 'level': None}]
                                  for bid in ('pool-house', 'main-house')}))
     reader = Reader()
-    check(run(root, reader=reader, roles=roles) == 0, 'explicit roles build completes')
+    drafts = []
+    def observe(kind, images, context, **kw):
+        if kind == 'draft':
+            drafts.append([page['role'] for page in context['pages']])
+        return reader(kind, images, context, **kw)
+    check(run(root, reader=observe, roles=roles) == 0, 'explicit roles build completes')
+    check(drafts == [['floor', 'floor', 'roof', 'elevation']] * 2, drafts)
     check('sheet_roles' not in reader.kinds, reader.kinds)
     model = json.loads((root / 'generated.chauffeur-house.json').read_text())['model']
     check(run(root, replay=root / 'reads', roles=roles) == 0, 'explicit roles replay completes')
     check(model == json.loads((root / 'generated.chauffeur-house.json').read_text())['model'],
           'explicit roles replay has same model')
+    for invalid, message in (([], 'must be an object'), ({}, 'pool-house'),
+                             ({'pool-house': None, 'main-house': []}, 'Invalid page roles')):
+        roles.write_text(json.dumps(invalid))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            check(run(root, reader=reader, replay=root / 'reads', roles=roles) == 1,
+                  'invalid roles fail clearly')
+        check('ValueError' in output.getvalue() and message in output.getvalue(), output.getvalue())
 
     # Run an actual engine pause with no usable draft suggestion; do not invent
     # an acceptance or loop forever. Stub only that read, not the engine.
@@ -272,9 +340,11 @@ def scenario_concurrent_budget_and_paired_keys():
     pools, storage, costs, reads, _, _ = tool._local_services()
     root = Path(tempfile.mkdtemp(prefix='twin_live_build_concurrent_'))
     calls, failures = [], []
+    entered, release = threading.Event(), threading.Event()
     def charged(kind, images, context, *, run, step):
         calls.append(kind)
-        time.sleep(.05)
+        entered.set()
+        check(release.wait(5), 'provider released')
         costs.record('step:' + kind, [{'model': 'anthropic:claude-sonnet-5-5',
                      'input_tokens': 5000, 'output_tokens': 200}], run)
         return {'materials': {}}
@@ -287,12 +357,20 @@ def scenario_concurrent_budget_and_paired_keys():
         except RuntimeError as exc:
             failures.append(str(exc))
     workers = [threading.Thread(target=invoke, args=(f'finish-{i}',)) for i in range(2)]
+    workers[0].start()
+    try:
+        check(entered.wait(5), 'first read dispatched')
+        workers[1].start()
+        workers[1].join(timeout=2)
+        check(not workers[1].is_alive(), 'budget reservation checked while provider is blocked')
+    finally:
+        release.set()
     for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join()
+        if worker.ident is not None:
+            worker.join(timeout=5)
     check(calls == ['finishes'] and len(failures) == 1 and 'stopped: budget' in failures[0],
           (calls, failures))
+    check(wrapper.reserved == 0, 'actual spend settles the reservation')
     wrapper = tool._BuildReader(reads=reads, costs=costs, pools=pools, storage=storage,
         budget=1, model='claude', secrets=[], record_dir=root / 'paired', replay_dir=None,
         reader=lambda kind, *a, **kw: {'kind': kind}, ceiling=lambda kind: .001)
@@ -303,13 +381,86 @@ def scenario_concurrent_budget_and_paired_keys():
     check(saved == {'a-draft': 'outline', 'a-draft-2': 'draft', 'a-draft-3': 'draft'}, saved)
 
 
+def scenario_disposable_outline_refused():
+    tool = _tool()
+    pools, storage, costs, reads, _, _ = tool._local_services()
+    root = Path(tempfile.mkdtemp(prefix='twin_live_build_first_look_'))
+    calls, refusals = [], []
+    for mode in ('record', 'replay'):
+        wrapper = tool._BuildReader(reads=reads, costs=costs, pools=pools, storage=storage,
+            budget=0, model='claude', secrets=[], record_dir=root / 'reads' if mode == 'record' else None,
+            replay_dir=root / 'missing' if mode == 'replay' else None,
+            reader=lambda *a, **kw: calls.append('paid'),
+            ceiling=lambda kind: calls.append('ceiling') or .01)
+        before = len(costs.entries())
+        def first_look():
+            for _ in range(2):
+                try:
+                    wrapper('outline', [], {'building': {'id': 'a'}}, run='test', step='draft')
+                except RuntimeError as exc:
+                    refusals.append(str(exc))
+        worker = threading.Thread(target=first_look, name='twin-outline-test')
+        worker.start()
+        worker.join(timeout=5)
+        check(not worker.is_alive(), 'first look refused at once')
+        check(not wrapper.failure and not wrapper.counts, (wrapper.failure, wrapper.counts))
+        check(len(costs.entries()) == before, 'first look incurs no spend')
+    check(len(refusals) == 4 and not calls, (refusals, calls))
+    check(not list((root / 'reads').glob('*.json')), 'no first-look recording')
+
+
+def scenario_late_failure_has_no_output():
+    tool = _tool()
+    root = Path(tempfile.mkdtemp(prefix='twin_live_build_late_failure_'))
+    release, wrappers = threading.Event(), []
+    original_reader, original_join = tool._BuildReader, threading.Thread.join
+    def make_reader(**kwargs):
+        wrapper = original_reader(**kwargs)
+        wrappers.append(wrapper)
+        def late_failure():
+            release.wait()
+            wrapper.failure = 'late reader failure'
+        threading.Thread(target=late_failure, daemon=True, name='twin-outline-late-test').start()
+        return wrapper
+    def join(worker, *args, **kwargs):
+        if worker.name == 'twin-outline-late-test':
+            release.set()
+        return original_join(worker, *args, **kwargs)
+    from services import twin_house_saves
+    with patch.object(tool, '_BuildReader', side_effect=make_reader), \
+            patch.object(threading.Thread, 'join', join), \
+            patch.object(twin_house_saves, 'current_document', wraps=twin_house_saves.current_document) as export:
+        check(run(root, reader=Reader(), tool=tool) == 1, 'late failure exits one')
+    check(wrappers[0].failure == 'late reader failure', wrappers[0].failure)
+    check(not export.called, 'failure detected before document export')
+    check(not (root / 'generated.chauffeur-house.json').exists(), 'failed build leaves no --out')
+
+
+def scenario_cli_photos_and_error_label():
+    tool = _tool()
+    root = Path(tempfile.mkdtemp(prefix='twin_live_build_cli_'))
+    args = ['build', '--building', 'house:main_house:House=unused.pdf', '--plot', 'unused.pdf',
+            '--replay', str(root / 'reads'), '--out', str(root / 'house.json'),
+            '--photos', 'first.jpg', 'second.jpg', '--photos', 'third.jpg']
+    with patch.object(tool, 'build_place', return_value=0) as build:
+        check(tool.main(args) == 0, 'CLI dispatch')
+    check(build.call_args.args[2] == [Path('first.jpg'), Path('second.jpg'), Path('third.jpg')],
+          build.call_args)
+    error = io.StringIO()
+    with patch.object(tool, 'build_place', side_effect=OSError('unwritable output')), \
+            contextlib.redirect_stderr(error):
+        check(tool.main(args) == 1, 'CLI error exit')
+    check('Build could not finish (OSError)' in error.getvalue(), error.getvalue())
+
+
 if __name__ == '__main__':
     import traceback
     failed = 0
     for fn in (scenario_record_replay_and_redaction, scenario_budget_and_unsafe_storage,
-               scenario_pause_decisions, scenario_stream_record_replay,
+               scenario_real_ceiling, scenario_pause_decisions, scenario_stream_record_replay,
                scenario_roles_and_terminal_pause, scenario_repeated_keys_and_error_redaction,
-               scenario_concurrent_budget_and_paired_keys):
+               scenario_concurrent_budget_and_paired_keys, scenario_disposable_outline_refused,
+               scenario_late_failure_has_no_output, scenario_cli_photos_and_error_label):
         try:
             fn()
             print('ok', fn.__name__)
