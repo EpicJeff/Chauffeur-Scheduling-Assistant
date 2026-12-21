@@ -158,7 +158,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       const other=b.runs.find(o=>o.id===id);if(!floorPiece(other))return [];
       const g=settledFrames.get(id)||islandFrame(b,other);return [[id,satOverlapFt(footprint(),g.footprint)*12>=.05]];
     });
-    const handles=tier==='high'&&frame?frame.elements.filter(e=>(e.type==='beverage_fridge'||e.type==='wine_column'&&r.elements[e.index].variant!=='double')&&!r.elements[e.index].model)
+    const handles=(tier==='high'||tier==='max')&&frame?frame.elements.filter(e=>(e.type==='beverage_fridge'||e.type==='wine_column'&&r.elements[e.index].variant!=='double')&&!r.elements[e.index].model)
       .map(e=>applianceHandleRight(r,frame,e.lo_ft,e.hi_ft)):[];
     return JSON.stringify({islands,handles,cuts:floorPiece(r)?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
       corners:corners.filter(c=>c.owner===r.id||c.other===r.id).map(c=>({...c,relative_ft:round(c.corner.reduce((n,v,i)=>n+(v-frame.face[i])*frame.along[i],0))})),

@@ -16,9 +16,9 @@ from test_twin_tree_once_js import PREFIX
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def fixture():
+def fixture(tier_details=False):
     rect = [[0, 0], [12, 0], [12, 10], [0, 10]]
-    return {'buildings': [{'id': 'b', 'position': [0, 0],
+    plan = {'buildings': [{'id': 'b', 'position': [0, 0],
         'levels': [{'id': 'L1', 'elevation': 0, 'ceiling': 8, 'outline': rect}],
         'rooms': [{'id': 'r', 'level': 'L1', 'polygon': rect}],
         'walls': [{'id': f'w{i}', 'level': 'L1', 'from': rect[i], 'to': rect[(i+1) % 4],
@@ -41,18 +41,47 @@ def fixture():
                                    'polygon': [[17, 21], [19, 21], [19, 23], [17, 23]]}]}},
         'effect_fixtures': [{'id': 'bubbles', 'type': 'bubbler', 'at': [15, 19, 0], 'ref': 'absolute'}],
         'materials': {}}
+    if tier_details:
+        b = plan['buildings'][0]
+        b['walls'].append({'id': 'interior', 'level': 'L1', 'from': [9, 0], 'to': [9, 7],
+                          'height': 8, 'thickness': .5, 'exterior': False})
+        b['openings'].append({'id': 'door', 'wall': 'interior', 'at': 3.5, 'width': 3, 'sill': 0,
+                              'head': 7, 'kind': 'door', 'door_style': 'six_panel'})
+        b['runs'] = [
+            {'id': 'run:0', 'kind': 'kitchen', 'host': {'wall': 'w2', 'side': 'left'}, 'at': 10,
+             'style': {'door': 'shaker', 'hardware': 'bar'},
+             'elements': [{'type': 'base', 'width_in': 36, 'upper': {'type': 'glass'}},
+                          {'type': 'dishwasher', 'width_in': 24}, {'type': 'base', 'width_in': 24}]},
+            {'id': 'run:1', 'kind': 'built_in', 'host': {'wall': 'w3', 'side': 'left'}, 'at': 6,
+             'style': {'door': 'shaker', 'hardware': 'bar'},
+             'elements': [{'type': 'cabinet', 'width_in': 36, 'upper': {'type': 'glass'}}]}]
+    return plan
 
 
 DRIVER = PREFIX + r"""
 if(input.mainSources)registerHooks({load(url,ctx,next){
  const source=input.mainSources[url];return source===undefined?next(url,ctx):{format:'module',source,shortCircuit:true};
 }});
+if(input.partsCost)registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ if(!url.split('?')[0].endsWith('/bake/atlas.js'))return loaded;
+ let source=String(loaded.source);
+ source=source.replace("import { atlasParts, receiverPart } from './atlas_parts.js';",`import { atlasParts, receiverPart } from './atlas_parts.js';
+ const timedParts=fn=>{const start=performance.now();try{return fn();}finally{globalThis.partsCostMs+=performance.now()-start;}};`)
+  .replace('atlasParts(plan, authored, roomInput)','timedParts(()=>atlasParts(plan, authored, roomInput))')
+  .replace('diagnostic && receiverPart(mesh)','diagnostic && timedParts(()=>receiverPart(mesh))')
+  .replace('partHash?.add(value)','partHash && timedParts(()=>partHash.add(value))')
+  .replace('diagnostic.add(part, partHash.key())','timedParts(()=>diagnostic.add(part, partHash.key()))')
+  .replace('diagnostic?.finish()','diagnostic && timedParts(()=>diagnostic.finish())');
+ return {...loaded,source};
+}});
 const THREE=await import('three');
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const {buildYard}=await import(file('static/twin/twin_yard.js'));
 const {buildAtlas,atlasMesh,prepareReceivers,heightfieldExtent}=await import(file('static/twin/bake/atlas.js'));
 const {atlasJob,packAtlas,applyAtlas,covered}=await import(file('static/twin/bake/atlas_transport.js'));
-const {bakeSource,registerBakeSource,cloneBakeGeometry,bakeReceiverRoots,isBakeRoot}=await import(file('static/twin/bake/source.js'));
+const {bakeSource,registerBakeSource,cloneBakeGeometry,bakeReceiverRoots,isBakeRoot,BAKE_SOURCE_TIER,defaultBuildingFinishes}=await import(file('static/twin/bake/source.js'));
+const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
 const {materialParts}=await import(file('static/twin/bake/bindings.js'));
 const {createHash}=await import('node:crypto');
 const {disposeObject}=await import(file('static/twin/twin_library.js'));
@@ -71,11 +100,18 @@ const kit={materials:{},manifest:{}};
 const cards=new Map();
 for(const p of plan.site?.planting||[])if(p.preset&&!cards.has('plant_card:'+p.preset)){const m=new THREE.MeshStandardMaterial({alphaTest:.5});
  m.userData.cardAspect=1;m.userData.cardSeed=p.seed??1;cards.set('plant_card:'+p.preset,m);}
-async function scene(tier,drawn=false,finished=false){
+async function scene(tier,drawn=false,finished=false,sourcePlan=plan){
  const start=performance.now();
- const geometryPlan=drawn?structuredClone(plan):withoutSurfaceMaterials(plan);
+ const geometryPlan=drawn?structuredClone(sourcePlan):withoutSurfaceMaterials(sourcePlan);
  if(finished)geometryPlan.buildings[0].materials={siding:{id:'opaque-paint'}};
- const out=buildTwin(geometryPlan,kit,tier,{viewing:true,...(!drawn?{bakeSource:true}:{})});await out.ready;
+ // Detailed neutral houses rebuild at High, as the real provider does; the
+ // original tier/terrain regression fixture below still builds every tier.
+ const sourceTier=!drawn&&sourcePlan===input.tierPlan?BAKE_SOURCE_TIER:tier;
+ const out=buildTwin(geometryPlan,kit,sourceTier,{viewing:true,...(!drawn?{bakeSource:true}:{})});await out.ready;
+ if(sourcePlan===input.tierPlan)for(const run of ['run:0','run:1'])
+  assert.ok(kitchenStats(out.root,{run}).triangles>0,run+' fixture actually draws');
+ if(sourcePlan===input.tierPlan)assert.ok(out.pickObjects.get('b:door')?.userData.partObjects
+  .some(({object})=>object.userData.part==='door'),'interior six-panel leaf actually draws');
  const yard=await buildYard(geometryPlan,kit,tier,{viewing:true,materials:drawn?new Map(cards):null,
   ...(!drawn?{bakeSource:true}:{}),skyCover:out.skyCover});
  out.groups.site.add(yard.group);out.root.updateMatrixWorld(true);
@@ -95,6 +131,17 @@ let packed,highMatrices,highCharts;
 const referenceFaces=new Map();
 const pointKey=p=>p.toArray().map(x=>Math.round(x*1e5)).join(',');
 const faceKey=points=>points.map(pointKey).sort().join('|');
+if(input.tierCost){
+ const s=await scene('max',true,false,input.tierPlan),kitchen=kitchenStats(s.out.root,{run:'run:0',tier:'max'});
+ releaseBakeSource(s.out.root);disposeObject(s.out.root);
+ const times=[];
+ for(let i=0;i<6;i++){
+  const low=await scene('low',true,false,input.tierPlan),start=performance.now();
+  bakeSource(low.out.root);times.push(performance.now()-start);
+  releaseBakeSource(low.out.root);disposeObject(low.out.root);
+ }
+ console.log('TIER_COST '+JSON.stringify({kitchen,lowMakeBakeSourceMs:times}));process.exit(0);
+}
 function referenceFor(chart){
  if(referenceFaces.has(chart.id))return referenceFaces.get(chart.id);
  const source=highCharts.get(chart.id);
@@ -120,6 +167,24 @@ if(input.drawCost){
  const before=stats(),atlas=buildAtlas(s.out.root,plan,layout);
  console.log('DRAW_COST '+JSON.stringify({before,after:stats(),key:atlas.key}));process.exit(0);
 }
+if(input.partsCost){
+ const rows=[];
+ for(let i=0;i<10;i++){
+  const row={};
+  for(const diagnostics of (i%2?[true,false]:[false,true])){
+   const s=await scene('high',false,false,input.tierPlan),start=performance.now();
+   globalThis.partsCostMs=0;
+   const atlas=buildAtlas(s.out.root,input.tierPlan,{...layout,diagnostics});
+   row[diagnostics?'withParts':'withoutParts']=performance.now()-start;
+   if(row.key)assert.equal(atlas.key,row.key,'diagnostics must not change the tier-fixture atlas key');
+   row.key=atlas.key;
+   if(diagnostics){row.diagnosticMs=globalThis.partsCostMs;assert.ok(atlas.parts.some(p=>/cabinets/.test(p.label)));assert.ok(atlas.parts.length<=400);}
+   releaseBakeSource(s.out.root);disposeObject(s.out.root);
+  }
+  rows.push(row);
+ }
+ console.log('PARTS_COST_MS '+JSON.stringify(rows));process.exit(0);
+}
 if(input.measure){
  const times=[],cpuMs=[];
  for(let i=0;i<6;i++){
@@ -127,6 +192,24 @@ if(input.measure){
   times.push(s.ms);cpuMs.push((cpu.user+cpu.system)/1000);disposeObject(s.out.root);
  }
  console.log('SOURCE_BUILD_MS '+JSON.stringify({elapsedMs:times,cpuMs}));process.exit(0);
+}
+// Retain the original terrain/receiver cost fixture below. Cabinet fronts can
+// legitimately subdivide when bound to canonical charts; this fixture tests the
+// bake geometry/key contract independently of receiver triangulation.
+if(!input.owner){
+ let expected;
+ for(const path of ['neutral','default','custom'])for(const tier of ['high','low','medium','max'])
+ await test(`detailed_${path}_${tier}_has_canonical_key_and_mesh_signature`,async()=>{
+  assert.equal(defaultBuildingFinishes(input.tierPlan,kit),true,'default path can take the clone shortcut');
+  const s=await scene(tier,path!=='neutral',path==='custom',input.tierPlan);
+  try{
+   const source=signature(bakeSource(s.out.root)),atlas=buildAtlas(s.out.root,input.tierPlan,layout),key=atlas.key;
+   expected??={source,key,parts:atlas.parts};
+   assert.equal(source,expected.source,tier+' '+path+' bake buffers');
+   assert.equal(key,expected.key,tier+' '+path+' atlas key');
+   assert.deepEqual(atlas.parts,expected.parts,tier+' '+path+' diagnostic parts');
+  }finally{releaseBakeSource(s.out.root);disposeObject(s.out.root);}
+ });
 }
 for(const tier of ['high','low','medium','max']){
  const s=await scene(tier),job=atlasJob(s.out.root,plan,layout),source=signature(bakeSource(s.out.root));
@@ -213,8 +296,9 @@ await test(`drawn_${tier}_uses_high_pages_${cached?'cached':'built'}_without_ext
  releaseBakeSource(s.out.root);disposeObject(s.out.root);
 });
 if(!input.owner)await test('nondefault_building_finish_provider_uses_the_same_topology',async()=>{
- for(const tier of ['low','high']){
+ for(const tier of ['low','medium','high','max']){
   const s=await scene(tier,true,true);
+  assert.equal(signature(bakeSource(s.out.root)),tiers[0].source,tier+' neutral provider bake buffers');
   assert.equal(atlasJob(s.out.root,plan,layout).cacheKey,tiers[0].cacheKey);
   assert.equal(buildAtlas(s.out.root,plan,layout).key,tiers[0].key);
   releaseBakeSource(s.out.root);disposeObject(s.out.root);
@@ -251,11 +335,15 @@ def main():
     parser.add_argument('--owner-export', type=Path)
     parser.add_argument('--baseline-main', action='store_true')
     parser.add_argument('--measure', action='store_true')
+    parser.add_argument('--parts-cost', action='store_true')
     parser.add_argument('--draw-cost', action='store_true')
+    parser.add_argument('--tier-cost', action='store_true')
     args = parser.parse_args()
     payload = {'root': ROOT.as_posix(), 'plan': None if args.owner_export else fixture(),
+               'tierPlan': None if args.owner_export else fixture(tier_details=True),
                'ownerExport': str(args.owner_export) if args.owner_export else None,
-               'measure': args.measure,
+               'measure': args.measure, 'partsCost': args.parts_cost,
+               'tierCost': args.tier_cost,
                'drawCost': args.draw_cost, 'owner': bool(args.owner_export)}
     if args.baseline_main:
         files = ['bake/source.js', 'bake/bindings.js', 'twin_generator.js', 'twin_yard.js']
