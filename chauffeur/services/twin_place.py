@@ -3,6 +3,7 @@
 from copy import deepcopy
 import math
 import re
+from statistics import median
 import uuid
 
 from services import twin_register
@@ -212,9 +213,20 @@ def plot_street_edge(crop, fragment, edge=None) -> list:
 
 def plot_registration(crop, fragment, edge=None) -> dict:
     """Place the street on the x axis, with the lot behind it at positive y."""
-    dim = fragment['scale']
-    scale = twin_register.from_dimension(to_master(crop, dim['a']), to_master(crop, dim['b']), dim['feet'])
     lot = [to_master(crop, p) for p in fragment['lot']]
+    printed = fragment.get('edges', [])
+    dim = fragment.get('scale')
+    bar_scale = None
+    if dim:
+        try:
+            bar_scale = twin_register.from_dimension(to_master(crop, dim['a']), to_master(crop, dim['b']), dim['feet'])
+        except ValueError:
+            if not printed:
+                raise
+    scale = (median(twin_register.from_dimension(lot[e['edge']], lot[(e['edge'] + 1) % len(lot)], e['feet'])
+                    for e in printed) if printed else bar_scale)
+    if scale is None:
+        raise ValueError('A plot needs printed lot edge lengths or a scale dimension.')
     explicit_edge = edge is not None
     edge = plot_street_edge(crop, fragment, edge)
     if explicit_edge and (not isinstance(edge, list) or len(edge) != 2
@@ -230,6 +242,10 @@ def plot_registration(crop, fragment, edge=None) -> dict:
               if abs(area2) >= 1e-9 else [sum(p[i] for p in lot) / len(lot) for i in (0, 1)])
     if twin_register.apply(reg, centre)[1] < 0:
         reg = twin_register.from_two_points(b, a, [0, 0], [math.dist(a, b) * scale, 0])
+    if printed and bar_scale is not None:
+        disagreement = abs(bar_scale / scale - 1) * 100
+        if disagreement > 5 and not math.isclose(disagreement, 5, abs_tol=1e-9):
+            reg['notes'] = [f'plot scale bar disagrees with printed lot edges by {disagreement:.0f}%; used the edges']
     return reg
 
 

@@ -282,11 +282,13 @@ def height_checks_validate_and_copy():
 def prompts_measure_before_assuming():
     for kind in ('draft', 'draft_level'):
         text = ' '.join(twin_reads.PROMPTS[kind].lower().split())
-        for rule in ('same photo', 'window size callout', 'door heights', 'garage door',
+        for rule in ('printed on the plan', 'identify in the photo', 'vertical scale for that photo',
+                     '3^0 x 5^2', '5\'-2" tall', 'door heights', 'schedule', 'garage door',
                      'siding courses', 'window head', 'floor line/band', 'eave', 'median',
                      'last resort', '1.08', 'checks.heights', 'scale_ref'):
             assert rule in text, (kind, rule)
         assert 'use a typical value checked against the photos' not in text
+        assert 'a printed size visible in the same photo' not in text
         assert 'never take a dimension from a photo' not in text
         assert 'never take a horizontal plan dimension from a photo' in text
         assert 'heights:[...]' in text

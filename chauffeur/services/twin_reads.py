@@ -103,16 +103,22 @@ visible names; leave an unreadable name blank. Return
     'pitch': '''Estimate pitches from photos for the section IDs in context.
 Do not invent section IDs. Pitch is numeric rise per 12. Return
 {"pitches":[{"section":"roof-3","pitch":8,"confidence":0.6,"why":""}]}.''',
-    'plot': '''Read the plot's scale dimension, lot perimeter, buildings and
+    'plot': '''Read the lot perimeter, printed lot edge lengths, buildings and
 street edge. street_edge is two adjacent zero-based lot indices [i,j] naming
 the lot edge along the street (the last and first vertices are adjacent too).
 Identify it from street labels or the drawn road. The sheet may be rotated:
-the street may be on the right edge, not the bottom. Obtain scale from a drawn
-dimension or the printed scale, such as 1"=30'. When using a printed scale,
+the street may be on the right edge, not the bottom. For each lot edge with a
+printed length, return edges: [{edge:i, feet:n}]. Edge i runs from lot[i] to
+lot[(i+1) % len(lot)], including the closing edge. Read its printed length in
+feet from the boundary label, including bearing labels. These lengths set scale.
+scale is optional: for drawings with a graphic scale and no printed edge lengths,
+obtain scale from a drawn dimension or the printed scale, such as 1"=30'.
+When using a printed scale,
 choose a measurable line segment in the crop as scale.a/b and derive its feet
 from that scale, accounting for the drawing's printed size and scan resolution;
 do not treat crop fractions as paper inches. Return
 {"scale":{"a":[0.1,0.1],"b":[0.1,0.9],"feet":150.2},
+"edges":[{"edge":0,"feet":100},{"edge":1,"feet":150.2}],
 "lot":[[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]],"street_edge":[0,1],
 "buildings":[{"name":"house","outline":[[0.3,0.3],[0.6,0.3],[0.6,0.6]]}],
 "confidence":0.8}.''' + _DIMENSION_RULES,
@@ -190,11 +196,14 @@ UNITS AND MEASURING
 - Sheet notes (CLG. HGT., SET WINDOWS @ ... for head height, door height,
   PLATE HGT., knee walls), elevations and building sections when present are
   the first sources for heights. When no sheet note, section or elevation gives
-  a height, MEASURE it in photos using a printed size visible in the same photo
-  as the scale: window size callout heights first, then door heights (6'-8" or
-  8'-0" only when identifiable), garage door dimensions, then siding courses
-  with known exposure. Measure L1 floor to L1 window head, to the floor line/band
-  between storeys, and to the eave. Take the median over photos for each height.
+  a height, MEASURE it in photos: identify in the photo a window or door whose
+  size callout is printed on the PLAN. Use window size callout heights first
+  (e.g. a 3^0 x 5^2 window = 5'-2" tall), then door heights from the schedule or
+  6'-8"/8'-0" when identifiable, the garage door's printed or standard height,
+  then siding courses with known exposure. Use that opening's height in the
+  photo as the vertical scale for that photo. Measure L1 floor to L1 window head,
+  to the floor line/band between storeys, and to the eave. Take the median over
+  photos for each height.
   Typical values are the last resort when no usable scale can be established;
   label them "typical" and list each assumed height in notes.
 - Upper-level elevation = lower elevation + ceiling + floor framing. Use the
@@ -1015,7 +1024,18 @@ def parse(kind, answer, context=None):
             out['pitch'] = checked['pitch']
         return out
 
+    def plot_edge(value, path):
+        def index(value, path):
+            lot = answer.get('lot')
+            if (type(value) is not int or not isinstance(lot, list)
+                    or not 0 <= value < len(lot) or len(out.get('lot', [])) != len(lot)):
+                v.bad(path, 'expected an index into a lot with no dropped vertices')
+                return None
+            return value
+        return v.fields(value, path, {'edge': index, 'feet': positive})
+
     lists = {
+        'edges': plot_edge,
         'photos': photo, 'shells': shell,
         'pages': page,
         'wings': wing,
@@ -1038,7 +1058,7 @@ def parse(kind, answer, context=None):
         'walls': ('walls',), 'openings': ('openings',), 'rooms': ('rooms',),
         'registration': ('dimension', 'lower_outline', 'outline', 'wings'),
         'roof': ('outline', 'sections'), 'pitch': ('pitches',),
-        'plot': ('scale', 'lot', 'street_edge', 'buildings'),
+        'plot': ('scale', 'lot', 'edges', 'street_edge', 'buildings'),
         'site': ('pool', 'hardscape', 'fire_pit', 'retaining_walls'),
         'finishes': ('materials',),
         'photo_parts': ('photos', 'shells'),
@@ -1048,7 +1068,9 @@ def parse(kind, answer, context=None):
         path = kind + '.' + name
         if name not in answer:
             # Wings and individual site features are optional.
-            if name != 'wings' and kind != 'site' and not (kind == 'registration' and name == 'lower_outline'):
+            if (name != 'wings' and kind != 'site'
+                    and not (kind == 'plot' and name in ('scale', 'edges'))
+                    and not (kind == 'registration' and name == 'lower_outline')):
                 v.bad(path, 'missing field')
             continue
         value = answer[name]
@@ -1101,7 +1123,7 @@ def _usable(kind, fragment, problems):
     if kind == 'roof':
         return bool(fragment.get('outline')) and bool(fragment.get('sections'))
     if kind == 'plot':
-        return bool(fragment.get('lot')) and bool(fragment.get('scale'))
+        return bool(fragment.get('lot')) and bool(fragment.get('edges') or fragment.get('scale'))
     # Explicit empty collections can faithfully describe an absent feature.
     keys = {'sheet_roles': ('pages',), 'walls': ('walls',), 'openings': ('openings',),
             'rooms': ('rooms',), 'pitch': ('pitches',), 'finishes': ('materials',),
