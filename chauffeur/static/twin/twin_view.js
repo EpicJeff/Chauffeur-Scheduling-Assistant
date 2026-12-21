@@ -25,7 +25,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
-import { buildTwin, buildingKey, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
+import { buildTwin, buildingKey, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, stairFloorGeometry, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
 import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
 import { span as editSpan } from './edit_timing.js';
@@ -2463,7 +2463,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if (owned && !geometry.boundingBox) geometry.computeBoundingBox();
           if (room && object !== proxy && object.isMesh) {
             const level = after.levels.find(l => l.id === levelId);
-            const holes = stairHoles(after, level).filter(h => h.every(p => contains(room.polygon, p)));
+            const holes = stairHoles(after, level);
             if (ranges) {
               // Unfocused levels batch several pieces into one buffer. Replace
               // only this room's ranges, preserving the other pieces and calls.
@@ -2475,7 +2475,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
                 }
                 // Rotating a flat floor into X/Z leaves sub-micron Y noise;
                 // keep it flat instead of adding extrusion faces each frame.
-                const poly = polygon(room.polygon, min, max - min < 1e-6 ? min : max, holes);
+                const poly = stairFloorGeometry(room.polygon, min, max - min < 1e-6 ? min : max, holes);
                 if (!poly.index) return poly;
                 const triangles = poly.toNonIndexed(); poly.dispose(); return triangles;
               });
@@ -2514,7 +2514,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
               chunks.forEach(g => g?.dispose());
             } else {
               geometry.computeBoundingBox();
-              object.geometry = polygon(room.polygon, geometry.boundingBox.min.y, geometry.boundingBox.max.y, holes);
+              object.geometry = stairFloorGeometry(room.polygon, geometry.boundingBox.min.y, geometry.boundingBox.max.y, holes);
             }
             if (geometry !== object.geometry) geometry.dispose();
             geometry = object.geometry;
@@ -3726,8 +3726,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             }
           };
           if (kind === 'room') {
-            const holes = stairHoles(building, level).filter(h => h.every(p => contains(piece.polygon, p)));
-            add(polygon(piece.polygon, roomFloor(level, piece) + .012, roomFloor(level, piece) + .012, holes));
+            const holes = stairHoles(building, level);
+            add(stairFloorGeometry(piece.polygon, roomFloor(level, piece) + .012, roomFloor(level, piece) + .012, holes));
           } else {
             const [x, y] = piece.position, height = piece.head - piece.sill;
             const wall = building.walls.find(w => w.id === piece.wall);

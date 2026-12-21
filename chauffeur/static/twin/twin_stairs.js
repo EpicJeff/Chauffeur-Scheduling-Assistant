@@ -350,8 +350,14 @@ function edgeWallTest(building, a, b) {
     if (!size || Math.abs((wx * dx + wy * dy) / (size * length)) < Math.cos(Math.PI / 18) - 1e-10) return [];
     const level = levels.find(l => l.id === wall.level);
     if (!level || ['ghost', 'proposal'].includes(level.state)) return [];
+    let top = level.elevation + (wall.height || level.ceiling || 8);
+    if (!wall.height || wall.height >= (level.ceiling || 8) - 1e-6) {
+      const next = levels.filter(l => l.elevation > level.elevation && !['ghost', 'proposal'].includes(l.state))
+        .sort((a, b) => a.elevation - b.elevation)[0];
+      if (next) top = Math.max(top, next.elevation);
+    }
     return [{wall, size, x: wx / size, y: wy / size, bottom: level.elevation,
-      top: level.elevation + (wall.height || level.ceiling || 8),
+      top,
       openings: (building.openings || []).filter(o => o.wall === wall.id && !['ghost', 'proposal'].includes(o.state))}];
   });
   return (px, py, height) => walls.some(({wall, size, x, y, bottom, top, openings}) => {

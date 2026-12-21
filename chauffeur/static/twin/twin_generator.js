@@ -50,7 +50,8 @@ import { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT, porchFoundation, porchOnGra
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot, roomCeilingZ, roofLowersCeiling } from './ceiling_slots.js';
-import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
+import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, trimHole, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
+import { cutPolygons } from './pool_features.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildDoorLeaf, leafHinges } from './door_leaf.js';
 import { buildWindowUnit, windowGrilleColumns } from './window_unit.js';
@@ -314,6 +315,48 @@ export function polygon(poly, z0, z1 = z0, holes = []) {
   holes.filter(h => h.length >= 3).forEach(h => s.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(...p)))));
   const g = z1 === z0 ? new THREE.ShapeGeometry(s) : new THREE.ExtrudeGeometry(s, { depth: z1 - z0, bevelEnabled: false, steps: 1 });
   return g.rotateX(-Math.PI / 2).translate(0, z0, 0);
+}
+
+// Shared by settled slabs and both room previews. Contained holes retain the
+// original Shape/ExtrudeGeometry path, including every attribute byte.
+export function stairFloorGeometry(poly, z0, z1 = z0, holes = []) {
+  const inside = [], crossing = [];
+  for (const hole of holes) {
+    const parts = trimHole(hole, poly);
+    if (parts.length === 1 && parts[0] === hole) inside.push(hole);
+    else crossing.push(...parts);
+  }
+  if (!crossing.length) return polygon(poly, z0, z1, inside);
+  const boundaries = [poly, ...holes].flatMap(p => p.map((a, i) => [a, p[(i + 1) % p.length]]));
+  const onSegment = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], size2 = dx * dx + dy * dy;
+    const t = size2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / size2)) : 0;
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy) < 1e-5;
+  };
+  const geometries = cutPolygons(poly, crossing, inside).map(part => {
+    const source = polygon(part, z0, z1), g = source.index ? source.toNonIndexed() : source;
+    if (g !== source) source.dispose();
+    if (z0 === z1) return g;
+    const p = g.attributes.position, n = g.attributes.normal, keep = [];
+    for (let i = 0; i < p.count; i += 3) {
+      // Extruding subtraction cells would otherwise create internal walls.
+      const tri = [0, 1, 2].map(j => [p.getX(i + j), -p.getZ(i + j)]);
+      if (Math.abs(n.getY(i)) > .99 || boundaries.some(([a, b]) => tri.every(v => onSegment(v, a, b))))
+        keep.push(i, i + 1, i + 2);
+    }
+    const result = new THREE.BufferGeometry();
+    for (const [name, attr] of Object.entries(g.attributes)) result.setAttribute(name,
+      new THREE.Float32BufferAttribute(keep.flatMap(i => Array.from({length: attr.itemSize}, (_, k) => attr.getComponent(i, k))), attr.itemSize));
+    g.dispose();
+    return result;
+  });
+  if (!geometries.length) return new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.Float32BufferAttribute([], 3))
+    .setAttribute('normal', new THREE.Float32BufferAttribute([], 3))
+    .setAttribute('uv', new THREE.Float32BufferAttribute([], 2));
+  const result = mergeGeometries(geometries);
+  geometries.forEach(g => g.dispose());
+  return result;
 }
 export function addMesh(group, geometry, material) {
   const mesh = new THREE.Mesh(geometry, material);
@@ -4513,8 +4556,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const porch = room.kind === 'porch' && porches.find(po => po.polygon && porchRoom(po) === room);
         const elevation = (porch ? porch.floor : l.elevation) + (room.floor_offset_ft || 0);
         use(room.id ? room : { ...l, id: `floor:${l.id}` }, room.id ? 'room' : 'floor', `floor:${l.id}`);
-        // Only insert stair holes fully contained in this footprint.
-        const cuts = holes.filter(h => h.every(p => contains(poly, p)));
         const slabBottom = porch ? elevation - (porchFoundation(porch.foundation).type === 'solid' ? PORCH_SLAB_FT : POST_SLAB_FT)
           : l.id === first.id && !room.floor_offset_ft ? 0 : elevation - FLOOR_SLAB_FT;
         // Rooms stay their own pieces for selection; the level is one floor origin, so a
@@ -4522,7 +4563,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const floorSeed = `${b.id}:floor:${l.id}`;
         // The lowest floor at grade rests on the foundation, which already fills to this line.
         if (slabBottom < elevation - FLOOR_GAP_FT) {
-          const slab = polygon(poly, slabBottom, elevation - FLOOR_GAP_FT, cuts);
+          const slab = stairFloorGeometry(poly, slabBottom, elevation - FLOOR_GAP_FT, holes);
           // A porch slab's edges show, so they wear the floor's own finish.
           if (selected) mesh(local[l.id], slab, porch ? mat('patio_concrete', l, room.floor_material)
             : mat(l.id === first.id ? 'patio_concrete' : 'interior_wall'), null, floorSeed,
@@ -4538,7 +4579,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (!selected) slab.dispose();
         }
         const role = porch ? 'patio_concrete' : 'floor';
-        if (selected) mesh(local[l.id], polygon(poly, elevation, elevation, cuts), mat(role, l, room.floor_material), null, floorSeed,
+        if (selected) mesh(local[l.id], stairFloorGeometry(poly, elevation, elevation, holes), mat(role, l, room.floor_material), null, floorSeed,
           surfaceRef(role, l, room.floor_material));
       }
       // Room boundaries stop at the wall lines. Their slab plus these mitred
@@ -4672,7 +4713,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         let bounded=planPieces(top,cuts,true);
         const plane=level.elevation+level.ceiling;
-        const stairCuts=ceilingStairHoles(level,plane).filter(h=>h.every(p=>contains(room.polygon,p)));
+        const stairCuts=ceilingStairHoles(level,plane).flatMap(h => trimHole(h, room.polygon));
         // The roof cutter takes convex counter-clockwise masks; stair
         // outlines are clockwise and can include turns and landings.
         if(stairCuts.length)bounded=planPieces(bounded,stairCuts.flatMap(h=>
@@ -4830,7 +4871,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const lowestRoof = lowestSupportHeight(piece.polygon, roofSupports, [], floorZ);
         if (Number.isFinite(lowestRoof)) flatZ = Math.min(levelLine, lowestRoof);
       }
-      const cuts = ceilingStairHoles(level, flatZ).filter(h => h.every(p => contains(piece.polygon, p)));
+      const cuts = ceilingStairHoles(level, flatZ).flatMap(h => trimHole(h, piece.polygon));
       const dormerCuts=isPorch?[]:roomDormers(piece).flatMap(row=>row.cuts);
       cuts.push(...dormerCuts);
       for (const cover of unownedFlatCovers) {
@@ -5210,11 +5251,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // This also closes an opening left out of upstairs room polygons,
         // where no individual slab contains a complete cutout. A flight can
         // cut more than one storey; every actual cut needs its thickness face.
-        if (!cutOpening.length || !(outlines.get(cutLevel.id) || []).some(poly => cutOpening.every(p => contains(poly, p)))) continue;
+        const cutOutlines = outlines.get(cutLevel.id) || [];
+        if (!cutOpening.length || !cutOutlines.some(poly => trimHole(cutOpening, poly).length)) continue;
         const floor = headFloor(cutLevel);
         // Extruded slabs already wall holes and room notches. Sit the finish
         // just inside the opening so it hides those faces without z-fighting.
-        draw(local[cutLevel.id], stairHoleEdges(stairOpening(stair, .01, cut), floor - FLOOR_SLAB_FT, floor));
+        draw(local[cutLevel.id], stairHoleEdges(stairOpening(stair, .01, cut), floor - FLOOR_SLAB_FT, floor, cutOutlines));
       }
       const stacked = underUpper && (b.stairs || []).some(s => s.level === upper.id
         && !['ghost', 'proposal'].includes(s.state) && polygonsOverlap(stairOpening(s), opening));
