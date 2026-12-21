@@ -940,8 +940,11 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);
   next.gutters = placement;
   const reused = [], rebuilt = [];
-  const deckRecords = b => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
-    .filter(e => e.type === 'rangetop' && e.model).map(e => [e.model, cachedModelRecord(e.model, kit)])));
+  const fitRecords = b => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
+    .flatMap(e => [
+      ...(['rangetop', 'oven_tower', 'wine_column'].includes(e.type) && e.model ? [e.model] : []),
+      ...(e.upper?.type === 'microwave' && e.upper.model ? [e.upper.model] : []),
+    ]).map(id => [id, cachedModelRecord(id, kit)])));
   let bakeOwned, makeBakeSource;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
@@ -973,7 +976,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     const reuseMaterials = old && !old.model.degraded && old.finishes === inputs.finishes ? old.model.materials : opts.reuseMaterials;
     const entry = { id: b.id, key, inputs: inputs.fixed, finishes: inputs.finishes,
       pieceHostBuilding: b,
-      deckRecords: deckRecords(b),
+      fitRecords: fitRecords(b),
       model: reuse ? old.model : generateTwin({ ...plan, buildings: [b] }, kit, tier, { ...bOpts, reuseMaterials }) };
     entry.domains = reuse ? old.domains : Object.fromEntries(['roof', 'gableFull', 'gableCut', 'lights', 'cleaners'].map(name => [name, [...entry.model.groups[name].children]]));
     next.buildings.set(b.id, entry); (reuse ? reused : rebuilt).push(b.id);
@@ -1004,13 +1007,13 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     previous = null; // Do not retain a chain of disposed twins across edits.
   };
   next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(async () => {
-    // Rangetop cabinet fronts read cached model bounds synchronously. The mesh
+    // Fitted appliance cabinets read cached model bounds synchronously. The mesh
     // load can discover those bounds later; rebuild before exposing this twin
     // rather than certifying the fallback cabinet under the resolved asset key.
     let rebuiltAfterLoad = false;
     for (const b of plan.buildings || []) {
       const entry = next.buildings.get(b.id);
-      if (reused.includes(b.id) || entry.deckRecords === deckRecords(b) || root.userData.disposed) continue;
+      if (reused.includes(b.id) || entry.fitRecords === fitRecords(b) || root.userData.disposed) continue;
       const old = entry.model;
       const { timing, ...rebuildOpts } = opts;
       const fresh = generateTwin({...plan, buildings:[b]}, kit, tier, {...rebuildOpts,
@@ -1030,7 +1033,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
       for (const group of new Set([old.root, ...Object.values(old.groups.levels), ...Object.values(entry.domains).flat()])) {
         group.removeFromParent(); disposeObject(group,{keepMaterials});
       }
-      entry.model = fresh; entry.deckRecords = deckRecords(b);
+      entry.model = fresh; entry.fitRecords = fitRecords(b);
       entry.domains = Object.fromEntries(['roof','gableFull','gableCut','lights','cleaners'].map(name => [name,[...fresh.groups[name].children]]));
       attach(entry);
       rebuiltAfterLoad = true;
@@ -6225,17 +6228,20 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if(!runs.length||openingWalls&&!patch&&!(b.walls||[]).some(w=>openingWalls.has(w.id)&&w.level===level.id)||patch&&!runs.some(r=>patch.owners.has(r.id)))continue;
         const runGroup=local[level.id];if(!runGroup)continue;
         runGroup.userData.runDragMaterials={red:plain('error',twinDanger),dark:plain('firebox','#161618',{roughness:.95}),glass,hood:kindMat('cabinet',{level:level.id})};
+        runGroup.userData.runDragModelPlacement=(id,slot)=>runModelRecordPlacement(cachedModelRecord(id,kit),slot);
         kitchenBatches.push(buildKitchenRuns({THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
           materialSlot,materialKit,materials,mat,kindMat,kindRef,surfaceRef,batch,
           use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},
           dark:plain('firebox','#161618',{roughness:.95}),glass,
           red:()=>plain('error',twinDanger),
           whiteAppliance:()=>plain('appliance','#f2f3f5',{roughness:.25,metalness:.05}),
-          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,restOn=null,group,seed,bakePrefix,routeGeometry,partFinish=null})=>{
+          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,restOn=null,group,seed,bakePrefix,routeGeometry,partFinish=null,measureOnly=false})=>{
+            const placement=runModelRecordPlacement(cachedModelRecord(element.model,kit),{width,height,depth,frontMin,topMin,restOn});
+            if(measureOnly)return placement;
             buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
               parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,
               bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,boxFitRestOn:restOn,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
-            return restOn?runModelRecordPlacement(cachedModelRecord(element.model,kit),{width,height,depth,frontMin,topMin,restOn}):null;
+            return placement;
           },
         },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
       }

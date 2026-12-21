@@ -39,7 +39,7 @@ export function runModelRecordPlacement(record,slot) {
     .applyMatrix4(new THREE.Matrix4().makeRotationY(turn).scale(new THREE.Vector3(s,s,s)));
   const fit=runModelPlacement(copy,record,slot);
   const size=copy.clone().applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(fit.quaternion)).getSize(new THREE.Vector3()).multiplyScalar(12/FT);
-  return {...fit,size};
+  return {...fit,size,fittedSize:size.clone().multiplyScalar(fit.scale*FT/12)};
 }
 
 // Metadata only: the Python/JS validators intentionally do not know Library
@@ -59,12 +59,15 @@ export function runModelFitMessages(building,run,kit) {
   const level=building.levels?.find(l=>l.id===f?.room?.level);if(!level)return [];
   const p=kitchenRun(run),messages=[];
   buildKitchenRuns({THREE,modelSlotsOnly:true,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),bakeMatrix:(g,m)=>g.applyMatrix4(m),use(){},buildApplianceModel:slot=>{
-    const fit=runModelRecordPlacement(cachedModelRecord(slot.element.model,kit),slot);if(!fit)return;
+    const fit=runModelRecordPlacement(cachedModelRecord(slot.element.model,kit),slot);if(!fit)return null;
+    if(slot.measureOnly)return fit;
     const {size}=fit;
     const e=p.elements[parseInt(slot.index,10)],index=String(slot.index);
     const fixture=index.includes(':fixture:')?e.fixtures?.[Number(index.split(':fixture:')[1])]:null;
     const type=fixture?fixture.kind:/:faucet|:spout|:filler/.test(index)?'faucet':index.includes(':head')?'shower_head':index.includes(':upper')?e.upper.type:e.type;
     const label=type.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()),fmt=v=>Math.round(v*10)/10;
+    if(slot.lowerCabinetTop!=null&&slot.lowerCabinetTop<24/12-1e-6)
+      messages.push(`Oven tower lower cabinet drops to ${Math.round(slot.lowerCabinetTop*24)/2} in for the oven model.`);
     // Report the controlling axis, the one that actually sets the uniform fit.
     const axis=slot.restOn||slot.width/size.x<=slot.height/size.y?'width':'height';
     const actual=size[axis==='width'?'x':'y'],limit=slot[axis]*12;
