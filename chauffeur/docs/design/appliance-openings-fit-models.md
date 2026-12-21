@@ -30,7 +30,7 @@ Card notes say what the cabinet did when it is not obvious: "Oven tower lower ca
 
 ## Cost
 
-Stiles, rails and the extra carcass faces join the existing door and box batches: no new draws, under 100 triangles per appliance. No new shaders or texture units. Houses with Library appliance models in runs rebake once (`+opening-fit-1`); others keep their key.
+Stiles, rails and the extra carcass faces join the existing door and box batches. Measured on the invented appliance demo, the added closure costs 132 triangles Low / 252 High for the panelled fridge (including its two bridge doors), and 60 Low / 60 High each for the dishwasher and beverage fridge. These increments exclude the pre-existing side panels and counter. The complete demo is 1,472 triangles / 12 draws Low and 1,952 triangles / 13 draws High, with no draw increase. No new shaders or texture units. Houses with Library appliance models in runs rebake once (`+opening-fit-1` for the first piece, `+opening-fit-2` for the second); others keep their key.
 
 ## Pieces
 
