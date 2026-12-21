@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1189 (2026-12-21).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1191 (2026-12-21).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1191 (2026-12-21, node and Python tests on invented fixtures, NOT device-verified): one bake key at every tier, and a key-mismatch that names its cause.**
+
+Design `docs/design/bake-key-mismatch.md`; plan `docs/design/bake-key-mismatch-plan.md`.
+
+- **Tier-stable bake geometry.** Max draws High's kitchen-run and built-in detail (reveals, shaker and glass fronts, hardware: `high` in `kitchen_run_geometry.js` covers `high` and `max`) and High's door leaves (`door_leaf.js`). `makeBakeSource` in `twin_generator.js` clones the drawn house only at High or Max (default finishes, no editable level); Low and Medium bake from the neutral rebuild at `BAKE_SOURCE_TIER`. The editor, the bake runner (Max) and every viewer tier now compute the same atlas key for default-finish kitchens, so the runner no longer refuses their bakes and Low/Medium panels load them.
+- **Mismatch diagnosis.** `buildAtlas` returns `parts` beside `key` (`bake/atlas_parts.js`): ordered `{id, label, key}` digests for the authored plan, generator inputs, room data, site, each building, level and receiving batch (labels from plan names; at most 400, batches fold into levels past that). The atlas key bytes are unchanged; parts travel through the worker, server and IndexedDB caches. On `key-mismatch` the runner posts `mismatch: {key, parts}` with `/finish`; `twin_bake_queue.finish` validates and keeps it on the failed job; the editor compares against its own parts and says "Bake runner built <label> differently" (or which side lacks a part, "and N more" for several), falling back to the old text without parts, and logs both lists once with `console.warn`.
+- **Tests.** `tests/test_twin_bake_tier_key_js.py` (kitchen run, built-in and six-panel door across Low/Medium/High/Max on neutral, default and custom paths), `tests/test_twin_door_leaf_js.py`, `tests/test_twin_bake_mismatch_parts_js.py`, plus updates in the bake queue, runner page, runner auth, runtime, atlas server and editor source tests.
+- **Cost.** Max kitchen run on the test fixture 420 -> 1152 triangles and one more draw (glass fronts), the same as High. Low/Medium default-finish houses build the neutral house once per bake read (~100 ms median in Node). Parts add ~6 ms per atlas build. No new textures or shader programs.
 
 **v2.499.1189 (2026-12-21, node and Python tests on invented fixtures, demo shots checked, NOT device-verified): stair Auto width and a closed floor band around stair openings, piece 2 of stair wall fit.**
 
