@@ -60,6 +60,27 @@ for(const c of config.cases){
 
 
 class Contract(unittest.TestCase):
+    def test_mirror_entities_validation_and_shared_switch_fit_corpus(self):
+        b=building();r=record(wall='middle',at=8)
+        r.update(kind='bath',elements=[dict(type='vanity',upper=dict(type='mirror',lights=dict(
+            style='sconces',entity='light.vanity',ids=['a','b'],entities=['light.one','light.two'])))] )
+        other=copy.deepcopy(r);other['id']='run:1';other['host']['side']='right'
+        other['elements'][0]['upper']['lights'].pop('entities');other['elements'][0]['upper']['lights']['entity']='light.one'
+        b['runs']=[r,other]
+        self.assertIsNone(runs.record_error(copy.deepcopy(r)))
+        for values in (None,[],['light.one'],['light.one','switch.two']):
+            bad=copy.deepcopy(r);bad['elements'][0]['upper']['lights']['entities']=values
+            self.assertEqual(runs.record_error(bad),'Choose a light entity for each mirror light.')
+        self.assertIn(dict(element=0,kind='lights',message='These lights share a switch with right.'),runs.run_fit(b,r))
+        cases=[shared_case(b,r)]
+        other['host']['side']='left'
+        self.assertFalse(any(i['kind']=='lights' for i in runs.run_fit(b,r)))
+        cases.append(shared_case(b,r))
+        other['host']['side']='right';other['elements'][0]['upper']['lights']['entity']='light.unshared'
+        self.assertFalse(any(i['kind']=='lights' for i in runs.run_fit(b,r)))
+        cases.append(shared_case(b,r))
+        self.assertEqual(compare_node(cases),0)
+
     def test_panel_footprints_and_single_laundry(self):
         cases=[]
         b=joined_building()

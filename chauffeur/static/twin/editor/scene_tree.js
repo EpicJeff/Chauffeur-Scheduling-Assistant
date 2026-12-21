@@ -1,3 +1,4 @@
+import { lightEntity } from './bath_lights.js';
 import { cachedModelRecord } from '../twin_library.js';
 import { floorPiece, runFrame, islandFrame } from '../kitchen_runs.js';
 import { roomFireplaceFrame } from '../room_fireplaces.js';
@@ -46,8 +47,8 @@ export function sceneRows(plan, haState = null) {
       const lights=e.upper?.lights;if(!lights)continue;
       const noun={sconces:'sconce',bar:'bar',pendants:'pendant'}[lights.style];
       for(const [i,id] of lights.ids.entries()){
-        vanityNames.set(JSON.stringify([lights.entity,id]),`Vanity ${noun}${lights.ids.length>1?' '+(i+1):''}`);
-        vanityRooms.set(JSON.stringify([b.id,lights.entity,id]),room);
+        vanityNames.set(JSON.stringify([lightEntity(lights,i),id]),`Vanity ${noun}${lights.ids.length>1?' '+(i+1):''}`);
+        vanityRooms.set(JSON.stringify([b.id,lightEntity(lights,i),id]),room);
       }
     }
   }

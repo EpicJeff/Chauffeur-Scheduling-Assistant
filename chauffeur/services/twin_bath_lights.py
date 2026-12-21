@@ -6,6 +6,27 @@ from services import twin_runs, twin_fixtures
 DEFAULT_MODELS = dict(sconces='house_sconce', bar='house_vanity_bar', pendants='house_pendant')
 
 
+def light_entity(lights, i):
+    entities=lights.get('entities') or []
+    entity=entities[i] if 0<=i<len(entities) else None
+    return lights['entity'] if entity is None else entity
+
+
+def next_light_entity(plan, lights):
+    used={entity for entity,rows in plan.get('light_fixtures', {}).items() if rows} | set(lights.get('entities', []))
+    for b in plan.get('buildings', []):
+        for r in b.get('runs', []):
+            if r.get('kind')!='bath' or r.get('state') in ('ghost','proposal'): continue
+            for e in r.get('elements', []):
+                if e.get('upper', {}).get('type')!='mirror': continue
+                other=e.get('upper', {}).get('lights', {})
+                used.update(other.get('entities', []))
+                if other.get('entity'): used.add(other['entity'])
+    n=1
+    while f"{lights['entity']}_{n}" in used: n+=1
+    return f"{lights['entity']}_{n}"
+
+
 def lamp_error(lamp, style):
     if not lamp or not any(lamp.get(k)=='lamp' for k in ('kind','category','object_kind')) or not any(a.get('kind')=='light' for a in (lamp.get('anchors') or [])):
         return 'Choose a lamp model with a light point.'
@@ -56,7 +77,7 @@ def placement_snapshot(plan, building_id=None):
                     # Ignore model-only differences: those keep hand positions.
                     try: fixtures=mirror_fixtures(plan,b,r,i,model=DEFAULT_MODELS[lights['style']])
                     except ValueError: fixtures=None
-                    expected.append((i,lights['entity'],tuple(lights['ids']),fixtures))
+                    expected.append((i,tuple(light_entity(lights,j) for j in range(len(lights['ids']))),tuple(lights['ids']),fixtures))
             if expected: result[b['id'],r['id']]=(expected,deepcopy(r))
     return result
 
@@ -81,7 +102,9 @@ def follow_placements(before, plan, building_id=None):
         for entry in expected:
             index=entry[0]
             if entry[3] is None: continue
-            if not _placements_equal(prior.get(index),entry):
+            # Entity-only rebinds retain hand placement.
+            previous=prior.get(index)
+            if not _placements_equal((previous[0],previous[2],previous[3]) if previous else None,(entry[0],entry[2],entry[3])):
                 replaced.update(follow_run(plan,b,current,indices={index}))
             else: sync_models(plan,b,old[1],current,indices={index})
     return replaced
@@ -153,10 +176,10 @@ def follow_run(plan, building, run, *, indices=None):
         if indices is not None and index not in indices: continue
         lights=e.get('upper',{}).get('lights')
         if not lights or e['upper'].get('type')!='mirror': continue
-        rows=plan.get('light_fixtures',{}).get(lights['entity'],[])
         fixtures=mirror_fixtures(plan,building,run,index)
-        intact=bool(lights['ids']) and all(any(f['id']==fid for f in rows) for fid in lights['ids'])
+        intact=bool(lights['ids']) and all(any(f['id']==fid for f in plan.get('light_fixtures',{}).get(light_entity(lights,i),[])) for i,fid in enumerate(lights['ids']))
         for i,fid in enumerate(lights['ids']):
+            rows=plan.get('light_fixtures',{}).get(light_entity(lights,i),[])
             prior=next((v for v in rows if v['id']==fid),None)
             if prior is None: continue
             if i>=len(fixtures): rows.remove(prior)
@@ -175,25 +198,29 @@ def follow_run(plan, building, run, *, indices=None):
                     salt+=1
                 used.add(fid)
                 value=twin_fixtures.validate({**f,'id':fid})
-                twin_fixtures._in_lot(plan,value);rows.append(value);lights['ids'].append(fid)
+                twin_fixtures._in_lot(plan,value)
+                if 'entities' in lights: lights['entities'].append(next_light_entity(plan,lights))
+                plan.setdefault('light_fixtures',{}).setdefault(light_entity(lights,slot),[]).append(value)
+                lights['ids'].append(fid)
                 replaced.add(fid)
         lights['ids']=lights['ids'][:len(fixtures)]
+        if 'entities' in lights: lights['entities']=lights['entities'][:len(fixtures)]
     return replaced
 
 
 def sync_models(plan, building, before, run, *, indices=None):
     """A run/Argyle model-only edit swaps lamps without resetting hand positions."""
     if run.get('kind')!='bath': return
-    old={(l['entity'],fid):l.get('model') for e in (before or {}).get('elements',[])
+    old={fid:l.get('model') for e in (before or {}).get('elements',[])
          if (l:=e.get('upper',{}).get('lights')) for fid in l['ids']}
     for index,e in enumerate(run.get('elements',[])):
         if indices is not None and index not in indices: continue
         lights=e.get('upper',{}).get('lights')
         if not lights: continue
         defaults=None
-        for fid in lights['ids']:
-            if (lights['entity'],fid) in old and old[lights['entity'],fid]==lights.get('model'): continue
-            prior=next((v for v in plan.get('light_fixtures',{}).get(lights['entity'],[]) if v['id']==fid),None)
+        for i,fid in enumerate(lights['ids']):
+            if fid in old and old[fid]==lights.get('model'): continue
+            prior=next((v for v in plan.get('light_fixtures',{}).get(light_entity(lights,i),[]) if v['id']==fid),None)
             if prior is None: continue
             if defaults is None: defaults=mirror_fixtures(plan,building,run,index)[0]
             change=dict(shape='model',model=defaults['model'],scale_axes=defaults.get('scale_axes'),pendant_drop_ft=defaults.get('pendant_drop_ft'))
@@ -202,4 +229,4 @@ def sync_models(plan, building, before, run, *, indices=None):
                 # retain their position; their wall's outward normal seats the lamp.
                 at=prior.get('at') or [(a+b)/2 for a,b in zip(prior['path'][0],prior['path'][-1])]
                 change.update(at=at,mount_normal=defaults['mount_normal'],rotation_deg=0,offset_ft=prior.get('offset_ft',0))
-            twin_fixtures.apply_op(plan,dict(op='update_light_fixture',entity_id=lights['entity'],id=fid,change=change))
+            twin_fixtures.apply_op(plan,dict(op='update_light_fixture',entity_id=light_entity(lights,i),id=fid,change=change))

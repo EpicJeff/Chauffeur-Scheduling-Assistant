@@ -382,6 +382,87 @@ await test('Non-ASCII room name uses bathroom entity fallback',async()=>{
   h.tools.select({pieceId:'run:0',buildingId:'demo'});assert.equal(card().querySelector('[aria-label="Element 1 Light entity"]').value,'light.bathroom_vanity');
  }finally{h.dispose();}
 });
+
+await test('Task94 unique defaults, rebind and idempotent HA-aware repair',async()=>{
+ const {defaultMirrorEntity,mirrorLightBatch,mirrorSwitchRepair,mirrorLightOwner}=await import(file('static/twin/editor/bath_lights.js'));
+ const p=bathPlan(),b=p.buildings[0],r=b.runs[0];r.elements[0].upper={type:'mirror'};
+ b.rooms.forEach(room=>room.name='Bathroom');
+ const first=defaultMirrorEntity(p,b.id,'left','Bathroom');assert.equal(first,'light.bathroom_vanity');
+ const added=mirrorLightBatch(p,b,r,0,'add',{style:'sconces',entity:first});
+ const apply=(plan,batch)=>{
+  const p=structuredClone(plan);
+  for(const o of batch.ops){
+   if(o.op==='add_light_fixture')((p.light_fixtures??={})[o.entity_id]??=[]).push(structuredClone(o.fixture));
+   else if(o.op==='delete_light_fixture')p.light_fixtures[o.entity_id]=p.light_fixtures[o.entity_id].filter(f=>f.id!==o.id);
+   else if(o.op==='set_light_output')((p.light_fixtures_meta??={})[o.entity_id]??={}).output_lm=o.output_lm;
+   else if(o.op==='update_run')p.buildings.find(b=>b.id===o.building).runs.find(r=>r.id===o.run).elements=structuredClone(o.elements);
+  }return p;
+ };
+ let current=apply(p,added),cb=current.buildings[0],cr=cb.runs[0];
+ const own=cr.elements[0].upper.lights;
+ assert.equal(defaultMirrorEntity(current,b.id,'left','Bathroom',own),first,'own fixtures do not reserve the default');
+ assert.equal(defaultMirrorEntity(current,b.id,'right','Bathroom'),'light.bathroom_2_vanity');
+ const occupied=structuredClone(current);occupied.light_fixtures['light.bathroom_2_vanity']=[{id:'hand-placed'}];
+ assert.equal(defaultMirrorEntity(occupied,b.id,'right','Bathroom'),'light.bathroom_3_vanity');
+ current.light_fixtures_meta={[first]:{output_lm:900}};
+ current.light_fixtures[first][0].model_frame={glow:['Diffuser']};
+ current.light_fixtures[first][0].share=.5;current.light_fixtures[first][0].at[2]+=.5;
+ const original=structuredClone(current.light_fixtures[first]);
+ const each=mirrorLightBatch(current,cb,cr,0,'entities',{entity:first,entities:[]});
+ const eachLights=each.ops.at(-1).elements[0].upper.lights;
+ assert.deepEqual(eachLights.entities,[first+'_1',first+'_2']);
+ current=apply(current,each);cb=current.buildings[0];cr=cb.runs[0];
+ for(const [i,entity] of eachLights.entities.entries()){
+  assert.deepEqual(current.light_fixtures[entity],[original[i]]);assert.equal(current.light_fixtures_meta[entity].output_lm,900);
+  assert.ok(mirrorLightOwner(current,entity,original[i].id));
+ }
+ const one=mirrorLightBatch(current,cb,cr,0,'entities',{entity:first,entities:null});
+ current=apply(current,one);cb=current.buildings[0];cr=cb.runs[0];
+ assert.ok(!cr.elements[0].upper.lights.entities);assert.deepEqual(current.light_fixtures[first],original);
+ const other=structuredClone(cr);other.id='run:1';other.host.side='right';
+ other.elements[0].upper.lights.ids=original.map((_,i)=>'repair:'+i);cb.runs.push(other);
+ current.light_fixtures[first].push(...original.map((f,i)=>({...f,id:'repair:'+i})));
+ assert.equal(mirrorSwitchRepair(current,{available:false}),null);
+ assert.equal(mirrorSwitchRepair(current,{available:true,devices:[{entities:[{entity_id:first}]}]}),null,'real HA switch stays shared');
+ const repair=mirrorSwitchRepair(current,{available:true,devices:[]});assert.ok(repair);
+ const repaired=apply(current,repair);
+ assert.equal(repaired.buildings[0].runs[0].elements[0].upper.lights.entity,first);
+ assert.equal(repaired.buildings[0].runs[1].elements[0].upper.lights.entity,'light.bathroom_2_vanity');
+ assert.equal(mirrorSwitchRepair(repaired,{available:true,devices:[]}),null);
+ const reversed=structuredClone(current);reversed.buildings[0].runs.reverse();
+ const orderedRepair=apply(reversed,mirrorSwitchRepair(reversed,{available:true,devices:[]}));
+ assert.equal(orderedRepair.buildings[0].runs.find(r=>r.id==='run:0').elements[0].upper.lights.entity,first,'room order wins over run order');
+ const mixed=structuredClone(current);mixed.light_fixtures['light.real']=[];
+ for(const r of mixed.buildings[0].runs){
+  const l=r.elements[0].upper.lights;l.entities=[first,'light.real'];
+  const at=mixed.light_fixtures[first].findIndex(f=>f.id===l.ids[1]);mixed.light_fixtures['light.real'].push(...mixed.light_fixtures[first].splice(at,1));
+ }
+ const mixedRepair=mirrorSwitchRepair(mixed,{available:true,devices:[{entity_id:'light.real'}]});assert.ok(mixedRepair);
+ const fixedMixed=apply(mixed,mixedRepair);
+ assert.equal(fixedMixed.buildings[0].runs[1].elements[0].upper.lights.entities[1],'light.real','a real HA light is retained while its generated neighbour is split');
+ assert.notEqual(fixedMixed.buildings[0].runs[1].elements[0].upper.lights.entities[0],first);
+ assert.equal(mirrorSwitchRepair(fixedMixed,{available:true,devices:[{entity_id:'light.real'}]}),null);
+ cb.runs[1].host.side='left';assert.equal(mirrorSwitchRepair(current,{available:true,devices:[]}),null,'same room stays shared');
+});
+await test('Task94 mounted card changes switch and placed entities on change',async()=>{
+ const p=bathPlan();p.buildings[0].runs[0].elements[0].upper={type:'mirror'};
+ const h=await mountRealEditor(p);try{
+  fixtureServer(h);h.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await press('Sconces');assert.ok(card().querySelector('[aria-label="Element 1 Switch"]'));
+  await change('Element 1 Switch','each');
+  const lights=()=>h.getPlan().buildings[0].runs[0].elements[0].upper.lights;
+  assert.equal(lights().entities.length,2);assert.ok(card().querySelector('[aria-label="Element 1 Light 2"]'));
+  await change('Element 1 Light 1','light.custom');assert.equal(lights().entities[0],'light.custom');
+  await change('Element 1 Switch','one');assert.ok(!lights().entities);
+  await change('Element 1 Light entity','light.new_switch');assert.equal(lights().entity,'light.new_switch');
+ }finally{h.dispose();}
+ const fresh=bathPlan();fresh.buildings[0].runs[0].elements[0].upper={type:'mirror'};
+ const h2=await mountRealEditor(fresh);try{
+  fixtureServer(h2);h2.tools.select({pieceId:'run:0',buildingId:'demo'});
+  await change('Element 1 Switch','each');await change('Element 1 Light entity','light.before_add');await press('Sconces');
+  assert.deepEqual(h2.getPlan().buildings[0].runs[0].elements[0].upper.lights.entities,['light.before_add_1','light.before_add_2']);
+ }finally{h2.dispose();}
+});
 finish();
 """
 if __name__=='__main__':

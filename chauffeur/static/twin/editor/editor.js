@@ -31,7 +31,7 @@ import { createBakeQueue, startEditorBake } from './bake_queue.js';
 import { createSteps } from './steps.js';
 import { createChecks } from './checks.js';
 import { createEditQueue } from './edit_queue.js';
-import { applyLocal, LocalMissing } from './local_ops.js';
+import { applyLocal, LocalMissing, mirrorSwitchRepair } from './local_ops.js';
 import { mountIcons } from './icons.js';
 import { createDock } from './dock.js';
 import { mountDialogs } from './dialog.js';
@@ -50,6 +50,7 @@ export async function boot() {
   let view = null, snapshot = { plan: null, rounds: [], cost: {}, build: null };
   let sheets = { sources: [], page_roles: [] };
   let currentBuild = null, ghostBuild = null, renderedGhosts = 0, lastScene = '';
+  let mirrorRepairAttempted = false;
   let resuming = false, stopping = false;
   let menuBusy = false, directing = false, downloading = false, advancedBase = null, lastStepKey = '';
   let tools = null, draw = null, history = null, pauses = null, timeline = null, place = null, library = null, previewing = false, lastSummary = '';
@@ -749,7 +750,13 @@ export async function boot() {
     timeline?.sync(currentBuild);
     // Read the Home Assistant link beside the scene, never before it: a slow or
     // unreachable Home Assistant must not hold the editor's start, a poll or a save.
-    tools?.refreshLink(changed).then(() => { devices?.refresh(); place?.refreshLink?.().catch(report); }).catch(report);
+    tools?.refreshLink(changed).then(async () => {
+      devices?.refresh();place?.refreshLink?.().catch(report);
+      if(mirrorRepairAttempted||!snapshot.plan||!canEdit()||queue.pending()||gestureActive()||active(currentBuild)||tools?.haLink.state()?.available!==true)return;
+      mirrorRepairAttempted=true;
+      const repair=mirrorSwitchRepair(shownPlan(),tools.haLink.state());
+      if(repair){await applyOp(repair);panel.message('Split vanity lights that were shared between bathrooms.');}
+    }).catch(report);
     if (changed) scheduleEditCheck();
   }
   async function refreshModels() {

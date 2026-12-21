@@ -1,5 +1,5 @@
 import { modelRecord } from '../twin_library.js';
-import { mirrorLightBatch, mirrorLightDeletes, bathroomLightEntities } from './bath_lights.js';
+import { mirrorLightBatch, mirrorLightDeletes, bathroomLightEntities, defaultMirrorEntity, lightEntity } from './bath_lights.js';
 import { lampModelError } from '../bath_lamp.js';
 import { twinDanger, twinAttention } from '../palette.js';
 import { kitchenRun, elementFootprintIn, laundryMinimumIn, islandBackSpan, takesPanels, ELEMENT_TYPES, BUILT_IN_TYPES, BATH_TYPES, BATH_SLOTS, BATH_RANGES, BATH_UPPERS, ISLAND_TYPES, ISLAND_SLOTS, TABLE_RANGES, TABLE_SLOTS, SLOTS, BUILT_IN_SLOTS, UPPERS, elementSpec, elementDepthIn, SIZES, canOwnCorner, runCorners, runFrame, islandFrame, runSpan, runTop, runFit, runUpperMessages, fillOffAt, STACKED_TALL_TYPES } from '../kitchen_runs.js';
@@ -306,24 +306,44 @@ export function drawRunShelf(host,record,options) {
       if(e.upper.type==='mirror'){
         const lights=e.upper.lights,group=document.createElement('section');group.setAttribute('aria-label',label('Mirror lights'));row.append(group);
         const heading=document.createElement('p');heading.textContent='Add lights:';group.append(heading);
-        const entityWrap=document.createElement('label');entityWrap.textContent='Light entity';
-        const input=document.createElement('input');input.type='text';input.setAttribute('aria-label',label('Light entity'));
-        const slug=String(frame()?.room?.name||frame()?.room?.id||'bathroom').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
-        input.value=lights?.entity||`light.${slug||'bathroom'}_vanity`;input.disabled=!canEdit();controls.push(input);entityWrap.append(input);
-        const entities=bathroomLightEntities(getHaState?.(),frame()?.room,building());
-        if(entities.length){
-          const pick=document.createElement('select');pick.setAttribute('aria-label',label('House light'));pick.disabled=!canEdit();controls.push(pick);
-          for(const [id,text] of [['','Type an entity id'],...entities.map(id=>[id,id])]){const option=document.createElement('option');option.value=id;option.textContent=text;pick.append(option);}
-          pick.value=entities.includes(input.value)?input.value:'';
-          pick.addEventListener('change',()=>{if(canEdit()&&pick.value)input.value=pick.value;});group.append(pick);
-        }
-        group.append(entityWrap);
-        const saveLights=(action,style)=>Promise.resolve(queue(async()=>{
+        let base=lights?.entity||defaultMirrorEntity(getPlan(),buildingId,frame()?.room?.id,frame()?.room?.name||frame()?.room?.id);
+        let mode=lights?.entities?'each':'one';
+        const inputs=[],entityFields=document.createElement('div');
+        const saveLights=(action,style,override=null)=>Promise.resolve(queue(async()=>{
           if(!canEdit()||!latest())return false;
           error.textContent='';
-          const operation=mirrorLightBatch(getPlan(),building(),latest(),index,action,{style,entity:input.value.trim()});
+          const values=override||{entity:mode==='each'&&lights?base:inputs[0].value.trim(),entities:mode==='each'?(lights?inputs.map(input=>input.value.trim()):[]):null};
+          const operation=mirrorLightBatch(getPlan(),building(),latest(),index,action,{style,...values});
           if(operation.ops.length)await op(operation);onSaved?.();return true;
         })).catch(err=>{fail(err);return false;});
+        const drawEntities=()=>{
+          entityFields.replaceChildren();inputs.length=0;
+          const houseEntities=bathroomLightEntities(getHaState?.(),frame()?.room,building());
+          const values=mode==='each'&&lights?lights.ids.map((_,i)=>lightEntity(lights,i)):[base];
+          for(const [i,value] of values.entries()){
+            const name=mode==='each'&&lights?`Light ${i+1}`:'Light entity';
+            const wrap=document.createElement('label');wrap.textContent=name;
+            const input=document.createElement('input');input.type='text';input.setAttribute('aria-label',label(name));input.value=value;input.disabled=!canEdit();controls.push(input);inputs.push(input);wrap.append(input);
+            input.addEventListener('change',()=>{if(lights)saveLights('entities');});entityFields.append(wrap);
+            if(houseEntities.length){
+              const pick=document.createElement('select');pick.setAttribute('aria-label',label(mode==='each'?`Light ${i+1} House light`:'House light'));pick.disabled=!canEdit();controls.push(pick);
+              for(const [id,text] of [['','Type an entity id'],...houseEntities.map(id=>[id,id])]){const option=document.createElement('option');option.value=id;option.textContent=text;pick.append(option);}
+              pick.value=houseEntities.includes(value)?value:'';
+              pick.addEventListener('change',()=>{if(canEdit()&&pick.value){input.value=pick.value;if(lights)saveLights('entities');}});entityFields.append(pick);
+            }
+          }
+        };
+        field(group,label('Switch'),mode,value=>{
+          if(!lights&&inputs[0])base=inputs[0].value.trim();
+          const previous=mode;
+          mode=value;
+          if(lights)return saveLights('entities',null,{entity:lights.entity,entities:mode==='each'?[]:null}).then(saved=>{if(saved===false)mode=previous;return saved;});
+          else drawEntities();
+        },[['one','One switch'],['each','Each light']]);
+        group.append(entityFields);drawEntities();
+        for(const issue of runFit(building(),latest(),null,{plan:getPlan()}).filter(i=>i.element===index&&i.kind==='lights'&&i.message.startsWith('These lights share'))){
+          const note=document.createElement('p');note.className='editor-yard-look-note';note.textContent=issue.message;group.append(note);
+        }
         for(const [style,text] of [['sconces','Sconces'],['bar','Bar'],['pendants','Pendants']])button(group,text,()=>saveLights('add',style));
         if(lights){
           drawOpeningModelSlot(group,{...record,piece:{model:lights.model}},{...options,report:fail,showParts:false,expectedKind:'lamp',
@@ -424,10 +444,10 @@ export function drawRunShelf(host,record,options) {
     cost.textContent=stats?`${stats.triangles.toLocaleString()} triangles (${stats.tier}) \u00b7 ${stats.draws} ${stats.draws===1?'draw':'draws'} for all kitchens, islands and built-ins${bath||tub?' and bathrooms':''} in the house`:'';
     const b=preview?.buildings?.find(b=>b.id===buildingId)||building(),r=b?.runs?.find(r=>r.id===id);
     messages.replaceChildren();if(!r)return;
-    const issues=(preview&&liveRunFit?.(b,r))??runFit(b,r),pr=kitchenRun(r);
+    const issues=(preview&&liveRunFit?.(b,r))??runFit(b,r,null,{plan:preview||getPlan()}),pr=kitchenRun(r);
     const hints=!tub&&!bath&&!built&&!island&&pr.uppers.bottom_in<SIZES.counter_top_in?['Uppers start below the counter top.']:[];
     if(island&&pr.faces==='both'&&pr.seating.side==='back'&&pr.seating.overhang_in<12)hints.push('Under 12 in of knee room.');
-    for(const message of [...hints.map(text=>({text})),...runModelFitMessages(b,r,getKit()).map(text=>({text,warning:true})),...issues.map(i=>({text:i.message,danger:!['walkway','clearance'].includes(i.kind),warning:['walkway','clearance'].includes(i.kind)})),...(!issues.length?[{text:island||tub?'Fits the room.':'Fits the wall.'}]:[]),...(!island&&!tub?runUpperMessages(b,r).map(text=>({text})):[])]){
+    for(const message of [...hints.map(text=>({text})),...runModelFitMessages(b,r,getKit()).map(text=>({text,warning:true})),...issues.map(i=>({text:i.message,danger:!['walkway','clearance'].includes(i.kind)&&!i.message.startsWith('These lights share'),warning:['walkway','clearance'].includes(i.kind)||i.message.startsWith('These lights share')})),...(!issues.length?[{text:island||tub?'Fits the room.':'Fits the wall.'}]:[]),...(!island&&!tub?runUpperMessages(b,r).map(text=>({text})):[])]){
       const line=document.createElement('p');line.textContent=message.text;if(message.danger){line.dataset.danger='';line.style.color=twinDanger;}else if(message.warning){line.dataset.warning='';line.style.color=twinAttention;}messages.append(line);
     }
     controls.forEach(input=>{input.disabled=disabledControls.has(input)||!canEdit();});
