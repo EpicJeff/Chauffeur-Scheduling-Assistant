@@ -142,10 +142,10 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       try { await progress(current); } // Drain any in-flight heartbeat before finishing.
       catch (failure) {
         if (failure.status === 401) throw failure;
-        ok = false; error = saveError(failure);
+        ok = false; error = saveError(failure); mismatch = null;
       }
       assertAuth();
-      if (fault) { ok = false; error = saveError(fault); }
+      if (fault) { ok = false; error = saveError(fault); mismatch = null; }
       let waited = 0, finishStarted = now();
       for (;;) {
         try { await json(api, path + '/finish', { runner, ok, ...(error ? { error } : {}), ...(mismatch ? {mismatch} : {}) }); break; }

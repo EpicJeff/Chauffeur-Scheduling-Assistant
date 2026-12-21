@@ -1,6 +1,6 @@
 // Additive diagnostics. None of these values participates in the atlas key.
 import { fingerprint } from './geometry_key.js';
-import { keyInputs } from './key_inputs.js';
+import { ATLAS_VERSION, ATLAS_WORKER_VERSION } from './atlas_versions.js';
 import { isBakeRoot } from './source.js';
 
 const digest = value => { const h = fingerprint(); h.add(value); return h.key().slice(0, 16); };
@@ -32,11 +32,10 @@ export function receiverPart(mesh) {
     roomIds: [...new Set(ranges.map(r => r.parentPieceId).filter(Boolean))] };
 }
 
-export function atlasParts(plan, authored, roomInput) {
-  const inputs = keyInputs({plan});
+export function atlasParts(plan, authored, roomInput, generator) {
   const parts = [
     {id: 'plan', label: 'Authored plan', key: digest(authored)},
-    {id: 'generator', label: 'House generator', key: digest(JSON.stringify([inputs.atlas, inputs.worker, inputs.generator, inputs.planGenerator]))},
+    {id: 'generator', label: 'House generator', key: digest(JSON.stringify([ATLAS_VERSION, ATLAS_WORKER_VERSION, generator, plan.generatorVersion ?? null]))},
     {id: 'rooms', label: 'Room data', key: digest(roomInput)},
   ];
   const site = fingerprint(), buildings = new Map(), batches = [], occurrences = new Map();

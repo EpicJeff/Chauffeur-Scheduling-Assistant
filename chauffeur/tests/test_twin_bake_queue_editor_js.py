@@ -20,6 +20,9 @@ await regression('mismatch names the most specific part, counts peers and logs o
   jobMessage(job,{key:'expected',parts:own});assert.equal(logs.length,1);assert.deepEqual(logs[0].slice(1),[own,job.mismatch.parts]);
   const several={...job,id:'several',mismatch:{key:'runner',parts:own.map(p=>({...p,key:'different'}))}};
   assert.equal(jobMessage(several,{key:'expected',parts:own}),'Bake runner built Kitchen cabinets on Ground differently and 1 more');
+  const folded=own.filter(p=>!p.id.includes('/batch:')).concat(part('site','Yard and site'));
+  const foldedJob={...job,id:'folded-site',mismatch:{key:'runner',parts:folded.map(p=>({...p,key:'different'}))}};
+  assert.equal(jobMessage(foldedJob,{key:'expected',parts:folded}),'Bake runner built Ground differently and 1 more');
   const missing={...job,id:'missing',mismatch:{key:'runner',parts:[...own,part('building:b/level:L1/batch:extra','Porch on Ground')]}};
   assert.equal(jobMessage(missing,{key:'expected',parts:own}),'Bake runner sees a part this editor does not: Porch on Ground');
   const absent={...job,id:'absent',mismatch:{key:'runner',parts:own.slice(0,-1)}};

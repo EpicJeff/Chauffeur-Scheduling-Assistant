@@ -13,7 +13,7 @@ function mismatchMessage(job, own) {
     || !own?.parts?.length || !other?.length) return;
   const local = new Map(own.parts.map(p => [p.id, p]));
   const remote = new Map(other.map(p => [p.id, p]));
-  const specificity = id => id.includes('/batch:') ? 3 : id.includes('/level:') ? 2 : id.startsWith('building:') ? 1 : 0;
+  const specificity = id => id.includes('/batch:') ? 3 : id.includes('/level:') ? 2 : id.startsWith('building:') || id === 'site' ? 1 : 0;
   const differences = [];
   for (const part of other) {
     if (!local.has(part.id)) differences.push({...part, side: 'runner'});

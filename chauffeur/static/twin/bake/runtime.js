@@ -914,7 +914,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (running) { pendingForce ||= force; pendingRun ||= runningGeneration !== generation; return; }
     clearRetry();
     if (force) forceIntent = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
-    failure = ''; failureSource = null; errorReason = null;
+    failure = ''; failureSource = null; errorReason = null; mismatch = null;
     progress = {...(inspectOnly ? {done: force ? 0 : progress.done, total: lights.length} : {done: 0, total: 0}), grid: progress.grid};
     running = true; runningGeneration = generation; showProgress();
     const mine = generation, input = lightsKey;

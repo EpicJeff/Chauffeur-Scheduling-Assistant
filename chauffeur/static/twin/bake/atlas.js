@@ -846,10 +846,10 @@ export function packBanks(layout, lights, o, assigned) {
 export function buildAtlas(group, plan, settings = {}) {
   return withAuthoredMaterials(group, () => buildAuthoredAtlas(group, plan, settings));
 }
-function buildAuthoredAtlas(group, plan, { room, diagnostics = true } = {}) {
+function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator } = {}) {
   const source = bakeSource(group);
   if (source !== group) {
-    const atlas = buildAtlas(source, plan, {room, diagnostics});
+    const atlas = buildAtlas(source, plan, {room, diagnostics, generator});
     const meshes=bakeReceiverRoots(group).flatMap(root=>prepareReceivers(root,plan));
     atlas.sourceRoot=source;
     return bindReceivers(atlas,meshes,options(room,'room').page);
@@ -860,7 +860,7 @@ function buildAuthoredAtlas(group, plan, { room, diagnostics = true } = {}) {
   const roomInput = JSON.stringify([VERSION, plan.generatorVersion ?? null, ro, [...data.buildings], data.rooms]);
   hash.add(authored);
   hash.add(roomInput);
-  const diagnostic = diagnostics ? atlasParts(plan, authored, roomInput) : null;
+  const diagnostic = diagnostics ? atlasParts(plan, authored, roomInput, generator) : null;
   group.updateMatrixWorld(true);
   const raw = [], owners = new Map();
   group.traverse(mesh => {

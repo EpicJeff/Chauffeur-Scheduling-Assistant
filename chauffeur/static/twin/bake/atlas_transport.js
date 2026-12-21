@@ -90,7 +90,7 @@ export function cachedAtlasParts(data, job) {
   const ro = {density: 4, page: 2048, gutter: 2, ...job.layout?.room}, rooms = roomData(job.plan);
   const parts = atlasParts(job.plan, authoredGeometry(job.plan), JSON.stringify([
     ATLAS_VERSION, job.plan.generatorVersion ?? null, ro, [...rooms.buildings], rooms.rooms,
-  ]));
+  ]), job.generator);
   data.geometries.forEach((g, i) => {
     const mesh = job.meshes[i], hash = fingerprint();
     hash.add(mesh.name || ''); hash.add(JSON.stringify(mesh.matrix));

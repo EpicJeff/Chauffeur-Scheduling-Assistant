@@ -4,6 +4,8 @@ import test_twin_lightmap_material_js as M
 
 DRIVER = r"""
 const A = await import(file('static/twin/bake/atlas_transport.js'));
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const generator=keyInputs({plan:job.plan}).generator;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const until = async fn => { for (let i=0; i<2000 && !fn(); i++) await new Promise(r => setTimeout(r, 1)); assert.ok(fn(), 'async publication finished'); };
 function small() {
@@ -49,7 +51,7 @@ await test('server_hit_then_indexeddb_hit_and_cached_desk_upload', async () => {
   const fetch = async (url, init={}) => { calls.push([url,init]); return init.method==='PUT' ? new Response('') : new Response(bytes); };
   const first = await M.loadAtlas(root,job.plan,job.layout,options({fetch,indexedDB:idb,Worker:NeverWorker}));
   assert.equal(first.key,data.key); assert.equal(calls.length,1); assert.equal(calls[0][0],expected);
-  const withParts = {...data, parts:A.cachedAtlasParts(data,A.atlasJob(root,job.plan,job.layout))};
+  const withParts = {...data, parts:A.cachedAtlasParts(data,{...A.atlasJob(root,job.plan,job.layout),generator})};
   assert.deepEqual(first.parts,withParts.parts,'old server caches gain diagnostics without starting a worker');
   assert.equal(first.apply().key,data.key,'downloaded geometry is applied through the real transport');
   assert.deepEqual(A.geometryData(A.covered(root)[0].geometry),data.geometries[0]);
@@ -67,7 +69,15 @@ await test('server_hit_then_indexeddb_hit_and_cached_desk_upload', async () => {
 
 await test('server_miss_worker_upload_and_quiet_failures', async () => {
   const root=small(),data=dataFor(root), calls=[], warnings=[]; let workers=0;
-  class Worker { constructor(){workers++;} postMessage(input){assert.ok(input.cacheKey);setImmediate(()=>this.onmessage({data:structuredClone(data)}));} terminate(){} }
+  class Worker {
+    constructor(){workers++;}
+    postMessage(input){
+      assert.equal(input.cacheKey,A.atlasJob(small(),job.plan,job.layout).cacheKey);
+      assert.equal(input.generator,generator);assert.ok(!Object.hasOwn(input.layout,'generator'));
+      setImmediate(()=>this.onmessage({data:structuredClone(data)}));
+    }
+    terminate(){}
+  }
   const warn=console.warn;console.warn=(...args)=>warnings.push(args);
   try {
     for(const status of [403,500,500,'network']) {
@@ -118,6 +128,23 @@ await test('incompatible_or_corrupt_server_copy_falls_back_to_worker', async () 
     assert.equal(result.key,data.key);await until(()=>uploaded);
   }
   assert.equal(jobs,2);
+});
+
+await test('malformed_indexeddb_copy_is_a_cache_miss', async () => {
+  for(const bad of [{geometries:null},{geometries:[]},{room:null},{key:123}])for(const serverHit of [true,false]) {
+    const root=small(),data=dataFor(root),idb=fakeIndexedDB();
+    const db=await new Promise(resolve=>{const r=idb.open('twin-lightmap-atlases',1);
+      r.onupgradeneeded=()=>r.result.createObjectStore('atlases');r.onsuccess=()=>resolve(r.result);});
+    await new Promise(resolve=>{const tx=db.transaction('atlases','readwrite'),store=tx.objectStore('atlases');
+      store.put('broken','input:'+A.atlasJob(root,job.plan,job.layout).cacheKey);
+      store.put({...data,...bad},'broken');tx.oncomplete=resolve;});db.close();
+    let downloads=0,workers=0;
+    class Worker {postMessage(){workers++;setImmediate(()=>this.onmessage({data:structuredClone(data)}));}terminate(){}}
+    const fetch=async(url,init={})=>{if(init.method==='PUT')return new Response('');downloads++;
+      return serverHit?new Response(await A.encodeAtlas(data)):new Response('',{status:404});};
+    const got=await M.loadAtlas(small(),job.plan,job.layout,options({indexedDB:idb,fetch,Worker}));
+    assert.equal(got.key,data.key);assert.equal(downloads,1);assert.equal(workers,serverHit?0:1);
+  }
 });
 
 await test('cancellation_at_idb_server_decode_worker_and_deferred_apply', async () => {

@@ -82,6 +82,27 @@ await test('runtime key mismatch is reported unchanged',async()=>{
  const h=harness({key:'other-key',parts});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.events.at(-1)[1].error,'key-mismatch: other-key');
  assert.deepEqual(h.events.at(-1)[1].mismatch,{key:'other-key',parts});
 });
+await test('later heartbeat errors clear mismatch diagnostics before finish',async()=>{
+ const native=globalThis.setInterval,clear=globalThis.clearInterval;
+ try{for(const mode of ['drain','fault']){
+  let now=0,tick,progressCalls=0,finished;
+  globalThis.setInterval=fn=>(tick=fn,1);globalThis.clearInterval=()=>{};
+  const runner=createRunner({runner:'pc',now:()=>now,sleep:async()=>{},status(){},reload(){},
+   api:async(path,init={})=>{
+    if(path.endsWith('/claim'))return response({job});if(path.endsWith('/house'))return response(house);
+    if(path.endsWith('/progress'))return response({},++progressCalls===2?503:200);
+    if(path.endsWith('/finish'))finished=JSON.parse(init.body);return response({});
+   },mount:async()=>({view:{},dispose(){}}),bake:async(v,a,report)=>{
+    now=70000;
+    if(mode==='fault')tick();
+    try{await report({done:0,total:1,phase:'bake'});}catch{}
+    if(mode==='fault'){await Promise.resolve();now+=2000;await report({done:0,total:1,phase:'bake'});}
+    throw Object.assign(new Error('key-mismatch: other-key'),{key:'other-key',parts:[{id:'plan',label:'Authored plan',key:'abc'}]});
+   }});
+  await runner.step();assert.equal(finished.ok,false);assert.match(finished.error,/HTTP 503/);
+  assert.ok(!Object.hasOwn(finished,'mismatch'),mode+' error must not retain the earlier mismatch');
+ }}finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
+});
 await test('cancel response aborts bake and finishes false',async()=>{
  const h=harness({cancel:true});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.bakes,0);
 });
