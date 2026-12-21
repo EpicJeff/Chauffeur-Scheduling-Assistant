@@ -80,6 +80,110 @@ def empty_level_dropped_and_half_outline_kept():
     assert any('Empty' in n and 'drop' in n.lower() for n in notes), notes
 
 
+def duplicate_ground_floor_without_page_keeps_upper_floor():
+    draft = answer()
+    draft['building']['levels'].insert(1, level('c', ' FIRST FLOOR ', 0))
+    for pages in ([], [dict(image=0, level='a')]):
+        draft['pages'] = pages
+        house, _ = merge(draft)
+        assert [(l['id'], l['name'], l['elevation']) for l in house['levels']] == [
+            ('L1', 'First floor', 0), ('L2', 'Second floor', 10.08)], house['levels']
+
+
+def floor_fallback_uses_kept_count_and_later_named_sheet():
+    draft = answer()
+    draft['building']['levels'] = [level('a', 'First floor', 0),
+        level('c', 'FIRST FLOOR', 0), level('b', 'Unknown', 10.08)]
+    levels, _ = tb._draft_levels(draft, rows())
+    assert [(l['name'], l['elevation']) for l in levels] == [
+        ('First floor', 0), ('Second floor', 10.08)], levels
+    draft['building']['levels'] = [level('a', 'Unknown', 0)]
+    draft['pages'] = [dict(image=0, level='a'), dict(image=1, level='a')]
+    levels, _ = tb._draft_levels(draft, [dict(role='floor', level=None),
+        dict(role='floor', level='Named floor')], partial=True)
+    assert levels[0]['name'] == 'Named floor', levels
+
+
+def roof_section_levels_are_remapped():
+    draft = answer()
+    draft['building']['levels'].append(level('duplicate', 'SECOND FLOOR', 10.08))
+    draft['building']['roof']['sections'] = [dict(id=f'roof-{i}', kind='gable', ridge='x',
+        rect=[i * 20, 0, (i + 1) * 20, 16], plate=19.08, pitch=6, overhang=0, level=lid)
+        for i, lid in enumerate(('b', 'duplicate'))]
+    before = copy.deepcopy(draft)
+    house, _ = merge(draft)
+    assert [s['level'] for s in house['roof']['sections']] == ['L2', 'L2'], house['roof']
+    assert draft == before, 'merge must not mutate its cached draft'
+
+
+def empty_levels_ignore_invalid_stair_rise():
+    for rise in (None, '10.08', True, float('nan'), float('inf'), -float('inf')):
+        house = {'levels': [dict(level('L1', 'First', 0), outline=[]),
+                            dict(level('L2', 'Second', 10.08), outline=[]),
+                            dict(level('L3', 'Empty', 20), outline=[])],
+                 'stairs': [dict(level='L1', to_level='L2', rise_to=rise)]}
+        tb._drop_empty_levels(house, [])
+        assert [l['id'] for l in house['levels']] == ['L1', 'L2'], (rise, house)
+
+
+def fixtures_and_lights_keep_empty_levels():
+    for collection in ('fixtures', 'lights'):
+        house = {'levels': [dict(level('L1', 'Occupied', 0), outline=[])],
+                 collection: [dict(id='piece', level='L1')]}
+        tb._drop_empty_levels(house, [])
+        assert len(house['levels']) == 1, (collection, house)
+
+
+def null_height_photo_is_absent_but_invalid_values_fail():
+    for kind in ('draft', 'draft_level'):
+        for source in ('note', 'section', 'elevation', 'typical', 'photo'):
+            draft = answer()
+            if kind == 'draft_level':
+                draft['building']['levels'] = draft['building']['levels'][:1]
+            height = dict(level='a', field='ceiling', value=9, source=source,
+                          scale_ref='Invented height reference', photo=None)
+            draft['checks'] = {'heights': [height]}
+            parsed, problems = twin_reads.parse(kind, draft)
+            assert not problems, (kind, source, problems)
+            assert parsed['checks']['heights'] == [{k: v for k, v in height.items() if k != 'photo'}]
+            for invalid in (-1, True, '1'):
+                height['photo'] = invalid
+                parsed, problems = twin_reads.parse(kind, draft)
+                assert any('.photo' in p for p in problems), (invalid, problems)
+                assert parsed['checks']['heights'] == [], parsed['checks']
+
+
+def dropped_level_sheets_are_not_registered():
+    engine._fresh()
+    source = ts.save_source('drawing', 'invented.pdf', engine._pdf(2))
+    ts.set_page_roles([{**r, 'source': source} for r in rows()[:2]])
+    draft = engine.draft_answer([[.2, .1], [.7, .1], [.7, .5], [.2, .5]])
+    draft['building']['levels'][0]['name'] = 'First floor'
+    draft['building']['levels'].append(dict(level('L2', 'Second floor', 10.08), outline=[]))
+    anchors = [{'px': [0, 0], 'at': [0, 0]}, {'px': [1, 0], 'at': [20, 0]},
+               {'px': [0, 1], 'at': [0, 16]}]
+    draft['pages'] = [dict(image=i, level=lid, anchors=anchors) for i, lid in enumerate(('L1', 'L2'))]
+
+    class Reader(engine.Reader):
+        def __call__(self, kind, images, context, *, run, step):
+            if kind == 'outline':
+                return {'error': 'Skip disposable first look'}
+            if kind == 'draft':
+                return copy.deepcopy(draft)
+            if kind == 'draft_rooms':
+                return {'rooms': [], 'walls': []}
+            return super().__call__(kind, images, context, run=run, step=step)
+
+    with patch.object(ts, 'set_registration', wraps=ts.set_registration) as register:
+        bid = tb.start({'part': 'house'}, reader=Reader(), inline=True)
+        state = engine._accept_all(bid)
+    assert state['state'] == 'done', state['state']
+    house = next(h for h in ts.current()['buildings'] if h['id'] == 'house')
+    assert [l['id'] for l in house['levels']] == ['L1'], house['levels']
+    assert [c.args[2] for c in register.call_args_list] == ['L1'], register.call_args_list
+    assert [r['level'] for r in ts.registrations()] == ['L1'], ts.registrations()
+
+
 def stairs_keep_empty_destination():
     draft = answer()
     draft['building']['levels'][1]['outline'] = []
@@ -125,10 +229,27 @@ def repeated_sheet_registrations_use_same_level():
     draft['pages'] = [dict(image=i, level=lid, anchors=anchors) for i, lid in enumerate(('a', 'b', 'c', 'd'))]
     sheets = [{**r, 'image': i, 'crop': {'box': [0, 0, 1, 1], 'master': [100, 100], 'size': [100, 100]}}
               for i, r in enumerate(rows())]
+    house, _ = merge(draft)
     with patch.object(ts, 'registration', return_value=None), patch.object(ts, 'registrations', return_value=[]), \
             patch.object(ts, 'set_registration') as register:
-        tb._register_draft({'fragment': draft, 'sheets': sheets})
+        tb._register_draft({'fragment': draft, 'sheets': sheets}, house)
     assert [c.args[2] for c in register.call_args_list] == ['L1', 'L2', 'L1', 'L2'], register.call_args_list
+
+
+def registration_filters_against_settled_levels():
+    draft = answer()
+    draft['building']['levels'][1]['outline'] = []
+    house, _ = merge(draft)
+    assert [l['id'] for l in house['levels']] == ['L1']
+    anchors = [{'px': [0, 0], 'at': [0, 0]}, {'px': [1, 0], 'at': [20, 0]},
+               {'px': [0, 1], 'at': [0, 16]}]
+    draft['pages'] = [dict(image=i, level=lid, anchors=anchors) for i, lid in enumerate(('a', 'b'))]
+    sheets = [{**r, 'image': i, 'crop': {'box': [0, 0, 1, 1], 'master': [100, 100], 'size': [100, 100]}}
+              for i, r in enumerate(rows()[:2])]
+    with patch.object(ts, 'registration', return_value=None), patch.object(ts, 'registrations', return_value=[]), \
+            patch.object(ts, 'set_registration') as register:
+        tb._register_draft({'fragment': draft, 'sheets': sheets}, house)
+    assert [c.args[2] for c in register.call_args_list] == ['L1'], register.call_args_list
 
 
 def height_checks_validate_and_copy():
@@ -164,6 +285,9 @@ def prompts_measure_before_assuming():
                      'last resort', '1.08', 'checks.heights', 'scale_ref'):
             assert rule in text, (kind, rule)
         assert 'use a typical value checked against the photos' not in text
+        assert 'never take a dimension from a photo' not in text
+        assert 'never take a horizontal plan dimension from a photo' in text
+        assert 'heights:[...]' in text
     text = ' '.join(twin_reads.PROMPTS['sheet_roles'].lower().split())
     for rule in ('building section', 'wall section', 'framing section', 'height', 'elevation'):
         assert rule in text, rule
@@ -242,9 +366,14 @@ def fallback_groups_sheets_and_keeps_each_height_check():
 if __name__ == '__main__':
     tests = [v for k, v in list(globals().items()) if callable(v) and k in (
         'duplicate_pages_share_scaffold_levels', 'duplicate_read_levels_merge_and_remap',
+        'duplicate_ground_floor_without_page_keeps_upper_floor',
+        'floor_fallback_uses_kept_count_and_later_named_sheet', 'roof_section_levels_are_remapped',
+        'empty_levels_ignore_invalid_stair_rise', 'fixtures_and_lights_keep_empty_levels',
+        'null_height_photo_is_absent_but_invalid_values_fail', 'dropped_level_sheets_are_not_registered',
         'empty_level_dropped_and_half_outline_kept', 'stairs_keep_empty_destination',
         'later_steps_do_not_recreate_dropped_levels', 'occupied_levels_and_person_levels_are_kept',
         'repeated_sheet_registrations_use_same_level',
+        'registration_filters_against_settled_levels',
         'height_checks_validate_and_copy', 'prompts_measure_before_assuming',
         'height_evidence_reaches_persisted_build_notes',
         'fallback_groups_sheets_and_keeps_each_height_check')]

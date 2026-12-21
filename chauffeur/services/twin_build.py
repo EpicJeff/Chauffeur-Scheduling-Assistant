@@ -1074,14 +1074,19 @@ def _draft_levels(fragment, pages, *, partial=False):
     names = {}
     for page in fragment.get('pages', []):
         sheet = next((r for i, r in enumerate(pages) if r.get('image', i) == page['image']), None)
-        if sheet and sheet['role'] == 'floor':
+        if sheet and sheet['role'] == 'floor' and sheet.get('level'):
             names.setdefault(page['level'], sheet.get('level'))
     floors = _unique_floors([p for p in pages if p['role'] == 'floor'])
+    floor_keys = {_level_name(f.get('level')) for f in floors} - {''}
     levels, remap, named = [], {}, {}
-    for i, original in enumerate(sorted(fragment.get('building', {}).get('levels', []),
-                                        key=lambda l: l['elevation'])):
+    for original in sorted(fragment.get('building', {}).get('levels', []),
+                           key=lambda l: l['elevation']):
         level = deepcopy(original)
-        name = names.get(level['id']) or (floors[i].get('level') if not partial and i < len(floors) else None)
+        own_key = _level_name(level.get('name'))
+        fallback = (floors[len(levels)].get('level')
+                    if not partial and len(levels) < len(floors)
+                    and own_key not in named and own_key not in floor_keys else None)
+        name = names.get(level['id']) or fallback
         level['name'] = name or level['name']
         key = _level_name(level['name'])
         previous = named.get(key) if key else None
@@ -1102,18 +1107,20 @@ def _draft_levels(fragment, pages, *, partial=False):
 
 
 def _drop_empty_levels(house, notes):
-    occupied = {p.get('level') for key in ('walls', 'rooms', 'stairs') for p in house.get(key, [])}
+    occupied = {p.get('level') for key in ('walls', 'rooms', 'stairs', 'fixtures', 'lights')
+                for p in house.get(key, [])}
     occupied.update(s.get('to_level') for s in house.get('stairs', []))
+    rises = [s.get('rise_to') for s in house.get('stairs', [])]
+    rises = [r for r in rises if type(r) in (int, float) and math.isfinite(r)]
     for level in house['levels']:
-        if any(abs(s.get('rise_to', float('inf')) - level['elevation']) <= 1e-6
-               for s in house.get('stairs', [])):
+        if any(abs(r - level['elevation']) <= 1e-6 for r in rises):
             occupied.add(level['id'])
     kept = []
     for level in house['levels']:
         if level.get('outline') or level['id'] in occupied or level.get('src', {}).get('person'):
             kept.append(level)
         elif notes is not None:
-            notes.append(f"Dropped empty level {level['name']}: no outline, walls, rooms or stairs reaching it.")
+            notes.append(f"Dropped empty level {level['name']}: no outline, walls, rooms, fixtures, lights or stairs reaching it.")
     house['levels'] = kept
 
 
@@ -1274,6 +1281,9 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
                 piece['level'] = remap.get(piece.get('level'), piece.get('level'))
                 if key == 'stairs' and 'to_level' in piece:
                     piece['to_level'] = remap.get(piece['to_level'], piece['to_level'])
+        for section in draft.get('roof', {}).get('sections', []):
+            if 'level' in section:
+                section['level'] = remap.get(section['level'], section['level'])
         if notes is not None and not partial:
             for height in fragment.get('checks', {}).get('heights', []):
                 evidence = {**height, 'level': remap.get(height['level'], height['level'])}
@@ -1956,10 +1966,11 @@ def _read_draft(build, step, reader, ticket, images, context, sheets):
         pulse.join()
 
 
-def _register_draft(result):
+def _register_draft(result, house):
     """Fit each drawn floor's sheet to the same remapped levels as the draft."""
     fragment = result['fragment']
     _, remap = _draft_levels(fragment, result.get('sheets', []))
+    surviving = {level['id'] for level in house['levels']}
     sheets = {s['image']: s for s in result.get('sheets', []) if s['role'] == 'floor'}
     anchored = set()
     def person(reg):
@@ -1968,7 +1979,7 @@ def _register_draft(result):
     for page in fragment.get('pages', []):
         sheet = sheets.get(page['image'])
         level = remap.get(page['level'])
-        if sheet is None or level is None:
+        if sheet is None or level not in surviving:
             continue
         try:
             key = (sheet['source'], sheet['page'], level)
@@ -3159,7 +3170,7 @@ def _settle(build, step, result, decision=None):
                               generation=build['generation'], cost=build['cost'],
                               state_mutator=publish_state)
     if kind == 'draft':
-        _register_draft(result)
+        _register_draft(result, _house(twin_store.current(), build))
     if kind in ('outline', 'registration', 'plot') and not is_lot:
         reg = decision.get('registration', build['pause']['registration']) if kind != 'plot' else build['pause']['registration']
         if 'registration' in decision:

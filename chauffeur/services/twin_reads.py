@@ -325,8 +325,9 @@ PORCH, STAIRS AND PHOTOS
   Put columns at every drawn post, with size in feet; screened is a boolean.
 - stairs: [{id, level, from:[x,y], to:[x,y], width, risers, rise_to}]. from is
   the bottom, to the top, level the starting level, rise_to the reached elevation.
-- Photos confirm the front, roof forms and look. Never take a dimension from
-  a photo. Example numbers explain the schema, never this building's dimensions.
+- Photos confirm the front, roof forms and look, and supply unprinted HEIGHTS
+  by the measuring rule in UNITS AND MEASURING. Never take a horizontal plan
+  dimension from a photo. Example numbers explain the schema, never this building's dimensions.
 - When a drawing is ambiguous, prefer the reading where walls, floors and roofs meet.
 
 PAGE REGISTRATIONS AND CHECKS
@@ -336,7 +337,7 @@ PAGE REGISTRATIONS AND CHECKS
   origin top-left, u right, v down, in [0,1]; at is the same corner in building
   feet. These anchors align the sheet only; geometry still uses dimensions.
 - checks: {front_edge, level_sizes:{L1:[width,depth]}, upper_offsets:{L2:
-  "which strings placed it"}, wing_y:[{wing,front,rear,strings}]}.
+  "which strings placed it"}, wing_y:[{wing,front,rear,strings}], heights:[...]}.
 - notes lists assumed heights/pitches, scaled elements and strings that disagree.
 '''
 _DRAFT_OUTPUT = '''
@@ -815,7 +816,7 @@ def _parse_draft(kind, answer, v, context=None):
                 'field': lambda x, p: v.choice(x, p, ('elevation', 'ceiling', 'plate')),
                 'value': signed,
                 'source': lambda x, p: v.choice(x, p, ('note', 'section', 'elevation', 'photo', 'typical')),
-                'scale_ref': nonempty}, {'photo': integer})
+                'scale_ref': nonempty}, {'photo': lambda x, p: integer(x, p) if x is not None else None})
             return checked if len(v.problems) == before else None
 
         checked = v.items(out['checks']['heights'], kind + '.checks.heights', height)

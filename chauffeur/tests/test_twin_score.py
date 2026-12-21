@@ -44,6 +44,44 @@ def features(result, index=0):
 
 
 class ScorerTests(unittest.TestCase):
+    def test_null_state_and_place_are_absent(self):
+        for state in (None, {'place': None}, {'place': {'buildings': None}}):
+            with self.subTest(state=state):
+                result = score(dict(model=house(), state=state), house())
+                self.assertTrue(features(result)['openings']['pass'])
+
+    def test_stacked_window_miss_prefers_same_level_width(self):
+        h = house()
+        b = h['buildings'][0]
+        b['levels'].append(dict(id='L2', elevation=10.08, ceiling=9,
+                                outline=deepcopy(b['levels'][0]['outline'])))
+        b['walls'].append(dict(deepcopy(b['walls'][0]), id='upper-wall', level='L2'))
+        b['openings'][0]['kind'] = 'window'
+        b['openings'].append(dict(deepcopy(b['openings'][0]), id='upper-window', wall='upper-wall'))
+        g = deepcopy(h)
+        g['buildings'][0]['openings'][1].update(at=5.3, width=4)
+        f = features(score(g, h, worst=100))['openings']
+        self.assertEqual(f['matched'], 1, f)
+        self.assertEqual(len(f['worst']), 2, f)
+        for miss in f['worst']:
+            self.assertIn('width 4.0 vs 3.0', miss['reason'])
+            self.assertNotIn('level ', miss['reason'])
+
+    def test_stacked_missing_pieces_ignore_used_other_level(self):
+        h = house()
+        b = h['buildings'][0]
+        b['levels'].append(dict(id='L2', elevation=10.08, ceiling=9,
+                                outline=deepcopy(b['levels'][0]['outline'])))
+        b['walls'].append(dict(deepcopy(b['walls'][0]), id='upper-wall', level='L2'))
+        b['openings'].append(dict(deepcopy(b['openings'][0]), id='upper-opening', wall='upper-wall'))
+        g = deepcopy(h)
+        g['buildings'][0]['walls'].pop()
+        g['buildings'][0]['openings'].pop()
+        for feature, missing in (('exterior_walls', 'upper-wall'), ('openings', 'upper-opening')):
+            f = features(score(g, h, worst=100))[feature]
+            miss = next(m for m in f['worst'] if m['id'] == missing)
+            self.assertEqual(miss['reason'], 'no eligible one-to-one match', f)
+
     def test_height_errors_do_not_cascade_to_upper_features(self):
         h = house()
         b = h['buildings'][0]

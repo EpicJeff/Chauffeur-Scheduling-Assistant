@@ -51,7 +51,7 @@ def _plan(value):
     raw = _live(deepcopy(value.get('model', value)))
     if not isinstance(raw, dict):
         raise ValueError('the house model must be an object')
-    place = {b['id']: b for b in (value.get('state', {}).get('place', {}).get('buildings', []))}
+    place = {b['id']: b for b in (((value.get('state') or {}).get('place') or {}).get('buildings') or [])}
     for i, b in enumerate(raw.get('buildings', [])):
         b.setdefault('id', f'building:{i+1}')
         for key in ('name', 'kind'):
@@ -159,16 +159,18 @@ def _record(piece, position=None, **fields):
     return p
 
 
-def _miss(piece, side, others, near=None, explain=None):
+def _miss(piece, side, others, used_other, near=None, explain=None):
     distances = [math.dist(piece['_position'], p['_position']) for p in others]
     reason = 'no eligible one-to-one match'
     if near is not None and explain is not None:
         # Always describe values generated-first, even for a hand-side miss.
-        candidates = [(d, i, (piece, p) if side == 'generated' else (p, piece))
+        candidates = [('_level' in piece and piece['_level'] != p.get('_level'), d, i,
+                       (piece, p) if side == 'generated' else (p, piece))
                       for i, (d, p) in enumerate(zip(distances, others))
+                      if not ('_level' in piece and piece['_level'] != p.get('_level') and i in used_other)
                       if near(*((piece, p) if side == 'generated' else (p, piece)))]
         if candidates:
-            _, _, (g, h) = min(candidates, key=lambda c: c[:2])
+            _, _, _, (g, h) = min(candidates, key=lambda c: c[:3])
             reason = '; '.join(explain(g, h)) or 'eligible candidate already used by one-to-one match'
     return dict(id=piece.get('id', '?'), side=side, position=piece['_position'],
                 nearest_distance=min(distances) if distances else None,
@@ -217,8 +219,8 @@ def _match(gs, hs, quality, bar, worst, all_found=False, *, near=None, explain=N
             used_g.add(i)
             used_h.add(j)
             pairs.append((i, j))
-    misses = [_miss(p, side, other, near, explain) for side, rows, used, other in
-              (('hand', hs, used_h, gs), ('generated', gs, used_g, hs))
+    misses = [_miss(p, side, other, used_other, near, explain) for side, rows, used, other, used_other in
+              (('hand', hs, used_h, gs, used_g), ('generated', gs, used_g, hs, used_h))
               for i, p in enumerate(rows) if i not in used]
     misses.sort(key=lambda p: (-(p['nearest_distance'] if p['nearest_distance'] is not None else 1e30),
                                p['side'] != 'hand', str(p['id'])))
