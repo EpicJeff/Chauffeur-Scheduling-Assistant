@@ -58,7 +58,8 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       else offsetSurfaceUvs(g,m,seed);
       const o=new THREE.Mesh(g,m);o.userData={pieceId:activeRun,bakePart:part};o.castShadow=true;o.receiveShadow=true;p.add(o);geometries.add(g);return o;
     },
-    tagPart:o=>o,use:r=>{activeRun=r.id;},batch(){},buildApplianceModel(){}};
+    tagPart:o=>o,use:r=>{activeRun=r.id;},batch(){},
+    buildApplianceModel:slot=>parent.userData.runDragModelPlacement?.(slot.element.model,slot)??null};
   // The settled per-run parts are in level-local feet. Clone all attributes,
   // including authored UV rotation/offset, before masking the static batches.
   for(const o of parts){

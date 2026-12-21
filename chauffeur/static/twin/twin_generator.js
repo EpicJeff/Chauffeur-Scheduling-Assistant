@@ -6225,17 +6225,20 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if(!runs.length||openingWalls&&!patch&&!(b.walls||[]).some(w=>openingWalls.has(w.id)&&w.level===level.id)||patch&&!runs.some(r=>patch.owners.has(r.id)))continue;
         const runGroup=local[level.id];if(!runGroup)continue;
         runGroup.userData.runDragMaterials={red:plain('error',twinDanger),dark:plain('firebox','#161618',{roughness:.95}),glass,hood:kindMat('cabinet',{level:level.id})};
+        runGroup.userData.runDragModelPlacement=(id,slot)=>runModelRecordPlacement(cachedModelRecord(id,kit),slot);
         kitchenBatches.push(buildKitchenRuns({THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
           materialSlot,materialKit,materials,mat,kindMat,kindRef,surfaceRef,batch,
           use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},
           dark:plain('firebox','#161618',{roughness:.95}),glass,
           red:()=>plain('error',twinDanger),
           whiteAppliance:()=>plain('appliance','#f2f3f5',{roughness:.25,metalness:.05}),
-          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,restOn=null,group,seed,bakePrefix,routeGeometry,partFinish=null})=>{
+          buildApplianceModel:({element,index,run,frame,width,height,depth,matrix,frontMin=null,topMin=null,restOn=null,group,seed,bakePrefix,routeGeometry,partFinish=null,measureOnly=false})=>{
+            const placement=runModelRecordPlacement(cachedModelRecord(element.model,kit),{width,height,depth,frontMin,topMin,restOn});
+            if(measureOnly)return placement;
             buildFireplaceModel({body:{hasFirebox:true,fbW:width,fbH:height,fbD:depth,fbBot:frame.floor,fpMatrix:matrix},
               parsed:{model:element.model},fp:run,frame,floor:frame.floor,fpSeed:seed,fpGroup:group,
               bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,boxFitRestOn:restOn,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
-            return restOn?runModelRecordPlacement(cachedModelRecord(element.model,kit),{width,height,depth,frontMin,topMin,restOn}):null;
+            return placement;
           },
         },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
       }

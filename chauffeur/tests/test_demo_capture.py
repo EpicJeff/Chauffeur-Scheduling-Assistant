@@ -773,6 +773,63 @@ with isolated_data() as root:
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_kitchen_oven_models_shot_and_isolated_seed(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        from services.twin_model_bridge import flatten
+        from services import twin_runs
+        b = flatten(demo_seed.kitchen_oven_models_demo_model())['buildings'][0]
+        r = b['runs'][0]
+        self.assertFalse(twin_runs.run_fit(b, r))
+        self.assertEqual([e['type'] for e in r['elements']], ['oven_tower'] * 2)
+        self.assertEqual([e['width_in'] for e in twin_runs.kitchen_run(r)['elements']], [30, 30])
+        shot = 'twin-kitchen-oven-models'
+        self.assertIn(shot, demo.OPT_IN_SHOTS)
+        self.assertNotIn(shot, demo.SHOTS)
+        self.assertIn(shot, demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names([shot]), [shot])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-overview', shot])
+            self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], [shot]])
+        code = r'''
+import os
+from pathlib import Path
+from unittest.mock import patch
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed, seed_kitchen_oven_models, INVENTED_TEXT
+os.environ.pop('CHAUFFEUR_DATA_DIR', None)
+try:
+    seed_kitchen_oven_models()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('oven seed requires isolated demo storage')
+with isolated_data() as root:
+    seed()
+    from services import twin_store, twin_model_records, twin_imports, twin_runs
+    from services.twin_model_bridge import flatten
+    assets = seed_kitchen_oven_models()
+    b = flatten(twin_store.current_model())['buildings'][0]
+    assert not twin_runs.run_fit(b, b['runs'][0])
+    assert [e['model'] for e in b['runs'][0]['elements']] == [assets['short'], assets['tall']]
+    for key, size in [('short', (24, 40, 27)), ('tall', (24, 54, 29))]:
+        record = twin_model_records.get(assets[key])
+        assert record['name'] in INVENTED_TEXT
+        assert record['fix']['turn'] == 270
+        assert all(abs(a-v*.0254)<1e-6 for a,v in zip(record['size'], size))
+        assert (twin_imports.root()/assets[key]/record['model']).read_bytes().startswith(b'glTF')
+    with patch.object(twin_store, 'DATA_DIR', str(Path(root).parent/'not-demo')):
+        try:
+            seed_kitchen_oven_models()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('oven seed refuses non-demo twin store')
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_mix_library_and_bed_card_shots(self):
         from tools import demo_capture as demo
         for shot in ('library-mixes', 'twin-bed-card', 'twin-plant-costs'):

@@ -932,7 +932,7 @@ await regression('O1 flush fridge bake marker excludes ghost proposal invalid an
 await regression('Task 34 Library appliances fit wholly below the tall split',async()=>{
  for(const type of ['oven_tower','wine_column'])for(const tier of ['high','low']){
   const p=plan([{type,...(type==='oven_tower'?{variant:'double_oven'}:{}),model:'invented',upper:{type:'stacked'}}]),b=p.buildings[0],calls=[];b.levels[0].ceiling=7.5;
-  const ctx={THREE,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),mergeParts:parts=>parts[0],mesh:()=>new THREE.Mesh(),tagPart:o=>o,use(){},batch(){},bakeMatrix:(g,m)=>g.applyMatrix4(m),settledFinish:()=>({finish:new THREE.MeshStandardMaterial()}),buildApplianceModel:fit=>calls.push(fit)};
+  const ctx={THREE,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),mergeParts:parts=>parts[0],mesh:()=>new THREE.Mesh(),tagPart:o=>o,use(){},batch(){},bakeMatrix:(g,m)=>g.applyMatrix4(m),settledFinish:()=>({finish:new THREE.MeshStandardMaterial()}),buildApplianceModel:fit=>fit.measureOnly?null:calls.push(fit)};
   buildKitchenRuns(ctx,{building:b,runs:b.runs,level:b.levels[0],group:new THREE.Group(),tier,seed:'stacked-model'});
   assert.equal(calls.length,1);near(calls[0].height,(78-(type==='oven_tower'?24:0))/12);
   assert.ok(calls[0].matrix.elements[13]+calls[0].height<=78/12+1e-4,'model cavity ends at split');
@@ -965,7 +965,7 @@ await regression('Task 59 side panels preserve opening widths for machines and m
   near(Math.min(...machine.map(v=>v[0])),lo+(left?.75/12:0));near(Math.max(...machine.map(v=>v[0])),lo+(left?.75/12:0)+2);
   if(n){const v=panel.flatMap(t=>t.v);near(Math.min(...v.map(v=>v[1])),0);near(Math.max(...v.map(v=>v[1])),['fridge','wine_column'].includes(type)?7.5:34.5/12);near(Math.max(...v.map(v=>v[2])),2);}
   if(panels==='both'){
-   const calls=[],ctx={THREE,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),mergeParts:parts=>parts[0],mesh:()=>new THREE.Mesh(),tagPart:o=>o,use(){},batch(){},bakeMatrix:(g,m)=>g.applyMatrix4(m),settledFinish:()=>({finish:new THREE.MeshStandardMaterial()}),buildApplianceModel:fit=>calls.push(fit)};
+   const calls=[],ctx={THREE,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),mergeParts:parts=>parts[0],mesh:()=>new THREE.Mesh(),tagPart:o=>o,use(){},batch(){},bakeMatrix:(g,m)=>g.applyMatrix4(m),settledFinish:()=>({finish:new THREE.MeshStandardMaterial()}),buildApplianceModel:fit=>fit.measureOnly?null:calls.push(fit)};
    const b=p.buildings[0],r=structuredClone(b.runs[0]);r.elements[0].model='test-panel-fit';
    buildKitchenRuns(ctx,{building:b,runs:[r],level:b.levels[0],group:new THREE.Group(),tier,seed:'panel-fit'});
    near(calls[0].width,24/12);
@@ -1988,7 +1988,7 @@ await regression('3 Library fits are right handed and oven models occupy only th
    mergeParts:gs=>mergeGeometries(gs.map(g=>g.index?g.toNonIndexed():g)),
    mesh:(parent,geometry,material,a,s,r,part)=>{const o=new THREE.Mesh(geometry,material);o.userData.bakePart=part;parent.add(o);parts.push(o);return o;},tagPart:o=>o,
    mat:()=>finish,kindMat:()=>finish,kindRef:()=>null,surfaceRef:()=>null,use(){},batch(){},dark:finish,glass:finish,red:()=>finish,
-   buildApplianceModel:call=>calls.push(call)}, {building:b,runs:b.runs,level:b.levels[0],group,tier:'high'});
+   buildApplianceModel:call=>call.measureOnly?null:calls.push(call)}, {building:b,runs:b.runs,level:b.levels[0],group,tier:'high'});
   assert.equal(calls.length,1);const c=calls[0];near(c.matrix.determinant(),1);
   near(c.depth,type==='fridge'&&variant==='bare'?30/12:24/12);
   if(type==='oven_tower'){
@@ -2537,8 +2537,12 @@ await regression('Task 27 real proportion Library fixtures fill their envelopes'
   const clipped=slot(over,'red').filter(o=>o.geometry.attributes.color);
   assert.ok(clipped.length,'15 clipped Library model retains vertex colour');
   for(const row of clipped){assert.equal(row.geometry.attributes.color.count,row.geometry.attributes.position.count);assert.ok(Array.from(row.geometry.attributes.color.array).every(v=>Math.abs(v-.4)<1e-5));}
-  for(const side of ['left','right'])for(const type of ['oven_tower','fridge']){
-   const p=plan([{type,model:'kitchen-fridge',...(type==='fridge'?{variant:'panel'}:{})}]);
+   // This legacy fixed-cavity check applies to unsized records. Sized ovens
+   // follow their real outline (covered by test_twin_run_opening_fit_js.py).
+   for(const side of ['left','right'])for(const type of ['oven_tower','fridge']){
+    const unsized='import-kitchen-fridge-unsized-'+side;
+    rememberImport({id:unsized,kind:'model',model:'kitchen-fridge.gltf',files:{'kitchen-fridge.gltf':{}}});
+    const p=plan([{type,model:type==='oven_tower'?unsized:'kitchen-fridge',...(type==='fridge'?{variant:'panel'}:{})}]);
    if(side==='right'){const w=p.buildings[0].walls[0];[w.from,w.to]=[w.to,w.from];p.buildings[0].runs[0].host.side=side;p.buildings[0].runs[0].at=12;}
    const o=await build(p),v=localTriangles(o,p,'model').flatMap(t=>t.v);assert.ok(v.length);
    if(type==='oven_tower'){
