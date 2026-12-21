@@ -1074,7 +1074,7 @@ def _draft_levels(fragment, pages, *, partial=False):
     names = {}
     for page in fragment.get('pages', []):
         sheet = next((r for i, r in enumerate(pages) if r.get('image', i) == page['image']), None)
-        if sheet and sheet['role'] == 'floor' and sheet.get('level'):
+        if sheet and sheet['role'] == 'floor' and _level_name(sheet.get('level')):
             names.setdefault(page['level'], sheet.get('level'))
     floors = _unique_floors([p for p in pages if p['role'] == 'floor'])
     floor_keys = {_level_name(f.get('level')) for f in floors} - {''}

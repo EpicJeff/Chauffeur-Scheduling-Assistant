@@ -154,6 +154,8 @@ def null_height_photo_is_absent_but_invalid_values_fail():
 
 
 def dropped_level_sheets_are_not_registered():
+    # End to end: the parser already drops an outline-less level, so this guards the whole
+    # start/accept path; registration_filters_against_settled_levels covers the settled filter.
     engine._fresh()
     source = ts.save_source('drawing', 'invented.pdf', engine._pdf(2))
     ts.set_page_roles([{**r, 'source': source} for r in rows()[:2]])
