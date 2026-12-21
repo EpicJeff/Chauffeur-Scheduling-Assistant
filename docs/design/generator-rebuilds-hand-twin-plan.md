@@ -1,0 +1,57 @@
+# Plan: generator rebuilds the hand-built twin (shell)
+
+Design: `docs/design/generator-rebuilds-hand-twin.md`. One piece.
+
+Household inputs live outside the repo (public): drawings, plot plan, photos and the owner's
+export are passed by path only. Key files: the main checkout's `chauffeur/*_api_key.txt`, passed
+with `--key-dir`; never printed, never copied.
+
+| # | Task | Maker |
+|---|---|---|
+| 1 | `tools/twin_live.py build`: full product build in scratch storage, `--record` / `--replay`, budget, house-file output | Codex |
+| 2 | `tools/twin_score.py`: feature-by-feature scorer with alignment, scorecard, `--json` | Codex |
+| 3 | Baseline: one recorded paid rebuild of the household, first scorecard | EM |
+| 4+ | Fix loop: one task per miss family (filed as found), code fixes on replay, prompt fixes with a recorded re-read | Codex |
+| last | Capabilities entry, version bump, final review, land | EM + review |
+
+## Task 1: rebuild tool
+
+Files: `chauffeur/tools/twin_live.py` (replace the `build` stub), new test
+`chauffeur/tests/test_twin_live_build.py`. Reuse `_local_services`, `_redact`, `PROVIDERS`,
+the budget pattern of `record_place`.
+
+CLI: `build --sheets BUILDING_ID=PDF[:pages] ... --plot PDF[:page] --photos IMG... [--photo-building
+BUILDING_ID=IMG...] --models claude --key-dir DIR --budget 10 --record DIR | --replay DIR --out HOUSE.json
+[--data-dir DIR]`.
+
+Behaviour: create the place (lot + one building per `--sheets`, ids/names/kinds given as
+`id[:kind[:name]]`), upload sources, assign page roles the same way the editor does (floor/roof pages:
+use the existing `sheet_roles` read when roles are not given, `--roles` override), run
+`twin_build.start({'part':'place'}, inline=True)`, and answer every pause the way an owner
+accepting the suggestion would (scale, level registration, lot placement), logging each answer.
+Record: wrap the reader so every answer is saved as `<record>/<step-key>.json` with usage and model,
+before interpretation, redacted. Replay: a reader that serves those files by the same step key and
+fails loudly on a missing key (never calls a model). Output: `twin_house_saves.current_document()`
+written to `--out`, plus a notes file. Budget: stop before a read whose ceiling would pass it.
+
+Tests (offline, invented data, blank PDFs like `test_twin_build_draft_replay.py`): record with a
+stub reader then replay gives the same plan; replay with a missing recording fails naming the key;
+pauses are answered; budget stops before the read; scratch storage refuses `chauffeur/data`; keys
+never appear in recordings, notes or stdout.
+
+## Task 2: scorer
+
+Files: new `chauffeur/tools/twin_score.py` (pure functions + CLI), new test
+`chauffeur/tests/test_twin_score.py`. Inputs: two `.chauffeur-house.json` files (or plan dicts).
+Features, match rules and bars exactly as the design table. Alignment: per building matched by
+kind then name; best rigid fit (rotation from {0,90,180,270} plus small refinement, translation)
+of the L1 outlines; placement scored separately in lot coordinates. Roof surface: sample heights
+of every roof plane (top surface, incl. dormers) on a 1 ft grid over the hand roofs' plan area,
+using the plan's section data (shared math in `services/twin_roof_derive.py` / roof geometry where
+it exists in Python; otherwise a documented plane model per kind). Output: table per building and
+feature (precision, recall, F1 or metric, bar, pass) and the five worst misses per feature with
+positions; `--json` for machines. Exit 0 always (it is a report).
+
+Tests on invented houses: identical houses score 1.0 everywhere; a moved wall, a missing opening,
+a gable vs hip roof, a resplit-but-same roof surface (must still pass), a shifted building
+(placement fails, shell passes), a rotated building.
