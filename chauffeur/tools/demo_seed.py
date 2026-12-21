@@ -1177,6 +1177,34 @@ def railings_demo_model(before=False):
     return assemble(plan)[0]
 
 
+def wall_fit_demo_model():
+    """Invented two-storey box, front wall left off as a section: a 9 ft ceiling under a
+    10 ft floor (a 1 ft floor band), full-height walls, and a flight 4 in wider than its
+    open-plan hall, run along the back wall, so the wall rail crosses the band and the
+    opening crosses the hall and wall lines."""
+    model = stacked_stairs_demo_model()
+    from services.twin_model_bridge import assemble, flatten
+    plan = flatten(model)
+    building = plan['buildings'][0]
+    outline = [[0, 0], [20, 0], [20, 20], [0, 20]]
+    building['levels'] = [dict(l, outline=outline) for l in building['levels'][:2]]
+    building['rooms'] = [
+        dict(id='fit-living', name='Living', level='L1',
+             polygon=[[0, 0], [20, 0], [20, 16.5], [6, 16.5], [6, 20], [0, 20]]),
+        dict(id='fit-hall', name='Hall', level='L1', polygon=[[6, 16.5], [20, 16.5], [20, 20], [6, 20]]),
+        dict(id='fit-upper', name='Upper', level='L2', polygon=outline)]
+    building['walls'] = [dict(id=f'{lid}-fitwall-{i}', level=lid, **{'from': point, 'to': outline[(i + 1) % 4]},
+                              thickness=.5, exterior=True, state='settled')
+                         for lid in ('L1', 'L2') for i, point in enumerate(outline) if i]
+    building['stairs'] = [dict(id='demo-wall-fit', level='L1', to_level='L2', **{'from': [2, 18.25], 'to': [16, 18.25]},
+                               width=3.83, rise_to=10, risers=16, rail='both', state='settled',
+                               style='closed', opening='headroom',
+                               railing={'look': 'wood_spindles', 'left': 'auto', 'right': 'auto', 'guard': True})]
+    building['roof']['sections'] = [dict(id='fit-roof', kind='gable', level='L2', rect=[0, 0, 20, 20],
+                                         plate=19, pitch=6, ridge='y', overhang=1)]
+    return assemble(plan)[0]
+
+
 def landings_demo_model(before=False):
     """Invented two-storey box, 30 by 20 ft, front wall left off as a section. After: an L
     stair and a U stair with a 3 ft well, closed, head clearance, wood spindles and guards.
@@ -1248,6 +1276,12 @@ def seed_stacked_stairs(before=False):
     _require_demo_storage('demo stacked stairs seed')
     from services import twin_store
     twin_store.update_model(lambda _: stacked_stairs_demo_model(before), 'edit', note='demo stacked stairs')
+
+
+def seed_stair_wall_fit():
+    _require_demo_storage('demo stair wall fit seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: wall_fit_demo_model(), 'edit', note='demo stair wall fit')
 
 
 def seed_stair_railings(before=False):
