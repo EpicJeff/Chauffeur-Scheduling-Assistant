@@ -293,6 +293,35 @@ def test_finish_and_parent_publish_do_not_deadlock():
     assert ts.published() == ts.current()
 
 
+def test_mismatch_is_bounded_persisted_and_does_not_change_error():
+    valid = {'key': 'b' * 32, 'parts': [{'id': 'building:b/level:L1/batch:kitchen',
+             'label': 'Kitchen cabinets on Ground', 'key': 'a' * 16}]}
+    for mismatch in (valid, None, [], {}, {'key': 42, 'parts': []},
+                     {**valid, 'key': 'x' * 65}, {**valid, 'extra': True},
+                     {**valid, 'parts': valid['parts'] * 401},
+                     {**valid, 'parts': [None]},
+                     {**valid, 'parts': [{**valid['parts'][0], 'id': 'x' * 201}]},
+                     {**valid, 'parts': [{**valid['parts'][0], 'label': 3}]},
+                     {**valid, 'parts': [{**valid['parts'][0], 'label': 'x' * 201}]},
+                     {**valid, 'parts': [{'id': 'plan', 'label': 'Authored plan'}]},
+                     {**valid, 'parts': [{**valid['parts'][0], 'key': 'x' * 65}]},
+                     {**valid, 'parts': [{**valid['parts'][0], 'extra': True}]}):
+        seed()
+        job = add()
+        queue.claim('pc')
+        error = 'key-mismatch: ' + valid['key']
+        result = queue.finish(job['id'], 'pc', False, error, mismatch=mismatch)
+        assert result['state'] == 'failed' and result['error'] == error
+        if mismatch == valid:
+            assert result['mismatch'] == valid
+            assert queue.get(job['id'])['mismatch'] == valid
+            assert queue.status()['recent'][0]['mismatch'] == valid
+            result['mismatch']['parts'].clear()
+            assert queue.get(job['id'])['mismatch'] == valid
+        else:
+            assert 'mismatch' not in result
+
+
 def run():
     tests = [fn for name, fn in globals().items() if name.startswith('test_')]
     failed = 0

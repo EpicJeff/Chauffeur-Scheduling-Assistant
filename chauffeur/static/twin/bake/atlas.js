@@ -4,6 +4,7 @@ import { reachLights } from './reach.js';
 import { fingerprint, authoredGeometry, withoutSurfaceMaterials } from './geometry_key.js';
 import { bakeSource, bakeReceiverRoots, withAuthoredMaterials } from './source.js';
 import { bindReceivers } from './bindings.js';
+import { atlasParts, receiverPart } from './atlas_parts.js';
 export { fingerprint } from './geometry_key.js';
 
 import { ATLAS_VERSION as VERSION } from './atlas_versions.js';
@@ -845,22 +846,26 @@ export function packBanks(layout, lights, o, assigned) {
 export function buildAtlas(group, plan, settings = {}) {
   return withAuthoredMaterials(group, () => buildAuthoredAtlas(group, plan, settings));
 }
-function buildAuthoredAtlas(group, plan, { room } = {}) {
+function buildAuthoredAtlas(group, plan, { room, diagnostics = true } = {}) {
   const source = bakeSource(group);
   if (source !== group) {
-    const atlas = buildAtlas(source, plan, {room});
+    const atlas = buildAtlas(source, plan, {room, diagnostics});
     const meshes=bakeReceiverRoots(group).flatMap(root=>prepareReceivers(root,plan));
     atlas.sourceRoot=source;
     return bindReceivers(atlas,meshes,options(room,'room').page);
   }
   const ro = options(room, 'room'), data = roomData(plan);
   const roomCharts = [], hash = fingerprint();
-  hash.add(authoredGeometry(plan));
-  hash.add(JSON.stringify([VERSION, plan.generatorVersion ?? null, ro, [...data.buildings], data.rooms]));
+  const authored = authoredGeometry(plan);
+  const roomInput = JSON.stringify([VERSION, plan.generatorVersion ?? null, ro, [...data.buildings], data.rooms]);
+  hash.add(authored);
+  hash.add(roomInput);
+  const diagnostic = diagnostics ? atlasParts(plan, authored, roomInput) : null;
   group.updateMatrixWorld(true);
   const raw = [], owners = new Map();
   group.traverse(mesh => {
     if (!atlasMesh(mesh)) return;
+    const part = diagnostic && receiverPart(mesh), partHash = diagnostic && fingerprint();
     const state = prepare(mesh, data), g = mesh.geometry;
     let buildingId;
     for (let p = mesh; p && !buildingId; p = p.parent) buildingId = p.userData.buildingId;
@@ -871,11 +876,13 @@ function buildAuthoredAtlas(group, plan, { room } = {}) {
     for (const c of state.room) raw.push({ ...c, ...(c.proxies ? { proxies: c.proxies.map(p => ({ ...p })) } : {}), outdoor: c.room < 0, building, order: raw.length });
     owners.set(mesh, new Float32Array(g.attributes.position.count).fill(-1));
     g.deleteAttribute('uv3'); g.deleteAttribute('lmLightPage');
-    hash.add(mesh.material.name || ''); hash.add(JSON.stringify(mesh.matrixWorld.elements));
+    const add = value => { hash.add(value); partHash?.add(value); };
+    add(mesh.material.name || ''); add(JSON.stringify(mesh.matrixWorld.elements));
     // A heightfield's shape is authored (lot, terraces, pool: authoredGeometry above).
-    if (heightfieldMesh(mesh)) hash.add(JSON.stringify(['heightfield', heightfieldExtent(g)]));
+    if (heightfieldMesh(mesh)) add(JSON.stringify(['heightfield', heightfieldExtent(g)]));
     // Base uv is texture placement only (random_offset): it never moves a chart.
-    else for (const name of ['position', 'normal']) if (g.attributes[name]) hash.add(g.attributes[name].array);
+    else for (const name of ['position', 'normal']) if (g.attributes[name]) add(g.attributes[name].array);
+    if (diagnostic) diagnostic.add(part, partHash.key());
   });
   // Thin charts become proxies of the surface they sit on; only hosts take atlas space.
   const { hosts, proxies } = assignProxies(raw, ro);
@@ -930,5 +937,5 @@ function buildAuthoredAtlas(group, plan, { room } = {}) {
   // uv3 remains the stable base layout. For a sparse bank, add
   // (region.xy - sourceRegion.xy) / page to uv3 and use region.page.
   lightLayout.packBanks = (lights, slots) => packBanks(lightLayout, lights, ro, slots);
-  return { key: hash.key(), room: lightLayout };
+  return { key: hash.key(), parts: diagnostic?.finish(), room: lightLayout };
 }

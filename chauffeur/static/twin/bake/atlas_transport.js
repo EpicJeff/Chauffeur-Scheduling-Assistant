@@ -1,11 +1,12 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { packBanks, fingerprint, atlasMesh, heightfieldExtent, prepareReceivers } from './atlas.js';
+import { packBanks, fingerprint, atlasMesh, heightfieldExtent, prepareReceivers, roomData } from './atlas.js';
 import { authoredGeometry } from './geometry_key.js';
 import { plantSpeciesRevisions, plantSpeciesMap } from '../plant_species.js';
 import { plantMixMap, plantMixRevisions } from '../plant_mixes.js';
 import { bakeSource, bakeReceiverRoots } from './source.js';
 import { bindReceivers } from './bindings.js';
-import { ATLAS_WORKER_VERSION } from './atlas_versions.js';
+import { ATLAS_VERSION, ATLAS_WORKER_VERSION } from './atlas_versions.js';
+import { atlasParts, receiverPart } from './atlas_parts.js';
 
 export function covered(root) {
   const meshes = [];
@@ -38,7 +39,7 @@ export function atlasJob(root, plan, layout) {
   const meshes = covered(root).map(m => {
     let buildingId;
     for (let p = m; p && !buildingId; p = p.parent) buildingId = p.userData.buildingId;
-    return { geometry: geometryData(m.geometry), matrix: m.matrixWorld.toArray(), name: m.material.name, buildingId };
+    return { geometry: geometryData(m.geometry), matrix: m.matrixWorld.toArray(), name: m.material.name, buildingId, atlasPart: receiverPart(m) };
   });
   const hash = fingerprint(), uvs = fingerprint();
   // Geometry and room outlines drive the cache. Device movement does not.
@@ -67,7 +68,7 @@ export function packAtlas(atlas, meshes) {
   if (atlas.sourceRoot) meshes=atlas.transportMeshes || covered(atlas.sourceRoot);
   const charts = list => list.map(c => ({ ...c, mesh: meshes.indexOf(c.mesh),
     ...(c.proxies ? { proxies: c.proxies.map(p => ({ mesh: meshes.indexOf(p.mesh), faces: p.faces })) } : {}) }));
-  return { key: atlas.key,
+  return { key: atlas.key, parts: atlas.parts,
     room: { pages: atlas.room.pages, rooms: atlas.room.rooms, plan: atlas.room.plan, charts: charts(atlas.room.charts) },
     geometries: meshes.map(m => geometryData(m.geometry)) };
 }
@@ -78,9 +79,28 @@ export function applyAtlas(data, root, layout) {
     ...(c.proxies ? { proxies: c.proxies.map(p => ({ mesh: meshes[p.mesh], faces: p.faces })) } : {}) }));
   const room = { ...data.room, charts: charts(data.room.charts) };
   room.packBanks = (lights, slots) => packBanks(room, lights, layout.room, slots);
-  const atlas={key:data.key,room};
+  const atlas={key:data.key,parts:data.parts,room};
   if(source!==root){atlas.sourceRoot=source;bindReceivers(atlas,bakeReceiverRoots(root).flatMap(node=>prepareReceivers(node,room.plan)),layout.room?.page ?? 2048);}
   return atlas;
+}
+
+// Existing caches retain the same key and geometry. Derive missing diagnostics
+// from their already prepared buffers, using today's hierarchy and names.
+export function cachedAtlasParts(data, job) {
+  const ro = {density: 4, page: 2048, gutter: 2, ...job.layout?.room}, rooms = roomData(job.plan);
+  const parts = atlasParts(job.plan, authoredGeometry(job.plan), JSON.stringify([
+    ATLAS_VERSION, job.plan.generatorVersion ?? null, ro, [...rooms.buildings], rooms.rooms,
+  ]));
+  data.geometries.forEach((g, i) => {
+    const mesh = job.meshes[i], hash = fingerprint();
+    hash.add(mesh.name || ''); hash.add(JSON.stringify(mesh.matrix));
+    if (g.userData?.bakeHeightfield) {
+      const geometry = geometryFrom(g);
+      hash.add(JSON.stringify(['heightfield', heightfieldExtent(geometry)])); geometry.dispose();
+    } else for (const name of ['position', 'normal']) if (g.attributes[name]) hash.add(g.attributes[name].array);
+    parts.add(mesh.atlasPart, hash.key());
+  });
+  return parts.finish();
 }
 
 // ATL1: magic (4 bytes), little-endian JSON byte length (4), UTF-8 header,

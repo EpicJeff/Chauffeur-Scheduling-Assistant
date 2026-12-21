@@ -49,17 +49,20 @@ await test('server_hit_then_indexeddb_hit_and_cached_desk_upload', async () => {
   const fetch = async (url, init={}) => { calls.push([url,init]); return init.method==='PUT' ? new Response('') : new Response(bytes); };
   const first = await M.loadAtlas(root,job.plan,job.layout,options({fetch,indexedDB:idb,Worker:NeverWorker}));
   assert.equal(first.key,data.key); assert.equal(calls.length,1); assert.equal(calls[0][0],expected);
+  const withParts = {...data, parts:A.cachedAtlasParts(data,A.atlasJob(root,job.plan,job.layout))};
+  assert.deepEqual(first.parts,withParts.parts,'old server caches gain diagnostics without starting a worker');
   assert.equal(first.apply().key,data.key,'downloaded geometry is applied through the real transport');
   assert.deepEqual(A.geometryData(A.covered(root)[0].geometry),data.geometries[0]);
   const second = await M.loadAtlas(small(),job.plan,job.layout,options({fetch,indexedDB:idb,Worker:NeverWorker}));
   assert.equal(second.key,data.key);
+  assert.deepEqual(second.parts,first.parts);
   await until(()=>calls.length===2);
   assert.equal(calls[1][0],expected); assert.equal(calls[1][1].method,'PUT'); assert.equal(calls[1][1].chfQuietAuth,true);
-  assert.deepEqual(await A.decodeAtlas(calls[1][1].body),data);
+  assert.deepEqual(await A.decodeAtlas(calls[1][1].body),withParts);
   const db=await new Promise(resolve=>{const r=idb.open('twin-lightmap-atlases',1);r.onsuccess=()=>resolve(r.result);});
   const get = key => new Promise(resolve=>{const r=db.transaction('atlases').objectStore('atlases').get(key);r.onsuccess=()=>resolve(r.result);});
   assert.equal(await get('input:'+expected.split('/').at(-1)),data.key);
-  assert.deepEqual(await get(data.key),data); db.close();
+  assert.deepEqual(await get(data.key),withParts); db.close();
 });
 
 await test('server_miss_worker_upload_and_quiet_failures', async () => {

@@ -127,6 +127,8 @@ await check('runner_expected_key_refuses_before_any_bake_write', async () => {
   try {
     await until(()=>!!desk.controller.state().error,'mismatch surfaced');
     assert.match(desk.controller.state().error,/key-mismatch:/);
+    assert.equal(desk.controller.state().error,'key-mismatch: '+desk.controller.state().mismatch.key);
+    assert.ok(desk.controller.state().mismatch.parts.length);
     assert.equal(desk.server.writes().length,0);
     assert.equal(desk.renderer.log.renders,0);
   } finally {desk.controller.stop();}
@@ -141,7 +143,8 @@ await check('manual_key_prepares_once_without_baking_and_start_uses_that_key', a
     const NativeWorker=globalThis.Worker;let atlases=0;
     globalThis.Worker=class {constructor(url,opts){if(String(url).includes('atlas_worker'))atlases++;return new NativeWorker(url,opts);}};
     let key;
-    try {key=await desk.controller.key();assert.equal(await desk.controller.key(),key);assert.equal(atlases,1);}
+    try {key=await desk.controller.key();assert.equal(await desk.controller.key(),key);assert.equal(atlases,1);
+      assert.equal(desk.controller.keyParts().key,key);assert.ok(desk.controller.keyParts().parts.length);}
     finally {globalThis.Worker=NativeWorker;}
     assert.deepEqual(desk.controller.state(),before,'key lookup leaves bake state alone');
     assert.equal(desk.server.writes().length,writes);assert.equal(desk.renderer.log.renders,renders);
@@ -209,6 +212,24 @@ await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt
     connected=false;listener({active:null,recent:[done]});
     assert.ok(desk.host.children[0].children.some(n=>n.hidden&&n.textContent==='No background runner connected; baking in this tab.'));
   } finally {desk.controller.stop();assert.equal(listener,null);}
+});
+await check('background_mismatch_uses_the_expected_editor_atlas_parts', async () => {
+  let finished;
+  const background={connected:()=>true,active:()=>null,round:()=>1,
+    subscribe:()=>()=>{},onFinished:fn=>{finished=fn;return()=>{};}};
+  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+  const warn=console.warn;let warnings=0;console.warn=()=>warnings++;
+  try {
+    await until(()=>desk.controller.state().stale.length===4,'editor ready');
+    const key=await desk.controller.key(),own=desk.controller.keyParts();
+    const batch=own.parts.find(p=>p.id.includes('/batch:'));
+    assert.ok(batch,'fixture has receiving batches');
+    const parts=own.parts.map(p=>p===batch?{...p,key:'different'}:p);
+    warnings=0;
+    finished({id:'runtime-mismatch',state:'failed',key,error:'key-mismatch: runner',mismatch:{key:'runner',parts}});
+    assert.ok(desk.host.textContent.includes(`Bake runner built ${batch.label} differently`));
+    assert.equal(warnings,1);
+  } finally {console.warn=warn;desk.controller.stop();}
 });
 await check('manual_key_rejects_saving_and_unknown_lamps', async () => {
   for(const saving of [true,false]) {

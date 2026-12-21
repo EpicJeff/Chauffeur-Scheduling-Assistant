@@ -112,7 +112,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         }
       }, now);
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
-      let error = null, ok = false;
+      let error = null, ok = false, mismatch = null;
       try {
         const house = await json(api, path + '/house');
         await report(current);
@@ -135,6 +135,8 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       } catch (failure) {
         if (failure.status === 401) throw failure;
         error = saveError(failure);
+        if (failure.message?.startsWith('key-mismatch: ') && Array.isArray(failure.parts))
+          mismatch = {key: failure.key, parts: failure.parts};
       }
       clearInterval(timer); timer = null;
       try { await progress(current); } // Drain any in-flight heartbeat before finishing.
@@ -146,7 +148,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       if (fault) { ok = false; error = saveError(fault); }
       let waited = 0, finishStarted = now();
       for (;;) {
-        try { await json(api, path + '/finish', { runner, ok, ...(error ? { error } : {}) }); break; }
+        try { await json(api, path + '/finish', { runner, ok, ...(error ? { error } : {}), ...(mismatch ? {mismatch} : {}) }); break; }
         catch (failure) {
           if (failure.status === 401) throw failure;
           if (failure.status === 409) break; // The job no longer belongs to this runner.
@@ -240,7 +242,7 @@ export async function bootRunner() {
       try {
         while (!signal.aborted) {
           const state = controller.state();
-          if (state.error) throw new Error(state.error);
+          if (state.error) throw Object.assign(new Error(state.error), state.mismatch || {});
           if (state.blocked && !state.blocked.startsWith('Checking')) throw new Error(state.blocked);
           await report({ done: state.done, total: state.total, phase: 'bake' });
           if (signal.aborted) break;

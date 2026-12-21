@@ -62,6 +62,19 @@ DRIVER = PREFIX + r"""
 if(input.mainSources)registerHooks({load(url,ctx,next){
  const source=input.mainSources[url];return source===undefined?next(url,ctx):{format:'module',source,shortCircuit:true};
 }});
+if(input.partsCost)registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ if(!url.split('?')[0].endsWith('/bake/atlas.js'))return loaded;
+ let source=String(loaded.source);
+ source=source.replace("import { atlasParts, receiverPart } from './atlas_parts.js';",`import { atlasParts, receiverPart } from './atlas_parts.js';
+ const timedParts=fn=>{const start=performance.now();try{return fn();}finally{globalThis.partsCostMs+=performance.now()-start;}};`)
+  .replace('atlasParts(plan, authored, roomInput)','timedParts(()=>atlasParts(plan, authored, roomInput))')
+  .replace('diagnostic && receiverPart(mesh)','diagnostic && timedParts(()=>receiverPart(mesh))')
+  .replace('partHash?.add(value)','partHash && timedParts(()=>partHash.add(value))')
+  .replace('diagnostic.add(part, partHash.key())','timedParts(()=>diagnostic.add(part, partHash.key()))')
+  .replace('diagnostic?.finish()','diagnostic && timedParts(()=>diagnostic.finish())');
+ return {...loaded,source};
+}});
 const THREE=await import('three');
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const {buildYard}=await import(file('static/twin/twin_yard.js'));
@@ -154,6 +167,24 @@ if(input.drawCost){
  const before=stats(),atlas=buildAtlas(s.out.root,plan,layout);
  console.log('DRAW_COST '+JSON.stringify({before,after:stats(),key:atlas.key}));process.exit(0);
 }
+if(input.partsCost){
+ const rows=[];
+ for(let i=0;i<10;i++){
+  const row={};
+  for(const diagnostics of (i%2?[true,false]:[false,true])){
+   const s=await scene('high',false,false,input.tierPlan),start=performance.now();
+   globalThis.partsCostMs=0;
+   const atlas=buildAtlas(s.out.root,input.tierPlan,{...layout,diagnostics});
+   row[diagnostics?'withParts':'withoutParts']=performance.now()-start;
+   if(row.key)assert.equal(atlas.key,row.key,'diagnostics must not change the tier-fixture atlas key');
+   row.key=atlas.key;
+   if(diagnostics){row.diagnosticMs=globalThis.partsCostMs;assert.ok(atlas.parts.some(p=>/cabinets/.test(p.label)));assert.ok(atlas.parts.length<=400);}
+   releaseBakeSource(s.out.root);disposeObject(s.out.root);
+  }
+  rows.push(row);
+ }
+ console.log('PARTS_COST_MS '+JSON.stringify(rows));process.exit(0);
+}
 if(input.measure){
  const times=[],cpuMs=[];
  for(let i=0;i<6;i++){
@@ -172,10 +203,11 @@ if(!input.owner){
   assert.equal(defaultBuildingFinishes(input.tierPlan,kit),true,'default path can take the clone shortcut');
   const s=await scene(tier,path!=='neutral',path==='custom',input.tierPlan);
   try{
-   const source=signature(bakeSource(s.out.root)),key=buildAtlas(s.out.root,input.tierPlan,layout).key;
-   expected??={source,key};
+   const source=signature(bakeSource(s.out.root)),atlas=buildAtlas(s.out.root,input.tierPlan,layout),key=atlas.key;
+   expected??={source,key,parts:atlas.parts};
    assert.equal(source,expected.source,tier+' '+path+' bake buffers');
    assert.equal(key,expected.key,tier+' '+path+' atlas key');
+   assert.deepEqual(atlas.parts,expected.parts,tier+' '+path+' diagnostic parts');
   }finally{releaseBakeSource(s.out.root);disposeObject(s.out.root);}
  });
 }
@@ -303,13 +335,14 @@ def main():
     parser.add_argument('--owner-export', type=Path)
     parser.add_argument('--baseline-main', action='store_true')
     parser.add_argument('--measure', action='store_true')
+    parser.add_argument('--parts-cost', action='store_true')
     parser.add_argument('--draw-cost', action='store_true')
     parser.add_argument('--tier-cost', action='store_true')
     args = parser.parse_args()
     payload = {'root': ROOT.as_posix(), 'plan': None if args.owner_export else fixture(),
                'tierPlan': None if args.owner_export else fixture(tier_details=True),
                'ownerExport': str(args.owner_export) if args.owner_export else None,
-               'measure': args.measure,
+               'measure': args.measure, 'partsCost': args.parts_cost,
                'tierCost': args.tier_cost,
                'drawCost': args.draw_cost, 'owner': bool(args.owner_export)}
     if args.baseline_main:

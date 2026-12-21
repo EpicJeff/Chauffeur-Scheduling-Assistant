@@ -29,7 +29,7 @@ function harness(extra={}){
   return {view:{},dispose(){disposed++;}};
  },renderer:()=>extra.renderer||'',bake:async(v,a,progress,signal)=>{
   bakes++;signal.addEventListener('abort',()=>cancelled++);
-  if(extra.key)throw new Error('key-mismatch: '+extra.key);
+  if(extra.key)throw Object.assign(new Error('key-mismatch: '+extra.key),{key:extra.key,parts:extra.parts});
   await progress({done:1,total:2,phase:'bake'},true);
   if(signal.aborted)return;
   await progress({done:2,total:2,phase:'complete'},true);
@@ -78,7 +78,9 @@ await test('claim, house, progress, finish then dispose and reload',async()=>{
  assert.deepEqual(h.events.at(-1)[1],{runner:'pc-test',ok:true});assert.equal(h.counts.reloads,1);assert.equal(h.counts.disposed,1);
 });
 await test('runtime key mismatch is reported unchanged',async()=>{
- const h=harness({key:'other-key'});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.events.at(-1)[1].error,'key-mismatch: other-key');
+ const parts=[{id:'plan',label:'Authored plan',key:'abc'}];
+ const h=harness({key:'other-key',parts});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.events.at(-1)[1].error,'key-mismatch: other-key');
+ assert.deepEqual(h.events.at(-1)[1].mismatch,{key:'other-key',parts});
 });
 await test('cancel response aborts bake and finishes false',async()=>{
  const h=harness({cancel:true});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.bakes,0);
@@ -192,14 +194,16 @@ await test('image loader authenticates protected image before assigning blob',as
  const undo=installImageAuth({ImageLoader},async u=>{fetched=u;return new Response(new Blob(['pixels']));},'https://host/prefix/');
  try{await new Promise((resolve,reject)=>new ImageLoader().load('https://host/prefix/api/house/twin/materials/a/x.png',resolve,undefined,reject));assert.ok(fetched.includes('/api/house/'));assert.ok(loaded.startsWith('blob:'));}finally{undo();}
 });
-for(const force of [false,true]) await test(`production boot waits for house and manifest; force=${force}`,async()=>{
+for(const scenario of ['normal','force','mismatch']) await test(`production boot waits for house and manifest; ${scenario}`,async()=>{
+ const force=scenario==='force';
+ globalThis.bootMismatch=scenario==='mismatch'?{key:'runner-key',parts:[{id:'plan',label:'Authored plan',key:'abc'}]}:null;
  job.force=force;
- let mounts=[],headers=[],urls=[],reloads=0,clock=0,manifestReads=[];
+ let mounts=[],headers=[],urls=[],reloads=0,clock=0,manifestReads=[],finished;
  const base='https://host/ingress/';
  registerHooks({load(u,c,n){
   const sources={
    '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)}};options.bake.mount(view,{});return Object.assign(view,{dispose(){globalThis.bootDisposals++;}});}`,
-   '/bake/runtime.js':`export function mountBake(view,root,options){globalThis.bootOptions=options;globalThis.bakeMounts++;let baking=false;return {state:()=>({key:'exact-key',done:0,total:0,stale:[],blocked:'',baking}),async now(){globalThis.forceRuns++;baking=true;await new Promise(r=>setTimeout(r,300));baking=false;globalThis.forceFinished=true;},cancel(){},stop(){}};}`,
+   '/bake/runtime.js':`export function mountBake(view,root,options){globalThis.bootOptions=options;globalThis.bakeMounts++;let baking=false;return {state:()=>({key:'exact-key',done:0,total:0,stale:[],blocked:'',baking,...(globalThis.bootMismatch?{error:'key-mismatch: runner-key',mismatch:globalThis.bootMismatch}:{})}),async now(){globalThis.forceRuns++;baking=true;await new Promise(r=>setTimeout(r,300));baking=false;globalThis.forceFinished=true;},cancel(){},stop(){}};}`,
    '/bake/lightmap_material.js':`throw Error('runner must not import loadAtlas pre-check');`,
    '/bake/key_inputs.js':`throw Error('runner must not import keyInputs pre-check');`,
    '/twin_library.js':`export const base=()=>globalThis.window.chfBase;export function refreshMaterials(){}`
@@ -216,6 +220,7 @@ for(const force of [false,true]) await test(`production boot waits for house and
  globalThis.fetch=async(u,i)=>{
   assert.equal(i.credentials,'same-origin');if(i.headers)headers.push(i.headers.get('X-Runner-Token'));const p=String(u);urls.push(p);
   if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);
+  if(p.endsWith('/finish'))finished=JSON.parse(i.body);
   if(p.endsWith('/kit/kit'))return response({manifest:{}});
   if(p.endsWith('/bakes/exact-key')){manifestReads.push(clock);if(force)assert.equal(globalThis.forceFinished,true,'must finish forced run before accepting old complete manifest');return response({complete:force||manifestReads.length===3});}return response({});
  };
@@ -232,7 +237,8 @@ for(const force of [false,true]) await test(`production boot waits for house and
  assert.equal(mounts[0].liveUpdates,false);
  assert.deepEqual(await (await globalThis.bootOptions.api('api/house/live?draft=1')).json(),house.live);
  assert.ok(headers.every(h=>h===null));assert.ok(!location.href.includes('runner_code'));assert.equal(items.has('chf.bake-runner.token'),false);
- assert.equal(globalThis.forceRuns,force?1:0);assert.deepEqual(manifestReads,force?[300]:[0,1000,2000]);
+ assert.equal(globalThis.forceRuns,force?1:0);assert.deepEqual(manifestReads,scenario==='mismatch'?[]:force?[300]:[0,1000,2000]);
+ if(scenario==='mismatch'){assert.equal(finished.error,'key-mismatch: runner-key');assert.deepEqual(finished.mismatch,globalThis.bootMismatch);assert.equal(finished.ok,false);}
  assert.ok(urls.every(u=>!u.includes('api/house/live')&&!u.includes('api/house/twin/weather-state')&&!u.includes('api/stream')));
 });
 await test('real catalogue watchers skip streams on runner and retain defaults',async()=>{

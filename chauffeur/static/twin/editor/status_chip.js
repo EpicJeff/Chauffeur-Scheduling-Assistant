@@ -158,7 +158,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
       if (job.state === 'done' && job.publish_result === 'published') {
         Promise.resolve().then(() => refresh()).catch(error => { if (!disposed) { tell(error.message); drawPublish(); } });
       } else if (job.state === 'done' || job.state === 'failed' || job.state === 'cancelled') {
-        tell(job.state === 'cancelled' && !job.error ? 'Publish cancelled' : jobMessage(job));
+        tell(job.state === 'cancelled' && !job.error ? 'Publish cancelled' : jobMessage(job, getRuntime?.()?.keyParts?.()));
       }
     }
     drawPublish();

@@ -12,7 +12,7 @@ self.onmessage = event => {
     for (const m of meshes) {
       const mesh = new THREE.Mesh(geometryFrom(m.geometry), new THREE.MeshStandardMaterial({ name: m.name }));
       mesh.matrixAutoUpdate = false; mesh.matrix.fromArray(m.matrix);
-      mesh.userData = { merged: true, buildingId: m.buildingId }; root.add(mesh);
+      mesh.userData = { merged: true, buildingId: m.buildingId, atlasPart: m.atlasPart }; root.add(mesh);
     }
     const atlas = buildAtlas(root, plan, layout), data = packAtlas(atlas, covered(root));
     self.postMessage(data, buffers(data));
