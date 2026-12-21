@@ -23,10 +23,10 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services import twin_model, twin_model_bridge, twin_plan
+from services import twin_model, twin_model_bridge, twin_plan, twin_place
 from services.twin_model_supports import frame_point
 from services.twin_roof_issues import _planes
-from services.twin_stairs import stair_footprint
+from services.twin_stairs import _stair_path, stair_opening
 
 EPS = 1e-8
 BARS = dict(levels=1., outline=.95, exterior_walls=.90, interior_walls=.80,
@@ -50,8 +50,19 @@ def _plan(value):
     raw = _live(deepcopy(value.get('model', value)))
     if not isinstance(raw, dict):
         raise ValueError('the house model must be an object')
+    place = {b['id']: b for b in (value.get('state', {}).get('place', {}).get('buildings', []))}
+    for i, b in enumerate(raw.get('buildings', [])):
+        b.setdefault('id', f'building:{i+1}')
+        for key in ('name', 'kind'):
+            if key in place.get(b['id'], {}):
+                b[key] = place[b['id']][key]
+        b.setdefault('kind', twin_place._ID_KINDS.get(b['id'], 'other'))
     if raw.get('schema') == twin_model.SCHEMA:
         raw = twin_model_bridge.flatten(raw)
+        for b in raw['buildings']:
+            ceilings = {l['id']: l.get('ceiling', 9) for l in b['levels']}
+            for w in b.get('walls', []):
+                w.setdefault('height', ceilings.get(w.get('level'), 9))
     return twin_plan.normalize(raw)
 
 
@@ -104,20 +115,20 @@ def _l1(b):
 
 
 def _fit(g, h):
-    gp = [_lot(g, p) for p in _l1(g).get('outline', [])]
-    hp = [_lot(h, p) for p in _l1(h).get('outline', [])]
+    gp = _l1(g).get('outline') or []
+    hp = _l1(h).get('outline') or []
     hint = (g.get('rotation', 0)-h.get('rotation', 0)) % 360
     gc, hc = _centre(gp), _centre(hp)
     if not gp or not hp:
-        angle, offset, residual = hint, _sub(hc, _turn(gc, -hint)), 1.
+        angle, offset, residual = 0., [0., 0.], 1.
     else:
         def candidate(angle, dx=0., dy=0.):
             offset = _add(_sub(hc, _turn(gc, -angle)), [dx, dy])
             poly = [_add(_turn(p, -angle), offset) for p in gp]
             # Areas are invariant under rigid motion; minimizing 1-IoU also
-            # minimizes symmetric difference. Placement breaks symmetric ties.
+            # minimizes symmetric difference. Prefer no local reframe on ties.
             residual = 1-_iou(poly, hp)
-            distance = abs((angle-hint+180) % 360-180)
+            distance = abs((angle+180) % 360-180)
             return (round(residual, 12), distance, abs(dx)+abs(dy), angle % 360,
                     offset, residual)
         best = min(candidate(a) for a in (0, 90, 180, 270))
@@ -130,10 +141,12 @@ def _fit(g, h):
                         best = row
         angle, offset, residual = best[3:]
     def forward(p):
-        return _local(h, _add(_turn(_lot(g, p), -angle), offset))
+        return _add(_turn(p, -angle), offset)
     def inverse(p):
-        return _local(g, _turn(_sub(_lot(h, p), offset), angle))
-    return dict(rotation=angle, offset=offset, residual=residual,
+        return _turn(_sub(p, offset), angle)
+    lot_angle = (hint+angle) % 360
+    lot_offset = _sub(_lot(h, offset), _turn(g.get('position', [0, 0]), -lot_angle))
+    return dict(rotation=lot_angle, offset=lot_offset, residual=residual,
                 residual_metric='1 - L1 outline IoU', rotation_convention='clockwise in lot frame',
                 available=bool(gp and hp)), forward, inverse
 
@@ -204,7 +217,18 @@ def _line_quality(g, h, tolerance, overlap):
 def _line_records(b, transform, levels):
     return [_record(w, _centre([transform(w['from']), transform(w['to'])]),
                     **{'from': transform(w['from']), 'to': transform(w['to']),
-                       '_level': levels.get(w['level'])}) for w in b.get('walls', [])]
+                       '_level': levels.get(w['level'])}) for w in b.get('walls', [])
+            if w.get('kind') != 'separator']
+
+
+def _same_carrier(a, b):
+    """A short split wall must not be extrapolated across the longer wall."""
+    short, long = sorted((a, b), key=lambda w: math.dist(w['from'], w['to']))
+    u, v = _direction(long['from'], long['to']), _direction(short['from'], short['to'])
+    if abs(sum(x*y for x, y in zip(u, v))) < math.cos(math.radians(2))-EPS:
+        return False
+    return all(abs((p[0]-long['from'][0])*u[1]-(p[1]-long['from'][1])*u[0]) <= .5+EPS
+               for p in (short['from'], short['to']))
 
 
 def _openings(b, transform, walls, levels):
@@ -227,7 +251,8 @@ def _openings(b, transform, walls, levels):
             a, z = list(at), list(at)
             a[1-axis], z[1-axis] = s['rect'][1-axis], s['rect'][3-axis]
             line = {'from': transform(frame_point(s, a)), 'to': transform(frame_point(s, z))}
-            at, level = transform(frame_point(s, at)), ('gable', levels.get(s.get('level')))
+            bearing = s.get('level') or twin_model_bridge._bearing_level(b, s['plate'])
+            at, level = transform(frame_point(s, at)), ('gable', levels.get(bearing))
         kind = {'slider': 'door', 'passage': 'opening'}.get(p.get('kind'), p.get('kind'))
         result.append(_record(p, at, _line=line, _level=level, _kind=kind))
     return result
@@ -237,7 +262,8 @@ def _polygons(b, name, transform, levels):
     rows = twin_plan.porches(b) if name == 'porches' else b.get(name, [])
     return [_record(p, _centre([transform(v) for v in p['polygon']]),
                     polygon=[transform(v) for v in p['polygon']],
-                    _level=levels.get(p.get('level'))) for p in rows]
+                    _level=levels.get(p.get('level'))) for p in rows
+            if name != 'rooms' or p.get('kind') != 'porch']
 
 
 def _direction(a, b):
@@ -253,6 +279,8 @@ def _dormers(b, transform):
     result = []
     roofs = {r['id']: r for r in b.get('roofs', [])}
     for p in b.get('dormers', []):
+        if p.get('state') == 'proposal':
+            continue
         parent = roofs.get(p.get('roof'))
         if not parent or 'edge' not in p:
             continue
@@ -265,7 +293,7 @@ def _dormers(b, transform):
         at = frame_point(parent, at)
         end = frame_point(parent, _add(_add(a, [v*p['at'] for v in u]), outward))
         result.append(_record(p, transform(at), _direction=_direction(transform(at), transform(end))))
-    ids = {p['id'] for p in result}
+    ids = {p.get('id') for p in result}
     for s in b['roof']['sections']:
         if not s.get('dormer_of') or s['id'] in ids:
             continue
@@ -288,10 +316,20 @@ def _stairs(b, transform, levels):
     elevations = {l['id']: l['elevation'] for l in b['levels']}
     rows = []
     for s in b.get('stairs', []):
-        polys = [[transform(p) for p in poly] for poly in stair_footprint(s, elevations[s['level']])]
+        resolved, _ = _stair_path(s, elevations[s['level']], check_pitch=False)
+        if resolved:
+            pieces = [stair_opening({**s, 'path': None, 'from': f['from'], 'to': f['to']})
+                      for f in resolved['flights']]
+            pieces += [l['polygon'] for l in resolved['landings']]
+        else:
+            pieces = [stair_opening(s)]
+        polys = [[transform(p) for p in poly] for poly in pieces if poly]
+        area = sum(_area(poly) for poly in polys)
+        centre = [sum(_area(poly)*_centre(poly)[i] for poly in polys)/area
+                  for i in (0, 1)] if area > EPS else [0., 0.]
         path = s.get('path') or [s['from'], s['to']]
         directions = [_direction(transform(a), transform(z)) for a, z in zip(path, path[1:])]
-        rows.append(_record(s, _centre([p for poly in polys for p in poly]),
+        rows.append(_record(s, centre,
                             _polys=polys, _directions=directions, _level=levels.get(s['level'])))
     return rows
 
@@ -401,29 +439,51 @@ def _roof_score(g, h, forward, inverse, worst):
                 ridges=_match(gi, hi, lambda a, b: _line_quality(a, b, 1, .8), 0, worst)[0])
 
 
+def _level_pairs(gl, hl):
+    """Order-preserving maximum pairing, then minimum elevation error (feet)."""
+    from functools import lru_cache
+
+    @lru_cache(None)
+    def pair(i, j):
+        if i == len(gl) or j == len(hl):
+            return ()
+        choices = [pair(i+1, j), pair(i, j+1)]
+        if abs(gl[i]['elevation']-hl[j]['elevation']) <= .25+EPS:
+            choices.append(((i, j),)+pair(i+1, j+1))
+        return min(choices, key=lambda ps: (-len(ps), sum(abs(gl[a]['elevation']-hl[b]['elevation'])
+                                                        for a, b in ps), ps))
+
+    pairs = pair(0, 0)
+    rows = [(gl[i], hl[j]) for i, j in pairs]
+    rows += [(l, None) for i, l in enumerate(gl) if i not in {a for a, _ in pairs}]
+    rows += [(None, l) for j, l in enumerate(hl) if j not in {b for _, b in pairs}]
+    return sorted(rows, key=lambda row: (row[0] or row[1])['elevation'])
+
+
 def _building(g, h, worst):
     fit, forward, inverse = _fit(g, h)
     identity = lambda p: list(p)
     gl, hl = _levels(g), _levels(h)
-    gm, hm = {l['id']: i for i, l in enumerate(gl)}, {l['id']: i for i, l in enumerate(hl)}
+    level_pairs = _level_pairs(gl, hl)
+    gm = {a['id']: i for i, (a, b) in enumerate(level_pairs) if a}
+    hm = {b['id']: i for i, (a, b) in enumerate(level_pairs) if b}
     fs = {}
-    grow = [_record(l, _centre(l.get('outline', [])), _index=i) for i, l in enumerate(gl)]
-    hrow = [_record(l, _centre(l.get('outline', [])), _index=i) for i, l in enumerate(hl)]
+    grow = [_record(l, _centre(l.get('outline') or []), _index=gm[l['id']]) for l in gl]
+    hrow = [_record(l, _centre(l.get('outline') or []), _index=hm[l['id']]) for l in hl]
     for r in grow:
         r['_position'] = forward(r['_position'])
     def level_quality(a, b):
         return 1. if a['_index'] == b['_index'] and all(abs(a[k]-b[k]) <= .25+EPS for k in ('elevation', 'ceiling')) else None
     fs['levels'], _ = _match(grow, hrow, level_quality, 1, worst)
     outline_rows = []
-    for i in range(max(len(gl), len(hl))):
-        a, b = gl[i] if i < len(gl) else None, hl[i] if i < len(hl) else None
+    for a, b in level_pairs:
         # A level with no outline on both sides (e.g. a roof-bounded half storey) agrees.
         if a and b and not a.get('outline') and not b.get('outline'):
             value = 1.
         else:
-            value = _iou([forward(p) for p in a.get('outline', [])], b.get('outline', [])) if a and b else 0.
+            value = _iou([forward(p) for p in (a.get('outline') or [])], b.get('outline') or []) if a and b else 0.
         outline_rows.append(dict(generated=a['id'] if a else None, hand=b['id'] if b else None,
-                                 iou=value, position=_centre(b.get('outline', [])) if b else forward(_centre(a.get('outline', [])))))
+                                 iou=value, position=_centre(b.get('outline') or []) if b else forward(_centre(a.get('outline') or []))))
     metric = min((r['iou'] for r in outline_rows), default=0.)
     fs['outline'] = dict(metric=metric, metric_name='minimum level IoU', bar=.95,
                          **{'pass': metric+EPS >= .95}, levels=outline_rows,
@@ -441,7 +501,7 @@ def _building(g, h, worst):
     def opening_quality(a, b):
         if a['_level'] != b['_level'] or a['_kind'] != b['_kind']:
             return None
-        carrier = (a.get('wall'), b.get('wall')) in wall_pairs or _line_quality(a['_line'], b['_line'], .5, 0) is not None
+        carrier = (a.get('wall'), b.get('wall')) in wall_pairs or _same_carrier(a['_line'], b['_line'])
         distance = math.dist(a['_position'], b['_position'])
         return 1-distance if carrier and distance <= 1+EPS and all(abs(a[k]-b[k]) <= .5+EPS for k in ('width', 'sill', 'head')) else None
     fs['openings'], _ = _match(go, ho, opening_quality, .85, worst)
@@ -477,7 +537,7 @@ def _building(g, h, worst):
         iou = min(1., overlap/union) if union > EPS else 0.
         return iou if iou+EPS >= .6 else None
     fs['stairs'], _ = _match(_stairs(g, forward, gm), _stairs(h, identity, hm), stair_quality, 1, worst, all_found=True)
-    gc, hc = _lot(g, _centre(_l1(g).get('outline', []))), _lot(h, _centre(_l1(h).get('outline', [])))
+    gc, hc = _lot(g, _centre(_l1(g).get('outline') or [])), _lot(h, _centre(_l1(h).get('outline') or []))
     distance = math.dist(gc, hc)
     rotation = abs((g['rotation']-h['rotation']+180) % 360-180)
     ok = bool(_l1(g).get('outline') and _l1(h).get('outline')) and distance <= 1+EPS and rotation <= EPS
@@ -495,8 +555,13 @@ def _unpaired(b, side, worst):
     empty = dict(id='missing', levels=[], position=[0, 0], rotation=0,
                  walls=[], openings=[], rooms=[], roof={'sections': []}, stairs=[], porches=[])
     row = _building(empty, b, worst) if side == 'hand' else _building(b, empty, worst)
-    for f in row['features'].values():
+    def zero(f):
         f.update(precision=0., recall=0., f1=0., metric=0., **{'pass': False})
+        for key in ('columns', 'eaves', 'ridges'):
+            if key in f:
+                zero(f[key])
+    for f in row['features'].values():
+        zero(f)
     row.update(generated=None if side == 'hand' else b['id'], hand=b['id'] if side == 'hand' else None,
                name=b.get('name', b['id']), kind=b.get('kind'), fit=None,
                status='missing_generated' if side == 'hand' else 'extra_generated', **{'pass': False})
@@ -585,8 +650,10 @@ def main(argv=None):
                 return 2
     try:
         inputs = []
+        def reject_constant(value):
+            raise ValueError('House JSON must use finite numbers.')
         for path in (args.generated, args.hand):
-            inputs.append(json.loads(Path(path).read_text(encoding='utf-8-sig')))
+            inputs.append(json.loads(Path(path).read_text(encoding='utf-8-sig'), parse_constant=reject_constant))
         result = score(*inputs, worst=args.worst)
     except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
         print('twin_score: '+' '.join(str(exc).splitlines()), file=sys.stderr)

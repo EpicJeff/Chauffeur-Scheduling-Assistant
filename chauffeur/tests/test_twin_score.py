@@ -12,6 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.twin_score import score, format_scorecard
 from services import twin_model_bridge
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def cli(*args, **kwargs):
+    return subprocess.run(*args, cwd=ROOT, **kwargs)
+
 
 def house():
     outline = [[0, 0], [30, 0], [30, 20], [20, 20], [20, 24], [0, 24]]
@@ -115,26 +121,26 @@ class ScorerTests(unittest.TestCase):
                     format_version=1, model=plan)), encoding='utf-8')
             args = [sys.executable, 'tools/twin_score.py', str(root / 'generated.json'),
                     str(root / 'hand.json'), '--json', str(root / 'score.json')]
-            run = subprocess.run(args, capture_output=True, text=True)
+            run = cli(args, capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(json.loads((root / 'score.json').read_text()), score(g, h))
             self.assertIn('FAIL', run.stdout)
             before = (root / 'generated.json').read_bytes()
-            protected = subprocess.run(args[:-1]+[str(root / 'generated.json')], capture_output=True, text=True)
+            protected = cli(args[:-1]+[str(root / 'generated.json')], capture_output=True, text=True)
             self.assertEqual(protected.returncode, 2)
             self.assertEqual((root / 'generated.json').read_bytes(), before)
-            unwritable = subprocess.run(args[:-1]+[str(root / 'absent' / 'score.json')], capture_output=True, text=True)
+            unwritable = cli(args[:-1]+[str(root / 'absent' / 'score.json')], capture_output=True, text=True)
             self.assertEqual(unwritable.returncode, 0)
             self.assertIn('cannot write report', unwritable.stderr)
             self.assertIn('scorecard: FAIL', unwritable.stdout)
             invalid = root / 'invalid.json'
             invalid.write_text('{"model": 3}', encoding='utf-8')
-            malformed = subprocess.run([sys.executable, 'tools/twin_score.py', str(invalid),
+            malformed = cli([sys.executable, 'tools/twin_score.py', str(invalid),
                                         str(root / 'hand.json')], capture_output=True, text=True)
             self.assertEqual(malformed.returncode, 2)
             self.assertEqual(len(malformed.stderr.splitlines()), 1)
             args[2] = str(root / 'missing.json')
-            run = subprocess.run(args, capture_output=True, text=True)
+            run = cli(args, capture_output=True, text=True)
             self.assertEqual(run.returncode, 2)
             self.assertEqual(len(run.stderr.splitlines()), 1)
 
@@ -174,7 +180,7 @@ class ScorerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='twin_score_v3_') as tmp:
             path = Path(tmp) / 'house.json'
             path.write_text(json.dumps(doc), encoding='utf-8')
-            run = subprocess.run([sys.executable, 'tools/twin_score.py', str(path), str(path)],
+            run = cli([sys.executable, 'tools/twin_score.py', str(path), str(path)],
                                  capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn('scorecard: PASS', run.stdout)
@@ -300,6 +306,180 @@ class ScorerTests(unittest.TestCase):
         r = score(g, h)
         self.assertAlmostEqual(r['buildings'][0]['fit']['residual'], 0)
         self.assertTrue(all(f['pass'] for k, f in features(r).items() if k != 'placement'), format_scorecard(r))
+
+    def test_A1_portable_place_metadata_and_legacy_kind(self):
+        g, h = house(), house()
+        g['buildings'][0]['name'] = 'Registry name'
+        h['buildings'][0].pop('kind')
+        doc = dict(model=h, state=dict(place=dict(buildings=[dict(
+            id='home', name='Registry name', kind='main_house')])))
+        before = deepcopy(doc)
+        r = score(g, doc)
+        self.assertTrue(r['pass'], format_scorecard(r))
+        self.assertEqual(r['buildings'][0]['name'], 'Registry name')
+        self.assertEqual(doc, before)
+        for p in (g, h):
+            p['buildings'][0]['id'] = 'main-house'
+        self.assertTrue(score(g, h)['pass'])
+
+    def test_A2_schema3_porch_and_separator_are_not_rooms_or_walls(self):
+        h = house()
+        h['buildings'][0]['levels'][0]['name'] = 'Main'
+        h['buildings'][0]['rooms'][0]['polygon'] = [[0, 0], [10, 0], [10, 24], [0, 24]]
+        h['buildings'][0]['rooms'].append(dict(id='room2', level='L1',
+            polygon=[[10, 0], [30, 0], [30, 20], [20, 20], [20, 24], [10, 24]]))
+        model, _ = twin_model_bridge.assemble(h)
+        g = deepcopy(h)
+        g['buildings'][0]['porches'] = []
+        generated, _ = twin_model_bridge.assemble(g)
+        fs = features(score(generated, model))
+        self.assertFalse(fs['porches']['pass'])
+        self.assertEqual(fs['rooms']['f1'], 1)
+        self.assertEqual(fs['interior_walls']['f1'], 1)
+        fs = features(score(model, h))
+        self.assertEqual(fs['rooms']['f1'], 1)
+        self.assertEqual(fs['interior_walls']['f1'], 1)
+
+    def test_A3_arbitrary_lot_rotation_only_fails_placement(self):
+        for hand_rotation in (0, 37.3):
+            g, h = house(), house()
+            h['buildings'][0]['rotation'] = hand_rotation
+            g['buildings'][0].update(rotation=hand_rotation+5, position=[40, -12])
+            r = score(g, h)
+            self.assertEqual([k for k, f in features(r).items() if not f['pass']], ['placement'])
+            self.assertAlmostEqual(r['buildings'][0]['fit']['rotation'], 5)
+            self.assertAlmostEqual(r['buildings'][0]['fit']['residual'], 0)
+
+    def test_A4_turning_stairs_ignore_pitch_and_have_area_centroids(self):
+        from tools.twin_score import _plan, _stairs
+        for path in ([[12, 2], [12, 8], [18, 8]], [[12, 2], [12, 8], [15, 8], [15, 2]]):
+            h = house()
+            h['buildings'][0]['stairs'][0].update(path=path, rise_to=12, risers=18)
+            self.assertTrue(features(score(h, h))['stairs']['pass'])
+        h = house()
+        h['buildings'][0]['stairs'][0].update(path=[[12, 2], [12, 10], [18, 10]], rise_to=9)
+        b = _plan(h)[0]['buildings'][0]
+        stair = _stairs(b, lambda p: p, {'L1': 0})[0]
+        # First flight: area 19.5 at (12,5.25); landing: 9 at
+        # (12,10); second flight: 13.5 at (15.75,10).
+        expected = [(19.5*12+9*12+13.5*15.75)/42,
+                    (19.5*5.25+9*10+13.5*10)/42]
+        for actual, value in zip(stair['_position'], expected):
+            self.assertAlmostEqual(actual, value)
+        g = deepcopy(h)
+        g['buildings'][0]['stairs'] = []
+        miss = features(score(g, h))['stairs']['worst'][0]
+        self.assertEqual(miss['position'], stair['_position'])
+        h['buildings'][0]['stairs'][0]['rise_to'] = 0
+        self.assertTrue(features(score(h, h))['stairs']['pass'])
+
+    def test_A5_schema3_default_wall_height_retains_openings(self):
+        model, _ = twin_model_bridge.assemble(house())
+        g = deepcopy(model)
+        g['buildings'][0]['walls'][0].pop('height')
+        r = score(g, model)
+        self.assertEqual(features(r)['openings']['matched'], 1)
+        self.assertEqual(features(r)['exterior_walls']['f1'], 1)
+        self.assertFalse(any('Dropped wall' in n or 'Dropped opening' in n
+                             for n in r['normalization_notes']['generated']))
+
+    def test_A6_split_carrier_and_inferred_gable_level(self):
+        h, g = house(), house()
+        g['buildings'][0]['walls'][0].update(id='short', **{'to': [8, .2]})
+        g['buildings'][0]['openings'][0]['wall'] = 'short'
+        self.assertTrue(features(score(g, h))['openings']['pass'])
+        self.assertTrue(features(score(h, g))['openings']['pass'])
+        h['buildings'][0]['openings'].append(dict(id='gable-window', section='roof',
+            gable='front', kind='window', y=12, width=3, sill=1, head=4))
+        model, _ = twin_model_bridge.assemble(h)
+        f = features(score(model, h))['openings']
+        self.assertEqual(f['matched'], 2, f)
+        self.assertEqual(f['f1'], 1)
+
+    def test_A7_missing_basement_does_not_shift_upper_features(self):
+        h = house()
+        b = h['buildings'][0]
+        b['levels'].append(dict(id='L2', elevation=10, ceiling=9,
+                                 outline=deepcopy(b['levels'][0]['outline'])))
+        for name in ('walls', 'rooms'):
+            upper = deepcopy(b[name][0])
+            upper.update(id='upper', level='L2')
+            b[name].append(upper)
+        g = deepcopy(h)
+        b['levels'].insert(0, dict(id='B', elevation=-9, ceiling=9,
+                                  outline=deepcopy(b['levels'][0]['outline'])))
+        r = score(g, h)
+        self.assertEqual([k for k, f in features(r).items() if not f['pass']], ['levels', 'outline'])
+        self.assertEqual([(l['generated'], l['hand']) for l in features(r)['outline']['levels']],
+                         [(None, 'B'), ('L1', 'L1'), ('L2', 'L2')])
+        from tools.twin_score import _level_pairs
+        pairs = _level_pairs([dict(id='a', elevation=0), dict(id='b', elevation=.2)],
+                             [dict(id='x', elevation=.19)])
+        self.assertIn(('b', 'x'), [(a['id'] if a else None, b['id'] if b else None) for a, b in pairs])
+
+    def test_A8_cli_rejects_nonfinite_json_in_one_line(self):
+        with tempfile.TemporaryDirectory(prefix='twin_score_finite_') as tmp:
+            path, out = Path(tmp)/'house.json', Path(tmp)/'report.json'
+            for value in (math.nan, math.inf, -math.inf):
+                h = house()
+                h['buildings'][0]['levels'][0]['outline'][0][0] = value
+                path.write_text(json.dumps(h), encoding='utf-8')
+                run = cli([sys.executable, 'tools/twin_score.py', str(path), str(path), '--json', str(out)],
+                          capture_output=True, text=True)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertEqual(len(run.stderr.splitlines()), 1)
+                self.assertIn('finite numbers', run.stderr)
+                self.assertFalse(out.exists())
+
+    def test_A9_proposal_and_idless_dormers(self):
+        from tools.twin_score import _dormers
+        h = house()
+        h['buildings'][0]['roof']['sections'].append(dict(id='d', kind='gable', ridge='y',
+            rect=[10, 0, 16, 12], dormer_of=[0, 0, 30, 24], pitch=8, plate=13, overhang=0))
+        model, _ = twin_model_bridge.assemble(h)
+        g = deepcopy(model)
+        g['buildings'][0]['dormers'][0]['state'] = 'proposal'
+        plain, _ = twin_model_bridge.assemble(house())
+        self.assertEqual(features(score(g, plain))['dormers']['generated'], 0)
+        from tools.twin_score import _plan
+        b = _plan(model)[0]['buildings'][0]
+        b['dormers'][0].pop('id')
+        b['roof']['sections'] = [s for s in b['roof']['sections'] if not s.get('dormer_of')]
+        self.assertEqual(len(_dormers(b, lambda p: p)), 1)
+
+    def test_A10_none_outlines_and_missing_building_ids(self):
+        h = house()
+        h['buildings'][0].pop('id')
+        self.assertTrue(score(h, h)['pass'])
+        h['buildings'][0]['levels'][0]['outline'] = None
+        r = score(h, h)
+        self.assertEqual(features(r)['outline']['metric'], 1)
+        self.assertFalse(features(r)['placement']['pass'])
+        json.dumps(r, allow_nan=False)
+
+    def test_A11_unpaired_submetrics_are_zero(self):
+        h = house()
+        h['buildings'][0]['porches'][0]['columns'] = []
+        h['buildings'][0]['roof']['sections'] = []
+        g = deepcopy(h)
+        g['buildings'][0].update(id='shed', kind='shed')
+        for row in score(g, h)['buildings']:
+            fs = row['features']
+            for f in (fs['porches']['columns'], fs['roofs']['eaves'], fs['roofs']['ridges']):
+                self.assertEqual((f['precision'], f['recall'], f['f1'], f['metric'], f['pass']),
+                                 (0, 0, 0, 0, False))
+
+    def test_A12_cli_tests_run_from_another_directory(self):
+        with tempfile.TemporaryDirectory(prefix='twin_score_cwd_') as tmp:
+            run = subprocess.run([sys.executable, str(Path(__file__).resolve()),
+                'ScorerTests.test_cli', 'ScorerTests.test_schema3_house_document'],
+                cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_material_normalization_notes_are_counted_in_text(self):
+        r = score(house(), house())
+        r['normalization_notes']['generated'] = ['Reset invalid wall material.', 'Reset invalid roof material.']
+        self.assertIn('2 material resets (not scored)', format_scorecard(r))
 
 
 if __name__ == '__main__':

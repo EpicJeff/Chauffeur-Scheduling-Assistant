@@ -66,12 +66,12 @@ def inputs(root):
                 photo_building=[f'main-house={photo}'])
 
 
-def run(root, *, reader=None, replay=None, budget=10, ceiling=lambda kind: .01,
+def run(root, *, reader=None, replay=None, resume=None, budget=10, ceiling=lambda kind: .01,
         stream_reader=None, roles=None, tool=None):
     engine_tests._fresh()
     return (tool or _tool()).build_place(**inputs(root), budget=budget, models=['claude'],
-        key_dir=None if replay else _keys(), record_dir=None if replay else root / 'reads',
-        replay_dir=replay, out=root / 'generated.chauffeur-house.json', reader=reader,
+        key_dir=None if replay else _keys(), record_dir=None if replay or resume else root / 'reads',
+        replay_dir=replay, resume_dir=resume, out=root / 'generated.chauffeur-house.json', reader=reader,
         stream_reader=stream_reader, ceiling=ceiling, roles=roles)
 
 
@@ -436,6 +436,92 @@ def scenario_late_failure_has_no_output():
     check(not (root / 'generated.chauffeur-house.json').exists(), 'failed build leaves no --out')
 
 
+def scenario_resume_partial_recordings():
+    root = Path(tempfile.mkdtemp(prefix='twin_live_build_resume_'))
+    check(run(root, reader=Reader()) == 0, 'full recording completes')
+    target = root / 'generated.chauffeur-house.json'
+    expected = json.loads(target.read_text())['model']
+    notes_path = Path(str(target) + '.notes.txt')
+    ordered_keys = [line[5:-1] for line in notes_path.read_text().splitlines() if line.startswith('Read ')]
+    check(len(ordered_keys) > 2, ordered_keys)
+    cached = {p.stem: p.read_bytes() for p in (root / 'reads').glob('*.json')}
+    check(set(ordered_keys) == set(cached), 'all newly read keys are noted')
+    def forbidden(*args, **kwargs):
+        raise AssertionError('cached resume made a paid read or budget reservation')
+    check(run(root, resume=root / 'reads', reader=forbidden, ceiling=forbidden, budget=0) == 0,
+          'fully cached resume succeeds at zero budget')
+    missing = ordered_keys[-2:]
+    for key in missing:
+        (root / 'reads' / f'{key}.json').unlink()
+    reader, ceilings = Reader(), []
+    check(run(root, resume=root / 'reads', reader=reader, budget=.03,
+              ceiling=lambda kind: ceilings.append(kind) or .01) == 0, 'partial resume completes')
+    check(len(reader.kinds) == 2 and len(ceilings) == 2, (reader.kinds, ceilings))
+    check(expected == json.loads(target.read_text())['model'], 'resumed model identical to full recording')
+    notes = notes_path.read_text()
+    for key, raw in cached.items():
+        check((root / 'reads' / f'{key}.json').is_file(), key)
+        check(f"{'Read' if key in missing else 'Replayed'} {key}." in notes, key)
+        if key not in missing:
+            check((root / 'reads' / f'{key}.json').read_bytes() == raw, 'cached recording untouched')
+    for path in root.rglob('*'):
+        if path.is_file():
+            check(SECRET.encode() not in path.read_bytes(), 'fake key is absent from every written artifact')
+
+
+def scenario_resume_order_checks_and_key_requirement():
+    tool = _tool()
+    root = Path(tempfile.mkdtemp(prefix='twin_live_build_resume_order_'))
+    pools, storage, costs, reads, _, _ = tool._local_services()
+    directory = root / 'reads'
+    directory.mkdir()
+    saved = dict(kind='outline', step='outline:L1', answer={'cached': True})
+    (directory / 'a-outline-L1.json').write_text(json.dumps(saved))
+    calls = []
+    wrapper = tool._BuildReader(reads=reads, costs=costs, pools=pools, storage=storage,
+        budget=.01, model='claude', secrets=[SECRET], record_dir=None, replay_dir=None,
+        resume_dir=directory, reader=lambda *a, **kw: calls.append('new') or {'diagnostic': SECRET},
+        ceiling=lambda kind: .01)
+    for _ in range(2):
+        wrapper('outline', [], {'building': {'id': 'a'}}, run='test', step='outline:L1')
+    check(calls == ['new'], calls)
+    check((directory / 'a-outline-L1-2.json').is_file(), 'missing repeated ordinal is recorded')
+    check(wrapper.notes == ['Replayed a-outline-L1.', 'Read a-outline-L1-2.'], wrapper.notes)
+    # An existing mismatched key is a hard error, never a paid fallback.
+    saved['kind'] = 'draft'
+    (directory / 'a-outline-L1.json').write_text(json.dumps(saved))
+    wrapper = tool._BuildReader(reads=reads, costs=costs, pools=pools, storage=storage,
+        budget=1, model='claude', secrets=[], record_dir=None, replay_dir=None,
+        resume_dir=directory, reader=lambda *a, **kw: calls.append('unexpected'), ceiling=lambda kind: .01)
+    try:
+        wrapper('outline', [], {'building': {'id': 'a'}}, run='test', step='outline:L1')
+    except RuntimeError as exc:
+        check('Recording does not match read' in str(exc), str(exc))
+    else:
+        raise AssertionError('resume ignored a recording order mismatch')
+    check(calls == ['new'], calls)
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        check(tool.build_place([], None, [], 1, ['claude'], resume_dir=directory,
+              out=root / 'missing-key.json') == 1, 'resume requires key-dir')
+    check('--key-dir is required' in output.getvalue(), output.getvalue())
+    with patch.object(tool, 'build_place', return_value=0) as build:
+        check(tool.main(['build', '--building', 'house:main_house:House=unused.pdf',
+              '--plot', 'unused.pdf', '--resume', str(directory), '--key-dir', str(root),
+              '--out', str(root / 'cli.json')]) == 0, 'resume CLI dispatch')
+    check(build.call_args.kwargs['resume_dir'] == directory, build.call_args)
+    for extra in ('--record', '--replay'):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                tool.main(['build', '--building', 'house:main_house:House=unused.pdf',
+                    '--plot', 'unused.pdf', '--resume', str(directory), extra, str(directory),
+                    '--out', str(root / 'invalid.json')])
+            except SystemExit as exc:
+                check(exc.code == 2, 'resume modes are mutually exclusive')
+            else:
+                raise AssertionError('combined resume mode accepted')
+
+
 def scenario_cli_photos_and_error_label():
     tool = _tool()
     root = Path(tempfile.mkdtemp(prefix='twin_live_build_cli_'))
@@ -460,7 +546,8 @@ if __name__ == '__main__':
                scenario_real_ceiling, scenario_pause_decisions, scenario_stream_record_replay,
                scenario_roles_and_terminal_pause, scenario_repeated_keys_and_error_redaction,
                scenario_concurrent_budget_and_paired_keys, scenario_disposable_outline_refused,
-               scenario_late_failure_has_no_output, scenario_cli_photos_and_error_label):
+               scenario_late_failure_has_no_output, scenario_cli_photos_and_error_label,
+               scenario_resume_partial_recordings, scenario_resume_order_checks_and_key_requirement):
         try:
             fn()
             print('ok', fn.__name__)

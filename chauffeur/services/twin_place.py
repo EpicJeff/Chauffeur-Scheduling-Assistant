@@ -233,13 +233,38 @@ def plot_registration(crop, fragment, edge=None) -> dict:
     return reg
 
 
+def clean_outline(points, tol=1e-6) -> list:
+    """Keep surviving vertices in order; remove duplicates and collinear spurs.
+
+    tol uses the input frame's units. Collinearity allows one degree in either
+    direction, so both straight-through vertices and reversing tips are removed.
+    This is read cleanup only; check_footprint still owns strict validation.
+    """
+    result = [list(p) for p in points]
+    while len(result) >= 3:
+        for i, p in enumerate(result):
+            a, b = result[i-1], result[(i+1) % len(result)]
+            lengths = math.dist(a, p), math.dist(p, b)
+            if min(lengths) <= tol or abs(_cross(a, p, b)) <= math.sin(math.radians(1))*lengths[0]*lengths[1]:
+                result.pop(i)
+                break
+        else:
+            break
+    return result
+
+
 def plot_suggestions(fragment, crop, reg) -> list[dict]:
     lot = [twin_register.apply(reg, to_master(crop, p)) for p in fragment['lot']]
     bounds = [[min(p[i] for p in lot), max(p[i] for p in lot)] for i in (0, 1)]
     suggestions = []
     for number, building in enumerate(fragment.get('buildings', []), 1):
-        pixels = [to_master(crop, p) for p in building['outline']]
-        world = [twin_register.apply(reg, p) for p in pixels]
+        try:
+            pixels = clean_outline([to_master(crop, p) for p in building['outline']])
+            world = check_footprint([twin_register.apply(reg, p) for p in pixels])
+        except (ValueError, TypeError, KeyError, IndexError):
+            # Plot read records have no warning/notes channel. One unusable
+            # building must not discard the other suggestions or the strict lot.
+            continue
         bands = [(sum(p[i] for p in world) / len(world) - lo) / (hi - lo) if hi > lo else .5
                  for i, (lo, hi) in enumerate(bounds)]
         horizontal = 'left' if bands[0] < 1/3 else 'right' if bands[0] > 2/3 else ''

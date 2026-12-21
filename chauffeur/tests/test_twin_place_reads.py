@@ -977,7 +977,53 @@ def scenario_reread_accept_confirm_lands_on_suggestion():
         check(ts.place()['buildings'] == before, 'confirming again does not move either footprint')
 
 
+def scenario_clean_plot_building_outlines():
+    # Invented master-pixel coordinates; registration keeps units in feet.
+    crop = dict(box=[0, 0, 1, 1], master=[100, 100], size=[100, 100])
+    fragment = dict(lot=[[0, 0], [1, 0], [1, 1], [0, 1]], street_edge=[0, 1],
+                    scale=dict(a=[0, 0], b=[1, 0], feet=100))
+    reg = tp.plot_registration(crop, fragment)
+    clean = [[.5, .44], [.45, .44], [.45, .4], [.5, .4]]
+    spur = [[.5, .35], *clean]
+    redundant = [[.1, .1], [.2, .1], [.3, .1], [.3, .1], [.3, .3], [.1, .3]]
+    fragment['buildings'] = [dict(name='Spur', outline=spur),
+        dict(name='Redundant', outline=redundant),
+        dict(name='Hopeless', outline=[[.5, .5], [.6, .6], [.7, .7]]),
+        dict(name='Crossing', outline=[[.1, .1], [.3, .3], [.1, .3], [.3, .1]]),
+        dict(name='Clean', outline=clean)]
+    items = tp.plot_suggestions(fragment, crop, reg)
+    check([s['name'] for s in items] == ['Spur', 'Redundant', 'Clean'], items)
+    expected = [[50, 44], [45, 44], [45, 40], [50, 40]]
+    check(close_points(items[0]['outline_px'], expected), items[0])
+    check(close_points(items[1]['outline_px'], [[10, 10], [30, 10], [30, 30], [10, 30]]), items[1])
+    check(tp.clean_outline(expected) == expected, 'clean outline keeps the exact order and coordinates')
+    check(tp.clean_outline([[0, 0], [5, .02], [10, 0], [10, 10], [0, 10]])
+          == [[0, 0], [10, 0], [10, 10], [0, 10]], 'near-straight vertices use the angular tolerance')
+    check(len(tp.clean_outline([[0, 0], [1e-7, 0], [10, 0], [10, 10], [0, 10]])) == 4,
+          'neighbouring points within the distance tolerance are removed')
+    for item in items:
+        check(close_points(item['outline'], [tr.apply(reg, p) for p in item['outline_px']]), item)
+        tp.check_footprint(item['outline'])
+    # Exercise the product read/accept path with the same bad and good outlines.
+    _setup()
+    page = ts._plot_page(ts._place_state())
+    read = tpr.plot_read_record(page, crop, fragment)
+    with ts._LOCK:
+        row = ts._place_state()
+        row['place']['lot']['read'] = read
+        ts._save(row)
+    tpr.answer_suggestion('plot-1', 'accept', name='Cleaned spur', kind='shed', read=read['id'])
+    building = next(b for b in ts.place()['buildings'] if b['name'] == 'Cleaned spur')
+    tp.check_footprint(building['footprint'])
+    check(len(building['footprint']) == 4, building)
+    # Cleanup never relaxes lot validation.
+    invalid = copy.deepcopy(fragment)
+    invalid['lot'] = [[.1, .1], [.3, .3], [.1, .3], [.3, .1]]
+    expect_value_error(lambda: tpr.plot_read_record(page, crop, invalid))
+
+
 SCENARIOS = (
+    scenario_clean_plot_building_outlines,
     scenario_reread_accept_confirm_lands_on_suggestion,
     scenario_reread_with_fewer_corners_matches_or_falls_back,
     scenario_reread_matches_confirmed_street_by_master_geometry,

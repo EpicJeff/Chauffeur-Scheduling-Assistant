@@ -439,11 +439,13 @@ class _BuildReader:
     """Record/replay the engine's synchronous and streaming reader interface."""
 
     def __init__(self, *, reads, costs, pools, storage, budget, model, secrets,
-                 record_dir, replay_dir, reader=None, stream_reader=None, ceiling=None):
+                 record_dir, replay_dir, resume_dir=None, reader=None, stream_reader=None, ceiling=None):
         self.reads, self.costs, self.pools, self.storage = reads, costs, pools, storage
         self.budget, self.model, self.secrets = budget, model, secrets
-        self.record_dir = Path(record_dir) if record_dir is not None else None
-        self.replay_dir = Path(replay_dir) if replay_dir is not None else None
+        self.resume_dir = Path(resume_dir) if resume_dir is not None else None
+        self.record_dir = self.resume_dir if resume_dir is not None else Path(record_dir) if record_dir is not None else None
+        self.replay_dir = self.resume_dir if resume_dir is not None else Path(replay_dir) if replay_dir is not None else None
+        self.notes = []
         self.reader, self.stream_reader, self.ceiling = reader, stream_reader, ceiling
         self.started = len(costs.entries())
         self.counts, self.failure = {}, None
@@ -455,7 +457,7 @@ class _BuildReader:
         self.meter_lock = threading.Lock()
         if self.record_dir is not None:
             self.record_dir.mkdir(parents=True, exist_ok=True)
-            if any(self.record_dir.glob('*.json')):
+            if self.resume_dir is None and any(self.record_dir.glob('*.json')):
                 raise ValueError('Record directory must contain no existing JSON recordings.')
 
     def spent(self):
@@ -511,7 +513,10 @@ class _BuildReader:
             with self.lock:
                 if self.failure:
                     raise RuntimeError(self.failure)
-                if self.replay_dir is None:
+                key = self._key(kind, context, step)
+                path = self.replay_dir / f'{key}.json' if self.replay_dir is not None else None
+                replay = path is not None and (self.resume_dir is None or path.is_file())
+                if not replay:
                     estimate = self._ceiling(kind, images, context, step)
                     if not math.isfinite(estimate) or estimate < 0:
                         raise ValueError('Read ceiling must be finite and non-negative.')
@@ -520,9 +525,7 @@ class _BuildReader:
                     self.costs.require_clear()
                     reservation = estimate
                     self.reserved += reservation
-                key = self._key(kind, context, step)
-            if self.replay_dir is not None:
-                path = self.replay_dir / f'{key}.json'
+            if replay:
                 if not path.is_file():
                     raise ValueError(f'Missing recording: {key}')
                 recorded = json.loads(path.read_text(encoding='utf-8'))
@@ -567,6 +570,8 @@ class _BuildReader:
                 # Use the scrubbed answer too: credentials must never reach the
                 # engine's caches, events, or generated model.
                 recorded = json.loads(raw)
+            with self.lock:
+                self.notes.append(f"{'Replayed' if replay else 'Read'} {key}.")
             if on_text is not None:
                 events = recorded.get('stream') or [{'text': json.dumps(recorded['answer'])}]
                 for event in events:
@@ -586,7 +591,7 @@ class _BuildReader:
 
 
 def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
-                record_dir=None, replay_dir=None, out, photo_building=(), roles=None,
+                record_dir=None, replay_dir=None, resume_dir=None, out, photo_building=(), roles=None,
                 reader=None, stream_reader=None, ceiling=None):
     """Run the editor's whole-place build locally; return the CLI exit code.
 
@@ -600,8 +605,10 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
         with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log), _local_build_ids():
             if not math.isfinite(budget) or budget < 0:
                 raise ValueError('Budget must be a finite, non-negative dollar amount.')
-            if (record_dir is None) == (replay_dir is None):
-                raise ValueError('Choose exactly one of --record or --replay.')
+            if sum(directory is not None for directory in (record_dir, replay_dir, resume_dir)) != 1:
+                raise ValueError('Choose exactly one of --record, --replay or --resume.')
+            if (record_dir is not None or resume_dir is not None) and key_dir is None:
+                raise ValueError('--key-dir is required with --record or --resume.')
             if len(models) != 1 or models[0] not in PROVIDERS:
                 raise ValueError('Build needs exactly one provider: gemini, claude or openai.')
             specs = [_building_spec(value) for value in buildings]
@@ -614,9 +621,7 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
             started = len(costs.entries())
             if store.place()['buildings'] or store.sources() or store.current() is not None:
                 raise ValueError('Build needs empty scratch storage; choose a fresh --data-dir.')
-            if record_dir is not None:
-                if key_dir is None:
-                    raise ValueError('--key-dir is required with --record.')
+            if record_dir is not None or resume_dir is not None:
                 provider = PROVIDERS[models[0]]
                 secret = (Path(key_dir) / provider['key_file']).read_text(encoding='utf-8').strip()
                 secrets.append(secret)
@@ -626,7 +631,7 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
                                         provider['setting']: secret, 'model_pool_pro': ''})
             wrapped = _BuildReader(reads=reads, costs=costs, pools=pools, storage=storage,
                 budget=budget, model=models[0], secrets=secrets, record_dir=record_dir,
-                replay_dir=replay_dir, reader=reader, stream_reader=stream_reader, ceiling=ceiling)
+                replay_dir=replay_dir, resume_dir=resume_dir, reader=reader, stream_reader=stream_reader, ceiling=ceiling)
             notes.append('Skipping disposable first-look outline reads on twin-outline-* threads.')
             role_map = json.loads(Path(roles).read_text(encoding='utf-8')) if roles is not None else None
             if roles is not None:
@@ -759,6 +764,9 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
                 if not any(s['id'] == bid for s in status_log):
                     status_log.append(st)
                 bid = st.get('next')
+        failure_note = notes[-1] if notes else 'Build failed.'
+        if wrapped is not None:
+            notes.extend(wrapped.notes)
         text = '\n'.join(notes) + '\n' + log.getvalue()
         text += '\nStep log:\n' + json.dumps(_scrub(status_log, secrets), ensure_ascii=False, indent=2) + '\n'
         target = Path(out)
@@ -766,7 +774,7 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
         Path(str(target) + '.notes.txt').write_text(_redact(text, secrets), encoding='utf-8')
         print(_redact(f"{'Completed' if code == 0 else 'Failed'}: {target}", secrets))
         if code:
-            print(_redact(notes[-1] if notes else 'Build failed.', secrets))
+            print(_redact(failure_note, secrets))
         print(f'Spent ${spent:.4f}')
     return code
 
@@ -828,6 +836,7 @@ def main(argv=None):
     mode = build.add_mutually_exclusive_group(required=True)
     mode.add_argument('--record', type=Path)
     mode.add_argument('--replay', type=Path)
+    mode.add_argument('--resume', type=Path, help='Replay existing reads; record missing reads into this directory.')
     build.add_argument('--out', type=Path, required=True)
     build.add_argument('--data-dir', type=Path)
     build.add_argument('--roles', type=Path)
@@ -842,7 +851,7 @@ def main(argv=None):
             os.environ['CHAUFFEUR_DATA_DIR'] = str(args.data_dir.resolve())
         if args.command == 'build':
             return build_place(args.building, args.plot, args.photos, args.budget, models,
-                key_dir=args.key_dir, record_dir=args.record, replay_dir=args.replay,
+                key_dir=args.key_dir, record_dir=args.record, replay_dir=args.replay, resume_dir=args.resume,
                 out=args.out, photo_building=args.photo_building, roles=args.roles)
         if args.command == 'record-place':
             rows = record_place(args.sheets, args.plot_page, args.photos, args.budget,
