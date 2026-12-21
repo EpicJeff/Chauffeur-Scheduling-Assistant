@@ -15,7 +15,7 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
   tier = 'high', hingeLeft = true, material }) {
   if (!DOOR_STYLES.includes(style)) style = 'six_panel';
   const group = new THREE.Group(), parts = new Map();
-  const depth = (exterior ? 1.75 : 1.375) / 12;
+  const depth = (exterior ? 1.75 : 1.375) / 12, high = tier === 'high' || tier === 'max';
   const add = (part, g, x = 0, y = 0, z = 0) => {
     g.translate(x, y, z);
     if (!parts.has(part)) parts.set(part, []);
@@ -68,7 +68,7 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setIndex(indices); g.computeVertexNormals(); add('door', g);
   };
-  const panel = (x, y, w, h) => tier === 'high' ? raised(x, y, w, h)
+  const panel = (x, y, w, h) => high ? raised(x, y, w, h)
     : box('door', x, y, w, h, depth * .45);
 
   if (glass) {
@@ -138,18 +138,18 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
     const knobY = Math.min(3, height - .15), boltY = Math.min(knobY + .5, height - .1);
     for (const side of [-1, 1]) {
       for (const y of exterior ? [knobY, boltY] : [knobY]) {
-        const g = tier === 'high' ? new THREE.CylinderGeometry(.09, .09, .025, 8)
+        const g = high ? new THREE.CylinderGeometry(.09, .09, .025, 8)
           : new THREE.CircleGeometry(.09, 4);
-        if (tier === 'high') g.rotateX(Math.PI / 2);
+        if (high) g.rotateX(Math.PI / 2);
         else if (side < 0) g.rotateY(Math.PI);
         add('door_hardware', g, x, y, side * (depth / 2 + .013));
       }
-      const knob = tier === 'high' ? new THREE.SphereGeometry(.09, 8, 4) : new THREE.OctahedronGeometry(.09, 0);
+      const knob = high ? new THREE.SphereGeometry(.09, 8, 4) : new THREE.OctahedronGeometry(.09, 0);
       // OctahedronGeometry is non-indexed; merge all parts as indexed geometry.
       if (!knob.index) knob.setIndex(Array.from({ length: knob.attributes.position.count }, (_, i) => i));
       add('door_hardware', knob, x, knobY, side * (depth / 2 + .09));
     }
-    if (tier === 'high') for (const y of [height * .15, height * .5, height * .85])
+    if (high) for (const y of [height * .15, height * .5, height * .85])
       add('door_hardware', new THREE.CylinderGeometry(.035, .035, .24, 6),
         -free * width / 2, y, depth / 2);
   }

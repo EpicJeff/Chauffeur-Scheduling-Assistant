@@ -16,6 +16,14 @@ const styles=['six_panel','two_panel','three_panel','four_panel','five_panel','f
 const glazed=s=>['full_lite','half_lite','fifteen_lite'].includes(s);
 const material=part=>new THREE.MeshStandardMaterial({name:part});
 const make=(opts={})=>D.buildDoorLeaf({width:3,height:6.67,material,...opts});
+await test('max_keeps_high_leaf_panels_and_hardware_for_every_style',()=>{
+ const buffers=door=>door.children.map(m=>[m.userData.part,
+  Object.fromEntries(Object.entries(m.geometry.attributes).map(([name,a])=>[name,Array.from(a.array)])),
+  Array.from(m.geometry.index.array)]);
+ for(const style of styles)for(const exterior of [true,false])for(const hingeLeft of [true,false])
+  assert.deepEqual(buffers(make({style,exterior,hingeLeft,tier:'max'})),
+   buffers(make({style,exterior,hingeLeft,tier:'high'})),`${style} ${exterior} ${hingeLeft}`);
+});
 await test('all_door_geometries_use_model_lighting_on_every_tier',()=>{
  for(const style of styles)for(const tier of ['high','medium','low'])for(const exterior of [true,false]){
   const door=make({style,tier,exterior});
