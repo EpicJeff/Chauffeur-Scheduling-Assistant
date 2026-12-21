@@ -54,12 +54,18 @@ const host=document.createElement('section');document.body.append(host);const ca
 const shelf=stairShelf(host,s,b,{canEdit:()=>true,change:(...args)=>calls.push(args),report:assert.fail});
 const field=label=>host.querySelector(`[aria-label="${label}"]`);
 assert.equal(field('Auto width').checked,true);
+assert.equal(field('Auto width').parentElement.className,'editor-material-line');
 field('Width (ft)').value='4';await fire(field('Width (ft)'),'change');
 assert.deepEqual(calls.at(-1),['width',4]);assert.equal(field('Auto width').checked,false);
 field('Auto width').checked=true;await fire(field('Auto width'),'change');assert.deepEqual(calls.at(-1),['width','auto']);
 assert.equal(Number(field('Width (ft)').value),3.5,'Checking Auto shows the fitted number immediately');
 const lhost=document.createElement('section');stairShelf(lhost,{...s,path:[[0,0],[8,0],[8,9]]},b,{canEdit:()=>true,change:assert.fail,report:assert.fail});
 const disabled=lhost.querySelector('[aria-label="Auto width"]');assert.equal(disabled.disabled,true);assert.equal(disabled.title,'Auto width works on straight stairs only.');
+assert.equal(disabled.parentElement.title,disabled.title);
+assert.equal(disabled.parentElement.style.color,'var(--editor-muted)');
+const readonly=document.createElement('section');stairShelf(readonly,s,b,{canEdit:()=>false,change:assert.fail,report:assert.fail});
+const locked=readonly.querySelector('[aria-label="Auto width"]');assert.ok(locked.disabled&&locked.title);
+assert.equal(locked.parentElement.style.color,'var(--editor-muted)');
 const local=applyLocal(plan,{op:'update_stair',building:b.id,id:'s',width:'auto'});
 assert.equal(local.plan.buildings[0].stairs[0].width,3.5);
 assert.equal(applyLocal(local.plan,{op:'update_stair',building:b.id,id:'s',width:3}).plan.buildings[0].stairs[0].width_auto,undefined);
@@ -68,15 +74,44 @@ const moved=applyLocal(plan,move);assert.ok(moved,'Wall moves keep an optimistic
 assert.equal(moved.plan.buildings[0].stairs[0].width,4);assert.deepEqual(moved.plan.buildings[0].stairs[0].from,[0,.25]);
 assert.deepEqual(moved.touched.stairs,['s']);assert.equal(moved.level,null);
 assert.equal(plan.buildings[0].stairs[0].width,3.5,'Preview leaves its input unchanged');
-// Release consumes the expanded stair hints on both touched storeys.
-const releaseFrames=[],commits=[];
-const drag=createDrag({model:()=>plan,onCommit:o=>commits.push(o),view:{
+// Execute the real editor commit gate with rebuildLevel's real plan mutation.
+// A stair fallback is deferred by hasPendingPreview({release:true}); only a
+// different view.plan makes this gate settle the stair and both floor openings.
+const {planContentKey}=await import(file('static/twin/scene_parity.js'));
+const editorSource=readFileSync(new URL(file('static/twin/editor/editor.js')),'utf8').replace(/\r\n/g,'\n');
+const gate=editorSource.slice(editorSource.indexOf('        const signature = planContentKey(localPlan);'),
+ editorSource.indexOf('\n      });\n      // The caller owns',editorSource.indexOf('        const signature = planContentKey(localPlan);')));
+const commitGate=new Function('localPlan','view','settleView','planContentKey',
+ 'let deferredAnswer=false,deferredFallback=false,lastScene,selection=null,info={};const gestureActive=()=>false;'+gate);
+const releaseFrames=[],commits=[],settled=[],previews=[];
+const releaseView={plan,hasPendingPreview:()=>false,
  screenOfFloor:(x,y)=>[20*x,20*y],floorAt:(x,y)=>[x/20,y/20],
- rebuildLevel:(building,level,p,touched)=>releaseFrames.push({level,touched,width:p.buildings[0].stairs[0].width})}});
+ rebuildLevel(building,level,p,touched){this.plan=p;releaseFrames.push({level,touched,plan:p});}};
+const drag=createDrag({model:()=>plan,view:releaseView,onPreview:p=>previews.push(p),
+ onCommit:(o,{local})=>{commits.push({o,local});return commitGate(local,releaseView,
+  p=>{settled.push(p);releaseView.plan=p;},planContentKey);}});
 assert.ok(drag.begin({kind:'wall',id:'w1',building:b.id},[7,2]));
 assert.ok(drag.update([7,2.5],{free:true}));await drag.finish();
-for(const level of ['L1','L2'])assert.ok(releaseFrames.some(f=>f.level===level&&f.width===4&&f.touched.stairs.includes('s')));
 assert.equal(commits.length,1);
+assert.equal(commits[0].local.buildings[0].stairs[0].width,4);
+assert.ok(releaseFrames.every(f=>f.plan!==commits[0].local),'Do not stamp the release plan through rebuildLevel');
+assert.deepEqual(settled,[commits[0].local],'The actual editor gate must settle with the release plan');
+assert.equal(previews.at(-1),commits[0].local);
+// Elevation is server-only locally. Inject just that primitive at the existing
+// applyOneUnfollowed seam to exercise the real refit wrapper on before/after.
+registerHooks({load(url,ctx,next){
+ if(!url.endsWith('local_ops.js?elevation-test'))return next(url,ctx);
+ const r=next(url.split('?')[0],ctx);return {...r,source:String(r.source).replace(
+  /function applyOneUnfollowed\([^)]*\) \{/,
+  `$&\n if(operation.op==='test_elevation'){const p=structuredClone(plan);p.buildings[0].levels[1].elevation=9;return {plan:p,building:p.buildings[0].id,level:'L2',touched:{}};}`)};
+}});
+const elevationOps=await import(file('static/twin/editor/local_ops.js')+'?elevation-test');
+const risePlan=structuredClone(plan),rb=risePlan.buildings[0];
+rb.levels[1].elevation=10;rb.walls=structuredClone(input.cases[4].building.walls);
+rb.stairs=[{...s,width:3,from:[0,.25],to:[14,.25]}];delete rb.stairs[0].to_level;
+const matched=elevationOps.applyLocal(risePlan,{op:'test_elevation',building:b.id});
+assert.equal(matched.plan.buildings[0].stairs[0].width,3.5);
+assert.deepEqual(matched.plan.buildings[0].stairs[0].from,[0,0]);
 const batched=applyLocal(plan,{op:'batch',ops:[move,{op:'update_stair',building:b.id,id:'s',width_auto:false}]});
 assert.equal(batched.plan.buildings[0].stairs[0].width,4);assert.equal(batched.plan.buildings[0].stairs[0].width_auto,undefined);
 // Rejected selected-card saves restore both controls, including the fitted width.

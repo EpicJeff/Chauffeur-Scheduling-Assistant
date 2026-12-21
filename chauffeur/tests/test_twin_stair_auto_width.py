@@ -73,6 +73,17 @@ def run():
     model = fixture()
     current = ops.apply(model, addition(model))[0]
     bid = _b(current)['id']
+    # A rise-only flight gains the upper walls when a level moves to its rise.
+    newly_matched = fixture(upper=True)
+    _b(newly_matched)['levels'][1]['elevation'] = 10
+    rise_only = addition(newly_matched, rise_to=9)
+    rise_only.pop('to_level')
+    newly_matched = ops.apply(newly_matched, rise_only)[0]
+    assert _b(newly_matched)['stairs'][0]['width'] == 3
+    matched = ops.apply(newly_matched, dict(op='set', building=bid, id='L2',
+                                         field='elevation', value=9))[0]
+    assert _b(matched)['stairs'][0]['width'] == 3.5
+    assert _b(matched)['stairs'][0]['from'] == [0, 0]
     # Geometry already out of sync must stay put during unrelated operations.
     stale = _house(2)
     _b(stale)['stairs'] = [copy.deepcopy(_b(current)['stairs'][0])]

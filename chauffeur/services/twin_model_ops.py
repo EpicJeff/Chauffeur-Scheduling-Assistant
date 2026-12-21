@@ -3436,7 +3436,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         from services import twin_floors
         building = next((b for b in result['buildings'] if b['id'] == scope), None)
         after = _auto_stair_geometry(building) if building else {}
-        changed_levels = {level for level, value in geometry.items() if value != after.get(level)}
+        changed_levels = {level for level in geometry.keys() | after.keys() if geometry.get(level) != after.get(level)}
         if building and changed_levels and _refit_auto_stairs(building, changed_levels):
             twin_floors.derive_openings(building)
     replaced=follow_placements(before,result,scope)

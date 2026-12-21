@@ -94,9 +94,11 @@ export function createDrag({ view, model, onPreview, onCommit, onSettle }) {
     const touched = releaseResult?.touched ?? g.touched;
     const local = released && planRenderKey(released) !== planRenderKey(g.preview) ? released : g.preview;
     if (local !== g.preview) {
-      const levels=releaseResult?.level===null&&releaseResult?.touched?.stairs?.length
-        ? local.buildings.find(b=>b.id===building).levels.map(l=>l.id) : [g.piece.level];
-      for(const level of levels)view.rebuildLevel(building, level, local, touched);
+      // A stair refit needs a full settle for the flight and both floor holes.
+      // Keep view.plan at the pointer preview so the editor's commit gate pays
+      // that work immediately; rebuildLevel would stamp local without stairs.
+      if (!(releaseResult?.level===null&&releaseResult?.touched?.stairs?.length))
+        view.rebuildLevel(building, g.piece.level, local, touched);
       onPreview?.(local, g.selection);
     }
     try { await onCommit(operation, { local }); }

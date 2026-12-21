@@ -150,7 +150,9 @@ export function stairHoleEdges(polygon, slabBottom, floorTop, outlines = null, {
     }
     // A roof-fitted wall can cross either ceiling line within one panel.
     // Split that crossing before clamping the band to its exposed height.
-    for (const r of regions) if (r.height) for (const z of [slabBottom, ...low.map(c => c.z)]) {
+    for (const r of regions) if (r.height && (containsPoint(r.polygon,a) || containsPoint(r.polygon,b)
+      || r.polygon.some((p,i) => segmentIntersection(a,b,p,r.polygon[(i+1)%r.polygon.length])
+        || edgeDistance(p,a,b)<1e-7))) for (const z of [slabBottom, ...low.map(c => c.z)]) {
       const da=r.height(a)-z, db=r.height(b)-z;
       if (da*db<0) ts.push(da/(da-db));
     }
@@ -180,14 +182,21 @@ export function stairHoleEdges(polygon, slabBottom, floorTop, outlines = null, {
   // A trimmed opening also has real edges on the receiving outline. Its slab
   // already owns the upper face there; close only the exposed band beneath it.
   if (!contained && low.length) for (const outline of outlines || []) for (let i = 0; i < outline.length; i++) {
-    for (const [p, q] of clipBoundarySegment(outline[i], outline[(i+1)%outline.length], [polygon]))
+    for (const [p, q] of clipBoundarySegment(outline[i], outline[(i+1)%outline.length], [polygon])) {
+      const merged = [];
       for (const [a, b, mid] of partition(p, q, [...low, ...walls])) {
         const z = ceilingAt(mid);
         if (z >= slabBottom - 1e-7) continue;
         const owners = walls.filter(w => containsPoint(w.polygon, mid));
         const bottom = p => Math.min(slabBottom, Math.max(z, ...owners.map(w => w.height(p))));
-        stairClosingFace(positions, a, b, bottom, () => slabBottom, signedArea(outline) < 0);
+        const za=bottom(a), zb=bottom(b), flat=Math.abs(za-zb)<1e-7, last=merged.at(-1);
+        if (flat && last?.flat && Math.abs(last.z-za)<1e-7 && Math.hypot(...a.map((v,i)=>v-last.b[i]))<1e-7)
+          last.b=b;
+        else merged.push({a,b,bottom:flat?()=>za:bottom,flat,z:za});
       }
+      for (const {a,b,bottom} of merged)
+        stairClosingFace(positions, a, b, bottom, () => slabBottom, signedArea(outline) < 0);
+    }
   }
   return positions;
 }

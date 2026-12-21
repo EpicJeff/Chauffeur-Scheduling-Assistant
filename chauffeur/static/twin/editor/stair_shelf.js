@@ -30,7 +30,9 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
     if (autoInput) {
       autoInput.checked=!!current.width_auto;
       autoInput.disabled=!canEdit()||shape!=='straight';
-      autoInput.title=shape!=='straight'?'Auto width works on straight stairs only.':'';
+      autoInput.title=shape!=='straight'?'Auto width works on straight stairs only.':!canEdit()?'Editing is unavailable.':'';
+      autoInput.parentElement.title=autoInput.title;
+      autoInput.parentElement.style.color=autoInput.disabled?'var(--editor-muted)':'';
       widthInput.value=String(current.width??3);
     }
   };
@@ -63,7 +65,7 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
     input.value = String(value); input.setAttribute('aria-label', title); input.disabled = !canEdit(); label.append(input); section.append(label);
     if (field==='width') {
       widthInput=input;
-      const autoLabel=document.createElement('label');autoLabel.textContent='Auto';
+      const autoLabel=document.createElement('label');autoLabel.textContent='Auto';autoLabel.className='editor-material-line';
       autoInput=document.createElement('input');autoInput.type='checkbox';autoInput.setAttribute('aria-label','Auto width');
       const row=document.createElement('div');row.className='editor-actions';
       input.style.width='5rem';autoLabel.append(autoInput);row.append(label,autoLabel);section.append(row);

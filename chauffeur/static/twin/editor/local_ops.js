@@ -896,7 +896,7 @@ function applyOne(plan, operation, mutable = false) {
   const result=applyOneUnfollowed(plan,operation,mutable);
   if(result&&Object.keys(geometry).length){
     const b=result.plan.buildings.find(b=>b.id===operation.building),after=autoStairGeometry(b);
-    const changed=new Set(Object.keys(geometry).filter(level=>geometry[level]!==after[level]));
+    const changed=new Set([...new Set([...Object.keys(geometry),...Object.keys(after)])].filter(level=>geometry[level]!==after[level]));
     for(const stair of b?.stairs||[]){
       if(!stair.width_auto||(stair.state??'settled')!=='settled'||![...stairWidthLevels(b,stair)].some(l=>changed.has(l)))continue;
       const fit=fitStairWidth(b,stair);
@@ -905,7 +905,7 @@ function applyOne(plan, operation, mutable = false) {
       Object.assign(stair,fit);
       if(stairProblem(b,stair,previous))Object.assign(stair,saved);
       else {
-        // Cross-storey stairs need both levels rebuilt at release, before settle.
+        // Cross-storey stairs need a full settle at release for both floor holes.
         result.level=null;
         if(result.touched)result.touched.stairs=[...new Set([...(result.touched.stairs||[]),stair.id])];
       }

@@ -111,6 +111,18 @@ await test('triangle_deltas',async()=>{
   console.log('BAND_TRIANGLES '+JSON.stringify({name,before:count(prior),after:count(now),delta:count(now)-count(prior),drawDelta:rendered(now).length-rendered(prior).length}));
  }
 });
+await test('wall_fit_demo_band_is_one_quad',async()=>{
+ const out=await build(input.demo);
+ const band=edges(out,'demo-wall-fit').filter(t=>t.every(p=>Math.abs(p[1]-20)<1e-5 && p[2]<=9.2+1e-5));
+ console.log('WALL_FIT_BAND_TRIANGLES '+band.length);
+ assert.equal(band.length,2,'Merge the flat trimmed outline band into one quad');
+});
+await test('distant_wall_panels_do_not_add_height_crossings',()=>{
+ C.stairHoleEdges(square(2,-1,12,5),9.2,10,[square(0,0,20,3)],{
+  ceilings:[{polygon:square(0,0,20,3),z:8}],
+  walls:[{polygon:square(100,100,10,10),height:()=>assert.fail('Distant panel height was sampled')}],
+ });
+});
 finish();
 '''
 
