@@ -34,7 +34,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   const cleanerTool = () => ['add-robot-vacuum','add-robot-mop','add-cleaner-dock'].includes(tool);
   const robotTool = () => mowerTool() || cleanerTool();
   const mowerTool = () => tool === 'add-mower' || tool === 'add-mower-dock';
-  let stair = null, stairFields = null, lastStairClick = null;
+  let stair = null, stairFields = null, lastStairClick = null, manualWidth = false;
   let porchRoof = 'shed', porchOptions = null, presetPicker = null, dismissedPickerEvent = null;
   const closePresetPicker = (restoreFocus = false) => {
     if (!presetPicker) return;
@@ -194,6 +194,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       const target = building.levels.filter(l => l.elevation > level.elevation).sort((a, b) => a.elevation - b.elevation)[0];
       if (!target) { panel.message('Add a floor above this one before adding stairs.'); return; }
       tools.select(null);
+      manualWidth=false;
       stair = { level: level.id, width: 3, to_level: target.id, style: 'closed', opening: 'headroom', rail: 'both',
         railing: { look: 'wood_spindles', left: 'auto', right: 'auto', guard: true } };
       const card = el('piece-card'); card.dispatchEvent(new Event('fixturecardrelease')); card.replaceChildren(); card.hidden = false; card.dataset.stairDraft = 'true';
@@ -204,8 +205,14 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
             if(value==='auto'){
               stair.width_auto=true;
               if(points.length===2){Object.assign(stair,fitStairWidth(building,stairDraft())||{});points=[stair.from,stair.to];}
-            }else {stair.width=value;delete stair.width_auto;}
-          }else stair[field]=value;
+            }else {manualWidth=true;stair.width=value;delete stair.width_auto;}
+          }else {
+            stair[field]=value;
+            if(field==='to_level'&&points.length===2&&stair.width_auto){
+              const fit=fitStairWidth(building,stairDraft());
+              if(fit){Object.assign(stair,fit);points=[fit.from,fit.to];}
+            }
+          }
           stairFields?.refreshShape();outline(points);
           if (points.length>=2) note(checkStair()||'Click each turn, then double-click the head of the stair.');
         }
@@ -285,7 +292,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       if(points.length===2){
         const draft=stairDraft(),faces=stairWidthFaces(building,draft)?.sides;
         const clear=faces?(faces[1]??Infinity)+(faces[-1]??Infinity):Infinity;
-        if(stair.width_auto||clear>=2&&clear<=8){
+        if(stair.width_auto||!manualWidth&&clear>=2&&clear<=8){
           stair.width_auto=true;const fit=fitStairWidth(building,draft);
           if(fit){Object.assign(stair,fit);points=[fit.from,fit.to];}
         }

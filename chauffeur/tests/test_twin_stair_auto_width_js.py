@@ -10,10 +10,25 @@ def run():
     for sides, upper in [((-2, 2), False), ((2,), False), ((), False), ((-4.75, 4.75), False), ((-2, 2), True), ((-1, 1), False)]:
         model = fixture(sides, upper)
         b, s = _b(model), {**addition(model), 'width': 3}
-        expected = fit_stair_width(b, s)
+        cases.append({'building': b, 'stair': s})
+    for sides, y, thickness in [((0, 4), 0, .5), ((0, 44/12), 1.75, .33), ((11.75,), 0, .5), ((3.75,), 0, None)]:
+        model = fixture(sides)
+        b = _b(model)
+        for w in b['walls']:
+            w['thickness'] = thickness
+        cases.append({'building': b, 'stair': {**addition(model), 'width': 3, 'from': [0, y], 'to': [14, y]}})
+    model = fixture((4,))
+    b = _b(model)
+    b['joints'][0]['at'] = [-100, -6]
+    cases.append({'building': b, 'stair': {**addition(model), 'width': 3}})
+    for y in [1, 3.75]:
+        model = fixture((y,))
+        cases.append({'building': _b(model), 'stair': {**addition(model), 'width': 3, 'from': [0, 0], 'to': [14, 0]}})
+    for case in cases:
+        b, s = case['building'], case['stair']
+        case['expected'] = fit_stair_width(b, s)
         positions = {j['id']: j['at'] for j in b['joints']}
         b['walls'] = [{**w, 'from': positions[w['joints'][0]], 'to': positions[w['joints'][1]]} for w in b['walls']]
-        cases.append({'building': b, 'stair': s, 'expected': expected})
     code, output = run_node(PRELUDE + DRIVER, {'root': Path(__file__).resolve().parents[1].as_posix(), 'cases': cases})
     assert code == 0, output
     print(output)
@@ -22,9 +37,16 @@ def run():
 DRIVER = r'''
 const {fitStairWidth}=await import(file('static/twin/twin_stairs.js'));
 const {stairShelf}=await import(file('static/twin/editor/stair_shelf.js'));
-const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {applyLocal,stairProblem}=await import(file('static/twin/editor/local_ops.js'));
+const {createDrag}=await import(file('static/twin/editor/drag.js'));
 for(const c of input.cases){const before=structuredClone(c);assert.deepEqual(fitStairWidth(c.building,c.stair),c.expected);
  assert.equal(fitStairWidth(c.building,{...c.stair,...c.expected}),null);assert.deepEqual(c,before);}
+assert.equal(stairProblem(input.cases[10].building,{...input.cases[10].stair,...input.cases[10].expected,rise_to:9,risers:15}),null);
+assert.equal(input.cases[10].expected.from[1],1.02193,'Clip to the overlapping run and use its closest clearance');
+assert.equal(input.cases[11].expected.from[1],-.75,'An inward wall still pushes the stair clear');
+assert.equal(input.cases[12].expected.from[1],2,'A wall two feet beyond the edge snugs');
+assert.equal(input.cases[8].expected,null,'A wall 10 feet beyond the edge is out of reach');
+assert.equal(input.cases[9].expected.from[1],2.085,'Null thickness uses the interior default');
 assert.equal(input.cases[5].expected,null,'Under 2 ft must leave the stair unchanged');
 const b=structuredClone(input.cases[0].building),s={...input.cases[0].stair,...input.cases[0].expected,id:'s',width_auto:true,rise_to:9,risers:15};
 b.stairs=[s];const plan={buildings:[b],site:{}};
@@ -44,9 +66,40 @@ assert.equal(applyLocal(local.plan,{op:'update_stair',building:b.id,id:'s',width
 const move={op:'move_wall',building:b.id,wall:'w1',by:[0,.5]};
 const moved=applyLocal(plan,move);assert.ok(moved,'Wall moves keep an optimistic preview');
 assert.equal(moved.plan.buildings[0].stairs[0].width,4);assert.deepEqual(moved.plan.buildings[0].stairs[0].from,[0,.25]);
+assert.deepEqual(moved.touched.stairs,['s']);assert.equal(moved.level,null);
 assert.equal(plan.buildings[0].stairs[0].width,3.5,'Preview leaves its input unchanged');
+// Release consumes the expanded stair hints on both touched storeys.
+const releaseFrames=[],commits=[];
+const drag=createDrag({model:()=>plan,onCommit:o=>commits.push(o),view:{
+ screenOfFloor:(x,y)=>[20*x,20*y],floorAt:(x,y)=>[x/20,y/20],
+ rebuildLevel:(building,level,p,touched)=>releaseFrames.push({level,touched,width:p.buildings[0].stairs[0].width})}});
+assert.ok(drag.begin({kind:'wall',id:'w1',building:b.id},[7,2]));
+assert.ok(drag.update([7,2.5],{free:true}));await drag.finish();
+for(const level of ['L1','L2'])assert.ok(releaseFrames.some(f=>f.level===level&&f.width===4&&f.touched.stairs.includes('s')));
+assert.equal(commits.length,1);
 const batched=applyLocal(plan,{op:'batch',ops:[move,{op:'update_stair',building:b.id,id:'s',width_auto:false}]});
 assert.equal(batched.plan.buildings[0].stairs[0].width,4);assert.equal(batched.plan.buildings[0].stairs[0].width_auto,undefined);
+// Rejected selected-card saves restore both controls, including the fitted width.
+for(const wasAuto of [false,true])for(const label of ['Auto width','Width (ft)']){
+ const h=document.createElement('section'),errors=[];
+ const original={...s,width:3};if(!wasAuto)delete original.width_auto;
+ stairShelf(h,original,b,{canEdit:()=>true,change:()=>Promise.reject(new Error('refused')),report:e=>errors.push(e)});
+ const control=h.querySelector(`[aria-label="${label}"]`);
+ if(label==='Auto width')control.checked=!wasAuto;else control.value='4';
+ await fire(control,'change');await new Promise(r=>setTimeout(r,0));
+ assert.equal(h.querySelector('[aria-label="Auto width"]').checked,wasAuto);
+ assert.equal(Number(h.querySelector('[aria-label="Width (ft)"]').value),3);assert.equal(errors.length,1);
+}
+// A fractional-inch wall move must retain the fit rather than roll it back.
+const frac=structuredClone(input.cases[7].building),fs={...s,from:[0,2],to:[14,2],width:3.67};
+frac.walls[1].from[1]=4;frac.walls[1].to[1]=4;
+for(const j of frac.joints.filter(j=>j.id.startsWith('w1')))j.at[1]=4;
+frac.stairs=[fs];
+const fractional=applyLocal({buildings:[frac],site:{}},{op:'move_wall',building:frac.id,wall:'w1',by:[0,44/12-4]});
+assert.equal(fractional.plan.buildings[0].stairs[0].width,3.336666);
+const stale=structuredClone(plan);stale.buildings[0].stairs[0].width=3;
+const unrelated=applyLocal(stale,{op:'move_building',building:b.id,to:[2,0]});
+assert.equal(unrelated.plan.buildings[0].stairs[0].width,3);
 const THREE=await import(three),{createDraw}=await import(file('static/twin/editor/draw.js'));
 const canvas=document.createElement('canvas');document.body.append(canvas);
 const controls=new THREE.EventDispatcher();controls.enabled=true;const camera=new THREE.PerspectiveCamera(50,1,.01,1000);
@@ -62,6 +115,25 @@ for(const both of [true,false]){
  await fire(document,'keydown',{key:'Enter'});assert.equal(saved.at(-1).width,both?'auto':3);
  if(both)assert.deepEqual(saved.at(-1).from,[0,0]);
 }
+// Draw through finish with the inch-snapped stairwell from finding 1.
+b.walls=structuredClone(input.cases[7].building.walls);
+await fire(document.getElementById('rail-add-stair'),'click');await clickAt(0,1.75);await clickAt(14,1.75);
+const prior=saved.length;await fire(document,'keydown',{key:'Enter'});assert.equal(saved.length,prior+1);
+assert.equal(saved.at(-1).width,'auto');
+// Explicit numeric widths survive point 2's automatic default.
+b.walls=input.cases[0].building.walls;await fire(document.getElementById('rail-add-stair'),'click');
+let manual=document.getElementById('piece-card').querySelector('[aria-label="Width (ft)"]');
+manual.value='2.5';await fire(manual,'change');await clickAt(0,.25);await clickAt(14,.25);
+assert.equal(manual.value,'2.5');assert.equal(document.getElementById('piece-card').querySelector('[aria-label="Auto width"]').checked,false);
+await fire(document,'keydown',{key:'Enter'});assert.equal(saved.at(-1).width,2.5);
+// Target changes re-fit a two-point preview against the new upper storey's walls.
+b.levels.push({id:'L3',elevation:18,ceiling:8});
+b.walls=structuredClone(input.cases[4].building.walls);
+b.walls.push(...b.walls.map(w=>({...w,id:w.id+'L3',level:'L3',from:[w.from[0],Math.sign(w.from[1])*1.75],to:[w.to[0],Math.sign(w.to[1])*1.75]})));
+await fire(document.getElementById('rail-add-stair'),'click');await clickAt(0,.25);await clickAt(14,.25);
+const target=document.getElementById('piece-card').querySelector('[aria-label="To level"]');
+target.value='L3';await fire(target,'change');
+assert.equal(Number(document.getElementById('piece-card').querySelector('[aria-label="Width (ft)"]').value),3);
 // An explicit draft choice also works before either point exists.
 b.walls=[];await fire(document.getElementById('rail-add-stair'),'click');
 let card=document.getElementById('piece-card'),auto=card.querySelector('[aria-label="Auto width"]');

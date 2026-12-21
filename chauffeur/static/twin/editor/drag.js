@@ -90,9 +90,15 @@ export function createDrag({ view, model, onPreview, onCommit, onSettle }) {
       : { op: kind === 'wall' ? 'move_wall' : 'move_room', building, [kind]: id, by: g.by };
     // Release the complete local contract (roof/host follows and room caches),
     // as well as welded joints. Pointer frames only carry the cheap preview.
-    const released = applyLocal(g.source, operation)?.plan;
+    const releaseResult = applyLocal(g.source, operation), released = releaseResult?.plan;
+    const touched = releaseResult?.touched ?? g.touched;
     const local = released && planRenderKey(released) !== planRenderKey(g.preview) ? released : g.preview;
-    if (local !== g.preview) { view.rebuildLevel(building, g.piece.level, local, g.touched); onPreview?.(local, g.selection); }
+    if (local !== g.preview) {
+      const levels=releaseResult?.level===null&&releaseResult?.touched?.stairs?.length
+        ? local.buildings.find(b=>b.id===building).levels.map(l=>l.id) : [g.piece.level];
+      for(const level of levels)view.rebuildLevel(building, level, local, touched);
+      onPreview?.(local, g.selection);
+    }
     try { await onCommit(operation, { local }); }
     catch (error) {
       if (error.refused) {

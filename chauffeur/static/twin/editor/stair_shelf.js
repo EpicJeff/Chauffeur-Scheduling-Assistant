@@ -69,12 +69,15 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
       input.style.width='5rem';autoLabel.append(autoInput);row.append(label,autoLabel);section.append(row);
       autoInput.addEventListener('change',()=>{
         if(!canEdit()||stairShape(current)!=='straight'){refreshShape();return;}
-        const enabled=autoInput.checked;
+        const enabled=autoInput.checked,previous=current;
         if(!draft)current={...current};
         if(enabled){current.width_auto=true;Object.assign(current,fitStairWidth(building,current)||{});}
         else delete current.width_auto;
         refreshShape();
-        Promise.resolve().then(()=>change('width',enabled?'auto':Number(widthInput.value))).catch(report);
+        const next=current;
+        Promise.resolve().then(()=>change('width',enabled?'auto':Number(widthInput.value))).catch(error=>{
+          if(!draft&&current===next)current=previous;refreshShape();report(error);
+        });
       });
     }
     if (['shape','turn'].includes(field)) {
@@ -110,11 +113,13 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
         report(new Error('Choose a stair width from 2 to 8 ft.')); return;
       }
       if (field === 'to_level' && !value) return;
+      const previous=current;
       if(field==='width'){
         if(draft){current.width=value;delete current.width_auto;}
         else {current={...current,width:value};delete current.width_auto;}
         refreshShape();
       }
+      const next=current;
       Promise.resolve().then(() => {
         if (!canEdit()) return;
         if (['look', 'left', 'right', 'guard'].includes(field)) {
@@ -127,7 +132,10 @@ export function stairShelf(host, stair, building, { canEdit, change, report, dra
           });
         }
         return change(field, value);
-      }).catch(report);
+      }).catch(error=>{
+        if(field==='width'&&!draft&&current===next)current=previous;
+        refreshShape();report(error);
+      });
     });
   }
   refreshShape();

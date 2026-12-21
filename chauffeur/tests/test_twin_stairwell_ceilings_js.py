@@ -60,9 +60,10 @@ function coplanarOverlap(a,b){
 function cutEdgeOverlaps(out,b,s){
  const floors=b.levels.filter(l=>l.elevation>(b.levels.find(l=>l.id===s.level)?.elevation??Infinity)&&l.elevation<=s.rise_to);
  const slabs=slabTriangles(out,b.id);assert.ok(slabs.length,'actual slab triangles inspected');
+ // Band faces may now extend below the slab; include them in the overlap proof.
  const edges=tris(positionsFor(out,s.id,b.id)).filter(t=>area(t.flat())<1e-8&&floors.some(l=>{
   const floor=l.elevation+(b.rooms.find(r=>r.level===l.id&&G.contains(r.polygon,s.to))?.floor_offset_ft||0);
-  const lo=Math.min(...t.map(p=>p[2])),hi=Math.max(...t.map(p=>p[2]));return s.ceiling==='sloped'||Math.abs(hi-floor)<1e-4&&Math.abs(lo-(floor-.8))<1e-4;
+  const lo=Math.min(...t.map(p=>p[2])),hi=Math.max(...t.map(p=>p[2]));return s.ceiling==='sloped'||Math.abs(hi-floor)<1e-4&&lo<=floor-.8+1e-4;
  }));
  assert.ok(edges.length,'actual vertical stair ceiling faces inspected');
  return edges.reduce((sum,t)=>sum+slabs.filter(slab=>coplanarOverlap(t,slab)>1e-6).length,0);

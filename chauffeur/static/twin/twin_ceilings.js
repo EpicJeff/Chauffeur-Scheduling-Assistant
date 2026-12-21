@@ -135,15 +135,59 @@ export function clipBoundarySegment(a, b, polygons, keepInside = true) {
   return result;
 }
 
-export function stairHoleEdges(polygon, slabBottom, floorTop, outlines = null) {
+export function stairHoleEdges(polygon, slabBottom, floorTop, outlines = null, { ceilings = [], walls = [] } = {}) {
   const positions = [];
   if (!(polygon?.length >= 3 && floorTop > slabBottom)) return positions;
+  // Only lower flat ceilings change the old slab-edge stream. In particular,
+  // no-band rooms keep their exact vertices, triangle order and bake bytes.
+  const low = ceilings.filter(r => r.z < slabBottom - 1e-7);
+  const partition = (a, b, regions) => {
+    const d = b.map((v, i) => v - a[i]), size2 = d[0] ** 2 + d[1] ** 2, ts = [0, 1];
+    for (const { polygon: poly } of regions) for (let i = 0; i < poly.length; i++) {
+      const p = poly[i], q = poly[(i + 1) % poly.length], hit = segmentIntersection(a, b, p, q);
+      for (const v of [hit, edgeDistance(p, a, b) < 1e-7 ? p : null]) if (v)
+        ts.push(Math.max(0, Math.min(1, ((v[0]-a[0])*d[0]+(v[1]-a[1])*d[1])/size2)));
+    }
+    // A roof-fitted wall can cross either ceiling line within one panel.
+    // Split that crossing before clamping the band to its exposed height.
+    for (const r of regions) if (r.height) for (const z of [slabBottom, ...low.map(c => c.z)]) {
+      const da=r.height(a)-z, db=r.height(b)-z;
+      if (da*db<0) ts.push(da/(da-db));
+    }
+    ts.sort((x, y) => x-y);
+    const at = t => a.map((v, i) => v + d[i]*t), result = [];
+    for (let i = 1; i < ts.length; i++) if (ts[i]-ts[i-1] > 1e-8)
+      result.push([at(ts[i-1]), at(ts[i]), at((ts[i-1]+ts[i])/2)]);
+    return result;
+  };
+  const ceilingAt = p => Math.min(slabBottom, ...low.filter(r => containsPoint(r.polygon, p)).map(r => r.z));
   const contained = !outlines || outlines.some(poly => trimHole(polygon, poly)[0] === polygon);
   for (let i = 0; i < polygon.length; i++) {
     const a = polygon[i], b = polygon[(i + 1) % polygon.length];
     const segments = contained ? [[a, b]] : clipBoundarySegment(a, b, outlines);
-    for (const [p, q] of segments)
-      stairClosingFace(positions, p, q, () => slabBottom, () => floorTop, signedArea(polygon) < 0);
+    for (const [p, q] of segments) {
+      const parts = low.length ? partition(p, q, low) : [[p, q, p]];
+      // Adjacent rooms at the same height need no extra seam.
+      const merged = [];
+      for (const [x, y, mid] of parts) {
+        const z = ceilingAt(mid), last = merged.at(-1);
+        if (last && last.z === z) last.b = y; else merged.push({a:x,b:y,z});
+      }
+      for (const {a, b, z} of merged)
+        stairClosingFace(positions, a, b, () => z, () => floorTop, signedArea(polygon) < 0);
+    }
+  }
+  // A trimmed opening also has real edges on the receiving outline. Its slab
+  // already owns the upper face there; close only the exposed band beneath it.
+  if (!contained && low.length) for (const outline of outlines || []) for (let i = 0; i < outline.length; i++) {
+    for (const [p, q] of clipBoundarySegment(outline[i], outline[(i+1)%outline.length], [polygon]))
+      for (const [a, b, mid] of partition(p, q, [...low, ...walls])) {
+        const z = ceilingAt(mid);
+        if (z >= slabBottom - 1e-7) continue;
+        const owners = walls.filter(w => containsPoint(w.polygon, mid));
+        const bottom = p => Math.min(slabBottom, Math.max(z, ...owners.map(w => w.height(p))));
+        stairClosingFace(positions, a, b, bottom, () => slabBottom, signedArea(outline) < 0);
+      }
   }
   return positions;
 }

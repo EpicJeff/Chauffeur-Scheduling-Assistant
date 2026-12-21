@@ -2,6 +2,7 @@
 import copy
 import os
 import tempfile
+from unittest.mock import patch
 os.environ.pop('HA_BASE_URL', None)
 os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='stair_auto_')
 from test_twin_model_ops_more import _house, _b, _people
@@ -29,6 +30,29 @@ def addition(model, **extra):
 
 def run():
     from services.twin_stairs import fit_stair_width
+    # A centreline on a wall must reach its final two-wall fit in one call.
+    inside = fixture((0, 4))
+    s = {**addition(inside), 'from': [0, 0], 'to': [14, 0], 'width': 3}
+    fit = fit_stair_width(_b(inside), s)
+    assert fit == {'width': 3.5, 'from': [0, 2], 'to': [14, 2]}, fit
+    assert fit_stair_width(_b(inside), {**s, **fit}) is None
+    for edge_gap, expected in [(10, None), (2, 2)]:
+        model = fixture((1.5 + .25 + edge_gap,))
+        s = {**addition(model), 'from': [0, 0], 'to': [14, 0], 'width': 3}
+        fit = fit_stair_width(_b(model), s)
+        assert (fit['from'][1] if fit else None) == expected, fit
+    for bad in ({'rise_to': None}, {'rise_to': 'bad'}, {'to_level': ['L2']}):
+        model = fixture()
+        op = {**addition(model), **bad}
+        if 'rise_to' in bad:
+            op.pop('to_level')
+        try:
+            ops.apply(model, op)
+        except ops.Refused:
+            pass
+        else:
+            raise AssertionError(f'Accepted invalid target: {bad}')
+        assert fit_stair_width(_b(model), {**op, 'width': 3}) is None
     narrow = fixture((-1, 1))
     narrow_stair = {**addition(narrow), 'width': 3}
     before = copy.deepcopy((narrow, narrow_stair))
@@ -49,6 +73,24 @@ def run():
     model = fixture()
     current = ops.apply(model, addition(model))[0]
     bid = _b(current)['id']
+    # Geometry already out of sync must stay put during unrelated operations.
+    stale = _house(2)
+    _b(stale)['stairs'] = [copy.deepcopy(_b(current)['stairs'][0])]
+    _b(stale)['stairs'][0]['width'] = 3
+    stale = ops.apply(stale, dict(op='add_anchor', building=bid, kind='light',
+                                host={'ceiling': 'kitchen', 'u': .5, 'v': .5}))[0]
+    _b(stale)['stairs'][0].update({'from': [0, 2], 'to': [14, 2]})
+    assert fit_stair_width(_b(stale), _b(stale)['stairs'][0]) is not None
+    lamp = _b(stale)['anchors'][-1]['id']
+    other = copy.deepcopy(_b(_house(2)))
+    other['id'] = 'B2'
+    stale['buildings'].append(other)
+    for op in [dict(op='set', building=bid, id='kitchen', field='name', value='Hall'),
+               dict(op='move_hosted', building=bid, id=lamp, host={'ceiling': 'kitchen', 'u': .6, 'v': .5}),
+               dict(op='move_wall', building='B2', wall='s1', by=[0, .25])]:
+        with patch('services.twin_stairs.fit_stair_width', wraps=fit_stair_width) as fit_call:
+            assert _b(ops.apply(stale, op)[0])['stairs'] == _b(stale)['stairs']
+            fit_call.assert_not_called()
     move = {'op': 'move_wall', 'building': bid, 'wall': 'w1', 'by': [0, .5]}
     moved = ops.apply(current, move)[0]
     s = _b(moved)['stairs'][0]

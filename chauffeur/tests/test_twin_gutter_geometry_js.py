@@ -843,7 +843,7 @@ await test('test_generator_version_bumped', async () => {
   assert.equal(BAKE_GENERATOR_VERSION, 'real-windows-1');
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
-  assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION+'+stair-wall-fit-1');
+  assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION+'+stair-wall-fit-2');
   assert.equal(stamp({porches:[{foundation:{type:'solid'}}]}),BAKE_GENERATOR_VERSION);
   assert.equal(stamp({porches:[{sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1');
   assert.equal(stamp({porches:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1');
@@ -882,7 +882,7 @@ await test('test_generator_version_bumped', async () => {
     {rooms:[{kind:'porch'}]}, {roof:{sections:[{gable_ends:{x0:'closed'}}]}}]) {
     const posts = building.roof || building.rooms ? '' : '+porch-posts-1';
     assert.equal(stamp(building),BAKE_GENERATOR_VERSION+posts);
-    assert.equal(stamp({...building,stairs:[{}]}),BAKE_GENERATOR_VERSION+posts+'+stair-wall-fit-1');
+    assert.equal(stamp({...building,stairs:[{}]}),BAKE_GENERATOR_VERSION+posts+'+stair-wall-fit-2');
   }
   assert.equal(stamp({roof:{sections:[{gable_ends:{}}]}}),BAKE_GENERATOR_VERSION);
   assert.equal(keyInputs({plan:input.plan}).generator,BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1');

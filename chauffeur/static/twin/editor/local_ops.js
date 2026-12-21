@@ -30,7 +30,7 @@ import { gradeMarkError, gradeMarkBounds } from '../grade_marks.js';
 import { buildingFootprint, inPolygon, segmentIntersection } from '../twin_ground.js';
 import { stairOpening, polygonsOverlap } from '../twin_ceilings.js';
 import { stairFlights, stairPathProblem, stairFootprint, moveStairPath, stairPolygonOverlap } from '../stair_path.js';
-import { fitStairWidth } from '../twin_stairs.js';
+import { fitStairWidth, stairWidthLevels } from '../twin_stairs.js';
 
 const pointBox = points => points?.length ? {
   x0: Math.min(...points.map(p => p[0])), x1: Math.max(...points.map(p => p[0])),
@@ -189,7 +189,16 @@ function stairWallBlocked(building, stair, wall, base = null) {
   const lo = [Math.min(dot(a, axis), dot(z, axis)), Math.min(dot(a, normal), dot(z, normal))];
   const hi = [Math.max(dot(a, axis), dot(z, axis)), Math.max(dot(a, normal), dot(z, normal))];
   const half = (wall.thickness || 0) / 2;
-  if (hi[0] + half <= EPS || lo[0] - half >= run - EPS || hi[1] + half <= -stair.width / 2 + EPS || lo[1] - half >= stair.width / 2 - EPS) return false;
+  if (hi[0] + half <= EPS || lo[0] - half >= run - EPS || hi[1] + half <= -stair.width / 2 + 1e-5 || lo[1] - half >= stair.width / 2 - 1e-5) return false;
+  // A nearly parallel wall can extend far beyond the flight. Its off-run
+  // endpoint must not make a flush Auto fit look blocked. Check its lateral
+  // clearance on the same overlapping run interval used by the fitter.
+  const wallAlong = dot(delta(z, a), axis), across = dot(delta(z, a), normal);
+  const overlapLo = Math.max(0, lo[0]), overlapHi = Math.min(run, hi[0]);
+  if (overlapHi-overlapLo > 1e-6 && Math.abs(wallAlong)/Math.hypot(wallAlong,across) >= Math.cos(Math.PI/18)-1e-10) {
+    const lateral = [overlapLo,overlapHi].map(t=>dot(a,normal)+across*(t-dot(a,axis))/wallAlong);
+    if (Math.max(...lateral)+half <= -stair.width/2+1e-5 || Math.min(...lateral)-half >= stair.width/2-1e-5) return false;
+  }
   // Clip the wall segment to the stair rectangle in its own frame.
   let t0 = 0, t1 = 1;
   for (const [dir, min, max] of [[axis, -half, run + half], [normal, -stair.width / 2 - half, stair.width / 2 + half]]) {
@@ -873,16 +882,33 @@ function followLocalPosts(before, after) {
   }
 }
 
+function autoStairGeometry(b) {
+  const levels=new Set((b?.stairs||[]).filter(s=>s.width_auto&&(s.state??'settled')==='settled')
+    .flatMap(s=>[...stairWidthLevels(b,s)]));
+  return Object.fromEntries([...levels].map(level=>[level,JSON.stringify(['walls','joints','levels'].map(key=>
+    (b[key]||[]).filter(p=>(key==='levels'?p.id:p.level)===level)))]));
+}
+
 function applyOne(plan, operation, mutable = false) {
   const before=mirrorPlacementSnapshot(plan,operation.building??null);
+  const owner=plan.buildings?.find(b=>b.id===operation.building);
+  const geometry=owner&&!['add_stair','update_stair','roof_support_noop'].includes(operation.op)?autoStairGeometry(owner):{};
   const result=applyOneUnfollowed(plan,operation,mutable);
-  if(result&&!['add_stair','update_stair'].includes(operation.op)){
-    for(const b of result.plan.buildings||[])for(const stair of b.stairs||[]){
-      if(!stair.width_auto||(stair.state??'settled')!=='settled')continue;
+  if(result&&Object.keys(geometry).length){
+    const b=result.plan.buildings.find(b=>b.id===operation.building),after=autoStairGeometry(b);
+    const changed=new Set(Object.keys(geometry).filter(level=>geometry[level]!==after[level]));
+    for(const stair of b?.stairs||[]){
+      if(!stair.width_auto||(stair.state??'settled')!=='settled'||![...stairWidthLevels(b,stair)].some(l=>changed.has(l)))continue;
       const fit=fitStairWidth(b,stair);
       if(!fit)continue;
-      const previous=structuredClone(b),saved={...stair};Object.assign(stair,fit);
+      const saved={...stair},previous={...b,stairs:b.stairs.map(s=>s===stair?saved:s)};
+      Object.assign(stair,fit);
       if(stairProblem(b,stair,previous))Object.assign(stair,saved);
+      else {
+        // Cross-storey stairs need both levels rebuilt at release, before settle.
+        result.level=null;
+        if(result.touched)result.touched.stairs=[...new Set([...(result.touched.stairs||[]),stair.id])];
+      }
     }
   }
   if(result&&!followMirrorPlacements(before,result.plan,operation.building??null))return null;
