@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1196 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1197 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1197 (2026-12-22, node tests incl. template street bakes and a cantilever ray probe; manager look in Chrome on the demo street; NOT device-verified): suburban garage-forward neighbours use real traced plans.**
+
+Design `docs/design/twin-neighbourhood.md` piece "Suburban garage houses from real plans", plan task 38.
+
+- **Three traced garage-forward plans** (`static/twin/neighbourhood/templates/suburban_garage_a..c.json`: Clackamas 2006, Lancaster 2014, San Jose 2014, from open-licence outlines; builder photos are reference only). All three fix the frontage (`fixed_axes ["x"]`) and stretch depth up to 25%. The template compiler keeps photo-observed blank fronts (`observed_blank_fronts`).
+- **Street bake soffit.** Where an upper storey overhangs the storey below (Lancaster's 1 ft cantilever over the garage), the street bake now keeps the underside of the upper floor slab outside the lower walls, so the overhang no longer shows a see-through slit. It runs only in the neighbourhood street bake (`exteriorBake`); the household build is unchanged and no house rebakes.
+- **Cost.** At authored size: A 13,148 triangles / 12 draws, B 18,665 / 12 (the soffit adds 29), C about 18,100 / 12.
+- **Tests:** `test_twin_neighbourhood_template_set_js.py` (401, now with a 30-ray cantilever probe at authored depth and both stretch limits), `test_twin_neighbourhood_template_geometry_js.py` (40), `test_twin_neighbourhood_template_bake_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_bake_editor_keys_js.py`.
+- **Known gaps.** Template houses still draw in the kit's base colour; Lancaster's white belly band is left out (a band seam opened a gap).
 
 **v2.499.1196 (2026-12-22, node and Python tests on invented fixtures plus live Chrome scenarios on the demo house, NOT device-verified): one bake freshness rule, stale lights named, Publish needs a finished bake.**
 
