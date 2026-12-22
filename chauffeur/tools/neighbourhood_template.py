@@ -311,16 +311,26 @@ def derive_openings(trace):
     if garage and not service:
         skipped['service-door'] = 'No clear non-street garage wall for a service door; derived convenience opening omitted.'
 
-    # The rear wall is the yard side, opposite the source frame's street.
+    # Prefer the rear living wall. An alley wing can leave only a narrow
+    # return there, in which case a side wall at that end can face the yard.
     body = [w for w in walls if not is_garage(w) and w['exterior']]
     ground = trace['levels'][0]['id']
-    rear = max((w for w in body if w['level'] == ground and w['from'][1] == w['to'][1]),
-               key=lambda w: (w['from'][1], length(w)))
+    rear = max((w for w in body if w['level'] == ground and w['from'][0] > w['to'][0]
+                and w['from'][1] == w['to'][1]), key=lambda w: (w['from'][1], length(w)))
+    rear_y = rear['from'][1]
+    yard_sides = [w for w in body if w['level'] == ground and w['from'][0] == w['to'][0]
+                  and max(w['from'][1], w['to'][1]) == rear_y and not openings.get(w['id'])]
     patio = False
-    for at in candidates(rear, length(rear)/3):
-        o = dict(kind='slider', at=at, width=6, sill=0, head=20/3, panels=2)
-        if fits(rear, o):
-            add(rear, o, 'patio-'+rear['id']); patio = True; break
+    for w in [rear, *sorted(yard_sides, key=length, reverse=True)]:
+        target = length(w) / 3 if w == rear or w['from'][1] == rear_y else 2 * length(w) / 3
+        for at in candidates(w, target):
+            o = dict(kind='slider', at=at, width=6, sill=0, head=20/3, panels=2)
+            if fits(w, o):
+                add(w, o, 'patio-'+w['id'])
+                patio = True
+                break
+        if patio:
+            break
     if not patio:
         raise ValueError('No clear rear living-area wall for the patio slider')
 
