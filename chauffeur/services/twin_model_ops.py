@@ -1081,6 +1081,11 @@ def _mark_touched(building, previous, op):
         for piece in building.get(name, []):
             prior = old.get(piece['id'])
             changed = prior != piece
+            if name == 'rooms' and twin_model.derived_room(prior) and twin_model.derived_room(piece):
+                # Moving its walls refreshes the unnamed room's cache. Only
+                # an edit to the room itself should make the record person-owned.
+                changed = any(prior.get(key) != piece.get(key) for key in prior.keys() | piece.keys()
+                              if key not in ('polygon', 'joints'))
             if prior is not None and name in ('openings', 'anchors', 'items'):
                 host = hosts._host(piece, name == 'openings')
                 prior_host = hosts._host(prior, name == 'openings')

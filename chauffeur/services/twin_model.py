@@ -7,7 +7,7 @@ import re
 from services.twin_timing import timed as _edit_timed
 from services import twin_model_graph as graph
 from services import twin_model_hosts as hosts
-from services import twin_plan
+from services import twin_joints, twin_plan
 
 
 SCHEMA = 'chauffeur.twin.plan/3'
@@ -183,10 +183,10 @@ def opening_spans(joints, walls, openings) -> dict[str, set]:
     return keep
 
 
-def _split_t_junctions(building, joints, walls, notes):
+def _split_t_junctions(building, joints, walls, notes, tolerance):
     """Persist only endpoint splits; proper crossings remain a derivation view."""
     before = hosts.snapshot({'joints': building.get('joints', []), 'walls': walls})
-    _, split = graph.split_crossings(joints, walls, proper=False,
+    _, split = graph.split_crossings(joints, walls, proper=False, tolerance=tolerance,
                                      keep_whole=opening_spans(joints, walls, building.get('openings')))
     old = {w['id']: w for w in walls}
     # split_crossings emits each wall's segments consecutively, first with its
@@ -215,7 +215,7 @@ def _same_outline(cached, derived):
             and all(any(close(q, p) for p in cached) for q in derived))
 
 
-def _derive(building, notes, *, persist_t_splits=True):
+def _derive(building, notes, *, persist_t_splits=True, preserve_read_lines=False):
     ghosts = [room for room in building.get('rooms', []) if room.get('state') == 'ghost']
     stored = [room for room in building.get('rooms', []) if room.get('state') != 'ghost']
     seen = {room.get('id') for room in stored + ghosts}
@@ -251,14 +251,20 @@ def _derive(building, notes, *, persist_t_splits=True):
         lid = level['id']
         joints = {j['id']: j['at'] for j in building.get('joints', []) if j.get('level') == lid}
         walls = [w for w in building.get('walls', []) if w.get('level') == lid
-                 and w.get('state') != 'ghost' and isinstance(w.get('joints'), list)
+                 and w.get('state') != 'ghost' and not twin_joints.tentative_tile_wall(w)
+                 and isinstance(w.get('joints'), list)
                  and len(w['joints']) == 2
                  and all(isinstance(j, str) and j in joints for j in w['joints'])
                  and math.dist(*(joints[j] for j in w['joints'])) > _EPS]
+        used_joints = _joint_references(walls)
+        joints = {jid: point for jid, point in joints.items() if jid in used_joints}
+        # The build supplies explicit connectors for nearby endpoints.
+        tolerance = graph._EPS if preserve_read_lines and any(
+            w.get('src', {}).get('step', '').startswith('draft_rooms') for w in walls) else graph._TOL
         if persist_t_splits:
-            walls = _split_t_junctions(building, joints, walls, notes)
+            walls = _split_t_junctions(building, joints, walls, notes, tolerance)
         # Use a split view for faces; original walls retain their host identities.
-        split_joints, split_walls = graph.split_crossings(joints, walls)
+        split_joints, split_walls = graph.split_crossings(joints, walls, tolerance=tolerance)
         for region in graph.regions(split_joints, split_walls):
             if not twin_plan._polygon(region['polygon']):
                 continue
@@ -313,8 +319,16 @@ def _derive(building, notes, *, persist_t_splits=True):
     rooms = []
     for index in candidates_kept:
         region = candidates[index]
-        room = deepcopy(stored[inherited[index]]) if index in inherited else {'name': 'Room', 'kind': 'room'}
+        owner = inherited.get(index)
+        room = deepcopy(stored[owner]) if owner is not None else {'name': 'Room', 'kind': 'room'}
         room.update({key: region[key] for key in ('level', 'polygon', 'joints')})
+        previous_cycle = stored[owner].get('joints', []) if owner is not None else []
+        cycle = room['joints']
+        if (preserve_read_lines and isinstance(previous_cycle, list) and len(previous_cycle) == len(cycle)
+                and previous_cycle[0] in cycle):
+            start = cycle.index(previous_cycle[0])
+            if cycle[start:] + cycle[:start] == previous_cycle:
+                room['joints'] = previous_cycle
         # The joint cycle retains every T-junction for connected edits; the
         # floor outline needs only corners, not collinear wall subdivisions.
         polygon = room['polygon']
@@ -323,14 +337,12 @@ def _derive(building, notes, *, persist_t_splits=True):
                                          [polygon[(i + 1) % len(polygon)][k] - p[k] for k in (0, 1)])) > _EPS]
         # A cached outline that differs from its region only by the reader's
         # rounding stays, so an edit elsewhere never resizes this room.
-        if (index in inherited and valid[inherited[index]]
-                and _same_outline(stored[inherited[index]]['polygon'], room['polygon'])):
-            room['polygon'] = deepcopy(stored[inherited[index]]['polygon'])
+        if owner is not None and valid[owner] and _same_outline(stored[owner]['polygon'], room['polygon']):
+            room['polygon'] = deepcopy(stored[owner]['polygon'])
         room.setdefault('kind', 'room')
         rooms.append(room)
     # Reserve even lost identities, so a newly discovered Room cannot take one.
-    _piece_meta(stored + ghosts + [room for index, room in zip(candidates_kept, rooms)
-                         if index not in inherited], 'room', notes)
+    _piece_meta(stored + ghosts + [room for room in rooms if 'id' not in room], 'room', notes)
     # Located read ghosts do not claim floor regions or disappear on an edit.
     building['rooms'] = rooms + ghosts
     if building.get('checked_flags'):
@@ -353,7 +365,7 @@ def _derive(building, notes, *, persist_t_splits=True):
     return building
 
 
-def derive(building: dict, *, persist_t_splits=True, previous=None) -> list[str]:
+def derive(building: dict, *, persist_t_splits=True, previous=None, preserve_read_lines=False) -> list[str]:
     """Rebuild room caches; flat-read assembly can keep T-splits derived (R31)."""
     # A move on one floor must not repair the reader's cached outlines on
     # another. Keep those polygons while still deriving the edited graph.
@@ -364,7 +376,7 @@ def derive(building: dict, *, persist_t_splits=True, previous=None) -> list[str]
     polygons = {r['id']: deepcopy(r['polygon']) for r in building.get('rooms', [])
                 if r.get('level') in unchanged and twin_plan._polygon(r.get('polygon'))}
     notes = []
-    _derive(building, notes, persist_t_splits=persist_t_splits)
+    _derive(building, notes, persist_t_splits=persist_t_splits, preserve_read_lines=preserve_read_lines)
     for room in building.get('rooms', []):
         if room['id'] in polygons:
             room['polygon'] = polygons[room['id']]
@@ -657,7 +669,8 @@ def _ha_display(value, notes):
 
 
 @_edit_timed('normalize')
-def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=False, building_ids=None) -> tuple[dict, list[str]]:
+def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=False,
+              building_ids=None, preserve_read_lines=False) -> tuple[dict, list[str]]:
     """Validate and derive rooms, optionally retaining whole flat-read walls."""
     model = deepcopy(model)
     if not isinstance(model, dict) or model.get('units') != 'ft':
@@ -711,7 +724,7 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
         # merely by running the editing derivation on those cached outlines.
         polygons = {r['id']: deepcopy(r['polygon']) for r in building['rooms']
                     if twin_plan._polygon(r.get('polygon'))} if preserve_room_polygons else {}
-        _derive(building, notes, persist_t_splits=persist_t_splits)
+        _derive(building, notes, persist_t_splits=persist_t_splits, preserve_read_lines=preserve_read_lines)
         if polygons:
             for room in building['rooms']:
                 if room['id'] in polygons:

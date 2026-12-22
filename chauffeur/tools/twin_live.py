@@ -488,6 +488,48 @@ class _BuildReader:
             self.counts[stem] = count
         return stem if count == 1 else f'{stem}-{count}'
 
+    def skip_detail(self, building, step):
+        """Skip the whole detail step if an old replay has no matching answers."""
+        if self.replay_dir is None or self.resume_dir is not None:
+            return False
+        stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{step["id"]}')
+        pattern = f'{stem}-p*-t*.json' if step['kind'] == 'draft_tiles' else f'{stem}.json'
+        if any(self.replay_dir.glob(pattern)):
+            return False
+        with self.lock:
+            self.notes.append(f'Missing optional recordings for {stem}; skipped detail step.')
+        return True
+
+    def legacy_tile_grid(self, building, step):
+        if self.replay_dir is None:
+            return False
+        stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{step["id"]}')
+        first = min(self.replay_dir.glob(f"{stem}-p{step.get('page_index', 1)}-t*.json"), default=None)
+        if first is None:
+            first = min(self.replay_dir.glob(f'{stem}-p*-t*.json'), default=None)
+        if first is None:
+            return False
+        recorded = json.loads(first.read_text(encoding='utf-8'))
+        return recorded.get('legacy_tile_grid',
+                            not (recorded.get('detail_image_sizes') or recorded.get('capped_detail_raster')))
+
+    def recorded_stair_pages(self, building, step):
+        """Return recorded crop pages, or an empty list for the legacy page order."""
+        if self.replay_dir is None:
+            return None
+        stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{step["id"]}')
+        with self.lock:
+            ordinal = self.counts.get(stem, 0) + 1
+            key = stem if ordinal == 1 else f'{stem}-{ordinal}'
+            path = self.replay_dir / f'{key}.json'
+            if not path.is_file():
+                return None
+            recorded = self._load_recording(path, key, 'stair_detail', step['id'])
+            answer = recorded['answer']
+            if self.resume_dir is not None and isinstance(answer, dict) and answer.get('error'):
+                return None  # A failed resume read takes fresh crops.
+            return recorded.get('stair_pages', [])
+
     def _ceiling(self, kind, images, context, step):
         if self.ceiling is not None:
             return self.ceiling(kind)
@@ -525,6 +567,26 @@ class _BuildReader:
             raise ValueError(f'Recording does not match read: {key}')
         return recorded
 
+    def _recover_detail_reply(self, answer, kind, context, key):
+        from services import llm
+
+        for diagnostic in (answer, *reversed(answer.get('read_diagnostics', []))):
+            raw = diagnostic.get('raw_reply')
+            if not isinstance(raw, str):
+                continue
+            try:
+                decoded = llm.decode_json_reply(raw, lenient=True)
+            except llm.JSONReplyError:
+                continue
+            recovered = self.reads._finish_read(kind, decoded, context, [])
+            if not recovered.get('error'):
+                empty = kind == 'stair_detail' and not recovered.get('views')
+                with self.lock:
+                    self.notes.append(f'Decoded the recorded reply for {key} with the current decoder.'
+                                      + (' Nothing found.' if empty else ''))
+                return recovered
+        return answer
+
     def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset):
         reservation = 0
         recorded = None
@@ -538,11 +600,18 @@ class _BuildReader:
                         and not path.is_file()):
                     self.notes.append(f'Missing optional recording {key}; kept draft heights.')
                     return {'photos': []}
+                if (kind in ('draft_tiles', 'stair_detail') and path is not None
+                        and self.resume_dir is None and not path.is_file()):
+                    raise ValueError(f'Incomplete detail recordings: missing {key}')
                 replay = path is not None and (self.resume_dir is None or path.is_file())
                 if replay and self.resume_dir is not None and kind == 'heights':
                     recorded = self._load_recording(path, key, kind, step)
                     # Retry failed recordings. A valid empty answer still replays.
                     replay = self._height_read_error(recorded['answer'], context) is None
+                if replay and self.resume_dir is not None and kind in ('draft_tiles', 'stair_detail'):
+                    recorded = self._load_recording(path, key, kind, step)
+                    answer = recorded['answer']
+                    replay = not (isinstance(answer, dict) and answer.get('error'))
                 if not replay:
                     estimate = self._ceiling(kind, images, context, step)
                     if not math.isfinite(estimate) or estimate < 0:
@@ -599,6 +668,18 @@ class _BuildReader:
                             'kind': kind, 'step': step,
                             'context_digest': hashlib.sha256(json.dumps(context, sort_keys=True,
                                 ensure_ascii=False).encode('utf-8')).hexdigest(), 'stream': combined}
+                if kind in ('draft_tiles', 'stair_detail'):
+                    recorded['detail_coordinates'] = context.get('detail_coordinates', 'feet')
+                    views = [context.get('tile', {})] if kind == 'draft_tiles' else context.get('views', [])
+                    if views and all('size' in view for view in views):
+                        recorded['detail_image_sizes'] = [view['size'] for view in views]
+                    else:
+                        recorded['capped_detail_raster'] = True
+                    if kind == 'draft_tiles':
+                        recorded['legacy_tile_grid'] = context.get('legacy_tile_grid', False)
+                    elif views and all('floor_box' in view for view in views):
+                        recorded['stair_pages'] = [{'source': v['sheet'], 'page': v['page'],
+                                                    'box': v['floor_box'], 'view_level': v['level']} for v in views]
                 recorded = _scrub(recorded, self.secrets)
                 raw = json.dumps(recorded, ensure_ascii=False, indent=2, allow_nan=False)
                 (self.record_dir / f'{key}.json').write_text(raw + '\n', encoding='utf-8')
@@ -607,15 +688,25 @@ class _BuildReader:
                 recorded = json.loads(raw)
             with self.lock:
                 self.notes.append(f"{'Replayed' if replay else 'Read'} {key}.")
+            answer = recorded['answer']
+            if replay and kind in ('draft_tiles', 'stair_detail') and isinstance(answer, dict) and answer.get('error'):
+                answer = self._recover_detail_reply(answer, kind, context, key)
             if on_text is not None:
-                events = recorded.get('stream') or [{'text': json.dumps(recorded['answer'])}]
+                events = recorded.get('stream') or [{'text': json.dumps(answer)}]
                 for event in events:
                     if event.get('reset'):
                         if on_reset is not None:
                             on_reset()
                     else:
                         on_text(event['text'])
-            return recorded['answer']
+            if kind in ('draft_tiles', 'stair_detail') and isinstance(answer, dict):
+                if recorded.get('detail_coordinates') != 'pixels':
+                    answer = {**answer, 'legacy_detail_coordinates': True}
+                if replay and recorded.get('detail_image_sizes'):
+                    answer = {**answer, 'detail_image_sizes': recorded['detail_image_sizes']}
+                elif not (recorded.get('detail_image_sizes') or recorded.get('capped_detail_raster')):
+                    answer = {**answer, 'legacy_detail_raster': True}
+            return answer
         except Exception as exc:
             with self.lock:
                 self.failure = self.failure or _redact(f'{type(exc).__name__}: {exc}', self.secrets)

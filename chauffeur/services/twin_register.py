@@ -107,15 +107,20 @@ def _outline_samples(outline, count=256):
 
 def _nearest_on_edges(point, edges):
     """Return the closest point on any closed-polygon segment."""
+    x, y = point
     best, best_error = None, math.inf
-    for p, dx, dy, length_squared in edges:
-        fraction = (((point[0] - p[0]) * dx + (point[1] - p[1]) * dy)
-                    / length_squared) if length_squared else 0.0
-        fraction = max(0.0, min(1.0, fraction))
-        target = [p[0] + fraction * dx, p[1] + fraction * dy]
-        error = (point[0] - target[0]) ** 2 + (point[1] - target[1]) ** 2
+    for (ax, ay), dx, dy, length_squared in edges:
+        fraction = ((x - ax) * dx + (y - ay) * dy) / length_squared if length_squared else 0.0
+        if fraction <= 0.0:
+            tx, ty = ax, ay
+        elif fraction >= 1.0:
+            tx, ty = ax + dx, ay + dy
+        else:
+            tx, ty = ax + fraction * dx, ay + fraction * dy
+        ex, ey = x - tx, y - ty
+        error = ex * ex + ey * ey
         if error < best_error:
-            best, best_error = target, error
+            best, best_error = [tx, ty], error
     return best, best_error
 
 
@@ -162,8 +167,10 @@ def _edge_tree(edges):
 
 
 def _bounds_error(point, bounds):
-    dx = max(bounds[0] - point[0], 0.0, point[0] - bounds[2])
-    dy = max(bounds[1] - point[1], 0.0, point[1] - bounds[3])
+    x, y = point
+    x0, y0, x1, y1 = bounds
+    dx = x0 - x if x < x0 else x - x1 if x > x1 else 0.0
+    dy = y0 - y if y < y0 else y - y1 if y > y1 else 0.0
     return dx * dx + dy * dy
 
 
@@ -193,9 +200,68 @@ def _nearest_indexed(point, edges, tree):
     return best, best_error
 
 
-def fit_outline(moving_ft: list, fixed_ft: list) -> tuple:
+def has_survey_axes(outline, axis):
+    """Check for several long runs in both directions of a survey grid."""
+    vertices = _merge_collinear(outline)
+    edges = [(math.dist(p, q), math.degrees(math.atan2(q[1] - p[1], q[0] - p[0])) - axis)
+             for p, q in zip(vertices, vertices[1:] + vertices[:1])]
+    longest = max((length for length, _ in edges), default=0)
+    long_edges = [(length, bearing) for length, bearing in edges if length >= max(3, longest / 4)]
+    aligned = [(length, round(bearing / 90) % 2) for length, bearing in long_edges
+               if abs(math.remainder(bearing, 90)) <= 2 + 1e-9]
+    return (len(aligned) >= 3 and len({direction for _, direction in aligned}) == 2
+            and sum(length for length, _ in aligned) >= .8 * sum(length for length, _ in long_edges))
+
+
+def survey_axis(footprint, lot=(), street_edge=()):
+    """Use a plot bearing corroborated by long runs on both footprint axes."""
+    def bearing(a, b):
+        return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+
+    lot = lot or ()
+    edges = list(zip(lot, lot[1:] + lot[:1]))
+    edges.sort(key=lambda edge: -math.dist(*edge))
+    if len(street_edge) == 2 and all(0 <= i < len(lot) for i in street_edge):
+        edges.insert(0, tuple(lot[i] for i in street_edge))
+    vertices = _merge_collinear(footprint)
+    walls = list(zip(vertices, vertices[1:] + vertices[:1]))
+    walls.sort(key=lambda edge: -math.dist(*edge))
+    for a, b in edges + walls:
+        axis = math.remainder(bearing(a, b), 90)
+        if has_survey_axes(footprint, axis):
+            return axis
+    return None
+
+
+def fit_outline(moving_ft: list, fixed_ft: list, *, survey_axis=None, preferred_angle=None) -> tuple:
     """Return the preferred rigid perimeter fit and its trimmed RMS in feet."""
-    return fit_outline_candidates(moving_ft, fixed_ft)[0]
+    candidates = fit_outline_candidates(moving_ft, fixed_ft)
+    move, rms = candidates[0]
+    if preferred_angle is not None:
+        # Removing a projection can make the ring symmetric. Keep the heading
+        # already supported by the full survey and the drawn projection.
+        move, rms = min((row for row in candidates if row[1] <= rms + .05),
+                        key=lambda row: abs(math.remainder(row[0]['angle'] - preferred_angle, 360)))
+    if survey_axis is None or not has_survey_axes(fixed_ft, survey_axis):
+        return move, rms
+    # The drawings use their own grid, which may have a different zero axis.
+    turn = move['angle'] - survey_axis
+    angle = (survey_axis + 90 * round(turn / 90) + 180) % 360 - 180
+    if (abs(math.remainder(move['angle'] - angle, 360)) > 2
+            or not has_survey_axes(moving_ft, survey_axis - angle)):
+        return move, rms
+    samples = _outline_samples(moving_ft)
+    centre = _centroid(samples)
+    before, after = _rotate(centre, move['angle']), _rotate(centre, angle)
+    offset = [p + a - b for p, a, b in zip(move['offset'], before, after)]
+    edges = [(p, q[0] - p[0], q[1] - p[1], math.dist(p, q) ** 2)
+             for p, q in zip(fixed_ft, fixed_ft[1:] + fixed_ft[:1])]
+    errors = []
+    for point in samples:
+        x, y = _rotate(point, angle)
+        errors.append(_nearest_on_edges([x + offset[0], y + offset[1]], edges)[1])
+    retained = sorted(errors)[:math.ceil(len(samples) * .8)]
+    return {'angle': angle, 'offset': offset}, math.sqrt(math.fsum(retained) / len(retained))
 
 
 def fit_outline_candidates(moving_ft: list, fixed_ft: list) -> list:
@@ -237,7 +303,9 @@ def fit_outline_candidates(moving_ft: list, fixed_ft: list) -> list:
         best_move, best_error = None, math.inf
         previous_rms = math.inf
         for _ in range(100):
-            rotated = [_rotate(p, angle) for p in centered]
+            radians = math.radians(angle)
+            c, s = math.cos(radians), math.sin(radians)
+            rotated = [[x * c - y * s, x * s + y * c] for x, y in centered]
             placed = [[p[0] + center[0], p[1] + center[1]] for p in rotated]
             matches = [(_nearest_indexed(p, edges, tree), r)
                        for p, r in zip(placed, rotated)]

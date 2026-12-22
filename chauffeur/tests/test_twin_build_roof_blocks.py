@@ -238,6 +238,12 @@ def _order(reader):
     return [k for k in reader.kinds if k in READS]
 
 
+def _without_metered_details(trace):
+    pairs = list(zip(trace[::2], trace[1::2]))
+    check(len(trace) == 2 * len(pairs) and all(checkpoint == 'clear' for checkpoint, _ in pairs), trace)
+    return [value for pair in pairs if pair[1] not in ('draft_tiles', 'stair_detail') for value in pair]
+
+
 def _calls(reader, kind):
     return [c for c in reader.seen if c['kind'] == kind]
 
@@ -448,7 +454,7 @@ def test_no_photos_no_reads():
         b, st = _build(reader)
     check(_order(reader) == ['draft', 'draft_rooms', 'draft_rooms'],
           ('no photos: no photo_map, no roof_observe, no roof_check', reader.kinds))
-    check(trace[:4] == ['clear', 'draft', 'clear', 'draft_rooms'],
+    check(_without_metered_details(trace)[:4] == ['clear', 'draft', 'clear', 'draft_rooms'],
           ('nothing is checked or spent for a photo read', trace))
     step = _draft_step(st)
     check(abs(step['estimate'] - (tc.estimate('draft', 3) + tc.estimate('outline', 1))) < 0.005,
@@ -548,6 +554,7 @@ def test_estimate_and_checkpoint():
     reader = BlocksReader(labels, trace=trace)
     with patch.object(tc, 'require_clear', side_effect=counted):
         _, st = _build(reader)
+    trace = _without_metered_details(trace)
     end = trace.index('draft_rooms') + 1 if 'draft_rooms' in trace else len(trace)
     check(trace[:end] == ['clear', 'draft', 'clear', 'heights'] + ['clear', 'photo_map'] * len(HOUSE_PHOTOS)
           + ['clear', 'roof_observe', 'clear', 'draft_rooms'],
@@ -574,8 +581,10 @@ def test_estimate_and_checkpoint():
           and abs(build_estimate.get('heights', -1) - heights) < 0.005
           and abs(build_estimate.get('roof_observe', -1) - roof_observe) < 0.005,
           ('the build estimate has photo_map per photo and roof_observe', build_estimate, photo_map, roof_observe))
+    details = tb.detail_estimates([r for r in ts.page_roles() if r['role'] == 'floor'])
+    check(all(build_estimate[kind] == estimate for kind, estimate in details.items()), build_estimate)
     total = (build_estimate['draft'] + build_estimate['draft_rooms'] + photo_map + roof_observe + heights
-             + tc.estimate('finishes', len(HOUSE_PHOTOS)))
+             + tc.estimate('finishes', len(HOUSE_PHOTOS)) + sum(details.values()))
     check(abs(build_estimate['total'] - total) < 0.005, ('the total adds the photo reads', build_estimate, total))
 
 
@@ -779,7 +788,7 @@ def test_cross_gable_evidence_ignores_touching_wing_and_porch():
     check(len(dormers) == 1, ('only the centre-front cross gable is dormer evidence', dormers))
     check(dormers[0]['side'] == 'front' and abs(dormers[0]['centre'] - 30) < .1
           and abs(dormers[0]['width'] - 14.67) < .1, dormers)
-    check(any(s.get('dormer_of') and abs((s['rect'][0] + s['rect'][2]) / 2 - 30) < .1
+    check(any(s.get('parent_block_rect') and abs((s['rect'][0] + s['rect'][2]) / 2 - 30) < .1
               for s in sections), sections)
 
 

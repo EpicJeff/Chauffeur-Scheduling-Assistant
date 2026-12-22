@@ -1,15 +1,18 @@
 """Compatibility boundary between flat reads and the connected house model."""
 
+from collections import Counter
 from copy import deepcopy
 import math
 
-from services import twin_model, twin_model_graph as graph
+from services import twin_joints, twin_model, twin_model_graph as graph
 from services import twin_model_hosts as hosts, twin_model_roofs as roofs, twin_plan
-from services import twin_porches
+from services import twin_porches, twin_terrain
 from services.twin_model_supports import ROOF_FIELDS, CHOICE_FIELDS, carry_fields, edge_pairs, is_supported
 
 
 _EPS = 1e-6
+_READ_WELD = .1 + _EPS
+_ROOM_CLOSURES = ('rooms', 'migration', 'rooms_verify', 'rooms_corner')
 _SEPARATOR = 'I added an invisible wall here to keep two rooms apart; check it.'
 _DORMER = 'This dormer lost its roof; place it again.'
 
@@ -76,7 +79,7 @@ def _wall_slice(wall, lo, hi):
     return part
 
 
-def _walls(building, incoming, previous, replaced):
+def _walls(building, incoming, previous, replaced, *, preserve_read_perimeter=False):
     old_joints = {j['id']: j['at'] for j in previous.get('joints', [])}
     # A person's piece that arrives still marked as theirs is the caller's own
     # version of it (a build carries it through a new frame or level names):
@@ -86,10 +89,22 @@ def _walls(building, incoming, previous, replaced):
     pinned = mine + [_flat_wall(w, old_joints) for w in previous.get('walls', [])
                      if _person(w) and w['id'] not in ids]
     old_walls = [_flat_wall(w, old_joints) for w in previous.get('walls', [])]
+    perimeter = [w for w in incoming if w.get('state') != 'ghost'
+                 and w.get('src', {}).get('step') == 'draft'
+                 and (w.get('exterior') or w.get('role') == 'roof_bounded')]
     live = []
     for wall in incoming:
         if _person(wall):
             continue
+        if (preserve_read_perimeter and wall.get('src', {}).get('step', '').startswith('draft_rooms')
+                and (wall.get('exterior') or wall.get('role') == 'roof_bounded')):
+            anchors = [w for w in perimeter if w['level'] == wall['level']]
+            if anchors:
+                if _coverage(wall['from'], wall['to'], anchors, wall['level'], tolerance=.05, min_gap=.05):
+                    anchor = min(anchors, key=lambda w: sum(math.dist(wall[k], twin_joints._project(
+                        wall[k], w, segment=True)) for k in ('from', 'to')))
+                    _proposal(building, 'wall', wall, anchor)
+                continue
         old = next((w for w in old_walls if w['id'] == wall['id']), None)
         # Before R37 every migration separator was flagged at creation.
         if old and old.get('kind') == 'separator' and old.get('flagged',
@@ -159,20 +174,21 @@ def _walls(building, incoming, previous, replaced):
     return walls
 
 
-def _coverage(a, b, walls, level):
+def _coverage(a, b, walls, level, *, tolerance=1, min_gap=1):
     """Intervals along a stored edge covered by the union of nearby walls."""
     length = math.dist(a, b)
     if length <= _EPS:
         return []
-    d = [(b[i] - a[i]) / length for i in (0, 1)]
+    ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
     intervals = []
     for wall in walls:
-        if wall['level'] != level or wall.get('state') == 'ghost':
+        if wall['level'] != level or wall.get('state') == 'ghost' or twin_joints.tentative_tile_wall(wall):
             continue
         p, q = wall['from'], wall['to']
-        if any(abs((r[0] - a[0]) * d[1] - (r[1] - a[1]) * d[0]) > 1 for r in (p, q)):
+        px, py, qx, qy = p[0] - a[0], p[1] - a[1], q[0] - a[0], q[1] - a[1]
+        if max(abs(px * uy - py * ux), abs(qx * uy - qy * ux)) > tolerance + _EPS:
             continue
-        lo, hi = sorted(sum((r[i] - a[i]) * d[i] for i in (0, 1)) for r in (p, q))
+        lo, hi = sorted((px * ux + py * uy, qx * ux + qy * uy))
         if hi > 0 and lo < length:
             intervals.append((max(0, lo), min(length, hi)))
     uncovered, end = [], 0
@@ -185,7 +201,7 @@ def _coverage(a, b, walls, level):
     # An end gap shorter than the weld tolerance is already within a foot of
     # the covering segment. A wholly uncovered short edge still needs a wall.
     return [(lo, hi) for lo, hi in uncovered
-            if hi - lo > _EPS and (hi - lo >= 1 or not intervals)]
+            if hi - lo > _EPS and (hi - lo >= min_gap or not intervals)]
 
 
 def _displace_derived(rooms):
@@ -206,15 +222,19 @@ def _displace_derived(rooms):
     return kept
 
 
-def _separators(building, walls, rooms, *, migration, replaced=()):
+def _separators(building, walls, rooms, *, migration, replaced=(), usable_gaps=None):
     rooms = [r for r in rooms if r.get('state') not in ('ghost', 'proposal')
              and twin_plan._polygon(r.get('polygon'))]
     boundaries = [{'level': r['level'], 'from': a, 'to': b}
                   for r in rooms for a, b in _segments(r['polygon'])]
     # Old automatic closures have no purpose once their read rooms disappear.
-    walls[:] = [w for w in walls if w.get('kind') != 'separator'
-                or _person(w) or w.get('src', {}).get('step') not in ('rooms', 'migration', 'porch')
-                or not _coverage(w['from'], w['to'], boundaries, w['level'])]
+    if usable_gaps is None:
+        walls[:] = [w for w in walls if w.get('kind') != 'separator'
+                    or _person(w) or w.get('src', {}).get('step') not in (*_ROOM_CLOSURES, 'porch')
+                    or (w.get('src', {}).get('step') == 'rooms_corner' and any(
+                        b['level'] == w['level'] and any(math.dist(p, q) <= _EPS for p in (b['from'], b['to'])
+                                                       for q in (w['from'], w['to'])) for b in boundaries))
+                    or not _coverage(w['from'], w['to'], boundaries, w['level'])]
     ids = {w['id'] for w in walls}
     added = {}
     for room in rooms:
@@ -224,7 +244,9 @@ def _separators(building, walls, rooms, *, migration, replaced=()):
             continue
         for a, b in _segments(room['polygon']):
             length = math.dist(a, b)
-            for lo, hi in _coverage(a, b, walls + list(replaced), room['level']):
+            gaps = (_coverage(a, b, walls + list(replaced), room['level']) if usable_gaps is None
+                    else usable_gaps(a, b, room['level']))
+            for lo, hi in gaps:
                 ends = [[a[i] + (b[i] - a[i]) * t / length for i in (0, 1)] for t in (lo, hi)]
                 wid = f'separator-{len(ids) + 1}'
                 while wid in ids:
@@ -269,22 +291,306 @@ def _meets(p, q, a, b):
             or (d3 == 0 and within(p, q, a)) or (d4 == 0 and within(p, q, b)))
 
 
-def _network(building, walls, previous):
+def _parallel(wall, other):
+    a, b = ([w['to'][i] - w['from'][i] for i in (0, 1)] for w in (wall, other))
+    length = math.hypot(*a) * math.hypot(*b)
+    return length > _EPS and abs(sum(x * y for x, y in zip(a, b))) >= .99 * length
+
+
+def _parallel_offset(wall, other):
+    return (_parallel(wall, other)
+            and math.dist(wall['from'], twin_joints._project(wall['from'], other)) > graph._TOL)
+
+
+def _rounding_at_joint(point, wall, end):
+    """Allow a saved joint's decimal rounding without undoing a rooms datum."""
+    foot = twin_joints._project(point, wall)
+    off = math.dist(point, foot)
+    if off <= _EPS:
+        return True
+    far = wall['to' if end == 'from' else 'from']
+    # Each end can use at most a quarter degree of angular budget. Keep the
+    # rounding allowance small even on long walls.
+    return off <= min(.004, .004 * math.dist(foot, far))
+
+
+def _crossing_landing(point, wall, other):
+    start, finish = other['from'], other['to']
+    axis = graph._delta(wall['from'], wall['to'])
+    span = graph._delta(start, finish)
+    if abs(graph._cross(axis, span)) <= _EPS * math.hypot(*axis) * math.hypot(*span):
+        return None
+    landing = graph._intersection(point, axis, start, span)
+    if twin_joints._touches_wall(landing, [other], _EPS):
+        return landing
+    return None
+
+
+def _backs_along_wall(point, landing, wall):
+    far = max((wall['from'], wall['to']), key=lambda end: math.dist(point, end))
+    return (math.dist(landing, twin_joints._project(landing, wall)) <= _EPS
+            and sum(a * b for a, b in zip(graph._delta(point, landing), graph._delta(point, far))) > _EPS)
+
+
+def _crossing_hits(point, wall, solids):
+    hits = []
+    for other in solids:
+        if other is not wall and (landing := _crossing_landing(point, wall, other)) is not None:
+            distance = math.dist(point, landing)
+            if distance <= 1 + _EPS:
+                hits.append((distance, landing))
+    return hits
+
+
+def _near_segment(point, wall, distance):
+    x, y = point
+    (ax, ay), (bx, by) = wall['from'], wall['to']
+    return (min(ax, bx) - distance <= x <= max(ax, bx) + distance
+            and min(ay, by) - distance <= y <= max(ay, by) + distance)
+
+
+def _touches_other(point, wall, solids, tolerance):
+    return any(other is not wall and _near_segment(point, other, tolerance)
+               and twin_joints._touches_wall(point, [other], tolerance) for other in solids)
+
+
+def _trim_read_overshoots(walls, openings, old_openings):
+    """Trim free read tails before closing rooms or making connectors."""
+    solids = {}
+    for wall in walls:
+        if (wall.get('kind') != 'separator' and wall.get('state') != 'ghost'
+                and not twin_joints.tentative_tile_wall(wall)):
+            solids.setdefault(wall['level'], []).append(wall)
+    hosted = {}
+    for opening in openings:
+        hosted.setdefault(opening.get('wall'), []).append(opening)
+    protected = {o.get('wall') for o in openings + old_openings if _person(o)}
+    for group in solids.values():
+        for wall in group:
+            if (wall.get('exterior') or _person(wall) or wall['id'] in protected
+                    or not wall.get('src', {}).get('step', '').startswith('draft_rooms')):
+                continue
+            cuts = {}
+            for end in ('from', 'to'):
+                point = wall[end]
+                if _touches_other(point, wall, group, _EPS) or any(
+                        other is not wall and math.dist(point, other[key]) <= 1 + _EPS
+                        and not _touches_other(other[key], other, group, _EPS)
+                        for other in group for key in ('from', 'to')):
+                    continue
+                hits = [(distance, landing) for distance, landing in _crossing_hits(point, wall, group)
+                        if graph._interior_parameter(landing, wall['from'], wall['to'], tolerance=_EPS) is not None]
+                if not hits:
+                    continue
+                cuts[end] = min(hits)
+            length = math.dist(wall['from'], wall['to'])
+            start, a = cuts.get('from', (0, wall['from']))
+            tail, b = cuts.get('to', (0, wall['to']))
+            fixtures = hosted.get(wall['id'], [])
+            if start + tail >= length - _EPS or any(
+                    o['at'] - o['width'] / 2 < start - _EPS
+                    or o['at'] + o['width'] / 2 > length - tail + _EPS for o in fixtures):
+                continue
+            wall['from'], wall['to'] = a, b
+            for opening in fixtures:
+                opening['at'] -= start
+
+
+def _weld_read_tips(solids, open_tip, tip_cache):
+    """Close inch-scale gaps, preferring joins on the original wall lines."""
+    tips = [(wall, end) for wall in solids if not _person(wall) and not wall.get('exterior')
+            for end in ('from', 'to') if open_tip(wall, end)]
+    originals = {w['id']: dict(w) for w, _ in tips}
+    pairs = []
+    for i, (wall, end) in enumerate(tips):
+        for j, (other, key) in enumerate(tips[:i]):
+            if wall is other or math.dist(wall[end], other[key]) > _READ_WELD:
+                continue
+            axis, span = (graph._delta(w['from'], w['to']) for w in (wall, other))
+            if abs(graph._cross(axis, span)) > _EPS * math.hypot(*axis) * math.hypot(*span):
+                point = graph._intersection(wall[end], axis, other[key], span)
+            elif math.dist(wall[end], twin_joints._project(wall[end], other)) <= _EPS:
+                point = [(a + b) / 2 for a, b in zip(wall[end], other[key])]
+            else:
+                continue
+            distance = max(math.dist(wall[end], point), math.dist(other[key], point))
+            if distance <= _READ_WELD:
+                pairs.append((distance, i, j, point))
+    joined = set()
+    for _, i, j, point in sorted(pairs):
+        if i in joined or j in joined:
+            continue
+        if all(twin_joints.keeps_direction(originals[w['id']], [point if k == end else w[k] for k in ('from', 'to')])
+               for w, end in (tips[i], tips[j])):
+            for w, end in (tips[i], tips[j]):
+                w[end] = point
+            joined.update((i, j))
+    tip_cache.clear()
+
+    moves = []
+    for wall in solids:
+        if _person(wall) or wall.get('exterior'):
+            continue
+        ends = [wall['from'], wall['to']]
+        for index, end in enumerate(('from', 'to')):
+            tip = ends[index]
+            if not open_tip(wall, end):
+                continue
+            hits = []
+            for other in solids:
+                if other is wall or not _near_segment(tip, other, _READ_WELD) or _parallel_offset(wall, other):
+                    continue
+                crossing = _crossing_landing(tip, wall, other)
+                nearest = twin_joints._project(tip, other, segment=True)
+                for priority, point in enumerate((crossing, nearest)):
+                    if point is None:
+                        continue
+                    distance = math.dist(tip, point)
+                    proposed = list(ends)
+                    proposed[index] = point
+                    if (distance <= _READ_WELD and twin_joints.keeps_direction(wall, proposed)
+                            and not _backs_along_wall(tip, point, wall)):
+                        hits.append((priority, distance, point))
+            if hits:
+                ends[index] = min(hits)[2]
+        if twin_joints.keeps_direction(originals.get(wall['id'], wall), ends):
+            moves.append((wall, ends))
+    for wall, ends in moves:
+        wall['from'], wall['to'] = ends
+
+
+def _land_rounded_tips(walls, points, pinned):
+    """Land a rounded T on its carrier after welding and saved-joint reuse."""
+    live = [w for w in walls if w.get('state') != 'ghost']
+    uses = Counter(jid for wall in live for jid in wall['joints'])
+    solids = [_flat_wall(w, points) for w in live if w['kind'] != 'separator'
+              and not twin_joints.tentative_tile_wall(w)]
+    moves = {}
+    for wall in solids:
+        if _person(wall) or wall.get('exterior'):
+            continue
+        ends = [wall['from'], wall['to']]
+        for index, jid in enumerate(wall['joints']):
+            if uses[jid] != 1 or jid in pinned:
+                continue
+            tip = ends[index]
+            landings = (twin_joints._project(tip, other, segment=True) for other in solids
+                        if other is not wall and _near_segment(tip, other, _EPS)
+                        and graph._interior_parameter(tip, other['from'], other['to'], tolerance=_EPS) is not None)
+            distance, point = min(((math.dist(tip, p), p) for p in landings), default=(0, tip))
+            if graph._EPS < distance <= _EPS:
+                ends[index] = point
+        if twin_joints.keeps_direction(wall, ends):
+            moves.update((jid, point) for jid, point in zip(wall['joints'], ends) if point != points[jid])
+    for jid, point in moves.items():
+        points[jid][:] = point
+
+
+def _join_read_closures(group, closures):
+    """Carry read T-junctions to the intersection of their settled lines."""
+    moves = []
+    for wall, read, _ in closures:
+        ends = []
+        for key in ('from', 'to'):
+            tip = read[key]
+            hits = []
+            for other, original, _ in closures:
+                if (other is wall or _parallel(wall, other) or not _near_segment(tip, original, _EPS)
+                        or not twin_joints._touches_wall(tip, [original], _EPS)):
+                    continue
+                axis = graph._delta(wall['from'], wall['to'])
+                span = graph._delta(other['from'], other['to'])
+                point = graph._intersection(wall[key], axis, other['from'], span)
+                if math.dist(tip, point) > math.sqrt(2) + _EPS:
+                    continue
+                # Prefer the shifted boundary at a T where two near-parallel
+                # spans start on the same read line.
+                hits.append((not twin_joints._touches_wall(point, [other], _EPS), math.dist(wall[key], point), point))
+            ends.append(min(hits)[2] if hits else wall[key])
+        if twin_joints.keeps_direction(wall, ends):
+            moves.append((wall, ends))
+    for wall, ends in moves:
+        wall['from'], wall['to'] = ends
+
+    used = {wall['id'] for wall in group}
+    for wall, read, far in closures:
+        if far is None:
+            continue
+        key = ('from', 'to')[far]
+        point, corner = wall[key], read[key]
+        if math.dist(point, corner) <= _EPS:
+            continue
+        # Follow the settled cross wall back to the read datum if the T
+        # itself moved. A diagonal jog here could enclose a tiny triangle.
+        axis = graph._delta(read['from'], read['to'])
+        normal = [-axis[1], axis[0]]
+        landing = graph._intersection(point, normal, read['from'], axis)
+        if math.dist(landing, corner) > _EPS:
+            if _touches_other(landing, wall, group, _EPS):
+                corner = landing
+            elif _touches_other(point, wall, group, _EPS):
+                continue
+        if not _touches_other(corner, wall, group, _EPS):
+            continue  # A dangling return creates a false missing-wall flag.
+        if not _coverage(point, corner, group, wall['level'], tolerance=_EPS, min_gap=_EPS):
+            continue
+        wid = f"{wall['id']}:corner"
+        while wid in used:
+            wid += ':'
+        used.add(wid)
+        group.append({**wall, 'id': wid, 'from': point, 'to': corner,
+                      'src': {**wall['src'], 'step': 'rooms_corner'}})
+
+
+def _network(building, walls, previous, *, read_closures=False, preserve_directions=False):
     """Weld per storey, reserving previous identities and all pinned positions."""
     previous_joints = previous.get('joints', [])
+    old_walls = {w['id']: w for w in previous.get('walls', [])}
     pinned = {j for w in previous.get('walls', []) if _person(w) for j in w['joints']}
     pinned.update(j['id'] for j in previous_joints if _person(j))
+    live_tiles = {w['id'] for w in walls if w.get('src', {}).get('step', '').startswith('draft_tiles-')}
+    retired_tile_joints, retained_joints = set(), set()
+    tentative_joints, confirmed_joints = set(), set()
+    for wall in old_walls.values():
+        (tentative_joints if twin_joints.tentative_tile_wall(wall) else confirmed_joints).update(wall['joints'])
+        if wall['id'] not in live_tiles and wall.get('src', {}).get('step', '').startswith('draft_tiles-'):
+            retired_tile_joints.update(wall['joints'])
+        else:
+            retained_joints.update(wall['joints'])
+    correctable_joints = retired_tile_joints - retained_joints
+    tentative_joints -= confirmed_joints
+    closure_joints = {j for w in old_walls.values() if read_closures and w.get('kind') == 'separator'
+                      and w.get('src', {}).get('step') in (*_ROOM_CLOSURES, 'joint') for j in w['joints']}
     used = {j['id'] for j in previous_joints}
     building['joints'], building['walls'] = [], []
     counter = 0
     for level in building['levels']:
         lid = level['id']
         group = [w for w in walls if w['level'] == lid]
+        keep_lines = preserve_directions and any(w.get('src', {}).get('step', '').startswith('draft_rooms')
+                                                 and w.get('state') != 'ghost' for w in group)
+        if keep_lines:
+            group = [dict(w) for w in group]
 
-        def nearest(point, wall, *, short_only=False):
+        def room_closure(wall):
+            return (read_closures and wall.get('kind') == 'separator'
+                    and wall.get('src', {}).get('step') in _ROOM_CLOSURES)
+
+        solids = [w for w in group if w.get('kind') != 'separator' and w.get('state') != 'ghost'
+                  and not twin_joints.tentative_tile_wall(w)]
+
+        tip_cache = {}
+
+        def open_tip(wall, end):
+            key = (wall['id'], end)
+            if key not in tip_cache:
+                tip_cache[key] = not _touches_other(wall[end], wall, solids, _EPS if keep_lines else graph._TOL)
+            return tip_cache[key]
+
+        def nearest(point, wall, carriers, *, short_only=False, skip_open_tips=False, keep_offsets=False):
             hits = []
-            for other in group:
-                if other is wall or other.get('kind') == 'separator' or other.get('state') == 'ghost':
+            for other in carriers:
+                if other is wall or not _near_segment(point, other, 1 + _EPS):
                     continue
                 a, b = other['from'], other['to']
                 if short_only and _meets(wall['from'], wall['to'], a, b):
@@ -294,69 +600,186 @@ def _network(building, walls, previous):
                     continue
                 at = max(0, min(1, sum((point[t] - a[t]) * (b[t] - a[t]) for t in (0, 1)) / length2))
                 q = [a[t] + at * (b[t] - a[t]) for t in (0, 1)]
-                if math.dist(point, q) <= 1 + _EPS:
-                    hits.append((math.dist(point, q), q))
+                distance = math.dist(point, q)
+                if distance > 1 + _EPS:
+                    continue
+                if keep_offsets and _parallel_offset(wall, other):
+                    continue
+                if skip_open_tips and at in (0, 1) and open_tip(other, 'from' if at == 0 else 'to'):
+                    continue
+                hits.append((distance, q))
             return min(hits) if hits else None
+
+        if keep_lines:
+            _weld_read_tips(solids, open_tip, tip_cache)
+            tip_cache.clear()
 
         # Separator ends on the interior of an existing wall need a T-joint,
         # rather than a second, almost parallel room boundary.
+        closures = []
         for wall in group:
-            if wall.get('kind') != 'separator':
+            step = wall.get('src', {}).get('step')
+            if wall.get('kind') != 'separator' or _person(wall) or step in ('rooms_verify', 'rooms_corner') or (
+                    read_closures and step == 'joint'):
                 continue
             ends = [wall['from'], wall['to']]
+            read_ends = ends
+            far = None
+            if keep_lines and room_closure(wall):
+                # Carry an invisible continuation onto the nearby solid's
+                # datum. Both ends move together, even at a perimeter T.
+                options = [w for w in solids if _parallel(wall, w)
+                           and min(math.dist(p, w[key]) for p in ends for key in ('from', 'to')) <= 1 + _EPS]
+                if options:
+                    carrier = min(options, key=lambda w: max(math.dist(p, twin_joints._project(p, w)) for p in ends))
+                    projected = [twin_joints._project(p, carrier) for p in ends]
+                    if (graph._TOL - _EPS <= max(math.dist(p, q) for p, q in zip(ends, projected)) <= 1 + _EPS
+                            and twin_joints.keeps_direction(wall, projected)):
+                        far = max(range(2), key=lambda k: math.dist(
+                            ends[k], twin_joints._project(ends[k], carrier, segment=True)))
+                        ends = projected
+            adjusted = list(ends)
             for k in (0, 1):
-                hit = nearest(ends[k], wall)
-                if hit:
-                    ends[k] = hit[1]
-            if math.dist(*ends) > _EPS:
-                wall['from'], wall['to'] = ends
+                line = {**wall, 'from': ends[0], 'to': ends[1]}
+                hit = nearest(ends[k], wall, solids, skip_open_tips=room_closure(wall))
+                if keep_lines and room_closure(wall):
+                    joints = _crossing_hits(ends[k], line, solids)
+                    if joints:
+                        hit = min(joints)
+                    elif hit and hit[0] > graph._TOL:
+                        hit = None
+                if hit and (not keep_lines or room_closure(wall) or twin_joints._touches_wall(hit[1], [line], _EPS)):
+                    adjusted[k] = hit[1]
+            if sum(a * b for a, b in zip(graph._delta(*ends), graph._delta(*adjusted))) > _EPS ** 2:
+                wall['from'], wall['to'] = adjusted
+                if keep_lines and room_closure(wall):
+                    closures.append((wall, {**wall, 'from': read_ends[0], 'to': read_ends[1]}, far))
+        _join_read_closures(group, closures)
         # A read wall's open end on a stored room's outline, within the foot
         # that counts that room's edge as walled (R1), is joined to the wall it
         # nearly meets by an invisible connector: the room closes and the read
         # wall stays as read. A connector stays while it still joins the two.
-        def on_wall(point, *, ends_only):
-            return any(math.dist(point, other[end]) <= .05 for other in group
-                       if other.get('kind') != 'separator' and other.get('state') != 'ghost'
-                       for end in ('from', 'to')) or (not ends_only and any(
-                graph._interior_parameter(point, other['from'], other['to']) is not None
-                for other in group if other.get('kind') != 'separator' and other.get('state') != 'ghost'))
-
         outlines = [r['polygon'] for r in building.get('rooms', []) if r.get('level') == lid
                     and r.get('state') not in ('ghost', 'proposal') and not twin_model.derived_room(r)
                     and twin_plan._polygon(r.get('polygon'))]
 
         def on_outline(point):
-            return any(math.dist(point, a) <= .05 or graph._interior_parameter(point, a, b) is not None
+            tolerance = _READ_WELD if keep_lines else graph._TOL
+            return any(math.dist(point, a) <= tolerance
+                       or graph._interior_parameter(point, a, b, tolerance=tolerance) is not None
                        for polygon in outlines for a, b in _segments(polygon))
 
+        room_edges = [w for w in group if room_closure(w)]
         group = [w for w in group if w.get('src', {}).get('step') != 'joint'
-                 or (on_wall(w['from'], ends_only=True) and on_wall(w['to'], ends_only=False))]
+                 or (any(math.dist(w['from'], solid[key]) <= graph._TOL
+                         and not _backs_along_wall(w['from'], w['to'], solid)
+                         for solid in solids for key in ('from', 'to'))
+                     and twin_joints._touches_wall(w['to'], solids + room_edges, graph._TOL))]
+        connected_tips = {tuple(w[end]) for w in group if w.get('src', {}).get('step') == 'joint'
+                          for end in (('from', 'to') if keep_lines else ('from',))}
         connectors = []
-        for wall in group:
-            if wall.get('kind') == 'separator' or _person(wall) or wall.get('state') == 'ghost':
+        for wall in solids:
+            if _person(wall):
                 continue
             for k, key in enumerate(('from', 'to')):
                 point = wall[key]
-                if any(math.dist(point, other[end]) < 1 for other in group
-                       if other is not wall and other.get('state') != 'ghost' for end in ('from', 'to')):
+                if (read_closures or keep_lines) and (tuple(point) in connected_tips or not open_tip(wall, key)):
                     continue
-                hit = nearest(point, wall, short_only=True) if on_outline(point) else None
-                if hit and hit[0] > .05:
+                if keep_lines and _touches_other(point, wall, room_edges, _EPS):
+                    continue
+                # Connect short reads to a separator without bending either
+                # segment. A parallel separator cannot extend this wall's run.
+                hit = nearest(point, wall, room_edges, short_only=True, keep_offsets=True)
+                if not hit and on_outline(point) and (keep_lines or not any(
+                        math.dist(point, w[end]) < 1 for w in group if w is not wall
+                        and w.get('state') != 'ghost' and not twin_joints.tentative_tile_wall(w)
+                        for end in ('from', 'to'))):
+                    hit = nearest(point, wall, solids, short_only=True, keep_offsets=keep_lines)
+                if not hit and keep_lines:
+                    # Away from a room outline, a short wall can still join
+                    # another tip, including an already welded corner.
+                    tips = [(distance, other[end]) for other in solids
+                            if other is not wall
+                            for end in ('from', 'to') if (distance := math.dist(point, other[end])) <= 1 + _EPS
+                            and not _parallel_offset(wall, other)]
+                    hit = min(tips, default=None)
+                if (hit and hit[0] > (_EPS if read_closures or keep_lines else graph._TOL)
+                        and not _backs_along_wall(point, hit[1], wall)):
                     connectors.append({'id': f"{wall['id']}:joint-{k + 1}", 'level': lid,
                                        'from': list(point), 'to': hit[1], 'kind': 'separator',
                                        'thickness': 0, 'exterior': False, 'height': wall.get('height'),
                                        'src': {'sheet': '', 'page': 0, 'step': 'joint'}})
+                    if keep_lines:
+                        connected_tips.update((tuple(point), tuple(hit[1])))
         group.extend(connectors)
         points = [w[key] for w in group for key in ('from', 'to')]
-        positions, indices = graph.weld(points, separate=[(i, i + 1) for i in range(0, len(points), 2)])
+        ends = [(w, key) for w in group for key in ('from', 'to')]
+        tentative = {i for i, (wall, _) in enumerate(ends) if twin_joints.tentative_tile_wall(wall)}
+        closure_positions = {tuple(point) for point, (wall, _) in zip(points, ends)
+                             if room_closure(wall) or (read_closures and wall.get('src', {}).get('step') == 'joint')}
+        # A persisted T-split also leaves solid wall ends at a closure's joint.
+        # Those ends must not weld to a nearby, previously open wall tip.
+        anchored = {i for i, point in enumerate(points) if tuple(point) in closure_positions}
+        separate = [(i, i + 1) for i in range(0, len(points), 2)]
+        separate.extend(twin_joints.jog_separations(ends))
+        if not keep_lines:
+            solid_ids = {w['id'] for w in solids}
+            open_tips = {i for i, (wall, end) in enumerate(ends)
+                         if read_closures and wall['id'] in solid_ids and open_tip(wall, end)}
+            for i, point in enumerate(points):
+                for j in range(i):
+                    if not _EPS < math.dist(point, points[j]) < 1:
+                        continue
+                    closure_offset = ((i in anchored and j in open_tips) or (j in anchored and i in open_tips)
+                                      or ((i in anchored or j in anchored)
+                                          and _parallel_offset(ends[i][0], ends[j][0])))
+                    if (closure_offset or i in tentative or j in tentative
+                            or twin_joints.offset_wall_ends(*ends[i], *ends[j])):
+                        separate.append((i, j))
+        positions, indices = graph.weld(points, tol=_EPS if keep_lines else 1, separate=separate)
+        # Retain the jog's surveyed placement when nearby ends join it. Its
+        # previous joint identity is available to the group that owns it.
+        jog_anchors, prior_jog_owners = {}, {}
+        for i, (wall, key) in enumerate(ends):
+            if wall.get('src', {}).get('step') != twin_joints.WALL_JOG_STEP:
+                continue
+            owner = indices[i]
+            jog_anchors.setdefault(owner, points[i])
+            old_wall = old_walls.get(wall['id'])
+            if old_wall:
+                side = 0 if key == 'from' else 1
+                prior_jog_owners[old_wall['joints'][side]] = owner
         ids, claimed = [], set()
         for index, point in enumerate(positions):
-            members = [points[i] for i, owner in enumerate(indices) if owner == index]
+            members = [i for i, owner in enumerate(indices) if owner == index]
+            tile_tip = all(i in tentative for i in members)
+            closure_tip = any(i in anchored for i in members)
+            rooms_tip = any(ends[i][0].get('src', {}).get('step', '').startswith('draft_rooms') for i in members)
+            point = list(jog_anchors.get(index, point))
             candidates = [j for j in previous_joints if j.get('level') == lid and j['id'] not in claimed
-                          and any(math.dist(j['at'], p) < 1 for p in members)]
+                          and prior_jog_owners.get(j['id'], index) == index
+                          and (not (closure_tip or j['id'] in closure_joints) or math.dist(j['at'], point) <= _EPS)
+                          and (math.dist(j['at'], point) <= _EPS or (not tile_tip and (
+                              j['id'] not in tentative_joints or (rooms_tip and j['id'] in correctable_joints))))
+                          and any(math.dist(j['at'], points[i]) < 1 for i in members)]
             if candidates:
                 old = min(candidates, key=lambda j: (j['id'] not in pinned, math.dist(j['at'], point), j['id']))
-                jid, point = old['id'], list(old['at'])
+                jid = old['id']
+                # A reread can extend an old open tip onto a wall. Reuse its
+                # joint ID without moving the new T back off the carrier.
+                loses_t = jid not in pinned and math.dist(point, old['at']) > _EPS and any(
+                    w.get('kind') != 'separator' and w.get('state') != 'ghost'
+                    and not twin_joints.tentative_tile_wall(w)
+                    and graph._interior_parameter(point, w['from'], w['to'],
+                                                  tolerance=_EPS if keep_lines else graph._TOL) is not None
+                    and not twin_joints._touches_wall(old['at'], [w], _EPS if keep_lines else .05)
+                    for w in group)
+                # A rooms correction can reuse the joint identity from a
+                # tile wall while the confirmed reading supplies its position.
+                rooms_correction = jid in correctable_joints and rooms_tip
+                on_datums = not keep_lines or all(_rounding_at_joint(old['at'], *ends[i]) for i in members)
+                if on_datums and (jid in pinned or (index not in jog_anchors and not loses_t and not rooms_correction)):
+                    point = list(old['at'])
                 claimed.add(jid)
                 joint = dict(deepcopy(old), at=point)
                 joint.pop('derived', None)
@@ -370,14 +793,23 @@ def _network(building, walls, previous):
             used.add(jid)
             ids.append(jid)
             building['joints'].append(joint)
+        joint_points = {j['id']: j['at'] for j in building['joints'] if j['level'] == lid}
+        level_start = len(building['walls'])
         for i, wall in enumerate(group):
+            pair = [ids[indices[2 * i]], ids[indices[2 * i + 1]]]
+            if math.dist(*(joint_points[j] for j in pair)) <= _EPS:
+                continue
             piece = {k: deepcopy(v) for k, v in wall.items() if k not in ('from', 'to', 'footprint')}
-            piece['joints'] = [ids[indices[2 * i]], ids[indices[2 * i + 1]]]
+            piece['joints'] = pair
             piece.setdefault('kind', 'solid')
             piece.setdefault('thickness', .5 if piece.get('exterior') else .33)
             if piece['kind'] == 'separator':
                 piece['thickness'] = 0
             building['walls'].append(piece)
+        if keep_lines:
+            _land_rounded_tips(building['walls'][level_start:], joint_points, pinned)
+    if preserve_directions:
+        building['walls'] = graph.dedupe_separators(building['walls'])
 
 
 def _bearing_level(building, plate):
@@ -725,6 +1157,151 @@ def _details(building, flat, previous):
 _RESTORE_OVERLAP = 0.5  # sq ft; rounding slivers between neighbours stay below it
 
 
+def _crosses_room(wall, room):
+    """A wall along the boundary or touching a corner leaves the interior intact."""
+    a, b = wall['from'], wall['to']
+    length = math.dist(a, b)
+    if length <= _EPS:
+        return False
+    polygon = room['polygon']
+    edges = list(_segments(polygon))
+    cuts = sorted([0, 1] + [math.dist(a, hit) / length for c, d in edges
+                            if (hit := twin_terrain.segment_intersection(a, b, c, d)) is not None])
+    for lo, hi in zip(cuts, cuts[1:]):
+        if hi - lo <= _EPS:
+            continue
+        point = [x + (y - x) * (lo + hi) / 2 for x, y in zip(a, b)]
+        if twin_terrain.inside(polygon, point) and all(twin_terrain.distance(point, c, d) > _EPS for c, d in edges):
+            return True
+    return False
+
+
+def _read_rooms(rooms, walls, replaced):
+    valid = [r for r in rooms if r.get('state') not in ('ghost', 'proposal')
+             and not twin_model.derived_room(r) and twin_plan._polygon(r.get('polygon'))]
+    read = [r for r in valid if r.get('src', {}).get('step', '').startswith('draft_rooms') and not _person(r)]
+    person_walls = [w for w in walls if _person(w) and w.get('state') != 'ghost']
+    crossed = {r['id'] for r in read if any(w['level'] == r['level'] and _crosses_room(w, r)
+                                           for w in person_walls)}
+    usable = [r for r in read if r['id'] not in crossed
+              and not any(w['level'] == r['level'] and not _coverage(a, b, [w], r['level'])
+                         for w in replaced for a, b in _segments(r['polygon']))
+              and not any(other is not r and other['level'] == r['level']
+                          and twin_model._overlap(r['polygon'], other['polygon']) > _RESTORE_OVERLAP
+                          for other in valid)]
+    return usable, {r['id'] for r in read}
+
+
+def _read_faces(building, levels, *, preserve_read_lines):
+    faces = {}
+    joints = {j['id']: j['at'] for j in building['joints']}
+    for level in levels:
+        live = [w for w in building['walls'] if w['level'] == level and w.get('state') != 'ghost'
+                and not twin_joints.tentative_tile_wall(w)]
+        points = {j: joints[j] for w in live for j in w['joints']}
+        keep_lines = preserve_read_lines and any(w.get('src', {}).get('step', '').startswith('draft_rooms') for w in live)
+        tolerance = graph._EPS if keep_lines else graph._TOL
+        split_points, split_walls = graph.split_crossings(points, live, tolerance=tolerance)
+        faces[level] = [face for face in graph.regions(split_points, split_walls)
+                        if twin_plan._polygon(face['polygon'])]
+    return faces
+
+
+def _same_read_network(walls, building, previous):
+    """Reuse the surveyed joints when a build republishes the same geometry."""
+    if {l['id'] for l in building['levels']} != {l['id'] for l in previous.get('levels', [])}:
+        return False
+    rooms = {r['id']: (r['level'], r['polygon'], r.get('state')) for r in building['rooms']}
+    if rooms != {r['id']: (r['level'], r['polygon'], r.get('state')) for r in previous.get('rooms', [])}:
+        return False
+    if any(twin_model._flag_room(f) for f in previous.get('flags', []) if f.get('text') == twin_model.NOT_CLOSED):
+        return False
+    joints = {j['id']: j['at'] for j in previous.get('joints', [])}
+    old = {w['id']: {**w, 'from': joints[w['joints'][0]], 'to': joints[w['joints'][1]]}
+           for w in previous.get('walls', [])}
+    return {w['id']: {k: v for k, v in w.items() if k not in ('joints', 'footprint')} for w in walls} == {
+        wid: {k: v for k, v in w.items() if k != 'joints'} for wid, w in old.items()}
+
+
+def _drop_redundant_closures(building, rooms, faces):
+    """Remove duplicate boundary paths around slivers beside a read room."""
+    removable = {frozenset(w['joints']): w for w in building['walls']
+                 if w.get('kind') == 'separator' and not _person(w)
+                 and w.get('src', {}).get('step') in (*_ROOM_CLOSURES, 'joint')}
+    if not removable:
+        return
+    dropped = set()
+    for level, regions in faces.items():
+        edges = {frozenset(pair) for face in regions if face['area'] >= 2 for pair in _segments(face['joints'])}
+        for face in regions:
+            if face['area'] >= 2 or any(r['level'] == level and twin_model._area(r['polygon']) < 2
+                                       and twin_model._overlap(face['polygon'], r['polygon']) > _EPS for r in rooms):
+                continue
+            candidates = [removable[edge] for pair in _segments(face['joints'])
+                          if (edge := frozenset(pair)) in edges and edge in removable]
+            if candidates:
+                # Keep the separation drawn on the read line where possible.
+                remove = min(candidates, key=lambda w: w['src']['step'] not in ('rooms_corner', 'joint'))
+                dropped.add(remove['id'])
+    if dropped:
+        building['walls'] = [w for w in building['walls'] if w['id'] not in dropped]
+
+
+def _close_read_rooms(building, walls, old, rooms, *, migration, preserve_read_lines):
+    """Close read edges that have no wall in the same line or on a closed face."""
+    def add_missing(rooms, faces, *, verify=False):
+        joints = {j['id']: j['at'] for j in building['joints']}
+        connected = [_flat_wall(w, joints) for w in building['walls']]
+        face_edges = [{'level': level, 'from': a, 'to': b} for level, regions in faces.items()
+                      for face in regions for a, b in _segments(face['polygon'])]
+        original_count = len(walls)
+
+        def usable_gaps(a, b, level):
+            # An edge of a different face may hide a gap on the read boundary.
+            # Once a room is known to be open, look for joins at graph tolerance.
+            tolerance = graph._TOL if verify else 1
+            if not _coverage(a, b, face_edges, level, tolerance=tolerance, min_gap=tolerance):
+                return []
+            return _coverage(a, b, connected + walls[original_count:], level,
+                             tolerance=graph._TOL, min_gap=graph._TOL)
+
+        _separators(building, walls, rooms, migration=migration, usable_gaps=usable_gaps)
+        if len(walls) > original_count:
+            if verify and preserve_read_lines:
+                for wall in walls[original_count:]:
+                    wall['src']['step'] = 'rooms_verify'
+            _network(building, walls, old, read_closures=True, preserve_directions=preserve_read_lines)
+            return True
+        return False
+
+    # Match each face to its strongest read. A face spanning several reads
+    # cannot stand in for all of them, even if its edges look covered.
+    def unclosed(faces):
+        closed = set()
+        for level, regions in faces.items():
+            local = [(r, twin_model._area(r['polygon'])) for r in rooms if r['level'] == level]
+            for face in regions:
+                for room, area in local:
+                    overlap = twin_model._overlap(face['polygon'], room['polygon'])
+                    if overlap > max(face['area'], area) / 2:
+                        closed.add(room['id'])
+                        break
+        return [r for r in rooms if r['id'] not in closed]
+
+    levels = {r['level'] for r in rooms}
+    faces = _read_faces(building, levels, preserve_read_lines=preserve_read_lines)
+    missing = unclosed(faces) if preserve_read_lines else rooms
+    added = bool(missing) and add_missing(missing, faces)
+    if added:
+        faces = _read_faces(building, levels, preserve_read_lines=preserve_read_lines)
+    if added or not preserve_read_lines:
+        missing = unclosed(faces)
+    if missing and add_missing(missing, faces, verify=True) and preserve_read_lines:
+        faces = _read_faces(building, levels, preserve_read_lines=preserve_read_lines)
+    if preserve_read_lines:
+        _drop_redundant_closures(building, rooms, faces)
+
+
 def _restore_polygons(building, stored, replaced):
     derived = {}
     for room in building['rooms']:
@@ -773,7 +1350,7 @@ def _separator_flags(building):
     building['flags'] = [f for f in building['flags'] if f not in flags]
     joints = {j['id']: j['at'] for j in building['joints']}
     separators = [w for w in building['walls'] if w.get('kind') == 'separator'
-                  and w.get('src', {}).get('step') in ('migration', 'rooms')]
+                  and w.get('src', {}).get('step') in _ROOM_CLOSURES]
     for old in flags:
         members = old.get('separators')
         pieces = [w for w in separators if w['level'] == old.get('level')
@@ -805,7 +1382,8 @@ def _separator_flags(building):
                                   'separators': [w['id'] for w in pieces]})
 
 
-def assemble(flat: dict, previous: dict | None = None) -> tuple[dict, list[str]]:
+def assemble(flat: dict, previous: dict | None = None, *, preserve_read_rooms=False,
+             preserve_read_lines=False) -> tuple[dict, list[str]]:
     """Migrate a flat read, preserving person-owned pieces from the last model."""
     flat, migration_notes = _migrate_extensions(flat)
     flat = deepcopy(flat)
@@ -860,12 +1438,26 @@ def assemble(flat: dict, previous: dict | None = None) -> tuple[dict, list[str]]
                 existing.setdefault('foundation', room['foundation'])
         building['rooms'] = _displace_derived(building['rooms'])
         replaced = []
-        walls = _walls(building, source.get('walls', []), old, replaced)
+        walls = _walls(building, source.get('walls', []), old, replaced,
+                       preserve_read_perimeter=preserve_read_lines)
+        reuse_network = (preserve_read_lines and preserve_read_rooms and bool(old.get('walls'))
+                         and _same_read_network(walls, building, old))
+        if preserve_read_lines and not reuse_network:
+            _trim_read_overshoots(walls, source.get('openings', []), old.get('openings', []))
         # Only displaced reads suppress closure; an unchanged person's wall
         # already covers the boundary itself.
         replaced = [w for w in replaced if _coverage(w['from'], w['to'], walls, w['level'])]
-        _separators(building, walls, building['rooms'], migration=previous is None, replaced=replaced)
-        _network(building, walls, old)
+        usable, graph_rooms = (_read_rooms(building['rooms'], walls, replaced)
+                               if preserve_read_rooms else ([], set()))
+        if reuse_network:
+            building['joints'] = deepcopy(old['joints'])
+            building['walls'] = deepcopy(old['walls'])
+        else:
+            _separators(building, walls, building['rooms'], migration=previous is None, replaced=replaced)
+            _network(building, walls, old, read_closures=bool(graph_rooms), preserve_directions=preserve_read_lines)
+            if usable:
+                _close_read_rooms(building, walls, old, usable, migration=previous is None,
+                                  preserve_read_lines=preserve_read_lines)
         _roofs(building, source.get('roof', {}), old, source.get('dormers', []), notes,
                migration=previous is None)
         building['extensions'] = deepcopy(source.get('roof', {}).get('extensions', []))
@@ -874,9 +1466,9 @@ def assemble(flat: dict, previous: dict | None = None) -> tuple[dict, list[str]]
         before = hosts.snapshot(building)
         ghosts = [r for r in building['rooms'] if r.get('state') == 'ghost']
         building['rooms'] = [r for r in building['rooms'] if r.get('state') != 'ghost']
-        stored_polygons = {r['id']: r.get('polygon') for r in building['rooms']}
+        stored_polygons = {r['id']: r.get('polygon') for r in building['rooms'] if r['id'] not in graph_rooms}
         room_reads[building['id']] = (ghosts, replaced)
-        notes.extend(twin_model.derive(building))
+        notes.extend(twin_model.derive(building, preserve_read_lines=preserve_read_lines))
         # A derived Room whose walls were replaced leaves no unclosed-room flag:
         # no wall is missing, the walls changed.
         building['flags'] = [f for f in building['flags'] if f.get('text') != twin_model.NOT_CLOSED
@@ -898,7 +1490,7 @@ def assemble(flat: dict, previous: dict | None = None) -> tuple[dict, list[str]]
         for key in ('roof', 'lights', 'fixtures', 'porch', 'porches'):
             building.pop(key, None)
         building.setdefault('stairs', [])
-    normalized, validation_notes = twin_model.normalize(flat)
+    normalized, validation_notes = twin_model.normalize(flat, preserve_read_lines=preserve_read_lines)
     sources = {b['id']: b for b in flat['buildings']}
     for building in normalized['buildings']:
         source = sources[building['id']]
@@ -906,6 +1498,8 @@ def assemble(flat: dict, previous: dict | None = None) -> tuple[dict, list[str]]
         polygons = {r['id']: r.get('polygon') for r in source['rooms']}
         _restore_polygons(building, polygons, replaced)
         building['rooms'].extend(deepcopy(ghosts))
+        if preserve_read_lines:
+            building['walls'] = graph.dedupe_separators(building['walls'])
         _separator_flags(building)
         live_ids = {p['id'] for name in ('walls', 'rooms', 'roofs', 'dormers', 'openings', 'anchors', 'items', 'devices')
                     for p in building.get(name, [])}

@@ -8,11 +8,23 @@ from collections import Counter
 import math
 
 from services import twin_plan
+from services import twin_model_graph as graph
 from services.twin_model_supports import is_supported
 
 
 _EPS = 1e-9
 _SQUARE = math.tan(math.radians(3))
+_PARALLEL = math.cos(math.radians(3))
+_MEETING_TOLERANCE = .05
+WALL_JOG_STEP = 'wall_jog'
+FIXED_TILE_CONFIDENCE = .75
+TILE_NUDGE = .5  # feet
+
+
+def tentative_tile_wall(wall):
+    src = wall.get('src', {})
+    return (src.get('step', '').startswith('draft_tiles-') and not src.get('person')
+            and wall.get('confidence', 1) < FIXED_TILE_CONFIDENCE)
 
 
 def _person(piece, pinned=()):
@@ -53,6 +65,147 @@ def _project(point, wall, segment=False):
     return list(point) if math.dist(point, projected) <= _EPS else projected
 
 
+def keeps_direction(wall, ends):
+    before = graph._delta(wall['from'], wall['to'])
+    after = graph._delta(*ends)
+    span = math.hypot(*before) * math.hypot(*after)
+    return span > _EPS and sum(a * b for a, b in zip(before, after)) >= math.cos(math.radians(1)) * span
+
+
+def offset_wall_ends(wall, key, other, other_key):
+    """Whether facing, nearly parallel ends lie on distinct lines."""
+    # Drawn exterior steps already have a return in the outline. A gap between
+    # facade segments alone provides no evidence for a step.
+    if (wall.get('exterior') and other.get('exterior')) or any(
+            w.get('kind') == 'separator' or w.get('src', {}).get('step') == WALL_JOG_STEP
+            for w in (wall, other)):
+        return False
+    a, b = wall[key], other[other_key]
+    u = [wall['to' if key == 'from' else 'from'][i] - a[i] for i in (0, 1)]
+    v = [other['to' if other_key == 'from' else 'from'][i] - b[i] for i in (0, 1)]
+    lengths = math.hypot(*u) * math.hypot(*v)
+    datum = max(.25, _thickness(wall) / 2, _thickness(other) / 2)
+    return (lengths > _EPS
+            and sum(x * y for x, y in zip(u, v)) <= -_PARALLEL * lengths
+            and math.dist(a, _project(a, other)) > datum + _EPS
+            and math.dist(b, _project(b, wall)) > datum + _EPS)
+
+
+def _thickness(wall):
+    return wall.get('thickness', .5 if wall.get('exterior') else .33)
+
+
+def jog_separations(ends):
+    """Keep the two original ends and any T's carrier tip distinct."""
+    indices = {(w['id'], key): i for i, (w, key) in enumerate(ends)}
+    for i, (jog, key) in enumerate(ends):
+        joins = jog.get('src', {}).get('joins')
+        if not joins or jog['src'].get('step') != WALL_JOG_STEP:
+            continue
+        side = 0 if key == 'from' else 1
+        tip = indices.get(tuple(joins[side]))
+        if tip is None:
+            continue
+        wall, wall_key = ends[tip]
+        if math.dist(jog[key], wall[wall_key]) > _MEETING_TOLERANCE + _EPS:
+            yield i, tip  # the jog lands inside the carrier span
+        if side == 0:
+            other_tip = indices.get(tuple(joins[1]))
+            if other_tip is not None:
+                yield tip, other_tip
+
+
+def _touches_wall(point, walls, tolerance=_EPS):
+    return any(math.dist(point, _project(point, wall, segment=True)) <= tolerance for wall in walls
+               if math.dist(wall['from'], wall['to']) > _EPS)
+
+
+def _shared_partition(ends, supports, pinned):
+    """Find a real partition each offset run can meet along its own line."""
+    candidates = []
+    for wall in supports:
+        if wall.get('kind') == 'separator' or wall.get('src', {}).get('step') == WALL_JOG_STEP:
+            continue
+        start, finish = wall['from'], wall['to']
+        span = graph._delta(start, finish)
+        landings = []
+        for run, key in ends:
+            point = run[key]
+            far_end = run['to' if key == 'from' else 'from']
+            direction = graph._delta(far_end, point)
+            if abs(graph._cross(direction, span)) <= _SQUARE * math.hypot(*direction) * math.hypot(*span):
+                break
+            landing = graph._intersection(point, direction, start, span)
+            distance = math.dist(point, landing)
+            if (distance > (0 if _person(run, pinned) else 1) + _EPS
+                    or not _touches_wall(landing, [wall])
+                    or sum(a * b for a, b in zip(direction, graph._delta(far_end, landing))) <= _EPS):
+                break
+            # Do not detach a tip that already joins a different wall.
+            if distance > _EPS and _touches_wall(point, [w for w in supports if w is not wall]):
+                break
+            landings.append((distance, landing))
+        if len(landings) == 2:
+            candidates.append(landings)
+    best = min(candidates, key=lambda pair: sum(d for d, _ in pair), default=[])
+    return [point for _, point in best]
+
+
+def _join_offset_ends(ends, pairs, walls, counts, pinned):
+    """Close offsets with a short wall, ending on the carrier span when possible."""
+    added = []
+    used = {w['id'] for w in walls}
+
+    for _, i, j in pairs:
+        first, second = sorted((ends[i], ends[j]), key=lambda end: math.dist(end[0]['from'], end[0]['to']))
+        short, short_end = first
+        long, long_end = second
+        a, b = short[short_end], long[long_end]
+        if not _MEETING_TOLERANCE < math.dist(a, b) <= 1 + _EPS:
+            continue
+        supports = [w for w in walls + added if w is not short and w is not long]
+        landings = _shared_partition((first, second), supports, pinned)
+        if landings:
+            for (wall, key), landing in zip((first, second), landings):
+                if math.dist(wall[key], landing) > _EPS:
+                    wall[key] = landing
+                    counts['corners'].add((wall['id'], key))
+            continue
+        a_joined, b_joined = _touches_wall(a, supports), _touches_wall(b, supports)
+        if a_joined and b_joined:
+            continue
+        jog_id = f"{short['id'].replace('~', ':')}:jog-{short_end}"
+        if jog_id in used:
+            continue
+        # Aim at the longer carrier, unless the other end is already on a
+        # wall. Project onto the datum and extend an open run along that line.
+        choices = [(long, long_end, a), (short, short_end, b)]
+        if a_joined:
+            choices.reverse()
+        for carrier, key, point in choices:
+            foot = _project(point, carrier)
+            if math.dist(point, foot) <= _MEETING_TOLERANCE:
+                continue
+            nearest = _project(point, carrier, segment=True)
+            extends = math.dist(foot, nearest) > _EPS
+            if extends and (_person(carrier, pinned) or math.dist(nearest, carrier[key]) > _EPS):
+                continue
+            if extends:
+                carrier[key] = foot
+            a, b = (point, foot) if carrier is long else (foot, point)
+            break
+        else:
+            continue
+        used.add(jog_id)
+        added.append({'id': jog_id, 'level': short['level'], 'from': list(a), 'to': list(b),
+                      'exterior': False, 'height': min(short['height'], long['height']),
+                      'thickness': min(_thickness(short), _thickness(long)), 'state': 'settled',
+                      'src': {'sheet': '', 'page': 0, 'step': WALL_JOG_STEP,
+                              'joins': [[short['id'], short_end], [long['id'], long_end]]}})
+        counts['jogs'].add(jog_id)
+    return added
+
+
 class _Groups:
     """Small constraint groups, refusing incompatible fixed coordinates."""
     def __init__(self, count, fixed=None):
@@ -81,6 +234,7 @@ def _walls_on_level(walls, lower, counts, pinned):
     corners = _Groups(len(ends))
     # Keep existing joints as constraints, but only bridge genuinely open
     # ends. Otherwise a short jog's two joined corners merge into one.
+    jog_ends = {i for i, (wall, _) in enumerate(ends) if wall.get('src', {}).get('step') == WALL_JOG_STEP}
     closed = {i for i, point in enumerate(points) if any(
         ends[i][0] is not ends[j][0] and math.dist(point, other) <= .05 + _EPS
         for j, other in enumerate(points))}
@@ -88,7 +242,15 @@ def _walls_on_level(walls, lower, counts, pinned):
                    for j, b in enumerate(points[:i])
                    if ends[i][0] is not ends[j][0] and
                    (math.dist(a, b) <= .05 + _EPS or
-                    (i not in closed and j not in closed and math.dist(a, b) <= 1 + _EPS)))
+                    (math.dist(a, b) <= 1 + _EPS and
+                     ((i not in closed and j not in closed)
+                      or (i in jog_ends and j not in closed) or (j in jog_ends and i not in closed)))))
+    offsets = [(distance, i, j) for distance, i, j in pairs
+               if i not in closed and j not in closed
+               and not all(_person(w, pinned) for w, _ in (ends[i], ends[j]))
+               and distance > _MEETING_TOLERANCE and offset_wall_ends(*ends[i], *ends[j])]
+    separate = {(i, j) for _, i, j in offsets}
+    separate.update((max(i, j), min(i, j)) for i, j in jog_separations(ends))
     for _, i, j in pairs:
         a, b = corners.owner[i], corners.owner[j]
         if a == b:
@@ -99,6 +261,8 @@ def _walls_on_level(walls, lower, counts, pinned):
         if len({id(ends[k][0]) for k in members}) != len(members):
             continue
         if any(math.dist(points[k], points[l]) > 1 + _EPS for k in members for l in members):
+            continue
+        if any((max(k, l), min(k, l)) in separate for k in corners.members[a] for l in corners.members[b]):
             continue
         anchors = {tuple(points[k]) for k in members if _person(ends[k][0], pinned)}
         if len(anchors) > 1:
@@ -133,6 +297,9 @@ def _walls_on_level(walls, lower, counts, pinned):
     coordinates = []
     for axis in (0, 1):
         fixed = {i: p[axis] for i, p in enumerate(points) if _person(ends[i][0], pinned)}
+        for members in corners.members.values():
+            if not members.intersection(fixed):
+                fixed.update({i: points[i][axis] for i in members & jog_ends})
         # A diagonal bearing line can also be off the inch grid. As with a
         # person end, the joint takes precedence over coordinate rounding.
         fixed.update({i: p[axis] for i, p in diagonal.items()})
@@ -186,6 +353,7 @@ def _walls_on_level(walls, lower, counts, pinned):
             axis = _axis(wall)
             if axis is not None and points[2 * n][axis] != points[2 * n + 1][axis]:
                 counts['square'].add(id(wall))
+    return _join_offset_ends(ends, offsets, walls, counts, pinned)
 
 
 def _edges(section):
@@ -297,10 +465,22 @@ def _awning_support(building, awning):
     return min(ranked, key=lambda row: row[:3])[3] if ranked else None
 
 
-def _snap(building, pinned_walls, pinned_roofs):
+def _snap(building, pinned_walls, pinned_roofs, *, preserve_directions=False):
     before = deepcopy(building)
-    counts = {key: set() for key in ('corners', 'square', 'upper', 'edges', 'plates', 'awnings')}
+    counts = {key: set() for key in ('corners', 'square', 'upper', 'edges', 'plates', 'awnings', 'jogs', 'obsolete_jogs')}
     levels = sorted(building.get('levels', []), key=lambda l: l['elevation'])
+    walls = building.get('walls', [])
+    if any(w.get('src', {}).get('step') == WALL_JOG_STEP for w in walls):
+        hosts = {o.get('wall') for o in building.get('openings', [])}
+        for jog in walls:
+            if (jog.get('src', {}).get('step') != WALL_JOG_STEP
+                    or _person(jog, pinned_walls) or jog['id'] in hosts):
+                continue
+            supports = [w for w in walls if w['level'] == jog['level'] and w.get('state') != 'ghost'
+                        and w.get('kind') != 'separator' and w.get('src', {}).get('step') != WALL_JOG_STEP]
+            if not all(_touches_wall(jog[end], supports, _MEETING_TOLERANCE) for end in ('from', 'to')):
+                counts['obsolete_jogs'].add(jog['id'])
+        walls[:] = [w for w in walls if w['id'] not in counts['obsolete_jogs']]
     for level in levels:
         if _roundable(level):
             for key in ('outline', 'enclosed_outline'):
@@ -312,9 +492,13 @@ def _snap(building, pinned_walls, pinned_roofs):
         previous = deepcopy(building)
         lower = []
         for level in levels:
-            walls = [w for w in building.get('walls', []) if w['level'] == level['id'] and w.get('state') != 'ghost']
-            _walls_on_level(walls, lower, counts, pinned_walls)
-            lower = walls
+            walls = [w for w in building.get('walls', []) if w['level'] == level['id']
+                     and w.get('state') != 'ghost' and not tentative_tile_wall(w)
+                     and (not preserve_directions or w.get('kind') != 'separator')]
+            jogs = _walls_on_level(walls, lower, counts, pinned_walls)
+            if jogs:
+                building['walls'].extend(jogs)
+            lower = walls + jogs
         _roof(building, counts, pinned_roofs)
         if building == previous:
             break
@@ -327,6 +511,7 @@ def _snap(building, pinned_walls, pinned_roofs):
     if before == building:
         return []
     phrases = {'corners': ('Joined', 'wall corner'), 'square': ('Squared', 'wall'),
+               'jogs': ('Joined', 'wall offset'), 'obsolete_jogs': ('Removed', 'obsolete wall jog'),
                'upper': ('Lined up', 'upper-floor wall'), 'edges': ('Lined up', 'roof edge'),
                'plates': ('Levelled', 'roof plate'), 'awnings': ('Attached', 'awning')}
     notes = [f'{verb} {len(counts[key])} {noun}' + ('' if len(counts[key]) == 1 else 's') +
@@ -337,7 +522,7 @@ def _snap(building, pinned_walls, pinned_roofs):
     return notes
 
 
-def snap(building: dict) -> list[str]:
+def snap(building: dict, *, fixed_walls=(), preserve_directions=False) -> list[str]:
     """Repair building joints in place; return counted, plain-sentence notes."""
     before = deepcopy(building)
     original_walls = {w['id']: w for w in before.get('walls', [])}
@@ -349,11 +534,16 @@ def snap(building: dict) -> list[str]:
             if length > _EPS:
                 centres[opening['id']] = [wall['from'][i] + opening['at'] *
                                           (wall['to'][i] - wall['from'][i]) / length for i in (0, 1)]
-    pinned_walls, pinned_roofs = set(), set()
+    pinned_walls, pinned_roofs = set(fixed_walls), set()
+    if preserve_directions:
+        # Already published T-splits meet fractional-foot rooms datums. An
+        # inch-rounding pass would reopen those joints on the next read.
+        pinned_walls.update(w['id'] for w in original_walls.values()
+                            if w.get('joints') or w.get('src', {}).get('step', '').startswith('draft_rooms'))
     # Publication normalizes again. Do not let a shorter carrier silently
     # delete an existing window or door, including one placed by a person.
     while True:
-        notes = _snap(building, pinned_walls, pinned_roofs)
+        notes = _snap(building, pinned_walls, pinned_roofs, preserve_directions=preserve_directions)
         walls = {w['id']: w for w in building.get('walls', [])}
         # `at` is measured from the carrier's from end. Keep the opening's
         # world centre even when its provenance differs from the moved wall.
@@ -377,6 +567,10 @@ def snap(building: dict) -> list[str]:
         new_walls = {o['wall'] for o in invalid if 'wall' in o} - pinned_walls
         new_walls.update(w['id'] for w in walls.values()
                          if math.dist(w['from'], w['to']) <= _EPS and w['id'] not in pinned_walls)
+        if preserve_directions:
+            new_walls.update(w['id'] for w in walls.values() if w['id'] in original_walls
+                             and w['id'] not in pinned_walls and w.get('kind') != 'separator'
+                             and not keeps_direction(original_walls[w['id']], (w['from'], w['to'])))
         new_roofs = {o['section'] for o in invalid if 'section' in o} - pinned_roofs
         if not new_walls and not new_roofs:
             return notes

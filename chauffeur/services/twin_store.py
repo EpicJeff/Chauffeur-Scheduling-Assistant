@@ -946,7 +946,7 @@ def push_round(plan: dict, kind: str, note: str = '', cost: float | None = None,
         _check_base(base)
         previous = _read_round(row, row['current']) if row['current'] is not None else None
         plan, _ = twin_plan.normalize(plan)
-        model, _ = twin_model_bridge.assemble(plan, previous=previous)
+        model, _ = twin_model_bridge.assemble(plan, previous=previous, preserve_read_rooms=kind == 'build')
         return _append_round(row, model, kind, note, cost, run, base, step=step)
 
 
@@ -961,7 +961,8 @@ def update_current(mutator, kind, note='', step=None, cost=None, generation=None
         before = _read_round(row, row['current']) if row['current'] is not None else None
         flat = twin_model_bridge.flatten(before) if before is not None else None
         plan, _ = twin_plan.normalize(mutator(flat))
-        model, _ = twin_model_bridge.assemble(plan, previous=before)
+        model, _ = twin_model_bridge.assemble(plan, previous=before, preserve_read_rooms=kind == 'build',
+                                              preserve_read_lines=kind == 'build')
         if state_mutator is not None:
             state_mutator(row)
         return _append_round(row, model, kind, note=note, cost=cost, step=step, partial=partial)

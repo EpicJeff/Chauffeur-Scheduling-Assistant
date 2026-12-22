@@ -197,6 +197,22 @@ def _piece_meta(items, kind, notes):
             elif (isinstance(src, dict) and isinstance(src.get('sheet'), str)
                   and type(src.get('page')) is int and isinstance(src.get('step'), str)):
                 item['src'] = {key: src[key] for key in ('sheet', 'page', 'step')}
+                if src['step'].startswith('draft_tiles-') and kind in ('wall', 'opening'):
+                    images = src.get('images')
+                    if isinstance(images, list):
+                        item['src']['images'] = [image for image in images if isinstance(image, dict)
+                            and isinstance(image.get('sheet'), str) and type(image.get('page')) is int
+                            and type(image.get('tile')) is int and isinstance(image.get('box'), list)
+                            and len(image['box']) == 4 and all(type(p) is int for p in image['box'])
+                            and isinstance(image.get('pixels'), list) and all(
+                                isinstance(p, list) and len(p) == 2 and all(_number(v) for v in p)
+                                for p in image['pixels'])]
+                joins = src.get('joins')
+                if (kind == 'wall' and src['step'] == 'wall_jog' and isinstance(joins, list)
+                        and len(joins) == 2 and all(isinstance(end, list) and len(end) == 2
+                                                   and valid_id(end[0]) and end[1] in ('from', 'to')
+                                                   for end in joins)):
+                    item['src']['joins'] = joins
             else:
                 notes.append(f'{kind} {item_id}: dropped invalid src.')
         if 'confidence' in item and (not _number(item['confidence'])
@@ -363,7 +379,7 @@ def _roof(building, notes):
             overhang = max(0, min(4, overhang)) if _number(overhang) else 1
             notes.append(f'Roof section {name}: overhang clamped to {overhang}.')
         section['overhang'] = overhang
-        if section.get('pitch_source', 'default') not in ('drawn', 'photos', 'person', 'card', 'default'):
+        if section.get('pitch_source', 'default') not in ('drawn', 'photos', 'elevation', 'person', 'card', 'default'):
             notes.append(f'Roof section {name}: defaulted invalid pitch_source.')
             section['pitch_source'] = 'default'
         section.setdefault('pitch_source', 'default')
