@@ -1,26 +1,28 @@
 """Metered crop reads and whole-building reads in dimensioned building feet."""
 from copy import deepcopy
 import json
+import math
 import re
 
 from services import llm, llm_budget, model_pools, storage, twin_cost, twin_place
 from services.twin_draft import FINISHES_PROMPT
 from services.twin_model_supports import normalize_support
+from services.twin_roof_derive import pitch_from_evidence, ridge_form
 
 
 KINDS = ('sheet_roles', 'outline', 'walls', 'openings', 'rooms', 'registration',
          'roof', 'pitch', 'plot', 'site', 'finishes', 'photo_parts',
-         'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe')
+         'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe', 'heights')
 MAX_OUTPUT = {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384,
               'openings': 16384, 'rooms': 16384, 'registration': 4096,
               'roof': 8192, 'pitch': 2048, 'plot': 8192, 'site': 8192,
               'finishes': 8192, 'photo_parts': 2048,
               'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
-              'photo_map': 4000, 'roof_observe': 16000}
+              'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000}
 THINKING = {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
-            'photo_map': 'low', 'roof_observe': 'medium'}
+            'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low'}
 TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
-           'photo_map': 120, 'roof_observe': 240}
+           'photo_map': 120, 'roof_observe': 240, 'heights': 120}
 OUTPUT_CAP = {'anthropic': 64000, 'openai': 64000, 'gemini': 65536}
 
 # Reuse P0's reading/JSON rules, but its world-coordinate rules do not apply.
@@ -154,6 +156,25 @@ block. If this photo shows none of the building's blocks, return
 {"from_side":"front-left","blocks":[{"id":"block-id","sides":["front","left"]}]}.
 Describe only what is seen. Return only JSON, within 4000 tokens.
 '''
+
+HEIGHT_REFERENCE_INCHES = {'garage_7': 84, 'garage_8': 96, 'entry': 80, 'brick_3': 8}
+PROMPTS['heights'] = '''Measure storey heights in the attached building photos.
+Return only JSON {photos:[{photo, reference:{kind,bottom,top,inches?},
+levels:{L1:{floor,plate},L2:{floor,plate}}}]}. photo is the zero-based index
+of the attached photo. Report PIXEL rows in that photo's own pixels, origin
+at the top and increasing downward. For each photo use a vertical line close
+to the features and on the same facade and depth as the scale reference.
+Avoid foreshortened faces. Mark bottom and top of a known reference in pixels.
+Reference kinds are garage_7 (standard 84-inch garage door), garage_8 (96-inch
+door, only if identified), entry (80-inch entry door), brick_3 (8 inches across
+three standard brick courses), printed (known printed height) and siding
+(printed exposure). For printed or siding also give the reference's inches.
+For siding, measure exactly the number of exposures represented by inches.
+Use the level ids in context. Mark floor at each visible slab, floor band or
+sill line that indicates the floor, and plate at each visible bearing/eave
+line. Assign each row to its own storey. Omit hidden rows and leave out photos
+without a reliable reference. Give pixel measurements only for the features;
+do not calculate or report any height in feet.'''
 PROMPTS['roof_observe'] = '''Observe the visible roof features of each block,
 without choosing a roof form. The first image is the top-view block diagram
 with the street/front marked; all remaining images are photos in order.
@@ -172,7 +193,10 @@ side. Dormer centre is a building coordinate along that side (x for front/rear,
 y for left/right), and width is feet along it, using the diagram's block rect.
 If two photos show different kinds on one side, report that side as a list
 of observations, each with its kind and photo index; code checks the conflict.
-Give a rough pitch per block as numeric rise per 12 when visible. Also give
+Give a pitch per block as numeric rise per 12 only when measurable in the
+photos. If the entire roof is visibly a single plane without a ridge, include
+low_side as its lowest edge (x0 left, x1 right, y0 front, y1 rear). Leave this
+field out when only one face of a multi-plane roof is visible. Also give
 slope_vs_neighbours as lower, same or steeper when the comparison is visible.
 Return {"blocks":{"block-id":{"sides":{"front":{"kind":"slope","photo":0},
 "rear":{"kind":"hidden"},"left":{"kind":"dormer","centre":10,"width":5,"photo":1},
@@ -218,6 +242,7 @@ UNITS AND MEASURING
   when no framing depth is printed; name that default in notes.
 - Require checks.heights: [{level,field:"elevation"|"ceiling"|"plate",value,
   source:"note"|"section"|"elevation"|"photo"|"typical",scale_ref,photo?}].
+  If framing depth is printed, also use field:"framing" on the floor above it.
   Record each height in feet with its level id, source and scale_ref (the printed
   note, size, plan wall length, standard door, or course spacing actually used;
   for typical values state why measurement was impossible). For photo sources
@@ -267,7 +292,12 @@ LEVELS AND WALLS
 
 OPENINGS
 - Read every door swing and cased opening drawn on the plan, including ALL
-  interior doors and passages on interior walls. Every opening sits on a wall
+  interior doors and passages on interior walls. Sweep every room perimeter
+  and count each separate opening, including closets, pocket and bifold doors,
+  and the garage-to-house door. For paired leaves in one opening, give one
+  record for their shared opening. Distinguish vehicle doors (garage), passage
+  openings with no leaf (passage), and folding or sliding windows (window).
+  Every opening sits on a wall
   and names it (except the gable form below). Include each interior host wall
   with its level and full endpoints in walls, even though other partitions
   are left for the rooms read. Never attach an interior opening to an exterior
@@ -298,6 +328,9 @@ OPENINGS
   y0 end, rear the y1 end. For ridge "x", give y instead of x: y is the centre
   along the building y axis, front is the x0 end, rear the x1 end. Gable sill
   and head are measured above the section's PLATE, not the level's floor.
+  Cross-check each elevation and attic plan. Identify the storey whose floor
+  is directly below the sill, even if the roof plate belongs to a lower storey.
+  Emit the opening once, on the actual wall or gable containing it.
 
 FIXTURES
 - Rooms are closed by walls. Fixtures are anchors: read lights, switches,
@@ -308,11 +341,16 @@ FIXTURES
 
 ROOF
 - roof: {sections:[...], extensions:[...]}. Each section is {id, kind, rect,
-  ridge, low_side, pitch, plate, overhang}; kind is gable, hip, shed or flat.
+  ridge, ends, low_side, pitch, pitch_source, plate, overhang}; kind is gable,
+  hip, shed or flat. For a gable or hip give the observed style of each ridge
+  end in ends:{x0,x1} for ridge x or ends:{y0,y1} for ridge y. Use gable, hip
+  or clip. Omit an end when neither drawing nor photo shows its style. Use
+  kind gable with one gable end and one hip end for a mixed roof.
   rect=[x0,y0,x1,y1] follows the bearing wall lines, excluding overhang; give
   overhang separately in feet. ridge is the axis the ridge LINE runs along:
   x runs side to side with gable ends left/right; y runs front to rear. A shed's
-  low_side is its lowest rect edge: x0, x1, y0 or y1. Pitch is rise per 12;
+  low_side is its lowest rect edge: x0, x1, y0 or y1. A shed has one plane
+  with no ridge line. Omit ridge and ends for shed and flat. Pitch is rise per 12;
   plate is the rafters' bearing elevation above the L1 floor.
 - One section per roof mass: each storey block, wing, cross gable, porch roof
   and lean-to. Sections may overlap; their HIGHEST surface wins. Run lower
@@ -323,6 +361,8 @@ ROOF
   inside it are walls below and give bearing rects. Hips run from both eave
   corners of an end to the ridge end; valleys run from inside corners. If the
   ridge reaches the end edge without diagonals meeting it, that end is a gable.
+  Look for the straight eave-to-ridge edge of a gable end. Follow the hip
+  diagonals to the outer corners to distinguish them from valleys.
   A small centred triangle narrower than the end, with its apex on the ridge
   set back from the end and base on the end edge, is a clipped-gable mark:
   a gable wall topped by a small hip, to confirm against elevations. Diagonals
@@ -335,13 +375,15 @@ ROOF
   Report shingle pitches under 2:12 or any roof under 1/4:12 as drawing errors.
   Overhang dimensions are horizontal: record their starting line, assuming
   framing with low confidence only when unstated.
-- These roof sections are evidence only: ridge direction, pitch, clipped-gable
-  marks and dormer positions. The plan supplies ridge direction, pitch and
-  dormer position; photos decide the observed roof form and any clipped end.
+- Read roof form from the roof plan, including when the roof plan is a box
+  on a floor sheet. Use visible photos to confirm its end styles and slopes.
 - Give each section its own plate: a one-storey wing on its own plate, a taller
   block on the upper elevation plus upper plate height. Use pitches:{x0,x1,y0,y1}
-  when slopes differ. If no pitch is drawn, estimate against photos, set
-  pitch_source:"photos" and say so in notes. Check each ridge height against
+  for printed pitches that differ by side. Use pitch_source:"drawn" only
+  for a printed pitch. Next use a pitch measured in photos and mark it
+  pitch_source:"photos". With neither, use pitch_source:"default" and
+  state the default in notes: 8:12 for gable/hip, 3:12 for shed, 0 for flat.
+  Check each ridge height against
   photos: plate + half span * pitch/12 for hips and gables.
 - A bracketed awning is an ordinary shed section with support:{kind:"bracket",
   count:2,inset_ft:0.6,size_ft:0.3}, thickness_ft:0.3 and fascia:false. Give its
@@ -360,9 +402,21 @@ ROOF
 PORCH, STAIRS AND PHOTOS
 - porches: [{id, polygon, floor, columns:[{at:[x,y],size}], screened}] for
   EVERY front, rear and side porch, open or screened; floor 0 for a slab porch.
-  Put columns at every drawn post, with size in feet; screened is a boolean.
-- stairs: [{id, level, from:[x,y], to:[x,y], width, risers, rise_to}]. from is
-  the bottom, to the top, level the starting level, rise_to the reached elevation.
+  Trace the actual porch floor edge. Locate its depth from printed dimension strings,
+  distinguishing the slab or deck edge, the post centre line, fascia/eave, and
+  bearing/framing lines. Follow the extension lines to see which edge a string
+  measures. If an overhang is dimensioned from a post or framing line, apply it
+  only to the feature it measures. Locate each post centre independently from
+  the dimension strings or post offsets; do not assume an inset from the eave.
+  Include every drawn post, with size in feet; screened is a boolean.
+- stairs: [{id, level, from:[x,y], to:[x,y], width, rise_to, to_level?,
+  risers?, risers_source?}]. Follow each flight's UP arrow tail to tip.
+  from is the foot and to the top in the uphill walking direction, including
+  on plans that show a DN arrow pointing the other way. Cross-check stacked
+  flights across their floor plans, then emit each on its starting level.
+  rise_to is the reached elevation in building feet. If it lands at another
+  storey, name it with to_level. Give risers and risers_source:"drawn" only
+  when the drawing explicitly prints the count. Otherwise omit both.
 - Photos confirm the front, roof forms and look, and supply unprinted HEIGHTS
   by the measuring rule in UNITS AND MEASURING. Never take a horizontal plan
   dimension from a photo. Example numbers explain the schema, never this building's dimensions.
@@ -415,8 +469,16 @@ given that level's settled outline, exterior walls, openings, stairs and the
 host walls of settled interior openings in context.
 These host walls are settled and fixed; do not return them.
 Keep its level ids, outlines and shared coordinate frame exactly.
-Return only {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
-from:[x,y],to:[x,y],height,thickness,exterior:false}]} in building feet.
+Return {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
+from:[x,y],to:[x,y],height,thickness,exterior:false}],
+openings:[{id,wall,kind,at,width,sill,head}]} in building feet.
+Sweep every room boundary for missing interior openings, including closets,
+pocket and bifold doors, the garage-to-house door (kind "door") and cased passages.
+Skip openings already shown in context. Name a settled interior wall or a new
+interior wall from this reply. Measure at from that wall's from endpoint to
+the opening centre; sill and head are above its floor. Kinds are door, slider,
+bifold, passage or window. Use window for folding or sliding glazing when
+the opening is a window. Use the printed size if shown.
 Give each room its name exactly as printed on the plan (e.g. BEDROOM 2,
 KITCHEN); use "Room" only when nothing is printed. Trace each room inside
 its level's outline, without overlapping other rooms, covering the enclosed
@@ -648,11 +710,22 @@ def _draft_opening_size(value, building, context, notes):
             ceiling = level.get('ceiling', 9)
             head = max(sorted(set(heads)), key=heads.count) if heads else (8 if ceiling >= 10 else 7 if ceiling >= 9 else 6+8/12)
             out['head'] = head + (level['elevation']-plate if plate is not None else 0)
+            if value.get('kind') == 'door' and 'wall' in value:
+                out['head_defaulted'] = True
             notes.append(f"Opening {label}: head default to level door head {head:g} ft.")
         if known_height and _number(out.get('head')):
             out['sill'] = out['head']-height
             notes.append(f"Opening {label}: sill from head minus printed height.")
     return out
+
+
+_OPENING_KIND_ALIASES = {
+    'pocket door': 'slider', 'sliding door': 'slider',
+    'bifold door': 'bifold', 'bi fold door': 'bifold', 'folding door': 'bifold',
+    'bifold window': 'window', 'bi fold window': 'window', 'folding window': 'window',
+    'sliding window': 'window', 'cased opening': 'passage', 'opening': 'passage',
+    'garage door': 'garage', 'overhead garage door': 'garage',
+}
 
 
 def _parse_draft(kind, answer, v, context=None):
@@ -663,7 +736,8 @@ def _parse_draft(kind, answer, v, context=None):
     """
     signed = lambda x, p: v.numeric(x, p, minimum=-1e308)
     positive = lambda x, p: v.numeric(x, p, positive=True)
-    size_notes = []
+    evidence_notes = []
+    building = None
 
     def boolean(value, path):
         if type(value) is not bool:
@@ -725,6 +799,9 @@ def _parse_draft(kind, answer, v, context=None):
         return out
 
     def opening(value, path):
+        if isinstance(value, dict) and isinstance(value.get('kind'), str):
+            label = ' '.join(value['kind'].lower().replace('-', ' ').split())
+            value = {**value, 'kind': _OPENING_KIND_ALIASES.get(label, label)}
         notes = []
         value = _draft_opening_size(value, building or {}, context, notes)
         out = v.fields(value, path, {
@@ -747,14 +824,18 @@ def _parse_draft(kind, answer, v, context=None):
                 'section': v.text, axis: signed})
         if reference is None:
             return None
-        size_notes.extend(notes)
+        if value.get('head_defaulted') is True and out['kind'] == 'door' and 'wall' in reference:
+            out['head_defaulted'] = True
+        evidence_notes.extend(notes)
         return {**out, **reference}
 
     def section(value, path):
         out = v.fields(value, path, {
             'id': v.text, 'kind': lambda x, p: v.choice(x, p, ('gable', 'hip', 'shed', 'flat')),
-            'rect': rect, 'pitch': lambda x, p: v.numeric(x, p, maximum=24),
-            'plate': signed, 'overhang': v.numeric}, {
+            'rect': rect, 'plate': signed, 'overhang': v.numeric}, {
+            'pitch': lambda x, p: v.numeric(
+                x, p, minimum=-1e308 if value.get('kind') in ('gable', 'hip')
+                and value.get('pitch_source') == 'drawn' else 0, maximum=24) if x is not None else None,
             'name': v.text, 'level': v.text,
             'support': v.object,
             'host': lambda x, p: v.fields(x, p, {'wall': v.text, 'edge': integer}),
@@ -776,8 +857,28 @@ def _parse_draft(kind, answer, v, context=None):
                 side: lambda x, p: v.numeric(x, p, maximum=24) for side in ('x0', 'x1', 'y0', 'y1')})})
         if out is None:
             return None
+        gable_ends = value.get('gable_ends')
         if out['kind'] in ('gable', 'hip'):
+            if gable_ends is not None and not isinstance(gable_ends, list):
+                v.bad(path + '.gable_ends', 'expected a list')
             extra = v.fields(value, path, {'ridge': lambda x, p: v.choice(x, p, ('x', 'y'))})
+            if extra is not None:
+                ridge = extra['ridge']
+                keys = (ridge + '0', ridge + '1')
+                styles = None
+                gables = (v.items(gable_ends, path + '.gable_ends',
+                                  lambda x, p: v.choice(x, p, keys))
+                          if isinstance(gable_ends, list) else None)
+                if 'ends' in value and v.object(value['ends'], path + '.ends') is not None:
+                    styles = {}
+                    for end, style in value['ends'].items():
+                        if (v.choice(end, path + '.ends', keys) is not None
+                                and v.choice(style, path + '.ends.' + end, ('gable', 'hip', 'clip')) is not None):
+                            styles[end] = style
+                elif gables is not None and len(gables) == len(gable_ends):
+                    styles = {end: 'gable' if end in gables else 'hip' for end in keys}
+                if styles:
+                    out['kind'], extra['ends'] = ridge_form(out['kind'], ridge, styles)
         elif out['kind'] == 'shed':
             extra = v.fields(value, path, {
                 'low_side': lambda x, p: v.choice(x, p, ('x0', 'x1', 'y0', 'y1'))})
@@ -786,6 +887,15 @@ def _parse_draft(kind, answer, v, context=None):
         if extra is None:
             return None
         out = deepcopy({**out, **extra})
+        source, pitch = out.get('pitch_source'), out.get('pitch')
+        if pitch is None or source in ('drawn', 'photos', 'default'):
+            out['pitch'], out['pitch_source'] = pitch_from_evidence(
+                out['kind'], drawn=pitch if source == 'drawn' else None,
+                photos=pitch if source == 'photos' else None)
+        if (out['kind'] in ('gable', 'hip') and source == 'drawn'
+                and pitch is not None and pitch <= 0 and out['pitch_source'] == 'default'):
+            evidence_notes.append(
+                f"Roof {out['id']}: drawn pitch {pitch:g}:12 replaced by default {out['pitch']:g}:12.")
         notes = []
         normalize_support(out, notes)
         for note in notes:
@@ -816,7 +926,8 @@ def _parse_draft(kind, answer, v, context=None):
         {'id': v.text, 'wall': v.text})
     stair = lambda x, p: v.fields(x, p, {
         'level': v.text, 'from': point, 'to': point, 'width': positive,
-        'risers': positive, 'rise_to': signed}, {'id': v.text})
+        'rise_to': signed}, {'id': v.text, 'to_level': v.text, 'risers': positive,
+                            'risers_source': lambda x, p: v.choice(x, p, ('drawn', 'estimated'))})
     roof = lambda x, p: v.fields(x, p, {
         'sections': lambda x, p: v.items(x, p, section)}, {
         'extensions': lambda x, p: v.items(x, p, extension)})
@@ -875,15 +986,20 @@ def _parse_draft(kind, answer, v, context=None):
                 out['low_side'] = None
             return out if len(v.problems) == before else None
 
-        return v.fields(answer, kind, {
+        checked = v.fields(answer, kind, {
             'changes': lambda x, p: v.items(x, p, change),
             'add': additions,
             'remove': lambda x, p: v.items(x, p, v.text)}, {
             'notes': lambda x, p: v.items(x, p, v.text)}) or {}
+        if evidence_notes:
+            checked['notes'] = list(dict.fromkeys([*checked.get('notes', []), *evidence_notes]))
+        return checked
 
     if kind == 'draft_rooms':
+        building = answer
         out = v.fields(answer, kind, {'rooms': lambda x, p: v.items(x, p, room)},
-                       {'walls': lambda x, p: v.items(x, p, wall)}) or {}
+                       {'walls': lambda x, p: v.items(x, p, wall),
+                        'openings': lambda x, p: v.items(x, p, opening)}) or {}
         out.setdefault('walls', [])
         for item in out.get('rooms', []):
             if not item['name'].strip():
@@ -899,6 +1015,8 @@ def _parse_draft(kind, answer, v, context=None):
                         kept.append(item)
                 if key in out:
                     out[key] = kept
+        if evidence_notes:
+            out['notes'] = list(dict.fromkeys(evidence_notes))
         return out
 
     building_fields = {
@@ -946,7 +1064,7 @@ def _parse_draft(kind, answer, v, context=None):
             before = len(v.problems)
             checked = v.fields(value, path, {
                 'level': nonempty,
-                'field': lambda x, p: v.choice(x, p, ('elevation', 'ceiling', 'plate')),
+                'field': lambda x, p: v.choice(x, p, ('elevation', 'ceiling', 'plate', 'framing')),
                 'value': signed,
                 'source': lambda x, p: v.choice(x, p, ('note', 'section', 'elevation', 'photo', 'typical')),
                 'scale_ref': nonempty}, {'photo': lambda x, p: integer(x, p) if x is not None else None})
@@ -957,9 +1075,63 @@ def _parse_draft(kind, answer, v, context=None):
             out['checks'].pop('heights')
         else:
             out['checks']['heights'] = checked
-    if size_notes:
-        out['notes'] = list(dict.fromkeys([*out.get('notes', []), *size_notes]))
+    if evidence_notes:
+        out['notes'] = list(dict.fromkeys([*out.get('notes', []), *evidence_notes]))
     return out
+
+
+def _parse_heights(answer, v, context):
+    context = context or {}
+    level_order = [l['id'] for l in context.get('levels', [])]
+    row = lambda x, p: v.numeric(x, p, maximum=100_000)
+    seen = set()
+
+    def photo(value, path):
+        def index(x, p):
+            if type(x) is int and 0 <= x < context.get('photo_count', math.inf) and x not in seen:
+                return x
+            v.bad(p, 'expected a unique attached photo index')
+
+        def reference(x, p):
+            parsed = v.fields(x, p, {'kind': lambda x, p: v.choice(
+                x, p, (*HEIGHT_REFERENCE_INCHES, 'printed', 'siding')), 'bottom': row, 'top': row})
+            if parsed is None:
+                return None
+            if parsed['bottom'] - parsed['top'] < 1:
+                v.bad(p, 'reference bottom must be at least one pixel below its top')
+                return None
+            if parsed['kind'] not in HEIGHT_REFERENCE_INCHES:
+                inches = v.numeric(x.get('inches'), p + '.inches', positive=True, maximum=1200)
+                if inches is None:
+                    return None
+                parsed['inches'] = inches
+            return parsed
+
+        parsed = v.fields(value, path, {'photo': index, 'reference': reference, 'levels': v.object})
+        if parsed is None:
+            return None
+        levels = {}
+        for lid, measurement in parsed['levels'].items():
+            p = f'{path}.levels.{lid}'
+            if level_order and lid not in level_order:
+                v.bad(p, 'unknown level')
+                continue
+            before = len(v.problems)
+            rows = v.fields(measurement, p, {}, {'floor': row, 'plate': row})
+            if len(v.problems) != before:
+                return None
+            if rows:
+                levels[lid] = rows
+        ordered = [levels[lid][field] for lid in (level_order or list(levels)) if lid in levels
+                   for field in ('floor', 'plate') if field in levels[lid]]
+        if any(a <= b for a, b in zip(ordered, ordered[1:])):
+            v.bad(path + '.levels', 'floor and plate rows must ascend in storey order')
+            return None
+        seen.add(parsed['photo'])
+        return {**parsed, 'levels': levels}
+
+    photos = v.items(answer.get('photos'), 'heights.photos', photo)
+    return {'photos': photos} if photos is not None else {}
 
 
 def _parse_photo_read(kind, answer, v, context):
@@ -1027,6 +1199,7 @@ def _parse_photo_read(kind, answer, v, context):
             continue
         checked = v.fields(item, path, {'sides': side_map}, {
             'pitch': lambda x, p: v.numeric(x, p, maximum=24),
+            'low_side': lambda x, p: v.choice(x, p, ('x0', 'x1', 'y0', 'y1')),
             'slope_vs_neighbours': lambda x, p: v.choice(x, p, ('lower', 'same', 'steeper'))})
         if checked is not None:
             out[bid] = checked
@@ -1044,6 +1217,8 @@ def parse(kind, answer, context=None):
         return {}, ['kind: unknown read kind']
     if v.object(answer, kind) is None:
         return {}, v.problems
+    if kind == 'heights':
+        return _parse_heights(answer, v, context), v.problems
     if kind in ('photo_map', 'roof_observe'):
         fragment = _parse_photo_read(kind, answer, v, context)
         return fragment, v.problems
@@ -1242,6 +1417,8 @@ def parse(kind, answer, context=None):
 
 
 def _usable(kind, fragment, problems):
+    if kind == 'heights':
+        return 'photos' in fragment and (bool(fragment['photos']) or not problems)
     if kind == 'photo_map':
         return ('from_side' in fragment and 'blocks' in fragment
                 and (bool(fragment['blocks']) or not problems))

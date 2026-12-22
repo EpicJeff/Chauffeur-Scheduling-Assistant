@@ -79,12 +79,13 @@ DRAFT_KINDS = ('draft', 'draft_level', 'draft_rooms')
 
 def scenario_kinds_and_output_caps_are_pinned():
     # Whole-building draft task 5: the three draft kinds join the step kinds.
-    check(twin_reads.KINDS == STEP_KINDS + DRAFT_KINDS + ('roof_check', 'photo_map', 'roof_observe'), twin_reads.KINDS)
+    check(twin_reads.KINDS == STEP_KINDS + DRAFT_KINDS + ('roof_check', 'photo_map', 'roof_observe', 'heights'),
+          twin_reads.KINDS)
     check(twin_reads.MAX_OUTPUT == {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384, 'openings': 16384,
                                     'rooms': 16384, 'registration': 4096, 'roof': 8192, 'pitch': 2048,
                                     'plot': 8192, 'site': 8192, 'finishes': 8192, 'photo_parts': 2048,
                                     'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
-                                    'photo_map': 4000, 'roof_observe': 16000},
+                                    'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000},
           twin_reads.MAX_OUTPUT)
 
 
@@ -424,10 +425,10 @@ def test_draft_call_settings():
               and c['timeout_s'] == 300 and c['strict_json'] == 'lenient' and c['max_models'] == 1,
               (kind, {k: c.get(k) for k in ('thinking_level', 'max_output_tokens', 'timeout_s', 'strict_json')}))
     check(twin_reads.THINKING == {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
-                                'photo_map': 'low', 'roof_observe': 'medium'},
+                                'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low'},
           twin_reads.THINKING)
     check(twin_reads.TIMEOUT == {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
-                               'photo_map': 120, 'roof_observe': 240}, twin_reads.TIMEOUT)
+                               'photo_map': 120, 'roof_observe': 240, 'heights': 120}, twin_reads.TIMEOUT)
     with Pool(answer=fixture('outline')) as pool:
         twin_reads.read('outline', [img()], {'level': 'Main floor'}, run='r1', step='outline:L1')
     c = pool.calls[0]
@@ -581,6 +582,73 @@ def test_parse_draft_shape():
     check(frag.get('pages') == _pages([a1, a2]), ('only the page with two anchors is kept', frag.get('pages')))
 
 
+def test_parse_draft_roof_forms_and_pitch_sources():
+    base = dict(rect=[0, 0, 24, 16], plate=9, overhang=1)
+    sections = [
+        dict(base, id='hip', kind='gable', ridge='x',
+             ends={'x0': 'hip', 'x1': 'hip'}, pitch=4, pitch_source='drawn'),
+        dict(base, id='shed', kind='shed', low_side='y1', pitch=2, pitch_source='photos',
+             ridge='x', ends={'x0': 'gable'}),
+        dict(base, id='mixed', kind='gable', ridge='y', gable_ends=['y0'],
+             pitch=5, pitch_source='drawn'),
+        dict(base, id='clip', kind='gable', ridge='y',
+             ends={'y0': 'clip', 'y1': 'hip'}, pitch=12, pitch_source='default'),
+        dict(base, id='unseen', kind='shed', low_side='x0', pitch=None, pitch_source='default'),
+    ]
+    for kind in DRAFT_KINDS[:2]:
+        building = {'roof': {'sections': sections}}
+        if kind == 'draft':
+            building.update(levels=[], walls=[], openings=[], rooms=[], stairs=[])
+        answer = {'building': building}
+        before = copy.deepcopy(answer)
+        fragment, problems = twin_reads.parse(kind, answer)
+        check(not problems, problems)
+        rows = fragment['building']['roof']['sections']
+        check([(r['kind'], r.get('ends'), r['pitch'], r['pitch_source']) for r in rows] == [
+            ('hip', {'x0': 'hip', 'x1': 'hip'}, 4, 'drawn'),
+            ('shed', None, 2, 'photos'),
+            ('gable', {'y0': 'gable', 'y1': 'hip'}, 5, 'drawn'),
+            ('gable', {'y0': 'clip', 'y1': 'hip'}, 8, 'default'),
+            ('shed', None, 3, 'default'),
+        ], rows)
+        check(rows[1]['low_side'] == 'y1' and 'ridge' not in rows[1], rows[1])
+        parsed, problems = twin_reads.parse(kind, fragment)
+        check(not problems and parsed == fragment, (parsed, problems))
+        check(answer == before, 'raw reply is unchanged')
+
+
+def test_parse_draft_invalid_gable_ends_and_drawn_pitch():
+    base = dict(id='roof', kind='gable', ridge='x', rect=[0, 0, 24, 16],
+                plate=9, overhang=1, pitch_source='drawn')
+    for kind in ('gable', 'hip'):
+        for pitch in (0, -2):
+            section = dict(base, kind=kind, pitch=pitch)
+            answer = {'building': {'roof': {'sections': [section]}}}
+            fragment, problems = twin_reads.parse('draft_level', answer)
+            check(not problems, problems)
+            row = fragment['building']['roof']['sections'][0]
+            check((row['pitch'], row['pitch_source']) == (8, 'default'), row)
+            check(any('drawn' in n and 'default' in n for n in fragment['notes']), fragment)
+            section['gable_ends'] = {'x0': 'gable'}
+            _, problems = twin_reads.parse('draft_level', answer)
+            check(any('gable_ends' in p and 'list' in p for p in problems), problems)
+    for kind, ends in (('gable', None), ('hip', None), ('shed', {'ignored': 1}), ('flat', ['x0'])):
+        section = dict(base, kind=kind, pitch=4, low_side='y0', gable_ends=ends)
+        fragment, problems = twin_reads.parse('draft_level', {'building': {'roof': {'sections': [section]}}})
+        check(not problems and fragment['building']['roof']['sections'][0]['kind'] == kind, problems)
+
+
+def test_rooms_names_the_kind_of_the_garage_to_house_door():
+    prompt = twin_reads.PROMPTS['draft_rooms']
+    check('garage-to-house door (kind "door")' in prompt, prompt)
+
+
+def test_draft_reads_dimensioned_porch_edges_and_post_centres():
+    for kind in ('draft', 'draft_level'):
+        prompt = twin_reads.PROMPTS[kind]
+        check('porch floor edge' in prompt and 'post centre' in prompt and 'dimension strings' in prompt, kind)
+
+
 def test_parse_draft_level_shape():
     building = spike_answer()['building']
     for level in building['levels']:
@@ -634,6 +702,17 @@ def test_parse_draft_rooms_without_walls():
     with Pool(answer={'rooms': [room]}) as pool:
         result = twin_reads.read('draft_rooms', [img()], {}, run='r1', step='draft_rooms')
     check(result == {'rooms': [room], 'walls': []} and len(pool.calls) == 1, result)
+
+
+def test_rooms_opening_explicit_kind_aliases():
+    read = dict(wall='w', at=4, width=3, sill=0, head=7)
+    aliases = [('pocket door', 'slider'), ('bi-fold door', 'bifold'),
+               ('folding window', 'window'), ('cased opening', 'passage'),
+               ('overhead garage door', 'garage')]
+    fragment, problems = twin_reads.parse('draft_rooms', {'rooms': [], 'openings': [
+        dict(read, kind=kind) for kind, _ in aliases]})
+    check(not problems and [o['kind'] for o in fragment['openings']] == [k for _, k in aliases],
+          (fragment, problems))
 
 
 def test_draft_rooms_prompt_scope():
@@ -957,7 +1036,8 @@ def test_photo_reads_call_settings():
     for kind, images, effort, limit, answer, context in (
             ('photo_map', [img(), img()], 'low', 4000, PHOTO_MAP_ANSWER, _photo_map_context()),
             ('roof_observe', [img(), img(), img(), img()], 'medium', 16000, ROOF_OBSERVE_ANSWER,
-             _roof_observe_context())):
+             _roof_observe_context()),
+            ('heights', [img()], 'low', 3000, {'photos': []}, {'photo_count': 1, 'levels': []})):
         _fresh()
         with Pool(answer=copy.deepcopy(answer)) as pool:
             out = twin_reads.read(kind, images, context, run='r4', step=kind)
@@ -1132,10 +1212,15 @@ if __name__ == '__main__':
                test_size_inputs_with_malformed_geometry_are_problems_not_crashes,
                test_draft_prompt_generic,
                test_parse_draft_shape,
+               test_parse_draft_roof_forms_and_pitch_sources,
+               test_parse_draft_invalid_gable_ends_and_drawn_pitch,
+               test_rooms_names_the_kind_of_the_garage_to_house_door,
+               test_draft_reads_dimensioned_porch_edges_and_post_centres,
                test_parse_draft_level_shape,
                test_parse_draft_rooms_shape,
                test_parse_draft_rooms_without_walls,
                test_draft_rooms_prompt_scope,
+               test_rooms_opening_explicit_kind_aliases,
                test_small_output_cap_skips_to_fallback,
                test_parse_draft_rooms_blank_name_becomes_room,
                test_draft_rooms_prompt_asks_names_as_printed,

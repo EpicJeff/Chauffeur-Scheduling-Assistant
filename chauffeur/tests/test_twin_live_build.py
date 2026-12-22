@@ -48,6 +48,9 @@ class Reader(ReplayReader):
                                 {'page': 2, 'role': 'floor', 'level': 'Loft'},
                                 {'page': 3, 'role': 'roof', 'level': None}]}
             self.kinds.append(kind)
+        elif kind == 'heights':
+            self.kinds.append(kind)
+            result = {'photos': []}
         else:
             result = super().__call__(kind, images, context, run=run, step=step)
         twin_cost.record('step:' + kind, [{'model': 'anthropic:claude-sonnet-5-5',
@@ -99,6 +102,10 @@ def scenario_record_replay_and_redaction():
               for b in footprints), 'named plot footprint accepted through setup service')
     saved = list((root / 'reads').glob('*.json'))
     check(saved, 'model answers recorded')
+    roof_reads = [(path.stem, json.loads(path.read_text())['kind']) for path in sorted(saved)]
+    check([(key, kind) for key, kind in roof_reads if kind in ('photo_map', 'roof_observe')] == [
+        ('main-house-draft-3', 'photo_map'), ('main-house-draft-4', 'roof_observe'),
+    ], roof_reads)
     for path in saved:
         row = json.loads(path.read_text())
         check({'answer', 'usage', 'model', 'kind', 'step', 'context_digest'} <= row.keys(), row.keys())
@@ -141,6 +148,67 @@ def scenario_record_replay_and_redaction():
         check(missing.stem in output.getvalue(), output.getvalue())
 
 
+def scenario_heights_record_resume_and_legacy_replay():
+    class HeightsReader(Reader):
+        def __call__(self, kind, images, context, *, run, step):
+            if kind == 'heights':
+                self.kinds.append(kind)
+                lid = context['levels'][0]['id']
+                return {'photos': [{'photo': 0, 'reference': {'kind': 'garage_7', 'bottom': 200, 'top': 130},
+                                    'levels': {lid: {'floor': 200, 'plate': 101}}}]}
+            result = super().__call__(kind, images, context, run=run, step=step)
+            if kind == 'draft' and context['building']['id'] == 'main-house':
+                result['building']['levels'][0]['ceiling'] = 9
+                result['checks'] = {}
+            return result
+
+    def ceiling(root):
+        model = json.loads((root / 'generated.chauffeur-house.json').read_text())['model']
+        return next(b for b in model['buildings'] if b['id'] == 'main-house')['levels'][0]['ceiling']
+
+    class FailingHeightsReader(HeightsReader):
+        def __call__(self, kind, images, context, *, run, step):
+            if kind == 'heights':
+                self.kinds.append(kind)
+                raise OSError('height fixture timed out: ' + SECRET)
+            return super().__call__(kind, images, context, run=run, step=step)
+
+    root = Path(tempfile.mkdtemp(prefix='twin_live_heights_'))
+    recordings = root / 'reads'
+    path = recordings / 'main-house-heights.json'
+    check(run(root, reader=FailingHeightsReader()) == 0 and ceiling(root) == 9, 'fallback build')
+    notes = (root / 'generated.chauffeur-house.json.notes.txt').read_text()
+    check('height fixture timed out' in notes and SECRET not in notes, 'failure reason is logged and redacted')
+    check(not path.exists(), 'failed heights reply was not recorded')
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume after failed heights')
+    check(reader.kinds == ['heights'], reader.kinds)
+    saved = path.read_bytes()
+    check(json.loads(saved)['kind'] == 'heights' and ceiling(root) == 10, 'recorded measured height')
+    check(not (recordings / 'pool-house-heights.json').exists(), 'untagged building')
+    path.unlink()
+    check(run(root, replay=recordings) == 0 and ceiling(root) == 9, 'old replay keeps draft height')
+    notes = (root / 'generated.chauffeur-house.json.notes.txt').read_text()
+    check('Missing optional recording main-house-heights; kept draft heights.' in notes, 'legacy replay log')
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume with missing heights')
+    check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10, reader.kinds)
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0 and not reader.kinds, 'resume with recorded heights')
+    empty = json.dumps({'kind': 'heights', 'step': 'draft', 'answer': {'photos': []}})
+    path.write_text(empty, encoding='utf-8')
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume with a recorded empty heights answer')
+    check(len(reader.kinds) == 0 and ceiling(root) == 9, (reader.kinds, ceiling(root)))
+    check(path.read_text(encoding='utf-8') == empty, 'empty recording was preserved')
+    for answer in ({'error': 'old failure'}, {'error': True}, {'error': '', 'photos': []}, {'photos': None}):
+        path.write_text(json.dumps({'kind': 'heights', 'step': 'draft', 'answer': answer}), encoding='utf-8')
+        reader = HeightsReader()
+        check(run(root, resume=recordings, reader=reader) == 0, 'resume with an unusable heights recording')
+        check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10,
+              (answer, reader.kinds))
+
+
 def scenario_budget_and_unsafe_storage():
     root = Path(tempfile.mkdtemp(prefix='twin_live_build_budget_'))
     reader = Reader()
@@ -172,7 +240,7 @@ def scenario_real_ceiling():
         storage.patch_settings({'llm_provider': tool.PROVIDERS[model]['llm_provider'],
                                 'model_pool_pro': ''})
         candidates = pools.models_for('twin', storage.get_settings(), paid=True)
-        for kind in ('draft', 'outline', 'photo_map'):
+        for kind in ('draft', 'outline', 'photo_map', 'heights'):
             # Exercise provider caps too, rather than only today's equal limits.
             with patch.dict(reads.OUTPUT_CAP, {'anthropic': 32000, 'gemini': 48000}):
                 inputs_per_attempt = (math.ceil((len(reads.PROMPTS[kind]) + len(json.dumps(
@@ -522,6 +590,26 @@ def scenario_resume_order_checks_and_key_requirement():
                 raise AssertionError('combined resume mode accepted')
 
 
+def scenario_unassigned_photo_warns_and_keeps_default():
+    root = Path(tempfile.mkdtemp(prefix='twin_live_build_photos_'))
+    args = inputs(root)
+    unassigned = root / 'unassigned.jpg'
+    unassigned.write_bytes(_jpeg())
+    args['photos'].append(unassigned)
+    engine_tests._fresh()
+    warning = io.StringIO()
+    with contextlib.redirect_stderr(warning):
+        code = _tool().build_place(**args, budget=10, models=['claude'], key_dir=_keys(),
+                                   reader=Reader(), ceiling=lambda kind: .01,
+                                   record_dir=root / 'reads', out=root / 'house.json')
+    check(code == 0, code)
+    check('unassigned' in warning.getvalue().lower()
+          and 'pool-house' in warning.getvalue(), warning.getvalue())
+    doc = json.loads((root / 'house.json').read_text())
+    check(sorted(doc['state']['place']['photo_tags'].values()) == [['main-house'], ['pool-house']],
+          doc['state']['place']['photo_tags'])
+
+
 def scenario_cli_photos_and_error_label():
     tool = _tool()
     root = Path(tempfile.mkdtemp(prefix='twin_live_build_cli_'))
@@ -542,11 +630,13 @@ def scenario_cli_photos_and_error_label():
 if __name__ == '__main__':
     import traceback
     failed = 0
-    for fn in (scenario_record_replay_and_redaction, scenario_budget_and_unsafe_storage,
+    for fn in (scenario_record_replay_and_redaction, scenario_heights_record_resume_and_legacy_replay,
+               scenario_budget_and_unsafe_storage,
                scenario_real_ceiling, scenario_pause_decisions, scenario_stream_record_replay,
                scenario_roles_and_terminal_pause, scenario_repeated_keys_and_error_redaction,
                scenario_concurrent_budget_and_paired_keys, scenario_disposable_outline_refused,
                scenario_late_failure_has_no_output, scenario_cli_photos_and_error_label,
+               scenario_unassigned_photo_warns_and_keeps_default,
                scenario_resume_partial_recordings, scenario_resume_order_checks_and_key_requirement):
         try:
             fn()
