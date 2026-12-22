@@ -386,6 +386,27 @@ def _canonical(flat, nd=3):
     return sorted(out)
 
 
+def test_coplanar_rake_keeps_one_skin(js):
+    main = dict(id='main', kind='gable', rect=[-10, 0, 10, 20], ridge='y', plate=10, pitch=8, overhang=1)
+    # The narrower gable meets the main rake at y=20. Their right slopes
+    # coincide because they share the right eave and pitch.
+    rear = {**main, 'id': 'rear', 'rect': [-8, 20, 10, 35]}
+    raw = js.run({'raw': [main, rear]})
+    x, y = 4.123, 20.37  # Inside the rake strip, away from triangle borders.
+    hits = []
+    for ax, ay, az, bx, by, bz, cx, cy, cz in _triangles(raw['positions']):
+        det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(det) < 1e-12:
+            continue
+        a = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / det
+        b = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / det
+        c = 1 - a - b
+        if min(a, b, c) >= -1e-9:
+            hits.append(a * az + b * bz + c * cz)
+    check(len(hits) == 1, ('coplanar rake must have one roof skin', hits))
+    check(close(hits, [10 + (10 - x) * 8 / 12]), hits)
+
+
 def _mesh_digest(js, sections):
     import hashlib
     raw = js.run({'raw': sections})
@@ -488,6 +509,7 @@ if __name__ == '__main__':
                    scenario_nothing_hides_under_another_section,
                    scenario_gable_ends_exist_and_face_out,
                    scenario_every_roof_triangle_faces_up,
+                   test_coplanar_rake_keeps_one_skin,
                    test_step_face_between_overlapping_hips,
                    test_no_step_where_continuous,
                    test_mixed_ends_gable_then_hip,

@@ -1,0 +1,650 @@
+{
+  "id": "neo_traditional_c",
+  "class": "L",
+  "source": {
+    "kind": "government",
+    "url": "https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/arcgis/rest/services/ODC_PROP_BUILDINGOUTLINES_A/FeatureServer/111/query?where=BUILDING_I%3D27551&outFields=*&outSR=4326&f=json",
+    "licence": "CC0 1.0 Public Domain (Denver Open Data Catalog)",
+    "era": 2003,
+    "note": "Denver Assessor ODC_real_property_residential_characteristics PARID 0128324015000 (8081 E 26th Ave), CCYRBLT=2003, 1,185 sf living area; GPS (39.754696, -104.894027), courtyard green on left, yellow neighbor 8071 behind-left, white neighbor 2607 N Ulster to right match BLDG_I=27551 (36.9x61.6 ft L-footprint).",
+    "photo": {
+      "url": "https://www.flickr.com/photos/davidwilson1949/25173001693/",
+      "licence": "CC BY 2.0",
+      "author": "davidwilson1949"
+    }
+  },
+  "footprint": [
+    [
+      0,
+      7.8
+    ],
+    [
+      36.9,
+      7.8
+    ],
+    [
+      36.9,
+      23.6
+    ],
+    [
+      35.3,
+      23.6
+    ],
+    [
+      35.3,
+      61.6
+    ],
+    [
+      10.2,
+      61.6
+    ],
+    [
+      10.2,
+      43.6
+    ],
+    [
+      0,
+      43.6
+    ]
+  ],
+  "wall_footprints": true,
+  "base": 1,
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 1
+  },
+  "materials": {
+    "siding": {
+      "id": "lap_siding_smooth",
+      "color": "#53616b"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#eee8da"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#845332"
+    },
+    "roof": {
+      "id": "architectural_shingle",
+      "color": "#655f54"
+    }
+  },
+  "porches": [
+    {
+      "id": "front-porch",
+      "level": "main",
+      "floor": 0,
+      "polygon": [
+        [
+          0,
+          0
+        ],
+        [
+          34.5,
+          0
+        ],
+        [
+          34.5,
+          7.8
+        ],
+        [
+          0,
+          7.8
+        ]
+      ],
+      "columns": [
+        {
+          "at": [
+            0.6,
+            0.6
+          ],
+          "size": 0.6
+        },
+        {
+          "at": [
+            11.5,
+            0.6
+          ],
+          "size": 0.6
+        },
+        {
+          "at": [
+            23,
+            0.6
+          ],
+          "size": 0.6
+        },
+        {
+          "at": [
+            33.9,
+            0.6
+          ],
+          "size": 0.6
+        }
+      ],
+      "stairs": [
+        {
+          "at": [
+            17.25,
+            0
+          ],
+          "width_ft": 4,
+          "riser_in": 6,
+          "tread_in": 11
+        }
+      ],
+      "sides": {
+        "type": "railing",
+        "lower": "pickets",
+        "rail_in": 36,
+        "skip": [
+          [
+            17.25,
+            0
+          ],
+          [
+            17.25,
+            7.8
+          ]
+        ],
+        "materials": {
+          "frame": {
+            "id": "painted_trim",
+            "color": "#eee8da"
+          },
+          "lower": {
+            "id": "painted_trim",
+            "color": "#eee8da"
+          }
+        }
+      }
+    }
+  ],
+  "gable_openings": [
+    {
+      "id": "front-upper-pair",
+      "section": "main-gable",
+      "gable": "front",
+      "kind": "window",
+      "x": 17.65,
+      "width": 6,
+      "sill": 3,
+      "head": 8,
+      "split": "double_hung",
+      "panels": 2
+    },
+    {
+      "id": "derived-front-upper-pair-rear",
+      "section": "main-gable",
+      "gable": "rear",
+      "kind": "window",
+      "x": 17.65,
+      "width": 6,
+      "sill": 3,
+      "head": 8,
+      "split": "double_hung",
+      "panels": 2,
+      "derived": "rule"
+    }
+  ],
+  "openings": {
+    "main-w0": [
+      {
+        "id": "front-left",
+        "at": 7,
+        "width": 4,
+        "sill": 2,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung"
+      },
+      {
+        "id": "entry",
+        "at": 17.25,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "kind": "door"
+      },
+      {
+        "id": "front-right",
+        "at": 27,
+        "width": 4,
+        "sill": 2,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung"
+      }
+    ],
+    "main-w1": [
+      {
+        "id": "side-front",
+        "at": 6,
+        "width": 3.5,
+        "sill": 2,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung"
+      }
+    ],
+    "dormer-w1": [
+      {
+        "id": "dormer-window",
+        "at": 6,
+        "width": 3,
+        "sill": 1.5,
+        "head": 5.5,
+        "kind": "window",
+        "split": "double_hung"
+      }
+    ],
+    "garage-w1": [
+      {
+        "id": "garage-side-small",
+        "at": 8,
+        "width": 2.5,
+        "sill": 3.5,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung"
+      }
+    ],
+    "garage-w3": [
+      {
+        "kind": "door",
+        "at": 4.25,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "panels": 1,
+        "id": "derived-service-garage-w3",
+        "derived": "rule"
+      },
+      {
+        "width": 4,
+        "sill": 2,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung",
+        "at": 10.25,
+        "id": "derived-garage-w3-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w4-1": [
+      {
+        "kind": "slider",
+        "at": 5.0,
+        "width": 6,
+        "sill": 0,
+        "head": 6.666666666666667,
+        "panels": 2,
+        "id": "derived-patio-main-w4-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w3": [
+      {
+        "width": 4,
+        "sill": 2,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung",
+        "at": 10.0,
+        "id": "derived-main-w3-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w5": [
+      {
+        "width": 4,
+        "sill": 2,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung",
+        "at": 8.0,
+        "id": "derived-main-w5-1",
+        "derived": "rule"
+      },
+      {
+        "width": 4,
+        "sill": 2,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung",
+        "at": 28.0,
+        "id": "derived-main-w5-2",
+        "derived": "rule"
+      }
+    ],
+    "garage-w2": [
+      {
+        "width": 4,
+        "sill": 2,
+        "head": 7,
+        "kind": "window",
+        "split": "double_hung",
+        "at": 12.5,
+        "id": "derived-garage-w2-1",
+        "derived": "rule"
+      }
+    ]
+  },
+  "estimates": [
+    "Street outline is porch roof; main wall starts y7.8. Source right bump retained, rear 0.1 ft skew squared. Base1 ft from estimated stair rises, attached rear garage at grade (-1 ft).",
+    "Main plate9; half storey is the ordinary gable interior without invented low exterior knee windows. Main eave estimated at1.6 ft to cover the1.6 ft right wall projection beyond the35.3 ft bearing rect; no uncovered roof strip or additional roof shape. Walled side dormer floor10/plate16.5, main pitch10/12, dormer7/12, garage8/12, hip porch4/12.",
+    "Four square white porch columns and white pickets; blue-grey lap, wood tone door and brown architectural shingles. All opening positions, dimensions beyond source, eaves and exact colours are photo estimates. Peak truss omitted; paired gable unit uses ordinary aperture. No invented alley-facing garage door; hidden openings rule-derived only.",
+    "Busy full porch and rigid right dormer fix x; y zones are blank runs beyond dormer and within rear wing.",
+    "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
+    "Derived opening derived-patio-main-w4-1 on main-w4-1: rule, not photo evidence.",
+    "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-main-w5-2 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-garage-w2-1 on garage-w2: rule, not photo evidence.",
+    "Derived opening derived-garage-w3-1 on garage-w3: rule, not photo evidence.",
+    "Derived opening derived-front-upper-pair-rear: mirrored evidenced gable unit by rule, not photo evidence."
+  ],
+  "max_stretch": 0.1011,
+  "fixed_axes": [
+    "x"
+  ],
+  "elastic": {
+    "y": [
+      [
+        35.01,
+        42.59
+      ],
+      [
+        44.61,
+        60.6
+      ]
+    ]
+  },
+  "levels": [
+    {
+      "id": "main",
+      "elevation": 0,
+      "ceiling": 9,
+      "outline": [
+        [
+          0,
+          7.8
+        ],
+        [
+          36.9,
+          7.8
+        ],
+        [
+          36.9,
+          23.6
+        ],
+        [
+          35.3,
+          23.6
+        ],
+        [
+          35.3,
+          61.6
+        ],
+        [
+          10.2,
+          61.6
+        ],
+        [
+          10.2,
+          43.6
+        ],
+        [
+          0,
+          43.6
+        ]
+      ]
+    },
+    {
+      "id": "dormer",
+      "elevation": 10,
+      "ceiling": 6.5,
+      "outline": [
+        [
+          24,
+          22
+        ],
+        [
+          36.9,
+          22
+        ],
+        [
+          36.9,
+          34
+        ],
+        [
+          24,
+          34
+        ]
+      ],
+      "half": true
+    }
+  ],
+  "wall_loops": [
+    {
+      "id": "main",
+      "level": "main",
+      "height": 9,
+      "outline": [
+        [
+          0,
+          7.8
+        ],
+        [
+          36.9,
+          7.8
+        ],
+        [
+          36.9,
+          23.6
+        ],
+        [
+          35.3,
+          23.6
+        ],
+        [
+          35.3,
+          43.6
+        ],
+        [
+          0,
+          43.6
+        ]
+      ]
+    },
+    {
+      "id": "garage",
+      "level": "main",
+      "height": 8,
+      "outline": [
+        [
+          10.2,
+          43.6
+        ],
+        [
+          35.3,
+          43.6
+        ],
+        [
+          35.3,
+          61.6
+        ],
+        [
+          10.2,
+          61.6
+        ]
+      ]
+    },
+    {
+      "id": "dormer",
+      "level": "dormer",
+      "height": 6.5,
+      "outline": [
+        [
+          24,
+          22
+        ],
+        [
+          36.9,
+          22
+        ],
+        [
+          36.9,
+          34
+        ],
+        [
+          24,
+          34
+        ]
+      ]
+    }
+  ],
+  "rooms": [
+    {
+      "id": "garage-floor",
+      "level": "main",
+      "polygon": [
+        [
+          10.2,
+          43.6
+        ],
+        [
+          35.3,
+          43.6
+        ],
+        [
+          35.3,
+          61.6
+        ],
+        [
+          10.2,
+          61.6
+        ]
+      ],
+      "floor_offset_ft": -1
+    }
+  ],
+  "wall_segments": {
+    "main-w4": [
+      {
+        "from": [
+          35.3,
+          43.6
+        ],
+        "to": [
+          10.2,
+          43.6
+        ],
+        "exterior": false
+      },
+      {
+        "from": [
+          10.2,
+          43.6
+        ],
+        "to": [
+          0,
+          43.6
+        ],
+        "exterior": true
+      }
+    ],
+    "garage-w0": [
+      {
+        "from": [
+          10.2,
+          43.6
+        ],
+        "to": [
+          35.3,
+          43.6
+        ],
+        "exterior": false
+      }
+    ]
+  },
+  "roof_sections": [
+    {
+      "id": "main-gable",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        0,
+        7.8,
+        35.3,
+        43.6
+      ],
+      "plate": 9,
+      "pitch": 10,
+      "ridge": "y",
+      "overhang": 1.6,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "garage-roof",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        10.2,
+        43.6,
+        35.3,
+        61.6
+      ],
+      "plate": 8,
+      "pitch": 8,
+      "ridge": "x",
+      "overhang": 0.75,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "right-dormer",
+      "level": "dormer",
+      "kind": "gable",
+      "rect": [
+        24,
+        22,
+        36.9,
+        34
+      ],
+      "plate": 16.5,
+      "pitch": 7,
+      "ridge": "x",
+      "overhang": 0.75,
+      "pitch_source": "photos",
+      "roof_group": "right-dormer"
+    },
+    {
+      "id": "porch-hip",
+      "level": "main",
+      "kind": "hip",
+      "rect": [
+        0,
+        0,
+        34.5,
+        7.8
+      ],
+      "plate": 8,
+      "pitch": 4,
+      "ridge": "y",
+      "overhang": 0.75,
+      "pitch_source": "photos",
+      "porch": true
+    }
+  ],
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "derived_openings_skipped": {
+    "main-w2": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "main-w4-1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 10.20 ft).",
+    "dormer-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 12.90 ft).",
+    "dormer-w2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 12.90 ft).",
+    "dormer-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 12.00 ft)."
+  }
+}

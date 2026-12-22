@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1193 (2026-12-21).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1194 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1194 (2026-12-22, node tests incl. 45 template street bakes and the template proof; manager look in Chrome on the demo street; NOT device-verified): neo-traditional neighbours use real traced plans, and generated walls close against floors and roofs.**
+
+Design `docs/design/twin-neighbourhood.md` piece "Neo-traditional houses from real plans", plan task 38.
+
+- **Four traced neo-traditional plans** (`static/twin/neighbourhood/templates/neo_traditional_a..d.json`, from open-licence outlines; photos are reference only). The best-fit pick from v2.499.1136 now covers this style.
+- **Template contract.** `fixed_axes` lets a plan forbid stretch on one axis (`axisLimit()`), for porches and dormers that span the full width; `fit_outline` is a simpler massing outline used only for footprint class and best-fit picking.
+- **Generator** (`static/twin/twin_generator.js`, `twin_roof.js`). Exterior walls under a continuing storey fill up to the next slab; roof sections below a half storey, and half-storey gable cheeks, honour the roof join's cuts; a centred exterior wall with a footprint keeps its authored plate where the roof clears it: in a lower storey under a continuing one, and in a raised storey where that storey's own roof section has exactly that plate (closes the neo_traditional_a upper-wall slit); walls without a footprint keep the old roof clearance, so only some hand-made plans change; roofs tuck by elevation; two roof faces in the same plane keep their skin at a rake join (closes the roof holes in 1990s suburban d and e). Applies to hand-made and generated houses alike.
+- **Every house rebakes once** (bake stamp `windows-wall-cap-1`).
+- **Cost.** Neo-traditional at authored size: A 13,895 triangles / 11 draws, B 9,671 / 9, C 10,544 / 9, D 13,168 / 10. The invented demo household gains 1,229 triangles (79,686), almost all from the half-storey cut policy closing wall-to-roof and wall-to-slab contacts; draws unchanged.
+- **Tests:** `test_twin_neighbourhood_template_set_js.py` (302), `test_twin_neighbourhood_template_bake_js.py` (45), `test_twin_neighbourhood_template_geometry_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_dormer_open_js.py`, `test_twin_wall_roof_contact_js.py`, `test_twin_roof_tuck_js.py`, `test_twin_gable_below_plate_js.py`.
+- **Small fixes.** The neighbourhood switch saves "off" before tearing down when loading fails; neighbourhood types read `type.spec?.template` safely.
+- **Known gaps.** Template houses still draw in the kit's base colour rather than varied kit colours.
 
 **v2.499.1193 (2026-12-21, Python tests on invented fixtures plus a private score of the owner's house, NOT device-verified): the drawing reads find interior doors, size openings from printed tags, read rooms one floor at a time and scale the plot from printed lot lengths; the scorer judges walls by length and openings as found vs sized.** Piece 2 of the generator-rebuilds-the-hand-twin build.
 
@@ -490,6 +503,7 @@ Design `docs/design/twin-neighbourhood.md` piece 4a "1990s suburban houses from 
 - **Cost.** Dense suburban street: 366 template lots / 83 fallback (was 271 / 178); High 337,322 triangles / 23 draws, Low 57,019 / 8. Demo street with suburban-sized lots: 16 of 16 lots from real plans; the neighbourhood adds 20 draws / 33k triangles on High and 7 / 9k on Low.
 - **Tests:** `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_neighbourhood_view_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_gutter_geometry_js.py` (household geometry unchanged).
 - **Known gaps.** Lots much smaller than the 1990s plans (the stock demo street) still get volume houses. Shaded north-facing low roofs read very dark (renderer-wide ambient, not this change).
+
 **v2.499.1135 (2026-12-14, node tests; demo before/after look in Chrome over a 2.5 ft sloped pad; NOT device-verified): mowing zones lie on the ground, and Mowing mode has a grass icon.**
 
 Design `docs/design/mowing-zones-on-ground.md`.

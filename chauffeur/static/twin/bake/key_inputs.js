@@ -20,8 +20,9 @@ const ovenRail=(r,e)=>e.type==='oven_tower'&&e.upper?.type!=='stacked'&&(r.kind?
 // generated receiving geometry changes (including changes outside atlas.js).
 import { ATLAS_VERSION, ATLAS_WORKER_VERSION } from './atlas_versions.js';
 export { ATLAS_VERSION, ATLAS_WORKER_VERSION };
-// Real window panes change the receiver geometry; rebake once.
-export const BAKE_GENERATOR_VERSION = 'real-windows-1';
+// Continuous exterior wall/slab contacts, below-plate gable clipping, door leaves
+// leaving the atlas and real window panes change receiving/occluding geometry; rebake once.
+export const BAKE_GENERATOR_VERSION = 'windows-wall-cap-1';
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
 // Keep the current stamp for open porches; only screened/railed houses

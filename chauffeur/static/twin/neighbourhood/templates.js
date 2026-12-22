@@ -11,12 +11,25 @@ export const SOURCE_KINDS = ['osm', 'commons', 'government', 'plan_book', 'habs'
 export const STRETCH_LIMIT = .25;   // each axis within ±25% of the authored size
 export const AREA_TOLERANCE = .15;  // legacy tolerance retained for importing consumers
 const EPS = 1e-6;
+const fixedAxis = (t, axis) => Array.isArray(t.fixed_axes) && t.fixed_axes.includes(axis);
+export const axisLimit = (t, axis) => fixedAxis(t, axis) ? 0 : (t.max_stretch ?? STRETCH_LIMIT);
 
 const signedArea = p => p.reduce((a, v, i) => a + v[0]*p[(i+1)%p.length][1] - v[1]*p[(i+1)%p.length][0], 0)/2;
 const area = p => Math.abs(signedArea(p));
 const bounds = p => [Math.min(...p.map(v=>v[0])), Math.min(...p.map(v=>v[1])), Math.max(...p.map(v=>v[0])), Math.max(...p.map(v=>v[1]))];
 const num = v => typeof v === 'number' && Number.isFinite(v);
 const point = v => Array.isArray(v) && v.length === 2 && v.every(num);
+const contains = (poly, p) => {
+  let inside = false;
+  for (let i=0,j=poly.length-1;i<poly.length;j=i++) {
+    const a=poly[j], b=poly[i], dx=b[0]-a[0], dy=b[1]-a[1];
+    if (Math.abs((p[0]-a[0])*dy-(p[1]-a[1])*dx)<EPS
+      && p[0]>=Math.min(a[0],b[0])-EPS && p[0]<=Math.max(a[0],b[0])+EPS
+      && p[1]>=Math.min(a[1],b[1])-EPS && p[1]<=Math.max(a[1],b[1])+EPS) return true;
+    if ((a[1]>p[1])!==(b[1]>p[1]) && p[0]<a[0]+dx*(p[1]-a[1])/dy) inside=!inside;
+  }
+  return inside;
+};
 
 // A split-level house can carry its complete wall footprint explicitly;
 // otherwise use the ground level's outline as before. Never use the roof or
@@ -142,6 +155,8 @@ export function templateProblems(t) {
   if (typeof t.id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(t.id)) bad('id');
   if (!TEMPLATE_CLASSES.includes(t.class)) bad('class');
   if ('max_stretch' in t && (!num(t.max_stretch) || t.max_stretch <= 0 || t.max_stretch > STRETCH_LIMIT)) bad('max_stretch');
+  if ('fixed_axes' in t && (!Array.isArray(t.fixed_axes) || t.fixed_axes.length !== 1
+    || !['x','y'].includes(t.fixed_axes[0]))) bad('fixed_axes');
   const s = t.source;
   if (!s || !SOURCE_KINDS.includes(s.kind) || typeof s.licence !== 'string' || !s.licence
     || (s.kind !== 'owner' && (typeof s.url !== 'string' || !/^https:\/\//.test(s.url)))
@@ -154,13 +169,30 @@ export function templateProblems(t) {
   if (Math.abs(x0 + x1) > .5 || Math.abs(y0 + y1) > .5) bad('footprint centre');
   if (!num(t.frontage_ft) || Math.abs(t.frontage_ft - (x1 - x0)) > .5) bad('frontage_ft');
   if (!num(t.depth_ft) || Math.abs(t.depth_ft - (y1 - y0)) > .5) bad('depth_ft');
-  if (outlineClass(foot) !== t.class) bad('class does not match footprint');
+  let fitting = foot;
+  if ('fit_outline' in t) {
+    const proxy=t.fit_outline;
+    if (!Array.isArray(proxy) || proxy.length<4 || !proxy.every(point) || !outlineRects(proxy)
+      || proxy.some((p,i)=>{const q=proxy[(i+1)%proxy.length];return Math.abs(p[0]-q[0])>EPS && Math.abs(p[1]-q[1])>EPS;})) bad('fit_outline');
+    else {
+      fitting=proxy;
+      if (foot.some(p=>!contains(proxy,p))) bad('fit_outline containment');
+      if (bounds(proxy).some((v,i)=>Math.abs(v-[x0,y0,x1,y1][i])>.5)) bad('fit_outline bounds');
+      if (area(proxy)>1.15*area(foot)+EPS) bad('fit_outline area');
+    }
+  }
+  if (outlineClass(fitting) !== t.class) bad('class does not match footprint');
   for (const axis of ['x', 'y']) {
     const lines = t.stretch?.[axis], [lo, hi] = axis === 'x' ? [x0, x1] : [y0, y1];
+    if (fixedAxis(t,axis)) {
+      for (const kind of ['stretch','elastic']) if (t[kind]?.[axis] !== undefined
+        && (!Array.isArray(t[kind][axis]) || t[kind][axis].length)) bad(kind+'.'+axis);
+      continue;
+    }
     if ('elastic' in t) {
       const zones = t.elastic?.[axis];
       if (!validZones(zones) || zones.some(([a,b])=>a < lo+1-EPS || b > hi-1+EPS)) bad('elastic.'+axis);
-      else if (zones.reduce((n,[a,b])=>n+b-a,0) <= (t.max_stretch ?? STRETCH_LIMIT)*(hi-lo)+EPS) bad('elastic.'+axis);
+      else if (zones.reduce((n,[a,b])=>n+b-a,0) <= axisLimit(t,axis)*(hi-lo)+EPS) bad('elastic.'+axis);
     } else if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(num)
       || lines.some(v => v <= lo + 1 || v >= hi - 1) || new Set(lines).size !== lines.length) bad('stretch.' + axis);
   }
@@ -178,7 +210,12 @@ export function templateProblems(t) {
 const validZones = zones => Array.isArray(zones) && zones.length > 0 && zones.every((z,i)=>
   point(z) && z[0] < z[1] && (!i || z[0] >= zones[i-1][1]));
 const mapping = spec => spec?.elastic ?? spec?.stretch ?? spec;
+const emptyAxis = lines => lines === undefined || Array.isArray(lines) && lines.length === 0;
 export function stretchValue(v, lines, total) {
+  if (emptyAxis(lines)) {
+    if (total !== 0) throw new Error('stretchValue: nonzero delta on fixed or empty axis');
+    return v;
+  }
   if (Array.isArray(lines[0])) {
     const length = lines.reduce((n,[a,b])=>n+b-a,0);
     if (total <= -length + EPS) throw new Error('stretchValue: elastic compression would collapse or invert a zone');
@@ -188,8 +225,9 @@ export function stretchValue(v, lines, total) {
   return v + lines.reduce((n, line) => n + (v > line + EPS ? share : 0), 0) - total / 2;
 }
 export function stretchPoints(points, stretch, [dx, dy]) {
+  if (stretch?.fixed_axes?.some(k=>(k==='x'?dx:dy)!==0)) throw new Error('stretchPoints: nonzero fixed axis delta');
   stretch = mapping(stretch);
-  return points.map(([x, y]) => [stretchValue(x, stretch.x, dx), stretchValue(y, stretch.y, dy)]);
+  return points.map(([x, y]) => [stretchValue(x, stretch?.x, dx), stretchValue(y, stretch?.y, dy)]);
 }
 
 // Best fit for a front-aligned outline: rank overflow (oversized counts twice),
@@ -198,14 +236,14 @@ export function stretchPoints(points, stretch, [dx, dy]) {
 export function pickTemplate(templates, outline, key) {
   const [x0, y0, x1, y1] = bounds(outline), want = [x1 - x0, y1 - y0], target = area(outline), cls = outlineClass(outline) || 'rectangle';
   const fits = templates.flatMap(t => {
-    const size = [t.frontage_ft, t.depth_ft], limit = t.max_stretch ?? STRETCH_LIMIT;
-    if (size.some((s, i) => want[i] < (1 - limit) * s * .9)) return [];
+    const size = [t.frontage_ft, t.depth_ft], limits = ['x','y'].map(k=>axisLimit(t,k));
+    if (size.some((s, i) => want[i] < (1 - limits[i]) * s * .9)) return [];
     const need = size.map((s, i) => (want[i] - s) / s);
-    const overflow = need.reduce((n, v) => n + Math.max(0, Math.abs(v) - limit), 0);
+    const overflow = need.reduce((n, v, i) => n + Math.max(0, Math.abs(v) - limits[i]), 0);
     // Clamp in feet to preserve exact in-range deltas without a divide/multiply round trip.
-    const delta = size.map((s, i) => Math.max(-limit * s, Math.min(limit * s, want[i] - s)));
-    const oversized = need.some(v => v < -limit - EPS), classMatch = t.class === cls;
-    const areaError = area(stretchPoints(templateFootprint(t), t, delta)) / target - 1;
+    const delta = size.map((s, i) => limits[i]===0 ? 0 : Math.max(-limits[i] * s, Math.min(limits[i] * s, want[i] - s)));
+    const oversized = need.some((v,i) => v < -limits[i] - EPS), classMatch = t.class === cls;
+    const areaError = area(stretchPoints(t.fit_outline ?? templateFootprint(t), t, delta)) / target - 1;
     return [{id: t.id, delta, classMatch, areaError, clamped: overflow > EPS, overflow,
       rank: [overflow + (oversized ? overflow : 0), classMatch ? 0 : 1,
         Math.max(...need.map(Math.abs)) + Math.abs(areaError)]}];
@@ -228,18 +266,19 @@ export function pickTemplate(templates, outline, key) {
 // dormer_of, porches and their columns and stairs, chimneys, fixtures, lights.
 // Unknown coordinate fields throw, so a new editor record is never left behind.
 export function stretchPlan(plan, stretch, delta) {
+  if (stretch?.fixed_axes?.some((k)=>delta?.[k==='x'?0:1]!==0)) throw new Error('stretchPlan: nonzero fixed axis delta');
   stretch = mapping(stretch);
-  const elastic = Array.isArray(stretch?.x?.[0]);
+  const elastic = ['x','y'].some(k=>Array.isArray(stretch?.[k]?.[0]));
   if (plan?.schema !== 'chauffeur.twin.plan/2' || plan.buildings?.length !== 1
-    || !point(delta) || !['x','y'].every(k => elastic ? validZones(stretch?.[k]) :
+    || !point(delta) || !['x','y'].every((k,i) => emptyAxis(stretch?.[k]) ? delta[i]===0 : elastic ? validZones(stretch?.[k]) :
       Array.isArray(stretch?.[k]) && stretch[k].length && stretch[k].every(num))) {
     throw new Error('stretchPlan: expected one plan/2 building, stretch lines or elastic zones and finite deltas');
   }
-  if (elastic && ['x','y'].some((k,i)=>delta[i] <= -stretch[k].reduce((n,[a,b])=>n+b-a,0)+EPS)) {
+  if (elastic && ['x','y'].some((k,i)=>stretch[k]?.length && delta[i] <= -stretch[k].reduce((n,[a,b])=>n+b-a,0)+EPS)) {
     throw new Error('stretchPlan: elastic compression would collapse or invert a zone');
   }
   const move = p => stretchPoints([p], stretch, delta)[0];
-  const axis = (v, k) => stretchValue(v, stretch[k], delta[k === 'x' ? 0 : 1]);
+  const axis = (v, k) => stretchValue(v, stretch?.[k], delta[k === 'x' ? 0 : 1]);
   const rect = r => [...move(r.slice(0, 2)), ...move(r.slice(2, 4))];
   const fixedRect = (r, centre=[(r[0]+r[2])/2,(r[1]+r[3])/2]) => {
     const p=move(centre);return r.map((v,k)=>v+p[k%2]-centre[k%2]);

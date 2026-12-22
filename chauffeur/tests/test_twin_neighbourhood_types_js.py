@@ -129,6 +129,25 @@ regression('template selection, stretched plan, optional records and material id
  assert.equal(Object.hasOwn(typePlan(type).neighbourhoodType,'volume'),false,'traced templates do not use volume geometry');
  assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
 });
+regression('neo traditional kit picks each attributed plan and clamps fixed widths',()=>{
+ const kit=kits.get('neo_traditional');assert.deepEqual(kit.templates,['neo_traditional_a','neo_traditional_b','neo_traditional_c','neo_traditional_d']);
+ const templates=kit.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
+ for(const t of templates){
+ const lot=templateLot('neo',t.fit_outline??T.templateFootprint(t));
+ const result=houseTypes([lot],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,templates]]),seed:39,near:1});
+ const selected=result.types[0];assert.equal(selected.spec.template,t.id);
+ if(t.id==='neo_traditional_d')assert.deepEqual(selected.spec.delta,[0,0]);
+ else assert.ok(selected.spec.delta.every(v=>Math.abs(v)<1e-9),'authored dimensions, within coordinate rounding');
+ assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
+ const actual=T.templateFootprint({...t,plan:typePlan(selected)}),expected=T.templateFootprint(t);
+ if(t.id==='neo_traditional_d')assert.deepEqual(actual,expected);
+ else {assert.equal(actual.length,expected.length);for(const [i,p]of actual.entries())for(const k of [0,1])assert.ok(Math.abs(p[k]-expected[i][k])<1e-9);}
+ if(!t.fixed_axes?.includes('x'))continue;
+ const wider={...lot,id:'neo-wide',outline:lot.outline.map(([x,y])=>[x*1.05,y])};
+ const clamped=houseTypes([wider],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,[t]]]),seed:39,near:1}).types[0];
+ assert.equal(clamped.spec.template,t.id);assert.equal(clamped.spec.delta[0],0);assert.doesNotThrow(()=>typePlan(clamped));
+ }
+});
 regression('template option rolls and palettes use the stable lot key',()=>{
  const t=structuredClone(templateA);t.optional=[{id:'entry',chance:.35,records:[t.plan.buildings[0].openings[0].id]}];
  const options={...templateOptions,templates:new Map([[suburban.id,[t]]])};
@@ -167,14 +186,14 @@ regression('template and volume mixing stays deterministic, capped and palette d
  }
 });
 regression('clamped plans stay centred on translated rotated footprints with parallel fronts',()=>{
- const foot=T.templateFootprint(templateA),size=[templateA.frontage_ft,templateA.depth_ft],limit=templateA.max_stretch;
+ const foot=T.templateFootprint(templateA),size=[templateA.frontage_ft,templateA.depth_ft],limits=[T.axisLimit(templateA,'x'),T.axisLimit(templateA,'y')];
  const close=(a,b,label)=>assert.ok(Math.abs(a-b)<1e-6,label+': '+a+' != '+b);
- for(const factors of [[1.5,1.5],[(1-limit)*.95,(1-limit)*.95],[1.5,.95]])for(const angle of [0,.51,Math.PI/2]){
+ for(const factors of [[1.5,1.5],limits.map(limit=>(1-limit)*.95),[1.5,.95]])for(const angle of [0,.51,Math.PI/2]){
   const c=Math.cos(angle),s=Math.sin(angle),origin=[123,-87];
   const lot=templateLot('clamped',foot.map(([x,y])=>{x*=factors[0];y*=factors[1];return [origin[0]+c*x-s*y,origin[1]+s*x+c*y];}));
   const result=houseTypes([lot],{...templateOptions,near:1}),type=result.types[0],fit=result.assign[lot.id];
   assert.equal(type.spec.template,templateA.id,'out-of-range lot uses the clamped plan');
-  type.spec.delta.forEach((d,k)=>close(d,Math.max(-limit,Math.min(limit,factors[k]-1))*size[k],'delta respects each axis limit'));
+  type.spec.delta.forEach((d,k)=>close(d,Math.max(-limits[k],Math.min(limits[k],factors[k]-1))*size[k],'delta respects each axis limit'));
   assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
   assert.equal(type.own,true);assert.deepEqual(fit.scale,[1,1],'own template keeps rigid features at authored size');
   assert.ok(fit.error>0,'clamped fit retains its overlap error');
@@ -192,6 +211,27 @@ regression('clamped plans stay centred on translated rotated footprints with par
   const front=world[1].map((n,k)=>n-world[0][k]),street=lot.outline[1].map((n,k)=>n-lot.outline[0][k]);
   close((front[0]*street[1]-front[1]*street[0])/(Math.hypot(...front)*Math.hypot(...street)),0,'placed front remains parallel to map street face');
  }
+});
+regression('shared clamped template still scales to fit its lot',()=>{
+ const lot=templateLot('shared-clamped',T.templateFootprint(templateA).map(([x,y])=>[x*1.5,y*1.5]));
+ const result=houseTypes([lot],templateOptions),type=result.types[0],fit=result.assign[lot.id];
+ assert.equal(type.own,false);assert.equal(type.spec.template,templateA.id);
+ assert.notDeepEqual(fit.scale,[1,1],'shared templates retain their instance fit scale');
+ assert.ok(fit.scale.every(s=>s>1&&s<=1.1));
+});
+regression('mirrored own clamped template keeps its mirror and authored scale',()=>{
+ const lot=templateLot('own-clamped',T.templateFootprint(templateA).map(([x,y])=>[x*1.5,y*1.5]));
+ const result=houseTypes([lot],{...templateOptions,near:1}),type=result.types[0];
+ assert.equal(type.own,true);assert.equal(type.spec.template,templateA.id);
+ const mirrored={...lot,outline:lot.outline.map(([x,y])=>[-x,y])};
+ const fit=fitHouse(mirrored,[type]);
+ assert.equal(fit.mirror,true);assert.deepEqual(fit.scale,[1,1]);
+});
+regression('own fit without a spec retains ordinary instance scaling',()=>{
+ const lot=templateLot('no-spec',T.templateFootprint(templateA).map(([x,y])=>[x*1.5,y*1.5]));
+ const type={id:'no-spec',own:true,record:templateLot('type')};
+ const fit=fitHouse(lot,[type]);
+ assert.notDeepEqual(fit.scale,[1,1]);assert.ok(fit.scale.every(s=>s>1&&s<=1.1));
 });
 regression('all templates and four kits stay homogeneous under High and Low caps',()=>{
  const allTemplates=suburban.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
@@ -259,8 +299,8 @@ regression('all templates and four kits stay homogeneous under High and Low caps
  }
 });
 regression('template-pair clustering merges different fit deltas',()=>{
-  const range=.9*templateA.max_stretch*templateA.frontage_ft;
-  const depthRange=.9*templateA.max_stretch*templateA.depth_ft;
+  const range=.9*T.axisLimit(templateA,'x')*templateA.frontage_ft;
+  const depthRange=.9*T.axisLimit(templateA,'y')*templateA.depth_ft;
  const lots=Array.from({length:12},(_,i)=>templateLot('delta-'+i,
    T.stretchPoints(T.templateFootprint(templateA),templateA,[-range+2*range*i/11,(i%2?1:-1)*depthRange]).map(([x,y])=>[x+i*150,y])));
  const groups=[];globalThis.observeTypeRows=(rows,own)=>groups.push({rows,own});let result;
