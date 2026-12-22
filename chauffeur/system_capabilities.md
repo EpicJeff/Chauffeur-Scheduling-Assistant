@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1194 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1195 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1195 (2026-12-22, Python tests on invented fixtures plus a private score of the owner's house, NOT device-verified): drawn roofs keep their hips and sheds, a photo heights read measures storeys, stairs count risers from floor to floor, and the scorer treats opening sizes as info.** Last piece of the generator-rebuilds-the-hand-twin build.
+
+Design `docs/design/generator-rebuilds-hand-twin.md`; plan `docs/design/generator-rebuilds-hand-twin-plan.md`.
+
+- **Roof forms and pitch.** Draft roofs keep hips, sheds and mixed ridge ends. Pitch provenance: a printed pitch beats a photo pitch, which beats a labelled default. Drawn roof forms match roof blocks by overlap and plate; drawn plates always apply. `roof_observe` runs only when photo maps find views.
+- **Photo heights read** (`heights`, step after the draft, recording key `<building>-heights`). The model returns pixel rows of a reference (garage door, entry door, brick courses or a printed size) and each storey's floor and plate in up to 8 photos; code computes feet, rejects ceilings outside 6 to 14 ft, takes the median per level and snaps to 8/9/10/12 ft. Drawn heights (note, section, elevation) win. An entry-door reference takes its size from the tallest drawn exterior door on the lowest level (80 to 108 in), else 80 in; evidence records the reference inches and source. A failed read keeps the draft heights, logs a redacted reason and is retried on resume; a valid empty answer replays.
+- **Stairs.** Risers = ceil(floor-to-floor / 7.75 in) when the next level is known, else from the start level's ceiling plus framing; a printed count that differs by more than 1 gets a review note. Stacked stairs get a landing check. Prompts ask for stair arrow direction and every door leaf.
+- **Openings.** Openings are recovered from the per-floor rooms reads, with gable/wall identity per storey, reprojected offsets and returning ghost carriers; rehosting and dedupe fixes. The scorer reports `opening_sizes` as info only (owner decision); FOUND is what passes or fails.
+- **Porch.** Prompts trace the porch edge and posts to dimension strings.
+- **Editor.** The build estimate includes the heights read.
+- **Tests.** `test_twin_build_heights_read.py`, `test_twin_build_levels_heights.py`, `test_twin_build_roof_blocks.py`, `test_twin_build_draft.py`, `test_twin_build_draft_checks.py`, `test_twin_build_draft_replay.py`, `test_twin_build_chain.py`, `test_twin_build.py`, `test_twin_reads.py`, `test_twin_live_build.py`, `test_twin_score.py`.
+- **Cost and gaps.** No viewer or render change. The heights read costs about $0.15. On the owner's house the pool house passes walls, roof, dormers and stairs; the main house still misses interior walls (so about a third of its openings lack a carrier), the dormer, one stair direction and the upper ceilings. Interiors remain roadmap.
 
 **v2.499.1194 (2026-12-22, node tests incl. 45 template street bakes and the template proof; manager look in Chrome on the demo street; NOT device-verified): neo-traditional neighbours use real traced plans, and generated walls close against floors and roofs.**
 
