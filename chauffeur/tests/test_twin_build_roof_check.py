@@ -294,7 +294,7 @@ def test_roof_observe_failure_uses_drawings():
         check(st['state'] == 'done' and not _trouble(st), (name, st['state'], _trouble(st)))
         lines = [e for e in st['events'] if e['type'] == 'log' and e.get('text') == NOT_CHECKED]
         check(len(lines) == 1 and lines[0].get('step') == 'draft', (name, lines))
-        check(_order(reader) == ['draft', 'photo_map', 'roof_observe', 'draft_rooms'], (name, reader.kinds))
+        check(_order(reader) == ['draft', 'photo_map', 'roof_observe', 'draft_rooms', 'draft_rooms'], (name, reader.kinds))
         _roof_from_drawings(st)
 
 
@@ -365,7 +365,7 @@ def test_derive_exceptions_keep_original_draft():
     check(not _trouble(st), _trouble(st))
     text = 'The roofs could not be built from the walls; they are shown as first read.'
     check(sum(e.get('text') == text for e in st['events']) == 1, st['events'])
-    check(_order(reader) == ['draft', 'photo_map', 'roof_observe', 'draft_rooms'], reader.kinds)
+    check(_order(reader) == ['draft', 'photo_map', 'roof_observe', 'draft_rooms', 'draft_rooms'], reader.kinds)
     _roof_as_read(_house(), 'derive exception')
     build = tb._BUILDS[bid]
     step = next(s for s in build['steps'] if s['kind'] == 'draft')
@@ -394,7 +394,7 @@ def test_no_photos_skips_reads_and_cost():
 
     with patch.object(tc, 'require_clear', side_effect=checkpoint):
         bid, st = _build(reader)
-    check(_order(reader) == ['draft', 'draft_rooms'], ('no image-less paid read', reader.kinds))
+    check(_order(reader) == ['draft', 'draft_rooms', 'draft_rooms'], ('no image-less paid read', reader.kinds))
     check(checks.count('draft') == 1, ('no roof-check spend checkpoint', checks))
     step = next(s for s in st['steps'] if s['kind'] == 'draft')
     check(step['estimate'] == tc.estimate('draft', 2) + tc.estimate('outline', 1), step)
@@ -488,7 +488,7 @@ def test_checkpoint_keeps_paid_photo_maps():
     check(_order(reader) == ['draft', 'photo_map'], reader.kinds)
     tb.resume(bid, reader=reader, inline=True)
     check(tb.status(bid)['state'] == 'done', tb.status(bid)['state'])
-    check(_order(reader) == ['draft', 'photo_map', 'roof_observe', 'draft_rooms'],
+    check(_order(reader) == ['draft', 'photo_map', 'roof_observe', 'draft_rooms', 'draft_rooms'],
           ('resuming keeps both paid replies', reader.kinds))
 
 

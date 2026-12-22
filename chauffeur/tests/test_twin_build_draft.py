@@ -3,9 +3,9 @@ docs/superpowers/plans/2026-11-08-house-editor-whole-building-draft.md, Task 7;
 spec docs/superpowers/specs/2026-11-08-house-editor-whole-building-draft-design.md
 sections 1, 2 and 5; controller ruling R2).
 
-- A building part with floor pages builds as [draft, draft_rooms, finishes?,
-  fit?, compose?]. The step ids equal their kinds; the labels are "Reading the
-  drawings" and "Rooms". The legacy body {building, photos} and shells keep
+- A building part with floor pages builds as [draft, draft_rooms-1..N, finishes?,
+  fit?, compose?]. Rooms steps use numbered ids and labels "Rooms, <floor>";
+  the draft remains "Reading the drawings". The legacy body {building, photos} and shells keep
   their steps exactly.
 - The draft read sees every page of the building with role floor, roof,
   elevation or other, whole at up to 2576 px (or the person's region when one
@@ -82,7 +82,9 @@ class DraftReader(Reader):
             return copy.deepcopy(self.answer)
         if kind == 'draft_rooms':
             self.calls.append({'kind': kind, 'step': step, 'context': copy.deepcopy(context), 'images': len(images)})
-            return copy.deepcopy(self.rooms)
+            return {key: [copy.deepcopy(p) for p in self.rooms.get(key, [])
+                          if not context.get('level') or p['level'] == context['level']]
+                    for key in ('rooms', 'walls')}
         return super().__call__(kind, images, context, run=run, step=step)
 
 
@@ -250,25 +252,25 @@ def test_plan_steps_draft():
             {'source': 's', 'page': 3, 'role': 'roof', 'level': None, 'box': None, 'building': 'house'},
             {'source': 's', 'page': 4, 'role': 'elevation', 'level': None, 'box': None, 'building': 'house'}]
     steps = tb.plan_steps(rows, ['photo-1'], [], part='house', has_lot=True, compose=True)
-    check([s['id'] for s in steps] == ['draft', 'draft_rooms', 'finishes', 'fit', 'compose'],
+    check([s['id'] for s in steps] == ['draft', 'draft_rooms-1', 'draft_rooms-2', 'finishes', 'fit', 'compose'],
           ('a drawn building: draft, rooms, finishes, fit, compose', [s['id'] for s in steps]))
-    check([s['kind'] for s in steps] == [s['id'] for s in steps], ('each step id equals its kind', steps))
+    check([s['kind'] for s in steps] == ['draft', 'draft_rooms', 'draft_rooms', 'finishes', 'fit', 'compose'], ('rooms retain their read kind', steps))
     labels = {s['id']: s['label'] for s in steps}
-    check(labels['draft'] == 'Reading the drawings' and labels['draft_rooms'] == 'Rooms', labels)
+    check(labels['draft'] == 'Reading the drawings' and labels['draft_rooms-1'] == 'Rooms, Main floor' and labels['draft_rooms-2'] == 'Rooms, Upper floor', labels)
     bare = tb.plan_steps(rows, [], [], part='house', has_lot=False, compose=True)
-    check([s['id'] for s in bare] == ['draft', 'draft_rooms', 'compose'],
+    check([s['id'] for s in bare] == ['draft', 'draft_rooms-1', 'draft_rooms-2', 'compose'],
           ('no photos, no lot: no finishes, no fit', [s['id'] for s in bare]))
     quiet = tb.plan_steps(rows, ['photo-1'], [], part='house', has_lot=False, compose=False)
-    check([s['id'] for s in quiet] == ['draft', 'draft_rooms', 'finishes'], [s['id'] for s in quiet])
+    check([s['id'] for s in quiet] == ['draft', 'draft_rooms-1', 'draft_rooms-2', 'finishes'], [s['id'] for s in quiet])
     one = tb.plan_steps(rows[:1], [], [], part='house', has_lot=False, compose=True)
-    check([s['id'] for s in one] == ['draft', 'draft_rooms', 'compose'], ('one floor page', [s['id'] for s in one]))
+    check([s['id'] for s in one] == ['draft', 'draft_rooms-1', 'compose'], ('one floor page', [s['id'] for s in one]))
     retired = {s['kind'] for s in steps} & {'outline', 'registration', *CROP_KINDS}
     check(not retired, ('the crop steps are retired for drawn buildings', retired))
     # A started part build plans the same steps.
     _drawn_house(photos=1)
     b = tb.start({'part': 'house'}, reader=DraftReader(), inline=True)
-    check(_ids(b)[:2] == ['draft', 'draft_rooms'] and _kinds(b)[:2] == ['draft', 'draft_rooms'], _ids(b))
-    check(_ids(b) == ['draft', 'draft_rooms', 'finishes', 'compose'], _ids(b))
+    check(_ids(b)[:3] == ['draft', 'draft_rooms-1', 'draft_rooms-2'] and _kinds(b)[:2] == ['draft', 'draft_rooms'], _ids(b))
+    check(_ids(b) == ['draft', 'draft_rooms-1', 'draft_rooms-2', 'finishes', 'compose'], _ids(b))
 
 
 def test_draft_settles_all_at_once():
@@ -277,13 +279,13 @@ def test_draft_settles_all_at_once():
     b = tb.start({'part': 'house'}, reader=reader, inline=True)
     st = _accept_all(b)
     check(st['state'] == 'done', (st['state'], st.get('pause'), _trouble(st)))
-    check(_kinds(b) == ['draft', 'draft_rooms', 'finishes', 'compose'], _kinds(b))
+    check(_kinds(b) == ['draft', 'draft_rooms', 'draft_rooms', 'finishes', 'compose'], _kinds(b))
     kinds = _read_kinds(reader)
-    check(kinds.count('draft') == 1 and kinds.count('draft_rooms') == 1, ('one draft read, one rooms read', kinds))
+    check(kinds.count('draft') == 1 and kinds.count('draft_rooms') == 2, ('one draft read, two scoped rooms reads', kinds))
     check(kinds.index('draft') < kinds.index('draft_rooms'), kinds)
     check(not CROP_KINDS & set(kinds), ('no crop reads for a drawn building', kinds))
     rooms_call = next(c for c in reader.seen if c['kind'] == 'draft_rooms')
-    check(len(rooms_call['images']) == 2, ('the rooms read sees the two floor pages', len(rooms_call['images'])))
+    check(len(rooms_call['images']) == 1, ('each rooms read sees one floor page', len(rooms_call['images'])))
 
     settled = [e for e in st['events'] if e['type'] == 'settled' and e.get('step') == 'draft']
     check(len(settled) == 1, ('the draft settles in one event', len(settled)))
@@ -532,7 +534,7 @@ def test_draft_cost_estimate_shown():
     check(isinstance(build, dict), ('the sheets carry the estimate shown before Build, per building', estimates))
     # The draft sees 3 pages and the 2 photos; the rooms read sees the 2 floor pages.
     check(build.get('draft') == tc.estimate('draft', 5), ('the estimate includes the draft read', build))
-    check(build.get('draft_rooms') == tc.estimate('draft_rooms', 2), ('and the rooms read', build))
+    check(build.get('draft_rooms') == 2 * tc.estimate('draft_rooms', 1), ('and the rooms read', build))
     total = build.get('total')
     check(isinstance(total, (int, float)) and total >= build['draft'] + build['draft_rooms'] - 1e-9,
           ('the total covers both', build))
@@ -611,12 +613,12 @@ def test_rooms_edges_stay_inside_a_concave_floor():
     found = {r['name']: r for r in house['rooms']}
     check(found['Inside']['state'] == 'settled', 'the outline boundary is inside')
     check(found['Across recess']['state'] == 'ghost', 'inside vertices cannot hide an edge across a recess')
-    walls = [w for w in _wall_runs(house['walls']) if w.get('src', {}).get('step') == 'draft_rooms']
+    walls = [w for w in _wall_runs(house['walls']) if w.get('src', {}).get('step', '').startswith('draft_rooms')]
     check(len(walls) == 2, walls)
     check({w['from'][1]: w['state'] for w in walls} == {10: 'settled', 20: 'ghost'}, walls)
     stray_ids = {found['Across recess']['id']} | {w['id'] for w in walls if w['state'] == 'ghost'}
     check(stray_ids <= {e.get('piece', {}).get('id') for e in st['events']
-                        if e['type'] == 'ghost' and e.get('step') == 'draft_rooms'}, 'strays emit ghosts')
+                        if e['type'] == 'ghost' and e.get('step', '').startswith('draft_rooms')}, 'strays emit ghosts')
 
 
 TESTS = (
