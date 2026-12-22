@@ -9835,7 +9835,7 @@ def _house_editor_sheets():
         photo_map = tagged_photos * twin_cost.estimate('photo_map', 2)
         roof_observe = twin_cost.estimate('roof_observe', 1 + min(8, tagged_photos)) if tagged_photos else 0
         rooms = sum(twin_cost.estimate('draft_rooms', len(s['pages']))
-                          for s in twin_build._rooms_steps([r for r in rows if r['role'] == 'floor']))
+                          for s in twin_build.rooms_reads([r for r in rows if r['role'] == 'floor']))
         finishes = twin_cost.estimate('finishes', tagged_photos) if photos else 0
         build_estimates[building['id']] = {'draft': draft, 'draft_rooms': rooms,
                                            'photo_map': photo_map, 'roof_observe': roof_observe,

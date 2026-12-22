@@ -31,7 +31,7 @@ from services.twin_stairs import _stair_path, stair_opening
 
 EPS = 1e-8
 BARS = dict(levels=1., outline=.95, exterior_walls=.90, interior_walls=.80,
-            openings=.85, rooms=.85, roofs=.90, dormers=1., porches=.85,
+            openings=.85, opening_sizes=.85, rooms=.85, roofs=.90, dormers=1., porches=.85,
             stairs=1., placement=1.)
 
 
@@ -369,13 +369,40 @@ def _openings(b, transform, walls, levels):
             at[1-axis] = p['y' if axis == 0 else 'x']
             a, z = list(at), list(at)
             a[1-axis], z[1-axis] = s['rect'][1-axis], s['rect'][3-axis]
-            line = {'from': transform(frame_point(s, a)), 'to': transform(frame_point(s, z))}
-            bearing = s.get('level') or twin_model_bridge._bearing_level(b, s['plate'])
-            at, level = transform(frame_point(s, at)), ('gable', levels.get(bearing))
-            level_name = f'gable:{bearing}'
-        kind = {'slider': 'door', 'passage': 'opening'}.get(p.get('kind'), p.get('kind'))
+            absolute_sill = s['plate'] + p['sill']
+            storey = max((l for l in b['levels'] if l['elevation'] <= absolute_sill+EPS),
+                         key=lambda l: l['elevation'], default=min(b['levels'], key=lambda l: l['elevation']))
+            level, level_name = levels.get(storey['id']), storey['id']
+            line = {'from': transform(frame_point(s, a)), 'to': transform(frame_point(s, z)),
+                    '_level': level, 'exterior': True}
+            at = transform(frame_point(s, at))
+            p = {**p, 'sill': absolute_sill-storey['elevation'],
+                 'head': s['plate']+p['head']-storey['elevation']}
+        kind = 'door' if p.get('kind') in ('door', 'opening', 'passage', 'bifold', 'slider') else p.get('kind')
         result.append(_record(p, at, _line=line, _level=level, _level_name=level_name, _kind=kind))
     return result
+
+
+def _opening_sizes(generated, hand, pairs, worst):
+    rows, misses = [], []
+    for i, j in pairs:
+        a, b = generated[i], hand[j]
+        errors = _field_errors(a, b, dict(width=.25, sill=.25, head=.25))
+        row = dict(generated=a['id'], hand=b['id'], sized=not errors,
+                   kind_exact=a['kind'] == b['kind'], generated_kind=a['kind'], hand_kind=b['kind'])
+        for attr in ('width', 'sill', 'head'):
+            row[attr] = dict(generated=a[attr], hand=b[attr], error_ft=a[attr]-b[attr])
+        rows.append(row)
+        if errors:
+            misses.append(dict(id=a['id'], hand=b['id'], side='generated', position=a['_position'],
+                               reason='; '.join(errors)))
+    sized = sum(r['sized'] for r in rows)
+    metric = sized/len(rows) if rows else 1.
+    return dict(metric=metric, metric_name='fraction of FOUND pairs sized within 0.25 ft',
+                bar=BARS['opening_sizes'], **{'pass': metric+EPS >= BARS['opening_sizes']},
+                matched=sized, pairs=len(rows), scored=bool(rows),
+                kind_exact=sum(r['kind_exact'] for r in rows)/len(rows) if rows else None,
+                comparisons=rows, worst=misses[:worst])
 
 
 def _polygons(b, name, transform, levels):
@@ -631,6 +658,7 @@ def _building(g, h, worst):
     scored_outlines = [r for r in outline_rows if r['iou'] is not None]
     metric = min((r['iou'] for r in scored_outlines), default=1. if outline_rows else 0.)
     fs['outline'] = dict(metric=metric, metric_name='minimum level IoU', bar=.95,
+                         scored=bool(scored_outlines),
                          **{'pass': metric+EPS >= .95}, levels=outline_rows,
                          worst=[dict(id=r['hand'] or r['generated'], side='hand' if r['hand'] else 'generated',
                                      position=r['position'], iou=r['iou']) for r in sorted(scored_outlines, key=lambda r: r['iou']) if r['iou']+EPS < .95][:worst])
@@ -648,14 +676,15 @@ def _building(g, h, worst):
     def opening_errors(a, b):
         errors = _level_errors(a, b)
         if a['_kind'] != b['_kind']:
-            errors.append(f"kind {a['_kind']} vs {b['_kind']}")
+            errors.append(f"kind {a['kind']} vs {b['kind']}")
         carrier = _same_carrier(a['_line'], b['_line'], a['_position'], b['_position'])
         if not carrier:
             errors.append('carrier does not cover opening position in the same wall class within tolerance and 10 deg')
-        return errors+_distance_errors(a, b, 1)+_field_errors(a, b, dict(width=.5, sill=.5, head=.5))
-    fs['openings'], _ = _match(go, ho,
-        lambda a, b: None if opening_errors(a, b) else 1-math.dist(a['_position'], b['_position']),
-        .85, worst, near=lambda a, b: _near(a, b, 1), explain=opening_errors)
+        return errors+_distance_errors(a, b, 1.5)
+    fs['openings'], opening_pairs = _match(go, ho,
+        lambda a, b: None if opening_errors(a, b) else 1.5-math.dist(a['_position'], b['_position']),
+        .85, worst, near=lambda a, b: _near(a, b, 1.5), explain=opening_errors)
+    fs['opening_sizes'] = _opening_sizes(go, ho, opening_pairs, worst)
     for name, threshold in [('rooms', .7), ('porches', .8)]:
         a, b = _polygons(g, name, forward, gm), _polygons(h, name, identity, hm)
         def poly_errors(a, b):
@@ -773,7 +802,7 @@ def format_scorecard(result) -> str:
         if b['fit']:
             f = b['fit']
             lines.append(f"Fit: {f['rotation']:.3f} deg clockwise, offset {f['offset']}, residual {f['residual']:.6f} (1-IoU)")
-        lines.append(f"{'Feature':18} {'Prec':>6} {'Recall':>6} {'F1':>6} {'Metric':>7} {'Bar':>6}  Result")
+        lines.append(f"{'Feature':18} {'Prec':>6} {'Recall':>6} {'F1':>6} {'Metric':>7} {'Bar':>6} {'Kind exact':>10}  Result")
         for name in BARS:
             f = b['features'][name]
             numbers = [f"{f[k]:.3f}" if k in f else '-' for k in ('precision', 'recall', 'f1')]
@@ -786,7 +815,11 @@ def format_scorecard(result) -> str:
                 shifted = f['surface_shifted']
                 offset = f"{shifted['offset_ft']:+.3f} ft" if shifted['offset_ft'] is not None else 'unavailable'
                 detail = f"; surface_shifted {shifted['metric']:.3f} (offset {offset}), coverage {f['coverage']:.3f} (info)"
-            lines.append(f"{name:18} {numbers[0]:>6} {numbers[1]:>6} {numbers[2]:>6} {f['metric']:7.3f} {f['bar']:6.2f}  {'PASS' if f['pass'] else 'FAIL'}{detail}")
+            if name == 'opening_sizes' and f['pairs']:
+                detail = f"; sized {f['matched']}/{f['pairs']} FOUND pairs"
+            metric_text = f"{f['metric']:7.3f}" if f.get('scored', True) else 'not scored'
+            kind_text = f"{f['kind_exact']:.3f}" if name == 'opening_sizes' and f['kind_exact'] is not None else '-'
+            lines.append(f"{name:18} {numbers[0]:>6} {numbers[1]:>6} {numbers[2]:>6} {metric_text} {f['bar']:6.2f} {kind_text:>10}  {'PASS' if f['pass'] else 'FAIL'}{detail}")
             if name == 'levels':
                 for row in f['levels']:
                     if row['elevation_error_ft'] is None:

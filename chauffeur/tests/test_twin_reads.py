@@ -448,6 +448,60 @@ def test_draft_truncated_no_retry():
         check(len(pool.calls) == 1 and 'error' in out, (kind, len(pool.calls), out))
 
 
+def test_opening_size_tags_and_callouts_are_parsed_without_typical_sills():
+    for kind in ('draft', 'draft_level'):
+        building = dict(levels=[dict(id='L1', name='Main', elevation=0, ceiling=9,
+            outline=[[0, 0], [30, 0], [30, 20], [0, 20]])],
+            walls=[dict(id='wall', level='L1', exterior=True, height=9, thickness=.5,
+                        **{'from': [0, 0], 'to': [30, 0]})], rooms=[], stairs=[], roof={'sections': []},
+            openings=[dict(id='window', kind='window', wall='wall', at=10, size_tag='3050'),
+                      dict(id='door', kind='door', wall='wall', at=20, size_tag='2868'),
+                      dict(id='callout', kind='window', wall='wall', at=25, width=4,
+                           height=4, head=7.5, sill=3, size_source='callout')])
+        answer = dict(building=building)
+        before = copy.deepcopy(answer)
+        out, problems = twin_reads.parse(kind, answer)
+        check(not problems, problems)
+        window, door, callout = out['building']['openings']
+        check(window['width'] == 3 and abs(window['head']-6-8/12) < 1e-6
+              and abs(window['sill']-(6+8/12-5)) < 1e-6, window)
+        check(abs(door['width']-2-8/12) < 1e-6 and door['sill'] == 0
+              and abs(door['head']-6-8/12) < 1e-6, door)
+        check((callout['width'], callout['sill'], callout['head']) == (4, 3.5, 7.5), callout)
+        notes = ' '.join(out.get('notes', []))
+        for source in ('3050', '2868', 'tag', 'callout', 'default'):
+            check(source in notes, ('size provenance', source, notes))
+        check(answer == before, 'size parsing never changes the raw recording')
+
+
+def test_opening_default_head_follows_ceiling_height():
+    for ceiling, expected in ((8, 6+8/12), (9, 7), (10, 8), (12, 8)):
+        answer = dict(building=dict(levels=[dict(id='L1', name='Main', elevation=0, ceiling=ceiling,
+            outline=[[0, 0], [30, 0], [30, 20], [0, 20]])], walls=[dict(id='wall', level='L1',
+            exterior=True, height=ceiling, thickness=.5, **{'from': [0, 0], 'to': [30, 0]})],
+            openings=[dict(kind='window', wall='wall', at=10, size_tag='3050')]))
+        out, problems = twin_reads.parse('draft_level', answer)
+        check(not problems, problems)
+        opening = out['building']['openings'][0]
+        check(abs(opening['head']-expected) < 1e-6 and abs(opening['sill']-(expected-5)) < 1e-6,
+              (ceiling, opening))
+
+
+def test_draft_size_prompts_define_tag_and_head_rules():
+    for kind in ('draft', 'draft_level'):
+        prompt = ' '.join(twin_reads.PROMPTS[kind].split())
+        for words in ('3050', '2868', 'size_tag', 'door head', '10 ft', 'callout, tag, default'):
+            check(words in prompt, (kind, words))
+
+
+def test_size_inputs_with_malformed_geometry_are_problems_not_crashes():
+    for levels in (None, 42, [None, {'id': 'L1', 'elevation': 'unknown', 'ceiling': 9}]):
+        answer = dict(building=dict(levels=levels, walls=[None, {'id': [], 'level': 'L1'}],
+            roof=None, openings=[dict(kind='window', wall=[], at=5, size_tag='3050')]))
+        fragment, problems = twin_reads.parse('draft_level', answer)
+        check(problems and not fragment['building']['openings'], problems)
+
+
 def test_draft_prompt_generic():
     prompt = ' '.join(twin_reads.PROMPTS['draft'].split()).lower()
     for words in ('dimension strings', 'stop reasoning by about 45000', 'half', 'anchors',
@@ -552,13 +606,13 @@ def test_parse_draft_rooms_without_walls():
 
 def test_draft_rooms_prompt_scope():
     prompt = twin_reads.PROMPTS['draft_rooms']
-    for words in ('PRINTED DIMENSION STRINGS', 'INTERIOR walls', 'knee walls', 'level ids',
+    for words in ('PRINTED DIMENSION STRINGS', 'INTERIOR walls', 'level ids',
                   'ONE named level', 'EVERY partition wall', 'closets',
                   'thickness is in feet', 'stop reasoning\nby about 20000',
                   'host walls of settled interior openings',
                   'These host walls are settled and fixed; do not return them.'):
         check(words in prompt, ('rooms instructions retain', words))
-    for words in ('PAGE REGISTRATIONS', 'anchors:', 'checks:', 'GABLE ENDS', 'Exterior walls follow'):
+    for words in ('PAGE REGISTRATIONS', 'anchors:', 'checks:', 'GABLE ENDS', 'Exterior walls follow', 'knee walls'):
         check(words not in prompt, ('rooms instructions do not request', words))
 
 
@@ -1039,6 +1093,10 @@ if __name__ == '__main__':
                test_lenient_keeps_truncation_check,
                test_draft_call_settings,
                test_draft_truncated_no_retry,
+               test_opening_size_tags_and_callouts_are_parsed_without_typical_sills,
+               test_opening_default_head_follows_ceiling_height,
+               test_draft_size_prompts_define_tag_and_head_rules,
+               test_size_inputs_with_malformed_geometry_are_problems_not_crashes,
                test_draft_prompt_generic,
                test_parse_draft_shape,
                test_parse_draft_level_shape,

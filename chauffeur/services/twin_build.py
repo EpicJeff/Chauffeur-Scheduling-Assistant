@@ -22,7 +22,7 @@ from services import (llm_stream, twin_blocks, twin_compose, twin_cost, twin_dra
                       twin_joints, twin_place, twin_plan, twin_reads, twin_register,
                       twin_model, twin_roof_derive, twin_roof_issues, twin_store, twin_stream)
 from services.twin_site_shapes import pieces as site_pieces
-from services.twin_model_supports import CHOICE_FIELDS, carry_fields, is_supported, normalize_host
+from services.twin_model_supports import CHOICE_FIELDS, carry_fields, frame_point, is_supported, normalize_host
 
 _LOCK = threading.RLock()
 _BUILDS = {}
@@ -84,10 +84,16 @@ def _rooms_steps(floors):
         name = row.get('level') or f'Floor {index + 1}'
         step = _step('draft_rooms', {**row, 'level': name}, level, name=f'Rooms, {name}')
         step['id'] = f'draft_rooms-{index + 1}'
+        step['removed_steps'] = ['draft_rooms']
         step['pages'] = deepcopy([p for p in floors if p is row or (
             _level_name(row.get('level')) and _level_name(p.get('level')) == _level_name(row.get('level')))])
         steps.append(step)
     return steps
+
+
+def rooms_reads(floors):
+    """Describe the independently costed rooms reads for the supplied floors."""
+    return _rooms_steps(floors)
 
 
 def plan_steps(page_roles, photos, plot, *, part=None, placement=None, has_lot=False, compose=True):
@@ -289,7 +295,7 @@ def remaining_estimate(build_id):
             kind = step['kind']
             if step['status'] == 'done' or kind not in twin_reads.MAX_OUTPUT:
                 continue
-            images = (len(step.get('pages', [])) if kind == 'draft_rooms'
+            images = (len(step['pages'] if 'pages' in step else _draft_pages(build, floors_only=True)) if kind == 'draft_rooms'
                       else len(pages) + photos if kind == 'draft' else photos if kind == 'finishes' else 1)
             remaining.append(step.get('estimate') or twin_cost.estimate(kind, images))
         return math.fsum(remaining)
@@ -1143,16 +1149,26 @@ def _sync_rooms_steps(build, result, house):
     rooms = []
     for index, level in enumerate(sorted(house['levels'], key=lambda l: l['elevation'])):
         pages = by_level.get(level['id'], [])
-        if not pages:
+        if not pages or level.get('state') == 'ghost':
             continue
         name = level.get('name') or f'Floor {index+1}'
         step = _step('draft_rooms', {**pages[0], 'level': name}, level['id'], name=f'Rooms, {name}')
-        step.update(id=f"draft_rooms-{level['id'][1:]}", pages=pages)
+        step.update(id=f"draft_rooms-{level['id'][1:]}", pages=pages, removed_steps=['draft_rooms'])
         old = previous.get(step['id'])
         if old is not None:
+            step['removed_steps'] = list(dict.fromkeys([*old.get('removed_steps', []), 'draft_rooms']))
             old.update({k: v for k, v in step.items() if k != 'status'})
             step = old
         rooms.append(step)
+    obsolete = set(previous) - {s['id'] for s in rooms}
+    # The combined historical read is retired level by level by its successors.
+    obsolete.discard('draft_rooms')
+    protected_walls = {o.get('wall') for o in house.get('openings', []) if o.get('src', {}).get('person')}
+    for key in ('walls', 'rooms'):
+        if key in house:
+            house[key] = [p for p in house[key] if p.get('src', {}).get('person')
+                          or (key == 'walls' and p['id'] in protected_walls)
+                          or p.get('src', {}).get('step') not in obsolete]
     rest = [s for s in build['steps'] if s['kind'] != 'draft_rooms']
     at = next(i for i, s in enumerate(rest) if s['kind'] == 'draft')+1
     build['steps'] = rest[:at] + rooms + rest[at:]
@@ -1381,6 +1397,55 @@ def _scope_rooms(fragment, level, notes=None):
     return scoped
 
 
+def _dedupe_draft_openings(house, notes=None):
+    """Retire cross-level copies of one physical opening, keeping stacked windows."""
+    levels = sorted(house['levels'], key=lambda l: l['elevation'])
+    if not levels:
+        return
+    floors = {l['id']: l['elevation'] for l in levels}
+    walls = {w['id']: w for w in house['walls']}
+    sections = {s['id']: s for s in house['roof']['sections']}
+    rows = []
+    for piece in house['openings']:
+        wall, section = walls.get(piece.get('wall')), sections.get(piece.get('section'))
+        if wall is not None:
+            level = wall.get('level')
+            if level not in floors or math.dist(wall['from'], wall['to']) <= 1e-6:
+                continue
+            base = floors[level]
+        elif section is not None and 'gable' in piece:
+            base = section['plate']
+            level = section.get('level') or max((l for l in levels if l['elevation'] <= base),
+                key=lambda l: l['elevation'], default=levels[0])['id']
+        else:
+            continue
+        geometry = _geometry(piece, 'opening', house)
+        if 'from' not in geometry or 'to' not in geometry:
+            continue
+        point = [(geometry['from'][i]+geometry['to'][i])/2 for i in (0, 1)]
+        if wall is None:
+            point = frame_point(section, point)
+        sill = base+piece['sill']
+        storey = max((l for l in levels if l['elevation'] <= sill+1e-6),
+                     key=lambda l: l['elevation'], default=levels[0])['id']
+        kind = 'door' if piece['kind'] in ('door', 'slider', 'bifold', 'passage', 'opening') else piece['kind']
+        rows.append(dict(piece=piece, point=point, level=level, storey=storey, sill=sill, kind=kind,
+                         valid=wall is None or level == storey))
+    kept, dropped = [], set()
+    for row in sorted(rows, key=lambda r: (not r['valid'], not r['piece'].get('src', {}).get('person'),
+                                           r['piece'].get('state') == 'ghost', r['piece']['id'])):
+        duplicate = next((r for r in kept if r['valid']
+            and r['level'] != row['level'] and r['storey'] == row['storey'] and r['kind'] == row['kind']
+            and abs(r['sill']-row['sill']) <= .5+1e-6 and math.dist(r['point'], row['point']) <= .5+1e-6), None)
+        if duplicate and not row['piece'].get('src', {}).get('person'):
+            dropped.add(row['piece']['id'])
+            if notes is not None:
+                notes.append(f"An opening read on two levels was kept once on {duplicate['storey']}, whose elevation range holds its sill.")
+        else:
+            kept.append(row)
+    house['openings'] = [o for o in house['openings'] if o['id'] not in dropped]
+
+
 def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, partial=False, materials=None):
     """The read already uses building feet. Merge identities before references."""
     draft = deepcopy(fragment.get('building', {}) if step['kind'] == 'draft' else fragment)
@@ -1396,8 +1461,22 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
                 level.update(deepcopy(old))
         if not levels:
             return
-        house['levels'] = levels + [l for l in house['levels']
-            if l['id'] not in remap.values() and (partial or l.get('src', {}).get('person'))]
+        authored_levels = {p.get('level') for key in ('walls', 'rooms', 'stairs', 'fixtures', 'lights', 'anchors')
+                           for p in house.get(key, []) if p.get('src', {}).get('person')}
+        authored_hosts = {o.get('wall') for o in house['openings'] if o.get('src', {}).get('person')}
+        authored_levels.update(w['level'] for w in house['walls'] if w['id'] in authored_hosts)
+        retained = []
+        for old in house['levels']:
+            if old['id'] in remap.values():
+                continue
+            if partial or old.get('src', {}).get('person'):
+                retained.append(old)
+            elif old['id'] in authored_levels:
+                retained.append({**old, 'state': 'ghost',
+                    'why': 'This floor was not returned by the drawings read; your changes were kept.'})
+                if notes is not None:
+                    notes.append(f"Kept your changes on {old.get('name') or old['id']}; the floor is a ghost because it was not returned by the drawings read.")
+        house['levels'] = levels + retained
         for key in ('walls', 'rooms', 'stairs', 'fixtures'):
             for piece in draft.get(key, []):
                 piece['level'] = remap.get(piece.get('level'), piece.get('level'))
@@ -1570,6 +1649,7 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
             opening.update(state='ghost', why='This opening extends beyond its wall span or height.')
     house['openings'] = _merge_list(house['openings'], openings, 'opening', house, build, step,
                                    tombstones=tombstones)
+    _dedupe_draft_openings(house, notes)
     extensions = pieces('', 'extension', roof.get('extensions', []))
     for extension in extensions:
         extension['section'] = section_ids.get(extension['section'], extension['section'])
@@ -1820,7 +1900,8 @@ def _images_context(build, step, sheets=None):
                 openings=[o for o in house['openings'] if o.get('state') != 'ghost' and o.get('wall') in wall_ids],
                 stairs=[s for s in house.get('stairs', []) if s.get('state') != 'ghost'
                         and (level is None or s.get('level') == level or s.get('to_level') == level
-                             or abs(s.get('rise_to', -1e9)-elevations.get(level, 1e9)) <= 1e-6)]))
+                              or (type(s.get('rise_to')) in (int, float) and math.isfinite(s['rise_to'])
+                                  and level in elevations and abs(s['rise_to']-elevations[level]) <= 1e-6))]))
         return images, context, None
     plan = twin_store.current()
     if plan and build['inputs'].get('part') != 'lot':
@@ -2232,7 +2313,7 @@ def _read_draft_levels(build, step, reader, ticket, images, context, progress):
                 pulse.join()
             if isinstance(raw, dict) and raw.get('error'):
                 raise _ReadError(raw['error'], dropped=raw.get('dropped', False))
-            part, issues = twin_reads.parse('draft_level', raw)
+            part, issues = twin_reads.parse('draft_level', raw, read_context)
             if isinstance(raw, dict):
                 issues = list(raw.get('problems') or []) + issues
             reads.append({'context': read_context, 'fragment': part, 'problems': issues})
@@ -3248,6 +3329,7 @@ def _settle(build, step, result, decision=None):
             if kind == 'draft':
                 if _check_draft(target) or result.get('fallback_failed'):
                     _pause_draft(build, step)
+                _sync_rooms_steps(build, result, target)
             elif kind == 'draft_rooms':
                 _check_draft_rooms(target, step)
             # fit/compose publish placement and landscaping, rather than reads
@@ -3325,7 +3407,6 @@ def _settle(build, step, result, decision=None):
     if kind == 'draft':
         drafted = _house(twin_store.current(), build)
         _register_draft(result, drafted)
-        _sync_rooms_steps(build, result, drafted)
     if kind in ('outline', 'registration', 'plot') and not is_lot:
         reg = decision.get('registration', build['pause']['registration']) if kind != 'plot' else build['pause']['registration']
         if 'registration' in decision:

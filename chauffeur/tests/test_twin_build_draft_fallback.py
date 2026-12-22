@@ -445,8 +445,10 @@ def test_fallback_failed_upper_floor_is_ghost_and_still_reads_roof():
     build = tb.start({'part': 'house'}, reader=reader, inline=True)
     st = tb.status(build)
     check(st['state'] == 'done' and not st.get('pause'), (st['state'], st.get('pause'), _trouble(st)))
-    check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms', 'draft_rooms'],
+    check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms'],
           _draft_reads(reader))
+    check([c['context']['level'] for c in reader.seen if c['kind'] == 'draft_rooms'] == ['L1'],
+          'ghost levels get no rooms read')
     house = _house(ts.current())
     upper = next(l for l in house['levels'] if l['id'] == 'L2')
     why = 'The upper floor extends more than 2 ft beyond the floor below.'

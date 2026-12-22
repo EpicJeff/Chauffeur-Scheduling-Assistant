@@ -282,6 +282,15 @@ OPENINGS
   with no individual head printed, use the level's measured window head height
   above its floor, using the same photo scale reference as checks.heights;
   name that measurement in notes rather than substituting a typical head.
+  Printed callouts and schedule tags take priority over guessed sizes: "3050"
+  means 3'0" wide by 5'0" high; "2868" means 2'8" by 6'8". Include size_tag
+  for such a four-digit tag, or height and size_source:"callout" for a printed
+  height. Resolve named schedule tags against the schedule, never as feet.
+  If no head is measured or printed, default to this level's door head: 6'8"
+  below a 9 ft ceiling, 7'0" at 9 ft, and 8'0" at 10 ft or more, using a
+  printed door head on this level when available. Sill = head minus window
+  height; never substitute a flat "typical 3 ft" sill when height is known.
+  Record which source each opening size came from in notes: callout, tag, default.
   at always measures from THIS host wall's from endpoint, even on reversed walls;
   never copy an offset measured from the opposite end without converting it.
 - A gable opening is {id, gable:"front"|"rear", section, kind, x, width, sill,
@@ -401,7 +410,7 @@ by about 20000 and leave the rest for the JSON.
 ''' + _DRAFT_OUTPUT
 PROMPTS['draft_rooms'] = '''Read ONE named level, identified by context.level and
 context.level_name, from ONLY that level's floor pages. Read its room boundaries
-and EVERY partition wall, including closets and knee walls. Read INTERIOR walls
+and EVERY partition wall, including closets. Read INTERIOR walls
 given that level's settled outline, exterior walls, openings, stairs and the
 host walls of settled interior openings in context.
 These host walls are settled and fixed; do not return them.
@@ -411,15 +420,15 @@ from:[x,y],to:[x,y],height,thickness,exterior:false}]} in building feet.
 Give each room its name exactly as printed on the plan (e.g. BEDROOM 2,
 KITCHEN); use "Room" only when nothing is printed. Trace each room inside
 its level's outline, without overlapping other rooms, covering the enclosed
-floor area. Include interior partitions and knee walls, no exterior walls.
+floor area. Include interior partitions, no exterior walls.
 Do not return or revise levels, exterior openings, roofs, porches or stairs.
 Measure in decimal feet from PRINTED DIMENSION STRINGS. Chain partial strings
 against the overall dimensions; use nearby strings to scale only undimensioned
 boundaries. Never use pixel distances when a dimension gives the position.
 Keep the settled building's origin: +x runs right along the front, +y toward
 the rear. Upper floors keep their settled offsets; do not use a local origin.
-Wall height is above its own floor and thickness is in feet. Read ceiling and
-knee-wall heights from sheet notes and sections; use a typical height only
+Wall height is above its own floor and thickness is in feet. Read ceiling
+heights from sheet notes and sections; use a typical height only
 when none is given. Wall endpoints should meet adjoining walls exactly.
 Rooms are closed by walls. Use at least three polygon corners, without repeating the first point.
 The walls key is optional when there are no interior walls to return.
@@ -574,6 +583,78 @@ class _Validator:
         return out
 
 
+def _draft_opening_size(value, building, context, notes):
+    """Resolve explicit printed sizes before the ordinary numeric validation."""
+    if not isinstance(value, dict):
+        return value
+    out = deepcopy(value)
+    if ('wall' in value) == ('gable' in value):
+        return out
+    tag = value.get('size_tag')
+    size = None
+    if isinstance(tag, str) and re.fullmatch(r'[0-9]{4}', tag.strip()):
+        a, b, c, d = map(int, tag.strip())
+        if a+b/12 > 0 and c+d/12 > 0:
+            size = (a+b/12, c+d/12)
+    height = size[1] if size else value.get('height')
+    known_height = _number(height) and height > 0
+    needs_head = value.get('head') is None
+    if not size and not known_height and not needs_head:
+        return out
+    def rows(owner, key):
+        items = owner.get(key) if isinstance(owner, dict) else None
+        return [p for p in items if isinstance(p, dict)] if isinstance(items, list) else []
+    settled = (context or {}).get('settled', {})
+    levels = {l['id']: l for l in [*rows(settled, 'levels'), *rows(building, 'levels')]
+              if isinstance(l.get('id'), str) and _number(l.get('elevation')) and _number(l.get('ceiling'))}
+    walls = {w['id']: w for w in [*rows(settled, 'walls'), *rows(building, 'walls')]
+             if isinstance(w.get('id'), str) and isinstance(w.get('level'), str)}
+    wall = walls.get(value.get('wall'), {}) if isinstance(value.get('wall'), str) else {}
+    level = levels.get(wall.get('level'))
+    plate = None
+    if 'gable' in value:
+        sections = [*rows(settled.get('roof') if isinstance(settled, dict) else None, 'sections'),
+                    *rows(building.get('roof'), 'sections')]
+        section = next((s for s in sections if s.get('id') == value.get('section')), {})
+        plate = section.get('plate')
+        if _number(plate):
+            sill_z = plate + (value['sill'] if _number(value.get('sill')) else 0)
+            level = max((l for l in levels.values() if l['elevation'] <= sill_z),
+                        key=lambda l: l['elevation'], default=None)
+        else:
+            plate = None
+    label = value.get('id') or f"{value.get('kind', 'opening')} at {value.get('at', '?')}"
+    if size:
+        out['width'] = size[0]
+        notes.append(f"Opening {label}: width and height from tag {tag}.")
+    elif known_height:
+        notes.append(f"Opening {label}: width and height from {value.get('size_source', 'callout')}.")
+    if value.get('kind') != 'window' and known_height:
+        out.update(sill=0, head=height)
+    else:
+        if needs_head and level:
+            heads = []
+            for door in [*rows(settled, 'openings'), *rows(building, 'openings')]:
+                if door.get('kind') not in ('door', 'slider', 'bifold', 'passage'):
+                    continue
+                if not isinstance(door.get('wall'), str) or walls.get(door['wall'], {}).get('level') != level['id']:
+                    continue
+                head = door.get('head')
+                door_tag = door.get('size_tag')
+                if not _number(head) and isinstance(door_tag, str) and re.fullmatch(r'[0-9]{4}', door_tag):
+                    head = int(door_tag[2])+int(door_tag[3])/12
+                if _number(head) and head > 0:
+                    heads.append(head)
+            ceiling = level.get('ceiling', 9)
+            head = max(sorted(set(heads)), key=heads.count) if heads else (8 if ceiling >= 10 else 7 if ceiling >= 9 else 6+8/12)
+            out['head'] = head + (level['elevation']-plate if plate is not None else 0)
+            notes.append(f"Opening {label}: head default to level door head {head:g} ft.")
+        if known_height and _number(out.get('head')):
+            out['sill'] = out['head']-height
+            notes.append(f"Opening {label}: sill from head minus printed height.")
+    return out
+
+
 def _parse_draft(kind, answer, v, context=None):
     """Check world-coordinate shapes; settling/normalize owns geometric gates.
 
@@ -582,6 +663,7 @@ def _parse_draft(kind, answer, v, context=None):
     """
     signed = lambda x, p: v.numeric(x, p, minimum=-1e308)
     positive = lambda x, p: v.numeric(x, p, positive=True)
+    size_notes = []
 
     def boolean(value, path):
         if type(value) is not bool:
@@ -643,6 +725,7 @@ def _parse_draft(kind, answer, v, context=None):
         return out
 
     def opening(value, path):
+        value = _draft_opening_size(value, building or {}, context, size_notes)
         out = v.fields(value, path, {
             'kind': lambda x, p: v.choice(x, p, ('window', 'door', 'slider', 'bifold', 'passage', 'garage')),
             'width': positive, 'sill': v.numeric, 'head': positive}, {'id': v.text})
@@ -870,6 +953,8 @@ def _parse_draft(kind, answer, v, context=None):
             out['checks'].pop('heights')
         else:
             out['checks']['heights'] = checked
+    if size_notes:
+        out['notes'] = list(dict.fromkeys([*out.get('notes', []), *size_notes]))
     return out
 
 
