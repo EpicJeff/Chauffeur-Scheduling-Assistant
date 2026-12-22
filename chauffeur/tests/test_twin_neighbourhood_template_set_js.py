@@ -84,15 +84,18 @@ function cantileverContinuity(source, b, fit, label) {
    return (ay>y)!==(by>y)&&x<ax+(bx-ax)*(y-ay)/(by-ay)?!hit:hit;
   },false);
   const samples=[.1,.3,.5,.7,.9];
-  const supports=[lower.outline,...b.walls.filter(w=>w.level===lower.id&&w.exterior&&w.footprint?.length)
-   .map(w=>w.footprint)];
+  const lowerWalls=b.walls.filter(w=>w.level===lower.id&&w.exterior);
+  const supports=[lower.outline,...lowerWalls.filter(w=>w.footprint?.length).map(w=>w.footprint)];
   // The garage plans have orthogonal outlines. Their corners partition the
   // footprint into cells that are wholly supported or wholly overhanging.
   // Sample across every exposed cell, including returns and recessed entries.
   for(const level of upper){
    const corners=[...lower.outline,...level.outline];
    const cuts=[0,1].map(axis=>[...new Set(corners.map(p=>p[axis]))].sort((a,b)=>a-b));
-   const grid=cuts.map(axis=>axis.slice(1).flatMap((end,i)=>samples.map(f=>axis[i]+f*(end-axis[i]))));
+   const grid=cuts.map(axis=>axis.slice(1).flatMap((end,i)=>{
+    const start=axis[i],width=end-start,inset=Math.min(.05,width*.05);
+    return [start+inset,...samples.map(f=>start+f*width),end-inset];
+   }));
    const slab=level.elevation-.8;
    for(const x of grid[0])for(const y of grid[1]){
     if(inside([x,y],level.outline)&&!supports.some(poly=>inside([x,y],poly)))
@@ -111,12 +114,19 @@ function cantileverContinuity(source, b, fit, label) {
     [wall('main-w0'),wall('main-w0').from,wall('main-w0').to,[0,-1],[.4,0]],
     [right,right.from,wall('upper-w3').from,[-1,0],[0,-.35]],
    ];
+   const first=lower.elevation+Math.min(...lowerWalls.map(w=>w.height))+.02;
+   const last=slab-.02;
+   const heights=[];
+   for(let z=first;z<last-1e-8;z+=.03)heights.push(z);
+   heights.push(last);
    for(const [w,from,to,normal,angle] of joins)for(const f of samples){
     const face=from.map((v,i)=>v+f*(to[i]-v)+normal[i]*w.thickness/2);
     const end=face.map((v,i)=>v-normal[i]*.02);
     const start=face.map((v,i)=>v+normal[i]*.5);
-    probe(w.id+' across plate',[...start,slab-.17],[...end,slab-.17]);
-    probe(w.id+' angled',[...start.map((v,i)=>v+angle[i]),slab-.3],[...end,slab-.16]);
+    for(const z of heights){
+     probe(w.id+' across plate',[...start,z],[...end,z]);
+     probe(w.id+' angled',[...start.map((v,i)=>v+angle[i]),z-.14],[...end,z]);
+    }
    }
    assert.ok(counts['underside upper']?.checked,'Lancaster must exercise the soffit');
   }
