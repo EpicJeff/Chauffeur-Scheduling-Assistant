@@ -13,7 +13,7 @@ import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { resolvePart } from './model_parts.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
+import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, placeObjectLight, syncObjectLight, expandKeepMaterials } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -35,7 +35,7 @@ import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, clon
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { pieceFrame, pieceVector } from './piece_frames.js';
-import { reseatPiecePoint, pieceRenderMeshIndex, pieceHostKey } from './piece_host_reseat.js';
+import { reseatPiecePoint, seatOffset, pieceRenderMeshIndex, pieceHostKey } from './piece_host_reseat.js';
 import { createPieceOwnerKey } from './piece_owner.js';
 import { clearPieceHostChecks, setPieceHostCheck, copyPieceHostChecks } from './piece_host_checks.js';
 import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, dormerOpeningPolygons, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, sectionFaces, shedRakeHighCuts, authoredRoofShape } from './twin_roof.js';
@@ -6673,7 +6673,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     let hostMeshes = patch?.childrenOnly ? pieceHostMeshes : null;
     const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
-      let point, source;
+      let point, source, seat = 0;
       try { point = item.host ? hostPoint(b, item.host, item.offset || 0) : freeObjectPoint(b, item); }
       catch { /* Retain any legacy fixture when its host is unavailable. */ }
       if (point && item.host?.piece && item.state !== 'ghost') {
@@ -6685,6 +6685,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const objects=hostMeshes.get(pieceHostKey(b.id,ref)) || [];
         const seated=reseatPiecePoint(stored,normal,objects,local[first.id],{building:b.id,ref});
         point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
+        seat=seatOffset(stored,seated.point,normal);
         setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);
       }
       const fallback = fixtureFallbacks.get(item.id);
@@ -6737,6 +6738,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           // item's imported materials (even when its piece id is unchanged).
           cacheModelMaterials(model, 'item:' + b.id + ':' + item.id + ':' + JSON.stringify([asset, model.userData.modelMaterialKey])
             + ':' + objectMaterialKey(item, `${b.id}:${item.id}`, model.userData.modelRecord) + ':' + JSON.stringify([item.model_materials || {},own_glow]), materials);
+          placeObjectLight(model, item, `${b.id}:${item.id}`, seat);
           if (mounted) {
             model.quaternion.copy(mounted.quaternion);
             model.position.copy(mounted.position).divideScalar(FT);

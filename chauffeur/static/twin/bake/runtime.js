@@ -8,6 +8,7 @@ import { groundAt, buildingGround } from '../twin_ground.js';
 import { loadAtlas, lightmapUniforms, applyChartIndices, chartLightmapUniforms, patchLightmaps, setLightTintColor, tintSum, pickTranscode,
   setLightSource, setChartFill, setRoomFill, clearFills, roomRegions, patchWindowGlow, needsFixtureShader, bankLayerBases } from './lightmap_material.js';
 import { lightSource } from './reach.js';
+import { placedLamp } from './lamp_placement.js';
 import { resolveEmitters, emitterSignature, lightMarkers } from '../live/emitters.js';
 import { kindOf, exactRects } from './fixture_terms.js';
 import { createBaker, bakeLayout, realtimeReason } from './baker.js';
@@ -73,7 +74,9 @@ export const lightsOf = layout => lightMarkers(layout).filter(m => m.placed && m
 // Object lamps (fire pits, lamp furniture) as live modes.js makes them: 'object:<id>', at the
 // fire's light point or the lamp's top, 18 ft reach. A light-domain pit also owns its marker's
 // light (modes.js moves that lamp to the fire); a lamp object with a marker is that marker.
-export function objectLightsOf(root, layout) {
+// The scene says which lamps are drawn; the plan says where a placed one's light is, because the
+// editor, the bake runner and a viewer draw the same lamp to different last digits.
+export function objectLightsOf(root, layout, plan = null) {
   const markers = lightMarkers(layout);
   const rows = new Map();
   root.updateMatrixWorld(true);
@@ -91,7 +94,8 @@ export function objectLightsOf(root, layout) {
     const owner = object.entity && markers.find(m => m.entity_id === object.entity);
     if (owner && !object.fire) continue;
     if (owner) replaced.add(owner.device_id);
-    const p = resolveObjectLightPosition(position, box, object);
+    const placed = placedLamp(plan, object);
+    const p = placed ? resolveObjectLightPosition(placed.position, placed.box, object) : resolveObjectLightPosition(position, box, object);
     lights.push({ device: 'object:' + object.id, building: null, level: null, room: null,
       at: [p.x / FT, -p.z / FT, p.y / FT], absolute: true, range: 18 });
   }
@@ -135,7 +139,7 @@ function separateLights(layout, root, plan = {}) {
   const fixtures = [...groups].map(([entity, emitters]) => ({device: entity, entity, emitters,
     kind: kindOf(emitters), signature: emitterSignature(emitters), at: [...(emitters[0].at || emitters[0].path[0])],
     building: emitters[0].building || null, level: emitters[0].level || null, room: emitters[0].room || null}));
-  const objects = root ? objectLightsOf(root, layout) : { lights: [], replaced: new Set() };
+  const objects = root ? objectLightsOf(root, layout, plan) : { lights: [], replaced: new Set() };
   const replaced = new Set(lightMarkers(layout).filter(m => groups.has(m.entity_id)).map(m => m.device_id));
   const pitIds = new Set([...groups.values()].flat().filter(e => e.fire_pit).map(e => e.device_id));
   return [...lightsOf(layout).filter(l => !objects.replaced.has(l.device) && !replaced.has(l.device)),

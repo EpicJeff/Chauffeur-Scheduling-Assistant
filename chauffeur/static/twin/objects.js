@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { twinGlass, twinText } from './palette.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
-import { anchorsOf, copyPoint } from './model_anchors.js';
+import { anchorsOf, copyPoint, modelFrame } from './model_anchors.js';
 import { ownGlow, emissiveCopy } from './own_glow.js';
 
 const FT = .3048;
@@ -275,7 +275,37 @@ export function objectLightFrame(mesh, object) {
   return mesh;
 }
 
-// Shared by bake/runtime.js and live/modes.js so baked and live object lights agree.
+// Bounds of a lamp's lit parts in the model's own frame, before any placement. A model with LODs
+// answers for its full level only: a decimated level has other bounds.
+function litBounds(model, id) {
+  const box = new THREE.Box3(), part = new THREE.Box3();
+  const visit = (o, matrix) => {
+    if (o.isMesh && [].concat(o.material).some(m => m?.userData?.objectLight?.id === id)) {
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      box.union(part.copy(o.geometry.boundingBox).applyMatrix4(matrix));
+    }
+    for (const child of o.children) {
+      if (child.matrixAutoUpdate) child.updateMatrix();
+      visit(child, matrix.clone().multiply(child.matrix));
+    }
+  };
+  visit(model.isLOD ? model.levels[0].object : model, new THREE.Matrix4());
+  return box.isEmpty() ? null : [box.min.toArray(), box.max.toArray()];
+}
+
+// What bake/lamp_placement.js needs to place this lamp's light from the plan alone. Call after
+// applyObject; syncObjectLight then hands it to the lamp's materials.
+export function placeObjectLight(model, piece, id, seat = 0) {
+  delete model.userData.objectLightPlaced;
+  if (piece.object_kind !== 'lamp') return;
+  const point = model.userData.objectLightAt, box = point ? null : litBounds(model, id);
+  if (!point && !box) return;
+  const record = model.userData.modelRecord;
+  const size = record?.size || model.userData.modelSize || model.levels?.[0]?.object?.userData?.modelSize;
+  model.userData.objectLightPlaced = { frame: { ...modelFrame(record), size }, seat, ...(point ? { point: [...point] } : { box }) };
+}
+
+// The drawn light point, for live lamps and for baked lights the plan does not place.
 export function objectLightAt(mesh, object) {
   if (object?.fireLightAt) return mesh.parent.localToWorld(new THREE.Vector3(...object.fireLightAt));
   if (object?.lightAt) return objectLightFrame(mesh, object).localToWorld(new THREE.Vector3(...object.lightAt));
@@ -293,7 +323,7 @@ export function resolveObjectLightPosition(position, box, object = null) {
 export function syncObjectLight(model, matrix = null) {
   const base = model?.userData?.objectLightAt;
   const next = base ? (matrix ? new THREE.Vector3(...base).applyMatrix4(matrix).toArray() : [...base]) : null;
-  const ceiling = !!model?.userData?.objectLightCeiling;
+  const ceiling = !!model?.userData?.objectLightCeiling, placed = model?.userData?.objectLightPlaced;
   const seen = new Set();
   model?.traverse(o => {
     for (const material of o.material ? [].concat(o.material) : []) {
@@ -304,6 +334,8 @@ export function syncObjectLight(model, matrix = null) {
       else delete tag.lightAt;
       if (ceiling) tag.ceiling = true;
       else delete tag.ceiling;
+      if (placed) tag.placed = placed;
+      else delete tag.placed;
     }
   });
 }

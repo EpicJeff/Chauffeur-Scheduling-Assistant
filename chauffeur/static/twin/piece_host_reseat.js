@@ -106,6 +106,11 @@ export function sitePieceRayHit(ray, objects, refs, plan) {
   return null;
 }
 
+// How far a drawn face stands off its stored point, in 1/64 ft. The cast reads float32 buffers under
+// whatever parent matrices the scene has, so an unmoved face answers a few 1e-7 ft of noise, never 0.
+export const seatOffset = (stored, seated, normal) =>
+  Math.round(seated.reduce((sum, v, i) => sum + (v - stored[i]) * normal[i], 0) * 64) / 64;
+
 // All inputs and the ray distance are building-local feet. Only the piece's
 // existing render meshes participate; transparent pick boxes never seat items.
 export function reseatPiecePoint(point, normal, objects, buildingGroup, owner = null) {

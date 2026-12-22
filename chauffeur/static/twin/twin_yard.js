@@ -3,7 +3,7 @@ import { instanceHandPlants } from './hand_plant_scene.js';
 import { createPlantCosts } from './plant_cost.js';
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
 import { lawnWidthMm, widthGain } from './grass_field.js';
-import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
+import { applyObject, objectShown, objectMaterialKey, sitePieces, placeObjectLight, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
 import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_cover.js';
@@ -83,7 +83,7 @@ import { waterDrives, createWaterDrive, driveGains } from './effects/water_drive
 import { setWaterDriveGains } from './effects/water_surface.js';
 import { withoutSurfaceMaterials } from './bake/geometry_key.js';
 import { bakeAuthoredMaterial, captureBakeMaterials, registerBakeSource } from './bake/source.js';
-import { groundAt, poolDatum, POOL_SEAT, buildingBase, buildingFootprint } from './twin_ground.js';
+import { groundAt, poolDatum, POOL_SEAT, buildingBase, buildingFootprint, furnitureGround, insideRing } from './twin_ground.js';
 import { yardRect } from './yard_bounds.js';
 import { span as editSpan } from './edit_timing.js';
 import { terrainGeometry, terrainSlabGeometry, drapeGeometry, tintGrade } from './twin_terrain_mesh.js';
@@ -102,7 +102,7 @@ import { buildFence } from './fence_geometry.js';
 import { pieceFrame, pieceVector, sitePieceRecord } from './piece_frames.js';
 import { hostPoint } from './twin_hosts.js';
 import { hostedLampTransform } from './model_anchors.js';
-import { reseatPiecePoint, pieceRenderMeshIndex, pieceHostKey, clearYardSeats, cacheYardSeat, yardSeat } from './piece_host_reseat.js';
+import { reseatPiecePoint, seatOffset, pieceRenderMeshIndex, pieceHostKey, clearYardSeats, cacheYardSeat, yardSeat } from './piece_host_reseat.js';
 import { clearPieceHostChecks, setPieceHostCheck } from './piece_host_checks.js';
 import { buildPadEdge, stairTopLift } from './pad_edge_geometry.js';
 import { buildPoolFeatures, cutSurface, offsetOutline, outlineNormal, waterlineMaterial, WATERLINE_BELOW } from './pool_features.js';
@@ -917,7 +917,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   const part = name => editSpan(timing, 'yard_' + name);
   if (timing) for (const name of ['terrain', 'grass', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'retaining_walls', 'cards', 'batch', 'models', 'furniture', 'materials']) timing['yard_' + name] = 0;
   const pool = site.pool?.polygon;
-  const inside = (p, poly) => { let v = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if ((poly[i][1] > p[1]) !== (poly[j][1] > p[1]) && p[0] < (poly[j][0] - poly[i][0]) * (p[1] - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) v = !v; return v; };
+  const inside = insideRing;
   // Query the owning ground function with a unit-height pad to get its exact
   // influence, including blend bands and sharp-edge taper, even at height zero.
   const visibilityPads = viewing ? [] : [...(site.terraces || [])].reverse().map(pad => ({pad,
@@ -1441,28 +1441,20 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           applyObject(model, {...f,own_glow}, { id: `site:${f.id || f.at.join(',')}`,rotate:!f.host?.piece });
           cacheModelMaterials(model, 'yard:' + assetId + ':' + JSON.stringify([model.userData.modelMaterialKey, f.model_materials || {}])
             + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`, model.userData.modelRecord) + ':' + JSON.stringify(own_glow), mats);
-          syncObjectLight(model);
-          let elevation = groundAt(plan, ...f.at);
-          for (const b of plan.buildings || []) for (const porch of allPorches(b)) if (porch.polygon) {
-            const pos = b.position || [0, 0], angle = -(b.rotation || 0) * Math.PI / 180;
-            const x = f.at[0] - pos[0], y = f.at[1] - pos[1];
-            const point = [Math.cos(angle) * x - Math.sin(angle) * y, Math.sin(angle) * x + Math.cos(angle) * y];
-            if (inside(point, porch.polygon)) {
-              const room = (b.rooms || []).find(r => r.kind === 'porch' && r.state !== 'ghost'
-                && r.level === (porch.level || b.levels[0]?.id) && inside(point, r.polygon));
-              elevation = buildingBase(plan, b) + porch.floor + (room?.floor_offset_ft || 0);
-            }
-          }
+          const elevation = furnitureGround(plan, f.at);
+          let seat = 0;
           if(f.host?.piece?.site===true){
             const frame=pieceFrame(plan,f.host.piece);if(!frame){disposeObject(model);return;}
             const point=hostPoint(plan,f.host),normal=pieceVector(frame,f.host.normal);
             const hit=yardSeat(plan,f.host.piece,f.host.at,f.host.normal) || {point,hit:false};
             setPieceHostCheck(plan,null,f,frame,point,!hit.hit);
+            seat=seatOffset(point,hit.point,normal);
             const at=hit.point.map((v,i)=>v+normal[i]*(f.offset || 0));
             const transform=hostedLampTransform(plan,f,at,model.userData.modelRecord);
             if(transform){model.position.copy(transform.position).multiplyScalar(1/FT);model.quaternion.copy(transform.quaternion);}
             else model.position.set(at[0],at[2]+(f.elevation || 0),-at[1]);
           }else model.position.set(f.at[0], elevation + (f.elevation || 0), -f.at[1]);
+          placeObjectLight(model, f, `site:${f.id || f.at.join(',')}`, seat); syncObjectLight(model);
           model.traverse(object => {
             Object.assign(object.userData, {pieceId:f.id, kind:(site.planting || []).includes(f) ? 'planting' : 'furniture', visibilityKind: f.object_kind === 'lamp' ? 'fixture' : undefined});
           });
