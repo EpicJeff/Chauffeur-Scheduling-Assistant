@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1197 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1198 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1198 (2026-12-22, Python tests on invented fixtures plus a private replay score of the owner's house, NOT device-verified): the drawing reads trace each floor at full resolution, read stair direction from a detail view, and publish the rooms read as closed rooms with straight walls; the pool house passes every bar its drawings can decide.** Piece 1 of the generator round 2 build.
+
+Design `docs/design/generator-rebuilds-hand-twin.md`; plan `docs/design/generator-rebuilds-hand-twin-plan.md`.
+
+- **Floor tiles.** Each level's floor-plan page is cut into native-resolution tiles (detail images kept under about 3.4 MP), traced, calibrated from known frames only and stitched before the rooms read. Tile-only walls stay tentative and flagged; tile nudges under 0.5 ft never move a drafted wall; perimeter changes stay proposals. Estimates include the tile and stair reads.
+- **Stair direction.** A stair detail crop (preferring the chosen plan page) reads the arrow; a reversal needs confident evidence and leaves a note. A confident upper landing overrules a weaker plan arrow.
+- **Wall ownership.** The draft owns the perimeter and opening hosts; the rooms read owns the other partitions. A rooms wall within 1 ft of a tentative tile trace (including the same line) replaces it for its full length; a trace holding a person's door keeps its place. Near-collinear walls within 0.5 ft share one straight carrier; welds never tilt a wall more than 1 deg and use short connectors instead.
+- **Rooms.** Published read rooms get invisible separators on edges with no wall, so they stay closed through ordinary edits under the normal derive rules. Closures split long walls at the read position, a wall that properly divides a read room splits it, and a person's wall that does not divide one keeps it. Republishing is idempotent; zero-length pieces and duplicate separators are dropped; a room under 4 corners or 2 sq ft gets a build note.
+- **Openings.** Duplicates across a split need a quarter of the narrower opening to overlap (the dropped one is named); a same-kind tile opening keeps its measured width and leaves; a passage versus door disagreement takes the rooms kind with the tile's size.
+- **Replies and replay.** Detail reads share a lenient JSON decoder that accepts trailing prose; failed raw replies are not cached; replay re-decodes recorded failures and never re-requests.
+- **Tests.** `test_twin_build_wall_carriers.py`, `test_twin_build_details.py`, `test_twin_build_free_fixes.py`, `test_twin_build.py`, `test_twin_build_stream.py`, `test_twin_build_roof_blocks.py`, `test_twin_joints.py`, `test_twin_reads.py`, `test_twin_reads_rules.py`, `test_twin_roof_derive.py` (2 failures, same as before the build), `test_twin_register.py`, `test_twin_awning_independence.py`.
+- **Cost and gaps.** No viewer or render change. On the owner's house the pool house passes levels, outline, walls, openings, rooms, roof, dormers and stairs; its porch is drawn shallower than built and its hand placement differs from the survey (the generated placement matches the survey). The main house still misses interior wall placement (about .5), openings, rooms, roof pitch and the top level's height.
 
 **v2.499.1197 (2026-12-22, node tests incl. template street bakes and a cantilever ray probe; manager look in Chrome on the demo street; NOT device-verified): suburban garage-forward neighbours use real traced plans.**
 

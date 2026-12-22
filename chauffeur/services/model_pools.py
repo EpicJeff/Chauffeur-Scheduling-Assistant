@@ -536,6 +536,7 @@ def _call_candidates(tier, api_key, system_prompt, user_prompt, temperature, tim
     from services import llm as _llm
     from services import llm_budget, twin_cost
     last_err = "no models available"
+    raw_reply = None
     transient = False
     launched = 0
     deferred_until = None
@@ -587,6 +588,7 @@ def _call_candidates(tier, api_key, system_prompt, user_prompt, temperature, tim
                 return {'error': str(e), 'deferred': True, 'retry_at': e.retry_at,
                         'transient': True}
             last_err = str(e)
+            raw_reply = None
             deferred_until = min(deferred_until or e.retry_at, e.retry_at)
             transient = True
             continue
@@ -598,6 +600,7 @@ def _call_candidates(tier, api_key, system_prompt, user_prompt, temperature, tim
         except Exception as e:
             launched += 1
             last_err = str(e)
+            raw_reply = e.raw_reply if tier == 'twin' and isinstance(e, _llm.JSONReplyError) else None
             note_failure(model, last_err, paid=paid)
             transient = any(c in last_err for c in ("429", "500", "502", "503", "504",
                                                     "timed out", "timeout"))
@@ -621,6 +624,7 @@ def _call_candidates(tier, api_key, system_prompt, user_prompt, temperature, tim
         launched += 1
         if isinstance(res, dict) and res.get("error") and "429" in str(res["error"]):
             last_err = str(res["error"])
+            raw_reply = None
             note_failure(model, last_err, paid=paid)
             transient = True
             logger.warning(f"[model-pools] {model} rate limited — trying next")
@@ -629,6 +633,7 @@ def _call_candidates(tier, api_key, system_prompt, user_prompt, temperature, tim
             res["_model"] = model
         return res
     return {"error": last_err, "transient": transient,
+            **({'raw_reply': raw_reply} if raw_reply is not None else {}),
             **({"deferred": True, "retry_at": deferred_until} if deferred_until and launched == 0 else {})}
 
 

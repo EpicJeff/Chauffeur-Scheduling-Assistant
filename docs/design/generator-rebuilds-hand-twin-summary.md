@@ -20,6 +20,12 @@ Your drawings, reads and house file stay outside the repository (it is public); 
 
 **Pieces.** One. The tool and scorer alone give you nothing to use; it lands when the bars clear, or, if a bar is out of reach from these drawings, with the scorecard and the reason, agreed with you first.
 
+**Reopened 2026-12-22 (v2.499.1195 landed early).** The last landing ended the build before the bars cleared, against this design's own landing rule. This round carries on to the goal:
+1. A no-cost diagnosis of every remaining miss: is the reading wrong, does the code lose good data, is the scorer unfair, or does the hand twin disagree with the drawings?
+2. Free code fixes first. Main house first: interior walls (which carry about a third of the missing doors and windows), rooms, floor heights, roof, dormer and porches. Then the pool house: rooms, porch, openings and placement.
+3. Paid re-reads only where a prompt must change, including the main drawing for the upper stair. The paid-reading limit is now **$40 in total** (about $16.40 spent). I report what I spend at each paid round.
+4. One final paid rebuild and scorecard. The build lands when every bar passes. If a bar proves out of reach from these drawings, I bring you the evidence and we agree what to do before anything lands.
+
 **Cost.** Nothing changes in the viewer, editor or bake.
 
 **Roadmap after this:** interiors (runs, islands, baths, built-ins), fireplaces and porch details, lights and devices from electrical sheets, finishes from photos, the yard from the plot plan.

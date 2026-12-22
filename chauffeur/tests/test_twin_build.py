@@ -125,6 +125,8 @@ class Reader:
             return draft_answer(L1)
         if kind == 'draft_rooms':
             return {'rooms': [], 'walls': []}
+        if kind in ('draft_tiles', 'stair_detail'):
+            return {}
         if kind == 'outline':
             self.outline_reads += 1
             if self.shift_wings_after_first and self.outline_reads > 1:

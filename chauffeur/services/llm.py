@@ -16,6 +16,7 @@ _EFFORT = {'low': 'low', 'medium': 'medium', 'high': 'high'}
 _usage_collectors = ContextVar('llm_usage_collectors', default=())
 _usage_request = ContextVar('llm_usage_request', default=None)
 _request_cancel = ContextVar('llm_request_cancel', default=None)
+_json_reply_capture = ContextVar('llm_json_reply_capture', default=None)
 
 
 @contextmanager
@@ -58,6 +59,17 @@ def collect_usage(before=None, after=None):
         yield rows
     finally:
         _usage_collectors.reset(token)
+
+
+@contextmanager
+def capture_json_reply(enabled):
+    """Retain the bounded reply for caller-side validation diagnostics."""
+    replies = []
+    token = _json_reply_capture.set(replies if enabled else None)
+    try:
+        yield replies
+    finally:
+        _json_reply_capture.reset(token)
 
 
 class _UsageHookError(Exception):
@@ -420,7 +432,7 @@ def _call_llm_json(provider: str, url: str, api_key: str, model: str, system_pro
                             'name': fc['name'],
                             'arguments': fc['args']
                         })
-                    if 'text' in part:
+                    if 'text' in part and not part.get('thought'):
                         text_resp += part['text']
 
                 if tool_calls:
@@ -511,33 +523,53 @@ def _call_llm_json(provider: str, url: str, api_key: str, model: str, system_pro
     else:
         raise ValueError(f"Unknown provider: {provider}")
         
+    if strict_json:
+        return decode_json_reply(raw_response, lenient=strict_json == 'lenient')
+    return extract_llm_json(raw_response)
+
+
+class JSONReplyError(RuntimeError):
+    """A complete provider response that cannot be decoded as JSON."""
+
+    def __init__(self, message, reply):
+        super().__init__(message)
+        self.raw_reply = reply[:20000]
+
+
+def decode_json_reply(raw_response, *, lenient=False):
+    """Decode a completed reply, accepting draft wrappers in lenient mode."""
+    import re
+
+    capture = _json_reply_capture.get()
+    if capture is not None:
+        capture[:] = [raw_response[:20000]]
+    reply = raw_response.strip()
     try:
-        if strict_json == 'lenient':
-            import re
-            # Completion checks above still apply. Repair only wrappers and a
-            # single extra closing brace; never choose between two answers.
-            reply = raw_response.strip()
-            reply = re.sub(r'```+\s*$', '', reply).strip()
-            start = reply.find('{')
-            if start < 0:
-                raise json.JSONDecodeError('Expected a JSON object', reply, 0)
-            reply = reply[start:]
-            decoder = json.JSONDecoder()
-            obj, end = decoder.raw_decode(reply)
-            trailing = reply[end:].strip()
-            if trailing.startswith('{'):
-                second, _ = decoder.raw_decode(trailing)
-                if isinstance(second, dict):
-                    raise RuntimeError('Two JSON objects in one reply')
-            if trailing not in ('', '}'):
-                raise json.JSONDecodeError('Extra data', reply, end)
-            return obj
-        if strict_json:
-            return json.loads(raw_response.strip())
-        return extract_llm_json(raw_response)
-    except json.JSONDecodeError as e:
-        import traceback
-        raise RuntimeError(f"Failed to parse LLM JSON: {str(e)}\nRaw: {raw_response}")
+        if not lenient:
+            return json.loads(reply)
+        start = re.search(r'\{(?=\s*(?:["}]|$))', reply)
+        if start is None:
+            message = 'Expected a JSON object' if reply else 'Empty model reply'
+            raise json.JSONDecodeError(message, reply, 0)
+        decoder = json.JSONDecoder()
+        obj, end = decoder.raw_decode(reply, start.start())
+        if re.match(r'(?:\s*\})*\s*(?:```(?:\s*\})*\s*)?[,\]:"]', reply[end:]):
+            raise json.JSONDecodeError('Extra data', reply, end)
+        container = re.compile(r'[\[{]')
+        while match := container.search(reply, end):
+            start_at = match.start()
+            try:
+                second, end = decoder.raw_decode(reply, start_at)
+            except json.JSONDecodeError:
+                if re.match(r'\{\s*"', reply[start_at:]):
+                    raise
+                end = start_at + 1
+                continue
+            if isinstance(second, dict):
+                raise JSONReplyError('Two JSON objects in one reply', raw_response)
+        return obj
+    except json.JSONDecodeError as exc:
+        raise JSONReplyError(f'Failed to parse LLM JSON: {exc}', raw_response) from exc
 
 
 def extract_llm_json(raw_response, *, answer_only=False):

@@ -272,6 +272,118 @@ def fixtures_become_anchors_on_their_surfaces():
 
 # ---------------------------------------------------------------- helpers
 
+def prompts_walk_the_complete_shell():
+    expected = {
+        'draft': ('dimension chains', 'closed perimeter wall graph', 'short returns and jogs',
+                  'include interior runs only where they host openings',
+                  'exterior (weather-facing)', 'roof_bounded', 'share endpoints exactly',
+                  'each perimeter sector', 'every room boundary', 'leaf_count:2',
+                  'separate swings', 'pass-through', 'opening\'s centre',
+                  'stair strips and landings', 'internal stair holes',
+                  'both floor sheets', 'from is the foot', 'to is the top',
+                  'full tread run and width', 'the floor aperture', 'to_level',
+                  'riser_count', 'riser_height_in', 'common control points',
+                  'slab edge independently', 'ridge and valley limits',
+                  'dormer_of', 'structural width at the junction',
+                  'station along the parent ridge', 'pitch_source'),
+        'draft_rooms': ('one wall/opening graph', 'same dimension chains',
+                        'emit every partition not already in context', 'closets, bath partitions, jogs and returns',
+                        'checklist for each perimeter sector', 'opening it carries',
+                        'room polygons from that graph', 'virtual boundaries',
+                        'open-plan', 'full-height walls', 'fixture inside the bath'),
+        'heights': ('every visible storey', 'floor and plate', 'same facade and depth',
+                    'plate (rafter bearing or eave) line',
+                    'unsupported', 'without a reliable reference', 'pixel rows'),
+        'plot': ('body_outline', 'enclosed walls', 'outer ring', 'overhang or porch'),
+    }
+    for kind, phrases in expected.items():
+        words = _words(twin_reads.PROMPTS[kind])
+        for phrase in phrases:
+            check(phrase in words, f'{kind}: missing rule "{phrase}"')
+    for phrase in ('closed perimeter wall graph', 'include interior runs only where they host openings'):
+        check(phrase in _words(twin_reads.PROMPTS['draft_level']), f'draft_level: missing rule "{phrase}"')
+
+
+def prompts_keep_openings_and_pitch_provenance():
+    for kind in ('draft', 'draft_level'):
+        check('for every interior opening, include its interior host wall' in _words(twin_reads.PROMPTS[kind]),
+              f'{kind}: interior windows also need their host walls')
+    rooms = _words(twin_reads.PROMPTS['draft_rooms'])
+    for phrase in ('list every door and cased passage as its own opening',
+                   'a pair in one frame is one opening with leaf_count:2',
+                   'only where two swings are drawn', 'swings in separate frames are separate openings',
+                   'a dashed line across a wall gap is a header. record the passage'):
+        check(phrase in rooms, f'draft_rooms: missing rule "{phrase}"')
+    check('pitch_source:"photos"' in twin_reads.PROMPTS['draft'], 'draft: photos have their own pitch source')
+
+
+def optional_shell_metadata_is_validated():
+    wall = _wall('partition', (4, 0), (4, 8))
+    door = dict(id='pair', wall=wall['id'], kind='door', at=4, width=4, sill=0, head=7)
+    passage = dict(door, id='opening', kind='passage')
+    room = dict(name='Room', level='L1', polygon=[[0, 0], [4, 0], [4, 8], [0, 8]])
+    for kind in ('draft', 'draft_level', 'draft_rooms'):
+        walls = [dict(wall, id=role, role=role, exterior=role == 'exterior')
+                 for role in ('exterior', 'roof_bounded', 'interior')]
+        if kind == 'draft_rooms':
+            walls = walls[2:]
+        walls += [dict(wall, exterior=False, role='unknown'),
+                  dict(wall, exterior=False, role='exterior'), dict(wall, exterior=False)]
+        openings = [dict(door, leaf_count=2), dict(passage, leaf_count=0), door,
+                    dict(passage, kind='opening', leaf_count=0), dict(door, kind='window', leaf_count=1)]
+        openings += [dict(passage, leaf_count=1), dict(passage, kind='opening', leaf_count=1),
+                     dict(door, leaf_count=0), dict(door, kind='window', leaf_count=0)]
+        openings += [dict(door, leaf_count=value) for value in (True, -1, 1.5, '2')]
+        rooms = [dict(room, virtual=[1, 3]), room]
+        rooms += [dict(room, virtual=value) for value in (True, [-1], [4], [False], [1, 1])]
+        answer = {'walls': walls, 'openings': openings, 'rooms': rooms}
+        parsed, problems = twin_reads.parse(kind, answer if kind == 'draft_rooms' else {'building': answer})
+        house = parsed if kind == 'draft_rooms' else parsed['building']
+        check([row.get('role') for row in house['walls']] ==
+              [row.get('role') for row in walls[:-3]] + [None] * 3, house['walls'])
+        check([row.get('leaf_count') for row in house['openings']] ==
+              [2, 0, None, 0, 1] + [None] * 8, house['openings'])
+        check([row.get('virtual') for row in house['rooms']] == [[1, 3]] + [None] * 6, house['rooms'])
+        for field, count in (('.role', 2), ('.leaf_count', 8), ('.virtual', 5)):
+            check(sum(field in problem.split(':')[0] for problem in problems) == count, problems)
+
+
+def heights_reports_unsupported_storeys_without_discarding_measurements():
+    photo = {'photo': 0, 'reference': {'kind': 'entry', 'bottom': 300, 'top': 220},
+             'levels': {'L1': {'floor': 300, 'plate': 200}}}
+    valid = {'photo': 1, 'level': 'L2', 'reason': 'no scale reference'}
+    context = {'photo_count': 2, 'levels': [{'id': 'L1'}, {'id': 'L2'}]}
+    invalid = [dict(valid, photo=True), dict(valid, photo=-1), dict(valid, photo=2), dict(valid, level='L3'),
+               dict(valid, reason=9), dict(valid, photo=0, level='L1')]
+    parsed, problems = twin_reads.parse('heights', {'photos': [photo], 'unsupported': [valid, *invalid]}, context)
+    check(parsed == {'photos': [photo], 'unsupported': [valid]}, parsed)
+    check(len(problems) == len(invalid) and all('heights.unsupported[' in problem for problem in problems), problems)
+    check(twin_reads.parse('heights', {'photos': [photo]}, context) == ({'photos': [photo]}, []),
+          'legacy height reads have no unsupported key')
+    parsed, problems = twin_reads.parse('heights', {'photos': [photo], 'unsupported': valid}, context)
+    check(parsed == {'photos': [photo]}, parsed)
+    check(len(problems) == 1 and problems[0].startswith('heights.unsupported:'), problems)
+
+
+def stair_and_plot_keep_their_optional_read_fields():
+    stair = dict(id='flight', level='L1', to_level='L2', **{'from': [2, 3]},
+                 to=[9, 3], width=3, rise_to=9, riser_count=15, riser_height_in=7.2)
+    bad_stair = dict(stair, to_level=2, riser_count=True, riser_height_in=-1)
+    parsed, problems = twin_reads.parse('draft_level', {'building': {'stairs': [stair, bad_stair]}})
+    kept = parsed['building']['stairs']
+    check(kept[0] == stair, kept)
+    for key in ('to_level', 'riser_count', 'riser_height_in'):
+        check(key not in kept[1] and any(f'.stairs[1].{key}:' in problem for problem in problems), problems)
+
+    outline = [[0, 0], [1, 0], [1, 1], [0, 1]]
+    body = [[0, 0], [1, 0], [1, .8], [0, .8]]
+    house = {'name': 'House', 'outline': outline}
+    parsed, problems = twin_reads.parse('plot', {'buildings': [
+        dict(house, body_outline=body), dict(house, body_outline=body[:2]), house]})
+    check(parsed['buildings'] == [dict(house, body_outline=body), house, house], parsed)
+    check(any('plot.buildings[1].body_outline:' in problem for problem in problems), problems)
+
+
 def _load(path):
     with open(path, encoding='utf-8') as f:
         return json.load(f)
@@ -283,6 +395,11 @@ def _recorded(provider, name):
 
 TESTS = [
     prompt_states_the_rules_and_order,
+    prompts_walk_the_complete_shell,
+    prompts_keep_openings_and_pitch_provenance,
+    optional_shell_metadata_is_validated,
+    heights_reports_unsupported_storeys_without_discarding_measurements,
+    stair_and_plot_keep_their_optional_read_fields,
     validator_accepts_fixtures_and_rejects_bad_surface,
     fixtures_become_anchors_on_their_surfaces,
     a_recorded_draft_without_fixtures_still_validates,

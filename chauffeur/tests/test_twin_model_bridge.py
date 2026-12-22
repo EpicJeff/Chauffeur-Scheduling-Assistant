@@ -30,6 +30,8 @@ import os
 import sys
 import tempfile
 import traceback
+from statistics import median
+from time import perf_counter
 
 if not os.environ.get('CHAUFFEUR_DATA_DIR', '').startswith(tempfile.gettempdir()):
     os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='chauffeur_twin_model_bridge_')
@@ -868,17 +870,25 @@ def test_overlapping_read_roofs_and_explicit_person_window_carrier_round_trip():
     check(got['openings'][0]['sill'] == 3.1 and got['openings'][0]['src']['person'], got['openings'])
 
 
-def test_household_assembly_stays_under_300ms():
-    import time
+def test_household_assembly_stays_within_reference_ratio():
     flat = _household()
-    times = []
-    for _ in range(3):
-        started = time.perf_counter()
+    # Fixed point-in-polygon work exercises Python geometry on the same CPU
+    # without sharing the assembly code this gate measures.
+    reference = _rect_poly(0, 0, 110, 90)
+    target = _rect_poly(5, 3, 115, 93)
+    reference_times, assembly_times, ratios = [], [], []
+    for _ in range(5):
+        started = perf_counter()
+        _share_inside(reference, target)
+        reference_times.append(perf_counter() - started)
+        started = perf_counter()
         _b().assemble(flat)
-        times.append(time.perf_counter() - started)
-    elapsed = min(times)
-    print(f'  household assemble: {elapsed * 1000:.1f} ms')
-    check(elapsed < .3, f'household assemble took {elapsed:.3f}s')
+        assembly_times.append(perf_counter() - started)
+        ratios.append(assembly_times[-1] / reference_times[-1])
+    ratio = median(ratios)
+    print(f'  household assemble: {median(assembly_times) * 1000:.1f} ms, '
+          f'reference: {median(reference_times) * 1000:.1f} ms ({ratio:.2f}x)')
+    check(ratio < 1.6, f'household assemble took {ratio:.2f}x the reference workload (limit 1.6x)')
 
 
 def test_legacy_person_dormer_block_stays_one_dormer():
@@ -1201,7 +1211,7 @@ TESTS = (
     test_roof_flags_round_trip_with_block_rect_without_duplicates,
     test_migration_separator_flags_group_by_level_and_exclude_porches,
     test_overlapping_read_roofs_and_explicit_person_window_carrier_round_trip,
-    test_household_assembly_stays_under_300ms,
+    test_household_assembly_stays_within_reference_ratio,
     test_derived_t_faces_and_stale_piece_flags,
     test_legacy_person_dormer_block_stays_one_dormer,
 )

@@ -9838,10 +9838,12 @@ def _house_editor_sheets():
         heights = twin_cost.estimate('heights', batch) if batch else 0
         rooms = sum(twin_cost.estimate('draft_rooms', len(s['pages']))
                           for s in twin_build.rooms_reads([r for r in rows if r['role'] == 'floor']))
+        details = twin_build.detail_estimates([r for r in rows if r['role'] == 'floor'])
         finishes = twin_cost.estimate('finishes', tagged_photos) if photos else 0
         build_estimates[building['id']] = {'draft': draft, 'draft_rooms': rooms,
                                            'photo_map': photo_map, 'roof_observe': roof_observe, 'heights': heights,
-                                           'total': draft + photo_map + roof_observe + heights + rooms + finishes}
+                                            **details, 'total': draft + photo_map + roof_observe + heights + rooms
+                                            + finishes + sum(details.values())}
     return {'sources': sources, 'pages': pages, 'page_roles': roles, 'registrations': registrations,
             'lot_build_estimate': lot_build,
             'piece_labels': labels, 'field_labels': twin_edit.FIELD_LABELS,
