@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from services.twin_plan import normalize
 from tools.neighbourhood_template import compile_trace, derive_openings, stretch_value
+from tools.demo_seed import demo_plan, neighbourhood_demo
 from twin_editor_dom import run_node
 from twin_template_elastic import CHECKS
 from test_twin_neighbourhood_template_proof_js import GATES
@@ -63,9 +64,17 @@ STRETCH_EXCEPTIONS = {
 DRIVER = LOADER.split('const {houseTypes', 1)[0] + r"""
 const THREE=await import('three');
 const R=await import(file('static/twin/twin_roof.js'));
-const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+const {buildTwin,contains}=await import(file('static/twin/twin_generator.js'));
 const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
 const T=await import(file('static/twin/neighbourhood/templates.js'));
+const {houseTypes,housePosition,typePlan}=await import(file('static/twin/neighbourhood/types.js'));
+const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
+const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
+const {houseParts}=await import(file('static/twin/neighbourhood/houses.js'));
+const {NEAR_MAX,NEAR_FT}=await import(file('static/twin/neighbourhood/view.js'));
+const {defaultStage}=await import(file('static/twin/stage_settings.js'));
+const {yardRect,lotRect,distanceFromLot}=await import(file('static/twin/yard_bounds.js'));
+const {wallFloorProfile,openingFloor}=await import(file('static/twin/twin_floors.js'));
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
 function cantileverContinuity(source, b, fit, label) {
@@ -148,6 +157,100 @@ const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math
 const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 const wallLength=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+async function streetWallRays(type, label, onlyWall) {
+ const plan=typePlan(type),body=plan.buildings[0],ft=.3048;
+ const baked=await bakeType(plan,input.kit,'high');
+ const material=new THREE.MeshBasicMaterial(); // Match the street's front-face culling.
+ let checked=0;
+ const misses=[];
+ try {
+  const meshes=Object.values(baked.source).filter(g=>g.userData.slot.slot==='cladding')
+    .map(g=>new THREE.Mesh(g,material));
+  const bearingRoofs=body.roof.sections.filter(s=>!s.porch&&!s.support&&!s.dormer_of);
+  for(const w of body.walls.filter(w=>w.exterior&&(!onlyWall||w.id===onlyWall))) {
+   const level=body.levels.find(l=>l.id===w.level),length=wallLength(w);
+   assert.ok(length>0,w.id+' must retain a wall run');
+   const [dx,dy]=w.to.map((v,i)=>(v-w.from[i])/length);
+   const right=w.from.map((v,i)=>(v+w.to[i])/2+[dy,-dx][i]*.1);
+   const sign=contains(level.outline,right)?-1:1;
+   const outward=new THREE.Vector3(sign*dy,0,sign*dx);
+   const floor=wallFloorProfile(body,w);
+   const openings=body.openings.filter(o=>o.wall===w.id).map(o=>{
+    const {offset,step_down_ft}=openingFloor(body,w,o.at);
+    return [o.at-o.width/2,o.at+o.width/2,o.sill+offset-step_down_ft,o.head+offset];
+   });
+   const inset=Math.min(.1,length/10);
+   const cuts=[...new Set([inset,length-inset,...openings.flatMap(o=>o.slice(0,2))])]
+     .filter(u=>u>=inset&&u<=length-inset).sort((a,b)=>a-b);
+   let wallRays=0;
+   // Sample away from exact panel seams, which often fall at the midpoint.
+   for(let i=1;i<cuts.length;i++)for(const along of [.19,.47,.81].map(f=>cuts[i-1]+f*(cuts[i]-cuts[i-1]))) {
+    const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
+    const bottom=floor.bottom(along);
+    // A half storey follows its bearing roof; a porch roof must never
+    // lower the expected wall height in this probe.
+    const half=w.footprint?w.thickness/2:0;
+    const roof=level.half?R.heightAt(bearingRoofs,x+sign*dy*half,y-sign*dx*half):null;
+    const top=Math.min(w.height??level.ceiling,roof===null?Infinity:roof-level.elevation);
+    const fractions=[.25,.5,.75],heights=fractions.map(f=>bottom+f*(top-bottom));
+    // The affected volume's wall continues above the plate into the gable.
+    if(onlyWall&&roof!==null&&roof-level.elevation>top)
+     heights.push(...fractions.map(f=>top+f*(roof-level.elevation-top)));
+    for(const z of heights) {
+     if(openings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo&&z<=hi))continue;
+     const start=w.thickness/2+.5;
+     const origin=new THREE.Vector3(x*ft,(z+level.elevation+(body.base||0))*ft,-y*ft)
+       .addScaledVector(outward,start*ft);
+     const ray=new THREE.Raycaster(origin,outward.clone().negate(),0,(start+.02)*ft);
+     const hit=ray.intersectObjects(meshes,false).some(h=>h.object.geometry.userData.partRanges.some(r=>
+       r.kind==='wall_skin'&&h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count));
+     checked++;wallRays++;
+     if(!hit)misses.push(`${w.id} at ${along.toFixed(2)} ft, height ${z.toFixed(2)} ft`);
+    }
+   }
+   assert.ok(wallRays,w.id+' must get wall rays');
+  }
+ }finally{baked.dispose();material.dispose();}
+ console.log('STREET_WALL_RAYS '+JSON.stringify({label,checked,misses:misses.length}));
+ assert.ok(checked>0,label+' must get wall rays');
+ assert.equal(misses.length,0,'outside wall rays missed: '+misses.slice(0,10).join(', '));
+}
+
+const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
+assert.deepEqual(problems,[]);
+const lot=lotRect(input.demoPlan),demoLot=[lot[0],-lot[3],lot[2],-lot[1]];
+const stage=defaultStage(input.demoPlan,input.demo),centre=[stage.centre[0],-stage.centre[1]];
+const rect=yardRect(input.demoPlan),demoRect=[rect[0],-rect[3],rect[2],-rect[1]];
+const parts=houseParts(input.demo,()=>0,{rect:demoRect,lotRect:demoLot,centre,radiusFt:stage.radius,tier:'high'});
+let shells=parts.next();while(!shells.done)shells=parts.next();
+const records=shells.value.records,distance=r=>distanceFromLot(housePosition(r),demoLot,centre);
+const demoTypes=kit=>houseTypes(records,{kits,templates:kitTemplates,mix:[{kit,weight:1}],
+ tier:'high',distance,seed:input.demo.seed??0,near:NEAR_MAX});
+const craftsman=demoTypes('craftsman');
+await test('Craftsman demo porch keeps its upper front wall',async()=>{
+ const id='demo-neighbour-5',fit=craftsman.assign[id];
+ assert.ok(fit&&distance(records.find(r=>r.id===id))<=NEAR_FT,'demo lot must get a street bake');
+ const type=craftsman.types.find(t=>t.id===fit.type);
+ assert.equal(type.spec.template,undefined,'demo lot uses the volume fallback');
+ await streetWallRays(type,id,'L1:w7');
+});
+for(const [kitId,templates] of kitTemplates) {
+ const kit=kits.get(kitId),selected=kitId==='craftsman'?craftsman:demoTypes(kitId);
+ for(const template of templates) {
+  const depth=T.axisLimit(template,'y')*template.depth_ft;
+  for(const [fit,delta] of [['authored',[0,0]],['min depth',[0,-depth]],['max depth',[0,depth]]]) {
+   const type={id:template.id,own:true,template,spec:{template:template.id,delta,
+     colours:kitColours(kit,template.id),optional:template.optional.map(o=>o.id)}};
+   const label=template.id+' '+fit;
+   await test(label+' street wall skin',()=>streetWallRays(type,label));
+  }
+ }
+ for(const type of selected.types.filter(t=>t.spec.template)) {
+  const label=type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta);
+  await test(label+' street wall skin',()=>streetWallRays(type,label));
+ }
+}
+
 const stretchOptimum=template=>elasticOptimum(template);
 const donorUnit=(template,wall)=>{
  const body=template.plan.buildings[0],level=id=>body.levels.find(l=>l.id===id).elevation;
@@ -480,7 +583,8 @@ def main():
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
     code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=kit, evidence=EVIDENCE,
-                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows), timeout=900)
+                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows,
+                                       demo=neighbourhood_demo('plan'), demoPlan=demo_plan()), timeout=900)
     for line in output.splitlines():
         if not line.startswith('PLANS '):
             print(line)
