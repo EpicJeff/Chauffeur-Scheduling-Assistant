@@ -150,7 +150,7 @@ class RoomsLevelsTests(unittest.TestCase):
                 self.assertFalse(any(o.get('src', {}).get('step') == rooms_step
                     and not o.get('src', {}).get('person') for o in h['openings']))
                 logs = [e.get('text', '') for e in state['events'] if e['type'] == 'log']
-                self.assertTrue(any('Removed the rooms read for a floor with no floor sheet in this build.'
+                self.assertTrue(any('Removed the rooms read for a floor that is no longer part of this build.'
                                     in t for t in logs), logs)
                 self.assertFalse(any('invalid after checking the drawing' in t for t in logs), logs)
 
@@ -234,7 +234,7 @@ class RoomsLevelsTests(unittest.TestCase):
         self.assertEqual(next(l for l in h['levels'] if l['id'] == 'L2')['state'], 'ghost')
         self.assertFalse(any(o['id'] == 'orphan-opening' for o in h['openings']))
         logs = [e.get('text', '') for e in state['events'] if e['type'] == 'log']
-        self.assertTrue(any('Removed the rooms read for a floor with no floor sheet in this build.' in t
+        self.assertTrue(any('Removed the rooms read for a floor that is no longer part of this build.' in t
                             for t in logs), logs)
         self.assertFalse(any('invalid after checking the drawing' in t for t in logs), logs)
 

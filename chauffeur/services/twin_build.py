@@ -1195,7 +1195,7 @@ def _retire_obsolete_rooms(build, rooms, house, notes):
                 kept.append(opening)
         house['openings'] = kept
     if removed:
-        note = 'Removed the rooms read for a floor with no floor sheet in this build.'
+        note = 'Removed the rooms read for a floor that is no longer part of this build.'
         if note not in notes:
             notes.append(note)
     return removed
