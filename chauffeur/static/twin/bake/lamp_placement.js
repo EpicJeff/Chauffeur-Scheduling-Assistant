@@ -48,7 +48,7 @@ export function placedLamp(plan, { id, placed }) {
     const matrix = new THREE.Matrix4().compose(transform.position, transform.quaternion, new THREE.Vector3(...transform.scale));
     return { position: new THREE.Vector3(...placed.point).applyMatrix4(matrix), box: null };
   }
-  const box = litExtents(placed.lit, transform);
+  const box = litExtents(placed, transform);
   return box && { position: null, box };
 }
 

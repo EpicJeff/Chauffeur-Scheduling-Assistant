@@ -5,7 +5,7 @@ import { twinGlass, twinText } from './palette.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 import { anchorsOf, copyPoint, modelFrame } from './model_anchors.js';
 import { ownGlow, emissiveCopy } from './own_glow.js';
-import { rememberLitParts } from './lit_extents.js';
+import { rememberLitParts, holdLitParts, keepLitPartsOnClone } from './lit_extents.js';
 
 const FT = .3048;
 export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fireplaces: 'Outdoor fireplace', fence: 'Fence', yard_rooms: 'Yard room', mow_zones: 'Mowing zone' };
@@ -306,7 +306,8 @@ export function placeObjectLight(model, piece, id, seat = 0, frame = placementFr
   if (piece.object_kind !== 'lamp') return;
   const point = model.userData.objectLightAt, lit = point ? null : rememberLitParts(litParts(model, id));
   if (!point && !lit) return;
-  model.userData.objectLightPlaced = { frame: { ...modelFrame(frame), size: frame.size }, seat, ...(point ? { point: [...point] } : { lit }) };
+  const placed = { frame: { ...modelFrame(frame), size: frame.size }, seat, ...(point ? { point: [...point] } : {}) };
+  model.userData.objectLightPlaced = lit ? holdLitParts(placed, lit) : placed;
 }
 
 // The drawn light point, for live lamps and for baked lights the plan does not place.
@@ -340,6 +341,7 @@ export function syncObjectLight(model, matrix = null) {
       else delete tag.ceiling;
       if (placed) tag.placed = placed;
       else delete tag.placed;
+      if (placed?.lit) keepLitPartsOnClone(material);
     }
   });
 }
