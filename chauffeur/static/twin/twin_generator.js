@@ -3371,7 +3371,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const roofGap = plan.neighbourhoodType || w.exterior && l.half ? 0 : .08;
       const wallHeight = w.height ?? l.ceiling ?? 9;
       // A roof can bear on an upper-storey wall's authored plate. Keep that
-      // height where the roof clears it, including at short eave returns.
+      // height where the roof clears it, or sits within the 0.08 ft clearance of it.
       const keepsPlate = w.exterior && w.footprint && (next || (l.elevation > first.elevation
         && storeyRoof.sections.some(s => roofLevel(s) === l && Math.abs(s.plate - l.elevation - wallHeight) < 1e-8)));
       const roofLimit = height => {
