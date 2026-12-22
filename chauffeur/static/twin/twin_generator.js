@@ -1678,7 +1678,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -4605,6 +4605,17 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
     }
     const ceilingSlabs = [];
+    // Clip plan-space triangles while preserving winding and actual heights.
+    const planPieces = (positions, polygons, inside=false) => {
+      const output=[];
+      for(let i=0;i<positions.length;i+=9){
+        const tri=[0,3,6].map(k=>positions.slice(i+k,i+k+3));
+        const pieces=inside ? polygons.flatMap(p=>roofTrianglePieces(tri,[p],true)) : roofTrianglePieces(tri,polygons);
+        for(const poly of pieces)for(let j=1;j+1<poly.length;j++)for(const [u,v] of [poly[0],poly[j],poly[j+1]])
+          output.push(...tri[0].map((x,k)=>x+u*(tri[1][k]-x)+v*(tri[2][k]-x)));
+      }
+      return output;
+    };
     const hasCeilings = (b.rooms || []).some(r => flatCeilingOn(r) || r.ceiling_material || resolveSlot('ceiling', { building: b, level: levels[r.level] }) || plan.materials?.ceiling)
       || porches.some(po => po.polygon?.length >= 3 && flatCeilingOn(po));
     // A half-storey gets its own outline-based slab just like a full level.
@@ -4616,6 +4627,20 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const rooms = (b.rooms || []).filter(r => r.level === l.id && r.polygon?.length >= 3);
       const surfaces = rooms.length ? rooms : floorOutlines.map(polygon => ({ polygon }));
       const holes = stairHoles(b, l);
+      const lower = exteriorBake && ordered.filter(k => k.elevation < l.elevation).at(-1);
+      const lowerIds = lower && new Set(ordered.filter(k => k.elevation === lower.elevation).map(k => k.id));
+      const rims = lower && b.walls.filter(w => w.exterior && w.kind !== 'separator' && w.state !== 'ghost'
+        && w.footprint?.length === 4 && (lowerIds.has(w.level) || w.level === l.id));
+      const upperHasRim = rims && rims.some(w => w.level === l.id);
+      const soffitMasks = upperHasRim ? [
+        ...[...lowerIds].flatMap(id => outlines.get(id)),
+        ...rims.map(w => w.footprint),
+      ].flatMap(poly => {
+        const points = poly.map(p => new THREE.Vector2(...p));
+        const oriented = THREE.ShapeUtils.isClockWise(points) ? [...poly].reverse() : poly;
+        const contour = oriented.map(p => new THREE.Vector2(...p));
+        return THREE.ShapeUtils.triangulateShape(contour, []).map(tri => tri.map(i => oriented[i]));
+      }) : [];
       for (const room of surfaces) {
         yield 'room-floor';
         const selected = !patch || (room.id ? patch.rooms.has(room.id) : patch.floors.has(l.id));
@@ -4635,13 +4660,23 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (selected) mesh(local[l.id], slab, porch ? mat('patio_concrete', l, room.floor_material)
             : mat(l.id === first.id ? 'patio_concrete' : 'interior_wall'), null, floorSeed,
             porch ? surfaceRef('patio_concrete', l, room.floor_material) : null);
-          // Keep only bottom faces, in plan x/y/z feet, before static merging.
-          if (hasCeilings) {
+          // The street bake drops ordinary floor bodies. Keep just the slab
+          // bottom outside the storey below and between the existing rim strips.
+          const exposeSoffit = selected && !porch && soffitMasks.length;
+          if (hasCeilings || exposeSoffit) {
             const g = slab.index ? slab.toNonIndexed() : slab, p = g.attributes.position, n = g.attributes.normal, positions = [];
             for (let i = 0; i < p.count; i += 3) if (n.getY(i) < -.99)
               for (let j = i; j < i + 3; j++) positions.push(p.getX(j), -p.getZ(j), p.getY(j));
             if (g !== slab) g.dispose();
-            ceilingSlabs.push({ group: local[l.id], level: l, elevation: slabBottom, positions });
+            if (hasCeilings) ceilingSlabs.push({ group: local[l.id], level: l, elevation: slabBottom, positions });
+            if (exposeSoffit) {
+              const underside = planPieces(positions, soffitMasks);
+              if (underside.length) {
+                use({ ...l, id: `floor:${l.id}` }, 'floor', floorSeed);
+                tagPart(mesh(local[l.id], roofGeometry(underside), mat('trim', l), null, floorSeed), 'soffit');
+                if (room.id) use(room, 'room', `floor:${l.id}`);
+              }
+            }
           }
           if (!selected) slab.dispose();
         }
@@ -4686,18 +4721,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       return rows;
     });
     const roomDormers = room=>dormerOpenings.filter(row=>row.rooms.includes(room));
-    // Use the shared barycentric roof cutter for both plan holes and masks;
-    // preserve winding and avoid yet another triangle clipping implementation.
-    const planPieces = (positions, polygons, inside=false) => {
-      const output=[];
-      for(let i=0;i<positions.length;i+=9){
-        const tri=[0,3,6].map(k=>positions.slice(i+k,i+k+3));
-        const pieces=inside ? polygons.flatMap(p=>roofTrianglePieces(tri,[p],true)) : roofTrianglePieces(tri,polygons);
-        for(const poly of pieces)for(let j=1;j+1<poly.length;j++)for(const [u,v] of [poly[0],poly[j],poly[j+1]])
-          output.push(...tri[0].map((x,k)=>x+u*(tri[1][k]-x)+v*(tri[2][k]-x)));
-      }
-      return output;
-    };
     const dormerInterior = (row,room=null) => {
       const {section,parents,cuts,level}=row;
       if(!cuts.length || !level)return;

@@ -21,7 +21,7 @@ const R=await import(file('static/twin/twin_roof.js'));
 const {sunPosition}=await import(file('static/twin/sky/ephemeris.js'));
 const {modelDirection}=await import(file('static/twin/sky/look.js'));
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
-const {disposeBuiltTwin,extractExterior}=await import(file('static/twin/neighbourhood/bake.js'));
+const {bakeType,disposeBuiltTwin,extractExterior}=await import(file('static/twin/neighbourhood/bake.js'));
 const ft=.3048;
 """ + GATES + r"""
 let passed=0,failed=0;
@@ -98,7 +98,7 @@ for(const {id,plan}of input.houses){
   }
   console.log('BAND_PROBES '+id+' '+checked);
  });
- if(id.startsWith('neo_traditional_'))await test(id+' uploaded roof covers every exterior wall run',()=>{
+ if(/^(neo_traditional|suburban_garage)_/.test(id))await test(id+' uploaded roof covers every exterior wall run',()=>{
   for(const w of b.walls.filter(w=>w.exterior)){
    const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],len=Math.hypot(dx,dy);
    for(const f of [.17,.5,.83]){
@@ -108,6 +108,62 @@ for(const {id,plan}of input.houses){
     assert.ok(ray([x,y,100],[0,0,-1],150).some(h=>h.object.material.name==='roof'),w.id+' has no roof cover');
    }
   }
+ });
+ if(id==='suburban_garage_c')await test(id+' uploaded dormer windows expose glass above the skirt',()=>{
+  assert.ok(!b.openings.some(o=>o.wall==='upper-w0'),'the main upper front stays blank');
+  for(const openingId of ['left-dormer-window','right-dormer-window']){
+   const o=b.openings.find(o=>o.id===openingId),w=b.walls.find(w=>w.id===o.wall);
+   const l=b.levels.find(l=>l.id===w.level);
+   const [hit]=ray([w.from[0]+o.at+o.width*.17,w.from[1]-1,l.elevation+o.sill+.8],[0,1,0]);
+   assert.ok(hit,openingId+' exposed aperture');
+   const ranges=hit.object.userData.snapRanges||hit.object.geometry.userData.snapRanges||[];
+   const part=ranges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count)||hit.object.userData;
+   assert.equal(part.pieceId,openingId);
+   assert.equal(part.part,'pane');
+  }
+ });
+ if(id==='suburban_garage_c')await test(id+' upper front and gable have one plaster face behind the dormers',()=>{
+  const w=b.walls.find(w=>w.id==='upper-w0');
+  const front=w.from[1]-w.thickness/2;
+  for(const [split,z] of [[3.5,18],[13,18],[13,20],[19.5,20],[29,20]]){
+   for(const offset of [-.02,0,.02]){
+    const [hit]=ray([w.from[0]+split+offset,front-.3,z],[0,1,0],.4);
+    assert.equal(hit?.object.material.name,'siding',`plaster at former split ${split}, z=${z}, offset=${offset}`);
+    assert.ok(Math.abs(hit.distance/ft-.3)<1e-5,'the wall and gable stay on the same face');
+   }
+  }
+ });
+ if(id==='suburban_garage_b')await test(id+' entry post is visible beside the garage from the street',()=>{
+  const porch=b.porches.find(p=>p.id==='entry-stoop'),post=porch.columns[0];
+  const dx=1.9,dy=1.7,length=Math.hypot(dx,dy);
+  for(const z of [1,4,7]){
+   const [hit]=ray([post.at[0]-dx,post.at[1]-dy,z],[dx/length,dy/length,0],length);
+   assert.ok(hit,'entry post has a face at '+z+' ft');
+   const ranges=hit.object.userData.snapRanges||hit.object.geometry.userData.snapRanges||[];
+   const part=ranges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count)||hit.object.userData;
+   assert.equal(part.kind,'porch_post','the post is visible ahead of the garage corner');
+   assert.equal(part.part,'column');
+  }
+ });
+ if(id==='suburban_garage_b')await test(id+' uploaded garage wall and soffit close the street bake',async()=>{
+  const upper=b.walls.find(w=>w.id==='upper-w0'),garage=b.walls.find(w=>w.id==='garage-w0');
+  const upperFront=upper.from[1]-upper.thickness/2;
+  const garageFront=garage.from[1]-garage.thickness/2;
+  const slab=b.levels.find(l=>l.id===upper.level).elevation-.8;
+  const bake=await bakeType(plan,input.kit,'high');
+  const material=new THREE.MeshBasicMaterial();
+  try{
+   const skin=Object.values(bake.source).filter(g=>['cladding','walls','trim'].includes(g.userData.slot.slot))
+    .map(g=>new THREE.Mesh(g,material));
+   const streetRay=([x,y,z],[dx,dy,dz],far)=>new THREE.Raycaster(
+    new THREE.Vector3(x*ft,(z+b.base)*ft,-y*ft),new THREE.Vector3(dx,dz,-dy),0,far*ft)
+    .intersectObjects(skin,false);
+   for(const f of [.02,.17,.43,.71,.98]){
+    const x=upper.from[0]+(upper.to[0]-upper.from[0])*f;
+    assert.ok(streetRay([x,upperFront-.5,slab-.17],[0,1,0],garageFront-upperFront+.51).length,'garage plate at '+x);
+    assert.ok(streetRay([x,upperFront+.75,slab-.5],[0,0,1],.51).length,'street soffit at '+x);
+   }
+  }finally{material.dispose();bake.dispose();}
  });
  if(id==='neo_traditional_d'){
   await test(id+' uploaded wall returns and upper bay retain outward cladding',()=>{
@@ -245,14 +301,16 @@ def main():
             model, _, notes = twin_house_saves._normalize(document)  # load() repeats this validation.
             assert not notes, notes
             houses.append(dict(id=label, plan=flatten(model)))
-        kit = json.loads((ROOT / 'static/twin/neighbourhood/kits/neo_traditional.json').read_text(encoding='utf-8'))
-        for tid in kit.get('templates', []):
-            data = (ROOT / f'tests/fixtures/neighbourhood_template_{tid}.house.json').read_bytes()
-            saved = twin_house_saves.upload(data, None)
-            assert not saved['notes'], saved['notes']
-            model, _, notes = twin_house_saves._normalize(twin_house_saves.download(saved['save']['id']))
-            assert not notes, notes
-            houses.append(dict(id=tid, plan=flatten(model)))
+        for style in ('neo_traditional', 'suburban_garage'):
+            kit_path = ROOT / f'static/twin/neighbourhood/kits/{style}.json'
+            kit = json.loads(kit_path.read_text(encoding='utf-8'))
+            for tid in kit['templates']:
+                data = (ROOT / f'tests/fixtures/neighbourhood_template_{tid}.house.json').read_bytes()
+                saved = twin_house_saves.upload(data, None)
+                assert not saved['notes'], saved['notes']
+                model, _, notes = twin_house_saves._normalize(twin_house_saves.download(saved['save']['id']))
+                assert not notes, notes
+                houses.append(dict(id=tid, plan=flatten(model)))
         outline = [[0, 0], [28, 0], [28, 32], [0, 32]]
         dormer = [[6, 0], [20, 0], [20, 12], [6, 12]]
         trace = dict(id='minimal_dormer', **{'class': 'rectangle'}, source={},

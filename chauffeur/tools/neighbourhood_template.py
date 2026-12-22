@@ -117,6 +117,13 @@ def derive_openings(trace):
     trace['estimates'] = [e for e in trace.get('estimates', []) if not e.startswith('Derived opening ')]
     skipped = trace['derived_openings_skipped'] = {}
     walls = source_walls(trace)
+    observed_blank = set(trace.get('observed_blank_fronts', []))
+    front_ids = {w['id'] for w in walls if w['exterior'] and w['from'][1] == w['to'][1]
+                 and w['from'][0] < w['to'][0]}
+    if observed_blank - front_ids or any(openings.get(wid) for wid in observed_blank):
+        raise ValueError('Observed blank fronts must be exterior street-facing walls without openings.')
+    for wid in sorted(observed_blank):
+        skipped[wid] = 'Photo evidence: this street-facing wall is blank.'
     levels = {l['id']: l for l in trace['levels']}
     garage = {loop['id']: r['floor_offset_ft']
               for loop in trace.get('wall_loops', trace['levels'])
@@ -319,7 +326,7 @@ def derive_openings(trace):
 
     handled = set()
     for w in walls:
-        if not w['exterior']:
+        if not w['exterior'] or w['id'] in observed_blank:
             continue
         if any(o.get('derived') != 'rule' for o in openings.get(w['id'], [])):
             continue  # Front evidence is immutable.
@@ -329,7 +336,8 @@ def derive_openings(trace):
             skipped[w['id']] = 'Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.'
             continue
         group = [w] + [v for v in body if v['id'] != w['id'] and v['level'] != w['level'] and
-                        v['from'] == w['from'] and v['to'] == w['to'] and not openings.get(v['id'])]
+                        v['from'] == w['from'] and v['to'] == w['to'] and not openings.get(v['id'])
+                        and v['id'] not in observed_blank]
         handled.update(v['id'] for v in group)
         min_length = min(hypot(*(move(w['to'], d)[k]-move(w['from'], d)[k] for k in (0, 1))) for d in deltas)
         count = 1 if is_garage(w) else max(1, int(min_length/10))-len(openings.get(w['id'], []))

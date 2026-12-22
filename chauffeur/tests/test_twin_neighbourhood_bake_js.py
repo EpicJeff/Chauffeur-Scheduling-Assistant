@@ -82,7 +82,10 @@ function continuity(slots,plan,label){
    const x=a[0]+dx*along,y=a[1]+dy*along;
    const outerX=x+sign*dy*.25,outerY=y-sign*dx*.25;
    const top=Math.min(level.elevation+wall.height,R.lowestRoofAbove(sections,x,y,level.elevation)??Infinity,halfGambrelTop(sections,level,outerX,outerY)),bottom=level.elevation;
-   const heights=[bottom*ft,top*ft-.001,top*ft,...Array.from({length:Math.ceil((top-bottom)*ft/.1)},(_,i)=>bottom*ft+i*.1+.001),...building.levels.slice(1).flatMap(l=>[l.elevation-.79,l.elevation-.4,l.elevation-.01].map(y=>y*ft))].filter(y=>y>=bottom*ft&&y<=top*ft);
+   // World-space vertices are Float32. Keep the plate probe just inside the
+   // skin even when baking rounds the authored top down by one float step.
+   const plateProbe=Math.min(top*ft,Math.fround(top*ft))-1e-7;
+   const heights=[bottom*ft,top*ft-.001,plateProbe,...Array.from({length:Math.ceil((top-bottom)*ft/.1)},(_,i)=>bottom*ft+i*.1+.001),...building.levels.slice(1).flatMap(l=>[l.elevation-.79,l.elevation-.4,l.elevation-.01].map(y=>y*ft))].filter(y=>y>=bottom*ft&&y<=top*ft);
    for(const height of heights){origin.y=height;const ray=new THREE.Raycaster(origin,inward,0,.3+.5*ft+.05);
     // At intersecting lower roofs the sloped slab occupies the last .25 ft
     // of the contact. Require wall skin below it and a closed shell through it.
