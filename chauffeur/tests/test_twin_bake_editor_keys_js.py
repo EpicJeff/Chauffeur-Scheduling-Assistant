@@ -252,8 +252,9 @@ console.log('PASS conditional bath bake stamp');
     print('FULL GIT-SHOW '+BASELINE+' HOUSE\n'+out)
     if code:sys.exit(code)
     full_old=json.loads(next(line[5:] for line in out.splitlines() if line.startswith('KEYS ')))
-    # Main's later geometry changes bring the plain/cutout counts to 31522/31446.
-    # This build's continuing-wall fix adds 619/618 charts at the closed contacts.
+    # Frozen a57eb1b3 baseline: 32,823 plain and 32,744 cutout charts.
+    # This branch: 32,141 plain and 32,064 cutout after the continuing-wall fix.
+    # For comparison, main at 6b63a9331 has 31,522 plain and 31,446 cutout charts.
     assert [r['charts'] for r in full_old] == [32823, 32744], full_old
     assert [r['charts'] for r in full_current] == [32141, 32064], full_current
     print('  ok full household chart counts match the continuing-wall fixture and git-show '+BASELINE)

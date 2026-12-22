@@ -64,8 +64,11 @@ if __name__ == '__main__':
         # material rather than an underwater clone: instances drop 41/45 -> 40/44; atlas is unchanged.
         # Real doors and every opening window_frame leave the atlas on every tier; draws stay unchanged.
         # Meeting-rail caps and narrower sash tracks change geometry only; atlas, materials and draws stay pinned.
-        # This build's continuing-wall fix changes geometry and the atlas.
-        # Materials, instance counts and draw counts are the same as main.
+        # The previous 84e5... atlas key and 132 low-tier draws were already stale on main.
+        # Main's 0d274d84f roof-solid clipping merge first moved the atlas key to 4114....
+        # Main's c567390db batched Low plant cards, reducing 132 draws to 103.
+        # This build's continuing-wall fix changes geometry and the atlas from main at 6b63a9331.
+        # Materials, instance counts and draw counts match that main revision.
         expected = [
             {'tier': 'low', 'geometry': 'fa8dafc685a0e49d299781ab99fee48427356c98ee5f1c7c7624b67f547f5d40',
              'materials': '97d8e50457269d9f94e2a2517f0a1b8fd4d4f6269523234b69af977455d3eb5f',

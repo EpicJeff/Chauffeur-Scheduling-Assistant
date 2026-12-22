@@ -1,4 +1,4 @@
-"""Ordinary split-level walls must meet a lower garage's surviving roof skin."""
+"""Ordinary split-level and half-storey walls must meet surviving roofs and slabs."""
 from pathlib import Path
 import sys
 from twin_editor_dom import PRELUDE, run_node
@@ -45,6 +45,7 @@ for (const sameLevel of [false,true,'derived']) for (const centred of [false,tru
  }
  const out=buildTwin(plan,{materials:{}},'high',{viewing:true});await out.ready;
  try {
+  // Both porch-framing-1 and wall-roof-cap-1 are obsolete; this check only needs an old stamp.
   const current=keyInputs({plan}),saved={...current,generator:'wall-roof-cap-1'};
   assert.equal(current.generator,BAKE_GENERATOR_VERSION);
   assert.equal(current.generator,'windows-wall-cap-1');
@@ -143,6 +144,54 @@ for (const porchEnd of [40,36,39.2,39]) for (const centred of [false,true]) {
  finally {disposeBuiltTwin(out);}
 }
 assert.deepEqual(coverageFailures,[]);
+
+// The half-storey slab cuts the lower roof over the right half of this wall.
+// The same wall must still meet the surviving roof on its left half.
+const halfStorey={id:'half-storey',base:0,position:[0,0],rotation:0,
+ levels:[{id:'main',elevation:0,ceiling:9,outline:rect(0,0,24,12)},
+  {id:'upper',elevation:10,ceiling:6,half:true,outline:rect(12,-.3,24,12)}],
+ walls:[{id:'front',level:'main',from:[0,0],to:[24,0],height:9,thickness:.5,exterior:true,
+  footprint:[[0,.25],[24,.25],[24,-.25],[0,-.25]]}],
+ rooms:[],openings:[],porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[],
+ roof:{sections:[
+  {id:'lower',level:'main',kind:'gable',rect:[0,-1,24,12],ridge:'x',plate:8,pitch:4,overhang:1},
+  {id:'upper-roof',level:'upper',kind:'gable',rect:[12,-1,24,12],ridge:'x',plate:16,pitch:6,overhang:1}
+ ]}};
+const {drawnTriangles}=await import(file('tests/twin_through_roof_probe.mjs'));
+const halfPlan={schema:'chauffeur.twin.plan/2',units:'ft',site:{},materials:{},buildings:[halfStorey]};
+const halfOut=buildTwin(halfPlan,{materials:{}},'high',{viewing:true});await halfOut.ready;
+try {
+ const faces=drawnTriangles(halfOut,halfStorey).map(row=>({...row,vertices:row.tri.map(p=>new THREE.Vector3(...p))}));
+ const siding=faces.filter(r=>r.kind==='wall'&&r.pieceId==='front'&&r.material==='siding');
+ const lowerSkin=faces.filter(r=>r.pieceId==='lower'&&r.material==='roof');
+ const lowerSoffit=faces.filter(r=>r.pieceId==='lower'&&['soffit','porch_ceiling'].includes(r.material));
+ const slab=faces.filter(r=>r.kind==='floor'&&r.pieceId==='floor:upper');
+ const rayHits=(origin,direction,rows)=>{
+  const ray=new THREE.Ray(new THREE.Vector3(...origin),new THREE.Vector3(...direction));
+  return rows.flatMap(({vertices})=>{
+   const hit=ray.intersectTriangle(...vertices,false,new THREE.Vector3());
+   return hit?[hit]:[];
+  });
+ };
+ for(const [x,cover] of [[5.1,'roof'],[9.2,'roof'],[16.2,'slab'],[21.3,'slab']]){
+  for(const y of [-.16,.16]){
+   const down=rows=>rayHits([x,y,20],[0,0,-1],rows).map(p=>p.z);
+   const wallTop=Math.max(...down(siding));
+   const underRoof=cover==='roof';
+   const underside=Math.min(...down(underRoof?lowerSoffit:slab));
+   // The wall may meet the roof within its thickness, but must stay below its top skin.
+   const limit=underRoof?Math.max(...down(lowerSkin)):underside;
+   const sample=`${cover} at (${x},${y})`;
+   assert.ok(Number.isFinite(underside)&&Number.isFinite(limit),`missing ${sample}`);
+   assert.ok(wallTop<=limit+1e-5,`wall rises to ${wallTop} through ${sample} at ${limit}`);
+   assert.ok(underside-wallTop<=.05,`wall ends at ${wallTop} below ${sample} underside at ${underside}`);
+   if(!underRoof)assert.equal(down(lowerSkin).length,0,`slab replaces lower roof at (${x},${y})`);
+   assert.ok(rayHits([x,-1,underside-.05],[0,1,0],siding).length,`open wall below ${sample}`);
+   assert.equal(rayHits([x,-1,limit+.01],[0,1,0],siding).length,0,`wall above ${sample}`);
+  }
+ }
+ console.log('ok partial half-storey slab and surviving lower roof meet the exterior wall');
+} finally {disposeBuiltTwin(halfOut);}
 
 """
 
