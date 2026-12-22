@@ -66,6 +66,14 @@ class HeightsTests(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(parsed['building']['openings'][0]['head'], 8)
         self.assertIsNone(tb._drawn_entry_inches(parsed['building']))
+        _drawn_house()
+        bid = tb.start({'part': 'house'}, reader=DraftReader(answer=answer), inline=True)
+        state = tb.status(bid)
+        self.assertEqual(state['state'], 'done', state)
+        openings = _house(ts.current())['openings']
+        self.assertTrue(any(o['kind'] == 'door' and o['head'] == 8 for o in openings))
+        for opening in openings:
+            self.assertNotIn('head_defaulted', opening)
 
     def test_drawn_entry_range_includes_both_endpoints(self):
         for inches in (80, 108):
@@ -75,7 +83,7 @@ class HeightsTests(unittest.TestCase):
                 self.assertEqual(tb._drawn_entry_inches(draft['building']), inches)
 
     def test_non_entry_reference_keeps_its_scale(self):
-        for kind, source in (('garage_8', 'default'), ('printed', 'drawn'), ('siding', 'drawn')):
+        for kind, source in (('garage_8', 'default'), ('printed', 'read'), ('siding', 'read')):
             with self.subTest(kind=kind):
                 photo = reading(0, 87)
                 photo['reference'].update(kind=kind, inches=84)

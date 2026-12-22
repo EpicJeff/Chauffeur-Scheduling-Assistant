@@ -1558,7 +1558,7 @@ def _measure_photo_heights(photos, *, entry_inches=None):
         elif kind in references:
             inches, source = references[kind], 'default'
         else:
-            inches, source = ref['inches'], 'drawn'
+            inches, source = ref['inches'], 'read'
         base, span = ref['bottom'], ref['bottom'] - ref['top']
         size = inches / 12
         for lid, rows in photo['levels'].items():
@@ -1704,6 +1704,9 @@ def _dedupe_draft_openings(house, notes=None):
 def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, partial=False, materials=None):
     """The read already uses building feet. Merge identities before references."""
     draft = deepcopy(fragment.get('building', {}) if step['kind'] == 'draft' else fragment)
+    # Keep scale-selection metadata in the cached fragment, outside house pieces.
+    for opening in draft.get('openings', []):
+        opening.pop('head_defaulted', None)
     if step['kind'] == 'draft_rooms':
         draft = {**_scope_rooms(draft, step.get('level'), notes), 'openings': draft.get('openings', [])}
     framing = {}
