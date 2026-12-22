@@ -31,7 +31,7 @@ from services.twin_stairs import _stair_path, stair_opening
 
 EPS = 1e-8
 BARS = dict(levels=1., outline=.95, exterior_walls=.90, interior_walls=.80,
-            openings=.85, opening_sizes=.85, rooms=.85, roofs=.90, dormers=1., porches=.85,
+            openings=.85, rooms=.85, roofs=.90, dormers=1., porches=.85,
             stairs=1., placement=1.)
 
 
@@ -237,10 +237,11 @@ def _match(gs, hs, quality, bar, worst, all_found=False, *, near=None, explain=N
                     return True
             return False
 
-        for i in range(len(gs)):
+        for i in sorted(range(len(gs)), key=lambda i: str(gs[i].get('id', i))):
             if i not in used_g:
                 augment(i, set())
-        pairs = sorted((i, j) for j, i in by_hand.items())
+        pairs = sorted(((i, j) for j, i in by_hand.items()),
+                       key=lambda pair: (str(gs[pair[0]].get('id', pair[0])), str(hs[pair[1]].get('id', pair[1]))))
         used_g, used_h = {i for i, _ in pairs}, set(by_hand)
     misses = [_miss(p, side, other, used_other, near, explain) for side, rows, used, other, used_other in
               (('hand', hs, used_h, gs, used_g), ('generated', gs, used_g, hs, used_h))
@@ -422,7 +423,7 @@ def _opening_sizes(generated, hand, pairs, worst):
     sized = sum(r['sized'] for r in rows)
     metric = sized/len(rows) if rows else 1.
     return dict(metric=metric, metric_name='fraction of FOUND pairs sized within 0.25 ft',
-                bar=BARS['opening_sizes'], matched=sized, pairs=len(rows), scored=False,
+                matched=sized, pairs=len(rows), scored=False,
                 kind_exact=sum(r['kind_exact'] for r in rows)/len(rows) if rows else None,
                 comparisons=rows, worst=misses[:worst])
 
@@ -819,6 +820,8 @@ def score(generated_plan: dict, hand_plan: dict, worst=5) -> dict:
 
 def format_scorecard(result) -> str:
     """Human scorecard, including fit, every metric, and located misses."""
+    features = ('levels', 'outline', 'exterior_walls', 'interior_walls', 'openings', 'opening_sizes',
+                'rooms', 'roofs', 'dormers', 'porches', 'stairs', 'placement')
     lines = ['Twin shell scorecard: '+('PASS' if result['pass'] else 'FAIL'), result['position_frame']]
     for b in result['buildings']:
         lines += ['', f"{b['name']} ({b['kind']}): {b['status']}"]
@@ -826,7 +829,7 @@ def format_scorecard(result) -> str:
             f = b['fit']
             lines.append(f"Fit: {f['rotation']:.3f} deg clockwise, offset {f['offset']}, residual {f['residual']:.6f} (1-IoU)")
         lines.append(f"{'Feature':18} {'Prec':>6} {'Recall':>6} {'F1':>6} {'Metric':>10} {'Bar':>6} {'Kind exact':>10}  Result")
-        for name in BARS:
+        for name in features:
             f = b['features'][name]
             numbers = [f"{f[k]:.3f}" if k in f else '-' for k in ('precision', 'recall', 'f1')]
             detail = ''

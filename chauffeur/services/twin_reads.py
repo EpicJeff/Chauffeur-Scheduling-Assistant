@@ -1,6 +1,7 @@
 """Metered crop reads and whole-building reads in dimensioned building feet."""
 from copy import deepcopy
 import json
+import math
 import re
 
 from services import llm, llm_budget, model_pools, storage, twin_cost, twin_place
@@ -11,13 +12,13 @@ from services.twin_roof_derive import pitch_from_evidence, ridge_form
 
 KINDS = ('sheet_roles', 'outline', 'walls', 'openings', 'rooms', 'registration',
          'roof', 'pitch', 'plot', 'site', 'finishes', 'photo_parts',
-         'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe')
+         'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe', 'heights')
 MAX_OUTPUT = {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384,
               'openings': 16384, 'rooms': 16384, 'registration': 4096,
               'roof': 8192, 'pitch': 2048, 'plot': 8192, 'site': 8192,
               'finishes': 8192, 'photo_parts': 2048,
               'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
-              'photo_map': 4000, 'roof_observe': 16000}
+              'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000}
 THINKING = {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
             'photo_map': 'low', 'roof_observe': 'medium'}
 TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
@@ -155,6 +156,25 @@ block. If this photo shows none of the building's blocks, return
 {"from_side":"front-left","blocks":[{"id":"block-id","sides":["front","left"]}]}.
 Describe only what is seen. Return only JSON, within 4000 tokens.
 '''
+
+HEIGHT_REFERENCE_INCHES = {'garage_7': 84, 'garage_8': 96, 'entry': 80, 'brick_3': 8}
+PROMPTS['heights'] = '''Measure storey heights in the attached building photos.
+Return only JSON {photos:[{photo, reference:{kind,bottom,top,inches?},
+levels:{L1:{floor,plate},L2:{floor,plate}}}]}. photo is the zero-based index
+of the attached photo. Report PIXEL rows in that photo's own pixels, origin
+at the top and increasing downward. For each photo use a vertical line close
+to the features and on the same facade and depth as the scale reference.
+Avoid foreshortened faces. Mark bottom and top of a known reference in pixels.
+Reference kinds are garage_7 (standard 84-inch garage door), garage_8 (96-inch
+door, only if identified), entry (80-inch entry door), brick_3 (8 inches across
+three standard brick courses), printed (known printed height) and siding
+(printed exposure). For printed or siding also give the reference's inches.
+For siding, measure exactly the number of exposures represented by inches.
+Use the level ids in context. Mark floor at each visible slab, floor band or
+sill line that indicates the floor, and plate at each visible bearing/eave
+line. Assign each row to its own storey. Omit hidden rows and leave out photos
+without a reliable reference. Give pixel measurements only for the features;
+do not calculate or report any height in feet.'''
 PROMPTS['roof_observe'] = '''Observe the visible roof features of each block,
 without choosing a roof form. The first image is the top-view block diagram
 with the street/front marked; all remaining images are photos in order.
@@ -222,6 +242,7 @@ UNITS AND MEASURING
   when no framing depth is printed; name that default in notes.
 - Require checks.heights: [{level,field:"elevation"|"ceiling"|"plate",value,
   source:"note"|"section"|"elevation"|"photo"|"typical",scale_ref,photo?}].
+  If framing depth is printed, also use field:"framing" on the floor above it.
   Record each height in feet with its level id, source and scale_ref (the printed
   note, size, plan wall length, standard door, or course spacing actually used;
   for typical values state why measurement was impossible). For photo sources
@@ -381,7 +402,13 @@ ROOF
 PORCH, STAIRS AND PHOTOS
 - porches: [{id, polygon, floor, columns:[{at:[x,y],size}], screened}] for
   EVERY front, rear and side porch, open or screened; floor 0 for a slab porch.
-  Put columns at every drawn post, with size in feet; screened is a boolean.
+  Trace the actual porch floor edge. Locate its depth from printed dimension strings,
+  distinguishing the slab or deck edge, the post centre line, fascia/eave, and
+  bearing/framing lines. Follow the extension lines to see which edge a string
+  measures. If an overhang is dimensioned from a post or framing line, apply it
+  only to the feature it measures. Locate each post centre independently from
+  the dimension strings or post offsets; do not assume an inset from the eave.
+  Include every drawn post, with size in feet; screened is a boolean.
 - stairs: [{id, level, from:[x,y], to:[x,y], width, rise_to, to_level?,
   risers?, risers_source?}]. Follow each flight's UP arrow tail to tip.
   from is the foot and to the top in the uphill walking direction, including
@@ -446,7 +473,7 @@ Return {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
 from:[x,y],to:[x,y],height,thickness,exterior:false}],
 openings:[{id,wall,kind,at,width,sill,head}]} in building feet.
 Sweep every room boundary for missing interior openings, including closets,
-pocket and bifold doors, the garage-to-house door and cased passages.
+pocket and bifold doors, the garage-to-house door (kind "door") and cased passages.
 Skip openings already shown in context. Name a settled interior wall or a new
 interior wall from this reply. Measure at from that wall's from endpoint to
 the opening centre; sill and head are above its floor. Kinds are door, slider,
@@ -827,9 +854,9 @@ def _parse_draft(kind, answer, v, context=None):
         if out is None:
             return None
         gable_ends = value.get('gable_ends')
-        if 'gable_ends' in value and not isinstance(gable_ends, list):
-            v.bad(path + '.gable_ends', 'expected a list')
         if out['kind'] in ('gable', 'hip'):
+            if gable_ends is not None and not isinstance(gable_ends, list):
+                v.bad(path + '.gable_ends', 'expected a list')
             extra = v.fields(value, path, {'ridge': lambda x, p: v.choice(x, p, ('x', 'y'))})
             if extra is not None:
                 ridge = extra['ridge']
@@ -1033,7 +1060,7 @@ def _parse_draft(kind, answer, v, context=None):
             before = len(v.problems)
             checked = v.fields(value, path, {
                 'level': nonempty,
-                'field': lambda x, p: v.choice(x, p, ('elevation', 'ceiling', 'plate')),
+                'field': lambda x, p: v.choice(x, p, ('elevation', 'ceiling', 'plate', 'framing')),
                 'value': signed,
                 'source': lambda x, p: v.choice(x, p, ('note', 'section', 'elevation', 'photo', 'typical')),
                 'scale_ref': nonempty}, {'photo': lambda x, p: integer(x, p) if x is not None else None})
@@ -1047,6 +1074,60 @@ def _parse_draft(kind, answer, v, context=None):
     if evidence_notes:
         out['notes'] = list(dict.fromkeys([*out.get('notes', []), *evidence_notes]))
     return out
+
+
+def _parse_heights(answer, v, context):
+    context = context or {}
+    level_order = [l['id'] for l in context.get('levels', [])]
+    row = lambda x, p: v.numeric(x, p, maximum=100_000)
+    seen = set()
+
+    def photo(value, path):
+        def index(x, p):
+            if type(x) is int and 0 <= x < context.get('photo_count', math.inf) and x not in seen:
+                return x
+            v.bad(p, 'expected a unique attached photo index')
+
+        def reference(x, p):
+            parsed = v.fields(x, p, {'kind': lambda x, p: v.choice(
+                x, p, (*HEIGHT_REFERENCE_INCHES, 'printed', 'siding')), 'bottom': row, 'top': row})
+            if parsed is None:
+                return None
+            if parsed['bottom'] - parsed['top'] < 1:
+                v.bad(p, 'reference bottom must be at least one pixel below its top')
+                return None
+            if parsed['kind'] not in HEIGHT_REFERENCE_INCHES:
+                inches = v.numeric(x.get('inches'), p + '.inches', positive=True, maximum=1200)
+                if inches is None:
+                    return None
+                parsed['inches'] = inches
+            return parsed
+
+        parsed = v.fields(value, path, {'photo': index, 'reference': reference, 'levels': v.object})
+        if parsed is None:
+            return None
+        levels = {}
+        for lid, measurement in parsed['levels'].items():
+            p = f'{path}.levels.{lid}'
+            if level_order and lid not in level_order:
+                v.bad(p, 'unknown level')
+                continue
+            before = len(v.problems)
+            rows = v.fields(measurement, p, {}, {'floor': row, 'plate': row})
+            if len(v.problems) != before:
+                return None
+            if rows:
+                levels[lid] = rows
+        ordered = [levels[lid][field] for lid in (level_order or list(levels)) if lid in levels
+                   for field in ('floor', 'plate') if field in levels[lid]]
+        if any(a <= b for a, b in zip(ordered, ordered[1:])):
+            v.bad(path + '.levels', 'floor and plate rows must ascend in storey order')
+            return None
+        seen.add(parsed['photo'])
+        return {**parsed, 'levels': levels}
+
+    photos = v.items(answer.get('photos'), 'heights.photos', photo)
+    return {'photos': photos} if photos is not None else {}
 
 
 def _parse_photo_read(kind, answer, v, context):
@@ -1132,6 +1213,8 @@ def parse(kind, answer, context=None):
         return {}, ['kind: unknown read kind']
     if v.object(answer, kind) is None:
         return {}, v.problems
+    if kind == 'heights':
+        return _parse_heights(answer, v, context), v.problems
     if kind in ('photo_map', 'roof_observe'):
         fragment = _parse_photo_read(kind, answer, v, context)
         return fragment, v.problems
@@ -1330,6 +1413,8 @@ def parse(kind, answer, context=None):
 
 
 def _usable(kind, fragment, problems):
+    if kind == 'heights':
+        return 'photos' in fragment and (bool(fragment['photos']) or not problems)
     if kind == 'photo_map':
         return ('from_side' in fragment and 'blocks' in fragment
                 and (bool(fragment['blocks']) or not problems))

@@ -473,6 +473,8 @@ class _BuildReader:
 
     def _key(self, kind, context, step):
         building = (context.get('building') or context.get('part') or {}).get('id', 'lot')
+        if kind == 'heights':
+            return re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-heights')
         stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{step}')
         # Both paired reads carry step='draft'. Reserve their ordinals so OS
         # scheduling cannot swap the outline and draft recording on replay.
@@ -515,6 +517,10 @@ class _BuildReader:
                     raise RuntimeError(self.failure)
                 key = self._key(kind, context, step)
                 path = self.replay_dir / f'{key}.json' if self.replay_dir is not None else None
+                if (kind == 'heights' and path is not None and self.resume_dir is None
+                        and not path.is_file()):
+                    self.notes.append(f'Missing optional recording {key}; kept draft heights.')
+                    return {'photos': []}
                 replay = path is not None and (self.resume_dir is None or path.is_file())
                 if not replay:
                     estimate = self._ceiling(kind, images, context, step)

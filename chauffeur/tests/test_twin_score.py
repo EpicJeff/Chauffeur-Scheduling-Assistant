@@ -1,5 +1,6 @@
 """Offline scorer contracts, entirely invented geometry; run as a plain script."""
 from copy import deepcopy
+from itertools import permutations
 import json
 import math
 from pathlib import Path
@@ -9,7 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.twin_score import score, format_scorecard
+from tools.twin_score import _match, _record, score, format_scorecard
 from services import twin_model_bridge
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +45,21 @@ def features(result, index=0):
 
 
 class ScorerTests(unittest.TestCase):
+    def test_maximum_matching_equal_quality_ties_are_order_independent(self):
+        generated = [_record({'id': lid}) for lid in ('a', 'b', 'c')]
+        hand = [_record({'id': lid}) for lid in ('x', 'y', 'z')]
+        edges = {('a', 'x'), ('a', 'y'), ('a', 'z'), ('b', 'x'), ('c', 'x')}
+
+        def quality(g, h):
+            return 1 if (g['id'], h['id']) in edges else None
+
+        for g in permutations(generated):
+            for h in permutations(hand):
+                for _ in range(2):
+                    stats, pairs = _match(g, h, quality, .8, 3, maximize_count=True)
+                    self.assertEqual(stats['matched'], 2)
+                    self.assertEqual([(g[i]['id'], h[j]['id']) for i, j in pairs], [('a', 'y'), ('b', 'x')])
+
     def test_found_is_independent_of_width_sill_and_head(self):
         h, g = house(), house()
         g['buildings'][0]['openings'][0].update(width=5, sill=1, head=8, at=6.5)
@@ -51,6 +67,7 @@ class ScorerTests(unittest.TestCase):
         fs = features(result)
         self.assertEqual(fs['openings']['f1'], 1)
         sizes = fs['opening_sizes']
+        self.assertNotIn('bar', sizes)
         self.assertEqual((sizes['matched'], sizes['pairs'], sizes['metric']), (0, 1, 0))
         self.assertFalse(sizes['scored'])
         self.assertNotIn('pass', sizes)

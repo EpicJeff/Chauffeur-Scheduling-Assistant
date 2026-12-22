@@ -9,6 +9,59 @@ from test_twin_build_draft import (
 )
 
 
+def test_stair_missing_reach_keeps_only_a_positive_read_count():
+    levels = [dict(id='L1', elevation=0, ceiling=10), dict(id='L2', elevation=11.25, ceiling=9)]
+    stairs = [dict(id='kept', level='L1', rise_to=0, risers=14, risers_source='drawn'),
+              dict(id='invalid', level='L1', rise_to=0, risers=0, risers_source='estimated'),
+              dict(id='unknown', level='L3', rise_to=20, risers=12, risers_source='estimated'),
+              dict(id='partial', level='L1', rise_to=4),
+              dict(id='drawn', level='L1', to_level='L2', rise_to=0, risers=16, risers_source='drawn')]
+    result = tb._read_stairs(stairs, levels)
+    check([(s['id'], s['risers']) for s in result] ==
+          [('kept', 14), ('unknown', 12), ('partial', 18), ('drawn', 16)], result)
+    check(all('risers_source' not in s for s in stairs), stairs)
+    check(result[-1]['rise_to'] == 11.25, result[-1])
+
+
+def test_stacked_stair_review_keeps_endpoints_and_names_the_upper_flight():
+    _drawn_house(photos=0)
+    answer = spike()
+    answer['building']['stairs'] = [
+        dict(id='lower', level='L1', to_level='L2', rise_to=11.08, width=3,
+             **{'from': [5, 5], 'to': [5, 15]}),
+        dict(id='upper', level='L2', rise_to=19, width=3, **{'from': [5, 5], 'to': [5, 15]}),
+        dict(id='separate', level='L2', rise_to=19, width=3, **{'from': [15, 5], 'to': [15, 15]}),
+    ]
+    bid = tb.start({'part': 'house'}, reader=DraftReader(answer=answer), inline=True)
+    house = _house(ts.current())
+    upper = next(s for s in house['stairs'] if s['level'] == 'L2' and s['from'][0] == 5)
+    check(upper['to'] == [5, 15], upper)
+    messages = [e.get('text', '') for e in tb.status(bid)['events']]
+    review = [m for m in messages if 'upper flight' in m and 'lower flight' in m]
+    check(len(review) == 1 and upper['id'] in review[0], review)
+
+
+def test_fitting_draft_opening_prefers_the_original_parallel_host():
+    source = dict(id='read', level='L1', height=9, **{'from': [0, 0], 'to': [20, 0]})
+    original = {**source, 'id': 'original', 'exterior': False, 'from': [0, .7], 'to': [20, .7]}
+    closer = {**source, 'id': 'closer', 'exterior': False, 'from': [0, .2], 'to': [20, .2]}
+    opening = dict(wall='original', at=5, width=3, kind='door', sill=0, head=7)
+    result = tb._fit_read_opening(opening, source, [closer, original])
+    check(result is not None and result['wall'] == 'original', result)
+
+
+def test_duplicate_opening_plan_and_sill_limits():
+    for dx, dz, count in ((.499, 0, 1), (.501, 0, 2), (0, .499, 1), (0, .501, 2)):
+        house = dict(levels=[dict(id='L1', elevation=0), dict(id='L2', elevation=10)],
+            walls=[dict(id=wid, level=lid, **{'from': [0, 0], 'to': [30, 0]})
+                   for wid, lid in [('lower', 'L1'), ('upper', 'L2')]],
+            roof={'sections': []}, openings=[
+                dict(id='wrong', wall='lower', kind='window', at=10 + dx, width=3, sill=12 + dz, head=17),
+                dict(id='right', wall='upper', kind='window', at=10, width=3, sill=2, head=7)])
+        tb._dedupe_draft_openings(house)
+        check(len(house['openings']) == count, (dx, dz, house['openings']))
+
+
 def test_duplicate_openings_keep_the_storey_holding_the_sill():
     house = dict(levels=[dict(id='L1', elevation=0, ceiling=9), dict(id='L2', elevation=10, ceiling=9)],
         walls=[dict(id='lower', level='L1', **{'from': [0, 0], 'to': [30, 0]}),
@@ -280,7 +333,11 @@ def test_roof_outline_recess_and_porch_support():
         check((section.get('state') == 'ghost') == (support in ('none', 'unrelated')), (support, section))
 
 
-TESTS = (test_duplicate_openings_keep_the_storey_holding_the_sill,
+TESTS = (test_stair_missing_reach_keeps_only_a_positive_read_count,
+         test_stacked_stair_review_keeps_endpoints_and_names_the_upper_flight,
+         test_fitting_draft_opening_prefers_the_original_parallel_host,
+         test_duplicate_opening_plan_and_sill_limits,
+         test_duplicate_openings_keep_the_storey_holding_the_sill,
          test_duplicate_gable_openings_prefer_the_wall_in_both_id_orders,
          test_duplicate_gable_openings_prefer_the_person_in_both_id_orders,
          test_duplicate_openings_check_runs_during_a_real_build,

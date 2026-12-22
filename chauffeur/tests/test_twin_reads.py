@@ -79,12 +79,13 @@ DRAFT_KINDS = ('draft', 'draft_level', 'draft_rooms')
 
 def scenario_kinds_and_output_caps_are_pinned():
     # Whole-building draft task 5: the three draft kinds join the step kinds.
-    check(twin_reads.KINDS == STEP_KINDS + DRAFT_KINDS + ('roof_check', 'photo_map', 'roof_observe'), twin_reads.KINDS)
+    check(twin_reads.KINDS == STEP_KINDS + DRAFT_KINDS + ('roof_check', 'photo_map', 'roof_observe', 'heights'),
+          twin_reads.KINDS)
     check(twin_reads.MAX_OUTPUT == {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384, 'openings': 16384,
                                     'rooms': 16384, 'registration': 4096, 'roof': 8192, 'pitch': 2048,
                                     'plot': 8192, 'site': 8192, 'finishes': 8192, 'photo_parts': 2048,
                                     'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
-                                    'photo_map': 4000, 'roof_observe': 16000},
+                                    'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000},
           twin_reads.MAX_OUTPUT)
 
 
@@ -631,6 +632,21 @@ def test_parse_draft_invalid_gable_ends_and_drawn_pitch():
             section['gable_ends'] = {'x0': 'gable'}
             _, problems = twin_reads.parse('draft_level', answer)
             check(any('gable_ends' in p and 'list' in p for p in problems), problems)
+    for kind, ends in (('gable', None), ('hip', None), ('shed', {'ignored': 1}), ('flat', ['x0'])):
+        section = dict(base, kind=kind, pitch=4, low_side='y0', gable_ends=ends)
+        fragment, problems = twin_reads.parse('draft_level', {'building': {'roof': {'sections': [section]}}})
+        check(not problems and fragment['building']['roof']['sections'][0]['kind'] == kind, problems)
+
+
+def test_rooms_names_the_kind_of_the_garage_to_house_door():
+    prompt = twin_reads.PROMPTS['draft_rooms']
+    check('garage-to-house door (kind "door")' in prompt, prompt)
+
+
+def test_draft_reads_dimensioned_porch_edges_and_post_centres():
+    for kind in ('draft', 'draft_level'):
+        prompt = twin_reads.PROMPTS[kind]
+        check('porch floor edge' in prompt and 'post centre' in prompt and 'dimension strings' in prompt, kind)
 
 
 def test_parse_draft_level_shape():
@@ -1197,6 +1213,8 @@ if __name__ == '__main__':
                test_parse_draft_shape,
                test_parse_draft_roof_forms_and_pitch_sources,
                test_parse_draft_invalid_gable_ends_and_drawn_pitch,
+               test_rooms_names_the_kind_of_the_garage_to_house_door,
+               test_draft_reads_dimensioned_porch_edges_and_post_centres,
                test_parse_draft_level_shape,
                test_parse_draft_rooms_shape,
                test_parse_draft_rooms_without_walls,

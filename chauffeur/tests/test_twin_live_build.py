@@ -48,6 +48,9 @@ class Reader(ReplayReader):
                                 {'page': 2, 'role': 'floor', 'level': 'Loft'},
                                 {'page': 3, 'role': 'roof', 'level': None}]}
             self.kinds.append(kind)
+        elif kind == 'heights':
+            self.kinds.append(kind)
+            result = {'photos': []}
         else:
             result = super().__call__(kind, images, context, run=run, step=step)
         twin_cost.record('step:' + kind, [{'model': 'anthropic:claude-sonnet-5-5',
@@ -143,6 +146,41 @@ def scenario_record_replay_and_redaction():
         with contextlib.redirect_stdout(output):
             check(run(root, replay=root / 'reads') == 1, 'missing read fails')
         check(missing.stem in output.getvalue(), output.getvalue())
+
+
+def scenario_heights_record_resume_and_legacy_replay():
+    class HeightsReader(Reader):
+        def __call__(self, kind, images, context, *, run, step):
+            if kind == 'heights':
+                self.kinds.append(kind)
+                lid = context['levels'][0]['id']
+                return {'photos': [{'photo': 0, 'reference': {'kind': 'garage_7', 'bottom': 200, 'top': 130},
+                                    'levels': {lid: {'floor': 200, 'plate': 101}}}]}
+            result = super().__call__(kind, images, context, run=run, step=step)
+            if kind == 'draft' and context['building']['id'] == 'main-house':
+                result['building']['levels'][0]['ceiling'] = 9
+                result['checks'] = {}
+            return result
+
+    def ceiling(root):
+        model = json.loads((root / 'generated.chauffeur-house.json').read_text())['model']
+        return next(b for b in model['buildings'] if b['id'] == 'main-house')['levels'][0]['ceiling']
+
+    root = Path(tempfile.mkdtemp(prefix='twin_live_heights_'))
+    recordings = root / 'reads'
+    path = recordings / 'main-house-heights.json'
+    check(run(root, reader=HeightsReader()) == 0, 'record build')
+    saved = path.read_bytes()
+    check(json.loads(saved)['kind'] == 'heights' and ceiling(root) == 10, 'recorded measured height')
+    check(not (recordings / 'pool-house-heights.json').exists(), 'untagged building')
+    path.unlink()
+    check(run(root, replay=recordings) == 0 and ceiling(root) == 9, 'old replay keeps draft height')
+    notes = (root / 'generated.chauffeur-house.json.notes.txt').read_text()
+    check('Missing optional recording main-house-heights; kept draft heights.' in notes, 'legacy replay log')
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume with missing heights')
+    check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10, reader.kinds)
+    check(run(root, resume=recordings, reader=HeightsReader()) == 0, 'resume with recorded heights')
 
 
 def scenario_budget_and_unsafe_storage():
@@ -566,7 +604,8 @@ def scenario_cli_photos_and_error_label():
 if __name__ == '__main__':
     import traceback
     failed = 0
-    for fn in (scenario_record_replay_and_redaction, scenario_budget_and_unsafe_storage,
+    for fn in (scenario_record_replay_and_redaction, scenario_heights_record_resume_and_legacy_replay,
+               scenario_budget_and_unsafe_storage,
                scenario_real_ceiling, scenario_pause_decisions, scenario_stream_record_replay,
                scenario_roles_and_terminal_pause, scenario_repeated_keys_and_error_redaction,
                scenario_concurrent_budget_and_paired_keys, scenario_disposable_outline_refused,
