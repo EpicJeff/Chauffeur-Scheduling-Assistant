@@ -15,6 +15,76 @@ def reading(index, lower=99, upper=90):
 
 
 class HeightsTests(unittest.TestCase):
+    @staticmethod
+    def entry_draft():
+        return {'building': dict(
+            levels=[dict(id='L2', elevation=11, ceiling=9), dict(id='L1', elevation=0, ceiling=9)],
+            walls=[dict(id='lower', level='L1', exterior=True, height=9),
+                   dict(id='upper', level='L2', exterior=True, height=9),
+                   dict(id='inside', level='L1', exterior=False, height=9)])}
+
+    def test_entry_uses_tallest_drawn_exterior_swing_door_on_lowest_level(self):
+        draft = self.entry_draft()
+        draft['building']['openings'] = [
+            dict(kind='door', wall='lower', head=7, sill=0),
+            dict(kind='door', wall='lower', head=8.25, sill=.25),
+            dict(kind='door', wall='upper', head=9, sill=0),
+            dict(kind='door', wall='inside', head=9, sill=0),
+            dict(kind='slider', wall='lower', head=9, sill=0),
+            dict(kind='garage', wall='lower', head=9, sill=0),
+        ]
+        photo = reading(0, 87)
+        photo['reference']['kind'] = 'entry'
+        tb._apply_photo_heights(draft, {'photos': [photo]})
+        evidence = draft['checks']['heights'][0]
+        self.assertEqual(draft['building']['levels'][1]['ceiling'], 10)
+        row = evidence['measurements'][0]
+        self.assertEqual((row['reference_inches'], row['reference_source']), (96, 'drawn'))
+        self.assertAlmostEqual(row['ceiling'], 8 * 87 / 70)
+
+    def test_entry_defaults_without_a_usable_drawn_door(self):
+        for door in (None, dict(kind='garage', head=8), dict(kind='door', head=6),
+                     dict(kind='door', head=10)):
+            with self.subTest(door=door):
+                draft = self.entry_draft()
+                draft['building']['openings'] = [dict(door, wall='lower', sill=0)] if door else []
+                photo = reading(0, 87)
+                photo['reference']['kind'] = 'entry'
+                tb._apply_photo_heights(draft, {'photos': [photo]})
+                self.assertEqual(draft['building']['levels'][1]['ceiling'], 8)
+                row = draft['checks']['heights'][0]['measurements'][0]
+                self.assertEqual((row['reference_inches'], row['reference_source']), (80, 'default'))
+
+    def test_parser_default_door_head_does_not_set_the_entry_scale(self):
+        answer = spike()
+        building = answer['building']
+        lowest = min(building['levels'], key=lambda level: level['elevation'])
+        lowest['ceiling'] = 10
+        wall = next(w for w in building['walls'] if w['exterior'] and w['level'] == lowest['id'])
+        building['openings'] = [dict(kind='door', wall=wall['id'], at=2, width=3, sill=0)]
+        parsed, problems = twin_reads.parse('draft', answer)
+        self.assertEqual(problems, [])
+        self.assertEqual(parsed['building']['openings'][0]['head'], 8)
+        self.assertIsNone(tb._drawn_entry_inches(parsed['building']))
+
+    def test_drawn_entry_range_includes_both_endpoints(self):
+        for inches in (80, 108):
+            with self.subTest(inches=inches):
+                draft = self.entry_draft()
+                draft['building']['openings'] = [dict(kind='door', wall='lower', head=inches / 12, sill=0)]
+                self.assertEqual(tb._drawn_entry_inches(draft['building']), inches)
+
+    def test_non_entry_reference_keeps_its_scale(self):
+        for kind, source in (('garage_8', 'default'), ('printed', 'drawn'), ('siding', 'drawn')):
+            with self.subTest(kind=kind):
+                photo = reading(0, 87)
+                photo['reference'].update(kind=kind, inches=84)
+                measured, rejected = tb._measure_photo_heights([photo], entry_inches=108)
+                self.assertEqual(rejected, {})
+                row = measured['L1'][0]
+                self.assertEqual((row['reference_inches'], row['reference_source']),
+                                 (96 if kind == 'garage_8' else 84, source))
+
     def test_parse_pixels_keeps_other_photos_and_drops_unknown_levels(self):
         good, backwards, crossed = reading(0), reading(1), reading(2)
         good['levels']['unknown'] = {'floor': 900, 'plate': 1}

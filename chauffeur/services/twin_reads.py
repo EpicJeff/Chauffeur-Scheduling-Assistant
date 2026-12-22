@@ -710,6 +710,8 @@ def _draft_opening_size(value, building, context, notes):
             ceiling = level.get('ceiling', 9)
             head = max(sorted(set(heads)), key=heads.count) if heads else (8 if ceiling >= 10 else 7 if ceiling >= 9 else 6+8/12)
             out['head'] = head + (level['elevation']-plate if plate is not None else 0)
+            if value.get('kind') == 'door' and 'wall' in value:
+                out['head_defaulted'] = True
             notes.append(f"Opening {label}: head default to level door head {head:g} ft.")
         if known_height and _number(out.get('head')):
             out['sill'] = out['head']-height
@@ -822,6 +824,8 @@ def _parse_draft(kind, answer, v, context=None):
                 'section': v.text, axis: signed})
         if reference is None:
             return None
+        if value.get('head_defaulted') is True and out['kind'] == 'door' and 'wall' in reference:
+            out['head_defaulted'] = True
         evidence_notes.extend(notes)
         return {**out, **reference}
 

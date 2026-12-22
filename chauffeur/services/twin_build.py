@@ -1535,18 +1535,38 @@ def _drawn_heights(fragment):
             if h['source'] in _DRAWN_HEIGHT_SOURCES and (h['field'] != 'framing' or h['value'] > 0)}
 
 
-def _measure_photo_heights(photos):
+def _drawn_entry_inches(building):
+    lowest = min(building['levels'], key=lambda level: level['elevation'], default=None)
+    if lowest is None:
+        return None
+    exterior = {wall['id'] for wall in building.get('walls', [])
+                if wall['level'] == lowest['id'] and wall.get('exterior')}
+    tallest = max(((door['head'] - door.get('sill', 0)) * 12 for door in building.get('openings', [])
+                   if door['kind'] == 'door' and door.get('wall') in exterior
+                   and not door.get('head_defaulted')), default=0)
+    return tallest if 80 <= tallest <= 108 else None
+
+
+def _measure_photo_heights(photos, *, entry_inches=None):
     measurements, rejected = {}, {}
+    references = twin_reads.HEIGHT_REFERENCE_INCHES
     for photo in photos:
         ref = photo['reference']
-        inches = twin_reads.HEIGHT_REFERENCE_INCHES.get(ref['kind'], ref.get('inches'))
+        kind = ref['kind']
+        if kind == 'entry' and entry_inches is not None:
+            inches, source = entry_inches, 'drawn'
+        elif kind in references:
+            inches, source = references[kind], 'default'
+        else:
+            inches, source = ref['inches'], 'drawn'
         base, span = ref['bottom'], ref['bottom'] - ref['top']
         size = inches / 12
         for lid, rows in photo['levels'].items():
             if 'floor' not in rows or 'plate' not in rows:
                 continue
             ceiling = size * (rows['floor'] - rows['plate']) / span
-            measure = dict(photo=photo['photo'], reference=ref['kind'], ceiling=ceiling)
+            measure = dict(photo=photo['photo'], reference=kind, reference_inches=inches,
+                           reference_source=source, ceiling=ceiling)
             if not _MIN_PHOTO_CEILING_FT <= ceiling <= _MAX_PHOTO_CEILING_FT:
                 measure['reason'] = f'Ceiling outside {_MIN_PHOTO_CEILING_FT} to {_MAX_PHOTO_CEILING_FT} ft.'
                 rejected.setdefault(lid, []).append(measure)
@@ -1562,10 +1582,12 @@ def _snap_photo_ceiling(height):
 
 
 def _apply_photo_heights(fragment, photo_read):
-    measured, rejected = _measure_photo_heights(photo_read.get('photos', []))
+    photos = photo_read.get('photos', [])
+    building = fragment['building']
+    entry_inches = _drawn_entry_inches(building) if any(p['reference']['kind'] == 'entry' for p in photos) else None
+    measured, rejected = _measure_photo_heights(photos, entry_inches=entry_inches)
     if not measured and not rejected:
         return
-    building = fragment['building']
     levels = sorted(building['levels'], key=lambda level: level['elevation'])
     original = {l['id']: (l['elevation'], l['ceiling']) for l in levels}
     drawn = _drawn_heights(fragment)
