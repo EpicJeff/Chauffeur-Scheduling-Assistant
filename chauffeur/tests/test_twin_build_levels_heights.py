@@ -104,6 +104,14 @@ def floor_fallback_uses_kept_count_and_later_named_sheet():
     assert levels[0]['name'] == 'Named floor', levels
 
 
+def blank_fallback_names_keep_read_name():
+    draft = answer()
+    draft['building']['levels'] = [level('a', 'Read floor', 0)]
+    for blank in ('', '   ', '\t'):
+        levels, _ = tb._draft_levels(draft, [dict(role='floor', level=blank)])
+        assert levels[0]['name'] == 'Read floor', levels
+
+
 def roof_section_levels_are_remapped():
     draft = answer()
     draft['building']['levels'].append(level('duplicate', 'SECOND FLOOR', 10.08))
@@ -282,17 +290,66 @@ def height_checks_validate_and_copy():
 def prompts_measure_before_assuming():
     for kind in ('draft', 'draft_level'):
         text = ' '.join(twin_reads.PROMPTS[kind].lower().split())
-        for rule in ('same photo', 'window size callout', 'door heights', 'garage door',
+        for rule in ('printed on the plan', 'identify in the photo', 'vertical scale for that photo',
+                     '3^0 x 5^2', '5\'-2" tall', 'door heights', 'schedule', 'garage door',
                      'siding courses', 'window head', 'floor line/band', 'eave', 'median',
-                     'last resort', '1.08', 'checks.heights', 'scale_ref'):
+                     'last resort', '1.08', 'checks.heights', 'scale_ref',
+                     'seen square-on', 'horizontal length printed on the plan',
+                     'standard entry door', '6\'-8\"', '7\'-0\"', 'brick courses',
+                     'every door swing and cased opening', 'interior doors and passages',
+                     'interior host wall', 'opposite end', 'window/door schedules',
+                     'sill as head minus the printed window height'):
             assert rule in text, (kind, rule)
         assert 'use a typical value checked against the photos' not in text
+        assert 'a printed size visible in the same photo' not in text
         assert 'never take a dimension from a photo' not in text
         assert 'never take a horizontal plan dimension from a photo' in text
         assert 'heights:[...]' in text
+        ordered = ('first sources for heights', 'window size callout heights first',
+                   'horizontal length printed on the plan', 'standard entry door',
+                   'siding courses', 'median over photos', 'last resort')
+        offsets = [text.index(rule) for rule in ordered]
+        assert offsets == sorted(offsets), (kind, offsets)
+        assert 'no interior partitions' not in text
+        assert 'no partitions' not in text
     text = ' '.join(twin_reads.PROMPTS['sheet_roles'].lower().split())
     for rule in ('building section', 'wall section', 'framing section', 'height', 'elevation'):
         assert rule in text, rule
+
+
+def interior_openings_keep_hosts_through_rooms_and_settle():
+    engine._fresh()
+    source = ts.save_source('drawing', 'invented.pdf', engine._pdf(1))
+    ts.set_page_roles([dict(source=source, page=1, role='floor', level='Main', building='house')])
+    draft = engine.draft_answer([[.2, .1], [.7, .1], [.7, .5], [.2, .5]])
+    draft['building']['walls'].append(dict(id='partition', level='L1',
+        **{'from': [10, 0], 'to': [10, 30]}, height=9, thickness=.5, exterior=False))
+    draft['building']['openings'] = [dict(id='door', wall='partition', kind='door',
+        at=5, width=3, sill=0, head=7), dict(id='passage', wall='partition', kind='passage',
+        at=20, width=4, sill=0, head=7)]
+
+    class Reader(engine.Reader):
+        def __call__(self, kind, images, context, *, run, step):
+            if kind == 'outline':
+                return {'error': 'Skip disposable first look'}
+            if kind == 'draft':
+                return copy.deepcopy(draft)
+            if kind == 'draft_rooms':
+                # Later partition detail can split/reverse a host already read.
+                return {'rooms': [], 'walls': [dict(id='detail', level='L1',
+                    **{'from': [10, 15], 'to': [10, 0]}, height=9, thickness=.5, exterior=False)]}
+            return super().__call__(kind, images, context, run=run, step=step)
+
+    bid = tb.start({'part': 'house'}, reader=Reader(), inline=True)
+    assert engine._accept_all(bid)['state'] == 'done'
+    house = next(h for h in ts.current()['buildings'] if h['id'] == 'house')
+    assert len(house['openings']) == 2, house['openings']
+    for opening, y in zip(house['openings'], (5, 20)):
+        wall = next(w for w in house['walls'] if w['id'] == opening['wall'])
+        assert wall['level'] == 'L1' and not wall['exterior'], wall
+        assert opening['state'] == 'settled', opening
+        geom = tb._geometry(opening, 'opening', house)
+        assert [sum(geom[k][i] for k in ('from', 'to')) / 2 for i in (0, 1)] == [10, y], geom
 
 
 def height_evidence_reaches_persisted_build_notes():
@@ -369,7 +426,8 @@ if __name__ == '__main__':
     tests = [v for k, v in list(globals().items()) if callable(v) and k in (
         'duplicate_pages_share_scaffold_levels', 'duplicate_read_levels_merge_and_remap',
         'duplicate_ground_floor_without_page_keeps_upper_floor',
-        'floor_fallback_uses_kept_count_and_later_named_sheet', 'roof_section_levels_are_remapped',
+        'floor_fallback_uses_kept_count_and_later_named_sheet', 'blank_fallback_names_keep_read_name',
+        'roof_section_levels_are_remapped',
         'empty_levels_ignore_invalid_stair_rise', 'fixtures_and_lights_keep_empty_levels',
         'null_height_photo_is_absent_but_invalid_values_fail', 'dropped_level_sheets_are_not_registered',
         'empty_level_dropped_and_half_outline_kept', 'stairs_keep_empty_destination',
@@ -377,6 +435,7 @@ if __name__ == '__main__':
         'repeated_sheet_registrations_use_same_level',
         'registration_filters_against_settled_levels',
         'height_checks_validate_and_copy', 'prompts_measure_before_assuming',
+        'interior_openings_keep_hosts_through_rooms_and_settle',
         'height_evidence_reaches_persisted_build_notes',
         'fallback_groups_sheets_and_keeps_each_height_check')]
     failed = 0

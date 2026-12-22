@@ -85,7 +85,9 @@ class DraftReader(Reader):
             return copy.deepcopy(self.answer)
         if kind == 'draft_rooms':
             self.calls.append({'kind': kind, 'step': step, 'context': copy.deepcopy(context), 'images': len(images)})
-            return copy.deepcopy(self.rooms)
+            return {key: [copy.deepcopy(p) for p in self.rooms.get(key, [])
+                          if not context.get('level') or p['level'] == context['level']]
+                    for key in ('rooms', 'walls')}
         return super().__call__(kind, images, context, run=run, step=step)
 
 
@@ -594,7 +596,7 @@ def test_rooms_partition_keeps_person_door_across_rebuilds():
         'from': [10, 0], 'to': [10, 12], 'height': 9, 'thickness': .33, 'exterior': False}]}
     _build(DraftReader(answer=answer, rooms=rooms))
     partition = next(w for w in _house(ts.current())['walls'] if _same_wall(w, [10, 0], [10, 12]))
-    check(partition['src']['step'] == 'draft_rooms', partition)
+    check(partition['src']['step'].startswith('draft_rooms'), partition)
     twin_edit.save({'op': 'add_opening', 'wall': partition['id'], 'at': 1.5, 'width': 2.5,
                     'sill': 0, 'head': 7, 'kind': 'door'}, 'p1')
     door = next(o for o in _house(ts.current())['openings'] if o['src'].get('person'))

@@ -103,7 +103,7 @@ def test_recorded_rooms_settle_within_half_a_foot():
     check(wall.get('state') == 'ghost' and wall.get('why') == OUTSIDE_WALL,
           ('an interior wall 2 ft outside still ghosts, with its why', wall.get('state'), wall.get('why')))
     inner = [(w['from'], w['to'], w.get('why')) for w in house['walls']
-             if w['src']['step'] == 'draft_rooms' and w['id'] != 'wall-out' and w.get('state') == 'ghost']
+             if w['src']['step'].startswith('draft_rooms') and w['id'] != 'wall-out' and w.get('state') == 'ghost']
     check(not inner, ('every recorded interior wall settles', inner[:3]))
 
 
@@ -125,7 +125,7 @@ def test_build_snaps_rooms_and_walls_onto_the_outline():
     check(st['state'] == 'done', (st['state'], st.get('pause'), side._trouble(st)))
     house = next(h for h in ts.current()['buildings'] if h['id'] == 'house')
     outline = _outline(house, 'L1')
-    placed = [r for r in house['rooms'] if (r.get('src') or {}).get('step') == 'draft_rooms' and r['level'] == 'L1']
+    placed = [r for r in house['rooms'] if (r.get('src') or {}).get('step', '').startswith('draft_rooms') and r['level'] == 'L1']
 
     def find(x0, x1, y0, y1):
         return [r for r in placed if abs(min(p[0] for p in r['polygon']) - x0) <= .6
@@ -141,7 +141,7 @@ def test_build_snaps_rooms_and_walls_onto_the_outline():
     far = find(37, 59, -2, 22)
     check(len(far) == 1 and far[0].get('state') == 'ghost' and far[0].get('why') == OUTSIDE_ROOM,
           ('a room 2 ft outside still ghosts, with its why', [(r.get('state'), r.get('why')) for r in far]))
-    walls = [w for w in house['walls'] if (w.get('src') or {}).get('step') == 'draft_rooms' and w['level'] == 'L1'
+    walls = [w for w in house['walls'] if (w.get('src') or {}).get('step', '').startswith('draft_rooms') and w['level'] == 'L1'
              and abs(w['from'][1] - 36) <= .1 and abs(w['to'][1] - 36) <= .1]
     check(len(walls) == 1, ('test setup: the interior wall at y 36 is in the plan',
                             [(w['from'], w['to']) for w in walls]))
@@ -183,10 +183,12 @@ def test_heartbeat_during_rooms_read():
         def rooms_hook(run):
             # A blocked 50 s rooms read: advance the fake clock in 1 s ticks;
             # at each 15 s mark give the heartbeat a moment (real time).
+            start_seq = max((e['seq'] for e in side._events(run)), default=0)
             for elapsed in range(1, 51):
                 now[0] += 1.0
                 if elapsed % 15 == 0:
-                    side._wait(lambda: len(_beats(side._events(run))) >= elapsed // 15, 3)
+                    side._wait(lambda: len(_beats([e for e in side._events(run)
+                               if e['seq'] > start_seq])) >= elapsed // 15, 3)
                 else:
                     time.sleep(0.005)
 
@@ -207,8 +209,12 @@ def test_heartbeat_during_rooms_read():
     logs = [(e.get('step'), e.get('text')) for e in events if e['type'] == 'log']
     check(len(beats) >= 3, ('a 50 s rooms read: at least 3 heartbeat lines naming the building', logs))
     times = [int(m.group(1)) * 60 + int(m.group(2)) for m in (ROOMS_BEAT.match(e['text']) for e in beats)]
-    check(times == sorted(times) and 45 <= max(times) <= 51, ('M:SS counts the rooms read so far', times))
-    check(all(e.get('step') == 'draft_rooms' for e in beats), ('the lines belong to the rooms step',
+    check(45 <= max(times) <= 51, ('M:SS counts each rooms read so far', times))
+    for sid in {e['step'] for e in beats}:
+        per_step = [int(m.group(1))*60+int(m.group(2)) for e in beats if e['step'] == sid
+                    for m in [ROOMS_BEAT.match(e['text'])]]
+        check(per_step == sorted(per_step) and 45 <= max(per_step) <= 51, (sid, per_step))
+    check(all(e.get('step', '').startswith('draft_rooms') for e in beats), ('the lines belong to the rooms step',
                                                                [e.get('step') for e in beats]))
     draft_settled = [e['seq'] for e in events if e['type'] == 'settled' and e.get('step') == 'draft']
     check(draft_settled and all(e['seq'] > draft_settled[0] for e in beats)

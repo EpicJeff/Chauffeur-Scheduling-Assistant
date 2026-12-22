@@ -103,16 +103,22 @@ visible names; leave an unreadable name blank. Return
     'pitch': '''Estimate pitches from photos for the section IDs in context.
 Do not invent section IDs. Pitch is numeric rise per 12. Return
 {"pitches":[{"section":"roof-3","pitch":8,"confidence":0.6,"why":""}]}.''',
-    'plot': '''Read the plot's scale dimension, lot perimeter, buildings and
+    'plot': '''Read the lot perimeter, printed lot edge lengths, buildings and
 street edge. street_edge is two adjacent zero-based lot indices [i,j] naming
 the lot edge along the street (the last and first vertices are adjacent too).
 Identify it from street labels or the drawn road. The sheet may be rotated:
-the street may be on the right edge, not the bottom. Obtain scale from a drawn
-dimension or the printed scale, such as 1"=30'. When using a printed scale,
+the street may be on the right edge, not the bottom. For each lot edge with a
+printed length, return edges: [{edge:i, feet:n}]. Edge i runs from lot[i] to
+lot[(i+1) % len(lot)], including the closing edge. Read its printed length in
+feet from the boundary label, including bearing labels. These lengths set scale.
+scale is optional: for drawings with a graphic scale and no printed edge lengths,
+obtain scale from a drawn dimension or the printed scale, such as 1"=30'.
+When using a printed scale,
 choose a measurable line segment in the crop as scale.a/b and derive its feet
 from that scale, accounting for the drawing's printed size and scan resolution;
 do not treat crop fractions as paper inches. Return
 {"scale":{"a":[0.1,0.1],"b":[0.1,0.9],"feet":150.2},
+"edges":[{"edge":0,"feet":100},{"edge":1,"feet":150.2}],
 "lot":[[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]],"street_edge":[0,1],
 "buildings":[{"name":"house","outline":[[0.3,0.3],[0.6,0.3],[0.6,0.6]]}],
 "confidence":0.8}.''' + _DIMENSION_RULES,
@@ -190,11 +196,21 @@ UNITS AND MEASURING
 - Sheet notes (CLG. HGT., SET WINDOWS @ ... for head height, door height,
   PLATE HGT., knee walls), elevations and building sections when present are
   the first sources for heights. When no sheet note, section or elevation gives
-  a height, MEASURE it in photos using a printed size visible in the same photo
-  as the scale: window size callout heights first, then door heights (6'-8" or
-  8'-0" only when identifiable), garage door dimensions, then siding courses
-  with known exposure. Measure L1 floor to L1 window head, to the floor line/band
-  between storeys, and to the eave. Take the median over photos for each height.
+  a height, MEASURE it in photos. Use these scale references in order:
+  1. Identify in the photo a window or door whose size callout is printed on
+     the plan. Use window size callout heights first (e.g. a 3^0 x 5^2 window
+     = 5'-2" tall), then door heights from the schedule.
+  2. When no opening callout is printed, use a horizontal length printed on the
+     plan for a wall seen square-on in the photo, such as its overall front
+     width. Using a PLAN length to scale a photo is allowed; never take a
+     horizontal plan dimension FROM a photo. Do not scale a foreshortened wall.
+  3. Use a standard entry door (6'-8") or garage door (7'-0" single/double
+     unless printed). A printed or clearly identifiable 8'-0" door takes
+     precedence over an assumed standard door height.
+  4. Use siding courses with known exposure or brick courses with known spacing.
+  Use the reference's known length and its photo span as the vertical scale for
+  that photo. Measure L1 floor to L1 window head, to the floor line/band between
+  storeys, and to the eave. Take the median over photos for each height.
   Typical values are the last resort when no usable scale can be established;
   label them "typical" and list each assumed height in notes.
 - Upper-level elevation = lower elevation + ceiling + floor framing. Use the
@@ -203,9 +219,10 @@ UNITS AND MEASURING
 - Require checks.heights: [{level,field:"elevation"|"ceiling"|"plate",value,
   source:"note"|"section"|"elevation"|"photo"|"typical",scale_ref,photo?}].
   Record each height in feet with its level id, source and scale_ref (the printed
-  note or size and how it was used; for typical values state why measurement was
-  impossible). For photo sources include photo, the zero-based attached image
-  index. Distinguish measured heights from framing defaults in scale_ref.
+  note, size, plan wall length, standard door, or course spacing actually used;
+  for typical values state why measurement was impossible). For photo sources
+  include photo, the zero-based attached image index. Distinguish measured
+  heights from framing defaults in scale_ref.
 
 ONE FRAME FOR THE WHOLE BUILDING
 - Repeated floor pages with the same level name (ignoring case and spaces) are
@@ -249,12 +266,33 @@ LEVELS AND WALLS
   bounded by knee walls and the gable ends themselves.
 
 OPENINGS
-- Every opening sits on a wall and names it (except the gable form below).
+- Read every door swing and cased opening drawn on the plan, including ALL
+  interior doors and passages on interior walls. Every opening sits on a wall
+  and names it (except the gable form below). Include each interior host wall
+  with its level and full endpoints in walls, even though other partitions
+  are left for the rooms read. Never attach an interior opening to an exterior
+  wall just to supply a host. Check every drawn opening has been included.
 - openings: [{id, wall, kind, at, width, sill, head}]. kind is window, door,
   slider, bifold, passage or garage. at is the distance in feet from the wall's
   from point to the opening's CENTRE. Sill and head are above its level's floor;
   head never exceeds wall height. Doors and sliders have sill 0. Use size
-  callouts and head notes; include openings visible in elevations too.
+  callouts, window/door schedules and head notes; include openings visible in
+  elevations too. Derive sill as head minus the printed window height; never
+  replace a printed opening size with a typical size. For wall-hosted windows
+  with no individual head printed, use the level's measured window head height
+  above its floor, using the same photo scale reference as checks.heights;
+  name that measurement in notes rather than substituting a typical head.
+  Printed callouts and schedule tags take priority over guessed sizes: "3050"
+  means 3'0" wide by 5'0" high; "2868" means 2'8" by 6'8". Include size_tag
+  for such a four-digit tag, or height and size_source:"callout" for a printed
+  height. Resolve named schedule tags against the schedule, never as feet.
+  If no head is measured or printed, default to this level's door head: 6'8"
+  below a 9 ft ceiling, 7'0" at 9 ft, and 8'0" at 10 ft or more, using a
+  printed door head on this level when available. Sill = head minus window
+  height; never substitute a flat "typical 3 ft" sill when height is known.
+  Record which source each opening size came from in notes: callout, tag, default.
+  at always measures from THIS host wall's from endpoint, even on reversed walls;
+  never copy an offset measured from the opposite end without converting it.
 - A gable opening is {id, gable:"front"|"rear", section, kind, x, width, sill,
   head} for ridge "y": x is the centre along the building x axis, front is the
   y0 end, rear the y1 end. For ridge "x", give y instead of x: y is the centre
@@ -346,8 +384,9 @@ and the last is }. No code fences or text before or after.
 '''
 PROMPTS['draft'] = '''Read the complete architectural set for ONE building as
 one 3D plan in feet. All relevant sheets and photos are attached: read them
-together, including elevations and sections when present. Write exterior walls
-and knee walls only, no interior partitions, and rooms: []. Return
+together, including elevations and sections when present. Write exterior walls,
+knee walls and the host walls of interior openings; leave other interior
+partitions for the rooms read, and rooms: []. Return
 {building:{id,name,position:[0,0],rotation:0,base:0,levels,walls,openings,fixtures,
 roof:{sections,extensions},rooms,porches,stairs},pages,checks,notes}.
 Write the building keys in that order.
@@ -360,7 +399,8 @@ when context requests the roof. Settled lower levels in context fix the frame
 and dimensions; preserve them and their ids. Use shared dimension strings to
 place the requested level in that same frame; never restart at a local origin.
 Return {building:{levels,walls,openings,fixtures,rooms:[],porches,stairs},pages,checks,notes}
-restricted to that one level (exterior and knee walls only, no partitions).
+restricted to that one level (exterior and knee walls plus interior opening
+host walls; leave the remaining partitions for the rooms read).
 For a roof-only request return {building:{roof:{sections,extensions},openings,porches},
 pages,checks,notes}, with only roof and gable openings, given all settled levels.
 Omit geometry outside the requested scope; never repeat or revise settled levels.
@@ -368,23 +408,27 @@ Omit geometry outside the requested scope; never repeat or revise settled levels
 Your whole reply, reasoning included, must fit in 32000 tokens: stop reasoning
 by about 20000 and leave the rest for the JSON.
 ''' + _DRAFT_OUTPUT
-PROMPTS['draft_rooms'] = '''Read room boundaries and INTERIOR walls from the
-floor pages, given the settled building (levels, exterior walls and openings)
-in context. Keep its level ids, outlines and shared coordinate frame exactly.
+PROMPTS['draft_rooms'] = '''Read ONE named level, identified by context.level and
+context.level_name, from ONLY that level's floor pages. Read its room boundaries
+and EVERY partition wall, including closets. Read INTERIOR walls
+given that level's settled outline, exterior walls, openings, stairs and the
+host walls of settled interior openings in context.
+These host walls are settled and fixed; do not return them.
+Keep its level ids, outlines and shared coordinate frame exactly.
 Return only {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
 from:[x,y],to:[x,y],height,thickness,exterior:false}]} in building feet.
 Give each room its name exactly as printed on the plan (e.g. BEDROOM 2,
 KITCHEN); use "Room" only when nothing is printed. Trace each room inside
 its level's outline, without overlapping other rooms, covering the enclosed
-floor area. Include interior partitions and knee walls, no exterior walls.
+floor area. Include interior partitions, no exterior walls.
 Do not return or revise levels, exterior openings, roofs, porches or stairs.
 Measure in decimal feet from PRINTED DIMENSION STRINGS. Chain partial strings
 against the overall dimensions; use nearby strings to scale only undimensioned
 boundaries. Never use pixel distances when a dimension gives the position.
 Keep the settled building's origin: +x runs right along the front, +y toward
 the rear. Upper floors keep their settled offsets; do not use a local origin.
-Wall height is above its own floor and thickness is in feet. Read ceiling and
-knee-wall heights from sheet notes and sections; use a typical height only
+Wall height is above its own floor and thickness is in feet. Read ceiling
+heights from sheet notes and sections; use a typical height only
 when none is given. Wall endpoints should meet adjoining walls exactly.
 Rooms are closed by walls. Use at least three polygon corners, without repeating the first point.
 The walls key is optional when there are no interior walls to return.
@@ -539,6 +583,78 @@ class _Validator:
         return out
 
 
+def _draft_opening_size(value, building, context, notes):
+    """Resolve explicit printed sizes before the ordinary numeric validation."""
+    if not isinstance(value, dict):
+        return value
+    out = deepcopy(value)
+    if ('wall' in value) == ('gable' in value):
+        return out
+    tag = value.get('size_tag')
+    size = None
+    if isinstance(tag, str) and re.fullmatch(r'[0-9]{4}', tag.strip()):
+        a, b, c, d = map(int, tag.strip())
+        if a+b/12 > 0 and c+d/12 > 0:
+            size = (a+b/12, c+d/12)
+    height = size[1] if size else value.get('height')
+    known_height = _number(height) and height > 0
+    needs_head = value.get('head') is None
+    if not size and not known_height and not needs_head:
+        return out
+    def rows(owner, key):
+        items = owner.get(key) if isinstance(owner, dict) else None
+        return [p for p in items if isinstance(p, dict)] if isinstance(items, list) else []
+    settled = (context or {}).get('settled', {})
+    levels = {l['id']: l for l in [*rows(settled, 'levels'), *rows(building, 'levels')]
+              if isinstance(l.get('id'), str) and _number(l.get('elevation')) and _number(l.get('ceiling'))}
+    walls = {w['id']: w for w in [*rows(settled, 'walls'), *rows(building, 'walls')]
+             if isinstance(w.get('id'), str) and isinstance(w.get('level'), str)}
+    wall = walls.get(value.get('wall'), {}) if isinstance(value.get('wall'), str) else {}
+    level = levels.get(wall.get('level'))
+    plate = None
+    if 'gable' in value:
+        sections = [*rows(settled.get('roof') if isinstance(settled, dict) else None, 'sections'),
+                    *rows(building.get('roof'), 'sections')]
+        section = next((s for s in sections if s.get('id') == value.get('section')), {})
+        plate = section.get('plate')
+        if _number(plate) and _number(value.get('sill')):
+            sill_z = plate + value['sill']
+            level = max((l for l in levels.values() if l['elevation'] <= sill_z),
+                        key=lambda l: l['elevation'], default=None)
+        else:
+            plate = None
+    label = value.get('id') or f"{value.get('kind', 'opening')} at {value.get('at', '?')}"
+    if size:
+        out['width'] = size[0]
+        notes.append(f"Opening {label}: width and height from tag {tag}.")
+    elif known_height:
+        notes.append(f"Opening {label}: width and height from {value.get('size_source', 'callout')}.")
+    if 'wall' in value and value.get('kind') != 'window' and known_height:
+        out.update(sill=0, head=height)
+    else:
+        if needs_head and level:
+            heads = []
+            for door in [*rows(settled, 'openings'), *rows(building, 'openings')]:
+                if door.get('kind') not in ('door', 'slider', 'bifold', 'passage'):
+                    continue
+                if not isinstance(door.get('wall'), str) or walls.get(door['wall'], {}).get('level') != level['id']:
+                    continue
+                head = door.get('head')
+                door_tag = door.get('size_tag')
+                if not _number(head) and isinstance(door_tag, str) and re.fullmatch(r'[0-9]{4}', door_tag):
+                    head = int(door_tag[2])+int(door_tag[3])/12
+                if _number(head) and head > 0:
+                    heads.append(head)
+            ceiling = level.get('ceiling', 9)
+            head = max(sorted(set(heads)), key=heads.count) if heads else (8 if ceiling >= 10 else 7 if ceiling >= 9 else 6+8/12)
+            out['head'] = head + (level['elevation']-plate if plate is not None else 0)
+            notes.append(f"Opening {label}: head default to level door head {head:g} ft.")
+        if known_height and _number(out.get('head')):
+            out['sill'] = out['head']-height
+            notes.append(f"Opening {label}: sill from head minus printed height.")
+    return out
+
+
 def _parse_draft(kind, answer, v, context=None):
     """Check world-coordinate shapes; settling/normalize owns geometric gates.
 
@@ -547,6 +663,7 @@ def _parse_draft(kind, answer, v, context=None):
     """
     signed = lambda x, p: v.numeric(x, p, minimum=-1e308)
     positive = lambda x, p: v.numeric(x, p, positive=True)
+    size_notes = []
 
     def boolean(value, path):
         if type(value) is not bool:
@@ -608,6 +725,8 @@ def _parse_draft(kind, answer, v, context=None):
         return out
 
     def opening(value, path):
+        notes = []
+        value = _draft_opening_size(value, building or {}, context, notes)
         out = v.fields(value, path, {
             'kind': lambda x, p: v.choice(x, p, ('window', 'door', 'slider', 'bifold', 'passage', 'garage')),
             'width': positive, 'sill': v.numeric, 'head': positive}, {'id': v.text})
@@ -626,7 +745,10 @@ def _parse_draft(kind, answer, v, context=None):
             reference = v.fields(value, path, {
                 'gable': lambda x, p: v.choice(x, p, ('front', 'rear')),
                 'section': v.text, axis: signed})
-        return {**out, **reference} if reference is not None else None
+        if reference is None:
+            return None
+        size_notes.extend(notes)
+        return {**out, **reference}
 
     def section(value, path):
         out = v.fields(value, path, {
@@ -766,6 +888,17 @@ def _parse_draft(kind, answer, v, context=None):
         for item in out.get('rooms', []):
             if not item['name'].strip():
                 item['name'] = 'Room'
+        if context and context.get('level'):
+            for key in ('rooms', 'walls'):
+                kept = []
+                for i, item in enumerate(out.get(key, [])):
+                    if item['level'] != context['level']:
+                        v.bad(f'draft_rooms.{key}[{i}].level',
+                              f"outside the requested level {context['level']}")
+                    else:
+                        kept.append(item)
+                if key in out:
+                    out[key] = kept
         return out
 
     building_fields = {
@@ -824,6 +957,8 @@ def _parse_draft(kind, answer, v, context=None):
             out['checks'].pop('heights')
         else:
             out['checks']['heights'] = checked
+    if size_notes:
+        out['notes'] = list(dict.fromkeys([*out.get('notes', []), *size_notes]))
     return out
 
 
@@ -1015,7 +1150,18 @@ def parse(kind, answer, context=None):
             out['pitch'] = checked['pitch']
         return out
 
+    def plot_edge(value, path):
+        def index(value, path):
+            lot = answer.get('lot')
+            if (type(value) is not int or not isinstance(lot, list)
+                    or not 0 <= value < len(lot) or len(out.get('lot', [])) != len(lot)):
+                v.bad(path, 'expected an index into a lot with no dropped vertices')
+                return None
+            return value
+        return v.fields(value, path, {'edge': index, 'feet': positive})
+
     lists = {
+        'edges': plot_edge,
         'photos': photo, 'shells': shell,
         'pages': page,
         'wings': wing,
@@ -1038,7 +1184,7 @@ def parse(kind, answer, context=None):
         'walls': ('walls',), 'openings': ('openings',), 'rooms': ('rooms',),
         'registration': ('dimension', 'lower_outline', 'outline', 'wings'),
         'roof': ('outline', 'sections'), 'pitch': ('pitches',),
-        'plot': ('scale', 'lot', 'street_edge', 'buildings'),
+        'plot': ('scale', 'lot', 'edges', 'street_edge', 'buildings'),
         'site': ('pool', 'hardscape', 'fire_pit', 'retaining_walls'),
         'finishes': ('materials',),
         'photo_parts': ('photos', 'shells'),
@@ -1048,10 +1194,14 @@ def parse(kind, answer, context=None):
         path = kind + '.' + name
         if name not in answer:
             # Wings and individual site features are optional.
-            if name != 'wings' and kind != 'site' and not (kind == 'registration' and name == 'lower_outline'):
+            if (name != 'wings' and kind != 'site'
+                    and not (kind == 'plot' and name in ('scale', 'edges'))
+                    and not (kind == 'registration' and name == 'lower_outline')):
                 v.bad(path, 'missing field')
             continue
         value = answer[name]
+        if kind == 'plot' and name in ('scale', 'edges') and value is None:
+            continue
         if name in lists:
             parsed = v.items(value, path, lists[name])
         elif name in ('dimension', 'scale'):
@@ -1074,7 +1224,15 @@ def parse(kind, answer, context=None):
             else:
                 v.bad(path, 'expected two distinct indices into a lot with no dropped vertices')
         if parsed is not None:
+            if kind == 'plot' and name == 'edges':
+                unique = {}
+                for row in parsed:
+                    unique.setdefault(row['edge'], row)
+                parsed = list(unique.values())
             out[name] = parsed
+    if (kind == 'plot' and not (out.get('edges') or out.get('scale'))
+            and not any(p.startswith(('plot.scale:', 'plot.scale.')) for p in v.problems)):
+        v.bad('plot.scale', 'expected printed edges or a scale dimension')
     for name, validate in (('confidence', confidence), ('why', v.text)):
         if name in answer:
             parsed = validate(answer[name], kind + '.' + name)
@@ -1101,7 +1259,7 @@ def _usable(kind, fragment, problems):
     if kind == 'roof':
         return bool(fragment.get('outline')) and bool(fragment.get('sections'))
     if kind == 'plot':
-        return bool(fragment.get('lot')) and bool(fragment.get('scale'))
+        return bool(fragment.get('lot')) and bool(fragment.get('edges') or fragment.get('scale'))
     # Explicit empty collections can faithfully describe an absent feature.
     keys = {'sheet_roles': ('pages',), 'walls': ('walls',), 'openings': ('openings',),
             'rooms': ('rooms',), 'pitch': ('pitches',), 'finishes': ('materials',),

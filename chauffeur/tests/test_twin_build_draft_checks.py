@@ -9,6 +9,83 @@ from test_twin_build_draft import (
 )
 
 
+def test_duplicate_openings_keep_the_storey_holding_the_sill():
+    house = dict(levels=[dict(id='L1', elevation=0, ceiling=9), dict(id='L2', elevation=10, ceiling=9)],
+        walls=[dict(id='lower', level='L1', **{'from': [0, 0], 'to': [30, 0]}),
+               dict(id='upper', level='L2', **{'from': [0, 0], 'to': [30, 0]})],
+        roof={'sections': []}, openings=[
+            dict(id='wrong', wall='lower', kind='window', at=10, width=3, sill=12, head=17),
+            dict(id='right', wall='upper', kind='window', at=10.5, width=3, sill=2, head=7),
+            dict(id='stacked-lower', wall='lower', kind='window', at=20, width=3, sill=2, head=7),
+            dict(id='stacked-upper', wall='upper', kind='window', at=20, width=3, sill=2, head=7)])
+    notes = []
+    tb._dedupe_draft_openings(house, notes)
+    check([o['id'] for o in house['openings']] == ['right', 'stacked-lower', 'stacked-upper'], house)
+    check(len(notes) == 1 and 'two levels' in notes[0] and 'sill' in notes[0], notes)
+    before = deepcopy(house)
+    tb._dedupe_draft_openings(house, notes)
+    check(house == before and len(notes) == 1, 'dedupe is stable')
+
+
+def test_duplicate_gable_openings_prefer_the_wall_in_both_id_orders():
+    for wall_id, gable_id in (('a', 'z'), ('z', 'a')):
+        for reverse in (False, True):
+            house = dict(levels=[dict(id='L1', elevation=0), dict(id='L2', elevation=10)],
+                walls=[dict(id='upper', level='L2', **{'from': [0, 0], 'to': [0, 24]})],
+                roof={'sections': [dict(id='roof', level='L1', kind='gable', ridge='x',
+                    rect=[0, 0, 30, 24], plate=9)]}, openings=[
+                    dict(id=wall_id, wall='upper', kind='window', at=12, width=3, sill=2, head=7),
+                    dict(id=gable_id, section='roof', gable='front', kind='window', y=12,
+                         width=3, sill=3, head=8)])
+            if reverse:
+                house['openings'].reverse()
+            notes = []
+            tb._dedupe_draft_openings(house, notes)
+            check([o['id'] for o in house['openings']] == [wall_id], (wall_id, gable_id, house))
+            check(len(notes) == 1, notes)
+
+
+def test_duplicate_gable_openings_prefer_the_person_in_both_id_orders():
+    for wall_id, gable_id in (('a', 'z'), ('z', 'a')):
+        for reverse in (False, True):
+            house = dict(levels=[dict(id='L1', elevation=0), dict(id='L2', elevation=10)],
+                walls=[dict(id='upper', level='L2', **{'from': [0, 0], 'to': [0, 24]})],
+                roof={'sections': [dict(id='roof', level='L1', kind='gable', ridge='x',
+                    rect=[0, 0, 30, 24], plate=9)]}, openings=[
+                    dict(id=wall_id, wall='upper', kind='window', at=12, width=3, sill=2, head=7),
+                    dict(id=gable_id, section='roof', gable='front', kind='window', y=12,
+                         width=3, sill=3, head=8, src={'person': True})])
+            if reverse:
+                house['openings'].reverse()
+            person = deepcopy(house['openings'][0 if reverse else 1])
+            notes = []
+            tb._dedupe_draft_openings(house, notes)
+            check(house['openings'] == [person], (wall_id, gable_id, house))
+            check(len(notes) == 1, notes)
+            tb._dedupe_draft_openings(house, notes)
+            check(house['openings'] == [person] and len(notes) == 1, 'dedupe is stable')
+
+
+def test_duplicate_openings_check_runs_during_a_real_build():
+    _drawn_house(photos=0)
+    answer = spike()
+    b = answer['building']
+    for lid, wid in (('L1', 'lower-duplicate'), ('L2', 'upper-duplicate')):
+        b['walls'].append(dict(id=wid, level=lid, exterior=False, height=9, thickness=.5,
+                              **{'from': [20, 20], 'to': [35, 20]}))
+    elevation = b['levels'][1]['elevation']
+    b['openings'] = [dict(id='wrong', wall='lower-duplicate', kind='window', at=5, width=3,
+                          sill=elevation+2, head=elevation+7),
+                     dict(id='right', wall='upper-duplicate', kind='window', at=5, width=3, sill=2, head=7)]
+    bid = tb.start({'part': 'house'}, reader=DraftReader(answer=answer), inline=True)
+    check(tb.status(bid)['state'] == 'done', tb.status(bid))
+    h = _house(ts.current())
+    check(len(h['openings']) == 1, h['openings'])
+    wall = next(w for w in h['walls'] if w['id'] == h['openings'][0]['wall'])
+    check(wall['level'] == 'L2' and h['openings'][0]['sill'] == 2, (wall, h['openings']))
+    check(any('two levels' in e.get('text', '') for e in tb.status(bid)['events']), 'dedupe check note')
+
+
 def test_rooms_in_feet_and_settled_context():
     _drawn_house(photos=0)
     reader = DraftReader(rooms={
@@ -20,14 +97,14 @@ def test_rooms_in_feet_and_settled_context():
     check(tb.status(build)['state'] == 'done', tb.status(build)['pause'])
     call = next(c for c in reader.seen if c['kind'] == 'draft_rooms')
     settled = call['context']['settled']
-    check(set(settled) == {'levels', 'walls', 'openings'}, settled.keys())
-    check(len(settled['levels']) == 2 and all(w['exterior'] for w in settled['walls']), 'settled exterior frame')
+    check(set(settled) == {'levels', 'walls', 'openings', 'stairs'}, settled.keys())
+    check([l['id'] for l in settled['levels']] == ['L1'] and all(w['exterior'] for w in settled['walls']), 'settled exterior frame')
     house = _house(ts.current())
     room = next(r for r in house['rooms'] if r['name'] == 'Kitchen')
-    wall = next(w for w in house['walls'] if w.get('src', {}).get('step') == 'draft_rooms')
+    wall = next(w for w in house['walls'] if w.get('src', {}).get('step', '').startswith('draft_rooms'))
     check(room['polygon'] == reader.rooms['rooms'][0]['polygon'], room)
     check(wall['from'] == [10, 15] and wall['to'] == [10, 25], wall)
-    check(room['src']['step'] == wall['src']['step'] == 'draft_rooms', (room, wall))
+    check(room['src']['step'] == wall['src']['step'] == 'draft_rooms-1', (room, wall))
 
 
 def test_each_geometric_failure_stays_a_ghost():
@@ -76,7 +153,7 @@ def test_checks_follow_snap_and_reread_invalidates_rooms():
     tb.reread(build, 'draft', reader=again, inline=True)
     check(tb.status(build)['state'] == 'done', tb.status(build)['pause'])
     check(_read_kinds(again).count('outline') == 1
-          and [kind for kind in _read_kinds(again) if kind != 'outline'] == ['draft', 'draft_rooms'],
+          and [kind for kind in _read_kinds(again) if kind != 'outline'] == ['draft', 'draft_rooms', 'draft_rooms'],
           _read_kinds(again))
 
 
@@ -134,7 +211,8 @@ def test_open_ends_only_and_rooms_keep_the_level():
     ghosts = [w for w in walls if w['state'] == 'ghost']
     check(len(ghosts) == 2 and all(abs(w['to'][1] - 52) < .1 or abs(w['from'][1] - 52) < .1
                                   for w in ghosts), ghosts)
-    context = next(c['context']['settled'] for c in reader.seen if c['kind'] == 'draft_rooms')
+    context = next(c['context']['settled'] for c in reader.seen
+                   if c['kind'] == 'draft_rooms' and c['context']['level'] == 'L2')
     check(any(l['id'] == 'L2' for l in context['levels']), context['levels'])
     check(all(w['state'] == 'settled' for w in context['walls']), context['walls'])
 
@@ -202,7 +280,11 @@ def test_roof_outline_recess_and_porch_support():
         check((section.get('state') == 'ghost') == (support in ('none', 'unrelated')), (support, section))
 
 
-TESTS = (test_rooms_in_feet_and_settled_context, test_each_geometric_failure_stays_a_ghost,
+TESTS = (test_duplicate_openings_keep_the_storey_holding_the_sill,
+         test_duplicate_gable_openings_prefer_the_wall_in_both_id_orders,
+         test_duplicate_gable_openings_prefer_the_person_in_both_id_orders,
+         test_duplicate_openings_check_runs_during_a_real_build,
+         test_rooms_in_feet_and_settled_context, test_each_geometric_failure_stays_a_ghost,
          test_small_upper_floor_is_a_ghost, test_checks_follow_snap_and_reread_invalidates_rooms,
          test_empty_reread_cannot_settle_the_previous_building, test_page_level_mapping_controls_names,
          test_upper_edge_cannot_cross_a_lower_floor_recess, test_open_ends_only_and_rooms_keep_the_level,

@@ -82,7 +82,9 @@ class ReplayReader(Reader):
         if kind in ('draft', 'draft_level'):
             return copy.deepcopy(self.draft)
         if kind == 'draft_rooms':
-            return copy.deepcopy(self.rooms)
+            return {key: [copy.deepcopy(p) for p in self.rooms.get(key, [])
+                          if not context.get('level') or p['level'] == context['level']]
+                    for key in ('rooms', 'walls')}
         if kind == 'outline':
             return {'error': 'The model did not answer in 120 s.'}
         if kind == 'finishes':
@@ -133,8 +135,8 @@ def build(slug):
     st = _accept_all(b)
     check(st['state'] == 'done', (slug, 'the replay build finishes', st['state'], st.get('pause'),
                                   [e for e in st['events'] if e['type'] in ('error', 'question')][-3:]))
-    check(reader.kinds.count('draft') == 1 and reader.kinds.count('draft_rooms') == 1,
-          (slug, 'one draft read and one rooms read', reader.kinds))
+    check(reader.kinds.count('draft') == 1 and reader.kinds.count('draft_rooms') == 2,
+          (slug, 'one draft read and two scoped rooms reads', reader.kinds))
     house = next(h for h in ts.current()['buildings'] if h['id'] == bid)
     _BUILT[slug] = {'house': house, 'status': st, 'kinds': reader.kinds,
                     'report': twin_joints.report(copy.deepcopy(house))}
@@ -239,7 +241,7 @@ def outside_by(points, outline, closed=True):
 
 
 def _rooms(house):
-    return [r for r in house['rooms'] if (r.get('src') or {}).get('step') == 'draft_rooms']
+    return [r for r in house['rooms'] if (r.get('src') or {}).get('step', '').startswith('draft_rooms')]
 
 
 # --- shared checks -------------------------------------------------------------
@@ -422,7 +424,7 @@ def test_main_house_front_jog_survives_snap():
 def test_main_house_photo_reads_replace_roof_check():
     built = build('main-house')
     reads = [k for k in built['kinds'] if k in ('draft', 'draft_level', 'photo_map', 'roof_observe', 'roof_check', 'draft_rooms')]
-    check(reads == ['draft', 'photo_map', 'roof_observe', 'draft_rooms'], ('photo reads precede rooms', built['kinds']))
+    check(reads == ['draft', 'photo_map', 'roof_observe', 'draft_rooms', 'draft_rooms'], ('photo reads precede rooms', built['kinds']))
     house = built['house']
     from services import twin_blocks
     blocks = twin_blocks.blocks(house)

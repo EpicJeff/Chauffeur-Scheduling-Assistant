@@ -242,7 +242,7 @@ def scenario_chain_stops_with_build():
 
 def scenario_failed_build_never_chains():
     _place()
-    reader = ThreadReader(fail_at='draft_rooms')
+    reader = ThreadReader(fail_at='draft_rooms-1')
     lot = tb.start({'part': 'place'}, reader=reader, inline=True)
     house = tb.status(lot)['next']
     st = _accept_all(house)
@@ -274,7 +274,7 @@ def scenario_chain_stops_on_start_over():
     # A stale worker: the house's read is in flight when the build is stopped
     # and the house started over. When the read returns, nothing follows.
     _place()
-    reader = ThreadReader(block_at='draft_rooms')
+    reader = ThreadReader(block_at='draft_rooms-1')
     lot = tb.start({'part': 'place'}, reader=reader, inline=False)
     deadline = time.time() + 20
     while time.time() < deadline and not tb.status(lot).get('next'):
@@ -349,7 +349,7 @@ def scenario_recover_reconciles_crash_window():
     check(_saved_builds() == sorted([lot, house]), _saved_builds())
 
     # A reread of the done house before any recover still creates nothing.
-    tb.reread(house, 'draft_rooms', reader=ThreadReader(), inline=True)
+    tb.reread(house, 'draft_rooms-1', reader=ThreadReader(), inline=True)
     check(tb.status(house)['state'] == 'done', _trouble(tb.status(house)))
     check(_saved_builds() == sorted([lot, house]) and tb.status(house)['next'] is None,
           ('reread never creates a successor, even in the crash window', _saved_builds()))
