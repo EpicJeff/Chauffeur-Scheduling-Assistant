@@ -106,10 +106,12 @@ export function sitePieceRayHit(ray, objects, refs, plan) {
   return null;
 }
 
-// How far a drawn face stands off its stored point, in 1/64 ft. The cast reads float32 buffers under
-// whatever parent matrices the scene has, so an unmoved face answers a few 1e-7 ft of noise, never 0.
-export const seatOffset = (stored, seated, normal) =>
-  Math.round(seated.reduce((sum, v, i) => sum + (v - stored[i]) * normal[i], 0) * 64) / 64;
+// How far a host face stands off its stored point, along the host normal. A bake signs this number at
+// full precision, and any rounding step has an edge that float noise can straddle, so it is never
+// rounded: every build must cast on the same canonical faces instead (hostFaceSteps in twin_generator,
+// lampSeats in twin_yard), never on whatever the current tier or a patched scene happens to draw.
+export const faceSeat = (stored, seated, normal) =>
+  seated.reduce((sum, v, i) => sum + (v - stored[i]) * normal[i], 0) / normal.reduce((sum, v) => sum + v * v, 0);
 
 // All inputs and the ray distance are building-local feet. Only the piece's
 // existing render meshes participate; transparent pick boxes never seat items.

@@ -64,10 +64,21 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
   const patchGroups = domains
     ? new Set([...patch.pieces.values()].flat().map(o => retainedRoot(o, patch).parent))
     : new Set([...patch.pieceBounds.values()].map(r => r.group));
+  // Pick boxes are placed one by one below. When a model arrives before its level is batched, its meshes
+  // move into the level's batch and leave a group holding only its pick box: installing that group would
+  // add a second pick box on every edit.
+  const emptied = new Set();
+  for (const key of owners) {
+    const proxy = patch.pickObjects.get(key), parent = proxy?.parent;
+    if (!parent) continue;
+    proxy.removeFromParent();
+    if (!parent.children.length) emptied.add(parent);
+  }
   for (const group of patchGroups) {
     const destination = targetGroup(group);
     if (!destination) continue;
     for (const object of [...group.children]) {
+      if (emptied.has(object)) continue;
       // Nested switchable domains (supported roofs) are visited themselves.
       // Moving their container as a loose piece would install their original
       // meshes as well as the replacement ranges copied below.

@@ -13,7 +13,7 @@ import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { resolvePart } from './model_parts.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, placeObjectLight, syncObjectLight, expandKeepMaterials } from './objects.js';
+import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, placeObjectLight, placementFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -35,7 +35,7 @@ import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, clon
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { pieceFrame, pieceVector } from './piece_frames.js';
-import { reseatPiecePoint, seatOffset, pieceRenderMeshIndex, pieceHostKey } from './piece_host_reseat.js';
+import { reseatPiecePoint, faceSeat, pieceRenderMeshIndex, pieceHostKey } from './piece_host_reseat.js';
 import { createPieceOwnerKey } from './piece_owner.js';
 import { clearPieceHostChecks, setPieceHostCheck, copyPieceHostChecks } from './piece_host_checks.js';
 import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, dormerOpeningPolygons, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, sectionFaces, shedRakeHighCuts, authoredRoofShape } from './twin_roof.js';
@@ -1669,6 +1669,26 @@ export function buildStructurePatch(plan, building, patch, kit, tier, options = 
   return model;
 }
 
+// The faces lamps hang on, as a cold High build draws them: the runner bakes on that geometry, so a seat
+// measured here is the same number on every tier and after any patch. Only the hosts are generated, on
+// a detached root the caller discards: no models, gutters, picks or items, and only shared materials.
+function* hostFaceSteps(plan, b, refs, kit, tier, options) {
+  const porches = new Set(refs.map(ref => ref.kind === 'porch' ? ref.id : ref.porch).filter(Boolean));
+  const patch = {owners: new Set([...refs.map(ref => ref.id), ...porches]), porches, rooms: porches,
+    walls: new Set(), floors: new Set(), roofs: new Set(), children: new Set(), foundation: false};
+  const steps = generateTwinSteps({...plan, buildings: [b]}, kit, tier, {...options, patch,
+    openingWalls: patch.walls, openingChildren: patch.children,
+    // Cabinets and indoor flights take their heights from the plan: the roof envelope is not needed.
+    hostFaces: refs.every(ref => ref.kind === 'run' || ref.kind === 'stair') ? 'indoors' : 'all'});
+  const model = steps.next().value; let complete = false;
+  try {
+    while (!steps.next().done) yield 'host-faces';
+    complete = true; return model;
+  } finally { if (!complete) { steps.return(); model.discard(); } }
+}
+// Tier changes only the shape of cabinets; every other host is drawn alike on Low and High.
+const tieredHost = ref => ref.kind === 'run';
+
 function generateTwin(...args) {
   const steps = generateTwinSteps(...args);
   const partial = steps.next().value;
@@ -1678,7 +1698,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, hostFaces = null } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -2017,7 +2037,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           positions, sectionPositions: new Map() });
       }
       openingRoofContexts.set(b.id, { key: ctxKey, envelope, roofLayers, allRoofLayers, storeyPositions });
-    } else if (!childrenOnly) {
+    } else if (!childrenOnly && hostFaces !== 'indoors') {
     // Triangulate concave floor outlines into convex roof cutters. A floor at
     // the roof's plate also occupies the space above that roof (e.g. L2).
     floorCutters = roofFloorCutters(b);
@@ -3895,7 +3915,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         clearPending();
         onAssetFailure();
       };
-      pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), {
+      if (!hostFaces) pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), {
         tier: modelTier, editor: !viewing, onFailure: onModelFailure,
       }).then(source => install(source), () => { clearPending(); }));
     }
@@ -4487,7 +4507,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (patch && !patch.roofs?.has(section.id)) continue;
       emitGable(gable, porchEdges);
     }
-    if ((!patch || patch.roofs?.size || patch.porches?.size) && buildingHasGutters(b, allSections)) {
+    if (!hostFaces && (!patch || patch.roofs?.size || patch.porches?.size) && buildingHasGutters(b, allSections)) {
       const sections = allSections;
       const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan, timing), b.id);
       const bAngle = (b.rotation || 0) * Math.PI / 180, cosB = Math.cos(bAngle), sinB = Math.sin(bAngle);
@@ -6253,7 +6273,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 batch(doorGroup, { perPiece: !!editableLevel && doorGroup.userData.levelKey === editableLevel });
                 if (late) writeWeatherOpen(doorGroup, createSkyCover(plan, roofSurfaces));
               };
-              pendingModels.push(loadModel(door.model, modelKit, source => install(source, true), { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }).then(source => install(source)));
+              if (!hostFaces) pendingModels.push(loadModel(door.model, modelKit, source => install(source, true), { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }).then(source => install(source)));
             }
             activePiece = porchPiece;
           }
@@ -6397,7 +6417,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,boxFitRestOn:restOn,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
             return placement;
           },
-        },{building:b,runs,level,group:runGroup,tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
+        },{building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
       }
     }
     for (const [index, s] of (b.stairs || []).entries()) {
@@ -6579,6 +6599,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       mesh(row.group, geometry, row.material, null, null, row.ref, row.part, true);
       row.group.children.splice(order, 0, row.group.children.pop());
     }
+    if (hostFaces) { for (const kitchen of kitchenBatches) kitchen.merge(); return; }
     yield 'records';
     drawAnchors();
     // Proxies retain identity after settled render meshes are merged. Their
@@ -6694,7 +6715,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const cleanerGroup = local.cleaners;
     if (!patch) clearPieceHostChecks(plan,b.id);
     let hostMeshes = patch?.childrenOnly ? pieceHostMeshes : null;
-    const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
+    const shown = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel));
+    // A lamp's light is baked where it hangs, so its seat may not depend on this tier or on patched
+    // buffers. A cold High build already draws the canonical faces. An opening patch installs no items.
+    const canonical = item => item.object_kind === 'lamp' && item.host?.piece && item.state !== 'ghost' && !openingOnly
+      && (patch || !['high', 'max'].includes(tier) && tieredHost(item.host.piece));
+    const lampHosts = shown.filter(canonical).map(item => item.host.piece);
+    const faces = lampHosts.length ? yield* hostFaceSteps(plan, b, lampHosts, kit, tier, {viewing, gutters, reuseMaterials: materials}) : null;
+    const faceMeshes = faces && pieceRenderMeshIndex(faces.root, {includeHidden: true});
+    const jobs = shown.map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
       let point, source, seat = 0;
       try { point = item.host ? hostPoint(b, item.host, item.offset || 0) : freeObjectPoint(b, item); }
@@ -6704,11 +6733,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const stored=hostPoint(b,item.host),ref=item.host.piece;
         // Display cutaways may hide an unchanged host. Its retained geometry
         // still defines the attachment, independent of the current view.
-        hostMeshes ||= pieceRenderMeshIndex(root,{includeHidden:true});
-        const objects=hostMeshes.get(pieceHostKey(b.id,ref)) || [];
-        const seated=reseatPiecePoint(stored,normal,objects,local[first.id],{building:b.id,ref});
-        point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
-        seat=seatOffset(stored,seated.point,normal);
+        const own=canonical(item)?faceMeshes:hostMeshes ||= pieceRenderMeshIndex(root,{includeHidden:true});
+        const objects=own.get(pieceHostKey(b.id,ref)) || [];
+        const frameGroup=own===faceMeshes?faces.groups.levels[levelKey(first.id)].children[0]:local[first.id];
+        const seated=reseatPiecePoint(stored,normal,objects,frameGroup,{building:b.id,ref});
+        if(item.object_kind==='lamp'){
+          seat=faceSeat(stored,seated.point,normal);
+          point=stored.map((v,i)=>v+normal[i]*((item.offset || 0)+seat));
+        }else point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
         setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);
       }
       const fallback = fixtureFallbacks.get(item.id);
@@ -6750,9 +6782,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (group === holder) local[level.id].add(holder);
         if (source) {
           const model = source;
-          const record = model.userData.modelRecord || {};
-          const size = record.size || model.userData.modelSize || model.levels?.[0]?.object?.userData?.modelSize;
-          const frame = size && size !== record.size ? { ...record, size } : record;
+          const frame = placementFrame(model);
           const mounted = hostedLampTransform(b, item, point, frame);
           applyPartMaterials(model, model.userData.modelRecord, item.model_materials || {}, modelKit);
           const own_glow = hostedGlowParts(plan,{kind:'item',id:item.id,building:b.id},glowPartsByHost);
@@ -6761,7 +6791,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           // item's imported materials (even when its piece id is unchanged).
           cacheModelMaterials(model, 'item:' + b.id + ':' + item.id + ':' + JSON.stringify([asset, model.userData.modelMaterialKey])
             + ':' + objectMaterialKey(item, `${b.id}:${item.id}`, model.userData.modelRecord) + ':' + JSON.stringify([item.model_materials || {},own_glow]), materials);
-          placeObjectLight(model, item, `${b.id}:${item.id}`, seat);
+          placeObjectLight(model, item, `${b.id}:${item.id}`, seat, frame);
           if (mounted) {
             model.quaternion.copy(mounted.quaternion);
             model.position.copy(mounted.position).divideScalar(FT);
@@ -6810,6 +6840,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       draw(source?.clone(true));
     });
+    faces?.discard(); // Every job seats before its first await.
     pendingModels.push(Promise.all(jobs).then(() => {
       for (const [level, group] of itemGroups) batch(group, { perPiece: levelKey(level) === editableLevel });
     }));

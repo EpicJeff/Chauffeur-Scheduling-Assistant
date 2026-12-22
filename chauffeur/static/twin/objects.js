@@ -5,6 +5,7 @@ import { twinGlass, twinText } from './palette.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 import { anchorsOf, copyPoint, modelFrame } from './model_anchors.js';
 import { ownGlow, emissiveCopy } from './own_glow.js';
+import { rememberLitParts } from './lit_extents.js';
 
 const FT = .3048;
 export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fireplaces: 'Outdoor fireplace', fence: 'Fence', yard_rooms: 'Yard room', mow_zones: 'Mowing zone' };
@@ -254,12 +255,18 @@ export function fitOpening(model, width, height, thickness) {
   return wrapper;
 }
 
+// The record a lamp is placed by. `size` is optional on an import, and the default wall mount needs one:
+// the loaded model answers then, at its full level. Drawing and baking must both use this frame.
+export function placementFrame(model, record = model?.userData?.modelRecord) {
+  const size = record?.size || model?.userData?.modelSize || model?.levels?.[0]?.object?.userData?.modelSize;
+  return size && size !== record?.size ? { ...record, size } : record || {};
+}
+
 // Copy-frame centroid of a model record's light anchors, or null when none exist.
 export function objectLightCentroid(model, record = model?.userData?.modelRecord) {
   const lights = anchorsOf(record, 'light');
   if (!lights.length) return null;
-  const size = record?.size || model?.userData?.modelSize || model?.levels?.[0]?.object?.userData?.modelSize;
-  const frame = size && size !== record.size ? { ...record, size } : record;
+  const frame = placementFrame(model, record);
   const sum = new THREE.Vector3();
   for (const a of lights) {
     const point = copyPoint(frame, a.at);
@@ -275,34 +282,31 @@ export function objectLightFrame(mesh, object) {
   return mesh;
 }
 
-// Bounds of a lamp's lit parts in the model's own frame, before any placement. A model with LODs
-// answers for its full level only: a decimated level has other bounds.
-function litBounds(model, id) {
-  const box = new THREE.Box3(), part = new THREE.Box3();
+// A lamp's lit parts in the model's own frame, before any placement. A model with LODs answers for its
+// full level only: a decimated level has other bounds. A Low viewer has nothing but the level or the
+// stand-in it draws (loadModel), so there a lamp without a light point answers for that substitute.
+function litParts(model, id) {
+  const parts = [];
   const visit = (o, matrix) => {
-    if (o.isMesh && [].concat(o.material).some(m => m?.userData?.objectLight?.id === id)) {
-      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-      box.union(part.copy(o.geometry.boundingBox).applyMatrix4(matrix));
-    }
+    if (o.isMesh && [].concat(o.material).some(m => m?.userData?.objectLight?.id === id)) parts.push({ geometry: o.geometry, matrix });
     for (const child of o.children) {
       if (child.matrixAutoUpdate) child.updateMatrix();
       visit(child, matrix.clone().multiply(child.matrix));
     }
   };
   visit(model.isLOD ? model.levels[0].object : model, new THREE.Matrix4());
-  return box.isEmpty() ? null : [box.min.toArray(), box.max.toArray()];
+  return parts;
 }
 
 // What bake/lamp_placement.js needs to place this lamp's light from the plan alone. Call after
-// applyObject; syncObjectLight then hands it to the lamp's materials.
-export function placeObjectLight(model, piece, id, seat = 0) {
+// applyObject; syncObjectLight then hands it to the lamp's materials. `frame` is the placementFrame the
+// lamp was hung by.
+export function placeObjectLight(model, piece, id, seat = 0, frame = placementFrame(model)) {
   delete model.userData.objectLightPlaced;
   if (piece.object_kind !== 'lamp') return;
-  const point = model.userData.objectLightAt, box = point ? null : litBounds(model, id);
-  if (!point && !box) return;
-  const record = model.userData.modelRecord;
-  const size = record?.size || model.userData.modelSize || model.levels?.[0]?.object?.userData?.modelSize;
-  model.userData.objectLightPlaced = { frame: { ...modelFrame(record), size }, seat, ...(point ? { point: [...point] } : { box }) };
+  const point = model.userData.objectLightAt, lit = point ? null : rememberLitParts(litParts(model, id));
+  if (!point && !lit) return;
+  model.userData.objectLightPlaced = { frame: { ...modelFrame(frame), size: frame.size }, seat, ...(point ? { point: [...point] } : { lit }) };
 }
 
 // The drawn light point, for live lamps and for baked lights the plan does not place.

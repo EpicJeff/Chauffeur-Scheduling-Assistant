@@ -1,7 +1,8 @@
 import { roomFloor } from '../twin_floors.js';
 import * as THREE from 'three';
 import { FT, polygon, contains, stairHoles } from '../twin_generator.js';
-import { objectLightAt, resolveObjectLightPosition } from '../objects.js';
+import { objectLightAt } from '../objects.js';
+import { litLampPosition } from '../bake/lamp_placement.js';
 export { lightRange, LAMP_HEIGHT } from '../twin_light_math.js';
 import { buildingGround, groundAt } from '../twin_ground.js';
 import { lightColor, createRealLights, paletteLineEntities } from './real_lights.js';
@@ -269,7 +270,7 @@ export function mountModes(view, live) {
   for (const { object, materials, box, position: lightPosition } of objectLamps.values()) {
     const derived = object.fire && lamps.find(lamp => lamp.emitter?.fire_pit && lamp.emitter.device_id === 'object:' + object.id);
     if (derived) {derived.objectMaterials = [...materials];continue;}
-    const position = resolveObjectLightPosition(lightPosition, box, object);
+    const position = litLampPosition(view.plan, object, lightPosition, box);
     const at = [position.x / FT, -position.z / FT, position.y / FT];
     // A fire only takes over a legacy marker lamp; authored fixtures keep theirs.
     const existing = object.entity && lamps.find(lamp => lamp.marker.entity_id === object.entity &&

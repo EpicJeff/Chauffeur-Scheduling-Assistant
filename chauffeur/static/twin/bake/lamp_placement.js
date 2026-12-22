@@ -8,6 +8,8 @@ import { FT } from '../twin_light_math.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { buildingBase, furnitureGround } from '../twin_ground.js';
 import { buildingTransformToWorld, hostedLampTransform, hostSurfaceNormal, itemScale } from '../model_anchors.js';
+import { litExtents } from '../lit_extents.js';
+import { resolveObjectLightPosition } from '../objects.js';
 
 const radians = THREE.MathUtils.degToRad;
 const local = (piece, x, y, z) => ({ position: new THREE.Vector3(x * FT, (z + (piece.elevation || 0)) * FT, -y * FT),
@@ -15,7 +17,8 @@ const local = (piece, x, y, z) => ({ position: new THREE.Vector3(x * FT, (z + (p
   scale: itemScale(piece) });
 
 // `owner` is the piece's building, or the plan for a yard piece on a yard surface. The seat is how far
-// the drawn host face stands off the stored point (reseatPiecePoint), already rounded by the builder.
+// the canonical host face stands off the stored point (faceSeat): the builder hangs the lamp by the same
+// number on every tier.
 function hosted(owner, piece, { frame, seat = 0 }) {
   const point = hostPoint(owner, piece.host, piece.offset || 0);
   const normal = seat ? hostSurfaceNormal(owner, piece.host) : null;
@@ -41,7 +44,16 @@ export function placedLamp(plan, { id, placed }) {
   let transform;
   try { transform = transformOf(plan, id, placed); } catch { return null; } // A missing host is not drawn from the plan.
   if (!transform) return null;
-  const matrix = new THREE.Matrix4().compose(transform.position, transform.quaternion, new THREE.Vector3(...transform.scale));
-  if (placed.point) return { position: new THREE.Vector3(...placed.point).applyMatrix4(matrix), box: null };
-  return { position: null, box: new THREE.Box3(new THREE.Vector3(...placed.box[0]), new THREE.Vector3(...placed.box[1])).applyMatrix4(matrix) };
+  if (placed.point) {
+    const matrix = new THREE.Matrix4().compose(transform.position, transform.quaternion, new THREE.Vector3(...transform.scale));
+    return { position: new THREE.Vector3(...placed.point).applyMatrix4(matrix), box: null };
+  }
+  const box = litExtents(placed.lit, transform);
+  return box && { position: null, box };
+}
+
+// Where a live lamp stands: its drawn light point, or else the lit extremes its bake is signed with.
+// `drawn` bounds answer only for a lamp the plan does not place.
+export function litLampPosition(plan, object, position, drawn) {
+  return resolveObjectLightPosition(position, position ? null : placedLamp(plan, object)?.box || drawn, object);
 }
