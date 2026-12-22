@@ -6,6 +6,7 @@ import re
 from services import llm, llm_budget, model_pools, storage, twin_cost, twin_place
 from services.twin_draft import FINISHES_PROMPT
 from services.twin_model_supports import normalize_support
+from services.twin_roof_derive import pitch_from_evidence, ridge_form
 
 
 KINDS = ('sheet_roles', 'outline', 'walls', 'openings', 'rooms', 'registration',
@@ -172,7 +173,10 @@ side. Dormer centre is a building coordinate along that side (x for front/rear,
 y for left/right), and width is feet along it, using the diagram's block rect.
 If two photos show different kinds on one side, report that side as a list
 of observations, each with its kind and photo index; code checks the conflict.
-Give a rough pitch per block as numeric rise per 12 when visible. Also give
+Give a pitch per block as numeric rise per 12 only when measurable in the
+photos. If the entire roof is visibly a single plane without a ridge, include
+low_side as its lowest edge (x0 left, x1 right, y0 front, y1 rear). Leave this
+field out when only one face of a multi-plane roof is visible. Also give
 slope_vs_neighbours as lower, same or steeper when the comparison is visible.
 Return {"blocks":{"block-id":{"sides":{"front":{"kind":"slope","photo":0},
 "rear":{"kind":"hidden"},"left":{"kind":"dormer","centre":10,"width":5,"photo":1},
@@ -308,11 +312,16 @@ FIXTURES
 
 ROOF
 - roof: {sections:[...], extensions:[...]}. Each section is {id, kind, rect,
-  ridge, low_side, pitch, plate, overhang}; kind is gable, hip, shed or flat.
+  ridge, ends, low_side, pitch, pitch_source, plate, overhang}; kind is gable,
+  hip, shed or flat. For a gable or hip give the observed style of each ridge
+  end in ends:{x0,x1} for ridge x or ends:{y0,y1} for ridge y. Use gable, hip
+  or clip. Omit an end when neither drawing nor photo shows its style. Use
+  kind gable with one gable end and one hip end for a mixed roof.
   rect=[x0,y0,x1,y1] follows the bearing wall lines, excluding overhang; give
   overhang separately in feet. ridge is the axis the ridge LINE runs along:
   x runs side to side with gable ends left/right; y runs front to rear. A shed's
-  low_side is its lowest rect edge: x0, x1, y0 or y1. Pitch is rise per 12;
+  low_side is its lowest rect edge: x0, x1, y0 or y1. A shed has one plane
+  with no ridge line. Omit ridge and ends for shed and flat. Pitch is rise per 12;
   plate is the rafters' bearing elevation above the L1 floor.
 - One section per roof mass: each storey block, wing, cross gable, porch roof
   and lean-to. Sections may overlap; their HIGHEST surface wins. Run lower
@@ -323,6 +332,8 @@ ROOF
   inside it are walls below and give bearing rects. Hips run from both eave
   corners of an end to the ridge end; valleys run from inside corners. If the
   ridge reaches the end edge without diagonals meeting it, that end is a gable.
+  Look for the straight eave-to-ridge edge of a gable end. Follow the hip
+  diagonals to the outer corners to distinguish them from valleys.
   A small centred triangle narrower than the end, with its apex on the ridge
   set back from the end and base on the end edge, is a clipped-gable mark:
   a gable wall topped by a small hip, to confirm against elevations. Diagonals
@@ -335,13 +346,15 @@ ROOF
   Report shingle pitches under 2:12 or any roof under 1/4:12 as drawing errors.
   Overhang dimensions are horizontal: record their starting line, assuming
   framing with low confidence only when unstated.
-- These roof sections are evidence only: ridge direction, pitch, clipped-gable
-  marks and dormer positions. The plan supplies ridge direction, pitch and
-  dormer position; photos decide the observed roof form and any clipped end.
+- Read roof form from the roof plan, including when the roof plan is a box
+  on a floor sheet. Use visible photos to confirm its end styles and slopes.
 - Give each section its own plate: a one-storey wing on its own plate, a taller
   block on the upper elevation plus upper plate height. Use pitches:{x0,x1,y0,y1}
-  when slopes differ. If no pitch is drawn, estimate against photos, set
-  pitch_source:"photos" and say so in notes. Check each ridge height against
+  for printed pitches that differ by side. Use pitch_source:"drawn" only
+  for a printed pitch. Next use a pitch measured in photos and mark it
+  pitch_source:"photos". With neither, use pitch_source:"default" and
+  state the default in notes: 8:12 for gable/hip, 3:12 for shed, 0 for flat.
+  Check each ridge height against
   photos: plate + half span * pitch/12 for hips and gables.
 - A bracketed awning is an ordinary shed section with support:{kind:"bracket",
   count:2,inset_ft:0.6,size_ft:0.3}, thickness_ft:0.3 and fascia:false. Give its
@@ -753,8 +766,8 @@ def _parse_draft(kind, answer, v, context=None):
     def section(value, path):
         out = v.fields(value, path, {
             'id': v.text, 'kind': lambda x, p: v.choice(x, p, ('gable', 'hip', 'shed', 'flat')),
-            'rect': rect, 'pitch': lambda x, p: v.numeric(x, p, maximum=24),
-            'plate': signed, 'overhang': v.numeric}, {
+            'rect': rect, 'plate': signed, 'overhang': v.numeric}, {
+            'pitch': lambda x, p: v.numeric(x, p, maximum=24) if x is not None else None,
             'name': v.text, 'level': v.text,
             'support': v.object,
             'host': lambda x, p: v.fields(x, p, {'wall': v.text, 'edge': integer}),
@@ -778,6 +791,23 @@ def _parse_draft(kind, answer, v, context=None):
             return None
         if out['kind'] in ('gable', 'hip'):
             extra = v.fields(value, path, {'ridge': lambda x, p: v.choice(x, p, ('x', 'y'))})
+            if extra is not None:
+                ridge = extra['ridge']
+                keys = (ridge + '0', ridge + '1')
+                styles = None
+                if 'ends' in value and v.object(value['ends'], path + '.ends') is not None:
+                    styles = {}
+                    for end, style in value['ends'].items():
+                        if (v.choice(end, path + '.ends', keys) is not None
+                                and v.choice(style, path + '.ends.' + end, ('gable', 'hip', 'clip')) is not None):
+                            styles[end] = style
+                elif isinstance(value.get('gable_ends'), list):
+                    gables = v.items(value['gable_ends'], path + '.gable_ends',
+                                     lambda x, p: v.choice(x, p, keys))
+                    if len(gables) == len(value['gable_ends']):
+                        styles = {end: 'gable' if end in gables else 'hip' for end in keys}
+                if styles:
+                    out['kind'], extra['ends'] = ridge_form(out['kind'], ridge, styles)
         elif out['kind'] == 'shed':
             extra = v.fields(value, path, {
                 'low_side': lambda x, p: v.choice(x, p, ('x0', 'x1', 'y0', 'y1'))})
@@ -786,6 +816,11 @@ def _parse_draft(kind, answer, v, context=None):
         if extra is None:
             return None
         out = deepcopy({**out, **extra})
+        source, pitch = out.get('pitch_source'), out.get('pitch')
+        if pitch is None or source in ('drawn', 'photos', 'default'):
+            out['pitch'], out['pitch_source'] = pitch_from_evidence(
+                out['kind'], drawn=pitch if source == 'drawn' else None,
+                photos=pitch if source == 'photos' else None)
         notes = []
         normalize_support(out, notes)
         for note in notes:
@@ -1027,6 +1062,7 @@ def _parse_photo_read(kind, answer, v, context):
             continue
         checked = v.fields(item, path, {'sides': side_map}, {
             'pitch': lambda x, p: v.numeric(x, p, maximum=24),
+            'low_side': lambda x, p: v.choice(x, p, ('x0', 'x1', 'y0', 'y1')),
             'slope_vs_neighbours': lambda x, p: v.choice(x, p, ('lower', 'same', 'steeper'))})
         if checked is not None:
             out[bid] = checked

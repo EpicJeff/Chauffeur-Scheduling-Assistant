@@ -581,6 +581,40 @@ def test_parse_draft_shape():
     check(frag.get('pages') == _pages([a1, a2]), ('only the page with two anchors is kept', frag.get('pages')))
 
 
+def test_parse_draft_roof_forms_and_pitch_sources():
+    base = dict(rect=[0, 0, 24, 16], plate=9, overhang=1)
+    sections = [
+        dict(base, id='hip', kind='gable', ridge='x',
+             ends={'x0': 'hip', 'x1': 'hip'}, pitch=4, pitch_source='drawn'),
+        dict(base, id='shed', kind='shed', low_side='y1', pitch=2, pitch_source='photos'),
+        dict(base, id='mixed', kind='gable', ridge='y', gable_ends=['y0'],
+             pitch=5, pitch_source='drawn'),
+        dict(base, id='clip', kind='gable', ridge='y',
+             ends={'y0': 'clip', 'y1': 'hip'}, pitch=12, pitch_source='default'),
+        dict(base, id='unseen', kind='shed', low_side='x0', pitch=None, pitch_source='default'),
+    ]
+    for kind in DRAFT_KINDS[:2]:
+        building = {'roof': {'sections': sections}}
+        if kind == 'draft':
+            building.update(levels=[], walls=[], openings=[], rooms=[], stairs=[])
+        answer = {'building': building}
+        before = copy.deepcopy(answer)
+        fragment, problems = twin_reads.parse(kind, answer)
+        check(not problems, problems)
+        rows = fragment['building']['roof']['sections']
+        check([(r['kind'], r.get('ends'), r['pitch'], r['pitch_source']) for r in rows] == [
+            ('hip', {'x0': 'hip', 'x1': 'hip'}, 4, 'drawn'),
+            ('shed', None, 2, 'photos'),
+            ('gable', {'y0': 'gable', 'y1': 'hip'}, 5, 'drawn'),
+            ('gable', {'y0': 'clip', 'y1': 'hip'}, 8, 'default'),
+            ('shed', None, 3, 'default'),
+        ], rows)
+        check(rows[1]['low_side'] == 'y1' and 'ridge' not in rows[1], rows[1])
+        parsed, problems = twin_reads.parse(kind, fragment)
+        check(not problems and parsed == fragment, (parsed, problems))
+        check(answer == before, 'raw reply is unchanged')
+
+
 def test_parse_draft_level_shape():
     building = spike_answer()['building']
     for level in building['levels']:
@@ -1132,6 +1166,7 @@ if __name__ == '__main__':
                test_size_inputs_with_malformed_geometry_are_problems_not_crashes,
                test_draft_prompt_generic,
                test_parse_draft_shape,
+               test_parse_draft_roof_forms_and_pitch_sources,
                test_parse_draft_level_shape,
                test_parse_draft_rooms_shape,
                test_parse_draft_rooms_without_walls,

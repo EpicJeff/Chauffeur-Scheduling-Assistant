@@ -2604,7 +2604,7 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             selected = [j for j in _roof_photo_selection(progress['maps'])
                         if progress['maps'][j]['fragment'].get('from_side') != 'none'
                         and progress['maps'][j]['fragment'].get('blocks')]
-            if photos:
+            if selected:
                 photo_map = {i: progress['maps'][j]['fragment'] for i, j in enumerate(selected)}
                 if 'observe' not in progress:
                     progress['observe'] = read('roof_observe', [diagram, *[photos[j] for j in selected]],
@@ -2629,10 +2629,24 @@ def _read_roof_blocks(build, step, reader, ticket, result):
 
         evidence = {}
         for block in blocks:
-            source = max((s for s in sections if not is_supported(s) and not porch_roof(s)
-                          and _roof_overlap(block['rect'], s['rect']) > 0),
-                         key=lambda s: _roof_overlap(block['rect'], s['rect']), default=None)
-            plan = {k: deepcopy(source[k]) for k in ('ridge', 'pitch') if k in source} if source else {}
+            rect = block['rect']
+            candidates = [s for s in sections if not is_supported(s) and not porch_roof(s)
+                          and _roof_overlap(rect, s['rect']) > 0]
+            # A neighbouring roof can overlap this block in plan, particularly
+            # where a lower roof extends under an upper roof to form a valley.
+            same_roof = [s for s in candidates
+                         if abs(s['plate'] - block['plate']) <= 3
+                         and _roof_overlap(rect, s['rect']) >= .7 * max(
+                             _roof_overlap(rect, rect), _roof_overlap(s['rect'], s['rect']))]
+            source = max(same_roof or candidates,
+                         key=lambda s: (_roof_overlap(rect, s['rect']),
+                                        -abs(s['plate'] - block['plate'])), default=None)
+            fields = ('ridge', 'pitch', 'pitch_source', 'pitches')
+            if same_roof:
+                fields += ('kind', 'ends', 'low_side')
+            plan = {k: deepcopy(source[k]) for k in fields if k in source} if source else {}
+            if plan.get('pitch_source') == 'photos' and not photos:
+                plan['pitch_source'] = 'default'
             plan['dormers'] = deepcopy(source.get('dormers', [])) if source else []
             # Cross gables already drawn on this roof carry their plan position.
             for section in sections:

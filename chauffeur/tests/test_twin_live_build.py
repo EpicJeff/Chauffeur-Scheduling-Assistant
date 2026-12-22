@@ -99,6 +99,10 @@ def scenario_record_replay_and_redaction():
               for b in footprints), 'named plot footprint accepted through setup service')
     saved = list((root / 'reads').glob('*.json'))
     check(saved, 'model answers recorded')
+    roof_reads = [(path.stem, json.loads(path.read_text())['kind']) for path in sorted(saved)]
+    check([(key, kind) for key, kind in roof_reads if kind in ('photo_map', 'roof_observe')] == [
+        ('main-house-draft-3', 'photo_map'), ('main-house-draft-4', 'roof_observe'),
+    ], roof_reads)
     for path in saved:
         row = json.loads(path.read_text())
         check({'answer', 'usage', 'model', 'kind', 'step', 'context_digest'} <= row.keys(), row.keys())

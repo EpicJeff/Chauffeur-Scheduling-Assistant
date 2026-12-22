@@ -454,6 +454,15 @@ class ScorerTests(unittest.TestCase):
         g['buildings'][0]['roof']['sections'].append(other)
         self.assertEqual(features(score(g, h))['roofs']['metric'], 1)
 
+    def test_mixed_roof_scores_below_matching_hips(self):
+        plain, mixed, hip = house(), house(), house()
+        mixed['buildings'][0]['roof']['sections'][0]['ends'] = {'x0': 'gable', 'x1': 'hip'}
+        hip['buildings'][0]['roof']['sections'][0]['kind'] = 'hip'
+        mixed_score = features(score(mixed, plain))['roofs']['metric']
+        hip_score = features(score(hip, hip))['roofs']['metric']
+        self.assertEqual(hip_score, 1)
+        self.assertLess(mixed_score, hip_score)
+
     def test_placement(self):
         h, g = house(), house()
         g['buildings'][0]['position'][0] += 5
