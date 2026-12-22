@@ -2,6 +2,18 @@
 
 **Living specification. Current through v2.499.1193 (2026-12-21).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
+**v2.499.1194 (2026-12-22, node tests incl. 45 template street bakes and the template proof; manager look in Chrome on the demo street; NOT device-verified): neo-traditional neighbours use real traced plans, and generated walls close against floors and roofs.**
+
+Design `docs/design/twin-neighbourhood.md` piece "Neo-traditional houses from real plans", plan task 38.
+
+- **Four traced neo-traditional plans** (`static/twin/neighbourhood/templates/neo_traditional_a..d.json`, from open-licence outlines; photos are reference only). The best-fit pick from v2.499.1136 now covers this style.
+- **Template contract.** `fixed_axes` lets a plan forbid stretch on one axis (`axisLimit()`), for porches and dormers that span the full width; `fit_outline` is a simpler massing outline used only for footprint class and best-fit picking.
+- **Generator** (`static/twin/twin_generator.js`, `twin_roof.js`). Exterior walls under a continuing storey fill up to the next slab; half-storey gable cheeks honour the roof join's cuts; a lower storey keeps its centred plate where the roof clears it; roofs tuck by elevation; two roof faces in the same plane keep their skin at a rake join (closes the roof holes in 1990s suburban d and e). Applies to hand-made and generated houses alike.
+- **Every house rebakes once** (bake stamp `windows-wall-cap-1`).
+- **Cost.** Neo-traditional at authored size: A 13,895 triangles / 11 draws, B 9,671 / 9, C 10,544 / 9, D 13,168 / 10. The invented demo household gains 1,229 triangles (79,686) from the closed wall contacts; draws unchanged.
+- **Tests:** `test_twin_neighbourhood_template_set_js.py` (302), `test_twin_neighbourhood_template_bake_js.py` (45), `test_twin_neighbourhood_template_geometry_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_dormer_open_js.py`, `test_twin_wall_roof_contact_js.py`, `test_twin_roof_tuck_js.py`, `test_twin_gable_below_plate_js.py`.
+- **Known gaps.** Template houses still draw in the kit's base colour rather than varied kit colours.
+
 **v2.499.1193 (2026-12-21, Python tests on invented fixtures plus a private score of the owner's house, NOT device-verified): the drawing reads find interior doors, size openings from printed tags, read rooms one floor at a time and scale the plot from printed lot lengths; the scorer judges walls by length and openings as found vs sized.** Piece 2 of the generator-rebuilds-the-hand-twin build.
 
 - **Rooms per floor.** The rooms read runs once per accepted level (steps `draft_rooms-<n>`, recording keys `<building>-draft_rooms-<n>`), each with its own floor sheets at the draft-level page resolution and one level's context; one floor can be reread alone. A two-floor house costs about twice the old single rooms read. Reads for floors that are dropped or ghosted by the draft checks, and the old combined `draft_rooms` pieces on levels without a successor, are retired with their non-person openings (person pieces and walls carrying person openings stay), noted as "Removed the rooms read for a floor that is no longer part of this build.", never as invalid geometry.
