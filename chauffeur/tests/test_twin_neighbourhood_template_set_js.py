@@ -4,6 +4,7 @@ Plain script; Node and Python scratch are confined to TEMP.
 """
 import json
 from copy import deepcopy
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -13,11 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from services.twin_plan import normalize
 from tools.neighbourhood_template import compile_trace, derive_openings, stretch_value
-from tools.demo_seed import demo_plan, neighbourhood_demo
 from twin_editor_dom import run_node
 from twin_template_elastic import CHECKS
 from test_twin_neighbourhood_template_proof_js import GATES
-from test_twin_neighbourhood_types_js import LOADER
+from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, template_kit
 
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
@@ -61,21 +61,7 @@ STRETCH_EXCEPTIONS = {
     'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
 }
 
-DRIVER = LOADER.split('const {houseTypes', 1)[0] + r"""
-const THREE=await import('three');
-const R=await import(file('static/twin/twin_roof.js'));
-const {buildTwin,contains}=await import(file('static/twin/twin_generator.js'));
-const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
-const T=await import(file('static/twin/neighbourhood/templates.js'));
-const {houseTypes,housePosition,typePlan}=await import(file('static/twin/neighbourhood/types.js'));
-const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
-const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
-const {houseParts}=await import(file('static/twin/neighbourhood/houses.js'));
-const {NEAR_MAX}=await import(file('static/twin/neighbourhood/view.js'));
-const {defaultStage}=await import(file('static/twin/stage_settings.js'));
-const {yardRect,lotRect,distanceFromLot}=await import(file('static/twin/yard_bounds.js'));
-const {wallFloorProfile,openingFloor}=await import(file('static/twin/twin_floors.js'));
-const {roofPoint,isSupported}=await import(file('static/twin/roof_supports.js'));
+DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
 function cantileverContinuity(source, b, fit, label) {
@@ -152,197 +138,10 @@ function cantileverContinuity(source, b, fit, label) {
   assert.equal(gaps.length,0,'exposed slab and wall joins must be closed: '+gaps.join(', '));
  }finally{material.dispose();}
 }
-let passed=0,failed=0;const variants=[];
-const test=async(name,fn)=>{try{await fn();passed++;console.log('ok '+name);}catch(e){failed++;console.log('FAIL '+name+' '+e.stack);}};
+const variants=[];
 const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
 const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
-const wallLength=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
-// Existing gaps at the lower corners of these gable triangles. Allow only
-// the measured bands: [start and end along the wall, max rise above plate].
-const KNOWN_GABLE_GAPS={
- 'craftsman/craftsman_b/upper-w2/bay-cross': [[.99,1,.12],[1.63,1.65,.38],[8.37,8.39,.40],[8.93,8.95,.27]],
- 'neo_traditional/own:demo-neighbour-4/L0:w0/r1': [[1.63,1.65,.60],[21.35,21.37,.60]],
- 'raised_ranch/type:demo-neighbour-2/L0:w3/r1': [[1.31,1.33,.27],[12.89,12.91,.34]],
- 'raised_ranch/type:demo-neighbour-2/L0:w5/r1': [[1.09,1.11,.34],[12.59,12.61,.29]],
- 'split_level/type:demo-neighbour-2/L0:w3/r1': [[1.31,1.33,.34],[12.89,12.91,.43]],
- 'split_level/type:demo-neighbour-2/L0:w5/r1': [[1.09,1.11,.43],[12.59,12.61,.36]],
- 'suburban_1990s/suburban_1990s_d/entryupper-w0/entry-cross': [[.75,.77,.32],[5.15,5.17,.36]],
-};
-// Find closed ridge ends on this wall's storey in each roof's local frame.
-// The authored section profile keeps the expected coverage independent of the bake.
-function wallGables(body, w, normal) {
- const gables=[];
- for(const s of body.roof.sections) {
-  // Roof-only dormers have their own projecting faces, not a storey wall.
-  if(s.level!==w.level||s.porch||s.dormer_of||isSupported(s))continue;
-  const axis=s.ridge==='y'?1:0,across=1-axis;
-  const from=roofPoint(s,w.from,true),to=roofPoint(s,w.to,true);
-  const outer=roofPoint(s,w.from.map((v,i)=>v+normal[i]*(w.footprint?w.thickness/2:0)),true);
-  if(Math.abs(from[axis]-to[axis])>1e-4)continue;
-  const direction=(to[across]-from[across])/wallLength(w);
-  const along=u=>(u-from[across])/direction;
-  for(const side of [0,1]) {
-   const key=`${'xy'[axis]}${side}`,end=s.rect[axis+2*side];
-   if(!['gable','clip'].includes(R.endKind(s,key))||s.gable_ends?.[key]==='open')continue;
-   if(Math.min(Math.abs(from[axis]-end),Math.abs(outer[axis]-end))>1e-4)continue;
-   const span=[along(s.rect[across]),along(s.rect[across+2])].sort((a,b)=>a-b);
-   if(span[1]<=0||span[0]>=wallLength(w))continue;
-   const openings=body.openings.filter(o=>o.section===s.id&&o.gable===(side?'rear':'front')).map(o=>{
-    const centre=along(o['xy'[across]]);
-    return [centre-o.width/2,centre+o.width/2,s.plate+o.sill,s.plate+o.head];
-   });
-   const roofEdge=R.roofBounds({...s,roof_frame:null})[axis+2*side];
-   gables.push({section:s,axis,end,span,openings,rakeDistance:Math.abs(from[axis]-roofEdge)});
-  }
- }
- return gables;
-}
-
-async function streetWallRays(type, kitId, label) {
- const plan=typePlan(type),body=plan.buildings[0],ft=.3048;
- const baked=await bakeType(plan,input.kit,'high');
- const material=new THREE.MeshBasicMaterial(); // Match the street's front-face culling.
- const counts={wall:0,gable:0,fullStoreyGable:0,missedWall:0,missedGable:0,excluded:0};
- const misses=[];
- try {
-  const meshes=Object.values(baked.source).filter(g=>['cladding','roof'].includes(g.userData.slot.slot))
-    .map(g=>{g.computeBoundingBox();return new THREE.Mesh(g,material);});
-  const bearingRoofs=body.roof.sections.filter(s=>!s.porch&&!isSupported(s)&&!s.dormer_of);
-  for(const w of body.walls.filter(w=>w.exterior)) {
-   const level=body.levels.find(l=>l.id===w.level),length=wallLength(w);
-   assert.ok(length>0,w.id+' must retain a wall run');
-   const [dx,dy]=w.to.map((v,i)=>(v-w.from[i])/length);
-   const right=w.from.map((v,i)=>(v+w.to[i])/2+[dy,-dx][i]*.1);
-   const sign=contains(level.outline,right)?-1:1;
-   const normal=[sign*dy,-sign*dx],outward=new THREE.Vector3(normal[0],0,-normal[1]);
-   const gables=wallGables(body,w,normal);
-   const floor=wallFloorProfile(body,w);
-   const openings=body.openings.filter(o=>o.wall===w.id).map(o=>{
-    const {offset,step_down_ft}=openingFloor(body,w,o.at);
-    return [o.at-o.width/2,o.at+o.width/2,o.sill+offset-step_down_ft,o.head+offset];
-   });
-   const inset=Math.min(.1,length/10);
-   const cutsFor=spans=>[...new Set([inset,length-inset,...spans.flat()])]
-     .filter(u=>u>=inset&&u<=length-inset).sort((a,b)=>a-b);
-   const cuts=cutsFor(openings.map(o=>o.slice(0,2)));
-   let wallRays=0;
-   const fractions=[.25,.5,.75];
-   const samples=cuts=>cuts.slice(1).flatMap((end,i)=>[.19,.47,.81].map(f=>cuts[i]+f*(end-cuts[i])));
-   const probe=(kind,along,x,y,z,section,rakeDistance=0)=>{
-    const half=w.footprint?w.thickness/2:0;
-    const start=Math.max(w.thickness/2+.5,rakeDistance+.02);
-    const origin=new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft).addScaledVector(outward,start*ft);
-    const ray=new THREE.Raycaster(origin,outward.clone().negate(),0,(start+.02)*ft);
-    const hits=ray.intersectObjects(meshes,false);
-    // The bake drops wall IDs. Stop just past the centreline to avoid
-    // counting the inner face. Battens are decorative, so look through them.
-    // At a gable, roof skin out to the authored rake or siding within two
-    // inches of the outside face can seal the contact first.
-    const part=h=>h.object.geometry.userData.partRanges.find(r=>h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count)?.kind;
-    const hit=kind==='wall'?hits.find(h=>part(h)==='wall_skin'):hits.find(h=>
-      (part(h)==='wall_skin'&&h.distance>=(start-half-.17)*ft)||h.object.geometry.userData.slot.slot==='roof');
-    counts[kind]++;
-    if(kind==='gable'&&!level.half)counts.fullStoreyGable++;
-    if(hit)return;
-    counts[kind==='wall'?'missedWall':'missedGable']++;
-    misses.push({wall:w.id,kind,section,along:+along.toFixed(3),point:[x,y,z].map(v=>+v.toFixed(3)),
-      first:hits[0]&&[part(hits[0]),+(start-hits[0].distance/ft).toFixed(3)]});
-   };
-   // Sample away from exact panel seams, which often fall at the midpoint.
-   for(const along of samples(cuts)) {
-    const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
-    const bottom=floor.bottom(along);
-    // A half storey follows its bearing roof; a porch roof must never
-    // lower the expected wall height in this probe.
-    const half=w.footprint?w.thickness/2:0;
-    const roof=level.half?R.heightAt(bearingRoofs,x+sign*dy*half,y-sign*dx*half):null;
-    const top=Math.min(w.height??level.ceiling,roof===null?Infinity:roof-level.elevation);
-    for(const z of fractions.map(f=>bottom+f*(top-bottom))) {
-     if(openings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo&&z<=hi))continue;
-     wallRays++;
-     probe('wall',along,x,y,z+level.elevation);
-    }
-   }
-   assert.ok(wallRays,w.id+' must get wall rays');
-   for(const {section,axis,end,span,openings:gableOpenings,rakeDistance} of gables) {
-    const knownGap=KNOWN_GABLE_GAPS[[kitId,type.spec.template||type.id,w.id,section.id].join('/')];
-    const cuts=cutsFor([span,...openings.map(o=>o.slice(0,2)),...gableOpenings.map(o=>o.slice(0,2))]);
-    for(const along of samples(cuts).filter(u=>span[0]<u&&u<span[1])) {
-     const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
-     const roofLocal=roofPoint(section,[x,y],true);
-     roofLocal[axis]=end;
-     const point=roofPoint(section,roofLocal);
-     const top=R.sectionHeight(section,...point);
-     if(top===null||top-section.plate<.08)continue;
-     // The back of an attached gable can be inside another roof volume.
-     // Use the other section's footprint so a porch eave cannot mask a hole.
-     const enclosing=bearingRoofs.filter(s=>s!==section).flatMap(s=>{
-      const local=roofPoint(s,point,true);
-      if(local.some((v,i)=>v<=s.rect[i]+1e-4||v>=s.rect[i+2]-1e-4))return [];
-      return [[body.levels.find(l=>l.id===s.level)?.elevation??0,R.sectionHeight(s,...point)]];
-     });
-     for(const z of fractions.map(f=>section.plate+f*(top-section.plate))) {
-      if(enclosing.some(([floor,roof])=>roof!==null&&z>=floor&&z<roof-.02))continue;
-      if(openings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo+level.elevation&&z<=hi+level.elevation)||
-         gableOpenings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo&&z<=hi))continue;
-      if(knownGap?.some(([a,b,rise])=>along>=a&&along<=b&&z-section.plate<=rise)) {
-       counts.excluded++;
-       continue;
-      }
-      probe('gable',along,x,y,z,section.id,rakeDistance);
-     }
-    }
-   }
-  }
- }finally{baked.dispose();material.dispose();}
- console.log('STREET_WALL_RAYS '+JSON.stringify({kitId,label,...counts}));
- if(misses.length)console.log('STREET_WALL_MISSES '+JSON.stringify({kitId,label,misses}));
- assert.ok(counts.wall>0,label+' must get wall rays');
- assert.equal(misses.length,0,'outside wall rays missed');
-}
-
-const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
-assert.deepEqual(problems,[]);
-const lot=lotRect(input.demoPlan),demoLot=[lot[0],-lot[3],lot[2],-lot[1]];
-const stage=defaultStage(input.demoPlan,input.demo),centre=[stage.centre[0],-stage.centre[1]];
-const rect=yardRect(input.demoPlan),demoRect=[rect[0],-rect[3],rect[2],-rect[1]];
-const parts=houseParts(input.demo,()=>0,{rect:demoRect,lotRect:demoLot,centre,radiusFt:stage.radius,tier:'high'});
-let shells=parts.next();while(!shells.done)shells=parts.next();
-const records=shells.value.records,distance=r=>distanceFromLot(housePosition(r),demoLot,centre);
-const demoTypes=kit=>houseTypes(records,{kits,templates:kitTemplates,mix:[{kit,weight:1}],
- tier:'high',distance,seed:input.demo.seed??0,near:NEAR_MAX});
-// Expected [authored templates, procedural demo types, fitted demo template types].
-const expectedCoverage={
- ranch:[0,16,0],dutch_colonial:[0,15,0],craftsman:[4,14,1],suburban_garage:[3,13,3],
- raised_ranch:[0,16,0],split_level:[0,16,0],cape_cod:[0,16,0],colonial:[0,16,0],
- georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[0,15,0],foursquare:[0,15,0],
- tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[0,16,0],
- contemporary_farmhouse:[0,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
- suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
- shingle_cottage:[0,16,0],modern_box:[0,15,0],pueblo:[0,15,0],
-};
-assert.deepEqual([...kits.keys()].sort(),Object.keys(expectedCoverage).sort(),'wall gate kit roster');
-for(const [kitId,kit] of kits) {
- const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
- const fitted=selected.types.filter(t=>t.spec.template).length;
- assert.deepEqual([templates.length,selected.types.length-fitted,fitted],expectedCoverage[kitId],kitId+' wall gate coverage');
- for(const template of templates) {
-  const depth=T.axisLimit(template,'y')*template.depth_ft;
-  for(const [fit,delta] of [['authored',[0,0]],['min depth',[0,-depth]],['max depth',[0,depth]]]) {
-   const type={id:template.id,own:true,template,spec:{template:template.id,delta,
-     colours:kitColours(kit,template.id),optional:template.optional.map(o=>o.id)}};
-   const label=template.id+' '+fit;
-   await test(label+' street wall skin',()=>streetWallRays(type,kitId,label));
-  }
- }
- for(const type of selected.types) {
-  const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
-    :kitId+' '+type.id;
-  await test(label+' street wall skin',()=>streetWallRays(type,kitId,label));
- }
-}
-
 const stretchOptimum=template=>elasticOptimum(template);
 const donorUnit=(template,wall)=>{
  const body=template.plan.buildings[0],level=id=>body.levels.find(l=>l.id===id).elevation;
@@ -502,7 +301,7 @@ for(const template of input.templates){
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
     if(/^(craftsman|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
-    quality(bake,label);continuity(bake.source,world,label);roofContinuity(bake.source,world,label);
+    quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });
  }
@@ -673,12 +472,8 @@ def main():
             assert openings(uploaded) == openings(document['model']), path.name
             exports += 1
     print(f'ok {exports} demo house exports reproduce and pass upload/download validation', flush=True)
-    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
-    manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
-    kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=kit, evidence=EVIDENCE,
-                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows,
-                                       demo=neighbourhood_demo('plan'), demoPlan=demo_plan()), timeout=1800)
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=template_kit(), evidence=EVIDENCE,
+                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows), timeout=850)
     for line in output.splitlines():
         if not line.startswith('PLANS '):
             print(line)
@@ -691,4 +486,6 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    with tempfile.TemporaryDirectory(prefix='chauffeur_template_set_data_', ignore_cleanup_errors=True) as data_dir:
+        with patch.dict(os.environ, CHAUFFEUR_DATA_DIR=data_dir):
+            sys.exit(main())

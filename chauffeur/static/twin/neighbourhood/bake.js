@@ -86,11 +86,13 @@ export function extractExterior(twin, plan, tier) {
           const slot=roles[role];if(!slot)continue;
           const start=Math.max(range.start,group.start,o.geometry.drawRange.start),end=Math.min(range.start+range.count,group.start+group.count,total,o.geometry.drawRange.start+o.geometry.drawRange.count);
           if(end-start<3)continue;
-          const geometry=sliceGeometry(o,start,end-start),size=geometry.boundingBox.getSize(new THREE.Vector3());
-          if(Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
           const semantic=range.bakePart||o.userData.bakePart||part;
           const kind=part==='floor'?'storey_rim':semantic==='batten'?'batten':
             ['siding','cladding'].includes(role)?'wall_skin':semantic||role;
+          const geometry=sliceGeometry(o,start,end-start),size=geometry.boundingBox.getSize(new THREE.Vector3());
+          // Roof and opening cuts can leave structural siding in tiny panels.
+          // Keep those panels so the street bake cannot open a hole at the rake.
+          if(!(range.kind==='wall'&&kind==='wall_skin')&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
           geometry.userData.partKind=kind;
           const openingId=range.pieceId||o.userData.pieceId;
           geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;
