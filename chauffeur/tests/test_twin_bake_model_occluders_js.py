@@ -525,7 +525,7 @@ try{
  records=[{id:asset,parts:[{key:'Wood',has_uv:true,opaque:true}]}];
  const wrong=structuredClone(legacy);for(const e of Object.values(wrong.lights))e.gridLayout='wrong-layout';
  server.manifests.set(key,wrong);await editor.controller.refresh();
- assert.match(editor.host.textContent,/Lighting grid out of date: 2 lights/);
+ assert.match(editor.host.textContent,/Lighting grid out of date: .+ \(grid out of date\), .+ \(grid out of date\)/);
  assert.deepEqual(editor.controller.state().stale,[],'grid mismatch does not discard valid pages');
  console.log('Passed: editor_checks_grid_layout');
 }finally{first.controller.stop();editor?.controller.stop();viewer?.controller.stop();}

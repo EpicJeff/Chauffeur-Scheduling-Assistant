@@ -23,7 +23,8 @@ const link=host.querySelector('a');assert.equal(link.getAttribute('target'),'_bl
 bake={...bake,complete:true,stale:[]};await press('Publish');assert.deepEqual(posts,[['publish',{round:2,key:'key'}]]);assert.equal(refreshes,1);assert.match(said(),/Live/);
 init();bake={...bake,complete:true,stale:[],staleGrids:['lamp']};await press('Publish');assert.equal(starts,1);await press('Cancel');release();await flush();assert.equal(posts.length,0);
 init();snapshot.lighting='old';bake.blocked='Saving edits; bake when they land';await press('Publish');assert.equal(posts.length,0);assert.match(said(),/Saving edits/);
-init();snapshot.lighting='old';await press('Publish');assert.deepEqual(posts,[['publish',{round:2,key:null}]]);assert.equal(starts,0);
+init();snapshot.lighting='old';await press('Publish');assert.equal(posts.length,0);assert.equal(starts,1);
+bake={...bake,baking:false,complete:true,stale:[]};release();await flush();assert.deepEqual(posts,[['publish',{round:2,key:'key'}]]);
 init();await press('Publish');assert.equal(starts,1);assert.match(said(),/Publishing: baking 0 of 2/);assert.equal(posts.length,0);
 bake.done=1;chip.update({});assert.match(said(),/Publishing: baking 1 of 2/);
 bake={...bake,baking:false,complete:true,stale:[],done:2};release();await flush();assert.equal(posts.length,1);assert.deepEqual(posts[0][1],{round:2,key:'key'});

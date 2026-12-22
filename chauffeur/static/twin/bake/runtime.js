@@ -17,11 +17,11 @@ import { covered } from './atlas_transport.js';
 import { sameSlots } from './slots.js';
 import { invalidateMaterialReach } from './reach.js';
 import { releaseBakeSource, bakeReceiverRoots, bakeModelRoot, prepareBakeModels } from './source.js';
-import { matchesEntry, pageDamage, cheapSignatures, realtimeCurrent } from './freshness.js';
+import { matchesEntry, pageDamage, cheapSignatures, realtimeCurrent, lightFreshness, lightOccluders } from './freshness.js';
 import { keyInputs, sameKeyInputs } from './key_inputs.js';
 import { gridLayout, GRID_MASK_RULE } from './grid_layout.js';
 import { mountModelLighting } from './model_lighting.js';
-import { placedCopies, occluderHash, copyInputs, modelRecords } from './model_occluders.js';
+import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
 import { sleep, yieldTask } from './bake_clock.js';
 
 // Every tier lays its atlas out at the desk's 8 texels/ft, so a wall that opens before
@@ -151,6 +151,12 @@ export function formatBakeGridStatus(grid, modelStats = null) {
   return `Grid ${grid.points} points, ${kb} KB${k > 0 ? ` · ${k} models folded or dropped lamps` : ''}`;
 }
 
+export function staleLightStatus(ids, names, reasons, grid = false) {
+  const labels = ids.map(id => `${names.get(id) || id} (${reasons.get(id) || 'inputs changed'})`);
+  return {text: `${grid ? 'Lighting grid' : 'Lighting'} out of date: ${ids.length === 0 || ids.length > 2
+    ? `${ids.length} lights` : labels.join(', ')}`, title: ids.length > 2 ? labels.join('\n') : ''};
+}
+
 export function mountBake(view, root, { host, mode = 'manual', parent = false, display = true, disabledReason = '', blocked = () => '', controls = view.controls, layout: requestedLayout, poll: pollMs = 10000,
   expectedKey = null, allowEmpty = false, onLight = null, background = null,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
@@ -197,6 +203,15 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let failure = '', failureSource = null, errorReason = null, manifestText = null, initialized = false, mounting = null, manifestRead = false;
   let editorKey = null, editorManifest = null, editedRound = false, materialDirty = false;
   let staleGrids = [];
+  const lightNames = new Map(), staleReasons = new Map(), gridReasons = new Map();
+  let missingManifest = false;
+  const missingLogged = new Set();
+  function noManifest(key) {
+    missingManifest = true;
+    if (mode === 'readonly' && !missingLogged.has(key)) {
+      missingLogged.add(key); console.info(`House lighting: no bake at ${key}`);
+    }
+  }
   const presentGrids = new Set();
   let blockReason = blocked();
   let authPaused = false, manualWait = false, retryAt = null, retryTimer = null, retryAttempts = 0, lapseStreak = 0;
@@ -300,15 +315,16 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   function showControls() {
     if (mode === 'readonly') {
       const message = layerOverflow ? failure : pageReason() ? `Could not read baked lighting (${pageReason()}).` : '';
-      if (!host || !parent || !interactive || !manifestRead || !stale.length && !message) { strip?.remove(); strip = null; return; }
+      if (!host || !parent || !interactive || !manifestRead || !missingManifest && !stale.length && !message) { strip?.remove(); strip = null; return; }
       if (!strip) {
         strip = document.createElement('span'); strip.id = 'twin-bake-status'; strip.setAttribute('role', 'status');
         host.append(strip);
       }
       strip.replaceChildren();
-      if (stale.length) {
+      if (missingManifest || stale.length) {
         const link = document.createElement('a'); link.href = base() + 'house/editor';
-        link.textContent = 'Lighting is out of date. Bake it in the house editor.'; strip.append(link);
+        link.textContent = missingManifest ? 'This house has no baked lighting yet. Bake and publish in the house editor.'
+          : 'Lighting is out of date. Bake it in the house editor.'; strip.append(link);
       }
       if (message) { const note = document.createElement('span'); note.textContent = ' ' + message; strip.append(note); }
       return;
@@ -367,8 +383,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     return {...next, grid: next.grid.points ? next.grid : progress.grid};
   }
   function showProgress() {
+    for (const l of lights) if (l.members) lightNames.set(l.device,
+      l.members.map(id => lightNames.get(id) || id).join(' + '));
     showControls();
     if (!status) return;
+    status.title = '';
     const message = failure || lightsReason || (pageReason() ? `Could not read baked lighting (${pageReason()}).` : '');
     status.hidden = mode !== 'manual' && !(running && progress.total) && !message;
     status.textContent = message ? message + (retryAt !== null ? ` Retrying in ${Math.max(0, Math.ceil((retryAt - Date.now()) / 1000))} s` : (!authPaused && manualWait ? ' Press Resume to continue.' : ''))
@@ -381,8 +400,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           : disabledReason ? disabledReason
           : !permissionChecked ? 'Checking baked lighting…' : !allowed ? 'Only a parent can bake lighting'
           : !manifestRead ? 'Checking baked lighting…' : !lights.length ? 'Lighting is up to date'
-          : stale.length || inspectOnly && editorManifest?.complete !== true ? editedRound ? 'Lighting out of date since your edits' : `Lighting out of date: ${stale.length} light${stale.length === 1 ? '' : 's'}`
-          : staleGrids.length ? `Lighting grid out of date: ${staleGrids.length} light${staleGrids.length === 1 ? '' : 's'}` : upToDate;
+          : stale.length || inspectOnly && editorManifest?.complete !== true ? editedRound ? 'Lighting out of date since your edits' : staleLightStatus(stale, lightNames, staleReasons).text
+          : staleGrids.length ? staleLightStatus(staleGrids, lightNames, gridReasons, true).text : upToDate;
+        if (!editedRound && (stale.length || staleGrids.length)) status.title = staleLightStatus(
+          stale.length ? stale : staleGrids, lightNames, stale.length ? staleReasons : gridReasons).title;
       }
       if (blockReason) status.textContent = blockReason;
       meter.hidden = !running || !progress.total; meter.max = progress.total || 1; meter.value = progress.done;
@@ -727,24 +748,17 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const copies = placedCopies(round, records), modelInputs = copyInputs(records, view.materialManifest);
     editedRound = lightingChanged(m);
     const currentInputs = !editedRound && !materialDirty && sameKeyInputs(m?.keyInputs, keyInputs(view));
-    fresh.clear();
+    fresh.clear(); stale = []; staleGrids = []; staleReasons.clear(); gridReasons.clear();
     for (const l of lights) {
       const e = m?.lights?.[l.device];
-      const {source, range} = lightSource(round, l);
-      const occluders = occluderHash(copies, source, range, modelInputs);
-      // Legacy entries predate explicit chip evidence. With no new inputs,
-      // compare against their legacy hash; lightingChanged covers plan edits.
-      const storedOccluders = e?.occluders ?? occluderHash(copies, source, range);
-      if (currentInputs && e?.cheap === cheap[l.device] && (l.kind !== 3 || e.scale > 0) &&
-          occluders === storedOccluders &&
-          (e.pages || [e.page]).every(p => present.has(p))) fresh.add(l.device);
+      const result = lightFreshness({light: l, entry: e, manifest: m, cheap: cheap[l.device], currentInputs,
+        occluders: lightOccluders(round, l, copies, modelInputs), present, pageErrors,
+        gridLayout: layoutHash, presentGrids});
+      if (result.fresh && e) fresh.add(l.device);
+      if (!result.fresh) { stale.push(l.device); staleReasons.set(l.device, result.reason); }
+      else if (!result.gridFresh) { staleGrids.push(l.device); gridReasons.set(l.device, result.reason); }
     }
     resumePending = !!m?.forceRound;
-    stale = lights.filter(l => !(currentInputs && !m?.lights?.[l.device] && realtimeCurrent(m, l.device, cheap[l.device])) &&
-      (!fresh.has(l.device) || resumePending && m.lights[l.device]?.forceRound !== m.forceRound)).map(l => l.device);
-    staleGrids = lights.filter(l => { const e = m?.lights?.[l.device];
-      return fresh.has(l.device) && (e.gridLayout !== layoutHash || e.gridRule !== GRID_MASK_RULE || !presentGrids.has(e.grid));
-    }).map(l => l.device);
     if (!running) progress = { done: lights.length - stale.length, total: lights.length, grid: progress.grid };
     showProgress();
   }
@@ -754,6 +768,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const text = await readManifest(atlas.key); if (!valid() || text === undefined) return;
     manifestRead = true;
     if (text === null) {
+      noManifest(atlas.key);
       if (manifestText === null && !present.size && !fresh.size) { showProgress(); return; }
       for (const id of fresh) light(id, [0, 0, 0], 0);
       for (const p of present) { const at = locate(p); if (at) writeLayer(at.texture, at.layer, null); }
@@ -763,6 +778,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       showProgress();
       return;
     }
+    missingManifest = false;
     let m = JSON.parse(text);
     // A reopened panel or another desk's publication adopts the persisted
     // channels. Never reset survivors to a fresh assignment on reload/poll.
@@ -871,6 +887,30 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     view.render();
   }
   function confirmLights(liveLayout) {
+    if (liveLayout) {
+      lightNames.clear();
+      for (const marker of [...lightMarkers(liveLayout), ...(liveLayout.devices || [])]) {
+        const name = marker.name || marker.friendly_name;
+        if (!name) continue;
+        lightNames.set(marker.device_id, name);
+        for (const id of [marker.entity_id, ...(marker.entities || [])]) if (id) lightNames.set(id, name);
+      }
+      for (const b of round.buildings || []) for (const item of [
+        ...(b.items || []), ...(b.fixtures || []), ...(b.lights || []), ...(b.anchors || [])])
+        if (item.name) lightNames.set(`object:${b.id}:${item.id}`, item.name);
+      for (const rows of Object.values(round.site || {})) if (Array.isArray(rows))
+        for (const item of rows) if (item?.id && item.name) {
+          lightNames.set(`object:${item.id}`, item.name);
+          lightNames.set(`object:site:${item.id}`, item.name);
+          lightNames.set(`object:fire_pit:${item.id}`, item.name);
+        }
+      root.traverse(mesh => {
+        for (const mat of [].concat(mesh.material || [])) {
+          const object = mat.userData?.objectLight;
+          if (object?.name) lightNames.set('object:' + object.id, object.name);
+        }
+      });
+    }
     // Zero lamps is meaningful only when the live layout is authoritative.
     lightsConfirmed = !!liveLayout && liveLayout.available !== false;
     lightsReason = lightsConfirmed ? '' : 'Home Assistant is not connected; lamps unknown';
@@ -1084,8 +1124,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // Publish uses the same persisted completeness and freshness as the bake control.
     // Denied permission settles startup without needing a manifest read.
     state: () => ({ checking: !permissionChecked || allowed && !manifestRead,
-      complete: (inspectOnly ? editorManifest : pageManifest)?.complete === true
-        && !editedRound && !materialDirty && !lightsReason && manifestText !== null,
+      complete: valid() && (inspectOnly ? editorManifest : pageManifest)?.complete === true
+        && !editedRound && !materialDirty && !lightsReason && manifestText !== null
+        && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
         : !permissionChecked ? 'Checking baked lighting...' : !allowed ? 'Only a parent can bake lighting' : lightsReason),
       staleGrids: [...staleGrids], key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
@@ -1247,6 +1288,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (!valid()) return;
         text = await readManifest(pending.key);
       }
+      if (text === null) noManifest(pending?.key || atlas.key);
+      else missingManifest = false;
       if (expectedKey && (pending?.key || atlas?.key) !== expectedKey) {
         const built = pending || atlas;
         throw Object.assign(new Error(`key-mismatch: ${built.key}`), {key: built.key, parts: built.parts});

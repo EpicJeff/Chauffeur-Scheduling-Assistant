@@ -15,7 +15,7 @@ STUBS = STUBS.replace(
 DRIVER = GATE_DRIVER.split(' // Real applyOpNow queue scenarios')[0].replace(
     'const state=()=>({plan:', 'const state=()=>({current_round:rounds.at(-1).id,plan:').replace(
     'text:async()=>JSON.stringify(body)', 'text:async()=>JSON.stringify(body),json:async()=>body').replace(
-    "'./api.js',", "'./api.js','./bake_queue.js',").replace(
+    "'./api.js',", "'./api.js','./bake_queue.js','../bed_plants.js','./bed_card.js',").replace(
     "if(path==='materials')", """if(path==='bake-queue'){
       globalThis.pcQueueReads=(globalThis.pcQueueReads||0)+1;
       if(init.method==='POST'){globalThis.pcQueued=JSON.parse(init.body);return response(200,{id:'pc-job',...pcQueued,state:'queued'});}

@@ -59,7 +59,7 @@ await check('addon_key_change_stales_both_desks_until_a_real_rebake',async()=>{
   assert.equal(output(editor).textContent,'Lighting out of date: 4 lights');
   // No manifest at the viewer's own key: it builds no layout and keeps every light real-time.
   viewer=await context('high',d.server,null,{mode:'readonly',parent:true,poll:0,host:new Node('div'),view:{round:42}});
-  await until(()=>/Lighting is out of date/.test(viewer.host.textContent),'viewer reads the missing key');
+  await until(()=>/This house has no baked lighting yet/.test(viewer.host.textContent),'viewer reads the missing key');
   assert.equal(viewer.controller.state().stale.length,4);assert.equal(viewer.controller.fresh().length,0);
   const renders=editor.renderer.log.renders;await editor.controller.start();
   assert.ok(editor.renderer.log.renders>renders,'a real key change rebakes');
@@ -147,7 +147,7 @@ for(const [name,status,link] of [['parent',200,true],['child',403,false]]){
    await until(()=>asked.includes('api/house/bakes'),'viewer asks who is looking');
    await until(()=>viewer.controller.state().stale.length===4,'stale with no bake');
    await viewer.controller.refresh();
-   assert.equal(/Lighting is out of date/.test(viewer.host.textContent),link);
+   assert.equal(/This house has no baked lighting yet/.test(viewer.host.textContent),link);
    assert.equal(asked.filter(p=>p==='api/house/bakes').length,1,'asked once');
    assert.ok(!asked.some(p=>p.endsWith('/lease')),'viewer never checks or takes a lease');
   }finally{viewer?.controller.stop();}
@@ -158,7 +158,7 @@ await check('viewer_with_server_parent_flag_does_not_ask',async()=>{
  try{
   viewer=await context('high',null,null,{mode:'readonly',parent:true,poll:0,host:new Node('div'),view:{round:42},
     api:(path,init,next)=>{asked.push(path);return next(path,init);}});
-  await until(()=>/Lighting is out of date/.test(viewer.host.textContent),'server-flagged parent sees the link');
+  await until(()=>/This house has no baked lighting yet/.test(viewer.host.textContent),'server-flagged parent sees the link');
   assert.ok(!asked.includes('api/house/bakes'));
  }finally{viewer?.controller.stop();}
 });

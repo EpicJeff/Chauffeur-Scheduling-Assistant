@@ -274,35 +274,19 @@ def test_existing_null_published_key_repairs_before_either_prune():
         assert storage.get_settings()['house_twin']['published_key'] == KEY
 
 
-def test_http_null_publish_recovers_bake_or_preserves_unbaked_same_lighting():
+def test_http_null_publish_always_requires_an_explicit_key():
     for have_bake in (False, True):
         seed()
         first = ts.published_id()
+        if have_bake:
+            legacy_manifest(KEY, first)
         with Ctx() as c, patch('services.twin_site.start_bearing_job'):
-            result = c.client.post(URL + '/publish', headers=c.mum,
-                                   json={'round': first, 'key': None})
-            assert result.status_code == 200 and result.json()['key'] is None
-            draft = moved()
-            if have_bake:
-                legacy_manifest(KEY, draft)
-            result = c.client.post(URL + '/publish', headers=c.mum,
-                                   json={'round': draft, 'key': None})
-            if have_bake:
-                assert result.status_code == 200, result.text
-                assert result.json()['key'] == KEY
-                assert ts.published_bake_key() == KEY
-            else:
+            for round_id in (first, moved()):
+                result = c.client.post(URL + '/publish', headers=c.mum,
+                                       json={'round': round_id, 'key': None})
                 assert result.status_code == 409, result.text
                 assert result.json()['detail'] == 'Bake this house before publishing.'
                 assert ts.published_id() == first
-    # An existing null key also repairs when publishing unchanged lighting.
-    seed()
-    first = ts.published_id()
-    legacy_manifest(KEY, first)
-    with Ctx() as c, patch('services.twin_site.start_bearing_job'):
-        result = c.client.post(URL + '/publish', headers=c.mum,
-                               json={'round': first, 'key': None})
-        assert result.status_code == 200 and result.json()['key'] == KEY
 
 
 def test_http_published_preview_and_live():
@@ -394,6 +378,9 @@ def test_http_publish_validation_and_reset():
         assert ts.round_lighting(same) == ts.round_lighting(draft)
         assert not ts.draft_matches_published(), 'matching lighting alone is not matching plans'
         result = publish(same, None)
+        assert result.status_code == 409, result.text
+        assert ts.published_id() == draft
+        result = publish(same, KEY)
         assert result.status_code == 200, result.text
         assert result.json()['key'] == KEY and ts.published_id() == same
         assert c.client.get(URL, headers=c.panel).json()['bake_key'] == KEY
@@ -530,7 +517,7 @@ def test_missing_key_scan_retries_on_directory_and_store_changes():
         assert scan.call_count == 3
 
 
-def test_http_unknown_lighting_null_key_rejected_except_same_round():
+def test_http_unknown_lighting_null_key_rejected_including_same_round():
     seed()
     first = ts.published_id()
     draft = moved()
@@ -545,7 +532,7 @@ def test_http_unknown_lighting_null_key_rejected_except_same_round():
         assert response.json()['detail'] == 'Bake this house before publishing.'
         response = c.client.post(URL + '/publish', headers=c.mum,
                                  json={'round': first, 'key': None})
-        assert response.status_code == 200, response.text
+        assert response.status_code == 409, response.text
 
 
 def test_http_revision_tracks_key_and_preview_omits_published_key():

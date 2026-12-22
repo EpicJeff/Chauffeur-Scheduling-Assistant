@@ -250,7 +250,7 @@ await check('manual_light_edit_stales_only_that_light_without_restart',async()=>
   desk.view.live={layout:()=>liveLayout([k1,k2,h1,{...c1,at:[c1.at[0]+1,c1.at[1],c1.at[2]]}])};
   await desk.controller.refresh();await sleep(100);
   assert.equal(desk.controller.state().key,key);assert.deepEqual(desk.controller.state().stale,['c1']);
-  assert.equal(outputOf(desk).textContent,'Lighting out of date: 1 light');
+  assert.equal(outputOf(desk).textContent,'Lighting out of date: c1 (inputs changed)');
   assert.equal(desk.server.writes(since).length,0);
   await desk.controller.start();assert.deepEqual(desk.controller.state().baked.slice(4),['c1']);
  }finally{desk.controller.stop();}
@@ -307,7 +307,7 @@ await check('viewer_has_no_lease_or_actions_and_only_parent_gets_ingress_safe_li
     await reader.controller.start();await reader.controller.now();await reader.controller.resume();
     assert.equal(reader.host.querySelectorAll('button').length,0);
     const links=reader.host.querySelectorAll('a');assert.equal(links.length,who==='parent'?1:0);
-    if(links.length){assert.equal(links[0].textContent,'Lighting is out of date. Bake it in the house editor.');assert.equal(links[0].href,'../house/editor');}
+    if(links.length){assert.equal(links[0].textContent,'This house has no baked lighting yet. Bake and publish in the house editor.');assert.equal(links[0].href,'../house/editor');}
     assert.ok(!seed.server.calls.slice(since).some(c=>c.path.endsWith('/lease')),'viewer never even checks a lease');
     assert.equal(seed.server.writes(since).length,0);
    }finally{reader.controller.stop();}

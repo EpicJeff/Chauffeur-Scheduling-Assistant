@@ -2,9 +2,9 @@ import { assignChannels, CHANNEL_FALLBACK, CHART_STATS, fingerprint, atlasMesh }
 import { renderPage, roomFills, dilateCharts, encodeSumPages, filterCharts } from './bake_pass.js';
 import { withBakeLease, bakeHTTPError } from './bake_lock.js';
 import { reachLights, lightSource } from './reach.js';
-import { placedCopies, occluderHash, copyInputs, modelRecords } from './model_occluders.js';
+import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
 import { encodeSlots, decodeSlots, sameSlots } from './slots.js';
-import { matchesEntry, cheapSignatures } from './freshness.js';
+import { matchesEntry, cheapSignatures, lightFreshness, lightOccluders, pageDamage } from './freshness.js';
 import { keyInputs, sameKeyInputs } from './key_inputs.js';
 import { gridLayout, gridPoints, pointsInRange, maskGridIndices, GRID_INVALID, GRID_MASK_RULE } from './grid_layout.js';
 import { createGridAccumulator } from './grid_pass.js';
@@ -14,6 +14,11 @@ import { collectStaticOccluders, buildOccluderBVH } from '../live/cone_occluder.
 import { emitterTable, chooseEmitters } from './model_bricks.js';
 
 export { encodePage, decodePage } from './codec.js';
+
+// A manifest PUT can be refused after this tab uploaded a page that preserves
+// finished channels. On Resume, trust only that exact upload and old receipt;
+// an unrelated/mutated page still fails integrity. Lifetime is this view only.
+const unpublishedPages = new WeakMap();
 
 export function lightKey(atlas, light, slot, bank) {
   return lampKey(atlas, light, slot, true);
@@ -52,8 +57,9 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
   }
   const copies = placedCopies(atlas.room.plan, records);
   const modelInputs = copyInputs(records, materialsById);
+  const shadows = new Map(lights.map(l => [l.device, lightOccluders(atlas.room.plan, l, copies, modelInputs).current]));
   lights = reachLights(atlas.room, lights).map(l => ({...l,
-    occluders: occluderHash(copies, lightSource(atlas.room.plan, l).source, l.range, modelInputs),
+    occluders: shadows.get(l.device),
     ...(l.kind === 3 ? {scale: Number.isFinite(published[l.device]?.scale) && published[l.device].scale > 0
       ? published[l.device].scale : undefined} : {})}));
   const slots = assignChannels(atlas.room.rooms, lights, prior), banks = atlas.room.packBanks(lights, slots);
@@ -116,16 +122,21 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   onGrid = () => {}, damagedGrids = [], records = null }) {
   const plan = view.bakePlan || view.plan, enabled = ['high', 'max'].includes(view.tier);
   const inputLights = lights; // reachLights adds derived, metre-valued ranges.
-  const inputs = keyInputs(view);
+  const inputs = enabled ? keyInputs(view) : null;
   const bakeView = Object.create(view); bakeView.plan = plan;
   let packed, assignmentHistory;
   const path = `api/house/bakes/${atlas.key}`;
+  if (!unpublishedPages.has(view)) unpublishedPages.set(view, new Map());
+  const pendingPages = unpublishedPages.get(view);
+  const pendingKey = page => `${atlas.key}/${page}`;
   const who = owner || [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
   let cancelled = false, manifest = null, busy = false;
   let checkpoint = async () => {};
   let runGridLayout = null, grid = {points: 0, bytes: 0, ms: 0, maskMs: 0, foldedOrDropped: 0};
   const gridCache = new Map();
   const gridReceipts = new Map();
+  const presentGridKeys = new Set();
+  let shadowEvidence = new Map();
   const missingGrids = new Set(damagedGrids);
   const runChunks = new Map();
   const runGrids = new Map();
@@ -160,6 +171,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   };
   const unavailable = new Set();
   const damagedPages = new Set(damaged);
+  const presentPages = new Set();
   const legacyPages = new Map();
   const signatures = m => cheapSignatures(inputLights, m.ownership, m.lights);
   const realtime = m => {
@@ -199,17 +211,21 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     const stored = await response.json();
     // Another stale light's page entry can be pruned while this run advances;
     // its previously published grid still exists and remains reusable.
-    for (const e of Object.values(stored.lights || {})) if (e.grid && e.gridLayout && e.gridRule === GRID_MASK_RULE && !missingGrids.has(e.grid)) gridReceipts.set(e.grid, e.gridLayout);
+    for (const e of Object.values(stored.lights || {})) if (e.grid && e.gridLayout && e.gridRule === GRID_MASK_RULE && !missingGrids.has(e.grid)) {
+      gridReceipts.set(e.grid, e.gridLayout); presentGridKeys.add(e.grid);
+    }
     return stored;
   };
-  const pagesStale = device => packed.entries[device] && (
-    lights.find(l => l.device === device)?.kind === 3 && !(packed.entries[device].scale > 0) ||
-    (activeForce && manifest.lights[device]?.forceRound !== activeForce) || !matchesEntry(packed.entries[device], manifest.lights[device]));
-  const isStale = device => pagesStale(device) || packed.entries[device] && (
-    missingGrids.has(packed.entries[device].grid) ||
-    manifest.lights[device]?.gridRule !== GRID_MASK_RULE ||
-    manifest.lights[device]?.grid !== packed.entries[device].grid ||
-    manifest.lights[device]?.gridLayout !== (runGridLayout ||= gridLayout(plan)).hash);
+  const freshness = device => {
+    const light = lights.find(l => l.device === device), expected = packed.entries[device];
+    return lightFreshness({light, expected, entry: manifest.lights[device], manifest,
+      forceRound: activeForce, occluders: shadowEvidence.get(device),
+      present: presentPages, pageErrors: damagedPages,
+      gridLayout: (runGridLayout ||= gridLayout(plan)).hash,
+      presentGrids: presentGridKeys});
+  };
+  const pagesStale = device => !!packed.entries[device] && !freshness(device).fresh;
+  const isStale = device => !!packed.entries[device] && !freshness(device).gridFresh;
   const ready = enabled ? (async () => {
     records ??= await modelRecords(api);
     if (records === null) throw new Error('Could not read the model catalog.');
@@ -217,6 +233,8 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     await view.bake?.idle?.();
     if (!valid()) return;
     assignmentHistory=m?.ownership;
+    const copies = placedCopies(atlas.room.plan, records), modelInputs = copyInputs(records, view.materialManifest);
+    shadowEvidence = new Map(inputLights.map(l => [l.device, lightOccluders(atlas.room.plan, l, copies, modelInputs)]));
     packed=bakeLayout(atlas,layout,lights,assignmentHistory,m?.lights,records,view.materialManifest);
     lights=packed.lights;
     if (m?.forceRound === activeForce) forcePending = false;
@@ -225,7 +243,20 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     if (m && !packed.ownershipReset) {
       const ids = new Set(Object.values(m.lights).flatMap(e => e.pages || [e.page]));
       const missing = new Set();
-      for (const p of ids) if (!(await exists(api, `${path}/${p}.png`))) missing.add(p);
+      for (const p of ids) {
+        const r = await api(`${path}/${p}.png`, {headers: {'If-None-Match': '*'}});
+        if (r.status === 404) { missing.add(p); continue; }
+        if (r.status !== 304 && !r.ok) throw new Error(`Could not read the lightmap (HTTP ${r.status}).`);
+        const size = r.headers.get('X-Bake-Size');
+        const digest = r.headers.get('X-Bake-Digest') || r.headers.get('etag'), length = size == null ? null : Number(size);
+        const pending = pendingPages.get(pendingKey(p));
+        const ownUpload = pending && pending.before === JSON.stringify(m.pageIntegrity?.[p]) &&
+          !pageDamage({pageIntegrity: {[p]: pending.after}}, p, digest, length);
+        if (pageDamage(m, p, digest, length)) {
+          if (ownUpload) damagedPages.delete(p); else damagedPages.add(p);
+        }
+        if (!damagedPages.has(p)) presentPages.add(p);
+      }
       // Only a pressed baker validates unsigned legacy bytes. A valid page can
       // be republished under the lease to record stat-backed integrity, without
       // re-rendering its lights; damaged legacy pages need their channels back.
@@ -408,7 +439,9 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
         moves.set(page, new Uint8Array(await r.arrayBuffer()));
       }
       // Untouched grids keep their published layout and rule until repaired.
-      next.lights[device] = { ...expected,
+      // Shadow receipts are rendered evidence too. Another light's step must
+      // never renew a stale receipt merely because its addresses still match.
+      next.lights[device] = { ...expected, occluders: entry.occluders,
         ...(expected.grid && expected.grid === entry.grid && entry.gridLayout ? {gridLayout: entry.gridLayout, gridRule: entry.gridRule} : {}),
         ...(entry.forceRound ? { forceRound: entry.forceRound } : {}), ...(entry.fill ? { fill: entry.fill } : {}) };
     }
@@ -426,9 +459,9 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     next.lights[id] = { ...packed.entries[id], fill, ...(activeForce ? { forceRound: activeForce } : {}) };
     // Which house round was baked and whether it is whole.
     next.round = round;
-    next.complete = lights.every(l => !packed.entries[l.device] ||
-      matchesEntry(packed.entries[l.device], next.lights[l.device]) &&
-      (!activeForce || next.lights[l.device]?.forceRound === activeForce));
+    next.complete = lights.every(l => !packed.entries[l.device] || lightFreshness({
+      light: l, entry: next.lights[l.device], expected: packed.entries[l.device],
+      manifest: next, forceRound: activeForce, occluders: shadowEvidence.get(l.device)}).fresh);
     if (next.complete) delete next.forceRound;
     next.pageIntegrity = { ...manifest.pageIntegrity, ...latest?.pageIntegrity };
     for (const [page, legacy] of legacyPages)
@@ -440,6 +473,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       const saved = await r.json();
       next.pageIntegrity[page] = { size: bytes.length, digest: saved.digest || saved.etag,
         ...(saved.version ? { version: saved.version } : {}) };
+      pendingPages.set(pendingKey(page), {before: JSON.stringify(manifest.pageIntegrity?.[page]), after: next.pageIntegrity[page]});
     }
     if (!valid()) return null;
     if (gridUpload) {
@@ -451,7 +485,12 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     const r = await api(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(published) });
     if (!r.ok) throw new Error('Could not save the bake manifest.');
     manifest = published; assignmentHistory=packed.ownership; packed.ownershipReset=false; legacyPages.clear();
+    for (const {page} of uploads) pendingPages.delete(pendingKey(page));
+    for (const {page} of uploads) { presentPages.add(page); damagedPages.delete(page); }
     if (gridUpload) missingGrids.delete(entry.grid);
+    if (entry.gridLayout && entry.gridRule === GRID_MASK_RULE) {
+      gridReceipts.set(entry.grid, entry.gridLayout); presentGridKeys.add(entry.grid);
+    }
     if (gridUpload) runGrids.set(id, {...lightGrid});
     unavailable.delete(id);
     return id;
@@ -481,9 +520,11 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       const latest = await readManifest() || {pages, lights: {}, ownership: packed.ownership,
         densities: packed.densities, formats: Array(pages).fill('ktx2')};
       if (!valid() || (latest.round === round && latest.complete === true && !unsigned(latest) && !legacyPages.size)) return false;
-      const whole = lights.every(l => !packed.entries[l.device] || matchesEntry(packed.entries[l.device], latest.lights[l.device]) &&
-        (!latest.forceRound || latest.lights[l.device]?.forceRound === latest.forceRound));
-      if (!whole) return false;
+      const whole = lights.every(l => !packed.entries[l.device] || lightFreshness({
+        light: l, entry: latest.lights[l.device], expected: packed.entries[l.device], manifest: latest,
+        occluders: shadowEvidence.get(l.device), present: presentPages, pageErrors: damagedPages,
+        gridLayout: (runGridLayout ||= gridLayout(plan)).hash, presentGrids: presentGridKeys}).gridFresh);
+      if (!whole) { manifest = latest; return false; }
       const next = signed({ ...latest, round, complete: true }); delete next.forceRound;
       next.pageIntegrity = { ...latest.pageIntegrity };
       for (const [page, legacy] of legacyPages) {

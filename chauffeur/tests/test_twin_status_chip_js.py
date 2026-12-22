@@ -39,7 +39,13 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
+import {registerHooks} from 'node:module';
 const root = process.argv[2], which = process.argv[3];
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='three')return {url:pathToFileURL(root+'/static/vendor/three-r187/three.module.js').href,shortCircuit:true};
+ if(spec.startsWith('three/addons/'))return {url:pathToFileURL(root+'/static/vendor/three-r187/addons/'+spec.slice(13)).href,shortCircuit:true};
+ return next(spec,ctx);
+}});
 const VOID = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'wbr']);
 const decode = s => s.replace(/&nbsp;/g, ' ').replace(/&middot;/g, '·').replace(/&lt;/g, '<')
   .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
