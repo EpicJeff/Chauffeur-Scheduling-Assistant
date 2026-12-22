@@ -33,6 +33,11 @@ EVIDENCE = {
     # The broad lower living roof is a continuous primary run. Its blank right
     # wall can lengthen; the upper attached gable and portico remain rigid.
     'suburban_1990s_e': dict(garage=[10], dormers=[], cross=['living-cross', 'upper-cross'], columns=2),
+    'suburban_garage_a': dict(garage=[16], dormers=[], cross=['upper-cross'], columns=2),
+    'suburban_garage_b': dict(garage=[16], dormers=[], cross=['left-cross', 'right-cross'], columns=1,
+                             reference_author='KB Home via U.S. DOE'),
+    'suburban_garage_c': dict(garage=[16], dormers=['left-wall-dormer', 'right-wall-dormer'], cross=[], columns=2,
+                             reference_author='One Sky Homes via U.S. DOE'),
 }
 
 # Evidenced limits of the authored elastic zones: garage runs and tight front
@@ -131,12 +136,17 @@ for(const template of input.templates){
   for(const w of b.walls)for(const p of [w.from,w.to])assert.ok(inside(p,b.levels.find(l=>l.id===w.level).outline),w.id+' agrees with level outline');
   const s=template.source;assert.match(s.url,/^https:\/\//);assert.ok(s.licence&&s.note&&Number.isInteger(s.era));
   assert.match(s.photo.url,/^https:\/\//);assert.ok(s.photo.licence&&s.photo.author);
+  if(evidence.reference_author){
+   assert.equal(s.photo.reference_only,true);
+   assert.equal(s.photo.author,evidence.reference_author);
+   assert.equal(s.photo.licence,'reference only (builder photo, DOE case study)');
+  }
   assert.deepEqual(T.stretchPlan(plan,(template.elastic??template.stretch),[0,0]),plan);
  });
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
   console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
-  const minimum=label.startsWith('neo_traditional_')?.10:.20;
+  const minimum=/^(neo_traditional|suburban_garage)_/.test(label)?.10:.20;
   assert.ok(limit>=minimum||exception,label+' must reach its style minimum or name its evidenced constraint');
   assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   if(exception){
@@ -335,7 +345,7 @@ def main():
     donor_rows = donor_fixture_regressions()
     paths = sorted((ROOT / 'static/twin/neighbourhood/templates').glob('*.json'))
     templates = [json.loads(p.read_text(encoding='utf-8')) for p in paths if not p.name.endswith('.trace.json')]
-    assert set(EVIDENCE) <= {t['id'] for t in templates}, 'four new traced templates are required'
+    assert set(EVIDENCE) <= {t['id'] for t in templates}, 'photo evidence rows must have matching templates'
     assert set(STRETCH_EXCEPTIONS) <= {t['id'] for t in templates}, 'remove stale stretch exceptions'
     compiled = {}
     for t in templates:

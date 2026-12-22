@@ -1,0 +1,900 @@
+{
+  "id": "suburban_garage_b",
+  "class": "rectangle",
+  "wall_footprints": true,
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/472689779",
+    "licence": "ODbL 1.0",
+    "era": 2014,
+    "note": "Same house. The 1036 plaque on the entry column matches OSM way/472689779 and Los Angeles County Assessor AIN 3170059002 (YearBuilt1=2014). KB Home, Double ZeroHouse, U.S. DOE Housing Innovation Award 2014. Builder photograph used as elevation reference only.",
+    "photo": {
+      "url": "https://www7.eere.energy.gov/buildings/residential/exploredenh/explore-the-tour/double-zerohouse",
+      "licence": "reference only (builder photo, DOE case study)",
+      "author": "KB Home via U.S. DOE",
+      "reference_only": true
+    }
+  },
+  "footprint": [
+    [
+      0,
+      2.4
+    ],
+    [
+      18.5,
+      2.4
+    ],
+    [
+      18.5,
+      5.5
+    ],
+    [
+      24.8,
+      5.5
+    ],
+    [
+      24.8,
+      0
+    ],
+    [
+      41.7,
+      0
+    ],
+    [
+      41.7,
+      42.9
+    ],
+    [
+      0,
+      42.9
+    ]
+  ],
+  "fit_outline": [
+    [
+      0,
+      0
+    ],
+    [
+      41.7,
+      0
+    ],
+    [
+      41.7,
+      42.9
+    ],
+    [
+      0,
+      42.9
+    ]
+  ],
+  "base": 0.75,
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 0.75,
+    "materials": {
+      "slab": {
+        "id": "painted_trim",
+        "color": "#676159"
+      }
+    }
+  },
+  "materials": {
+    "siding": {
+      "id": "white_plaster_02",
+      "color": "#a19173"
+    },
+    "roof": {
+      "id": "clay_roof_tiles",
+      "color": "#48464a"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#f2eae0"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#362a24"
+    },
+    "shutter": {
+      "id": "painted_trim",
+      "color": "#302929"
+    },
+    "garage_door": {
+      "id": "painted_trim",
+      "color": "#40332c"
+    }
+  },
+  "levels": [
+    {
+      "id": "main",
+      "elevation": 0,
+      "ceiling": 9,
+      "outline": [
+        [
+          0,
+          2.4
+        ],
+        [
+          18.5,
+          2.4
+        ],
+        [
+          18.5,
+          5.5
+        ],
+        [
+          24.8,
+          5.5
+        ],
+        [
+          24.8,
+          0
+        ],
+        [
+          41.7,
+          0
+        ],
+        [
+          41.7,
+          42.9
+        ],
+        [
+          0,
+          42.9
+        ]
+      ]
+    },
+    {
+      "id": "upper",
+      "elevation": 10,
+      "ceiling": 8.5,
+      "outline": [
+        [
+          0,
+          1.4
+        ],
+        [
+          11.5,
+          1.4
+        ],
+        [
+          11.5,
+          2.4
+        ],
+        [
+          24.8,
+          2.4
+        ],
+        [
+          24.8,
+          0
+        ],
+        [
+          41.7,
+          0
+        ],
+        [
+          41.7,
+          42.9
+        ],
+        [
+          0,
+          42.9
+        ]
+      ]
+    }
+  ],
+  "wall_loops": [
+    {
+      "id": "main",
+      "level": "main",
+      "height": 9,
+      "outline": [
+        [
+          18.5,
+          5.5
+        ],
+        [
+          24.8,
+          5.5
+        ],
+        [
+          24.8,
+          0
+        ],
+        [
+          41.7,
+          0
+        ],
+        [
+          41.7,
+          42.9
+        ],
+        [
+          0,
+          42.9
+        ],
+        [
+          0,
+          23
+        ],
+        [
+          18.5,
+          23
+        ]
+      ]
+    },
+    {
+      "id": "garage",
+      "level": "main",
+      "height": 9,
+      "outline": [
+        [
+          0,
+          2.4
+        ],
+        [
+          18.5,
+          2.4
+        ],
+        [
+          18.5,
+          23
+        ],
+        [
+          0,
+          23
+        ]
+      ]
+    },
+    {
+      "id": "upper",
+      "level": "upper",
+      "height": 8.5,
+      "outline": [
+        [
+          0,
+          1.4
+        ],
+        [
+          11.5,
+          1.4
+        ],
+        [
+          11.5,
+          2.4
+        ],
+        [
+          24.8,
+          2.4
+        ],
+        [
+          24.8,
+          0
+        ],
+        [
+          41.7,
+          0
+        ],
+        [
+          41.7,
+          42.9
+        ],
+        [
+          0,
+          42.9
+        ]
+      ]
+    }
+  ],
+  "rooms": [
+    {
+      "id": "garage-floor",
+      "level": "main",
+      "polygon": [
+        [
+          0,
+          2.4
+        ],
+        [
+          18.5,
+          2.4
+        ],
+        [
+          18.5,
+          23
+        ],
+        [
+          0,
+          23
+        ]
+      ],
+      "floor_offset_ft": -0.75
+    }
+  ],
+  "wall_segments": {
+    "main-w6": [
+      {
+        "from": [
+          0,
+          23
+        ],
+        "to": [
+          18.5,
+          23
+        ],
+        "exterior": false
+      }
+    ],
+    "main-w7": [
+      {
+        "from": [
+          18.5,
+          23
+        ],
+        "to": [
+          18.5,
+          5.5
+        ],
+        "exterior": false
+      }
+    ],
+    "garage-w1": [
+      {
+        "from": [
+          18.5,
+          2.4
+        ],
+        "to": [
+          18.5,
+          5.5
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          18.5,
+          5.5
+        ],
+        "to": [
+          18.5,
+          23
+        ],
+        "exterior": false
+      }
+    ],
+    "garage-w2": [
+      {
+        "from": [
+          18.5,
+          23
+        ],
+        "to": [
+          0,
+          23
+        ],
+        "exterior": false
+      }
+    ]
+  },
+  "cladding_split": {
+    "garage-w0": {
+      "height_ft": 2.45,
+      "material": {
+        "id": "stacked_stone_wall",
+        "color": "#b4aa94"
+      }
+    }
+  },
+  "openings": {
+    "garage-w0": [
+      {
+        "id": "garage-double",
+        "kind": "garage",
+        "at": 9.5,
+        "width": 16,
+        "sill": 0,
+        "head": 7,
+        "style": "carriage"
+      }
+    ],
+    "main-w0": [
+      {
+        "id": "entry-door",
+        "kind": "door",
+        "at": 4.4,
+        "width": 3,
+        "sill": 0,
+        "head": 7
+      }
+    ],
+    "main-w2": [
+      {
+        "id": "right-lower",
+        "kind": "window",
+        "at": 8.4,
+        "width": 5,
+        "sill": 2.5,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "shutters": {
+          "style": "panel",
+          "width_ft": 1.25,
+          "dogs": false
+        }
+      }
+    ],
+    "upper-w0": [
+      {
+        "id": "left-upper",
+        "kind": "window",
+        "at": 5.8,
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "shutters": {
+          "style": "panel",
+          "width_ft": 1.25,
+          "dogs": false
+        }
+      }
+    ],
+    "upper-w2": [
+      {
+        "id": "centre-upper",
+        "kind": "window",
+        "at": 6,
+        "width": 4.5,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie"
+      }
+    ],
+    "upper-w4": [
+      {
+        "id": "right-upper",
+        "kind": "window",
+        "at": 8.4,
+        "width": 5.5,
+        "sill": 2.5,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "shutters": {
+          "style": "panel",
+          "width_ft": 1.25,
+          "dogs": false
+        }
+      }
+    ],
+    "garage-w3": [
+      {
+        "kind": "door",
+        "at": 3.5,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "panels": 1,
+        "id": "derived-service-garage-w3",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 5,
+        "sill": 2.5,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 10.25,
+        "id": "derived-garage-w3-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w4": [
+      {
+        "kind": "slider",
+        "at": 14.0,
+        "width": 6,
+        "sill": 0,
+        "head": 6.666666666666667,
+        "panels": 2,
+        "id": "derived-patio-main-w4",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 5,
+        "sill": 2.5,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 20.5,
+        "id": "derived-main-w4-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 5,
+        "sill": 2.5,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 32.5,
+        "id": "derived-main-w4-2",
+        "derived": "rule"
+      }
+    ],
+    "main-w3": [
+      {
+        "kind": "window",
+        "width": 5,
+        "sill": 2.5,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 8.25,
+        "id": "derived-main-w3-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 5,
+        "sill": 2.5,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 20.25,
+        "id": "derived-main-w3-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 5,
+        "sill": 2.5,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 32.25,
+        "id": "derived-main-w3-3",
+        "derived": "rule"
+      }
+    ],
+    "upper-w5": [
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 8.25,
+        "id": "derived-upper-w5-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 20.25,
+        "id": "derived-upper-w5-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 32.25,
+        "id": "derived-upper-w5-3",
+        "derived": "rule"
+      }
+    ],
+    "upper-w6": [
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 20.5,
+        "id": "derived-upper-w6-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 32.5,
+        "id": "derived-upper-w6-2",
+        "derived": "rule"
+      }
+    ],
+    "main-w5": [
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 10.0,
+        "id": "derived-main-w5-1",
+        "derived": "rule"
+      }
+    ],
+    "upper-w7": [
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 10.75,
+        "id": "derived-upper-w7-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 20.75,
+        "id": "derived-upper-w7-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4,
+        "sill": 3,
+        "head": 7,
+        "split": "slider",
+        "window_type": "slider",
+        "grille": "prairie",
+        "at": 30.75,
+        "id": "derived-upper-w7-3",
+        "derived": "rule"
+      }
+    ]
+  },
+  "roof_sections": [
+    {
+      "id": "main-side-gable",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        0,
+        2.4,
+        41.7,
+        42.9
+      ],
+      "ridge": "x",
+      "plate": 18.5,
+      "pitch": 5.25,
+      "overhang": 1.25,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "left-cross",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        0,
+        1.4,
+        11.5,
+        16
+      ],
+      "ridge": "y",
+      "plate": 18.5,
+      "pitch": 5,
+      "overhang": 1,
+      "pitch_source": "photos",
+      "materials": {
+        "siding": {
+          "id": "lap_siding_smooth",
+          "color": "#525249"
+        }
+      },
+      "gable_beam": true
+    },
+    {
+      "id": "right-cross",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        24.8,
+        0,
+        41.7,
+        22
+      ],
+      "ridge": "y",
+      "plate": 18.5,
+      "pitch": 5,
+      "overhang": 1.25,
+      "pitch_source": "photos",
+      "materials": {
+        "siding": {
+          "id": "lap_siding_smooth",
+          "color": "#525249"
+        }
+      },
+      "gable_beam": true
+    },
+    {
+      "id": "entry-pent",
+      "level": "main",
+      "kind": "shed",
+      "rect": [
+        18.5,
+        2.4,
+        24.8,
+        5.5
+      ],
+      "ridge": "y",
+      "plate": 8.5,
+      "pitch": 3,
+      "overhang": 0.5,
+      "pitch_source": "photos",
+      "porch": true,
+      "low_side": "y0",
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {
+          "overhang_ft": 0
+        },
+        {
+          "overhang_ft": 0
+        }
+      ]
+    }
+  ],
+  "porches": [
+    {
+      "id": "entry-stoop",
+      "level": "main",
+      "floor": 0,
+      "polygon": [
+        [
+          18.5,
+          2.4
+        ],
+        [
+          24.8,
+          2.4
+        ],
+        [
+          24.8,
+          5.5
+        ],
+        [
+          18.5,
+          5.5
+        ]
+      ],
+      "columns": [
+        {
+          "at": [
+            19.25,
+            2.95
+          ],
+          "size": 1.1
+        }
+      ],
+      "stairs": [
+        {
+          "at": [
+            22.3,
+            2.4
+          ],
+          "width_ft": 3.6,
+          "riser_in": 5.4,
+          "tread_in": 11
+        }
+      ],
+      "sides": {
+        "type": "open"
+      },
+      "materials": {
+        "column": {
+          "id": "white_plaster_02",
+          "color": "#ded4c4"
+        }
+      },
+      "foundation": {
+        "type": "solid",
+        "lip_in": 1,
+        "materials": {
+          "solid": {
+            "id": "painted_trim",
+            "color": "#777166"
+          }
+        }
+      }
+    }
+  ],
+  "fixed_axes": [
+    "x"
+  ],
+  "elastic": {
+    "y": [
+      [
+        23.8,
+        30.8
+      ],
+      [
+        32.8,
+        41.8
+      ]
+    ]
+  },
+  "max_stretch": 0.25,
+  "estimates": [
+    "The 2.4 ft right-bay step comes from the municipal outline. The roof line spans the entry, with its wall recessed to y5.5. The rectangle fit proxy fills the shallow step and entry pocket only. The left upper run projects 1 ft beyond the garage wall as described in the source.",
+    "The photo shows the main ridge reaching the far right rake without a diagonal end hip, so the main is side-gabled. Pitch 5.25/12 reconciles its 18.5 ft plate with the 28.2 ft municipal ridge; the two front gables use the 5/12 source estimate. Estimated pent plate 8.5 ft and 3/12 pitch fit below the upper centre window.",
+    "Estimated 0.75 ft raised entry/living datum from the low steps. The garage room is at grade and its hidden rear partition at y23 is an estimate. Solid porch plinth and straight stair approximate the photo landing; single square stucco column approximates the pier. Separate stone pedestal, shaped corbels and curved stairs are omitted.",
+    "Smooth plaster is the authored stucco finish, charcoal clay tile approximates the concrete tile, and dark lap is the nearest authored gable finish to vertical board-and-batten. Standard gable beams approximate the white peak trim. The separate white belly trim is omitted because a lower-cladding approximation opened a small seam in the baked upper wall at the cantilever.",
+    "Opening centres, eaves, finish hues and stoop details are estimates. The fixed frontage preserves the gables, close-set door and cantilever. Rear depth can stretch past the garage partition and gable joins.",
+    "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
+    "Derived opening derived-patio-main-w4 on main-w4: rule, not photo evidence.",
+    "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w3-2 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w3-3 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w5-2 on upper-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w5-3 on upper-w5: rule, not photo evidence.",
+    "Derived opening derived-main-w4-1 on main-w4: rule, not photo evidence.",
+    "Derived opening derived-main-w4-2 on main-w4: rule, not photo evidence.",
+    "Derived opening derived-upper-w6-1 on upper-w6: rule, not photo evidence.",
+    "Derived opening derived-upper-w6-2 on upper-w6: rule, not photo evidence.",
+    "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-garage-w3-1 on garage-w3: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-3 on upper-w7: rule, not photo evidence."
+  ],
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "gable_openings": [],
+  "derived_openings_skipped": {
+    "main-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "garage-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
+  }
+}

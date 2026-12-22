@@ -183,6 +183,11 @@
   },
   "id": "suburban_garage",
   "name": "Suburban garage",
+  "templates": [
+    "suburban_garage_a",
+    "suburban_garage_b",
+    "suburban_garage_c"
+  ],
   "compositions": [
     {
       "weight": 1,

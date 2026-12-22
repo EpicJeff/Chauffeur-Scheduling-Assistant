@@ -98,7 +98,7 @@ for(const {id,plan}of input.houses){
   }
   console.log('BAND_PROBES '+id+' '+checked);
  });
- if(id.startsWith('neo_traditional_'))await test(id+' uploaded roof covers every exterior wall run',()=>{
+ if(/^(neo_traditional|suburban_garage)_/.test(id))await test(id+' uploaded roof covers every exterior wall run',()=>{
   for(const w of b.walls.filter(w=>w.exterior)){
    const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],len=Math.hypot(dx,dy);
    for(const f of [.17,.5,.83]){
@@ -107,6 +107,19 @@ for(const {id,plan}of input.houses){
     const x=w.from[0]+dx*f-dy/len*.1,y=w.from[1]+dy*f+dx/len*.1;
     assert.ok(ray([x,y,100],[0,0,-1],150).some(h=>h.object.material.name==='roof'),w.id+' has no roof cover');
    }
+  }
+ });
+ if(id==='suburban_garage_c')await test(id+' uploaded dormer windows expose glass above the skirt',()=>{
+  assert.ok(!b.openings.some(o=>o.wall==='upper-w0-4'),'the visible wall to the right of the dormers stays blank');
+  for(const openingId of ['left-dormer-window','right-dormer-window']){
+   const o=b.openings.find(o=>o.id===openingId),w=b.walls.find(w=>w.id===o.wall);
+   const l=b.levels.find(l=>l.id===w.level);
+   const [hit]=ray([w.from[0]+o.at+o.width*.17,w.from[1]-1,l.elevation+o.sill+.8],[0,1,0]);
+   assert.ok(hit,openingId+' exposed aperture');
+   const ranges=hit.object.userData.snapRanges||hit.object.geometry.userData.snapRanges||[];
+   const part=ranges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count)||hit.object.userData;
+   assert.equal(part.pieceId,openingId);
+   assert.equal(part.part,'pane');
   }
  });
  if(id==='neo_traditional_d'){
@@ -245,14 +258,16 @@ def main():
             model, _, notes = twin_house_saves._normalize(document)  # load() repeats this validation.
             assert not notes, notes
             houses.append(dict(id=label, plan=flatten(model)))
-        kit = json.loads((ROOT / 'static/twin/neighbourhood/kits/neo_traditional.json').read_text(encoding='utf-8'))
-        for tid in kit.get('templates', []):
-            data = (ROOT / f'tests/fixtures/neighbourhood_template_{tid}.house.json').read_bytes()
-            saved = twin_house_saves.upload(data, None)
-            assert not saved['notes'], saved['notes']
-            model, _, notes = twin_house_saves._normalize(twin_house_saves.download(saved['save']['id']))
-            assert not notes, notes
-            houses.append(dict(id=tid, plan=flatten(model)))
+        for style in ('neo_traditional', 'suburban_garage'):
+            kit_path = ROOT / f'static/twin/neighbourhood/kits/{style}.json'
+            kit = json.loads(kit_path.read_text(encoding='utf-8'))
+            for tid in kit['templates']:
+                data = (ROOT / f'tests/fixtures/neighbourhood_template_{tid}.house.json').read_bytes()
+                saved = twin_house_saves.upload(data, None)
+                assert not saved['notes'], saved['notes']
+                model, _, notes = twin_house_saves._normalize(twin_house_saves.download(saved['save']['id']))
+                assert not notes, notes
+                houses.append(dict(id=tid, plan=flatten(model)))
         outline = [[0, 0], [28, 0], [28, 32], [0, 32]]
         dormer = [[6, 0], [20, 0], [20, 12], [6, 12]]
         trace = dict(id='minimal_dormer', **{'class': 'rectangle'}, source={},
