@@ -2,7 +2,7 @@ import { withDraft } from '../draft_mode.js';
 import { jobMessage } from '../editor/bake_queue.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
-import { objectLightAt, resolveObjectLightPosition } from '../objects.js';
+import { objectLightAt, resolveObjectLightPosition, sitePieces } from '../objects.js';
 import { contains, FT } from '../twin_generator.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { loadAtlas, lightmapUniforms, applyChartIndices, chartLightmapUniforms, patchLightmaps, setLightTintColor, tintSum, pickTranscode,
@@ -152,8 +152,9 @@ export function formatBakeGridStatus(grid, modelStats = null) {
 }
 
 export function staleLightStatus(ids, names, reasons, grid = false) {
+  if (!ids.length) return {text: 'Lighting out of date', title: ''};
   const labels = ids.map(id => `${names.get(id) || id} (${reasons.get(id) || 'inputs changed'})`);
-  return {text: `${grid ? 'Lighting grid' : 'Lighting'} out of date: ${ids.length === 0 || ids.length > 2
+  return {text: `${grid ? 'Lighting grid' : 'Lighting'} out of date: ${ids.length > 2
     ? `${ids.length} lights` : labels.join(', ')}`, title: ids.length > 2 ? labels.join('\n') : ''};
 }
 
@@ -898,12 +899,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       for (const b of round.buildings || []) for (const item of [
         ...(b.items || []), ...(b.fixtures || []), ...(b.lights || []), ...(b.anchors || [])])
         if (item.name) lightNames.set(`object:${b.id}:${item.id}`, item.name);
-      for (const rows of Object.values(round.site || {})) if (Array.isArray(rows))
-        for (const item of rows) if (item?.id && item.name) {
-          lightNames.set(`object:${item.id}`, item.name);
-          lightNames.set(`object:site:${item.id}`, item.name);
-          lightNames.set(`object:fire_pit:${item.id}`, item.name);
-        }
+      const site = round.site || {};
+      for (const rows of Object.values(site)) if (Array.isArray(rows))
+        for (const item of rows) if (item?.id && item.name) lightNames.set(`object:${item.id}`, item.name);
+      // twin_yard.js tags furniture/imported planting lamps as site:<id> and fire-pit lamps as fire_pit:<id>.
+      for (const item of [...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))])
+        if (item?.id && item.name) lightNames.set(`object:site:${item.id}`, item.name);
+      for (const [index, pit] of sitePieces(site.fire_pit).entries())
+        if (pit.name) lightNames.set(`object:fire_pit:${pit.id || index}`, pit.name);
       root.traverse(mesh => {
         for (const mat of [].concat(mesh.material || [])) {
           const object = mat.userData?.objectLight;

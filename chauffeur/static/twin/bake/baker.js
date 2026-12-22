@@ -17,7 +17,8 @@ export { encodePage, decodePage } from './codec.js';
 
 // A manifest PUT can be refused after this tab uploaded a page that preserves
 // finished channels. On Resume, trust only that exact upload and old receipt;
-// an unrelated/mutated page still fails integrity. Lifetime is this view only.
+// an unrelated/mutated page still fails integrity. Cancelled runs keep receipts
+// until the view is disposed. This WeakMap lets them be collected with the view.
 const unpublishedPages = new WeakMap();
 
 export function lightKey(atlas, light, slot, bank) {
@@ -243,6 +244,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     if (m && !packed.ownershipReset) {
       const ids = new Set(Object.values(m.lights).flatMap(e => e.pages || [e.page]));
       const missing = new Set();
+      // Probe integrity so the runner repairs the same damaged pages the strip flags.
       for (const p of ids) {
         const r = await api(`${path}/${p}.png`, {headers: {'If-None-Match': '*'}});
         if (r.status === 404) { missing.add(p); continue; }
@@ -524,7 +526,11 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
         light: l, entry: latest.lights[l.device], expected: packed.entries[l.device], manifest: latest,
         occluders: shadowEvidence.get(l.device), present: presentPages, pageErrors: damagedPages,
         gridLayout: (runGridLayout ||= gridLayout(plan)).hash, presentGrids: presentGridKeys}).gridFresh);
-      if (!whole) { manifest = latest; return false; }
+      if (!whole) {
+        // A competing write made this bake incomplete. Keep subsequent stale-light checks current.
+        manifest = latest;
+        return false;
+      }
       const next = signed({ ...latest, round, complete: true }); delete next.forceRound;
       next.pageIntegrity = { ...latest.pageIntegrity };
       for (const [page, legacy] of legacyPages) {

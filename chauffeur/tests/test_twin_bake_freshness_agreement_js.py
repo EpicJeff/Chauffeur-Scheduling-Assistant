@@ -3,9 +3,10 @@ import sys
 import test_twin_bake_runtime_js as R
 
 DRIVER = R.RUNTIME_SETUP + r"""
-const {lightSource}=await import(file('static/twin/bake/reach.js'));
+const {lightSource,reachLights}=await import(file('static/twin/bake/reach.js'));
 const {cheapSignatures,lightFreshness,lightOccluders}=await import(file('static/twin/bake/freshness.js'));
 const {GRID_MASK_RULE}=await import(file('static/twin/bake/grid_layout.js'));
+const {copyInputs,placedCopies}=await import(file('static/twin/bake/model_occluders.js'));
 const output=d=>d.host.querySelectorAll('output')[0];
 const opts=extra=>({mode:'manual',display:false,poll:0,host:new Node('div'),view:{round:42},...extra});
 const ready=d=>until(()=>/^Lighting /.test(output(d)?.textContent),'editor inspection ready');
@@ -34,11 +35,11 @@ for(const [kind,markers,fixtureLayout] of cases) await check('complete_'+kind+'_
   assert.equal(inputs.length,1);const l=inputs[0],entry=m.lights[l.device];
   assert.ok(entry,'fixture must bake a channel, not settle as real-time');
   const source=lightSource(d.view.plan,l),copies=[{id:'furniture:boundary',asset:'chair',at:[source.source.x+source.range+4.8,source.source.y,source.source.z],rot:[0,0,0],scale:[1,1,1],castsShadow:true}];
-  const reached={...l,reach:'derived',receivers:[0],range:source.range};
+  const clean=gen.buildTwin(d.view.plan,job.kit,'high');await clean.ready;const atlas=buildAtlas(clean.root,d.view.plan,job.layout);assert.equal(atlas.key,key,'same neutral key');
+  const [reached]=reachLights(atlas.room,[l]);
   assert.deepEqual(lightOccluders(d.view.plan,reached,copies),lightOccluders(d.view.plan,l,copies),kind+' authored/reached range hashes agree at the model boundary');
   assert.equal(entry.cheap,cheapSignatures(inputs,m.ownership,m.lights)[l.device],kind+' signed cheap stamp');
   if(kind==='sum')assert.ok(entry.scale>0,'sum has a rendered scale');
-  const clean=gen.buildTwin(d.view.plan,job.kit,'high');await clean.ready;const atlas=buildAtlas(clean.root,d.view.plan,job.layout);assert.equal(atlas.key,key,'same neutral key');
   const baker=B.createBaker(d.view,{renderer:d.renderer,atlas,layout:job.layout,lights:inputs,api:d.server.api,
    codec:{encode:async j=>B.encodePage(E,j),decode:async bytes=>B.decodePage(T,bytes)}});
   assert.deepEqual(await baker.staleLights(),[],kind+' runner is current');
@@ -66,6 +67,24 @@ for(const [kind,markers,fixtureLayout] of cases) await check('complete_'+kind+'_
    assert.ok(d.server.manifests.get(key).lights[l.device].scale>0);await d.controller.refresh();assert.deepEqual(d.controller.state().stale,[]);
   }
  }finally{d.controller.stop();}
+});
+await check('absolute_lamp_without_receivers_keeps_its_metre_occluder_range',()=>{
+ const light={device:'object:lamp',absolute:true,at:[0,0,0],range:18};
+ const plan={site:{furniture:[{id:'boundary',kind:'chair',at:[33,0]}]}};
+ const room={plan,charts:[],rooms:[],packBanks:()=>[]};
+ const [reached]=reachLights(room,[light]);
+ assert.deepEqual(reached.receivers,[]);
+ assert.equal(reached.range,18*FT);
+ const copies=placedCopies(plan),inputs=copyInputs();
+ const strip=lightOccluders(plan,light,copies,inputs);
+ assert.ok(strip.current,'the boundary model contributes at the full 18 ft range');
+ assert.equal(lightOccluders(plan,{...light,range:reached.range},copies,inputs).current,'',
+  'another feet-to-metres conversion would lose the boundary model');
+ assert.deepEqual(lightOccluders(plan,reached,copies,inputs),strip);
+ const {receivers,...withoutReceivers}=reached;
+ const runner=B.bakeLayout({room},job.layout,[withoutReceivers]);
+ assert.equal(runner.lights[0].range,18*FT);
+ assert.equal(runner.lights[0].occluders,strip.current,'the packed runner and idle strip hash the same model');
 });
 await check('every_freshness_reason_and_exact_proof',()=>{
  const light={device:'test',kind:3},entry={key:'k',location:'loc',channel:0,scale:1,pages:[0],cheap:'c',occluders:'shadow',grid:'g',gridLayout:'layout',gridRule:GRID_MASK_RULE};

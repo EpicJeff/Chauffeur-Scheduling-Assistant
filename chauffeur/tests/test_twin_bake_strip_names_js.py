@@ -9,6 +9,7 @@ const opts=extra=>({mode:'manual',display:false,poll:0,host:new Node('div'),view
 const ready=d=>until(()=>/^Lighting /.test(output(d)?.textContent),'editor ready');
 await check('one_two_and_three_named_lights_and_grid_reasons',async()=>{
  const names=new Map([['one','Fire pit'],['two','Porch']]),reasons=new Map([['one','model shadows changed'],['two','page damaged']]);
+ assert.deepEqual(staleLightStatus([],names,reasons),{text:'Lighting out of date',title:''});
  assert.deepEqual(staleLightStatus(['one'],names,reasons),{text:'Lighting out of date: Fire pit (model shadows changed)',title:''});
  assert.equal(staleLightStatus(['one','two'],names,reasons).text,'Lighting out of date: Fire pit (model shadows changed), Porch (page damaged)');
  assert.deepEqual(staleLightStatus(['one','two','fallback'],names,reasons),{text:'Lighting out of date: 3 lights',title:'Fire pit (model shadows changed)\nPorch (page damaged)\nfallback (inputs changed)'});
@@ -25,6 +26,25 @@ await check('one_two_and_three_named_lights_and_grid_reasons',async()=>{
   delete m.lights.k2.gridRule;await d.controller.refresh();
   assert.equal(output(d).textContent,'Lighting grid out of date: Kitchen trim (grid out of date)');
   d.view.round=43;await d.controller.refresh();assert.equal(output(d).textContent,'Lighting out of date since your edits');
+ }finally{d.controller.stop();}
+});
+await check('yard_object_light_ids_use_their_own_plan_names',async()=>{
+ const plan=structuredClone(job.plan);
+ plan.site={...plan.site,furniture:[{id:'yard-lamp',name:'Patio lamp'}],
+  fire_pit:{id:'pit',name:'Fire pit',at:[...k1.at.slice(0,2)],radius:2},
+  yard_rooms:[...(plan.site?.yard_rooms || []),{id:'yard-lamp',name:'Patio room',polygon:[[0,0],[4,0],[4,4],[0,4]]}]};
+ const d=await context('high',null,[],opts({plan}));
+ try{
+  // These are the material tags made by the yard furniture and fire-pit builders.
+  for(const [index,id] of ['site:yard-lamp','fire_pit:pit'].entries()){
+   const material=new THREE.MeshStandardMaterial();
+   material.userData.objectLight={id,fire:index===1,fireLightAt:[0,0,0]};
+   const mesh=new THREE.Mesh(new THREE.BoxGeometry(.1,.1,.1),material);
+   mesh.position.set(k1.at[0]+index,k1.at[2],-k1.at[1]);d.out.root.add(mesh);
+  }
+  await ready(d);
+  assert.deepEqual(d.controller.state().stale,['object:site:yard-lamp','object:fire_pit:pit']);
+  assert.equal(output(d).textContent,'Lighting out of date: Patio lamp (never baked), Fire pit (never baked)');
  }finally{d.controller.stop();}
 });
 await check('viewer_missing_manifest_parent_only_ingress_link_and_log_once',async()=>{

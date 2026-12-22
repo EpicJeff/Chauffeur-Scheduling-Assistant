@@ -140,7 +140,7 @@ export function reachLights(layout, lights, outer = true) {
   if (lights.some(l => l.emitters)) {
     const result = lights.map(light => {
       if (!light.emitters) return reachLights(layout, [light], false)[0];
-      if (light.reach && light.receivers) return light;
+      if (light.rangeUnit === 'm') return light;
       const input = JSON.stringify(['group', light.signature]);
       const previous = saved.get(light.device);
       if (previous?.input === input) return {...light, ...previous.result};
@@ -167,7 +167,7 @@ export function reachLights(layout, lights, outer = true) {
         }
       });
       const result = {receivers: [...receivers].sort((a,b) => a-b), receivingCharts: [...charts].sort((a,b) => a-b),
-        scores, distances, chartKeys, reach: hash.key(), range: lightSource(layout.plan, light).range};
+        scores, distances, chartKeys, reach: hash.key(), range: lightSource(layout.plan, light).range, rangeUnit: 'm'};
       saved.set(light.device, {input, result});
       return {...light, ...result};
     });
@@ -180,7 +180,7 @@ export function reachLights(layout, lights, outer = true) {
   const closest = new THREE.Vector3(), coords=new Float64Array(9);
   return lights.map(light => {
     if (!light.at) return light;
-    if (light.reach && light.receivers) return light;
+    if (light.rangeUnit === 'm') return light;
     const input = JSON.stringify([light.building, light.level, light.room, light.at, ...(light.absolute ? [true, light.range] : []),
       ...(light.probe ? [light.probe, light.signature] : [])]);
     const hit = positions.get(input);
@@ -245,7 +245,7 @@ export function reachLights(layout, lights, outer = true) {
     for (const key of geometry.sort()) hash.add(key);
     const reach=hash.key();
     const result = { receivers: [...receivers].sort((a, b) => a - b), receivingCharts,
-      distances, scores, chartKeys, range, reach };
+      distances, scores, chartKeys, range, rangeUnit: 'm', reach };
     saved.set(light.device, { input, result });
     positions.set(input,result);
     return { ...light, ...result };

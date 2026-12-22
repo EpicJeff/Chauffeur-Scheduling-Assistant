@@ -3,13 +3,12 @@ import { lightSource } from './reach.js';
 import { occluderHash } from './model_occluders.js';
 import { GRID_MASK_RULE } from './grid_layout.js';
 
-// Reach stores range in metres; authored absolute lamps store it in feet.
-// Never use lightSource's converted range for an already reached light.
+// reachLights marks its metre-valued range so absolute lamps convert from feet only once.
 export function lightOccluders(plan, light, copies, inputs) {
-  const source = lightSource(plan, light);
-  const range = light.reach && light.receivers ? light.range : source.range;
-  return {current: occluderHash(copies, source.source, range, inputs),
-    legacy: occluderHash(copies, source.source, range)};
+  const {source, range: authoredRange} = lightSource(plan, light);
+  const range = light.rangeUnit === 'm' ? light.range : authoredRange;
+  return {current: occluderHash(copies, source, range, inputs),
+    legacy: occluderHash(copies, source, range)};
 }
 
 // An idle editor has cheap evidence; a pressed runner additionally has exact
