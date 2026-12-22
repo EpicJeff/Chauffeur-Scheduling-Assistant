@@ -140,6 +140,17 @@ def test_null_scale_sources_are_absent():
         assert not twin_reads._usable('plot', fragment, problems)
 
 
+def test_invalid_scale_has_no_redundant_missing_source_problem():
+    for scale in ({}, {'a': [.1, .1], 'b': [.6, .1], 'feet': -1}, 'invalid'):
+        answer = invented_plot()
+        answer.pop('edges')
+        answer['scale'] = scale
+        fragment, problems = twin_reads.parse('plot', answer)
+        assert any(p.startswith('plot.scale') for p in problems), problems
+        assert 'plot.scale: expected printed edges or a scale dimension' not in problems, problems
+        assert not twin_reads._usable('plot', fragment, problems)
+
+
 def test_duplicate_edges_keep_first():
     answer = invented_plot()
     answer['edges'] = [dict(edge=0, feet=100), dict(edge=0, feet=900),

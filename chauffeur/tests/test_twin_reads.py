@@ -553,7 +553,9 @@ def test_parse_draft_rooms_without_walls():
 def test_draft_rooms_prompt_scope():
     prompt = twin_reads.PROMPTS['draft_rooms']
     for words in ('PRINTED DIMENSION STRINGS', 'INTERIOR walls', 'knee walls', 'level ids',
-                  'thickness is in feet', 'stop reasoning\nby about 20000'):
+                  'thickness is in feet', 'stop reasoning\nby about 20000',
+                  'host walls of settled interior openings', 'keep their ids, geometry and from endpoints',
+                  'do not return them again'):
         check(words in prompt, ('rooms instructions retain', words))
     for words in ('PAGE REGISTRATIONS', 'anchors:', 'checks:', 'GABLE ENDS', 'Exterior walls follow'):
         check(words not in prompt, ('rooms instructions do not request', words))

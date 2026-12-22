@@ -221,7 +221,8 @@ UNITS AND MEASURING
   Record each height in feet with its level id, source and scale_ref (the printed
   note, size, plan wall length, standard door, or course spacing actually used;
   for typical values state why measurement was impossible). For photo sources
-  include photo, the zero-based attached image index. Distinguish measured heights from framing defaults in scale_ref.
+  include photo, the zero-based attached image index. Distinguish measured
+  heights from framing defaults in scale_ref.
 
 ONE FRAME FOR THE WHOLE BUILDING
 - Repeated floor pages with the same level name (ignoring case and spaces) are
@@ -278,10 +279,9 @@ OPENINGS
   callouts, window/door schedules and head notes; include openings visible in
   elevations too. Derive sill as head minus the printed window height; never
   replace a printed opening size with a typical size. For wall-hosted windows
-  with no individual head printed, use
-  the level's measured window head height above its floor, using the same photo
-  scale reference as checks.heights; name that measurement in notes rather
-  than substituting a typical head.
+  with no individual head printed, use the level's measured window head height
+  above its floor, using the same photo scale reference as checks.heights;
+  name that measurement in notes rather than substituting a typical head.
   at always measures from THIS host wall's from endpoint, even on reversed walls;
   never copy an offset measured from the opposite end without converting it.
 - A gable opening is {id, gable:"front"|"rear", section, kind, x, width, sill,
@@ -400,8 +400,10 @@ Your whole reply, reasoning included, must fit in 32000 tokens: stop reasoning
 by about 20000 and leave the rest for the JSON.
 ''' + _DRAFT_OUTPUT
 PROMPTS['draft_rooms'] = '''Read room boundaries and INTERIOR walls from the
-floor pages, given the settled building (levels, exterior walls and openings)
-in context. Keep its level ids, outlines and shared coordinate frame exactly.
+floor pages, given the settled building (levels, exterior walls, openings and
+the host walls of settled interior openings) in context. These host walls are
+settled: keep their ids, geometry and from endpoints; do not return them again.
+Keep its level ids, outlines and shared coordinate frame exactly.
 Return only {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
 from:[x,y],to:[x,y],height,thickness,exterior:false}]} in building feet.
 Give each room its name exactly as printed on the plan (e.g. BEDROOM 2,
@@ -1126,7 +1128,8 @@ def parse(kind, answer, context=None):
                     unique.setdefault(row['edge'], row)
                 parsed = list(unique.values())
             out[name] = parsed
-    if kind == 'plot' and not (out.get('edges') or out.get('scale')):
+    if (kind == 'plot' and not (out.get('edges') or out.get('scale'))
+            and not any(p.startswith('plot.scale:') or p.startswith('plot.scale.') for p in v.problems)):
         v.bad('plot.scale', 'expected printed edges or a scale dimension')
     for name, validate in (('confidence', confidence), ('why', v.text)):
         if name in answer:

@@ -343,13 +343,12 @@ def interior_openings_keep_hosts_through_rooms_and_settle():
     bid = tb.start({'part': 'house'}, reader=Reader(), inline=True)
     assert engine._accept_all(bid)['state'] == 'done'
     house = next(h for h in ts.current()['buildings'] if h['id'] == 'house')
-    flat = house
-    assert len(flat['openings']) == 2, flat['openings']
-    for opening, y in zip(flat['openings'], (5, 20)):
-        wall = next(w for w in flat['walls'] if w['id'] == opening['wall'])
+    assert len(house['openings']) == 2, house['openings']
+    for opening, y in zip(house['openings'], (5, 20)):
+        wall = next(w for w in house['walls'] if w['id'] == opening['wall'])
         assert wall['level'] == 'L1' and not wall['exterior'], wall
         assert opening['state'] == 'settled', opening
-        geom = tb._geometry(opening, 'opening', flat)
+        geom = tb._geometry(opening, 'opening', house)
         assert [sum(geom[k][i] for k in ('from', 'to')) / 2 for i in (0, 1)] == [10, y], geom
 
 

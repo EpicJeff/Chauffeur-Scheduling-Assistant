@@ -1261,6 +1261,46 @@ def _migrate_crop_draft_frame(house, draft, step, tombstones, notes):
             house['position'] = [house['position'][i] - delta[i] for i in (0, 1)]
 
 
+def _rooms_wall_remainders(walls, hosts):
+    """Subtract settled carriers from collinear room-read walls, in read order."""
+    result = []
+    for wall in walls:
+        origin = wall['from']
+        length = math.dist(origin, wall['to'])
+        if length <= 1e-6:
+            continue
+        direction = [(wall['to'][i] - origin[i]) / length for i in (0, 1)]
+        intervals = [(0, length)]
+        for host in hosts:
+            if host.get('level') != wall.get('level'):
+                continue
+            offsets = [[host[key][i] - origin[i] for i in (0, 1)] for key in ('from', 'to')]
+            if any(abs(p[0] * direction[1] - p[1] * direction[0]) > 1e-6 for p in offsets):
+                continue
+            lo, hi = sorted(sum(p[i] * direction[i] for i in (0, 1)) for p in offsets)
+            remaining = []
+            for start, end in intervals:
+                if hi <= start or lo >= end:
+                    remaining.append((start, end))
+                    continue
+                if lo > start:
+                    remaining.append((start, lo))
+                if hi < end:
+                    remaining.append((hi, end))
+            intervals = remaining
+        for index, (start, end) in enumerate(intervals):
+            if end - start <= 1e-6:
+                continue
+            part = deepcopy(wall)
+            if start != 0 or end != length:
+                part.update({'from': [origin[i] + direction[i] * start for i in (0, 1)],
+                             'to': [origin[i] + direction[i] * end for i in (0, 1)]})
+            if index:
+                part['id'] = f'wall:{uuid.uuid4().hex}'
+            result.append(part)
+    return result
+
+
 def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, partial=False, materials=None):
     """The read already uses building feet. Merge identities before references."""
     draft = deepcopy(fragment.get('building', {}) if step['kind'] == 'draft' else fragment)
@@ -1300,11 +1340,17 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
         for e in draft.get('roof', {}).get('extensions', [])) else None)
     walls = pieces('walls', 'wall')
     old_ids = [w.get('id') for w in draft.get('walls', [])]
-    # A rooms partition may continue inward from a short exterior jog. It
-    # must not replace that carrier or change the settled outside walls.
-    exterior = [w for w in house['walls'] if w.get('exterior')] if step['kind'] == 'draft_rooms' else []
-    existing = [w for w in house['walls'] if not w.get('exterior')] if exterior else house['walls']
-    house['walls'] = exterior + _merge_list(existing, walls, 'wall', house, build, step, tombstones=tombstones)
+    # Rooms cannot change settled outside walls or carriers of openings: their
+    # offsets are measured from the carrier's current from endpoint. Only add
+    # uncovered portions of a rooms wall that retraces one of these carriers.
+    fixed = []
+    if step['kind'] == 'draft_rooms':
+        host_ids = {o.get('wall') for o in house['openings']}
+        fixed = [w for w in house['walls'] if w.get('exterior') or w['id'] in host_ids]
+        walls = _rooms_wall_remainders(walls, [w for w in fixed if w['id'] in host_ids])
+    fixed_ids = {w['id'] for w in fixed}
+    existing = [w for w in house['walls'] if w['id'] not in fixed_ids]
+    house['walls'] = fixed + _merge_list(existing, walls, 'wall', house, build, step, tombstones=tombstones)
     wall_ids = dict(zip(old_ids, (w['id'] for w in walls)))
     if step['kind'] == 'draft':
         incoming_ids = set(wall_ids.values())
@@ -1670,8 +1716,9 @@ def _images_context(build, step, sheets=None):
                           for image in twin_store.source_images(source))
         else:
             house = _house(twin_store.current(), build)
+            host_ids = {o.get('wall') for o in house['openings'] if o.get('state') != 'ghost'}
             context['settled'] = {key: deepcopy([p for p in house[key]
-                if p.get('state') != 'ghost' and (key != 'walls' or p.get('exterior'))])
+                if p.get('state') != 'ghost' and (key != 'walls' or p.get('exterior') or p['id'] in host_ids)])
                 for key in ('levels', 'walls', 'openings')}
         return images, context, None
     plan = twin_store.current()
