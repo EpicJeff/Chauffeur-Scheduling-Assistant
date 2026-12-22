@@ -45,6 +45,27 @@ def test_duplicate_gable_openings_prefer_the_wall_in_both_id_orders():
             check(len(notes) == 1, notes)
 
 
+def test_duplicate_gable_openings_prefer_the_person_in_both_id_orders():
+    for wall_id, gable_id in (('a', 'z'), ('z', 'a')):
+        for reverse in (False, True):
+            house = dict(levels=[dict(id='L1', elevation=0), dict(id='L2', elevation=10)],
+                walls=[dict(id='upper', level='L2', **{'from': [0, 0], 'to': [0, 24]})],
+                roof={'sections': [dict(id='roof', level='L1', kind='gable', ridge='x',
+                    rect=[0, 0, 30, 24], plate=9)]}, openings=[
+                    dict(id=wall_id, wall='upper', kind='window', at=12, width=3, sill=2, head=7),
+                    dict(id=gable_id, section='roof', gable='front', kind='window', y=12,
+                         width=3, sill=3, head=8, src={'person': True})])
+            if reverse:
+                house['openings'].reverse()
+            person = deepcopy(house['openings'][0 if reverse else 1])
+            notes = []
+            tb._dedupe_draft_openings(house, notes)
+            check(house['openings'] == [person], (wall_id, gable_id, house))
+            check(len(notes) == 1, notes)
+            tb._dedupe_draft_openings(house, notes)
+            check(house['openings'] == [person] and len(notes) == 1, 'dedupe is stable')
+
+
 def test_duplicate_openings_check_runs_during_a_real_build():
     _drawn_house(photos=0)
     answer = spike()
@@ -261,6 +282,7 @@ def test_roof_outline_recess_and_porch_support():
 
 TESTS = (test_duplicate_openings_keep_the_storey_holding_the_sill,
          test_duplicate_gable_openings_prefer_the_wall_in_both_id_orders,
+         test_duplicate_gable_openings_prefer_the_person_in_both_id_orders,
          test_duplicate_openings_check_runs_during_a_real_build,
          test_rooms_in_feet_and_settled_context, test_each_geometric_failure_stays_a_ghost,
          test_small_upper_floor_is_a_ghost, test_checks_follow_snap_and_reread_invalidates_rooms,

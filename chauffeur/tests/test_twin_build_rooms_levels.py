@@ -66,6 +66,94 @@ def setup():
 
 
 class RoomsLevelsTests(unittest.TestCase):
+    def test_draft_check_retires_rooms_on_a_too_small_upper_floor(self):
+        for rooms_step in ('draft_rooms-2', 'draft_rooms'):
+            with self.subTest(rooms_step=rooms_step):
+                setup()
+                bid = tb.start({'part': 'house'}, reader=Reader(), inline=True)
+                self.assertEqual(engine._accept_all(bid)['state'], 'done')
+
+                def seed(plan):
+                    h = next(b for b in plan['buildings'] if b['id'] == 'house')
+                    source = {'sheet': '', 'page': 1, 'step': rooms_step}
+                    for key in ('walls', 'rooms'):
+                        for piece in h[key]:
+                            if piece.get('src', {}).get('step') == 'draft_rooms-2':
+                                piece['src']['step'] = rooms_step
+                        person = deepcopy(next(p for p in h[key]
+                            if p.get('src', {}).get('step') == rooms_step and p['level'] == 'L2'))
+                        h[key] = [p for p in h[key] if p['id'] != person['id']]
+                        person.update(id='person-'+key, src={**source, 'person': True})
+                        h[key].append(person)
+                        if key == 'rooms':
+                            orphan = deepcopy(person)
+                            orphan.update(id='retired-room', src=deepcopy(source),
+                                          polygon=[[30, 0], [35, 0], [35, 20], [30, 20]])
+                            orphan.pop('joints', None)
+                            h[key].append(orphan)
+                    # One ordinary rooms wall must go; another carries a person
+                    # opening and must stay even though its read is retired.
+                    for wid, x in (('retired-wall', 22), ('protected-wall', 25)):
+                        h['walls'].append(dict(id=wid, level='L2', exterior=False,
+                            height=9, thickness=.5, **{'from': [x, 0], 'to': [x, 30]},
+                            src=deepcopy(source)))
+                    h['openings'].extend([
+                        dict(id='retired-opening', wall='retired-wall', kind='door',
+                             at=5, width=3, sill=0, head=7, src=deepcopy(source)),
+                        dict(id='person-opening', wall='protected-wall', kind='door',
+                             at=5, width=3, sill=0, head=7, src={**source, 'person': True})])
+                    return plan
+
+                ts.update_current(seed, kind='edit')
+                seeded = next(b for b in ts.current()['buildings'] if b['id'] == 'house')
+                self.assertTrue({'retired-wall', 'protected-wall', 'person-walls'} <=
+                                {p['id'] for p in seeded['walls']})
+                self.assertTrue({'retired-opening', 'person-opening'} <=
+                                {p['id'] for p in seeded['openings']})
+                self.assertTrue({'retired-room', 'person-rooms'} <=
+                                {p['id'] for p in seeded['rooms']})
+
+                class Tiny(Reader):
+                    def __call__(self, kind, *args, **kwargs):
+                        out = super().__call__(kind, *args, **kwargs)
+                        if kind == 'draft':
+                            b = out['building']
+                            square = [[0, 0], [6, 0], [6, 6], [0, 6]]
+                            b['levels'][1]['outline'] = square
+                            b['walls'] = [w for w in b['walls'] if w['level'] != 'L2']
+                            b['walls'] += [dict(id=f'tiny-{i}', level='L2', height=9,
+                                thickness=.5, exterior=True, **{'from': a, 'to': c})
+                                for i, (a, c) in enumerate(zip(square, square[1:] + square[:1]))]
+                            hosts = {w['id'] for w in b['walls']}
+                            b['openings'] = [o for o in b['openings'] if o['wall'] in hosts]
+                            b['stairs'] = []
+                        return out
+
+                tb.reread(bid, 'draft', reader=Tiny(), inline=True)
+                state = engine._accept_all(bid)
+                self.assertEqual(state['state'], 'done', state)
+                self.assertNotIn('draft_rooms-2', [s['id'] for s in state['steps']])
+                h = next(b for b in ts.current()['buildings'] if b['id'] == 'house')
+                upper = next(l for l in h['levels'] if l['id'] == 'L2')
+                self.assertEqual(upper['state'], 'ghost')
+                self.assertIn('a fifth', upper['why'])
+                for key in ('walls', 'rooms'):
+                    self.assertTrue(any(p['id'] == 'person-'+key for p in h[key]), h[key])
+                    self.assertFalse(any(p['level'] == 'L2' and p.get('src', {}).get('step') == rooms_step
+                        and not p.get('src', {}).get('person') and p['id'] != 'protected-wall'
+                        for p in h[key]), h[key])
+                self.assertTrue(any(w['id'] == 'protected-wall' for w in h['walls']))
+                self.assertFalse(any(w['id'] == 'retired-wall' for w in h['walls']))
+                self.assertFalse(any(r['id'] == 'retired-room' for r in h['rooms']))
+                self.assertTrue(any(o['id'] == 'person-opening' for o in h['openings']))
+                self.assertFalse(any(o['id'] == 'retired-opening' for o in h['openings']), h['openings'])
+                self.assertFalse(any(o.get('src', {}).get('step') == rooms_step
+                    and not o.get('src', {}).get('person') for o in h['openings']))
+                logs = [e.get('text', '') for e in state['events'] if e['type'] == 'log']
+                self.assertTrue(any('Removed the rooms read for a floor with no floor sheet in this build.'
+                                    in t for t in logs), logs)
+                self.assertFalse(any('invalid after checking the drawing' in t for t in logs), logs)
+
     def test_rebuild_retires_combined_rooms_per_level_and_keeps_people(self):
         setup()
         bid = tb.start({'part': 'house'}, reader=Reader(), inline=True)
@@ -146,7 +234,7 @@ class RoomsLevelsTests(unittest.TestCase):
         self.assertEqual(next(l for l in h['levels'] if l['id'] == 'L2')['state'], 'ghost')
         self.assertFalse(any(o['id'] == 'orphan-opening' for o in h['openings']))
         logs = [e.get('text', '') for e in state['events'] if e['type'] == 'log']
-        self.assertTrue(any('Removed the rooms read for a floor no longer in the drawings' in t
+        self.assertTrue(any('Removed the rooms read for a floor with no floor sheet in this build.' in t
                             for t in logs), logs)
         self.assertFalse(any('invalid after checking the drawing' in t for t in logs), logs)
 
@@ -215,8 +303,9 @@ class RoomsLevelsTests(unittest.TestCase):
         build = dict(steps=steps)
         levels = [dict(id='L1', name='Main', elevation=0),
                   dict(id='L2', name='Upper', elevation=10, state='ghost')]
-        tb._sync_rooms_steps(build, dict(fragment=dict(building=dict(levels=levels)),
+        rooms = tb._accepted_rooms_steps(build, dict(fragment=dict(building=dict(levels=levels)),
             sheets=[dict(r, image=i) for i, r in enumerate(floors)]), dict(levels=levels))
+        tb._sync_rooms_steps(build, rooms)
         rooms = [s for s in build['steps'] if s['kind'] == 'draft_rooms']
         self.assertEqual([s['id'] for s in rooms], ['draft_rooms-1'])
         self.assertEqual(set(rooms[0]['removed_steps']), {'draft_rooms', 'earlier-rooms'})
@@ -232,8 +321,9 @@ class RoomsLevelsTests(unittest.TestCase):
         result = dict(fragment=dict(building=dict(levels=levels)),
             sheets=[dict(r, image=i) for i, r in enumerate(floors)])
         notes = []
-        self.assertEqual(tb._retire_obsolete_rooms(build, result, house, notes), {'obsolete'})
-        tb._sync_rooms_steps(build, result, house)
+        rooms = tb._accepted_rooms_steps(build, result, house)
+        self.assertEqual(tb._retire_obsolete_rooms(build, rooms, house, notes), {'obsolete'})
+        tb._sync_rooms_steps(build, rooms)
         self.assertEqual(house['walls'], [wall])
 
     def test_rooms_context_ignores_invalid_stair_rises(self):
@@ -263,8 +353,9 @@ class RoomsLevelsTests(unittest.TestCase):
                                               dict(id='b', name='Floor 2', elevation=10)]))
         sheets = [dict(row, image=i) for i, row in enumerate(floors)]
         build = dict(steps=steps)
-        tb._sync_rooms_steps(build, dict(fragment=fragment, sheets=sheets),
-                             dict(levels=[dict(id='L1', name='Floor 1', elevation=0)]))
+        rooms = tb._accepted_rooms_steps(build, dict(fragment=fragment, sheets=sheets),
+                                        dict(levels=[dict(id='L1', name='Floor 1', elevation=0)]))
+        tb._sync_rooms_steps(build, rooms)
         rooms = [s for s in build['steps'] if s['kind'] == 'draft_rooms']
         self.assertEqual([(s['id'], s['pages'][0]['box']) for s in rooms],
                          [('draft_rooms-1', [0, 0, .5, 1])])

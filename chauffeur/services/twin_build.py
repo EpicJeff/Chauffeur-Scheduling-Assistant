@@ -1162,9 +1162,8 @@ def _accepted_rooms_steps(build, result, house):
     return rooms
 
 
-def _retire_obsolete_rooms(build, result, house, notes):
-    """Retire reads before validation, leaving dangling openings to normalize."""
-    rooms = _accepted_rooms_steps(build, result, house)
+def _retire_obsolete_rooms(build, rooms, house, notes):
+    """Retire reads and their openings against the selected successor steps."""
     previous = {s['id'] for s in build['steps'] if s['kind'] == 'draft_rooms'}
     obsolete = set(previous) - {s['id'] for s in rooms}
     # The combined historical read is retired level by level by its successors.
@@ -1172,7 +1171,7 @@ def _retire_obsolete_rooms(build, result, house, notes):
     successors = {s['level'] for s in rooms}
     protected_walls = {o.get('wall') for o in house.get('openings', []) if o.get('src', {}).get('person')}
     removed_walls = set()
-    removed = False
+    removed = set()
     for key in ('walls', 'rooms'):
         kept = []
         for piece in house.get(key, []):
@@ -1180,20 +1179,29 @@ def _retire_obsolete_rooms(build, result, house, notes):
             retired = (src.get('step') in obsolete or
                        (src.get('step') == 'draft_rooms' and piece.get('level') not in successors))
             if retired and not src.get('person') and not (key == 'walls' and piece['id'] in protected_walls):
-                removed = True
+                removed.add(piece['id'])
                 if key == 'walls':
                     removed_walls.add(piece['id'])
             else:
                 kept.append(piece)
         if key in house:
             house[key] = kept
+    if 'openings' in house:
+        kept = []
+        for opening in house['openings']:
+            if opening.get('wall') in removed_walls and not opening.get('src', {}).get('person'):
+                removed.add(opening['id'])
+            else:
+                kept.append(opening)
+        house['openings'] = kept
     if removed:
-        notes.append('Removed the rooms read for a floor no longer in the drawings.')
-    return removed_walls
+        note = 'Removed the rooms read for a floor with no floor sheet in this build.'
+        if note not in notes:
+            notes.append(note)
+    return removed
 
 
-def _sync_rooms_steps(build, result, house):
-    rooms = _accepted_rooms_steps(build, result, house)
+def _sync_rooms_steps(build, rooms):
     rest = [s for s in build['steps'] if s['kind'] != 'draft_rooms']
     at = next(i for i, s in enumerate(rest) if s['kind'] == 'draft')+1
     build['steps'] = rest[:at] + rooms + rest[at:]
@@ -1457,7 +1465,7 @@ def _dedupe_draft_openings(house, notes=None):
         rows.append(dict(piece=piece, point=point, level=level, storey=storey, sill=sill, kind=kind, wall=wall,
                          valid=wall is None or level == storey))
     kept, dropped = [], set()
-    for row in sorted(rows, key=lambda r: (not r['valid'], r['wall'] is None, not r['piece'].get('src', {}).get('person'),
+    for row in sorted(rows, key=lambda r: (not r['valid'], not r['piece'].get('src', {}).get('person'), r['wall'] is None,
                                            r['piece'].get('state') == 'ghost', r['piece']['id'])):
         duplicate = next((r for r in kept if r['valid']
             and r['level'] != row['level'] and r['storey'] == row['storey'] and r['kind'] == row['kind']
@@ -3337,10 +3345,10 @@ def _settle(build, step, result, decision=None):
                 plan['site'][name] = _merge_list(
                     people, [p for p in plan['site'][name] if not p.get('src', {}).get('person')],
                     'site', house, build)
-        retired_rooms_walls = _retire_obsolete_rooms(build, result, house, notes) if kind == 'draft' and house else set()
-        # Normalize removes openings on retired carriers as part of the same
-        # deliberate cleanup; do not report them as invalid drawing geometry.
-        collections = [house['walls'], [o for o in house['openings'] if o.get('wall') not in retired_rooms_walls],
+        if kind == 'draft' and house:
+            rooms = _accepted_rooms_steps(build, result, house)
+            _retire_obsolete_rooms(build, rooms, house, notes)
+        collections = [house['walls'], house['openings'],
                        house['rooms'], house['roof']['sections']] if house else []
         generated = [p for pieces in collections for p in pieces if from_step(p)]
         for piece in generated:
@@ -3358,7 +3366,18 @@ def _settle(build, step, result, decision=None):
             if kind == 'draft':
                 if _check_draft(target) or result.get('fallback_failed'):
                     _pause_draft(build, step)
-                _sync_rooms_steps(build, result, target)
+                # Checks can ghost another level. Use one final successor set
+                # for both geometry retirement and the persisted step list.
+                rooms = _accepted_rooms_steps(build, result, target)
+                retired = _retire_obsolete_rooms(build, rooms, target, notes)
+                # Include pieces already dropped by normalize in the deliberate
+                # retirement, so their absence cannot become a geometry warning.
+                retired.update(_retire_obsolete_rooms(build, rooms, house, notes))
+                # Intentional retirement is not invalid geometry, including an
+                # opening on a retired wall that normalize already left out.
+                collections = [[p for p in pieces if p.get('id') not in retired
+                                and p.get('wall') not in retired] for pieces in collections]
+                _sync_rooms_steps(build, rooms)
             elif kind == 'draft_rooms':
                 _check_draft_rooms(target, step)
             # fit/compose publish placement and landscaping, rather than reads
