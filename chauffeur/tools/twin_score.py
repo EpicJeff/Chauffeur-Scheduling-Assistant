@@ -658,7 +658,7 @@ def _building(g, h, worst):
     scored_outlines = [r for r in outline_rows if r['iou'] is not None]
     metric = min((r['iou'] for r in scored_outlines), default=1. if outline_rows else 0.)
     fs['outline'] = dict(metric=metric, metric_name='minimum level IoU', bar=.95,
-                         scored=bool(scored_outlines),
+                         scored=bool(scored_outlines) or not outline_rows,
                          **{'pass': metric+EPS >= .95}, levels=outline_rows,
                          worst=[dict(id=r['hand'] or r['generated'], side='hand' if r['hand'] else 'generated',
                                      position=r['position'], iou=r['iou']) for r in sorted(scored_outlines, key=lambda r: r['iou']) if r['iou']+EPS < .95][:worst])
@@ -802,7 +802,7 @@ def format_scorecard(result) -> str:
         if b['fit']:
             f = b['fit']
             lines.append(f"Fit: {f['rotation']:.3f} deg clockwise, offset {f['offset']}, residual {f['residual']:.6f} (1-IoU)")
-        lines.append(f"{'Feature':18} {'Prec':>6} {'Recall':>6} {'F1':>6} {'Metric':>7} {'Bar':>6} {'Kind exact':>10}  Result")
+        lines.append(f"{'Feature':18} {'Prec':>6} {'Recall':>6} {'F1':>6} {'Metric':>10} {'Bar':>6} {'Kind exact':>10}  Result")
         for name in BARS:
             f = b['features'][name]
             numbers = [f"{f[k]:.3f}" if k in f else '-' for k in ('precision', 'recall', 'f1')]
@@ -817,7 +817,7 @@ def format_scorecard(result) -> str:
                 detail = f"; surface_shifted {shifted['metric']:.3f} (offset {offset}), coverage {f['coverage']:.3f} (info)"
             if name == 'opening_sizes' and f['pairs']:
                 detail = f"; sized {f['matched']}/{f['pairs']} FOUND pairs"
-            metric_text = f"{f['metric']:7.3f}" if f.get('scored', True) else 'not scored'
+            metric_text = f"{f['metric']:10.3f}" if f.get('scored', True) else 'not scored'
             kind_text = f"{f['kind_exact']:.3f}" if name == 'opening_sizes' and f['kind_exact'] is not None else '-'
             lines.append(f"{name:18} {numbers[0]:>6} {numbers[1]:>6} {numbers[2]:>6} {metric_text} {f['bar']:6.2f} {kind_text:>10}  {'PASS' if f['pass'] else 'FAIL'}{detail}")
             if name == 'levels':

@@ -1129,7 +1129,7 @@ def _draft_levels(fragment, pages, *, partial=False):
     return levels, remap
 
 
-def _sync_rooms_steps(build, result, house):
+def _accepted_rooms_steps(build, result, house):
     """Use the accepted draft's level/page pairing; dropped floors get no read."""
     sheets = result.get('sheets', [])
     _, remap = _draft_levels(result['fragment'], sheets)
@@ -1157,18 +1157,43 @@ def _sync_rooms_steps(build, result, house):
         old = previous.get(step['id'])
         if old is not None:
             step['removed_steps'] = list(dict.fromkeys([*old.get('removed_steps', []), 'draft_rooms']))
-            old.update({k: v for k, v in step.items() if k != 'status'})
-            step = old
+            step = {**old, **{k: v for k, v in step.items() if k != 'status'}}
         rooms.append(step)
+    return rooms
+
+
+def _retire_obsolete_rooms(build, result, house, notes):
+    """Retire reads before validation, leaving dangling openings to normalize."""
+    rooms = _accepted_rooms_steps(build, result, house)
+    previous = {s['id'] for s in build['steps'] if s['kind'] == 'draft_rooms'}
     obsolete = set(previous) - {s['id'] for s in rooms}
     # The combined historical read is retired level by level by its successors.
     obsolete.discard('draft_rooms')
+    successors = {s['level'] for s in rooms}
     protected_walls = {o.get('wall') for o in house.get('openings', []) if o.get('src', {}).get('person')}
+    removed_walls = set()
+    removed = False
     for key in ('walls', 'rooms'):
+        kept = []
+        for piece in house.get(key, []):
+            src = piece.get('src', {})
+            retired = (src.get('step') in obsolete or
+                       (src.get('step') == 'draft_rooms' and piece.get('level') not in successors))
+            if retired and not src.get('person') and not (key == 'walls' and piece['id'] in protected_walls):
+                removed = True
+                if key == 'walls':
+                    removed_walls.add(piece['id'])
+            else:
+                kept.append(piece)
         if key in house:
-            house[key] = [p for p in house[key] if p.get('src', {}).get('person')
-                          or (key == 'walls' and p['id'] in protected_walls)
-                          or p.get('src', {}).get('step') not in obsolete]
+            house[key] = kept
+    if removed:
+        notes.append('Removed the rooms read for a floor no longer in the drawings.')
+    return removed_walls
+
+
+def _sync_rooms_steps(build, result, house):
+    rooms = _accepted_rooms_steps(build, result, house)
     rest = [s for s in build['steps'] if s['kind'] != 'draft_rooms']
     at = next(i for i, s in enumerate(rest) if s['kind'] == 'draft')+1
     build['steps'] = rest[:at] + rooms + rest[at:]
@@ -1429,10 +1454,10 @@ def _dedupe_draft_openings(house, notes=None):
         storey = max((l for l in levels if l['elevation'] <= sill+1e-6),
                      key=lambda l: l['elevation'], default=levels[0])['id']
         kind = 'door' if piece['kind'] in ('door', 'slider', 'bifold', 'passage', 'opening') else piece['kind']
-        rows.append(dict(piece=piece, point=point, level=level, storey=storey, sill=sill, kind=kind,
+        rows.append(dict(piece=piece, point=point, level=level, storey=storey, sill=sill, kind=kind, wall=wall,
                          valid=wall is None or level == storey))
     kept, dropped = [], set()
-    for row in sorted(rows, key=lambda r: (not r['valid'], not r['piece'].get('src', {}).get('person'),
+    for row in sorted(rows, key=lambda r: (not r['valid'], r['wall'] is None, not r['piece'].get('src', {}).get('person'),
                                            r['piece'].get('state') == 'ghost', r['piece']['id'])):
         duplicate = next((r for r in kept if r['valid']
             and r['level'] != row['level'] and r['storey'] == row['storey'] and r['kind'] == row['kind']
@@ -3312,7 +3337,11 @@ def _settle(build, step, result, decision=None):
                 plan['site'][name] = _merge_list(
                     people, [p for p in plan['site'][name] if not p.get('src', {}).get('person')],
                     'site', house, build)
-        collections = [house['walls'], house['openings'], house['rooms'], house['roof']['sections']] if house else []
+        retired_rooms_walls = _retire_obsolete_rooms(build, result, house, notes) if kind == 'draft' and house else set()
+        # Normalize removes openings on retired carriers as part of the same
+        # deliberate cleanup; do not report them as invalid drawing geometry.
+        collections = [house['walls'], [o for o in house['openings'] if o.get('wall') not in retired_rooms_walls],
+                       house['rooms'], house['roof']['sections']] if house else []
         generated = [p for pieces in collections for p in pieces if from_step(p)]
         for piece in generated:
             if 'confidence' in fragment:

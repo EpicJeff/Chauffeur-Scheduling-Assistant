@@ -141,6 +141,35 @@ class ScorerTests(unittest.TestCase):
         self.assertIn('not scored', line)
         self.assertNotIn('1.000', line)
 
+    def test_empty_outline_rows_remain_a_scored_zero(self):
+        from tools.twin_score import _building
+        g, h = house()['buildings'][0], house()['buildings'][0]
+        for b in (g, h):
+            b.update(levels=[], walls=[], openings=[], rooms=[], stairs=[], porches=[], roof={'sections': []})
+        row = _building(g, h, 3)
+        outline = row['features']['outline']
+        self.assertEqual(outline['metric'], 0)
+        self.assertFalse(outline['pass'])
+        card = format_scorecard(dict(buildings=[row], position_frame='invented', **{'pass': False}))
+        line = next(l for l in card.splitlines() if l.startswith('outline '))
+        self.assertIn('0.000', line)
+        self.assertNotIn('not scored', line)
+
+    def test_scorecard_columns_align_with_not_scored_metrics(self):
+        h = house()
+        h['buildings'][0]['levels'][0]['outline'] = []
+        h['buildings'][0]['openings'] = []
+        result = score(h, h)
+        lines = format_scorecard(result).splitlines()
+        header = next(l for l in lines if l.startswith('Feature '))
+        bar_end = header.index('Bar')+len('Bar')
+        kind_end = header.index('Kind exact')+len('Kind exact')
+        for line in lines:
+            if line.startswith(('outline ', 'opening_sizes ', 'rooms ')):
+                self.assertEqual(float(line[bar_end-6:bar_end]), features(result)[line.split()[0]]['bar'])
+                self.assertEqual(line[kind_end-10:kind_end].strip(), '-')
+                self.assertIn(line[kind_end+2:].split(';')[0], ('PASS', 'FAIL'))
+
     def test_wall_coverage_ignores_segment_splits_for_both_classes(self):
         for exterior in (False, True):
             h, g = house(), house()

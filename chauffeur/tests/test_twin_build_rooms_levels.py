@@ -115,6 +115,8 @@ class RoomsLevelsTests(unittest.TestCase):
                 else:
                     orphan['polygon'] = [[30, 0], [35, 0], [35, 20], [30, 20]]
                 h[key].append(orphan)
+            h['openings'].append(dict(id='orphan-opening', wall='orphan-walls', kind='door',
+                at=5, width=3, sill=0, head=7, src={'step': 'draft_rooms-2'}))
             return plan
         ts.update_current(person, kind='edit')
         seeded = next(b for b in ts.current()['buildings'] if b['id'] == 'house')
@@ -142,6 +144,66 @@ class RoomsLevelsTests(unittest.TestCase):
             self.assertFalse(any(p.get('src', {}).get('step') == 'draft_rooms-2'
                 and not p.get('src', {}).get('person') for p in h[key]), h[key])
         self.assertEqual(next(l for l in h['levels'] if l['id'] == 'L2')['state'], 'ghost')
+        self.assertFalse(any(o['id'] == 'orphan-opening' for o in h['openings']))
+        logs = [e.get('text', '') for e in state['events'] if e['type'] == 'log']
+        self.assertTrue(any('Removed the rooms read for a floor no longer in the drawings' in t
+                            for t in logs), logs)
+        self.assertFalse(any('invalid after checking the drawing' in t for t in logs), logs)
+
+    def test_rebuild_retires_legacy_rooms_without_successors(self):
+        for missing in ('ghost', 'no page'):
+            with self.subTest(missing=missing):
+                setup()
+                bid = tb.start({'part': 'house'}, reader=Reader(), inline=True)
+                self.assertEqual(engine._accept_all(bid)['state'], 'done')
+                def legacy(plan):
+                    h = next(b for b in plan['buildings'] if b['id'] == 'house')
+                    for key in ('walls', 'rooms'):
+                        for p in h[key]:
+                            if p.get('src', {}).get('step', '').startswith('draft_rooms-'):
+                                p['src']['step'] = 'draft_rooms'
+                        person = deepcopy(next(p for p in h[key]
+                            if p.get('src', {}).get('step') == 'draft_rooms' and p['level'] == 'L2'))
+                        h[key] = [p for p in h[key] if p['id'] != person['id']]
+                        person.update(id='legacy-person-'+key, src={'step': 'draft_rooms', 'person': True})
+                        h[key].append(person)
+                        orphan = deepcopy(person)
+                        orphan.update(id='legacy-orphan-'+key, src={'sheet': '', 'page': 1, 'step': 'draft_rooms'})
+                        if key == 'walls':
+                            orphan.update({'from': [22, 0], 'to': [22, 30]})
+                            orphan.pop('joints', None)
+                        else:
+                            orphan['polygon'] = [[30, 0], [35, 0], [35, 20], [30, 20]]
+                        h[key].append(orphan)
+                    return plan
+                ts.update_current(legacy, kind='edit')
+                seeded = next(b for b in ts.current()['buildings'] if b['id'] == 'house')
+                for key in ('walls', 'rooms'):
+                    self.assertTrue(any(p['id'] == 'legacy-person-'+key for p in seeded[key]), ('seed', key))
+                # Keep a real second storey but remove its floor sheets, or keep
+                # its sheets but have the read omit it (person edits retain a ghost).
+                if missing == 'no page':
+                    ts.set_page_roles([r for r in ts.page_roles() if r['page'] == 1])
+                class RebuildReader(Reader):
+                    def __call__(self, kind, *args, **kwargs):
+                        out = super().__call__(kind, *args, **kwargs)
+                        if kind == 'draft' and missing == 'ghost':
+                            b = out['building']
+                            b['levels'] = b['levels'][:1]
+                            b['walls'] = [w for w in b['walls'] if w['level'] == 'L1']
+                            hosts = {w['id'] for w in b['walls']}
+                            b['openings'] = [o for o in b['openings'] if o['wall'] in hosts]
+                            b['stairs'] = []
+                        return out
+                bid = tb.start({'part': 'house'}, reader=RebuildReader(), inline=True)
+                state = engine._accept_all(bid)
+                self.assertEqual(state['state'], 'done', state)
+                self.assertNotIn('draft_rooms-2', [s['id'] for s in state['steps']])
+                h = next(b for b in ts.current()['buildings'] if b['id'] == 'house')
+                for key in ('walls', 'rooms'):
+                    self.assertTrue(any(p['id'] == 'legacy-person-'+key for p in h[key]), (key, h[key]))
+                    self.assertFalse(any(p['level'] == 'L2' and p.get('src', {}).get('step') == 'draft_rooms'
+                        and not p.get('src', {}).get('person') for p in h[key]), h[key])
 
     def test_sync_skips_ghost_levels_and_keeps_retirement_metadata(self):
         floors = [dict(source='invented', page=i, role='floor', level=name)
@@ -164,11 +226,14 @@ class RoomsLevelsTests(unittest.TestCase):
                   for i, name in ((1, 'Main'), (2, 'Upper'))]
         levels = [dict(id='L1', name='Main', elevation=0)]
         wall = dict(id='host', level='L1', src={'step': 'draft_rooms-2'})
-        house = dict(levels=levels, walls=[wall], rooms=[],
+        house = dict(levels=levels, walls=[wall, dict(wall, id='obsolete')], rooms=[],
                      openings=[dict(wall='host', src={'person': True})])
         build = dict(steps=tb.plan_steps(floors, [], [], part='house', compose=False))
-        tb._sync_rooms_steps(build, dict(fragment=dict(building=dict(levels=levels)),
-            sheets=[dict(r, image=i) for i, r in enumerate(floors)]), house)
+        result = dict(fragment=dict(building=dict(levels=levels)),
+            sheets=[dict(r, image=i) for i, r in enumerate(floors)])
+        notes = []
+        self.assertEqual(tb._retire_obsolete_rooms(build, result, house, notes), {'obsolete'})
+        tb._sync_rooms_steps(build, result, house)
         self.assertEqual(house['walls'], [wall])
 
     def test_rooms_context_ignores_invalid_stair_rises(self):

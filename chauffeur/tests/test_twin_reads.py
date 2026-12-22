@@ -487,6 +487,38 @@ def test_opening_default_head_follows_ceiling_height():
               (ceiling, opening))
 
 
+def test_gable_size_tags_require_height_location_and_keep_door_sills():
+    for kind in ('draft', 'draft_level'):
+        building = dict(levels=[dict(id='L1', name='Main', elevation=0, ceiling=9,
+            outline=[[0, 0], [30, 0], [30, 20], [0, 20]])], walls=[], rooms=[], stairs=[],
+            roof={'sections': [dict(id='roof', kind='gable', ridge='x',
+                rect=[0, 0, 30, 20], plate=9, pitch=8, overhang=0)]}, openings=[])
+        for extra in ({}, {'sill': None}):
+            value = dict(id='unknown', kind='window', gable='front', section='roof',
+                         y=10, size_tag='3050', **extra)
+            notes = []
+            sized = twin_reads._draft_opening_size(value, building, None, notes)
+            check('head' not in sized, ('unknown gable sill cannot locate a head', sized))
+            building['openings'] = [value]
+            out, problems = twin_reads.parse(kind, dict(building=building))
+            check(problems and not out['building']['openings'], (out, problems))
+            check(not out.get('notes'), ('rejected openings leave no size provenance', out))
+        building['openings'] = [dict(id='door', kind='door', gable='front', section='roof',
+            y=10, size_tag='2868', sill=1, head=7+8/12)]
+        out, problems = twin_reads.parse(kind, dict(building=building))
+        check(not problems, problems)
+        door = out['building']['openings'][0]
+        check(abs(door['sill']-1) < 1e-6 and abs(door['head']-(7+8/12)) < 1e-6, door)
+        check(any('2868' in note for note in out.get('notes', [])), out)
+        for invalid in ({'gable': 'side'}, {'y': None}, {'kind': 'invalid'}):
+            building['openings'] = [dict(building['openings'][0], **invalid)]
+            out, problems = twin_reads.parse(kind, dict(building=building))
+            check(problems and not out['building']['openings'], (out, problems))
+            check(not out.get('notes'), ('invalid references leave no size provenance', out))
+            building['openings'] = [dict(id='door', kind='door', gable='front', section='roof',
+                y=10, size_tag='2868', sill=1, head=7+8/12)]
+
+
 def test_draft_size_prompts_define_tag_and_head_rules():
     for kind in ('draft', 'draft_level'):
         prompt = ' '.join(twin_reads.PROMPTS[kind].split())
@@ -1094,6 +1126,7 @@ if __name__ == '__main__':
                test_draft_call_settings,
                test_draft_truncated_no_retry,
                test_opening_size_tags_and_callouts_are_parsed_without_typical_sills,
+               test_gable_size_tags_require_height_location_and_keep_door_sills,
                test_opening_default_head_follows_ceiling_height,
                test_draft_size_prompts_define_tag_and_head_rules,
                test_size_inputs_with_malformed_geometry_are_problems_not_crashes,

@@ -617,8 +617,8 @@ def _draft_opening_size(value, building, context, notes):
                     *rows(building.get('roof'), 'sections')]
         section = next((s for s in sections if s.get('id') == value.get('section')), {})
         plate = section.get('plate')
-        if _number(plate):
-            sill_z = plate + (value['sill'] if _number(value.get('sill')) else 0)
+        if _number(plate) and _number(value.get('sill')):
+            sill_z = plate + value['sill']
             level = max((l for l in levels.values() if l['elevation'] <= sill_z),
                         key=lambda l: l['elevation'], default=None)
         else:
@@ -629,7 +629,7 @@ def _draft_opening_size(value, building, context, notes):
         notes.append(f"Opening {label}: width and height from tag {tag}.")
     elif known_height:
         notes.append(f"Opening {label}: width and height from {value.get('size_source', 'callout')}.")
-    if value.get('kind') != 'window' and known_height:
+    if 'wall' in value and value.get('kind') != 'window' and known_height:
         out.update(sill=0, head=height)
     else:
         if needs_head and level:
@@ -725,7 +725,8 @@ def _parse_draft(kind, answer, v, context=None):
         return out
 
     def opening(value, path):
-        value = _draft_opening_size(value, building or {}, context, size_notes)
+        notes = []
+        value = _draft_opening_size(value, building or {}, context, notes)
         out = v.fields(value, path, {
             'kind': lambda x, p: v.choice(x, p, ('window', 'door', 'slider', 'bifold', 'passage', 'garage')),
             'width': positive, 'sill': v.numeric, 'head': positive}, {'id': v.text})
@@ -744,7 +745,10 @@ def _parse_draft(kind, answer, v, context=None):
             reference = v.fields(value, path, {
                 'gable': lambda x, p: v.choice(x, p, ('front', 'rear')),
                 'section': v.text, axis: signed})
-        return {**out, **reference} if reference is not None else None
+        if reference is None:
+            return None
+        size_notes.extend(notes)
+        return {**out, **reference}
 
     def section(value, path):
         out = v.fields(value, path, {
