@@ -1,6 +1,7 @@
 """Pure roof sections from block geometry and observed photo sides.
 
-The plan supplies measurements, never end styles. Coordinates are in feet,
+The plan supplies measurements and end styles for sides the photos do not
+resolve. Coordinates are in feet,
 with the street at y0. Per-side pitches place a shared ridge using the same
 two intersecting eave planes as twin_roof.js.
 """
@@ -14,6 +15,24 @@ from services.twin_model_supports import CHOICE_FIELDS
 _SIDES = {'left': 'x0', 'right': 'x1', 'front': 'y0', 'rear': 'y1'}
 _STYLES = {'gable_end': 'gable', 'clipped_gable_end': 'clip', 'slope': 'hip'}
 _UNSEEN = ('hidden', 'conflict')
+
+
+def ridge_form(kind, ridge, styles):
+    """Use the same end vocabulary for a drawing and a photo observation."""
+    keys = (ridge + '0', ridge + '1')
+    ends = {end: _STYLES.get(styles[end], styles[end]) for end in keys if end in styles}
+    resolved = {end: ends.get(end, kind) for end in keys}
+    result = 'hip' if all(style == 'hip' for style in resolved.values()) else 'gable'
+    return result, ends if kind == result else resolved
+
+
+def pitch_from_evidence(kind, drawn=None, photos=None):
+    if kind == 'flat':
+        return 0, 'drawn' if drawn == 0 else 'default'
+    for pitch, source in ((drawn, 'drawn'), (photos, 'photos')):
+        if _number(pitch, 0) > 0:
+            return pitch, source
+    return (3 if kind == 'shed' else 8), 'default'
 
 
 def _number(value, default):
@@ -75,13 +94,14 @@ def _shared_end(block, blocks, side):
                for neighbour in blocks)
 
 
-def _end_flags(block, blocks, section, observations):
+def _end_flags(block, blocks, section, observations, plan_ends):
     kinds = {side: observations.get('sides', {}).get(side, {}).get('kind', 'hidden') for side in _SIDES}
     place = _place(block, blocks)
     flags = []
     for kind in ('hidden', 'conflict'):
         sides = [side for side, end in _SIDES.items() if end.startswith(section['ridge'])
-                 and kinds[side] == kind and not _shared_end(block, blocks, side)]
+                 and kinds[side] == kind and not _shared_end(block, blocks, side)
+                 and (kind != 'hidden' or end not in plan_ends)]
         if not sides:
             continue
         plural = len(sides) > 1
@@ -89,8 +109,11 @@ def _end_flags(block, blocks, section, observations):
         reason = ('were' if plural else 'was') + ' not visible in the photos' if kind == 'hidden' else (
             'look different between photos' if plural else 'looks different between photos')
         styles = [section.get('ends', {}).get(_SIDES[side], section['kind']) for side in sides]
-        made = ('them ' + ('hips' if all(s == 'hip' for s in styles) else 'gables') if plural else
-                'it a ' + ('hip' if styles[0] == 'hip' else 'gable'))
+        names = {'hip': 'hip', 'gable': 'gable', 'clip': 'clipped gable'}
+        if plural:
+            made = 'them ' + ' and '.join(names[style] + 's' for style in dict.fromkeys(styles))
+        else:
+            made = 'it a ' + names[styles[0]]
         flag = {'block': block['id'], 'sides': sides,
                 'text': f'{place}: its {subject} {reason}; I made {made}.'}
         if not plural:
@@ -242,12 +265,18 @@ def _inherit_unseen(blocks, sections, observations, fixed):
             break
         for i, neighbour in inferred.items():
             section = sections[i]
-            section['kind'], section['ridge'] = neighbour['kind'], neighbour['ridge']
+            section['kind'] = neighbour['kind']
+            if 'ridge' in neighbour:
+                section['ridge'] = neighbour['ridge']
+            else:
+                section.pop('ridge', None)
             section.pop('ends', None)
             if section['kind'] == 'shed':
                 section['low_side'] = neighbour['low_side']
+                if section['pitch_source'] == 'default':
+                    section['pitch'], _ = pitch_from_evidence('shed')
             elif section['kind'] == 'flat':
-                section['pitch'] = 0
+                section['pitch'], section['pitch_source'] = pitch_from_evidence('flat')
         unseen.difference_update(inferred)
         known.update(inferred)
 
@@ -306,17 +335,24 @@ def derive_roof(blocks, observations, evidence, choices):
     """Return (plan-schema sections, plain review flags), without mutating inputs.
 
     Person choices match all four rect edges within one foot and are applied
-    before alignment or checks. Missing/conflicting photo sides default to a
-    gable; a wholly unseen block follows an adjacent roof and gets one review line.
+    before alignment or checks. An unseen side takes its drawn form if present.
+    A block with neither photo nor plan form can follow an adjacent roof.
     """
     sections, flags, fixed = [], [], set()
     observations = deepcopy(observations)
     cross_gables = {}
+    plan_ends_by_block, known_forms, printed_pitches = {}, set(), set()
     choices = _roof_entries({'choices': choices}, 'choices')
     used_choices = set()
     for block in blocks:
         key, rect = block['id'], block['rect']
         obs, plan = observations.get(key, {}), evidence.get(key, {})
+        plan_kind = plan.get('kind')
+        plan_ends = plan.get('ends', {})
+        if plan_kind == 'hip' and plan_ends:
+            plan_ends = {**dict.fromkeys((plan['ridge'] + '0', plan['ridge'] + '1'), 'hip'), **plan_ends}
+        plan_ends_by_block[key] = plan_ends
+        low_side = obs.get('low_side') or plan.get('low_side')
         sides = obs.get('sides', {})
         kinds = {side: sides.get(side, {}).get('kind', 'hidden') for side in _SIDES}
         # A gable facing a plain opposite slope is a cross gable on an eave,
@@ -328,7 +364,8 @@ def derive_roof(blocks, observations, evidence, choices):
         cross_gables[key] = [side for side, opposite in (('front', 'rear'), ('rear', 'front'),
                                                         ('left', 'right'), ('right', 'left'))
                              if kinds[side] == 'gable_end' and kinds[opposite] == 'slope'
-                             and not any(kinds[b] == 'slope' for b in beside[side])]
+                             and not any(kinds[b] == 'slope' for b in beside[side])
+                             and _SIDES[side] not in plan_ends]
         for side in cross_gables[key]:
             sides[side]['kind'] = kinds[side] = 'dormer'
         votes = {axis: sum(kinds[side] in ('gable_end', 'clipped_gable_end')
@@ -339,16 +376,38 @@ def derive_roof(blocks, observations, evidence, choices):
         ridge = max(votes, key=votes.get) if votes['x'] != votes['y'] else fallback
         if cross_gables[key]:
             ridge = 'x' if cross_gables[key][0] in ('front', 'rear') else 'y'
-        ends = {_SIDES[side]: _STYLES.get(kind, 'gable') for side, kind in kinds.items()
-                if _SIDES[side].startswith(ridge)}
-        kind = 'hip' if all(style == 'hip' for style in ends.values()) else 'gable'
+        styles = {end: kinds[side] if kinds[side] in _STYLES else plan_ends.get(end, 'gable')
+                  for side, end in _SIDES.items()}
+        kind, ends = ridge_form('gable', ridge, styles)
+        if low_side:
+            kind = 'shed'
+        elif plan_kind == 'flat':
+            kind = 'flat'
+        if plan_ends or plan_kind in ('shed', 'flat') or obs.get('low_side'):
+            known_forms.add(len(sections))
+
         plan_pitch, photo_pitch = _number(plan.get('pitch'), None), _number(obs.get('pitch'), None)
-        pitch = _pitch(plan_pitch if plan_pitch is not None else photo_pitch)
+        source = plan.get('pitch_source')
+        if source is None and plan_pitch is not None and kind in ('gable', 'hip'):
+            # Historical reads had no provenance and used the original pitch bounds.
+            pitch, pitch_source = _pitch(plan_pitch), 'drawn'
+        else:
+            drawn = plan_pitch if source in (None, 'drawn') else None
+            measured = photo_pitch if photo_pitch is not None else plan_pitch if source == 'photos' else None
+            pitch, pitch_source = pitch_from_evidence(kind, drawn, measured)
+            if pitch_source == 'drawn':
+                printed_pitches.add(len(sections))
         section = {'id': f'roof-{key}', 'rect': list(rect), 'block': list(rect),
-                   'level': block['level'], 'kind': kind, 'ridge': ridge, 'ends': ends,
+                   'level': block['level'], 'kind': kind,
                    'plate': block['plate'], 'pitch': pitch, 'overhang': 1,
-                   'pitch_source': 'drawn' if plan_pitch is not None else 'photos' if photo_pitch is not None else 'default',
+                   'pitch_source': pitch_source,
                    'src': {'sheet': '', 'page': 0, 'step': 'roof_blocks'}}
+        if kind == 'shed':
+            section['low_side'] = low_side
+        elif kind in ('gable', 'hip'):
+            section.update(ridge=ridge, ends=ends)
+        if source == 'drawn' and plan.get('pitches') and (kind == 'shed' or ridge == plan.get('ridge')):
+            section['pitches'] = deepcopy(plan['pitches'])
         matches = [(max(abs(a - b) for a, b in zip(rect, c['rect'])), i, c)
                    for i, c in enumerate(choices) if i not in used_choices
                    and isinstance(c.get('rect'), (list, tuple)) and len(c['rect']) == 4]
@@ -363,9 +422,8 @@ def derive_roof(blocks, observations, evidence, choices):
             # A changed kind must inherit its own ends, not the photo's form.
             if 'kind' in choice:
                 section.pop('ends', None)
-            elif section['ridge'] != ridge:
-                section['ends'] = {_SIDES[side]: _STYLES.get(kind, 'gable') for side, kind in kinds.items()
-                                   if _SIDES[side].startswith(section['ridge'])}
+            elif section.get('ridge', ridge) != ridge:
+                _, section['ends'] = ridge_form(section['kind'], section['ridge'], styles)
                 if all(style == 'gable' for style in section['ends'].values()):
                     section.pop('ends')
             if 'ends' in choice:
@@ -375,7 +433,10 @@ def derive_roof(blocks, observations, evidence, choices):
                 section.pop('ends', None)
                 if closed: section['ends'] = closed
                 if section['kind'] == 'shed':
-                    section.setdefault('low_side', 'y0' if section['ridge'] == 'x' else 'x0')
+                    section.setdefault('low_side', 'y0' if section.get('ridge', ridge) == 'x' else 'x0')
+            else:
+                section.setdefault('ridge', ridge)
+                section.pop('low_side', None)
             if 'pitch' in choice:
                 section['pitch_source'] = 'person'
             if section['kind'] == 'flat':
@@ -398,14 +459,15 @@ def derive_roof(blocks, observations, evidence, choices):
                                       f'{place}: the {side} side shows a dormer where this roof has an end; please check it.'})
         sections.append(section)
 
-    # Photos decide as-built relative slopes. If plan pitches contradict a
-    # visible comparison, use that block's own photo estimate. A neighbour's
-    # photo pitch is needed only when its plan pitch still reverses the pair.
+    # Historical drafts did not identify printed pitches. A visible relative
+    # slope can still correct those numbers when the photo gives a pitch.
+    legacy_pitches = {i for i, section in enumerate(sections)
+                      if section['pitch_source'] == 'drawn' and i not in printed_pitches and i not in fixed}
     photo_pitches = set()
     for i, block in enumerate(blocks):
         obs = observations.get(block['id'], {})
         relative = obs.get('slope_vs_neighbours')
-        if i in fixed or relative not in ('lower', 'steeper'):
+        if i not in legacy_pitches or relative not in ('lower', 'steeper'):
             continue
         for j, neighbour in enumerate(blocks):
             if i == j or not _neighbours(block['rect'], neighbour['rect']):
@@ -417,7 +479,7 @@ def derive_roof(blocks, observations, evidence, choices):
             direction = 1 if relative == 'lower' else -1
             if direction * (sections[i]['pitch'] - sections[j]['pitch']) >= 0:
                 photo_pitches.add(i)
-                if (j not in fixed and other is not None
+                if (j in legacy_pitches and other is not None
                         and direction * (_pitch(own) - sections[j]['pitch']) >= 0
                         and direction * (_pitch(own) - _pitch(other)) < 0):
                     photo_pitches.add(j)
@@ -425,19 +487,21 @@ def derive_roof(blocks, observations, evidence, choices):
         sections[i]['pitch'] = _pitch(observations[blocks[i]['id']]['pitch'])
         sections[i]['pitch_source'] = 'photos'
 
-    _inherit_unseen(blocks, sections, observations, fixed)
+    _inherit_unseen(blocks, sections, observations, fixed | known_forms)
     wholly_unseen = set()
     for i, (block, section) in enumerate(zip(blocks, sections)):
         if i in fixed:
             continue
         obs = observations.get(block['id'], {})
-        flags.extend(_end_flags(block, blocks, section, obs))
-        if all(obs.get('sides', {}).get(side, {}).get('kind', 'hidden') in _UNSEEN for side in _SIDES):
+        if section['kind'] in ('gable', 'hip'):
+            flags.extend(_end_flags(block, blocks, section, obs, plan_ends_by_block[block['id']]))
+        if i not in known_forms and all(
+                obs.get('sides', {}).get(side, {}).get('kind', 'hidden') in _UNSEEN for side in _SIDES):
             wholly_unseen.add(block['id'])
             if not any(f['block'] == block['id'] for f in flags):
                 flags.append({'block': block['id'], 'text':
                               f'{_place(block, blocks)} was not visible in the photos; please check its roof form.'})
-    for i in sorted(_align_ridges(sections, fixed) - fixed):
+    for i in sorted(_align_ridges(sections, fixed | printed_pitches) - fixed):
         block = blocks[i]
         # Keep the single review line promised for a wholly unseen block.
         text = f'{_place(block, blocks)}: its ridge could not line up with its neighbours; please check its slope.'
