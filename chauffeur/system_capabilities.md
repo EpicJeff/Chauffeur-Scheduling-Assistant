@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1198 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1199 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1199 (2026-12-22, node tests incl. template street bakes and a wall-coverage ray gate; manager look in Chrome on the demo street; NOT device-verified): craftsman neighbours use real traced plans, and procedural demo houses no longer lose the wall under a porch eave.**
+
+Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans" (the craftsman style), plan task 38.
+
+- **Four traced craftsman plans** (`static/twin/neighbourhood/templates/craftsman_a..d.json`: two Denver houses from the city's CC0 outlines, a Fort Collins model and a one-storey Austin bungalow from OSM outlines; builder photos are reference only). No dormers are invented (the sources show none); rear alley garage doors and roofs are recorded estimates. The template compiler falls back to a yard-side patio slider where the rear return is too narrow; existing templates rebuild byte-identical.
+- **Porch eave fix.** On procedural neighbourhood houses a generated porch bears on the house wall only across its own footprint; its eave overhang no longer trims the upper wall panels (it left a see-through gable on the demo craftsman house). The overhang still clips the floor slab. Household builds and traced templates are unchanged; no house rebakes.
+- **Wall-coverage gate.** `test_twin_neighbourhood_template_set_js.py` casts 20,790 rays at the baked wall skins of every kit template at authored, minimum and maximum depth, the demo-lot fits and the procedural demo craftsman house; every ray must hit.
+- **Cost.** At authored size: A 15,541 triangles / 11 draws, B 20,852 / 13, C 16,061 / 12, D 6,715 / 10.
 
 **v2.499.1198 (2026-12-22, Python tests on invented fixtures plus a private replay score of the owner's house, NOT device-verified): the drawing reads trace each floor at full resolution, read stair direction from a detail view, and publish the rooms read as closed rooms with straight walls; the pool house passes every bar its drawings can decide.** Piece 1 of the generator round 2 build.
 
