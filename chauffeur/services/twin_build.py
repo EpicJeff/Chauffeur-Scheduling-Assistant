@@ -1508,13 +1508,18 @@ def _read_stairs(stairs, levels, framing=None, *, notes=None):
     framing = framing or {}
     kept = []
     for index, stair in enumerate(stairs, 1):
-        stair.pop('risers_source', None)
+        risers_source = stair.pop('risers_source', None)
         start = by_id.get(stair.get('level'))
         destination = by_id.get(stair.get('to_level'))
         reach = destination['elevation'] if destination is not None else stair.get('rise_to')
         if start is not None and reach is not None and reach > start['elevation']:
+            printed = stair.get('risers')
+            computed = math.ceil((reach - start['elevation']) / _MAX_READ_RISER_FT)
+            if (notes is not None and risers_source == 'drawn' and printed is not None
+                    and abs(printed - computed) > 1):
+                notes.append(f"Review stair {stair.get('id', index)}: printed {printed:g} risers, computed {computed}.")
             stair['rise_to'] = reach
-            stair['risers'] = math.ceil((reach - start['elevation']) / _MAX_READ_RISER_FT)
+            stair['risers'] = computed
         elif start is not None and (stair.get('risers') or 0) <= 0:
             rise = start['ceiling'] + framing.get(start['id'], _DEFAULT_FLOOR_FRAMING_FT)
             stair['risers'] = math.ceil(rise / _MAX_READ_RISER_FT)
@@ -1568,6 +1573,7 @@ def _apply_photo_heights(fragment, photo_read):
     for i, level in enumerate(levels):
         lid = level['id']
         rows = measured.get(lid, [])
+        # _draft_levels already applies drawn elevations, so skip them when every photo is rejected.
         new_elevation = drawn.get((lid, 'elevation')) if measured else None
         if i and new_elevation is None:
             below = levels[i - 1]
@@ -2851,8 +2857,10 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             except Exception as exc:
                 with twin_store.LIFECYCLE, _LOCK:
                     if _live(build, ticket):
+                        error = re.sub(r'sk-[A-Za-z0-9_-]{10,}', '[redacted]', str(exc))
+                        error = re.sub(r'(\b(?:key|token)=)[^&\s]+', r'\1[redacted]', error, flags=re.I)
                         _event(build, 'log', step=step['id'], text=
-                               f'Photo heights could not be measured; kept draft heights. {exc}')
+                               f'Photo heights could not be measured; kept draft heights. {error}')
                         _save(build)
             if _cache_result(build, step, ticket, result) is None:
                 return None

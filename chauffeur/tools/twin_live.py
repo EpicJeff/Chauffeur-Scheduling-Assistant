@@ -510,8 +510,8 @@ class _BuildReader:
         return max(estimates)
 
     def _height_read_error(self, answer, context):
-        if isinstance(answer, dict) and answer.get('error'):
-            return str(answer['error'])
+        if isinstance(answer, dict) and 'error' in answer:
+            return str(answer['error'] or 'No usable photo observations.')
         fragment, problems = self.reads.parse('heights', answer, context)
         if not self.reads._usable('heights', fragment, problems):
             return 'No usable photo observations.'
@@ -541,7 +541,7 @@ class _BuildReader:
                 replay = path is not None and (self.resume_dir is None or path.is_file())
                 if replay and self.resume_dir is not None and kind == 'heights':
                     recorded = self._load_recording(path, key, kind, step)
-                    # Older recordings could contain a failed heights reply.
+                    # Retry failed recordings. A valid empty answer still replays.
                     replay = self._height_read_error(recorded['answer'], context) is None
                 if not replay:
                     estimate = self._ceiling(kind, images, context, step)

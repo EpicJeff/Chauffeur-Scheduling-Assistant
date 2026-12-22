@@ -195,11 +195,18 @@ def scenario_heights_record_resume_and_legacy_replay():
     check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10, reader.kinds)
     reader = HeightsReader()
     check(run(root, resume=recordings, reader=reader) == 0 and not reader.kinds, 'resume with recorded heights')
-    path.write_text(json.dumps({'kind': 'heights', 'step': 'draft', 'answer': {'error': 'old failure'}}),
-                    encoding='utf-8')
+    empty = json.dumps({'kind': 'heights', 'step': 'draft', 'answer': {'photos': []}})
+    path.write_text(empty, encoding='utf-8')
     reader = HeightsReader()
-    check(run(root, resume=recordings, reader=reader) == 0, 'resume with a legacy failed heights recording')
-    check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10, reader.kinds)
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume with a recorded empty heights answer')
+    check(len(reader.kinds) == 0 and ceiling(root) == 9, (reader.kinds, ceiling(root)))
+    check(path.read_text(encoding='utf-8') == empty, 'empty recording was preserved')
+    for answer in ({'error': 'old failure'}, {'error': True}, {'error': '', 'photos': []}, {'photos': None}):
+        path.write_text(json.dumps({'kind': 'heights', 'step': 'draft', 'answer': answer}), encoding='utf-8')
+        reader = HeightsReader()
+        check(run(root, resume=recordings, reader=reader) == 0, 'resume with an unusable heights recording')
+        check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10,
+              (answer, reader.kinds))
 
 
 def scenario_budget_and_unsafe_storage():

@@ -40,6 +40,18 @@ def test_stair_count_uses_full_reach_and_names_dropped_read_in_build_notes():
     check(len(stairs) == 1 and stairs[0]['rise_to'] == 19 and stairs[0]['risers'] == 30, stairs)
     messages = [e.get('text', '') for e in tb.status(bid)['events']]
     check(any('Review stair unplaced-flight' in m for m in messages), messages)
+    check(any('Review stair two-storey' in m and 'printed 16' in m and 'computed 30' in m
+              for m in messages), messages)
+
+
+def test_stair_count_review_skips_estimates_and_differences_of_one():
+    levels = [dict(id='L1', elevation=0, ceiling=9)]
+    stairs = [dict(id='close', level='L1', rise_to=10, risers=15, risers_source='drawn'),
+              dict(id='estimated', level='L1', rise_to=10, risers=12, risers_source='estimated')]
+    notes = []
+    result = tb._read_stairs(stairs, levels, notes=notes)
+    check([s['risers'] for s in result] == [16, 16], result)
+    check(not notes, notes)
 
 
 def test_stacked_stair_review_keeps_endpoints_and_names_the_upper_flight():
@@ -354,6 +366,7 @@ def test_roof_outline_recess_and_porch_support():
 
 TESTS = (test_stair_missing_reach_keeps_a_positive_count_or_uses_its_own_level,
          test_stair_count_uses_full_reach_and_names_dropped_read_in_build_notes,
+         test_stair_count_review_skips_estimates_and_differences_of_one,
          test_stacked_stair_review_keeps_endpoints_and_names_the_upper_flight,
          test_fitting_draft_opening_prefers_the_original_parallel_host,
          test_duplicate_opening_plan_and_sill_limits,

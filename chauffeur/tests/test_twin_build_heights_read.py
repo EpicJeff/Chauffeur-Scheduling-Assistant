@@ -126,7 +126,8 @@ class HeightsTests(unittest.TestCase):
         class Reader(DraftReader):
             def __call__(self, kind, images, context, *, run, step):
                 if kind == 'heights':
-                    raise OSError('height fixture timed out')
+                    raise OSError('height fixture timed out: sk-test1234567890abc '
+                                  'https://example.invalid/?key=fixture-key&token=fixture-token')
                 if kind == 'photo_map':
                     return {'from_side': 'none', 'blocks': []}
                 return super().__call__(kind, images, context, run=run, step=step)
@@ -135,7 +136,10 @@ class HeightsTests(unittest.TestCase):
         bid = tb.start({'part': 'house'}, reader=Reader(), inline=True)
         state = tb.status(bid)
         self.assertEqual(state['state'], 'done', state)
-        self.assertTrue(any('height fixture timed out' in e.get('text', '') for e in state['events']))
+        log = '\n'.join(e.get('text', '') for e in state['events'])
+        self.assertIn('height fixture timed out', log)
+        for secret in ('sk-test1234567890abc', 'fixture-key', 'fixture-token'):
+            self.assertNotIn(secret, log)
         build = tb._BUILDS[bid]
         step = next(s for s in build['steps'] if s['id'] == 'draft')
         cache = json.loads(tb._cache_path(build, step).read_text(encoding='utf-8'))
