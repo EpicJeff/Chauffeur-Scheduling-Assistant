@@ -3370,11 +3370,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // roof clearance would leave a visible slit at its eave after extraction.
       const roofGap = plan.neighbourhoodType || w.exterior && l.half ? 0 : .08;
       const wallHeight = w.height ?? l.ceiling ?? 9;
+      // A roof can bear on an upper-storey wall's authored plate. Keep that
+      // height where the roof clears it, including at short eave returns.
+      const keepsPlate = w.exterior && w.footprint && (next || (l.elevation > first.elevation
+        && storeyRoof.sections.some(s => roofLevel(s) === l && Math.abs(s.plate - l.elevation - wallHeight) < 1e-8)));
       const roofLimit = height => {
         const relative = height - l.elevation;
-        // Keep a lower storey's centred exterior plate when the roof
-        // clears it. Top-storey walls still have ordinary roof clearance.
-        return next && w.exterior && w.footprint && relative > wallHeight + 1e-8
+        return keepsPlate && relative > wallHeight + 1e-8
           ? Math.max(wallHeight, relative - roofGap) : relative - roofGap;
       };
       const wallLimits = new Map();
