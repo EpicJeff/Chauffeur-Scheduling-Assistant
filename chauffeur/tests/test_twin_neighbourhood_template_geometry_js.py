@@ -21,7 +21,7 @@ const R=await import(file('static/twin/twin_roof.js'));
 const {sunPosition}=await import(file('static/twin/sky/ephemeris.js'));
 const {modelDirection}=await import(file('static/twin/sky/look.js'));
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
-const {disposeBuiltTwin,extractExterior}=await import(file('static/twin/neighbourhood/bake.js'));
+const {bakeType,disposeBuiltTwin,extractExterior}=await import(file('static/twin/neighbourhood/bake.js'));
 const ft=.3048;
 """ + GATES + r"""
 let passed=0,failed=0;
@@ -145,16 +145,25 @@ for(const {id,plan}of input.houses){
    assert.equal(part.part,'column');
   }
  });
- if(id==='suburban_garage_b')await test(id+' uploaded garage wall meets the cantilevered slab',()=>{
+ if(id==='suburban_garage_b')await test(id+' uploaded garage wall and soffit close the street bake',async()=>{
   const upper=b.walls.find(w=>w.id==='upper-w0'),garage=b.walls.find(w=>w.id==='garage-w0');
   const upperFront=upper.from[1]-upper.thickness/2;
   const garageFront=garage.from[1]-garage.thickness/2;
-  for(const f of [.02,.17,.43,.71,.98]){
-   const x=upper.from[0]+(upper.to[0]-upper.from[0])*f;
-   assert.ok(ray([x,upperFront-.5,9.03],[0,1,0],garageFront-upperFront+.51).length,'garage plate at '+x);
-   const dy=garageFront-upperFront+.51,dz=.43,length=Math.hypot(dy,dz);
-   assert.ok(ray([x,upperFront-.5,8.9],[0,dy/length,dz/length],length).length,'garage soffit at '+x);
-  }
+  const slab=b.levels.find(l=>l.id===upper.level).elevation-.8;
+  const bake=await bakeType(plan,input.kit,'high');
+  const material=new THREE.MeshBasicMaterial();
+  try{
+   const skin=Object.values(bake.source).filter(g=>['cladding','walls','trim'].includes(g.userData.slot.slot))
+    .map(g=>new THREE.Mesh(g,material));
+   const streetRay=([x,y,z],[dx,dy,dz],far)=>new THREE.Raycaster(
+    new THREE.Vector3(x*ft,(z+b.base)*ft,-y*ft),new THREE.Vector3(dx,dz,-dy),0,far*ft)
+    .intersectObjects(skin,false);
+   for(const f of [.02,.17,.43,.71,.98]){
+    const x=upper.from[0]+(upper.to[0]-upper.from[0])*f;
+    assert.ok(streetRay([x,upperFront-.5,slab-.17],[0,1,0],garageFront-upperFront+.51).length,'garage plate at '+x);
+    assert.ok(streetRay([x,upperFront+.75,slab-.5],[0,0,1],.51).length,'street soffit at '+x);
+   }
+  }finally{material.dispose();bake.dispose();}
  });
  if(id==='neo_traditional_d'){
   await test(id+' uploaded wall returns and upper bay retain outward cladding',()=>{

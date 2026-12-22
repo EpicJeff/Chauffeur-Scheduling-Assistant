@@ -219,7 +219,7 @@
               3.95,
               -15.95
             ],
-            "height": 9,
+            "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -252,7 +252,7 @@
               3.95,
               -21.45
             ],
-            "height": 9,
+            "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -523,7 +523,7 @@
               -2.35,
               -15.95
             ],
-            "height": 9,
+            "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [

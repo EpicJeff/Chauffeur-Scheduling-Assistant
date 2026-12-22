@@ -4674,6 +4674,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               if (underside.length) {
                 use({ ...l, id: `floor:${l.id}` }, 'floor', floorSeed);
                 tagPart(mesh(local[l.id], roofGeometry(underside), mat('trim', l), null, floorSeed), 'soffit');
+                if (room.id) use(room, 'room', `floor:${l.id}`);
               }
             }
           }

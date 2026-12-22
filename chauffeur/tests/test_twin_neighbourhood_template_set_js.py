@@ -60,32 +60,68 @@ const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbour
 const T=await import(file('static/twin/neighbourhood/templates.js'));
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
-function cantileverContinuity(source, b, fit) {
- const upper=b.walls.find(w=>w.id==='upper-w0'),garage=b.walls.find(w=>w.id==='garage-w0');
- const front=w=>w.from[1]-w.thickness/2;
- const slab=b.levels.find(l=>l.id===upper.level).elevation-.8;
+function cantileverContinuity(source, b, fit, label) {
+ const lower=b.levels.find(l=>l.id==='main');
+ const upper=b.levels.filter(l=>l.elevation>lower.elevation);
  const material=new THREE.MeshBasicMaterial();
  try{
   const skin=Object.values(source).filter(g=>['cladding','walls','trim'].includes(g.userData.slot.slot))
     .map(g=>new THREE.Mesh(g,material));
   const point=(x,y,z)=>new THREE.Vector3(x*.3048,(z+b.base)*.3048,-y*.3048);
-  const gaps=[];
-  let checked=0;
-  for(const f of [.02,.07,.17,.29,.43,.57,.71,.83,.93,.98]){
-   const x=upper.from[0]+(upper.to[0]-upper.from[0])*f;
-   for(const [direction,start,end] of [
-    ['across plate',[front(upper)-.5,slab-.17],[front(garage)+.01,slab-.17]],
-    ['up from street',[front(upper)-.5,slab-.30],[front(garage)+.01,slab+.13]],
-    ['under soffit',[front(upper)+.75,slab-.5],[front(upper)+.75,slab+.01]],
-   ]){
-    const origin=point(x,...start),delta=point(x,...end).sub(origin);
-    const ray=new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length());
-    if(!ray.intersectObjects(skin,false).length)gaps.push(direction+' at '+f);
-    checked++;
+  const counts={},gaps=[];
+  const probe=(name,start,end)=>{
+   const count=counts[name]??={checked:0,gaps:0};
+   count.checked++;
+   const origin=point(...start),delta=point(...end).sub(origin);
+   const ray=new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length());
+   if(!ray.intersectObjects(skin,false).length){
+    count.gaps++;
+    gaps.push(name+' at '+end.map(v=>v.toFixed(2)));
+   }
+  };
+  const inside=([x,y],poly)=>poly.reduce((hit,[ax,ay],i)=>{
+   const [bx,by]=poly[(i+1)%poly.length];
+   return (ay>y)!==(by>y)&&x<ax+(bx-ax)*(y-ay)/(by-ay)?!hit:hit;
+  },false);
+  const samples=[.1,.3,.5,.7,.9];
+  const supports=[lower.outline,...b.walls.filter(w=>w.level===lower.id&&w.exterior&&w.footprint?.length)
+   .map(w=>w.footprint)];
+  // The garage plans have orthogonal outlines. Their corners partition the
+  // footprint into cells that are wholly supported or wholly overhanging.
+  // Sample across every exposed cell, including returns and recessed entries.
+  for(const level of upper){
+   const corners=[...lower.outline,...level.outline];
+   const cuts=[0,1].map(axis=>[...new Set(corners.map(p=>p[axis]))].sort((a,b)=>a-b));
+   const grid=cuts.map(axis=>axis.slice(1).flatMap((end,i)=>samples.map(f=>axis[i]+f*(end-axis[i]))));
+   const slab=level.elevation-.8;
+   for(const x of grid[0])for(const y of grid[1]){
+    if(inside([x,y],level.outline)&&!supports.some(poly=>inside([x,y],poly)))
+     probe('underside '+level.id,[x,y,slab-.5],[x,y,slab+.01]);
    }
   }
-  console.log('CANTILEVER_PROBES '+JSON.stringify({fit,checked,gaps:gaps.length}));
-  assert.equal(gaps.length,0,'exposed slab underside and garage wall must meet: '+gaps.join(', '));
+  if(label==='suburban_garage_b'){
+   const wall=id=>b.walls.find(w=>w.id===id);
+   const slab=upper[0].elevation-.8;
+   const garage=wall('garage-w0'),right=wall('main-w1');
+   // Probe each wall segment under the two exposed slab cells. Include oblique
+   // approaches from the right side of the pocket and from the street.
+   const joins=[
+    [garage,garage.from,[wall('upper-w0').to[0],garage.to[1]],[0,-1],[.4,0]],
+    [wall('garage-w1'),wall('garage-w1').from,wall('garage-w1').to,[1,0],[0,-.35]],
+    [wall('main-w0'),wall('main-w0').from,wall('main-w0').to,[0,-1],[.4,0]],
+    [right,right.from,wall('upper-w3').from,[-1,0],[0,-.35]],
+   ];
+   for(const [w,from,to,normal,angle] of joins)for(const f of samples){
+    const face=from.map((v,i)=>v+f*(to[i]-v)+normal[i]*w.thickness/2);
+    const end=face.map((v,i)=>v-normal[i]*.02);
+    const start=face.map((v,i)=>v+normal[i]*.5);
+    probe(w.id+' across plate',[...start,slab-.17],[...end,slab-.17]);
+    probe(w.id+' angled',[...start.map((v,i)=>v+angle[i]),slab-.3],[...end,slab-.16]);
+   }
+   assert.ok(counts['underside upper']?.checked,'Lancaster must exercise the soffit');
+  }
+  if(Object.keys(counts).length)console.log('CANTILEVER_PROBES '+JSON.stringify({label,fit,counts}));
+  assert.equal(gaps.length,0,'exposed slab and wall joins must be closed: '+gaps.join(', '));
  }finally{material.dispose();}
 }
 let passed=0,failed=0;const variants=[];
@@ -249,8 +285,8 @@ for(const template of input.templates){
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
+    if(label.startsWith('suburban_garage_'))cantileverContinuity(bake.source,c,[sx,sy],label);
     quality(bake,label);continuity(bake.source,world,label);roofContinuity(bake.source,world,label);
-    if(label==='suburban_garage_b')cantileverContinuity(bake.source,c,[sx,sy]);
    }finally{bake.dispose();}
   });
  }
