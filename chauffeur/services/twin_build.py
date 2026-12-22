@@ -22,13 +22,15 @@ from services import (llm_stream, twin_blocks, twin_compose, twin_cost, twin_dra
                       twin_joints, twin_place, twin_plan, twin_reads, twin_register,
                       twin_model, twin_roof_derive, twin_roof_issues, twin_store, twin_stream)
 from services.twin_site_shapes import pieces as site_pieces
-from services.twin_model_supports import CHOICE_FIELDS, carry_fields, is_supported, normalize_host
+from services.twin_model_supports import CHOICE_FIELDS, carry_fields, frame_point, is_supported, normalize_host
 
 _LOCK = threading.RLock()
 _BUILDS = {}
 _WORKERS = {}
 _ACTIVE = ('running', 'paused', 'checkpoint')
 _FULL = [0, 0, 1, 1]
+_WALL_TOLERANCE = 1  # feet, shared by wall identity and rooms-read overlap trimming
+_WALL_PARALLEL_COS = math.cos(math.radians(10))
 _clock = time.monotonic
 _REAL_READER = twin_reads.read
 logger = logging.getLogger(__name__)
@@ -74,6 +76,26 @@ def _unique_floors(rows, name_key='level'):
     return floors
 
 
+def _rooms_steps(floors):
+    """One independently retryable rooms read per named floor, with all its crops."""
+    steps = []
+    for index, row in enumerate(_unique_floors(floors)):
+        level = f'L{index + 1}'
+        name = row.get('level') or f'Floor {index + 1}'
+        step = _step('draft_rooms', {**row, 'level': name}, level, name=f'Rooms, {name}')
+        step['id'] = f'draft_rooms-{index + 1}'
+        step['removed_steps'] = ['draft_rooms']
+        step['pages'] = deepcopy([p for p in floors if p is row or (
+            _level_name(row.get('level')) and _level_name(p.get('level')) == _level_name(row.get('level')))])
+        steps.append(step)
+    return steps
+
+
+def rooms_reads(floors):
+    """Describe the independently costed rooms reads for the supplied floors."""
+    return _rooms_steps(floors)
+
+
 def plan_steps(page_roles, photos, plot, *, part=None, placement=None, has_lot=False, compose=True):
     """Static skeleton; wing steps are inserted only after an accepted read."""
     if part == 'lot':
@@ -88,7 +110,7 @@ def plan_steps(page_roles, photos, plot, *, part=None, placement=None, has_lot=F
     if part is not None and not floors:
         return [_step('shell')] + ([_step('compose')] if compose else [])
     if part is not None:
-        return ([_step('draft'), _step('draft_rooms')]
+        return ([_step('draft'), *_rooms_steps(floors)]
                 + ([_step('finishes')] if photos else [])
                 + ([_step('fit', pause='lot_placement')] if has_lot else [])
                 + ([_step('compose')] if compose else []))
@@ -273,7 +295,7 @@ def remaining_estimate(build_id):
             kind = step['kind']
             if step['status'] == 'done' or kind not in twin_reads.MAX_OUTPUT:
                 continue
-            images = (sum(p['role'] == 'floor' for p in pages) if kind == 'draft_rooms'
+            images = (len(step['pages'] if 'pages' in step else _draft_pages(build, floors_only=True)) if kind == 'draft_rooms'
                       else len(pages) + photos if kind == 'draft' else photos if kind == 'finishes' else 1)
             remaining.append(step.get('estimate') or twin_cost.estimate(kind, images))
         return math.fsum(remaining)
@@ -822,7 +844,7 @@ def _near_geometry(a, b, kind=None):
     if kind == 'roof' and 'rect' in a:
         return all(math.dist(x, y) <= 1 for x, y in zip(_corners(a['rect']), _corners(b['rect'])))
     if 'from' in a:
-        return all(_nearest(a[key], b['from'], b['to'])[0] <= 1 for key in ('from', 'to'))
+        return all(_nearest(a[key], b['from'], b['to'])[0] <= _WALL_TOLERANCE for key in ('from', 'to'))
     if 'at' in a or 'position' in a:
         return all(math.dist(a[key], b[key]) <= 1 for key in a)
     def points(g):
@@ -889,7 +911,8 @@ def _matches(a, b, kind, house, *, original=False):
     if original:
         gb = b.get('read_geometry') or gb
     if kind == 'wall':
-        return any(math.dist(ga['from'], x) <= 1 and math.dist(ga['to'], y) <= 1
+        return any(math.dist(ga['from'], x) <= _WALL_TOLERANCE
+                   and math.dist(ga['to'], y) <= _WALL_TOLERANCE
                    for x, y in ((gb['from'], gb['to']), (gb['to'], gb['from'])))
     if kind == 'opening':
         if 'from' not in ga or 'from' not in gb:
@@ -1086,7 +1109,7 @@ def _draft_levels(fragment, pages, *, partial=False):
         fallback = (floors[len(levels)].get('level')
                     if not partial and len(levels) < len(floors)
                     and own_key not in named and own_key not in floor_keys else None)
-        name = names.get(level['id']) or fallback
+        name = names.get(level['id']) or (fallback if _level_name(fallback) else None)
         level['name'] = name or level['name']
         key = _level_name(level['name'])
         previous = named.get(key) if key else None
@@ -1104,6 +1127,84 @@ def _draft_levels(fragment, pages, *, partial=False):
         if key:
             named[key] = level
     return levels, remap
+
+
+def _accepted_rooms_steps(build, result, house):
+    """Use the accepted draft's level/page pairing; dropped floors get no read."""
+    sheets = result.get('sheets', [])
+    _, remap = _draft_levels(result['fragment'], sheets)
+    assigned = {p['image']: remap.get(p['level']) for p in result['fragment'].get('pages', [])}
+    floors = [s for s in sheets if s['role'] == 'floor']
+    def floor_key(row):
+        return _level_name(row.get('level')) or (row['source'], row['page'], tuple(row.get('box') or _FULL))
+    fallback = {floor_key(row): f'L{i+1}'
+                for i, row in enumerate(_unique_floors(floors))}
+    by_level = {}
+    for row in floors:
+        lid = assigned.get(row['image']) or fallback.get(floor_key(row))
+        # Persist only page selection, not the crop's raster metadata.
+        by_level.setdefault(lid, []).append({k: deepcopy(v) for k, v in row.items()
+                                            if k not in ('image', 'crop')})
+    previous = {s['id']: s for s in build['steps'] if s['kind'] == 'draft_rooms'}
+    rooms = []
+    for index, level in enumerate(sorted(house['levels'], key=lambda l: l['elevation'])):
+        pages = by_level.get(level['id'], [])
+        if not pages or level.get('state') == 'ghost':
+            continue
+        name = level.get('name') or f'Floor {index+1}'
+        step = _step('draft_rooms', {**pages[0], 'level': name}, level['id'], name=f'Rooms, {name}')
+        step.update(id=f"draft_rooms-{level['id'][1:]}", pages=pages, removed_steps=['draft_rooms'])
+        old = previous.get(step['id'])
+        if old is not None:
+            step['removed_steps'] = list(dict.fromkeys([*old.get('removed_steps', []), 'draft_rooms']))
+            step = {**old, **{k: v for k, v in step.items() if k != 'status'}}
+        rooms.append(step)
+    return rooms
+
+
+def _retire_obsolete_rooms(build, rooms, house, notes):
+    """Retire reads and their openings against the selected successor steps."""
+    previous = {s['id'] for s in build['steps'] if s['kind'] == 'draft_rooms'}
+    obsolete = set(previous) - {s['id'] for s in rooms}
+    # The combined historical read is retired level by level by its successors.
+    obsolete.discard('draft_rooms')
+    successors = {s['level'] for s in rooms}
+    protected_walls = {o.get('wall') for o in house.get('openings', []) if o.get('src', {}).get('person')}
+    removed_walls = set()
+    removed = set()
+    for key in ('walls', 'rooms'):
+        kept = []
+        for piece in house.get(key, []):
+            src = piece.get('src', {})
+            retired = (src.get('step') in obsolete or
+                       (src.get('step') == 'draft_rooms' and piece.get('level') not in successors))
+            if retired and not src.get('person') and not (key == 'walls' and piece['id'] in protected_walls):
+                removed.add(piece['id'])
+                if key == 'walls':
+                    removed_walls.add(piece['id'])
+            else:
+                kept.append(piece)
+        if key in house:
+            house[key] = kept
+    if 'openings' in house:
+        kept = []
+        for opening in house['openings']:
+            if opening.get('wall') in removed_walls and not opening.get('src', {}).get('person'):
+                removed.add(opening['id'])
+            else:
+                kept.append(opening)
+        house['openings'] = kept
+    if removed:
+        note = 'Removed the rooms read for a floor that is no longer part of this build.'
+        if note not in notes:
+            notes.append(note)
+    return removed
+
+
+def _sync_rooms_steps(build, rooms):
+    rest = [s for s in build['steps'] if s['kind'] != 'draft_rooms']
+    at = next(i for i, s in enumerate(rest) if s['kind'] == 'draft')+1
+    build['steps'] = rest[:at] + rooms + rest[at:]
 
 
 def _drop_empty_levels(house, notes):
@@ -1261,9 +1362,128 @@ def _migrate_crop_draft_frame(house, draft, step, tombstones, notes):
             house['position'] = [house['position'][i] - delta[i] for i in (0, 1)]
 
 
+def _rooms_wall_remainders(walls, hosts):
+    """Subtract settled carriers from near-parallel room-read retraces, in read order."""
+    result = []
+    for wall in walls:
+        origin = wall['from']
+        length = math.dist(origin, wall['to'])
+        if length < _WALL_TOLERANCE:
+            # A whole read wall under 1 ft is deliberately dropped as read noise.
+            continue
+        direction = [(wall['to'][i] - origin[i]) / length for i in (0, 1)]
+        intervals = [(0, length)]
+        for host in hosts:
+            if host.get('level') != wall.get('level'):
+                continue
+            vector = [host['to'][i] - host['from'][i] for i in (0, 1)]
+            host_length = math.hypot(*vector)
+            if not host_length or abs(sum(vector[i] * direction[i] for i in (0, 1))) < (
+                    _WALL_PARALLEL_COS * host_length):
+                continue
+            offsets = [[host[key][i] - origin[i] for i in (0, 1)] for key in ('from', 'to')]
+            if any(abs(p[0] * direction[1] - p[1] * direction[0]) > _WALL_TOLERANCE for p in offsets):
+                continue
+            lo, hi = sorted(sum(p[i] * direction[i] for i in (0, 1)) for p in offsets)
+            remaining = []
+            for start, end in intervals:
+                if hi <= start or lo >= end:
+                    remaining.append((start, end))
+                    continue
+                if lo > start:
+                    remaining.append((start, lo))
+                if hi < end:
+                    remaining.append((hi, end))
+            intervals = remaining
+        intervals = [(start, end) for start, end in intervals if end - start >= _WALL_TOLERANCE]
+        for index, (start, end) in enumerate(intervals):
+            part = deepcopy(wall)
+            if start != 0 or end != length:
+                part.update({'from': [origin[i] + direction[i] * start for i in (0, 1)],
+                             'to': [origin[i] + direction[i] * end for i in (0, 1)]})
+            if index:
+                part['id'] = f'wall:{uuid.uuid4().hex}'
+            result.append(part)
+    return result
+
+
+def _rooms_fixed_walls(house, level=None):
+    """Context and merge must agree on live exterior walls and opening hosts."""
+    host_ids = {o.get('wall') for o in house['openings'] if o.get('state') != 'ghost'}
+    return [w for w in house['walls'] if w.get('state') != 'ghost'
+            and (level is None or w['level'] == level)
+            and (w.get('exterior') or w['id'] in host_ids)]
+
+
+def _scope_rooms(fragment, level, notes=None):
+    """Also guard cached/partial answers, which can bypass the read parser."""
+    if level is None:  # Historical unscoped build state.
+        return fragment
+    scoped = {}
+    for key in ('rooms', 'walls'):
+        scoped[key] = []
+        for piece in fragment.get(key, []):
+            if piece.get('level') == level:
+                scoped[key].append(piece)
+            elif notes is not None:
+                notes.append(f"Left out a {key[:-1]} outside the requested level.")
+    return scoped
+
+
+def _dedupe_draft_openings(house, notes=None):
+    """Retire cross-level copies of one physical opening, keeping stacked windows."""
+    levels = sorted(house['levels'], key=lambda l: l['elevation'])
+    if not levels:
+        return
+    floors = {l['id']: l['elevation'] for l in levels}
+    walls = {w['id']: w for w in house['walls']}
+    sections = {s['id']: s for s in house['roof']['sections']}
+    rows = []
+    for piece in house['openings']:
+        wall, section = walls.get(piece.get('wall')), sections.get(piece.get('section'))
+        if wall is not None:
+            level = wall.get('level')
+            if level not in floors or math.dist(wall['from'], wall['to']) <= 1e-6:
+                continue
+            base = floors[level]
+        elif section is not None and 'gable' in piece:
+            base = section['plate']
+            level = section.get('level') or max((l for l in levels if l['elevation'] <= base),
+                key=lambda l: l['elevation'], default=levels[0])['id']
+        else:
+            continue
+        geometry = _geometry(piece, 'opening', house)
+        if 'from' not in geometry or 'to' not in geometry:
+            continue
+        point = [(geometry['from'][i]+geometry['to'][i])/2 for i in (0, 1)]
+        if wall is None:
+            point = frame_point(section, point)
+        sill = base+piece['sill']
+        storey = max((l for l in levels if l['elevation'] <= sill+1e-6),
+                     key=lambda l: l['elevation'], default=levels[0])['id']
+        kind = 'door' if piece['kind'] in ('door', 'slider', 'bifold', 'passage', 'opening') else piece['kind']
+        rows.append(dict(piece=piece, point=point, level=level, storey=storey, sill=sill, kind=kind, wall=wall,
+                         valid=wall is None or level == storey))
+    kept, dropped = [], set()
+    for row in sorted(rows, key=lambda r: (not r['valid'], not r['piece'].get('src', {}).get('person'), r['wall'] is None,
+                                           r['piece'].get('state') == 'ghost', r['piece']['id'])):
+        duplicate = next((r for r in kept if r['valid']
+            and r['level'] != row['level'] and r['storey'] == row['storey'] and r['kind'] == row['kind']
+            and abs(r['sill']-row['sill']) <= .5+1e-6 and math.dist(r['point'], row['point']) <= .5+1e-6), None)
+        if duplicate and not row['piece'].get('src', {}).get('person'):
+            dropped.add(row['piece']['id'])
+            if notes is not None:
+                notes.append(f"An opening read on two levels was kept once on {duplicate['storey']}, whose elevation range holds its sill.")
+        else:
+            kept.append(row)
+    house['openings'] = [o for o in house['openings'] if o['id'] not in dropped]
+
+
 def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, partial=False, materials=None):
     """The read already uses building feet. Merge identities before references."""
     draft = deepcopy(fragment.get('building', {}) if step['kind'] == 'draft' else fragment)
+    if step['kind'] == 'draft_rooms':
+        draft = _scope_rooms(draft, step.get('level'), notes)
     if step['kind'] == 'draft':
         levels, remap = _draft_levels(fragment, _draft_pages(build), partial=partial)
         draft['levels'] = levels
@@ -1274,8 +1494,22 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
                 level.update(deepcopy(old))
         if not levels:
             return
-        house['levels'] = levels + [l for l in house['levels']
-            if l['id'] not in remap.values() and (partial or l.get('src', {}).get('person'))]
+        authored_levels = {p.get('level') for key in ('walls', 'rooms', 'stairs', 'fixtures', 'lights', 'anchors')
+                           for p in house.get(key, []) if p.get('src', {}).get('person')}
+        authored_hosts = {o.get('wall') for o in house['openings'] if o.get('src', {}).get('person')}
+        authored_levels.update(w['level'] for w in house['walls'] if w['id'] in authored_hosts)
+        retained = []
+        for old in house['levels']:
+            if old['id'] in remap.values():
+                continue
+            if partial or old.get('src', {}).get('person'):
+                retained.append(old)
+            elif old['id'] in authored_levels:
+                retained.append({**old, 'state': 'ghost',
+                    'why': 'This floor was not returned by the drawings read; your changes were kept.'})
+                if notes is not None:
+                    notes.append(f"Kept your changes on {old.get('name') or old['id']}; the floor is a ghost because it was not returned by the drawings read.")
+        house['levels'] = levels + retained
         for key in ('walls', 'rooms', 'stairs', 'fixtures'):
             for piece in draft.get(key, []):
                 piece['level'] = remap.get(piece.get('level'), piece.get('level'))
@@ -1300,13 +1534,23 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
         for e in draft.get('roof', {}).get('extensions', [])) else None)
     walls = pieces('walls', 'wall')
     old_ids = [w.get('id') for w in draft.get('walls', [])]
-    # A rooms partition may continue inward from a short exterior jog. It
-    # must not replace that carrier or change the settled outside walls.
-    exterior = [w for w in house['walls'] if w.get('exterior')] if step['kind'] == 'draft_rooms' else []
-    existing = [w for w in house['walls'] if not w.get('exterior')] if exterior else house['walls']
-    house['walls'] = exterior + _merge_list(existing, walls, 'wall', house, build, step, tombstones=tombstones)
-    wall_ids = dict(zip(old_ids, (w['id'] for w in walls)))
+    # Rooms cannot change settled outside walls or carriers of openings: their
+    # offsets are measured from the carrier's current from endpoint. Only add
+    # uncovered portions of a rooms wall that retraces one of these carriers.
+    fixed = []
+    if step['kind'] == 'draft_rooms':
+        host_ids = {o.get('wall') for o in house['openings'] if o.get('state') != 'ghost'}
+        fixed = _rooms_fixed_walls(house, step.get('level'))
+        walls = _rooms_wall_remainders(walls, [w for w in fixed if w['id'] in host_ids])
+        # Other levels and ghost exterior geometry cannot participate in identity
+        # matching or retirement; only this level's live carriers are anchors.
+        fixed += [w for w in house['walls'] if (step.get('level') is not None
+                  and w.get('level') != step['level']) or (w.get('exterior') and w.get('state') == 'ghost')]
+    fixed_ids = {w['id'] for w in fixed}
+    existing = [w for w in house['walls'] if w['id'] not in fixed_ids]
+    house['walls'] = fixed + _merge_list(existing, walls, 'wall', house, build, step, tombstones=tombstones)
     if step['kind'] == 'draft':
+        wall_ids = dict(zip(old_ids, (w['id'] for w in walls)))
         incoming_ids = set(wall_ids.values())
         retired = set()
         for carrier in house['walls']:
@@ -1320,7 +1564,7 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
             def parallel(wall):
                 direction = [wall['to'][i] - wall['from'][i] for i in (0, 1)]
                 return carrier_length > 0 and abs(sum(a * b for a, b in zip(vector, direction))) >= (
-                    math.cos(math.radians(10)) * carrier_length * math.hypot(*direction))
+                    _WALL_PARALLEL_COS * carrier_length * math.hypot(*direction))
             openings = [o for o in house['openings'] if o.get('wall') == carrier['id']
                         and o.get('src', {}).get('person')]
             if not openings:
@@ -1350,7 +1594,10 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
                     notes.append(line)
         house['walls'] = [w for w in house['walls'] if w['id'] not in retired]
     rooms = pieces('rooms', 'room')
-    house['rooms'] = _merge_list(house['rooms'], rooms, 'room', house, build, step, tombstones=tombstones)
+    other_rooms = [r for r in house['rooms'] if step['kind'] == 'draft_rooms'
+                   and step.get('level') is not None and r.get('level') != step['level']]
+    house['rooms'] = other_rooms + _merge_list([r for r in house['rooms'] if r not in other_rooms],
+        rooms, 'room', house, build, step, tombstones=tombstones)
     if step['kind'] != 'draft':
         return
     # Cached pre-migration answers must enter the roof identity/tombstone path,
@@ -1435,6 +1682,7 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
             opening.update(state='ghost', why='This opening extends beyond its wall span or height.')
     house['openings'] = _merge_list(house['openings'], openings, 'opening', house, build, step,
                                    tombstones=tombstones)
+    _dedupe_draft_openings(house, notes)
     extensions = pieces('', 'extension', roof.get('extensions', []))
     for extension in extensions:
         extension['section'] = section_ids.get(extension['section'], extension['section'])
@@ -1630,6 +1878,8 @@ def _check_draft_rooms(house, step):
         for piece in house[key]:
             if piece.get('src', {}).get('step') != step['id'] or piece.get('src', {}).get('person'):
                 continue
+            if step.get('level') is not None and piece.get('level') != step['level']:
+                continue
             if key == 'rooms':
                 piece['polygon'] = [snap(p, piece['level']) for p in piece['polygon']]
             else:
@@ -1657,7 +1907,9 @@ def _images_context(build, step, sheets=None):
         context['building'] = deepcopy(build['inputs']['building'])
     if step['kind'] in ('draft', 'draft_rooms'):
         images, pages = [], []
-        for row in _draft_pages(build, floors_only=step['kind'] == 'draft_rooms'):
+        rows = (step['pages'] if step['kind'] == 'draft_rooms' and 'pages' in step
+                else _draft_pages(build, floors_only=step['kind'] == 'draft_rooms'))
+        for row in rows:
             crop = twin_store.crop(row['source'], row['page'], row.get('box') or _FULL, max_side=2576)
             if sheets is not None:
                 sheets.append({**deepcopy(row), 'image': len(images),
@@ -1670,9 +1922,19 @@ def _images_context(build, step, sheets=None):
                           for image in twin_store.source_images(source))
         else:
             house = _house(twin_store.current(), build)
-            context['settled'] = {key: deepcopy([p for p in house[key]
-                if p.get('state') != 'ghost' and (key != 'walls' or p.get('exterior'))])
-                for key in ('levels', 'walls', 'openings')}
+            level = step.get('level')
+            context['level_name'] = step.get('level_name')
+            walls = _rooms_fixed_walls(house, level)
+            wall_ids = {w['id'] for w in walls}
+            elevations = {l['id']: l['elevation'] for l in house['levels']}
+            context['settled'] = deepcopy(dict(
+                levels=[l for l in house['levels'] if l.get('state') != 'ghost'
+                        and (level is None or l['id'] == level)], walls=walls,
+                openings=[o for o in house['openings'] if o.get('state') != 'ghost' and o.get('wall') in wall_ids],
+                stairs=[s for s in house.get('stairs', []) if s.get('state') != 'ghost'
+                        and (level is None or s.get('level') == level or s.get('to_level') == level
+                              or (type(s.get('rise_to')) in (int, float) and math.isfinite(s['rise_to'])
+                                  and level in elevations and abs(s['rise_to']-elevations[level]) <= 1e-6))]))
         return images, context, None
     plan = twin_store.current()
     if plan and build['inputs'].get('part') != 'lot':
@@ -1817,6 +2079,8 @@ def _read(build, step, reader, ticket, kind, images, context, *, checkpoint_chec
                     stage(name)
                     if kind == 'draft_level':
                         piece = _scoped_piece(path, piece, context['level'])
+                    if kind == 'draft_rooms' and context.get('level') and piece.get('level') != context['level']:
+                        continue
                     piece_kind = {'levels': 'level', 'walls': 'wall', 'openings': 'opening',
                                   'fixtures': 'fixture', 'rooms': 'room', 'sections': 'roof'}[path.rsplit('.', 1)[-1]]
                     stream['items'].append((path, piece))
@@ -2082,7 +2346,7 @@ def _read_draft_levels(build, step, reader, ticket, images, context, progress):
                 pulse.join()
             if isinstance(raw, dict) and raw.get('error'):
                 raise _ReadError(raw['error'], dropped=raw.get('dropped', False))
-            part, issues = twin_reads.parse('draft_level', raw)
+            part, issues = twin_reads.parse('draft_level', raw, read_context)
             if isinstance(raw, dict):
                 issues = list(raw.get('problems') or []) + issues
             reads.append({'context': read_context, 'fragment': part, 'problems': issues})
@@ -2521,7 +2785,8 @@ def _obtain(build, step, reader, ticket):
         truncated = step['kind'] == 'draft' and isinstance(raw, dict) and raw.get('truncated')
         if isinstance(raw, dict) and raw.get('error') and not truncated:
             raise _ReadError(raw['error'], dropped=raw.get('dropped', False))
-        fragment, problems = twin_reads.parse(step['kind'], raw) if not truncated else ({}, [])
+        fragment, problems = twin_reads.parse(step['kind'], raw,
+            context if step['kind'] == 'draft_rooms' else None) if not truncated else ({}, [])
         if isinstance(raw, dict) and not truncated:
             problems = list(raw.get('problems') or []) + problems
         fallback = step['kind'] == 'draft' and (progress is not None or truncated
@@ -2806,6 +3071,8 @@ def _settle(build, step, result, decision=None):
         _pause_draft(build, step)
         return
     notes, settled, ghosts = [], [], []
+    if kind == 'draft_rooms' and any('outside the requested level' in p for p in result.get('problems', [])):
+        notes.append(f"Left out rooms or walls outside the requested level, {step.get('level_name') or step.get('level')}.")
     decision = decision or {}
     is_lot = build['inputs'].get('part') == 'lot'
     lot_state = None
@@ -3078,7 +3345,11 @@ def _settle(build, step, result, decision=None):
                 plan['site'][name] = _merge_list(
                     people, [p for p in plan['site'][name] if not p.get('src', {}).get('person')],
                     'site', house, build)
-        collections = [house['walls'], house['openings'], house['rooms'], house['roof']['sections']] if house else []
+        if kind == 'draft' and house:
+            rooms = _accepted_rooms_steps(build, result, house)
+            _retire_obsolete_rooms(build, rooms, house, notes)
+        collections = [house['walls'], house['openings'],
+                       house['rooms'], house['roof']['sections']] if house else []
         generated = [p for pieces in collections for p in pieces if from_step(p)]
         for piece in generated:
             if 'confidence' in fragment:
@@ -3095,6 +3366,18 @@ def _settle(build, step, result, decision=None):
             if kind == 'draft':
                 if _check_draft(target) or result.get('fallback_failed'):
                     _pause_draft(build, step)
+                # Checks can ghost another level. Use one final successor set
+                # for both geometry retirement and the persisted step list.
+                rooms = _accepted_rooms_steps(build, result, target)
+                retired = _retire_obsolete_rooms(build, rooms, target, notes)
+                # Include pieces already dropped by normalize in the deliberate
+                # retirement, so their absence cannot become a geometry warning.
+                retired.update(_retire_obsolete_rooms(build, rooms, house, notes))
+                # Intentional retirement is not invalid geometry, including an
+                # opening on a retired wall that normalize already left out.
+                collections = [[p for p in pieces if p.get('id') not in retired
+                                and p.get('wall') not in retired] for pieces in collections]
+                _sync_rooms_steps(build, rooms)
             elif kind == 'draft_rooms':
                 _check_draft_rooms(target, step)
             # fit/compose publish placement and landscaping, rather than reads
@@ -3170,7 +3453,8 @@ def _settle(build, step, result, decision=None):
                               generation=build['generation'], cost=build['cost'],
                               state_mutator=publish_state)
     if kind == 'draft':
-        _register_draft(result, _house(twin_store.current(), build))
+        drafted = _house(twin_store.current(), build)
+        _register_draft(result, drafted)
     if kind in ('outline', 'registration', 'plot') and not is_lot:
         reg = decision.get('registration', build['pause']['registration']) if kind != 'plot' else build['pause']['registration']
         if 'registration' in decision:

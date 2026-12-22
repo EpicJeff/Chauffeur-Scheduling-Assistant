@@ -341,7 +341,7 @@ def test_reads_in_order():
     reader = BlocksReader(labels)
     _build(reader)
     check(_order(reader) == ['draft', 'photo_map', 'photo_map', 'photo_map', 'photo_map', 'roof_observe',
-                             'draft_rooms'],
+                             'draft_rooms', 'draft_rooms'],
           ('the reads go draft, photo_map once per photo, roof_observe, draft_rooms; no roof_check', reader.kinds))
     check('roof_check' not in reader.kinds, ('roof_check is no longer called', reader.kinds))
     blocks = _fixture_blocks()
@@ -444,7 +444,7 @@ def test_no_photos_no_reads():
     reader = BlocksReader({}, trace=trace)
     with patch.object(tc, 'require_clear', side_effect=counted):
         b, st = _build(reader)
-    check(_order(reader) == ['draft', 'draft_rooms'],
+    check(_order(reader) == ['draft', 'draft_rooms', 'draft_rooms'],
           ('no photos: no photo_map, no roof_observe, no roof_check', reader.kinds))
     check(trace[:4] == ['clear', 'draft', 'clear', 'draft_rooms'],
           ('nothing is checked or spent for a photo read', trace))

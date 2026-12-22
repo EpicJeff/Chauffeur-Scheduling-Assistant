@@ -141,6 +141,10 @@ class StreamReader:
             return {'error': 'The model did not answer in 120 s.'}   # the first look is disposable
         if kind not in self.texts:
             raise AssertionError(f'unexpected read {kind}')
+        if kind == 'draft_rooms':
+            self.answers[kind] = {key: [copy.deepcopy(p) for p in ROOMS.get(key, [])
+                if p['level'] == context['level']] for key in ('rooms', 'walls')}
+            self.texts[kind] = json.dumps(self.answers[kind])
         try:
             if self.blocking and kind == 'draft':
                 return self._blocking(kind, run, cancel, on_text)
@@ -282,7 +286,7 @@ def _wait_for(predicate, timeout):
 
 
 def _pieces(status, step):
-    return [e for e in status['events'] if e['type'] == 'piece' and e.get('step') == step]
+    return [e for e in status['events'] if e['type'] == 'piece' and (e.get('step') == step or step == 'draft_rooms' and e.get('step', '').startswith('draft_rooms-'))]
 
 
 def _settled_seq(status, step):
@@ -291,10 +295,14 @@ def _settled_seq(status, step):
 
 def _stream_stages(status, step):
     return [e['stage'] for e in status['events']
-            if e['type'] == 'stage' and e.get('step') == step and e.get('stage') is not None]
+            if e['type'] == 'stage' and (e.get('step') == step or step == 'draft_rooms' and e.get('step', '').startswith('draft_rooms-')) and e.get('stage') is not None]
 
 
 def _check_stage_events(status, step):
+    if step == 'draft_rooms':
+        for sid in sorted({e['step'] for e in status['events'] if e.get('step', '').startswith('draft_rooms-')}):
+            _check_stage_events(status, sid)
+        return
     current = None
     for e in status['events']:
         if e.get('step') != step:
@@ -452,9 +460,10 @@ def test_pieces_arrive_in_order_before_the_step_settles():
     rooms = [(e['kind'], e['stage'], e['piece']) for e in _pieces(st, 'draft_rooms') if e['kind'] == 'room']
     check(rooms == [('room', 'rooms', r) for r in ROOMS['rooms']],
           ('the rooms read streams its rooms too', [(k, s) for k, s, _ in rooms]))
-    settled = _settled_seq(st, 'draft_rooms')
-    check(settled is not None and all(e['seq'] < settled for e in _pieces(st, 'draft_rooms')),
-          ('every room arrives before the rooms step settles', settled))
+    for sid in ('draft_rooms-1', 'draft_rooms-2'):
+        settled = _settled_seq(st, sid)
+        check(settled is not None and all(e['seq'] < settled for e in _pieces(st, sid)),
+              ('every room arrives before its rooms step settles', sid, settled))
     _check_stage_events(st, 'draft_rooms')
 
 
@@ -528,7 +537,7 @@ def test_continue_after_stop_rereads_on_the_model_as_it_stands():
     again = StreamReader()
     st = _continue(b, again)
     check(st['state'] == 'done', ('Continue finishes the build', st['state'], st.get('pause')))
-    check(again.kinds().count('draft') == 1 and again.kinds().count('draft_rooms') == 1,
+    check(again.kinds().count('draft') == 1 and again.kinds().count('draft_rooms') == 2,
           ('Continue reads the stopped step again, then the later steps', again.kinds()))
     house = _house(bid)
     ids = {w['id'] for w in house['walls']}

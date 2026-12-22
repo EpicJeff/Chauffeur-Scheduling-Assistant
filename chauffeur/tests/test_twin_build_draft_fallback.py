@@ -1,4 +1,4 @@
-"""One floor at a time when the whole set does not fit, and rooms read whole
+"""One floor at a time when the whole set does not fit, and scoped rooms reads
 (plan docs/superpowers/plans/2026-11-08-house-editor-whole-building-draft.md,
 Task 9; spec docs/superpowers/specs/2026-11-08-house-editor-whole-building-draft-design.md
 section 4 (rooms) and section 5 "Per-level fallback"; Task 5 review carry-forwards).
@@ -12,8 +12,8 @@ section 4 (rooms) and section 5 "Per-level fallback"; Task 5 review carry-forwar
   in Task 7: "The drawings could not be read as one building.", Try again
   rereads the drawings.
 - The build log says "The drawings were read one floor at a time." once.
-- draft_rooms: after the draft settles, one read with the floor pages whole
-  plus the settled levels, exterior walls and openings. Rooms and interior
+- draft_rooms: after the draft settles, one read per level with its floor pages
+  plus that level's settled outline, exterior walls and openings. Rooms and interior
   walls come back in feet and settle as is. A room or wall outside its level's
   outline becomes a ghost with a plain why. A reply with rooms and no walls
   key (no interior walls) still settles its rooms.
@@ -138,7 +138,9 @@ class FallbackReader(Reader):
         if kind == 'draft_level':
             return copy.deepcopy(self.levels.get(_scope(context), {}))
         if kind == 'draft_rooms':
-            return copy.deepcopy(self.rooms)
+            return {key: [copy.deepcopy(p) for p in self.rooms.get(key, [])
+                          if not context.get('level') or p['level'] == context['level']]
+                    for key in ('rooms', 'walls')}
         return super().__call__(kind, images, context, run=run, step=step)
 
 
@@ -289,7 +291,7 @@ def _check_whole_house(house, label):
     check(host is not None and host['level'] == awnings[0]['level'],
           (label, 'the awning keeps an existing host on its own floor', awnings[0], host))
     for piece in [*_wall_runs(house['walls']), *house['openings'], *sections]:
-        if piece.get('src', {}).get('step') != 'draft_rooms':
+        if not piece.get('src', {}).get('step', '').startswith('draft_rooms'):
             allowed = ('draft', 'roof_blocks') if piece in sections else ('draft',)
             check((piece.get('src') or {}).get('step') in allowed,
                   (label, 'every piece names the draft step', piece.get('src')))
@@ -321,15 +323,15 @@ def test_truncated_draft_runs_per_level():
     st = tb.status(b)
     check(st['state'] == 'done', ('a cut-off draft is read one floor at a time',
                                   st['state'], st.get('pause'), _trouble(st), _draft_reads(reader)))
-    check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms'],
+    check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms', 'draft_rooms'],
           ('draft, then the first floor, the upper floor and the roof, then rooms', _draft_reads(reader)))
     levels_calls = [c for c in reader.seen if c['kind'] == 'draft_level']
     check(all(c['step'] == 'draft' for c in levels_calls),
           ('the per-level reads run within the draft step', [c['step'] for c in levels_calls]))
     check(all(len(c['images']) >= 1 for c in levels_calls), ('each per-level read sees the drawings',
                                                             [len(c['images']) for c in levels_calls]))
-    check([s['id'] for s in tb.status(b)['steps']] == ['draft', 'draft_rooms', 'compose'],
-          ('no extra steps: the fallback lives inside the draft step', [s['id'] for s in tb.status(b)['steps']]))
+    check([s['id'] for s in tb.status(b)['steps']] == ['draft', 'draft_rooms-1', 'draft_rooms-2', 'compose'],
+          ('fallback reads stay inside draft; rooms steps are per level', [s['id'] for s in tb.status(b)['steps']]))
     house = _house(ts.current())
     _check_whole_house(house, 'per-level')
     logs = _logs(st)
@@ -349,7 +351,7 @@ def test_first_floor_failure_runs_per_level():
     st = tb.status(b)
     check(st['state'] == 'done', ('a draft whose first floor fails is read one floor at a time',
                                   st['state'], st.get('pause'), _trouble(st), _draft_reads(reader)))
-    check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms'],
+    check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms', 'draft_rooms'],
           _draft_reads(reader))
     house = _house(ts.current())
     _check_whole_house(house, 'after a failed first floor')
@@ -420,7 +422,7 @@ def test_fallback_stops_and_pauses_on_empty_level():
         tb.reread(b, 'draft', reader=good, inline=True)
         st = tb.status(b)
         check(st['state'] == 'done', (name, 'Try again reads it again', st['state'], st.get('pause'), _trouble(st)))
-        check(_draft_reads(good) == ['draft', 'draft_rooms'], (name, 'a whole draft needs no fallback',
+        check(_draft_reads(good) == ['draft', 'draft_rooms', 'draft_rooms'], (name, 'a whole draft needs no fallback',
                                                               _draft_reads(good)))
         house = _house(ts.current())
         l1 = [w for w in house['walls'] if w['level'] == 'L1' and w.get('exterior')]
@@ -445,6 +447,8 @@ def test_fallback_failed_upper_floor_is_ghost_and_still_reads_roof():
     check(st['state'] == 'done' and not st.get('pause'), (st['state'], st.get('pause'), _trouble(st)))
     check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms'],
           _draft_reads(reader))
+    check([c['context']['level'] for c in reader.seen if c['kind'] == 'draft_rooms'] == ['L1'],
+          'ghost levels get no rooms read')
     house = _house(ts.current())
     upper = next(l for l in house['levels'] if l['id'] == 'L2')
     why = 'The upper floor extends more than 2 ft beyond the floor below.'
@@ -550,24 +554,25 @@ def test_rooms_read_settles_rooms_and_interior_walls():
         st = tb.status(b)
         check(st['state'] == 'done', (name, st['state'], st.get('pause'), _trouble(st), _draft_reads(reader)))
         rooms_calls = [c for c in reader.seen if c['kind'] == 'draft_rooms']
-        check(len(rooms_calls) == 1, (name, 'one rooms read', _draft_reads(reader)))
-        check(_draft_reads(reader)[-1] == 'draft_rooms', (name, 'rooms are read after the draft settles',
-                                                          _draft_reads(reader)))
-        call = rooms_calls[0]
-        check(len(call['images']) == 2, (name, 'the rooms read sees the two floor pages whole', len(call['images'])))
-        settled = _settled(call['context'])
-        check({'levels', 'walls', 'openings'} <= set(settled), (name, sorted(settled)))
-        check(sorted(l.get('id') for l in settled['levels']) == ['L1', 'L2'],
-              (name, 'with both settled levels', [l.get('id') for l in settled['levels']]))
-        check(len(settled['walls']) >= 22 and all(w.get('exterior') for w in settled['walls'])
-              and all(w.get('state') != 'ghost' for w in settled['walls']),
-              (name, 'with the settled exterior walls', len(settled['walls'])))
-        check({'L1', 'L2'} <= {w.get('level') for w in settled['walls']},
-              (name, 'from both levels', {w.get('level') for w in settled['walls']}))
-        check(len(settled['openings']) >= 18, (name, 'with the settled openings', len(settled['openings'])))
+        check(len(rooms_calls) == 2, (name, 'one rooms read per level', _draft_reads(reader)))
+        check(_draft_reads(reader)[-2:] == ['draft_rooms', 'draft_rooms'], _draft_reads(reader))
+        check(sum(len(_settled(c['context'])['walls']) for c in rooms_calls) >= 22,
+              (name, 'all settled exterior walls are supplied across the reads'))
+        check(sum(len(_settled(c['context'])['openings']) for c in rooms_calls) >= 18,
+              (name, 'all settled openings are supplied across the reads'))
+        for call, lid in zip(rooms_calls, ('L1', 'L2')):
+            check(len(call['images']) == 1, (name, lid, 'only this floor page', len(call['images'])))
+            settled = _settled(call['context'])
+            check({'levels', 'walls', 'openings', 'stairs'} <= set(settled), (name, sorted(settled)))
+            check([l['id'] for l in settled['levels']] == [lid], (name, lid, settled['levels']))
+            check(settled['walls'] and all(w['level'] == lid and w.get('exterior')
+                  and w.get('state') != 'ghost' for w in settled['walls']), (name, lid, settled['walls']))
+            carriers = {w['id'] for w in settled['walls']}
+            check(settled['openings'] and all(o.get('wall') in carriers for o in settled['openings']),
+                  (name, lid, settled['openings']))
 
         house = _house(ts.current())
-        rooms = {r['name']: r for r in house['rooms'] if r.get('src', {}).get('step') == 'draft_rooms'}
+        rooms = {r['name']: r for r in house['rooms'] if r.get('src', {}).get('step', '').startswith('draft_rooms')}
         check(set(rooms) == {'Kitchen', 'Study'}, (name, 'both rooms are in the plan', list(rooms)))
         for room, given, partition in ((rooms['Kitchen'], KITCHEN, PARTITION_L1), (rooms['Study'], STUDY, PARTITION_L2)):
             # A room is the region its walls enclose (spec 4.2, R36): where the
@@ -579,12 +584,12 @@ def test_rooms_read_settles_rooms_and_interior_walls():
             check(room.get('state') == 'settled' and room['level'] == given['level']
                   and (room['polygon'] == given['polygon'] or (cut and inside)),
                   (name, 'each room settles in feet as is', room))
-        walls = [w for w in house['walls'] if w.get('src', {}).get('step') == 'draft_rooms']
+        walls = [w for w in house['walls'] if w.get('src', {}).get('step', '').startswith('draft_rooms')]
         check(len(walls) == 2 and all(w.get('state') == 'settled' and not w.get('exterior') for w in walls),
               (name, 'both interior walls settle', walls))
         got = {(w['level'], tuple(w['from']), tuple(w['to'])) for w in walls}
         check(got == {('L1', (10, 15), (10, 25)), ('L2', (23, 16), (23, 30))}, (name, 'walls in feet as is', got))
-        events = [e for e in st['events'] if e['type'] == 'settled' and e.get('step') == 'draft_rooms']
+        events = [e for e in st['events'] if e['type'] == 'settled' and e.get('step', '').startswith('draft_rooms')]
         pieces = [p for e in events for p in e.get('pieces', [])]
         check(len([p for p in pieces if 'polygon' in p and p.get('name') in ('Kitchen', 'Study')]) == 2
               and len([p for p in pieces if 'from' in p and 'to' in p]) == 2,
@@ -606,12 +611,12 @@ def test_room_outside_outline_is_ghost():
     st = tb.status(b)
     check(st['state'] == 'done', ('a stray room never pauses', st['state'], st.get('pause'), _trouble(st)))
     house = _house(ts.current())
-    rooms = {r['name']: r for r in house['rooms'] if r.get('src', {}).get('step') == 'draft_rooms'}
+    rooms = {r['name']: r for r in house['rooms'] if r.get('src', {}).get('step', '').startswith('draft_rooms')}
     check(rooms.get('Kitchen', {}).get('state') == 'settled', ('the room inside settles', rooms.get('Kitchen')))
     loft = rooms.get('Loft')
     check(loft is not None and loft.get('state') == 'ghost', ('the room outside its level stays, as a ghost', loft))
     check(_plain(loft.get('why'), house), ('with a plain why', loft.get('why')))
-    walls = {(w['level'], tuple(w['from'])): w for w in house['walls'] if w.get('src', {}).get('step') == 'draft_rooms'}
+    walls = {(w['level'], tuple(w['from'])): w for w in house['walls'] if w.get('src', {}).get('step', '').startswith('draft_rooms')}
     inside = walls.get(('L1', (10, 15)))
     check(inside is not None and inside.get('state') == 'settled', ('the partition inside settles', inside))
     for key in (('L2', (50, 30)), ('L1', (80, 30))):
@@ -619,11 +624,11 @@ def test_room_outside_outline_is_ghost():
         check(wall is not None and wall.get('state') == 'ghost', ('a wall outside its level stays, as a ghost', key, wall))
         check(_plain(wall.get('why'), house), ('with a plain why', key, wall.get('why')))
     ghost_ids = {loft['id']} | {w['id'] for k, w in walls.items() if k != ('L1', (10, 15))}
-    events = [e for e in st['events'] if e['type'] == 'ghost' and e.get('step') == 'draft_rooms']
+    events = [e for e in st['events'] if e['type'] == 'ghost' and e.get('step', '').startswith('draft_rooms')]
     check(ghost_ids <= {(e.get('piece') or {}).get('id') for e in events},
           ('a ghost event for each stray piece', [e.get('piece') for e in events]))
     check(all(_plain(e.get('why'), house) for e in events), [e.get('why') for e in events])
-    settled = [p for e in st['events'] if e['type'] == 'settled' and e.get('step') == 'draft_rooms'
+    settled = [p for e in st['events'] if e['type'] == 'settled' and e.get('step', '').startswith('draft_rooms')
                for p in e.get('pieces', [])]
     check(not any(p.get('id') in ghost_ids for p in settled), 'a ghost is never in the settled event')
     raw = [line for line in _logs(st) if _has_raw_id(line, house)]
@@ -637,13 +642,13 @@ def test_rooms_reply_without_walls_settles_rooms():
     st = tb.status(b)
     check(st['state'] == 'done', (st['state'], st.get('pause'), _trouble(st)))
     house = _house(ts.current())
-    rooms = {r['name']: r for r in house['rooms'] if r.get('src', {}).get('step') == 'draft_rooms'}
+    rooms = {r['name']: r for r in house['rooms'] if r.get('src', {}).get('step', '').startswith('draft_rooms')}
     check(set(rooms) == {'Kitchen', 'Study'}, ('a reply with no interior walls still settles its rooms',
                                                [r.get('name') for r in house['rooms']]))
     check(all(r.get('state') == 'settled' for r in rooms.values()), [r.get('state') for r in rooms.values()])
-    check(not [w for w in house['walls'] if w.get('src', {}).get('step') == 'draft_rooms'],
+    check(not [w for w in house['walls'] if w.get('src', {}).get('step', '').startswith('draft_rooms')],
           'no interior walls were read, so none settle')
-    rooms_logs = [e.get('text') for e in st['events'] if e['type'] == 'log' and e.get('step') == 'draft_rooms']
+    rooms_logs = [e.get('text') for e in st['events'] if e['type'] == 'log' and e.get('step', '').startswith('draft_rooms')]
     check('Some parts of this drawing need checking.' not in rooms_logs,
           ('a reply without interior walls is a whole answer, not a problem', rooms_logs))
 
@@ -653,7 +658,7 @@ def test_empty_whole_draft_uses_per_floor_fallback():
     reader = FallbackReader(draft={'building': {'levels': []}})
     b = tb.start({'part': 'house'}, reader=reader, inline=True)
     check(tb.status(b)['state'] == 'done', tb.status(b))
-    check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms'],
+    check(_draft_reads(reader) == ['draft', 'draft_level L1', 'draft_level L2', 'draft_level roof', 'draft_rooms', 'draft_rooms'],
           _draft_reads(reader))
 
 
