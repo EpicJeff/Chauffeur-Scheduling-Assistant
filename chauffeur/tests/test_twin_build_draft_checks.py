@@ -20,14 +20,14 @@ def test_rooms_in_feet_and_settled_context():
     check(tb.status(build)['state'] == 'done', tb.status(build)['pause'])
     call = next(c for c in reader.seen if c['kind'] == 'draft_rooms')
     settled = call['context']['settled']
-    check(set(settled) == {'levels', 'walls', 'openings'}, settled.keys())
-    check(len(settled['levels']) == 2 and all(w['exterior'] for w in settled['walls']), 'settled exterior frame')
+    check(set(settled) == {'levels', 'walls', 'openings', 'stairs'}, settled.keys())
+    check([l['id'] for l in settled['levels']] == ['L1'] and all(w['exterior'] for w in settled['walls']), 'settled exterior frame')
     house = _house(ts.current())
     room = next(r for r in house['rooms'] if r['name'] == 'Kitchen')
-    wall = next(w for w in house['walls'] if w.get('src', {}).get('step') == 'draft_rooms')
+    wall = next(w for w in house['walls'] if w.get('src', {}).get('step', '').startswith('draft_rooms'))
     check(room['polygon'] == reader.rooms['rooms'][0]['polygon'], room)
     check(wall['from'] == [10, 15] and wall['to'] == [10, 25], wall)
-    check(room['src']['step'] == wall['src']['step'] == 'draft_rooms', (room, wall))
+    check(room['src']['step'] == wall['src']['step'] == 'draft_rooms-1', (room, wall))
 
 
 def test_each_geometric_failure_stays_a_ghost():
@@ -76,7 +76,7 @@ def test_checks_follow_snap_and_reread_invalidates_rooms():
     tb.reread(build, 'draft', reader=again, inline=True)
     check(tb.status(build)['state'] == 'done', tb.status(build)['pause'])
     check(_read_kinds(again).count('outline') == 1
-          and [kind for kind in _read_kinds(again) if kind != 'outline'] == ['draft', 'draft_rooms'],
+          and [kind for kind in _read_kinds(again) if kind != 'outline'] == ['draft', 'draft_rooms', 'draft_rooms'],
           _read_kinds(again))
 
 
@@ -134,7 +134,8 @@ def test_open_ends_only_and_rooms_keep_the_level():
     ghosts = [w for w in walls if w['state'] == 'ghost']
     check(len(ghosts) == 2 and all(abs(w['to'][1] - 52) < .1 or abs(w['from'][1] - 52) < .1
                                   for w in ghosts), ghosts)
-    context = next(c['context']['settled'] for c in reader.seen if c['kind'] == 'draft_rooms')
+    context = next(c['context']['settled'] for c in reader.seen
+                   if c['kind'] == 'draft_rooms' and c['context']['level'] == 'L2')
     check(any(l['id'] == 'L2' for l in context['levels']), context['levels'])
     check(all(w['state'] == 'settled' for w in context['walls']), context['walls'])
 

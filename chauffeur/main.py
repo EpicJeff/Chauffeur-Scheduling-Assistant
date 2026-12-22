@@ -9792,7 +9792,7 @@ def house_editor_sheets():
 
 
 def _house_editor_sheets():
-    from services import twin_store, twin_edit, twin_place, twin_cost
+    from services import twin_store, twin_edit, twin_place, twin_cost, twin_build
     with twin_store.LIFECYCLE:
         place = twin_store.place()
         sources, roles, registrations = twin_store.sources(), twin_store.page_roles(), twin_store.registrations()
@@ -9834,7 +9834,8 @@ def _house_editor_sheets():
         draft = twin_cost.estimate('draft', len(rows) + photos)
         photo_map = tagged_photos * twin_cost.estimate('photo_map', 2)
         roof_observe = twin_cost.estimate('roof_observe', 1 + min(8, tagged_photos)) if tagged_photos else 0
-        rooms = twin_cost.estimate('draft_rooms', floors)
+        rooms = sum(twin_cost.estimate('draft_rooms', len(s['pages']))
+                          for s in twin_build._rooms_steps([r for r in rows if r['role'] == 'floor']))
         finishes = twin_cost.estimate('finishes', tagged_photos) if photos else 0
         build_estimates[building['id']] = {'draft': draft, 'draft_rooms': rooms,
                                            'photo_map': photo_map, 'roof_observe': roof_observe,

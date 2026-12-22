@@ -115,6 +115,21 @@ def test_crossing_wall_within_distance_tolerance_is_not_a_retrace():
     assert tb._rooms_wall_remainders([wall], [host]) == [wall]
 
 
+def test_rooms_wall_near_ghost_exterior_does_not_clear_settled_exterior():
+    settled = dict(id='outside', level='L1', exterior=True, state='settled',
+        src={'step': 'draft'}, **{'from': [0, 0], 'to': [20, 0]})
+    ghost = dict(settled, id='ghost', state='ghost', **{'from': [0, 10], 'to': [10, 10]})
+    house = dict(walls=[copy.deepcopy(settled), copy.deepcopy(ghost)],
+                 rooms=[], openings=[])
+    fragment = dict(rooms=[], walls=[dict(id='read', level='L1', exterior=False,
+        height=9, thickness=.5, **{'from': [0, 10.5], 'to': [20, 10.5]})])
+    tb._merge_draft({'existing': True}, tb._step('draft_rooms', level='L1'), fragment,
+                    house, tombstones=[])
+    assert next(w for w in house['walls'] if w['id'] == 'outside') == settled
+    assert next(w for w in house['walls'] if w['id'] == 'ghost') == ghost
+    assert any(not w['exterior'] and w['state'] == 'settled' for w in house['walls']), house['walls']
+
+
 def test_rooms_context_includes_opening_hosts():
     _, contexts = run_rooms([10, 15], [10, 0])
     assert contexts
@@ -167,6 +182,8 @@ if __name__ == '__main__':
                   test_crossing_wall_within_distance_tolerance_is_not_a_retrace))
     tests.append(('rooms_context_includes_opening_hosts', test_rooms_context_includes_opening_hosts))
     tests.append(('multiple_diagonal_hosts_and_reread', test_multiple_diagonal_hosts_and_reread))
+    tests.append(('rooms_wall_near_ghost_exterior_does_not_clear_settled_exterior',
+                  test_rooms_wall_near_ghost_exterior_does_not_clear_settled_exterior))
     for name, test in tests:
         try:
             test()

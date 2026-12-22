@@ -399,9 +399,11 @@ Omit geometry outside the requested scope; never repeat or revise settled levels
 Your whole reply, reasoning included, must fit in 32000 tokens: stop reasoning
 by about 20000 and leave the rest for the JSON.
 ''' + _DRAFT_OUTPUT
-PROMPTS['draft_rooms'] = '''Read room boundaries and INTERIOR walls from the
-floor pages, given the settled building (levels, exterior walls, openings and
-the host walls of settled interior openings) in context.
+PROMPTS['draft_rooms'] = '''Read ONE named level, identified by context.level and
+context.level_name, from ONLY that level's floor pages. Read its room boundaries
+and EVERY partition wall, including closets and knee walls. Read INTERIOR walls
+given that level's settled outline, exterior walls, openings, stairs and the
+host walls of settled interior openings in context.
 These host walls are settled and fixed; do not return them.
 Keep its level ids, outlines and shared coordinate frame exactly.
 Return only {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
@@ -799,6 +801,17 @@ def _parse_draft(kind, answer, v, context=None):
         for item in out.get('rooms', []):
             if not item['name'].strip():
                 item['name'] = 'Room'
+        if context and context.get('level'):
+            for key in ('rooms', 'walls'):
+                kept = []
+                for i, item in enumerate(out.get(key, [])):
+                    if item['level'] != context['level']:
+                        v.bad(f'draft_rooms.{key}[{i}].level',
+                              f"outside the requested level {context['level']}")
+                    else:
+                        kept.append(item)
+                if key in out:
+                    out[key] = kept
         return out
 
     building_fields = {

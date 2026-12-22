@@ -553,6 +553,7 @@ def test_parse_draft_rooms_without_walls():
 def test_draft_rooms_prompt_scope():
     prompt = twin_reads.PROMPTS['draft_rooms']
     for words in ('PRINTED DIMENSION STRINGS', 'INTERIOR walls', 'knee walls', 'level ids',
+                  'ONE named level', 'EVERY partition wall', 'closets',
                   'thickness is in feet', 'stop reasoning\nby about 20000',
                   'host walls of settled interior openings',
                   'These host walls are settled and fixed; do not return them.'):

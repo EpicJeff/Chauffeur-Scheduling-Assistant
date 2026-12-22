@@ -44,6 +44,75 @@ def features(result, index=0):
 
 
 class ScorerTests(unittest.TestCase):
+    def test_wall_coverage_ignores_segment_splits_for_both_classes(self):
+        for exterior in (False, True):
+            h, g = house(), house()
+            for plan, split in ((h, 17.8), (g, 8)):
+                b = plan['buildings'][0]
+                b['walls'] = [dict(id=str(i), level='L1', exterior=exterior,
+                    height=9, **{'from': [a, 0], 'to': [z, 0]})
+                    for i, (a, z) in enumerate(((0, split), (split, 31)))]
+                b['openings'] = []
+            f = features(score(g, h))['exterior_walls' if exterior else 'interior_walls']
+            self.assertEqual((f['precision'], f['recall'], f['metric']), (1, 1, 1), f)
+            self.assertLess(f['segment_f1'], 1)
+            self.assertTrue(f['pass'])
+            self.assertEqual(f['worst'], [])
+
+    def test_wall_coverage_rejects_offset_direction_and_level(self):
+        h = house()
+        h['buildings'][0]['walls'] = [dict(id='inside', level='L1', exterior=False,
+            height=9, **{'from': [0, 10], 'to': [20, 10]})]
+        h['buildings'][0]['openings'] = []
+        for change in ('offset', 'angle', 'level'):
+            g = deepcopy(h)
+            b = g['buildings'][0]
+            w = b['walls'][0]
+            if change == 'offset':
+                w.update({'from': [0, 12], 'to': [20, 12]})
+            elif change == 'angle':
+                w.update({'from': [10-10*math.cos(math.radians(15)), 10-10*math.sin(math.radians(15))],
+                          'to': [10+10*math.cos(math.radians(15)), 10+10*math.sin(math.radians(15))]})
+            else:
+                b['levels'].append(dict(id='L2', elevation=10, ceiling=9, outline=[]))
+                w['level'] = 'L2'
+            f = features(score(g, h))['interior_walls']
+            self.assertEqual(f['metric'], 0, (change, f))
+
+    def test_wall_coverage_weights_lengths_and_lists_longest_uncovered_stretches(self):
+        h, g = house(), house()
+        for plan, lengths in ((h, (10, 2.1)), (g, (4, 2.1))):
+            b = plan['buildings'][0]
+            b['openings'] = []
+            b['walls'] = [dict(id=str(i), level='L1', exterior=False, height=9,
+                **{'from': [0, 5*i], 'to': [length, 5*i]}) for i, length in enumerate(lengths)]
+        f = features(score(g, h, worst=1))['interior_walls']
+        self.assertEqual(f['precision'], 1)
+        # The 0.75 ft endpoint tolerance covers another three quarter-foot bins.
+        self.assertAlmostEqual(f['recall'], (4.75+2.1)/12.1)
+        self.assertEqual(len(f['worst']), 1)
+        self.assertEqual(f['worst'][0]['side'], 'hand')
+        self.assertAlmostEqual(f['worst'][0]['length_ft'], 5.25)
+        self.assertEqual(f['worst'][0]['position'], [7.375, 0])
+        self.assertIn('5.250 ft', format_scorecard(score(g, h)))
+
+    def test_door_on_differently_split_carrier_matches(self):
+        h, g = house(), house()
+        for plan, split in ((h, 17.8), (g, 15.5)):
+            b = plan['buildings'][0]
+            b['walls'][0]['to'] = [split, 0]
+            b['walls'].append(dict(b['walls'][0], id='right', **{'from': [split, 0], 'to': [30, 0]}))
+            b['openings'][0].update(wall='right', at=22-split)
+        self.assertEqual(features(score(g, h))['openings']['f1'], 1)
+
+    def test_carrier_cannot_extrapolate_or_change_class(self):
+        from tools.twin_score import _same_carrier
+        a = dict(exterior=False, **{'from': [0, 0], 'to': [4, 0]})
+        b = dict(exterior=False, **{'from': [5, 0], 'to': [10, 0]})
+        self.assertFalse(_same_carrier(a, b, [3, 0], [6, 0]))
+        b.update({'from': [0, 0], 'exterior': True})
+        self.assertFalse(_same_carrier(a, b, [3, 0], [3, 0]))
+
     def test_null_state_and_place_are_absent(self):
         for state in (None, {'place': None}, {'place': {'buildings': None}}):
             with self.subTest(state=state):
@@ -80,7 +149,11 @@ class ScorerTests(unittest.TestCase):
         for feature, missing in (('exterior_walls', 'upper-wall'), ('openings', 'upper-opening')):
             f = features(score(g, h, worst=100))[feature]
             miss = next(m for m in f['worst'] if m['id'] == missing)
-            self.assertEqual(miss['reason'], 'no eligible one-to-one match', f)
+            if feature == 'exterior_walls':
+                self.assertIn('no same-level, same-class wall', miss['reason'], f)
+                self.assertEqual(miss['length_ft'], 30)
+            else:
+                self.assertEqual(miss['reason'], 'no eligible one-to-one match', f)
 
     def test_height_errors_do_not_cascade_to_upper_features(self):
         h = house()
@@ -203,7 +276,8 @@ class ScorerTests(unittest.TestCase):
         self.assertIn('level L2 vs L1', features(score(g, h))['openings']['worst'][0]['reason'])
         g = house()
         g['buildings'][0]['walls'][-1]['to'] = [10, 12]
-        self.assertIn('overlap 0.500 < 0.700', features(score(g, h))['interior_walls']['worst'][0]['reason'])
+        self.assertIn('uncovered centreline stretch 11.250 ft',
+                      features(score(g, h))['interior_walls']['worst'][0]['reason'])
         g = house()
         g['buildings'][0]['openings'].append(dict(deepcopy(g['buildings'][0]['openings'][0]), id='duplicate'))
         f = features(score(g, h))['openings']
@@ -328,7 +402,11 @@ class ScorerTests(unittest.TestCase):
         fs = features(score(g, h))
         self.assertEqual(fs['outline']['metric'], 1, fs['outline'])
         g['buildings'][0]['levels'][1]['outline'] = deepcopy(g['buildings'][0]['levels'][0]['outline'])
-        self.assertFalse(features(score(g, h))['outline']['pass'])
+        outline = features(score(g, h))['outline']
+        self.assertTrue(outline['pass'], outline)
+        self.assertEqual(outline['metric'], 1)
+        self.assertEqual(outline['levels'][1]['info'], 'hand has no outline')
+        self.assertIn('hand has no outline', format_scorecard(score(g, h)))
 
     def test_one_to_one_and_worst_limit(self):
         h, g = house(), house()
