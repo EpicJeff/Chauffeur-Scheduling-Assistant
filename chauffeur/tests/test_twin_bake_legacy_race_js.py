@@ -37,6 +37,20 @@ check('settle_skips_pages_already_migrated_by_another_baker',async()=>{
  assert.deepEqual(server.manifests.get(key).pageIntegrity,before);assert.deepEqual(server.pages,pages);
  assert.equal(server.writes(since).filter(c=>c.path.endsWith('.png')).length,0);
 });
+check('settle_retains_the_incomplete_manifest_seen_under_the_lease',async()=>{
+ const {ctx,server,m}=await legacy(),path=`api/house/bakes/${ctx.atlas.key}`;
+ const baker=makeBaker(ctx,server,list,{round:43,owner:'desk-b'});
+ assert.deepEqual(await baker.staleLights(),[]);
+ const {withBakeLease}=await import(file('static/twin/bake/bake_lock.js'));
+ const latest=structuredClone(m);latest.complete=false;delete latest.lights.k1;
+ await withBakeLease(server.api,path,'desk-a',()=>true,async()=>{
+  const r=await server.api(path,{method:'PUT',headers:{'X-Bake-Owner':'desk-a'},body:JSON.stringify(latest)});assert.ok(r.ok);
+ });
+ const since=server.calls.length;
+ assert.equal(await baker.settle(),false,'cannot certify a bake after a competing write removed a light');
+ assert.deepEqual(server.writes(since),[]);
+ assert.deepEqual(await baker.staleLights(),['k1'],'subsequent checks use the incomplete manifest found under the lease');
+});
 check('etag_change_without_a_manifest_receipt_also_blocks_stale_legacy_upload',async()=>{
  const {ctx,server,m}=await legacy(),key=ctx.atlas.key;
  const b=makeBaker(ctx,server,list,{inspectLegacy:true,owner:'desk-b'});assert.deepEqual(await b.staleLights(),[]);
