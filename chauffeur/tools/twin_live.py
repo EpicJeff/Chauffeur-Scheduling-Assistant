@@ -599,6 +599,7 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
     service diagnostics because even a swallowed exception can echo a key.
     """
     notes, secrets, log = [], [], io.StringIO()
+    stderr = sys.stderr
     wrapped, costs, started, first = None, None, 0, None
     status_log, code = [], 1
     try:
@@ -712,6 +713,11 @@ def build_place(buildings, plot, photos, budget, models, *, key_dir=None,
                     raise ValueError('--photo-building must be an existing BUILDING_ID=IMG.')
                 assignments.setdefault(Path(filename).resolve(), []).append(bid)
             photo_paths = list(dict.fromkeys([*(Path(p).resolve() for p in photos), *assignments]))
+            unassigned = sum(path not in assignments for path in photo_paths)
+            if len(specs) > 1 and unassigned:
+                print(f"Warning: {unassigned} unassigned photo(s) will be assigned to "
+                      f"{specs[0]['id']} by default. Use --photo-building to assign each photo.",
+                      file=stderr)
             for path in photo_paths:
                 tags = assignments.get(path, [specs[0]['id']])
                 source = store.save_source('photo', path.name, path.read_bytes(), part=tags[0])

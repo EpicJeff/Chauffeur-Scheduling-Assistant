@@ -526,6 +526,26 @@ def scenario_resume_order_checks_and_key_requirement():
                 raise AssertionError('combined resume mode accepted')
 
 
+def scenario_unassigned_photo_warns_and_keeps_default():
+    root = Path(tempfile.mkdtemp(prefix='twin_live_build_photos_'))
+    args = inputs(root)
+    unassigned = root / 'unassigned.jpg'
+    unassigned.write_bytes(_jpeg())
+    args['photos'].append(unassigned)
+    engine_tests._fresh()
+    warning = io.StringIO()
+    with contextlib.redirect_stderr(warning):
+        code = _tool().build_place(**args, budget=10, models=['claude'], key_dir=_keys(),
+                                   reader=Reader(), ceiling=lambda kind: .01,
+                                   record_dir=root / 'reads', out=root / 'house.json')
+    check(code == 0, code)
+    check('unassigned' in warning.getvalue().lower()
+          and 'pool-house' in warning.getvalue(), warning.getvalue())
+    doc = json.loads((root / 'house.json').read_text())
+    check(sorted(doc['state']['place']['photo_tags'].values()) == [['main-house'], ['pool-house']],
+          doc['state']['place']['photo_tags'])
+
+
 def scenario_cli_photos_and_error_label():
     tool = _tool()
     root = Path(tempfile.mkdtemp(prefix='twin_live_build_cli_'))
@@ -551,6 +571,7 @@ if __name__ == '__main__':
                scenario_roles_and_terminal_pause, scenario_repeated_keys_and_error_redaction,
                scenario_concurrent_budget_and_paired_keys, scenario_disposable_outline_refused,
                scenario_late_failure_has_no_output, scenario_cli_photos_and_error_label,
+               scenario_unassigned_photo_warns_and_keeps_default,
                scenario_resume_partial_recordings, scenario_resume_order_checks_and_key_requirement):
         try:
             fn()

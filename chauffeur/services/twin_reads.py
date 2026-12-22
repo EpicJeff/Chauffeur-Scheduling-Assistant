@@ -271,7 +271,12 @@ LEVELS AND WALLS
 
 OPENINGS
 - Read every door swing and cased opening drawn on the plan, including ALL
-  interior doors and passages on interior walls. Every opening sits on a wall
+  interior doors and passages on interior walls. Sweep every room perimeter
+  and count each separate opening, including closets, pocket and bifold doors,
+  and the garage-to-house door. For paired leaves in one opening, give one
+  record for their shared opening. Distinguish vehicle doors (garage), passage
+  openings with no leaf (passage), and folding or sliding windows (window).
+  Every opening sits on a wall
   and names it (except the gable form below). Include each interior host wall
   with its level and full endpoints in walls, even though other partitions
   are left for the rooms read. Never attach an interior opening to an exterior
@@ -302,6 +307,9 @@ OPENINGS
   y0 end, rear the y1 end. For ridge "x", give y instead of x: y is the centre
   along the building y axis, front is the x0 end, rear the x1 end. Gable sill
   and head are measured above the section's PLATE, not the level's floor.
+  Cross-check each elevation and attic plan. Identify the storey whose floor
+  is directly below the sill, even if the roof plate belongs to a lower storey.
+  Emit the opening once, on the actual wall or gable containing it.
 
 FIXTURES
 - Rooms are closed by walls. Fixtures are anchors: read lights, switches,
@@ -374,8 +382,14 @@ PORCH, STAIRS AND PHOTOS
 - porches: [{id, polygon, floor, columns:[{at:[x,y],size}], screened}] for
   EVERY front, rear and side porch, open or screened; floor 0 for a slab porch.
   Put columns at every drawn post, with size in feet; screened is a boolean.
-- stairs: [{id, level, from:[x,y], to:[x,y], width, risers, rise_to}]. from is
-  the bottom, to the top, level the starting level, rise_to the reached elevation.
+- stairs: [{id, level, from:[x,y], to:[x,y], width, rise_to, to_level?,
+  risers?, risers_source?}]. Follow each flight's UP arrow tail to tip.
+  from is the foot and to the top in the uphill walking direction, including
+  on plans that show a DN arrow pointing the other way. Cross-check stacked
+  flights across their floor plans, then emit each on its starting level.
+  rise_to is the reached elevation in building feet. If it lands at another
+  storey, name it with to_level. Give risers and risers_source:"drawn" only
+  when the drawing explicitly prints the count. Otherwise omit both.
 - Photos confirm the front, roof forms and look, and supply unprinted HEIGHTS
   by the measuring rule in UNITS AND MEASURING. Never take a horizontal plan
   dimension from a photo. Example numbers explain the schema, never this building's dimensions.
@@ -428,8 +442,16 @@ given that level's settled outline, exterior walls, openings, stairs and the
 host walls of settled interior openings in context.
 These host walls are settled and fixed; do not return them.
 Keep its level ids, outlines and shared coordinate frame exactly.
-Return only {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
-from:[x,y],to:[x,y],height,thickness,exterior:false}]} in building feet.
+Return {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
+from:[x,y],to:[x,y],height,thickness,exterior:false}],
+openings:[{id,wall,kind,at,width,sill,head}]} in building feet.
+Sweep every room boundary for missing interior openings, including closets,
+pocket and bifold doors, the garage-to-house door and cased passages.
+Skip openings already shown in context. Name a settled interior wall or a new
+interior wall from this reply. Measure at from that wall's from endpoint to
+the opening centre; sill and head are above its floor. Kinds are door, slider,
+bifold, passage or window. Use window for folding or sliding glazing when
+the opening is a window. Use the printed size if shown.
 Give each room its name exactly as printed on the plan (e.g. BEDROOM 2,
 KITCHEN); use "Room" only when nothing is printed. Trace each room inside
 its level's outline, without overlapping other rooms, covering the enclosed
@@ -668,6 +690,15 @@ def _draft_opening_size(value, building, context, notes):
     return out
 
 
+_OPENING_KIND_ALIASES = {
+    'pocket door': 'slider', 'sliding door': 'slider',
+    'bifold door': 'bifold', 'bi fold door': 'bifold', 'folding door': 'bifold',
+    'bifold window': 'window', 'bi fold window': 'window', 'folding window': 'window',
+    'sliding window': 'window', 'cased opening': 'passage', 'opening': 'passage',
+    'garage door': 'garage', 'overhead garage door': 'garage',
+}
+
+
 def _parse_draft(kind, answer, v, context=None):
     """Check world-coordinate shapes; settling/normalize owns geometric gates.
 
@@ -676,7 +707,8 @@ def _parse_draft(kind, answer, v, context=None):
     """
     signed = lambda x, p: v.numeric(x, p, minimum=-1e308)
     positive = lambda x, p: v.numeric(x, p, positive=True)
-    size_notes = []
+    evidence_notes = []
+    building = None
 
     def boolean(value, path):
         if type(value) is not bool:
@@ -738,6 +770,9 @@ def _parse_draft(kind, answer, v, context=None):
         return out
 
     def opening(value, path):
+        if isinstance(value, dict) and isinstance(value.get('kind'), str):
+            label = ' '.join(value['kind'].lower().replace('-', ' ').split())
+            value = {**value, 'kind': _OPENING_KIND_ALIASES.get(label, label)}
         notes = []
         value = _draft_opening_size(value, building or {}, context, notes)
         out = v.fields(value, path, {
@@ -760,14 +795,16 @@ def _parse_draft(kind, answer, v, context=None):
                 'section': v.text, axis: signed})
         if reference is None:
             return None
-        size_notes.extend(notes)
+        evidence_notes.extend(notes)
         return {**out, **reference}
 
     def section(value, path):
         out = v.fields(value, path, {
             'id': v.text, 'kind': lambda x, p: v.choice(x, p, ('gable', 'hip', 'shed', 'flat')),
             'rect': rect, 'plate': signed, 'overhang': v.numeric}, {
-            'pitch': lambda x, p: v.numeric(x, p, maximum=24) if x is not None else None,
+            'pitch': lambda x, p: v.numeric(
+                x, p, minimum=-1e308 if value.get('kind') in ('gable', 'hip')
+                and value.get('pitch_source') == 'drawn' else 0, maximum=24) if x is not None else None,
             'name': v.text, 'level': v.text,
             'support': v.object,
             'host': lambda x, p: v.fields(x, p, {'wall': v.text, 'edge': integer}),
@@ -789,23 +826,26 @@ def _parse_draft(kind, answer, v, context=None):
                 side: lambda x, p: v.numeric(x, p, maximum=24) for side in ('x0', 'x1', 'y0', 'y1')})})
         if out is None:
             return None
+        gable_ends = value.get('gable_ends')
+        if 'gable_ends' in value and not isinstance(gable_ends, list):
+            v.bad(path + '.gable_ends', 'expected a list')
         if out['kind'] in ('gable', 'hip'):
             extra = v.fields(value, path, {'ridge': lambda x, p: v.choice(x, p, ('x', 'y'))})
             if extra is not None:
                 ridge = extra['ridge']
                 keys = (ridge + '0', ridge + '1')
                 styles = None
+                gables = (v.items(gable_ends, path + '.gable_ends',
+                                  lambda x, p: v.choice(x, p, keys))
+                          if isinstance(gable_ends, list) else None)
                 if 'ends' in value and v.object(value['ends'], path + '.ends') is not None:
                     styles = {}
                     for end, style in value['ends'].items():
                         if (v.choice(end, path + '.ends', keys) is not None
                                 and v.choice(style, path + '.ends.' + end, ('gable', 'hip', 'clip')) is not None):
                             styles[end] = style
-                elif isinstance(value.get('gable_ends'), list):
-                    gables = v.items(value['gable_ends'], path + '.gable_ends',
-                                     lambda x, p: v.choice(x, p, keys))
-                    if len(gables) == len(value['gable_ends']):
-                        styles = {end: 'gable' if end in gables else 'hip' for end in keys}
+                elif gables is not None and len(gables) == len(gable_ends):
+                    styles = {end: 'gable' if end in gables else 'hip' for end in keys}
                 if styles:
                     out['kind'], extra['ends'] = ridge_form(out['kind'], ridge, styles)
         elif out['kind'] == 'shed':
@@ -821,6 +861,10 @@ def _parse_draft(kind, answer, v, context=None):
             out['pitch'], out['pitch_source'] = pitch_from_evidence(
                 out['kind'], drawn=pitch if source == 'drawn' else None,
                 photos=pitch if source == 'photos' else None)
+        if (out['kind'] in ('gable', 'hip') and source == 'drawn'
+                and pitch is not None and pitch <= 0 and out['pitch_source'] == 'default'):
+            evidence_notes.append(
+                f"Roof {out['id']}: drawn pitch {pitch:g}:12 replaced by default {out['pitch']:g}:12.")
         notes = []
         normalize_support(out, notes)
         for note in notes:
@@ -851,7 +895,8 @@ def _parse_draft(kind, answer, v, context=None):
         {'id': v.text, 'wall': v.text})
     stair = lambda x, p: v.fields(x, p, {
         'level': v.text, 'from': point, 'to': point, 'width': positive,
-        'risers': positive, 'rise_to': signed}, {'id': v.text})
+        'rise_to': signed}, {'id': v.text, 'to_level': v.text, 'risers': positive,
+                            'risers_source': lambda x, p: v.choice(x, p, ('drawn', 'estimated'))})
     roof = lambda x, p: v.fields(x, p, {
         'sections': lambda x, p: v.items(x, p, section)}, {
         'extensions': lambda x, p: v.items(x, p, extension)})
@@ -910,15 +955,20 @@ def _parse_draft(kind, answer, v, context=None):
                 out['low_side'] = None
             return out if len(v.problems) == before else None
 
-        return v.fields(answer, kind, {
+        checked = v.fields(answer, kind, {
             'changes': lambda x, p: v.items(x, p, change),
             'add': additions,
             'remove': lambda x, p: v.items(x, p, v.text)}, {
             'notes': lambda x, p: v.items(x, p, v.text)}) or {}
+        if evidence_notes:
+            checked['notes'] = list(dict.fromkeys([*checked.get('notes', []), *evidence_notes]))
+        return checked
 
     if kind == 'draft_rooms':
+        building = answer
         out = v.fields(answer, kind, {'rooms': lambda x, p: v.items(x, p, room)},
-                       {'walls': lambda x, p: v.items(x, p, wall)}) or {}
+                       {'walls': lambda x, p: v.items(x, p, wall),
+                        'openings': lambda x, p: v.items(x, p, opening)}) or {}
         out.setdefault('walls', [])
         for item in out.get('rooms', []):
             if not item['name'].strip():
@@ -934,6 +984,8 @@ def _parse_draft(kind, answer, v, context=None):
                         kept.append(item)
                 if key in out:
                     out[key] = kept
+        if evidence_notes:
+            out['notes'] = list(dict.fromkeys(evidence_notes))
         return out
 
     building_fields = {
@@ -992,8 +1044,8 @@ def _parse_draft(kind, answer, v, context=None):
             out['checks'].pop('heights')
         else:
             out['checks']['heights'] = checked
-    if size_notes:
-        out['notes'] = list(dict.fromkeys([*out.get('notes', []), *size_notes]))
+    if evidence_notes:
+        out['notes'] = list(dict.fromkeys([*out.get('notes', []), *evidence_notes]))
     return out
 
 

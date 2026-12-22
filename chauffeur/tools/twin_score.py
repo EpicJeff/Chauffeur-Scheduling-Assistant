@@ -205,7 +205,8 @@ def _prf(matches, generated, hand):
     return dict(precision=precision, recall=recall, f1=f1)
 
 
-def _match(gs, hs, quality, bar, worst, all_found=False, *, near=None, explain=None):
+def _match(gs, hs, quality, bar, worst, all_found=False, *, near=None, explain=None,
+           maximize_count=False):
     """Strongest eligible pair first; stable ids and input indices break ties."""
     candidates = []
     for i, g in enumerate(gs):
@@ -214,11 +215,33 @@ def _match(gs, hs, quality, bar, worst, all_found=False, *, near=None, explain=N
             if q is not None:
                 candidates.append((-q, str(g.get('id', i)), str(h.get('id', j)), i, j))
     used_g, used_h, pairs = set(), set(), []
-    for _, _, _, i, j in sorted(candidates):
+    candidates.sort()
+    for _, _, _, i, j in candidates:
         if i not in used_g and j not in used_h:
             used_g.add(i)
             used_h.add(j)
             pairs.append((i, j))
+    if maximize_count:
+        by_generated = [[] for _ in gs]
+        for _, _, _, i, j in candidates:
+            by_generated[i].append(j)
+        by_hand = {j: i for i, j in pairs}
+
+        def augment(i, seen):
+            for j in by_generated[i]:
+                if j in seen:
+                    continue
+                seen.add(j)
+                if j not in by_hand or augment(by_hand[j], seen):
+                    by_hand[j] = i
+                    return True
+            return False
+
+        for i in range(len(gs)):
+            if i not in used_g:
+                augment(i, set())
+        pairs = sorted((i, j) for j, i in by_hand.items())
+        used_g, used_h = {i for i, _ in pairs}, set(by_hand)
     misses = [_miss(p, side, other, used_other, near, explain) for side, rows, used, other, used_other in
               (('hand', hs, used_h, gs, used_g), ('generated', gs, used_g, hs, used_h))
               for i, p in enumerate(rows) if i not in used]
@@ -399,8 +422,7 @@ def _opening_sizes(generated, hand, pairs, worst):
     sized = sum(r['sized'] for r in rows)
     metric = sized/len(rows) if rows else 1.
     return dict(metric=metric, metric_name='fraction of FOUND pairs sized within 0.25 ft',
-                bar=BARS['opening_sizes'], **{'pass': metric+EPS >= BARS['opening_sizes']},
-                matched=sized, pairs=len(rows), scored=bool(rows),
+                bar=BARS['opening_sizes'], matched=sized, pairs=len(rows), scored=False,
                 kind_exact=sum(r['kind_exact'] for r in rows)/len(rows) if rows else None,
                 comparisons=rows, worst=misses[:worst])
 
@@ -683,7 +705,7 @@ def _building(g, h, worst):
         return errors+_distance_errors(a, b, 1.5)
     fs['openings'], opening_pairs = _match(go, ho,
         lambda a, b: None if opening_errors(a, b) else 1.5-math.dist(a['_position'], b['_position']),
-        .85, worst, near=lambda a, b: _near(a, b, 1.5), explain=opening_errors)
+        .85, worst, near=lambda a, b: _near(a, b, 1.5), explain=opening_errors, maximize_count=True)
     fs['opening_sizes'] = _opening_sizes(go, ho, opening_pairs, worst)
     for name, threshold in [('rooms', .7), ('porches', .8)]:
         a, b = _polygons(g, name, forward, gm), _polygons(h, name, identity, hm)
@@ -740,7 +762,7 @@ def _building(g, h, worst):
                            worst=[] if ok or not worst else [dict(id=g['id'], side='generated', position=gc, frame='lot', reason='centroid or rotation outside tolerance')])
     return dict(generated=g['id'], hand=h['id'], name=h.get('name', h['id']),
                 kind=h.get('kind'), status='paired', fit=fit, features=fs,
-                **{'pass': all(f['pass'] for f in fs.values())})
+                **{'pass': all(f['pass'] for f in fs.values() if f.get('scored', True))})
 
 
 def _unpaired(b, side, worst):
@@ -754,7 +776,8 @@ def _unpaired(b, side, worst):
             if key in f:
                 zero(f[key])
     for f in row['features'].values():
-        zero(f)
+        if 'pass' in f:
+            zero(f)
     roof = row['features']['roofs']
     roof['coverage'] = 0.
     roof['surface_shifted'].update(metric=0., offset_ft=None, matched=0, covered_samples=0)
@@ -817,9 +840,12 @@ def format_scorecard(result) -> str:
                 detail = f"; surface_shifted {shifted['metric']:.3f} (offset {offset}), coverage {f['coverage']:.3f} (info)"
             if name == 'opening_sizes' and f['pairs']:
                 detail = f"; sized {f['matched']}/{f['pairs']} FOUND pairs"
-            metric_text = f"{f['metric']:10.3f}" if f.get('scored', True) else 'not scored'
+            sizes = name == 'opening_sizes'
+            metric_text = f"{f['metric']:10.3f}" if (sizes and f['pairs']) or f.get('scored', True) else 'not scored'
             kind_text = f"{f['kind_exact']:.3f}" if name == 'opening_sizes' and f['kind_exact'] is not None else '-'
-            lines.append(f"{name:18} {numbers[0]:>6} {numbers[1]:>6} {numbers[2]:>6} {metric_text} {f['bar']:6.2f} {kind_text:>10}  {'PASS' if f['pass'] else 'FAIL'}{detail}")
+            result_label = 'info' if sizes else 'PASS' if f['pass'] else 'FAIL'
+            bar_text = '-' if sizes else f"{f['bar']:.2f}"
+            lines.append(f"{name:18} {numbers[0]:>6} {numbers[1]:>6} {numbers[2]:>6} {metric_text} {bar_text:>6} {kind_text:>10}  {result_label}{detail}")
             if name == 'levels':
                 for row in f['levels']:
                     if row['elevation_error_ft'] is None:

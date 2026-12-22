@@ -43,6 +43,14 @@ class RoofReader:
 
 
 class RoofFormsTest(unittest.TestCase):
+    def test_gable_reattachment_preserves_the_drawn_sill_elevation(self):
+        old = dict(id='old', rect=[0, 0, 24, 16], plate=10, ridge='x', kind='gable', pitch=8)
+        new = dict(old, id='new', plate=9)
+        opening = dict(id='window', kind='window', section='old', gable='front',
+                       y=8, width=3, sill=2, head=5)
+        twin_build._remap_roof_attachments([opening], [], [old], [new])
+        self.assertEqual((opening['section'], opening['sill'], opening['head']), ('new', 3, 6))
+
     def build(self, section, observation=None, *, roof_page=True, map_photo=True):
         engine._fresh()
         source = twin_store.save_source('drawing', 'test.pdf', _pdf(2 if roof_page else 1))

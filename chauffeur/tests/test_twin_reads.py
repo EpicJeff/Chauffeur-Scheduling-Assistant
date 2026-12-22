@@ -586,7 +586,8 @@ def test_parse_draft_roof_forms_and_pitch_sources():
     sections = [
         dict(base, id='hip', kind='gable', ridge='x',
              ends={'x0': 'hip', 'x1': 'hip'}, pitch=4, pitch_source='drawn'),
-        dict(base, id='shed', kind='shed', low_side='y1', pitch=2, pitch_source='photos'),
+        dict(base, id='shed', kind='shed', low_side='y1', pitch=2, pitch_source='photos',
+             ridge='x', ends={'x0': 'gable'}),
         dict(base, id='mixed', kind='gable', ridge='y', gable_ends=['y0'],
              pitch=5, pitch_source='drawn'),
         dict(base, id='clip', kind='gable', ridge='y',
@@ -613,6 +614,23 @@ def test_parse_draft_roof_forms_and_pitch_sources():
         parsed, problems = twin_reads.parse(kind, fragment)
         check(not problems and parsed == fragment, (parsed, problems))
         check(answer == before, 'raw reply is unchanged')
+
+
+def test_parse_draft_invalid_gable_ends_and_drawn_pitch():
+    base = dict(id='roof', kind='gable', ridge='x', rect=[0, 0, 24, 16],
+                plate=9, overhang=1, pitch_source='drawn')
+    for kind in ('gable', 'hip'):
+        for pitch in (0, -2):
+            section = dict(base, kind=kind, pitch=pitch)
+            answer = {'building': {'roof': {'sections': [section]}}}
+            fragment, problems = twin_reads.parse('draft_level', answer)
+            check(not problems, problems)
+            row = fragment['building']['roof']['sections'][0]
+            check((row['pitch'], row['pitch_source']) == (8, 'default'), row)
+            check(any('drawn' in n and 'default' in n for n in fragment['notes']), fragment)
+            section['gable_ends'] = {'x0': 'gable'}
+            _, problems = twin_reads.parse('draft_level', answer)
+            check(any('gable_ends' in p and 'list' in p for p in problems), problems)
 
 
 def test_parse_draft_level_shape():
@@ -668,6 +686,17 @@ def test_parse_draft_rooms_without_walls():
     with Pool(answer={'rooms': [room]}) as pool:
         result = twin_reads.read('draft_rooms', [img()], {}, run='r1', step='draft_rooms')
     check(result == {'rooms': [room], 'walls': []} and len(pool.calls) == 1, result)
+
+
+def test_rooms_opening_explicit_kind_aliases():
+    read = dict(wall='w', at=4, width=3, sill=0, head=7)
+    aliases = [('pocket door', 'slider'), ('bi-fold door', 'bifold'),
+               ('folding window', 'window'), ('cased opening', 'passage'),
+               ('overhead garage door', 'garage')]
+    fragment, problems = twin_reads.parse('draft_rooms', {'rooms': [], 'openings': [
+        dict(read, kind=kind) for kind, _ in aliases]})
+    check(not problems and [o['kind'] for o in fragment['openings']] == [k for _, k in aliases],
+          (fragment, problems))
 
 
 def test_draft_rooms_prompt_scope():
@@ -1167,10 +1196,12 @@ if __name__ == '__main__':
                test_draft_prompt_generic,
                test_parse_draft_shape,
                test_parse_draft_roof_forms_and_pitch_sources,
+               test_parse_draft_invalid_gable_ends_and_drawn_pitch,
                test_parse_draft_level_shape,
                test_parse_draft_rooms_shape,
                test_parse_draft_rooms_without_walls,
                test_draft_rooms_prompt_scope,
+               test_rooms_opening_explicit_kind_aliases,
                test_small_output_cap_skips_to_fallback,
                test_parse_draft_rooms_blank_name_becomes_room,
                test_draft_rooms_prompt_asks_names_as_printed,

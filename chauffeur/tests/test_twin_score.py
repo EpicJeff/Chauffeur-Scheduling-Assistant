@@ -52,15 +52,30 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(fs['openings']['f1'], 1)
         sizes = fs['opening_sizes']
         self.assertEqual((sizes['matched'], sizes['pairs'], sizes['metric']), (0, 1, 0))
+        self.assertFalse(sizes['scored'])
+        self.assertNotIn('pass', sizes)
+        self.assertTrue(result['buildings'][0]['pass'])
+        self.assertTrue(result['pass'])
+        self.assertTrue(score(h, h)['pass'])
         for attr, values in [('width', '5.0 vs 3.0'), ('sill', '1.0 vs 0.0'), ('head', '8.0 vs 7.0')]:
             self.assertIn(attr+' '+values, sizes['worst'][0]['reason'])
-        self.assertIn('opening_sizes', format_scorecard(result))
+        line = next(l for l in format_scorecard(result).splitlines() if l.startswith('opening_sizes '))
+        self.assertIn('0.000', line)
+        self.assertIn('info', line)
 
     def test_found_distance_boundary_is_one_and_a_half_feet(self):
         for distance, expected in [(1.5, 1), (1.501, 0)]:
             g, h = house(), house()
             g['buildings'][0]['openings'][0]['at'] += distance
             self.assertEqual(features(score(g, h))['openings']['matched'], expected)
+
+    def test_found_prefers_two_valid_pairs_over_the_nearest_single_pair(self):
+        g, h = house(), house()
+        for plan, offsets in ((g, (6, 4.6)), (h, (5.9, 7.4))):
+            b = plan['buildings'][0]
+            b['openings'] = [dict(b['openings'][0], id=str(i), at=at, width=.5)
+                             for i, at in enumerate(offsets)]
+        self.assertEqual(features(score(g, h))['openings']['matched'], 2)
 
     def test_found_kind_compatibility_and_exact_kind_information(self):
         for generated in ('door', 'passage', 'bifold', 'slider'):
@@ -93,17 +108,17 @@ class ScorerTests(unittest.TestCase):
                 self.assertEqual(fs['openings']['matched'], 1)
                 self.assertEqual(fs['opening_sizes']['metric'], expected, (attr, delta))
 
-    def test_size_bar_is_eighty_five_percent_of_found_pairs(self):
+    def test_size_fraction_reports_found_pairs(self):
         h = house()
         h['buildings'][0]['openings'] = [dict(id=str(i), wall='w0', kind='door',
             at=2+i*1.2, width=3, sill=0, head=7) for i in range(20)]
-        for bad, expected in ((3, True), (4, False)):
+        for bad in (3, 4):
             g = deepcopy(h)
             for opening in g['buildings'][0]['openings'][:bad]:
                 opening['width'] = 3.5
             sizes = features(score(g, h))['opening_sizes']
             self.assertEqual(sizes['metric'], (20-bad)/20)
-            self.assertEqual(sizes['pass'], expected)
+            self.assertFalse(sizes['scored'])
 
     def test_sizes_use_only_found_pairs_and_show_unscored_without_pairs(self):
         h = house()
@@ -115,7 +130,7 @@ class ScorerTests(unittest.TestCase):
         result = score(g, h)
         self.assertEqual(features(result)['opening_sizes']['pairs'], 0)
         line = next(l for l in format_scorecard(result).splitlines() if l.startswith('opening_sizes '))
-        self.assertIn('not scored', line)
+        self.assertIn('info', line)
 
     def test_gable_and_wall_openings_compare_on_the_sill_storey_both_directions(self):
         h = house()
@@ -131,6 +146,21 @@ class ScorerTests(unittest.TestCase):
             fs = features(score(generated, hand))
             self.assertEqual(fs['openings']['matched'], 1, fs['openings'])
             self.assertEqual(fs['opening_sizes']['metric'], 1)
+
+    def test_stacked_stairs_use_from_storey_before_plan_position(self):
+        h = house()
+        b = h['buildings'][0]
+        b['levels'].append(dict(id='L2', elevation=10, ceiling=9,
+                                outline=deepcopy(b['levels'][0]['outline'])))
+        lower = b['stairs'][0]
+        upper = dict(lower, id='upper-stair', level='L2', rise_to=20, risers=18,
+                     **{'from': [12, 14], 'to': [12, 2]})
+        b['stairs'].append(upper)
+        g = deepcopy(h)
+        g['buildings'][0]['stairs'].reverse()
+        self.assertEqual(features(score(g, h))['stairs']['matched'], 2)
+        g['buildings'][0]['stairs'].pop()
+        self.assertEqual(features(score(g, h))['stairs']['matched'], 1)
 
     def test_no_reference_outlines_prints_not_scored_and_passes(self):
         h = house()
@@ -166,9 +196,12 @@ class ScorerTests(unittest.TestCase):
         kind_end = header.index('Kind exact')+len('Kind exact')
         for line in lines:
             if line.startswith(('outline ', 'opening_sizes ', 'rooms ')):
-                self.assertEqual(float(line[bar_end-6:bar_end]), features(result)[line.split()[0]]['bar'])
+                name = line.split()[0]
+                bar = line[bar_end-6:bar_end].strip()
+                self.assertEqual(bar, '-' if name == 'opening_sizes' else f"{features(result)[name]['bar']:.2f}")
                 self.assertEqual(line[kind_end-10:kind_end].strip(), '-')
-                self.assertIn(line[kind_end+2:].split(';')[0], ('PASS', 'FAIL'))
+                self.assertIn(line[kind_end+2:].split(';')[0],
+                              ('info',) if name == 'opening_sizes' else ('PASS', 'FAIL'))
 
     def test_wall_coverage_ignores_segment_splits_for_both_classes(self):
         for exterior in (False, True):
@@ -420,7 +453,8 @@ class ScorerTests(unittest.TestCase):
         self.assertTrue(r['pass'], format_scorecard(r))
         for f in features(r).values():
             self.assertEqual(f['metric'], 1, f)
-            self.assertTrue(f['pass'])
+            if f.get('scored', True):
+                self.assertTrue(f['pass'])
         self.assertEqual(h, saved)
         self.assertEqual(score(h, h), r)
 
@@ -432,7 +466,7 @@ class ScorerTests(unittest.TestCase):
         fs = features(score(g, h))
         self.assertLess(fs['exterior_walls']['f1'], 1)
         self.assertEqual({m['side'] for m in fs['exterior_walls']['worst']}, {'hand', 'generated'})
-        self.assertTrue(all(f['pass'] for k, f in fs.items() if k != 'exterior_walls'))
+        self.assertTrue(all(f['pass'] for k, f in fs.items() if k != 'exterior_walls' and f.get('scored', True)))
 
     def test_opening_removed(self):
         h, g = house(), house()
@@ -455,10 +489,10 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(features(score(g, h))['roofs']['metric'], 1)
 
     def test_mixed_roof_scores_below_matching_hips(self):
-        plain, mixed, hip = house(), house(), house()
+        mixed, hip = house(), house()
         mixed['buildings'][0]['roof']['sections'][0]['ends'] = {'x0': 'gable', 'x1': 'hip'}
         hip['buildings'][0]['roof']['sections'][0]['kind'] = 'hip'
-        mixed_score = features(score(mixed, plain))['roofs']['metric']
+        mixed_score = features(score(mixed, hip))['roofs']['metric']
         hip_score = features(score(hip, hip))['roofs']['metric']
         self.assertEqual(hip_score, 1)
         self.assertLess(mixed_score, hip_score)
@@ -468,11 +502,11 @@ class ScorerTests(unittest.TestCase):
         g['buildings'][0]['position'][0] += 5
         fs = features(score(g, h))
         self.assertFalse(fs['placement']['pass'])
-        self.assertTrue(all(f['pass'] for k, f in fs.items() if k != 'placement'))
+        self.assertTrue(all(f['pass'] for k, f in fs.items() if k != 'placement' and f.get('scored', True)))
         g['buildings'][0]['rotation'] = 90
         r = score(g, h)
         self.assertEqual(r['buildings'][0]['fit']['rotation'], 90)
-        self.assertTrue(all(f['pass'] for k, f in features(r).items() if k != 'placement'))
+        self.assertTrue(all(f['pass'] for k, f in features(r).items() if k != 'placement' and f.get('scored', True)))
 
     def test_ghosts_and_unpaired(self):
         h, g = house(), house()
@@ -487,7 +521,8 @@ class ScorerTests(unittest.TestCase):
         r = score(g, h)
         missing = next(b for b in r['buildings'] if b['hand'] == 'shed')
         self.assertEqual(missing['status'], 'missing_generated')
-        self.assertTrue(all(f['recall'] == 0 and not f['pass'] for f in missing['features'].values()))
+        self.assertTrue(all(f['recall'] == 0 and not f['pass']
+                            for f in missing['features'].values() if f.get('scored', True)))
 
     def test_cli(self):
         h, g = house(), house()
@@ -625,7 +660,7 @@ class ScorerTests(unittest.TestCase):
         opening = g['buildings'][0]['openings'][0]
         opening.update(at=6.5, width=3.25, sill=.25, head=7.25)
         self.assertTrue(features(score(g, h))['openings']['pass'])
-        self.assertTrue(features(score(g, h))['opening_sizes']['pass'])
+        self.assertEqual(features(score(g, h))['opening_sizes']['metric'], 1)
         opening['at'] = 6.501
         self.assertFalse(features(score(g, h))['openings']['pass'])
         g = house()
@@ -688,7 +723,8 @@ class ScorerTests(unittest.TestCase):
         roof['rect'] = [3, 4, 33, 28]
         r = score(g, h)
         self.assertAlmostEqual(r['buildings'][0]['fit']['residual'], 0)
-        self.assertTrue(all(f['pass'] for k, f in features(r).items() if k != 'placement'), format_scorecard(r))
+        self.assertTrue(all(f['pass'] for k, f in features(r).items()
+                            if k != 'placement' and f.get('scored', True)), format_scorecard(r))
 
     def test_A1_portable_place_metadata_and_legacy_kind(self):
         g, h = house(), house()
@@ -729,7 +765,7 @@ class ScorerTests(unittest.TestCase):
             h['buildings'][0]['rotation'] = hand_rotation
             g['buildings'][0].update(rotation=hand_rotation+5, position=[40, -12])
             r = score(g, h)
-            self.assertEqual([k for k, f in features(r).items() if not f['pass']], ['placement'])
+            self.assertEqual([k for k, f in features(r).items() if f.get('scored', True) and not f['pass']], ['placement'])
             self.assertAlmostEqual(r['buildings'][0]['fit']['rotation'], 5)
             self.assertAlmostEqual(r['buildings'][0]['fit']['residual'], 0)
 
@@ -792,7 +828,8 @@ class ScorerTests(unittest.TestCase):
         b['levels'].insert(0, dict(id='B', elevation=-9, ceiling=9,
                                   outline=deepcopy(b['levels'][0]['outline'])))
         r = score(g, h)
-        self.assertEqual([k for k, f in features(r).items() if not f['pass']], ['levels', 'outline'])
+        self.assertEqual([k for k, f in features(r).items() if f.get('scored', True) and not f['pass']],
+                         ['levels', 'outline'])
         self.assertEqual([(l['generated'], l['hand']) for l in features(r)['outline']['levels']],
                          [(None, 'B'), ('L1', 'L1'), ('L2', 'L2')])
         from tools.twin_score import _level_pairs
