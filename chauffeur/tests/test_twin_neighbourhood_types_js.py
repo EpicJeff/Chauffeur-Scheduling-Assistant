@@ -148,6 +148,20 @@ regression('neo traditional kit picks each attributed plan and clamps fixed widt
  assert.equal(clamped.spec.template,t.id);assert.equal(clamped.spec.delta[0],0);assert.doesNotThrow(()=>typePlan(clamped));
  }
 });
+regression('suburban garage kit picks the best matching traced plan',()=>{
+ const kit=kits.get('suburban_garage');
+ assert.deepEqual(kit.templates,['suburban_garage_a','suburban_garage_b','suburban_garage_c']);
+ const templates=kit.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
+ for(const t of templates){
+  const lot=templateLot(t.id,t.fit_outline??T.templateFootprint(t));
+  const result=houseTypes([lot],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,templates]]),seed:39,near:1});
+  const selected=result.types[0];
+  assert.equal(selected.spec.template,t.id);
+  assert.equal(selected.spec.delta[0],0);
+  assert.equal(result.template_lots,1);
+  assert.equal(result.fallback_lots,0);
+ }
+});
 regression('template option rolls and palettes use the stable lot key',()=>{
  const t=structuredClone(templateA);t.optional=[{id:'entry',chance:.35,records:[t.plan.buildings[0].openings[0].id]}];
  const options={...templateOptions,templates:new Map([[suburban.id,[t]]])};

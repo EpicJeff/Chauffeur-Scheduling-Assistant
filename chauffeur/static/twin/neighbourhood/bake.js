@@ -161,7 +161,7 @@ export async function bakeType(plan, kit, tier, {signal,beforeExtract=async()=>{
   let twin,source;
   const stats={build_ms:0,extract_ms:0,dispose_ms:0,simplify_ms:0,triangles:{source:{},A:{}}};
   try {
-    let start=now();twin=buildTwin(plan,kit,tier,{viewing:true});stats.build_ms=now()-start;
+    let start=now();twin=buildTwin(plan,kit,tier,{viewing:true,exteriorBake:true});stats.build_ms=now()-start;
     await twin.ready;await beforeExtract();cancelled(signal);
     start=now();source=extractExterior(twin,plan,tier);stats.extract_ms=now()-start;
     cancelled(signal);

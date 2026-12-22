@@ -33,6 +33,11 @@ EVIDENCE = {
     # The broad lower living roof is a continuous primary run. Its blank right
     # wall can lengthen; the upper attached gable and portico remain rigid.
     'suburban_1990s_e': dict(garage=[10], dormers=[], cross=['living-cross', 'upper-cross'], columns=2),
+    'suburban_garage_a': dict(garage=[16], dormers=[], cross=['upper-cross'], columns=2),
+    'suburban_garage_b': dict(garage=[16], dormers=[], cross=['left-cross', 'right-cross'], columns=1,
+                             reference_author='KB Home via U.S. DOE'),
+    'suburban_garage_c': dict(garage=[16], dormers=['left-wall-dormer', 'right-wall-dormer'], cross=[], columns=2,
+                             reference_author='One Sky Homes via U.S. DOE'),
 }
 
 # Evidenced limits of the authored elastic zones: garage runs and tight front
@@ -55,6 +60,80 @@ const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbour
 const T=await import(file('static/twin/neighbourhood/templates.js'));
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
+function cantileverContinuity(source, b, fit, label) {
+ const lower=b.levels.find(l=>l.id==='main');
+ const upper=b.levels.filter(l=>l.elevation>lower.elevation);
+ const material=new THREE.MeshBasicMaterial();
+ try{
+  const skin=Object.values(source).filter(g=>['cladding','walls','trim'].includes(g.userData.slot.slot))
+    .map(g=>new THREE.Mesh(g,material));
+  const point=(x,y,z)=>new THREE.Vector3(x*.3048,(z+b.base)*.3048,-y*.3048);
+  const counts={},gaps=[];
+  const probe=(name,start,end)=>{
+   const count=counts[name]??={checked:0,gaps:0};
+   count.checked++;
+   const origin=point(...start),delta=point(...end).sub(origin);
+   const ray=new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length());
+   if(!ray.intersectObjects(skin,false).length){
+    count.gaps++;
+    gaps.push(name+' at '+end.map(v=>v.toFixed(2)));
+   }
+  };
+  const inside=([x,y],poly)=>poly.reduce((hit,[ax,ay],i)=>{
+   const [bx,by]=poly[(i+1)%poly.length];
+   return (ay>y)!==(by>y)&&x<ax+(bx-ax)*(y-ay)/(by-ay)?!hit:hit;
+  },false);
+  const samples=[.1,.3,.5,.7,.9];
+  const lowerWalls=b.walls.filter(w=>w.level===lower.id&&w.exterior);
+  const supports=[lower.outline,...lowerWalls.filter(w=>w.footprint?.length).map(w=>w.footprint)];
+  // The garage plans have orthogonal outlines. Their corners partition the
+  // footprint into cells that are wholly supported or wholly overhanging.
+  // Sample across every exposed cell, including returns and recessed entries.
+  for(const level of upper){
+   const corners=[...lower.outline,...level.outline];
+   const cuts=[0,1].map(axis=>[...new Set(corners.map(p=>p[axis]))].sort((a,b)=>a-b));
+   const grid=cuts.map(axis=>axis.slice(1).flatMap((end,i)=>{
+    const start=axis[i],width=end-start,inset=Math.min(.05,width*.05);
+    return [start+inset,...samples.map(f=>start+f*width),end-inset];
+   }));
+   const slab=level.elevation-.8;
+   for(const x of grid[0])for(const y of grid[1]){
+    if(inside([x,y],level.outline)&&!supports.some(poly=>inside([x,y],poly)))
+     probe('underside '+level.id,[x,y,slab-.5],[x,y,slab+.01]);
+   }
+  }
+  if(label==='suburban_garage_b'){
+   const wall=id=>b.walls.find(w=>w.id===id);
+   const slab=upper[0].elevation-.8;
+   const garage=wall('garage-w0'),right=wall('main-w1');
+   // Probe each wall segment under the two exposed slab cells. Include oblique
+   // approaches from the right side of the pocket and from the street.
+   const joins=[
+    [garage,garage.from,[wall('upper-w0').to[0],garage.to[1]],[0,-1],[.4,0]],
+    [wall('garage-w1'),wall('garage-w1').from,wall('garage-w1').to,[1,0],[0,-.35]],
+    [wall('main-w0'),wall('main-w0').from,wall('main-w0').to,[0,-1],[.4,0]],
+    [right,right.from,wall('upper-w3').from,[-1,0],[0,-.35]],
+   ];
+   const first=lower.elevation+Math.min(...lowerWalls.map(w=>w.height))+.02;
+   const last=slab-.02;
+   const heights=[];
+   for(let z=first;z<last-1e-8;z+=.03)heights.push(z);
+   heights.push(last);
+   for(const [w,from,to,normal,angle] of joins)for(const f of samples){
+    const face=from.map((v,i)=>v+f*(to[i]-v)+normal[i]*w.thickness/2);
+    const end=face.map((v,i)=>v-normal[i]*.02);
+    const start=face.map((v,i)=>v+normal[i]*.5);
+    for(const z of heights){
+     probe(w.id+' across plate',[...start,z],[...end,z]);
+     probe(w.id+' angled',[...start.map((v,i)=>v+angle[i]),z-.14],[...end,z]);
+    }
+   }
+   assert.ok(counts['underside upper']?.checked,'Lancaster must exercise the soffit');
+  }
+  if(Object.keys(counts).length)console.log('CANTILEVER_PROBES '+JSON.stringify({label,fit,counts}));
+  assert.equal(gaps.length,0,'exposed slab and wall joins must be closed: '+gaps.join(', '));
+ }finally{material.dispose();}
+}
 let passed=0,failed=0;const variants=[];
 const test=async(name,fn)=>{try{await fn();passed++;console.log('ok '+name);}catch(e){failed++;console.log('FAIL '+name+' '+e.stack);}};
 const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
@@ -131,12 +210,17 @@ for(const template of input.templates){
   for(const w of b.walls)for(const p of [w.from,w.to])assert.ok(inside(p,b.levels.find(l=>l.id===w.level).outline),w.id+' agrees with level outline');
   const s=template.source;assert.match(s.url,/^https:\/\//);assert.ok(s.licence&&s.note&&Number.isInteger(s.era));
   assert.match(s.photo.url,/^https:\/\//);assert.ok(s.photo.licence&&s.photo.author);
+  if(evidence.reference_author){
+   assert.equal(s.photo.reference_only,true);
+   assert.equal(s.photo.author,evidence.reference_author);
+   assert.equal(s.photo.licence,'reference only (builder photo, DOE case study)');
+  }
   assert.deepEqual(T.stretchPlan(plan,(template.elastic??template.stretch),[0,0]),plan);
  });
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
   console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
-  const minimum=label.startsWith('neo_traditional_')?.10:.20;
+  const minimum=/^(neo_traditional|suburban_garage)_/.test(label)?.10:.20;
   assert.ok(limit>=minimum||exception,label+' must reach its style minimum or name its evidenced constraint');
   assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   if(exception){
@@ -211,6 +295,7 @@ for(const template of input.templates){
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
+    if(label.startsWith('suburban_garage_'))cantileverContinuity(bake.source,c,[sx,sy],label);
     quality(bake,label);continuity(bake.source,world,label);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });
@@ -335,7 +420,7 @@ def main():
     donor_rows = donor_fixture_regressions()
     paths = sorted((ROOT / 'static/twin/neighbourhood/templates').glob('*.json'))
     templates = [json.loads(p.read_text(encoding='utf-8')) for p in paths if not p.name.endswith('.trace.json')]
-    assert set(EVIDENCE) <= {t['id'] for t in templates}, 'four new traced templates are required'
+    assert set(EVIDENCE) <= {t['id'] for t in templates}, 'photo evidence rows must have matching templates'
     assert set(STRETCH_EXCEPTIONS) <= {t['id'] for t in templates}, 'remove stale stretch exceptions'
     compiled = {}
     for t in templates:

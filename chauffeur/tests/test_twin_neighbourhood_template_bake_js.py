@@ -21,7 +21,7 @@ for(const t of input.templates){
  for(const [sx,sy]of [[0,0],[-1,-1],[-1,1],[1,-1],[1,1]]){
   const name=t.id+' '+[sx,sy];
   try{
-   const type={id:'type:'+name,template:t,spec:{kit:t.id.startsWith('neo_traditional_')?'neo_traditional':'suburban_1990s',template:t.id,
+   const type={id:'type:'+name,template:t,spec:{kit:t.id.slice(0,t.id.lastIndexOf('_')),template:t.id,
     delta:[sx*T.axisLimit(t,'x')*t.frontage_ft,sy*T.axisLimit(t,'y')*t.depth_ft],optional:[],
     colours:{wall:'#b8bdaf',trim:'#f1eee5',door:'#403b35',roof:'#655d55'}}};
    const p=typePlan(type),bake=await bakeType(p,input.kit,'high');

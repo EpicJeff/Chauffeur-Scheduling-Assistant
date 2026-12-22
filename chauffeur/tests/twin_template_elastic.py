@@ -34,7 +34,12 @@ const cornerExceptions={
  "suburban_1990s_d|entryupper-w0|tower-transom|end": 1.5,
  "suburban_1990s_e|main-w2|entry-sidelight|end": 1.5,
  "suburban_1990s_e|garage-w0|garage-door|start": 1.0,
- "suburban_1990s_e|garage-w0|garage-door|end": 0.0
+ "suburban_1990s_e|garage-w0|garage-door|end": 0.0,
+ // The Lancaster garage fills its 18.5 ft carrier, and the entry door is tight
+ // to the right return. Fixed frontage preserves all three visible margins.
+ "suburban_garage_b|garage-w0|garage-double|start": 1.5,
+ "suburban_garage_b|garage-w0|garage-double|end": 1.0,
+ "suburban_garage_b|main-w0|entry-door|end": 0.4
 };
 const gapExceptions={
  "suburban_1990s_a|main-w2|bay-window-left|bay-window-right": 0.8,
@@ -94,7 +99,8 @@ const openingClearances=(before,after,id)=>{
  }
 };
 const isDormer=s=>!!s.dormer_of||/dormer/.test(s.roof_group||s.id||'');
-const rigidSections={neo_traditional_a:['front-cross'],neo_traditional_d:['left-cross-gable'],suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross']};
+const rigidSections={neo_traditional_a:['front-cross'],neo_traditional_d:['left-cross-gable'],suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross'],
+ suburban_garage_a:['garage-gable','upper-cross'],suburban_garage_b:['left-cross','right-cross']};
 const rigidDepths={suburban_1990s_b:['lower-front'],suburban_1990s_e:['living-cross']};
 const rectOf=points=>[0,1,0,1].map((k,i)=>(i<2?Math.min:Math.max)(...points.map(p=>p[k])));
 const postRect=c=>[...c.at.map(v=>v-c.size/2),...c.at.map(v=>v+c.size/2)];
