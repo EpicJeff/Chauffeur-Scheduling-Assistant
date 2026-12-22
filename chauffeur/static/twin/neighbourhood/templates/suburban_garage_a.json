@@ -26,6 +26,7 @@
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/369182215",
     "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
     "era": 2006,
     "note": "Matched, not same house. Clackamas County CMap taxlot 22E02AC02903 records YEARBLT 2006. Brett VA photo geotag is about 30 m away in the same Sunnyside-Sierra tract. The 47.5 ft frontage, 20.8 ft front-right garage with 13.4 ft projection and recessed two-storey porch block match the municipal outline.",
     "photo": {

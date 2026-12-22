@@ -26,6 +26,7 @@
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/1564575115",
     "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
     "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
     "era": 2017,
     "era_source": "DOE Efficient New Homes / Tour of Zero The Stanley Model case study (2017 HIA, Philgreen Construction: https://www7.eere.energy.gov/buildings/residential/exploredenh/explore-the-tour/stanley-model)",

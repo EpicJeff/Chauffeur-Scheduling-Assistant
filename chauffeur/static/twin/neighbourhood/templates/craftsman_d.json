@@ -26,6 +26,7 @@
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/382602154",
     "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
     "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
     "era": 2022,
     "era_source": "DOE Efficient New Homes / Tour of Zero Theresa Passive House case study (2022 HIA, Forge Craft Architecture + Design: https://www7.eere.energy.gov/buildings/residential/exploredenh/explore-the-tour/theresa-passive-house)",

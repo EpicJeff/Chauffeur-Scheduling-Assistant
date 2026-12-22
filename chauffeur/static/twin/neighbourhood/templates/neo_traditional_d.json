@@ -52,6 +52,7 @@
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/334498269",
     "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
     "era": 2009,
     "note": "matched, not same house; Same builder tract (Vermillion, Huntersville, NC, built 2006-2010). OSM way/334498269 (10015 Roosevelt Dr, 35.0x53.2 ft, 12 vertices) matches the photo's projecting front-left gable bay (~16.9 ft wide), recessed front-right wrap-around porch (~12.4 ft setback), 3.3x8.2 ft right-side mudroom bump-out behind the porch, and detached rear 2-car garage (way/465988351) along the right driveway. NC OneMap Statewide Parcels PARNO 01946108 (10015 Roosevelt Dr, Vermillion, Huntersville, NC), structyear=2009; detached rear garage omitted, one building per template; fit outline fills only small side/rear pockets, walls retain jogs.",
     "photo": {
