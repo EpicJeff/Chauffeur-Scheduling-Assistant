@@ -61,7 +61,7 @@ from test_twin_build import Reader, _pdf, check  # noqa: E402
 from test_twin_roof_derive import HOUSE, _house_observations  # noqa: E402
 
 RECORDED = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'twin_reads', 'recorded', 'claude')
-READS = ('draft', 'draft_level', 'photo_map', 'roof_observe', 'roof_check', 'draft_rooms')
+READS = ('draft', 'draft_level', 'heights', 'photo_map', 'roof_observe', 'roof_check', 'draft_rooms')
 NO_CORRECTIONS = {'changes': [], 'add': [], 'remove': [], 'notes': []}
 HIDDEN = {'front': {'kind': 'hidden'}, 'rear': {'kind': 'hidden'},
           'left': {'kind': 'hidden'}, 'right': {'kind': 'hidden'}}
@@ -172,6 +172,8 @@ class BlocksReader(Reader):
             return {'materials': {}}
         if kind == 'roof_check':
             return copy.deepcopy(NO_CORRECTIONS)
+        if kind == 'heights':
+            return {'photos': []}
         if kind == 'photo_map':
             label = self.labels.get(images[-1].get('b64')) if images else None
             if label not in PHOTO_MAPS:
@@ -340,9 +342,9 @@ def test_reads_in_order():
     labels = _main_house()
     reader = BlocksReader(labels)
     _build(reader)
-    check(_order(reader) == ['draft', 'photo_map', 'photo_map', 'photo_map', 'photo_map', 'roof_observe',
+    check(_order(reader) == ['draft', 'heights', 'photo_map', 'photo_map', 'photo_map', 'photo_map', 'roof_observe',
                              'draft_rooms', 'draft_rooms'],
-          ('the reads go draft, photo_map once per photo, roof_observe, draft_rooms; no roof_check', reader.kinds))
+          ('heights runs once before the roof photo reads', reader.kinds))
     check('roof_check' not in reader.kinds, ('roof_check is no longer called', reader.kinds))
     blocks = _fixture_blocks()
     maps = _calls(reader, 'photo_map')
@@ -547,7 +549,7 @@ def test_estimate_and_checkpoint():
     with patch.object(tc, 'require_clear', side_effect=counted):
         _, st = _build(reader)
     end = trace.index('draft_rooms') + 1 if 'draft_rooms' in trace else len(trace)
-    check(trace[:end] == ['clear', 'draft'] + ['clear', 'photo_map'] * len(HOUSE_PHOTOS)
+    check(trace[:end] == ['clear', 'draft', 'clear', 'heights'] + ['clear', 'photo_map'] * len(HOUSE_PHOTOS)
           + ['clear', 'roof_observe', 'clear', 'draft_rooms'],
           ('one require_clear before each read', trace[:end]))
 
@@ -557,10 +559,11 @@ def test_estimate_and_checkpoint():
     check(len(maps) == len(HOUSE_PHOTOS) and len(observe) == 1, ('test setup: the photo reads ran', reader.kinds))
     photo_map = sum(tc.estimate('photo_map', c['images']) for c in maps)
     roof_observe = tc.estimate('roof_observe', observe[0]['images'])
-    wanted = tc.estimate('draft', draft['images']) + tc.estimate('outline', 1) + photo_map + roof_observe
+    heights = tc.estimate('heights', len(HOUSE_PHOTOS))
+    wanted = tc.estimate('draft', draft['images']) + tc.estimate('outline', 1) + photo_map + roof_observe + heights
     step = _draft_step(st)
     check(isinstance(step.get('estimate'), (int, float)) and abs(step['estimate'] - wanted) < 0.005,
-          ('the draft step estimate is draft + first look + photo_map per photo + roof_observe, no roof_check',
+          ('the draft step estimate includes each photo read, no roof_check',
            step.get('estimate'), wanted))
 
     # The sheets estimate (main._house_editor_sheets, called directly) carries the same reads.
@@ -568,9 +571,10 @@ def test_estimate_and_checkpoint():
     build_estimate = main._house_editor_sheets()['estimates']['build']['house']
     check('roof_check' not in build_estimate, ('the build estimate drops roof_check', build_estimate))
     check(abs(build_estimate.get('photo_map', -1) - photo_map) < 0.005
+          and abs(build_estimate.get('heights', -1) - heights) < 0.005
           and abs(build_estimate.get('roof_observe', -1) - roof_observe) < 0.005,
           ('the build estimate has photo_map per photo and roof_observe', build_estimate, photo_map, roof_observe))
-    total = (build_estimate['draft'] + build_estimate['draft_rooms'] + photo_map + roof_observe
+    total = (build_estimate['draft'] + build_estimate['draft_rooms'] + photo_map + roof_observe + heights
              + tc.estimate('finishes', len(HOUSE_PHOTOS)))
     check(abs(build_estimate['total'] - total) < 0.005, ('the total adds the photo reads', build_estimate, total))
 
@@ -739,9 +743,11 @@ def test_multi_image_photo_estimates_match_build():
     check(len(_calls(reader, 'photo_map')) == 6, reader.kinds)
     check(estimate['photo_map'] == 6 * tc.estimate('photo_map', 2)
           and estimate['roof_observe'] == tc.estimate('roof_observe', 7)
+          and estimate['heights'] == tc.estimate('heights', 6)
           and estimate['draft'] == tc.estimate('draft', _calls(reader, 'draft')[0]['images']), estimate)
     expected = tc.estimate('draft', _calls(reader, 'draft')[0]['images']) + tc.estimate('outline', 1)
-    check(abs(_draft_step(st)['estimate'] - expected - estimate['photo_map'] - estimate['roof_observe']) < .005,
+    check(abs(_draft_step(st)['estimate'] - expected - estimate['photo_map'] - estimate['roof_observe']
+              - estimate['heights']) < .005,
           ('both estimates count images', _draft_step(st), estimate))
 
 

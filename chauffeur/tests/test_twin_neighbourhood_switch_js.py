@@ -58,6 +58,18 @@ for(const asynchronous of [false,true])await check(`failed ${asynchronous?'async
  await sw.setEnabled(false);await sw.stop();
  assert.notEqual(s.getItem(NEIGHBOURHOOD_KEY),'on');assert.equal(disposals,asynchronous?1:0);
 });
+await check('rejected ready and throwing dispose leave stored off and switching usable',async()=>{
+ const s=storage();let mounts=0,disposals=0;
+ const sw=createNeighbourhoodSwitch({storage:()=>s,mount(){
+  if(++mounts===1)return {ready:Promise.reject(Error('mount failed')),dispose(){disposals++;throw Error('dispose failed');}};
+  return {ready:Promise.resolve(),dispose(){disposals++;}};
+ }});
+ await sw.ready;await assert.rejects(sw.setEnabled(true),/dispose failed/);
+ assert.equal(s.getItem(NEIGHBOURHOOD_KEY),'off');assert.equal(sw.enabled,false);assert.equal(sw.busy,false);assert.equal(sw.handle,null);
+ await sw.setEnabled(false);
+ await sw.setEnabled(true);assert.equal(sw.enabled,true);assert.equal(mounts,2);
+ await sw.stop();assert.equal(disposals,2);
+});
 await check('private writes stay usable through on and off',async()=>{
  const sw=createNeighbourhoodSwitch({storage:()=>({getItem(){return null;},setItem(){throw Error('private');}}),mount:()=>({ready:Promise.resolve(),dispose(){}})});
  await sw.ready;await sw.setEnabled(true);assert.equal(sw.enabled,true);await sw.stop();
@@ -174,10 +186,10 @@ await check('editor real plan arriving during empty mount recovers after settlin
  const v=await mountTwin(host,{plan:{buildings:[],site:{}},kit:{materials:{}},tier:'low',bake:false,liveUpdates:false});
  try{
   assert.equal(v.neighbourhoodBusy,true);
-  // Run between the empty handle becoming ready and the switch settling. The
-  // ready payload exists, so recovery must run after the busy mount finishes.
-  const rebuilt=v.neighbourhood.ready.then(()=>{assert.equal(v.neighbourhoodBusy,true);return v.rebuild(input.plan);});
-  release();await rebuilt;await v.setNeighbourhoodEnabled(true);
+  // The real plan arrives while the empty mount's fetch is still blocked.
+  // Settling must resync that latest plan after the busy mount finishes.
+  await v.rebuild(input.plan);assert.equal(v.neighbourhoodBusy,true);
+  release();await v.setNeighbourhoodEnabled(true);
   await until(()=>v.neighbourhood.group.parent===v.scene,'settled mount recovers the latest plan');
   assert.equal(v.stage.radius,defaultStage(input.plan,input.map).radius);
   assert.equal(v.scene.children.filter(o=>o.name==='neighbourhood').length,1);

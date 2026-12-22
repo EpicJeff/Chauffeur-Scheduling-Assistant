@@ -16,7 +16,7 @@ from services import twin_build as tb, twin_store as ts
 import test_twin_build as engine
 
 
-def run_rooms(start, end):
+def run_rooms(start, end, openings=None):
     engine._fresh()
     source = ts.save_source('drawing', 'invented.pdf', engine._pdf(1))
     ts.set_page_roles([dict(source=source, page=1, role='floor', level='Main', building='house')])
@@ -36,7 +36,8 @@ def run_rooms(start, end):
                 return copy.deepcopy(draft)
             if kind == 'draft_rooms':
                 contexts.append(copy.deepcopy(context['settled']))
-                return {'rooms': [], 'walls': [dict(id='detail', level='L1',
+                return {'rooms': [], **({'openings': openings} if openings is not None else {}),
+                        'walls': [dict(id='detail', level='L1',
                     **{'from': start, 'to': end}, height=9, thickness=.5, exterior=False)]}
             return super().__call__(kind, images, context, run=run, step=step)
 
@@ -139,6 +140,44 @@ def test_rooms_context_includes_opening_hosts():
             assert host is not None and host['state'] == 'settled', (opening, settled['walls'])
 
 
+def test_new_room_opening_survives_reversed_retraced_host():
+    house, _ = run_rooms([10, 30], [10, 0], [
+        dict(id='closet', wall='detail', kind='bifold', at=17, width=3, sill=0, head=7)])
+    assert len(house['openings']) == 3, house['openings']
+    opening = next(o for o in house['openings'] if o['kind'] == 'bifold')
+    assert opening['state'] == 'settled' and math.isclose(opening['at'], 13), opening
+
+
+def test_read_opening_recovers_when_its_wall_returns():
+    wall = dict(id='host', level='L1', height=9, state='settled', exterior=False,
+                **{'from': [10, 0], 'to': [10, 30]})
+    why = 'This door lost its wall; place it again.'
+    opening = dict(id='door', wall='host', kind='door', at=20, width=3, sill=0, head=7,
+                   state='ghost', position=[1, 2], ghost_by='hosts', hosts_why=why,
+                   why=why, src={'step': 'draft'},
+                   read_geometry={'from': [10, 3.5], 'to': [10, 6.5]})
+    person = dict(opening, id='person', src={'person': True})
+    house = dict(walls=[wall], rooms=[], levels=[], openings=[opening, person],
+                 flags=[{'piece': 'door', 'text': why}])
+    tb._check_draft_rooms(house, tb._step('draft_rooms'))
+    assert (opening['state'], opening['at']) == ('settled', 5), opening
+    assert not house['flags'] and person['state'] == 'ghost'
+
+
+def test_rooms_reread_only_shows_openings_it_should_skip():
+    wall = dict(id='host', level='L1', state='settled', exterior=False)
+    step = tb._step('draft_rooms', level='L1')
+    openings = [dict(id='owned', wall='host', src={'step': step['id']}),
+                dict(id='person', wall='host', src={'step': step['id'], 'person': True}),
+                dict(id='draft', wall='host', src={'step': 'draft'})]
+    house = dict(id='house', walls=[wall], levels=[], openings=openings)
+    build = {'inputs': {'building': {'id': 'house'}}}
+    with (patch.object(tb, '_draft_pages', return_value=[]),
+          patch.object(ts, 'current', return_value={'buildings': [house]})):
+        _, context, _ = tb._images_context(build, step)
+    assert [o['id'] for o in context['settled']['openings']] == ['person', 'draft']
+
+
 def test_multiple_diagonal_hosts_and_reread():
     for reverse in (False, True):
         hosts = [dict(id=f'host-{i}', level='L1', state='settled', exterior=False,
@@ -181,6 +220,12 @@ if __name__ == '__main__':
     tests.append(('crossing_wall_within_distance_tolerance_is_not_a_retrace',
                   test_crossing_wall_within_distance_tolerance_is_not_a_retrace))
     tests.append(('rooms_context_includes_opening_hosts', test_rooms_context_includes_opening_hosts))
+    tests.append(('new_room_opening_survives_reversed_retraced_host',
+                  test_new_room_opening_survives_reversed_retraced_host))
+    tests.append(('read_opening_recovers_when_its_wall_returns',
+                  test_read_opening_recovers_when_its_wall_returns))
+    tests.append(('rooms_reread_only_shows_openings_it_should_skip',
+                  test_rooms_reread_only_shows_openings_it_should_skip))
     tests.append(('multiple_diagonal_hosts_and_reread', test_multiple_diagonal_hosts_and_reread))
     tests.append(('rooms_wall_near_ghost_exterior_does_not_clear_settled_exterior',
                   test_rooms_wall_near_ghost_exterior_does_not_clear_settled_exterior))

@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1194 (2026-12-21).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1196 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1194 (2026-12-21, node and Python tests on invented fixtures plus live Chrome scenarios on the demo house, NOT device-verified): one bake freshness rule, stale lights named, Publish needs a finished bake.**
+**v2.499.1196 (2026-12-22, node and Python tests on invented fixtures plus live Chrome scenarios on the demo house, NOT device-verified): one bake freshness rule, stale lights named, Publish needs a finished bake.**
 
 Design `docs/design/2026-12-21-bake-freshness-and-publish-gate.md`; plan `docs/design/2026-12-21-bake-freshness-and-publish-gate-plan.md`.
 
@@ -13,6 +13,32 @@ Design `docs/design/2026-12-21-bake-freshness-and-publish-gate.md`; plan `docs/d
 - **Editor guard.** `terrain_tools.js` no longer throws on a resize before the plan loads.
 - **Tests.** `test_twin_bake_freshness_agreement_js.py`, `test_twin_bake_strip_names_js.py`, `test_twin_baker_js.py`, `test_twin_bake_legacy_race_js.py`, `test_twin_publish.py`, `test_twin_publish_chip_js.py`, `test_twin_status_chip_js.py`, `test_twin_bake_editor_fix4_js.py`, `test_twin_bake_tier_key_js.py`; live `test_house_twin_bake_live.py` editor_button_bake_lands, editor_bakes_and_viewer_is_status_only, progress_words.
 - **Cost.** No draw, shader or texture change; the runner adds one conditional HEAD-style page probe per page at start.
+
+**v2.499.1195 (2026-12-22, Python tests on invented fixtures plus a private score of the owner's house, NOT device-verified): drawn roofs keep their hips and sheds, a photo heights read measures storeys, stairs count risers from floor to floor, and the scorer treats opening sizes as info.** Last piece of the generator-rebuilds-the-hand-twin build.
+
+Design `docs/design/generator-rebuilds-hand-twin.md`; plan `docs/design/generator-rebuilds-hand-twin-plan.md`.
+
+- **Roof forms and pitch.** Draft roofs keep hips, sheds and mixed ridge ends. Pitch provenance: a printed pitch beats a photo pitch, which beats a labelled default. Drawn roof forms match roof blocks by overlap and plate; drawn plates always apply. `roof_observe` runs only when photo maps find views.
+- **Photo heights read** (`heights`, step after the draft, recording key `<building>-heights`). The model returns pixel rows of a reference (garage door, entry door, brick courses or a printed size) and each storey's floor and plate in up to 8 photos; code computes feet, rejects ceilings outside 6 to 14 ft, takes the median per level and snaps to 8/9/10/12 ft when within 0.6 ft, else rounds to a quarter foot. Drawn heights (note, section, elevation) win. An entry-door reference takes its size from the tallest drawn exterior swing door on the lowest level (80 to 108 in; defaulted heads excluded), else 80 in; evidence records the reference inches and source (`drawn`, `read` or `default`). A failed read keeps the draft heights, logs a redacted reason and is retried on resume; a valid empty answer replays.
+- **Stairs.** Risers = ceil(floor-to-floor / 7.75 in) when the next level is known, else from the start level's ceiling plus framing; a printed count that differs by more than 1 gets a review note. Stacked stairs get a landing check. Prompts ask for stair arrow direction and every door leaf.
+- **Openings.** Openings are recovered from the per-floor rooms reads, with gable/wall identity per storey, reprojected offsets and returning ghost carriers; rehosting and dedupe fixes. The scorer reports `opening_sizes` as info only (owner decision); FOUND is what passes or fails.
+- **Porch.** Prompts trace the porch edge and posts to dimension strings.
+- **Editor.** The build estimate includes the heights read.
+- **Tests.** `test_twin_build_heights_read.py`, `test_twin_build_levels_heights.py`, `test_twin_build_roof_blocks.py`, `test_twin_build_draft.py`, `test_twin_build_draft_checks.py`, `test_twin_build_draft_replay.py`, `test_twin_build_chain.py`, `test_twin_build.py`, `test_twin_reads.py`, `test_twin_live_build.py`, `test_twin_score.py`.
+- **Cost and gaps.** No viewer or render change. The heights read costs about $0.15. On the owner's house the pool house passes walls, roof, dormers and stairs; the main house still misses interior walls (so about a third of its openings lack a carrier), the dormer, one stair direction and the top-floor ceiling.
+
+**v2.499.1194 (2026-12-22, node tests incl. 45 template street bakes and the template proof; manager look in Chrome on the demo street; NOT device-verified): neo-traditional neighbours use real traced plans, and generated walls close against floors and roofs.**
+
+Design `docs/design/twin-neighbourhood.md` piece "Neo-traditional houses from real plans", plan task 38.
+
+- **Four traced neo-traditional plans** (`static/twin/neighbourhood/templates/neo_traditional_a..d.json`, from open-licence outlines; photos are reference only). The best-fit pick from v2.499.1136 now covers this style.
+- **Template contract.** `fixed_axes` lets a plan forbid stretch on one axis (`axisLimit()`), for porches and dormers that span the full width; `fit_outline` is a simpler massing outline used only for footprint class and best-fit picking.
+- **Generator** (`static/twin/twin_generator.js`, `twin_roof.js`). Exterior walls under a continuing storey fill up to the next slab; roof sections below a half storey, and half-storey gable cheeks, honour the roof join's cuts; a centred exterior wall with a footprint keeps its authored plate where the roof clears it: in a lower storey under a continuing one, and in a raised storey where that storey's own roof section has exactly that plate (closes the neo_traditional_a upper-wall slit); walls without a footprint keep the old roof clearance, so only some hand-made plans change; roofs tuck by elevation; two roof faces in the same plane keep their skin at a rake join (closes the roof holes in 1990s suburban d and e). Applies to hand-made and generated houses alike.
+- **Every house rebakes once** (bake stamp `windows-wall-cap-1`).
+- **Cost.** Neo-traditional at authored size: A 13,895 triangles / 11 draws, B 9,671 / 9, C 10,544 / 9, D 13,168 / 10. The invented demo household gains 1,229 triangles (79,686), almost all from the half-storey cut policy closing wall-to-roof and wall-to-slab contacts; draws unchanged.
+- **Tests:** `test_twin_neighbourhood_template_set_js.py` (302), `test_twin_neighbourhood_template_bake_js.py` (45), `test_twin_neighbourhood_template_geometry_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_dormer_open_js.py`, `test_twin_wall_roof_contact_js.py`, `test_twin_roof_tuck_js.py`, `test_twin_gable_below_plate_js.py`.
+- **Small fixes.** The neighbourhood switch saves "off" before tearing down when loading fails; neighbourhood types read `type.spec?.template` safely.
+- **Known gaps.** Template houses still draw in the kit's base colour rather than varied kit colours.
 
 **v2.499.1193 (2026-12-21, Python tests on invented fixtures plus a private score of the owner's house, NOT device-verified): the drawing reads find interior doors, size openings from printed tags, read rooms one floor at a time and scale the plot from printed lot lengths; the scorer judges walls by length and openings as found vs sized.** Piece 2 of the generator-rebuilds-the-hand-twin build.
 
@@ -502,6 +528,7 @@ Design `docs/design/twin-neighbourhood.md` piece 4a "1990s suburban houses from 
 - **Cost.** Dense suburban street: 366 template lots / 83 fallback (was 271 / 178); High 337,322 triangles / 23 draws, Low 57,019 / 8. Demo street with suburban-sized lots: 16 of 16 lots from real plans; the neighbourhood adds 20 draws / 33k triangles on High and 7 / 9k on Low.
 - **Tests:** `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_neighbourhood_view_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_gutter_geometry_js.py` (household geometry unchanged).
 - **Known gaps.** Lots much smaller than the 1990s plans (the stock demo street) still get volume houses. Shaded north-facing low roofs read very dark (renderer-wide ambient, not this change).
+
 **v2.499.1135 (2026-12-14, node tests; demo before/after look in Chrome over a 2.5 ft sloped pad; NOT device-verified): mowing zones lie on the ground, and Mowing mode has a grass icon.**
 
 Design `docs/design/mowing-zones-on-ground.md`.

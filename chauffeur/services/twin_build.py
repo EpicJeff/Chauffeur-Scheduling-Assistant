@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
+from statistics import median
 import tempfile
 import threading
 import time
@@ -22,6 +23,7 @@ from services import (llm_stream, twin_blocks, twin_compose, twin_cost, twin_dra
                       twin_joints, twin_place, twin_plan, twin_reads, twin_register,
                       twin_model, twin_roof_derive, twin_roof_issues, twin_store, twin_stream)
 from services.twin_site_shapes import pieces as site_pieces
+from services.twin_floors import opening_reference
 from services.twin_model_supports import CHOICE_FIELDS, carry_fields, frame_point, is_supported, normalize_host
 
 _LOCK = threading.RLock()
@@ -31,6 +33,15 @@ _ACTIVE = ('running', 'paused', 'checkpoint')
 _FULL = [0, 0, 1, 1]
 _WALL_TOLERANCE = 1  # feet, shared by wall identity and rooms-read overlap trimming
 _WALL_PARALLEL_COS = math.cos(math.radians(10))
+_SAME_ROOF_PLATE_TOLERANCE = 3  # feet
+_SAME_ROOF_MIN_OVERLAP = .7
+_MAX_READ_RISER_FT = 7.75 / 12
+_DEFAULT_FLOOR_FRAMING_FT = 1.08
+PHOTO_BATCH_LIMIT = 8  # shared with the roof photo batch selected from photo_map
+_MIN_PHOTO_CEILING_FT = 6
+_MAX_PHOTO_CEILING_FT = 14
+_DRAWN_HEIGHT_SOURCES = ('note', 'section', 'elevation')
+_OPENING_ROUNDING_FT = .01  # draft coordinates are printed to hundredths
 _clock = time.monotonic
 _REAL_READER = twin_reads.read
 logger = logging.getLogger(__name__)
@@ -297,7 +308,12 @@ def remaining_estimate(build_id):
                 continue
             images = (len(step['pages'] if 'pages' in step else _draft_pages(build, floors_only=True)) if kind == 'draft_rooms'
                       else len(pages) + photos if kind == 'draft' else photos if kind == 'finishes' else 1)
-            remaining.append(step.get('estimate') or twin_cost.estimate(kind, images))
+            estimate = step.get('estimate')
+            if estimate is None:
+                estimate = twin_cost.estimate(kind, images)
+                if kind == 'draft' and photos:
+                    estimate += twin_cost.estimate('heights', min(PHOTO_BATCH_LIMIT, photos))
+            remaining.append(estimate)
         return math.fsum(remaining)
 
 
@@ -917,6 +933,10 @@ def _matches(a, b, kind, house, *, original=False):
     if kind == 'opening':
         if 'from' not in ga or 'from' not in gb:
             return False
+        # A wall opening and a gable opening may stack on the same plan point.
+        # Their absolute sill heights are checked by cross-carrier deduplication.
+        if ('wall' in a) != ('wall' in b):
+            return False
         return math.dist([(ga['from'][i] + ga['to'][i]) / 2 for i in (0, 1)],
                          [(gb['from'][i] + gb['to'][i]) / 2 for i in (0, 1)]) <= 1
     if kind == 'room':
@@ -1189,7 +1209,8 @@ def _retire_obsolete_rooms(build, rooms, house, notes):
     if 'openings' in house:
         kept = []
         for opening in house['openings']:
-            if opening.get('wall') in removed_walls and not opening.get('src', {}).get('person'):
+            src = opening.get('src', {})
+            if (opening.get('wall') in removed_walls or src.get('step') in obsolete) and not src.get('person'):
                 removed.add(opening['id'])
             else:
                 kept.append(opening)
@@ -1430,6 +1451,205 @@ def _scope_rooms(fragment, level, notes=None):
     return scoped
 
 
+def _fit_read_opening(opening, source, walls):
+    """Carry a read centre onto its surviving wall, within the existing wall tolerance."""
+    length = math.dist(source['from'], source['to'])
+    if not length:
+        return None
+    direction = [(source['to'][i] - source['from'][i]) / length for i in (0, 1)]
+    point = [source['from'][i] + direction[i] * opening['at'] for i in (0, 1)]
+    candidates = []
+    for wall in walls:
+        if (wall['level'] != source['level'] or bool(wall.get('exterior')) != bool(source.get('exterior'))
+                or wall.get('state') == 'ghost'):
+            continue
+        span = math.dist(wall['from'], wall['to'])
+        if span < opening['width']:
+            continue
+        projection = sum((wall['to'][i] - wall['from'][i]) * direction[i] for i in (0, 1))
+        if abs(projection) < _WALL_PARALLEL_COS * span:
+            continue
+        distance, at = _nearest(point, wall['from'], wall['to'])
+        half = opening['width'] / 2
+        if distance <= _WALL_TOLERANCE and half - _OPENING_ROUNDING_FT <= at <= span - half + _OPENING_ROUNDING_FT:
+            candidate = {**opening, 'wall': wall['id'], 'at': max(half, min(span - half, at))}
+            if twin_plan._opening_error(candidate, {wall['id']: wall}, {}) is None:
+                candidates.append((wall['id'] != opening['wall'], distance, wall['id'], candidate))
+    return min(candidates, key=lambda row: row[:3])[-1] if candidates else None
+
+
+def _rooms_read_openings(draft, source_walls, house, build, step, tombstones, notes):
+    if not draft and not any(o.get('src', {}).get('step') in
+                             {step['id'], *step.get('removed_steps', [])} for o in house['openings']):
+        return
+    fixed = {w['id']: w for w in _rooms_fixed_walls(house, step.get('level'))}
+    incoming = []
+    for index, read in enumerate(draft):
+        source = source_walls.get(read.get('wall')) or fixed.get(read.get('wall'))
+        if not source or source.get('exterior') or (step.get('level') and source['level'] != step['level']):
+            continue
+        candidate = _fit_read_opening(read, source, house['walls'])
+        if candidate is None:
+            if notes is not None:
+                notes.append('An interior opening read has no fitting wall on the requested level.')
+            continue
+        candidate.pop('id', None)
+        # The rooms read only fills gaps. The draft or person owns existing openings.
+        if any(o.get('state') != 'ghost' and o.get('src', {}).get('step') != step['id']
+               and _matches(candidate, o, 'opening', house) for o in house['openings']):
+            continue
+        incoming.append(_piece(build, step, 'opening', index, state='settled', **candidate))
+    house['openings'] = _merge_list(house['openings'], incoming, 'opening', house, build, step,
+                                   tombstones=tombstones)
+
+
+def _read_stairs(stairs, levels, framing=None, *, notes=None):
+    by_id = {l['id']: l for l in levels}
+    framing = framing or {}
+    kept = []
+    for index, stair in enumerate(stairs, 1):
+        risers_source = stair.pop('risers_source', None)
+        start = by_id.get(stair.get('level'))
+        destination = by_id.get(stair.get('to_level'))
+        reach = destination['elevation'] if destination is not None else stair.get('rise_to')
+        if start is not None and reach is not None and reach > start['elevation']:
+            printed = stair.get('risers')
+            computed = math.ceil((reach - start['elevation']) / _MAX_READ_RISER_FT)
+            if (notes is not None and risers_source == 'drawn' and printed is not None
+                    and abs(printed - computed) > 1):
+                notes.append(f"Review stair {stair.get('id', index)}: printed {printed:g} risers, computed {computed}.")
+            stair['rise_to'] = reach
+            stair['risers'] = computed
+        elif start is not None and (stair.get('risers') or 0) <= 0:
+            rise = start['ceiling'] + framing.get(start['id'], _DEFAULT_FLOOR_FRAMING_FT)
+            stair['risers'] = math.ceil(rise / _MAX_READ_RISER_FT)
+        if (stair.get('risers') or 0) > 0:
+            kept.append(stair)
+        elif notes is not None:
+            notes.append(f"Review stair {stair.get('id', index)}: unknown starting level and no positive riser count.")
+    return kept
+
+
+def _drawn_heights(fragment):
+    return {(h['level'], h['field']): h['value'] for h in fragment.get('checks', {}).get('heights', [])
+            if h['source'] in _DRAWN_HEIGHT_SOURCES and (h['field'] != 'framing' or h['value'] > 0)}
+
+
+def _drawn_entry_inches(building):
+    lowest = min(building['levels'], key=lambda level: level['elevation'], default=None)
+    if lowest is None:
+        return None
+    exterior = {wall['id'] for wall in building.get('walls', [])
+                if wall['level'] == lowest['id'] and wall.get('exterior')}
+    tallest = max(((door['head'] - door.get('sill', 0)) * 12 for door in building.get('openings', [])
+                   if door['kind'] == 'door' and door.get('wall') in exterior
+                   and not door.get('head_defaulted')), default=0)
+    return tallest if 80 <= tallest <= 108 else None
+
+
+def _measure_photo_heights(photos, *, entry_inches=None):
+    measurements, rejected = {}, {}
+    references = twin_reads.HEIGHT_REFERENCE_INCHES
+    for photo in photos:
+        ref = photo['reference']
+        kind = ref['kind']
+        if kind == 'entry' and entry_inches is not None:
+            inches, source = entry_inches, 'drawn'
+        elif kind in references:
+            inches, source = references[kind], 'default'
+        else:
+            inches, source = ref['inches'], 'read'
+        base, span = ref['bottom'], ref['bottom'] - ref['top']
+        size = inches / 12
+        for lid, rows in photo['levels'].items():
+            if 'floor' not in rows or 'plate' not in rows:
+                continue
+            ceiling = size * (rows['floor'] - rows['plate']) / span
+            measure = dict(photo=photo['photo'], reference=kind, reference_inches=inches,
+                           reference_source=source, ceiling=ceiling)
+            if not _MIN_PHOTO_CEILING_FT <= ceiling <= _MAX_PHOTO_CEILING_FT:
+                measure['reason'] = f'Ceiling outside {_MIN_PHOTO_CEILING_FT} to {_MAX_PHOTO_CEILING_FT} ft.'
+                rejected.setdefault(lid, []).append(measure)
+                continue
+            measurements.setdefault(lid, []).append(dict(measure, floor=size * (base - rows['floor']) / span,
+                                                         plate=size * (base - rows['plate']) / span))
+    return measurements, rejected
+
+
+def _snap_photo_ceiling(height):
+    standard = min((8, 9, 10, 12), key=lambda size: abs(size - height))
+    return standard if abs(standard - height) <= .6 + 1e-9 else round(height * 4) / 4
+
+
+def _apply_photo_heights(fragment, photo_read):
+    photos = photo_read.get('photos', [])
+    building = fragment['building']
+    entry_inches = _drawn_entry_inches(building) if any(p['reference']['kind'] == 'entry' for p in photos) else None
+    measured, rejected = _measure_photo_heights(photos, entry_inches=entry_inches)
+    if not measured and not rejected:
+        return
+    levels = sorted(building['levels'], key=lambda level: level['elevation'])
+    original = {l['id']: (l['elevation'], l['ceiling']) for l in levels}
+    drawn = _drawn_heights(fragment)
+    evidence = fragment.setdefault('checks', {}).setdefault('heights', [])
+    for i, level in enumerate(levels):
+        lid = level['id']
+        rows = measured.get(lid, [])
+        # _draft_levels already applies drawn elevations, so skip them when every photo is rejected.
+        new_elevation = drawn.get((lid, 'elevation')) if measured else None
+        if i and new_elevation is None:
+            below = levels[i - 1]
+            bottom, ceiling = original[below['id']]
+            framing = drawn.get((lid, 'framing'), _DEFAULT_FLOOR_FRAMING_FT)
+            if rows or below['id'] in measured or (below['elevation'], below['ceiling']) != (bottom, ceiling):
+                new_elevation = round(below['elevation'] + below['ceiling'] + framing, 2)
+        if new_elevation is not None:
+            level['elevation'] = new_elevation
+
+        raw = snapped = None
+        if rows:
+            raw = median(row['ceiling'] for row in rows)
+            snapped = _snap_photo_ceiling(raw)
+            printed = drawn.get((lid, 'ceiling'))
+            plate = drawn.get((lid, 'plate'))
+            if printed is None and plate is not None and plate > level['elevation']:
+                printed = round(plate - level['elevation'], 2)
+            level['ceiling'] = printed if printed is not None else snapped
+        if rows or lid in rejected:
+            evidence.append(dict(level=lid, field='ceiling', source='photo', scale_ref='pixel rows',
+                                 raw=raw, snap=snapped, value=level['ceiling'], measurements=rows,
+                                 rejected=rejected.get(lid, [])))
+
+    by_id = {l['id']: l for l in levels}
+    for wall in building.get('walls', []):
+        lid = wall['level']
+        if lid in original and abs(wall['height'] - original[lid][1]) <= .01:
+            wall['height'] = by_id[lid]['ceiling']
+    for stair in building.get('stairs', []):
+        if stair.get('to_level') or stair['level'] not in original:
+            continue
+        for lid, (old_elevation, _) in original.items():
+            if old_elevation > original[stair['level']][0] and abs(stair['rise_to'] - old_elevation) <= .01:
+                stair['rise_to'] = by_id[lid]['elevation']
+                break
+
+
+def _review_stacked_stairs(house, notes):
+    stairs = [s for s in house['stairs'] if s.get('state') != 'ghost']
+    levels = sorted(house['levels'], key=lambda l: l['elevation'])
+    for below, above in zip(levels, levels[1:]):
+        lower = [s for s in stairs if s['level'] == below['id'] and
+                 (s.get('to_level') == above['id'] or
+                  (not s.get('to_level') and s.get('rise_to') is not None
+                   and abs(s['rise_to'] - above['elevation']) <= _WALL_TOLERANCE))]
+        for upper in (s for s in stairs if s['level'] == above['id']):
+            geometry = _geometry(upper, 'stair', house)
+            paths = [(_geometry(s, 'stair', house), s) for s in lower]
+            stacked = [s for path, s in paths if _near_geometry(geometry, path) or _near_geometry(path, geometry)]
+            if stacked and all(math.dist(s['to'], upper['from']) > _WALL_TOLERANCE for s in stacked):
+                notes.append(f"Review stair {upper['id']}: the upper flight starts away from the lower flight's landing.")
+
+
 def _dedupe_draft_openings(house, notes=None):
     """Retire cross-level copies of one physical opening, keeping stacked windows."""
     levels = sorted(house['levels'], key=lambda l: l['elevation'])
@@ -1465,10 +1685,12 @@ def _dedupe_draft_openings(house, notes=None):
         rows.append(dict(piece=piece, point=point, level=level, storey=storey, sill=sill, kind=kind, wall=wall,
                          valid=wall is None or level == storey))
     kept, dropped = [], set()
-    for row in sorted(rows, key=lambda r: (not r['valid'], not r['piece'].get('src', {}).get('person'), r['wall'] is None,
-                                           r['piece'].get('state') == 'ghost', r['piece']['id'])):
-        duplicate = next((r for r in kept if r['valid']
-            and r['level'] != row['level'] and r['storey'] == row['storey'] and r['kind'] == row['kind']
+    for row in sorted(rows, key=lambda r: (r['piece'].get('state') == 'ghost', not r['valid'],
+                                           not r['piece'].get('src', {}).get('person'), r['wall'] is None,
+                                           r['piece']['id'])):
+        duplicate = next((r for r in kept if r['valid'] and r['piece'].get('state') != 'ghost'
+            and (r['level'] != row['level'] or (r['wall'] is None) != (row['wall'] is None))
+            and r['storey'] == row['storey'] and r['kind'] == row['kind']
             and abs(r['sill']-row['sill']) <= .5+1e-6 and math.dist(r['point'], row['point']) <= .5+1e-6), None)
         if duplicate and not row['piece'].get('src', {}).get('person'):
             dropped.add(row['piece']['id'])
@@ -1482,10 +1704,17 @@ def _dedupe_draft_openings(house, notes=None):
 def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, partial=False, materials=None):
     """The read already uses building feet. Merge identities before references."""
     draft = deepcopy(fragment.get('building', {}) if step['kind'] == 'draft' else fragment)
+    # Keep scale-selection metadata in the cached fragment, outside house pieces.
+    for opening in draft.get('openings', []):
+        opening.pop('head_defaulted', None)
     if step['kind'] == 'draft_rooms':
-        draft = _scope_rooms(draft, step.get('level'), notes)
+        draft = {**_scope_rooms(draft, step.get('level'), notes), 'openings': draft.get('openings', [])}
+    framing = {}
     if step['kind'] == 'draft':
         levels, remap = _draft_levels(fragment, _draft_pages(build), partial=partial)
+        drawn = {(remap.get(lid, lid), field): val for (lid, field), val in _drawn_heights(fragment).items()}
+        framing = {lower['id']: drawn[(upper['id'], 'framing')] for lower, upper in zip(levels, levels[1:])
+                   if (upper['id'], 'framing') in drawn}
         draft['levels'] = levels
         for level in levels:
             level.update(state='settled', src={'sheet': '', 'page': 1, 'step': step['id']})
@@ -1533,6 +1762,7 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
         e.get('kind') in ('awning', 'shed_continuation')
         for e in draft.get('roof', {}).get('extensions', [])) else None)
     walls = pieces('walls', 'wall')
+    source_walls = {w['id']: w for w in draft.get('walls', []) if 'id' in w}
     old_ids = [w.get('id') for w in draft.get('walls', [])]
     # Rooms cannot change settled outside walls or carriers of openings: their
     # offsets are measured from the carrier's current from endpoint. Only add
@@ -1599,6 +1829,7 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
     house['rooms'] = other_rooms + _merge_list([r for r in house['rooms'] if r not in other_rooms],
         rooms, 'room', house, build, step, tombstones=tombstones)
     if step['kind'] != 'draft':
+        _rooms_read_openings(draft['openings'], source_walls, house, build, step, tombstones, notes)
         return
     # Cached pre-migration answers must enter the roof identity/tombstone path,
     # using the walls just merged above and any settled parent omitted by the read.
@@ -1671,7 +1902,12 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
     openings = pieces('openings', 'opening')
     for opening in openings:
         if 'wall' in opening:
-            opening['wall'] = wall_ids.get(opening['wall'], opening['wall'])
+            read_id = opening['wall']
+            opening['wall'] = wall_ids.get(read_id, read_id)
+            if read_id in source_walls:
+                candidate = _fit_read_opening(opening, source_walls[read_id], house['walls'])
+                if candidate:
+                    opening.update(candidate)
         if 'section' in opening:
             opening['section'] = section_ids.get(opening['section'], opening['section'])
         # Keep readable geometry through normalize so the post-snap check can
@@ -1697,7 +1933,8 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
         house['porch'] = (next((p for p in house['porches']
                                if p['polygon'] == draft['porch']['polygon']), None)
                           if draft.get('porch') else None)
-    house['stairs'] = _merge_list(house.get('stairs', []), pieces('stairs', 'stair'),
+    stairs = _read_stairs(draft.get('stairs', []), house['levels'], framing, notes=notes)
+    house['stairs'] = _merge_list(house.get('stairs', []), pieces('stairs', 'stair', stairs),
                                   'stair', house, build, step, tombstones=tombstones)
     if 'fixtures' in draft:
         fixtures = pieces('fixtures', 'fixture')
@@ -1716,6 +1953,8 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
             tombstones=tombstones)
     if not partial:
         _drop_empty_levels(house, notes)
+        if step['kind'] == 'draft' and notes is not None:
+            _review_stacked_stairs(house, notes)
 
 
 def _check_draft(house):
@@ -1890,6 +2129,32 @@ def _check_draft_rooms(house, step):
             if not contained(points, outlines.get(piece['level'], [])):
                 piece.update(state='ghost', why=f"This {noun} extends outside its floor's outline.")
 
+    # A subsequent rooms pass can restore a wall that was temporarily absent
+    # during model assembly. Reuse the saved read centre, not the ghost marker.
+    walls = {w['id']: w for w in house['walls'] if w.get('state') != 'ghost'}
+    for opening in house.get('openings', []):
+        src = opening.get('src', {})
+        wall = walls.get(opening.get('wall'))
+        geometry = opening.get('read_geometry', {})
+        if (not wall or src.get('person') or src.get('step') != 'draft'
+                or opening.get('ghost_by') != 'hosts' or not {'from', 'to'} <= geometry.keys()):
+            continue
+        if step.get('level') and wall['level'] != step['level']:
+            continue
+        centre = [(a + b) / 2 for a, b in zip(geometry['from'], geometry['to'])]
+        distance, at = _nearest(centre, wall['from'], wall['to'])
+        candidate = {**opening, 'at': at}
+        reference = opening_reference(house, wall, at)[0]
+        if distance > _WALL_TOLERANCE or twin_plan._opening_error(candidate, walls, {}, reference):
+            continue
+        why = opening.pop('hosts_why', None)
+        opening.update(state='settled', at=at)
+        for key in ('ghost_by', 'why', 'position'):
+            opening.pop(key, None)
+        if 'flags' in house:
+            house['flags'] = [f for f in house['flags']
+                              if not (f.get('piece') == opening['id'] and f.get('text') == why)]
+
 
 def _pause_draft(build, step):
     build['pause'] = {'id': f"{build['id']}:{step['id']}:{build['seq'] + 1}",
@@ -1926,11 +2191,13 @@ def _images_context(build, step, sheets=None):
             context['level_name'] = step.get('level_name')
             walls = _rooms_fixed_walls(house, level)
             wall_ids = {w['id'] for w in walls}
+            replaced = {step['id'], *step.get('removed_steps', [])}
             elevations = {l['id']: l['elevation'] for l in house['levels']}
             context['settled'] = deepcopy(dict(
                 levels=[l for l in house['levels'] if l.get('state') != 'ghost'
                         and (level is None or l['id'] == level)], walls=walls,
-                openings=[o for o in house['openings'] if o.get('state') != 'ghost' and o.get('wall') in wall_ids],
+                openings=[o for o in house['openings'] if o.get('state') != 'ghost' and o.get('wall') in wall_ids
+                          and (o.get('src', {}).get('person') or o.get('src', {}).get('step') not in replaced)],
                 stairs=[s for s in house.get('stairs', []) if s.get('state') != 'ghost'
                         and (level is None or s.get('level') == level or s.get('to_level') == level
                               or (type(s.get('rise_to')) in (int, float) and math.isfinite(s['rise_to'])
@@ -1983,6 +2250,7 @@ def _start_draft_heartbeat(build, step, ticket, context, finished, mode, *, star
                         return
                     name = context['building']['name']
                     text = ('Checking the roofs against the photos, ' if mode == 'roof_observe'
+                            else 'Measuring storey heights from photos, ' if mode == 'heights'
                             else f'Reading the rooms of the {name} drawings, ' if step['kind'] == 'draft_rooms'
                             else f'Reading the {name} drawings {mode}, ')
                     _event(build, 'log', step=step['id'],
@@ -2466,6 +2734,9 @@ def _remap_roof_attachments(openings, extensions, sources, targets):
                     candidate = {**opening, 'section': target['id'], 'gable': 'rear' if end else 'front'}
                     candidate.pop('x' if span else 'y', None)
                     candidate['y' if span else 'x'] = point[span]
+                    if not opening.get('src', {}).get('person'):
+                        plate_delta = source['plate'] - target['plate']
+                        candidate.update(sill=opening['sill'] + plate_delta, head=opening['head'] + plate_delta)
                     if twin_plan._opening_error(candidate, {}, {target['id']: target}) is None:
                         matches.append((distance, abs(source['plate'] - target['plate']), target['id'], candidate))
         if matches:
@@ -2532,7 +2803,7 @@ def _roof_observations(raw, context):
     return parsed, problems
 
 
-def _roof_photo_selection(mapped, limit=8):
+def _roof_photo_selection(mapped, limit=PHOTO_BATCH_LIMIT):
     """Greedily cover new block sides, with stable ties and unrelated photos last."""
     if len(mapped) <= limit:
         return list(range(len(mapped)))
@@ -2557,6 +2828,68 @@ def _read_roof_blocks(build, step, reader, ticket, result):
     if _cache_result(build, step, ticket, result) is None:
         return None
     try:
+        photos = [image for source in build['inputs'].get('photos', [])
+                  for image in twin_store.source_images(source)]
+
+        def read(kind, read_images, ctx):
+            with twin_store.LIFECYCLE, _LOCK:
+                if not _live(build, ticket):
+                    return None
+            twin_cost.require_clear()
+            finished = threading.Event()
+            mode = 'heights' if kind == 'heights' else 'roof_observe'
+            pulse = _start_draft_heartbeat(build, step, ticket, context, finished, mode)
+            try:
+                raw = _read(build, step, reader, ticket, kind, read_images, ctx, checkpoint_checked=True)
+                if isinstance(raw, dict) and raw.get('error'):
+                    raise _ReadError(raw['error'])
+                fragment, problems = (_roof_observations(raw, ctx) if kind == 'roof_observe'
+                                      else twin_reads.parse(kind, raw, ctx))
+                if not twin_reads._usable(kind, fragment, problems):
+                    raise _ReadError('No usable photo observations.')
+                if kind == 'heights' and isinstance(raw, dict):
+                    problems = [*(raw.get('problems') or []), *problems]
+                return {'fragment': fragment, 'problems': problems, 'reply': raw}
+            finally:
+                finished.set()
+                pulse.join()
+
+        if photos and not progress.get('heights', {}).get('fragment'):
+            progress.pop('heights', None)  # Old caches may contain a failed read.
+            # Heights runs before photo maps and takes the first PHOTO_BATCH_LIMIT photos.
+            height_photos = photos[:PHOTO_BATCH_LIMIT]
+            drawn = _drawn_heights(result['fragment'])
+            levels = sorted(draft['levels'], key=lambda l: l['elevation'])
+            height_context = {'building': deepcopy(context['building']), 'photo_count': len(height_photos),
+                              'levels': [{'id': l['id'], 'name': l['name'],
+                                          'drawn': {field: value for (lid, field), value in drawn.items()
+                                                    if lid == l['id']}} for l in levels]}
+            try:
+                reply = read('heights', height_photos, height_context)
+                if reply is None:
+                    return None
+                updated = deepcopy(result['fragment'])
+                _apply_photo_heights(updated, reply['fragment'])
+                if updated['building']['levels'] != draft['levels']:
+                    # A resumed height read can change the diagram used by earlier maps.
+                    progress['maps'] = []
+                    progress.pop('observe', None)
+                result['fragment'] = updated
+                draft = updated['building']
+                progress['heights'] = reply
+            except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                raise
+            except Exception as exc:
+                with twin_store.LIFECYCLE, _LOCK:
+                    if _live(build, ticket):
+                        error = re.sub(r'sk-[A-Za-z0-9_-]{10,}', '[redacted]', str(exc))
+                        error = re.sub(r'(\b(?:key|token)=)[^&\s]+', r'\1[redacted]', error, flags=re.I)
+                        _event(build, 'log', step=step['id'], text=
+                               f'Photo heights could not be measured; kept draft heights. {error}')
+                        _save(build)
+            if _cache_result(build, step, ticket, result) is None:
+                return None
+
         plan = _base(twin_store.current(), build)
         house = _house(plan, build)
         _migrate_crop_draft(house, draft, step, [], [])
@@ -2566,31 +2899,15 @@ def _read_roof_blocks(build, step, reader, ticket, result):
         twin_joints.snap(house)
         _check_draft(house)
         blocks = twin_blocks.blocks(house)
+        _, remap = _draft_levels(result['fragment'], _draft_pages(build))
+        plates = {remap.get(lid, lid): value for (lid, field), value in _drawn_heights(result['fragment']).items()
+                  if field == 'plate'}
+        for block in blocks:
+            if block['level'] in plates:
+                block['plate'] = plates[block['level']]
         read_context = {'building': deepcopy(context['building']), 'blocks': blocks}
-        photos = [image for source in build['inputs'].get('photos', [])
-                  for image in twin_store.source_images(source)]
         diagram = ({'mime': 'image/png', 'b64': base64.b64encode(
             twin_blocks.block_diagram(house, blocks)).decode('ascii')} if photos else None)
-
-        def read(kind, read_images, ctx):
-            with twin_store.LIFECYCLE, _LOCK:
-                if not _live(build, ticket):
-                    return None
-            twin_cost.require_clear()
-            finished = threading.Event()
-            pulse = _start_draft_heartbeat(build, step, ticket, context, finished, 'roof_observe')
-            try:
-                raw = _read(build, step, reader, ticket, kind, read_images, ctx, checkpoint_checked=True)
-                if isinstance(raw, dict) and raw.get('error'):
-                    raise _ReadError(raw['error'])
-                fragment, problems = (_roof_observations(raw, ctx) if kind == 'roof_observe'
-                                      else twin_reads.parse(kind, raw, ctx))
-                if not twin_reads._usable(kind, fragment, problems):
-                    raise _ReadError('No usable photo observations.')
-                return {'fragment': fragment, 'problems': problems, 'reply': raw}
-            finally:
-                finished.set()
-                pulse.join()
 
         observations = {}
         try:
@@ -2604,7 +2921,7 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             selected = [j for j in _roof_photo_selection(progress['maps'])
                         if progress['maps'][j]['fragment'].get('from_side') != 'none'
                         and progress['maps'][j]['fragment'].get('blocks')]
-            if photos:
+            if selected:
                 photo_map = {i: progress['maps'][j]['fragment'] for i, j in enumerate(selected)}
                 if 'observe' not in progress:
                     progress['observe'] = read('roof_observe', [diagram, *[photos[j] for j in selected]],
@@ -2629,10 +2946,24 @@ def _read_roof_blocks(build, step, reader, ticket, result):
 
         evidence = {}
         for block in blocks:
-            source = max((s for s in sections if not is_supported(s) and not porch_roof(s)
-                          and _roof_overlap(block['rect'], s['rect']) > 0),
-                         key=lambda s: _roof_overlap(block['rect'], s['rect']), default=None)
-            plan = {k: deepcopy(source[k]) for k in ('ridge', 'pitch') if k in source} if source else {}
+            rect = block['rect']
+            candidates = [s for s in sections if not is_supported(s) and not porch_roof(s)
+                          and _roof_overlap(rect, s['rect']) > 0]
+            # A neighbouring roof can overlap this block in plan, particularly
+            # where a lower roof extends under an upper roof to form a valley.
+            same_roof = [s for s in candidates
+                         if abs(s['plate'] - block['plate']) <= _SAME_ROOF_PLATE_TOLERANCE
+                         and _roof_overlap(rect, s['rect']) >= _SAME_ROOF_MIN_OVERLAP * max(
+                             _roof_overlap(rect, rect), _roof_overlap(s['rect'], s['rect']))]
+            source = max(same_roof or candidates,
+                         key=lambda s: (_roof_overlap(rect, s['rect']),
+                                        -abs(s['plate'] - block['plate'])), default=None)
+            fields = ('ridge', 'pitch', 'pitch_source', 'pitches')
+            if same_roof:
+                fields += ('kind', 'ends', 'low_side')
+            plan = {k: deepcopy(source[k]) for k in fields if k in source} if source else {}
+            if plan.get('pitch_source') == 'photos' and not photos:
+                plan['pitch_source'] = 'default'
             plan['dormers'] = deepcopy(source.get('dormers', [])) if source else []
             # Cross gables already drawn on this roof carry their plan position.
             for section in sections:
@@ -2763,7 +3094,8 @@ def _obtain(build, step, reader, ticket):
                 photos = sum(twin_store.source_image_count(source) for source in build['inputs'].get('photos', []))
                 step['estimate'] = (twin_cost.estimate('draft', len(images)) + twin_cost.estimate('outline', 1)
                                     + photos * twin_cost.estimate('photo_map', 2)
-                                    + (twin_cost.estimate('roof_observe', 1 + min(8, photos)) if photos else 0))
+                                    + (twin_cost.estimate('roof_observe', 1 + min(PHOTO_BATCH_LIMIT, photos))
+                                       + twin_cost.estimate('heights', min(PHOTO_BATCH_LIMIT, photos)) if photos else 0))
                 _save(build)
         if progress is not None:
             raw = progress['whole_draft']['reply']

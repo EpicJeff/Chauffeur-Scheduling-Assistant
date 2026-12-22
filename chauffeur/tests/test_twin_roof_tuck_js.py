@@ -153,6 +153,21 @@ await test('crossing side-wall caps leave both gable ends covered exactly once',
   }
  }
 });
+await test('knee and dormer aliases at one elevation share roof tucks',()=>{
+ const sections=[roof('parent',[0,0,28,32],{ridge:'x',plate:11.5,pitch:9}),
+  roof('dormer',[6,-4,20,12],{ridge:'y',plate:18,pitch:6})];
+ const split=[{id:'main',elevation:0,ceiling:9},{id:'knee',elevation:10,ceiling:1.5},
+  {id:'dormer',elevation:10,ceiling:8}];
+ const together=[split[0],{id:'upper',elevation:10,ceiling:8}];
+ const a=R.tuckedSections(R.joinedSections(sections),split,sections);
+ const b=R.tuckedSections(R.joinedSections(sections),together,sections);
+ let cuts=0;
+ for(let x=0;x<=28;x+=.7)for(let y=-4;y<=32;y+=.7)for(let i=0;i<2;i++){
+  assert.equal(R.sectionHeight(a[i],x,y),R.sectionHeight(b[i],x,y),'same physical storey');
+  if(R.sectionHeight(b[i],x,y)===null&&R.sectionHeight(sections[i],x,y)!==null)cuts++;
+ }
+ assert.ok(cuts>0,'actual overlap was tucked');
+});
 await test('the plate window, rather than level tags, selects shared storeys',()=>{
  const b=pool();b.roof.sections[1].level='different-label';
  let m=E.buildingRoofMesh(b);assert.equal(R.sectionHeight(m.sections[0],30.9,11),null);
