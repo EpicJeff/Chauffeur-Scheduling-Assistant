@@ -196,14 +196,21 @@ UNITS AND MEASURING
 - Sheet notes (CLG. HGT., SET WINDOWS @ ... for head height, door height,
   PLATE HGT., knee walls), elevations and building sections when present are
   the first sources for heights. When no sheet note, section or elevation gives
-  a height, MEASURE it in photos: identify in the photo a window or door whose
-  size callout is printed on the PLAN. Use window size callout heights first
-  (e.g. a 3^0 x 5^2 window = 5'-2" tall), then door heights from the schedule or
-  6'-8"/8'-0" when identifiable, the garage door's printed or standard height,
-  then siding courses with known exposure. Use that opening's height in the
-  photo as the vertical scale for that photo. Measure L1 floor to L1 window head,
-  to the floor line/band between storeys, and to the eave. Take the median over
-  photos for each height.
+  a height, MEASURE it in photos. Use these scale references in order:
+  1. Identify in the photo a window or door whose size callout is printed on
+     the plan. Use window size callout heights first (e.g. a 3^0 x 5^2 window
+     = 5'-2" tall), then door heights from the schedule.
+  2. When no opening callout is printed, use a horizontal length printed on the
+     plan for a wall seen square-on in the photo, such as its overall front
+     width. Using a PLAN length to scale a photo is allowed; never take a
+     horizontal plan dimension FROM a photo. Do not scale a foreshortened wall.
+  3. Use a standard entry door (6'-8") or garage door (7'-0" single/double
+     unless printed). A printed or clearly identifiable 8'-0" door takes
+     precedence over an assumed standard door height.
+  4. Use siding courses with known exposure or brick courses with known spacing.
+  Use the reference's known length and its photo span as the vertical scale for
+  that photo. Measure L1 floor to L1 window head, to the floor line/band between
+  storeys, and to the eave. Take the median over photos for each height.
   Typical values are the last resort when no usable scale can be established;
   label them "typical" and list each assumed height in notes.
 - Upper-level elevation = lower elevation + ceiling + floor framing. Use the
@@ -212,9 +219,9 @@ UNITS AND MEASURING
 - Require checks.heights: [{level,field:"elevation"|"ceiling"|"plate",value,
   source:"note"|"section"|"elevation"|"photo"|"typical",scale_ref,photo?}].
   Record each height in feet with its level id, source and scale_ref (the printed
-  note or size and how it was used; for typical values state why measurement was
-  impossible). For photo sources include photo, the zero-based attached image
-  index. Distinguish measured heights from framing defaults in scale_ref.
+  note, size, plan wall length, standard door, or course spacing actually used;
+  for typical values state why measurement was impossible). For photo sources
+  include photo, the zero-based attached image index. Distinguish measured heights from framing defaults in scale_ref.
 
 ONE FRAME FOR THE WHOLE BUILDING
 - Repeated floor pages with the same level name (ignoring case and spaces) are
@@ -258,12 +265,25 @@ LEVELS AND WALLS
   bounded by knee walls and the gable ends themselves.
 
 OPENINGS
-- Every opening sits on a wall and names it (except the gable form below).
+- Read every door swing and cased opening drawn on the plan, including ALL
+  interior doors and passages on interior walls. Every opening sits on a wall
+  and names it (except the gable form below). Include each interior host wall
+  with its level and full endpoints in walls, even though other partitions
+  are left for the rooms read. Never attach an interior opening to an exterior
+  wall just to supply a host. Check every drawn opening has been included.
 - openings: [{id, wall, kind, at, width, sill, head}]. kind is window, door,
   slider, bifold, passage or garage. at is the distance in feet from the wall's
   from point to the opening's CENTRE. Sill and head are above its level's floor;
   head never exceeds wall height. Doors and sliders have sill 0. Use size
-  callouts and head notes; include openings visible in elevations too.
+  callouts, window/door schedules and head notes; include openings visible in
+  elevations too. Derive sill as head minus the printed window height; never
+  replace a printed opening size with a typical size. For wall-hosted windows
+  with no individual head printed, use
+  the level's measured window head height above its floor, using the same photo
+  scale reference as checks.heights; name that measurement in notes rather
+  than substituting a typical head.
+  at always measures from THIS host wall's from endpoint, even on reversed walls;
+  never copy an offset measured from the opposite end without converting it.
 - A gable opening is {id, gable:"front"|"rear", section, kind, x, width, sill,
   head} for ridge "y": x is the centre along the building x axis, front is the
   y0 end, rear the y1 end. For ridge "x", give y instead of x: y is the centre
@@ -355,8 +375,9 @@ and the last is }. No code fences or text before or after.
 '''
 PROMPTS['draft'] = '''Read the complete architectural set for ONE building as
 one 3D plan in feet. All relevant sheets and photos are attached: read them
-together, including elevations and sections when present. Write exterior walls
-and knee walls only, no interior partitions, and rooms: []. Return
+together, including elevations and sections when present. Write exterior walls,
+knee walls and the host walls of interior openings; leave other interior
+partitions for the rooms read, and rooms: []. Return
 {building:{id,name,position:[0,0],rotation:0,base:0,levels,walls,openings,fixtures,
 roof:{sections,extensions},rooms,porches,stairs},pages,checks,notes}.
 Write the building keys in that order.
@@ -369,7 +390,8 @@ when context requests the roof. Settled lower levels in context fix the frame
 and dimensions; preserve them and their ids. Use shared dimension strings to
 place the requested level in that same frame; never restart at a local origin.
 Return {building:{levels,walls,openings,fixtures,rooms:[],porches,stairs},pages,checks,notes}
-restricted to that one level (exterior and knee walls only, no partitions).
+restricted to that one level (exterior and knee walls plus interior opening
+host walls; leave the remaining partitions for the rooms read).
 For a roof-only request return {building:{roof:{sections,extensions},openings,porches},
 pages,checks,notes}, with only roof and gable openings, given all settled levels.
 Omit geometry outside the requested scope; never repeat or revise settled levels.
@@ -1074,6 +1096,8 @@ def parse(kind, answer, context=None):
                 v.bad(path, 'missing field')
             continue
         value = answer[name]
+        if kind == 'plot' and name in ('scale', 'edges') and value is None:
+            continue
         if name in lists:
             parsed = v.items(value, path, lists[name])
         elif name in ('dimension', 'scale'):
@@ -1096,7 +1120,14 @@ def parse(kind, answer, context=None):
             else:
                 v.bad(path, 'expected two distinct indices into a lot with no dropped vertices')
         if parsed is not None:
+            if kind == 'plot' and name == 'edges':
+                unique = {}
+                for row in parsed:
+                    unique.setdefault(row['edge'], row)
+                parsed = list(unique.values())
             out[name] = parsed
+    if kind == 'plot' and not (out.get('edges') or out.get('scale')):
+        v.bad('plot.scale', 'expected printed edges or a scale dimension')
     for name, validate in (('confidence', confidence), ('why', v.text)):
         if name in answer:
             parsed = validate(answer[name], kind + '.' + name)

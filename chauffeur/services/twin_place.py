@@ -214,7 +214,13 @@ def plot_street_edge(crop, fragment, edge=None) -> list:
 def plot_registration(crop, fragment, edge=None) -> dict:
     """Place the street on the x axis, with the lot behind it at positive y."""
     lot = [to_master(crop, p) for p in fragment['lot']]
-    printed = fragment.get('edges', [])
+    printed, seen = [], set()
+    for row in fragment.get('edges') or []:
+        if row['edge'] in seen:
+            continue
+        seen.add(row['edge'])
+        if math.dist(lot[row['edge']], lot[(row['edge'] + 1) % len(lot)]) >= 1:
+            printed.append(row)
     dim = fragment.get('scale')
     bar_scale = None
     if dim:

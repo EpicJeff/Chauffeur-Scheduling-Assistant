@@ -1086,7 +1086,7 @@ def _draft_levels(fragment, pages, *, partial=False):
         fallback = (floors[len(levels)].get('level')
                     if not partial and len(levels) < len(floors)
                     and own_key not in named and own_key not in floor_keys else None)
-        name = names.get(level['id']) or fallback
+        name = names.get(level['id']) or (fallback if _level_name(fallback) else None)
         level['name'] = name or level['name']
         key = _level_name(level['name'])
         previous = named.get(key) if key else None

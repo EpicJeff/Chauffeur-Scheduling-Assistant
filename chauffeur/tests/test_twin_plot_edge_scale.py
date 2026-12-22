@@ -122,6 +122,58 @@ def test_edge_validation_and_no_scale_source():
     assert not twin_reads._usable('plot', fragment, problems)
 
 
+def test_null_scale_sources_are_absent():
+    for field in ('scale', 'edges'):
+        answer = invented_plot()
+        if field == 'edges':
+            answer['scale'] = dict(a=[.1, .1], b=[.6, .1], feet=100)
+        answer[field] = None
+        fragment = parsed(answer)
+        assert field not in fragment, fragment
+        assert math.isclose(tp.plot_registration(CROP, fragment)['scale'], .1)
+    for extra in ({}, {'scale': None}, {'edges': None}, {'scale': None, 'edges': None}):
+        answer = invented_plot()
+        answer.pop('edges')
+        answer.update(extra)
+        fragment, problems = twin_reads.parse('plot', answer)
+        assert problems == ['plot.scale: expected printed edges or a scale dimension'], problems
+        assert not twin_reads._usable('plot', fragment, problems)
+
+
+def test_duplicate_edges_keep_first():
+    answer = invented_plot()
+    answer['edges'] = [dict(edge=0, feet=100), dict(edge=0, feet=900),
+                       dict(edge=0, feet=800), dict(edge=1, feet=150.2)]
+    before = copy.deepcopy(answer)
+    fragment = parsed(answer)
+    assert fragment['edges'] == [answer['edges'][0], answer['edges'][-1]], fragment
+    assert math.isclose(tp.plot_registration(CROP, fragment)['scale'], .1)
+    assert answer == before
+    # The registration boundary also handles directly supplied fragments.
+    assert math.isclose(tp.plot_registration(CROP, answer)['scale'], .1)
+
+
+def test_subpixel_edges_skip_and_fall_back():
+    answer = invented_plot()
+    answer['lot'].insert(1, [.10001, .1])
+    answer['street_edge'] = [1, 2]
+    answer['edges'] = [dict(edge=0, feet=100), dict(edge=2, feet=150.2)]
+    fragment = parsed(answer)
+    before = copy.deepcopy(fragment)
+    assert math.isclose(tp.plot_registration(CROP, fragment)['scale'], .1)
+    assert fragment == before
+    answer['edges'] = answer['edges'][:1]
+    answer['scale'] = dict(a=[.1, .1], b=[.6, .1], feet=100)
+    assert math.isclose(tp.plot_registration(CROP, parsed(answer))['scale'], .1)
+    answer.pop('scale')
+    try:
+        tp.plot_registration(CROP, parsed(answer))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('no usable edges or scale must fail')
+
+
 def test_edges_only_real_read_is_saved():
     place._setup()
     # Run the actual parse, usability, registration and persistence entry point.
