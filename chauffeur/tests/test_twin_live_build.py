@@ -166,10 +166,23 @@ def scenario_heights_record_resume_and_legacy_replay():
         model = json.loads((root / 'generated.chauffeur-house.json').read_text())['model']
         return next(b for b in model['buildings'] if b['id'] == 'main-house')['levels'][0]['ceiling']
 
+    class FailingHeightsReader(HeightsReader):
+        def __call__(self, kind, images, context, *, run, step):
+            if kind == 'heights':
+                self.kinds.append(kind)
+                raise OSError('height fixture timed out: ' + SECRET)
+            return super().__call__(kind, images, context, run=run, step=step)
+
     root = Path(tempfile.mkdtemp(prefix='twin_live_heights_'))
     recordings = root / 'reads'
     path = recordings / 'main-house-heights.json'
-    check(run(root, reader=HeightsReader()) == 0, 'record build')
+    check(run(root, reader=FailingHeightsReader()) == 0 and ceiling(root) == 9, 'fallback build')
+    notes = (root / 'generated.chauffeur-house.json.notes.txt').read_text()
+    check('height fixture timed out' in notes and SECRET not in notes, 'failure reason is logged and redacted')
+    check(not path.exists(), 'failed heights reply was not recorded')
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume after failed heights')
+    check(reader.kinds == ['heights'], reader.kinds)
     saved = path.read_bytes()
     check(json.loads(saved)['kind'] == 'heights' and ceiling(root) == 10, 'recorded measured height')
     check(not (recordings / 'pool-house-heights.json').exists(), 'untagged building')
@@ -180,7 +193,13 @@ def scenario_heights_record_resume_and_legacy_replay():
     reader = HeightsReader()
     check(run(root, resume=recordings, reader=reader) == 0, 'resume with missing heights')
     check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10, reader.kinds)
-    check(run(root, resume=recordings, reader=HeightsReader()) == 0, 'resume with recorded heights')
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0 and not reader.kinds, 'resume with recorded heights')
+    path.write_text(json.dumps({'kind': 'heights', 'step': 'draft', 'answer': {'error': 'old failure'}}),
+                    encoding='utf-8')
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume with a legacy failed heights recording')
+    check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10, reader.kinds)
 
 
 def scenario_budget_and_unsafe_storage():
@@ -214,7 +233,7 @@ def scenario_real_ceiling():
         storage.patch_settings({'llm_provider': tool.PROVIDERS[model]['llm_provider'],
                                 'model_pool_pro': ''})
         candidates = pools.models_for('twin', storage.get_settings(), paid=True)
-        for kind in ('draft', 'outline', 'photo_map'):
+        for kind in ('draft', 'outline', 'photo_map', 'heights'):
             # Exercise provider caps too, rather than only today's equal limits.
             with patch.dict(reads.OUTPUT_CAP, {'anthropic': 32000, 'gemini': 48000}):
                 inputs_per_attempt = (math.ceil((len(reads.PROMPTS[kind]) + len(json.dumps(

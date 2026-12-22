@@ -630,14 +630,14 @@ def test_draft_uses_floor_to_floor_risers_without_reversing_up_direction():
     stairs = building['stairs']
     run = stairs[0]
     run.update(level=lower['id'], rise_to=upper['elevation'], risers=15)
-    for source, expected in ((None, 18), ('drawn', 15)):
+    for source in (None, 'drawn'):
         _drawn_house(photos=0)
         if source:
             run['risers_source'] = source
         bid = tb.start({'part': 'house'}, reader=DraftReader(answer), inline=True)
         check(_accept_all(bid)['state'] == 'done', 'draft finishes')
         generated = _house(ts.current())['stairs'][0]
-        check(generated['risers'] == expected, generated)
+        check(generated['risers'] == 18, generated)
         check((generated['from'], generated['to']) == (run['from'], run['to']), generated)
 
 

@@ -207,12 +207,13 @@ def _prf(matches, generated, hand):
 
 def _match(gs, hs, quality, bar, worst, all_found=False, *, near=None, explain=None,
            maximize_count=False):
-    """Strongest eligible pair first; stable ids and input indices break ties."""
+    """Strongest eligible pair first, with IDs as tie-breakers."""
     candidates = []
     for i, g in enumerate(gs):
         for j, h in enumerate(hs):
             q = quality(g, h)
             if q is not None:
+                # Without unique IDs the tie-break depends on input order.
                 candidates.append((-q, str(g.get('id', i)), str(h.get('id', j)), i, j))
     used_g, used_h, pairs = set(), set(), []
     candidates.sort()

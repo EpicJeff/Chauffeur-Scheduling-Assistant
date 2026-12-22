@@ -509,8 +509,25 @@ class _BuildReader:
             estimates.append(self.costs.price(candidate, 2 * inputs, outputs)[0])
         return max(estimates)
 
+    def _height_read_error(self, answer, context):
+        if isinstance(answer, dict) and answer.get('error'):
+            return str(answer['error'])
+        fragment, problems = self.reads.parse('heights', answer, context)
+        if not self.reads._usable('heights', fragment, problems):
+            return 'No usable photo observations.'
+        return None
+
+    def _load_recording(self, path, key, kind, step):
+        if not path.is_file():
+            raise ValueError(f'Missing recording: {key}')
+        recorded = json.loads(path.read_text(encoding='utf-8'))
+        if recorded['kind'] != kind or recorded['step'] != step:
+            raise ValueError(f'Recording does not match read: {key}')
+        return recorded
+
     def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset):
         reservation = 0
+        recorded = None
         try:
             with self.lock:
                 if self.failure:
@@ -522,6 +539,10 @@ class _BuildReader:
                     self.notes.append(f'Missing optional recording {key}; kept draft heights.')
                     return {'photos': []}
                 replay = path is not None and (self.resume_dir is None or path.is_file())
+                if replay and self.resume_dir is not None and kind == 'heights':
+                    recorded = self._load_recording(path, key, kind, step)
+                    # Older recordings could contain a failed heights reply.
+                    replay = self._height_read_error(recorded['answer'], context) is None
                 if not replay:
                     estimate = self._ceiling(kind, images, context, step)
                     if not math.isfinite(estimate) or estimate < 0:
@@ -532,11 +553,8 @@ class _BuildReader:
                     reservation = estimate
                     self.reserved += reservation
             if replay:
-                if not path.is_file():
-                    raise ValueError(f'Missing recording: {key}')
-                recorded = json.loads(path.read_text(encoding='utf-8'))
-                if recorded['kind'] != kind or recorded['step'] != step:
-                    raise ValueError(f'Recording does not match read: {key}')
+                if recorded is None:
+                    recorded = self._load_recording(path, key, kind, step)
             else:
                 stream = []
                 with self.meter_lock:
@@ -544,17 +562,28 @@ class _BuildReader:
                         if self.failure:
                             raise RuntimeError(self.failure)
                     before = len(self.costs.entries())
-                    if on_text is not None and (self.stream_reader is not None or self.reader is None):
-                        stream_read = self.stream_reader or self.reads.read_stream
-                        answer = stream_read(kind, context, images, run=run, step=step, cancel=cancel,
-                            on_text=lambda text: stream.append({'text': text}),
-                            on_reset=lambda: stream.append({'reset': True}))
-                    else:
-                        answer = (self.reader or self.reads.read)(kind, images, context, run=run, step=step)
+                    try:
+                        if on_text is not None and (self.stream_reader is not None or self.reader is None):
+                            stream_read = self.stream_reader or self.reads.read_stream
+                            answer = stream_read(kind, context, images, run=run, step=step, cancel=cancel,
+                                on_text=lambda text: stream.append({'text': text}),
+                                on_reset=lambda: stream.append({'reset': True}))
+                        else:
+                            answer = (self.reader or self.reads.read)(kind, images, context, run=run, step=step)
+                    except (self.costs.CheckpointReached, self.reads.Cancelled):
+                        raise
+                    except Exception as exc:
+                        if kind != 'heights':
+                            raise
+                        answer = {'error': f'{type(exc).__name__}: {exc}'}
                     with self.lock:
                         usage = self.costs.entries()[before:]
                         self.reserved -= reservation
                         reservation = 0
+                if kind == 'heights':
+                    error = self._height_read_error(answer, context)
+                    if error:
+                        return {'error': _redact(error, self.secrets)}
                 # Buffer by attempt: a credential may span arbitrary deltas.
                 # Reset boundaries are retained for faithful streamed replay.
                 combined = []

@@ -20,9 +20,9 @@ MAX_OUTPUT = {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384,
               'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
               'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000}
 THINKING = {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
-            'photo_map': 'low', 'roof_observe': 'medium'}
+            'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low'}
 TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
-           'photo_map': 120, 'roof_observe': 240}
+           'photo_map': 120, 'roof_observe': 240, 'heights': 120}
 OUTPUT_CAP = {'anthropic': 64000, 'openai': 64000, 'gemini': 65536}
 
 # Reuse P0's reading/JSON rules, but its world-coordinate rules do not apply.

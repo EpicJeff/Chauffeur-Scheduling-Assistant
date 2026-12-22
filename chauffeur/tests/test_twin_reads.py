@@ -425,10 +425,10 @@ def test_draft_call_settings():
               and c['timeout_s'] == 300 and c['strict_json'] == 'lenient' and c['max_models'] == 1,
               (kind, {k: c.get(k) for k in ('thinking_level', 'max_output_tokens', 'timeout_s', 'strict_json')}))
     check(twin_reads.THINKING == {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
-                                'photo_map': 'low', 'roof_observe': 'medium'},
+                                'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low'},
           twin_reads.THINKING)
     check(twin_reads.TIMEOUT == {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
-                               'photo_map': 120, 'roof_observe': 240}, twin_reads.TIMEOUT)
+                               'photo_map': 120, 'roof_observe': 240, 'heights': 120}, twin_reads.TIMEOUT)
     with Pool(answer=fixture('outline')) as pool:
         twin_reads.read('outline', [img()], {'level': 'Main floor'}, run='r1', step='outline:L1')
     c = pool.calls[0]
@@ -1036,7 +1036,8 @@ def test_photo_reads_call_settings():
     for kind, images, effort, limit, answer, context in (
             ('photo_map', [img(), img()], 'low', 4000, PHOTO_MAP_ANSWER, _photo_map_context()),
             ('roof_observe', [img(), img(), img(), img()], 'medium', 16000, ROOF_OBSERVE_ANSWER,
-             _roof_observe_context())):
+             _roof_observe_context()),
+            ('heights', [img()], 'low', 3000, {'photos': []}, {'photo_count': 1, 'levels': []})):
         _fresh()
         with Pool(answer=copy.deepcopy(answer)) as pool:
             out = twin_reads.read(kind, images, context, run='r4', step=kind)

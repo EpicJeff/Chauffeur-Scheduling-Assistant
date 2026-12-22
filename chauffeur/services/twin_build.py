@@ -38,6 +38,8 @@ _SAME_ROOF_MIN_OVERLAP = .7
 _MAX_READ_RISER_FT = 7.75 / 12
 _DEFAULT_FLOOR_FRAMING_FT = 1.08
 PHOTO_BATCH_LIMIT = 8  # shared with the roof photo batch selected from photo_map
+_MIN_PHOTO_CEILING_FT = 6
+_MAX_PHOTO_CEILING_FT = 14
 _DRAWN_HEIGHT_SOURCES = ('note', 'section', 'elevation')
 _OPENING_ROUNDING_FT = .01  # draft coordinates are printed to hundredths
 _clock = time.monotonic
@@ -1501,22 +1503,25 @@ def _rooms_read_openings(draft, source_walls, house, build, step, tombstones, no
                                    tombstones=tombstones)
 
 
-def _read_stairs(stairs, levels, framing=None):
+def _read_stairs(stairs, levels, framing=None, *, notes=None):
     by_id = {l['id']: l for l in levels}
     framing = framing or {}
     kept = []
-    for stair in stairs:
-        source = stair.pop('risers_source', None)
+    for index, stair in enumerate(stairs, 1):
+        stair.pop('risers_source', None)
         start = by_id.get(stair.get('level'))
         destination = by_id.get(stair.get('to_level'))
         reach = destination['elevation'] if destination is not None else stair.get('rise_to')
         if start is not None and reach is not None and reach > start['elevation']:
             stair['rise_to'] = reach
-            if source != 'drawn' or not stair.get('risers'):
-                rise = start['ceiling'] + framing.get(start['id'], _DEFAULT_FLOOR_FRAMING_FT)
-                stair['risers'] = math.ceil(rise / _MAX_READ_RISER_FT)
+            stair['risers'] = math.ceil((reach - start['elevation']) / _MAX_READ_RISER_FT)
+        elif start is not None and (stair.get('risers') or 0) <= 0:
+            rise = start['ceiling'] + framing.get(start['id'], _DEFAULT_FLOOR_FRAMING_FT)
+            stair['risers'] = math.ceil(rise / _MAX_READ_RISER_FT)
         if (stair.get('risers') or 0) > 0:
             kept.append(stair)
+        elif notes is not None:
+            notes.append(f"Review stair {stair.get('id', index)}: unknown starting level and no positive riser count.")
     return kept
 
 
@@ -1526,19 +1531,24 @@ def _drawn_heights(fragment):
 
 
 def _measure_photo_heights(photos):
-    measurements = {}
+    measurements, rejected = {}, {}
     for photo in photos:
         ref = photo['reference']
         inches = twin_reads.HEIGHT_REFERENCE_INCHES.get(ref['kind'], ref.get('inches'))
         base, span = ref['bottom'], ref['bottom'] - ref['top']
+        size = inches / 12
         for lid, rows in photo['levels'].items():
             if 'floor' not in rows or 'plate' not in rows:
                 continue
-            size = inches / 12
             ceiling = size * (rows['floor'] - rows['plate']) / span
-            measurements.setdefault(lid, []).append(dict(photo=photo['photo'], reference=ref['kind'], ceiling=ceiling,
-                floor=size * (base - rows['floor']) / span, plate=size * (base - rows['plate']) / span))
-    return measurements
+            measure = dict(photo=photo['photo'], reference=ref['kind'], ceiling=ceiling)
+            if not _MIN_PHOTO_CEILING_FT <= ceiling <= _MAX_PHOTO_CEILING_FT:
+                measure['reason'] = f'Ceiling outside {_MIN_PHOTO_CEILING_FT} to {_MAX_PHOTO_CEILING_FT} ft.'
+                rejected.setdefault(lid, []).append(measure)
+                continue
+            measurements.setdefault(lid, []).append(dict(measure, floor=size * (base - rows['floor']) / span,
+                                                         plate=size * (base - rows['plate']) / span))
+    return measurements, rejected
 
 
 def _snap_photo_ceiling(height):
@@ -1547,8 +1557,8 @@ def _snap_photo_ceiling(height):
 
 
 def _apply_photo_heights(fragment, photo_read):
-    measured = _measure_photo_heights(photo_read.get('photos', []))
-    if not measured:
+    measured, rejected = _measure_photo_heights(photo_read.get('photos', []))
+    if not measured and not rejected:
         return
     building = fragment['building']
     levels = sorted(building['levels'], key=lambda level: level['elevation'])
@@ -1558,7 +1568,7 @@ def _apply_photo_heights(fragment, photo_read):
     for i, level in enumerate(levels):
         lid = level['id']
         rows = measured.get(lid, [])
-        new_elevation = drawn.get((lid, 'elevation'))
+        new_elevation = drawn.get((lid, 'elevation')) if measured else None
         if i and new_elevation is None:
             below = levels[i - 1]
             bottom, ceiling = original[below['id']]
@@ -1568,17 +1578,19 @@ def _apply_photo_heights(fragment, photo_read):
         if new_elevation is not None:
             level['elevation'] = new_elevation
 
-        raw = median(row['ceiling'] for row in rows) if rows else None
-        snapped = _snap_photo_ceiling(raw) if raw is not None else None
-        printed = drawn.get((lid, 'ceiling'))
-        plate = drawn.get((lid, 'plate'))
-        if printed is None and plate is not None and plate > level['elevation']:
-            printed = round(plate - level['elevation'], 2)
-        if printed is not None or snapped:
-            level['ceiling'] = printed if printed is not None else snapped
+        raw = snapped = None
         if rows:
+            raw = median(row['ceiling'] for row in rows)
+            snapped = _snap_photo_ceiling(raw)
+            printed = drawn.get((lid, 'ceiling'))
+            plate = drawn.get((lid, 'plate'))
+            if printed is None and plate is not None and plate > level['elevation']:
+                printed = round(plate - level['elevation'], 2)
+            level['ceiling'] = printed if printed is not None else snapped
+        if rows or lid in rejected:
             evidence.append(dict(level=lid, field='ceiling', source='photo', scale_ref='pixel rows',
-                                 raw=raw, snap=snapped, value=level['ceiling'], measurements=rows))
+                                 raw=raw, snap=snapped, value=level['ceiling'], measurements=rows,
+                                 rejected=rejected.get(lid, [])))
 
     by_id = {l['id']: l for l in levels}
     for wall in building.get('walls', []):
@@ -1890,8 +1902,8 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
         house['porch'] = (next((p for p in house['porches']
                                if p['polygon'] == draft['porch']['polygon']), None)
                           if draft.get('porch') else None)
-    house['stairs'] = _merge_list(house.get('stairs', []),
-                                  _read_stairs(pieces('stairs', 'stair'), house['levels'], framing),
+    stairs = _read_stairs(draft.get('stairs', []), house['levels'], framing, notes=notes)
+    house['stairs'] = _merge_list(house.get('stairs', []), pieces('stairs', 'stair', stairs),
                                   'stair', house, build, step, tombstones=tombstones)
     if 'fixtures' in draft:
         fixtures = pieces('fixtures', 'fixture')
@@ -2811,7 +2823,9 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                 finished.set()
                 pulse.join()
 
-        if photos and 'heights' not in progress:
+        if photos and not progress.get('heights', {}).get('fragment'):
+            progress.pop('heights', None)  # Old caches may contain a failed read.
+            # Heights runs before photo maps and takes the first PHOTO_BATCH_LIMIT photos.
             height_photos = photos[:PHOTO_BATCH_LIMIT]
             drawn = _drawn_heights(result['fragment'])
             levels = sorted(draft['levels'], key=lambda l: l['elevation'])
@@ -2825,13 +2839,21 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                     return None
                 updated = deepcopy(result['fragment'])
                 _apply_photo_heights(updated, reply['fragment'])
+                if updated['building']['levels'] != draft['levels']:
+                    # A resumed height read can change the diagram used by earlier maps.
+                    progress['maps'] = []
+                    progress.pop('observe', None)
                 result['fragment'] = updated
                 draft = updated['building']
                 progress['heights'] = reply
             except (twin_cost.CheckpointReached, twin_reads.Cancelled):
                 raise
-            except Exception:
-                progress['heights'] = {'error': True}
+            except Exception as exc:
+                with twin_store.LIFECYCLE, _LOCK:
+                    if _live(build, ticket):
+                        _event(build, 'log', step=step['id'], text=
+                               f'Photo heights could not be measured; kept draft heights. {exc}')
+                        _save(build)
             if _cache_result(build, step, ticket, result) is None:
                 return None
 
@@ -2844,13 +2866,12 @@ def _read_roof_blocks(build, step, reader, ticket, result):
         twin_joints.snap(house)
         _check_draft(house)
         blocks = twin_blocks.blocks(house)
-        if any('measurements' in h for h in result['fragment'].get('checks', {}).get('heights', [])):
-            _, remap = _draft_levels(result['fragment'], _draft_pages(build))
-            plates = {remap.get(lid, lid): value for (lid, field), value in _drawn_heights(result['fragment']).items()
-                      if field == 'plate'}
-            for block in blocks:
-                if block['level'] in plates:
-                    block['plate'] = plates[block['level']]
+        _, remap = _draft_levels(result['fragment'], _draft_pages(build))
+        plates = {remap.get(lid, lid): value for (lid, field), value in _drawn_heights(result['fragment']).items()
+                  if field == 'plate'}
+        for block in blocks:
+            if block['level'] in plates:
+                block['plate'] = plates[block['level']]
         read_context = {'building': deepcopy(context['building']), 'blocks': blocks}
         diagram = ({'mime': 'image/png', 'b64': base64.b64encode(
             twin_blocks.block_diagram(house, blocks)).decode('ascii')} if photos else None)
@@ -3314,8 +3335,6 @@ def _settle(build, step, result, decision=None):
     if kind == 'draft':
         step['roof_flags'] = deepcopy(roof_blocks.get('flags', []))
         if not roof_blocks.get('logged'):
-            if roof_blocks.get('heights', {}).get('error'):
-                _event(build, 'log', step=step['id'], text='Photo heights could not be measured; kept draft heights.')
             if 'error' in roof_blocks:
                 _event(build, 'log', step=step['id'], text=
                        'The roofs could not be checked against the photos; they follow the drawings.')

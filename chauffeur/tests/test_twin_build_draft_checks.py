@@ -9,18 +9,37 @@ from test_twin_build_draft import (
 )
 
 
-def test_stair_missing_reach_keeps_only_a_positive_read_count():
+def test_stair_missing_reach_keeps_a_positive_count_or_uses_its_own_level():
     levels = [dict(id='L1', elevation=0, ceiling=10), dict(id='L2', elevation=11.25, ceiling=9)]
     stairs = [dict(id='kept', level='L1', rise_to=0, risers=14, risers_source='drawn'),
-              dict(id='invalid', level='L1', rise_to=0, risers=0, risers_source='estimated'),
+              dict(id='own-level', level='L2', rise_to=0, risers=0, risers_source='estimated'),
               dict(id='unknown', level='L3', rise_to=20, risers=12, risers_source='estimated'),
-              dict(id='partial', level='L1', rise_to=4),
-              dict(id='drawn', level='L1', to_level='L2', rise_to=0, risers=16, risers_source='drawn')]
-    result = tb._read_stairs(stairs, levels)
+              dict(id='missing', level='L1'),
+              dict(id='dropped', level='L3')]
+    notes = []
+    result = tb._read_stairs(stairs, levels, {'L2': .5}, notes=notes)
     check([(s['id'], s['risers']) for s in result] ==
-          [('kept', 14), ('unknown', 12), ('partial', 18), ('drawn', 16)], result)
+          [('kept', 14), ('own-level', 15), ('unknown', 12), ('missing', 18)], result)
     check(all('risers_source' not in s for s in stairs), stairs)
-    check(result[-1]['rise_to'] == 11.25, result[-1])
+    check(len(notes) == 1 and 'dropped' in notes[0], notes)
+
+
+def test_stair_count_uses_full_reach_and_names_dropped_read_in_build_notes():
+    _drawn_house(photos=0)
+    answer = spike()
+    levels = answer['building']['levels']
+    levels.append(dict(id='L3', name='Loft', elevation=19, ceiling=8, outline=levels[1]['outline']))
+    answer['building']['stairs'] = [
+        dict(id='two-storey', level='L1', to_level='L3', rise_to=0, width=3, risers=16,
+             risers_source='drawn', **{'from': [5, 5], 'to': [5, 25]}),
+        dict(id='unplaced-flight', level='missing', rise_to=0, width=3,
+             **{'from': [15, 5], 'to': [15, 25]}),
+    ]
+    bid = tb.start({'part': 'house'}, reader=DraftReader(answer=answer), inline=True)
+    stairs = _house(ts.current())['stairs']
+    check(len(stairs) == 1 and stairs[0]['rise_to'] == 19 and stairs[0]['risers'] == 30, stairs)
+    messages = [e.get('text', '') for e in tb.status(bid)['events']]
+    check(any('Review stair unplaced-flight' in m for m in messages), messages)
 
 
 def test_stacked_stair_review_keeps_endpoints_and_names_the_upper_flight():
@@ -333,7 +352,8 @@ def test_roof_outline_recess_and_porch_support():
         check((section.get('state') == 'ghost') == (support in ('none', 'unrelated')), (support, section))
 
 
-TESTS = (test_stair_missing_reach_keeps_only_a_positive_read_count,
+TESTS = (test_stair_missing_reach_keeps_a_positive_count_or_uses_its_own_level,
+         test_stair_count_uses_full_reach_and_names_dropped_read_in_build_notes,
          test_stacked_stair_review_keeps_endpoints_and_names_the_upper_flight,
          test_fitting_draft_opening_prefers_the_original_parallel_host,
          test_duplicate_opening_plan_and_sill_limits,
