@@ -896,10 +896,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         lightNames.set(marker.device_id, name);
         for (const id of [marker.entity_id, ...(marker.entities || [])]) if (id) lightNames.set(id, name);
       }
-      for (const b of round.buildings || []) for (const item of [
+      for (const b of round?.buildings || []) for (const item of [
         ...(b.items || []), ...(b.fixtures || []), ...(b.lights || []), ...(b.anchors || [])])
         if (item.name) lightNames.set(`object:${b.id}:${item.id}`, item.name);
-      const site = round.site || {};
+      const site = round?.site || {};
       for (const rows of Object.values(site)) if (Array.isArray(rows))
         for (const item of rows) if (item?.id && item.name) lightNames.set(`object:${item.id}`, item.name);
       // twin_yard.js tags furniture/imported planting lamps as site:<id> and fire-pit lamps as fire_pit:<id>.
