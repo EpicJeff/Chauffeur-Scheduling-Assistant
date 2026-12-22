@@ -29,6 +29,8 @@ _BUILDS = {}
 _WORKERS = {}
 _ACTIVE = ('running', 'paused', 'checkpoint')
 _FULL = [0, 0, 1, 1]
+_WALL_TOLERANCE = 1  # feet, shared by wall identity and rooms-read overlap trimming
+_WALL_PARALLEL_COS = math.cos(math.radians(10))
 _clock = time.monotonic
 _REAL_READER = twin_reads.read
 logger = logging.getLogger(__name__)
@@ -822,7 +824,7 @@ def _near_geometry(a, b, kind=None):
     if kind == 'roof' and 'rect' in a:
         return all(math.dist(x, y) <= 1 for x, y in zip(_corners(a['rect']), _corners(b['rect'])))
     if 'from' in a:
-        return all(_nearest(a[key], b['from'], b['to'])[0] <= 1 for key in ('from', 'to'))
+        return all(_nearest(a[key], b['from'], b['to'])[0] <= _WALL_TOLERANCE for key in ('from', 'to'))
     if 'at' in a or 'position' in a:
         return all(math.dist(a[key], b[key]) <= 1 for key in a)
     def points(g):
@@ -889,7 +891,8 @@ def _matches(a, b, kind, house, *, original=False):
     if original:
         gb = b.get('read_geometry') or gb
     if kind == 'wall':
-        return any(math.dist(ga['from'], x) <= 1 and math.dist(ga['to'], y) <= 1
+        return any(math.dist(ga['from'], x) <= _WALL_TOLERANCE
+                   and math.dist(ga['to'], y) <= _WALL_TOLERANCE
                    for x, y in ((gb['from'], gb['to']), (gb['to'], gb['from'])))
     if kind == 'opening':
         if 'from' not in ga or 'from' not in gb:
@@ -1262,20 +1265,25 @@ def _migrate_crop_draft_frame(house, draft, step, tombstones, notes):
 
 
 def _rooms_wall_remainders(walls, hosts):
-    """Subtract settled carriers from collinear room-read walls, in read order."""
+    """Subtract settled carriers from near-parallel room-read retraces, in read order."""
     result = []
     for wall in walls:
         origin = wall['from']
         length = math.dist(origin, wall['to'])
-        if length <= 1e-6:
+        if length < _WALL_TOLERANCE:
             continue
         direction = [(wall['to'][i] - origin[i]) / length for i in (0, 1)]
         intervals = [(0, length)]
         for host in hosts:
             if host.get('level') != wall.get('level'):
                 continue
+            vector = [host['to'][i] - host['from'][i] for i in (0, 1)]
+            host_length = math.hypot(*vector)
+            if not host_length or abs(sum(vector[i] * direction[i] for i in (0, 1))) < (
+                    _WALL_PARALLEL_COS * host_length):
+                continue
             offsets = [[host[key][i] - origin[i] for i in (0, 1)] for key in ('from', 'to')]
-            if any(abs(p[0] * direction[1] - p[1] * direction[0]) > 1e-6 for p in offsets):
+            if any(abs(p[0] * direction[1] - p[1] * direction[0]) > _WALL_TOLERANCE for p in offsets):
                 continue
             lo, hi = sorted(sum(p[i] * direction[i] for i in (0, 1)) for p in offsets)
             remaining = []
@@ -1288,9 +1296,8 @@ def _rooms_wall_remainders(walls, hosts):
                 if hi < end:
                     remaining.append((hi, end))
             intervals = remaining
+        intervals = [(start, end) for start, end in intervals if end - start >= _WALL_TOLERANCE]
         for index, (start, end) in enumerate(intervals):
-            if end - start <= 1e-6:
-                continue
             part = deepcopy(wall)
             if start != 0 or end != length:
                 part.update({'from': [origin[i] + direction[i] * start for i in (0, 1)],
@@ -1345,14 +1352,15 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
     # uncovered portions of a rooms wall that retraces one of these carriers.
     fixed = []
     if step['kind'] == 'draft_rooms':
-        host_ids = {o.get('wall') for o in house['openings']}
-        fixed = [w for w in house['walls'] if w.get('exterior') or w['id'] in host_ids]
+        host_ids = {o.get('wall') for o in house['openings'] if o.get('state') != 'ghost'}
+        fixed = [w for w in house['walls'] if w.get('state') != 'ghost'
+                 and (w.get('exterior') or w['id'] in host_ids)]
         walls = _rooms_wall_remainders(walls, [w for w in fixed if w['id'] in host_ids])
     fixed_ids = {w['id'] for w in fixed}
     existing = [w for w in house['walls'] if w['id'] not in fixed_ids]
     house['walls'] = fixed + _merge_list(existing, walls, 'wall', house, build, step, tombstones=tombstones)
-    wall_ids = dict(zip(old_ids, (w['id'] for w in walls)))
     if step['kind'] == 'draft':
+        wall_ids = dict(zip(old_ids, (w['id'] for w in walls)))
         incoming_ids = set(wall_ids.values())
         retired = set()
         for carrier in house['walls']:
@@ -1366,7 +1374,7 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
             def parallel(wall):
                 direction = [wall['to'][i] - wall['from'][i] for i in (0, 1)]
                 return carrier_length > 0 and abs(sum(a * b for a, b in zip(vector, direction))) >= (
-                    math.cos(math.radians(10)) * carrier_length * math.hypot(*direction))
+                    _WALL_PARALLEL_COS * carrier_length * math.hypot(*direction))
             openings = [o for o in house['openings'] if o.get('wall') == carrier['id']
                         and o.get('src', {}).get('person')]
             if not openings:

@@ -401,8 +401,8 @@ by about 20000 and leave the rest for the JSON.
 ''' + _DRAFT_OUTPUT
 PROMPTS['draft_rooms'] = '''Read room boundaries and INTERIOR walls from the
 floor pages, given the settled building (levels, exterior walls, openings and
-the host walls of settled interior openings) in context. These host walls are
-settled: keep their ids, geometry and from endpoints; do not return them again.
+the host walls of settled interior openings) in context.
+These host walls are settled and fixed; do not return them.
 Keep its level ids, outlines and shared coordinate frame exactly.
 Return only {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
 from:[x,y],to:[x,y],height,thickness,exterior:false}]} in building feet.
@@ -1129,7 +1129,7 @@ def parse(kind, answer, context=None):
                 parsed = list(unique.values())
             out[name] = parsed
     if (kind == 'plot' and not (out.get('edges') or out.get('scale'))
-            and not any(p.startswith('plot.scale:') or p.startswith('plot.scale.') for p in v.problems)):
+            and not any(p.startswith(('plot.scale:', 'plot.scale.')) for p in v.problems)):
         v.bad('plot.scale', 'expected printed edges or a scale dimension')
     for name, validate in (('confidence', confidence), ('why', v.text)):
         if name in answer:
