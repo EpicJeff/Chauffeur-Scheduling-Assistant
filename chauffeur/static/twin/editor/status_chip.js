@@ -74,7 +74,6 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     tell('');
     if (bake.blocked === 'Saving edits; bake when they land') { tell(bake.blocked); drawPublish(); return; }
     if (fresh(bake)) { await send(round, bake.key); return; }
-    if (snapshot.lighting != null && snapshot.lighting === snapshot.published.lighting) { await send(round, null); return; }
     if (bake.blocked) { tell(bake.blocked); drawPublish(); return; }
     const runtime = getRuntime?.();
     if (queue?.ready) {

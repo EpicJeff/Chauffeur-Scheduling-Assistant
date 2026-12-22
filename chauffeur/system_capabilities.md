@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1195 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1196 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1196 (2026-12-22, node and Python tests on invented fixtures plus live Chrome scenarios on the demo house, NOT device-verified): one bake freshness rule, stale lights named, Publish needs a finished bake.**
+
+Design `docs/design/2026-12-21-bake-freshness-and-publish-gate.md`; plan `docs/design/2026-12-21-bake-freshness-and-publish-gate-plan.md`.
+
+- **One rule.** `lightFreshness` (`static/twin/bake/freshness.js`) decides per light whether its bake is current, with a reason (`never baked`, `model shadows changed`, `page missing`, `page damaged`, `scale missing`, `re-bake pending`, `grid out of date`, `inputs changed`). The editor strip and the runner both call it, so a light the strip calls stale is one the runner re-bakes. `lightOccluders` derives model-shadow evidence the same way on both sides; `reachLights` marks its metre range (`rangeUnit: 'm'`) so absolute lamps convert from feet once. The runner probes page integrity like the strip; old servers without digest headers stay fresh.
+- **Named stale lights.** The strip reads `Lighting out of date: <name> (<reason>)` for one or two lights, `N lights` with a tooltip list beyond that; names come from live markers, building items and yard `site:`/`fire_pit:` objects.
+- **Publish gate.** The editor no longer publishes on a matching lighting fingerprint; it publishes only a complete bake at the draft's current atlas key, otherwise bakes then swaps. `twin_publish.publish` refuses a missing key (409 `Bake this house before publishing.`); the carry-forward of the old published key is gone.
+- **Viewer.** With no manifest at its atlas key, a parent's interactive viewer says `This house has no baked lighting yet. Bake and publish in the house editor.` and logs `House lighting: no bake at <key>` once; panels and non-parents unchanged.
+- **Editor guard.** `terrain_tools.js` no longer throws on a resize before the plan loads.
+- **Tests.** `test_twin_bake_freshness_agreement_js.py`, `test_twin_bake_strip_names_js.py`, `test_twin_baker_js.py`, `test_twin_bake_legacy_race_js.py`, `test_twin_publish.py`, `test_twin_publish_chip_js.py`, `test_twin_status_chip_js.py`, `test_twin_bake_editor_fix4_js.py`, `test_twin_bake_tier_key_js.py`; live `test_house_twin_bake_live.py` editor_button_bake_lands, editor_bakes_and_viewer_is_status_only, progress_words.
+- **Cost.** No draw, shader or texture change; the runner adds one conditional HEAD-style page probe per page at start.
 
 **v2.499.1195 (2026-12-22, Python tests on invented fixtures plus a private score of the owner's house, NOT device-verified): drawn roofs keep their hips and sheds, a photo heights read measures storeys, stairs count risers from floor to floor, and the scorer treats opening sizes as info.** Last piece of the generator-rebuilds-the-hand-twin build.
 

@@ -217,9 +217,10 @@ job={...job,id:'skipped',state:'done',error:null,publish_result:'skipped-draft-c
 job=null;runtime.state=()=>({complete:true,key:'fresh-key'});chip.update({});
 button('Publish').click();await flush();assert.deepEqual(instantPosts.pop(),['publish',{round:2,key:'fresh-key'}]);assert.equal(enqueues.length,1);
 runtime.state=()=>({});snapshot.lighting='old';chip.update({});button('Publish').click();await flush();
-assert.deepEqual(instantPosts.pop(),['publish',{round:2,key:null}]);assert.equal(enqueues.length,1);
+assert.equal(instantPosts.length,0);assert.deepEqual(enqueues.at(-1),[2,'atlas-key',true]);assert.equal(enqueues.length,2);
+job=null;
 snapshot.lighting='new';remoteConnected=false;chip.update({});button('Publish').click();await flush();
-assert.equal(starts,2,'disconnected Publish starts the existing in-tab flow');assert.equal(enqueues.length,1);
+assert.equal(starts,2,'disconnected Publish starts the existing in-tab flow');assert.equal(enqueues.length,2);
 chip.dispose();assert.equal(listener,null);console.log('PASS PC Publish, progress, Cancel, completion and errors');process.exit(0);
 """
 

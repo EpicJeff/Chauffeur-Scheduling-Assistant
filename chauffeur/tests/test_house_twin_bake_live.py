@@ -1067,7 +1067,7 @@ def scenario_editor_bakes_and_viewer_is_status_only():
         open_desk(page, s)
         wait_until(page, lambda: page.locator('#twin-bake-status').count() == 1, 120, 'parent gets stale lighting link')
         link = page.locator('#twin-bake-status a')
-        check(link.text_content() == 'Lighting is out of date. Bake it in the house editor.', link.text_content())
+        check(link.text_content() == 'This house has no baked lighting yet. Bake and publish in the house editor.', link.text_content())
         check(not link.get_attribute('href').startswith('/'), 'editor link is ingress safe')
         page.wait_for_timeout(12000)
         check(not any(p.endswith('/lease') for _, p in seen), ('viewer never checks or takes a lease', seen))

@@ -1,4 +1,42 @@
 import { fingerprint } from './geometry_key.js';
+import { lightSource } from './reach.js';
+import { occluderHash } from './model_occluders.js';
+import { GRID_MASK_RULE } from './grid_layout.js';
+
+// reachLights marks its metre-valued range so absolute lamps convert from feet only once.
+export function lightOccluders(plan, light, copies, inputs) {
+  const {source, range: authoredRange} = lightSource(plan, light);
+  const range = light.rangeUnit === 'm' ? light.range : authoredRange;
+  return {current: occluderHash(copies, source, range, inputs),
+    legacy: occluderHash(copies, source, range)};
+}
+
+// An idle editor has cheap evidence; a pressed runner additionally has exact
+// geometry/address evidence. Exact proof may renew conservative input stamps,
+// but never bypasses model shadows, page health, scale or a pending force run.
+export function lightFreshness({light, entry, expected, manifest, cheap, occluders,
+  present, pageErrors, currentInputs = true, forceRound = manifest?.forceRound,
+  gridLayout, presentGrids}) {
+  const stale = reason => ({fresh: false, gridFresh: false, reason});
+  if (!entry) {
+    if (!expected && currentInputs && realtimeCurrent(manifest, light.device, cheap))
+      return {fresh: true, gridFresh: true, reason: null};
+    return stale('never baked');
+  }
+  if (occluders && occluders.current !== (entry.occluders ?? occluders.legacy))
+    return stale('model shadows changed');
+  if (light.kind === 3 && !(entry.scale > 0)) return stale('scale missing');
+  if (forceRound && entry.forceRound !== forceRound) return stale('re-bake pending');
+  const pages = entry.pages || [entry.page];
+  if (pages.some(p => pageErrors?.has(p))) return stale('page damaged');
+  if (present && pages.some(p => !present.has(p))) return stale('page missing');
+  if (expected ? !matchesEntry(expected, entry) : !currentInputs || entry.cheap !== cheap)
+    return stale('inputs changed');
+  const gridFresh = gridLayout == null || entry.gridLayout === gridLayout &&
+    entry.gridRule === GRID_MASK_RULE && (!expected || entry.grid === expected.grid) &&
+    (!presentGrids || presentGrids.has(entry.grid));
+  return {fresh: true, gridFresh, reason: gridFresh ? null : 'grid out of date'};
+}
 
 // Exact freshness inside a pressed run and in the unchanged viewer.
 export function matchesEntry(expected, stored) {

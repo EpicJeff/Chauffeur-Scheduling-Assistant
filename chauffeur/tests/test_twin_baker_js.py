@@ -467,6 +467,31 @@ check('test_grid_only_reused_receipt_does_not_render',async()=>{
  assert.equal(ctx.renderer.log.renders,renders,'reusable grid needs no page-0/cube work');
  assert.ok(!server.writes(since).some(c=>c.method==='POST'),'only the manifest is updated');
 });
+check('test_old_page_responses_without_integrity_headers_keep_finished_lights',async()=>{
+ const ctx=await setup(),server=fakeServer();
+ const first=makeBaker(ctx,server,[k1],{round:42});
+ await bakeAll(first);await first.settle();
+ const key=ctx.atlas.key,manifest=server.manifests.get(key);
+ for(const status of [304,200]){
+  const probed=new Set();
+  const api=async(path,init)=>{
+   const page=path.match(/\/(\d+)\.png$/)?.[1];
+   if(page==null||new Headers(init?.headers).get('If-None-Match')!=='*')return server.api(path,init);
+   const bytes=server.pages.get(`${key}/${page}`),receipt=manifest.pageIntegrity[page];
+   assert.ok(bytes&&receipt,'probe reads a stored page with a signed receipt');
+   probed.add(Number(page));
+   return status===304 ? new Response(null,{status}) : new Response(bytes,{status,headers:{ETag:receipt.digest}});
+  };
+  const since=server.calls.length,renders=ctx.renderer.log.renders;
+  const baker=makeBaker(ctx,server,[k1],{round:42,api});
+  assert.deepEqual(await baker.staleLights(),[],`HTTP ${status} keeps the finished light fresh`);
+  assert.deepEqual([...probed],manifest.lights.k1.pages);
+  assert.equal(await baker.bakeNext(),null);
+  assert.equal(await baker.settle(),false);
+  assert.equal(ctx.renderer.log.renders,renders);
+  assert.deepEqual(server.writes(since),[]);
+ }
+});
 check('test_old_grid_rule_or_layout_alone_rebakes_only_grid',async()=>{
  const ctx=await setup(),server=fakeServer();await bakeAll(makeBaker(ctx,server,[k1,h1]));
  for(const field of ['gridRule','gridLayout']){
