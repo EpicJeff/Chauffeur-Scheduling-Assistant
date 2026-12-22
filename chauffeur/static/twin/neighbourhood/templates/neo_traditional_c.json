@@ -808,7 +808,8 @@
             "width": 6,
             "sill": 3,
             "head": 8,
-            "split": "double_hung"
+            "split": "double_hung",
+            "panels": 2
           },
           {
             "id": "derived-front-upper-pair-rear",
@@ -820,6 +821,7 @@
             "sill": 3,
             "head": 8,
             "split": "double_hung",
+            "panels": 2,
             "why": "Derived by rule from front units; not photographic evidence."
           }
         ],

@@ -252,27 +252,34 @@ console.log('PASS conditional bath bake stamp');
     print('FULL GIT-SHOW '+BASELINE+' HOUSE\n'+out)
     if code:sys.exit(code)
     full_old=json.loads(next(line[5:] for line in out.splitlines() if line.startswith('KEYS ')))
-    assert [r['charts'] for r in full_current]==[r['charts'] for r in full_old],f'Full household chart counts changed against {BASELINE}: {full_current}, {full_old}'
-    print('  ok full household chart counts unchanged against git-show '+BASELINE)
+    # Main's later geometry changes bring the plain/cutout counts to 31522/31446.
+    # This build's continuing-wall fix adds 619/618 charts at the closed contacts.
+    assert [r['charts'] for r in full_old] == [32823, 32744], full_old
+    assert [r['charts'] for r in full_current] == [32141, 32064], full_current
+    print('  ok full household chart counts match the continuing-wall fixture and git-show '+BASELINE)
     results=[]
     for label,fixture,baseline in [('current',current,None),('git-show '+BASELINE,old,BASELINE)]:
         code,out=run_node(VIEWER,{**data,'plan':fixture,'baseline':baseline,**({'sources':sources} if baseline else {})},timeout=480)
         print(label+' NO ATTACHMENTS\n'+out)
         if code:sys.exit(code)
         results.append(json.loads(next(line[5:] for line in out.splitlines() if line.startswith('KEYS '))))
-    # Without attachments, chart counts and keys retain the pinned runtime's
-    # exact compatibility promise. Keys must match unless this tree
-    # deliberately migrated the atlas (a different ATLAS_VERSION), in which
-    # case they must differ: an unchanged key would mean the bump never landed.
-    # The constants moved from key_inputs.js to atlas_versions.js; read whichever holds them.
-    pick=lambda text:re.search(r"ATLAS_VERSION\s*=\s*'([^']+)'",text)
-    version=lambda root:pick((Path(root)/'static/twin/bake/atlas_versions.js').read_text(encoding='utf8')).group(1)
+    # At the no-attachment fixture, main has 22792/22650 charts. This build's
+    # continuing-wall fix adds 769/771. Keys must follow the version of the
+    # atlas layout and the generator of its receiver geometry.
+    atlas_version=lambda text:re.search(r"ATLAS_VERSION\s*=\s*'([^']+)'",text)
+    generator_version=lambda text:re.search(r"BAKE_GENERATOR_VERSION\s*=\s*'([^']+)'",text).group(1)
     shown=lambda name:subprocess.run(['git','show',BASELINE+':chauffeur/static/twin/bake/'+name],cwd=S.ROOT,encoding='utf8',capture_output=True).stdout
-    old_version=(pick(shown('key_inputs.js')) or pick(shown('atlas_versions.js'))).group(1)
-    migrated=version(S.ROOT)!=old_version
-    assert [r['charts'] for r in results[0]]==[r['charts'] for r in results[1]],f'No-attachment viewer chart count regression against {BASELINE}: {results}'
+    current_bake=S.ROOT/'static/twin/bake'
+    old_inputs=shown('key_inputs.js')
+    old_atlas=(atlas_version(old_inputs) or atlas_version(shown('atlas_versions.js'))).group(1)
+    current_atlas=atlas_version((current_bake/'atlas_versions.js').read_text(encoding='utf8')).group(1)
+    current_generator=generator_version((current_bake/'key_inputs.js').read_text(encoding='utf8'))
+    migrated=(current_atlas,current_generator)!=(old_atlas,generator_version(old_inputs))
+    assert [r['charts'] for r in results[1]] == [23632, 23486], results[1]
+    assert [r['charts'] for r in results[0]] == [23561, 23421], results[0]
     for ours,theirs in zip(results[0],results[1]):
-        same=(ours['key'],ours['input'])==(theirs['key'],theirs['input'])
-        assert same!=migrated,f'Viewer keys {"unchanged despite" if migrated else "changed without"} an ATLAS_VERSION migration: {results}'
-    print('  ok 4 no-attachment viewer chart counts unchanged against git-show '+BASELINE+'; keys '+('migrated' if migrated else 'unchanged'))
+        for field in ('key', 'input'):
+            assert (ours[field] != theirs[field]) == migrated, (
+                f'Viewer {field} disagrees with the atlas and generator version comparison: {results}')
+    print('  ok no-attachment viewer chart counts match both fixtures and keys '+('migrated' if migrated else 'unchanged'))
     code,out=run_node(EDITOR,data,timeout=480);print(out);sys.exit(code or 0)

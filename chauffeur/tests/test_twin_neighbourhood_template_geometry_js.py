@@ -21,7 +21,7 @@ const R=await import(file('static/twin/twin_roof.js'));
 const {sunPosition}=await import(file('static/twin/sky/ephemeris.js'));
 const {modelDirection}=await import(file('static/twin/sky/look.js'));
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
-const {disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
+const {disposeBuiltTwin,extractExterior}=await import(file('static/twin/neighbourhood/bake.js'));
 const ft=.3048;
 """ + GATES + r"""
 let passed=0,failed=0;
@@ -36,6 +36,24 @@ for(const {id,plan}of input.houses){
   return h?.object.material.name==='siding'&&h.distance<1*ft&&worldNormal(h).dot(rayDir)<-.5;
  };
  try{
+ if(id==='neo_traditional_c')await test(id+' both gable apertures have exposed glass',()=>{
+  const openings=b.openings.filter(o=>o.section==='main-gable'&&o.kind==='window');
+  assert.deepEqual(openings.map(o=>o.id).sort(),['derived-front-upper-pair-rear','front-upper-pair']);
+  const slots=extractExterior(out,plan,'high');
+  try{for(const o of openings){
+   const section=b.roof.sections.find(s=>s.id===o.section),front=o.gable==='front';
+   const y=section.rect[front?1:3],outward=front?-1:1,z=section.plate+o.sill+(o.head-o.sill)*.27;
+   for(const [offset,expected] of [[-.25,'pane'],[.25,'pane'],[0,'window_frame']]){
+    const [first]=ray([o.x+offset*o.width,y+outward,z],[0,-outward,0]);
+    const ranges=first?.object.userData.snapRanges||first?.object.geometry.userData.snapRanges||[];
+    const part=ranges.find(r=>first.faceIndex*3>=r.start&&first.faceIndex*3<r.start+r.count)||first?.object.userData;
+    assert.equal(part?.pieceId,o.id,o.id+' owns the first visible face');
+    assert.equal(part?.part,expected,o.id+' exposes two glazed units with a centre frame');
+   }
+   assert.ok(Object.values(slots).some(g=>g.userData.slot.slot==='glass'
+     &&g.userData.partRanges.some(r=>r.openingId===o.id&&r.count>=3)),o.id+' survives the street bake as glass');
+  }}finally{Object.values(slots).forEach(g=>g.dispose());}
+ });
  if(id.startsWith('minimal-dormer')){
   await test(id+' raised knee storey and walled dormer keep the front carrier continuous',async()=>{
    const {bakeType}=await import(file('static/twin/neighbourhood/bake.js'));

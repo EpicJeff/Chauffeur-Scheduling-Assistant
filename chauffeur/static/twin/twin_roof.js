@@ -1845,6 +1845,9 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     const candidates = solidFaces.get(sections[face.section]);
     if (candidates) pieces = solidPieces(face, sections[face.section], pieces, candidates, join, removed[face.section]);
     for (const other of rakeFaces[face.section]) {
+      // Coplanar skins already have a single owner. Cutting that owner's
+      // rake to the coincident plane would remove the only skin at the join.
+      if (samePlane(other.plane, face.plane)) continue;
       const cutter=clip(other.polygon,difference(other.plane,face.plane));
       if (cutter.length) pieces=pieces.flatMap(piece=>subtract(piece,cutter,removed[face.section]));
     }

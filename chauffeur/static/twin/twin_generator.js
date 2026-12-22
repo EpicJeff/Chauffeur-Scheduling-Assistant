@@ -2873,8 +2873,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         && Math.max(...[other.from, other.to].map(p => (p[0] - w.from[0]) * direction[0] + (p[1] - w.from[1]) * direction[1])) > start);
       const cutPolicy = new Map();
       const respectsCuts = s => {
+        // A half-storey gable cheek can run underneath the parent roof.
+        // Its discarded eave cannot cap that cheek below the plate.
         if (!cutPolicy.has(s)) cutPolicy.set(s, !!(plan.neighbourhoodType?.volume
           || (s.level && s.level !== w.level) || overLoweredRoom(s) || continuingAbove(s)
+          || (w.exterior && l.half && s.kind === 'gable')
           || ordered.some(level => level.half && level.elevation > s.plate + 1e-8)));
         return cutPolicy.get(s);
       };
@@ -3369,7 +3372,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const wallHeight = w.height ?? l.ceiling ?? 9;
       const roofLimit = height => {
         const relative = height - l.elevation;
-        return w.exterior && relative > wallHeight + 1e-8 ? Math.max(wallHeight, relative - roofGap) : relative - roofGap;
+        // Keep a lower storey's centred exterior plate when the roof
+        // clears it. Top-storey walls still have ordinary roof clearance.
+        return next && w.exterior && w.footprint && relative > wallHeight + 1e-8
+          ? Math.max(wallHeight, relative - roofGap) : relative - roofGap;
       };
       const wallLimits = new Map();
       const limits = (u, toward = u) => {
