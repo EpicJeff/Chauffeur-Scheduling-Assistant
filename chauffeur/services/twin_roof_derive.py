@@ -26,10 +26,10 @@ def ridge_form(kind, ridge, styles):
     return result, ends if kind == result else resolved
 
 
-def pitch_from_evidence(kind, drawn=None, photos=None):
+def pitch_from_evidence(kind, drawn=None, photos=None, *, elevation=None):
     if kind == 'flat':
-        return 0, 'drawn' if drawn == 0 else 'default'
-    for pitch, source in ((drawn, 'drawn'), (photos, 'photos')):
+        return 0, 'drawn' if drawn == 0 else 'elevation' if elevation == 0 else 'default'
+    for pitch, source in ((drawn, 'drawn'), (elevation, 'elevation'), (photos, 'photos')):
         if _number(pitch, 0) > 0:
             return pitch, source
     return (3 if kind == 'shed' else 8), 'default'
@@ -306,7 +306,8 @@ def _dormers(block, section, sides, evidence, flags, place, cross_gables=()):
         target = min(targets, key=lambda d: abs(d['centre'] - centre)) if targets and centre is not None else (
             targets[0] if targets else {})
         lo, hi = rect[along], rect[along + 2]
-        if target and (centre is None or abs(target['centre'] - centre) <= 2):
+        drawn = bool(target.get('drawn_gable'))
+        if target and (drawn or centre is None or abs(target['centre'] - centre) <= 2):
             centre, width = target['centre'], target.get('width', photo.get('width'))
         elif side in cross_gables:
             centre, width = (lo + hi) / 2, (hi - lo) / 3
@@ -317,9 +318,13 @@ def _dormers(block, section, sides, evidence, flags, place, cross_gables=()):
         dormer_rect = list(rect)
         dormer_rect[along], dormer_rect[along + 2] = centre - width / 2, centre + width / 2
         if end.endswith('0'):
+            if drawn and target.get('edge', ridge_at) < ridge_at:
+                dormer_rect[axis] = target['edge']
             dormer_rect[axis + 2] = ridge_at
         else:
             dormer_rect[axis] = ridge_at
+            if drawn and target.get('edge', ridge_at) > ridge_at:
+                dormer_rect[axis + 2] = target['edge']
         result.append({**deepcopy(section), 'id': f"roof-{block['id']}-dormer-{len(result) + 1}",
                        'kind': 'gable', 'ridge': 'y' if section['ridge'] == 'x' else 'x',
                        'rect': dormer_rect})
@@ -327,12 +332,19 @@ def _dormers(block, section, sides, evidence, flags, place, cross_gables=()):
         result[-1].pop('ends', None)
         result[-1].pop('pitches', None)
         result[-1].pop('block', None)
-        result[-1]['dormer_of'] = list(block['rect'])
+        result[-1].pop('drawn_gable', None)
+        result[-1]['parent_block_rect'] = list(block['rect'])
+        if drawn:
+            result[-1]['drawn_gable'] = target['drawn_gable']
+            if target.get('level'):
+                result[-1]['level'] = target['level']
+            if target.get('plate') is not None:
+                result[-1]['plate'] = target['plate']
     return result
 
 
 def derive_roof(blocks, observations, evidence, choices):
-    """Return (plan-schema sections, plain review flags), without mutating inputs.
+    """Return (derived sections, plain review flags), without mutating inputs.
 
     Person choices match all four rect edges within one foot and are applied
     before alignment or checks. An unseen side takes its drawn form if present.
@@ -394,7 +406,8 @@ def derive_roof(blocks, observations, evidence, choices):
         else:
             drawn = plan_pitch if source in (None, 'drawn') else None
             measured = photo_pitch if photo_pitch is not None else plan_pitch if source == 'photos' else None
-            pitch, pitch_source = pitch_from_evidence(kind, drawn, measured)
+            pitch, pitch_source = pitch_from_evidence(
+                kind, drawn, measured, elevation=plan_pitch if source == 'elevation' else None)
             if pitch_source == 'drawn':
                 printed_pitches.add(len(sections))
         section = {'id': f'roof-{key}', 'rect': list(rect), 'block': list(rect),
@@ -406,6 +419,8 @@ def derive_roof(blocks, observations, evidence, choices):
             section['low_side'] = low_side
         elif kind in ('gable', 'hip'):
             section.update(ridge=ridge, ends=ends)
+            if plan.get('drawn_gable') and ridge == plan.get('ridge'):
+                section['drawn_gable'] = plan['drawn_gable']
         if source == 'drawn' and plan.get('pitches') and (kind == 'shed' or ridge == plan.get('ridge')):
             section['pitches'] = deepcopy(plan['pitches'])
         matches = [(max(abs(a - b) for a, b in zip(rect, c['rect'])), i, c)
@@ -449,7 +464,7 @@ def derive_roof(blocks, observations, evidence, choices):
                 opposite = {'front': 'rear', 'rear': 'front', 'left': 'right', 'right': 'left'}[side]
                 flags.append({'block': key, 'side': side, 'text':
                               f'{place}: the {side} gable was read as a dormer, because the {opposite} slopes; please check it.'})
-            if not all(kind in _UNSEEN for kind in kinds.values()):
+            if section['kind'] in ('gable', 'hip'):
                 for side, kind in kinds.items():
                     if kind in ('gable_end', 'clipped_gable_end') and not _SIDES[side].startswith(section['ridge']):
                         flags.append({'block': key, 'side': side, 'text':

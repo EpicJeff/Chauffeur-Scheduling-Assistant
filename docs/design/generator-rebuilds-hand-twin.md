@@ -92,6 +92,25 @@ One piece. The rebuild tool and the scorer on their own change nothing the owner
 the piece lands when the generator clears the bars (or, if a bar proves out of reach from these
 drawings, with the scorecard and the reason, agreed with the owner before landing).
 
+## Round 2 (reopened 2026-12-22)
+
+v2.499.1195 landed before the bars cleared. This round carries on under the same goal and landing rule. Order:
+diagnose every miss (read / code / scorer / answer key), free code fixes (main house interior walls, openings, rooms,
+heights, roof, dormer, porches; then pool house rooms, porch, openings, placement), the smallest set of paid re-reads
+(main-house-draft-2 for the upper stair, plus its downstream reads), then a final paid rebuild and scorecard.
+The read cap is $40 in total for the build, replacing the $10/$20 stops. A bar that proves out of reach is agreed with the owner, with evidence, before landing.
+
+Owner decisions, 2026-12-22:
+- Reviewed work may land as a piece at any time; the build carries on to every bar afterwards.
+- Every fix must be generic (work for anyone's house), never a per-house note. Use the current drawings and photos fully
+  (survey precedence, photo metrology from known sizes) before asking for more photos.
+- The site survey is the placement truth: placement is judged against the survey body, not the hand-built twin.
+
+Piece 1 (v2.499.1198): the floor tiles, stair detail read and rooms publication. The pool house passes every bar its
+drawings decide; its porch is drawn shallower than built. Piece 2: as-built techniques (survey precedence for porches and
+footprints, photo metrology for porch depth and posts, placement scored against the survey) and the main-house interior
+(dimension-string read).
+
 ## Cost
 
 No runtime cost: nothing changes in the viewer, editor rendering or bake. Read spend is

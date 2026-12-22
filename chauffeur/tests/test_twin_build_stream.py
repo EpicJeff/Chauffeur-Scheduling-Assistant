@@ -139,6 +139,8 @@ class StreamReader:
                            'on_text': on_text is not None})
         if kind == 'outline':
             return {'error': 'The model did not answer in 120 s.'}   # the first look is disposable
+        if kind in ('draft_tiles', 'stair_detail'):
+            return {}
         if kind not in self.texts:
             raise AssertionError(f'unexpected read {kind}')
         if kind == 'draft_rooms':

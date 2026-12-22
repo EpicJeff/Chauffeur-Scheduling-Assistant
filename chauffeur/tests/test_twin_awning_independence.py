@@ -28,7 +28,7 @@ def section(pid='main', rect=(0, 0, 20, 10), plate=8, supported=False):
 
 def flat_house(sections=()):
     area = [[0, 0], [20, 0], [20, 10], [0, 10]]
-    return dict(id='b', name='Cottage', levels=[dict(id='L1', elevation=0, ceiling=8,
+    return dict(id='b', name='Cottage', levels=[dict(id='L1', name='First floor', elevation=0, ceiling=8,
                 outline=copy.deepcopy(area))], walls=[dict(id=f'w{i}', level='L1',
                 exterior=True, kind='solid', height=8, thickness=.5, state='settled',
                 **{'from': a, 'to': b}) for i, (a, b) in enumerate(zip(area, area[1:] + area[:1]))],
@@ -275,7 +275,7 @@ class Independence(unittest.TestCase):
         # Compile one function at a time in its own module's globals. No file
         # changes and no alternate production modules are written to disk.
         rows = [
-            ('block_evidence', build, '_read_roof_blocks',
+            ('block_evidence', build, '_block_roof_evidence',
              's for s in sections if not is_supported(s) and not porch_roof(s)',
              's for s in sections if not porch_roof(s)',
              'test_roof_block_reread_keeps_supported_roofs_out_of_evidence_and_choices'),
@@ -299,9 +299,9 @@ class Independence(unittest.TestCase):
              "not is_supported(p) and p.get('state') == 'ghost' and _near_geometry(",
              "p.get('state') == 'ghost' and _near_geometry(",
              'test_block_failed_sources_ignore_supported_source_and_supported_failure'),
-            ('block_cross_gable', build, '_read_roof_blocks',
-             "section is not source and not is_supported(section) and section.get('kind') == 'gable'",
-             "section is not source and section.get('kind') == 'gable'",
+            ('block_cross_gable', build, '_block_roof_evidence',
+             "section is source or section.get('kind') != 'gable' or is_supported(section)",
+             "section is source or section.get('kind') != 'gable'",
              'test_block_cross_gable_evidence_ignores_supported_cross_roof'),
             ('joint_bounds', joints, '_bounds',
              'if not is_supported(s) for i in (0, 2)', 'for i in (0, 2)',
@@ -330,6 +330,9 @@ class Independence(unittest.TestCase):
         ]
         for label, module, name, before, after, method in rows:
             with self.subTest(mutation=label):
+                baseline = unittest.TestResult()
+                Independence(method).run(baseline)
+                self.assertTrue(baseline.wasSuccessful(), baseline.errors + baseline.failures)
                 original = getattr(module, name)
                 source = inspect.getsource(original)
                 self.assertEqual(source.count(before), 1, 'mutation anchor must be unique')
@@ -370,7 +373,9 @@ class Independence(unittest.TestCase):
     def test_roof_block_reread_keeps_supported_roofs_out_of_evidence_and_choices(self):
         main = section('main', plate=8)
         main['pitch'] = 6
-        shade = section('shade', (-1, -1, 21, 11), plate=9, supported=True)
+        # Match the block exactly and put the awning first so it would supply
+        # the pitch if the supported-roof filter were removed.
+        shade = section('shade', plate=8, supported=True)
         shade['ridge'] = 'y'; shade['pitch'] = 2
         shade['src'] = {'person': True}
         shade['block'] = list(main['rect'])

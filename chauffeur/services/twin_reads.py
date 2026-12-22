@@ -12,18 +12,22 @@ from services.twin_roof_derive import pitch_from_evidence, ridge_form
 
 KINDS = ('sheet_roles', 'outline', 'walls', 'openings', 'rooms', 'registration',
          'roof', 'pitch', 'plot', 'site', 'finishes', 'photo_parts',
-         'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe', 'heights')
+         'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe', 'heights',
+         'draft_tiles', 'stair_detail')
 MAX_OUTPUT = {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384,
               'openings': 16384, 'rooms': 16384, 'registration': 4096,
               'roof': 8192, 'pitch': 2048, 'plot': 8192, 'site': 8192,
               'finishes': 8192, 'photo_parts': 2048,
               'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
-              'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000}
+              'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000,
+              'draft_tiles': 12000, 'stair_detail': 1500}
 THINKING = {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
             'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low'}
 TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
-           'photo_map': 120, 'roof_observe': 240, 'heights': 120}
+           'photo_map': 120, 'roof_observe': 240, 'heights': 120,
+           'draft_tiles': 600, 'stair_detail': 120}
 OUTPUT_CAP = {'anthropic': 64000, 'openai': 64000, 'gemini': 65536}
+DETAIL_KINDS = ('draft_tiles', 'stair_detail')
 
 # Reuse P0's reading/JSON rules, but its world-coordinate rules do not apply.
 _CROP_RULES = """
@@ -118,11 +122,18 @@ obtain scale from a drawn dimension or the printed scale, such as 1"=30'.
 When using a printed scale,
 choose a measurable line segment in the crop as scale.a/b and derive its feet
 from that scale, accounting for the drawing's printed size and scan resolution;
-do not treat crop fractions as paper inches. Return
+do not treat crop fractions as paper inches. For each building, outline is
+the outer ring as drawn. If that ring includes an overhang or porch, also
+give body_outline: trace the enclosed walls separately in the same crop,
+following the bearing wall line past open porches and roof projections.
+For each building, give printed body_dimensions {width_ft,depth_ft} along its
+enclosed walls and two independent lot_ties [{edge,feet}] to distinct lot lines
+when printed from the enclosed body. Use the lot edge indices above and omit unprinted measurements. Return
 {"scale":{"a":[0.1,0.1],"b":[0.1,0.9],"feet":150.2},
 "edges":[{"edge":0,"feet":100},{"edge":1,"feet":150.2}],
 "lot":[[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]],"street_edge":[0,1],
-"buildings":[{"name":"house","outline":[[0.3,0.3],[0.6,0.3],[0.6,0.6]]}],
+"buildings":[{"name":"house","outline":[[0.3,0.3],[0.6,0.3],[0.6,0.6]],
+"body_outline":[[0.35,0.35],[0.55,0.35],[0.55,0.55]]}],
 "confidence":0.8}.''' + _DIMENSION_RULES,
     'site': '''Read only visible site features; omit absent features. Do not
 invent planting or furnishings. Return {"pool":{"polygon":[[0.1,0.1],
@@ -133,6 +144,42 @@ invent planting or furnishings. Return {"pool":{"polygon":[[0.1,0.1],
 }
 PROMPTS = {kind: prompt + _CROP_RULES for kind, prompt in PROMPTS.items()}
 PROMPTS['finishes'] = FINISHES_PROMPT
+PROMPTS['draft_tiles'] = '''Inventory the floor detail in image 0. Image 1 is
+the registered level overview with this crop marked. Use context.tile.owned
+[left,top,right,bottom] in image 0 pixels, left/top inclusive, right/bottom
+exclusive. Use the overlap to read junctions and continue owned wall traces;
+omit runs wholly outside the owned region. Own opening symbols by their
+centres. Report all points in image 0 pixels, with the origin at the top left.
+The settled frame is in building feet and is for reference only. Include visible
+settled perimeter runs as exterior traces so this tile can be checked against them.
+Return JSON with walls [{id,from,to,class,exterior,thickness,junctions,confidence}],
+and openings [{wall,centre,width,kind,swing,sill,head,leaf_count,confidence}].
+Give thickness, width, sill and head in feet when supported by the drawing.
+Trace each solid face pair as one centreline, including short returns. Label
+class solid or dashed. Dashed reference lines are never walls. Mark exterior
+true for perimeter proposals. Interior partitions and opening positions may
+be added or corrected. Give each door leaf, passage, window or other opening
+symbol a tile wall id or a settled wall id. Where a symbol shows a cut in a
+continuous wall, describe its carrier and the cut separately. Keep isolated
+traces on opposite sides of an unverified gap separate. For a pair in one frame use
+leaf_count:2. Use kind door, passage, window, slider, bifold or garage. Give
+swing as observed, and sill/head only with evidence. Omit uncertain fields and
+use confidence from 0 to 1. Reply with the JSON object only.'''
+PROMPTS['stair_detail'] = '''Read the specified stair flight in the registered
+floor crops. All crops share image 0's pixel frame, with the origin at the
+top left. Use context.views to identify the lower, upper and optional higher
+sheet. Use context.stair.from and to (building feet) only to locate the flight.
+First, on the upper sheet, identify which end of the aperture is open directly
+to the floor and report that point as open_landing with landing_confidence.
+A closed aperture edge is not a landing. Second, on the lower sheet, locate
+the circle at the start of the UP arrow and report arrow_start with
+arrow_confidence, plus arrow_tip if visible. Prefer these two observations
+over tread breaks or upper-sheet arrows, which may point down. Report every
+point in image 0 pixels. Return JSON {"views":[{image,open_landing,
+landing_confidence,arrow_start,arrow_tip,arrow_confidence,breaks:[{from,to}]}]}.
+Use confidence from 0 to 1. For a higher sheet, include same_aperture:true
+only when it clearly shows this flight's aperture and landing. Omit unseen features.
+Reply with the JSON object only.'''
 PROMPTS['photo_parts'] = '''Suggest which of the context parts each photo shows.
 Use only part ids from context. Photo index is zero-based in the supplied images.
 For buildings without drawings, suggest a shell only when visible evidence supports it.
@@ -160,7 +207,8 @@ Describe only what is seen. Return only JSON, within 4000 tokens.
 HEIGHT_REFERENCE_INCHES = {'garage_7': 84, 'garage_8': 96, 'entry': 80, 'brick_3': 8}
 PROMPTS['heights'] = '''Measure storey heights in the attached building photos.
 Return only JSON {photos:[{photo, reference:{kind,bottom,top,inches?},
-levels:{L1:{floor,plate},L2:{floor,plate}}}]}. photo is the zero-based index
+levels:{L1:{floor,plate},L2:{floor,plate}}}],unsupported:[{photo,level,reason}]}.
+photo is the zero-based index
 of the attached photo. Report PIXEL rows in that photo's own pixels, origin
 at the top and increasing downward. For each photo use a vertical line close
 to the features and on the same facade and depth as the scale reference.
@@ -170,11 +218,14 @@ door, only if identified), entry (80-inch entry door), brick_3 (8 inches across
 three standard brick courses), printed (known printed height) and siding
 (printed exposure). For printed or siding also give the reference's inches.
 For siding, measure exactly the number of exposures represented by inches.
-Use the level ids in context. Mark floor at each visible slab, floor band or
-sill line that indicates the floor, and plate at each visible bearing/eave
-line. Assign each row to its own storey. Omit hidden rows and leave out photos
-without a reliable reference. Give pixel measurements only for the features;
-do not calculate or report any height in feet.'''
+Use the level ids in context. Check every visible storey in each photo. Mark
+both floor and plate: the slab, floor band or other actual floor line, and
+the plate (rafter bearing or eave) line for that same storey. If either line is
+obscured, or its facade lacks a usable scale, list that photo and level in
+unsupported with the reason. Omit its rows. Leave photos without a reliable reference
+out of photos, but list their visible unsupported storeys in unsupported.
+Use photos:[] if no measurement is supported. Report pixel rows only for
+measured features; do not calculate or report heights in feet.'''
 PROMPTS['roof_observe'] = '''Observe the visible roof features of each block,
 without choosing a roof form. The first image is the top-view block diagram
 with the street/front marked; all remaining images are photos in order.
@@ -276,13 +327,23 @@ LEVELS AND WALLS
 - Outline traces ENCLOSED walls only, with at least three corners, without
   repeating the first point. Open porches and decks are never in an outline.
   A screened porch is an open porch with a roof, not an enclosed room.
+  Include upper floor stair strips and landings. Treat voids as internal stair
+  holes; keep them out of the perimeter trace and locate them with the stairs.
 - A storey-and-a-half area with rooms under the roof is still a level with
   half: true and an outline of the floor area inside the knee walls. Give it a
   floor even if no full-height exterior walls surround it. Knee walls have
   exterior: false and their own height; the roof above remains the roof.
-- walls: [{id, level, from:[x,y], to:[x,y], height, thickness, exterior}]. All
-  lengths, including thickness, are feet. Exterior walls follow the outline
-  exactly, share endpoints exactly and close it. Height is above its own floor.
+- walls: [{id, level, from:[x,y], to:[x,y], height, thickness, exterior, role}].
+  Build a closed perimeter wall graph on each storey from the dimension chains.
+  Walk the enclosed perimeter corner to corner and trace every perimeter run,
+  including short returns and jogs. Include interior runs only where they host
+  openings. Exterior walls follow the outline exactly. Use the same
+  coordinates at all shared junctions; perimeter runs share endpoints exactly
+  and close the outline. Split runs at junctions and use those segments as hosts.
+  Label each run with role: exterior (weather-facing), roof_bounded (knee or
+  under-roof enclosure), or interior (partition). Set exterior:true for
+  weather-facing walls and exterior:false for the other roles. All lengths,
+  including thickness, are feet. Height is above its own floor.
 - GABLE ENDS apply only to gable sections, never hips. Do not write an upper
   wall along a gable end when the section's plate is below the top of that
   upper wall: the roof generator supplies the triangle from plate to ridge.
@@ -291,23 +352,28 @@ LEVELS AND WALLS
   bounded by knee walls and the gable ends themselves.
 
 OPENINGS
-- Read every door swing and cased opening drawn on the plan, including ALL
-  interior doors and passages on interior walls. Sweep every room perimeter
-  and count each separate opening, including closets, pocket and bifold doors,
-  and the garage-to-house door. For paired leaves in one opening, give one
-  record for their shared opening. Distinguish vehicle doors (garage), passage
-  openings with no leaf (passage), and folding or sliding windows (window).
+- Walk each perimeter sector and every room boundary. Inventory every door,
+  window, cased opening and pass-through, including closet, pocket, bifold and
+  garage-to-house doors. Reconcile shared walls so each opening appears once.
+  Cross-check every door swing and cased opening against that inventory.
+  Give a pair in one frame one opening with leaf_count:2; separate swings
+  in separate frames are separate openings. Count the drawn leaves or operable
+  panels; use leaf_count:0 for a passage and a positive count for other kinds.
+  Omit the count if unclear.
+  Distinguish vehicle doors (garage), leafless passages (passage), and folding
+  or sliding windows (window).
   Every opening sits on a wall
-  and names it (except the gable form below). Include each interior host wall
+  and names it (except the gable form below). For every interior opening, include its interior host wall
   with its level and full endpoints in walls, even though other partitions
   are left for the rooms read. Never attach an interior opening to an exterior
   wall just to supply a host. Check every drawn opening has been included.
-- openings: [{id, wall, kind, at, width, sill, head}]. kind is window, door,
+- openings: [{id, wall, kind, at, width, sill, head, leaf_count?}]. kind is window, door,
   slider, bifold, passage or garage. at is the distance in feet from the wall's
   from point to the opening's CENTRE. Sill and head are above its level's floor;
   head never exceeds wall height. Doors and sliders have sill 0. Use size
   callouts, window/door schedules and head notes; include openings visible in
-  elevations too. Derive sill as head minus the printed window height; never
+  elevations too. Count every exterior window per elevation-facing wall run
+  against the elevations. Derive sill as head minus the printed window height; never
   replace a printed opening size with a typical size. For wall-hosted windows
   with no individual head printed, use the level's measured window head height
   above its floor, using the same photo scale reference as checks.heights;
@@ -324,7 +390,7 @@ OPENINGS
   at always measures from THIS host wall's from endpoint, even on reversed walls;
   never copy an offset measured from the opposite end without converting it.
 - A gable opening is {id, gable:"front"|"rear", section, kind, x, width, sill,
-  head} for ridge "y": x is the centre along the building x axis, front is the
+  head, leaf_count?} for ridge "y": x is the centre along the building x axis, front is the
   y0 end, rear the y1 end. For ridge "x", give y instead of x: y is the centre
   along the building y axis, front is the x0 end, rear the x1 end. Gable sill
   and head are measured above the section's PLATE, not the level's floor.
@@ -356,6 +422,14 @@ ROOF
   and lean-to. Sections may overlap; their HIGHEST surface wins. Run lower
   wings into the taller roof's footprint toward its ridge/wall so valleys form.
   A cross gable on a hip is its own section, spanning its width into the hip.
+  Trace the drawn ridge and valley limits. Give measured ridge_line:[[x,y],[x,y]],
+  valley_lines:[[[x,y],[x,y]],...] and hip_lines in the same list format wherever
+  drawn. Give bearing_deg along the measured ridge or shed eave, from +x toward
+  +y. Establish the bearing rect and plate using the bearing walls.
+  For each attached cross-gable or dormer, give dormer_of (the parent section
+  id), span (structural width at the junction, excluding overhang) and centre
+  (station along the parent ridge, as a building-frame x for ridge x or y for
+  ridge y, in feet). Give pitch_source for every section.
 - Read roof plans by the conventions reference section 1.6 (rules R1-R12):
   the outermost closed solid line is the roof edge, not a wall; dashed lines
   inside it are walls below and give bearing rects. Hips run from both eave
@@ -379,9 +453,10 @@ ROOF
   on a floor sheet. Use visible photos to confirm its end styles and slopes.
 - Give each section its own plate: a one-storey wing on its own plate, a taller
   block on the upper elevation plus upper plate height. Use pitches:{x0,x1,y0,y1}
-  for printed pitches that differ by side. Use pitch_source:"drawn" only
-  for a printed pitch. Next use a pitch measured in photos and mark it
-  pitch_source:"photos". With neither, use pitch_source:"default" and
+  for printed pitches that differ by side. Use pitch_source:"printed" for a
+  printed pitch, pitch_source:"elevation" for a pitch measured on an elevation
+  drawing, or pitch_source:"photos" for a pitch measured from photos.
+  Without pitch evidence, use pitch_source:"default" and
   state the default in notes: 8:12 for gable/hip, 3:12 for shed, 0 for flat.
   Check each ridge height against
   photos: plate + half span * pitch/12 for hips and gables.
@@ -402,21 +477,29 @@ ROOF
 PORCH, STAIRS AND PHOTOS
 - porches: [{id, polygon, floor, columns:[{at:[x,y],size}], screened}] for
   EVERY front, rear and side porch, open or screened; floor 0 for a slab porch.
-  Trace the actual porch floor edge. Locate its depth from printed dimension strings,
+  Trace the porch floor edge at the slab edge independently of the steps and
+  roof lines. Locate its depth from printed dimension strings,
   distinguishing the slab or deck edge, the post centre line, fascia/eave, and
   bearing/framing lines. Follow the extension lines to see which edge a string
   measures. If an overhang is dimensioned from a post or framing line, apply it
-  only to the feature it measures. Locate each post centre independently from
-  the dimension strings or post offsets; do not assume an inset from the eave.
+  only to the feature it measures. Locate each post centre from common control points
+  on the plan using dimension strings or post offsets; do not assume an inset from the eave.
   Include every drawn post, with size in feet; screened is a boolean.
 - stairs: [{id, level, from:[x,y], to:[x,y], width, rise_to, to_level?,
-  risers?, risers_source?}]. Follow each flight's UP arrow tail to tip.
-  from is the foot and to the top in the uphill walking direction, including
-  on plans that show a DN arrow pointing the other way. Cross-check stacked
-  flights across their floor plans, then emit each on its starting level.
-  rise_to is the reached elevation in building feet. If it lands at another
-  storey, name it with to_level. Give risers and risers_source:"drawn" only
-  when the drawing explicitly prints the count. Otherwise omit both.
+  riser_count?, riser_height_in?, risers?, risers_source?, up_end?, arrives_at?}]. Identify each flight by
+  its from-floor and to-floor. Read UP/DN relative to the sheet's own floor:
+  follow UP toward the top, and reverse DN to get the uphill direction.
+  Cross-check both floor sheets, aligning treads, landings and the break line
+  before emitting each flight once on its starting level. Give up_end ("from"
+  or "to") from the lower sheet's UP arrow and arrives_at:[x,y] for the landing
+  where you step off on the upper sheet. Omit evidence missing from either
+  drawing. When arrows disagree, the upper landing fixes the ascent direction. from is the foot
+  (lowest tread) and to is the top. Measure the full tread run and width,
+  using the stair itself, not the floor aperture. rise_to is the reached
+  elevation in building feet. For a storey-to-storey flight give explicit
+  to_level. Copy printed riser_count and/or riser_height_in and set
+  risers_source:"drawn". When only the count is printed, also copy it to risers.
+  Omit any unprinted count or riser height.
 - Photos confirm the front, roof forms and look, and supply unprinted HEIGHTS
   by the measuring rule in UNITS AND MEASURING. Never take a horizontal plan
   dimension from a photo. Example numbers explain the schema, never this building's dimensions.
@@ -468,17 +551,34 @@ and EVERY partition wall, including closets. Read INTERIOR walls
 given that level's settled outline, exterior walls, openings, stairs and the
 host walls of settled interior openings in context.
 These host walls are settled and fixed; do not return them.
+When context.stitched_floor_details is true, use the stitched wall and opening
+graph to close room polygons and add only partitions or symbols it missed.
+Recheck context.tentative_floor_details against the sheet and return supported
+partitions with any corrections. The tentative wall positions can change.
 Keep its level ids, outlines and shared coordinate frame exactly.
-Return {rooms:[{name,level,polygon:[[x,y],...]}],walls:[{id,level,
-from:[x,y],to:[x,y],height,thickness,exterior:false}],
-openings:[{id,wall,kind,at,width,sill,head}]} in building feet.
+Return {rooms:[{name,level,polygon:[[x,y],...],virtual?}],walls:[{id,level,
+from:[x,y],to:[x,y],height,thickness,exterior:false,role:"interior"}],
+openings:[{id,wall,kind,at,width,sill,head,leaf_count?}]} in building feet.
+Build one wall/opening graph from the same dimension chains as the draft.
+Dimension-chain each partition from printed strings.
+Emit every partition not already in context, including closets, bath partitions,
+jogs and returns, with endpoints and each opening it carries. List every water-closet return
+and short separation as its own run. Classify each line as solid wall or
+dashed roof, attic or eave line. Dashed lines are never walls.
+A dashed line across a wall gap is a header. Record the passage.
+Use a checklist for each perimeter sector, then walk the adjacent rooms and
+interior partitions to verify every closet and bath is accounted for.
 Sweep every room boundary for missing interior openings, including closets,
 pocket and bifold doors, the garage-to-house door (kind "door") and cased passages.
-Skip openings already shown in context. Name a settled interior wall or a new
+Skip openings already shown in context.settled. Name a settled interior wall or a new
 interior wall from this reply. Measure at from that wall's from endpoint to
 the opening centre; sill and head are above its floor. Kinds are door, slider,
 bifold, passage or window. Use window for folding or sliding glazing when
-the opening is a window. Use the printed size if shown.
+the opening is a window. Use the printed size if shown. List every door and
+cased passage as its own opening. A pair in one frame is one opening with
+leaf_count:2, and only where two swings are drawn. Swings in separate frames
+are separate openings. Use leaf_count:0 for a passage and a positive count for
+other kinds. Omit the count if unclear.
 Give each room its name exactly as printed on the plan (e.g. BEDROOM 2,
 KITCHEN); use "Room" only when nothing is printed. Trace each room inside
 its level's outline, without overlapping other rooms, covering the enclosed
@@ -492,7 +592,12 @@ the rear. Upper floors keep their settled offsets; do not use a local origin.
 Wall height is above its own floor and thickness is in feet. Read ceiling
 heights from sheet notes and sections; use a typical height only
 when none is given. Wall endpoints should meet adjoining walls exactly.
-Rooms are closed by walls. Use at least three polygon corners, without repeating the first point.
+Rooms are closed by walls. Build room polygons from that graph, with at
+least three corners and without repeating the first point. Mark virtual
+boundaries for open-plan splits in virtual:[i,...], where edge i runs
+from polygon[i] to the next vertex, including the closing edge. A virtual
+boundary closes a polygon without adding a wall. Treat a shower or tub
+enclosure as a fixture inside the bath unless full-height walls enclose it.
 The walls key is optional when there are no interior walls to return.
 Your whole reply, reasoning included, must fit in 32000 tokens: stop reasoning
 by about 20000 and leave the rest for the JSON.
@@ -763,6 +868,12 @@ def _parse_draft(kind, answer, v, context=None):
             return None
         return value
 
+    def riser_count(value, path):
+        if type(value) is not int or value <= 0:
+            v.bad(path, 'expected a positive integer')
+            return None
+        return value
+
     def point(value, path):
         if not isinstance(value, list) or len(value) != 2 or not all(map(_number, value)):
             v.bad(path, 'expected a finite [x,y] point in feet')
@@ -792,10 +903,16 @@ def _parse_draft(kind, answer, v, context=None):
     def wall(value, path):
         out = v.fields(value, path, {'level': v.text, 'from': point, 'to': point,
                                     'height': positive, 'thickness': positive, 'exterior': boolean},
-                       {'id': v.text})
+                       {'id': v.text, 'role': lambda x, p: v.choice(
+                           x, p, ('exterior', 'roof_bounded', 'interior'))})
         if out is not None and kind == 'draft_rooms' and out['exterior']:
             v.bad(path + '.exterior', 'rooms read may only return interior walls')
             return None
+        if (out is not None and 'role' in out and (
+                out['exterior'] != (out['role'] == 'exterior')
+                or kind == 'draft_rooms' and out['role'] != 'interior')):
+            v.bad(path + '.role', 'inconsistent with the wall exterior flag or read scope')
+            del out['role']
         return out
 
     def opening(value, path):
@@ -806,7 +923,8 @@ def _parse_draft(kind, answer, v, context=None):
         value = _draft_opening_size(value, building or {}, context, notes)
         out = v.fields(value, path, {
             'kind': lambda x, p: v.choice(x, p, ('window', 'door', 'slider', 'bifold', 'passage', 'garage')),
-            'width': positive, 'sill': v.numeric, 'head': positive}, {'id': v.text})
+            'width': positive, 'sill': v.numeric, 'head': positive},
+            {'id': v.text, 'leaf_count': integer})
         if out is None:
             return None
         if ('wall' in value) == ('gable' in value):
@@ -824,10 +942,30 @@ def _parse_draft(kind, answer, v, context=None):
                 'section': v.text, axis: signed})
         if reference is None:
             return None
+        if 'leaf_count' in out and (out['leaf_count'] == 0) != (out['kind'] == 'passage'):
+            v.bad(path + '.leaf_count', 'expected zero for a passage and at least one for other openings')
+            del out['leaf_count']
         if value.get('head_defaulted') is True and out['kind'] == 'door' and 'wall' in reference:
             out['head_defaulted'] = True
         evidence_notes.extend(notes)
         return {**out, **reference}
+
+    def roof_line(value, path):
+        if not isinstance(value, list) or len(value) != 2:
+            v.bad(path, 'expected two roof line endpoints')
+            return None
+        points = v.items(value, path, point)
+        if len(points) != 2:
+            return None
+        if points[0] == points[1]:
+            v.bad(path, 'roof line endpoints are coincident')
+            return None
+        return points
+
+    def pitch_source(value, path):
+        if value == 'printed':
+            return 'drawn'
+        return v.choice(value, path, ('drawn', 'photos', 'elevation', 'person', 'card', 'default'))
 
     def section(value, path):
         out = v.fields(value, path, {
@@ -835,8 +973,13 @@ def _parse_draft(kind, answer, v, context=None):
             'rect': rect, 'plate': signed, 'overhang': v.numeric}, {
             'pitch': lambda x, p: v.numeric(
                 x, p, minimum=-1e308 if value.get('kind') in ('gable', 'hip')
-                and value.get('pitch_source') == 'drawn' else 0, maximum=24) if x is not None else None,
+                and value.get('pitch_source') in ('drawn', 'printed') else 0, maximum=24) if x is not None else None,
             'name': v.text, 'level': v.text,
+            'dormer_of': v.text, 'span': positive, 'centre': signed,
+            'ridge_line': roof_line,
+            'valley_lines': lambda x, p: v.items(x, p, roof_line),
+            'hip_lines': lambda x, p: v.items(x, p, roof_line),
+            'bearing_deg': lambda x, p: v.numeric(x, p, maximum=360),
             'support': v.object,
             'host': lambda x, p: v.fields(x, p, {'wall': v.text, 'edge': integer}),
             'thickness_ft': lambda x, p: v.numeric(x, p, minimum=.05, maximum=2),
@@ -849,7 +992,7 @@ def _parse_draft(kind, answer, v, context=None):
                 'wall': v.text, 'wall_offset': signed, 'wall_along_offset': signed})),
             'gutters': lambda x, p: v.fields(x, p, {}, {side: boolean for side in ('x0', 'x1', 'y0', 'y1')}),
             'downspouts': lambda x, p: v.fields(x, p, {}, {side: downspouts for side in ('x0', 'x1', 'y0', 'y1')}),
-            'pitch_source': lambda x, p: v.choice(x, p, ('drawn', 'photos', 'person', 'card', 'default')),
+            'pitch_source': pitch_source,
             'gambrel': lambda x, p: v.fields(x, p, {
                 'break_ft': lambda x, p: v.numeric(x, p, minimum=1, maximum=12),
                 'lower_pitch': lambda x, p: v.numeric(x, p, minimum=8, maximum=30)}),
@@ -888,9 +1031,10 @@ def _parse_draft(kind, answer, v, context=None):
             return None
         out = deepcopy({**out, **extra})
         source, pitch = out.get('pitch_source'), out.get('pitch')
-        if pitch is None or source in ('drawn', 'photos', 'default'):
+        if pitch is None or source in ('drawn', 'photos', 'elevation', 'default'):
             out['pitch'], out['pitch_source'] = pitch_from_evidence(
                 out['kind'], drawn=pitch if source == 'drawn' else None,
+                elevation=pitch if source == 'elevation' else None,
                 photos=pitch if source == 'photos' else None)
         if (out['kind'] in ('gable', 'hip') and source == 'drawn'
                 and pitch is not None and pitch <= 0 and out['pitch_source'] == 'default'):
@@ -919,7 +1063,18 @@ def _parse_draft(kind, answer, v, context=None):
         return v.fields(value, path, {'kind': v.text, 'section': v.text, 'pitch': positive, **fields},
                         {'id': v.text, 'wall': v.text, 'overhang': v.numeric})
 
-    room = lambda x, p: v.fields(x, p, {'name': v.text, 'level': v.text, 'polygon': polygon}, {'id': v.text})
+    def room(value, path):
+        out = v.fields(value, path, {'name': v.text, 'level': v.text, 'polygon': polygon}, {'id': v.text})
+        if out is not None and 'virtual' in value:
+            edges = value['virtual']
+            if (isinstance(edges, list)
+                    and all(type(i) is int and 0 <= i < len(out['polygon']) for i in edges)
+                    and len(set(edges)) == len(edges)):
+                out['virtual'] = list(edges)
+            else:
+                v.bad(path + '.virtual', 'expected unique zero-based polygon edge indices')
+        return out
+
     fixture = lambda x, p: v.fields(x, p, {
         'kind': v.text, 'level': v.text, 'at': point,
         'surface': lambda x, p: v.choice(x, p, ('ceiling', 'wall', 'floor'))},
@@ -927,6 +1082,10 @@ def _parse_draft(kind, answer, v, context=None):
     stair = lambda x, p: v.fields(x, p, {
         'level': v.text, 'from': point, 'to': point, 'width': positive,
         'rise_to': signed}, {'id': v.text, 'to_level': v.text, 'risers': positive,
+                            'riser_count': riser_count,
+                            'riser_height_in': positive,
+                            'up_end': lambda x, p: v.choice(x, p, ('from', 'to')),
+                            'arrives_at': point,
                             'risers_source': lambda x, p: v.choice(x, p, ('drawn', 'estimated'))})
     roof = lambda x, p: v.fields(x, p, {
         'sections': lambda x, p: v.items(x, p, section)}, {
@@ -1131,7 +1290,33 @@ def _parse_heights(answer, v, context):
         return {**parsed, 'levels': levels}
 
     photos = v.items(answer.get('photos'), 'heights.photos', photo)
-    return {'photos': photos} if photos is not None else {}
+    out = {'photos': photos} if photos is not None else {}
+    if 'unsupported' in answer:
+        measured = {(p['photo'], lid) for p in photos or [] for lid in p['levels']}
+
+        def unsupported(value, path):
+            item = v.fields(value, path, {'photo': v.numeric, 'level': v.text, 'reason': v.text})
+            if item is None:
+                return None
+            index, lid = item['photo'], item['level']
+            if type(index) is not int or index >= context.get('photo_count', math.inf):
+                v.bad(path + '.photo', 'expected an attached photo index')
+                return None
+            if not lid.strip() or (level_order and lid not in level_order):
+                v.bad(path + '.level', 'unknown level')
+                return None
+            if not item['reason'].strip():
+                v.bad(path + '.reason', 'expected a reason')
+                return None
+            if (index, lid) in measured:
+                v.bad(path, 'storey already has measured rows in this photo')
+                return None
+            return item
+
+        items = v.items(answer['unsupported'], 'heights.unsupported', unsupported)
+        if items is not None:
+            out['unsupported'] = items
+    return out
 
 
 def _parse_photo_read(kind, answer, v, context):
@@ -1206,6 +1391,70 @@ def _parse_photo_read(kind, answer, v, context):
     return {'blocks': out}
 
 
+def _parse_detail(kind, answer, v, context):
+    def point(value, path):
+        if not isinstance(value, list) or len(value) != 2 or not all(map(_number, value)):
+            v.bad(path, 'expected a finite [x,y] point in pixels')
+            return None
+        return value
+
+    def boolean(value, path):
+        if type(value) is not bool:
+            v.bad(path, 'expected a boolean')
+            return None
+        return value
+
+    def image_index(value, path):
+        if type(value) is not int or value < 0 or (context is not None and value >= len(views)):
+            v.bad(path, 'expected an index of a supplied image')
+            return None
+        return value
+
+    def items(validate):
+        return lambda value, path: v.items(value, path, validate)
+
+    def positive(value, path):
+        return v.numeric(value, path, positive=True)
+
+    def confidence(value, path):
+        return v.numeric(value, path, maximum=1)
+
+    segment = {'from': point, 'to': point}
+    if kind == 'stair_detail':
+        views = (context or {}).get('views', [])
+        def view(value, path):
+            result = v.fields(value, path, {'image': image_index},
+                              {'arrow_start': point, 'arrow_tip': point, 'open_landing': point,
+                               'breaks': items(lambda x, p: v.fields(x, p, segment)),
+                               'same_aperture': boolean,
+                               'landing_confidence': confidence, 'arrow_confidence': confidence,
+                               'confidence': confidence})
+            if result is not None and context is not None:
+                result['level'] = views[result['image']]['level']
+                result['role'] = views[result['image']].get('role')
+            return result
+        return v.fields(answer, kind, {}, {'views': items(view)})
+
+    def wall(value, path):
+        return v.fields(value, path, {**segment, 'class': lambda x, p: v.choice(x, p, ('solid', 'dashed')),
+                                      'exterior': boolean},
+                        {'id': v.text, 'thickness': positive, 'junctions': items(point),
+                         'confidence': confidence})
+
+    def opening(value, path):
+        return v.fields(value, path, {'centre': point, 'width': positive,
+                        'kind': lambda x, p: v.choice(x, p, ('window', 'door', 'slider', 'bifold', 'passage', 'garage'))},
+                        {'wall': v.text, 'swing': v.text, 'head': positive, 'sill': v.numeric,
+                         'leaf_count': lambda x, p: v.choice(x, p, (1, 2)), 'confidence': confidence})
+
+    def dimension(value, path):
+        return v.fields(value, path, {'a': point, 'b': point, 'feet': positive},
+                        {'text': v.text, 'confidence': confidence})
+
+    return v.fields(answer, kind, {}, {'walls': items(wall), 'openings': items(opening),
+                                      'dimensions': items(dimension)})
+
+
 def parse(kind, answer, context=None):
     """Validate a JSON value without I/O or input mutation; drop invalid pieces.
 
@@ -1219,6 +1468,8 @@ def parse(kind, answer, context=None):
         return {}, v.problems
     if kind == 'heights':
         return _parse_heights(answer, v, context), v.problems
+    if kind in ('draft_tiles', 'stair_detail'):
+        return _parse_detail(kind, answer, v, context), v.problems
     if kind in ('photo_map', 'roof_observe'):
         fragment = _parse_photo_read(kind, answer, v, context)
         return fragment, v.problems
@@ -1325,7 +1576,7 @@ def parse(kind, answer, context=None):
             out['pitch'] = checked['pitch']
         return out
 
-    def plot_edge(value, path):
+    def plot_edge(value, path, *, distance=False):
         def index(value, path):
             lot = answer.get('lot')
             if (type(value) is not int or not isinstance(lot, list)
@@ -1333,7 +1584,14 @@ def parse(kind, answer, context=None):
                 v.bad(path, 'expected an index into a lot with no dropped vertices')
                 return None
             return value
-        return v.fields(value, path, {'edge': index, 'feet': positive})
+        return v.fields(value, path, {'edge': index, 'feet': v.numeric if distance else positive})
+
+    def lot_ties(value, path):
+        ties = v.items(value, path, lambda x, p: plot_edge(x, p, distance=True))
+        if ties is not None and len(ties) != len({tie['edge'] for tie in ties}):
+            v.bad(path, 'expected ties to distinct lot edges')
+            return None
+        return ties
 
     lists = {
         'edges': plot_edge,
@@ -1349,7 +1607,9 @@ def parse(kind, answer, context=None):
         # A reader may echo the section context object instead of just its id.
         'pitches': lambda x, p: v.fields(x, p, {'section': lambda x, p: v.text(x.get('id') if isinstance(x, dict) else x, p), 'pitch': v.numeric},
                                         {'confidence': confidence, 'why': v.text}),
-        'buildings': lambda x, p: v.fields(x, p, {'name': v.text, 'outline': v.polygon}),
+        'buildings': lambda x, p: v.fields(x, p, {'name': v.text, 'outline': v.polygon}, {
+            'body_outline': v.polygon, 'lot_ties': lot_ties,
+            'body_dimensions': lambda x, p: v.fields(x, p, {}, {'width_ft': positive, 'depth_ft': positive})}),
         'hardscape': lambda x, p: v.fields(x, p, {'kind': v.text, 'polygon': v.polygon}),
         'retaining_walls': lambda x, p: v.fields(x, p, {**segment, 'height_ft': positive}),
     }
@@ -1417,6 +1677,8 @@ def parse(kind, answer, context=None):
 
 
 def _usable(kind, fragment, problems):
+    if kind in ('draft_tiles', 'stair_detail'):
+        return not problems or any(fragment.values())
     if kind == 'heights':
         return 'photos' in fragment and (bool(fragment['photos']) or not problems)
     if kind == 'photo_map':
@@ -1500,13 +1762,11 @@ def _migrate_read_fragment(fragment, context, *, final=False, parent_fields=None
 
 
 def read(kind, images, context, *, run, step, checkpoint_checked=False):
-    """Meter every request; draft/photo reads retry parse failures once at the same size.
-
-    Only legacy crop reads retry a truncated reply, at twice the output limit.
-    A paired draft's caller may check the checkpoint once for both reads.
-    """
+    """Meter every request. A paired draft may check the checkpoint once."""
     if not isinstance(kind, str) or kind not in KINDS:
         return {'error': 'Unknown twin read kind.'}
+    if kind == 'stair_detail' and not images:
+        return {'error': 'Stair detail requires drawing crop images.'}
     try:
         settings = storage.get_settings()
         model, key = model_pools.credentials('twin', settings)
@@ -1517,6 +1777,8 @@ def read(kind, images, context, *, run, step, checkpoint_checked=False):
     if not key:
         return {'error': 'No model key is configured for twin reads.'}
     draft = kind in THINKING
+    detail = kind in DETAIL_KINDS
+    lenient = draft or detail
     output_limit = MAX_OUTPUT[kind]
     if draft:
         provider, _ = model_pools.split_model(model)
@@ -1529,6 +1791,7 @@ def read(kind, images, context, *, run, step, checkpoint_checked=False):
     except (TypeError, ValueError, OverflowError) as exc:
         return {'error': str(exc)}
     truncated = False
+    diagnostics = []
     for attempt in range(2):
         usage, provider_usage = [], []
         if not checkpoint_checked or attempt:
@@ -1536,34 +1799,54 @@ def read(kind, images, context, *, run, step, checkpoint_checked=False):
         try:
             # HTTP-attempt rows preserve refusal status; keep the compatibility
             # fallback for mocked/older providers. Each attempt is charged once.
-            with llm.collect_usage() as provider_usage:
+            with llm.collect_usage() as provider_usage, llm.capture_json_reply(detail) as replies:
                 answer = model_pools.call_pool_json(
                     'twin', key, PROMPTS[kind], user_prompt, images=images,
-                    strict_json='lenient' if draft else True, max_models=1,
+                    strict_json='lenient' if lenient else True, max_models=1,
                     thinking_level=THINKING.get(kind, 'low'),
-                    max_output_tokens=output_limit * (1 if draft else attempt + 1), timeout_s=TIMEOUT.get(kind, 120),
+                    max_output_tokens=output_limit, timeout_s=TIMEOUT.get(kind, 120),
                     usage=usage, settings=settings)
         except twin_cost.CheckpointReached:
             raise
+        except llm.JSONReplyError as exc:
+            answer = {'error': str(exc), 'raw_reply': exc.raw_reply}
         except Exception as exc:
             answer = {'error': str(exc)}
         finally:
             twin_cost.record(f'step:{kind}', provider_usage or usage, run)
         error = str(answer.get('error', '')) if isinstance(answer, dict) else ''
-        truncated = (draft and isinstance(answer, dict) and bool(answer.get('truncated'))) or bool(
+        truncated = (lenient and isinstance(answer, dict) and bool(answer.get('truncated'))) or bool(
             re.search(r'(?:finish\s*=\s*[\"\']?max_tokens\b|reason\s*=\s*max_output_tokens\b)',
                       error, re.IGNORECASE))
         parse_failure = 'Failed to parse LLM JSON' in error or 'Two JSON objects' in error
-        if attempt or (draft and (truncated or not parse_failure)) or (not draft and not truncated):
+        if detail and error and 'raw_reply' in answer:
+            diagnostics.append({'error': error, 'raw_reply': answer['raw_reply']})
+        if attempt or not ((truncated and not draft) or (lenient and parse_failure and not truncated)):
             break
+        if truncated:
+            output_limit *= 2
     if isinstance(answer, dict) and 'error' in answer:
-        return {'error': str(answer['error']), **({'truncated': True} if draft and truncated else {})}
+        result = {'error': str(answer['error']), **({'truncated': True} if lenient and truncated else {})}
+        return _with_diagnostics(result, diagnostics)
+    return _finish_read(kind, answer, context, diagnostics, raw_reply=replies[-1] if replies else None)
+
+
+def _with_diagnostics(result, diagnostics):
+    if diagnostics:
+        result['read_diagnostics'] = diagnostics
+    return result
+
+
+def _finish_read(kind, answer, context, diagnostics, *, raw_reply=None):
     fragment, problems = parse(kind, answer, context)
     if not _usable(kind, fragment, problems):
-        return {'error': '; '.join(problems) or f'{kind} returned no usable fragment.'}
+        error = '; '.join(problems) or f'{kind} returned no usable fragment.'
+        if kind in DETAIL_KINDS and raw_reply is not None:
+            diagnostics.append({'error': error, 'raw_reply': raw_reply[:20000]})
+        return _with_diagnostics({'error': error}, diagnostics)
     if problems:
         fragment['problems'] = problems
-    return _migrate_read_fragment(fragment, context)
+    return _with_diagnostics(_migrate_read_fragment(fragment, context), diagnostics)
 
 
 class Cancelled(RuntimeError):
@@ -1579,6 +1862,8 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
 
     if not isinstance(kind, str) or kind not in KINDS:
         return {'error': 'Unknown twin read kind.'}
+    if kind == 'stair_detail' and not images:
+        return {'error': 'Stair detail requires drawing crop images.'}
     if cancel.cancelled:
         raise Cancelled('Read stopped.')
     try:
@@ -1592,6 +1877,8 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
         return {'error': 'No model key is configured for twin reads.'}
     provider, bare = model_pools.split_model(model)
     draft = kind in THINKING
+    detail = kind in DETAIL_KINDS
+    lenient = draft or detail
     cap = OUTPUT_CAP.get(provider, 0)
     if draft and (cap <= 0 or (kind == 'draft' and cap < 32000)):
         return {'error': 'too small', 'truncated': True}
@@ -1600,6 +1887,7 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
         user = json.dumps({'step': step, 'context': context}, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError, OverflowError) as exc:
         return {'error': str(exc)}
+    diagnostics = []
     for attempt in range(2):
         if cancel.cancelled:
             raise Cancelled('Read stopped.')
@@ -1613,7 +1901,7 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
                         provider, settings.get('llm_ollama_url') or '', key, bare, PROMPTS[kind], user,
                         images=images, max_output_tokens=limit, thinking_level=THINKING.get(kind, 'low'),
                         timeout_s=TIMEOUT.get(kind, 120), cancel=cancel,
-                        strict_json='lenient' if draft else True):
+                        strict_json='lenient' if lenient else True):
                     parts.append(delta)
                     on_text(delta)
         except llm_budget.Deferred as exc:
@@ -1642,50 +1930,29 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
             if truncated and not draft and not attempt:
                 limit *= 2
                 continue
-            return {'error': error, **({'truncated': True} if draft and truncated else {}),
-                    **({'dropped': True} if dropped and not truncated else {})}
+            return _with_diagnostics(
+                {'error': error, **({'truncated': True} if lenient and truncated else {}),
+                 **({'dropped': True} if dropped and not truncated else {})}, diagnostics)
         if not cancel.usage['complete']:
             reason = cancel.usage.get('finish_reason')
             if reason == 'refusal':
-                return {'error': f'refused: {reason}'}
+                return _with_diagnostics({'error': f'refused: {reason}'}, diagnostics)
             truncated = reason in ('max_tokens', 'MAX_TOKENS', 'incomplete')
             if truncated and not draft and not attempt:
                 limit *= 2
                 continue
-            return {'error': 'The model reply ended before it was complete.',
-                    **({'truncated': True} if draft and truncated else {}),
-                    **({'dropped': True} if not truncated else {})}
+            return _with_diagnostics(
+                {'error': 'The model reply ended before it was complete.',
+                 **({'truncated': True} if lenient and truncated else {}),
+                 **({'dropped': True} if not truncated else {})}, diagnostics)
         try:
-            answer = _stream_answer(''.join(parts), draft)
-        except (ValueError, TypeError) as exc:
-            if draft and not attempt:
+            raw_reply = ''.join(parts)
+            answer = llm.decode_json_reply(raw_reply, lenient=lenient)
+        except llm.JSONReplyError as exc:
+            if detail:
+                diagnostics.append({'error': str(exc), 'raw_reply': exc.raw_reply})
+            if lenient and not attempt:
                 continue
-            return {'error': f'Failed to parse LLM JSON: {exc}'}
+            return _with_diagnostics({'error': str(exc)}, diagnostics)
         break
-    fragment, problems = parse(kind, answer, context)
-    if not _usable(kind, fragment, problems):
-        return {'error': '; '.join(problems) or f'{kind} returned no usable fragment.'}
-    if problems:
-        fragment['problems'] = problems
-    return _migrate_read_fragment(fragment, context)
-
-
-def _stream_answer(reply, draft):
-    reply = reply.strip()
-    if not draft:
-        return json.loads(reply)
-    # Same lenient wrappers as the blocking draft path.
-    reply = re.sub(r'```+\s*$', '', reply).strip()
-    start = reply.find('{')
-    if start < 0:
-        raise ValueError('Expected a JSON object')
-    reply = reply[start:]
-    answer, end = json.JSONDecoder().raw_decode(reply)
-    trailing = reply[end:].strip()
-    if trailing.startswith('{'):
-        second, _ = json.JSONDecoder().raw_decode(trailing)
-        if isinstance(second, dict):
-            raise ValueError('Two JSON objects in one reply')
-    if trailing not in ('', '}'):
-        raise ValueError('Extra data')
-    return answer
+    return _finish_read(kind, answer, context, diagnostics, raw_reply=raw_reply)

@@ -280,10 +280,14 @@ def plot_suggestions(fragment, crop, reg) -> list[dict]:
     bounds = [[min(p[i] for p in lot), max(p[i] for p in lot)] for i in (0, 1)]
     suggestions = []
     for number, building in enumerate(fragment.get('buildings', []), 1):
-        try:
-            pixels = clean_outline([to_master(crop, p) for p in building['outline']])
-            world = check_footprint([twin_register.apply(reg, p) for p in pixels])
-        except (ValueError, TypeError, KeyError, IndexError):
+        for outline in (building.get('body_outline'), building.get('outline')):
+            try:
+                pixels = clean_outline([to_master(crop, p) for p in outline])
+                world = check_footprint([twin_register.apply(reg, p) for p in pixels])
+                break
+            except (ValueError, TypeError, KeyError, IndexError):
+                continue
+        else:
             # Plot read records have no warning/notes channel. One unusable
             # building must not discard the other suggestions or the strict lot.
             continue
@@ -297,6 +301,64 @@ def plot_suggestions(fragment, crop, reg) -> list[dict]:
                             'where': 'at the ' + where, 'name': building['name'],
                             'state': 'open', 'building': None})
     return suggestions
+
+
+def enclosed_plot_outline(footprint, body, porches, move, *, survey_axis=0):
+    """Trim a projection only when a drawn porch identifies the extra side."""
+    from services import twin_model
+
+    if abs(math.remainder(move['angle'] - survey_axis, 90)) > 1e-6 or len(body) < 3 or not porches:
+        return footprint
+    if not twin_register.has_survey_axes(footprint, survey_axis):
+        return footprint
+    original = footprint
+    survey_frame = dict(position=[0, 0], rotation=survey_axis)
+    footprint = [twin_register.to_local(survey_frame, p) for p in footprint]
+    pose = dict(position=move['offset'], rotation=move['angle'])
+
+    def in_survey(point):
+        return twin_register.to_local(survey_frame, twin_register.to_world(pose, point))
+
+    body = [in_survey(p) for p in body]
+    lo = [min(p[i] for p in footprint) for i in (0, 1)]
+    hi = [max(p[i] for p in footprint) for i in (0, 1)]
+    body_lo = [min(p[i] for p in body) for i in (0, 1)]
+    body_hi = [max(p[i] for p in body) for i in (0, 1)]
+    span = [hi[i] - lo[i] for i in (0, 1)]
+    body_span = [body_hi[i] - body_lo[i] for i in (0, 1)]
+    extra = [span[i] - body_span[i] for i in (0, 1)]
+    axis = max(range(2), key=extra.__getitem__)
+    if extra[axis] <= 2 or abs(extra[1 - axis]) > 1:
+        return original
+
+    sides = set()
+    for porch in porches:
+        points = [in_survey(p) for p in porch['polygon']]
+        centre = twin_model._centroid(points)
+        if centre[axis] < body_lo[axis] and min(p[axis] for p in points) < body_lo[axis] - 1:
+            sides.add(-1)
+        if centre[axis] > body_hi[axis] and max(p[axis] for p in points) > body_hi[axis] + 1:
+            sides.add(1)
+    if len(sides) != 1:
+        return original
+    side = sides.pop()
+    cut = hi[axis] - body_span[axis] if side == -1 else lo[axis] + body_span[axis]
+    clipped = []
+    for p, q in zip(footprint, footprint[1:] + footprint[:1]):
+        a, b = (p[axis] - cut) * side, (q[axis] - cut) * side
+        if a <= 0:
+            clipped.append(p)
+        if a * b < 0:
+            t = a / (a - b)
+            clipped.append([p[i] + t * (q[i] - p[i]) for i in (0, 1)])
+    try:
+        clipped = check_footprint(clean_outline(clipped))
+    except ValueError:
+        return original
+    body_area = twin_model._area(body)
+    if abs(twin_model._area(clipped) - body_area) > .1 * body_area:
+        return original
+    return [twin_register.to_world(survey_frame, p) for p in clipped]
 
 
 def sheet_matrix(reg, crop) -> list:

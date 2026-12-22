@@ -17,6 +17,20 @@ def _delta(a, b):
     return [b[0] - a[0], b[1] - a[1]]
 
 
+def dedupe_separators(walls):
+    """One separator per undirected joint pair, with solids taking priority."""
+    occupied = {frozenset(w['joints']) for w in walls
+                if w.get('kind') != 'separator' and w.get('state') != 'ghost'}
+    separators = {}
+    for wall in walls:
+        pair = frozenset(wall['joints'])
+        if wall.get('kind') == 'separator' and pair not in occupied:
+            if pair not in separators or wall.get('src', {}).get('person'):
+                separators[pair] = wall
+    kept = {id(w) for w in separators.values()}
+    return [w for w in walls if w.get('kind') != 'separator' or id(w) in kept]
+
+
 def weld(points: list[list[float]], tol=1.0, *, separate=()) -> tuple[list[list[float]], list[int]]:
     """Average points strictly within tol, keeping separate index pairs apart.
 
@@ -47,20 +61,19 @@ def weld(points: list[list[float]], tol=1.0, *, separate=()) -> tuple[list[list[
     return positions, indices
 
 
-def _interior_parameter(point, a, b):
-    vector = _delta(a, b)
-    length2 = sum(x * x for x in vector)
+def _interior_parameter(point, a, b, tolerance=_TOL):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length2 = dx * dx + dy * dy
     if length2 <= _EPS * _EPS:
         return None
-    t = sum(x * y for x, y in zip(_delta(a, point), vector)) / length2
+    t = ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2
     if not _EPS < t < 1 - _EPS:
         return None
-    projected = [a[i] + t * vector[i] for i in (0, 1)]
-    return t if math.dist(point, projected) <= _TOL + _EPS else None
+    return t if math.hypot(point[0] - (a[0] + t * dx), point[1] - (a[1] + t * dy)) <= tolerance + _EPS else None
 
 
 def split_crossings(joints: dict[str, list], walls: list[dict], *, proper=True,
-                    keep_whole=None) -> tuple[dict, list[dict]]:
+                    keep_whole=None, tolerance=_TOL) -> tuple[dict, list[dict]]:
     """Split at endpoint joints and, unless proper=False, proper crossings.
 
     keep_whole maps a wall id to joint ids that must not cut that wall (R55:
@@ -68,13 +81,20 @@ def split_crossings(joints: dict[str, list], walls: list[dict], *, proper=True,
     result_joints = deepcopy(joints)
     keep_whole = keep_whole or {}
     cuts = []
+    bounds = []
     for wall in walls:
         a, b = wall['joints']
+        start, finish = joints[a], joints[b]
+        x0, x1 = sorted((start[0], finish[0]))
+        y0, y1 = sorted((start[1], finish[1]))
+        bounds.append((x0, y0, x1, y1))
+        margin = tolerance + _EPS
         parts = {a: 0.0, b: 1.0}
         skip = keep_whole.get(wall['id'], ())
         for jid, point in joints.items():
-            if jid not in parts and jid not in skip:
-                t = _interior_parameter(point, joints[a], joints[b])
+            if (x0 - margin <= point[0] <= x1 + margin and y0 - margin <= point[1] <= y1 + margin
+                    and jid not in parts and jid not in skip):
+                t = _interior_parameter(point, start, finish, tolerance=tolerance)
                 if t is not None:
                     parts[jid] = t
         cuts.append(parts)
@@ -83,7 +103,11 @@ def split_crossings(joints: dict[str, list], walls: list[dict], *, proper=True,
     for i, wall in enumerate(walls) if proper else ():
         a, b = [joints[jid] for jid in wall['joints']]
         vector = _delta(a, b)
+        x0, y0, x1, y1 = bounds[i]
         for k in range(i):
+            u0, v0, u1, v1 = bounds[k]
+            if x1 < u0 or u1 < x0 or y1 < v0 or v1 < y0:
+                continue
             c, d = [joints[jid] for jid in walls[k]['joints']]
             other = _delta(c, d)
             denominator = _cross(vector, other)
@@ -101,7 +125,7 @@ def split_crossings(joints: dict[str, list], walls: list[dict], *, proper=True,
                 # A near-end T can also be a proper crossing. Reuse the T's
                 # joint rather than leaving a tiny extra wall between them.
                 jid = next((jid for jid in cuts[i] if jid in cuts[k]
-                            and math.dist(point, result_joints[jid]) <= _TOL + _EPS), None)
+                            and math.dist(point, result_joints[jid]) <= tolerance + _EPS), None)
             if jid is None:
                 while f'j:{next_joint}' in result_joints:
                     next_joint += 1

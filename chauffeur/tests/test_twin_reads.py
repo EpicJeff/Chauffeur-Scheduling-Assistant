@@ -79,13 +79,15 @@ DRAFT_KINDS = ('draft', 'draft_level', 'draft_rooms')
 
 def scenario_kinds_and_output_caps_are_pinned():
     # Whole-building draft task 5: the three draft kinds join the step kinds.
-    check(twin_reads.KINDS == STEP_KINDS + DRAFT_KINDS + ('roof_check', 'photo_map', 'roof_observe', 'heights'),
+    check(twin_reads.KINDS == STEP_KINDS + DRAFT_KINDS + (
+        'roof_check', 'photo_map', 'roof_observe', 'heights', 'draft_tiles', 'stair_detail'),
           twin_reads.KINDS)
     check(twin_reads.MAX_OUTPUT == {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384, 'openings': 16384,
                                     'rooms': 16384, 'registration': 4096, 'roof': 8192, 'pitch': 2048,
                                     'plot': 8192, 'site': 8192, 'finishes': 8192, 'photo_parts': 2048,
                                     'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
-                                    'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000},
+                                    'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000,
+                                    'draft_tiles': 12000, 'stair_detail': 1500},
           twin_reads.MAX_OUTPUT)
 
 
@@ -428,7 +430,8 @@ def test_draft_call_settings():
                                 'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low'},
           twin_reads.THINKING)
     check(twin_reads.TIMEOUT == {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
-                               'photo_map': 120, 'roof_observe': 240, 'heights': 120}, twin_reads.TIMEOUT)
+                               'photo_map': 120, 'roof_observe': 240, 'heights': 120,
+                               'draft_tiles': 600, 'stair_detail': 120}, twin_reads.TIMEOUT)
     with Pool(answer=fixture('outline')) as pool:
         twin_reads.read('outline', [img()], {'level': 'Main floor'}, run='r1', step='outline:L1')
     c = pool.calls[0]

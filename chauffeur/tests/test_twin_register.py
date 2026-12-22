@@ -205,6 +205,35 @@ def test_from_points_needs_two():
         check(close(twin_register.apply(reg, p), twin_register.apply(two, p), 1e-6), p)
 
 
+def test_survey_axis_precedence():
+    footprint = [[0, 0], [30, 0], [30, 15], [0, 15]]
+    lot = [[0, 0], [10, .2], [100, -1]]
+    street = math.degrees(math.atan2(.2, 10))
+    longest_lot_edge = math.degrees(math.atan2(-1, 100))
+    check(abs(twin_register.survey_axis(footprint, lot, [0, 1]) - street) < 1e-9, 'street wins')
+    check(abs(twin_register.survey_axis(footprint, lot) - longest_lot_edge) < 1e-9, 'longest lot edge wins')
+
+    # The longest lot edge and the street are both diagonal. The shorter,
+    # aligned edge should be used before falling back to the footprint.
+    lot = [[0, 0], [10, .2], [50, 50]]
+    check(abs(twin_register.survey_axis(footprint, lot, [1, 2]) - street) < 1e-9,
+          'uncorroborated street and lot edges are skipped')
+
+
+def test_survey_axis_without_lot_or_corroboration():
+    angle = math.radians(13)
+    c, s = math.cos(angle), math.sin(angle)
+    footprint = [[x*c - y*s, x*s + y*c] for x, y in ((0, 0), (30, 0), (30, 15), (0, 15))]
+    for axis in (twin_register.survey_axis(footprint),
+                 twin_register.survey_axis(footprint, []),
+                 twin_register.survey_axis(footprint, None),
+                 twin_register.survey_axis(footprint, [[0, 0], [60, 0], [0, 60]], [0, 1])):
+        check(abs(axis - 13) < 1e-9, axis)
+    triangle = [[0, 0], [30, 0], [15, 20]]
+    check(twin_register.survey_axis(triangle) is None, 'uncorroborated footprint returns None')
+    check(twin_register.survey_axis([]) is None, 'empty footprint returns None')
+
+
 if __name__ == '__main__':
     failed = []
     for fn in (scenario_apply_flips_sheet_y,
@@ -220,7 +249,9 @@ if __name__ == '__main__':
                scenario_feet_inches_refuses_non_finite,
                scenario_fit_outline_is_fast_on_dense_outlines,
                test_from_points_exact,
-               test_from_points_needs_two):
+               test_from_points_needs_two,
+               test_survey_axis_precedence,
+               test_survey_axis_without_lot_or_corroboration):
         try:
             fn()
         except Exception:

@@ -162,6 +162,25 @@ def test_weld_close_ends():
     check(tj().report(b) == [], ('everything meets after the weld', tj().report(b)))
 
 
+def test_facade_read_drift_welds_straight():
+    for exterior, offset, thickness in ((True, .1, .5), (True, .6, .5),
+                                         (False, .24, .33), (False, .35, .8)):
+        a = wall([0, 0], [10, 0], exterior=exterior, thickness=thickness)
+        b = wall([10.5, offset], [20, offset], exterior=exterior, thickness=thickness)
+        house = building([a, b])
+        tj().snap(house)
+        check(len(house['walls']) == 2, ('read drift needs no jog', house['walls']))
+        a, b = house['walls']
+        check(a['to'] == b['from'] and a['from'][1] == a['to'][1] == b['to'][1],
+              ('one straight wall datum', a, b))
+
+    drawn_step = building([wall([0, 0], [10, 0]), wall([10, 0], [10, .5]),
+                           wall([10, .5], [20, .5])])
+    before = copy.deepcopy(drawn_step)
+    tj().snap(drawn_step)
+    check(drawn_step == before, ('an explicit outline return keeps its step', drawn_step['walls']))
+
+
 def test_no_weld_beyond_tolerance():
     walls = rect_walls(0, 0, 20, 15)
     walls[1]['from'] = [20, 1.3]                    # 1.3 ft short: past the 1 ft weld
@@ -532,6 +551,7 @@ def test_inset_porch_cannot_hide_missing_front_wall():
 SCENARIOS = (
     test_inset_porch_cannot_hide_missing_front_wall,
     test_weld_close_ends,
+    test_facade_read_drift_welds_straight,
     test_no_weld_beyond_tolerance,
     test_square_within_3_degrees,
     test_round_to_inch,

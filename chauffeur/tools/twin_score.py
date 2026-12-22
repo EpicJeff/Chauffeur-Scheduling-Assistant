@@ -208,6 +208,7 @@ def _prf(matches, generated, hand):
 def _match(gs, hs, quality, bar, worst, all_found=False, *, near=None, explain=None,
            maximize_count=False):
     """Strongest eligible pair first, with IDs as tie-breakers."""
+    # near only selects counterparts for miss diagnostics.
     candidates = []
     for i, g in enumerate(gs):
         for j, h in enumerate(hs):
@@ -715,10 +716,26 @@ def _building(g, h, worst):
             errors = _level_errors(a, b) if name == 'rooms' else _field_errors(a, b, dict(floor=.25))
             iou = _iou(a['polygon'], b['polygon'])
             return errors+([f'IoU {iou:.2f} < {threshold:.2f}'] if iou+EPS < threshold else [])
+
+        def poly_explanation(generated, hand):
+            errors = poly_errors(generated, hand)
+            if name != 'porches' or _iou(generated['polygon'], hand['polygon']) + EPS >= threshold:
+                return errors
+            g_columns, h_columns = generated.get('columns', []), hand.get('columns', [])
+            if not g_columns or not h_columns:
+                return errors + [f"column offsets unavailable ({len(g_columns)} generated, {len(h_columns)} hand)"]
+            offsets = []
+            for i, column in enumerate(g_columns):
+                x, y = forward(column['at'])
+                other = min(h_columns, key=lambda p: math.dist([x, y], p['at']))
+                dx, dy = x - other['at'][0], y - other['at'][1]
+                offsets.append(f"{column.get('id', i + 1)} ({dx:+.3f}, {dy:+.3f})")
+            return errors + [f"column offsets vs {hand['id']} (generated minus nearest hand, ft): " + ', '.join(offsets)]
+
         fs[name], pairs = _match(a, b,
             lambda a, b: None if poly_errors(a, b) else _iou(a['polygon'], b['polygon']), .85, worst,
-            near=lambda a, b: _near(a, b, 1) or _iou(a['polygon'], b['polygon']) > EPS,
-            explain=poly_errors)
+            near=lambda a, b: name == 'porches' or _near(a, b, 1) or _iou(a['polygon'], b['polygon']) > EPS,
+            explain=poly_explanation)
         if name == 'porches':
             # Column matches are confined to paired porches. Unpaired porch
             # columns remain false positives/negatives in the column score.
