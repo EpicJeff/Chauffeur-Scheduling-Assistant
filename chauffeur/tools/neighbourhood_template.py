@@ -40,8 +40,16 @@ DERIVED_OPENINGS_RULE = (
 )
 
 
+def axis_limit(template, axis):
+    return 0 if axis in template.get("fixed_axes", []) else template.get("max_stretch", .25)
+
+
 def stretch_value(value, zones, delta):
     """The runtime axis map, in the trace's source frame (legacy cuts too)."""
+    if not zones:
+        if delta != 0:
+            raise ValueError("Nonzero delta on fixed or empty axis")
+        return value
     if isinstance(zones[0], (list, tuple)):
         total = sum(b-a for a, b in zones)
         if delta <= -total+1e-6:
@@ -57,12 +65,12 @@ def is_dormer(section):
 def stretch_wall(wall, zones, delta):
     """Python twin of the runtime wall transform, retaining endpoint offsets."""
     def move(point):
-        return [stretch_value(point[k], zones[axis], delta[k]) for k, axis in enumerate(('x', 'y'))]
+        return [stretch_value(point[k], zones.get(axis, []), delta[k]) for k, axis in enumerate(('x', 'y'))]
     moved = deepcopy(wall)
     for key in ('from', 'to'):
         moved[key] = move(wall[key])
     if 'footprint' in wall:
-        if isinstance(zones['x'][0], (list, tuple)):
+        if any(v and isinstance(v[0], (list, tuple)) for v in zones.values()):
             moved['footprint'] = []
             for p in wall['footprint']:
                 endpoint = min(('from', 'to'), key=lambda key: hypot(*(p[k]-wall[key][k] for k in (0, 1))))
@@ -125,11 +133,11 @@ def derive_openings(trace):
     wpoint = lambda w, at: [w['from'][k]+(w['to'][k]-w['from'][k])*at/length(w) for k in (0, 1)]
     width = max(p[0] for p in trace['footprint'])-min(p[0] for p in trace['footprint'])
     depth = max(p[1] for p in trace['footprint'])-min(p[1] for p in trace['footprint'])
-    limit = trace.get('max_stretch', .25)
-    deltas = [(x*width, y*depth) for x in (0, -limit, limit) for y in (0, -limit, limit)]
+    lx, ly = (axis_limit(trace, k) for k in ('x', 'y'))
+    deltas = [(x*width, y*depth) for x in (0, -lx, lx) for y in (0, -ly, ly)]
 
     def move(p, delta):
-        return [stretch_value(p[k], trace.get('elastic', trace.get('stretch'))[axis], delta[k])
+        return [stretch_value(p[k], trace.get('elastic', trace.get('stretch')).get(axis, []), delta[k])
                 for k, axis in enumerate(('x', 'y'))]
 
     def roof_height(s, p, rect):
@@ -170,7 +178,7 @@ def derive_openings(trace):
                 return False
             # A discrete feature is never stretched through a cut.
             for k, axis in ([] if 'elastic' in trace else enumerate(('x', 'y'))):
-                for cut in trace['stretch'][axis]:
+                for cut in trace['stretch'].get(axis, []):
                     line = move([cut if j == k else 0 for j in (0, 1)], delta)[k]
                     if not (max(p[k] for p in ep) <= line-1+1e-7 or min(p[k] for p in ep) >= line+1-1e-7):
                         return False
@@ -294,7 +302,7 @@ def derive_openings(trace):
         if service:
             break
     if garage and not service:
-        raise ValueError('No clear non-street garage wall for a service door')
+        skipped['service-door'] = 'No clear non-street garage wall for a service door; derived convenience opening omitted.'
 
     # The rear wall is the yard side, opposite the source frame's street.
     body = [w for w in walls if not is_garage(w) and w['exterior']]
@@ -353,6 +361,32 @@ def derive_openings(trace):
         end = section['ridge']+('1' if opposite == 'rear' else '0')
         if section['kind'] == 'gable' and section.get('ends', {}).get(end, 'gable') == 'gable':
             o = {**deepcopy(vent), 'id': f'derived-{vent["id"]}-{opposite}', 'gable': opposite, 'derived': 'rule'}
+            # A partition between adjacent roof runs is not an exposed gable.
+            # Keep the complete aperture clear at every permitted fit, just as
+            # for derived wall openings; never create a vent buried in a roof.
+            across = 1 if section['ridge'] == 'x' else 0
+            visible = True
+            for delta in deltas:
+                r = move(section['rect'][:2], delta) + move(section['rect'][2:], delta)
+                centre = move([vent.get('x', 0), vent.get('y', 0)], delta)[across]
+                for offset in (-vent['width']/2, 0, vent['width']/2):
+                    p = [0, 0]
+                    p[across] = centre + offset
+                    p[1-across] = r[1-across+(2 if opposite == 'rear' else 0)]
+                    for other in trace['roof_sections']:
+                        if other is section:
+                            continue
+                        rect = move(other['rect'][:2], delta) + move(other['rect'][2:], delta)
+                        if is_dormer(other):
+                            old = [(other['rect'][k]+other['rect'][k+2])/2 for k in (0, 1)]
+                            shift = [a-b for a, b in zip(move(old, delta), old)]
+                            rect = [v+shift[k % 2] for k, v in enumerate(other['rect'])]
+                        height = roof_height(other, p, rect)
+                        if height is not None and height > section['plate']+vent['sill']-1+1e-7:
+                            visible = False
+            if not visible:
+                skipped[o['id']] = 'No exposed matching gable end: aperture meets an adjacent roof at a permitted fit.'
+                continue
             trace['gable_openings'].append(o)
             trace['estimates'].append(f'Derived opening {o["id"]}: mirrored evidenced gable unit by rule, not photo evidence.')
     return trace
@@ -468,12 +502,16 @@ def compile_trace(trace):
     plan, notes = normalize(dict(schema='chauffeur.twin.plan/2', units='ft', materials={}, site={}, buildings=[b]))
     if notes:
         raise ValueError('Trace was repaired instead of accepted: ' + '; '.join(notes))
-    mapping = ({'elastic': {k: [[round(a-offset, 6), round(b-offset, 6)] for a, b in trace['elastic'][k]]
+    mapping = ({'elastic': {k: [[round(a-offset, 6), round(b-offset, 6)] for a, b in trace['elastic'].get(k, [])]
                            for k, offset in [('x', cx), ('y', cy)]}} if 'elastic' in trace else {})
     return dict(version=1, id=trace['id'], **{'class': trace['class']}, **mapping,
+                **({'derived_openings_skipped': deepcopy(trace['derived_openings_skipped'])}
+                   if 'service-door' in trace.get('derived_openings_skipped', {}) else {}),
                 **({'max_stretch': trace['max_stretch']} if 'max_stretch' in trace else {}),
                 frontage_ft=x1-x0, depth_ft=y1-y0,
-                **({'stretch': {k: [round(v-offset, 6) for v in trace['stretch'][k]]
+                **({'fixed_axes': deepcopy(trace['fixed_axes'])} if 'fixed_axes' in trace else {}),
+                **({'fit_outline': polygon(trace['fit_outline'])} if 'fit_outline' in trace else {}),
+                **({'stretch': {k: [round(v-offset, 6) for v in trace['stretch'].get(k, [])]
                                 for k, offset in [('x', cx), ('y', cy)]}} if 'stretch' in trace else {}),
                 optional=[], source=deepcopy(trace['source']), plan=plan)
 
@@ -483,7 +521,7 @@ def refresh_house_exports(template, directory):
     directory.mkdir(parents=True, exist_ok=True)
     # Keep the historic proof filenames, with honest dimensions and labels
     # when protecting rigid parts lowers the legal fit range below 20%.
-    fit_limit = min(.2, template.get('max_stretch', .25))
+    fit_limit = min(.2, axis_limit(template, 'x'))
     fits = [0, -fit_limit, fit_limit] if template['id'] == 'suburban_1990s_a' else [0]
     script = r"""
 import {readFileSync} from 'node:fs';
@@ -491,8 +529,8 @@ import {registerHooks} from 'node:module';
 registerHooks({load(url,ctx,next){return url.startsWith('file:')&&url.endsWith('.js')
  ? {...next(url,{...ctx,format:'module'}),format:'module'} : next(url,ctx);}});
 const {url,template:t,fits}=JSON.parse(readFileSync(0,'utf8'));
-const {stretchPlan}=await import(url);
-console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t,[f*t.frontage_ft,0]))));
+const {stretchPlan,axisLimit}=await import(url);
+console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t,[Math.sign(f)*Math.min(Math.abs(f),axisLimit(t,'x'))*t.frontage_ft,0]))));
 """
     url = (Path(__file__).resolve().parents[1] / 'static/twin/neighbourhood/templates.js').as_uri()
     result = subprocess.run(['node', '--input-type=module', '-e', script],

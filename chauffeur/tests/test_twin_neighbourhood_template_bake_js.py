@@ -13,16 +13,16 @@ const THREE=await import('three');
 const R=await import(file('static/twin/twin_roof.js'));
 const {bakeType,SLOTS}=await import(file('static/twin/neighbourhood/bake.js'));
 const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
+const T=await import(file('static/twin/neighbourhood/templates.js'));
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + r"""
 let passed=0,failed=0;
-for(const label of 'abcde'){
- const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/suburban_1990s_'+label+'.json'));
+for(const t of input.templates){
  for(const [sx,sy]of [[0,0],[-1,-1],[-1,1],[1,-1],[1,1]]){
   const name=t.id+' '+[sx,sy];
   try{
-   const type={id:'type:'+name,template:t,spec:{kit:'suburban_1990s',template:t.id,
-    delta:[sx*t.max_stretch*t.frontage_ft,sy*t.max_stretch*t.depth_ft],optional:[],
+   const type={id:'type:'+name,template:t,spec:{kit:t.id.startsWith('neo_traditional_')?'neo_traditional':'suburban_1990s',template:t.id,
+    delta:[sx*T.axisLimit(t,'x')*t.frontage_ft,sy*T.axisLimit(t,'y')*t.depth_ft],optional:[],
     colours:{wall:'#b8bdaf',trim:'#f1eee5',door:'#403b35',roof:'#655d55'}}};
    const p=typePlan(type),bake=await bakeType(p,input.kit,'high');
    try{
@@ -44,6 +44,9 @@ if __name__ == '__main__':
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=kit), timeout=600)
+    templates = [json.loads(p.read_text(encoding='utf-8'))
+                 for p in sorted((ROOT / 'static/twin/neighbourhood/templates').glob('*.json'))
+                 if not p.name.endswith('.trace.json')]
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=kit, templates=templates), timeout=600)
     print(output)
     sys.exit(1 if code is None else code)

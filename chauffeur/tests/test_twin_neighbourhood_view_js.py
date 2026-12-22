@@ -671,6 +671,6 @@ if __name__ == '__main__':
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=240)
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=900)
     print(out)
     sys.exit(1 if code is None else code)

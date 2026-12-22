@@ -64,10 +64,10 @@ await test('unknown coordinate field fails closed, without mutating input',()=>{
  assert.throws(()=>T.stretchPlan(q,(template.elastic??template.stretch),[0,0]),/unknown/i);
 });
 const limit=template.max_stretch;
-const deltas=[[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]].map(([x,y])=>[x*limit*template.frontage_ft,y*limit*template.depth_ft]);
+const deltas=[[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]].map(([x,y])=>[x*T.axisLimit(template,'x')*template.frontage_ft,y*T.axisLimit(template,'y')*template.depth_ft]);
 const original=JSON.stringify(plan);
 const variants=[];
-const capturePlan=(source,spec,i)=>T.stretchPlan(source,spec,[[0,-1,1][i]*Math.min(.2,spec.max_stretch)*spec.frontage_ft,0]);
+const capturePlan=(source,spec,i)=>T.stretchPlan(source,spec,[[0,-1,1][i]*Math.min(.2,T.axisLimit(spec,'x'))*spec.frontage_ft,0]);
 await test('uploaded references cap exports at 20 percent when the proof limit is higher',()=>{
  const outline=corners([-50,-40,50,40]);
  const source={schema:'chauffeur.twin.plan/2',buildings:[{levels:[{outline}]}]};

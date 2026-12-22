@@ -161,7 +161,9 @@ const disposeTwin = twin => {
 // (+2); apron roof 16659f: 4 -> 8 (+4). Net +6, with no new batches/materials.
 // Position-only changes: beam 0afda4 (48), apron 0cb2f1 (5), soffits 16659f
 // (6) and 522b18 (4). M1-only replay retains the previous count/hash exactly.
-const EXPECTED_HOUSEHOLD_TRIS = 69368;
+// Main has 78457 triangles after its later roof, dormer and stair changes.
+// This build's continuing-wall fix closes wall-to-slab and roof contacts.
+const EXPECTED_HOUSEHOLD_TRIS = 79686;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
@@ -177,7 +179,7 @@ const EXPECTED_HOUSEHOLD_TRIS = 69368;
 // Before the N1 corner ownership fix: 1a07528d5538a28a68a8c3ad2dffadc544a0ca2647727f0e50115d5b238a1f95.
 // Foundation posts and beams now merge in separate source order; positions and
 // triangle count are unchanged, but their traversal hash changes.
-const EXPECTED_HOUSEHOLD_HASH = '0fa4c3f5d4c283af0f7905f30eb17771df8454718af0b5c05cb5efd9888edd38';
+const EXPECTED_HOUSEHOLD_HASH = '2625f63b8038f828d9a74a33d03cc92e2bce25b23a5aa4e1ba548b2af86738cf';
 const EXPECTED_STREAM_COUNT = 1088;
 // Porch sides: excluded from room cover; porches with sides use real rendered
 // surfaces only (no flat proxy box at post/frame height). All 53 streams over
@@ -840,7 +842,7 @@ await test('room_fireplace_bake_stamp_is_conditional', async () => {
 await test('test_generator_version_bumped', async () => {
   // Surviving-roof wall caps require a rebake even on plain houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.
-  assert.equal(BAKE_GENERATOR_VERSION, 'real-windows-1');
+  assert.equal(BAKE_GENERATOR_VERSION, 'windows-wall-cap-1');
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
   assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION+'+stair-wall-fit-2');
