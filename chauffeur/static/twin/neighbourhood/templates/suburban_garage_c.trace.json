@@ -491,63 +491,6 @@
         "exterior": false
       }
     ],
-    "upper-w0": [
-      {
-        "from": [
-          0,
-          12.1
-        ],
-        "to": [
-          3.5,
-          12.1
-        ],
-        "exterior": true
-      },
-      {
-        "from": [
-          3.5,
-          12.1
-        ],
-        "to": [
-          13,
-          12.1
-        ],
-        "exterior": false
-      },
-      {
-        "from": [
-          13,
-          12.1
-        ],
-        "to": [
-          19.5,
-          12.1
-        ],
-        "exterior": true
-      },
-      {
-        "from": [
-          19.5,
-          12.1
-        ],
-        "to": [
-          29,
-          12.1
-        ],
-        "exterior": false
-      },
-      {
-        "from": [
-          29,
-          12.1
-        ],
-        "to": [
-          39.4,
-          12.1
-        ],
-        "exterior": true
-      }
-    ],
     "leftdormer-w1": [
       {
         "from": [
@@ -1022,7 +965,7 @@
     ]
   },
   "observed_blank_fronts": [
-    "upper-w0-4"
+    "upper-w0"
   ],
   "roof_sections": [
     {
@@ -1288,6 +1231,7 @@
     "The main floor and porch are estimated 0.5 ft above grade; the solid porch riser expresses the single shallow step. The garage room is offset to grade. Upper floor 10.5 ft, porch plate 8.8 ft; lower hip plate 10.5 ft closes the skirt around that level. Exact wall segmentation, dormer cheeks, roof junctions, eaves, openings, post sizes and finishes are estimates.",
     "Door has two ordinary fixed sidelights. Right three lights use three flat units in one package over the stone split. Timber posts use ordinary square records; separate masonry piers and the decorative truss are approximated by the stone wainscot and timber gable beam, respectively. The garage door uses the authored top row glazing rather than specific lite widths.",
     "Width fixed to protect the porch and dormers across the split facade; stretch through lower and upper blank depth runs while preserving the porch and front sill clearance.",
+    "The upper front is a continuous plaster carrier behind the two projecting walled dormers. Its exposed gable and wall share one plane across the former cheek splits.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w6 on main-w6: rule, not photo evidence.",
     "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",
@@ -1312,10 +1256,8 @@
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
   "derived_openings_skipped": {
-    "upper-w0-4": "Photo evidence: this street-facing wall is blank.",
+    "upper-w0": "Photo evidence: this street-facing wall is blank.",
     "garage-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-w0": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-w0-2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 6.50 ft).",
     "leftdormer-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "leftdormer-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "rightdormer-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",

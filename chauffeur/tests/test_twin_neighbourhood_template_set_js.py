@@ -60,6 +60,34 @@ const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbour
 const T=await import(file('static/twin/neighbourhood/templates.js'));
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
+function cantileverContinuity(source, b, fit) {
+ const upper=b.walls.find(w=>w.id==='upper-w0'),garage=b.walls.find(w=>w.id==='garage-w0');
+ const front=w=>w.from[1]-w.thickness/2;
+ const slab=b.levels.find(l=>l.id===upper.level).elevation-.8;
+ const material=new THREE.MeshBasicMaterial();
+ try{
+  const skin=Object.values(source).filter(g=>['cladding','walls','trim'].includes(g.userData.slot.slot))
+    .map(g=>new THREE.Mesh(g,material));
+  const point=(x,y,z)=>new THREE.Vector3(x*.3048,(z+b.base)*.3048,-y*.3048);
+  const gaps=[];
+  let checked=0;
+  for(const f of [.02,.07,.17,.29,.43,.57,.71,.83,.93,.98]){
+   const x=upper.from[0]+(upper.to[0]-upper.from[0])*f;
+   for(const [direction,start,end] of [
+    ['across plate',[front(upper)-.5,slab-.17],[front(garage)+.01,slab-.17]],
+    ['up from street',[front(upper)-.5,slab-.30],[front(garage)+.01,slab+.13]],
+    ['under soffit',[front(upper)+.75,slab-.5],[front(upper)+.75,slab+.01]],
+   ]){
+    const origin=point(x,...start),delta=point(x,...end).sub(origin);
+    const ray=new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length());
+    if(!ray.intersectObjects(skin,false).length)gaps.push(direction+' at '+f);
+    checked++;
+   }
+  }
+  console.log('CANTILEVER_PROBES '+JSON.stringify({fit,checked,gaps:gaps.length}));
+  assert.equal(gaps.length,0,'exposed slab underside and garage wall must meet: '+gaps.join(', '));
+ }finally{material.dispose();}
+}
 let passed=0,failed=0;const variants=[];
 const test=async(name,fn)=>{try{await fn();passed++;console.log('ok '+name);}catch(e){failed++;console.log('FAIL '+name+' '+e.stack);}};
 const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
@@ -222,6 +250,7 @@ for(const template of input.templates){
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
     quality(bake,label);continuity(bake.source,world,label);roofContinuity(bake.source,world,label);
+    if(label==='suburban_garage_b')cantileverContinuity(bake.source,c,[sx,sy]);
    }finally{bake.dispose();}
   });
  }

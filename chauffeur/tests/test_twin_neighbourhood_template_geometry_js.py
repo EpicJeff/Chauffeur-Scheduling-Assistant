@@ -110,7 +110,7 @@ for(const {id,plan}of input.houses){
   }
  });
  if(id==='suburban_garage_c')await test(id+' uploaded dormer windows expose glass above the skirt',()=>{
-  assert.ok(!b.openings.some(o=>o.wall==='upper-w0-4'),'the visible wall to the right of the dormers stays blank');
+  assert.ok(!b.openings.some(o=>o.wall==='upper-w0'),'the main upper front stays blank');
   for(const openingId of ['left-dormer-window','right-dormer-window']){
    const o=b.openings.find(o=>o.id===openingId),w=b.walls.find(w=>w.id===o.wall);
    const l=b.levels.find(l=>l.id===w.level);
@@ -120,6 +120,40 @@ for(const {id,plan}of input.houses){
    const part=ranges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count)||hit.object.userData;
    assert.equal(part.pieceId,openingId);
    assert.equal(part.part,'pane');
+  }
+ });
+ if(id==='suburban_garage_c')await test(id+' upper front and gable have one plaster face behind the dormers',()=>{
+  const w=b.walls.find(w=>w.id==='upper-w0');
+  const front=w.from[1]-w.thickness/2;
+  for(const [split,z] of [[3.5,18],[13,18],[13,20],[19.5,20],[29,20]]){
+   for(const offset of [-.02,0,.02]){
+    const [hit]=ray([w.from[0]+split+offset,front-.3,z],[0,1,0],.4);
+    assert.equal(hit?.object.material.name,'siding',`plaster at former split ${split}, z=${z}, offset=${offset}`);
+    assert.ok(Math.abs(hit.distance/ft-.3)<1e-5,'the wall and gable stay on the same face');
+   }
+  }
+ });
+ if(id==='suburban_garage_b')await test(id+' entry post is visible beside the garage from the street',()=>{
+  const porch=b.porches.find(p=>p.id==='entry-stoop'),post=porch.columns[0];
+  const dx=1.9,dy=1.7,length=Math.hypot(dx,dy);
+  for(const z of [1,4,7]){
+   const [hit]=ray([post.at[0]-dx,post.at[1]-dy,z],[dx/length,dy/length,0],length);
+   assert.ok(hit,'entry post has a face at '+z+' ft');
+   const ranges=hit.object.userData.snapRanges||hit.object.geometry.userData.snapRanges||[];
+   const part=ranges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count)||hit.object.userData;
+   assert.equal(part.kind,'porch_post','the post is visible ahead of the garage corner');
+   assert.equal(part.part,'column');
+  }
+ });
+ if(id==='suburban_garage_b')await test(id+' uploaded garage wall meets the cantilevered slab',()=>{
+  const upper=b.walls.find(w=>w.id==='upper-w0'),garage=b.walls.find(w=>w.id==='garage-w0');
+  const upperFront=upper.from[1]-upper.thickness/2;
+  const garageFront=garage.from[1]-garage.thickness/2;
+  for(const f of [.02,.17,.43,.71,.98]){
+   const x=upper.from[0]+(upper.to[0]-upper.from[0])*f;
+   assert.ok(ray([x,upperFront-.5,9.03],[0,1,0],garageFront-upperFront+.51).length,'garage plate at '+x);
+   const dy=garageFront-upperFront+.51,dz=.43,length=Math.hypot(dy,dz);
+   assert.ok(ray([x,upperFront-.5,8.9],[0,dy/length,dz/length],length).length,'garage soffit at '+x);
   }
  });
  if(id==='neo_traditional_d'){

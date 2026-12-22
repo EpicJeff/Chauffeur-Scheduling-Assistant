@@ -793,11 +793,11 @@
       "polygon": [
         [
           18.5,
-          2.4
+          1.9
         ],
         [
           24.8,
-          2.4
+          1.9
         ],
         [
           24.8,
@@ -811,8 +811,8 @@
       "columns": [
         {
           "at": [
-            19.25,
-            2.95
+            19.4,
+            2.45
           ],
           "size": 1.1
         }
@@ -821,7 +821,7 @@
         {
           "at": [
             22.3,
-            2.4
+            1.9
           ],
           "width_ft": 3.6,
           "riser_in": 5.4,
@@ -869,8 +869,9 @@
     "The 2.4 ft right-bay step comes from the municipal outline. The roof line spans the entry, with its wall recessed to y5.5. The rectangle fit proxy fills the shallow step and entry pocket only. The left upper run projects 1 ft beyond the garage wall as described in the source.",
     "The photo shows the main ridge reaching the far right rake without a diagonal end hip, so the main is side-gabled. Pitch 5.25/12 reconciles its 18.5 ft plate with the 28.2 ft municipal ridge; the two front gables use the 5/12 source estimate. Estimated pent plate 8.5 ft and 3/12 pitch fit below the upper centre window.",
     "Estimated 0.75 ft raised entry/living datum from the low steps. The garage room is at grade and its hidden rear partition at y23 is an estimate. Solid porch plinth and straight stair approximate the photo landing; single square stucco column approximates the pier. Separate stone pedestal, shaped corbels and curved stairs are omitted.",
-    "Smooth plaster is the authored stucco finish, charcoal clay tile approximates the concrete tile, and dark lap is the nearest authored gable finish to vertical board-and-batten. Standard gable beams approximate the white peak trim. The separate white belly trim is omitted because a lower-cladding approximation opened a small seam in the baked upper wall at the cantilever.",
+    "Smooth plaster is the authored stucco finish, charcoal clay tile approximates the concrete tile, and dark lap is the nearest authored gable finish to vertical board-and-batten. Standard gable beams approximate the white peak trim. The separate white belly trim is omitted because the lower-cladding trial left exposed gaps along the baked front band even after closing the cantilever below it.",
     "Opening centres, eaves, finish hues and stoop details are estimates. The fixed frontage preserves the gables, close-set door and cantilever. Rear depth can stretch past the garage partition and gable joins.",
+    "The garage front bears on the underside of the 0.8 ft upper slab at local 9.2 ft. The entry pier faces the street at the garage return, with the landing carried forward to support its full footprint.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w4 on main-w4: rule, not photo evidence.",
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
@@ -896,5 +897,8 @@
     "garage-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
+  },
+  "wall_heights": {
+    "garage-w0": 9.2
   }
 }
