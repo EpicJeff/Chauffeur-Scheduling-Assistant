@@ -1,0 +1,245 @@
+"""Probe baked street walls across traced templates and procedural demo houses."""
+import argparse
+import os
+import sys
+import tempfile
+from unittest.mock import patch
+
+from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, ROOT, template_kit
+from twin_editor_dom import run_node
+
+sys.path.insert(0, str(ROOT))
+from tools.demo_seed import demo_plan, neighbourhood_demo
+
+DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
+const {houseTypes,housePosition,typePlan}=await import(file('static/twin/neighbourhood/types.js'));
+const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
+const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
+const {houseParts}=await import(file('static/twin/neighbourhood/houses.js'));
+const {NEAR_FT,NEAR_MAX}=await import(file('static/twin/neighbourhood/view.js'));
+const {defaultStage}=await import(file('static/twin/stage_settings.js'));
+const {yardRect,lotRect,distanceFromLot}=await import(file('static/twin/yard_bounds.js'));
+const {wallFloorProfile,openingFloor}=await import(file('static/twin/twin_floors.js'));
+const {roofPoint,isSupported}=await import(file('static/twin/roof_supports.js'));
+// Find closed ridge ends on this wall's storey in each roof's local frame.
+// The authored section profile keeps the expected coverage independent of the bake.
+function wallGables(body, w, normal) {
+ const gables=[];
+ for(const s of body.roof.sections) {
+  // Roof-only dormers have their own projecting faces, not a storey wall.
+  if(s.level!==w.level||s.porch||s.dormer_of||isSupported(s))continue;
+  const axis=s.ridge==='y'?1:0,across=1-axis;
+  const from=roofPoint(s,w.from,true),to=roofPoint(s,w.to,true);
+  const outer=roofPoint(s,w.from.map((v,i)=>v+normal[i]*(w.footprint?w.thickness/2:0)),true);
+  if(Math.abs(from[axis]-to[axis])>1e-4)continue;
+  const direction=(to[across]-from[across])/wallLength(w);
+  const along=u=>(u-from[across])/direction;
+  for(const side of [0,1]) {
+   const key=`${'xy'[axis]}${side}`,end=s.rect[axis+2*side];
+   if(!['gable','clip'].includes(R.endKind(s,key))||s.gable_ends?.[key]==='open')continue;
+   if(Math.min(Math.abs(from[axis]-end),Math.abs(outer[axis]-end))>1e-4)continue;
+   const span=[along(s.rect[across]),along(s.rect[across+2])].sort((a,b)=>a-b);
+   if(span[1]<=0||span[0]>=wallLength(w))continue;
+   const openings=body.openings.filter(o=>o.section===s.id&&o.gable===(side?'rear':'front')).map(o=>{
+    const centre=along(o['xy'[across]]);
+    return [centre-o.width/2,centre+o.width/2,s.plate+o.sill,s.plate+o.head];
+   });
+   const roofEdge=R.roofBounds({...s,roof_frame:null})[axis+2*side];
+   gables.push({section:s,axis,end,span,openings,rakeDistance:Math.abs(from[axis]-roofEdge)});
+  }
+ }
+ return gables;
+}
+
+const rayTotals={wall:0,gable:0,fullStoreyGable:0};
+
+async function streetWallRays(type, kitId, label) {
+ const plan=typePlan(type),body=plan.buildings[0],ft=.3048;
+ const baked=await bakeType(plan,input.kit,'high');
+ const material=new THREE.MeshBasicMaterial(); // Match the street's front-face culling.
+ const counts={wall:0,gable:0,fullStoreyGable:0,missedWall:0,missedGable:0};
+ const misses=[];
+ const skins=Object.values(baked.source).filter(g=>['cladding','roof'].includes(g.userData.slot.slot));
+ const meshes=horizontalRayMeshes(skins,material);
+ try {
+  const bearingRoofs=body.roof.sections.filter(s=>!s.porch&&!isSupported(s)&&!s.dormer_of);
+  for(const w of body.walls.filter(w=>w.exterior)) {
+   const level=body.levels.find(l=>l.id===w.level),length=wallLength(w);
+   assert.ok(length>0,w.id+' must retain a wall run');
+   const [dx,dy]=w.to.map((v,i)=>(v-w.from[i])/length);
+   const right=w.from.map((v,i)=>(v+w.to[i])/2+[dy,-dx][i]*.1);
+   const sign=contains(level.outline,right)?-1:1;
+   const normal=[sign*dy,-sign*dx],outward=new THREE.Vector3(normal[0],0,-normal[1]);
+   const gables=wallGables(body,w,normal);
+   const floor=wallFloorProfile(body,w);
+   const openings=body.openings.filter(o=>o.wall===w.id).map(o=>{
+    const {offset,step_down_ft}=openingFloor(body,w,o.at);
+    return [o.at-o.width/2,o.at+o.width/2,o.sill+offset-step_down_ft,o.head+offset];
+   });
+   const inset=Math.min(.1,length/10);
+   const cutsFor=spans=>[...new Set([inset,length-inset,...spans.flat()])]
+     .filter(u=>u>=inset&&u<=length-inset).sort((a,b)=>a-b);
+   const cuts=cutsFor(openings.map(o=>o.slice(0,2)));
+   let wallRays=0;
+   const fractions=[.25,.5,.75];
+   const samples=cuts=>cuts.slice(1).flatMap((end,i)=>[.19,.47,.81].map(f=>cuts[i]+f*(end-cuts[i])));
+   const probe=(kind,along,x,y,z,section,rakeDistance=0)=>{
+    const half=w.footprint?w.thickness/2:0;
+    const start=Math.max(w.thickness/2+.5,rakeDistance+.02);
+    const origin=new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft).addScaledVector(outward,start*ft);
+    const ray=new THREE.Raycaster(origin,outward.clone().negate(),0,(start+.02)*ft);
+    const hits=ray.intersectObjects(meshes.at(origin.y),false);
+    // The bake drops wall IDs. Stop just past the centreline to avoid
+    // counting the inner face. Battens are decorative, so look through them.
+    // At a gable, roof skin out to the authored rake or siding within two
+    // inches of the outside face can seal the contact first.
+    const part=h=>{
+     const start=h.object.userData.faceStarts[h.faceIndex];
+     return h.object.geometry.userData.partRanges.find(r=>start>=r.start&&start<r.start+r.count)?.kind;
+    };
+    const hit=kind==='wall'?hits.find(h=>part(h)==='wall_skin'):hits.find(h=>
+      (part(h)==='wall_skin'&&h.distance>=(start-half-.17)*ft)||h.object.geometry.userData.slot.slot==='roof');
+    counts[kind]++;
+    if(kind==='gable'&&!level.half)counts.fullStoreyGable++;
+    if(hit)return;
+    counts[kind==='wall'?'missedWall':'missedGable']++;
+    misses.push({wall:w.id,kind,section,along:+along.toFixed(3),point:[x,y,z].map(v=>+v.toFixed(3)),
+      first:hits[0]&&[part(hits[0]),+(start-hits[0].distance/ft).toFixed(3)]});
+   };
+   // Sample away from exact panel seams, which often fall at the midpoint.
+   for(const along of samples(cuts)) {
+    const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
+    const bottom=floor.bottom(along);
+    // A half storey follows its bearing roof; a porch roof must never
+    // lower the expected wall height in this probe.
+    const half=w.footprint?w.thickness/2:0;
+    const roof=level.half?R.heightAt(bearingRoofs,x+sign*dy*half,y-sign*dx*half):null;
+    const top=Math.min(w.height??level.ceiling,roof===null?Infinity:roof-level.elevation);
+    for(const z of fractions.map(f=>bottom+f*(top-bottom))) {
+     if(openings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo&&z<=hi))continue;
+     wallRays++;
+     probe('wall',along,x,y,z+level.elevation);
+    }
+   }
+   assert.ok(wallRays,w.id+' must get wall rays');
+   for(const {section,axis,end,span,openings:gableOpenings,rakeDistance} of gables) {
+    const cuts=cutsFor([span,...openings.map(o=>o.slice(0,2)),...gableOpenings.map(o=>o.slice(0,2))]);
+    for(const along of samples(cuts).filter(u=>span[0]<u&&u<span[1])) {
+     const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
+     const roofLocal=roofPoint(section,[x,y],true);
+     roofLocal[axis]=end;
+     const point=roofPoint(section,roofLocal);
+     const top=R.sectionHeight(section,...point);
+     if(top===null||top-section.plate<.08)continue;
+     // The back of an attached gable can be inside another roof volume.
+     // Use the other section's footprint so a porch eave cannot mask a hole.
+     const enclosing=bearingRoofs.filter(s=>s!==section).flatMap(s=>{
+      const local=roofPoint(s,point,true);
+      if(local.some((v,i)=>v<=s.rect[i]+1e-4||v>=s.rect[i+2]-1e-4))return [];
+      return [[body.levels.find(l=>l.id===s.level)?.elevation??0,R.sectionHeight(s,...point)]];
+     });
+     for(const z of fractions.map(f=>section.plate+f*(top-section.plate))) {
+      if(enclosing.some(([floor,roof])=>roof!==null&&z>=floor&&z<roof-.02))continue;
+      if(openings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo+level.elevation&&z<=hi+level.elevation)||
+         gableOpenings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo&&z<=hi))continue;
+      probe('gable',along,x,y,z,section.id,rakeDistance);
+     }
+    }
+   }
+  }
+ }finally{meshes.dispose();baked.dispose();material.dispose();}
+ for(const kind of Object.keys(rayTotals))rayTotals[kind]+=counts[kind];
+ console.log('STREET_WALL_RAYS '+JSON.stringify({kitId,label,...counts}));
+ if(misses.length)console.log('STREET_WALL_MISSES '+JSON.stringify({kitId,label,misses}));
+ assert.ok(counts.wall>0,label+' must get wall rays');
+ assert.equal(misses.length,0,'outside wall rays missed');
+}
+
+const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
+assert.deepEqual(problems,[]);
+const lot=lotRect(input.demoPlan),demoLot=[lot[0],-lot[3],lot[2],-lot[1]];
+const stage=defaultStage(input.demoPlan,input.demo),centre=[stage.centre[0],-stage.centre[1]];
+const rect=yardRect(input.demoPlan),demoRect=[rect[0],-rect[3],rect[2],-rect[1]];
+const parts=houseParts(input.demo,()=>0,{rect:demoRect,lotRect:demoLot,centre,radiusFt:stage.radius,tier:'high'});
+let shells=parts.next();while(!shells.done)shells=parts.next();
+const records=shells.value.records,distance=r=>distanceFromLot(housePosition(r),demoLot,centre);
+const demoTypes=kit=>houseTypes(records,{kits,templates:kitTemplates,mix:[{kit,weight:1}],
+ tier:'high',distance,seed:input.demo.seed??0,near:NEAR_MAX});
+// Expected [authored templates, procedural demo types, fitted demo template types].
+const expectedCoverage={
+ ranch:[0,16,0],dutch_colonial:[0,15,0],craftsman:[4,14,1],suburban_garage:[3,13,3],
+ raised_ranch:[0,16,0],split_level:[0,16,0],cape_cod:[0,16,0],colonial:[0,16,0],
+ georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[0,15,0],foursquare:[0,15,0],
+ tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[0,16,0],
+ contemporary_farmhouse:[0,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
+ suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
+ shingle_cottage:[0,16,0],modern_box:[0,15,0],pueblo:[0,15,0],
+};
+// Keep a representative of each kit in the default sweep. Pin the seven
+// porch regressions and the three procedural cases with repaired gables.
+const regressionTypes={
+ bungalow:'type:demo-neighbour-2',contemporary_farmhouse:'type:demo-neighbour-2',
+ craftsman:'own:demo-neighbour-3',farmhouse:'type:demo-neighbour-20',
+ foursquare:'own:demo-neighbour-4',prairie:'own:demo-neighbour-7',
+ suburban_garage:'own:demo-neighbour-15',neo_traditional:'own:demo-neighbour-4',
+ raised_ranch:'type:demo-neighbour-2',split_level:'type:demo-neighbour-2',
+};
+assert.deepEqual([...kits.keys()].sort(),Object.keys(expectedCoverage).sort(),'wall gate kit roster');
+for(const [kitId,kit] of kits) {
+ const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
+ const procedural=selected.types.filter(t=>!t.spec.template),fitted=selected.types.filter(t=>t.spec.template);
+ assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
+ const representative=regressionTypes[kitId]?procedural.find(t=>t.id===regressionTypes[kitId]):procedural[0];
+ assert.ok(representative,kitId+' default procedural representative');
+ const extraProcedural=[];
+ if(kitId==='craftsman') {
+  const id='demo-neighbour-5',fit=selected.assign[id],record=records.find(r=>r.id===id);
+  assert.ok(fit&&record&&distance(record)<=NEAR_FT,'reported demo lot must get a street bake');
+  assert.equal(fit.type,'own:demo-neighbour-5','reported demo lot assignment');
+  const type=selected.types.find(t=>t.id===fit.type);
+  assert.ok(type,'reported demo lot type must exist');
+  assert.equal(type.spec.template,undefined,'reported demo lot uses the volume fallback');
+  extraProcedural.push(type);
+ }
+ for(const template of templates) {
+  const depth=T.axisLimit(template,'y')*template.depth_ft;
+  for(const [fit,delta] of [['authored',[0,0]],['min depth',[0,-depth]],['max depth',[0,depth]]]) {
+   const type={id:template.id,own:true,template,spec:{template:template.id,delta,
+     colours:kitColours(kit,template.id),optional:template.optional.map(o=>o.id)}};
+   const label=template.id+' '+fit;
+   await test(label+' street wall skin',()=>streetWallRays(type,kitId,label));
+  }
+ }
+ for(const type of input.full?selected.types:[representative,...extraProcedural,...fitted]) {
+  const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
+    :kitId+' '+type.id;
+  await test(label+' street wall skin',()=>streetWallRays(type,kitId,label));
+ }
+}
+
+assert.equal(passed+failed,input.full?420:79,'wall probe case count');
+assert.deepEqual(rayTotals,input.full
+ ? {wall:129936,gable:29421,fullStoreyGable:27537}
+ : {wall:28383,gable:8565,fullStoreyGable:7944},'wall probe ray totals');
+console.log('STREET_WALL_TOTALS '+JSON.stringify(rayTotals));
+console.log(`${passed} street wall checks passed; ${failed} failed`);
+if(failed)process.exitCode=1;
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--full', action='store_true', help='probe every selected procedural demo type')
+    args = parser.parse_args()
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(),
+                                        demo=neighbourhood_demo('plan'), demoPlan=demo_plan(), full=args.full),
+                            timeout=1800 if args.full else 390)
+    print(output, end='')
+    assert code is not None, 'Node is required'
+    return code
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='chauffeur_wall_gate_data_', ignore_cleanup_errors=True) as data_dir:
+        with patch.dict(os.environ, CHAUFFEUR_DATA_DIR=data_dir):
+            sys.exit(main())

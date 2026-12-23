@@ -1,0 +1,503 @@
+{
+  "id": "craftsman_d",
+  "class": "rectangle",
+  "wall_footprints": true,
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/382602154",
+    "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
+    "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+    "era": 2022,
+    "era_source": "DOE Efficient New Homes / Tour of Zero Theresa Passive House case study (2022 HIA, Forge Craft Architecture + Design: https://www7.eere.energy.gov/buildings/residential/exploredenh/explore-the-tour/theresa-passive-house)",
+    "note": "Same house. OpenStreetMap way 382602154 traces 801 Theresa Ave from the Austin LiDAR outline, and the photographed renovation is identified by the 2022 DOE award. Forge Craft Architecture + Design, Theresa Passive House, U.S. DOE Housing Innovation Award 2022. Builder photograph used as elevation reference only.",
+    "photo": {
+      "url": "https://www7.eere.energy.gov/buildings/residential/exploredenh/explore-the-tour/theresa-passive-house",
+      "licence": "reference only (builder photo, DOE case study)",
+      "author": "Forge Craft Architecture + Design via U.S. DOE",
+      "reference_only": true
+    }
+  },
+  "footprint": [
+    [
+      0,
+      7.5
+    ],
+    [
+      38,
+      7.5
+    ],
+    [
+      38,
+      55.2
+    ],
+    [
+      0,
+      55.2
+    ]
+  ],
+  "base": 1.5,
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 1.5,
+    "materials": {
+      "slab": {
+        "id": "painted_trim",
+        "color": "#8c8880"
+      }
+    }
+  },
+  "materials": {
+    "siding": {
+      "id": "lap_siding_smooth",
+      "color": "#263442"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#e9e7d9"
+    },
+    "roof": {
+      "id": "architectural_shingle",
+      "color": "#353c43"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#9c683f"
+    }
+  },
+  "levels": [
+    {
+      "id": "main",
+      "outline": [
+        [
+          0,
+          7.5
+        ],
+        [
+          38,
+          7.5
+        ],
+        [
+          38,
+          55.2
+        ],
+        [
+          0,
+          55.2
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 9.5
+    }
+  ],
+  "wall_loops": [
+    {
+      "id": "main",
+      "level": "main",
+      "outline": [
+        [
+          0,
+          7.5
+        ],
+        [
+          38,
+          7.5
+        ],
+        [
+          38,
+          55.2
+        ],
+        [
+          0,
+          55.2
+        ]
+      ],
+      "height": 9.5
+    }
+  ],
+  "rooms": [],
+  "fixed_axes": [
+    "x"
+  ],
+  "elastic": {
+    "y": [
+      [
+        12,
+        30
+      ],
+      [
+        32,
+        53.7
+      ]
+    ]
+  },
+  "max_stretch": 0.25,
+  "estimates": [
+    "The 38 × 55.2 ft survey outline includes the roof and porch. The enclosed plan is one storey with the front carrier at y7.5; the 25.2 ft right gable and porch project to y0 while the smaller left roof stops at the wall. The wall footprint is rectangular because the source step is open porch.",
+    "The 1.5 ft base and 9.5 ft main plate follow the source. The 5/12 front-facing gable is partitioned at the porch bearing line with no internal eaves. The partly hidden left wing uses the lower 3.5/12 roof estimate as a small side-wing gable, with an estimated 8.6 ft plate. The 9.5 ft plate plus 5/12 slope and photographed width put the modeled ridge below the 23.3 ft LiDAR figure; the trace retains the photographed low pitch and source plate. No extra storey or rear mass was added.",
+    "A white-trimmed triple, paired porch window and brown door are the three photographed openings. The stretchable template uses the standard single door leaf; the upper light and dentil shelf cannot be carried in that record. The left window bank is 8.8 ft wide, 0.2 ft below the rounded source estimate, to maintain the 2 ft opening clearances on its 12.8 ft carrier. Sills, eaves and finish hues are estimates.",
+    "The open porch includes an 18 ft stair across the concrete landing; the built-in straight stair uses three rises within the editor’s height limit to approximate the two floating treads. The two square post records mark the photographed pier centres; independent limestone pier bases, paired shafts and capital blocks cannot be expressed as porch posts. The standard beam approximates the gable trim; exposed knee braces are omitted.",
+    "Side and rear openings are derived. No attached garage is evidenced.",
+    "Derived opening derived-patio-main-w2 on main-w2: rule, not photo evidence.",
+    "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",
+    "Derived opening derived-main-w1-2 on main-w1: rule, not photo evidence.",
+    "Derived opening derived-main-w1-3 on main-w1: rule, not photo evidence.",
+    "Derived opening derived-main-w2-1 on main-w2: rule, not photo evidence.",
+    "Derived opening derived-main-w2-1-1 on main-w2-1: rule, not photo evidence.",
+    "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w3-2 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w3-3 on main-w3: rule, not photo evidence."
+  ],
+  "wall_segments": {
+    "main-w0": [
+      {
+        "from": [
+          0,
+          7.5
+        ],
+        "to": [
+          12.8,
+          7.5
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          12.8,
+          7.5
+        ],
+        "to": [
+          38,
+          7.5
+        ],
+        "exterior": true
+      }
+    ],
+    "main-w2": [
+      {
+        "from": [
+          38,
+          55.2
+        ],
+        "to": [
+          12.8,
+          55.2
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          12.8,
+          55.2
+        ],
+        "to": [
+          0,
+          55.2
+        ],
+        "exterior": true
+      }
+    ]
+  },
+  "openings": {
+    "main-w0": [
+      {
+        "id": "recessed-triple",
+        "kind": "window",
+        "at": 6.4,
+        "width": 8.8,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 3,
+        "split": "fixed"
+      }
+    ],
+    "main-w0-1": [
+      {
+        "id": "porch-pair",
+        "kind": "window",
+        "at": 6.7,
+        "width": 6,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 2,
+        "split": "fixed"
+      },
+      {
+        "id": "wood-entry",
+        "kind": "door",
+        "at": 14.7,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "panels": 1
+      }
+    ],
+    "main-w2": [
+      {
+        "kind": "slider",
+        "at": 8.5,
+        "width": 6,
+        "sill": 0,
+        "head": 6.666666666666667,
+        "panels": 2,
+        "id": "derived-patio-main-w2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 6,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 2,
+        "split": "fixed",
+        "at": 15.5,
+        "id": "derived-main-w2-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w1": [
+      {
+        "kind": "window",
+        "width": 6,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 2,
+        "split": "fixed",
+        "at": 9.75,
+        "id": "derived-main-w1-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 6,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 2,
+        "split": "fixed",
+        "at": 23.75,
+        "id": "derived-main-w1-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 6,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 2,
+        "split": "fixed",
+        "at": 37.75,
+        "id": "derived-main-w1-3",
+        "derived": "rule"
+      }
+    ],
+    "main-w2-1": [
+      {
+        "kind": "window",
+        "width": 3,
+        "sill": 3,
+        "head": 7.5,
+        "panels": 1,
+        "at": 6.5,
+        "id": "derived-main-w2-1-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w3": [
+      {
+        "kind": "window",
+        "width": 6,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 2,
+        "split": "fixed",
+        "at": 9.75,
+        "id": "derived-main-w3-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 6,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 2,
+        "split": "fixed",
+        "at": 23.75,
+        "id": "derived-main-w3-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 6,
+        "sill": 2.25,
+        "head": 7.25,
+        "panels": 2,
+        "split": "fixed",
+        "at": 37.75,
+        "id": "derived-main-w3-3",
+        "derived": "rule"
+      }
+    ]
+  },
+  "wall_heights": {
+    "main-w0": 8.6,
+    "main-w2-1": 8.6,
+    "main-w3": 8.6
+  },
+  "roof_sections": [
+    {
+      "id": "right-body-gable",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        12.8,
+        7.5,
+        38,
+        55.2
+      ],
+      "ridge": "y",
+      "plate": 9.5,
+      "pitch": 5,
+      "overhang": 2,
+      "pitch_source": "photos",
+      "edges": [
+        {
+          "overhang_ft": 0
+        },
+        {},
+        {},
+        {}
+      ]
+    },
+    {
+      "id": "right-porch-gable",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        12.8,
+        0,
+        38,
+        7.5
+      ],
+      "ridge": "y",
+      "plate": 9.5,
+      "pitch": 5,
+      "overhang": 2,
+      "pitch_source": "photos",
+      "porch": true,
+      "gable_beam": true,
+      "materials": {
+        "trim": {
+          "id": "painted_trim",
+          "color": "#263442"
+        }
+      },
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
+    },
+    {
+      "id": "left-wing-gable",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        0,
+        7.5,
+        12.8,
+        55.2
+      ],
+      "ridge": "y",
+      "plate": 8.6,
+      "pitch": 3.5,
+      "overhang": 1.25,
+      "pitch_source": "photos",
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {},
+        {}
+      ]
+    }
+  ],
+  "porches": [
+    {
+      "id": "open-front-porch",
+      "level": "main",
+      "floor": 0,
+      "polygon": [
+        [
+          12.8,
+          0
+        ],
+        [
+          38,
+          0
+        ],
+        [
+          38,
+          7.5
+        ],
+        [
+          12.8,
+          7.5
+        ]
+      ],
+      "columns": [
+        {
+          "at": [
+            14,
+            0.75
+          ],
+          "size": 1.25
+        },
+        {
+          "at": [
+            36.8,
+            0.75
+          ],
+          "size": 1.25
+        }
+      ],
+      "stairs": [
+        {
+          "at": [
+            25.4,
+            0
+          ],
+          "width_ft": 18,
+          "riser_in": 7,
+          "tread_in": 12
+        }
+      ],
+      "sides": {
+        "type": "open"
+      },
+      "materials": {
+        "column": {
+          "id": "painted_trim",
+          "color": "#e9e7d9"
+        }
+      },
+      "foundation": {
+        "type": "solid",
+        "lip_in": 1,
+        "materials": {
+          "solid": {
+            "id": "painted_trim",
+            "color": "#9d9991"
+          }
+        }
+      }
+    }
+  ],
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "gable_openings": [],
+  "derived_openings_skipped": {}
+}

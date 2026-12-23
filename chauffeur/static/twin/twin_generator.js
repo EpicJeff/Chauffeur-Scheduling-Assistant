@@ -2140,7 +2140,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const spanBounds=localPoints.length ? [Math.min(...localPoints.map(p=>p[0])),Math.min(...localPoints.map(p=>p[1])),
         Math.max(...localPoints.map(p=>p[0])),Math.max(...localPoints.map(p=>p[1]))] : null;
       for(const face of faces) {
-        face.spanBounds=spanBounds;
+        // A generated porch ends at the outside of the house. Its eave may
+        // reach across the wall thickness, but only the porch footprint can
+        // bear on a wall and cap its panels.
+        face.spanBounds=plan.neighbourhoodType?.volume && section.porch && isSupported(section)
+          ? section.rect : spanBounds;
         const p=face.polygon;
         face.bounds=[Math.min(...p.map(v=>v[0])),Math.min(...p.map(v=>v[1])),Math.max(...p.map(v=>v[0])),Math.max(...p.map(v=>v[1]))];
         const z=p.map(v=>face.plane[0]*v[0]+face.plane[1]*v[1]+face.plane[2]);

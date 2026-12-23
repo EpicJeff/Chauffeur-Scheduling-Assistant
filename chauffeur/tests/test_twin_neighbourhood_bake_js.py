@@ -53,11 +53,14 @@ function halfGambrelTop(sections,level,x,y){
  // roof must not hide a hole in this volume's wall.
  return R.heightAt(sections.filter(s=>s.gambrel&&s.level===level.id&&s.plate<=level.elevation+.001),x,y)??Infinity;
 }
-function continuity(slots,plan,label){
+function continuity(slots,plan,label,makeRayMeshes=(geometries,material)=>{
+ const meshes=geometries.map(g=>new THREE.Mesh(g,material));
+ return {at:()=>meshes,dispose(){}};
+}){
  const building=plan.buildings[0],ft=.3048;
  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
- const meshes=Object.values(slots).filter(g=>['cladding','walls','trim','foundation'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
- const roofs=Object.values(slots).filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
+ const meshes=makeRayMeshes(Object.values(slots).filter(g=>['cladding','walls','trim','foundation'].includes(g.userData.slot.slot)),material);
+ const roofs=makeRayMeshes(Object.values(slots).filter(g=>g.userData.slot.slot==='roof'),material);
  const sections=R.tuckedSections(R.mitredSections(R.joinedSections(building.roof.sections)),building.levels,building.roof.sections);
  // Include the middle and both sides of every structural rim, as well as
  // regular 10 cm height samples from the foundation top to the top plate.
@@ -89,10 +92,10 @@ function continuity(slots,plan,label){
    for(const height of heights){origin.y=height;const ray=new THREE.Raycaster(origin,inward,0,.3+.5*ft+.05);
     // At intersecting lower roofs the sloped slab occupies the last .25 ft
     // of the contact. Require wall skin below it and a closed shell through it.
-    assert.ok(ray.intersectObjects(meshes,false).length||height>=(top-.25)*ft&&ray.intersectObjects(roofs,false).length,`${label} ${level.id} edge ${edge} line ${sample} at ${height.toFixed(4)}m has a wall hole`);
+    assert.ok(ray.intersectObjects(meshes.at(height),false).length||height>=(top-.25)*ft&&ray.intersectObjects(roofs.at(height),false).length,`${label} ${level.id} edge ${edge} line ${sample} at ${height.toFixed(4)}m has a wall hole`);
    }
   }
- }}}finally{material.dispose();}
+ }}}finally{meshes.dispose();roofs.dispose();material.dispose();}
 }
 function roofContinuity(slots,plan,label){
  const b=plan.buildings[0],sections=R.tuckedSections(R.mitredSections(R.joinedSections(b.roof.sections)),b.levels,b.roof.sections),ft=.3048;
@@ -134,8 +137,27 @@ box('interior_wall',1,{kind:'floor',part:'floor'});box('floor',1,{kind:'floor',p
 const rimShell=extractExterior({root},plan,'high');assert.equal(tri(slotGeometry(rimShell,'cladding')),24);
 assert.deepEqual(Object.values(rimShell).map(g=>g.userData.slot.slot).sort(),['cladding','roof','trim']);
 for(const g of Object.values(rimShell))g.dispose();
-for(const g of geos)g.dispose();for(const m of mats)m.dispose();instances.geometry.dispose();instances.material.dispose();instances.dispose();
 console.log('ok exterior allowlist, rooms/interior/yard/instances dropped, world transforms, .3m boundary');
+// Only structural siding from a wall range escapes the small-part cutoff.
+const smallParts=new THREE.Group();
+for(const [id,role,kind,bakePart] of [
+ ['wall-siding','siding','wall'],
+ ['wall-batten','siding','wall','batten'],
+ ['trim-detail','trim','opening'],
+ ['non-wall-siding','siding','roof'],
+]){
+ const mesh=box(role,.2,{kind,bakePart},smallParts);
+ mesh.material.userData.materialId=id;
+}
+const smallShell=extractExterior({root:smallParts},{},'high');
+try{
+ assert.deepEqual(Object.values(smallShell).map(g=>g.userData.slot.id),['wall-siding'],
+   'only wall siding survives the small-part cutoff');
+}finally{
+ for(const g of Object.values(smallShell))g.dispose();
+ for(const g of geos)g.dispose();for(const m of mats)m.dispose();instances.geometry.dispose();instances.material.dispose();instances.dispose();
+}
+console.log('ok narrow small wall siding exemption');
 // Equal slots with distinct library identities must stay separate.
 const idsRoot=new THREE.Group();
 for(const id of ['brick','plaster']){const g=new THREE.BoxGeometry(),m=new THREE.MeshBasicMaterial({name:'siding'});m.userData.materialId=id;idsRoot.add(new THREE.Mesh(g,m));}

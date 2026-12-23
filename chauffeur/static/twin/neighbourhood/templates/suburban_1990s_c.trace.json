@@ -6,6 +6,7 @@
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/349950475",
     "licence": "ODbL",
+    "attribution": "© OpenStreetMap contributors",
     "era": 1988,
     "note": "Oregon Metro RLIS taxlot 21E06DB03700, YEARBUILT 1988",
     "photo": {
