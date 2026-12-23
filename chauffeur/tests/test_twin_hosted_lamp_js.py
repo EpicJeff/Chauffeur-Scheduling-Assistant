@@ -668,7 +668,7 @@ console.log('ALL PASSED');
 """
 
 
-def run():
+def run(timeout=90):
     fixture = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text())
     sys.path.insert(0, str(ROOT))
     from services.twin_model_bridge import assemble, flatten
@@ -679,7 +679,7 @@ def run():
         driver, config = Path(temp) / 'driver.mjs', Path(temp) / 'config.json'
         driver.write_text(DRIVER, encoding='utf-8')
         config.write_text(json.dumps({'root': ROOT.as_posix(), 'flat': flat, 'kit': kit}), encoding='utf-8')
-        result = subprocess.run([shutil.which('node'), str(driver), str(config)], capture_output=True, text=True, timeout=90)
+        result = subprocess.run([shutil.which('node'), str(driver), str(config)], capture_output=True, text=True, timeout=timeout)
         print(result.stdout, end='')
         if result.returncode:
             raise AssertionError(result.stderr)

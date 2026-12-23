@@ -21,7 +21,13 @@ DRIVER += B.DRIVER[B.DRIVER.index('const building ='):B.DRIVER.index('async func
 DRIVER += r"""
 const B = await import(file('static/twin/bake/baker.js'));
 const { mountBake, lightsOf, objectLightsOf, bakeLights } = await import(file('static/twin/bake/runtime.js'));
-const { applyObject } = await import(file('static/twin/objects.js'));
+const {applyObject,lampRecord}=await import(file('static/twin/objects.js'));
+const {LampRecords,bindLampRecords,lampRecordsOf}=await import(file('static/twin/lamp_records.js'));
+// What a builder does with a lamp it has placed: its record goes to the registry of the group it stands in.
+const placeLamp=(group,model,piece,id)=>{
+  const records=lampRecordsOf(group)||new LampRecords();
+  bindLampRecords(group,records);records.set(id,lampRecord(model,piece,id));group.add(model);
+};
 const { copyPoint } = await import(file('static/twin/model_anchors.js'));
 const { ATLAS_TIMEOUT_MS } = await import(file('static/twin/bake/lightmap_material.js'));
 let observeEncode = null;
@@ -421,9 +427,10 @@ await check('lamp_object_light_anchors_transform_centroid_and_keep_no_anchor_fal
   const mesh=new THREE.Mesh(new THREE.BoxGeometry(.4,1.2,.4),new THREE.MeshStandardMaterial({color:'#dddddd'}));
   mesh.position.set(.5,.8,-.4); inner.add(mesh); model.add(inner);
   model.userData.modelRecord=record;
-  applyObject(model,{id:'lamp-anchored',object_kind:'lamp',emissive:true,scale:1.5,scale_axes:[1.2,.75,1],
-    mirror_x:true,mirror_y:false,rotation:40,pitch:10,roll:-5},{id:'b:lamp-anchored'});
-  model.position.set(6,1,-7); host.add(model);
+  const piece={id:'lamp-anchored',object_kind:'lamp',emissive:true,scale:1.5,scale_axes:[1.2,.75,1],
+    mirror_x:true,mirror_y:false,rotation:40,pitch:10,roll:-5};
+  applyObject(model,piece,{id:'b:lamp-anchored'});
+  model.position.set(6,1,-7); placeLamp(host,model,piece,'b:lamp-anchored');
   const plain=new THREE.Group();
   plain.add(new THREE.Mesh(new THREE.BoxGeometry(.5,1.5,.5).translate(0,.75,0),new THREE.MeshStandardMaterial({color:'#dddddd'})));
   plain.userData.modelRecord={anchors:[]};
@@ -483,7 +490,7 @@ await check('lamp_heavy_stand_in_branches_match_full_model_light_point', async (
     for (const [id,model] of [['b:full',full],['b:early',early],['b:fallback',fallback]]) {
       applyObject(model,piece,{id});
       model.position.set(6,1,-7);
-      host.add(model);
+      placeLamp(host,model,piece,id);
     }
     root.updateMatrixWorld(true);
     const {lights}=objectLightsOf(root,{markers:[]});

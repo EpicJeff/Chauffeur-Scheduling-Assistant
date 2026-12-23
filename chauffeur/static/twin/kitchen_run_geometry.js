@@ -33,7 +33,8 @@ function clip(poly,axis,value,sign){
   return out;
 }
 
-export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePrefix='kitchen-run',corners=runCorners(building,{butts:true})}){
+// `detail` is the tier the shapes are drawn at, `tier` the one their materials are made for.
+export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=tier,seed,bakePrefix='kitchen-run',corners=runCorners(building,{butts:true})}){
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,whiteAppliance,buildApplianceModel}=ctx;
   let container=null;
@@ -43,7 +44,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,seed,bakePr
     const owner=building.runs.find(r=>r.id===c.owner),parsed=kitchenRun(owner),elements=parsed.elements;
     if(parsed.extension?.end===c.owner_end)return false;
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
-  }),buttPairs=corners.filter(c=>c.butt),high=tier==='high'||tier==='max',reveal=high?gap:0;
+  }),buttPairs=corners.filter(c=>c.butt),high=detail==='high'||detail==='max',reveal=high?gap:0;
   for(const run of runs){
     if(lost(run)||runError(building,run))continue;
     if(!container){

@@ -58,7 +58,12 @@ def orders(area):
 
 
 CAPTURE = r"""
-registerHooks({load(url,ctx,next){
+registerHooks({resolve(spec,ctx,next){
+ // The committed generator brings its own objects.js and lit_extents.js: they change together.
+ return ['./objects.js','./lit_extents.js'].includes(spec)&&ctx.parentURL?.endsWith('?baseline')?{url:file('static/twin/'+spec.slice(2))+'?baseline',shortCircuit:true}:next(spec,ctx);
+},load(url,ctx,next){
+ if(url===file('static/twin/objects.js')+'?baseline')return {format:'module',shortCircuit:true,source:input.baselineObjects};
+ if(url===file('static/twin/lit_extents.js')+'?baseline')return {format:'module',shortCircuit:true,source:input.baselineLitExtents};
  if(url===file('static/twin/gutters.js')){const r=next(url,ctx);return {...r,source:String(r.source).replace(
   'return surface===null?ceiling:surface;', 'const top=surface===null?ceiling:surface;globalThis.__finalPostCap?.(c,top);return top;')};}
  if(!url.startsWith(file('static/twin/twin_generator.js')))return next(url,ctx);
@@ -206,9 +211,10 @@ class Final(unittest.TestCase):
                                      1.25 if s['plane_edges'][side] == index else 0)
 
     def test_runtime(self):
-        baseline = subprocess.check_output(['git', 'show', 'HEAD:chauffeur/static/twin/twin_generator.js'], cwd=ROOT, text=True, encoding='utf-8')
+        baseline, objects, lit_extents = (subprocess.check_output(['git', 'show', f'HEAD:chauffeur/static/twin/{name}'], cwd=ROOT, text=True, encoding='utf-8')
+                             for name in ('twin_generator.js', 'objects.js', 'lit_extents.js'))
         migrated = [migrate_awnings(legacy())[0]]
-        code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), baseline=baseline,
+        code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), baseline=baseline, baselineObjects=objects, baselineLitExtents=lit_extents,
             orders=[orders([[5,-4],[15,-4],[15,0],[5,0]]),
                     orders([[5,-4],[15,-4],[15,-2],[12,-2],[12,0],[5,0]])], migrated=migrated), timeout=240)
         print(output)
