@@ -14,10 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from services.twin_plan import normalize
 from tools.neighbourhood_template import compile_trace, derive_openings, stretch_value
-from twin_editor_dom import run_node
 from twin_template_elastic import CHECKS
 from test_twin_neighbourhood_template_proof_js import GATES
-from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, template_kit
+from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_template_shards
 
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
@@ -339,7 +338,7 @@ function cantileverContinuity(source, b, fit, label) {
 const variants=[];
 const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
 const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
-await test('downspout clearance detects a trim-only overlap',()=>{
+if(input.standalone)await test('downspout clearance detects a trim-only overlap',()=>{
  const outline=corners([0,0,30,20]);
  const section={id:'roof',roof:'roof',level:'main',rect:[0,0,30,20],kind:'gable',ridge:'x',
   plate:10,pitch:6,overhang:0,plane_edges:{y0:0,x1:1,y1:2,x0:3},
@@ -381,7 +380,7 @@ const donorUnit=(template,wall)=>{
  return [...rows].sort((a,b)=>counts.get(key(b))-counts.get(key(a))||Number(pair(a))-Number(pair(b))||a.width-b.width||a.sill-b.sill||a.head-b.head||String(a.split??'').localeCompare(String(b.split??'')))[0]
   ||{width:3,sill:3,head:7.5,panels:1};
 };
-await test('full-span gates reject hairline splits in every protected feature',()=>{
+if(input.standalone)await test('full-span gates reject hairline splits in every protected feature',()=>{
  const body={roof:{sections:[]},porches:[],chimneys:[],walls:[],openings:[]};
  const zones={x:[[1.01,1.99],[2.01,2.99]],y:[[10,12]]};
  const rect=[1,0,3,4];
@@ -405,7 +404,7 @@ await test('full-span gates reject hairline splits in every protected feature',(
   assert.throws(()=>protectedEdges(swapped,{x:zones.y,y:zones.x},'suburban_1990s_a'),expected(i));
  }
 });
-for(const fixture of input.donorFixtures)await test(fixture.id+' Python / JS donor agreement',()=>{
+for(const fixture of input.standalone?input.donorFixtures:[])await test(fixture.id+' Python / JS donor agreement',()=>{
  const body=fixture.template.plan.buildings[0],windows=body.openings.filter(o=>o.id.startsWith('derived-')&&o.kind==='window');
  assert.ok(windows.length);
  for(const o of windows){
@@ -553,11 +552,15 @@ for(const template of input.templates){
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });
-  if(sx===sy)await photoDetails(p,label,evidence,[sx,sy]);
+  if(sx===sy){
+   await photoDetails(p,label,evidence,[sx,sy]);
+   console.log('SET_CASE '+JSON.stringify({id:label,fit:sx===0?'authored':sx<0?'min':'max'}));
+  }
  }
 }
 console.log(`${passed} template-set checks passed; ${failed} failed`);
-console.log('PLANS '+JSON.stringify(variants));if(failed)process.exitCode=1;
+console.log('SHARD_RESULT '+JSON.stringify({passed,failed,plans:variants}));
+if(failed)process.exitCode=1;
 """
 
 
@@ -722,14 +725,17 @@ def main():
             assert openings(uploaded) == openings(document['model']), path.name
             exports += 1
     print(f'ok {exports} demo house exports reproduce and pass upload/download validation', flush=True)
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=template_kit(), evidence=EVIDENCE,
-                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows,
-                                       gableFinishPins=GABLE_FINISH_PINS), timeout=850)
-    for line in output.splitlines():
-        if not line.startswith('PLANS '):
-            print(line)
-    assert code is not None, 'Node is required'
-    plans = json.loads(next(line[6:] for line in output.splitlines() if line.startswith('PLANS ')))
+    code, reports = run_template_shards(
+        DRIVER, 'SET_CASE ', 850, standalone=True, omit=('SHARD_RESULT ',),
+        evidence=EVIDENCE, stretchExceptions=STRETCH_EXCEPTIONS,
+        donorFixtures=donor_rows, gableFinishPins=GABLE_FINISH_PINS)
+    assert reports[0]['passed'] + reports[0]['failed'] == 6, 'standalone check count'
+    passed = sum(report['passed'] for report in reports)
+    failed = sum(report['failed'] for report in reports)
+    print(f'{passed} template-set checks passed; {failed} failed')
+    assert passed + failed == 939, 'template-set check count'
+    plans = [plan for report in reports for plan in report['plans']]
+    assert len(plans) == 216, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

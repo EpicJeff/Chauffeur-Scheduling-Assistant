@@ -932,6 +932,14 @@
               "pitch": 8,
               "ridge": "x",
               "overhang": 0.75,
+              "edges": [
+                {},
+                {},
+                {},
+                {
+                  "overhang_ft": 0.25
+                }
+              ],
               "pitch_source": "photos"
             },
             {
@@ -954,7 +962,7 @@
             {
               "id": "porch-hip",
               "level": "main",
-              "kind": "hip",
+              "kind": "gable",
               "rect": [
                 -18.45,
                 -34.7,
@@ -966,7 +974,44 @@
               "ridge": "y",
               "overhang": 0.75,
               "pitch_source": "photos",
-              "porch": true
+              "porch": true,
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ],
+              "ends": {
+                "y0": "hip"
+              }
+            },
+            {
+              "id": "rear-wall-saddle",
+              "level": "main",
+              "kind": "gable",
+              "rect": [
+                -8.25,
+                9.15,
+                16.85,
+                15.3
+              ],
+              "plate": 8.3,
+              "pitch": 2.5,
+              "ridge": "y",
+              "overhang": 0,
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 0.25
+                },
+                {},
+                {
+                  "overhang_ft": 0.25
+                }
+              ],
+              "pitch_source": "default"
             }
           ],
           "extensions": []
@@ -1024,7 +1069,7 @@
       }
     }
   },
-  "size": 9251,
+  "size": 9612,
   "state": {
     "place": {
       "buildings": [
