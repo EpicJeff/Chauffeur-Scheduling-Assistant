@@ -16,7 +16,7 @@ const {houseTypes,housePosition,typePlan}=await import(file('static/twin/neighbo
 const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
 const {houseParts}=await import(file('static/twin/neighbourhood/houses.js'));
-const {NEAR_MAX}=await import(file('static/twin/neighbourhood/view.js'));
+const {NEAR_FT,NEAR_MAX}=await import(file('static/twin/neighbourhood/view.js'));
 const {defaultStage}=await import(file('static/twin/stage_settings.js'));
 const {yardRect,lotRect,distanceFromLot}=await import(file('static/twin/yard_bounds.js'));
 const {wallFloorProfile,openingFloor}=await import(file('static/twin/twin_floors.js'));
@@ -50,6 +50,8 @@ function wallGables(body, w, normal) {
  }
  return gables;
 }
+
+const rayTotals={wall:0,gable:0,fullStoreyGable:0};
 
 async function streetWallRays(type, kitId, label) {
  const plan=typePlan(type),body=plan.buildings[0],ft=.3048;
@@ -146,6 +148,7 @@ async function streetWallRays(type, kitId, label) {
    }
   }
  }finally{meshes.dispose();baked.dispose();material.dispose();}
+ for(const kind of Object.keys(rayTotals))rayTotals[kind]+=counts[kind];
  console.log('STREET_WALL_RAYS '+JSON.stringify({kitId,label,...counts}));
  if(misses.length)console.log('STREET_WALL_MISSES '+JSON.stringify({kitId,label,misses}));
  assert.ok(counts.wall>0,label+' must get wall rays');
@@ -188,6 +191,16 @@ for(const [kitId,kit] of kits) {
  assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
  const representative=regressionTypes[kitId]?procedural.find(t=>t.id===regressionTypes[kitId]):procedural[0];
  assert.ok(representative,kitId+' default procedural representative');
+ const extraProcedural=[];
+ if(kitId==='craftsman') {
+  const id='demo-neighbour-5',fit=selected.assign[id],record=records.find(r=>r.id===id);
+  assert.ok(fit&&record&&distance(record)<=NEAR_FT,'reported demo lot must get a street bake');
+  assert.equal(fit.type,'own:demo-neighbour-5','reported demo lot assignment');
+  const type=selected.types.find(t=>t.id===fit.type);
+  assert.ok(type,'reported demo lot type must exist');
+  assert.equal(type.spec.template,undefined,'reported demo lot uses the volume fallback');
+  extraProcedural.push(type);
+ }
  for(const template of templates) {
   const depth=T.axisLimit(template,'y')*template.depth_ft;
   for(const [fit,delta] of [['authored',[0,0]],['min depth',[0,-depth]],['max depth',[0,depth]]]) {
@@ -197,14 +210,18 @@ for(const [kitId,kit] of kits) {
    await test(label+' street wall skin',()=>streetWallRays(type,kitId,label));
   }
  }
- for(const type of input.full?selected.types:[representative,...fitted]) {
+ for(const type of input.full?selected.types:[representative,...extraProcedural,...fitted]) {
   const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
     :kitId+' '+type.id;
   await test(label+' street wall skin',()=>streetWallRays(type,kitId,label));
  }
 }
 
-assert.equal(passed+failed,input.full?420:78,'wall probe case count');
+assert.equal(passed+failed,input.full?420:79,'wall probe case count');
+assert.deepEqual(rayTotals,input.full
+ ? {wall:129936,gable:29421,fullStoreyGable:27537}
+ : {wall:28383,gable:8565,fullStoreyGable:7944},'wall probe ray totals');
+console.log('STREET_WALL_TOTALS '+JSON.stringify(rayTotals));
 console.log(`${passed} street wall checks passed; ${failed} failed`);
 if(failed)process.exitCode=1;
 """
