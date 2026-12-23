@@ -82,11 +82,12 @@ const openingClearances=(before,after,id)=>{
   }
   for(const [i,b] of rows.entries()){
    // Only openings at overlapping heights compete for horizontal clearance.
-   const a=rows.slice(0,i).findLast(a=>a.sill<b.head&&b.sill<a.head);
-   if(!a)continue;
-   const oa=original(a),ob=original(b);
-   const minimum=derived(a)||derived(b)?1:evidenceMinimum(gapExceptions,id+'|'+w.id+'|'+a.id+'|'+b.id,ob.at-oa.at-(oa.width+ob.width)/2,1);
-   assert.ok(b.at-a.at-(a.width+b.width)/2>=minimum-1e-6,w.id+' / '+a.id+' / '+b.id+' opening gap');
+   for(const a of rows.slice(0,i)){
+    if(a.sill>=b.head||b.sill>=a.head)continue;
+    const oa=original(a),ob=original(b);
+    const minimum=derived(a)||derived(b)?1:evidenceMinimum(gapExceptions,id+'|'+w.id+'|'+a.id+'|'+b.id,ob.at-oa.at-(oa.width+ob.width)/2,1);
+    assert.ok(b.at-a.at-(a.width+b.width)/2>=minimum-1e-6,w.id+' / '+a.id+' / '+b.id+' opening gap');
+   }
   }
  }
  const fixed=body=>{

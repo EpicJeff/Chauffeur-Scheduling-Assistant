@@ -147,20 +147,24 @@
   },
   "porches": [],
   "estimates": [
-    "The entry notch is inset to the sheltered inside corner. The photographed living-room bank has four tall lights.",
+    "The entry notch is inset to the sheltered inside corner. The photographed living-room bank has three two-pane sliders. The openings keep the 15 ft estimated span with two 1 ft posts.",
     "Stacked 0 and 9.75 ft levels close the garage skirt and upper wall without an exposed band on the street face. Plate heights are 8.15, 9.5 and 16.5 ft.",
-    "The plain hipped roof sections match the major profiles and wide eaves. The steeper upper tiers are omitted: an ordinary overlay has its own perimeter, trim and underside instead of a continuous shared slope break.",
+    "Simple roof sections follow the major profiles and wide eaves. The garage pent keeps its front and west slopes and ends in a closed east rake. The wall above its west hip faces the garage roof. The steeper upper tiers are omitted: an ordinary overlay has its own perimeter, trim and underside instead of a continuous shared slope break.",
     "Small outline skews were squared. The left bump, rear body and right return roof continuation, materials, dimensions of the chimney, entry and windows, and pitches are estimates. The garden arch and dish are excluded.",
     "Derived opening derived-patio-living-w8 on living-w8: rule, not photo evidence.",
     "Derived opening derived-left-w2-1 on left-w2: rule, not photo evidence.",
+    "Derived opening derived-left-w2-2 on left-w2: rule, not photo evidence.",
     "Derived opening derived-upper-w2-1 on upper-w2: rule, not photo evidence.",
+    "Derived opening derived-upper-w2-2 on upper-w2: rule, not photo evidence.",
     "Derived opening derived-left-w3-1 on left-w3: rule, not photo evidence.",
     "Derived opening derived-upper-w3-1 on upper-w3: rule, not photo evidence.",
     "Derived opening derived-left-w5-1 on left-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-living-w3-1 on living-w3: rule, not photo evidence.",
     "Derived opening derived-living-w4-1 on living-w4: rule, not photo evidence.",
-    "Derived opening derived-living-w6-1 on living-w6: rule, not photo evidence."
+    "Derived opening derived-living-w5-1 on living-w5: rule, not photo evidence.",
+    "Derived opening derived-living-w6-1 on living-w6: rule, not photo evidence.",
+    "Derived opening derived-living-w8-1 on living-w8: rule, not photo evidence."
   ],
   "levels": [
     {
@@ -646,6 +650,19 @@
         ],
         "exterior": true
       }
+    ],
+    "left-w0": [
+      {
+        "from": [
+          31.9,
+          9.6
+        ],
+        "to": [
+          5.4,
+          9.6
+        ],
+        "exterior": true
+      }
     ]
   },
   "openings": {
@@ -683,14 +700,31 @@
     ],
     "living-w2": [
       {
-        "id": "four-pane-bank",
+        "id": "living-slider-1",
         "kind": "window",
-        "at": 11.5,
-        "width": 15,
+        "at": 6.166667,
+        "width": 4.333333,
         "sill": 1.9,
         "head": 7.4,
-        "window_type": "picture",
-        "panels": 4
+        "window_type": "slider"
+      },
+      {
+        "id": "living-slider-2",
+        "kind": "window",
+        "at": 11.5,
+        "width": 4.333333,
+        "sill": 1.9,
+        "head": 7.4,
+        "window_type": "slider"
+      },
+      {
+        "id": "living-slider-3",
+        "kind": "window",
+        "at": 16.833333,
+        "width": 4.333333,
+        "sill": 1.9,
+        "head": 7.4,
+        "window_type": "slider"
       }
     ],
     "upper-w0": [
@@ -731,6 +765,16 @@
         "head": 6.666666666666667,
         "panels": 2,
         "id": "derived-patio-living-w8",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4.333333,
+        "sill": 1.9,
+        "head": 7.4,
+        "window_type": "slider",
+        "at": 16.75,
+        "id": "derived-living-w8-1",
         "derived": "rule"
       }
     ],
@@ -773,13 +817,22 @@
     "left-w2": [
       {
         "kind": "window",
-        "width": 15,
+        "width": 4.333333,
         "sill": 1.9,
         "head": 7.4,
-        "window_type": "picture",
-        "panels": 4,
-        "at": 13.25,
+        "window_type": "slider",
+        "at": 7.916667,
         "id": "derived-left-w2-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4.333333,
+        "sill": 1.9,
+        "head": 7.4,
+        "window_type": "slider",
+        "at": 18.583333,
+        "id": "derived-left-w2-2",
         "derived": "rule"
       }
     ],
@@ -790,8 +843,18 @@
         "sill": 1.7,
         "head": 5.7,
         "window_type": "casement",
-        "at": 13.25,
+        "at": 7.916667,
         "id": "derived-upper-w2-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 1.7,
+        "head": 5.7,
+        "window_type": "casement",
+        "at": 18.583333,
+        "id": "derived-upper-w2-2",
         "derived": "rule"
       }
     ],
@@ -842,31 +905,36 @@
         "id": "derived-upper-w5-1",
         "derived": "rule"
       }
-    ]
+    ],
+    "living-w5": [
+      {
+        "kind": "window",
+        "width": 4.333333,
+        "sill": 1.9,
+        "head": 7.4,
+        "window_type": "slider",
+        "at": 13.25,
+        "id": "derived-living-w5-1",
+        "derived": "rule"
+      }
+    ],
+    "left-w0": []
   },
   "roof_sections": [
     {
       "id": "garage-pent",
       "level": "main",
-      "kind": "hip",
+      "kind": "shed",
       "rect": [
         5.4,
         4.8,
-        31.9,
+        32.15,
         9.6
       ],
       "plate": 8.15,
       "pitch": 2.5,
       "overhang": 0.7,
       "pitch_source": "photos",
-      "ridge": "y",
-      "ends": {
-        "y1": "gable"
-      },
-      "pitches": {
-        "x0": 3.5,
-        "x1": 3.5
-      },
       "edges": [
         {},
         {
@@ -876,7 +944,39 @@
           "overhang_ft": 0
         },
         {}
-      ]
+      ],
+      "low_side": "y0",
+      "gable_ends": {
+        "x1": "closed"
+      },
+      "roof_group": "garage-pent"
+    },
+    {
+      "id": "garage-pent-west",
+      "level": "main",
+      "kind": "shed",
+      "rect": [
+        5.4,
+        4.8,
+        10,
+        9.6
+      ],
+      "plate": 8.15,
+      "pitch": 3.5,
+      "overhang": 0.7,
+      "pitch_source": "photos",
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ],
+      "low_side": "x0",
+      "roof_group": "garage-pent"
     },
     {
       "id": "bedroom-hip",
@@ -1000,17 +1100,16 @@
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
   "derived_openings_skipped": {
-    "left-w0": "Photo evidence: this street-facing wall is blank.",
     "service-door": "No clear non-street garage wall for a service door; derived convenience opening omitted.",
     "garage-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "garage-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "derived-left-w0-1": "Photo evidence: the wall above the garage pent has no windows.",
+    "derived-left-w0-2": "Photo evidence: the wall above the garage pent has no windows.",
     "left-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "left-w6": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "left-w7": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "living-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "living-w5": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 18.66 ft).",
     "living-w7": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 3.84 ft).",
-    "living-w8": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 31.40 ft).",
     "living-w9": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 5.34 ft).",
     "living-w9-2": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 18.36 ft).",
@@ -1052,7 +1151,8 @@
       35.8
     ]
   ],
-  "observed_blank_fronts": [
-    "left-w0"
-  ]
+  "omit_derived_windows": {
+    "derived-left-w0-1": "Photo evidence: the wall above the garage pent has no windows.",
+    "derived-left-w0-2": "Photo evidence: the wall above the garage pent has no windows."
+  }
 }

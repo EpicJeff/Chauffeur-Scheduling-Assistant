@@ -139,3 +139,17 @@ function horizontalRayMeshes(geometries, material) {
 }
 
 """
+
+
+LOWER_ROOF_SIDE = r"""
+const {roofPoint}=await import(file('static/twin/roof_supports.js'));
+const inRoofRect=(section,point)=>roofPoint(section,point,true)
+ .every((v,k)=>v>=section.rect[k]&&v<=section.rect[k+2]);
+
+// The wall can separate two rooms on the same storey. Only a bearing
+// rectangle ending at the wall tells us which side is below it.
+function lowerRoofSide(roofs, sides) {
+ const bears=sides.map((p,i)=>roofs.some(s=>inRoofRect(s,p)&&!inRoofRect(s,sides[1-i])));
+ return bears[0]===bears[1]?null:bears[0]?0:1;
+}
+"""

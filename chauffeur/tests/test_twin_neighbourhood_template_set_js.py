@@ -31,9 +31,10 @@ EVIDENCE = {
                           stagger=dict(high=['bedroom-slider', 'side-clerestory'], low=['living-pair', 'living-return'],
                                        eaves=['bedroom-gable', 'living-hip'])),
     'split_level_c': dict(door_style='six_panel', garage=[8, 8], dormers=[], cross=[], columns=0, storeys=2,
-                          roofs=['hip', 'hip', 'hip', 'hip', 'hip'], photo_author='Rick Obst',
-                          stagger=dict(high=['bedroom-1', 'bedroom-2', 'bedroom-3'], low=['four-pane-bank'],
-                                       eaves=['bedroom-hip', 'living-hip'])),
+                          roofs=['hip', 'hip', 'hip', 'hip', 'shed', 'shed'], photo_author='Rick Obst',
+                          stagger=dict(high=['bedroom-1', 'bedroom-2', 'bedroom-3'],
+                                       low=['living-slider-1', 'living-slider-2', 'living-slider-3'],
+                                       bank_span=15, eaves=['bedroom-hip', 'living-hip'])),
     'modern_box_a': dict(door_style='fifteen_lite', garage=[16], dormers=[], cross=[], columns=2, storeys=2,
                          roofs=['shed', 'shed', 'shed', 'shed'],
                          front_rail=['front-porch'], reference_author='Thrive Home Builders via U.S. DOE'),
@@ -467,7 +468,7 @@ for(const template of input.templates){
   const delta=[sx*T.axisLimit(template,'x')*template.frontage_ft,sy*T.axisLimit(template,'y')*template.depth_ft],p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];
   variants.push(p);
   if(evidence.stagger&&sx===sy)await test(label+' street-facing stagger '+[sx,sy],()=>{
-   const {high,low,lower,eaves}=evidence.stagger;
+   const {high,low,lower,bank_span,eaves}=evidence.stagger;
    const sill=id=>{
     const o=c.openings.find(o=>o.id===id);
     assert.equal(o.kind,'window');
@@ -477,6 +478,15 @@ for(const template of input.templates){
    };
    assert.ok(Math.min(...high.map(sill))-Math.max(...low.map(sill))>=4,'window rows are staggered');
    if(lower)assert.ok(sill(lower)>=1&&sill(lower)<=1.5,'lower sill just above grade');
+   if(bank_span){
+    const units=low.map(id=>c.openings.find(o=>o.id===id));
+    const [first,,last]=units;
+    assert.ok(units.every(o=>o.wall===first.wall&&o.width===first.width&&o.window_type==='slider'&&
+     o.panels===undefined&&o.sill===1.9&&o.head===7.4),'three equal sliders on one wall');
+    assert.ok(Math.abs(last.at-first.at+first.width-bank_span)<1e-5,'bank keeps its overall span');
+    for(const [i,o] of units.slice(1).entries())
+     assert.ok(Math.abs(o.at-units[i].at-o.width-1)<1e-6,'one foot between sliders');
+   }
    const [tall,short]=eaves.map(id=>c.roof.sections.find(s=>s.id===id));
    assert.ok(tall.plate-short.plate>=4,'eaves are staggered');
   });

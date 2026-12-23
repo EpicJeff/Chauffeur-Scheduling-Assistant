@@ -350,11 +350,11 @@
             "id": "left-w0",
             "level": "main",
             "from": [
-              -31,
+              -4.5,
               -12.6
             ],
             "to": [
-              -4.5,
+              -31,
               -12.6
             ],
             "height": 8.85,
@@ -362,20 +362,20 @@
             "exterior": true,
             "footprint": [
               [
-                -30.75,
-                -12.35
-              ],
-              [
-                -4.75,
-                -12.35
-              ],
-              [
                 -4.75,
                 -12.85
               ],
               [
                 -30.75,
                 -12.85
+              ],
+              [
+                -30.75,
+                -12.35
+              ],
+              [
+                -4.75,
+                -12.35
               ]
             ]
           },
@@ -1304,14 +1304,33 @@
             "wall": "living-w0"
           },
           {
-            "id": "four-pane-bank",
+            "id": "living-slider-1",
             "kind": "window",
-            "at": 11.5,
-            "width": 15,
+            "at": 6.166667,
+            "width": 4.333333,
             "sill": 1.9,
             "head": 7.4,
-            "window_type": "picture",
-            "panels": 4,
+            "window_type": "slider",
+            "wall": "living-w2"
+          },
+          {
+            "id": "living-slider-2",
+            "kind": "window",
+            "at": 11.5,
+            "width": 4.333333,
+            "sill": 1.9,
+            "head": 7.4,
+            "window_type": "slider",
+            "wall": "living-w2"
+          },
+          {
+            "id": "living-slider-3",
+            "kind": "window",
+            "at": 16.833333,
+            "width": 4.333333,
+            "sill": 1.9,
+            "head": 7.4,
+            "window_type": "slider",
             "wall": "living-w2"
           },
           {
@@ -1357,6 +1376,17 @@
           },
           {
             "kind": "window",
+            "width": 4.333333,
+            "sill": 1.9,
+            "head": 7.4,
+            "window_type": "slider",
+            "at": 16.75,
+            "id": "derived-living-w8-1",
+            "wall": "living-w8",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
             "width": 2.8,
             "sill": 1.7,
             "head": 5.7,
@@ -1390,13 +1420,23 @@
           },
           {
             "kind": "window",
-            "width": 15,
+            "width": 4.333333,
             "sill": 1.9,
             "head": 7.4,
-            "window_type": "picture",
-            "panels": 4,
-            "at": 13.25,
+            "window_type": "slider",
+            "at": 7.916667,
             "id": "derived-left-w2-1",
+            "wall": "left-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 4.333333,
+            "sill": 1.9,
+            "head": 7.4,
+            "window_type": "slider",
+            "at": 18.583333,
+            "id": "derived-left-w2-2",
             "wall": "left-w2",
             "why": "Derived by rule from front units; not photographic evidence."
           },
@@ -1406,8 +1446,19 @@
             "sill": 1.7,
             "head": 5.7,
             "window_type": "casement",
-            "at": 13.25,
+            "at": 7.916667,
             "id": "derived-upper-w2-1",
+            "wall": "upper-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 2.8,
+            "sill": 1.7,
+            "head": 5.7,
+            "window_type": "casement",
+            "at": 18.583333,
+            "id": "derived-upper-w2-2",
             "wall": "upper-w2",
             "why": "Derived by rule from front units; not photographic evidence."
           },
@@ -1454,6 +1505,17 @@
             "id": "derived-upper-w5-1",
             "wall": "upper-w5",
             "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 4.333333,
+            "sill": 1.9,
+            "head": 7.4,
+            "window_type": "slider",
+            "at": 13.25,
+            "id": "derived-living-w5-1",
+            "wall": "living-w5",
+            "why": "Derived by rule from front units; not photographic evidence."
           }
         ],
         "porches": [],
@@ -1462,18 +1524,17 @@
             {
               "id": "garage-pent",
               "level": "main",
-              "kind": "hip",
+              "kind": "shed",
               "rect": [
                 -31,
                 -17.4,
-                -4.5,
+                -4.25,
                 -12.6
               ],
               "plate": 8.15,
               "pitch": 2.5,
               "overhang": 0.7,
               "pitch_source": "photos",
-              "ridge": "y",
               "edges": [
                 {},
                 {
@@ -1484,13 +1545,38 @@
                 },
                 {}
               ],
-              "ends": {
-                "y1": "gable"
+              "low_side": "y0",
+              "gable_ends": {
+                "x1": "closed"
               },
-              "pitches": {
-                "x0": 3.5,
-                "x1": 3.5
-              }
+              "roof_group": "garage-pent"
+            },
+            {
+              "id": "garage-pent-west",
+              "level": "main",
+              "kind": "shed",
+              "rect": [
+                -31,
+                -17.4,
+                -26.4,
+                -12.6
+              ],
+              "plate": 8.15,
+              "pitch": 3.5,
+              "overhang": 0.7,
+              "pitch_source": "photos",
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ],
+              "low_side": "x0",
+              "roof_group": "garage-pent"
             },
             {
               "id": "bedroom-hip",
@@ -1801,7 +1887,7 @@
       }
     }
   },
-  "size": 14444,
+  "size": 15917,
   "state": {
     "place": {
       "buildings": [
