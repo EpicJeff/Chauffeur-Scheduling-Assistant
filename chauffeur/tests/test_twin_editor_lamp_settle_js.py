@@ -209,6 +209,56 @@ await only('a small correction received during a gesture is accepted when the ge
   assert.equal(settles.length,from,x+': nothing to settle');
  }
 });
+// A save answered under a gesture that ends without an edit. `drag` is what the pointer does to the drawn plan.
+async function answeredUnder(reply,{drag=()=>{},end}){
+ let dragging=false,open;globalThis.editorTestDragging=()=>dragging;
+ gate=new Promise(r=>open=r);answer=reply;const from=settles.length,built=rebuilds,save=window.__twinEditor.op(offset('wall',.1004));await wait(60);
+ dragging=true;drag();open();gate=null;await save;await wait(80);answer=p=>p;
+ try{assert.deepEqual(settles.slice(from),[],'nothing under the pointer');await end(()=>{dragging=false;});}finally{dragging=false;}
+ await quiet();return {settles:settles.slice(from),rebuilds:rebuilds-built};
+}
+const dragWall=()=>{const moved=structuredClone(v.plan);moved.buildings[0].items.find(i=>i.id==='wall').host.at=5;v.rebuildLevel('b','L1',moved,{items:['wall']});};
+// gizmo3d.js finish(): the pointer is let go first, then the plan of the queue is drawn again for the dragged piece.
+const gizmoCancel=async free=>{free();v.rebuildLevel('b','L1',sceneOptions.getPlan(),{items:['wall']});await sceneOptions.onGestureEnd();};
+const fromDocument=type=>async free=>{free();const e=new Event(type);e.pointerId=9;e.key='Escape';document.dispatchEvent(e);await wait(20);};
+const freeAt=x=>p=>{p.buildings[0].items.find(i=>i.id==='free').position=[x,5];return p;};
+// A local edit drops an offset of 0, so an answer must not send one.
+const cabinetBy=inches=>p=>{const e=p.buildings[0].runs[0].elements[0];if(inches)e.forward_in=inches;else delete e.forward_in;return p;};
+await only('a gizmo drag cancelled onto the corrected plan leaves the view, the bake and the button on it',async()=>{
+ for(const x of [4.0003,4.0002]){
+  const r=await answeredUnder(freeAt(x),{drag:dragWall,end:gizmoCancel});
+  assert.equal(shown.buildings[0].items.find(i=>i.id==='free').position[0],x);await agrees('free lamp at '+x);
+  assert.deepEqual(r,{settles:[],rebuilds:0},'nothing to settle');
+ }
+});
+await only('a gizmo drag cancelled onto a plan that moved the cabinet under another lamp settles that lamp once',async()=>{
+ const r=await answeredUnder(cabinetBy(.0002),{drag:dragWall,end:gizmoCancel});await agrees('cabinet');
+ assert.deepEqual(r,{settles:['patch'],rebuilds:0});
+ assert.deepEqual((await send(offset('wall',.1004))).settles,[],'and not again');
+});
+await only('a cabinet that really moved under a cancelled gizmo drag is drawn where it is saved',async()=>{
+ const reach=root=>{
+  let low=Infinity,high=-Infinity;const p=new T.Vector3();root.updateMatrixWorld(true);
+  root.traverse(o=>{
+   if(!o.isMesh)return;const at=o.geometry.attributes.position,index=o.geometry.index;
+   for(const s of o.userData.snapRanges||[{...o.userData,start:0,count:index?.count??at.count}])if(s.pieceId==='run:0')
+    for(let i=s.start;i<s.start+s.count;i++){p.fromBufferAttribute(at,index&&!o.userData.snapRanges?index.getX(i):i).applyMatrix4(o.matrixWorld);low=Math.min(low,p.x+p.z);high=Math.max(high,p.x+p.z);}
+  });return [low,high];};
+ for(const inches of [3,0]){
+  await answeredUnder(cabinetBy(inches),{drag:dragWall,end:gizmoCancel});await agrees('cabinet by '+inches);
+  const twin=coldTwin(structuredClone(shown),kit,'low',{viewing:false});await twin.ready;
+  try{const want=reach(twin.root),have=reach(v.scene);assert.ok(Number.isFinite(want[0]));want.forEach((n,i)=>assert.ok(Math.abs(n-have[i])<1e-3,`${inches} in: ${have} not ${want}`));}
+  finally{disposeObject(twin.root);}
+ }
+});
+await only('a library row let go off the canvas, or cancelled, pays from the document events alone',async()=>{
+ for(const [type,x] of [['pointerup',4.0001],['pointercancel',4.0002],['keyup',4.0003]]){
+  const r=await answeredUnder(freeAt(x),{end:fromDocument(type)});await agrees(type);assert.deepEqual(r,{settles:[],rebuilds:0},type);
+ }
+ const r=await answeredUnder(cabinetBy(.0004),{end:fromDocument('pointerup')});await agrees('cabinet');assert.equal(r.settles.length,1,'one settle');
+ const who=await answeredUnder(p=>{p.buildings[0].items[1].src={person:'under a drag'};return p;},{end:fromDocument('pointerup')});
+ await agrees('provenance');assert.deepEqual(who,{settles:[],rebuilds:0},'who made a change generates nothing');
+});
 assert.deepEqual(escaped,[],'no asynchronous errors');assert.deepEqual(domErrors,[]);assert.deepEqual(notices,[]);
 console.log(`${passed}/${passed+failed} passed`);
 window.dispatchEvent(new Event('pagehide'));v.dispose();process.exit(failed?1:0);

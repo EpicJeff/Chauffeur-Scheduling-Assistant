@@ -760,6 +760,7 @@ await check('a fence lamp turned, swapped and removed in the open editor signs t
 });
 // A model that answers after its readiness deadline (15 s, shortened here) draws itself into whatever scene is there.
 const { PICK_LAYER: PICKS } = await import(file('static/twin/twin_generator.js'));
+const { modelWaiters } = await import(file('static/twin/twin_library.js'));
 const lateModel = { ...plainLod, glow: ['Shade'] }, rest = (ms, after = setTimeout) => new Promise(r => after(r, ms));
 let holds = 0;
 async function holding(fn, record = lateModel) {
@@ -860,7 +861,6 @@ const movingPlan = (asset, drafts) => {
   return plan;
 };
 const everyItem = Object.keys(placings), softItems = everyItem.filter(id => id !== 'lamp');
-const hostedItems = everyItem.filter(id => id !== 'loose'); // a preview does not carry a drawn free item yet
 const waits = {
   'patched, then deformed': async (view, first, settle) => { await settle(placed(placed(first, softItems, 1), ['lamp'], 1), 'patch'); return settle(placed(view.plan, softItems, 2), 'deform'); },
   'deformed': (view, first, settle) => settle(placed(first, softItems, 2), 'deform'),
@@ -872,11 +872,11 @@ const waits = {
   'deformed, then undone': async (view, first, settle) => { await settle(placed(first, softItems, 2), 'deform'); return settle(structuredClone(first), 'deform'); },
   'dragged and cancelled': (view, first) => { for (const n of [2, 0]) view.rebuildLevel('b1', 'L1', placed(first, everyItem, n), { items: everyItem }); return first; },
   'dragged, the model comes, released': async (view, first, settle, arrive) => {
-    view.rebuildLevel('b1', 'L1', placed(first, hostedItems, 1), { items: everyItem }); await arrive();
-    view.rebuildLevel('b1', 'L1', placed(first, hostedItems, 2), { items: everyItem }); return settle(placed(first, hostedItems, 2), 'patch');
+    view.rebuildLevel('b1', 'L1', placed(first, everyItem, 1), { items: everyItem }); await arrive();
+    view.rebuildLevel('b1', 'L1', placed(first, everyItem, 2), { items: everyItem }); return settle(placed(first, everyItem, 2), 'patch');
   },
   'dragged, the model comes, cancelled': async (view, first, settle, arrive) => {
-    view.rebuildLevel('b1', 'L1', placed(first, hostedItems, 2), { items: everyItem }); await arrive();
+    view.rebuildLevel('b1', 'L1', placed(first, everyItem, 2), { items: everyItem }); await arrive();
     view.rebuildLevel('b1', 'L1', structuredClone(first), { items: everyItem }); return first;
   },
 };
@@ -903,11 +903,96 @@ for (const [name, act] of Object.entries(waits)) await check(`a model that comes
   });
   assert.deepEqual(failures, []);
 });
+await check('a lamp still owes its seat after a cancelled drag stamps the plan that moved its cabinet, drawn or not', async () => {
+  const failures = [], nudged = plan => { const next = structuredClone(plan); next.buildings[0].runs[0].elements[0].forward_in = .0004; return next; };
+  const drawn = groupPlan(), after = nudged(drawn);
+  await withEditor(drawn, 'high', async view => {
+    const dragged = structuredClone(drawn); itemOf(dragged, 'sconce').host.at = 5;
+    view.rebuildLevel('b1', 'L1', dragged, { items: ['sconce'] });
+    view.rebuildLevel('b1', 'L1', structuredClone(after), { items: ['sconce'] });
+    assert.equal(view.lampsSeated(after), false, 'the plan on show does not hide it');
+    assert.equal(view.hasPendingPreview({ release: true }), true, 'a settle is owed');
+    assert.equal((await view.settle(structuredClone(after))).path, 'patch', 'the lamp is generated again');
+    failures.push(...sameLamps(await coldLamps(after), view.scene, after, 'drawn'));
+    assert.equal(view.hasPendingPreview(), false, 'paid'); assert.equal(view.acceptPlan(structuredClone(after)), true);
+  });
+  for (const early of [true, false]) await holding(async (asset, arrive) => {
+    const first = groupPlan(b => { b.items[0].asset = asset; }), saved = nudged(first), label = early ? 'came before the settle' : 'came after the settle';
+    await withEditor(first, 'high', async view => {
+      view.rebuildLevel('b1', 'L1', structuredClone(saved), { items: ['sconce'] });
+      assert.equal(view.lampsSeated(saved), false, label);
+      if (early) await arrive();
+      assert.equal((await view.settle(structuredClone(saved))).path, 'patch', label);
+      await arrive(); await rest(80);
+      failures.push(...sameLamps(await coldLamps(saved), view.scene, saved, label)); assert.equal(view.hasPendingPreview(), false, label);
+    });
+  });
+  assert.deepEqual(failures, []);
+});
+const drawnOff = async (view, plan, tier, items, label) => {
+  const cold = buildTwin(structuredClone(plan), kit, tier, { viewing: false }), failures = []; await cold.ready;
+  try {
+    for (const id of items) {
+      const want = itemPoints(cold.root, id), have = itemPoints(view.scene, id);
+      if (have.length !== want.length) { failures.push(`${label}, ${id}: ${have.length} points drawn, not ${want.length}`); continue; }
+      const off = Math.max(0, ...want.map((p, i) => Math.hypot(...p.map((v, k) => v - have[i][k])))) / FT;
+      if (off > 1e-3) failures.push(`${label}, ${id}: ${off} ft away`);
+    }
+  } finally { disposeObject(cold.root); }
+  return failures;
+};
+const raisedPlan = asset => {
+  const plan = movingPlan(asset, true), b = plan.buildings[0];
+  b.items.push({ id: 'post', asset, object_kind: 'lamp', emissive: true, rotation: 0, scale: 1, state: 'settled', level: 'L1', position: [4, 5] });
+  b.fixtures.push({ id: 'post', kind: 'box', rect: [3.5, 4.5, 4.5, 5.5], height: 1, level: 'L1', state: 'settled' });
+  return plan;
+};
+const raised = (plan, id) => { const next = structuredClone(plan), item = itemOf(next, id); if (id === 'sconce') item.host.z += 2; else item.elevation = 2; return next; };
+for (const end of ['cancelled', 'released', 'deleted']) await check(`a model that comes under a height drag waits for its end: ${end}`, async () => {
+  const failures = [];
+  for (const id of ['post', 'sconce']) for (const gesture of [true, false]) await holding(async (asset, arrive) => {
+    const first = raisedPlan(asset), up = raised(first, id), label = `${id}, ${end}${gesture ? ', pointer down' : ''}`;
+    await withEditor(first, 'high', async view => {
+      let down = gesture; view.isGestureActive = () => down;
+      const before = itemPoints(view.scene, id).length; assert.ok(before, `${label}: a fallback is drawn`);
+      view.rebuildLevel('b1', 'L1', structuredClone(up), { items: [id] }); await arrive();
+      assert.equal(itemPoints(view.scene, id).length, before, `${label}: nothing arrives under the drag`);
+      let plan = up;
+      if (end !== 'released') { plan = first; view.rebuildLevel('b1', 'L1', structuredClone(first), { items: [id] }); }
+      if (gesture) { await rest(80); assert.equal(itemPoints(view.scene, id).length, before, `${label}: nothing arrives while the pointer is down`); }
+      if (end === 'deleted') {
+        plan = structuredClone(first); const b = plan.buildings[0];
+        for (const list of ['items', 'fixtures']) b[list] = b[list].filter(i => i.id !== id);
+      }
+      down = false;
+      if (end !== 'cancelled') await view.settle(structuredClone(plan));
+      await rest(150);
+      failures.push(...await drawnOff(view, plan, 'high', [...everyItem, 'post'], label));
+      failures.push(...sameLamps(await coldLamps(plan), view.scene, plan, label).filter(line => !line.includes('pendant drawn')));
+    });
+  });
+  assert.deepEqual(failures, []);
+});
+await check('a model held under a drag is let go when the editor closes', async () => {
+  await holding(async (asset, arrive) => {
+    const base = liveModels(), first = raisedPlan(asset), { dispose } = THREE.BufferGeometry.prototype; let freed = 0;
+    try {
+      await withEditor(first, 'high', async view => {
+        view.isGestureActive = () => true; const before = itemPoints(view.scene, 'post').length;
+        await arrive(); assert.equal(itemPoints(view.scene, 'post').length, before);
+        THREE.BufferGeometry.prototype.dispose = function() { if (this.userData.bakeExcluded) freed++; return dispose.call(this); };
+      });
+    } finally { THREE.BufferGeometry.prototype.dispose = dispose; }
+    assert.ok(freed > 0, 'the held copies are disposed'); assert.equal(liveModels(), base);
+    await rest(120); assert.equal(liveModels(), base, 'and nothing is drawn later');
+  });
+});
 await check('an item keeps no claim on a model that can never come, and keeps it past the deadline of one that can', async () => {
   const { buildStructurePatch } = await import(file('static/twin/twin_generator.js')), { structurePatch } = await import(file('static/twin/structure_patch.js'));
   const { installOpeningPatch } = await import(file('static/twin/opening_patch.js'));
-  // The sconce's own model is there from the start.
-  const claims = model => [...model.pendingItems.keys()].filter(key => key !== 'b1:sconce').sort();
+  const claims = model => [...model.pendingItems.keys()].sort();
+  const ordinary = buildTwin(groupPlan(), kit, 'high', { viewing: false }); await ordinary.ready;
+  assert.deepEqual(claims(ordinary.buildings.get('b1').model), [], 'an ordinary cold build waits for nothing'); disposeObject(ordinary.root);
   const adopt = async (twin, first, next) => {
     const [before, after] = [first, next].map(p => p.buildings[0]), scope = structurePatch(before, after), { model, domains } = twin.buildings.get('b1');
     const patch = buildStructurePatch(next, after, scope, kit, 'high', { viewing: false, reuseMaterials: model.materials }); await patch.ready;
@@ -1016,7 +1101,9 @@ await check('a yard edit while a yard lamp still loads keeps the lamp, and reuse
     };
     try {
       view.materialWatcher?.stop?.(); for (let i = 0; i < 4000 && view.yardSettling; i++) await rest(5);
+      const waiters = modelWaiters(asset); assert.ok(waiters > 0, 'the yard waits');
       let plan = await fenced(await fenced(first, 10), 14); assert.ok(!yard().userData.yardReusedParts.includes('furniture'), 'still loading');
+      assert.equal(modelWaiters(asset), waiters, 'only the shown yard waits, not the ones it replaced');
       await arrive({ fail });
       if (!fail) {
         assert.deepEqual(differs((await yardLamp(plan, 'max', true)).lamp, lampOf(view.scene, plan), 'late'), []);
@@ -1026,6 +1113,17 @@ await check('a yard edit while a yard lamp still loads keeps the lamp, and reuse
       if (!fail) assert.deepEqual(differs((await yardLamp(plan, 'max', true)).lamp, lampOf(view.scene, plan), 'reused'), []);
     } finally { view.dispose(); }
     assert.equal(liveModels(), base, 'a closed editor keeps none');
+  });
+});
+await check('a closed yard, and one whose build failed, no longer wait for a model', async () => {
+  await holding(async (asset, arrive) => {
+    const plan = sitePlan(asset, undefined, fence), shown = await yardOf(structuredClone(plan), 'high'); assert.ok(modelWaiters(asset) > 0);
+    disposeObject(shown); assert.equal(modelWaiters(asset), 0, 'closed');
+    const material = new THREE.MeshStandardMaterial();
+    Object.defineProperty(material.userData, 'ready', { get: () => Promise.reject(new Error('injected')) });
+    await assert.rejects(buildYard(structuredClone(plan), kit, 'high', { stage, viewing: false, materials: new Map([['test', material]]) }), /injected/);
+    assert.equal(modelWaiters(asset), 0, 'failed');
+    await arrive();
   });
 });
 await check('a yard build that fails keeps no lit points, also from a model that comes later, and leaves the shown yard alone', async () => {
@@ -1049,6 +1147,27 @@ await check('a yard build that fails keeps no lit points, also from a model that
     assert.equal(liveModels(), held, `${where}: the shown yard keeps its points`); assert.deepEqual(allLamps(shown, plan), before);
     armed = false; disposeObject(shown); assert.equal(liveModels(), base, `${where}: a closed yard keeps none`);
   }, { ...lateModel, glow: ['Brass'] });
+});
+await check('closed yards are collected while a model they waited for never answers', async () => {
+  const v8 = await import('node:v8'), vm = await import('node:vm'); v8.setFlagsFromString('--expose-gc');
+  const gc = vm.runInNewContext('gc');
+  await holding(async asset => {
+    const yards = [], first = sitePlan(asset, undefined, fence);
+    // Its own function, so that no local of this one keeps a yard.
+    await (async () => {
+      let shown = null;
+      for (let i = 0; i < 3; i++) {
+        const next = structuredClone(first);
+        if (i) next.site.fence.push({ id: 'fence:' + i, type: 'panel', height: 6, polyline: [[i * 3, -20], [i * 3, -10]] });
+        const { group } = await buildYard(next, kit, 'high', { viewing: false, stage, previous: shown }); group.userData.adoptParts();
+        if (shown) disposeObject(shown, { keepMaterials: new Set(group.userData.materials.values()) });
+        yards.push(new WeakRef(group)); shown = group;
+      }
+      disposeObject(shown);
+    })();
+    for (let i = 0; i < 20 && yards.some(yard => yard.deref()); i++) { await rest(20); gc(); }
+    assert.equal(yards.filter(yard => yard.deref()).length, 0);
+  });
 });
 const crowd = (hung, chairs = 200) => groupPlan(b => {
   const [lamp] = b.items;

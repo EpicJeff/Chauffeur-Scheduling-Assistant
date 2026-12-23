@@ -1887,7 +1887,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     }
     const drafted = piece => {
       const id = `${b.id}:${piece.id}`;
-      if (lamps && piece.object_kind === 'lamp' && !lamps.has(id)) lamps.set(id, draftedLamp(piece));
+      if (lamps && piece.object_kind === 'lamp' && !lamps.has(id)) lamps.set(id, { ...draftedLamp(piece), seatedFor: seatedFor(piece, b) });
     };
     ordered.forEach(l => { levelElevations[levelKey(l.id)] = base + l.elevation; });
     const wallFull = {}, wallCut = {};
@@ -6840,7 +6840,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);
       }
       drafted(item);
-      const seatOwner = seatedFor(item);
+      const seatOwner = seatedFor(item, b);
       const fallback = fixtureFallbacks.get(item.id);
       // Keep an expired request's fallback separate from shared batches, so a
       // late model can replace just that item without disturbing its neighbours.
@@ -6849,7 +6849,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const key = `${b.id}:${item.id}`;
       // Who may draw this item's model. A patch that replaces or deletes the item drops the entry, and a patch's
       // own entry moves to the live model with its pieces while its model is still loading: a late model is drawn
-      // only while the building it would be drawn in still holds this very entry. The entry goes when a late
+      // only while the building it would be drawn in still holds this very entry. The entry goes when the
       // model is drawn, or when the load fails for good and the fallback is up; an overdue load keeps it.
       const pending = {
         live: null, tried: false, drawn: false, failed: false,
@@ -6874,7 +6874,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const { live } = pending;
         pending.tried = true;
         if (source) pending.drawn = true;
-        if (source && late || pending.failed) pending.forget();
+        if (pending.drawn || pending.failed) pending.forget();
         if (!live) return drawItem(source, late);
         // The patch is gone. Draw in its detached groups, then exchange this one item in the live building.
         const install = () => {
@@ -6891,9 +6891,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!live.onLateItem) install();
         else if (live.onLateItem(install) === false && source) disposeObject(source);
       };
-      // A preview or an accepted move only deforms what is drawn, so a late model takes its place from the building
-      // the view shows now (`building`, set by the view that adopts this model). The seat stays the one measured
-      // here: a lamp hung on a piece keeps it, and its record says which placement it was measured for.
+      // The view that shows this building may hold a late model back (`hold`) while a gesture previews over the
+      // accepted plan. Whether it is still wanted is asked when it is let through.
+      const arrive = source => {
+        const { hold } = pending.owner().pendingItems, install = () => draw(source, true);
+        if (hold) hold(install); else install();
+      };
+      // An accepted move only deforms what is drawn, so a late model takes its place from the building the view shows
+      // now (`building`, set by the view that adopts this model). The seat stays the one measured here: a lamp hung
+      // on a piece keeps it, and its record says what it was measured on.
       const standing = late => {
         const captured = { home: b, piece: item, at: point };
         const home = late && pending.owner().pendingItems.building?.(), piece = home && home.items?.find(i => i.id === item.id);
@@ -6989,13 +6995,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         models.set(asset, loadModel(asset, modelKit, model => {
           const waiting = lateItems.get(asset).filter(entry => entry.pending.wanted());
           if (!waiting.length) disposeObject(model);
-          for (const entry of waiting) entry.draw(model.clone(true), true);
+          for (const entry of waiting) entry.arrive(model.clone(true));
         }, { tier: modelTier, editor: !viewing, onFailure: lighter => {
           onAssetFailure();
           if (!lighter) for (const entry of lateItems.get(asset)) entry.pending.fail();
         } }));
       }
-      lateItems.get(asset).push({ pending, draw });
+      lateItems.get(asset).push({ pending, arrive });
       source = await models.get(asset);
       draw(source?.clone(true));
     });

@@ -7,7 +7,8 @@
 //   frame      the model frame it is hung by, seat its distance from the stored point to the drawn face;
 //   point      its light point in the model's own metres, or lit: the points of its lit parts (lit_extents.js);
 //   lightAt    the drawn light point in the registry's frame: the feet of the building, or of the yard;
-//   seatedFor  for a lamp hung on a piece, the placement fields its seat was measured for.
+//   seatedFor  for a building lamp hung on a piece, what its seat was measured on: its own placement fields, and the
+//              piece's record and frame. Compared with a plan to the last digit, so no plan on show can hide a move.
 // Records are replaced, never changed. A builder writes to its own registry; the live one takes the records over
 // when the patch is installed or the yard is adopted, so a build that is dropped changes nothing.
 import { holdLitPoints, releaseLitPoints } from './lit_extents.js';
@@ -51,42 +52,39 @@ export function lampRecordAt(object, id) {
 // carries the old seat along, so such a lamp may only move through generation.
 export const pieceLamp = item => item?.object_kind === 'lamp' && !!item.host?.piece;
 const PLACEMENT = ['host', 'offset', 'position', 'elevation', 'level', 'rotation', 'pitch', 'roll', 'scale', 'scale_axes', 'mirror_x', 'mirror_y'];
-export const seatedFor = piece => pieceLamp(piece)
-  ? structuredClone(Object.fromEntries(PLACEMENT.map(field => [field, piece[field]]))) : null;
 // Alike to the last digit, leaving out who made a change.
 export const equal = (a, b) => a === b || !!a && !!b && typeof a === 'object' && typeof b === 'object'
   && Object.keys(a).every(key => key === 'src' || equal(a[key], b[key])) && Object.keys(b).every(key => key === 'src' || key in a);
 
-// Lamps the plan now places elsewhere than their seat was measured for: a preview moved them, and only
-// generation can seat them. Null when every lamp has its seat.
+const withoutSource = value => Array.isArray(value) ? value.map(withoutSource) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'src').map(([key, v]) => [key, withoutSource(v)])) : value;
+const hanging = (piece, home) => ({ ...Object.fromEntries(PLACEMENT.map(field => [field, piece[field]])),
+  on: pieceRecord(home, piece.host.piece), frame: pieceFrame(home, piece.host.piece) });
+export const seatedFor = (piece, building) => pieceLamp(piece) ? withoutSource(hanging(piece, building)) : null;
+
+// Lamps the plan now places elsewhere than their seat was measured for, by themselves or by the piece under them:
+// only generation can seat them. Null when every lamp has its seat.
 export function unseatedLamps(records, building) {
   const ids = new Set();
   for (const item of building?.items || []) {
     const hung = pieceLamp(item), record = records?.get(`${building.id}:${item.id}`);
     if (!record || !hung && !record.seatedFor) continue;
     lampRecordStats.compared++;
-    if (!hung || !record.seatedFor || !PLACEMENT.every(field => equal(record.seatedFor[field], item[field]))) ids.add(item.id);
+    if (!hung || !equal(record.seatedFor, hanging(item, building))) ids.add(item.id);
   }
   return ids.size ? ids : null;
 }
 
-// Whether a lamp hung on a piece stands otherwise in one plan than in the other, to the last digit: the plan keys
-// round to 0.001 ft and a light is signed exactly. Reads the hung lamps and the pieces under them, nothing else;
-// a yard lamp's `at` only repeats its host, so it is left out.
-const hungOtherwise = (before, after, was, item) => {
-  lampRecordStats.compared++;
-  const ref = item.host.piece;
-  return !was || !PLACEMENT.every(field => equal(was[field], item[field]))
-    || !equal(pieceRecord(before, ref), pieceRecord(after, ref)) || !equal(pieceFrame(before, ref), pieceFrame(after, ref));
-};
-export function buildingLampsMoved(before, after) {
-  return before !== after && !!after.items?.some(item => pieceLamp(item)
-    && hungOtherwise(before, after, before?.items?.find(p => p.id === item.id), item));
-}
+// The yard is built after the house is accepted, so while it is on its way its shown records are behind. Its lamps are
+// compared with the plan it was last asked for (`before`), which no preview writes. Reads the hung lamps and the
+// pieces under them, nothing else; a yard lamp's `at` only repeats its host, so it is left out.
 const yardLamps = plan => [...plan?.site?.furniture || [], ...plan?.site?.planting || []]
   .filter(item => pieceLamp(item) && item.host.piece.site === true);
 export function yardLampsMoved(before, after) {
   if (before?.site === after?.site) return false;
   const lamps = yardLamps(after), old = yardLamps(before);
-  return lamps.length !== old.length || lamps.some((item, i) => hungOtherwise(before, after, old[i], item) || old[i].id !== item.id);
+  return lamps.length !== old.length || lamps.some((item, i) => {
+    lampRecordStats.compared++;
+    return old[i].id !== item.id || !equal(hanging(old[i], before), hanging(item, after));
+  });
 }

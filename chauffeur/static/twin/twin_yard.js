@@ -796,22 +796,27 @@ function queuePlantBake(bake) {
 }
 
 // A build that fails is dropped by its caller and never disposed: it borrows parts and materials from the shown
-// yard. Its lamp records are its own, so they let go here, and a model that arrives later writes none.
+// yard. Its lamp records are its own, so they let go here, and a model that arrives later writes none. Its model
+// requests may never be answered: a closed or failed yard stops waiting for them, or they would keep it whole.
 export async function buildYard(plan, kit, tier, options = {}) {
   // No lights are read from the bake's own yard copies.
-  const lamps = options.bakeSource || options.modelSource ? null : new LampRecords();
-  try { return await buildYardParts(plan, kit, tier, lamps, options); }
-  catch (error) { lamps?.dispose(); throw error; }
+  const lamps = options.bakeSource || options.modelSource ? null : new LampRecords(), waits = [];
+  try { return await buildYardParts(plan, kit, tier, lamps, waits, options); }
+  catch (error) { lamps?.dispose(); for (const wait of waits) wait.abort(); throw error; }
+}
+// The requests of one group end with it. An unchanged bed moves on to the next yard, and still waits there.
+function waitWith(group, waits, onDispose = () => {}) {
+  const wait = new AbortController(); waits.push(wait);
+  Object.defineProperty(group.userData, 'onDispose', {value: () => { onDispose(); wait.abort(); }});
+  return wait.signal;
 }
 
-async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, onFireplaceModelLoaded = () => {} } = {}) {
+async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, onFireplaceModelLoaded = () => {} } = {}) {
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
-  if (lamps) {
-    bindLampRecords(root, lamps);
-    Object.defineProperty(root.userData, 'onDispose', {value: () => lamps.dispose()});
-  }
+  if (lamps) bindLampRecords(root, lamps);
+  const signal = waitWith(root, waits, () => lamps?.dispose());
   const bakePool = renderer ? cardBakePool(renderer) : null;
   let bakePoolHeld = false;
   if (bakePool) { bakePool.users.add(root); bakePoolHeld = true; }
@@ -1153,7 +1158,7 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
       stopPool();
     },
     fireplaces: async group => {
-      await buildYardFireplaces(group,plan,materialKit,tier,{materials:mats,mat:(role,ref)=>mat(role,ref),surfaceMesh,modelsOnly:modelSource,modelTier,viewing,liveRoot:root,notify,onFireplaceModelLoaded});
+      await buildYardFireplaces(group,plan,materialKit,tier,{materials:mats,mat:(role,ref)=>mat(role,ref),surfaceMesh,modelsOnly:modelSource,modelTier,viewing,liveRoot:root,signal,notify,onFireplaceModelLoaded});
     },
     fire_pits: async group => {
       const stopFirePits = part('fire_pits');
@@ -1425,13 +1430,13 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
     },
     furniture: async group => {
       const stopModels = part('furniture');
-      const models = new Map(), latePlacements = new Map(), ended = new Set();
+      const models = new Map(), ended = new Set();
       const end = id => { ended.add(id); overdue.delete(id); };
-      const onLate = id => source => {
+      const onLate = (id, places) => source => {
         end(id);
         const beds = new Set();
         try {
-          for (const draw of latePlacements.get(id) || []) {
+          for (const draw of places) {
             const bed = draw.bedPlantGroup, owner = bed ? yardOwner(bed, root) : root;
             if (owner.userData.disposed || bed?.userData.disposed) continue;
             if (bed) { draw(source); beds.add(bed); }
@@ -1449,6 +1454,16 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
           for (const bed of beds) for (const m of yardOwner(bed, root).userData.materials.values()) keep.add(m);
           disposeObject(source, {keepMaterials: keep});
         }
+      };
+      // One request for each asset of a group: the yard's own furniture, or one bed.
+      const request = (models, id, signal, place) => {
+        if (!models.has(id)) {
+          const places = [];
+          models.set(id, { places, loaded: loadModel(id, modelKit, onLate(id, places), { tier: modelTier, editor: !viewing,
+            signal, onFailure: lighter => { if (!lighter) end(id); } }) });
+        }
+        const { places, loaded } = models.get(id);
+        places.push(place); return loaded;
       };
       const placements = await Promise.all([...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))].filter(f => objectShown(f, !viewing)).map(async f => {
         const assetId = (f.asset || kit.furniture?.[f.kind] || '').replace(/^polyhaven:/, '');
@@ -1488,12 +1503,7 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
           }
           return model;
         };
-        if (!models.has(assetId)) {
-          latePlacements.set(assetId, []);
-          models.set(assetId, loadModel(assetId, modelKit, onLate(assetId), { tier: modelTier, editor: !viewing, onFailure: lighter => { if (!lighter) end(assetId); } }));
-        }
-        latePlacements.get(assetId).push(place);
-        const source = await models.get(assetId);
+        const source = await request(models, assetId, signal, place);
         if (!source && !ended.has(assetId)) overdue.add(assetId);
         return source ? place(source.clone(true)) : null;
       }));
@@ -1513,6 +1523,7 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
         Object.assign(bedGroup.userData, {bedPlantsFor: record.bed.id, viewingTree: true, bedAppearance: appearance});
         Object.defineProperty(bedGroup.userData, 'bedPlantRecord', {value: record, configurable: true});
         group.add(bedGroup);
+        const bedModels = new Map(), bedSignal = waitWith(bedGroup, waits);
         for (const plant of imported) {
           const id = plant.look.asset;
           const place = source => {
@@ -1531,12 +1542,8 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
             cacheModelMaterials(holder, 'bed-model:' + id + ':' + model.userData.modelMaterialKey + ':' + modelAssetKey(id, kit), yardOwner(bedGroup, root).userData.materials); bedGroup.add(holder);
             return holder;
           };
-          if (!models.has(id)) {
-            latePlacements.set(id, []);
-            models.set(id, loadModel(id, modelKit, onLate(id), {tier: modelTier, editor: !viewing}));
-          }
-          place.bedPlantGroup = bedGroup; latePlacements.get(id).push(place);
-          const source = await models.get(id); if (source) place(source);
+          place.bedPlantGroup = bedGroup;
+          const source = await request(bedModels, id, bedSignal, place); if (source) place(source);
         }
         if (viewing) mergeStatic(bedGroup);
       }

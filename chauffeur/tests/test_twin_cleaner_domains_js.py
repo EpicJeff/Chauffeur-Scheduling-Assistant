@@ -19,6 +19,12 @@ const T=await import('three');
 """)
 DRIVER = PREFIX + r"""
 async function build(plan=fixture(),opts={}){const twin=buildTwin(plan,kit,'low',opts);await twin.ready;return twin;}
+// The real loader answers once, on time or late, and a drawn model leaves the waiting list. The late swaps below
+// answer twice, to exchange a wrapper that is already drawn, so they put the robot back on the list.
+async function buildAwaited(plan){
+ const twin=buildTwin(plan,kit,'low',{viewing:true}),waiting=twin.buildings.get('a').model.pendingItems,pending=waiting.get('a:robot');assert.ok(pending);
+ await twin.ready;assert.equal(waiting.size,0);waiting.set('a:robot',pending);return twin;
+}
 const {buildStructurePatch,FT}=await import(file('static/twin/twin_generator.js'));
 const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
 const {structurePatch}=await import(file('static/twin/structure_patch.js'));
@@ -70,7 +76,7 @@ await test('building_reuse_retains_mobile_domain',async()=>{
  assert.ok(next.buildingsReused.includes('a'));assert.equal(group.parent,next.groups.cleaners);
 });
 await test('late_single_mesh_swap_keeps_the_cleaner_domain_attached',async()=>{
- const p=cleanerPlan('test-single-mobile'),model=await build(p,{viewing:true}),entry=model.buildings.get('a');
+ const p=cleanerPlan('test-single-mobile'),model=await buildAwaited(p),entry=model.buildings.get('a');
  const group=entry.domains.cleaners[0],parent=group.parent;
  const source=new T.Mesh(new T.BoxGeometry(.4,.1,.4),new T.MeshStandardMaterial());
  assert.ok(model.pieces.get('a:robot').some(o=>o.parent===group),'initial asset is a direct single mesh');
@@ -80,7 +86,7 @@ await test('late_single_mesh_swap_keeps_the_cleaner_domain_attached',async()=>{
  assert.equal(model.pickObjects.has('a:robot'),false);
 });
 await test('late_nested_mesh_swap_removes_all_empty_wrappers',async()=>{
- const p=cleanerPlan('test-nested-mobile'),model=await build(p,{viewing:true}),entry=model.buildings.get('a');
+ const p=cleanerPlan('test-nested-mobile'),model=await buildAwaited(p),entry=model.buildings.get('a');
  const group=entry.domains.cleaners[0],parent=group.parent,oldRoot=group.children[0];
  assert.equal(oldRoot.children[0].children.length,2,'outer wrapper -> scene -> meshes');
  const source=new T.Group();source.add(new T.Mesh(new T.BoxGeometry(.4,.1,.4),new T.MeshStandardMaterial()));

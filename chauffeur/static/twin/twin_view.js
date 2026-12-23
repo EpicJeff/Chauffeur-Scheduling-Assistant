@@ -28,7 +28,7 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 import { buildTwin, buildingKey, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, stairFloorGeometry, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
 import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
-import { unseatedLamps, buildingLampsMoved, yardLampsMoved, equal as samePlacing } from './lamp_records.js';
+import { unseatedLamps, yardLampsMoved, equal as samePlacing } from './lamp_records.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, groundSamples, buildingGround, buildingBase } from './twin_ground.js';
@@ -299,6 +299,22 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let heldSeats = null;
   // The plan the yard was last built for, or is being built for.
   let yardPlan = null;
+  // The plan the scene last settled, rebuilt or took over. `plan` is also written by previews and their cancel.
+  let acceptedPlan = plan;
+  // A model that arrives under a gesture or over a preview would be placed off the accepted plan, and the end of the
+  // gesture would not carry it back. It waits until the scene is at that plan again. A viewer previews nothing.
+  const heldModels = [];
+  let heldTimer = null;
+  function installHeldModels() {
+    clearTimeout(heldTimer); heldTimer = null;
+    if (!heldModels.length) return;
+    if (!disposed && (view.isGestureActive?.() || planText(plan) !== planText(acceptedPlan))) {
+      heldTimer = setTimeout(installHeldModels, 50); return;
+    }
+    for (const install of heldModels.splice(0)) install(); // One whose item was replaced, deleted or closed drops its model.
+    if (!disposed) { sun.shadow.needsUpdate = true; render(); }
+  }
+  const holdModel = install => { heldModels.push(install); installHeldModels(); };
   const lampsOf = id => twin?.buildings.get(id)?.model.lamps;
   const pendingStructurePlans = new Map();
   const pendingStructureScopes = new Map();
@@ -1380,18 +1396,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     get exposureSettling() { return exposureJobs.size > 0 || !!pendingHouseExposure; },
     // Whether every lamp hung on a piece, in the buildings and the yard, stands in `nextPlan` exactly where it was
-    // seated: compared to the last digit, with the piece under it. Reads only; `shown` is the plan drawn now.
-    lampsSeated(nextPlan, shown = plan) {
-      return !nextPlan.buildings?.some(b => unseatedLamps(lampsOf(b.id), b)
-          || buildingLampsMoved(shown?.buildings?.find(s => s.id === b.id), b))
-        && !yardLampsMoved(yardPlan || shown, nextPlan);
+    // seated: compared to the last digit, with the piece under it. Reads only, and never the plan drawn now.
+    lampsSeated(nextPlan) {
+      return !nextPlan.buildings?.some(b => unseatedLamps(lampsOf(b.id), b)) && !yardLampsMoved(yardPlan || acceptedPlan, nextPlan);
     },
     // A plan that draws alike needs no settle, unless its last digits move such a lamp: false then, and the caller
     // settles it. Every other lamp is signed from the accepted plan itself, so the bake follows it at once, and the
     // Bake button asks again whether the drawn house is the saved one.
     acceptPlan(nextPlan) {
       if (!view.lampsSeated(nextPlan)) return false;
-      plan = nextPlan; view.plan = nextPlan;
+      plan = acceptedPlan = nextPlan; view.plan = nextPlan;
       view.syncBake(); view.bake?.syncBlocked?.();
       return true;
     },
@@ -3281,7 +3295,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         view.rebuildLevel(change.buildingId, change.levelId, nextPlan, hint, { keep: true });
       }
       if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
-      plan = nextPlan; view.plan = nextPlan; syncStage(plan);
+      plan = acceptedPlan = nextPlan; view.plan = nextPlan; syncStage(plan);
       restoreMode();
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan); render();
       const nextEffectsKey = effectsKey(nextPlan, { kit, modelFrames: twin?.fireplaceModelFrames });
@@ -3500,9 +3514,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (twin) { scene.remove(twin.root); release(twin, keepAfter); }
       stopDispose();
       yardGroup = next.yardGroup;
-      twin = next; plan = nextPlan; scene.add(twin.root);
+      twin = next; plan = acceptedPlan = nextPlan; scene.add(twin.root);
       // A model that is still loading is placed in the building as it stands when it arrives.
-      for (const [id, { model }] of twin.buildings || []) if (model.pendingItems) model.pendingItems.building =() => plan.buildings.find(b => b.id === id);
+      for (const [id, { model }] of twin.buildings || []) if (model.pendingItems) Object.assign(model.pendingItems, { building: () => plan.buildings.find(b => b.id === id), hold: holdModel });
       if (reuseYard ? !preserveYard : !yardLater) yardPlan = nextPlan;
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
       generatedPorches = new Map(nextPlan.buildings.map(b => [b.id,porchGeometry(b)]));
@@ -3636,6 +3650,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       restoreFloors();
       viewing?.dispose(); viewing = null;
       if (twin) { scene.remove(twin.root); release(twin); }
+      installHeldModels();
       unlit.dispose();
       modeMaterials.dispose();
       warmedModeKeys.clear();

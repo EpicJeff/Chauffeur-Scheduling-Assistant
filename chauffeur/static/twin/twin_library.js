@@ -118,30 +118,43 @@ function loadTexture(url) {
   }
   return textureCache.get(url);
 }
-function optionalAsset(cache, key, load, copy, onLate, onFailure) {
-  let entry = cache.get(key);
-  if (!entry) {
-    entry = {}; cache.set(key, entry);
-    // Issue the request before starting its readiness budget. Completion stays
-    // alive after that budget, for this scene and subsequent builds.
-    try { entry.complete = Promise.resolve(load()); }
-    catch { entry.complete = Promise.resolve(null); }
-    entry.complete = entry.complete.catch(() => null).then(value => {
-      entry.done = true; entry.value = value;
-      if (!value && cache.get(key) === entry) cache.delete(key);
-      return value;
-    });
-    entry.ready = new Promise(resolve => {
-      const timer = setTimeout(() => resolve(null), ASSET_TIMEOUT_MS);
-      entry.complete.then(value => { clearTimeout(timer); resolve(value); });
-    });
-  }
+// The callers told how a request ends, for tests: a request that never ends keeps whatever they hold.
+export const modelWaiters = (asset = '') => [...modelCache].reduce((n, [key, entry]) => n + (key.includes(asset) ? entry.waiting.size : 0), 0);
+// The request belongs to the cache and outlives its callers, so it is made here, out of sight of what the first one holds.
+function assetRequest(cache, key, load) {
+  const entry = { waiting: new Set() }; cache.set(key, entry);
+  // Issue the request before starting its readiness budget. Completion stays
+  // alive after that budget, for this scene and subsequent builds.
+  try { entry.complete = Promise.resolve(load()); }
+  catch { entry.complete = Promise.resolve(null); }
+  entry.complete = entry.complete.catch(() => null).then(value => {
+    entry.done = true; entry.value = value;
+    if (!value && cache.get(key) === entry) cache.delete(key);
+    return value;
+  });
+  entry.complete.then(value => { for (const tell of entry.waiting) tell(value); entry.waiting.clear(); });
+  entry.ready = new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), ASSET_TIMEOUT_MS);
+    entry.complete.then(value => { clearTimeout(timer); resolve(value); });
+  });
+  return entry;
+}
+// A caller whose `signal` aborts is let go with all it holds.
+function optionalAsset(cache, key, load, copy, onLate, onFailure, signal) {
+  const entry = cache.get(key) || assetRequest(cache, key, load);
   // A deadline only releases readiness. Notify every owner only when the
   // underlying request actually fails, including failures after that deadline.
-  if (onFailure) entry.complete.then(value => { if (!value) onFailure(); });
+  let overdue = false;
+  const tell = async value => { if (!value) onFailure?.(); else if (overdue && onLate) onLate(await copy(value)); };
+  if (!entry.done && !signal?.aborted) {
+    entry.waiting.add(tell);
+    signal?.addEventListener('abort', () => entry.waiting.delete(tell), { once: true });
+  }
   return (entry.done ? Promise.resolve(entry.value) : entry.ready).then(value => {
     if (value) return copy(value);
-    if (onLate) entry.complete.then(async late => { if (late) onLate(await copy(late)); });
+    overdue = true;
+    // It came between the deadline and this turn, and the others have been told.
+    if (entry.value && !entry.waiting.has(tell) && !signal?.aborted) tell(entry.value);
     return null;
   });
 }
@@ -726,7 +739,7 @@ function fixedStandIn(size, fix, kind) {
   return root;
 }
 
-export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, sourceDecision = null } = {}) {
+export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null } = {}) {
   if (cleanerKind(assetId)) {
     const model = builtInCleaner(cleanerKind(assetId));
     Object.assign(model.userData, {modelRecord:cleanerRecord(assetId), modelTier:tier});
@@ -769,7 +782,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   const fullTriangles = full?.triangles ?? asset?.triangles;
   if (!source && isImport && !editor && !lodName && asset?.lods?.length && (tier !== 'low' || asset.lods.some(l => l.name === 'lod2.glb'))) {
     const names = new Set(asset.lods.map(l => l.name));
-    if (tier === 'low' && names.has('lod2.glb')) return loadModel(assetId, kit, onLate, { tier, kind, shared, lodName: 'lod2.glb', onFailure });
+    if (tier === 'low' && names.has('lod2.glb')) return loadModel(assetId, kit, onLate, { tier, kind, shared, lodName: 'lod2.glb', onFailure, signal });
     const levels = [null, null, null]; let initial = true, delivered = false, delivery = null;
     const late = i => model => {
       levels[i] = model;
@@ -780,7 +793,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
         delivered = true; onLate?.(renderOnly(tierModel(levels, tier)));
       }, 0);
     };
-    const fullLoad = loadModel(assetId, kit, onLate ? late(0) : undefined, { tier: 'high', kind, shared, editor: true, onFailure });
+    const fullLoad = loadModel(assetId, kit, onLate ? late(0) : undefined, { tier: 'high', kind, shared, editor: true, onFailure, signal });
     // When level zero is the original, let its loaded parser classify all the
     // lighter levels too. Geometry-cache hits reuse that source decision.
     const decision = !full && /\.(gltf|glb)$/i.test(asset.model || '')
@@ -789,7 +802,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
       if (i && (!name || !names.has(name))) return;
       const model = i === 0 ? await fullLoad : await loadModel(assetId, kit, onLate ? late(i) : undefined,
         // A lighter level that fails (`true`) leaves the model itself still to come.
-        { tier: 'high', kind, shared, editor: true, lodName: name, onFailure: () => onFailure?.(true), sourceDecision: decision });
+        { tier: 'high', kind, shared, editor: true, lodName: name, onFailure: () => onFailure?.(true), signal, sourceDecision: decision });
       if (model) levels[i] = model;
     }));
     initial = false;
@@ -814,7 +827,34 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   const level = isModelLevel(name, asset);
   const sourceKeys = isImport && level && /\.(gltf|glb)$/i.test(asset.model || '')
     ? sourceDecision || sourceOpaqueKeys(asset).catch(() => new Set()) : null;
-  return optionalAsset(source ? new Map() : modelCache, cacheKey, async () => {
+  const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity,
+    kit: { manifest: manifest(kit), materials: kit?.materials } });
+  return optionalAsset(source ? new Map() : modelCache, cacheKey, load, async model => {
+    if (sourceKeys) {
+      const keys = await sourceKeys;
+      if (keys.size) {
+        makeOpaqueParts(model, keys);
+        const stamped = new Map(stampParts(model).map(part => [part.key, part]));
+        model.userData.modelParts = model.userData.modelParts.map(part => keys.has(part.key) ? stamped.get(part.key) || part : part);
+      }
+    }
+    if (!source && !editor && !lodName && isImport && tier === 'low' && fullTriangles > 300000) {
+      const size = model.userData.modelSize;
+      return renderOnly(size
+        ? fixedStandIn(size, asset?.fix, kind || asset.kind)
+        : heavyStandIn(new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).toArray(), kind || asset.kind));
+    }
+    const copy = source ? model : shared ? model.clone(true) : copyModel(model);
+    copy.userData.modelTier = tier;
+    copy.userData.modelMaterialKey = [assetId, name, revision];
+    if (!source) applyPartMaterials(copy, { ...asset, parts: asset?.parts?.length ? asset.parts : model.userData.modelParts }, {}, kit);
+    return renderOnly(copy);
+  }, onLate, onFailure, signal);
+}
+
+// The read a cached request runs. It may never end, so it holds the file's facts and none of the caller's kit or callbacks.
+function modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, kit }) {
+  return async () => {
     const loader = modelLoader(name, manager, asset.files || {});
     let result;
     try {
@@ -931,27 +971,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
         matrix: isImport && !source ? null : o.matrixWorld.clone() });
     } });
     return model;
-  }, async model => {
-    if (sourceKeys) {
-      const keys = await sourceKeys;
-      if (keys.size) {
-        makeOpaqueParts(model, keys);
-        const stamped = new Map(stampParts(model).map(part => [part.key, part]));
-        model.userData.modelParts = model.userData.modelParts.map(part => keys.has(part.key) ? stamped.get(part.key) || part : part);
-      }
-    }
-    if (!source && !editor && !lodName && isImport && tier === 'low' && fullTriangles > 300000) {
-      const size = model.userData.modelSize;
-      return renderOnly(size
-        ? fixedStandIn(size, asset?.fix, kind || asset.kind)
-        : heavyStandIn(new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).toArray(), kind || asset.kind));
-    }
-    const copy = source ? model : shared ? model.clone(true) : copyModel(model);
-    copy.userData.modelTier = tier;
-    copy.userData.modelMaterialKey = [assetId, name, revision];
-    if (!source) applyPartMaterials(copy, { ...asset, parts: asset?.parts?.length ? asset.parts : model.userData.modelParts }, {}, kit);
-    return renderOnly(copy);
-  }, onLate, onFailure);
+  };
 }
 
 export function applyPartMaterials(root, record = root?.userData.modelRecord || {}, copyMaterials = {}, kit = {}) {

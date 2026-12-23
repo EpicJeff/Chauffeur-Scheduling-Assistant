@@ -6,7 +6,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 import { anchorsOf, copyPoint, modelFrame } from './model_anchors.js';
 import { ownGlow, emissiveCopy } from './own_glow.js';
 import { litPoints } from './lit_extents.js';
-import { lampRecordAt, seatedFor } from './lamp_records.js';
+import { lampRecordAt } from './lamp_records.js';
 
 const FT = .3048;
 export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fireplaces: 'Outdoor fireplace', fence: 'Fence', yard_rooms: 'Yard room', mow_zones: 'Mowing zone' };
@@ -303,7 +303,7 @@ export function lampRecord(model, piece, id, { seat = 0, frame = placementFrame(
     lightAt: point && new THREE.Vector3(...point).applyMatrix4(model.matrix).toArray() };
 }
 // A lamp drawn without a model has only the side its light stands on.
-export const draftedLamp = piece => ({ ceiling: !!piece.host?.ceiling, seat: 0, frame: null, point: null, lit: null, lightAt: null, seatedFor: seatedFor(piece) });
+export const draftedLamp = piece => ({ ceiling: !!piece.host?.ceiling, seat: 0, frame: null, point: null, lit: null, lightAt: null, seatedFor: null });
 
 // The lamp a material lights for, also while Unlit stands in for it.
 export const objectLightOf = material => material?.userData?.objectLight || material?.userData?.unlitSource?.userData?.objectLight || null;
