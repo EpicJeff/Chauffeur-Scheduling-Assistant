@@ -1550,7 +1550,7 @@ export function gableEnds(sections, index, floor = null) {
 /** Vertical drops of the upper envelope, facing the lower roof. Free edges
  * have no lower roof and are left to the roof shell. Convex exclusions use
  * the same per-section convention as roofMesh (occupied upper floors). */
-export function stepFaces(sections, { section: only = null, exclude = [], wallCover = () => [], skirtRuns = () => null, visible = null, rakeContacts = null, endOffset = () => 0 } = {}) {
+export function stepFaces(sections, { section: only = null, exclude = [], wallCover = () => [], skirtRuns = () => null, visible = null, rakeContacts = null, endOffset = () => 0, storey = null } = {}) {
   if (sections.some(isSupported)) {
     const indices = sections.flatMap((s, i) => isSupported(s) ? [] : [i]);
     if (only !== null && !indices.includes(only)) return new Float32Array();
@@ -1562,7 +1562,8 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
       wallCover: (i, ...args) => wallCover(indices[i], ...args),
       skirtRuns: (i, ...args) => skirtRuns(indices[i], ...args),
       visible: remapped,
-      rakeContacts, endOffset: (i, ...args) => endOffset(indices[i], ...args) });
+      rakeContacts, endOffset: (i, ...args) => endOffset(indices[i], ...args),
+      storey: storey && (i => storey(indices[i])) });
   }
   const rects = sections.map(bounds), allPlanes = sections.map(planes), positions = [];
   sections.forEach((section, index) => {
@@ -1660,9 +1661,10 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
         if (Math.abs(slope) > EPS) cuts.push((lines[j][1] - lines[i][1]) / slope);
       }
       const sorted = [...new Set(cuts.filter(u => u >= lo && u <= hi))].sort((a, b) => a - b);
-      const winner = (u, outward) => {
+      const winner = (u, outward, sameStorey = false) => {
         let best = null;
         rects.forEach((r, j) => {
+          if (sameStorey && storey(j) !== storey(index)) return;
           if (u <= r[along] || u >= r[along + 2] || end < r[axis] || end > r[axis + 2]) return;
           const direction = outward ? sign : -sign;
           if ((direction < 0 && end <= r[axis]) || (direction > 0 && end >= r[axis + 2])) return;
@@ -1674,7 +1676,16 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
       for (let i = 0; i + 1 < sorted.length; i++) {
         let a = sorted[i], b = sorted[i + 1];
         if (b - a < EPS) continue;
-        const mid = (a + b) / 2, upper = winner(mid, false), lower = winner(mid, true);
+        const mid = (a + b) / 2;
+        let upper = winner(mid, false), lower = winner(mid, true);
+        // A retained lower shed can join a roof under a higher storey's
+        // eave. The overall envelope winner hides neither retained slab.
+        const retainedRake = storey && visible && upper?.index !== index && section.kind==='shed'
+          && axis !== (section.low_side[0]==='x'?0:1);
+        if (retainedRake) {
+          upper = winner(mid, false, true);
+          lower = winner(mid, true, true);
+        }
         if (upper?.index !== index || !lower) continue;
         const height = (j, u) => Math.min(...allPlanes[j].map(p => valueAt(p, ...xy(u))));
         const gap = u => height(index, u) - height(lower.index, u);
@@ -1683,7 +1694,7 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
         if (Math.max(ga, gb) <= 0.05) continue;
         if (ga < 0.05) a += (b - a) * (0.05 - ga) / (gb - ga);
         else if (gb < 0.05) b = a + (b - a) * (ga - 0.05) / (ga - gb);
-        if (visible && [index, lower.index].some(i => visible.removed?.[i]?.length || visible.mitreRemoved?.[i]?.length)) {
+        if (visible && (retainedRake || [index, lower.index].some(i => visible.removed?.[i]?.length || visible.mitreRemoved?.[i]?.length))) {
           const point = xy((a+b)/2), inside = [...point], outside = [...point];
           inside[axis] -= sign * 1e-4; outside[axis] += sign * 1e-4;
           if (!visibleRoofAt(visible, index, inside) || !visibleRoofAt(visible, lower.index, outside)) continue;

@@ -51,7 +51,7 @@ import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot, roomCeilingZ, roofLowersCeiling } from './ceiling_slots.js';
 import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, trimHole, clipBoundarySegment, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
-import { cutPolygons } from './pool_features.js';
+import { clipHalf, cutPolygons } from './pool_features.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildDoorLeaf, leafHinges } from './door_leaf.js';
 import { buildWindowUnit, windowGrilleColumns } from './window_unit.js';
@@ -394,6 +394,11 @@ function wallBasis(from, to, elevation) {
   const z = new THREE.Vector3().crossVectors(x, y);
   const matrix = new THREE.Matrix4().makeBasis(x, y, z).setPosition(from[0], elevation, -from[1]);
   return { matrix, length, z };
+}
+
+function outerWallEdge(wall, outward) {
+  return wall.footprint.filter(p => Math.abs((p[0] - wall.from[0]) * outward[0] +
+    (p[1] - wall.from[1]) * outward[1] - wall.thickness / 2) < 1e-5);
 }
 
 // Join exterior walls rather than assuming the spike's 31 x 22 rectangle.
@@ -1679,6 +1684,7 @@ function generateTwin(...args) {
 }
 
 function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false } = {}) {
+  const tracedStreet = exteriorBake && plan.neighbourhoodType && !plan.neighbourhoodType.volume;
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -2117,10 +2123,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         Math.max(...localPoints.map(p=>p[0])),Math.max(...localPoints.map(p=>p[1]))] : null;
       for(const face of faces) {
         // A generated porch ends at the outside of the house. Its eave may
-        // reach across the wall thickness, but only the porch footprint can
-        // bear on a wall and cap its panels.
+        // reach across the wall thickness, and the joined rectangle can grow
+        // uphill. Only the authored footprint can bear on and cap the wall.
         face.spanBounds=plan.neighbourhoodType?.volume && section.porch && isSupported(section)
-          ? section.rect : spanBounds;
+          ? wallRoofBounds.get(section).authored : spanBounds;
         const p=face.polygon;
         face.bounds=[Math.min(...p.map(v=>v[0])),Math.min(...p.map(v=>v[1])),Math.max(...p.map(v=>v[0])),Math.max(...p.map(v=>v[1]))];
         const z=p.map(v=>face.plane[0]*v[0]+face.plane[1]*v[1]+face.plane[2]);
@@ -3351,6 +3357,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // walls retain their authored height, including hand-made plans.
       const continuingSpans = next && w.exterior ? nextLevels.flatMap(continuations).map(other =>
         [other.from, other.to].map(p => (p[0] - w.from[0]) * dx + (p[1] - w.from[1]) * dy).sort((a, b) => a - b)) : [];
+      // Centreline spans stop short of a convex mitre. Only a coplanar
+      // outside face of the upper wall can continue this skin past its tip.
+      const mitredSpans = tracedStreet && w.exterior && w.footprint ? nextLevels.flatMap(continuations).flatMap(other => {
+        const edge = outerWallEdge(other, wallNormal(other).outward);
+        if (edge.length !== 2 || edge.some(p => Math.abs((p[0] - w.from[0]) * outward[0] +
+          (p[1] - w.from[1]) * outward[1] - w.thickness / 2) > 1e-5)) return [];
+        return [edge.map(p => (p[0] - w.from[0]) * dx + (p[1] - w.from[1]) * dy).sort((a, b) => a - b)];
+      }) : [];
       const storeyRoof = storeyRoofs.get(l.id);
       const at = (u, face) => [w.from[0] + dx * u + face[0], w.from[1] + dy * u + face[1]];
       const footprint = w.footprint?.length === 4 ? w.footprint.map(p => {
@@ -3394,12 +3408,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (wallLimits.has(station)) return wallLimits.get(station);
         const points = faces.map(face => at(sample, face));
         const heights = roofQuery.heights(sample, points);
-        const cap = next && points.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 - l.elevation : Infinity;
+        const mitred = mitredSpans.some(([a, c]) => sample >= a - 1e-8 && sample <= c + 1e-8);
+        const cap = next && (mitred || points.some(p => above.some(poly => contains(poly, p)))) ? next.elevation - 0.8 - l.elevation : Infinity;
         // Fill the slab band only after a removed roof has released this
         // wall. Uncovered authored walls keep their hand-set height.
         // Test the actual vertex too: a one-sided sample just outside a roof
         // must not raise its shared boundary vertex through that roof's edge.
-        const continueBand = continuingSpans.some(([a, c]) => sample >= a - 1e-6 && sample <= c + 1e-6);
+        const continueBand = mitred || continuingSpans.some(([a, c]) => sample >= a - 1e-6 && sample <= c + 1e-6);
         const fillBand = roofQuery.fillsSlabBand(u) || continueBand;
         const roof = heights[0] === null ? [fillBand && Number.isFinite(cap) ? Math.max(wallHeight, cap) : wallHeight]
           : heights.filter(h => h !== null).map(h => continueBand && Number.isFinite(cap)
@@ -3423,7 +3438,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         slabCap: next ? next.elevation - 0.8 : NaN,
         slabOutlines: above,
         extendStart, extendEnd, faces, limits,
-        positions: roofQuery.positions, roofSplits: roofQuery.splits, roofBoundaries: roofQuery.boundaries,
+        positions: roofQuery.positions, roofSplits: roofQuery.splits,
+        roofBoundaries: mitredSpans.length ? [...roofQuery.boundaries, ...mitredSpans.flat()] : roofQuery.boundaries,
         edges: [...above, ...(!w.exterior ? (b.rooms || []).filter(r => r.level === l.id && r.state !== 'ghost' && flatCeilingOn(r)).map(r => r.polygon || []) : [])]
           .flatMap(poly => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])), panels: [] };
       const sideRef = side => {
@@ -4279,9 +4295,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         return runs;
       };
       const rawSteps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover,
-        skirtRuns: skirtRunsAt, visible: roofLayers, rakeContacts: rakeClipFaces, endOffset });
+        skirtRuns: skirtRunsAt, visible: roofLayers, rakeContacts: rakeClipFaces, endOffset,
+        storey: tracedStreet ? i => roofLevel(sections[i])?.id : null });
       const steps = dormerParents ? clipTrianglesAboveSections(rawSteps, dormerParents) : rawSteps;
-      if (steps.length) mesh(roofGroup, roofGeometry(steps), mat('siding'));
+      if (steps.length) {
+        const step = mesh(roofGroup, roofGeometry(steps, !!tracedStreet), mat('siding'));
+        if (tracedStreet) step.userData.bakePart = 'roof-step';
+      }
       // Clip standing seams to each face triangle, running down its gradient.
       // Adjacent triangles meet at the same seam spacing in plan feet.
       if (bare && materialKit.materials.roof?.asset === 'standing_seam') {
@@ -4633,6 +4653,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const holes = stairHoles(b, l);
       const lower = exteriorBake && ordered.filter(k => k.elevation < l.elevation).at(-1);
       const lowerIds = lower && new Set(ordered.filter(k => k.elevation === lower.elevation).map(k => k.id));
+      const lowerRoofFaces = lowerIds && tracedStreet ? sections
+        .filter(s => lowerIds.has(roofLevel(s)?.id) && !s.dormer_of)
+        .flatMap(s => roofClipFaces.get(s)) : [];
       const rims = lower && b.walls.filter(w => w.exterior && w.kind !== 'separator' && w.state !== 'ghost'
         && w.footprint?.length === 4 && (lowerIds.has(w.level) || w.level === l.id));
       const upperHasRim = rims && rims.some(w => w.level === l.id);
@@ -4697,7 +4720,69 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           .map(indices => indices.map(i => wall.footprint[i]));
         const parts = rooms.some(r => r.floor_offset_ft) ? foundationPieces(b, l, triangles)
           : [{polygon: wall.footprint, top: l.elevation}];
-        for (const {polygon: area, top} of parts) mesh(local[l.id], polygon(area, top - FLOOR_SLAB_FT, top), mat('siding', l));
+        if (!tracedStreet) {
+          for (const {polygon: area, top} of parts) mesh(local[l.id], polygon(area, top - FLOOR_SLAB_FT, top), mat('siding', l));
+          continue;
+        }
+        // The outside edge can run past either centreline endpoint at a
+        // mitre. Include the entire edge when finding the roof below it.
+        const { sign, outward } = wallNormal(wall);
+        const run = wall.to.map((v, i) => v - wall.from[i]), length = Math.hypot(...run);
+        const direction = run.map(v => v / length);
+        const station = ([x, y]) => (x - wall.from[0]) * direction[0] + (y - wall.from[1]) * direction[1];
+        const outsideEdge = outerWallEdge(wall, outward);
+        const stations = outsideEdge.length === 2 ? outsideEdge.map(station).sort((a, b) => a - b) : [0, length];
+        const at = u => wall.from.map((v, i) => v + u * direction[i] + wall.thickness / 2 * outward[i]);
+        const [start, end] = stations.map(at);
+        const side = sign > 0 ? 'right' : 'left', ref = surfaceRef('siding', l, wall.faces?.[side]);
+        const material = mat('siding', l, ref);
+        const contacts = lowerRoofFaces.flatMap(({polygon: face, plane: [a, c, k]}) =>
+          clipBoundarySegment(start, end, [face]).map(([p, q]) => {
+            const lo = station(p), hi = station(q);
+            const height = ([x, y]) => a * x + c * y + k;
+            return {lo, hi, height};
+          }));
+        for (const {polygon: area, top} of parts) {
+          const bottom = top - FLOOR_SLAB_FT;
+          const min = Math.min(...area.map(station)), max = Math.max(...area.map(station));
+          const touching = contacts.filter(({lo, hi}) => hi > min + 1e-6 && lo < max - 1e-6);
+          const cuts = [...new Set([min, max, ...touching.flatMap(({lo, hi}) => [Math.max(min, lo), Math.min(max, hi)])])]
+            .sort((a, c) => a - c);
+          const spans = cuts.slice(1).map((hi, i) => {
+            const lo = cuts[i], mid = (lo + hi) / 2;
+            const contact = touching.filter(row => row.lo <= mid && row.hi >= mid)
+              .reduce((best, row) => !best || row.height(at(mid)) > best.height(at(mid)) ? row : best, null);
+            return {lo, hi, contact};
+          });
+          let geometry;
+          if (!spans.some(({lo, hi, contact}) => contact && Math.min(contact.height(at(lo)), contact.height(at(hi))) < bottom)) {
+            geometry = polygon(area, bottom, top);
+          } else {
+            const strips = spans.flatMap(({lo, hi, contact}) => {
+              const clipAt = (poly, u, sign) => {
+                const a = at(u);
+                return clipHalf(poly, a, a.map((v, i) => v + outward[i]), sign);
+              };
+              const sign = Math.sign(outward[0] * run[1] - outward[1] * run[0]);
+              const strip = clipAt(clipAt(area, lo, sign), hi, -sign);
+              if (!strip.length) return [];
+              const g = polygon(strip, bottom, top), p = g.attributes.position;
+              if (contact) for (let i = 0; i < p.count; i++) if (Math.abs(p.getY(i) - bottom) < 1e-5)
+                p.setY(i, Math.min(bottom, contact.height([p.getX(i), -p.getZ(i)]) - ROOF_THICKNESS));
+              g.computeVertexNormals();
+              return [g];
+            });
+            geometry = mergeGeometries(strips);
+            strips.forEach(g => g.dispose());
+          }
+          const {position,normal,uv} = geometry.attributes;
+          for (let i = 0; i < position.count; i++) {
+            if (normal.getX(i) * outward[0] - normal.getZ(i) * outward[1] < .999) continue;
+            // Continue the upper wall's (station, height above floor) frame.
+            uv.setXY(i, station([position.getX(i), -position.getZ(i)]), position.getY(i) - l.elevation);
+          }
+          tagPart(mesh(local[l.id], geometry, material, null, ownerKey({buildingId:b.id,pieceId:wall.id}), ref, side), 'floor');
+        }
       }
       stopLevel();
     }
