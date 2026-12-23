@@ -511,7 +511,8 @@
         "sill": 2.1,
         "head": 6.6,
         "panels": 1,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "casement"
       }
     ],
     "main-w2": [
@@ -532,7 +533,8 @@
         "sill": 2.25,
         "head": 6.25,
         "panels": 1,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "casement"
       }
     ],
     "main-w3": [
@@ -544,7 +546,8 @@
         "sill": 5.8,
         "head": 7.8,
         "panels": 3,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       }
     ],
     "main-w5": [
@@ -556,7 +559,8 @@
         "sill": 5.75,
         "head": 7.75,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "awning"
       }
     ],
     "upper-w0": [
@@ -568,7 +572,8 @@
         "sill": 2,
         "head": 7.5,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "picture"
       }
     ],
     "upper-w1": [
@@ -580,7 +585,8 @@
         "sill": 5.7,
         "head": 7.7,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       }
     ],
     "upper-w2": [
@@ -592,7 +598,8 @@
         "sill": 5.7,
         "head": 7.7,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       }
     ],
     "upper-w5": [
@@ -604,7 +611,8 @@
         "sill": 2.9,
         "head": 7.9,
         "panels": 1,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "casement"
       }
     ],
     "garage-w2": [
@@ -637,6 +645,7 @@
         "head": 6.25,
         "panels": 1,
         "split": "fixed",
+        "window_type": "casement",
         "at": 10.25,
         "id": "derived-garage-w1-1",
         "derived": "rule"
@@ -660,6 +669,7 @@
         "head": 6.25,
         "panels": 1,
         "split": "fixed",
+        "window_type": "casement",
         "at": 26.0,
         "id": "derived-main-w7-1",
         "derived": "rule"
@@ -671,6 +681,7 @@
         "head": 6.25,
         "panels": 1,
         "split": "fixed",
+        "window_type": "casement",
         "at": 38.0,
         "id": "derived-main-w7-2",
         "derived": "rule"
@@ -682,6 +693,7 @@
         "head": 6.25,
         "panels": 1,
         "split": "fixed",
+        "window_type": "casement",
         "at": 50.0,
         "id": "derived-main-w7-3",
         "derived": "rule"
@@ -695,6 +707,7 @@
         "head": 7.7,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 26.0,
         "id": "derived-upper-w7-1",
         "derived": "rule"
@@ -706,6 +719,7 @@
         "head": 7.7,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 38.0,
         "id": "derived-upper-w7-2",
         "derived": "rule"
@@ -717,6 +731,7 @@
         "head": 7.7,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 50.0,
         "id": "derived-upper-w7-3",
         "derived": "rule"
@@ -730,6 +745,7 @@
         "head": 6.25,
         "panels": 1,
         "split": "fixed",
+        "window_type": "casement",
         "at": 9.75,
         "id": "derived-upper-w3-1",
         "derived": "rule"
@@ -743,6 +759,7 @@
         "head": 7.7,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 5.75,
         "id": "derived-upper-w6-1",
         "derived": "rule"
@@ -754,6 +771,7 @@
         "head": 7.7,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 16.75,
         "id": "derived-upper-w6-2",
         "derived": "rule"
@@ -765,6 +783,7 @@
         "head": 7.7,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 27.75,
         "id": "derived-upper-w6-3",
         "derived": "rule"
@@ -778,6 +797,7 @@
         "head": 6.25,
         "panels": 1,
         "split": "fixed",
+        "window_type": "casement",
         "at": 10.0,
         "id": "derived-garage-w3-1",
         "derived": "rule"
@@ -845,7 +865,7 @@
         31.3,
         8.6
       ],
-      "plate": 7.15,
+      "plate": 8.25,
       "pitch": 1,
       "overhang": 0.55,
       "pitch_source": "photos",
@@ -860,7 +880,11 @@
           "overhang_ft": 0
         },
         {}
-      ]
+      ],
+      "gable_ends": {
+        "y0": "closed",
+        "y1": "closed"
+      }
     },
     {
       "id": "alley-shed",
@@ -998,6 +1022,7 @@
     "Floor datums, 8.6 ft front offset, roof and trim depths, porch extents and stair dimensions are photo estimates. The 1/12 porch roof falls right across the deck, and the cable railing approximates the dark steel bars.",
     "Tinted plaster approximates the smooth grey panels, tinted brick approximates tan brick and smooth lap marks the right projection. Its separate lower cap is omitted.",
     "The rear wing falls toward the alley at 1.5/12. The grade-level garage footprint split and 16 by 7 ft double door are estimates.",
+    "The porch plate is raised to clear the slider. Closed rake infill follows the shed above the level beam.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w7 on main-w7: rule, not photo evidence.",
     "Derived opening derived-main-w7-1 on main-w7: rule, not photo evidence.",

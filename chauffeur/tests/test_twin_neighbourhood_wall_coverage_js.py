@@ -609,21 +609,23 @@ def main():
     print('STREET_WALL_TOTALS (rim finish rays, fitted skirt faces)', rims, rim_drops)
     # B's shallower step and shorter west wall remove 111 rim stations.
     # Its split front carrier still adds two fitted skirt faces at each depth.
-    # The modern boxes add 2,703 and 2,382 rim finish rays respectively.
-    assert (rims, rim_drops) == (36625, 45)
+    # The raised porch roofs leave 2,315 Denver and 1,962 Boulder rim
+    # finish rays across the three fits, down 388 and 420 respectively.
+    assert (rims, rim_drops) == (35817, 45)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
-    # Across three fits each, modern boxes add (2772, 432, 432, 3654).
-    assert totals == ((163440, 35997, 33882, 25304) if args.full else (61887, 15141, 14289, 25304))
+    # The porch roofs screen 60 Denver and 90 Boulder band rays. Across
+    # three fits each, the modern boxes contribute (2772, 432, 432, 3504).
+    assert totals == ((163440, 35997, 33882, 25154) if args.full else (61887, 15141, 14289, 25154))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
     # the entry tower band finish on suburban_1990s_d and +24 from craftsman_b's
-    # band taking the lap finish. The modern boxes add 504 corner rays and
+    # band taking the lap finish. The modern boxes add 468 corner rays and
     # 400 lap-wall and 48 lap-rim triangles over the farmhouse baseline.
-    expected = (4335, 20, 152341, 4258)
+    expected = (4299, 20, 152341, 4258)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

@@ -941,6 +941,7 @@
             "head": 6.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "main-w0"
           },
           {
@@ -952,6 +953,7 @@
             "head": 6.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "main-w1"
           },
           {
@@ -963,6 +965,7 @@
             "head": 6.8,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "main-w4"
           },
           {
@@ -974,6 +977,7 @@
             "head": 6.9,
             "panels": 1,
             "split": "fixed",
+            "window_type": "picture",
             "wall": "upper-w0"
           },
           {
@@ -985,6 +989,7 @@
             "head": 6.9,
             "panels": 3,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "upper-w0-2"
           },
           {
@@ -996,6 +1001,7 @@
             "head": 7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "upper-w0-2"
           },
           {
@@ -1007,6 +1013,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "upper-w4"
           },
           {
@@ -1027,6 +1034,7 @@
             "head": 6.8,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 9.5,
             "id": "derived-main-w2-1",
             "wall": "main-w2",
@@ -1039,6 +1047,7 @@
             "head": 6.8,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 7.0,
             "id": "derived-main-w2-2-1",
             "wall": "main-w2-2",
@@ -1051,6 +1060,7 @@
             "head": 6.8,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 12.5,
             "id": "derived-main-w3-1",
             "wall": "main-w3",
@@ -1063,6 +1073,7 @@
             "head": 6.8,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 25.5,
             "id": "derived-main-w3-2",
             "wall": "main-w3",
@@ -1075,6 +1086,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 12.5,
             "id": "derived-upper-w3-1",
             "wall": "upper-w3",
@@ -1087,6 +1099,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 25.5,
             "id": "derived-upper-w3-2",
             "wall": "upper-w3",
@@ -1099,6 +1112,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 10.5,
             "id": "derived-upper-w1-1",
             "wall": "upper-w1",
@@ -1111,6 +1125,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 22.0,
             "id": "derived-upper-w1-2",
             "wall": "upper-w1",
@@ -1123,6 +1138,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 33.5,
             "id": "derived-upper-w1-3",
             "wall": "upper-w1",
@@ -1135,6 +1151,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 9.0,
             "id": "derived-upper-w2-1",
             "wall": "upper-w2",
@@ -1147,6 +1164,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 20.5,
             "id": "derived-upper-w2-2",
             "wall": "upper-w2",
@@ -1159,6 +1177,7 @@
             "head": 4.4,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 32.0,
             "id": "derived-upper-w2-3",
             "wall": "upper-w2",
@@ -1223,7 +1242,7 @@
                   -30.05
                 ],
                 "width_ft": 4,
-                "riser_in": 5,
+                "riser_in": 4,
                 "tread_in": 11
               }
             ],
@@ -1313,10 +1332,10 @@
                 -20.5,
                 -30.05,
                 6.4,
-                -24.85
+                -18.65
               ],
-              "plate": 7.25,
-              "pitch": 3,
+              "plate": 8.9,
+              "pitch": 2,
               "overhang": 0.7,
               "pitch_source": "photos",
               "low_side": "y0",
@@ -1328,7 +1347,11 @@
                   "overhang_ft": 0
                 },
                 {}
-              ]
+              ],
+              "gable_ends": {
+                "x0": "closed",
+                "x1": "closed"
+              }
             },
             {
               "id": "corner-canopy",

@@ -520,7 +520,8 @@
         "sill": 2,
         "head": 6.7,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       }
     ],
     "main-w1": [
@@ -532,7 +533,8 @@
         "sill": 2,
         "head": 6.7,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       }
     ],
     "main-w4": [
@@ -544,7 +546,8 @@
         "sill": 1.8,
         "head": 6.8,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       }
     ],
     "upper-w0": [
@@ -556,7 +559,8 @@
         "sill": 2.4,
         "head": 6.9,
         "panels": 1,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "picture"
       }
     ],
     "upper-w0-2": [
@@ -568,7 +572,8 @@
         "sill": 3.4,
         "head": 6.9,
         "panels": 3,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       },
       {
         "id": "balcony-window",
@@ -578,7 +583,8 @@
         "sill": 2.6,
         "head": 7,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       }
     ],
     "upper-w4": [
@@ -590,7 +596,8 @@
         "sill": 1.4,
         "head": 4.4,
         "panels": 2,
-        "split": "fixed"
+        "split": "fixed",
+        "window_type": "fixed"
       }
     ],
     "rear-w2": [
@@ -613,6 +620,7 @@
         "head": 6.8,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 9.5,
         "id": "derived-main-w2-1",
         "derived": "rule"
@@ -626,6 +634,7 @@
         "head": 6.8,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 7.0,
         "id": "derived-main-w2-2-1",
         "derived": "rule"
@@ -639,6 +648,7 @@
         "head": 6.8,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 12.5,
         "id": "derived-main-w3-1",
         "derived": "rule"
@@ -650,6 +660,7 @@
         "head": 6.8,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 25.5,
         "id": "derived-main-w3-2",
         "derived": "rule"
@@ -663,6 +674,7 @@
         "head": 4.4,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 12.5,
         "id": "derived-upper-w3-1",
         "derived": "rule"
@@ -674,6 +686,7 @@
         "head": 4.4,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 25.5,
         "id": "derived-upper-w3-2",
         "derived": "rule"
@@ -687,6 +700,7 @@
         "head": 4.4,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 10.5,
         "id": "derived-upper-w1-1",
         "derived": "rule"
@@ -698,6 +712,7 @@
         "head": 4.4,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 22.0,
         "id": "derived-upper-w1-2",
         "derived": "rule"
@@ -709,6 +724,7 @@
         "head": 4.4,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 33.5,
         "id": "derived-upper-w1-3",
         "derived": "rule"
@@ -722,6 +738,7 @@
         "head": 4.4,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 9.0,
         "id": "derived-upper-w2-1",
         "derived": "rule"
@@ -733,6 +750,7 @@
         "head": 4.4,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 20.5,
         "id": "derived-upper-w2-2",
         "derived": "rule"
@@ -744,6 +762,7 @@
         "head": 4.4,
         "panels": 2,
         "split": "fixed",
+        "window_type": "fixed",
         "at": 32.0,
         "id": "derived-upper-w2-3",
         "derived": "rule"
@@ -813,10 +832,10 @@
         5,
         -5.2,
         31.9,
-        0
+        6.2
       ],
-      "plate": 7.25,
-      "pitch": 3,
+      "plate": 8.9,
+      "pitch": 2,
       "overhang": 0.7,
       "pitch_source": "photos",
       "low_side": "y0",
@@ -828,7 +847,11 @@
           "overhang_ft": 0
         },
         {}
-      ]
+      ],
+      "gable_ends": {
+        "x0": "closed",
+        "x1": "closed"
+      }
     },
     {
       "id": "corner-canopy",
@@ -938,7 +961,7 @@
             -5.2
           ],
           "width_ft": 4,
-          "riser_in": 5,
+          "riser_in": 4,
           "tread_in": 11
         }
       ],
@@ -966,6 +989,7 @@
     "Tinted plaster approximates light grey stucco and charcoal panels. Cedar lap approximates the single tall wood accent. The front right balcony is represented as solid wall with a window.",
     "Front glazing stations, roof projections, cedar post bases and stair sizes are estimated. The entry is red. The narrow corner canopy is a shallow metal shed.",
     "The rear step is represented by a one-storey wing with an estimated 1.25/12 rear-falling shed.",
+    "The entry shed rises to the recessed wing wall, at 2/12, with closed rake infill. The plane meets the cedar band at the main facade and clears the recessed wing window.",
     "Derived opening derived-patio-rear-w2 on rear-w2: rule, not photo evidence.",
     "Derived opening derived-main-w2-1 on main-w2: rule, not photo evidence.",
     "Derived opening derived-main-w2-2-1 on main-w2-2: rule, not photo evidence.",

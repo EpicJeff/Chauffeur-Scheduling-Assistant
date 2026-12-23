@@ -931,6 +931,7 @@
             "head": 6.6,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "wall": "main-w1"
           },
           {
@@ -952,6 +953,7 @@
             "head": 6.25,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "wall": "main-w2"
           },
           {
@@ -963,6 +965,7 @@
             "head": 7.8,
             "panels": 3,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "main-w3"
           },
           {
@@ -974,6 +977,7 @@
             "head": 7.75,
             "panels": 2,
             "split": "fixed",
+            "window_type": "awning",
             "wall": "main-w5"
           },
           {
@@ -985,6 +989,7 @@
             "head": 7.5,
             "panels": 2,
             "split": "fixed",
+            "window_type": "picture",
             "wall": "upper-w0"
           },
           {
@@ -996,6 +1001,7 @@
             "head": 7.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "upper-w1"
           },
           {
@@ -1007,6 +1013,7 @@
             "head": 7.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "wall": "upper-w2"
           },
           {
@@ -1018,6 +1025,7 @@
             "head": 7.9,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "wall": "upper-w5"
           },
           {
@@ -1049,6 +1057,7 @@
             "head": 6.25,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "at": 10.25,
             "id": "derived-garage-w1-1",
             "wall": "garage-w1",
@@ -1072,6 +1081,7 @@
             "head": 6.25,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "at": 26,
             "id": "derived-main-w7-1",
             "wall": "main-w7",
@@ -1084,6 +1094,7 @@
             "head": 6.25,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "at": 38,
             "id": "derived-main-w7-2",
             "wall": "main-w7",
@@ -1096,6 +1107,7 @@
             "head": 6.25,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "at": 50,
             "id": "derived-main-w7-3",
             "wall": "main-w7",
@@ -1108,6 +1120,7 @@
             "head": 7.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 26,
             "id": "derived-upper-w7-1",
             "wall": "upper-w7",
@@ -1120,6 +1133,7 @@
             "head": 7.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 38,
             "id": "derived-upper-w7-2",
             "wall": "upper-w7",
@@ -1132,6 +1146,7 @@
             "head": 7.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 50,
             "id": "derived-upper-w7-3",
             "wall": "upper-w7",
@@ -1144,6 +1159,7 @@
             "head": 6.25,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "at": 9.75,
             "id": "derived-upper-w3-1",
             "wall": "upper-w3",
@@ -1156,6 +1172,7 @@
             "head": 7.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 5.75,
             "id": "derived-upper-w6-1",
             "wall": "upper-w6",
@@ -1168,6 +1185,7 @@
             "head": 7.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 16.75,
             "id": "derived-upper-w6-2",
             "wall": "upper-w6",
@@ -1180,6 +1198,7 @@
             "head": 7.7,
             "panels": 2,
             "split": "fixed",
+            "window_type": "fixed",
             "at": 27.75,
             "id": "derived-upper-w6-3",
             "wall": "upper-w6",
@@ -1192,6 +1211,7 @@
             "head": 6.25,
             "panels": 1,
             "split": "fixed",
+            "window_type": "casement",
             "at": 10,
             "id": "derived-garage-w3-1",
             "wall": "garage-w3",
@@ -1372,7 +1392,7 @@
                 14.6,
                 -30.15
               ],
-              "plate": 7.15,
+              "plate": 8.25,
               "pitch": 1,
               "overhang": 0.55,
               "pitch_source": "photos",
@@ -1387,7 +1407,11 @@
                   "overhang_ft": 0
                 },
                 {}
-              ]
+              ],
+              "gable_ends": {
+                "y0": "closed",
+                "y1": "closed"
+              }
             },
             {
               "id": "alley-shed",
@@ -1516,7 +1540,7 @@
       }
     }
   },
-  "size": 14109,
+  "size": 14667,
   "state": {
     "place": {
       "buildings": [
