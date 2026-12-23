@@ -746,6 +746,28 @@ def scenario_a_corrupt_build_file_never_stops_the_app():
     tb.recover()
 
 
+def scenario_atomic_retries_a_sharing_violation():
+    from pathlib import Path
+    from unittest.mock import patch
+
+    replace = os.replace
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'build.json'
+        attempts = []
+
+        def busy_twice(source, target):
+            attempts.append(target)
+            if len(attempts) <= 2:
+                raise PermissionError('Target held open')
+            replace(source, target)
+
+        with patch.object(tb.os, 'replace', side_effect=busy_twice):
+            tb._atomic(path, {'saved': True})
+        check(attempts == [path] * 3, attempts)
+        check(path.read_text(encoding='utf-8') == '{"saved": true}', 'published JSON')
+        check(list(path.parent.iterdir()) == [path], 'temporary file cleaned up')
+
+
 if __name__ == '__main__':
     for fn in (scenario_main_house_step_order,
                scenario_first_pause_and_wings_expand_after_the_outline,
@@ -778,6 +800,7 @@ if __name__ == '__main__':
                scenario_building_again_replaces_what_the_model_drew,
                scenario_a_registration_without_a_floor_below_pauses_for_the_person,
                scenario_start_over_stops_a_paused_build,
-               scenario_a_corrupt_build_file_never_stops_the_app):
+               scenario_a_corrupt_build_file_never_stops_the_app,
+               scenario_atomic_retries_a_sharing_violation):
         fn()
         print('  ok ', fn.__name__)

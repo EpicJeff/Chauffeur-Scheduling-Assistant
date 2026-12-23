@@ -107,25 +107,32 @@ def read_plot(*, reader=twin_reads.read) -> dict:
             return deepcopy(lot)
 
 
-def _publish(row, changed):
+def _publish(row, changed, *, clear_survey=False):
     """Save place, registrations and any built-footprint refits together."""
     registry = twin_store._place(row)
     footprints = {b['id']: b['footprint'] for b in registry['buildings'] if b['id'] in changed}
-    plan = twin_store.current_model() if changed else None
+    plan = twin_store.current_model() if changed or clear_survey else None
     fits = {}
+    updates = {}
     for building in (plan or {}).get('buildings', []):
         bid = building['id']
+        if clear_survey and 'survey_body' in building:
+            updates[bid] = ('survey_body',)
         levels = building.get('levels', [])
         if bid not in footprints or (building.get('src') or {}).get('person') or not levels:
             continue
         level = min(levels, key=lambda level: level.get('elevation', 0))
         if len(level.get('outline', [])) >= 3:
             fits[bid], _ = twin_register.fit_outline(level['outline'], footprints[bid])
-    if fits:
+            updates[bid] = updates.get(bid, ()) + ('position', 'rotation')
+    if updates:
         def refit(current):
             for building in current['buildings']:
-                if building['id'] in fits:
-                    move = fits[building['id']]
+                bid = building['id']
+                if clear_survey:
+                    building.pop('survey_body', None)
+                if bid in fits:
+                    move = fits[bid]
                     rotation = move['angle'] % 360
                     building.update(position=move['offset'], rotation=0 if rotation == 360 else rotation)
             return current
@@ -136,7 +143,7 @@ def _publish(row, changed):
 
         twin_store.update_model(refit, kind='edit', note='Placed buildings on their confirmed footprints.',
                                 state_mutator=update_state,
-                                building_fields={bid: ('position', 'rotation') for bid in fits})
+                                building_fields=updates)
     else:
         twin_store._save(row)
 
@@ -172,7 +179,8 @@ def answer_suggestion(sid, action, *, building=None, name=None, kind=None, read=
                 target = twin_store._add_building(place, bid, name, kind)
             if target['footprint'] != outline:
                 changed.add(target['id'])
-            target.update(footprint=outline, footprint_from='plot', footprint_read=plot['id'])
+            target.update(footprint=outline, footprint_from='plot', footprint_read=plot['id'],
+                          footprint_suggestion=sid)
             suggestion.update(state='accepted', building=target['id'])
             summary = 'Accepted the plot plan footprint.'
         _publish(row, changed)
@@ -203,6 +211,8 @@ def confirm_placement(street_edge, footprints) -> dict:
         reg = (plot['registration'] if street_edge is None or (
                    edge == plot['street_edge'] and isinstance(edge, list) and all(type(i) is int for i in edge)) else
                twin_place.plot_registration(plot['crop'], plot['fragment'], edge=street_edge))
+        frame_changed = (bool(previous and not same_page) or any(
+            old_reg[key] != reg[key] for key in ('scale', 'origin_px', 'angle', 'offset')))
         changed = set()
         for bid, target in targets.items():
             if target.get('footprint') and target.get('footprint_from') == 'plot':
@@ -231,7 +241,7 @@ def confirm_placement(street_edge, footprints) -> dict:
                             'outline': deepcopy(plot['lot']),
                             'street_edge': deepcopy(edge), 'registration': reg, 'confirmed': True}
         twin_store._set_registration(row, plot['source'], plot['page'], None, reg)
-        _publish(row, changed)
+        _publish(row, changed, clear_survey=frame_changed)
         return deepcopy(lot)
 
 

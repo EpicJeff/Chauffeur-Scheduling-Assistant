@@ -167,7 +167,14 @@ def _atomic(path, value):
             json.dump(value, file, ensure_ascii=False, allow_nan=False)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temporary, path)
+        for attempt in range(5):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(.02)
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
@@ -987,7 +994,7 @@ def _matches(a, b, kind, house, *, original=False):
 
 
 def _match_geometry(piece, kind, house):
-    if piece.get('src', {}).get('person') and piece.get('read_geometry'):
+    if (piece.get('src', {}).get('person') or piece.get('survey_depth')) and piece.get('read_geometry'):
         return piece['read_geometry']
     if kind == 'porch' and piece.get('src', {}).get('person'):
         room = next((r for r in (house or {}).get('rooms', []) if r['id'] == piece['id']), None)
@@ -1546,6 +1553,8 @@ def _migrate_crop_draft_frame(house, draft, step, tombstones, notes):
             geometry(column)
         if piece.get('read_geometry'):
             geometry(piece['read_geometry'])
+        if piece.get('survey_depth'):
+            geometry(piece['survey_depth'])
 
     gables = {o['id']: _geometry(o, 'opening', house) for o in house['openings'] if 'gable' in o}
     porch_alias = house.get('porch')
@@ -4207,17 +4216,27 @@ def _plot_registration(crop, fragment):
     return twin_place.plot_registration(crop, fragment)
 
 
+def _plot_body_disagrees(outline, footprint, rms):
+    body_area = twin_model._area(footprint)
+    return rms > 2 or abs(twin_model._area(outline) - body_area) > .2 * body_area
+
+
 def _building_fit(build):
     plan = _base(twin_store.current(), build)
     house = _house(plan, build)
-    if house.get('position_from') == 'person':
-        return {'transform': {'position': deepcopy(house['position']), 'rotation': house['rotation']}, 'why': ''}
-    outline = min(house['levels'], key=lambda level: level['elevation']).get('outline', [])
     place = twin_store.place()
     target = next((b for b in place['buildings'] if b['id'] == house['id']), {})
     footprint = target.get('footprint')
     transform = {'position': deepcopy(house['position']), 'rotation': house['rotation']}
+    survey = twin_place.accepted_survey(target, place.get('lot', {}))
+    floor = (twin_place.ground_level(house) if survey.get('body_outline')
+             else min(house['levels'], key=lambda level: level['elevation']))
+    outline = floor.get('outline', [])
     rms = None
+    survey_pose = transform
+    review = False
+    if house.get('position_from') == 'person' and not survey:
+        return {'transform': transform, 'why': '', 'survey': {}, 'survey_pose': survey_pose, 'survey_review': review}
     if footprint:
         axis = None
         if target.get('footprint_from') == 'plot':
@@ -4225,27 +4244,49 @@ def _building_fit(build):
             plot = lot.get('placement') or lot.get('read') or {}
             boundary = plot.get('outline') or plot.get('lot') or plan.get('site', {}).get('lot') or []
             axis = twin_register.survey_axis(footprint, boundary, plot.get('street_edge') or [])
-        move, rms = twin_register.fit_outline(outline, footprint, survey_axis=axis)
-        if axis is not None:
-            body = twin_place.enclosed_plot_outline(footprint, outline, twin_plan.porches(house), move,
-                                                   survey_axis=axis)
-            if body != footprint:
-                footprint = body
-                move, rms = twin_register.fit_outline(outline, body, survey_axis=axis,
-                                                     preferred_angle=move['angle'])
-        transform = {'position': move['offset'], 'rotation': move['angle']}
-        def area(points):
-            return abs(sum(a[0] * b[1] - b[0] * a[1]
-                           for a, b in zip(points, points[1:] + points[:1]))) / 2
-        good = rms <= 2 and abs(area(outline) - area(footprint)) <= .2 * area(footprint)
-        why = '' if good else "The drawings and the plot plan disagree about this building's shape. Check where it sits."
+        body = survey.get('body_outline')
+        porches = twin_plan.porches(house)
+
+        def fit_ring(ring, ring_axis, preferred_angle):
+            move, error = twin_register.fit_outline(outline, ring, survey_axis=ring_axis,
+                                                    preferred_angle=preferred_angle)
+            if ring_axis is not None:
+                enclosed = twin_place.enclosed_plot_outline(ring, outline, porches, move, survey_axis=ring_axis)
+                if enclosed != ring:
+                    ring = enclosed
+                    move, error = twin_register.fit_outline(outline, ring, survey_axis=ring_axis,
+                                                            preferred_angle=move['angle'])
+            return ring, {'position': move['offset'], 'rotation': move['angle']}, error
+
+        enclosed, footprint_pose, rms = fit_ring(footprint, axis, house['rotation'] if body else None)
+        survey_pose = footprint_pose
+        if house.get('position_from') != 'person':
+            transform = footprint_pose
+        review = _plot_body_disagrees(outline, enclosed, rms)
+        if body:
+            if body == footprint and survey['axis'] == axis:
+                survey_body = enclosed
+            else:
+                survey_body, survey_pose, survey_rms = fit_ring(body, survey['axis'], footprint_pose['rotation'])
+                review |= _plot_body_disagrees(outline, survey_body, survey_rms)
+            if survey_body != body:
+                survey['body_outline'] = survey_body
+                if survey.pop('projections', None):
+                    survey['projection_review'] = ('Check the site survey projection depths. The recorded body '
+                                                   'edges include a porch beyond the enclosed walls.')
+                survey.pop('projection_body', None)
+        why = "The drawings and the plot plan disagree about this building's shape. Check where it sits." if review else ''
     else:
+        review = True
         others = [twin_register.to_world(b, p) for b in plan['buildings'] if b['id'] != house['id']
                   for level in b['levels'] for p in level.get('outline', [])]
         if others:
             transform = {'position': [_bounds(others)[2] + 10, 0], 'rotation': 0}
         why = 'This building has no footprint on the lot yet. Drag it into place.'
-    return {'transform': transform, 'why': why, 'rms': rms}
+    if house.get('position_from') == 'person':
+        why = ''
+    return {'transform': transform, 'why': why, 'rms': rms, 'survey': survey,
+            'survey_pose': survey_pose, 'survey_review': review}
 
 
 def _check_lot_page(step):
@@ -4304,8 +4345,20 @@ def _pause(build, step, result):
                 match = min(choices, key=lambda b: abs(area([_map(result['crop'], reg, p) for p in b['outline']])
                                                        - area(_outline(plan, build))), default=None)
             if match:
-                move, _ = twin_register.fit_outline(_outline(plan, build), [_map(result['crop'], reg, p) for p in match['outline']])
+                lot = [_map(result['crop'], reg, p) for p in fragment['lot']]
+                survey = twin_place.survey_building(match, result['crop'], reg, lot,
+                                                   fragment.get('street_edge') or [])
+                outline = _outline(plan, build)
+                body = survey.get('body_outline')
+                footprint = body or [_map(result['crop'], reg, p) for p in match['outline']]
+                move, rms = twin_register.fit_outline(outline, footprint, survey_axis=survey.get('axis'))
                 transform = {'position': move['offset'], 'rotation': move['angle']}
+                if body or survey.get('dimensions'):
+                    review = _plot_body_disagrees(outline, footprint, rms)
+                    pause['survey_fit'] = {'evidence': survey, 'pose': transform, 'review': review}
+                    if review:
+                        pause['why'] = (pause['why'] + " The drawings and the plot plan disagree about this "
+                                        "building's shape. Check where it sits.").strip()
             elif len(plan['buildings']) > 1:
                 others = [twin_register.to_world(b, p) for b in plan['buildings'] if b is not house
                           for l in b['levels'] for p in l.get('outline', [])]
@@ -4676,6 +4729,9 @@ def _settle(build, step, result, decision=None):
                     house.update(deepcopy(transform))
                     if 'transform' in decision:
                         house['position_from'] = 'person'
+                if survey_fit := build['pause'].get('survey_fit'):
+                    notes.extend(twin_place.apply_survey(house, survey_fit['evidence'], survey_fit['pose'],
+                                                         review=survey_fit['review']))
                 notes.append(f"Placed {house.get('name', house['id'])} on the lot, turned {house['rotation']:g}\N{DEGREE SIGN}")
         elif kind == 'fit':
             if house.get('position_from') != 'person':
@@ -4684,6 +4740,9 @@ def _settle(build, step, result, decision=None):
                     house['position_from'] = 'person'
             else:
                 notes.append('Kept the building where you placed it.')
+            if 'survey' in fragment:
+                notes.extend(twin_place.apply_survey(house, fragment['survey'], fragment['survey_pose'],
+                                                     review=fragment['survey_review']))
         elif kind == 'site':
             reg = ((twin_store.place()['lot'].get('placement') or build.get('placement'))['registration']
                    if is_lot else twin_store.registration(step['source'], step['page'], None))
