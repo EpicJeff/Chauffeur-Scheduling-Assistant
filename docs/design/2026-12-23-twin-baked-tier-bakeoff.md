@@ -20,7 +20,7 @@ The proof needs path traced sky, bounce and per-lamp light. Which baker makes it
 | Separate denoise step | Not always. The combined pass can be denoised during the bake; the diffuse passes are not on the denoisable list. Plan: bake combined, diffuse only, without surface colour. | Same file, and `scene/pass.cpp` |
 | Blender on this PC | 5.3, in the folder the owner named in the build chat. | Checked 2026-12-23; not run yet |
 | Libraries for A | `three-gpu-pathtracer` 0.0.31 (MIT) needs three 0.188 or later; we vendor 0.187. `oidn-web` 0.5.0 packages Intel's denoiser for the browser. Neither is vendored or tried. | Package metadata |
-| Today's full bake | The recorded 9 to 14 minutes (2026-11-21) is out of date: the owner sees 30 to 60. A timed full run is under way; see Baseline. | `system_capabilities.md:2765`, owner |
+| Today's full bake | The recorded 9 to 14 minutes (2026-11-21) is out of date: the owner sees 30 to 60. Now measured at 19 minutes a pass; see Baseline. | `system_capabilities.md:2765`, owner |
 
 The Cycles findings are from source on the main branch. Step 0 confirms them on the version we install.
 
@@ -29,30 +29,30 @@ The Cycles findings are from source on the main branch. Step 0 confirms them on 
 Measured 2026-12-23 on an isolated copy of the owner's house (export of 2026-12-22), using the real runner page on the PC's GPU.
 
 - The house has 21 atlas pages of 2048 at 8 texels per foot, and 68,735 charts. Fixtures alone give 22 lamps and 339 lamp-page renders, about 15 pages per lamp.
-- The export does not say which placed devices are lamps. The timed runs treat 7 of them as lamps to reach the owner's 29, so the page total is an estimate.
+- The export does not say which placed devices are lamps. The timed run treats 7 of them as lamps to reach the owner's 29, so the page total is an estimate.
 
-**First lamp only: 31.5 s for 7 pages, 16 samples.** The full run replaces this table.
+**One full pass: 19.0 minutes** (62 s to load, 1,079 s to bake) for 29 lamps, 404 lamp-page renders and 7,920 light samples.
 
-| Stage | Time | Share |
-|---|---|---|
-| Encoding pages (one worker, one page at a time) | 9.6 s | 31% |
-| Building the bake scene again for every page | 4.8 s | 15% |
-| Waiting for idle before every sample | 3.7 s | 12% |
-| Light grid mask | 3.6 s | 11% |
-| Filling chart borders on the main thread | 2.9 s | 9% |
-| Rest of the page render, not timed separately (mostly turning half-floats into bytes) | 2.8 s | 9% |
-| Rest of the lamp step, not timed separately (includes copying charts into pages) | 1.4 s | 4% |
-| Readback | 0.7 s | 2% |
-| Smoothing charts | 0.6 s | 2% |
-| Issuing GPU draws | 0.6 s | 2% |
-| Upload, manifest and grid saves | 0.5 s | 2% |
-| Reading existing pages, and room fills | 0.3 s | 1% |
+**"Re-bake all lighting" on an out-of-date house bakes everything twice, about 38 minutes.** The runner page starts an automatic bake of stale lamps when it opens, waits for it, then runs the forced bake of every lamp. Seen in the timed run (second pass stopped at lamp 19) and confirmed in `bake_runner.js` and `bake/runtime.js`. With this, the owner's 30 to 60 minutes is plausible.
 
-GPU time overlaps these rows: 0.7 s for shadow cubes and 0.4 s for atlas draws. The store was empty, so there were no stored pages to decode; later lamps have to decode pages that earlier lamps wrote.
+Stage shares over 677 pages, both passes:
 
-The GPU does about 1 s of work in 31 s. Shadow maps are redrawn for every page, but on this lamp that costs little. The time is in encoding, repeated setup, waiting and single-threaded CPU work.
+| Stage | Share of lamp time |
+|---|---|
+| Encoding pages, one worker, re-encoded for every lamp | 44% |
+| Waiting for idle before every sample | 19% |
+| Building the bake scene again for every page | 5% |
+| Readback | 4% |
+| Fetching and decoding stored pages to merge into | 4% |
+| Filling chart borders on the main thread | 3% |
+| Rest (byte conversion, issuing draws, uploads, bookkeeping) | 21% |
 
-**Baker A is costed with these fixed:** scene and shadow maps reused across a lamp's pages, no idle wait on the dedicated runner, encoding in parallel workers, and each page held in memory and encoded once per run instead of once per lamp. Finished lamps must still survive an interrupted run, so resume needs its own checkpoint.
+Reloading pages for display after each lamp adds another 5% on top.
+
+- The runner also keeps drawing its hidden view at Max quality throughout: 81,000 frame callbacks and 1,068 s of main-thread time in a 30-minute run. It overlaps the rows above, so the saving from stopping it has to be measured.
+- Redrawing shadow maps per page is real but small: 0.7 s of GPU time in a 31 s lamp.
+
+**Baker A is costed with these fixed:** one pass per bake, no drawing of the hidden view, scene and shadow maps reused across a lamp's pages, no idle wait on the dedicated runner, encoding in parallel workers, and each page held in memory and encoded once per run instead of once per lamp. Finished lamps must still survive an interrupted run, so resume needs its own checkpoint.
 
 ## Time target (for the owner to approve)
 
