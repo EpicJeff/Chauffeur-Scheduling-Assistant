@@ -2199,6 +2199,72 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       return faces.length?clipRoofGeometry(geometry,covers,{...options,faces}):geometry;
     };
+    // Recess only the part of an upward wall cap that shares a surviving
+    // roof plane. Keep the wall skins at their fitted heights, including the
+    // uphill side of thick walls and the edges outside the roof footprint.
+    const recessWallCaps = geometry => {
+      const {index,attributes:{position}}=geometry;
+      const count=index?.count ?? position.count, cuts=new Map();
+      for(let i=0;i<count;i+=3) {
+        const points=[i,i+1,i+2].map(j=>{
+          const id=index ? index.getX(j) : j;
+          return [position.getX(id),-position.getZ(id),position.getY(id)];
+        });
+        const [a,c,d]=points;
+        const ux=c[0]-a[0],uy=c[1]-a[1],uz=c[2]-a[2];
+        const vx=d[0]-a[0],vy=d[1]-a[1],vz=d[2]-a[2];
+        const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+        if(nz<1e-8)continue;
+        const size=Math.hypot(nx,ny,nz);
+        const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+        const nearby=new Set();
+        for(let x=Math.floor(Math.min(...xs)/roofFaceSize);x<=Math.floor(Math.max(...xs)/roofFaceSize);x++)
+          for(let y=Math.floor(Math.min(...ys)/roofFaceSize);y<=Math.floor(Math.max(...ys)/roofFaceSize);y++)
+            for(const face of roofFaceCells.get(x+','+y)||[])nearby.add(face);
+        const contacts=[...nearby].filter(({plane:[sx,sy,h]})=>{
+          const length=Math.hypot(sx,sy,1);
+          return (-sx*nx-sy*ny+nz)>=size*length*(1-1e-7) &&
+            points.every(([x,y,z])=>Math.abs(sx*x+sy*y+h-z)<=.006*length);
+        });
+        if(!contacts.length)continue;
+        const tucked=[];
+        const outside=roofTrianglePieces(points,contacts.map(f=>f.polygon),false,tucked);
+        if(!tucked.length)continue;
+        const triangles=[];
+        for(const [pieces,depth] of [[outside,0],[tucked,ROOF_THICKNESS/2]]) {
+          for(const poly of pieces)for(let j=1;j+1<poly.length;j++) {
+            const [a,c,d]=[poly[0],poly[j],poly[j+1]];
+            const fraction=(c[0]-a[0])*(d[1]-a[1])-(c[1]-a[1])*(d[0]-a[0]);
+            // Ignore clipping dust that would collapse when the street
+            // meshes are rounded to Float32 and welded.
+            if(fraction*nz>1e-10)triangles.push({points:[a,c,d],depth});
+          }
+        }
+        cuts.set(i,triangles);
+      }
+      if(!cuts.size)return;
+      for(const [name,attribute] of Object.entries(geometry.attributes)) {
+        const values=[];
+        for(let i=0;i<count;i+=3) {
+          const ids=[i,i+1,i+2].map(j=>index ? index.getX(j) : j);
+          const cut=cuts.get(i);
+          if(!cut) {
+            for(const id of ids)for(let k=0;k<attribute.itemSize;k++)values.push(attribute.getComponent(id,k));
+            continue;
+          }
+          for(const {points,depth} of cut) {
+            for(const [u,v] of points)for(let k=0;k<attribute.itemSize;k++)
+              values.push((1-u-v)*attribute.getComponent(ids[0],k)+u*attribute.getComponent(ids[1],k)
+                +v*attribute.getComponent(ids[2],k)-(name==='position'&&k===1 ? depth : 0));
+          }
+        }
+        geometry.setAttribute(name,new THREE.Float32BufferAttribute(values,attribute.itemSize));
+      }
+      geometry.setIndex(null);
+      geometry.clearGroups();
+      geometry.boundingBox=null;
+      geometry.boundingSphere=null;
+    };
     const supportedCoverSections = allSections.filter(isSupported);
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
     const ownerKey = createPieceOwnerKey(b);
@@ -2271,6 +2337,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             thickness:wall?.08:ROOF_THICKNESS,tuck:wall?0:.05,
             wallSpan:wallRoofContext?.span});
         }
+        if(tracedStreet && (wall || data.kind==='roof') &&
+          ['siding','interior_wall','cladding'].includes(material.name)) recessWallCaps(geometry);
       }
       // Windowed gable extrusions also contain a reverse siding face. An
       // open dormer gets its inward wall from the room, never that siding.
@@ -5205,21 +5273,27 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const porchIndex=porches.indexOf(porch),porchId=porch.id || (porch===b.porch?'porch':`porch:${porchIndex}`);
       // Legacy room-only porches are selectable as rooms, as in findPiece.
       use(porch,porchIndex<0?'room':'porch',porchId);
+      const beamPoint = (u, offset) => {
+        const corner = Math.abs(u - bLo) < 1e-4 ? row.cornerLow : Math.abs(u - bHi) < 1e-4 ? row.cornerHigh : null;
+        if (corner) u = framingCornerAt(row, corner, offset);
+        return edgePoint(row, u, framingLineAt(row, u) + offset, z - BEAM_DEPTH);
+      };
       if (owner.porch_beam !== false) {
+        const half = BEAM_WIDTH / 2;
+        const footprint = tracedStreet && [[bLo,-half],[bHi,-half],[bHi,half],[bLo,half]]
+          .map(([u,offset]) => roofPoint(section,beamPoint(u,offset)).slice(0,2));
         if (!porchBeams.has(porchId)) porchBeams.set(porchId, []);
-        porchBeams.get(porchId).push({ line, along: row.along, slope: row.slope, edgeLine: row.edgeLine, axis, low: bLo, high: bHi, bottom: z - BEAM_DEPTH, section });
+        porchBeams.get(porchId).push({ line, along: row.along, slope: row.slope, edgeLine: row.edgeLine, axis, low: bLo, high: bHi, bottom: z - BEAM_DEPTH, section, footprint });
       }
       if (owner.porch_beam !== false && (!patch || patch.owners.has(porchId))) {
         const geometry = axis ? boxRect(bLo,line-BEAM_WIDTH/2,bHi,line+BEAM_WIDTH/2,z-BEAM_DEPTH,z)
           : boxRect(line-BEAM_WIDTH/2,bLo,line+BEAM_WIDTH/2,bHi,z-BEAM_DEPTH,z);
         const p = geometry.attributes.position;
         for (let i = 0; i < p.count; i++) {
-          let u = axis ? p.getX(i) : -p.getZ(i);
+          const u = axis ? p.getX(i) : -p.getZ(i);
           const offset = (axis ? -p.getZ(i) : p.getX(i)) - line;
-          const corner = Math.abs(u - bLo) < 1e-4 ? row.cornerLow : Math.abs(u - bHi) < 1e-4 ? row.cornerHigh : null;
-          if (corner) u = framingCornerAt(row, corner, offset);
-          const face = framingLineAt(row, u) + offset;
-          p.setXYZ(i, axis ? u : face, p.getY(i), axis ? -face : -u);
+          const [x,y] = beamPoint(u,offset);
+          p.setXYZ(i,x,p.getY(i),-y);
         }
         geometry.computeVertexNormals();
         rememberFraming(porch, mesh(local.roof,roofFrameGeometry(section,geometry),kindMat('trim',porch),null,null,kindRef('trim',porch),'porch-beam'));
@@ -5662,7 +5736,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return poly.map(([x,y])=>face.plane[0]*x+face.plane[1]*y+face.plane[2]);
         }));
         const safeTop = heights.length ? Math.max(...heights) : topAt(...c.at);
-        const top = safeTop;
+        // A traced post bears on the beam's underside. Use its actual
+        // framed footprint, including the fitted corner ends.
+        const beamSeats = tracedStreet ? (porchBeams.get(po.id || porchId) || [])
+          .filter(beam => contains(beam.footprint,c.at)).map(beam => beam.bottom) : [];
+        const top = Math.min(safeTop, ...beamSeats);
         if (solid && top <= floor) return { geometry: null, fullBox: null };
         const full = clipToRoofs(boxRect(x0,y0,x1,y1,floor,top),covers,{keep:'below',thickness:ROOF_THICKNESS});
         if (!full.attributes.position.count) { full.dispose(); return {geometry:null,fullBox:null}; }
