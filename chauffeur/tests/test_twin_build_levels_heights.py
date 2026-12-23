@@ -422,6 +422,77 @@ def fallback_groups_sheets_and_keeps_each_height_check():
         assert any(f'Section height for {lid}' in text for text in logs), logs
 
 
+def photo_height_read_majority():
+    from test_twin_build_heights_read import HeightsTests, reading
+
+    draft = HeightsTests.entry_draft()
+    photos = [reading(0, 104, 77), reading(0, 95, 93), reading(0, 102)]
+    photos[2]['levels'].pop('L2')
+    tb._apply_photo_heights(draft, [{'photos': [photo]} for photo in photos])
+    ground, upper = draft['checks']['heights']
+    assert (ground['raw'], ground['value']) == (10.3, 10), ground
+    assert [(r['read'], r['used']) for r in ground['measurements']] == [(0, True), (1, False), (2, True)]
+    assert upper['value'] == 9 and not any(r['used'] for r in upper['measurements']), upper
+    assert upper['note'] == 'Photo reads disagree on the height of L2; check it.', upper
+
+    draft = HeightsTests.entry_draft()
+    tb._apply_photo_heights(draft, [{'photos': []}, {'photos': [reading(0, 104)]}, {'photos': []}])
+    ground = draft['checks']['heights'][0]
+    assert ground['value'] == 10, ground
+    assert ground['note'] == 'Only one photo read could measure the height of L1; check it.', ground
+
+
+def drawn_elevation_survives_disagreeing_photo_heights():
+    from test_twin_build_heights_read import HeightsTests, reading
+
+    replies = []
+    for ceiling in (8, 9.5, 11.5):
+        photo = reading(0, lower=ceiling * 10)
+        photo['levels'].pop('L2')
+        replies.append({'photos': [photo]})
+
+    for field in ('ceiling', 'plate'):
+        for elevation in (10.08, 11):
+            draft = HeightsTests.entry_draft()
+            upper, ground = draft['building']['levels']
+            upper['elevation'] = elevation
+            draft['checks'] = {'heights': [
+                dict(level='L1', field=field, value=9.5, source='section', scale_ref='section A'),
+                dict(level='L2', field='elevation', value=11, source='section', scale_ref='section A'),
+            ]}
+            tb._apply_photo_heights(draft, replies)
+            assert ground['ceiling'] == 9.5, (field, elevation, ground)
+            assert upper['elevation'] == 11, (field, elevation, upper)
+
+
+def photo_height_read_rank_and_opening_sizes():
+    from test_twin_build_heights_read import HeightsTests, opening_photo
+
+    draft = HeightsTests().scale_draft()
+    assumed = opening_photo(ceiling=9, square_on=False)
+    tb._apply_photo_heights(draft, [{'photos': [assumed]}, {'photos': [opening_photo()]}, {'photos': [assumed]}])
+    ground = draft['checks']['heights'][0]
+    assert ground['value'] == 10, ground
+    assert [(r['rank'], r['used']) for r in ground['measurements']] == [(4, False), (2, True), (4, False)], ground
+
+    for inches, expected in (((80, 96, 96), 96), ((80, 84, 96), 80)):
+        draft = HeightsTests().scale_draft(8)
+        replies = [{'photos': [opening_photo(inches=size)]} for size in inches]
+        tb._apply_photo_heights(draft, replies)
+        assert draft['building']['openings'][0]['head'] == expected / 12, draft
+
+    def garage_label(door_height, ceiling):
+        kind = f'garage_{door_height}'
+        roof_row = 300 - ceiling * 70 / door_height
+        return {'photos': [dict(photo=0, reference=dict(kind=kind, opening='garage', bottom=300, top=230),
+                                levels={'L1': {'floor': 300, 'plate': roof_row}})]}
+
+    for vote, expected in (([9.5, 10.4, 10.2], 8), ([8, 10, 12], 7)):
+        draft = HeightsTests().scale_draft()
+        tb._apply_photo_heights(draft, [garage_label(7, vote[0]), garage_label(8, vote[1]), garage_label(8, vote[2])])
+        assert draft['building']['openings'][1]['head'] == expected, draft
+
+
 if __name__ == '__main__':
     tests = [v for k, v in list(globals().items()) if callable(v) and k in (
         'duplicate_pages_share_scaffold_levels', 'duplicate_read_levels_merge_and_remap',
@@ -437,7 +508,8 @@ if __name__ == '__main__':
         'height_checks_validate_and_copy', 'prompts_measure_before_assuming',
         'interior_openings_keep_hosts_through_rooms_and_settle',
         'height_evidence_reaches_persisted_build_notes',
-        'fallback_groups_sheets_and_keeps_each_height_check')]
+        'fallback_groups_sheets_and_keeps_each_height_check', 'photo_height_read_majority',
+        'drawn_elevation_survives_disagreeing_photo_heights', 'photo_height_read_rank_and_opening_sizes')]
     failed = 0
     for test in tests:
         try:

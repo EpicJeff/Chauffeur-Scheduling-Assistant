@@ -275,7 +275,7 @@ class Independence(unittest.TestCase):
         # Compile one function at a time in its own module's globals. No file
         # changes and no alternate production modules are written to disk.
         rows = [
-            ('block_evidence', build, '_block_roof_evidence',
+            ('block_evidence', build, '_roof_evidence',
              's for s in sections if not is_supported(s) and not porch_roof(s)',
              's for s in sections if not porch_roof(s)',
              'test_roof_block_reread_keeps_supported_roofs_out_of_evidence_and_choices'),
@@ -299,7 +299,7 @@ class Independence(unittest.TestCase):
              "not is_supported(p) and p.get('state') == 'ghost' and _near_geometry(",
              "p.get('state') == 'ghost' and _near_geometry(",
              'test_block_failed_sources_ignore_supported_source_and_supported_failure'),
-            ('block_cross_gable', build, '_block_roof_evidence',
+            ('block_cross_gable', build, '_roof_evidence',
              "section is source or section.get('kind') != 'gable' or is_supported(section)",
              "section is source or section.get('kind') != 'gable'",
              'test_block_cross_gable_evidence_ignores_supported_cross_roof'),

@@ -12,6 +12,7 @@ from zlib import crc32
 
 from PIL import Image
 
+from test_twin_build import draft_answer
 from test_twin_build_draft import DraftReader, _drawn_house, _house, spike, tb, ts
 from services import twin_reads
 
@@ -35,6 +36,10 @@ def opening_photo(index=0, *, inches=84, width=48, opening='entry', kind='entry'
     return dict(photo=index, reference=dict(kind=kind, top=400 - span, bottom=400,
                                            opening=opening, corners=corners, square_on=square_on),
                 levels={'L1': dict(floor=400, plate=400 - ceiling * 12 * pixels)})
+
+
+def height_draft_answer():
+    return draft_answer([[.2, .2], [.45, .2], [.45, .5], [.2, .5]])
 
 
 class HeightsTests(unittest.TestCase):
@@ -335,7 +340,9 @@ class HeightsTests(unittest.TestCase):
         crossed['levels']['L2']['floor'] = 208
         parsed, problems = twin_reads.parse('heights', {'photos': [good, backwards, crossed]},
                                            {'photo_count': 3, 'levels': [{'id': 'L1'}, {'id': 'L2'}]})
-        self.assertEqual(parsed['photos'], [reading(0)])
+        ground = reading(2)
+        ground['levels'].pop('L2')
+        self.assertEqual(parsed['photos'], [reading(0), ground])
         self.assertEqual(len(problems), 3, problems)
 
     def test_feet_median_and_snap(self):
@@ -401,11 +408,11 @@ class HeightsTests(unittest.TestCase):
                     if e.get('text', '').startswith(prefix)]
         lower, upper = [e for e in evidence if e['source'] == 'photo']
         self.assertEqual((lower['raw'], lower['value']), (9.9, 10))
-        self.assertEqual([m['photo'] for m in lower['measurements']], [0])
-        self.assertEqual([m['photo'] for m in lower['rejected']], [1])
+        self.assertEqual([(m['read'], m['photo']) for m in lower['measurements']], [(0, 0), (1, 0)])
+        self.assertEqual([(m['read'], m['photo']) for m in lower['rejected']], [(0, 1), (1, 1)])
         self.assertEqual(upper['measurements'], [])
         self.assertEqual(upper['value'], 8)
-        self.assertEqual([m['ceiling'] for m in upper['rejected']], [5, 15])
+        self.assertEqual([m['ceiling'] for m in upper['rejected']], [5, 15, 5, 15])
         self.assertTrue(all('6 to 14 ft' in m['reason'] for m in upper['rejected']), upper)
 
     def test_drawn_roof_plate_applies_without_photo_measurements(self):
@@ -473,10 +480,13 @@ class HeightsTests(unittest.TestCase):
         cached = json.loads(tb._cache_path(build, step).read_text(encoding='utf-8'))
         self.assertEqual(cached['roof_blocks']['source_geometry']['openings'][0]['head'], 8)
 
-    def test_failed_height_read_logs_exception_and_is_not_cached(self):
+    def test_all_height_reads_fail_and_keep_draft(self):
+        calls = []
+
         class Reader(DraftReader):
             def __call__(self, kind, images, context, *, run, step):
                 if kind == 'heights':
+                    calls.append(kind)
                     raise OSError('height fixture timed out: sk-test1234567890abc '
                                   'https://example.invalid/?key=fixture-key&token=fixture-token')
                 if kind == 'photo_map':
@@ -484,17 +494,142 @@ class HeightsTests(unittest.TestCase):
                 return super().__call__(kind, images, context, run=run, step=step)
 
         _drawn_house(photos=1)
-        bid = tb.start({'part': 'house'}, reader=Reader(), inline=True)
+        bid = tb.start({'part': 'house'}, reader=Reader(answer=height_draft_answer()), inline=True)
         state = tb.status(bid)
         self.assertEqual(state['state'], 'done', state)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(_house(ts.current())['levels'][0]['ceiling'], 9)
         log = '\n'.join(e.get('text', '') for e in state['events'])
         self.assertIn('height fixture timed out', log)
+        self.assertEqual(log.count('Photo heights could not be measured; kept draft heights.'), 1)
         for secret in ('sk-test1234567890abc', 'fixture-key', 'fixture-token'):
             self.assertNotIn(secret, log)
         build = tb._BUILDS[bid]
         step = next(s for s in build['steps'] if s['id'] == 'draft')
         cache = json.loads(tb._cache_path(build, step).read_text(encoding='utf-8'))
+        self.assertNotIn('height_reads', cache['roof_blocks'])
         self.assertNotIn('heights', cache['roof_blocks'])
+
+    def test_checkpoint_after_height_reads_retries_only_if_all_failed(self):
+        for one_usable in (False, True):
+            with self.subTest(one_usable=one_usable):
+                calls = []
+                resumed = False
+
+                class Reader(DraftReader):
+                    def __call__(self, kind, images, context, *, run, step):
+                        if kind == 'heights':
+                            calls.append(resumed)
+                            if resumed or (one_usable and len(calls) == 1):
+                                return {'photos': [reading(0)]}
+                            raise OSError('height fixture timed out')
+                        if kind == 'photo_map':
+                            if not resumed:
+                                raise tb.twin_cost.CheckpointReached(10, 10)
+                            return {'from_side': 'none', 'blocks': []}
+                        return super().__call__(kind, images, context, run=run, step=step)
+
+                _drawn_house()
+                reader = Reader(answer=height_draft_answer())
+                bid = tb.start({'part': 'house'}, reader=reader, inline=True)
+                self.assertEqual(tb.status(bid)['state'], 'checkpoint')
+                self.assertEqual(calls, [False] * 3)
+
+                resumed = True
+                tb.resume(bid, reader=reader, inline=True)
+                self.assertEqual(tb.status(bid)['state'], 'done')
+                self.assertEqual(calls, [False] * 3 + [True] * (0 if one_usable else 2))
+                self.assertEqual(_house(ts.current())['levels'][0]['ceiling'], 10)
+
+    def test_resume_after_stop_with_three_saved_height_failures(self):
+        calls = []
+        resumed = False
+
+        class Reader(DraftReader):
+            def __call__(self, kind, images, context, *, run, step):
+                if kind == 'heights':
+                    calls.append(resumed)
+                    if resumed:
+                        return {'photos': [reading(0)]}
+                    if len(calls) == 3:
+                        tb.stop(run)
+                    raise OSError('height fixture timed out')
+                if kind == 'photo_map':
+                    return {'from_side': 'none', 'blocks': []}
+                return super().__call__(kind, images, context, run=run, step=step)
+
+        _drawn_house()
+        reader = Reader(answer=height_draft_answer())
+        bid = tb.start({'part': 'house'}, reader=reader, inline=True)
+        self.assertEqual(tb.status(bid)['state'], 'stopped')
+        self.assertEqual(calls, [False] * 3)
+
+        resumed = True
+        tb.resume(bid, reader=reader, inline=True)
+        self.assertEqual(tb.status(bid)['state'], 'done')
+        self.assertEqual(calls, [False] * 3 + [True] * 2)
+        self.assertEqual(_house(ts.current())['levels'][0]['ceiling'], 10)
+
+    def test_height_read_counts_and_shared_inputs(self):
+        for second, expected in ((reading(0, 105), 2), (reading(0, 106), 3),
+                                 ({'photos': []}, 3), ({'error': 'fixture failure'}, 3),
+                                 ({'photos': None}, 3)):
+            with self.subTest(second=second):
+                calls = []
+                second = {'photos': [second]} if 'photo' in second else second
+                answers = [{'photos': [reading(0)]}, second, {'photos': [reading(0, 102)]}]
+
+                class Reader(DraftReader):
+                    def __call__(self, kind, images, context, *, run, step):
+                        if kind == 'heights':
+                            calls.append((deepcopy(images), deepcopy(context)))
+                            return answers[len(calls) - 1]
+                        if kind == 'photo_map':
+                            return {'from_side': 'none', 'blocks': []}
+                        return super().__call__(kind, images, context, run=run, step=step)
+
+                _drawn_house()
+                bid = tb.start({'part': 'house'}, reader=Reader(answer=height_draft_answer()), inline=True)
+                self.assertEqual(tb.status(bid)['state'], 'done')
+                self.assertEqual(len(calls), expected)
+                self.assertTrue(all(call == calls[0] for call in calls))
+                self.assertEqual(_house(ts.current())['levels'][0]['ceiling'], 10)
+
+    def test_checkpoint_resume_and_legacy_cached_reply(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                calls = 0
+
+                class Reader(DraftReader):
+                    def __call__(self, kind, images, context, *, run, step):
+                        nonlocal calls
+                        if kind == 'heights':
+                            calls += 1
+                            if calls == 2:
+                                raise tb.twin_cost.CheckpointReached(10, 10)
+                            return {'photos': [reading(0)]}
+                        if kind == 'photo_map':
+                            return {'from_side': 'none', 'blocks': []}
+                        return super().__call__(kind, images, context, run=run, step=step)
+
+                _drawn_house()
+                reader = Reader(answer=height_draft_answer())
+                bid = tb.start({'part': 'house'}, reader=reader, inline=True)
+                self.assertEqual(calls, 2)
+                build = tb._BUILDS[bid]
+                step = next(s for s in build['steps'] if s['id'] == 'draft')
+                path = tb._cache_path(build, step)
+                cached = json.loads(path.read_text(encoding='utf-8'))
+                progress = cached['roof_blocks']
+                self.assertEqual(len(progress['height_reads']), 1)
+                if legacy:
+                    progress['heights'], = progress.pop('height_reads')
+                    tb._apply_photo_heights(cached['fragment'], progress['heights']['fragment'])
+                    tb._atomic(path, cached)
+                tb.resume(bid, reader=reader, inline=True)
+                self.assertEqual(tb.status(bid)['state'], 'done')
+                self.assertEqual(calls, 2 if legacy else 3)
+                self.assertEqual(_house(ts.current())['levels'][0]['ceiling'], 10)
 
     def test_build_preserves_printed_openings_from_an_already_parsed_draft(self):
         class Reader(DraftReader):

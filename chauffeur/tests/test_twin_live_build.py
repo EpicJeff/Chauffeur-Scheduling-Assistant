@@ -39,8 +39,9 @@ def model_difference(a, b, path='model'):
 
 
 class Reader(ReplayReader):
-    def __init__(self):
-        super().__init__(recorded('draft-pool-house.json'), recorded('draft_rooms-pool-house.json'))
+    def __init__(self, draft=None, rooms=None):
+        super().__init__(recorded('draft-pool-house.json') if draft is None else draft,
+                         recorded('draft_rooms-pool-house.json') if rooms is None else rooms)
 
     def __call__(self, kind, images, context, *, run, step):
         if kind == 'sheet_roles':
@@ -155,21 +156,24 @@ def scenario_record_replay_and_redaction():
 
 def scenario_heights_record_resume_and_legacy_replay():
     class HeightsReader(Reader):
+        def __init__(self):
+            polygon = [[.2, .2], [.45, .2], [.45, .5], [.2, .5]]
+            super().__init__(engine_tests.draft_answer(polygon), {'rooms': [], 'walls': []})
+
         def __call__(self, kind, images, context, *, run, step):
             if kind == 'heights':
                 self.kinds.append(kind)
                 lid = context['levels'][0]['id']
                 return {'photos': [{'photo': 0, 'reference': {'kind': 'garage_7', 'bottom': 200, 'top': 130},
                                     'levels': {lid: {'floor': 200, 'plate': 101}}}]}
-            result = super().__call__(kind, images, context, run=run, step=step)
-            if kind == 'draft' and context['building']['id'] == 'main-house':
-                result['building']['levels'][0]['ceiling'] = 9
-                result['checks'] = {}
-            return result
+            return super().__call__(kind, images, context, run=run, step=step)
+
+    def levels(root):
+        model = json.loads((root / 'generated.chauffeur-house.json').read_text())['model']
+        return next(b for b in model['buildings'] if b['id'] == 'main-house')['levels']
 
     def ceiling(root):
-        model = json.loads((root / 'generated.chauffeur-house.json').read_text())['model']
-        return next(b for b in model['buildings'] if b['id'] == 'main-house')['levels'][0]['ceiling']
+        return levels(root)[0]['ceiling']
 
     class FailingHeightsReader(HeightsReader):
         def __call__(self, kind, images, context, *, run, step):
@@ -184,27 +188,37 @@ def scenario_heights_record_resume_and_legacy_replay():
     check(run(root, reader=FailingHeightsReader()) == 0 and ceiling(root) == 9, 'fallback build')
     notes = (root / 'generated.chauffeur-house.json.notes.txt').read_text()
     check('height fixture timed out' in notes and SECRET not in notes, 'failure reason is logged and redacted')
-    check(not path.exists(), 'failed heights reply was not recorded')
-    reader = HeightsReader()
-    check(run(root, resume=recordings, reader=reader) == 0, 'resume after failed heights')
-    check(reader.kinds == ['heights'], reader.kinds)
-    saved = path.read_bytes()
-    check(json.loads(saved)['kind'] == 'heights' and ceiling(root) == 10, 'recorded measured height')
-    check(not (recordings / 'pool-house-heights.json').exists(), 'untagged building')
-    path.unlink()
+    check(not list(recordings.glob('main-house-heights*.json')), 'failed heights replies were not recorded')
     check(run(root, replay=recordings) == 0 and ceiling(root) == 9, 'old replay keeps draft height')
     notes = (root / 'generated.chauffeur-house.json.notes.txt').read_text()
     check('Missing optional recording main-house-heights; kept draft heights.' in notes, 'legacy replay log')
     reader = HeightsReader()
-    check(run(root, resume=recordings, reader=reader) == 0, 'resume with missing heights')
-    check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10, reader.kinds)
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume after failed heights')
+    check(reader.kinds == ['heights', 'heights'], reader.kinds)
+    saved = path.read_bytes()
+    second = recordings / 'main-house-heights-2.json'
+    check(second.exists() and not (recordings / 'main-house-heights-3.json').exists(), 'two agreeing reads')
+    check(json.loads(saved)['kind'] == 'heights' and ceiling(root) == 10, 'recorded measured height')
+    recorded_levels = levels(root)
+    check(not (recordings / 'pool-house-heights.json').exists(), 'untagged building')
+    second.unlink()
+    legacy = json.loads(saved)
+    legacy.pop('height_read')
+    path.write_text(json.dumps(legacy), encoding='utf-8')
+    check(run(root, replay=recordings) == 0 and levels(root) == recorded_levels, 'old single reply keeps the levels')
+    notes = (root / 'generated.chauffeur-house.json.notes.txt').read_text()
+    check(notes.count('Missing optional recording main-house-heights-') == 1, notes)
+    check('Only one photo read could measure' not in notes, 'a legacy single read keeps its original evidence')
+    reader = HeightsReader()
+    check(run(root, resume=recordings, reader=reader) == 0, 'resume with missing second heights read')
+    check(reader.kinds == ['heights'] and ceiling(root) == 10, reader.kinds)
     reader = HeightsReader()
     check(run(root, resume=recordings, reader=reader) == 0 and not reader.kinds, 'resume with recorded heights')
     empty = json.dumps({'kind': 'heights', 'step': 'draft', 'answer': {'photos': []}})
     path.write_text(empty, encoding='utf-8')
     reader = HeightsReader()
     check(run(root, resume=recordings, reader=reader) == 0, 'resume with a recorded empty heights answer')
-    check(len(reader.kinds) == 0 and ceiling(root) == 9, (reader.kinds, ceiling(root)))
+    check(reader.kinds == ['heights'] and ceiling(root) == 10, (reader.kinds, ceiling(root)))
     check(path.read_text(encoding='utf-8') == empty, 'empty recording was preserved')
     for answer in ({'error': 'old failure'}, {'error': True}, {'error': '', 'photos': []}, {'photos': None}):
         path.write_text(json.dumps({'kind': 'heights', 'step': 'draft', 'answer': answer}), encoding='utf-8')
@@ -212,6 +226,26 @@ def scenario_heights_record_resume_and_legacy_replay():
         check(run(root, resume=recordings, reader=reader) == 0, 'resume with an unusable heights recording')
         check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10,
               (answer, reader.kinds))
+
+    class FirstReadFails(HeightsReader):
+        def __call__(self, kind, images, context, *, run, step):
+            if kind == 'heights' and 'heights' not in self.kinds:
+                self.kinds.append(kind)
+                return {'error': 'fixture failure on first read'}
+            return super().__call__(kind, images, context, run=run, step=step)
+
+    root = Path(tempfile.mkdtemp(prefix='twin_live_height_gap_'))
+    recordings = root / 'reads'
+    reader = FirstReadFails()
+    check(run(root, reader=reader) == 0 and ceiling(root) == 10, 'build with failed first read')
+    recorded_levels = levels(root)
+    check(reader.kinds.count('heights') == 3, reader.kinds)
+    check(sorted(p.name for p in recordings.glob('main-house-heights*.json')) ==
+          ['main-house-heights-2.json', 'main-house-heights-3.json'], 'failed first read leaves its ordinal empty')
+    check(run(root, replay=recordings) == 0 and levels(root) == recorded_levels, 'replay with failed first read')
+    notes = (root / 'generated.chauffeur-house.json.notes.txt').read_text()
+    check('Replayed main-house-heights-2.' in notes and 'Replayed main-house-heights-3.' in notes and
+          'Replayed main-house-heights.' not in notes, notes)
 
 
 def scenario_roof_contract_resume_refreshes_once():

@@ -282,7 +282,7 @@ at the top and increasing downward. For each photo use a vertical line close
 to the features and on the same facade and depth as the scale reference.
 Avoid foreshortened faces. Mark bottom and top of a known reference in pixels.
 Reference kinds are garage_7 (standard 84-inch garage door), garage_8 (96-inch
-door, only if identified), entry (80-inch entry door), brick_3 (8 inches across
+door), entry (an entry door of any height), brick_3 (8 inches across
 three standard brick courses), printed (known printed height) and siding
 (printed exposure). For printed or siding also give the reference's inches.
 For siding, measure exactly the number of exposures represented by inches.
@@ -291,6 +291,9 @@ match it to the plan. Give corners as four [x,y] points in photo pixels:
 top left, top right, bottom right, bottom left. Mark the whole opening
 covered by the plan width. Include both leaves or sidelights if that width
 includes them, and mark just the leaf if the width is for the leaf alone.
+An entry or garage door matched to the plan with its corners marked is a reliable scale at ANY height: its real height is
+worked out later from its plan width. Never reject a door because it looks taller than 80 inches or because its height is
+unknown; mark it. A door set back on a porch still scales the wall it is in: mark the floor and plate lines of that wall.
 Leave opening and corners out if the edges are hidden or the match is
 uncertain. Use square_on:true only when the camera faces the wall straight
 on. A slanted view must give square_on:false.
@@ -1449,13 +1452,22 @@ def _parse_heights(answer, v, context):
                 return None
             if rows:
                 levels[lid] = rows
-        ordered = [levels[lid][field] for lid in (level_order or list(levels)) if lid in levels
-                   for field in ('floor', 'plate') if field in levels[lid]]
-        if any(a <= b for a, b in zip(ordered, ordered[1:])):
-            v.bad(path + '.levels', 'floor and plate rows must ascend in storey order')
+        last = math.inf
+        kept = set()
+        for lid in (level_order or levels):
+            if lid not in levels:
+                continue
+            rows = levels[lid]
+            ordered = [rows[field] for field in ('floor', 'plate') if field in rows]
+            if any(a <= b for a, b in zip([last, *ordered], ordered)):
+                v.bad(f'{path}.levels.{lid}', 'floor and plate rows must ascend in storey order')
+                continue
+            kept.add(lid)
+            last = ordered[-1]
+        if levels and not kept:
             return None
         seen.add(parsed['photo'])
-        return {**parsed, 'levels': levels}
+        return {**parsed, 'levels': {lid: rows for lid, rows in levels.items() if lid in kept}}
 
     photos = v.items(answer.get('photos'), 'heights.photos', photo)
     out = {'photos': photos} if photos is not None else {}

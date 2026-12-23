@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1211 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1212 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1212 (2026-12-23, Python tests, three free replays and one live photo-height check of one house, NOT device-verified): storey heights from photos come from up to three reads.** Generator round 2 build.
+
+- **Fault.** One photo read decided every storey height. It sometimes refused a front door for looking taller than 80 inches, and one out-of-order storey row threw the whole photo away. Roofs and stairs then followed the wrong height.
+- **Fix.** The read accepts an entry or garage door of any height as the scale, because its real height is worked out from its plan width. An out-of-order storey drops only its own rows (`twin_reads._parse_heights`).
+- **Up to three reads.** `twin_build._read_roof_blocks` reads the photos twice, and a third time when either of the first two misses the ground storey or when they measure different storeys or differ by more than 0.6 ft. Each storey uses the largest group of best-scaled reads within 0.6 ft of each other. When reads disagree the draft height stays, and when only one read measured a storey its height is used; both are flagged for checking. Printed and drawn heights still win. If all reads fail and the build stops before the drawing step finishes, resuming tries again.
+- **Cost.** Estimates allow for three reads. The live check cost $0.23 for three reads of six photos. Each finished read is saved, so a resumed build does not pay for it again. Builds saved with one read are not read again.
+- **Checked.** Three recordings with one read replay to the same scores as before. With live reads on the third, the ground ceiling came out right (it was 1 ft low). Tests in `test_twin_build_heights_read.py` and `test_twin_build_levels_heights.py`.
+- **Gaps.** A storey no photo can measure keeps the draft height. Reads that agree on a wrong height are not caught.
 
 **v2.499.1211 (2026-12-23, node tests incl. roof-drainage, wall-coverage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photo; NOT device-verified): the porch and garage roofs of one neo-traditional neighbour drain away from the house.**
 
@@ -12,7 +21,7 @@ Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", pla
 - **Cost.** 10,470 triangles / 9 draws at authored size (was 10,262 / 9). No generator, bake or household change and no lighting rebake is needed.
 - **Known gaps.** Roofs on other traced houses still drain into a taller part of the same house and are not fixed yet: `split_level_b` bedroom roof (15.1 ft), `neo_traditional_b` main roof behind the dormer (9.5 ft), `suburban_1990s_c` main roof at the rear upper storey (8 ft), `suburban_garage_a` garage roof (6.2 ft) and `neo_traditional_d` mudroom roof (1.9 ft), all pinned; and `suburban_garage_a` main roof at the upper cross gable (2.5 ft) and `suburban_1990s_b` garage roof at the lower front gable (2.3 ft), which the gate does not see because no wall line stands under that siding. The other pins are joints buried under a higher roof that no water reaches. The saddle and the flush left rake are inferred; the photo does not show either spot. Still left out from the photo: the scalloped gable shingles, the white band above the porch, the truss at the peak and the covered side porch at the garage.
 
-**v2.499.1210 (2026-12-23, Python tests plus eight live reads of one lot plan, NOT device-verified): a lot plan with retaining walls no longer stops a rebuild.** Generator round 2 build.
+**v2.499.1210 (2026-12-23, Python tests plus eight live reads of one lot plan, NOT device-verified): a lot plan with retaining walls rarely stops a rebuild.** Generator round 2 build.
 
 - **Fault.** The yard read asked for each retaining wall as separate `from` and `to` points while every other feature in the same reply is a list of points. In four of five recorded live reads the model mixed the two forms and returned invalid JSON. When the one retry failed too, the lot build stopped.
 - **Fix.** The read now asks for each wall as a two-point `line`. The parser (`twin_reads.parse`) turns it into the same `from`/`to` shape as before, so saved reads and builds are unchanged and the old form still works. A malformed line drops that wall with a named problem and keeps the others.
