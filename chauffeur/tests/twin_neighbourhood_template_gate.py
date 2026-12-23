@@ -13,13 +13,22 @@ ROOT = Path(__file__).resolve().parents[1]
 def run_shards(driver, payloads, timeout):
     with ThreadPoolExecutor(max_workers=len(payloads)) as pool:
         jobs = [pool.submit(run_node, driver, payload, timeout, below_normal=True) for payload in payloads]
-        for shard, job in enumerate(jobs, 1):
-            try:
-                code, output = job.result()
-            except TimeoutExpired as exc:
-                raise AssertionError(f'shard {shard} timed out') from exc
-            print(output, end='')
-            yield shard, code, output.splitlines()
+    # Print every shard before any check can raise, so no failure is hidden.
+    results = []
+    timed_out = []
+    for shard, job in enumerate(jobs, 1):
+        try:
+            code, output = job.result()
+        except TimeoutExpired:
+            timed_out.append(shard)
+            print(f'shard {shard} timed out')
+            continue
+        print(output or '', end='')
+        if code != 0:
+            print(f'shard {shard} exited {code}')
+        results.append((shard, code, (output or '').splitlines()))
+    assert not timed_out, f'shards timed out: {timed_out}'
+    return results
 
 
 def run_wall_shards(driver, payload, roster_key, result_key, timeout, *, count=4):
