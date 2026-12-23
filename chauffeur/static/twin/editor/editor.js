@@ -62,7 +62,7 @@ export async function boot() {
   const gestureActive = () => !!(tools?.dragging?.() || lot?.dragging?.() || devices?.dragging?.()
     || terrain?.dragging?.() || library?.dragging?.());
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
-  const bakeQueue = createBakeQueue();
+  const bakeQueue = createBakeQueue({keyParts: () => view?.bake?.keyParts?.()});
   const backgroundBake = {...bakeQueue, round: () => snapshot.current_round,
     bake: (runtime, force) => startEditorBake(bakeQueue, runtime, () => snapshot.current_round, force, start => statusChip.publishInTab(start))};
   const statusChip = createStatusChip(el('editor-chip'), {
@@ -357,6 +357,7 @@ export async function boot() {
       if (round >= currentRound() || currentRound() == null) {
         snapshot = { ...snapshot, current_round: round, plan: result.plan, model: result.model, lighting: result.lighting ?? null,
           published: { ...snapshot.published, matches: round === snapshot.current_round && snapshot.published?.matches } };
+        bakeQueue.setRound(snapshot.current_round);
         if (!snapshot.rounds.some(row => row.id === round)) snapshot.rounds = [...snapshot.rounds, { id: round }].slice(-50);
       }
       info.after = round;
@@ -800,6 +801,7 @@ export async function boot() {
         await loadSheets();
       }
       snapshot = { ...snapshot, ...state };
+      bakeQueue.setRound(snapshot.current_round);
       if (!visibilityLoaded && snapshot.plan) loadVisibility(visibilityHouse, snapshot.plan);
       syncBuildButton();
       // A house with pieces and no drawings to build from is not waiting for drawings.
@@ -1041,6 +1043,7 @@ export async function boot() {
       tools?.clipboard?.clear();
       queue = createEditQueue(queueOptions);
       snapshot = { plan: null, rounds: [], cost: snapshot.cost, build: null };
+      bakeQueue.setRound(snapshot.current_round);
       loadVisibility('current', emptyPlan());
       currentBuild = null; ghostBuild = null; ghosts.clear(); prompted.clear();
       panel.reset(); tools?.select(null); pauses?.dismiss(); draw?.cancel(); history?.clear();

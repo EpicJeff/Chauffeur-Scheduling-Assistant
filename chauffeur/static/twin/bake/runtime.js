@@ -1,5 +1,4 @@
 import { withDraft } from '../draft_mode.js';
-import { jobMessage } from '../editor/bake_queue.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
 import { objectLightAt, objectLightOf, resolveObjectLightPosition, sitePieces } from '../objects.js';
@@ -165,7 +164,7 @@ export function staleLightStatus(ids, names, reasons, grid = false) {
 }
 
 export function mountBake(view, root, { host, mode = 'manual', parent = false, display = true, disabledReason = '', blocked = () => '', controls = view.controls, layout: requestedLayout, poll: pollMs = 10000,
-  expectedKey = null, allowEmpty = false, onLight = null, background = null,
+  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
   // A fetch that rejects is the network being away, which the poll rides out in silence.
@@ -206,7 +205,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     return snapshot;
   };
   let layers = [], bankBase = [], layerOverflow = false, baker = null, codec = null, running = false, pendingForce = false, pendingRun = false;
-  let dragging = false, stillAt = performance.now(), generation = 0, runningGeneration = null;
+  let dragging = false, stillAt = performance.now(), generation = 0, runningGeneration = null, settledGeneration = null;
   let progress = { done: 0, total: 0 }, stale = [], timer = null, patched = false;
   let failure = '', failureSource = null, errorReason = null, manifestText = null, initialized = false, mounting = null, manifestRead = false;
   let editorKey = null, editorManifest = null, editedRound = false, materialDirty = false;
@@ -223,7 +222,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const presentGrids = new Set();
   let blockReason = blocked();
   let authPaused = false, manualWait = false, retryAt = null, retryTimer = null, retryAttempts = 0, lapseStreak = 0;
-  let forceIntent = null, resumePending = false;
+  let forceIntent = forceRound, resumePending = false;
+  let localPress = null, abandoned = 0;
   const signOutMessage = 'Home Assistant signed this tab out. Open Chauffeur in Home Assistant (or use your usual app address), then press Resume.';
   const needsResume = () => allowed || canBake && !permissionChecked;
   function clearRetry() { retryTimer = null; retryAt = null; }
@@ -246,7 +246,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!valid()) { clearRetry(); return; }
     if (Date.now() >= retryAt) {
       clearRetry();
-      const retryBake = allowed && requested && failureSource === 'bake';
+      const retryBake = requested && (allowed && failureSource === 'bake' || localPress);
       (retryBake ? run(false) : refresh()).catch(error => reportError(error, retryBake ? 'bake' : 'refresh'));
       return;
     }
@@ -310,14 +310,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   window.addEventListener('blur', onBlur, { signal: halt.signal });
   controls.addEventListener('start', moved); controls.addEventListener('change', moved); controls.addEventListener('end', moved);
   let strip = null, status = null, button = null, resumeButton = null, legend = null, startButton = null, meter = null;
-  let remoteCancel = null, remoteNote = null, fallbackNote = null, queueError = '', queuePosting = false;
-  let stopQueue = null, stopFinished = null, drawnQueue = null, drawnRound = null;
+  let remoteCancel = null, remoteNote = null, fallbackNote = null, queuePosting = false;
+  let stopQueue = null, stopFinished = null, drawnRound = null;
   async function manualBake(force = false) {
     if (queuePosting) return;
     if (!background) return force ? controller.now() : controller.start();
-    queuePosting = true; queueError = ''; showProgress();
+    queuePosting = true; showProgress();
     try { await background.bake(controller, force); }
-    catch (error) { queueError = error.message; }
+    catch { /* The editor queue has reported the failed press. */ }
     finally { queuePosting = false; if (valid()) showProgress(); }
   }
   function showControls() {
@@ -354,9 +354,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           remoteCancel = document.createElement('button'); remoteCancel.type = 'button'; remoteCancel.textContent = 'Cancel';
           remoteCancel.addEventListener('click', async () => {
             const job = background.active(); if (!job) return;
-            try { await background.cancel(job.id); } catch (error) { queueError = error.message; showProgress(); }
+            try { await background.cancel(job.id); } catch { /* The queue has reported the failed cancel. */ }
           });
           remoteNote = document.createElement('span'); fallbackNote = document.createElement('span');
+          remoteNote.setAttribute('role', 'status');
           fallbackNote.className = 'editor-bake-fallback';
           fallbackNote.textContent = 'No background runner connected; baking in this tab.';
           strip.append(remoteCancel, remoteNote, fallbackNote);
@@ -434,8 +435,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         resumeButton.hidden = true;
       }
       remoteCancel.hidden = !job; remoteCancel.disabled = !!job?.cancel_requested;
-      remoteNote.textContent = queueError || (job && job.round !== background.round()
-        ? 'Edit made: the PC bake will be replaced on the next Bake' : '');
+      const result = background.result?.();
+      remoteNote.textContent = job && job.round !== drawnRound
+        ? 'Edit made: the PC bake will be replaced on the next Bake' : result?.round === drawnRound ? result?.text || '' : '';
       remoteNote.hidden = !remoteNote.textContent;
       fallbackNote.hidden = background.known?.() === false || background.connected() || !!job || !allowed || !!blockReason
         || !(stale.length || staleGrids.length || inspectOnly && lights.length && editorManifest?.complete !== true);
@@ -932,6 +934,15 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       return confirmLights(response.ok ? await response.json() : null);
     } catch (error) { confirmLights(null); throw error; }
   }
+  // Whoever withdraws a request withdraws its re-bake too, or the next ordinary press would force every lamp.
+  // A re-bake already recorded in the saved manifest still resumes from there.
+  function abandonRequest() {
+    ++abandoned; requested = pendingForce = pendingRun = false; forceIntent = forceRound; clearRetry();
+  }
+  function failLocalPress(error) {
+    const press = localPress; localPress = null;
+    if (press?.generation === generation) press.report({state: 'failed', error});
+  }
   // M3: a light placed or moved while the view is open follows the live layer's layout.
   async function relight() {
     if (mode === 'manual' && paused()) return;
@@ -942,9 +953,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!layoutNow || !(atlas || pending || inspectOnly)) return;
     const next = bakeLights(layoutNow, root, round);
     if (JSON.stringify(next) === lightsKey) return;
+    failLocalPress('A lamp changed during the bake. Press Bake lighting again.');
     ++generation;
     if (running) { pendingRun = automatic; baker?.cancel(); }
-    if (!automatic) { requested = false; clearRetry(); }
+    if (!automatic) abandonRequest();
     if (inspectOnly) { lights = next; lightsKey = JSON.stringify(next); return; }
     const text=await readManifest(atlas.key);if(!valid())return;
     const manifest=typeof text==='string'?JSON.parse(text):null;
@@ -954,10 +966,43 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (automatic && allowed && !running) run();
   }
   async function run(force = false, snapshot = null) {
+    const asked = abandoned;
+    let settled;
+    try { settled = await runBake(force, snapshot); }
+    catch (error) { reportError(error, 'bake'); }
+    if (running) return;
+    if (localPress && (!valid() || localPress.generation !== generation)) localPress = null;
+    // A withdrawn run has no say over a press made since.
+    if (asked !== abandoned || retryAt !== null || manualWait || authPaused) return;
+    if (!automatic) forceIntent = forceRound;
+    if (!localPress) return;
+    const {report, first} = localPress;
+    localPress = null;
+    if (settled) report({state: 'done', baked: new Set(baked.slice(first)).size});
+    else report({state: 'failed', error: errorReason || controller.state().blocked || 'Lighting bake did not complete.'});
+  }
+  function start(force, report) {
+    if (typeof report === 'function') {
+      const first = localPress?.generation === generation ? localPress.first : baked.length;
+      localPress = {report, first, generation};
+    }
+    requested = true; manualWait = false; retryAttempts = lapseStreak = 0;
+    return run(force);
+  }
+  async function runBake(force, snapshot) {
     controller.syncBlocked();
     if (blockReason) { requested = false; return; }
     if (!valid() || !requested) return;
-    if (!initialized) { await initialize(); if (recordsConfirmed) snapshot ??= records; }
+    if (!initialized) {
+      const asked = abandoned;
+      await initialize();
+      if (asked !== abandoned) return;
+      if (recordsConfirmed) snapshot ??= records;
+    }
+    if (mode === 'manual' && !inspectOnly && allowed && valid() && lightsConfirmed && !lights.length
+      && !authPaused && !manualWait && requested && !blockReason) {
+      requested = false; return true;
+    }
     // Publish still needs a complete receipt for a drawn house with no lamps.
     // An empty editor keeps its existing no-atlas, no-write fast path.
     if (!allowed || !valid() || !lightsConfirmed || (!lights.length && (!(inspectOnly || allowEmpty) || !covered(root).length)) || !(atlas || pending || inspectOnly) || layerOverflow || authPaused || manualWait || !requested || blockReason) return;
@@ -966,7 +1011,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (force) forceIntent = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
     failure = ''; failureSource = null; errorReason = null; mismatch = null;
     progress = {...(inspectOnly ? {done: force ? 0 : progress.done, total: lights.length} : {done: 0, total: 0}), grid: progress.grid};
-    running = true; runningGeneration = generation; showProgress();
+    baker = null;
+    running = true; runningGeneration = generation; settledGeneration = null; showProgress();
     const mine = generation, input = lightsKey;
     try {
       if (inspectOnly) {
@@ -1022,13 +1068,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           showProgress();
         } });
       const initialStale = await baker.staleLights();
-      if (!baker.forcePending()) forceIntent = null;
       if (!valid() || mine !== generation || input !== lightsKey) return;
       stale = initialStale; progress = bakeProgress(); showProgress();
       while (valid() && mine === generation && input === lightsKey && !layerOverflow) {
         await idle();
         const id = await baker.bakeNext();
-        if (!baker.forcePending()) forceIntent = null;
         if (!id || !valid() || mine !== generation || input !== lightsKey) break;
         retryAttempts = 0; lapseStreak = 0;
         baked.push(id); progress = bakeProgress(); stale = await baker.staleLights(); showProgress();
@@ -1041,13 +1085,27 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (inspectOnly) manifestText = null;
         await loadPages();
       }
-      // Publish completion for the current house round.
-      if (valid() && mine === generation && input === lightsKey && !(await baker.staleLights()).length) {
-        await baker.settle(); forceIntent = null; retryAttempts = 0;
-        if (inspectOnly) { materialDirty = false; await loadPages(); }
-        if (!automatic) requested = false;
-        if (!authPaused) { clearRetry(); manualWait = false; clearFailure(); }
+      // A competing publication can change the lights while settle takes the lease.
+      const current = () => valid() && mine === generation && input === lightsKey;
+      if (!current() || (await baker.staleLights()).length || !current()) return;
+      await baker.settle();
+      if (!current()) return;
+      const settled = !(await baker.staleLights()).length;
+      if (!current()) return;
+      if (!settled) {
+        if (inspectOnly) await loadPages();
+        if (!current()) return;
+        if (!automatic && !pendingForce) requested = false;
+        return false;
       }
+      forceIntent = null; retryAttempts = 0;
+      if (inspectOnly) { materialDirty = false; await loadPages(); }
+      if (!current()) return;
+      settledGeneration = mine;
+      // A re-bake asked for while this run was finishing still has to start.
+      if (!automatic && !pendingForce) requested = false;
+      if (!authPaused) { clearRetry(); manualWait = false; clearFailure(); }
+      return settled;
     } catch (error) {
       if (baker && !baker.forcePending()) forceIntent = null;
       if (baker) progress = bakeProgress();
@@ -1066,8 +1124,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     prepare(lights,manifest?.ownership,manifest);
     await loadPages(); if (!valid()) return;
     showProgress();
-    if (automatic && allowed) run(false, recordsConfirmed ? records : null);
     initialized = true;
+    if (automatic && allowed) run(false, recordsConfirmed ? records : null);
   }
   async function refresh() {
     controller.syncBlocked();
@@ -1083,6 +1141,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const changed = snapshot !== null && projection(snapshot) !== projection(records);
     if (snapshot !== null) { records = snapshot; recordsConfirmed = true; }
     if (changed && atlas && !inspectOnly) {
+      settledGeneration = null;
       packed = bakeLayout(atlas, layout, lights, packed?.ownership, packed?.entries, records, view.materialManifest);
       // Re-evaluate exact keys even when the published manifest is unchanged.
       manifestText = null;
@@ -1127,7 +1186,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       const next = blocked();
       if (next === blockReason) { if (background && background.round() !== drawnRound) showProgress(); return; }
       blockReason = next;
-      if (next) { ++generation; requested = false; pendingForce = pendingRun = false; baker?.cancel(); clearRetry(); }
+      if (next) { ++generation; baker?.cancel(); abandonRequest(); }
       showProgress();
     },
     active: valid,
@@ -1135,11 +1194,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // work holds the old plan throughout, so it is not handed another one.
     adopt(next) {
       if (running || !valid()) return false;
+      if (round !== next) settledGeneration = null;
       round = view.bakePlan = next; return true;
     },
     // Publish uses the same persisted completeness and freshness as the bake control.
     // Denied permission settles startup without needing a manifest read.
-    state: () => ({ checking: !permissionChecked || allowed && !manifestRead,
+    state: () => ({ checking: !permissionChecked || allowed && !manifestRead || automatic && !initialized,
+      settled: !running && valid() && settledGeneration === generation,
       complete: valid() && (inspectOnly ? editorManifest : pageManifest)?.complete === true
         && !editedRound && !materialDirty && !lightsReason && manifestText !== null
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
@@ -1167,18 +1228,21 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       for (const { original, material } of clones) if (ids.includes(original.userData.materialId || original.userData.sourceMaterialId)) copyMaterialParams(original, material);
     },
     materialsChanged(ids = null) {
+      const error = 'A material changed during the bake. Press Bake lighting again.';
       if (inspectOnly) {
-        ++generation; baker?.cancel(); requested = false; clearRetry();
+        failLocalPress(error);
+        ++generation; baker?.cancel(); abandonRequest();
         materialDirty = true; fresh.clear(); stale = lights.map(l => l.device); showProgress();
         controller.refresh().catch(reportError); return true;
       }
       if (!valid() || !atlas || layerOverflow) return false;
       if(ids)controller.refreshMaterials(ids);
       if (!invalidateMaterialReach(atlas.room, ids)) return false;
+      failLocalPress(error);
       ++generation;
       baker?.cancel();
       pendingRun ||= automatic && running;
-      if (!automatic) { requested = false; clearRetry(); }
+      if (!automatic) abandonRequest();
       // Material edits do not move charts or change their channel assignment.
       // Retain the arrays, shader bindings and unrelated lights' fresh masks.
       const previous = packed;
@@ -1216,11 +1280,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       charts: atlas.room.charts.map(c => ({ id: c.id, room: c.room, page: c.page, rect: c.rect, heightfield: !!c.heightfield, outdoor: !!c.outdoor })),
       banks: packed.banks.map(b => ({ pages: b.pages, charts: b.charts.map(c => [c.id, c.page, c.rect]) })), layers: layers.map(l => [...l]) } : null,
     cancel() {
-      ++generation; requested = pendingForce = pendingRun = false;
-      baker?.cancel(); clearRetry(); showProgress();
+      const press = localPress; localPress = null;
+      if (press && valid() && press.generation === generation) press.report({state: 'cancelled'});
+      ++generation; abandonRequest();
+      baker?.cancel(); showProgress();
     },
-    start: () => { requested = true; manualWait = false; retryAttempts = lapseStreak = 0; return run(false).catch(error => reportError(error, 'bake')); },
-    now: () => { requested = true; manualWait = false; retryAttempts = lapseStreak = 0; return run(true).catch(error => reportError(error, 'bake')); },
+    start: report => start(false, report),
+    now: report => start(true, report),
     resume: async () => {
       clearRetry(); authPaused = manualWait = false; retryAttempts = lapseStreak = 0;
       requested = true;
@@ -1229,6 +1295,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
     stop() {
       if (stopped) return;
+      failLocalPress(errorReason || 'The view was rebuilt. Press Bake lighting again.');
       stopped = true; stopQueue?.(); stopFinished?.(); clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
       document.removeEventListener?.('visibilitychange', onVisibility);
       view.renderer3.domElement.removeEventListener?.('pointerdown', down, { capture: true });
@@ -1250,15 +1317,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   };
   view.bake = controller;
   if (mode === 'manual' && background) {
-    stopQueue = background.subscribe(value => {
-      if (!valid() || value === drawnQueue && background.round() === drawnRound) return;
-      drawnQueue = value; showProgress();
-    });
+    stopQueue = background.subscribe(() => { if (valid()) showProgress(); });
     stopFinished = background.onFinished(job => {
       if (!valid()) return;
-      if (job.state === 'cancelled' && background.cancelledForFallback?.(job.id)) return;
-      if (job.state === 'done') controller.refresh().catch(error => { if (valid()) { queueError = error.message; showProgress(); } });
-      else if (!(job.error === 'replaced' && background.active())) { queueError = jobMessage(job, controller.keyParts()); showProgress(); }
+      if (job.state === 'done') controller.refresh().catch(reportError);
     });
   }
   function initialize() {

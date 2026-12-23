@@ -84,6 +84,7 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/twin/imports/{asset_id}/{name:path}'),
             ('GET', '/api/house/twin/library/{asset_id}/{name:path}'),
             ('GET', '/api/house/twin/plants'),
+            ('GET', '/api/house/twin/plant-mixes'),
             ('GET', '/api/house/models'),
             ('GET', '/api/house/models/{asset_id}'),
             ('GET', '/api/house/facades'),
@@ -150,9 +151,26 @@ def test_http_queue_and_bake_uploads():
         assert result.json()['job']['force'] is True
         assert c.client.post(base + '/progress', headers=headers,
                              json={'runner': 'other', 'done': 0, 'total': 1, 'phase': 'bake'}).status_code == 409
-        result = c.client.post(base + '/progress', headers=headers,
-                               json={'runner': 'pc-test', 'done': 1, 'total': 1, 'phase': 'bake'})
+        progress = {'runner': 'pc-test', 'done': 1, 'total': 1, 'phase': 'bake'}
+        for invalid in ('lamp-a', [None], ['x' * 201], ['lamp-a'] * 401):
+            assert c.client.post(base + '/progress', headers=headers,
+                                 json={**progress, 'baked_ids': invalid}).status_code == 400
+        result = c.client.post(base + '/progress', headers=headers, json={**progress, 'baked': 1})
         assert result.json() == {'cancel': False}, result.text
+        active = c.client.get(QUEUE, headers=c.mum).json()['active']
+        assert active['baked'] == 1 and 'baked_ids' not in active
+        result = c.client.post(base + '/progress', headers=headers,
+                               json={**progress, 'baked': 2, 'baked_ids': ['lamp-a', 'lamp-b']})
+        assert result.json() == {'cancel': False}, result.text
+        assert c.client.get(QUEUE, headers=c.mum).json()['active']['baked'] == 2
+        again = c.client.post(QUEUE, headers=c.mum, json={'round': job['round'], 'key': KEY, 'publish': job['publish'],
+                                                          'force': job['force']})
+        assert again.status_code == 200 and again.json()['id'] == job['id'], again.text
+        assert again.json()['baked'] == 2 and 'baked_ids' not in again.json()
+        from services import twin_bake_queue
+        with patch.object(twin_bake_queue, '_now', return_value=twin_bake_queue._now() + 121):
+            resumed = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
+            assert resumed.json()['job']['id'] == job['id']
         lease = c.client.post('/api/house/bakes/' + KEY + '/lease', headers=headers, json={'owner': 'pc-test'})
         assert lease.status_code == 200, lease.text
         # The bake service validates real PNG bytes; reuse its tiny valid fixture.
@@ -162,7 +180,13 @@ def test_http_queue_and_bake_uploads():
         manifest = c.client.put('/api/house/bakes/' + KEY, headers=headers,
                                 json={'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True})
         assert manifest.status_code == 200, manifest.text
-        result = c.client.post(base + '/finish', headers=headers, json={'runner': 'pc-test', 'ok': True})
+        finish = {'runner': 'pc-test', 'ok': True, 'baked': 2}
+        assert c.client.post(base + '/finish', headers=headers,
+                             json={**finish, 'baked_ids': [42]}).status_code == 400
+        result = c.client.post(base + '/finish', headers=headers,
+                               json={**finish, 'baked_ids': ['lamp-b', 'lamp-c', 'lamp-c']})
+        recent = c.client.get(QUEUE, headers=c.mum).json()['recent'][0]
+        assert recent['baked'] == 3 and 'baked_ids' not in recent
         assert result.status_code == 200, result.text
         assert result.json()['state'] == 'done' and result.json()['publish_result'] == 'skipped-draft-changed'
         assert c.client.get(QUEUE + '/jobs/missing/house', headers=headers).status_code == 404

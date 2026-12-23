@@ -145,10 +145,10 @@ def test_cancel_then_rebake_and_replace_pending_job():
             old = queue.get(second['id'])
             assert old['state'] == 'cancelled' and old['error'] == 'replaced'
         else:
-            assert queue.get(first['id'])['error'] is None
+            assert queue.get(first['id'])['error'] == 'replaced'
             result = queue.finish(first['id'], 'pc', False)
-            assert result['state'] == 'cancelled' and result['error'] is None
-            assert queue.get(first['id'])['error'] is None
+            assert result['state'] == 'cancelled' and result['error'] == 'replaced'
+            assert queue.get(first['id'])['error'] == 'replaced'
 
 
 def test_idle_claim_does_not_write_and_presence_is_memory_only():
@@ -209,6 +209,38 @@ def test_finish_validation_and_error():
     queue.claim('pc')
     assert len(queue.finish(job['id'], 'pc', False, 'x' * 500)['error']) == 300
     raises(PermissionError, queue.finish, job['id'], 'pc', True)
+
+
+def test_finish_persists_optional_baked_count():
+    seed()
+    for state, count in (('done', 0), ('failed', 2), ('cancelled', 1), ('failed', None)):
+        job = add()
+        job_id = job['id']
+        queue.claim('pc')
+        if state == 'cancelled':
+            queue.cancel(job_id)
+        for bad in (-1, True, False, 2.0, '2', []):
+            raises(ValueError, queue.finish, job_id, 'pc', False, None, None, bad)
+        if state == 'done':
+            legacy_manifest(KEY, job['round'])
+        options = {} if count is None else {'baked': count}
+        result = queue.finish(job_id, 'pc', state == 'done', **options)
+        assert result['state'] == state
+        stored = queue.get(job_id)
+        if count is None:
+            assert 'baked' not in stored
+        else:
+            assert stored['baked'] == result['baked'] == count
+
+
+def test_baked_ids_stay_on_the_server():
+    seed()
+    job = add()
+    queue.claim('pc')
+    queue.progress(job['id'], 'pc', 2, 4, 'bake', baked=2, baked_ids=['lamp-a', 'lamp-b'])
+    for shown in (add(), queue.cancel(job['id']), queue.status()['active']):
+        assert shown['baked'] == 2 and 'baked_ids' not in shown
+    assert sorted(queue.get(job['id'])['baked_ids']) == ['lamp-a', 'lamp-b']
 
 
 def test_finish_publish_results():
