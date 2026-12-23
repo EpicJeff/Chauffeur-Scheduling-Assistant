@@ -965,7 +965,7 @@
                 {},
                 {},
                 {
-                  "overhang_ft": 0
+                  "overhang_ft": 0.25
                 }
               ],
               "pitch_source": "photos"
@@ -1021,14 +1021,22 @@
               "kind": "gable",
               "rect": [
                 -8.25,
-                8.9,
+                9.15,
                 16.85,
                 15.3
               ],
-              "plate": 8.2,
+              "plate": 8.3,
               "pitch": 2.5,
               "ridge": "y",
               "overhang": 0,
+              "edges": [
+                {},
+                {},
+                {},
+                {
+                  "overhang_ft": 0.25
+                }
+              ],
               "pitch_source": "default"
             }
           ],
