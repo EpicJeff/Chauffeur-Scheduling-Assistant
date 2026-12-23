@@ -11,6 +11,44 @@ const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
 const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
 const {ROOF_THICKNESS,FASCIA}=await import(file('static/twin/trim_dims.js'));
+const {isSupported,roofPoint}=await import(file('static/twin/roof_supports.js'));
+
+// The trace ends these entry-facing eaves at the adjoining taller walls.
+const flushBearingEaves={suburban_1990s_e:['living-cross/x1/main-w1','garage-roof/x0/garage-w3-1']};
+
+function uncoveredBearingEaves(body) {
+ const faults=[];
+ for(const s of body.roof.sections.filter(s=>!s.porch&&!isSupported(s))) {
+  const level=body.levels.find(l=>l.id===s.level);
+  const bounds=R.roofBounds({...s,roof_frame:null});
+  for(const side of ['y0','x1','y1','x0']) {
+   const rake=(s.ridge??'x')===side[0]&&['gable','clip'].includes(R.endKind(s,side));
+   if(s.kind==='shed'?s.low_side!==side:rake)continue;
+   const axis=side[0]==='x'?0:1, along=1-axis, sign=side[1]==='0'?-1:1;
+   const edge=axis+(sign>0?2:0);
+   for(const w of body.walls.filter(w=>w.exterior&&w.level===s.level)) {
+    const [a,b]=[w.from,w.to].map(p=>roofPoint(s,p,true));
+    if(Math.abs(a[axis]-b[axis])>.001)continue;
+    const half=w.footprint?w.thickness/2:0;
+    if(Math.min(Math.abs(s.rect[edge]-a[axis]),Math.abs(s.rect[edge]-a[axis]-sign*half))>.001)continue;
+    const lo=Math.max(s.rect[along],Math.min(a[along],b[along]));
+    const hi=Math.min(s.rect[along+2],Math.max(a[along],b[along]));
+    if(hi-lo<.1||Math.abs(level.elevation+(w.height??level.ceiling)-s.plate)>.05)continue;
+    const face=a[axis]+sign*half;
+    if(sign*(bounds[edge]-face)>=-.001)continue;
+    const taller=body.walls.some(v=>{
+     const host=body.levels.find(l=>l.id===v.level);
+     if(v===w||host.elevation+(v.height??host.ceiling)<=s.plate+.05) return false;
+     const [p,q]=[v.from,v.to].map(p=>roofPoint(s,p,true));
+     return [p,q].every(p=>Math.abs(p[axis]-bounds[edge])<.001)&&
+      Math.min(p[along],q[along])<=lo+.001&&Math.max(p[along],q[along])>=hi-.001;
+    });
+    if(!taller)faults.push(`${s.id}/${side}/${w.id}`);
+   }
+  }
+ }
+ return faults;
+}
 
 function triangles(source, slot, kind) {
  const faces=[];
@@ -377,6 +415,15 @@ for(const template of input.templates){
   const plan=typePlan({id,own:true,template,spec:{template:id,delta:[0,dy],
     colours,optional:template.optional.map(o=>o.id)}});
   const body=plan.buildings[0], ends=buriedEnds(body);
+  await test(id+' '+fit+' roof eaves cover their bearing walls',()=>{
+   assert.deepEqual(uncoveredBearingEaves(body),flushBearingEaves[id]??[]);
+   if(id==='neo_traditional_b'&&fit==='authored'){
+    const altered=structuredClone(body);
+    altered.roof.sections.find(s=>s.id==='front-dormer').edges=[{},{},{},{overhang_ft:0}];
+    assert.ok(uncoveredBearingEaves(altered).includes('front-dormer/x0/dormer-w3'),
+     'the round 1 edge order leaves the west dormer cheek uncovered');
+   }
+  });
   const bake=await bakeType(plan,input.kit,'high');
   try{
    const source=bake.source;
@@ -454,10 +501,8 @@ FAR_SLOPE_PINS = {
     'suburban_1990s_a': dict.fromkeys(('authored', 'min', 'max'), {'garage-double-roof/0': 1.75}),
     # The full-width split-level rear roof stands above the bedroom roof.
     'split_level_b': dict.fromkeys(('authored', 'min', 'max'), {'rear-gable/0': 6.6771}),
-    # The saddle's front hip and rear height now vary relative to the rear
-    # slope as the elastic bands shorten or lengthen.
-    'suburban_1990s_c': {fit: {'rear-wall-saddle/1': height}
-                       for fit, height in zip(('authored', 'min', 'max'), (1.6477, 1.1289, 1.6477))},
+    # The original saddle is back and its rear clearance stays constant.
+    'suburban_1990s_c': dict.fromkeys(('authored', 'min', 'max'), {'rear-wall-saddle/1': 1.0875}),
     'suburban_1990s_d': dict.fromkeys(('authored', 'min', 'max'),
                                      {'main-gable/0': 2.9167, 'main-gable/1': 1.75}),
     'suburban_1990s_e': {
@@ -475,7 +520,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    assert passed + failed == 335, 'gable detail check count'
+    assert passed + failed == 407, 'gable detail check count'
     return code
 
 

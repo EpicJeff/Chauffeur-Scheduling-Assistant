@@ -46,17 +46,6 @@ const existingBeamOverruns={
  suburban_1990s_e:{'entry-portico / y0 / 0':.25},
  suburban_garage_a:{'entry-porch / y0 / 0':1.725,'entry-porch / y0 / 1':10.675},
 };
-// These are buried joints. The review traced water from the open roof
-// at each junction and found no water reaching its siding.
-const existingFalls={
- suburban_1990s_c:[
-  ['wing-roof','main-w1',1,[[.25,3.875,3.875]]],
- ],
- suburban_garage_c:[
-  ['right-entry-skirt','main-w0',1,[[5.1722,6.7731,11.6991]]],
-  ['right-wing-hip','main-w0',1,[[.9852,10.9602,11.6991]]],
- ],
-};
 const templatesWithSharedContacts=new Set([
  'contemporary_farmhouse_a','contemporary_farmhouse_b','contemporary_farmhouse_c','craftsman_a',
  'craftsman_b','craftsman_c','modern_box_a','neo_traditional_a',
@@ -125,10 +114,8 @@ function rainReaches(body,meshes,skins,contact,point) {
    across.far=.125*ft;
    if(across.intersectObjects(skins.at(z),false).some(isSiding))return false;
   }
-  // Uncut shingles can run on beneath another roof. Water from farther up
-  // moves onto that roof where the two planes cross, and the other roof's own
-  // contacts say where it goes next. The bake trims the skins just short of
-  // the crossing, so confirm the cover first and then compare the planes.
+  // An uphill path that starts under a baked cover ends where the planes
+  // cross. Beyond the crossing we would be following a separate catchment.
   for(const other of body.roof.sections){
    if(other===section)continue;
    const cover=R.sectionHeight(other,...at);
@@ -425,14 +412,6 @@ function fallRuns(groups) {
   }
  }
  return falls;
-}
-
-function unexpectedFalls(id,fit,falls) {
- const fitIndex=['authored','min','max'].indexOf(fit);
- const pins=existingFalls[id]??[];
- return falls.filter(f=>!pins.some(([section,wall,side,authored,min=authored,max=authored])=>
-  section===f.section&&wall===f.wall&&side===f.side&&[authored,min,max][fitIndex].some(([feet,first,last])=>
-   f.feet<=feet+1e-6&&f.first>=first-1e-6&&f.last<=last+1e-6)));
 }
 
 function splitLevelRoofDetails(template, body, skins) {
@@ -1072,7 +1051,7 @@ for(const template of input.templates) {
     assert.deepEqual(splitDetails,[],'split-level roof details');
     if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
     if(templatesWithSharedContacts.has(template.id))assert.ok(shared>0,'template must retain shared-wall coverage');
-    assert.deepEqual(unexpectedFalls(template.id,fit,falls),[],'lower roofs must drain away from taller walls');
+    assert.deepEqual(falls,[],'lower roofs must drain away from taller walls');
     if(template.id==='neo_traditional_c'){
      neoTraditionalRoofDetails(body,meshes,wallSlots.map(g=>new THREE.Mesh(g,material)),shared);
     }
