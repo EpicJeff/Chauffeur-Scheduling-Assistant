@@ -958,7 +958,7 @@
       ],
       "ridge": "y",
       "plate": 8,
-      "pitch": 5,
+      "pitch": 4,
       "overhang": 1,
       "pitch_source": "photos",
       "edges": [
@@ -968,7 +968,10 @@
         {
           "overhang_ft": 0
         }
-      ]
+      ],
+      "pitches": {
+        "x0": 16
+      }
     },
     {
       "id": "body-right-rear",
@@ -1069,6 +1072,7 @@
     "The outline-only left side bump receives a neutral flat cap at the upper plate, rather than an uphill shed that would grow into the main roof. Its roof form is a construction estimate; no visible fireplace/chimney is claimed by that bump.",
     "The side-gable roof partitions meet at x13.9 and x33.9: left y7..38, middle y7..41.9, right y7..40. Overlapping rectangles with the same right rake erased both copies of the coplanar front gable infill. These adjacent ordinary runs retain the stepped roof heights and close that end without an invented wall.",
     "Elastic zones: max_stretch 0.15482, rounded down from the independently recomputed legal limit. Binding constraint: upper-w0 / upper-small-left start corner: 2 ft; upper-cross, portico, column spans, side-bump step and living-cross/wall contact gap stay rigid. Zones occupy blank runs only; photo-evidenced openings are unchanged. Derived openings are regenerated and checked at all nine fits.",
+    "The right garage keeps its front hip and rises from the outside eave to the house. Its ridge is set inside the upper wall and the lower pitch follows the photo.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w8 on main-w8: rule, not photo evidence.",
     "Derived opening derived-main-w11-1 on main-w11: rule, not photo evidence.",

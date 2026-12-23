@@ -1861,7 +1861,7 @@
               ],
               "ridge": "y",
               "plate": 8,
-              "pitch": 5,
+              "pitch": 4,
               "overhang": 1,
               "pitch_source": "photos",
               "edges": [
@@ -1871,7 +1871,10 @@
                 {
                   "overhang_ft": 0
                 }
-              ]
+              ],
+              "pitches": {
+                "x0": 16
+              }
             },
             {
               "id": "body-right-rear",
@@ -2041,7 +2044,7 @@
       }
     }
   },
-  "size": 15577,
+  "size": 15600,
   "state": {
     "place": {
       "buildings": [

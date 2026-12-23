@@ -385,9 +385,10 @@
   },
   "estimates": [
     "True wall line recessed behind porch to y7.3, right front bay y0 and rear jog retained. fit_outline fills rear-right pocket only; class T.",
-    "Base 1 ft from two estimated 6 in risers; main9, upper floor10 and plate18. Garage floors at grade with -1 ft offset, wing roof8 above main datum. Roofs stop at bearing walls; cross partition ends at y7.3.",
+    "Base 1 ft from two estimated 6 in risers; main9, upper floor10 and plate18. Garage floors at grade with -1 ft offset, wing roof8 above main datum. The cross partition ends at y7.3.",
     "6/12 body and cross, 5/12 garage and 4/12 hip porch/skirt. Opening positions, heights, eaves and colours are photo estimates. Wide pairs use ordinary apertures; vent uses fixed window; knee brackets and truss details omitted. Tapered post uses nearest ordinary square column; taper and brick pier omitted because the ordinary column builder has no such shape.",
     "Garage double door is on x44.4, single on x54.5, as the garage photo shows. Hidden apertures derived only; no invented service carrier.",
+    "The porch skirt rises to the staggered upper front with a hipped left end. The largely unseen garage wing slopes out from the upper wall, including its short rear return.",
     "Derived opening derived-patio-main-w6 on main-w6: rule, not photo evidence.",
     "Derived opening derived-main-w6-1 on main-w6: rule, not photo evidence.",
     "Derived opening derived-main-w6-2 on main-w6: rule, not photo evidence.",
@@ -879,7 +880,7 @@
     {
       "id": "garage-wing-roof",
       "level": "main",
-      "kind": "gable",
+      "kind": "shed",
       "rect": [
         44.4,
         23.1,
@@ -887,10 +888,10 @@
         46.5
       ],
       "plate": 8,
-      "pitch": 5,
-      "ridge": "x",
+      "pitch": 3,
       "overhang": 0.75,
-      "pitch_source": "photos"
+      "pitch_source": "photos",
+      "low_side": "x1"
     },
     {
       "id": "porch-skirt",
@@ -900,11 +901,11 @@
         12.4,
         0,
         44.4,
-        7.3
+        16.5
       ],
       "plate": 8,
       "pitch": 4,
-      "ridge": "y",
+      "ridge": "x",
       "overhang": 0.75,
       "pitch_source": "photos",
       "porch": true

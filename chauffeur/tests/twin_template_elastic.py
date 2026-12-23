@@ -191,13 +191,11 @@ const apertureClearances=(before,body,id)=>{
  const length=w=>Math.hypot(...w.to.map((v,k)=>v-w.from[k]));
  const garages=new Set(body.openings.filter(o=>o.kind==='garage').map(o=>o.wall.replace(/-w.*/,'')));
  const separated=(ends,r,margin)=>[0,1].some(k=>Math.max(...ends.map(p=>p[k]))<=r[k]-margin+1e-6||Math.min(...ends.map(p=>p[k]))>=r[k+2]+margin-1e-6);
+ const planes=new Map(body.roof.sections.map(s=>[s,R.planes(s)]));
+ const at=([a,b,c],[x,y])=>a*x+b*y+c;
  const height=(s,p)=>{
   const r=s.rect;if(p.some((v,k)=>v<r[k]-1e-6||v>r[k+2]+1e-6))return null;
-  const k=s.ridge==='x'?1:0,pitch=s.pitch/12;
-  if(s.kind==='gable')return s.plate+Math.min(p[k]-r[k],r[k+2]-p[k])*pitch;
-  if(s.kind==='hip')return s.plate+Math.min(p[0]-r[0],r[2]-p[0],p[1]-r[1],r[3]-p[1])*pitch;
-  if(s.kind==='flat')return s.plate;
-  const a=s.low_side[0]==='x'?0:1;return s.plate+(s.low_side[1]==='0'?p[a]-r[a]:r[a+2]-p[a])*pitch;
+  return Math.min(...planes.get(s).map(plane=>at(plane,p)));
  };
  for(const o of body.openings){
   const w=body.walls.find(w=>w.id===o.wall),host=body.roof.sections.find(s=>s.id===o.section);
@@ -221,11 +219,12 @@ const apertureClearances=(before,body,id)=>{
   }
   for(const s of body.roof.sections){
    if(o.id.startsWith('derived-')&&s.porch&&w&&w.level===body.levels[0].id&&!garages.has(w.id.replace(/-w.*/,'')))assert.ok(separated(ends,s.rect,1),o.id+' porch roof projection '+s.id);
-   const samples=[0,1];for(const k of [0,1])if(Math.abs(ends[1][k]-ends[0][k])>1e-7)for(const v of [s.rect[k],(s.rect[k]+s.rect[k+2])/2,s.rect[k+2]])samples.push((v-ends[0][k])/(ends[1][k]-ends[0][k]));
-   // Every hip-plane crossing is a possible maximum between aperture ends.
-   if(s.kind==='hip'){
-    const d=p=>[p[0]-s.rect[0],s.rect[2]-p[0],p[1]-s.rect[1],s.rect[3]-p[1]],a=d(ends[0]),b=d(ends[1]);
-    for(let i=0;i<4;i++)for(let j=0;j<i;j++){const slope=b[i]-a[i]-b[j]+a[j];if(Math.abs(slope)>1e-9)samples.push((a[j]-a[i])/slope);}
+   const samples=[0,1];for(const k of [0,1])if(Math.abs(ends[1][k]-ends[0][k])>1e-7)for(const v of [s.rect[k],s.rect[k+2]])samples.push((v-ends[0][k])/(ends[1][k]-ends[0][k]));
+   // The tallest point can occur at an off-centre change of plane.
+   const lines=planes.get(s).map(plane=>ends.map(point=>at(plane,point)));
+   for(const [i,[start,end]] of lines.entries())for(const [a,b] of lines.slice(0,i)){
+    const slope=end-start-b+a;
+    if(Math.abs(slope)>1e-9)samples.push((a-start)/slope);
    }
    for(const t of samples.filter(t=>t>=0&&t<=1)){
     const point=ends[0].map((v,k)=>v+(ends[1][k]-v)*t),h=height(s,point);if(h===null)continue;

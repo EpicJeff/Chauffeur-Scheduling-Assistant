@@ -561,28 +561,8 @@
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 5.25,
+        "at": 13.75,
         "id": "derived-upper-w7-1",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3.5,
-        "sill": 2,
-        "head": 6.5,
-        "split": "double_hung",
-        "at": 18.75,
-        "id": "derived-upper-w7-2",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3.5,
-        "sill": 2,
-        "head": 6.5,
-        "split": "double_hung",
-        "at": 32.25,
-        "id": "derived-upper-w7-3",
         "derived": "rule"
       }
     ]
@@ -601,6 +581,25 @@
       "plate": 9,
       "pitch": 6,
       "ridge": "x",
+      "overhang": 1,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "garage-wall-roof",
+      "level": "main",
+      "kind": "hip",
+      "rect": [
+        20,
+        5.25,
+        47,
+        31.7
+      ],
+      "plate": 9,
+      "pitch": 6,
+      "pitches": {
+        "x0": 3.5
+      },
+      "ridge": "y",
       "overhang": 1,
       "pitch_source": "photos"
     },
@@ -764,6 +763,7 @@
     "Sidelights use fixed window records. Brick columns use ordinary square columns; no masonry arch is representable.",
     "No raised main floor or steps are evidenced; grade is flat in the plan, omitting the photographed street slope.",
     "Elastic zones: max_stretch 0.12818, rounded down from the independently recomputed legal limit. Binding constraint: garage-w0 / garage-1 / garage-2: 1 ft opening gap; entry porch and corner columns stay anchored, lower-front depth fixed. Zones occupy blank runs only; photo-evidenced openings are unchanged. Derived openings are regenerated and checked at all nine fits.",
+    "The projecting three-bay garage keeps its street-facing hip. The lower connecting hip visible behind it rises up to the upper left wall. Its rear plane shares the garage hip pitch and eave.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w2 on main-w2: rule, not photo evidence.",
     "Derived opening derived-garage-w2-1 on garage-w2: rule, not photo evidence.",
@@ -777,9 +777,7 @@
     "Derived opening derived-upper-w6-1 on upper-w6: rule, not photo evidence.",
     "Derived opening derived-upper-w6-2 on upper-w6: rule, not photo evidence.",
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
-    "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence.",
-    "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence.",
-    "Derived opening derived-upper-w7-3 on upper-w7: rule, not photo evidence."
+    "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence."
   ],
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],

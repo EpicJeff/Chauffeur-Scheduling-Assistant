@@ -1,0 +1,175 @@
+"""Check lower street roofs at taller walls using the baked roof triangles."""
+import json
+import sys
+
+from twin_neighbourhood_template_gate import DRIVER_SETUP, ROOT, template_kit
+from twin_editor_dom import run_node
+
+
+DRIVER = DRIVER_SETUP + r"""
+const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
+const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
+const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
+const ft=.3048;
+const revisedRoofs={
+ neo_traditional_a:['porch-skirt','garage-wing-roof'],
+ neo_traditional_d:['mudroom-hip'],
+ suburban_1990s_b:['garage-wall-roof'],
+ suburban_1990s_c:['rear-wall-saddle'],
+ suburban_1990s_d:['left-wing','left-rear-roof','single-roof','garage-skirt'],
+ suburban_1990s_e:['garage-roof'],
+ suburban_garage_c:['garage-skirt','middle-skirt','right-wing-hip','rear-hip'],
+};
+// 1990s C's parent roof changed only on the rear facet. Its front dormer
+// contact has its own existing upload and cladding probes.
+const revisedAt=(body,section,upper)=>revisedRoofs[body.id]?.includes(section.id)||
+ body.id==='suburban_1990s_c'&&section.id==='body-main'&&upper.id==='rearupper';
+
+function wallRoofContacts(body, meshes) {
+ const groups=new Map(), sills=new Map();
+ let checked=0;
+ const caster=new THREE.Raycaster(undefined,new THREE.Vector3(0,-1,0));
+ const base=body.base||0;
+ for(const wall of body.walls.filter(w=>w.exterior)) {
+  const level=body.levels.find(l=>l.id===wall.level);
+  const lower=body.roof.sections.filter(s=>body.levels.find(l=>l.id===s.level).elevation<level.elevation);
+  if(!lower.length)continue;
+  const length=wallLength(wall), along=wall.to.map((v,i)=>(v-wall.from[i])/length);
+  let outward=[along[1],-along[0]];
+  const middle=wall.from.map((v,i)=>v+along[i]*length/2+outward[i]*.1);
+  if(contains(level.outline,middle))outward=outward.map(v=>-v);
+  const half=wall.footprint?wall.thickness/2:0;
+  const windows=body.openings.filter(o=>o.wall===wall.id&&o.kind==='window');
+  const intervals=Math.ceil(length/.25);
+  const ceiling=level.elevation+(wall.height??level.ceiling);
+  for(let i=0;i<intervals;i++) {
+   const station=length*(i+.5)/intervals;
+   const point=wall.from.map((v,k)=>v+along[k]*station+outward[k]*(half+.03));
+   if(contains(level.outline,point))continue;
+   const candidates=lower.flatMap(s=>{
+    const height=R.sectionHeight(s,...point);
+    return height===null?[]:[{section:s,height}];
+   });
+   if(!candidates.length)continue;
+   // An upper-storey overhang can screen this point from above while leaving
+   // the lower roof exposed from the street. Start just above the lower
+   // assembly and use its first upward-facing baked surface.
+   const start=Math.min(ceiling,Math.max(...candidates.map(c=>c.height))+.02);
+   caster.ray.origin.set(point[0]*ft,(start+base)*ft,-point[1]*ft);
+   const [hit]=caster.intersectObjects(meshes,false);
+   if(!hit)continue;
+   const owner=candidates.find(c=>Math.abs(c.height-(hit.point.y/ft-base))<.012);
+   if(!owner)continue;
+   const {section}=owner;
+   checked++;
+   if(revisedAt(body,section,level))for(const window of windows) {
+    if(Math.abs(station-window.at)>window.width/2)continue;
+    const clearance=level.elevation+window.sill-(hit.point.y/ft-base);
+    if(clearance<1-.01)sills.set(window.id,Math.min(clearance,sills.get(window.id)??Infinity));
+   }
+   const normal=hit.face.normal;
+   const fall=-(normal.x*outward[0]-normal.z*outward[1])/normal.y;
+   if(fall<=.01)continue;
+   const key=section.id+' / '+wall.id;
+   if(!groups.has(key))groups.set(key,{section:section.id,wall:wall.id,feet:0,first:station});
+   const row=groups.get(key);
+   row.feet+=length/intervals;
+   row.last=station;
+  }
+ }
+ return {checked,sills:[...sills],falls:[...groups.values()].map(({section,wall,feet,first,last})=>
+  ({section,wall,feet:+feet.toFixed(2),first:+first.toFixed(2),last:+last.toFixed(2)}))};
+}
+
+function garageFrontPlane(body,meshes) {
+ const skirt=body.roof.sections.find(s=>s.id==='garage-skirt');
+ for(const x of [-.7,-.25,.25,.7].map(v=>skirt.rect[2]+v)) {
+  for(const run of [.1,.8]) {
+   const y=skirt.rect[1]+run, height=skirt.plate+run*skirt.pitch/12;
+   const origin=new THREE.Vector3(x*ft,(height+1+(body.base||0))*ft,-y*ft);
+   const [hit]=new THREE.Raycaster(origin,new THREE.Vector3(0,-1,0)).intersectObjects(meshes,false);
+   assert.ok(hit&&Math.abs(hit.distance/ft-1)<.005,'continuous shingle plane across both garage bays');
+   assert.ok(Math.abs(hit.face.normal.x)<.005,'the hip starts beyond the seam between the bays');
+  }
+ }
+}
+
+// Count retained top triangles under the occupied footprint separately from
+// exposed skin. Avoid the wall's thickness and the baked contact tolerance.
+function roofOverlaps(body,meshes) {
+ const sections=body.roof.sections.filter(s=>body.levels.some(l=>revisedAt(body,s,l)));
+ const overlaps={};
+ const levels=new Map(body.levels.map(l=>[l.id,l]));
+ const margin=[[.35,0],[-.35,0],[0,.35],[0,-.35]];
+ for(const {geometry} of meshes) {
+  const {index,attributes:{position}}=geometry;
+  for(let i=0;i<index.count;i+=3) {
+   const vertices=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(position,index.getX(i+j)));
+   if(vertices[1].clone().sub(vertices[0]).cross(vertices[2].clone().sub(vertices[0])).y<=1e-10)continue;
+   const centre=vertices[0].clone().add(vertices[1]).add(vertices[2]).divideScalar(3*ft);
+   const point=[centre.x,-centre.z],height=centre.y-(body.base||0);
+   const section=sections.find(s=>{
+    const surface=R.sectionHeight(s,...point);
+    return surface!==null&&Math.abs(surface-height)<.002;
+   });
+   if(!section)continue;
+   const upper=body.levels.find(l=>l.elevation>levels.get(section.level).elevation&&revisedAt(body,section,l)&&
+    margin.every(offset=>contains(l.outline,point.map((v,k)=>v+offset[k]))));
+   if(!upper)continue;
+   const row=overlaps[section.id]??={hidden:0,inRoom:0};
+   if(height>upper.elevation+.02)row.inRoom++;
+   else row.hidden++;
+  }
+ }
+ return overlaps;
+}
+
+const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
+assert.deepEqual(problems,[]);
+let contacts=0;
+for(const template of input.templates) {
+ const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
+ const colours=kitColours(kits.get(kitId),template.id);
+ const limit=T.axisLimit(template,'y')*template.depth_ft;
+ for(const [fit,depth] of [['authored',0],['min',-limit],['max',limit]]) {
+  const plan=typePlan({id:template.id,own:true,template,spec:{template:template.id,
+   delta:[0,depth],colours,optional:template.optional.map(o=>o.id)}});
+  await test(template.id+' '+fit+' lower roofs drain away from taller walls',async()=>{
+   const baked=await bakeType(plan,input.kit,'high');
+   const material=new THREE.MeshBasicMaterial();
+   try {
+    const slots=Object.values(baked.source);
+    const meshes=slots.filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
+    const body=plan.buildings[0];
+    const {checked,falls,sills}=wallRoofContacts(body,meshes);
+    const overlaps=roofOverlaps(body,meshes);
+    contacts+=checked;
+    const triangles=slots.reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0);
+    console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,triangles,draws:slots.length,falls,sills,overlaps}));
+    if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
+    assert.deepEqual(falls.map(({section,wall})=>[section,wall]),[]);
+    assert.deepEqual(sills,[],'lower roof must clear upper window sills by 1 ft');
+    assert.deepEqual(Object.entries(overlaps).filter(([,row])=>row.inRoom),[],'lower roof crosses upper floor');
+    if(template.id==='suburban_1990s_d')garageFrontPlane(body,meshes);
+   }finally{material.dispose();baked.dispose();}
+  });
+ }
+}
+assert.ok(contacts>0,'the drainage gate must sample built lower roofs');
+console.log(`${passed} drainage checks passed; ${failed} failed`);
+if(failed)process.exitCode=1;
+"""
+
+
+def main():
+    directory = ROOT / 'static/twin/neighbourhood/templates'
+    templates = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(directory.glob('*.json'))
+                 if not path.name.endswith('.trace.json')]
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(), templates=templates), timeout=240)
+    print(output, end='')
+    assert code is not None, 'Node is required'
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

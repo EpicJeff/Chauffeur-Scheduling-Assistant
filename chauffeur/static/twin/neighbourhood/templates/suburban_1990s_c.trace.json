@@ -820,7 +820,10 @@
       "pitch": 8,
       "overhang": 1,
       "pitch_source": "photos",
-      "roof": "body-roof"
+      "roof": "body-roof",
+      "pitches": {
+        "y1": 7
+      }
     },
     {
       "id": "wing-roof",
@@ -871,6 +874,28 @@
       "pitch": 6,
       "overhang": 1,
       "pitch_source": "photos"
+    },
+    {
+      "id": "rear-wall-saddle",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        45,
+        41.5,
+        62,
+        44
+      ],
+      "plate": 15.65,
+      "pitch": 1,
+      "ridge": "y",
+      "ends": {
+        "y0": "hip"
+      },
+      "pitches": {
+        "y0": 12
+      },
+      "overhang": 0.25,
+      "pitch_source": "default"
     }
   ],
   "porches": [],
@@ -904,6 +929,7 @@
     "The front dormer is one continuous shed at y8, plate16 across x22..38, with an exterior cheek at each end. It uses an ordinary walled roof volume: hosted dormer records describe cross gables and would change this shed on house upload. The two front window carriers retain their evidenced aperture dimensions.",
     "The shed right cheek remains exterior through y21, where it meets the parent front slope; its obsolete y14.5 split is removed. The exposed rear span at y26 is exterior. The two front carriers share one interior partition at x27.",
     "Elastic zones: max_stretch 0.17772, rounded down from the independently recomputed legal limit. Binding constraint: main-w0 / wing-front start corner: 2 ft; both 2 ft brick piers and the complete walled dormer stay rigid. Zones occupy blank runs only; photo-evidenced openings are unchanged. Derived openings are regenerated and checked at all nine fits.",
+    "The unseen rear upper front gets a shallow saddle with valleys draining sideways; a 7/12 main rear pitch leaves headroom below the upper eave.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w10 on main-w10: rule, not photo evidence.",
     "Derived opening derived-main-w9-1 on main-w9: rule, not photo evidence.",
@@ -966,6 +992,10 @@
     "y": [
       [
         26.01,
+        41.49
+      ],
+      [
+        41.51,
         43.99
       ]
     ]

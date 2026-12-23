@@ -857,28 +857,8 @@
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 10.0,
+        "at": 35.0,
         "id": "derived-upper-w9-1",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3,
-        "sill": 2,
-        "head": 6.5,
-        "split": "double_hung",
-        "at": 22.0,
-        "id": "derived-upper-w9-2",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3,
-        "sill": 2,
-        "head": 6.5,
-        "split": "double_hung",
-        "at": 34.0,
-        "id": "derived-upper-w9-3",
         "derived": "rule"
       }
     ],
@@ -889,7 +869,7 @@
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 7.0,
+        "at": 7.5,
         "id": "derived-entryupper-w3-1",
         "derived": "rule"
       }
@@ -946,11 +926,11 @@
       "rect": [
         0,
         0,
-        16,
+        21.8,
         44.9
       ],
       "plate": 9,
-      "pitch": 6,
+      "pitch": 3,
       "ridge": "y",
       "overhang": 1,
       "pitch_source": "photos",
@@ -961,7 +941,10 @@
         },
         {},
         {}
-      ]
+      ],
+      "pitches": {
+        "x1": 18
+      }
     },
     {
       "id": "main-gable",
@@ -1038,16 +1021,29 @@
       "level": "main",
       "kind": "hip",
       "rect": [
-        40.5,
-        0,
+        33.4,
+        -1,
         53.6,
         24.5
       ],
       "plate": 7,
-      "pitch": 6,
+      "pitch": 3.5,
       "ridge": "y",
       "overhang": 1,
-      "pitch_source": "photos"
+      "pitch_source": "photos",
+      "pitches": {
+        "x0": 12,
+        "y0": 6,
+        "y1": 4
+      },
+      "edges": [
+        {
+          "overhang_ft": 1.5
+        },
+        {},
+        {},
+        {}
+      ]
     },
     {
       "id": "garage-skirt",
@@ -1055,18 +1051,20 @@
       "kind": "shed",
       "rect": [
         22,
-        -2,
+        -1,
         40.5,
         1
       ],
-      "plate": 6.5,
+      "plate": 7,
       "pitch": 6,
       "low_side": "y0",
       "overhang": 0.5,
       "pitch_source": "photos",
       "porch": true,
       "edges": [
-        {},
+        {
+          "overhang_ft": 1.5
+        },
         {},
         {},
         {
@@ -1080,15 +1078,22 @@
       "kind": "hip",
       "rect": [
         0,
-        14,
-        24.1,
+        10.5,
+        30,
         44.9
       ],
       "plate": 9,
-      "pitch": 6,
+      "pitch": 3,
       "ridge": "y",
       "overhang": 1,
-      "pitch_source": "photos"
+      "pitch_source": "photos",
+      "pitches": {
+        "x1": 18,
+        "y0": 24
+      },
+      "ends": {
+        "y1": "gable"
+      }
     }
   ],
   "porches": [
@@ -1149,12 +1154,13 @@
   ],
   "fixtures": [],
   "estimates": [
-    "OSM x53.5..53.6 skew straightened to53.6 ft. Garage fronts at y0; one-storey side bay ends y24.5. Main upper wall y1 with 12 ft nested front x25..37 at y0. Roof rects stop at the traced support wall planes.",
+    "OSM x53.5..53.6 skew straightened to53.6 ft. Garage fronts at y0; one-storey side bay ends y24.5. Main upper wall y1 with 12 ft nested front x25..37 at y0.",
     "Raised living floor +2 ft from about four brick stair risers. Both garage rooms have -2 ft offsets to grade. Left wing plate9 ft relative living floor; garage plate7 ft relative floor (9 ft above grade). Main upper datum10 ft, eave18 ft (20 ft above grade).",
-    "Entry tower uses ordinary upper-storey walls and a shared upper outline x16..22, y0..14. Tower dimensions and depth, the 1 ft nested step, nested 12 ft depth and 3 ft garage skirt are photo estimates. Rear bump roof is the same main gable continued over the narrower mapped rear footprint. The left hip continues behind the entry over the mapped living footprint as a second rectangular hip leg.",
+    "Entry tower uses ordinary upper-storey walls and a shared upper outline x16..22, y0..14. Tower dimensions and depth, the 1 ft nested step, nested 12 ft depth and 3 ft garage skirt are photo estimates. Rear bump roof is the same main gable continued over the narrower mapped rear footprint.",
     "Front window/door centres, sidelight, 1 ft overhangs, 4 ft stair width and 6 in risers, brick wainscot height3 ft and colours are photo estimates. No unseen dormer/chimney.",
     "Arched tower and wing transoms/segmental trim use rectangular fixed or double-hung glazing, without invented arches. Brick cheek-wall shape has no ordinary stoop record and is omitted. Tower brick uses its ordinary level siding material.",
     "Elastic zones: max_stretch 0.11380, rounded down from the independently recomputed legal limit. Binding constraint: main-w0 / wing-pair start corner: 2 ft; entry-cross and nested-cross keep their full depth, both garage door runs fixed. Zones occupy blank runs only; photo-evidenced openings are unchanged. Derived openings are regenerated and checked at all nine fits.",
+    "The shallow left wing hip rises into the brick tower. Behind it the roof shares the left eave and rises into the side wall, with a gable end at the unseen rear. The single garage bay and double garage skirt share one 6/12 street-facing plane and eave, with a hip at the outer corner.",
     "Derived opening derived-service-garage-single-w2 on garage-single-w2: rule, not photo evidence.",
     "Derived opening derived-patio-main-w4 on main-w4: rule, not photo evidence.",
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
@@ -1172,8 +1178,6 @@
     "Derived opening derived-upper-w5-3 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w5-4 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w9-1 on upper-w9: rule, not photo evidence.",
-    "Derived opening derived-upper-w9-2 on upper-w9: rule, not photo evidence.",
-    "Derived opening derived-upper-w9-3 on upper-w9: rule, not photo evidence.",
     "Derived opening derived-entryupper-w3-1 on entryupper-w3: rule, not photo evidence."
   ],
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",

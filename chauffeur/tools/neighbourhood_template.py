@@ -17,6 +17,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.twin_plan import normalize
+from services.twin_roof_issues import _planes as roof_planes
 
 
 DERIVED_OPENINGS_RULE = (
@@ -147,23 +148,19 @@ def derive_openings(trace):
         return [stretch_value(p[k], trace.get('elastic', trace.get('stretch')).get(axis, []), delta[k])
                 for k, axis in enumerate(('x', 'y'))]
 
+    profiles = {}
+
+    def roof_profile(s, rect):
+        key = (id(s), tuple(rect))
+        if key not in profiles:
+            profiles[key] = roof_planes({**s, 'rect': rect})
+        return profiles[key]
+
     def roof_height(s, p, rect):
         x0, y0, x1, y1 = rect
         if not (x0-1e-7 <= p[0] <= x1+1e-7 and y0-1e-7 <= p[1] <= y1+1e-7):
             return None
-        plate, pitch = s['plate'], s['pitch']/12
-        if s['kind'] == 'gable':
-            k = 1 if s['ridge'] == 'x' else 0
-            return plate + min(p[k]-rect[k], rect[k+2]-p[k])*pitch
-        if s['kind'] == 'hip':
-            return plate + min(p[0]-x0, x1-p[0], p[1]-y0, y1-p[1])*pitch
-        if s['kind'] == 'shed':
-            k = 0 if s['low_side'][0] == 'x' else 1
-            distance = p[k]-rect[k] if s['low_side'][1] == '0' else rect[k+2]-p[k]
-            return plate + distance*pitch
-        if s['kind'] == 'flat':
-            return plate
-        raise ValueError('Derived opening clearance needs a roof rule for '+s['kind'])
+        return min(a*p[0]+b*p[1]+c for a, b, c in roof_profile(s, rect))
 
     def fits(w, o):
         if o['at']-o['width']/2 < 2-1e-7 or o['at']+o['width']/2 > length(w)-2+1e-7:
@@ -223,6 +220,14 @@ def derive_openings(trace):
                     if abs(ep[1][k]-ep[0][k]) > 1e-7:
                         samples += [(v-ep[0][k])/(ep[1][k]-ep[0][k]) for v in
                                     (rect[k], (rect[k]+rect[k+2])/2, rect[k+2])]
+                if s.get('pitches') or s.get('ends'):
+                    run = [ep[1][k]-ep[0][k] for k in (0, 1)]
+                    lines = [(a*run[0]+b*run[1], a*ep[0][0]+b*ep[0][1]+c)
+                             for a, b, c in roof_profile(s, rect)]
+                    for i, (slope, height) in enumerate(lines):
+                        for other_slope, other_height in lines[:i]:
+                            if abs(slope-other_slope) > 1e-7:
+                                samples.append((other_height-height)/(slope-other_slope))
                 for t in samples:
                     if not 0 <= t <= 1:
                         continue

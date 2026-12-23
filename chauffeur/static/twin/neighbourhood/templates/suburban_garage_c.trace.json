@@ -867,7 +867,7 @@
         "head": 6.25,
         "split": "single_hung",
         "window_type": "single_hung",
-        "at": 10.75,
+        "at": 22.75,
         "id": "derived-upper-w1-1",
         "derived": "rule"
       },
@@ -878,19 +878,8 @@
         "head": 6.25,
         "split": "single_hung",
         "window_type": "single_hung",
-        "at": 24.25,
+        "at": 36.25,
         "id": "derived-upper-w1-2",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3.5,
-        "sill": 2.4,
-        "head": 6.25,
-        "split": "single_hung",
-        "window_type": "single_hung",
-        "at": 37.75,
-        "id": "derived-upper-w1-3",
         "derived": "rule"
       }
     ],
@@ -1027,11 +1016,11 @@
         0,
         2.1,
         23.4,
-        12.1
+        24
       ],
       "ridge": "x",
       "plate": 10.5,
-      "pitch": 3.5,
+      "pitch": 2,
       "overhang": 1,
       "pitch_source": "photos",
       "edges": [
@@ -1041,21 +1030,23 @@
           "overhang_ft": 0
         },
         {}
-      ]
+      ],
+      "ends": {
+        "x1": "gable"
+      }
     },
     {
       "id": "middle-skirt",
       "level": "main",
-      "kind": "hip",
+      "kind": "shed",
       "rect": [
         23.4,
         6.6,
         39.4,
         12.1
       ],
-      "ridge": "x",
       "plate": 10.5,
-      "pitch": 3.5,
+      "pitch": 2,
       "overhang": 1,
       "pitch_source": "photos",
       "edges": [
@@ -1065,21 +1056,22 @@
           "overhang_ft": 0
         },
         {}
-      ]
+      ],
+      "low_side": "y0"
     },
     {
       "id": "right-wing-hip",
       "level": "main",
       "kind": "hip",
       "rect": [
-        39.4,
+        34,
         6.6,
         51.2,
         38.7
       ],
       "ridge": "y",
       "plate": 10.5,
-      "pitch": 3.5,
+      "pitch": 2.5,
       "overhang": 1.25,
       "pitch_source": "photos",
       "edges": [
@@ -1089,7 +1081,10 @@
         {
           "overhang_ft": 0
         }
-      ]
+      ],
+      "pitches": {
+        "x0": 8
+      }
     },
     {
       "id": "rear-hip",
@@ -1097,13 +1092,13 @@
       "kind": "hip",
       "rect": [
         0,
-        60.5,
+        40.7,
         22.3,
         68.5
       ],
       "ridge": "x",
       "plate": 10.5,
-      "pitch": 3.5,
+      "pitch": 2,
       "overhang": 1,
       "pitch_source": "photos",
       "edges": [
@@ -1233,6 +1228,7 @@
     "Door has two ordinary fixed sidelights. Right three lights use three flat units in one package over the stone split. Timber posts use ordinary square records; separate masonry piers and the decorative truss are approximated by the stone wainscot and timber gable beam, respectively. The garage door uses the authored top row glazing rather than specific lite widths.",
     "Width fixed to protect the porch and dormers across the split facade; stretch through lower and upper blank depth runs while preserving the porch and front sill clearance.",
     "The upper front is a continuous plaster carrier behind the two projecting walled dormers. Its exposed gable and wall share one plane across the former cheek splits.",
+    "The garage and middle skirts rise toward the upper front and the dormer walls. The shallower front pitch leaves the photographed dormer sills clear. The right wing and the unseen rear hip rise toward the upper walls.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w6 on main-w6: rule, not photo evidence.",
     "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",
@@ -1246,7 +1242,6 @@
     "Derived opening derived-garage-w3-1 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-upper-w1-1 on upper-w1: rule, not photo evidence.",
     "Derived opening derived-upper-w1-2 on upper-w1: rule, not photo evidence.",
-    "Derived opening derived-upper-w1-3 on upper-w1: rule, not photo evidence.",
     "Derived opening derived-upper-w2-1 on upper-w2: rule, not photo evidence.",
     "Derived opening derived-upper-w2-2 on upper-w2: rule, not photo evidence.",
     "Derived opening derived-upper-w2-3 on upper-w2: rule, not photo evidence.",

@@ -1547,7 +1547,10 @@
               "pitch": 8,
               "overhang": 1,
               "pitch_source": "photos",
-              "roof": "body-roof"
+              "roof": "body-roof",
+              "pitches": {
+                "y1": 7
+              }
             },
             {
               "id": "wing-roof",
@@ -1598,6 +1601,28 @@
               "pitch": 6,
               "overhang": 1,
               "pitch_source": "photos"
+            },
+            {
+              "id": "rear-wall-saddle",
+              "level": "main",
+              "kind": "gable",
+              "rect": [
+                12.5,
+                14,
+                29.5,
+                16.5
+              ],
+              "plate": 15.65,
+              "pitch": 1,
+              "ridge": "y",
+              "overhang": 0.25,
+              "pitch_source": "default",
+              "ends": {
+                "y0": "hip"
+              },
+              "pitches": {
+                "y0": 12
+              }
             }
           ],
           "extensions": []
@@ -1649,7 +1674,7 @@
       }
     }
   },
-  "size": 14175,
+  "size": 14424,
   "state": {
     "place": {
       "buildings": [

@@ -1574,7 +1574,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 10.0,
+            "at": 35.0,
             "id": "derived-upper-w9-1",
             "wall": "upper-w9",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1585,29 +1585,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 22.0,
-            "id": "derived-upper-w9-2",
-            "wall": "upper-w9",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 3,
-            "sill": 2,
-            "head": 6.5,
-            "split": "double_hung",
-            "at": 34.0,
-            "id": "derived-upper-w9-3",
-            "wall": "upper-w9",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 3,
-            "sill": 2,
-            "head": 6.5,
-            "split": "double_hung",
-            "at": 7.0,
+            "at": 7.5,
             "id": "derived-entryupper-w3-1",
             "wall": "entryupper-w3",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1720,11 +1698,11 @@
               "rect": [
                 -26.8,
                 -27.0,
-                -10.8,
+                -5.0,
                 17.9
               ],
               "plate": 9,
-              "pitch": 6,
+              "pitch": 3,
               "ridge": "y",
               "overhang": 1,
               "pitch_source": "photos",
@@ -1735,7 +1713,10 @@
                 },
                 {},
                 {}
-              ]
+              ],
+              "pitches": {
+                "x1": 18
+              }
             },
             {
               "id": "main-gable",
@@ -1812,16 +1793,29 @@
               "level": "main",
               "kind": "hip",
               "rect": [
-                13.7,
-                -27.0,
+                6.6,
+                -28.0,
                 26.8,
                 -2.5
               ],
               "plate": 7,
-              "pitch": 6,
+              "pitch": 3.5,
               "ridge": "y",
               "overhang": 1,
-              "pitch_source": "photos"
+              "pitch_source": "photos",
+              "edges": [
+                {
+                  "overhang_ft": 1.5
+                },
+                {},
+                {},
+                {}
+              ],
+              "pitches": {
+                "x0": 12,
+                "y0": 6,
+                "y1": 4
+              }
             },
             {
               "id": "garage-skirt",
@@ -1829,18 +1823,20 @@
               "kind": "shed",
               "rect": [
                 -4.8,
-                -29.0,
+                -28.0,
                 13.7,
                 -26.0
               ],
-              "plate": 6.5,
+              "plate": 7,
               "pitch": 6,
               "low_side": "y0",
               "overhang": 0.5,
               "pitch_source": "photos",
               "porch": true,
               "edges": [
-                {},
+                {
+                  "overhang_ft": 1.5
+                },
                 {},
                 {},
                 {
@@ -1854,15 +1850,22 @@
               "kind": "hip",
               "rect": [
                 -26.8,
-                -13.0,
-                -2.7,
+                -16.5,
+                3.2,
                 17.9
               ],
               "plate": 9,
-              "pitch": 6,
+              "pitch": 3,
               "ridge": "y",
               "overhang": 1,
-              "pitch_source": "photos"
+              "pitch_source": "photos",
+              "ends": {
+                "y1": "gable"
+              },
+              "pitches": {
+                "x1": 18,
+                "y0": 24
+              }
             }
           ],
           "extensions": []

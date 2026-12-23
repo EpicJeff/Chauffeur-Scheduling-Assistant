@@ -252,6 +252,9 @@ async function streetWallRays(type, kitId, label, caseId) {
       return h===null?[]:[h];
      }));
      const outside=[x+normal[0]*.03,y+normal[1]*.03];
+     // A traced wall run can end inside a same-storey projection. That
+     // end has no exterior rim to cover (the entry tower on 1990s D).
+     if(contains(level.outline,outside))continue;
      const slab=level.elevation-.8;
      // A coplanar lower wall owns the span from its plate to the rim.
      // Use the mitred outer edge so a station past the centreline vertex
@@ -415,17 +418,19 @@ def main():
                                  'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 390)
     totals = tuple(sum(row[key] for row in rows) for key in ('wall', 'gable', 'fullStoreyGable', 'band'))
     print('STREET_WALL_TOTALS (wall, gable, full-storey gable, band)', totals)
-    # A's mitred walls move the sampled exterior face off the centreline,
-    # exposing 60 more band samples across its three depth cases.
-    assert totals == ((155943, 34227, 32109, 17969) if args.full else (54390, 13371, 12516, 17969))
     corners, roof_joints = (sum(row[key] for row in rows) for key in ('cornerRays', 'roofRays'))
     lap_walls, lap_rims = (sum(row.get('lap', {}).get(kind, 0) for row in rows)
                           for kind in ('wall_skin', 'storey_rim'))
     extra_totals = (corners, roof_joints, lap_walls, lap_rims)
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
+    # Re-derived openings move the wall stations. The revised hips, garage
+    # roofs and rear saddle change which gable and band spans are exposed.
+    assert totals == ((155790, 34254, 32136, 16640) if args.full else (54237, 13398, 12543, 16640))
     # Both runs cover the same traced templates. The extra procedural cases
     # in --full do not add samples to these checks.
-    expected = (3489, 28, 126565, 4118)
+    # The new roof contacts change the rim spans, shed joins and clipped lap
+    # faces. The inside end of 1990s D's tower junction also loses 18 corner rays.
+    expected = (3183, 16, 126629, 3910)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 
