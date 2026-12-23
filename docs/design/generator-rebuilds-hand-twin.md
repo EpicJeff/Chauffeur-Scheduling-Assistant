@@ -109,7 +109,7 @@ Owner decisions, 2026-12-22:
 Piece 1 (v2.499.1198): the floor tiles, stair detail read and rooms publication. The pool house passes every bar its
 drawings decide; its porch is drawn shallower than built. Piece 2: as-built techniques (survey precedence for porches and
 footprints, photo metrology for porch depth and posts, placement scored against the survey) and the main-house interior
-(dimension-string read).
+(dimension-string read). Piece 2 in detail: `docs/design/generator-rebuilds-hand-twin-piece2.md`.
 
 ## Cost
 

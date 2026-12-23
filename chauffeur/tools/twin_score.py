@@ -97,6 +97,17 @@ def _centre(poly):
     return twin_model._centroid(poly)
 
 
+def _nearly_square_rectangle(outline):
+    corners = twin_place.clean_outline(outline)
+    if len(corners) != 4:
+        return False
+    edges = [_sub(b, a) for a, b in zip(corners, corners[1:] + corners[:1])]
+    lengths = [math.hypot(*edge) for edge in edges]
+    return (min(lengths) > EPS and max(lengths) - min(lengths) < 1.5
+            and all(abs(math.fsum(x * y for x, y in zip(a, b))) <= .035 * lengths[i] * lengths[(i + 1) % 4]
+                    for i, (a, b) in enumerate(zip(edges, edges[1:] + edges[:1]))))
+
+
 def _iou(a, b):
     if not a or not b:
         return 0.
@@ -771,14 +782,44 @@ def _building(g, h, worst):
     fs['stairs'], _ = _match(_stairs(g, forward, gm), _stairs(h, identity, hm),
         lambda a, b: None if stair_errors(a, b) else stair_iou(a, b), 1, worst, all_found=True,
         near=lambda a, b: _near(a, b, 1) or stair_iou(a, b) > EPS, explain=stair_errors)
-    gc, hc = _lot(g, _centre(_l1(g).get('outline') or [])), _lot(h, _centre(_l1(h).get('outline') or []))
-    distance = math.dist(gc, hc)
-    rotation = abs((g['rotation']-h['rotation']+180) % 360-180)
-    ok = bool(_l1(g).get('outline') and _l1(h).get('outline')) and distance <= 1+EPS and rotation <= EPS
+    ground = _l1(g).get('outline') or []
+    gc, hc = _lot(g, _centre(ground)), _lot(h, _centre(_l1(h).get('outline') or []))
+    hand_distance = math.dist(gc, hc)
+    hand_rotation = abs(math.remainder(g['rotation'] - h['rotation'], 360))
+    survey = g.get('survey_body')
+    heading_ok = True
+    heading_unresolved = False
+    if (isinstance(survey, dict) and twin_plan._polygon(survey.get('outline'))
+            and twin_plan._number(survey.get('axis'))):
+        reference = _centre(survey['outline'])
+        distance = math.dist(gc, reference)
+        period = 360 if survey.get('axis_period') == 360 else 90
+        local_axis = survey.get('local_axis')
+        bearing = g['rotation'] + (local_axis if twin_plan._number(local_axis) else 0)
+        rotation = abs(math.remainder(bearing - survey['axis'], period))
+        heading_unresolved = _nearly_square_rectangle(ground) and _nearly_square_rectangle(survey['outline'])
+        if not heading_unresolved:
+            world = [_lot(g, p) for p in ground]
+            overlap = _iou(world, survey['outline'])
+            best_overlap = max(
+                _iou([_add(gc, _turn(_sub(p, gc), angle)) for p in world], survey['outline'])
+                for angle in (90, 180, 270))
+            heading_ok = overlap + .02 + EPS >= best_overlap
+        truth, have_reference = 'survey', True
+    else:
+        reference = hc
+        distance = hand_distance
+        rotation = hand_rotation
+        truth, have_reference = 'hand', bool(_l1(h).get('outline'))
+    ok = bool(ground) and have_reference and distance <= 1+EPS and rotation <= EPS and heading_ok
+    reason = ('another quarter turn fits the survey heading better' if not heading_ok
+              else 'centroid or rotation outside tolerance')
     fs['placement'] = dict(metric=float(ok), metric_name='placement', bar=1., **{'pass': ok},
-                           distance=distance, rotation_error=rotation,
-                           generated_position=gc, hand_position=hc,
-                           worst=[] if ok or not worst else [dict(id=g['id'], side='generated', position=gc, frame='lot', reason='centroid or rotation outside tolerance')])
+                           distance=distance, rotation_error=rotation, truth=truth, hand_distance=hand_distance,
+                           hand_rotation_error=hand_rotation, heading_unresolved=heading_unresolved,
+                           generated_position=gc, hand_position=hc, reference_position=reference,
+                           worst=[] if ok or not worst else [dict(id=g['id'], side='generated', position=gc,
+                                                                 frame='lot', reason=reason)])
     return dict(generated=g['id'], hand=h['id'], name=h.get('name', h['id']),
                 kind=h.get('kind'), status='paired', fit=fit, features=fs,
                 **{'pass': all(f['pass'] for f in fs.values() if f.get('scored', True))})
@@ -854,7 +895,11 @@ def format_scorecard(result) -> str:
             if name in ('exterior_walls', 'interior_walls'):
                 detail = f"; segment_f1 {f['segment_f1']:.3f} (info)"
             if name == 'placement':
-                detail = f"; position error {f['distance']:.3f} ft, rotation error {f['rotation_error']:.3f} deg"
+                detail = (f"; position error {f['distance']:.3f} ft, rotation error {f['rotation_error']:.3f} deg"
+                          f" ({f['truth']} reference), hand distance {f['hand_distance']:.3f} ft,"
+                          f" hand rotation error {f['hand_rotation_error']:.3f} deg")
+                if f.get('heading_unresolved'):
+                    detail += ', heading unresolved'
             if name == 'roofs':
                 shifted = f['surface_shifted']
                 offset = f"{shifted['offset_ft']:+.3f} ft" if shifted['offset_ft'] is not None else 'unavailable'

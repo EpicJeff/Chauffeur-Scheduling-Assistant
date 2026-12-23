@@ -525,6 +525,72 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(r['buildings'][0]['fit']['rotation'], 90)
         self.assertTrue(all(f['pass'] for k, f in features(r).items() if k != 'placement' and f.get('scored', True)))
 
+    def test_placement_uses_survey_body_in_lot_frame(self):
+        h, g = house(), house()
+        building = g['buildings'][0]
+        outline = [[0, 0], [41.75, 0], [41.75, 12.875], [11.625, 12.875], [11.625, 32.25], [0, 32.25]]
+        building['levels'][0]['outline'] = outline
+        origin = [58.625, 16.375]
+        building.update(position=origin[:], rotation=0)
+        building['survey_body'] = {'outline': [[x + origin[0], y + origin[1]] for x, y in outline], 'axis': 0}
+        result = score(g, h)
+        placement = features(result)['placement']
+        self.assertTrue(placement['pass'], placement)
+        self.assertEqual(placement['truth'], 'survey')
+        self.assertGreater(placement['hand_distance'], 1)
+        self.assertEqual(placement['hand_rotation_error'], 0)
+        self.assertIn('hand rotation error 0.000 deg', format_scorecard(result))
+        building['position'][1] += 1.125
+        self.assertFalse(features(score(g, h))['placement']['pass'])
+        building['position'][1] -= 1.125
+        # Rotate about the body centroid to exercise rotation independently.
+        from tools.twin_score import _centre, _turn
+        centre = _centre(outline)
+        for angle in (2.875, 90, 180, 270):
+            with self.subTest(angle=angle):
+                rotated = _turn(centre, angle)
+                building.update(rotation=angle, position=[p + c - r for p, c, r in zip(origin, centre, rotated)])
+                placement = features(score(g, h))['placement']
+                self.assertAlmostEqual(placement['distance'], 0)
+                self.assertFalse(placement['pass'], placement)
+                self.assertEqual(placement['hand_rotation_error'], min(angle, 360 - angle))
+                if angle % 90 == 0:
+                    self.assertIn('heading', placement['worst'][0]['reason'])
+        del building['survey_body']
+        self.assertEqual(features(score(g, h))['placement']['truth'], 'hand')
+
+    def test_turned_survey_heading_with_traced_corners(self):
+        from tools.twin_score import _turn
+
+        square = [[-11.5, -11.375], [11.5, -11.375], [11.5, 11.375], [-11.5, 11.375]]
+        oblong = [[-14.875, -9.625], [14.875, -9.625], [14.875, 9.625], [-14.875, 9.625]]
+        notched = [*square[:3], [5.125, 11.375], [5.125, 7.625], [-.625, 7.625],
+                   [-.625, 11.375], square[-1]]
+        for outline, unresolved in ((square, True), (oblong, False), (notched, False)):
+            with self.subTest(outline=outline):
+                plan = house()
+                building, = plan['buildings']
+                for field in ('walls', 'openings', 'rooms', 'porches', 'stairs'):
+                    building[field] = []
+                building['roof']['sections'] = []
+                building['levels'][0]['outline'] = outline
+                page_angle = 13.125
+                building.update(position=[33.875, 48.625], rotation=page_angle)
+                hand = deepcopy(plan)
+                building['rotation'] += 90
+                x, y = building['position']
+                traced = [p[:] for p in outline]
+                traced[1][1] += .1875
+                traced[2][0] -= .3125
+                building['survey_body'] = {
+                    'outline': [[round(x + a, 4), round(y + b, 4)]
+                                for a, b in (_turn(point, page_angle) for point in traced)],
+                    'axis': page_angle,
+                }
+                placement = features(score(plan, hand))['placement']
+                self.assertEqual(placement['heading_unresolved'], unresolved, placement)
+                self.assertEqual(placement['pass'], unresolved, placement)
+
     def test_ghosts_and_unpaired(self):
         h, g = house(), house()
         for name in ('walls', 'openings', 'rooms', 'porches', 'stairs'):
@@ -540,6 +606,36 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(missing['status'], 'missing_generated')
         self.assertTrue(all(f['recall'] == 0 and not f['pass']
                             for f in missing['features'].values() if f.get('scored', True)))
+
+    def test_placement_heading_is_unresolved_for_noisy_nearly_square_rectangles(self):
+        for width, depth, survey_width, survey_depth, angle, expected in (
+                (16.625, 16.125, 15.875, 16.875, 0, True),
+                (32.625, 18.875, 32.375, 19.125, 90, False)):
+            with self.subTest(angle=angle):
+                def outline(w, d):
+                    return [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]]
+
+                plan = house()
+                building, = plan['buildings']
+                for field in ('walls', 'openings', 'rooms', 'porches', 'stairs'):
+                    building[field] = []
+                building['roof']['sections'] = []
+                building['levels'][0]['outline'] = outline(width, depth)
+                building.update(position=[12.625, 28.625], rotation=0)
+                hand = deepcopy(plan)
+                building['rotation'] = angle
+                x, y = building['position']
+                building['survey_body'] = {
+                    'outline': [[x + a, y + b] for a, b in outline(survey_width, survey_depth)], 'axis': 0,
+                }
+                result = score(plan, hand)
+                placement = features(result)['placement']
+                self.assertEqual(placement['pass'], expected, placement)
+                self.assertEqual(placement['hand_rotation_error'], angle)
+                line = next(row for row in format_scorecard(result).splitlines() if row.startswith('placement '))
+                self.assertEqual('heading unresolved' in line, expected)
+                if not expected:
+                    self.assertIn('heading', placement['worst'][0]['reason'])
 
     def test_cli(self):
         h, g = house(), house()

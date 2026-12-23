@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 import math
 import re
+from unicodedata import numeric as unicode_numeric
 
 from services import llm, llm_budget, model_pools, storage, twin_cost, twin_place
 from services.twin_draft import FINISHES_PROMPT
@@ -28,6 +29,57 @@ TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 2
            'draft_tiles': 600, 'stair_detail': 120}
 OUTPUT_CAP = {'anthropic': 64000, 'openai': 64000, 'gemini': 65536}
 DETAIL_KINDS = ('draft_tiles', 'stair_detail')
+
+_DIM_NUMBER = r'\d+(?:\.\d+)?'
+_FEET_MARK = r"['′’]|ft\b\.?|feet\b"
+_INCH_MARK = r'["″”]|in\.|inches\b'
+_FRACTION_CHAR = r'[\u00bc-\u00be\u2150-\u215e]'
+_INCH_DENOMINATORS = (2, 4, 8, 16, 32, 64)
+_PROJECTION_PAIR = re.compile(r"""(?<=[\d'′’"″”])[ \t]*[x×][ \t]*(?=\d)""", re.IGNORECASE)
+_PROJECTION_DIMENSION = re.compile(rf"""
+    (?<![\w./+-])
+    (?:
+        (?:(?P<feet>{_DIM_NUMBER})\s*(?:{_FEET_MARK})(?P<separator>\s*(?P<dash>-)?\s*))?
+        (?=\d|{_FRACTION_CHAR})
+        (?:(?P<inches>{_DIM_NUMBER})(?![\d.]|\s*/))?
+        (?:\s*(?:-(?=\s*\d+\s*/)\s*)?
+            (?:(?P<numerator>\d+)\s*/\s*(?P<denominator>\d+)|(?P<fraction>{_FRACTION_CHAR})))?
+        (?:\s*(?P<inch_mark>{_INCH_MARK}|(?(feet)in\b|(?!)))
+          | (?(dash)(?![\w./-]|\s*(?:{_FEET_MARK}|\d|/))|(?!)))
+      | (?P<whole_feet>{_DIM_NUMBER})\s*(?:{_FEET_MARK})
+      | (?P<decimal>\d+\.\d+)(?![\w.]|\s*(?:{_INCH_MARK}|in\b))
+    )
+    """, re.IGNORECASE | re.VERBOSE)
+
+
+def _projection_label_matches(label, feet):
+    for dimension in _PROJECTION_DIMENSION.finditer(_PROJECTION_PAIR.sub(' x ', label)):
+        value = float(dimension['feet'] or dimension['whole_feet'] or dimension['decimal'] or 0)
+        inches = float(dimension['inches'] or 0)
+        fraction = 0
+        valid_fraction = True
+        if dimension['denominator']:
+            denominator = float(dimension['denominator'])
+            numerator = float(dimension['numerator'])
+            valid_fraction = denominator in _INCH_DENOMINATORS and numerator < denominator
+            if valid_fraction:
+                fraction = numerator / denominator
+        elif dimension['fraction']:
+            fraction = unicode_numeric(dimension['fraction'])
+            valid_fraction = fraction < 1 and (fraction * 64).is_integer()
+        inches += fraction
+        if dimension['feet']:
+            if (valid_fraction and inches < 12
+                    and (dimension['inch_mark'] or dimension['separator'] == '-')):
+                value += inches / 12
+        elif valid_fraction:
+            value += inches / 12
+        else:
+            continue
+        if abs(value - feet) <= .01 or round(value, 1) == feet:
+            return True
+    return False
+
 
 # Reuse P0's reading/JSON rules, but its world-coordinate rules do not apply.
 _CROP_RULES = """
@@ -128,12 +180,20 @@ give body_outline: trace the enclosed walls separately in the same crop,
 following the bearing wall line past open porches and roof projections.
 For each building, give printed body_dimensions {width_ft,depth_ft} along its
 enclosed walls and two independent lot_ties [{edge,feet}] to distinct lot lines
-when printed from the enclosed body. Use the lot edge indices above and omit unprinted measurements. Return
+when printed from the enclosed body. Use the lot edge indices above.
+Optional projections [{edge,feet,label}] transcribe printed porch, overhang or
+deck depths measured outward from the enclosed wall. For projections, edge i
+runs from body_outline[i] to body_outline[(i+1) % len(body_outline)]. Copy the
+printed text as label. If the edge index is unavailable and the side is clear,
+use side (front faces the street, rear faces away, left and right as seen from
+the street). Omit unprinted measurements, including any estimated from the
+distance between the two outlines. Return
 {"scale":{"a":[0.1,0.1],"b":[0.1,0.9],"feet":150.2},
 "edges":[{"edge":0,"feet":100},{"edge":1,"feet":150.2}],
 "lot":[[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]],"street_edge":[0,1],
 "buildings":[{"name":"house","outline":[[0.3,0.3],[0.6,0.3],[0.6,0.6]],
-"body_outline":[[0.35,0.35],[0.55,0.35],[0.55,0.55]]}],
+"body_outline":[[0.35,0.35],[0.55,0.35],[0.55,0.55]],
+"projections":[{"edge":0,"feet":6.5,"label":"6.5' PORCH"}]}],
 "confidence":0.8}.''' + _DIMENSION_RULES,
     'site': '''Read only visible site features; omit absent features. Do not
 invent planting or furnishings. Return {"pool":{"polygon":[[0.1,0.1],
@@ -1593,6 +1653,42 @@ def parse(kind, answer, context=None):
             return None
         return ties
 
+    def plot_building(value, path):
+        building = v.fields(value, path, {'name': v.text, 'outline': v.polygon}, {
+            'body_outline': v.polygon, 'lot_ties': lot_ties,
+            'body_dimensions': lambda x, p: v.fields(x, p, {}, {'width_ft': positive, 'depth_ft': positive})})
+        if building is None or 'projections' not in value:
+            return building
+        body = building.get('body_outline') or []
+        stable_indices = len(body) >= 3 and len(body) == len(value['body_outline'])
+
+        def projection(row, path):
+            parsed = v.fields(row, path, {'feet': positive, 'label': v.text})
+            if parsed is None:
+                return None
+            if parsed['feet'] >= 40:
+                v.bad(path + '.feet', 'projection must be under 40 feet')
+                return None
+            if not _projection_label_matches(parsed['label'], parsed['feet']):
+                v.bad(path + '.label', 'expected a printed dimension matching feet')
+                return None
+            key = 'edge' if 'edge' in row or type(row.get('side')) is int else 'side'
+            side = row.get('edge', row.get('side'))
+            if key == 'edge':
+                if (not stable_indices or type(side) is not int or not 0 <= side < len(body)
+                        or body[side] == body[(side + 1) % len(body)]):
+                    v.bad(path + '.edge', 'expected an existing body edge with no dropped vertices')
+                    return None
+            elif not stable_indices or side not in ('front', 'rear', 'left', 'right'):
+                v.bad(path + '.side', 'expected front, rear, left or right on an enclosed body outline')
+                return None
+            return {key: side, **parsed}
+
+        rows = v.items(value['projections'], path + '.projections', projection)
+        if rows is not None:
+            building['projections'] = rows
+        return building
+
     lists = {
         'edges': plot_edge,
         'photos': photo, 'shells': shell,
@@ -1607,9 +1703,7 @@ def parse(kind, answer, context=None):
         # A reader may echo the section context object instead of just its id.
         'pitches': lambda x, p: v.fields(x, p, {'section': lambda x, p: v.text(x.get('id') if isinstance(x, dict) else x, p), 'pitch': v.numeric},
                                         {'confidence': confidence, 'why': v.text}),
-        'buildings': lambda x, p: v.fields(x, p, {'name': v.text, 'outline': v.polygon}, {
-            'body_outline': v.polygon, 'lot_ties': lot_ties,
-            'body_dimensions': lambda x, p: v.fields(x, p, {}, {'width_ft': positive, 'depth_ft': positive})}),
+        'buildings': plot_building,
         'hardscape': lambda x, p: v.fields(x, p, {'kind': v.text, 'polygon': v.polygon}),
         'retaining_walls': lambda x, p: v.fields(x, p, {**segment, 'height_ft': positive}),
     }

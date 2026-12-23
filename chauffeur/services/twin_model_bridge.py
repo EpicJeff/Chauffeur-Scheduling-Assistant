@@ -1,6 +1,6 @@
 """Compatibility boundary between flat reads and the connected house model."""
 
-from collections import Counter
+from collections import defaultdict
 from copy import deepcopy
 import math
 
@@ -460,30 +460,83 @@ def _weld_read_tips(solids, open_tip, tip_cache):
 
 
 def _land_rounded_tips(walls, points, pinned):
-    """Land a rounded T on its carrier after welding and saved-joint reuse."""
-    live = [w for w in walls if w.get('state') != 'ghost']
-    uses = Counter(jid for wall in live for jid in wall['joints'])
-    solids = [_flat_wall(w, points) for w in live if w['kind'] != 'separator'
-              and not twin_joints.tentative_tile_wall(w)]
-    moves = {}
-    for wall in solids:
-        if _person(wall) or wall.get('exterior'):
-            continue
-        ends = [wall['from'], wall['to']]
-        for index, jid in enumerate(wall['joints']):
-            if uses[jid] != 1 or jid in pinned:
+    """Land rounded T joints, including those shared with another arm or closure."""
+    live = [w for w in walls if w.get('state') != 'ghost' and not twin_joints.tentative_tile_wall(w)]
+    fixed = pinned | {j for w in walls if _person(w) or w.get('exterior') for j in w['joints']}
+    users = defaultdict(list)
+    for wall in live:
+        if wall['kind'] != 'separator':
+            for jid in wall['joints']:
+                users[jid].append(wall)
+    retired = set()
+    for _ in range(4):
+        solids = [{**w, 'from': points[w['joints'][0]], 'to': points[w['joints'][1]]}
+                  for w in live if w['kind'] != 'separator']
+        landings = defaultdict(list)
+        for jid in users:
+            if jid in fixed:
                 continue
-            tip = ends[index]
-            landings = (twin_joints._project(tip, other, segment=True) for other in solids
-                        if other is not wall and _near_segment(tip, other, _EPS)
-                        and graph._interior_parameter(tip, other['from'], other['to'], tolerance=_EPS) is not None)
-            distance, point = min(((math.dist(tip, p), p) for p in landings), default=(0, tip))
-            if graph._EPS < distance <= _EPS:
-                ends[index] = point
-        if twin_joints.keeps_direction(wall, ends):
-            moves.update((jid, point) for jid, point in zip(wall['joints'], ends) if point != points[jid])
-    for jid, point in moves.items():
-        points[jid][:] = point
+            tip = points[jid]
+            hits = []
+            for other in solids:
+                if jid in other['joints'] or not _near_segment(tip, other, _EPS):
+                    continue
+                if graph._interior_parameter(tip, other['from'], other['to'], tolerance=_EPS) is None:
+                    continue
+                point = twin_joints._project(tip, other, segment=True)
+                distance = math.dist(point, tip)
+                if distance <= _EPS:
+                    hits.append((distance, other['id'], point))
+            if hits:
+                _, carrier, point = min(hits)
+                landings[carrier].append((jid, point))
+
+        moves, welds = {}, {}
+        for tips in landings.values():
+            for index, (jid, point) in enumerate(tips):
+                if jid in welds:
+                    continue
+                for other, landing in tips[index + 1:]:
+                    # Independent rounding can put the two arms up to twice
+                    # the landing tolerance apart on the same carrier.
+                    if (other in welds or math.dist(points[jid], points[other]) > 2 * _EPS
+                            or any(other in w['joints'] for w in users[jid])):
+                        continue
+                    midpoint = [(a + b) / 2 for a, b in zip(point, landing)]
+                    if all(math.dist(points[j], midpoint) <= 2 * _EPS for j in (jid, other)):
+                        welds[other] = jid
+                        point = midpoint
+                        break
+                if math.dist(points[jid], point) > graph._EPS:
+                    moves[jid] = point
+        if not moves and not welds:
+            break
+        for wall in solids:
+            pair = [welds.get(j, j) for j in wall['joints']]
+            ends = [moves.get(j, points[j]) for j in pair]
+            if not twin_joints.keeps_direction(wall, ends):
+                for jid in pair:
+                    moves.pop(jid, None)
+                for jid in wall['joints']:
+                    welds.pop(jid, None)
+        if not moves and not welds:
+            break
+        for jid, point in moves.items():
+            points[jid][:] = point
+        if welds:
+            for wall in walls:
+                wall['joints'] = [welds.get(j, j) for j in wall['joints']]
+            walls[:] = [wall for wall in walls if wall['joints'][0] != wall['joints'][1]]
+            for old in welds:
+                points.pop(old)
+            retired.update(welds)
+            live = [wall for wall in live if wall['joints'][0] != wall['joints'][1]]
+            users = defaultdict(list)
+            for wall in live:
+                if wall['kind'] != 'separator':
+                    for jid in wall['joints']:
+                        users[jid].append(wall)
+    return retired
 
 
 def _join_read_closures(group, closures):
@@ -807,7 +860,11 @@ def _network(building, walls, previous, *, read_closures=False, preserve_directi
                 piece['thickness'] = 0
             building['walls'].append(piece)
         if keep_lines:
-            _land_rounded_tips(building['walls'][level_start:], joint_points, pinned)
+            level_walls = building['walls'][level_start:]
+            retired = _land_rounded_tips(level_walls, joint_points, pinned)
+            if retired:
+                building['walls'][level_start:] = level_walls
+                building['joints'] = [j for j in building['joints'] if j['id'] not in retired]
     if preserve_directions:
         building['walls'] = graph.dedupe_separators(building['walls'])
 
