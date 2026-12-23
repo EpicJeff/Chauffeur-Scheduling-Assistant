@@ -233,6 +233,16 @@ def test_finish_persists_optional_baked_count():
             assert stored['baked'] == result['baked'] == count
 
 
+def test_baked_ids_stay_on_the_server():
+    seed()
+    job = add()
+    queue.claim('pc')
+    queue.progress(job['id'], 'pc', 2, 4, 'bake', baked=2, baked_ids=['lamp-a', 'lamp-b'])
+    for shown in (add(), queue.cancel(job['id']), queue.status()['active']):
+        assert shown['baked'] == 2 and 'baked_ids' not in shown
+    assert sorted(queue.get(job['id'])['baked_ids']) == ['lamp-a', 'lamp-b']
+
+
 def test_finish_publish_results():
     for expected in ('published', 'skipped-draft-changed', 'skipped-not-ready'):
         seed()

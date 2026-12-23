@@ -132,7 +132,7 @@ def enqueue(round_id, key, publish, asked_by, force=False):
                'error': None, 'publish_result': None}
         state['jobs'].insert(0, job)
         _save(state)
-        return deepcopy(job)
+        return _public(job)
 
 
 def claim(runner):

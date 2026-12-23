@@ -1374,6 +1374,94 @@ await check('ordinary_press_joining_a_rebake_keeps_it_forced', async () => {
     assert.deepEqual(results,[{state:'done',baked:4}]);
   } finally {desk.controller.stop();}
 });
+await check('abandoned_rebake_never_forces_a_later_press_or_resume', async () => {
+  // How the re-bake is withdrawn while its lease is asked for, then what the person presses next.
+  for (const [withdraw, press] of [['cancel','start'],['cancel','resume'],['material','start'],['block','start'],['unwinding','start']]) {
+    let armed = false, reason = '', queued = null; const results = [];
+    const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,blocked:()=>reason,api:(path,init,next)=>{
+      if (armed && path.endsWith('/lease')) {
+        armed = false;
+        if (withdraw === 'material') desk.controller.materialsChanged();
+        else if (withdraw === 'block') { reason = 'Save first'; desk.controller.syncBlocked(); reason = ''; desk.controller.syncBlocked(); }
+        else desk.controller.cancel();
+        if (withdraw === 'unwinding') queued = desk.controller.start(result=>results.push(result));
+      }
+      return next(path,init);
+    }});
+    try {
+      await desk.controller.start();
+      const before = desk.controller.state().baked.length;
+      armed = true;
+      await desk.controller.now(()=>{});
+      assert.equal(armed,false);
+      if (queued) { await queued; await until(()=>results.length===1,'the queued press reports'); }
+      else if (press === 'start') await desk.controller.start(result=>results.push(result));
+      else await desk.controller.resume();
+      assert.equal(desk.controller.state().baked.length,before,`${withdraw} then ${press} forced every lamp`);
+      assert.equal(desk.controller.state().settled,true,`${withdraw} then ${press} did not finish`);
+      if (press === 'start') assert.deepEqual(results,[{state:'done',baked:0}]);
+    } finally {desk.controller.stop();}
+  }
+});
+await check('failed_then_cancelled_rebake_does_not_come_back_with_resume', async () => {
+  let deny = false;
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>
+    deny && path === 'api/house/models' ? Promise.resolve(new Response('',{status:503})) : next(path,init)});
+  try {
+    await desk.controller.start();
+    deny = true;
+    await desk.controller.now(()=>{});
+    assert.ok(desk.controller.state().retryAt,'the re-bake is waiting to retry');
+    desk.controller.cancel(); deny = false;
+    await desk.controller.resume();
+    assert.equal(desk.controller.state().baked.length,4);
+  } finally {desk.controller.stop();}
+});
+await check('press_joining_a_retrying_rebake_without_a_report_keeps_it_forced', async () => {
+  let deny = false; const results = [];
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>
+    deny && path === 'api/house/models' ? Promise.resolve(new Response('',{status:503})) : next(path,init)});
+  try {
+    await desk.controller.start();
+    deny = true;
+    await desk.controller.now();
+    assert.ok(desk.controller.state().retryAt);
+    deny = false;
+    await desk.controller.start(result=>results.push(result));
+    assert.equal(desk.controller.state().baked.length,8);
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+  } finally {desk.controller.stop();}
+});
+await check('rebake_cancelled_during_startup_does_not_force_the_next_press', async () => {
+  const server = fakeServer({leaseRequired:true});
+  const seeded = await context('high',server,null,{mode:'manual',display:false,poll:0});
+  try { await seeded.controller.start(); } finally {seeded.controller.stop();}
+  const desk = await context('high',server,null,{mode:'manual',display:false,poll:0});
+  const results = [];
+  try {
+    const first = desk.controller.now(()=>{});
+    desk.controller.cancel();
+    await desk.controller.start(result=>results.push(result));
+    await first;
+    assert.deepEqual(results,[{state:'done',baked:0}]);
+  } finally {desk.controller.stop();}
+});
+await check('rebake_pressed_while_a_bake_finishes_still_runs', async () => {
+  let armed = true; const results = [];
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>{
+    // The last manifest write of an ordinary bake: every lamp is stored, the run has not ended.
+    if (armed && init?.method === 'PUT' && JSON.parse(init.body).complete === true) {
+      armed = false; desk.controller.now(result=>results.push(result)); }
+    return next(path,init);
+  }});
+  try {
+    await desk.controller.start();
+    assert.equal(armed,false);
+    await until(()=>results.length===1,'the re-bake reports');
+    assert.equal(desk.controller.state().baked.length,8);
+    assert.equal(results[0].state,'done');
+  } finally {desk.controller.stop();}
+});
 await check('unsettled_forced_run_retains_intent_for_the_next_attempt', async () => {
   const server = fakeServer({leaseRequired:true});
   const seeded = await context('high',server,null,{mode:'manual',display:false,poll:0});
