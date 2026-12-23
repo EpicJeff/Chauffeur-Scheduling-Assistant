@@ -299,7 +299,9 @@ def main():
                                  'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 390)
     totals = tuple(sum(row[key] for row in rows) for key in ('wall', 'gable', 'fullStoreyGable', 'band'))
     print('STREET_WALL_TOTALS (wall, gable, full-storey gable, band)', totals)
-    assert totals == ((155943, 34227, 32109, 17909) if args.full else (54390, 13371, 12516, 17909))
+    # A's mitred walls move the sampled exterior face off the centreline,
+    # exposing 60 more band samples across its three depth cases.
+    assert totals == ((155943, 34227, 32109, 17969) if args.full else (54390, 13371, 12516, 17969))
     return code
 
 
