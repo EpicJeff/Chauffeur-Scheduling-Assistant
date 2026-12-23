@@ -204,6 +204,10 @@ def test_editor_manifest_follows_undo_and_prefers_incomplete_matches():
         assert retry['key'] == retry_key and retry['manifest']['complete'] is False
         save(retry_key, undo, False, 50)
         assert editor_bake()['key'] == original_key, 'choose the newest matching bake'
+        save(retry_key, undo, False, 100)
+        assert editor_bake()['key'] == original_key, 'complete wins a timestamp tie'
+        save(retry_key, undo, True, 100)
+        assert editor_bake()['key'] == retry_key, 'higher round wins between complete matches'
         history[first] = history[undo] = None
         assert editor_bake()['key'] == moved_key, 'absent lighting supplies no evidence of a match'
 

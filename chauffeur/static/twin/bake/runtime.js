@@ -934,6 +934,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       return confirmLights(response.ok ? await response.json() : null);
     } catch (error) { confirmLights(null); throw error; }
   }
+  function failLocalPress(error) {
+    const press = localPress; localPress = null;
+    if (press?.generation === generation) press.report({state: 'failed', error});
+  }
   // M3: a light placed or moved while the view is open follows the live layer's layout.
   async function relight() {
     if (mode === 'manual' && paused()) return;
@@ -944,6 +948,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!layoutNow || !(atlas || pending || inspectOnly)) return;
     const next = bakeLights(layoutNow, root, round);
     if (JSON.stringify(next) === lightsKey) return;
+    failLocalPress('A lamp changed during the bake. Press Bake lighting again.');
     ++generation;
     if (running) { pendingRun = automatic; baker?.cancel(); }
     if (!automatic) { requested = false; clearRetry(); }
@@ -968,7 +973,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     else report({state: 'failed', error: errorReason || controller.state().blocked || 'Lighting bake did not complete.'});
   }
   function start(force, report) {
-    if (typeof report === 'function') localPress = {report, first: baked.length, generation};
+    if (typeof report === 'function') {
+      const first = running && localPress?.generation === generation ? localPress.first : baked.length;
+      localPress = {report, first, generation};
+    }
     requested = true; manualWait = false; retryAttempts = lapseStreak = 0;
     return run(force);
   }
@@ -989,6 +997,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (force) forceIntent = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
     failure = ''; failureSource = null; errorReason = null; mismatch = null;
     progress = {...(inspectOnly ? {done: force ? 0 : progress.done, total: lights.length} : {done: 0, total: 0}), grid: progress.grid};
+    baker = null;
     running = true; runningGeneration = generation; settledGeneration = null; showProgress();
     const mine = generation, input = lightsKey;
     try {
@@ -1045,13 +1054,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           showProgress();
         } });
       const initialStale = await baker.staleLights();
-      if (!baker.forcePending()) forceIntent = null;
       if (!valid() || mine !== generation || input !== lightsKey) return;
       stale = initialStale; progress = bakeProgress(); showProgress();
       while (valid() && mine === generation && input === lightsKey && !layerOverflow) {
         await idle();
         const id = await baker.bakeNext();
-        if (!baker.forcePending()) forceIntent = null;
         if (!id || !valid() || mine !== generation || input !== lightsKey) break;
         retryAttempts = 0; lapseStreak = 0;
         baked.push(id); progress = bakeProgress(); stale = await baker.staleLights(); showProgress();
@@ -1071,10 +1078,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!current()) return;
       const settled = !(await baker.staleLights()).length;
       if (!current()) return;
+      if (!settled) {
+        if (inspectOnly) await loadPages();
+        return false;
+      }
       forceIntent = null; retryAttempts = 0;
       if (inspectOnly) { materialDirty = false; await loadPages(); }
       if (!current()) return;
-      if (settled) settledGeneration = mine;
+      settledGeneration = mine;
       if (!automatic) requested = false;
       if (!authPaused) { clearRetry(); manualWait = false; clearFailure(); }
       return settled;
@@ -1200,7 +1211,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       for (const { original, material } of clones) if (ids.includes(original.userData.materialId || original.userData.sourceMaterialId)) copyMaterialParams(original, material);
     },
     materialsChanged(ids = null) {
+      const error = 'A material changed during the bake. Press Bake lighting again.';
       if (inspectOnly) {
+        failLocalPress(error);
         ++generation; baker?.cancel(); requested = false; clearRetry();
         materialDirty = true; fresh.clear(); stale = lights.map(l => l.device); showProgress();
         controller.refresh().catch(reportError); return true;
@@ -1208,6 +1221,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!valid() || !atlas || layerOverflow) return false;
       if(ids)controller.refreshMaterials(ids);
       if (!invalidateMaterialReach(atlas.room, ids)) return false;
+      failLocalPress(error);
       ++generation;
       baker?.cancel();
       pendingRun ||= automatic && running;
@@ -1264,7 +1278,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
     stop() {
       if (stopped) return;
-      stopped = true; localPress = null; stopQueue?.(); stopFinished?.(); clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
+      failLocalPress(errorReason || 'The view was rebuilt. Press Bake lighting again.');
+      stopped = true; stopQueue?.(); stopFinished?.(); clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
       document.removeEventListener?.('visibilitychange', onVisibility);
       view.renderer3.domElement.removeEventListener?.('pointerdown', down, { capture: true });
       if (mode === 'manual') {

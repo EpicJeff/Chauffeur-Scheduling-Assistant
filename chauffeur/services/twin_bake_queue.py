@@ -117,7 +117,7 @@ def enqueue(round_id, key, publish, asked_by, force=False):
         for job in state['jobs']:
             if job['state'] == 'queued':
                 job.update(state='cancelled', error='replaced', updated=now)
-            elif job['state'] == 'running' and not job['cancel_requested']:
+            elif job['state'] == 'running':
                 job.update(cancel_requested=True, error='replaced', updated=now)
         job = {'id': secrets.token_hex(8), 'round': round_id, 'key': key,
                'publish': publish, 'force': force, 'state': 'queued',
@@ -148,13 +148,29 @@ def claim(runner):
         return deepcopy(job)
 
 
-def progress(job_id, runner, done, total, phase):
+def _record_baked(job, baked, baked_ids):
+    if baked is not None and (type(baked) is not int or baked < 0):
+        raise ValueError('The baked count must be a non-negative integer.')
+    if baked_ids is not None:
+        if (not isinstance(baked_ids, list) or len(baked_ids) > 400
+                or any(not isinstance(lamp, str) or not 0 < len(lamp) <= 200 for lamp in baked_ids)):
+            raise ValueError('Invalid baked lamp IDs.')
+        lamps = set(job.get('baked_ids', ())).union(baked_ids)
+        if len(lamps) > 400:
+            raise ValueError('Too many baked lamp IDs.')
+        job.update(baked_ids=sorted(lamps), baked=len(lamps))
+    elif baked is not None and 'baked_ids' not in job:
+        job['baked'] = baked
+
+
+def progress(job_id, runner, done, total, phase, baked=None, baked_ids=None):
     if (type(done) is not int or type(total) is not int or not 0 <= done <= total
             or not isinstance(phase, str) or len(phase) > 300):
         raise ValueError('Invalid bake progress.')
     with _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
+        _record_baked(job, baked, baked_ids)
         _seen(runner, now)
         job.update(heartbeat=now, updated=now, progress={'done': done, 'total': total, 'phase': phase})
         # Progress always persists the heartbeat that stale detection reads.
@@ -175,18 +191,15 @@ def _mismatch(value):
     return deepcopy(value)
 
 
-def finish(job_id, runner, ok, error=None, mismatch=None, baked=None):
+def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None):
     if type(ok) is not bool or (error is not None and not isinstance(error, str)):
         raise ValueError('Invalid bake result.')
-    if baked is not None and (type(baked) is not int or baked < 0):
-        raise ValueError('The baked count must be a non-negative integer.')
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
+        _record_baked(job, baked, baked_ids)
         _seen(runner, now)
         job.update(updated=now, heartbeat=now)
-        if baked is not None:
-            job['baked'] = baked
         if job['cancel_requested']:
             job['state'] = 'cancelled'
         elif not ok:
@@ -248,7 +261,10 @@ def status():
         if active is None:
             queued = [j for j in state['jobs'] if j['state'] == 'queued']
             active = min(queued, key=lambda j: j['created']) if queued else None
+        recent = sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
+                        key=lambda j: j['updated'], reverse=True)[:10]
+        for job in [active, *recent]:
+            if job is not None:
+                job.pop('baked_ids', None)
         return deepcopy({'runner': {**runner, 'connected': connected}, 'active': active,
-                         'recent': sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
-                                          key=lambda j: j['updated'], reverse=True)[:10],
-                         'draft_round': twin_store.current_id()})
+                         'recent': recent, 'draft_round': twin_store.current_id()})

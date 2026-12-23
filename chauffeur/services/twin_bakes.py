@@ -450,8 +450,9 @@ def _matching_manifest(round_id, *, publish=False):
                     continue  # No trustworthy evidence that this bake belongs to this round.
                 if when / 1_000_000_000 < created:
                     continue
-            if latest is None or when > latest[0]:
-                latest = (when, {'key': path.name, 'manifest': body})
+            rank = (when, body.get('complete') is True, body['round'])
+            if latest is None or rank > latest[0]:
+                latest = (rank, {'key': path.name, 'manifest': body})
         return latest[1] if latest else None
 
 

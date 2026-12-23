@@ -78,7 +78,11 @@ export function createBakeQueue({keyParts} = {}) {
   }
   const emit = () => {
     if (disposed) return;
-    if (['queued', 'running'].includes(value.active?.state)) observed.add(value.active.id);
+    const active = ['queued', 'running'].includes(value.active?.state) ? value.active : null;
+    if (active && !observed.has(active.id)) {
+      if (matchesRound(active.round)) lastResult = null;
+      observed.add(active.id);
+    }
     // History is a baseline. Only work witnessed by this editor can finish here.
     const jobs = (value.recent || []).filter(job => observed.has(job.id) && !finished.has(job.id)
       && ['done', 'failed', 'cancelled'].includes(job.state));
@@ -86,7 +90,8 @@ export function createBakeQueue({keyParts} = {}) {
       && !(job.state === 'cancelled' && fallbackCancellations.has(job.id)));
     for (const job of jobs) { finished.add(job.id); observed.delete(job.id); }
     // The queue history is newest first. A poll may see several finishes together.
-    const job = completed.find(job => matchesRound(job.round));
+    const job = completed.find(job => matchesRound(job.round)
+      && (!active || active.round !== job.round || job.created > active.created));
     if (job) {
       const error = job.state === 'failed' ? jobMessage(job, keyParts?.()) : undefined;
       lastResult = {state: job.state, text: resultText({...job, error}), round: job.round};
@@ -135,11 +140,10 @@ export function createBakeQueue({keyParts} = {}) {
     })();
     return reading;
   }
-  async function mutate(path, body, enqueue = false) {
+  async function mutate(path, body) {
     ++revision;
     const job = await request(path, body);
     if (!disposed) {
-      if (enqueue) observed.add(job.id);
       ++revision; // Discard a GET begun while this write was in flight, too.
       const active = ['queued', 'running'].includes(job.state);
       value = {...value, active: active ? job : value.active?.id === job.id ? null : value.active,
@@ -176,7 +180,7 @@ export function createBakeQueue({keyParts} = {}) {
     disposed: () => disposed,
     connected: () => value.runner?.connected === true,
     active: () => value.active,
-    enqueue: (round, key, publish, force = false) => mutate('', {round, key, publish, force}, true),
+    enqueue: (round, key, publish, force = false) => mutate('', {round, key, publish, force}),
     async cancel(id, {fallback = false} = {}) {
       const round = value.active?.round, press = currentPress;
       if (fallback) fallbackCancellations.add(id); // Before mutate emits completion.

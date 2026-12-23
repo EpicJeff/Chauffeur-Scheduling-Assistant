@@ -270,6 +270,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
      if(!globalThis.bootCancelJob)setTimeout(()=>{
        checking=false;settled=true;globalThis.bootSettled=true;
        baked=options.forceRound?['one','two','one']:globalThis.bootIncomplete?['one','one']:[];
+       if (baked.length) options.onLight({done:new Set(baked).size,total:2,baked});
      },300);
      return {
        state:()=>({key:'exact-key',done:0,total:0,baked,stale:[],blocked:'',baking:false,checking,settled,
@@ -287,7 +288,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
   for(const [ending,source] of Object.entries(sources))if(u.endsWith(ending))return {format:'module',shortCircuit:true,source};
   return n(u,c);
  },resolve(s,c,n){if(s==='three')return {url:'runner-test:three',shortCircuit:true};return n(s,c);}});
- const status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
+ const progress=[],status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
  globalThis.forceRuns=0;globalThis.bootRetries=0;globalThis.bootCancels=0;globalThis.neighbourReady=null;
  globalThis.bootCancelJob=scenario==='cancel';globalThis.bootSettled=false;globalThis.bootIncomplete=scenario==='incomplete';
  globalThis.window={chfBase:'../../'};globalThis.document={getElementById:id=>id==='runner-status'?status:{},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
@@ -297,6 +298,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
   assert.equal(i.credentials,'same-origin');if(i.headers)headers.push(i.headers.get('X-Runner-Token'));const p=String(u);urls.push(p);
   if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);
   if(p.endsWith('/finish'))finished=JSON.parse(i.body);
+  if(p.endsWith('/progress'))progress.push(JSON.parse(i.body));
   if(p.endsWith('/kit/kit'))return response({manifest:{}});
   if(p.endsWith('/progress')&&scenario==='cancel'&&globalThis.bakeMounts)return response({cancel:true});
   if(p.endsWith('/bakes/exact-key')){
@@ -325,6 +327,8 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
  assert.equal(globalThis.bootRetries,scenario==='incomplete'?1:0);
  assert.equal(globalThis.bootCancels,scenario==='cancel'?1:0);
  assert.equal(finished.baked,force?2:['cancel','incomplete'].includes(scenario)?1:0);
+ assert.deepEqual(finished.baked_ids,force?['one','two']:['cancel','incomplete'].includes(scenario)?['one']:[]);
+ if(force)assert.ok(progress.some(p=>JSON.stringify(p.baked_ids)==='["one","two"]'));
  assert.equal(finished.ok,scenario==='normal'||force);
  if(scenario==='incomplete')assert.equal(finished.error,'The PC bake did not finish every light.');
  if(scenario==='mismatch'){assert.equal(finished.error,'key-mismatch: runner-key');assert.deepEqual(finished.mismatch,globalThis.bootMismatch);assert.equal(finished.ok,false);}

@@ -1236,6 +1236,144 @@ async function retryClock(work) {
 const outputOf = desk => desk.host.querySelectorAll('output')[0];
 const buttonsOf = desk => desk.host.querySelectorAll('button');
 const signedOut = 'Home Assistant signed this tab out. Open Chauffeur in Home Assistant (or use your usual app address), then press Resume.';
+
+await check('editor_queue_and_runtime_keep_results_current', async () => {
+  const {createBakeQueue, startEditorBake} = await import(file('static/twin/editor/bake_queue.js'));
+  const round = 5, previousFetch = globalThis.fetch;
+  let status = {runner:{connected:false}, active:null, recent:[]};
+  globalThis.fetch = async (url, init) => init?.method === 'POST' && String(url).endsWith('/cancel')
+    ? Response.json({detail:'Cancel was refused'}, {status:503}) : Response.json(status);
+  const queue = createBakeQueue();
+  queue.setRound(round);
+  const background = {...queue, round:()=>round};
+  let desk, release, press;
+  const poll = async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await sleep(0);
+  };
+  try {
+    await queue.ready();
+    for (const interrupt of ['stop', 'materialsChanged', 'relight']) {
+      release = null;
+      let layout = liveLayout([k1, k2, h1, c1]);
+      desk = await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),
+        view:{live:{layout:()=>layout}},runtime:{background},api:async (path,init,next)=>{
+          if (path.endsWith('/lease') && !path.includes('/0000000000000000/') &&
+              JSON.parse(init.body).action === 'acquire' && !release)
+            await new Promise(resolve=>release=resolve);
+          return next(path,init);
+        }});
+      try {
+        press = startEditorBake(queue,desk.controller,()=>round);
+        await until(()=>!!release,'real editor press reaches a lease');
+        const changedState = {...layout, states:{k1:{state:'on',attributes:{rgb_color:[255,0,0]}}},
+          markers:layout.markers.map(m=>({...m,state:'on',rgb_color:[255,0,0]}))};
+        assert.deepEqual(bakeLights(layout,desk.out.root,desk.view.plan),
+          bakeLights(changedState,desk.out.root,desk.view.plan));
+        layout = changedState; await desk.controller.refresh();
+        assert.equal(queue.result(),null,'HA state and colour do not interrupt the bake');
+        if (interrupt === 'relight') {
+          layout = liveLayout([k2,h1,c1]);
+          await desk.controller.refresh();
+        } else desk.controller[interrupt]();
+        const reason = {stop:'The view was rebuilt.',materialsChanged:'A material changed during the bake.',
+          relight:'A lamp changed during the bake.'}[interrupt];
+        assert.equal(queue.result()?.text,'Bake failed: '+reason+' Press Bake lighting again.');
+      } finally {
+        desk.controller.stop(); release?.(); await press;
+      }
+    }
+    desk = await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),
+      runtime:{background}});
+    const first = {id:'first',round,state:'running',created:1};
+    status = {runner:{connected:true},active:first,recent:[]};
+    await poll();
+    assert.equal(queue.result(),null,'another editor starts a new bake');
+    assert.match(desk.host.textContent,/Starting on the PC/);
+    assert.doesNotMatch(desk.host.textContent,/Bake failed/);
+    await assert.rejects(queue.cancel(first.id),/Cancel was refused/);
+    await poll();
+    assert.equal(queue.result()?.text,'Bake failed: Cancel was refused');
+    status.active = null; status.recent = [{...first,state:'done',baked:4}];
+    await poll();
+    assert.equal(queue.result()?.text,'Baked 4 lamps');
+    assert.match(desk.host.textContent,/Baked 4 lamps/);
+    const second = {id:'second',round,state:'running',created:2};
+    status.active = second;
+    await poll();
+    assert.equal(queue.result(),null);
+    status.active = {id:'third',round,state:'queued',created:3};
+    status.recent = [{...second,state:'cancelled'},...status.recent];
+    await poll();
+    assert.equal(queue.result(),null,'a finish cannot replace newer progress');
+    assert.match(desk.host.textContent,/Queued on the PC/);
+    assert.doesNotMatch(desk.host.textContent,/Bake cancelled/);
+  } finally {desk?.controller.stop();queue.dispose();globalThis.fetch=previousFetch;}
+});
+await check('joining_local_press_preserves_lamps_already_baked', async () => {
+  const results = [];
+  let desk, joined = false;
+  desk = await context('high',null,null,{mode:'manual',display:false,poll:0,runtime:{
+    async onLight() {
+      if (!joined) { joined = true; await desk.controller.start(result=>results.push(result)); }
+    }
+  }});
+  try {
+    await desk.controller.start(()=>assert.fail('latest press owns the result'));
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+  } finally {desk.controller.stop();}
+});
+await check('early_forced_failure_cannot_consult_the_previous_baker', async () => {
+  let deny = false;
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>{
+    if (deny && path === 'api/house/models') return Promise.resolve(new Response('',{status:401}));
+    return next(path,init);
+  }});
+  try {
+    await desk.controller.start();
+    assert.equal(desk.controller.state().baked.length,4);
+    deny = true;
+    await desk.controller.now();
+    assert.ok(desk.controller.state().paused);
+    deny = false;
+    await desk.controller.resume();
+    assert.equal(desk.controller.state().baked.length,8);
+  } finally {desk.controller.stop();}
+});
+await check('unsettled_forced_run_retains_intent_for_the_next_attempt', async () => {
+  const server = fakeServer({leaseRequired:true});
+  const seeded = await context('high',server,null,{mode:'manual',display:false,poll:0});
+  try { await seeded.controller.now(); }
+  finally {seeded.controller.stop();}
+  const key = seeded.controller.state().key;
+  const saved = server.manifests.get(key);
+  const force = saved.lights.k1.forceRound;
+  assert.ok(force);
+  saved.complete = false;
+  saved.forceRound = force;
+  let competingWrite = false;
+  const desk = await context('high',server,null,{mode:'manual',display:false,poll:0,runtime:{forceRound:force},
+    async api(path,init,next) {
+      if (!competingWrite && path === `api/house/bakes/${key}/lease` &&
+          JSON.parse(init.body).action === 'acquire') {
+        competingWrite = true;
+        delete saved.forceRound;
+        delete saved.lights.k1;
+        for (const light of Object.values(saved.lights)) delete light.forceRound;
+      }
+      return next(path,init);
+    }});
+  const results = [];
+  try {
+    await desk.controller.start(result=>results.push(result));
+    assert.ok(competingWrite,'a newer manifest landed during settlement');
+    assert.equal(results[0]?.state,'failed','the in-tab press ends even without settling');
+    assert.equal(desk.controller.state().settled,false);
+    await desk.controller.start();
+    assert.equal(desk.controller.state().settled,true);
+    assert.ok(Object.values(server.manifests.get(key).lights).every(light=>light.forceRound===force));
+  } finally {desk.controller.stop();}
+});
 await check('local_press_counts_its_own_lamps_across_retry', async () => retryClock(async advance => {
   const server = fakeServer({leaseRequired:true}); let failed = false;
   server.fail = (method,path) => {
@@ -1487,7 +1625,7 @@ def run():
         data.write_text(json.dumps(job), encoding='utf-8')
         try:
             result = subprocess.run([B.node(), str(driver), str(data), *sys.argv[1:]], capture_output=True,
-                                    text=True, encoding='utf-8', timeout=420)
+                                    text=True, encoding='utf-8', timeout=900)
         except subprocess.TimeoutExpired as exc:
             print((exc.stdout or b'').decode('utf-8', errors='replace'), end='')
             raise
