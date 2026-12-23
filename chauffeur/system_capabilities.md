@@ -2,7 +2,7 @@
 
 **Living specification. Current through v2.499.1199 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1199 (2026-12-22, node tests incl. template street bakes and a wall-coverage ray gate; manager look in Chrome on the demo street; NOT device-verified): craftsman neighbours use real traced plans, and neighbour houses no longer show holes under a porch eave or at the lower corners of a gable.**
+**v2.499.1199 (2026-12-22, node tests incl. template street bakes and a wall-coverage ray gate; manager look in Chrome on the demo street; NOT device-verified): craftsman neighbours use real traced plans, and fewer neighbour houses show holes above a porch or at the lower corners of a gable.**
 
 Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans" (the craftsman style), plan task 38.
 
@@ -10,6 +10,7 @@ Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans" (the
 - **Porch eave fix.** On procedural neighbourhood houses a generated porch bears on the house wall only across its own footprint; its eave overhang no longer trims the upper wall panels. It changes procedural houses in seven kits: craftsman, bungalow, farmhouse, foursquare, contemporary_farmhouse, prairie and suburban_garage. Household builds and traced templates are unchanged; no house rebakes.
 - **Gable corner fix.** The street bake drops details under 0.3 m, and that had also dropped small structural siding pieces where a gable wall meets the rake, leaving holes. It now keeps every structural siding piece; battens and other small details are still dropped. It adds triangles but no draws to ten templates, including landed neo-traditional, 1990s suburban and garage-forward ones (most: suburban_1990s_c, +404). The household build does not use this extractor.
 - **Wall-coverage gate.** `test_twin_neighbourhood_wall_coverage_js.py` casts rays at the baked shells, below the plate and in the gables of full and half storeys. The default run covers all 16 templates at authored, minimum and maximum depth, the fitted demo templates and one procedural type from each of the 24 kits (78 bakes, about 2 minutes); `--full` covers every procedural demo type (420 bakes, 159,357 rays, about 8 minutes). Exact coverage counts are asserted. Limit: the bake drops wall ids, so a hit on a neighbouring wall skin within the ray length counts.
+- **Known holes, older than this version.** An L-shaped procedural bungalow or farmhouse with a full-width front porch can still lose the wall above the porch roof (the bungalow's front gable, the farmhouse's upper front wall): `test_twin_neighbourhood_bake_js.py` fails on 6 of its wall cases, as it did on v2.499.1197. `suburban_1990s_d` has a see-through strip between the storeys above its garage skirt roof. The wall-coverage gate does not cover either yet.
 - **Credit.** Every OpenStreetMap-sourced template header carries "© OpenStreetMap contributors".
 - **Cost.** At authored size: A 15,541 triangles / 11 draws, B 20,914 / 13, C 16,097 / 12, D 6,715 / 10.
 
