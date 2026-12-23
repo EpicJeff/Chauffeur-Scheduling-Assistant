@@ -362,7 +362,7 @@ export async function boot() {
       if (!pushing && optimistic && change.plan && (planContentKey(change.plan) !== lastScene
           || deferredAnswer && !gestureActive())) {
         queueSceneCorrection();
-      }
+      } else if (!pushing && optimistic && change.plan && !drawnExactly(change.plan)) catchUp();
       if (change.refused.length || change.dropped.length) {
         const first = change.refused[0];
         let text = first ? `${notSaved(first.label)}: ${first.reason}` : '';
@@ -378,6 +378,23 @@ export async function boot() {
   };
   let queue = createEditQueue(queueOptions);
   const shownPlan = () => queue.shown() || snapshot.plan;
+  // The plan keys round to 0.001 ft and leave out who made a change. A bake signs its lights from the drawn plan to
+  // the last digit, so a plan that only looks equal is still accepted, and settled if it moves a hung lamp.
+  const drawnExactly = plan => plan === view.plan || JSON.stringify(plan) === JSON.stringify(view.plan);
+  const lampsSeated = plan => view.lampsSeated?.(plan) !== false;
+  function catchUp() {
+    sceneWork = sceneWork.catch(report).then(async () => {
+      await view.openingsSettled?.();
+      const plan = shownPlan();
+      if (gestureActive()) { if (!lampsSeated(plan)) deferredAnswer = true; return; }
+      // Different content, or a preview still owed, has its own correction.
+      if (planContentKey(plan) !== lastScene || view.hasPendingPreview?.() || drawnExactly(plan)) return;
+      if (view.acceptPlan(plan) !== false) return;
+      const result = await settleView(plan, { op: null, correction: true });
+      if (result.path !== 'superseded') { tools?.refresh(); library?.refresh(); devices?.refresh(); }
+    });
+    return sceneWork;
+  }
   function queueSceneCorrection(deferredOnly = false) {
     sceneWork = sceneWork.catch(report).then(async () => {
       if (deferredOnly && !deferredAnswer) return;
@@ -387,7 +404,7 @@ export async function boot() {
       if (gestureActive()) {
         // A corrected answer is just as expensive as an equal-plan settle.
         // Keep the pointer's preview and pay this debt at gesture end.
-        if (signature !== lastScene) deferredAnswer = true;
+        if (signature !== lastScene || !lampsSeated(plan)) deferredAnswer = true;
         return;
       }
       if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.() && view.acceptPlan(plan) !== false) {
@@ -536,9 +553,11 @@ export async function boot() {
         if (gestureActive()) { deferredAnswer = true; return null; }
         // Only released fallback debt is payable by an equal answer. If an
         // earlier answer waited through this gesture, pay it at this release.
-        if (!deferredAnswer && planContentKey(view.plan) === signature && !view.hasPendingPreview?.({release: true})) {
+        if (!deferredAnswer && planContentKey(view.plan) === signature && !view.hasPendingPreview?.({release: true}) && lampsSeated(localPlan)) {
           deferredFallback ||= !!view.hasPendingPreview?.();
-          lastScene = signature; return null;
+          lastScene = signature;
+          if (!drawnExactly(localPlan)) catchUp();
+          return null;
         }
         return settleView(localPlan, { selection, op: info.op });
       });
@@ -728,7 +747,8 @@ export async function boot() {
       // The first view of the house: from the street, past the yard's plants (M3).
       const eye = !aimed && streetView(plan, streetSegment(sheets.place, plan));
       if (eye) { aimed = true; view.aim(eye.position, eye.target); }
-    }
+    } else if (view && !optimistic && !view.hasPendingPreview?.() && !drawnExactly(plan) && view.acceptPlan(plan) === false)
+      await settleView(plan, { timing, op: null, correction: true });
     view?.syncBake?.();
     renderedGhosts = countGhosts(plan);
     buildGhosts?.sync();

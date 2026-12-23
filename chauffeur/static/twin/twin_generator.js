@@ -1717,7 +1717,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   // No lights are read from the bake's own copies, and releaseBakeSource disposes no groups: they keep no records.
   const lamps = bakeSource ? null : new LampRecords();
   if (lamps) Object.defineProperty(root.userData, 'onDispose', {value: () => lamps.dispose()});
-  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
+  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), pendingItems = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs);
@@ -1736,7 +1736,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const pickMaterial = material(() => materials.get('pick') || new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide }));
   const roomLights = [], levelElevations = {}, notes = [], pendingModels = [];
   // First checkpoint exposes the owned resources before generation can yield.
-  const partial = {root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks};
+  const partial = {root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, pendingItems, fireplaceErrors, fireplaceShedChecks};
   Object.defineProperty(partial, 'discard', {value() {
     if (root.userData.disposed) return;
     for (const entry of [...pendingFireplaceModels.values()]) entry.cancel?.();
@@ -6752,10 +6752,49 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const fallback = fixtureFallbacks.get(item.id);
       // Keep an expired request's fallback separate from shared batches, so a
       // late model can replace just that item without disturbing its neighbours.
-      const holder = new THREE.Group();
+      let holder = new THREE.Group();
       let ghostUpdate = null;
+      const key = `${b.id}:${item.id}`;
+      // Who may draw this item's model. A patch that replaces or deletes the item drops the entry, and a patch's
+      // own entry moves to the live model with its pieces while its model is still loading: a late model is drawn
+      // only while the building it would be drawn in still holds this very entry.
+      const pending = {
+        live: null, drawn: false,
+        wanted: () => {
+          const owner = pending.live?.model || { root, pendingItems };
+          return !owner.root.userData.disposed && owner.pendingItems?.get(key) === pending;
+        },
+        adopt(model, options) {
+          if (pending.drawn) return;
+          pending.live = { model, ...options };
+          (model.pendingItems ||= new Map()).set(key, pending);
+          // The drawn fallback now belongs to the live building.
+          pieces.delete(key); pieceBounds.delete(key); pickObjects.delete(key); records.delete(key);
+          holder = new THREE.Group(); ghostUpdate = null;
+        },
+      };
       const draw = (source, late = false) => {
-        if (root.userData.disposed) { if (source) disposeObject(source); return; }
+        if (!pending.wanted()) { if (source) disposeObject(source); return; }
+        const { live } = pending;
+        if (source) pending.drawn = true;
+        if (!live) return drawItem(source, late);
+        if (source) live.model.pendingItems.delete(key);
+        // The patch is gone. Draw in its detached groups, then exchange this one item in the live building.
+        const install = () => {
+          for (const [name, value] of live.model.materials) materials.set(name, value);
+          const own = new LampRecords();
+          try {
+            drawItem(source, late, own);
+            for (const [name, value] of materials) if (!live.model.materials.has(name)) live.model.materials.set(name, value);
+            const only = map => new Map(map.has(key) ? [[key, map.get(key)]] : []);
+            return live.install(live.model, { materials, lamps: own, pieces: only(pieces),
+              pieceBounds: only(pieceBounds), pickObjects: only(pickObjects) }, new Set([key]), { domains: live.domains });
+          } finally { own.dispose(); }
+        };
+        if (!live.onLateItem) install();
+        else if (live.onLateItem(install) === false && source) disposeObject(source);
+      };
+      const drawItem = (source, late, seats = lamps) => {
         if (!source && !fallback) return;
         const level = !source && fallback ? levels[fallback.piece.level] : !item.host && levels[item.level] || hostLevel(item.host);
         if (!level) {
@@ -6763,7 +6802,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (source) disposeObject(source, { keepMaterials: new Set(materials.values()) });
           return;
         }
-        const key = `${b.id}:${item.id}`;
         const proxy = pickObjects.get(key);
         if (proxy) { proxy.removeFromParent(); proxy.geometry.dispose(); pickObjects.delete(key); }
         for (const object of pieces.get(key) || []) {
@@ -6802,8 +6840,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             model.position.copy(mounted.position).divideScalar(FT);
           } else model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
           model.updateMatrixWorld(true);
-          const lamp = lamps && lampRecord(model, item, key, { seat, frame });
-          if (lamp) lamps.set(key, lamp);
+          const lamp = seats && lampRecord(model, item, key, { seat, frame });
+          if (lamp) seats.set(key, lamp);
           use(item, 'item', item.id);
           if (viewing && ['mower', 'robot_vacuum', 'robot_mop', 'cleaner_dock'].includes(item.object_kind)) {
             Object.assign(model.userData, {twinRobot: true, twinMower: item.object_kind === 'mower', pieceId: item.id, buildingId: b.id, kind: 'item'});
@@ -6828,18 +6866,20 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         if (late) {
           batch(holder, { perPiece: levelKey(level.id) === editableLevel });
-          writeWeatherOpen(holder, createSkyCover(plan, roofSurfaces));
+          if (!pending.live) writeWeatherOpen(holder, createSkyCover(plan, roofSurfaces));
         }
       };
+      pendingItems.set(key, pending);
       if (point) {
         if (!models.has(asset)) {
           lateItems.set(asset, []);
           models.set(asset, loadModel(asset, modelKit, model => {
-            if (root.userData.disposed) { disposeObject(model); return; }
-            for (const update of lateItems.get(asset)) update(model.clone(true), true);
+            const waiting = lateItems.get(asset).filter(entry => entry.pending.wanted());
+            if (!waiting.length) disposeObject(model);
+            for (const entry of waiting) entry.draw(model.clone(true), true);
           }, { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }));
         }
-        lateItems.get(asset).push(draw);
+        lateItems.get(asset).push({ pending, draw });
         source = await models.get(asset);
       }
       draw(source?.clone(true));
@@ -6952,6 +6992,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   // These two shared materials may have no objects in a settled-only plan.
   materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
   if (timing) detail.generate += Math.max(0, performance.now() - generationStart - (detail.materials - materialBefore) - (detail.batch - batchBefore));
-  return { root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks,
+  return { root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, pendingItems, fireplaceErrors, fireplaceShedChecks,
     stale: false, get degraded() { return failedModel || [...materials.values()].some(m => m.userData.assetFailed); } };
 }

@@ -28,7 +28,7 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 import { buildTwin, buildingKey, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, stairFloorGeometry, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
 import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
-import { unseatedLamps } from './lamp_records.js';
+import { unseatedLamps, buildingLampsMoved, yardLampsMoved } from './lamp_records.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, groundSamples, buildingGround, buildingBase } from './twin_ground.js';
@@ -297,6 +297,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const pendingItemPlans = new Map();
   // The plan a failed rebuild left on screen. Its lamps wait for the next explicit settle or gesture.
   let heldSeats = null;
+  // The plan the yard was last built for, or is being built for.
+  let yardPlan = null;
   const lampsOf = id => twin?.buildings.get(id)?.model.lamps;
   const pendingStructurePlans = new Map();
   const pendingStructureScopes = new Map();
@@ -1377,10 +1379,17 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return local.getUTCHours() + local.getUTCMinutes()/60;
     },
     get exposureSettling() { return exposureJobs.size > 0 || !!pendingHouseExposure; },
-    // An answer that draws alike needs no settle, unless its last digits move a piece-hung lamp off the seat it
-    // was measured for: false then, and the caller settles it.
+    // Whether every lamp hung on a piece, in the buildings and the yard, stands in `nextPlan` exactly where it was
+    // seated: compared to the last digit, with the piece under it. Reads only; `shown` is the plan drawn now.
+    lampsSeated(nextPlan, shown = plan) {
+      return !nextPlan.buildings?.some(b => unseatedLamps(lampsOf(b.id), b)
+          || buildingLampsMoved(shown?.buildings?.find(s => s.id === b.id), b))
+        && !yardLampsMoved(yardPlan || shown, nextPlan);
+    },
+    // A plan that draws alike needs no settle, unless its last digits move such a lamp: false then, and the caller
+    // settles it. Every other lamp is signed from the accepted plan itself.
     acceptPlan(nextPlan) {
-      if (nextPlan.buildings?.some(b => unseatedLamps(lampsOf(b.id), b))) return false;
+      if (!view.lampsSeated(nextPlan)) return false;
       plan = nextPlan; view.plan = nextPlan; return true;
     },
     get effects() { return twin?.effects; },
@@ -2874,6 +2883,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       sun.shadow.needsUpdate = true; reflections.request(); render();
       el.dispatchEvent(new CustomEvent('twinlevelrebuilt', { detail: { buildingId, levelId } }));
     },
+    // Opening models and outlines still being installed belong to the plan object they were started for.
+    openingsSettled() { return Promise.allSettled([...openingJobs]); },
     async finishOpeningPreview(buildingId = null) {
       const ids = buildingId === null ? [...ghostOpeningPreviews] : [buildingId];
       await Promise.all(ids.map(async id => {
@@ -3130,6 +3141,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             }
             render();
           };
+          // An item of this patch whose model arrives after the patch is in the scene.
+          const onLateItem = install => {
+            if (disposed || twin?.buildings.get(id)?.model !== entry.model) return false;
+            pieceVisibility?.restore({ keepHiddenPads: true }); restoreSelection(); focusStyle.restore(); restoreMode();
+            for (const object of install()) { captureBakeMaterials(object); writeWeatherOpen(object, twin.skyCover); }
+            for (const [name, material] of entry.model.materials) if (!twin.materials.has(name)) twin.materials.set(name, material);
+            pieceVisibility?.apply(scene); invalidateSelectionBounds(); applyActiveMode(twin.root); paintSelection({ renderNow: false });
+            sun.shadow.needsUpdate = true; reflections.request(); render(); return true;
+          };
           copyPieceHostChecks(previous.get(id),after);
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
             showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
@@ -3139,7 +3159,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             slices: {isCurrent: current},
             onFireplaceModelLoaded,
           });
-          patches.push({id, scope, entry, patch, stamp: openingVersions.get(id), onFireplaceModelLoaded});
+          patches.push({id, scope, entry, patch, stamp: openingVersions.get(id), onFireplaceModelLoaded, onLateItem});
         }
         try { await Promise.all(patches.map(p => p.patch.ready)); }
         catch (error) {
@@ -3189,7 +3209,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         pieceVisibility?.restore({ keepHiddenPads: true }); restoreSelection(); focusStyle.restore(); restoreMode();
         const allChildrenOnly = [...structuralPatches.values()].every(scope => scope.childrenOnly);
         const childPatchedObjects = [];
-        for (const {id, scope, entry, patch, onFireplaceModelLoaded} of patches) {
+        for (const {id, scope, entry, patch, onFireplaceModelLoaded, onLateItem} of patches) {
           if (rebased.has(id)) {
             // A building has independent roof/gable/light domains and one
             // local placement child per level. Move each exactly once; patch
@@ -3209,7 +3229,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             }
           }
           const keys = new Set([...(patch.structureOwners || scope.owners)].map(owner => `${id}:${owner}`));
-          const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains, onFireplaceModelLoaded});
+          const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains, onFireplaceModelLoaded, onLateItem});
           installPatchCover(twin.roofSurfaces.get(id), patch.roofSurfaces.get(id), keys);
           if (patch.openingRoofContexts?.has(id)) {
             (entry.model.openingRoofContexts ||= new Map()).set(id, patch.openingRoofContexts.get(id));
@@ -3472,6 +3492,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       stopDispose();
       yardGroup = next.yardGroup;
       twin = next; plan = nextPlan; scene.add(twin.root);
+      if (reuseYard ? !preserveYard : !yardLater) yardPlan = nextPlan;
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
       generatedPorches = new Map(nextPlan.buildings.map(b => [b.id,porchGeometry(b)]));
       generatedColumns = new Map(nextPlan.buildings.map(b => [b.id,structuredClone(allPorches(b))]));
@@ -3615,6 +3636,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
   };
   function deferYard(nextPlan, version, timing = null) {
+    yardPlan = nextPlan;
     // A task boundary lets the accepted house paint before synchronous yard
     // builders run. The complete old yard stays attached until adoption.
     view.yardSettling = true; view.yardError = null;

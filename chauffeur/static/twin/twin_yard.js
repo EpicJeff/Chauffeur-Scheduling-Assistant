@@ -560,7 +560,7 @@ function yardMaterialInputs(plan, kit) {
 export const yardMaterialKey = (plan, kit, tier) => JSON.stringify([tier, yardMaterialInputs(plan, kit)]);
 
 const fields = (value, names) => names.split(' ').map(k => value?.[k]);
-const objectFields = 'id kind asset at elevation visible_in scale scale_axes pitch rotation roll tint casts_shadow object_kind emissive emissive_color light_entity mower_entity dock deck_width_m gps_anchor bearing_fix_deg preset height seed model_materials';
+const objectFields = 'id kind asset at elevation visible_in scale scale_axes pitch rotation roll tint casts_shadow object_kind emissive emissive_color light_entity mower_entity dock deck_width_m gps_anchor bearing_fix_deg preset height seed model_materials mirror_x mirror_y';
 const objectInputs=p=>[...fields(p,objectFields),...(p.host?.piece?.site===true?[p.host,p.offset]:[])];
 
 function yardHostDependents(plan, devices = false) {
@@ -795,12 +795,19 @@ function queuePlantBake(bake) {
   return result;
 }
 
-export async function buildYard(plan, kit, tier, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, onFireplaceModelLoaded = () => {} } = {}) {
+// A build that fails is dropped by its caller and never disposed: it borrows parts and materials from the shown
+// yard. Its lamp records are its own, so they let go here, and a model that arrives later writes none.
+export async function buildYard(plan, kit, tier, options = {}) {
+  // No lights are read from the bake's own yard copies.
+  const lamps = options.bakeSource || options.modelSource ? null : new LampRecords();
+  try { return await buildYardParts(plan, kit, tier, lamps, options); }
+  catch (error) { lamps?.dispose(); throw error; }
+}
+
+async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, onFireplaceModelLoaded = () => {} } = {}) {
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
-  // No lights are read from the bake's own yard copies.
-  const lamps = bakeSource || modelSource ? null : new LampRecords();
   if (lamps) {
     bindLampRecords(root, lamps);
     Object.defineProperty(root.userData, 'onDispose', {value: () => lamps.dispose()});

@@ -758,6 +758,155 @@ await check('a fence lamp turned, swapped and removed in the open editor signs t
   }
   assert.deepEqual(failures, []);
 });
+// A model that answers after its readiness deadline (15 s, shortened here) draws itself into whatever scene is there.
+const { PICK_LAYER: PICKS } = await import(file('static/twin/twin_generator.js'));
+const lateModel = { ...plainLod, glow: ['Shade'] }, rest = (ms, after = setTimeout) => new Promise(r => after(r, ms));
+let holds = 0;
+async function holding(fn, record = lateModel) {
+  const asset = 'import-' + 'd0'.repeat(14) + String(holds++).padStart(4, '0'), { fetch, setTimeout: timer } = globalThis;
+  rememberImport({ ...record, id: asset });
+  let open; const gate = new Promise(r => { open = r; });
+  globalThis.fetch = async input => { if (String(input.url || input).includes(asset)) await gate; return fetch(input); };
+  globalThis.setTimeout = (call, ms, ...args) => timer(call, ms === 15000 ? 5 : ms, ...args);
+  try { return await fn(asset, async () => { open(); for (let i = 0; i < 8; i++) await rest(10, timer); }); }
+  finally { open(); Object.assign(globalThis, { fetch, setTimeout: timer }); }
+}
+// What is drawn of each item: its vertices, and its pick boxes.
+const drawnItems = (root, plan) => {
+  const rows = Object.fromEntries(plan.buildings.flatMap(b => (b.items || []).map(i => [i.id, { vertices: 0, picks: 0 }])));
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    if (o.layers.isEnabled(PICKS)) { if (rows[o.userData.pieceId]) rows[o.userData.pieceId].picks++; return; }
+    for (const r of o.userData.snapRanges || [{ pieceId: o.userData.pieceId, count: o.geometry.index?.count ?? o.geometry.attributes.position.count }])
+      if (o.userData.kind === 'item' || r.kind === 'item') { rows[r.pieceId] ||= { vertices: 0, picks: 0 }; rows[r.pieceId].vertices += r.count; }
+  });
+  return rows;
+};
+const latePlan = asset => groupPlan(b => {
+  for (const item of b.items) item.asset = asset;
+  b.items.push({ id: 'chair', asset, object_kind: 'furniture', scale: 1, state: 'settled', host: { floor: 'r1', u: .5, v: .5 } },
+    { id: 'vase', asset, object_kind: 'furniture', scale: 1, state: 'settled', host: { ...structuredClone(b.items[0].host), at: [-1.1, 1.9791666666666667, 1.2] } });
+});
+const lateEdits = {
+  'nothing edited': [],
+  'the lamp and a vase moved': [b => { b.items[0].host.at[0] = -1.42; b.items.find(i => i.id === 'vase').host.at[0] = -.9; }],
+  'the lamp moved twice': [b => { b.items[0].host.at[0] = -1.42; }, b => { b.items[0].host.at[0] = -1.1; }],
+  'the lamp replaced by a loaded model': [b => { b.items[0].asset = ids.sconceLod; b.items[0].host.at[0] = -1.42; }],
+  'the lamp and the vase deleted': [b => { b.items = b.items.filter(i => !['lamp', 'vase'].includes(i.id)); }],
+  'the lamp deleted, then put back': [b => { b.items.shift(); }, (b, first) => { b.items.unshift(structuredClone(first.buildings[0].items[0])); }],
+  'the wall under the wall lamp made thicker': [b => { b.walls[0].thickness = .7; }],
+};
+for (const [edit, steps] of Object.entries(lateEdits)) await check(`a model that comes late, ${edit}: the scene is the cold one`, async () => {
+  const failures = [];
+  for (const tier of ['high', 'low']) for (const selected of [false, true]) await holding(async (asset, arrive) => {
+    const base = liveModels(), first = latePlan(asset); let plan = first;
+    await withEditor(first, tier, async view => {
+      if (selected) await select(view, ['sconce', 'chair']);
+      for (const step of steps) {
+        plan = structuredClone(plan); step(plan.buildings[0], first);
+        const { path } = await view.settle(structuredClone(plan)); assert.equal(path, 'patch', edit);
+      }
+      await arrive(); if (selected) await select(view, []);
+      const label = `${edit}, ${tier}${selected ? ', selected' : ''}`, held = liveModels();
+      const cold = buildTwin(structuredClone(plan), kit, tier, { viewing: false }); await cold.ready;
+      let want; try { want = drawnItems(cold.root, plan); } finally { disposeObject(cold.root); }
+      assert.deepEqual(drawnItems(view.scene, plan), want, `${label}: meshes and pick boxes`);
+      failures.push(...sameLamps(await coldLamps(plan), view.scene, plan, label));
+      assert.deepEqual(Object.keys(readLamps(view.scene, plan).signed).sort(), plan.buildings[0].items.filter(i => i.object_kind === 'lamp').map(i => 'object:b1:' + i.id).sort(), `${label}: no other lamp`);
+      assert.equal(view.hasPendingPreview(), false, `${label}: nothing owed`);
+      assert.equal(held, base + 1, `${label}: one lit model held`);
+      // The late piece is an ordinary piece of the open scene from then on.
+      const next = structuredClone(plan); next.buildings[0].items.find(i => i.id === 'sconce').host.at = 5;
+      await view.settle(structuredClone(next)); failures.push(...sameLamps(await coldLamps(next), view.scene, next, `${label}, moved afterwards`));
+    });
+    assert.equal(liveModels(), base, 'a closed editor keeps none');
+  });
+  assert.deepEqual(failures, []);
+});
+await check('a model that comes late, after its editor closed or was rebuilt, draws nothing there', async () => {
+  for (const rebuilt of [false, true]) await holding(async (asset, arrive) => {
+    const base = liveModels(), first = latePlan(asset), next = structuredClone(first); next.buildings[0].items[0].host.at[0] = -1.42;
+    await withEditor(first, 'high', async view => {
+      await view.settle(structuredClone(next));
+      if (!rebuilt) return;
+      await view.rebuild(structuredClone(next), { force: true }); await arrive();
+      assert.deepEqual(sameLamps(await coldLamps(next), view.scene, next, 'rebuilt'), []);
+    });
+    await arrive(); assert.equal(liveModels(), base);
+  });
+});
+
+// The yard keeps a part whose inputs read alike, records included.
+const offCentre = 'import-' + 'c3'.repeat(16);
+rememberImport({ ...records[ids.sconceLod], id: offCentre, anchors: [{ id: 'bulb', kind: 'light', at: [.06, .3, .08], dir: [0, 1, 0] }] });
+const allLamps = (root, plan) => bakeLights({ markers: [] }, root, plan).filter(l => l.absolute);
+const yardOf = async (plan, tier, extra = {}) => {
+  const { group } = await buildYard(plan, kit, tier, { viewing: false, stage, ...extra }); group.scale.setScalar(FT); group.updateMatrixWorld(true); return group;
+};
+await check('a mirrored yard lamp is rebuilt with its record, as furniture and as planting', async () => {
+  const { yardKey, yardPartKeys } = await import(file('static/twin/twin_yard.js')), options = { viewing: false, stage }, failures = [];
+  for (const list of ['furniture', 'planting']) for (const mirror of ['mirror_x', 'mirror_y']) for (const hung of [false, true]) {
+    if (hung && list === 'planting') continue;
+    const first = sitePlan(offCentre, hung ? fenceFace([2, .02, 3]) : undefined, fence), label = `${list}, ${mirror}, ${hung ? 'hung' : 'free'}`;
+    if (list === 'planting') { first.site.planting = first.site.furniture; first.site.furniture = []; }
+    const next = structuredClone(first); next.site[list][0][mirror] = true;
+    if (yardKey(next, kit, 'high', options) === yardKey(first, kit, 'high', options)) failures.push(`${label}: the whole yard is reused`);
+    const runner = await yardLamp(next, 'max', true), old = await yardOf(structuredClone(first), 'high');
+    assert.notDeepEqual(runner.lamp.at, (await yardLamp(first, 'max', true)).lamp.at, `${label}: the light really moves`);
+    const warm = await yardOf(structuredClone(next), 'high', { previous: old }); warm.userData.adoptParts(); warm.updateMatrixWorld(true);
+    disposeObject(old, { keepMaterials: new Set(warm.userData.materials.values()) });
+    failures.push(...differs(runner.lamp, lampOf(warm, next), `${label}, signed`));
+    const drawn = objectLightsOf(warm, { markers: [] }).lights[0].at, off = Math.hypot(...drawn.map((v, i) => v - runner.drawn.at[i]));
+    if (off > 1e-4) failures.push(`${label}, drawn ${off} ft away`);
+    disposeObject(warm);
+  }
+  // Every field applyObject and the placement read from a yard piece.
+  const plan = sitePlan(offCentre, undefined, fence), before = yardPartKeys(plan, kit, 'high', options).furniture;
+  for (const [field, value] of Object.entries({ id: 'x', asset: ids.sconceLod, at: [3, 0], elevation: 1, visible_in: ['editor'], scale: 2, scale_axes: [1, 2, 1], pitch: 5, rotation: 5, roll: 5,
+    mirror_x: true, mirror_y: true, tint: '#ff0000', casts_shadow: false, object_kind: 'furniture', emissive: false, emissive_color: '#ff0000', light_entity: 'light.x', model_materials: { Brass: { id: 'x' } } })) {
+    const next = structuredClone(plan); next.site.furniture[0][field] = value;
+    if (yardPartKeys(next, kit, 'high', options).furniture === before) failures.push(`${field} is not in the furniture key`);
+  }
+  assert.deepEqual(failures, []);
+});
+await check('a mirror edit in the open editor signs and draws the cold yard lamp', async () => {
+  const { mountTwin: mountReal } = await import(file('static/twin/twin_view.js') + '?real-yard'), failures = [];
+  const first = sitePlan(offCentre, undefined, fence), next = structuredClone(first); next.site.furniture[0].mirror_y = true;
+  const host = new Element(), shell = new Element(); shell.className = 'editor-shell'; shell.append(host); location.search = '?test=1&tier=high';
+  const view = await mountReal(host, { plan: structuredClone(first), kit, tier: 'high', bake: false });
+  try {
+    view.materialWatcher?.stop?.();
+    for (const plan of [next, first, next]) {
+      await view.settle(structuredClone(plan)); for (let i = 0; i < 4000 && view.yardSettling; i++) await rest(5);
+      const want = await yardLamp(plan, 'max', true); failures.push(...differs(want.lamp, lampOf(view.scene, plan), 'signed'));
+      const off = Math.hypot(...objectLightsOf(view.scene, { markers: [] }).lights[0].at.map((v, i) => v - want.drawn.at[i]));
+      if (off > 1e-4) failures.push(`drawn ${off} ft away`);
+    }
+  } finally { view.dispose(); }
+  assert.deepEqual(failures, []);
+});
+await check('a yard build that fails keeps no lit points, also from a model that comes later, and leaves the shown yard alone', async () => {
+  for (const where of ['the last material wait', 'the neutral copy']) await holding(async (asset, arrive) => {
+    const base = liveModels(), plan = sitePlan(PLAIN, undefined, fence); let armed = true, limit = base;
+    plan.site.furniture.push({ ...structuredClone(plan.site.furniture[0]), id: 'late', asset, at: [6, 0] });
+    const trip = () => { if (armed && liveModels() > limit) throw new Error('injected'); };
+    const failing = { stage, viewing: false }, material = new THREE.MeshStandardMaterial(); let brittle = kit;
+    if (where === 'the last material wait') {
+      Object.defineProperty(material.userData, 'ready', { get() { try { trip(); } catch (error) { return Promise.reject(error); } } });
+      failing.materials = new Map([['test', material]]);
+    } else brittle = Object.defineProperty({ ...kit }, 'probe', { enumerable: true, get: trip }); // read when the neutral copy's kit is made
+    await assert.rejects(buildYard(structuredClone(plan), brittle, 'high', failing), /injected/);
+    assert.equal(liveModels(), base, `${where}: released`);
+    await arrive(); assert.equal(liveModels(), base, `${where}: a late model adds none`);
+    // A failed build over a shown yard, whose furniture it borrowed.
+    armed = false; const shown = await yardOf(structuredClone(plan), 'high'), before = allLamps(shown, plan), held = liveModels();
+    armed = true; limit = 0;
+    const next = structuredClone(plan); next.site.fence[0].height = 5;
+    await assert.rejects(buildYard(next, brittle, 'high', { ...failing, previous: shown }), /injected/);
+    assert.equal(liveModels(), held, `${where}: the shown yard keeps its points`); assert.deepEqual(allLamps(shown, plan), before);
+    armed = false; disposeObject(shown); assert.equal(liveModels(), base, `${where}: a closed yard keeps none`);
+  }, { ...lateModel, glow: ['Brass'] });
+});
 const crowd = (hung, chairs = 200) => groupPlan(b => {
   const [lamp] = b.items;
   b.items = [...Array.from({ length: hung }, (_, i) => ({ ...structuredClone(lamp), id: 'hung' + i, host: { ...lamp.host, at: [-1.2 + .9 * i / hung, ...lamp.host.at.slice(1)] } })),

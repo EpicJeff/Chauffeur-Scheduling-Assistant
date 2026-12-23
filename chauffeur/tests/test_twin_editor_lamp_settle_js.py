@@ -1,0 +1,180 @@
+"""The editor's own save queue keeps every lamp where a cold bake build signs it.
+
+Plan keys round to 0.001 ft and a light is signed with exact coordinates, so an edit or an answer can look
+equal and still move a lamp. Real editor, real queue, real view and yard; the server and the renderer are doubled.
+
+Run from chauffeur/:  python tests/test_twin_editor_lamp_settle_js.py
+"""
+from pathlib import Path
+import gc
+import json
+import shutil
+import sys
+
+from test_twin_release_patch_js import DRIVER as RELEASE, PREFIX, STUBS, template_ids, DATA_DIR
+from twin_editor_dom import run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def between(source, start, end):
+    a = source.index(start)
+    return source[a:source.index(end, a)]
+
+
+# The editor boots the way the release test boots it: same stubs, same template ids.
+BOOT = between(RELEASE, "assert.ok(input.stubs.includes('CARDS_URL')", 'let shown=before')
+assert "['./api.js'," in BOOT
+BOOT = BOOT.replace("['./api.js',", "['./scene_search_target.js','../bed_plants.js','./bed_card.js','./slow_frame_guard.js','./view_mode.js','./api.js',")
+# Modules the shared stubs do not name yet.
+STUBS = '\n'.join([STUBS, *(f'export const {name}=()=>({value});' for name, value in {
+    'mountGameView': '{}', 'mountLightPreview': '{refresh(){},dispose(){},onChange(){}}'}.items() if f'const {name}' not in STUBS)])
+
+DRIVER = PREFIX + r"""
+try {
+setTimeout(()=>{console.error('LAMP SETTLE TIMEOUT');process.exit(1);},280000);
+Object.assign(kit,input.houseKit);kit.manifest={'test-lamp':{model:'model.gltf',files:{'model.gltf':true}}};
+const notices=[];window.showGlobalAlert=text=>notices.push(text);window.promptConfirm=async()=>true;
+globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
+const {bakeLights}=await import(file('static/twin/bake/runtime.js'));
+const {lampRecordStats}=await import(file('static/twin/lamp_records.js'));
+const {buildTwin:coldTwin}=await import(file('static/twin/twin_generator.js'));
+const {buildYard}=await import(file('static/twin/twin_yard.js'));
+const {disposeObject}=await import(file('static/twin/twin_library.js'));
+const rect=[[0,0],[12,0],[12,10],[0,10]];
+const lamp=(id,host,extra={})=>({id,asset:'test-lamp',object_kind:'lamp',emissive:true,rotation:0,scale:.2,state:'settled',host,...extra});
+const base={units:'ft',materials:{},
+ site:{lot:[[-40,-40],[40,-40],[40,40],[-40,40]],terraces:[],fence:[{id:'fence:0',type:'panel',height:6,polyline:[[0,-30],[8,-30]]}],
+  furniture:[lamp('yard',{piece:{kind:'fence',id:'fence:0',site:true,segment:0},at:[2,.02,3],normal:[0,1,0]},{at:[2,0]})]},
+ buildings:[{id:'b',position:[10.3,20.7],rotation:35,base:2.1,levels:[{id:'L1',elevation:0,ceiling:9,outline:rect}],
+  walls:rect.map((from,i)=>({id:'w'+i,level:'L1',from,to:rect[(i+1)%4],joints:['j'+i,'j'+(i+1)%4],thickness:.5,height:9,exterior:true,state:'settled'})),
+  joints:rect.map((at,i)=>({id:'j'+i,level:'L1',at})),rooms:[{id:'r1',level:'L1',polygon:rect,state:'settled'}],
+  openings:[],roof:{sections:[]},anchors:[],
+  runs:[{id:'run:0',host:{wall:'w0',side:'left'},at:8,state:'settled',elements:[{type:'base',width_in:36}],style:{door:'shaker',hardware:'bar'}}],
+  items:[lamp('cabinet',{piece:{kind:'run',id:'run:0'},at:[-.75,1.9791666666666667,1.5],normal:[0,1,0]},{offset:.1}),
+   lamp('wall',{wall:'w0',side:'left',at:3,z:5.5},{offset:.1}),lamp('floor',{floor:'r1',u:.3,v:.7}),lamp('free',undefined,{position:[4,5],level:'L1'})]}]};
+const before=applyLocal(base,{op:'batch',ops:[]}).plan;
+const signedOf=(root,plan)=>Object.fromEntries(bakeLights({markers:[]},root,plan).filter(l=>l.absolute).map(l=>[l.device,l]));
+async function cold(plan){
+ plan=structuredClone(plan);
+ const twin=coldTwin(plan,kit,'max',{viewing:true}),yard=await buildYard(plan,kit,'max',{viewing:true,skyCover:twin.skyCover});
+ twin.groups.site.add(yard.group);await twin.ready;
+ try{return signedOf(twin.root,plan);}finally{disposeObject(twin.root);}
+}
+const ids=input.ids;for(const id of ids){if(!document.getElementById(id)){const n=document.createElement('div');n.id=id;document.body.append(n);}}
+const v=await mount(before);v.afterNextRender=async()=>{};globalThis.editorView=v;await idle(v);
+""" + BOOT + r"""
+let shown=before,round=0,answer=p=>p,gate=null,arrived=0;
+const response=body=>({ok:true,status:200,text:async()=>JSON.stringify(body),json:async()=>structuredClone(body)});
+const state=()=>({plan:shown,model:shown,rounds:[{id:round}],round,cost:{},build:null});
+globalThis.fetch=window.fetch=async(url,init={})=>{
+ const path=String(url).split('api/house/')[1]||'';
+ if(path.startsWith('editor/state'))return response(state());
+ if(path==='editor/session')return response({});
+ if(path==='editor/sheets')return response({sources:[],page_roles:[],place:{buildings:[]}});
+ if(path==='materials'||path==='editor/library')return response([]);
+ if(path==='twin/weather-state')return response({lawn:{grass_type:'cool'}});
+ if(path==='twin/kit/modern_farmhouse')return response(kit);
+ if(path==='editor/op'){
+  const op=JSON.parse(init.body).op;await gate;
+  shown=answer(structuredClone(applyLocal(shown,op).plan));round++;arrived++;return response({...state(),words:'Saved',summary:'Saved'});
+ }
+ return {ok:false,status:404,json:async()=>({}),text:async()=>''};
+};
+const {boot}=await import(file('static/twin/editor/editor.js'));await boot();
+assert.ok(window.__editor.ready,'real editor boot: '+notices);
+const settles=[],settle=v.settle.bind(v);
+v.settle=async(...args)=>{const r=await settle(...args);settles.push(r.path);return r;};
+let rebuilds=0;const rebuild=v.rebuild.bind(v);v.rebuild=(...args)=>{rebuilds++;return rebuild(...args);};
+async function quiet(){
+ for(let i=0,still=0;i<4000&&still<12;i++){await wait(5);still=window.__editor.editRefreshIdle()&&!v.yardSettling?still+1:0;}
+ assert.equal(v.yardError,null);
+}
+// One operation through the editor's queue: the settles it caused, once everything has come to rest.
+async function send(op,reply=p=>p){
+ answer=reply;const from=settles.length,built=rebuilds,written=lampRecordStats.written;
+ await window.__twinEditor.op(op);await quiet();answer=p=>p;
+ return {settles:settles.slice(from),rebuilds:rebuilds-built,written:lampRecordStats.written-written};
+}
+async function agrees(label){
+ // What a bake started now would sign, and what the runner signs for the saved house.
+ v.syncBake?.();const want=await cold(shown),have=signedOf(v.scene,v.bakePlan||v.plan);
+ assert.deepEqual(Object.keys(have).sort(),Object.keys(want).sort(),label+': the same lamps');
+ for(const id of Object.keys(want))assert.equal(JSON.stringify(have[id]),JSON.stringify(want[id]),label+', '+id);
+}
+const offset=(id,value)=>({op:'move_hosted',building:'b',id,offset:value});
+const only=async(name,fn)=>{
+ try{await fn();console.log('  ok   '+name);passed++;}catch(error){failed++;console.log('  FAIL '+name+' '+error.stack);}
+};
+let passed=0,failed=0;
+await quiet();
+await only('the opened house signs the cold seats',()=>agrees('opened'));
+await only('a cabinet lamp moved by less than the plan keys show is settled once',async()=>{
+ const r=await send(offset('cabinet',.1004));
+ assert.equal(shown.buildings[0].items[0].offset,.1004);await agrees('0.1 to 0.1004');
+ assert.deepEqual(r.settles,['patch']);assert.equal(r.rebuilds,0);
+});
+await only('an ordinary save with nothing moved settles and rebuilds nothing',async()=>{
+ for(const id of ['cabinet','wall']){
+  const r=await send(offset(id,shown.buildings[0].items.find(i=>i.id===id).offset));
+  assert.deepEqual(r,{settles:[],rebuilds:0,written:0},id);
+ }
+ // The server stamps who made the change, nothing else.
+ const r=await send(offset('wall',.1),p=>{p.buildings[0].items[1].src={person:true};return p;});
+ assert.deepEqual(r,{settles:[],rebuilds:0,written:0},'provenance');await agrees('nothing moved');
+});
+await only('a wall, a floor and a free lamp moved by less than the plan keys show sign the saved plan without a settle',async()=>{
+ for(const id of ['wall','floor']){
+  const r=await send(offset(id,.1004));assert.deepEqual(r,{settles:id==='wall'?[]:['deform'],rebuilds:0,written:r.written},id);await agrees(id);
+ }
+ const r=await send(offset('floor',.1002));assert.deepEqual(r.settles,[]);await agrees('floor again');
+ // The server's answer rounds a free lamp's place.
+ const answered=await send(offset('wall',.1004),p=>{p.buildings[0].items.find(i=>i.id==='free').position=[4.0003,5];return p;});
+ assert.deepEqual(answered.settles,[]);await agrees('free');
+});
+await only('an answer that moves a fence lamp in its last digits is settled once, and its repeat is not',async()=>{
+ const deeper=p=>{const f=p.site.furniture[0];f.host.at[1]+=1e-9;f.src={person:true};return p;};
+ const first=await send(offset('wall',.1004),deeper);assert.equal(first.settles.length,1,'one correction');assert.equal(first.rebuilds,0);await agrees('fence');
+ assert.deepEqual((await send(offset('wall',.1004))).settles,[],'the same answer again');await agrees('fence again');
+});
+await only('an answer that moves a cabinet lamp in its last digits is settled once',async()=>{
+ const deeper=p=>{const i=p.buildings[0].items[0];i.host.at[1]+=1e-9;i.src={person:true};return p;};
+ assert.deepEqual((await send(offset('wall',.1004),deeper)).settles,['patch']);await agrees('cabinet answer');
+ assert.deepEqual((await send(offset('wall',.1004))).settles,[]);
+});
+await only('an answer that moves only the cabinet or the fence under a lamp in its last digits is settled once',async()=>{
+ const nudge={cabinet:p=>{p.buildings[0].runs[0].elements[0].forward_in=.0004;return p;},
+  fence:p=>{p.site.fence[0].polyline[0][1]=p.site.fence[0].polyline[1][1]=-30.0004;return p;}};
+ for(const [name,move] of Object.entries(nudge)){
+  assert.equal((await send(offset('wall',.1004),move)).settles.length,1,name);await agrees(name);
+  assert.deepEqual((await send(offset('wall',.1004))).settles,[],name+' again');
+ }
+});
+await only('an answer during a gesture waits, then settles once',async()=>{
+ let dragging=false,open;globalThis.editorTestDragging=()=>dragging;
+ for(const move of [p=>{p.buildings[0].items[0].host.at[1]+=1e-9;return p;},p=>{p.site.furniture[0].host.at[1]+=1e-9;return p;}]){
+  gate=new Promise(r=>open=r);answer=move;const from=settles.length,seen=arrived;
+  const save=window.__twinEditor.op(offset('wall',.1004));await wait(60);
+  dragging=true;open();gate=null;await save;await wait(80);assert.equal(arrived,seen+1);
+  assert.equal(settles.length,from,'nothing under the pointer');
+  dragging=false;answer=p=>p;const up=new Event('pointerup');up.pointerId=7;document.dispatchEvent(up);await sceneOptions.onGestureEnd();
+  await quiet();assert.equal(settles.length,from+1,'the gesture end pays once');await agrees('after the gesture');
+ }
+});
+assert.deepEqual(escaped,[],'no asynchronous errors');assert.deepEqual(domErrors,[]);assert.deepEqual(notices,[]);
+console.log(`${passed}/${passed+failed} passed`);
+window.dispatchEvent(new Event('pagehide'));v.dispose();process.exit(failed?1:0);
+}catch(error){console.error(error);process.exit(1);}
+"""
+
+if __name__ == '__main__':
+    try:
+        kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+        code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
+        print(output, flush=True)
+        sys.exit(1 if code is None else code)
+    finally:
+        from services import storage
+        storage.db.close()
+        gc.collect()
+        shutil.rmtree(DATA_DIR)

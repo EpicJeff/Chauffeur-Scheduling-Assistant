@@ -363,12 +363,13 @@ await test('yard_deform_settle_keeps_authored_receivers_and_light_layout_in_ever
 
 await test('editor_and_viewer_generation_matches_main_high_and_low_with_viewer_only_objects',async()=>{
  const {registerHooks}=await import('node:module');
- // Main's generator with main's own objects.js: the two change together.
- const baselineURL=file('static/twin/plain-selection-main-generator.js'),objectsURL=file('static/twin/plain-selection-main-objects.js');
- const sources=new Map([[baselineURL,input.mainGenerator],[objectsURL,input.mainObjects]]);
+ // Main's generator with main's own objects.js, and the lit_extents.js that one imports: they change together.
+ const baselineURL=file('static/twin/plain-selection-main-generator.js'),objectsURL=file('static/twin/plain-selection-main-objects.js'),litURL=file('static/twin/plain-selection-main-lit-extents.js');
+ const sources=new Map([[baselineURL,input.mainGenerator],[objectsURL,input.mainObjects],[litURL,input.mainLitExtents]]);
  registerHooks({resolve(spec,ctx,next){
    if(spec==='baseline-generator')return {url:baselineURL,shortCircuit:true};
    if(spec==='./objects.js'&&ctx.parentURL===baselineURL)return {url:objectsURL,shortCircuit:true};
+   if(spec==='./lit_extents.js'&&ctx.parentURL===objectsURL)return {url:litURL,shortCircuit:true};
    return next(spec,ctx);},
   load(url,ctx,next){return sources.has(url)?{source:sources.get(url),format:'module',shortCircuit:true}:next(url,ctx);}});
  const {buildTwin}=await import(file('static/twin/twin_generator.js')),baseline=await import('baseline-generator');
@@ -604,8 +605,9 @@ if __name__ == '__main__':
         code, out = run_node(BENCHMARK, payload, timeout=180)
         print(out)
         sys.exit(code or 0)
-    main = {key: subprocess.check_output(['git', 'show', f'main:chauffeur/static/twin/{name}'], cwd=ROOT, text=True, encoding='utf-8')
-            for key, name in {'mainGenerator': 'twin_generator.js', 'mainObjects': 'objects.js'}.items()}
+    of_main = lambda name: subprocess.check_output(['git', 'show', f'main:chauffeur/static/twin/{name}'], cwd=ROOT, text=True, encoding='utf-8')
+    main = {'mainGenerator': of_main('twin_generator.js'), 'mainObjects': of_main('objects.js')}
+    main['mainLitExtents'] = of_main('lit_extents.js') if './lit_extents.js' in main['mainObjects'] else ''
     code, out = run_node(DRIVER, {'root': ROOT.as_posix(), **main})
     print(out)
     first_code = code

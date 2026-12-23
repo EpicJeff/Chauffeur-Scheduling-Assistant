@@ -11,6 +11,7 @@
 // Records are replaced, never changed. A builder writes to its own registry; the live one takes the records over
 // when the patch is installed or the yard is adopted, so a build that is dropped changes nothing.
 import { holdLitPoints, releaseLitPoints } from './lit_extents.js';
+import { pieceFrame, pieceRecord } from './piece_frames.js';
 
 export const lampRecordStats = { written: 0, compared: 0 };
 
@@ -66,4 +67,25 @@ export function unseatedLamps(records, building) {
     if (!hung || !record.seatedFor || !PLACEMENT.every(field => equal(record.seatedFor[field], item[field]))) ids.add(item.id);
   }
   return ids.size ? ids : null;
+}
+
+// Whether a lamp hung on a piece stands otherwise in one plan than in the other, to the last digit: the plan keys
+// round to 0.001 ft and a light is signed exactly. Reads the hung lamps and the pieces under them, nothing else;
+// a yard lamp's `at` only repeats its host, so it is left out.
+const hungOtherwise = (before, after, was, item) => {
+  lampRecordStats.compared++;
+  const ref = item.host.piece;
+  return !was || !PLACEMENT.every(field => equal(was[field], item[field]))
+    || !equal(pieceRecord(before, ref), pieceRecord(after, ref)) || !equal(pieceFrame(before, ref), pieceFrame(after, ref));
+};
+export function buildingLampsMoved(before, after) {
+  return before !== after && !!after.items?.some(item => pieceLamp(item)
+    && hungOtherwise(before, after, before?.items?.find(p => p.id === item.id), item));
+}
+const yardLamps = plan => [...plan?.site?.furniture || [], ...plan?.site?.planting || []]
+  .filter(item => pieceLamp(item) && item.host.piece.site === true);
+export function yardLampsMoved(before, after) {
+  if (before?.site === after?.site) return false;
+  const lamps = yardLamps(after), old = yardLamps(before);
+  return lamps.length !== old.length || lamps.some((item, i) => hungOtherwise(before, after, old[i], item) || old[i].id !== item.id);
 }

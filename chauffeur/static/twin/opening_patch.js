@@ -5,7 +5,7 @@ import { restoreWeatherBase, retainWeatherRanges } from './sky/sky_cover.js';
 // Replace generated owners inside retained material batches. Base attributes in
 // neighbouring ranges survive byte-for-byte; the new ranges get cold-build UVs
 // and bake ownership, never stretched trim or an old lightmap allocation.
-export function installOpeningPatch(model, patch, owners, {domains = null, gableOnly = null, onFireplaceModelLoaded = undefined} = {}) {
+export function installOpeningPatch(model, patch, owners, {domains = null, gableOnly = null, onFireplaceModelLoaded = undefined, onLateItem = undefined} = {}) {
   const keepMaterials = new Set([...model.materials.values(), ...patch.materials.values()]);
   const patched = new Set();
   model.lamps?.take(patch.lamps, owners);
@@ -265,6 +265,12 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     const dest = targetGroup(pending.group);
     if (dest) pending.adopt(model, dest, onFireplaceModelLoaded);
     else pending.cancel?.();
+  }
+  // A model still loading for a replaced or deleted item may no longer be drawn; the patch's own may.
+  for (const key of owners) {
+    if (gableOnly?.has(key)) continue;
+    model.pendingItems?.delete(key);
+    patch.pendingItems?.get(key)?.adopt(model, {domains, onLateItem, install: installOpeningPatch});
   }
   if (model.fireplaceErrors || patch.fireplaceErrors?.size) {
     model.fireplaceErrors ||= new Map();
