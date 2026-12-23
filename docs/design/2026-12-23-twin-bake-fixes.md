@@ -31,13 +31,13 @@ First work to land from the baked-tier build. It changes today's bake only. The 
 
 | Change | Share of lamp time it targets |
 |---|---|
-| Keep pages in memory and save them in batches, with several encoders at once, instead of re-encoding for every lamp | 44% |
+| Save each lamp's raw result as soon as it is done. Compress each shared page in the background, with several encoders at once, instead of recompressing it for every lamp | 44% |
 | No idle waiting on the PC runner; baking in the editor tab still yields to you | 19% |
 | Build the bake scene once per lamp, not once per page | 5% |
 | Fewer reads of stored pages, and no display reload after each lamp | about 9% |
 | Stop drawing the runner's hidden Max view during a bake | overlaps the others; to be measured |
 
-- **Interruptions:** finished lamps are saved about once a minute. A stopped bake loses at most the unsaved minute, where today it loses at most one lamp.
+- **Interruptions:** a stopped bake loses at most the lamp in progress, as today. Compressing a page takes about 1,120 ms and saving the compressed page about 35 ms (measured, 678 and 674 pages), so saving never needed to wait. The raw save is still to be measured. (Changed after approval, on the owner's question; the approved version could lose up to a minute.)
 - **Goal:** 5 minutes for the full house and 30 seconds after moving one lamp. This is a goal, not a promise. I will report the measured time with your models included before it lands.
 
 **You can then:** re-bake the house in minutes.
