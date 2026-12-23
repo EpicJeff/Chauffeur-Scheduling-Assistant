@@ -369,24 +369,31 @@ for(const template of input.templates) {
     slots=Object.values(extractExterior(twin,plan,'high'));
     await test(template.id+' '+fit+' street normals',()=>{
      const origin=new THREE.Vector3(),edge=new THREE.Vector3(),winding=new THREE.Vector3(),normal=new THREE.Vector3();
-     const short=new Set(),opposed=new Set();
+     const short=new Set(),misaligned=new Set();
+     let checkedCladding=0;
      for(const g of slots) {
       const {position,normal:normals}=g.attributes, index=g.index;
       const vertex=i=>index?index.getX(i):i;
+      const {slot,id}=g.userData.slot;
+      const flat=slot==='cladding';
       for(let i=0;i<(index?.count??position.count);i+=3) {
        const a=vertex(i),b=vertex(i+1),c=vertex(i+2);
        origin.fromBufferAttribute(position,a);
        edge.fromBufferAttribute(position,b).sub(origin);
        winding.fromBufferAttribute(position,c).sub(origin).crossVectors(edge,winding);
-       if(winding.length()/2<=1e-6)continue;
+       // Skip Float32 rounding slivers below 0.0001 sq ft for flat cladding.
+       if(winding.length()/2<=(flat?1e-4*ft*ft:1e-6))continue;
+       if(flat)checkedCladding++;
+       winding.normalize();
        for(const j of [a,b,c]) {
         normal.fromBufferAttribute(normals,j);
-        if(normal.length()<.5)short.add(g.userData.slot.slot);
-        if(normal.dot(winding)<0)opposed.add(g.userData.slot.slot);
+        if(!(normal.length()>=.5))short.add(slot);
+        if(!(normal.dot(winding)>=(flat?.999:0)))misaligned.add(slot+':'+id);
        }
       }
      }
-     assert.ok(!short.size&&!opposed.size,JSON.stringify({short:[...short].sort(),opposed:[...opposed].sort()}));
+     assert.ok(checkedCladding>0,'each fit must check flat cladding triangles');
+     assert.ok(!short.size&&!misaligned.size,JSON.stringify({short:[...short].sort(),misaligned:[...misaligned].sort()}));
     });
     const triangles=slots.reduce((sum,g)=>sum+(g.index?.count??g.attributes.position.count)/3,0);
     const exposed=exposedCapEdges(roof,capEdges);
@@ -401,6 +408,10 @@ for(const template of input.templates) {
       assert.ok(windows.length&&windows.every(o=>['fixed','picture','casement','slider','awning'].includes(o.window_type)));
      });
      if(template.id==='modern_box_b')await test(`${template.id} ${fit} porch steps`,()=>boulderSteps(plan.buildings[0],faces.stairs));
+     if(template.id==='modern_box_a')await test(template.id+' '+fit+' buff brick slot',()=>{
+      assert.ok(slots.some(g=>g.userData.slot.slot==='cladding'&&g.userData.slot.id==='brick_buff'));
+      assert.equal(slots.length,13);
+     });
      if(template.id==='modern_box_a')await test(`${template.id} ${fit} cladding meets at the inside corner`,()=>denverCorner(plan.buildings[0],slots));
     }
     assert.deepEqual([...roofContacts,...postContacts],[],'exposed surfaces share a plane');

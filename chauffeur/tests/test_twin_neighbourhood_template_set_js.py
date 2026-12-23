@@ -22,10 +22,10 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, temp
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
-    'modern_box_a': dict(garage=[16], dormers=[], cross=[], columns=2, storeys=2,
+    'modern_box_a': dict(door_style='fifteen_lite', garage=[16], dormers=[], cross=[], columns=2, storeys=2,
                          roofs=['shed', 'shed', 'shed', 'shed'],
                          front_rail=['front-porch'], reference_author='Thrive Home Builders via U.S. DOE'),
-    'modern_box_b': dict(garage=[], dormers=[], cross=[], columns=2, storeys=2,
+    'modern_box_b': dict(door_style='full_lite', garage=[], dormers=[], cross=[], columns=2, storeys=2,
                          roofs=['gable', 'shed', 'shed', 'shed', 'shed'],
                          reference_author='Boulder ZED Design Build via U.S. DOE'),
     'contemporary_farmhouse_a': dict(garage=[16], dormers=[], cross=['front-cross'], columns=4,
@@ -487,6 +487,7 @@ for(const template of input.templates){
    try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});
     for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
     const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
+    if(evidence.door_style)assert.deepEqual(c.openings.filter(o=>o.door_style).map(o=>o.door_style),[evidence.door_style]);
     if(evidence.storeys)assert.equal(new Set(c.levels.map(l=>l.elevation)).size,evidence.storeys);
     if(evidence.roofs)assert.deepEqual(c.roof.sections.map(s=>s.kind).sort(),evidence.roofs);
     assert.deepEqual([...new Set(c.roof.sections.filter(s=>isDormer(s,evidence)).map(s=>s.roof_group||s.id))].sort(),[...evidence.dormers].sort());

@@ -1,4 +1,5 @@
 import {outlineRects} from './kit.js';
+import {DOOR_STYLES} from '../door_styles.js';
 // Template plans (design revision 6). A style is its kit (palette, materials,
 // opening styles) plus 3 to 5 ordinary chauffeur.twin.plan/2 plans traced
 // from real houses. The neighbourhood only picks, stretches, mirrors and
@@ -197,6 +198,10 @@ export function templateProblems(t) {
       || lines.some(v => v <= lo + 1 || v >= hi - 1) || new Set(lines).size !== lines.length) bad('stretch.' + axis);
   }
   const building = plan.buildings[0];
+  for (const opening of Array.isArray(building.openings) ? building.openings : []) {
+    if (opening && Object.hasOwn(opening,'door_style') && !DOOR_STYLES.includes(opening.door_style))
+      bad('door_style: '+opening.id);
+  }
   const ids = new Set([...Object.values(building).filter(Array.isArray).flat(),
     ...(building.roof?.sections || []), ...(building.roof?.extensions || [])].map(r => r?.id).filter(Boolean));
   if (!Array.isArray(t.optional) || t.optional.some(o => typeof o?.id !== 'string' || !num(o.chance) || o.chance < 0 || o.chance > 1

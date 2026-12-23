@@ -67,6 +67,14 @@ test('a door style survives a nonzero wall stretch', () => {
   assert.equal(stretched.openings[0].door_style,'full_lite');
 });
 
+for (const id of ['modern_box_a','modern_box_b']) {
+  test(id+' refuses an unknown traced door style', () => {
+    const q=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json','utf8'));
+    q.plan.buildings[0].openings.find(o=>o.door_style).door_style='no_such_style';
+    assert.ok(t.templateProblems(q).some(error=>error.includes('door_style')),id);
+  });
+}
+
 test('valid templates pass', () => {
   for (const x of Object.values(T)) assert.deepEqual(t.templateProblems(x), [], x.id);
 });

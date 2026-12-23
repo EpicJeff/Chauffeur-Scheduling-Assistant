@@ -429,50 +429,43 @@
     "main-w0": {
       "height_ft": 3.2,
       "material": {
-        "id": "brick_red",
-        "color": "#d1b893"
+        "id": "brick_buff"
       }
     },
     "main-w1": {
       "height_ft": 3.2,
       "material": {
-        "id": "brick_red",
-        "color": "#d1b893"
+        "id": "brick_buff"
       }
     },
     "main-w2": {
       "height_ft": 3.2,
       "material": {
-        "id": "brick_red",
-        "color": "#d1b893"
+        "id": "brick_buff"
       }
     },
     "main-w3": {
       "height_ft": 3.2,
       "material": {
-        "id": "brick_red",
-        "color": "#d1b893"
+        "id": "brick_buff"
       }
     },
     "main-w4": {
       "height_ft": 3.2,
       "material": {
-        "id": "brick_red",
-        "color": "#d1b893"
+        "id": "brick_buff"
       }
     },
     "main-w5": {
       "height_ft": 3.2,
       "material": {
-        "id": "brick_red",
-        "color": "#d1b893"
+        "id": "brick_buff"
       }
     },
     "main-w7": {
       "height_ft": 3.2,
       "material": {
-        "id": "brick_red",
-        "color": "#d1b893"
+        "id": "brick_buff"
       }
     }
   },
