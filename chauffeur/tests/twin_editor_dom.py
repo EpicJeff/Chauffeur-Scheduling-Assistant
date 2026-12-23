@@ -22,6 +22,7 @@ click(node), shown(node), visibleButtons(text|RegExp), textOf(node), tick()
 (runs one round of requestAnimationFrame callbacks), and `input` (the JSON).
 """
 import json
+import sys
 from pathlib import Path
 import shutil
 import subprocess
@@ -341,7 +342,7 @@ function finish() {
 """
 
 
-def run_node(driver, payload, timeout=120):
+def run_node(driver, payload, timeout=120, *, below_normal=False):
     """Run a node driver with `payload` as its JSON input. Returns (exit code, output)."""
     node = shutil.which('node')
     if not node:
@@ -353,7 +354,14 @@ def run_node(driver, payload, timeout=120):
                                              prefix='chauffeur_editor_dom_', delete=False) as f:
                 paths.append(Path(f.name))
                 f.write(content)
-        result = subprocess.run([node, str(paths[0]), str(paths[1])], capture_output=True,
+        command = [node, str(paths[0]), str(paths[1])]
+        flags = 0
+        if below_normal:
+            if sys.platform == 'win32':
+                flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS
+            else:
+                command = ['nice', '-n', '5', *command]
+        result = subprocess.run(command, capture_output=True, creationflags=flags,
                                 text=True, encoding='utf-8', timeout=timeout)
         return result.returncode, result.stdout + result.stderr
     finally:

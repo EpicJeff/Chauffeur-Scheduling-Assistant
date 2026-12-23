@@ -51,7 +51,7 @@ import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot, roomCeilingZ, roofLowersCeiling } from './ceiling_slots.js';
 import { FLOOR_SLAB_FT, ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, trimHole, clipBoundarySegment, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
-import { cutPolygons } from './pool_features.js';
+import { clipHalf, cutPolygons } from './pool_features.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildDoorLeaf, leafHinges } from './door_leaf.js';
 import { buildWindowUnit, windowGrilleColumns } from './window_unit.js';
@@ -2117,10 +2117,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         Math.max(...localPoints.map(p=>p[0])),Math.max(...localPoints.map(p=>p[1]))] : null;
       for(const face of faces) {
         // A generated porch ends at the outside of the house. Its eave may
-        // reach across the wall thickness, but only the porch footprint can
-        // bear on a wall and cap its panels.
+        // reach across the wall thickness, and the joined rectangle can grow
+        // uphill. Only the authored footprint can bear on and cap the wall.
         face.spanBounds=plan.neighbourhoodType?.volume && section.porch && isSupported(section)
-          ? section.rect : spanBounds;
+          ? wallRoofBounds.get(section).authored : spanBounds;
         const p=face.polygon;
         face.bounds=[Math.min(...p.map(v=>v[0])),Math.min(...p.map(v=>v[1])),Math.max(...p.map(v=>v[0])),Math.max(...p.map(v=>v[1]))];
         const z=p.map(v=>face.plane[0]*v[0]+face.plane[1]*v[1]+face.plane[2]);
@@ -4633,6 +4633,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const holes = stairHoles(b, l);
       const lower = exteriorBake && ordered.filter(k => k.elevation < l.elevation).at(-1);
       const lowerIds = lower && new Set(ordered.filter(k => k.elevation === lower.elevation).map(k => k.id));
+      const lowerRoofFaces = lowerIds && plan.neighbourhoodType && !plan.neighbourhoodType.volume ? sections
+        .filter(s => lowerIds.has(roofLevel(s)?.id) && !s.dormer_of)
+        .flatMap(s => roofClipFaces.get(s)) : [];
       const rims = lower && b.walls.filter(w => w.exterior && w.kind !== 'separator' && w.state !== 'ghost'
         && w.footprint?.length === 4 && (lowerIds.has(w.level) || w.level === l.id));
       const upperHasRim = rims && rims.some(w => w.level === l.id);
@@ -4697,7 +4700,59 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           .map(indices => indices.map(i => wall.footprint[i]));
         const parts = rooms.some(r => r.floor_offset_ft) ? foundationPieces(b, l, triangles)
           : [{polygon: wall.footprint, top: l.elevation}];
-        for (const {polygon: area, top} of parts) mesh(local[l.id], polygon(area, top - FLOOR_SLAB_FT, top), mat('siding', l));
+        if (!lowerRoofFaces.length) {
+          for (const {polygon: area, top} of parts) mesh(local[l.id], polygon(area, top - FLOOR_SLAB_FT, top), mat('siding', l));
+          continue;
+        }
+        // A setback above a lower roof can expose more than the nominal slab
+        // depth. Follow the roof at the outside of the existing siding rim.
+        const outward = wallNormal(wall).outward;
+        const start = wall.from.map((v, i) => v + (wall.thickness / 2 + 1e-5) * outward[i]);
+        const end = wall.to.map((v, i) => v + (wall.thickness / 2 + 1e-5) * outward[i]);
+        const run = end.map((v, i) => v - start[i]), length = Math.hypot(...run);
+        const station = ([x, y]) => ((x - start[0]) * run[0] + (y - start[1]) * run[1]) / length;
+        const at = u => start.map((v, i) => v + u * run[i] / length);
+        const contacts = lowerRoofFaces.flatMap(({polygon: face, plane: [a, c, k]}) =>
+          clipBoundarySegment(start, end, [face]).map(([p, q]) => {
+            const lo = station(p), hi = station(q);
+            const height = ([x, y]) => a * x + c * y + k;
+            return {lo, hi, height};
+          }));
+        for (const {polygon: area, top} of parts) {
+          const bottom = top - FLOOR_SLAB_FT;
+          const min = Math.min(...area.map(station)), max = Math.max(...area.map(station));
+          const touching = contacts.filter(({lo, hi}) => hi > min + 1e-6 && lo < max - 1e-6);
+          const cuts = [...new Set([min, max, ...touching.flatMap(({lo, hi}) => [Math.max(min, lo), Math.min(max, hi)])])]
+            .sort((a, c) => a - c);
+          const spans = cuts.slice(1).map((hi, i) => {
+            const lo = cuts[i], mid = (lo + hi) / 2;
+            const contact = touching.filter(row => row.lo <= mid && row.hi >= mid)
+              .reduce((best, row) => !best || row.height(at(mid)) > best.height(at(mid)) ? row : best, null);
+            return {lo, hi, contact};
+          });
+          let geometry;
+          if (!spans.some(({lo, hi, contact}) => contact && Math.min(contact.height(at(lo)), contact.height(at(hi))) < bottom)) {
+            geometry = polygon(area, bottom, top);
+          } else {
+            const strips = spans.flatMap(({lo, hi, contact}) => {
+              const clipAt = (poly, u, sign) => {
+                const a = at(u);
+                return clipHalf(poly, a, a.map((v, i) => v + outward[i]), sign);
+              };
+              const sign = Math.sign(outward[0] * run[1] - outward[1] * run[0]);
+              const strip = clipAt(clipAt(area, lo, sign), hi, -sign);
+              if (!strip.length) return [];
+              const g = polygon(strip, bottom, top), p = g.attributes.position;
+              if (contact) for (let i = 0; i < p.count; i++) if (Math.abs(p.getY(i) - bottom) < 1e-5)
+                p.setY(i, Math.min(bottom, contact.height([p.getX(i), -p.getZ(i)]) - ROOF_THICKNESS));
+              g.computeVertexNormals();
+              return [g];
+            });
+            geometry = mergeGeometries(strips);
+            strips.forEach(g => g.dispose());
+          }
+          mesh(local[l.id], geometry, mat('siding', l));
+        }
       }
       stopLevel();
     }
