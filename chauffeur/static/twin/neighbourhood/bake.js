@@ -51,7 +51,9 @@ function sliceGeometry(object,start,count) {
   return g;
 }
 
-function alignLapUvs(geometry) {
+// Put all upright lap courses at world height in feet. Repair U only
+// where the original frame is measurable and does not follow the boards.
+function alignLapCourses(geometry) {
   const {position,uv}=geometry.attributes;
   const ft=.3048;
   const origin=new THREE.Vector3(),edge=new THREE.Vector3(),other=new THREE.Vector3(),normal=new THREE.Vector3();
@@ -66,16 +68,15 @@ function alignLapUvs(geometry) {
     const height=j=>position.getY(j)/ft;
     const a=i+1,b=i+2,dx=station(a)-station(i),dy=station(b)-station(i);
     const dz=height(a)-height(i),dw=height(b)-height(i),det=dx*dw-dy*dz;
-    if(Math.abs(det)<1e-7)continue;
-    const u=uv.getX(a)-uv.getX(i),v=uv.getX(b)-uv.getX(i);
-    const du=(u*dw-v*dz)/det, tilt=(dx*v-dy*u)/det;
-    const s=uv.getY(a)-uv.getY(i),t=uv.getY(b)-uv.getY(i);
-    const across=(s*dw-t*dz)/det, up=(dx*t-dy*s)/det;
-    if(Math.max(Math.abs(Math.abs(du)-1),Math.abs(tilt),Math.abs(across),Math.abs(up-1))<.004)continue;
-    // End caps, gables and siding from roof geometry can inherit a
-    // projection that collapses on an upright face. Keep the existing
-    // mapping wherever it already has the correct lap frame.
-    for(let j=i;j<i+3;j++)uv.setXY(j,station(j),height(j));
+    let repairU=false;
+    if(Math.abs(det)>=1e-7){
+      const u=uv.getX(a)-uv.getX(i),v=uv.getX(b)-uv.getX(i);
+      const du=(u*dw-v*dz)/det, tilt=(dx*v-dy*u)/det;
+      const s=uv.getY(a)-uv.getY(i),t=uv.getY(b)-uv.getY(i);
+      const across=(s*dw-t*dz)/det, up=(dx*t-dy*s)/det;
+      repairU=Math.max(Math.abs(Math.abs(du)-1),Math.abs(tilt),Math.abs(across),Math.abs(up-1))>=.004;
+    }
+    for(let j=i;j<i+3;j++)uv.setXY(j,repairU?station(j):uv.getX(j),height(j));
   }
 }
 
@@ -128,7 +129,7 @@ export function extractExterior(twin, plan, tier) {
           const openingId=range.pieceId||o.userData.pieceId;
           geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;
           const id=material?.userData.materialId||material?.userData.bakeMaterialId||role;
-          if(tracedStreet&&['wall_skin','storey_rim'].includes(kind)&&/^lap_siding_/.test(id))alignLapUvs(geometry);
+          if(tracedStreet&&['wall_skin','storey_rim'].includes(kind)&&/^lap_siding_/.test(id))alignLapCourses(geometry);
           geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role};
           const key=JSON.stringify([slot,id]);
           if(!pieces.has(key))pieces.set(key,[]);pieces.get(key).push(geometry);
@@ -151,6 +152,7 @@ export function extractExterior(twin, plan, tier) {
             if(Math.abs(positions.array[i])<1e-8)positions.array[i]=0;
             if(parts[0].userData.slot.slot==='roof'&&i%3!==1)positions.array[i]*=1.0000002;
           }
+          // Clipped lap faces need the finer weld to preserve their UV gradients.
           const lap=tracedStreet&&/^lap_siding_/.test(parts[0].userData.slot.id);
           result[slot]=mergeVertices(merged,lap?1e-6:1e-4);
           result[slot].userData.slot=parts[0].userData.slot;

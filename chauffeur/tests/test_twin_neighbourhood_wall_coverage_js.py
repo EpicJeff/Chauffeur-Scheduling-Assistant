@@ -56,7 +56,7 @@ function bandSamples(lo,hi) {
  return Array.from({length:Math.max(0,count)},(_,i)=>lo+(hi-lo)*(i+.41)/count);
 }
 
-// A flat lap face maps one foot to one UV unit along and across the boards.
+// Lap faces share a world-height origin and map one UV unit per foot.
 // Recover the gradients from the triangle as the normal-map shader does.
 function lapUvProblems(skins, ft) {
  const problems=[], counts={wall_skin:0,storey_rim:0};
@@ -81,9 +81,11 @@ function lapUvProblems(skins, ft) {
      return [(de*f.y-df*e.y)/det,(eRun*df-fRun*de)/det];
     };
     const [uRun,uUp]=gradient(uv.getX), [vRun,vUp]=gradient(uv.getY);
+    const phaseError=Math.max(...[a,b,c].map(j=>Math.abs(uv.getY(j)-position.getY(j)/ft)));
     counts[kind]++;
-    if(Math.max(Math.abs(Math.abs(uRun)-1),Math.abs(uUp),Math.abs(vRun),Math.abs(vUp-1))>.008)
-     problems.push({kind,point:origin.toArray().map(v=>+v.toFixed(3)),gradient:[uRun,uUp,vRun,vUp].map(v=>+v.toFixed(3))});
+    if(phaseError>.005||Math.max(Math.abs(Math.abs(uRun)-1),Math.abs(uUp),Math.abs(vRun),Math.abs(vUp-1))>.008)
+     problems.push({kind,point:origin.toArray().map(v=>+v.toFixed(3)),
+      gradient:[uRun,uUp,vRun,vUp].map(v=>+v.toFixed(3)),phaseError});
    }
   }
  }
@@ -416,6 +418,15 @@ def main():
     # A's mitred walls move the sampled exterior face off the centreline,
     # exposing 60 more band samples across its three depth cases.
     assert totals == ((155943, 34227, 32109, 17969) if args.full else (54390, 13371, 12516, 17969))
+    corners, roof_joints = (sum(row[key] for row in rows) for key in ('cornerRays', 'roofRays'))
+    lap_walls, lap_rims = (sum(row.get('lap', {}).get(kind, 0) for row in rows)
+                          for kind in ('wall_skin', 'storey_rim'))
+    extra_totals = (corners, roof_joints, lap_walls, lap_rims)
+    print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
+    # Both runs cover the same traced templates. The extra procedural cases
+    # in --full do not add samples to these checks.
+    expected = (3489, 28, 126565, 4118)
+    assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 
 
