@@ -12,13 +12,14 @@ const lap='lap_siding_smooth', battens='board_and_batten';
 const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
 const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
+const {ROOF_THICKNESS,FASCIA}=await import(file('static/twin/trim_dims.js'));
 
 function triangles(source, slot, kind) {
  const faces=[];
  for(const geometry of Object.values(source)){
   if(geometry.userData.slot.slot!==slot)continue;
   const {index,attributes:{position}}=geometry;
-  for(const range of geometry.userData.partRanges.filter(r=>r.kind===kind)){
+  for(const range of geometry.userData.partRanges.filter(r=>!kind||r.kind===kind)){
    for(let i=range.start;i<range.start+range.count;i+=3){
     faces.push([i,i+1,i+2].map(j=>{
      const k=index.getX(j);
@@ -47,6 +48,74 @@ function buriedEnds(body) {
   }
  }
  return ends;
+}
+
+function crossbarClearance(body, source, buried, expectedEnds=[]) {
+ const trim=triangles(source,'trim','trim');
+ const findings={};
+ const base=body.base||0;
+ for(const roof of body.roof.sections.filter(s=>s.gable_beam)){
+  const axis=roof.ridge==='x'?0:1, across=1-axis;
+  for(const end of [0,1]){
+   if(R.endKind(roof,roof.ridge+end)==='hip'||buried.some(e=>e.section===roof&&e.end===end))continue;
+   const station=roof.rect[axis+2*end], low=roof.rect[across], high=roof.rect[across+2];
+   const faces=trim.filter(face=>face.every(p=>Math.abs(p[axis]-station)<=.351
+    && p[across]>=low-.351&&p[across]<=high+.351
+    && p[2]>=base+roof.plate-.651&&p[2]<=base+roof.plate+.001)
+    && face.some(p=>p[2]>base+roof.plate-.649));
+   const planes=R.planes(roof);
+   const clearance=([x,y,z])=>z-base-Math.min(...planes.map(([a,b,c])=>a*x+b*y+c))+ROOF_THICKNESS;
+   const vertices=faces.flat();
+   const maximum=Math.max(...vertices.map(clearance));
+   if(maximum>.002)findings[roof.id+'/'+end]=+maximum.toFixed(4);
+   for(const [label,edge] of [['low',low-.35],['high',high+.35]]){
+    const points=vertices.filter(p=>Math.abs(p[across]-edge)<.001);
+    if(expectedEnds.includes(roof.id+'/'+end))assert.ok(points.length,roof.id+' retains its crossbar '+label+' tip');
+    if(!points.length)continue;
+    const proud=Math.max(...points.map(clearance));
+    const heights=points.map(p=>p[2]-base);
+    console.log('CROSSBAR '+JSON.stringify({roof:roof.id,end,label,edge,station,
+     bottom:Math.min(...heights),top:Math.max(...heights),proud}));
+   }
+  }
+ }
+ return findings;
+}
+
+function crossEaves(body, source, buried) {
+ const fascia=triangles(source,'trim','fascia');
+ const roofFaces=triangles(source,'roof');
+ const base=body.base||0;
+ const findings={};
+ for(const gable of body.roof.sections){
+  const axis=gable.ridge==='x'?0:1, across=1-axis;
+  for(const [end,sign] of [[0,-1],[1,1]]){
+   if(R.endKind(gable,gable.ridge+end)!=='gable'||buried.some(e=>e.section===gable&&e.end===end))continue;
+   const i=axis+end*2, rake=R.roofBounds(gable)[i];
+   const low=gable.rect[across], high=gable.rect[across+2];
+   for(const cross of body.roof.sections){
+    if(cross.level!==gable.level||cross.ridge===gable.ridge||Math.abs(cross.plate-gable.plate)>.02)continue;
+    const edge=R.roofBounds(cross)[i], protrusion=sign*(edge-rake);
+    if(Math.abs(cross.rect[i]-gable.rect[i])>.02||protrusion<=.015)continue;
+    const line=edge+sign*FASCIA.proudFt;
+    const length=face=>Math.min(high,Math.max(...face.map(p=>p[across])))
+      -Math.max(low,Math.min(...face.map(p=>p[across])));
+    const eave=R.planes(cross).find(p=>p.side===`${'xy'[axis]}${end}`);
+    if(!eave)continue;
+    const drop=([x,y,z])=>z-base-(eave[0]*x+eave[1]*y+eave[2]);
+    const board=fascia.some(face=>length(face)>.05&&face.every(p=>
+     Math.abs(p[axis]-line)<.002&&Math.abs(drop(p))<FASCIA.depthFt+.02));
+    const skin=roofFaces.some(face=>{
+     const lip=face.filter(p=>Math.abs(p[axis]-edge)<.002&&Math.abs(drop(p))<.002);
+     return lip.length>=2&&length(lip)>.05;
+    });
+    if(board||skin){
+     findings[gable.id+'/'+end+'/'+cross.id]=+protrusion.toFixed(4);
+    }
+   }
+  }
+ }
+ return findings;
 }
 
 function exposedLegs(body, ends, source) {
@@ -98,7 +167,8 @@ function rayHit(source, slots, [x,y,z], direction, distance=3) {
   const ray=new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-y*ft),
    new THREE.Vector3(direction[0],direction[2],-direction[1]),0,distance*ft);
   const [hit]=ray.intersectObjects(meshes,false);
-  return hit&&{id:hit.object.geometry.userData.slot.id,height:hit.point.y/ft};
+  return hit&&{id:hit.object.geometry.userData.slot.id,height:hit.point.y/ft,
+   normal:hit.face.normal.toArray()};
  }finally{material.dispose();}
 }
 
@@ -131,19 +201,59 @@ async function farmhouseDetails(id, body, source, fit) {
  if(id.endsWith('_b')){
   const gable=byId('left-cross'), y=gable.rect[1];
   const x=x0+26.5;
+  const main=byId('body-mixed-roof'), frontY=main.rect[1];
+  const porch=body.porches.find(p=>p.id==='inset-porch');
+  await test(id+' '+fit+' one front slope to the right of the gable',()=>{
+   const hits=Array.from({length:24},(_,i)=>rayHit(source,['roof'],
+    [x0+23+i,frontY-.6,base+gable.plate+12],[0,0,-1],15));
+   assert.ok(hits[0],'roof at x23');
+   for(const [i,hit] of hits.entries()){
+    assert.ok(hit&&Math.abs(hit.height-hits[0].height)<.005
+     &&hit.normal.every((v,k)=>Math.abs(v-hits[0].normal[k])<.001),JSON.stringify({x:23+i,hit,first:hits[0]}));
+   }
+   assert.ok(Math.abs(hits[0].normal[0])<.001&&hits[0].normal[2]>.4);
+  });
+  await test(id+' '+fit+' front walls step by at most 1.1 ft',()=>{
+   for(const level of body.levels){
+    const [bay,right]=[x0+10,x0+40].map(x=>level.outline.find((p,i)=>{
+     const q=level.outline[(i+1)%level.outline.length];
+     return p[1]===q[1]&&p[0]<x&&q[0]>x;
+    })[1]);
+    assert.ok(right-bay>=0&&right-bay<=1.1,JSON.stringify({bay,right}));
+   }
+  });
+  await test(id+' '+fit+' porch roof and floor project in front of the bay',()=>{
+   const shed=byId('inset-porch-shed');
+   const point=[x0+44,y-1,base+2];
+   assert.ok(contains(porch.polygon,point)&&y>Math.min(...porch.polygon.map(p=>p[1]))+1);
+   assert.ok(rayHit(source,['porch','foundation'],point,[0,0,-1],4),'porch floor');
+   const roof=rayHit(source,['roof'],[point[0],point[1],base+15],[0,0,-1],12);
+   assert.ok(roof&&Math.abs(roof.height-base-R.sectionHeight(shed,...point))<.01,'porch roof');
+   assert.ok(porch.columns.some(c=>c.at[0]<shed.rect[0]+.8),'left porch post');
+   const railing=rayHit(source,['porch','trim'],[shed.rect[0]-1,shed.rect[1]+3,base+2.96],[1,0,0],1.5);
+   assert.ok(railing,'left porch railing');
+  });
   await test(id+' '+fit+' lap ends at the narrow gable',()=>{
    assert.deepEqual([front(x0+10.5,y,21),front(x0+5,y,17),front(x,y,17)],[lap,battens,battens]);
    assert.ok(Math.abs(gable.rect[2]-x0-21)<.1,'21 ft gable wall');
    assert.ok(R.roofBounds(gable)[2]<x0+23.5,'rake clears stair window');
   });
-  await test(id+' '+fit+' level eave wraps the front corner and west wall',()=>{
+  await test(id+' '+fit+' level front eave spans the wall step and west hip',()=>{
    const target=gable.plate+base;
-   const probes=[[x,y+.02],[x0+29.18,y+1],[x0+.02,y0+3]];
+   const probes=[[x,y+.02],[x0+29.18,y+.02],[x0+29.22,y+.02],[x0+.02,y0+3]];
    for(const [x,y] of probes){
     const hit=rayHit(source,['roof'],[x,y,target+12],[0,0,-1],15);
     assert.ok(hit&&Math.abs(hit.height-target)<.06,JSON.stringify({x,y,hit,target}));
    }
    assert.equal(rayHit(source,['cladding'],[x0-1,y0+3,target-.5],[1,0,0])?.id,battens);
+  });
+  await test(id+' '+fit+' recessed upper wall meets the front soffit',()=>{
+   const rightWall=body.walls.find(w=>w.id==='upper-w2');
+   for(const x of [x0+31,x0+40,x0+46]){
+    const wallY=rightWall.from[1];
+    const soffit=R.sectionHeight(main,x,wallY)-ROOF_THICKNESS;
+    assert.equal(front(x,wallY,soffit-.14),battens,JSON.stringify({x,wallY,soffit}));
+   }
   });
   await test(id+' '+fit+' brick runs to grade',()=>{
    assert.equal(rayHit(source,['cladding','foundation','porch','trim'],[x0+10,y-2,base-1],[0,1,0])?.id,'brick_red');
@@ -196,6 +306,14 @@ for(const template of input.templates){
    await test(id+' '+fit+' buried rake clearance',()=>{
     assert.deepEqual(farSlope(body,ends),input.farSlopePins[id]?.[fit]||{});
    });
+   await test(id+' '+fit+' gable crossbars stay below their roof',()=>{
+    const expected=id==='contemporary_farmhouse_c'?['left-cross/0','right-cross/0']:[];
+    assert.deepEqual(crossbarClearance(body,source,ends,expected),{});
+   });
+   await test(id+' '+fit+' cross eaves clear exposed gables',()=>{
+    assert.deepEqual(crossEaves(body,source,ends),
+     id==='craftsman_a'?{'front-cross/0/body-side-gable':.5}:{});
+   });
    if(id.startsWith('contemporary_farmhouse_'))await farmhouseDetails(id,body,source,fit);
   }finally{bake.dispose();}
   if(id==='contemporary_farmhouse_c'&&fit==='authored'){
@@ -218,6 +336,20 @@ for(const template of input.templates){
   }
  }
 }
+await test('traced x-ridge crossbars clear both roof ends',async()=>{
+ const outline=[[0,0],[24,0],[24,16],[0,16]];
+ const roof={id:'gable',level:'main',kind:'gable',ridge:'x',rect:[0,0,24,16],
+  plate:9,pitch:10,overhang:1.1,gable_beam:true};
+ const body={id:'gable-crossbar-probe',position:[0,0],rotation:0,base:0,footprint:outline,
+  levels:[{id:'main',elevation:0,ceiling:9,outline}],walls:[],rooms:[],openings:[],
+  roof:{sections:[roof]}};
+ const plan={schema:'chauffeur.twin.plan/2',units:'ft',site:{},materials:{},buildings:[body],
+  neighbourhoodType:{id:body.id,own:true}};
+ const bake=await bakeType(plan,input.kit,'high');
+ try{
+  assert.deepEqual(crossbarClearance(body,bake.source,[],['gable/0','gable/1']),{});
+ }finally{bake.dispose();}
+});
 console.log(`${passed} gable detail checks passed; ${failed} failed`);
 if(failed)process.exitCode=1;
 """

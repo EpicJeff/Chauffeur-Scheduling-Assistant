@@ -113,12 +113,13 @@ function frontGableFinishes(source,body,expected) {
  const counts=Object.fromEntries(Object.keys(expected).map(id=>[id,{}]));
  if(!Object.keys(expected).length)return counts;
  const material=new THREE.MeshBasicMaterial();
- const skins=horizontalRayMeshes(Object.values(source).filter(g=>g.userData.slot.slot==='cladding'),material);
+ const blockers=horizontalRayMeshes(Object.values(source).filter(g=>
+  ['cladding','roof'].includes(g.userData.slot.slot)),material);
  const sections=body.roof.sections.filter(s=>Object.hasOwn(expected,s.id));
  try{
   for(const {points,id} of bakedTriangles(source,'cladding',['wall_skin','batten'])){
-   // Cut the aperture at the recorded plate and rake. Ignore overlaps wholly
-   // behind the exterior face, including the inboard gable infill.
+   // Cut the aperture at the recorded plate and rake. A wall return behind
+   // the shingles or the outer cladding does not supply the visible finish.
    const [a,b,c]=points;
    const outward=(b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]);
    if(outward<1e-7||points.some(p=>Math.abs(p[1]-a[1])>1e-4))continue;
@@ -129,13 +130,13 @@ function frontGableFinishes(source,body,expected) {
     if(Math.abs(a[1]-y)>.54||rise<=0||z<=section.plate+.01||z>section.plate+rise+.025)continue;
     const origin=new THREE.Vector3(x*ft,height*ft,-(y-.65)*ft);
     const ray=new THREE.Raycaster(origin,new THREE.Vector3(0,0,-1),0,1.3*ft);
-    const [hit]=ray.intersectObjects(skins.at(origin.y),false);
+    const [hit]=ray.intersectObjects(blockers.at(origin.y),false);
     if(hit&&-hit.point.z/ft<a[1]-.001)continue;
     const row=counts[section.id];row[id]=(row[id]||0)+1;
    }
   }
  }finally{
-  skins.dispose();
+  blockers.dispose();
   material.dispose();
  }
  return counts;

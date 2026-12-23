@@ -3691,9 +3691,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const rLo = Math.min(row.low, row.fillLow ?? row.low), rHi = Math.max(row.high, row.fillHigh ?? row.high);
           released = released.flatMap(([a,c]) => [[a, Math.min(c,rLo)], [Math.max(a,rHi),c]].filter(([a,c]) => c > a + 1e-8));
         }
+        let gableFinish;
         for (const w of b.walls) {
           const spans = ownsGable(w, section, end);
           if (spans === null) continue;
+          // A facade split at the plate already defines the finish above it.
+          // Recovered gable skin needs the same finish as the carrier wall.
+          if (tracedStreet && !gableFinish && w.cladding_split
+              && Math.abs(levels[w.level].elevation + w.cladding_split.height_ft - section.plate) < 1e-4) {
+            gableFinish = w.faces?.[wallNormal(w).sign > 0 ? 'right' : 'left'];
+          }
           released = released.flatMap(([a, c]) => spans.map(([low, high]) => [Math.max(a, low), Math.min(c, high)])
             .filter(([low, high]) => high > low + 1e-8));
         }
@@ -3778,13 +3785,31 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!skipBeam && section.gable_beam === true
           && !(tracedStreet && beamIsBuried())
           && !porchEdges.some(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${front ? 0 : 1}`)) {
-          mesh(local[first.id], alongX
-            ? boxRect(end - .35, y0 - .35, end + .35, y1 + .35, section.plate - .65, section.plate)
-            : boxRect(x0 - .35, end - .35, x1 + .35, end + .35, section.plate - .65, section.plate), mat('trim'));
+          if (tracedStreet) {
+            // Bevel the exposed ends of the crossbar where the roof drops
+            // below the plate. Clip its profile before extruding so the cut
+            // stays closed and the legs can still seat under the flat middle.
+            const low = section.rect[other] - .35, high = section.rect[other + 2] + .35;
+            const bottom = section.plate - .65, top = section.plate;
+            const point = u => alongX ? [end, u] : [u, end];
+            let profile = [[low, bottom], [high, bottom], [high, top], [low, top]];
+            for (const plane of planes(section)) {
+              const underside = u => plane[other] * u + plane[axis] * end + plane[2]
+                - Math.abs(plane[axis]) * .35 - ROOF_THICKNESS;
+              profile = clipHalf(profile, [low, underside(low)], [high, underside(high)], -1);
+            }
+            if (profile.length) mesh(local[first.id], panelPrism(profile, point(0),
+              alongX ? [0, 1] : [1, 0], .7), mat('trim'));
+          } else {
+            mesh(local[first.id], alongX
+              ? boxRect(end - .35, y0 - .35, end + .35, y1 + .35, section.plate - .65, section.plate)
+              : boxRect(x0 - .35, end - .35, x1 + .35, end + .35, section.plate - .65, section.plate), mat('trim'));
+          }
           for (const u of alongX ? [y0,y1] : [x0,x1]) mesh(local[first.id], alongX
             ? boxRect(end - .3, u - .3, end + .3, u + .3, first.elevation, section.plate - .65)
             : boxRect(u - .3, end - .3, u + .3, end + .3, first.elevation, section.plate - .65), mat('trim'));
         }
+        const gableSiding = () => mat('siding', null, gableFinish);
         const holes = (b.openings || []).filter(o => o.section === section.id && o.gable === (front ? 'front' : 'rear'));
         if (holes.length) {
           const from = alongX ? [end, front ? y1 : y0] : [front ? x0 : x1, end];
@@ -3814,7 +3839,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if (sharedRake) skin.userData.bakePart = 'gable-skin';
           }
         } else {
-          const skin = mesh(local.gableFull, roofGeometry(endPositions), mat('siding'));
+          const skin = mesh(local.gableFull, roofGeometry(endPositions), gableSiding());
           if (sharedRake) skin.userData.bakePart = 'gable-skin';
           // Clip each triangle to the same eight-foot cutaway used by P0.
           const cut = [];
@@ -3831,7 +3856,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             }
             for (let j = 1; j + 1 < clipped.length; j++) cut.push(...clipped[0], ...clipped[j], ...clipped[j + 1]);
           }
-          if (cut.length) mesh(local.gableCut, roofGeometry(cut), mat('siding'));
+          if (cut.length) mesh(local.gableCut, roofGeometry(cut), gableSiding());
         }
       }
     };

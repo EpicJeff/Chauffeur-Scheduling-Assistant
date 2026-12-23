@@ -607,18 +607,16 @@ def main():
     rims = sum(row['rims'] for row in rows)
     rim_drops = sum(row['rimDrops'] for row in rows)
     print('STREET_WALL_TOTALS (rim finish rays, fitted skirt faces)', rims, rim_drops)
-    # A's bay returns change nine rim stations across the three fits.
-    # B's split front carrier adds two fitted skirt faces at each depth.
-    assert (rims, rim_drops) == (31651, 45)
+    # B's shallower step and shorter west wall remove 111 rim stations.
+    # Its split front carrier still adds two fitted skirt faces at each depth.
+    assert (rims, rim_drops) == (31540, 45)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
-    # B's narrowed gable, west hip, and rear window rhythm remove 18 wall
-    # and 135 gable ray stations across its three fits.
-    assert totals == ((160668, 35565, 33450, 21764) if args.full else (59115, 14709, 13857, 21764))
-    # Lap wall triangles change by +7216 on A, -291 on B, +50 on C, and
-    # -37 on Craftsman C. Lap rim triangles change by -108 on A and -30 on B.
-    expected = (3831, 20, 152360, 4210)
+    # The retraced B perimeter removes 114 band rays across the three fits.
+    assert totals == ((160668, 35565, 33450, 21650) if args.full else (59115, 14709, 13857, 21650))
+    # The revised roof contacts remove 13 lap-wall triangles on B and 406 on C.
+    expected = (3831, 20, 151941, 4210)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

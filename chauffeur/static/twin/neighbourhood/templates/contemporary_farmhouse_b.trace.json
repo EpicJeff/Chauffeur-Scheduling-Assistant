@@ -1,6 +1,6 @@
 {
   "id": "contemporary_farmhouse_b",
-  "class": "T",
+  "class": "L",
   "wall_footprints": true,
   "source": {
     "kind": "osm",
@@ -9,7 +9,7 @@
     "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
     "era": 2016,
     "era_source": "2016 DOE Hyland Village Housing Innovation Award",
-    "note": "Matched, not same house. The Thrive Hyland Village model and OSM way 451975901 share the same Westminster production plan: left projecting bay, recessed right porch, 48.1 ft frontage and rear-left alley garage. Thrive Home Builders, U.S. DOE Efficient New Homes. Builder photo used as elevation reference only.",
+    "note": "The Thrive Hyland Village model and the matched OSM way share a 48.1 ft frontage and rear-left alley garage. The builder elevation shows a roughly 1 ft front wall step at the downspout; that photo sets the front setback. The matched outline supplies the overall width and depth. Builder photo used as elevation reference only.",
     "photo": {
       "url": "https://www7.eere.energy.gov/buildings/residential/exploredenh/explore-the-tour/hyland-village",
       "licence": "reference only (builder photo, DOE case study)",
@@ -21,11 +21,11 @@
   "footprint": [
     [
       0,
-      0
+      6.3
     ],
     [
       29.2,
-      0
+      6.3
     ],
     [
       29.2,
@@ -92,11 +92,11 @@
       "outline": [
         [
           0,
-          0
+          6.3
         ],
         [
           29.2,
-          0
+          6.3
         ],
         [
           29.2,
@@ -131,11 +131,11 @@
       "outline": [
         [
           0,
-          0
+          6.3
         ],
         [
           29.2,
-          0
+          6.3
         ],
         [
           29.2,
@@ -171,11 +171,11 @@
       "outline": [
         [
           0,
-          0
+          6.3
         ],
         [
           29.2,
-          0
+          6.3
         ],
         [
           29.2,
@@ -202,11 +202,11 @@
       "outline": [
         [
           0,
-          0
+          6.3
         ],
         [
           29.2,
-          0
+          6.3
         ],
         [
           29.2,
@@ -259,11 +259,11 @@
       "polygon": [
         [
           0,
-          0
+          6.3
         ],
         [
           29.2,
-          0
+          6.3
         ],
         [
           29.2,
@@ -314,7 +314,7 @@
   "elastic": {
     "y": [
       [
-        17,
+        18.1,
         24
       ],
       [
@@ -367,22 +367,22 @@
       {
         "from": [
           21,
-          0
+          6.3
         ],
         "to": [
           29.2,
-          0
+          6.3
         ],
         "exterior": true
       },
       {
         "from": [
           0,
-          0
+          6.3
         ],
         "to": [
           21,
-          0
+          6.3
         ],
         "exterior": true
       }
@@ -470,7 +470,7 @@
       {
         "id": "west-lower-front",
         "kind": "window",
-        "at": 33.8,
+        "at": 29.9,
         "width": 2.75,
         "sill": 2.35,
         "head": 6.85,
@@ -492,7 +492,7 @@
       {
         "id": "west-upper-front",
         "kind": "window",
-        "at": 33.8,
+        "at": 29.9,
         "width": 2.75,
         "sill": 2.25,
         "head": 6.75,
@@ -525,7 +525,7 @@
     "garage-w1": [
       {
         "kind": "door",
-        "at": 5.0,
+        "at": 4.75,
         "width": 3,
         "sill": 0,
         "head": 7,
@@ -540,7 +540,7 @@
         "head": 9.15,
         "panels": 1,
         "split": "fixed",
-        "at": 13.5,
+        "at": 12.75,
         "id": "derived-garage-w1-1",
         "derived": "rule"
       }
@@ -684,7 +684,7 @@
       "kind": "gable",
       "rect": [
         0,
-        7.3,
+        6.3,
         48.1,
         39.8
       ],
@@ -698,8 +698,7 @@
         "x0": "hip"
       },
       "pitches": {
-        "x0": 7.75,
-        "y0": 8.25
+        "x0": 7.75
       }
     },
     {
@@ -708,9 +707,9 @@
       "kind": "gable",
       "rect": [
         0,
-        0,
+        6.3,
         21,
-        17
+        18.1
       ],
       "ridge": "y",
       "plate": 18.5,
@@ -725,34 +724,6 @@
         },
         {}
       ]
-    },
-    {
-      "id": "bay-hip",
-      "level": "upper",
-      "kind": "gable",
-      "rect": [
-        0,
-        0,
-        29.2,
-        17
-      ],
-      "ridge": "y",
-      "plate": 18.5,
-      "pitch": 7,
-      "overhang": 1.25,
-      "pitch_source": "photos",
-      "edges": [
-        {},
-        {},
-        {
-          "overhang_ft": 0
-        },
-        {}
-      ],
-      "ends": {
-        "y0": "hip",
-        "y1": "hip"
-      }
     },
     {
       "id": "inset-porch-shed",
@@ -884,10 +855,6 @@
         "rail_in": 36,
         "skip": [
           [
-            29.2,
-            3.65
-          ],
-          [
             38.65,
             7.3
           ]
@@ -906,10 +873,10 @@
     }
   ],
   "estimates": [
-    "Squared the OSM corners to a 48.1 by 59 ft envelope, with a 29.2 ft projecting left wall and 18.9 by 7.3 ft inset porch. Both ends of the main roof are hipped.",
-    "The 21 ft lap gable covers the paired window at 7.5/12. A 7/12 hip wraps the projecting bay at the same plate. Both sections stop at y17 on the depth stretch boundary. The main front plane rises at 8.25/12 to cover the buried rake, and the west hip rises at 7.75/12 to separate the west roof planes. Short corner cornice returns are omitted.",
+    "The matched OSM outline sets the 48.1 by 59 ft envelope. The photo sets the estimated 1 ft front wall step at x29.2, beside the stair window. The 18.9 by 7.3 ft porch projects in front of both wall faces.",
+    "The 21 ft lap gable covers the paired window at 7.5/12. Its rear is buried under the single hip roof, whose common 7/12 front plane reaches across the recessed right facade. The west hip uses 7.75/12 to clear the gable ridge. The band across the gable foot, corner cornice returns and trim legs are omitted.",
     "The 3 ft brick base, 9 ft nominal ground plate, 10 ft upper datum and 8.5 ft upper plate follow the source. The brick lower facade and off-white battens use authored materials. The raised body and grade-level garage have separate floor carriers for the brick foundation.",
-    "The stair window is two aligned fixed units. The ordinary storey rim closes the framing across the datum. Stations, glass divisions, porch pickets and stair geometry are estimated.",
+    "The stair window is two aligned fixed units. The ordinary storey rim closes the framing across the datum. Stations, glass divisions, porch pickets and stair geometry are estimated. The west-side front windows move back 3.9 ft to clear the retraced corner.",
     "The grade-level garage uses a 16 by 7 ft estimated rear door and a low 5/12 gable; unknown side and rear openings come from the compiler. Fixed frontage protects the porch and bay; the depth cuts avoid openings and corners.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w4 on main-w4: rule, not photo evidence.",
@@ -927,8 +894,8 @@
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
   "derived_openings_skipped": {
-    "main-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 7.30 ft).",
-    "upper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 7.30 ft)."
+    "main-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
   },
   "wall_faces": {
     "upper-w0-1": {

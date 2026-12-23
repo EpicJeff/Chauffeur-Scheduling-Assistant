@@ -891,16 +891,9 @@
       "pitch": 9,
       "overhang": 1.1,
       "pitch_source": "photos",
-      "edges": [
-        {},
-        {
-          "overhang_ft": 0.85
-        },
-        {},
-        {
-          "overhang_ft": 0.85
-        }
-      ]
+      "pitches": {
+        "y0": 10
+      }
     },
     {
       "id": "left-cross",
@@ -1167,6 +1160,7 @@
     "The porch has six unevenly spaced square posts, reading the two corner supports and the partially screened middle support from the crop. Post centres across the facade are estimated from the photo, and the picket rail opens at the entry steps.",
     "The front garage carries the two 9 by 7.5 ft carriage doors. The rear window, service door and rear ell bank are positioned from the source text. The compiler places the rear living slider and unseen windows. The sidelight shares the entry aperture.",
     "Width is fixed to protect the garage doors and porch stationing. Changes in depth stay within blank wall runs, with the measured width retained at every fit.",
+    "The main front roof plane meets the two 10/12 cross-roof eave tips at the same height. The side rakes retain their 1.1 ft overhang.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w2 on main-w2: rule, not photo evidence.",
     "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",

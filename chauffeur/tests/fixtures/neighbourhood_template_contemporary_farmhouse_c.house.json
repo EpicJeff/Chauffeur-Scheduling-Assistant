@@ -1469,16 +1469,9 @@
               "pitch": 9,
               "overhang": 1.1,
               "pitch_source": "photos",
-              "edges": [
-                {},
-                {
-                  "overhang_ft": 0.85
-                },
-                {},
-                {
-                  "overhang_ft": 0.85
-                }
-              ]
+              "pitches": {
+                "y0": 10
+              }
             },
             {
               "id": "left-cross",
@@ -1678,7 +1671,7 @@
       }
     }
   },
-  "size": 16840,
+  "size": 16798,
   "state": {
     "place": {
       "buildings": [
