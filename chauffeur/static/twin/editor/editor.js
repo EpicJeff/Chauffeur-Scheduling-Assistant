@@ -364,11 +364,11 @@ export async function boot() {
     },
     onChange(change) {
       syncSaveState();
-      // A refusal can land before the plan it refused is drawn: only the scene's own lane can compare then.
+      // A refusal can land before the plan it refused is drawn: only the scene's own lane can compare then. Before the first house there is no plan to go back to.
       const undone = rollback || change.refused.length || change.dropped.length;
       rollback = false;
-      if (undone || !pushing && optimistic && change.plan && (planText(change.plan) !== planText(drawnPlan)
-          || change.state.saved && awaitsSave)) reconcile();
+      if (change.plan && (undone || !pushing && optimistic && (planText(change.plan) !== planText(drawnPlan)
+          || change.state.saved && awaitsSave))) reconcile();
       if (change.refused.length || change.dropped.length) {
         const first = change.refused[0];
         let text = first ? `${notSaved(first.label)}: ${first.reason}` : '';

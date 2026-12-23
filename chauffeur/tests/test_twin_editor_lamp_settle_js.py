@@ -307,12 +307,39 @@ process.exit(failed?1:0);
 }catch(error){console.error(error);process.exit(1);}
 """
 
+# The same editor before the first house is saved: there is no plan to draw, and every edit is refused.
+EMPTY = DRIVER[:DRIVER.index("await quiet();\nawait only('the opened house")]
+for old, new in (('{plan:before,kit,', "{plan:{schema:'chauffeur.twin.plan/2',units:'ft',buildings:[],site:{},materials:{}},kit,"), ('let shown=before,', 'let shown=null,'),
+                 ('Too far from the surface', 'Build a house before editing it.'), ('status:422', 'status:400')):
+    assert EMPTY.count(old) == 1, old
+    EMPTY = EMPTY.replace(old, new)
+EMPTY += r"""
+await quiet();
+await only('an edit refused before the first house is saved gives the server\'s reason once and settles nothing',async()=>{
+ refuse=true;let error=null;
+ try{await window.__twinEditor.op({op:'add_effect_fixture',kind:'fire',id:'fx',at:[1,2]});}catch(e){error=e;}
+ await quiet();
+ assert.equal(error?.refused,true,'the refusal reaches the caller: '+error?.stack);
+ assert.equal(calls,0,'nothing to settle');
+ assert.equal(notices.length,1,'one notice: '+notices);assert.match(notices[0],/Build a house before editing it/);
+ assert.match(document.getElementById('editor-status').textContent,/Build a house before editing it/);
+});
+assert.deepEqual(escaped,[],'no asynchronous errors');assert.deepEqual(domErrors,[]);
+console.log(`${passed}/${passed+failed} passed without a house`);
+process.exit(failed?1:0);
+}catch(error){console.error(error);process.exit(1);}
+"""
+
+
 if __name__ == '__main__':
     try:
         kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
-        code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
-        print(output, flush=True)
-        sys.exit(1 if code is None else code)
+        failed = False
+        for driver in (EMPTY, DRIVER):
+            code, output = run_node(driver, {'root': ROOT.as_posix(), 'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
+            print(output, flush=True)
+            failed |= code != 0
+        sys.exit(failed)
     finally:
         from services import storage
         storage.db.close()
