@@ -354,6 +354,11 @@ def test_estimate_photo_reads():
         check(0 < photo_map <= 0.10, ('one photo map read is at most $0.10', photo_map))
         check(tc.estimate('roof_observe', 8) > tc.estimate('roof_observe', 1),
               'the observation estimate grows with the photos')
+        check(tc.estimate_roof_measure(0) == 0, 'No photos means no roof measurement.')
+        check(tc.estimate_roof_measure(3) == tc.estimate('roof_measure', 7),
+              'Count the diagram, three photos and three possible overlays.')
+        check(tc.estimate_roof_measure(12) == tc.estimate('roof_measure', 17),
+              'The estimate caps clean photos and overlays at eight each.')
     finally:
         storage.patch_settings({'model_pool_pro': saved})
 

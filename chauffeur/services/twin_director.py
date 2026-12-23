@@ -11,7 +11,7 @@ import threading
 from PIL import Image
 
 from services import model_pools, storage, twin_cost, twin_library, twin_plan, twin_store
-from services.twin_draft import _materials as _draft_materials
+from services.twin_draft import MAX_REQUEST_B64, _materials as _draft_materials
 
 
 DIRECTOR_PROMPT = """Act as the household's architectural art director. Compare
@@ -38,7 +38,6 @@ Set done true when the render meets the brief without further changes.
 
 _LOCK = threading.Lock()
 logger = logging.getLogger(__name__)
-MAX_REQUEST_B64 = 18 * 1024 * 1024
 
 
 def _validate(run, renders, cameras, base):

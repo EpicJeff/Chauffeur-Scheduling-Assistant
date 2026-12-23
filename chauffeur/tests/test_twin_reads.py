@@ -80,14 +80,15 @@ DRAFT_KINDS = ('draft', 'draft_level', 'draft_rooms')
 def scenario_kinds_and_output_caps_are_pinned():
     # Whole-building draft task 5: the three draft kinds join the step kinds.
     check(twin_reads.KINDS == STEP_KINDS + DRAFT_KINDS + (
-        'roof_check', 'photo_map', 'roof_observe', 'heights', 'draft_tiles', 'stair_detail', 'porch_measure'),
+        'roof_check', 'photo_map', 'roof_observe', 'heights', 'draft_tiles', 'stair_detail', 'porch_measure', 'roof_measure'),
           twin_reads.KINDS)
     check(twin_reads.MAX_OUTPUT == {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384, 'openings': 16384,
                                     'rooms': 16384, 'registration': 4096, 'roof': 8192, 'pitch': 2048,
                                     'plot': 8192, 'site': 8192, 'finishes': 8192, 'photo_parts': 2048,
                                     'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
                                     'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000,
-                                    'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000},
+                                    'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000,
+                                    'roof_measure': 10000},
           twin_reads.MAX_OUTPUT)
 
 
@@ -427,15 +428,53 @@ def test_draft_call_settings():
               and c['timeout_s'] == 300 and c['strict_json'] == 'lenient' and c['max_models'] == 1,
               (kind, {k: c.get(k) for k in ('thinking_level', 'max_output_tokens', 'timeout_s', 'strict_json')}))
     check(twin_reads.THINKING == {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
-                                'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low', 'porch_measure': 'medium'},
+                                'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low',
+                                'porch_measure': 'medium', 'roof_measure': 'medium'},
           twin_reads.THINKING)
     check(twin_reads.TIMEOUT == {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
                                'photo_map': 120, 'roof_observe': 240, 'heights': 120,
-                               'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300}, twin_reads.TIMEOUT)
+                               'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300,
+                               'roof_measure': 300}, twin_reads.TIMEOUT)
     with Pool(answer=fixture('outline')) as pool:
         twin_reads.read('outline', [img()], {'level': 'Main floor'}, run='r1', step='outline:L1')
     c = pool.calls[0]
     check(c['thinking_level'] == 'low' and c['timeout_s'] == 120 and c['strict_json'] is True, c)
+
+
+def test_roof_measure_keeps_valid_marks_in_a_mixed_reply():
+    context = {'photo_sizes': [[100, 100]], 'blocks': [{'id': 'A'}, {'id': 'B'}],
+               'openings': [{'id': 'door'}]}
+    corners = [[10, 40], [25, 40], [25, 10], [10, 10]]
+    ridge = {'points': [[40, 11], [80, 10]], 'ends_seen': [True, False]}
+    reply = {'photos': [{'photo': 0, 'openings': [{'id': 'unknown', 'corners': corners},
+                                                  {'id': 'door', 'corners': corners}],
+                         'roofs': [{'blocks': ['A', 'B'], 'ridge': ridge,
+                                    'peak': {'side': 'west', 'point': [51, 29]},
+                                    'eaves': [{'side': 'front', 'points': [[22, 30], [90, 30]]},
+                                              {'side': 'rear', 'points': [[2, 3], [2, 3]]}]},
+                                   {'blocks': ['A'], 'ridge': {'points': [[9, 19], [100, 20]],
+                                                               'ends_seen': [False, False]},
+                                    'peak': {'side': 'left', 'point': [40, 20]}}],
+                         'breaks': [['A', 'B'], ['A', 'A']]}],
+             'unsupported': [{'photo': 2, 'block': 'B', 'reason': 'outside frame'}]}
+    fragment, problems = twin_reads.parse('roof_measure', reply, context)
+    check(len(problems) == 6, problems)
+    photo = fragment['photos'][0]
+    check(photo['openings'] == [{'id': 'door', 'corners': corners}], photo)
+    check(photo['roofs'][0] == {'blocks': ['A', 'B'], 'ridge': ridge,
+                               'eaves': [{'side': 'front', 'points': [[22, 30], [90, 30]]}]}, photo)
+    check(photo['roofs'][1] == {'blocks': ['A'], 'peak': {'side': 'left', 'point': [40, 20]}}, photo)
+    check(photo['breaks'] == [['A', 'B']] and fragment['unsupported'] == [], fragment)
+    check(twin_reads._usable('roof_measure', fragment, problems), problems)
+    images = [dict(img(), b64=f'photo-{i}') for i in range(17)]
+    batch = {**context, 'photo_sizes': [[100, 100]] * 8, 'overlay_photos': list(range(8))}
+    with Pool(answer=reply) as pool:
+        twin_reads.read('roof_measure', images, batch, run='r1', step='draft')
+        too_many = twin_reads.read('roof_measure', [*images, img()], batch, run='r1', step='draft')
+    check(len(pool.calls) == 1 and 'error' in too_many, (len(pool.calls), too_many))
+    call = pool.calls[0]
+    check(call['thinking_level'] == 'medium' and call['strict_json'] == 'lenient'
+          and call['images'] == images, call)
 
 
 def test_draft_truncated_no_retry():
@@ -1237,6 +1276,7 @@ if __name__ == '__main__':
                test_draft_truncation_and_other_errors_still_stop_after_one_attempt,
                test_draft_parse_retry_checks_checkpoint_even_when_first_check_was_shared,
                test_photo_reads_call_settings,
+               test_roof_measure_keeps_valid_marks_in_a_mixed_reply,
                test_photo_reads_retry_a_parse_failure_once,
                test_parse_photo_map_shapes,
                test_parse_roof_observe_shapes,

@@ -7,7 +7,9 @@ two intersecting eave planes as twin_roof.js.
 """
 
 from copy import deepcopy
-from math import isfinite
+from math import hypot, isfinite
+import re
+from services.twin_photo_metrology import weighted_estimate
 from services.twin_plan import _roof_entries
 from services.twin_model_supports import CHOICE_FIELDS
 
@@ -43,6 +45,31 @@ def _pitch(value):
     return max(3, min(14, _number(value, 8)))
 
 
+def has_drawn_roof_form(plan):
+    """A printed or elevation slope backs the drawing's roof form."""
+    return plan.get('pitch_source') in (None, 'drawn', 'elevation') and _number(plan.get('pitch'), None) is not None
+
+
+def _photo_list(numbers):
+    numbers = list(map(str, numbers))
+    if len(numbers) == 1:
+        return 'photo ' + numbers[0]
+    return 'photos ' + ', '.join(numbers[:-1]) + ' and ' + numbers[-1]
+
+
+def _dedupe_photo_flag(text, place):
+    sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z])', text)
+    seen, kept = set(), []
+    shared = 'the photos show one slope across these blocks'
+    for sentence in sentences:
+        key = sentence.casefold().removeprefix(f'for {place.lower()}, ').rstrip('.')
+        if key in seen or (key == 'the photos do not clearly show one roof here' and shared in text.casefold()):
+            continue
+        seen.add(key)
+        kept.append(sentence)
+    return ' '.join(kept)
+
+
 def _across(section):
     return (1, ('y0', 'y1')) if section['ridge'] == 'x' else (0, ('x0', 'x1'))
 
@@ -64,14 +91,14 @@ def _ridge(section):
     return at, section['plate'] + a * (at - lo)
 
 
-def _shared_edge(a, b, along=None):
+def _shared_edge(a, b, along=None, *, gap_tolerance=.5):
     """Share a wall edge (within the block snap tolerance), not just a corner."""
     shared = 0
     for axis in (0, 1) if along is None else (along,):
         other = 1 - axis
         gap = min(abs(a[axis + 2] - b[axis]), abs(b[axis + 2] - a[axis]))
         overlap = min(a[other + 2], b[other + 2]) - max(a[other], b[other])
-        if gap <= .5 and overlap > .5:
+        if gap <= gap_tolerance and overlap > .5:
             shared = max(shared, overlap)
     return shared
 
@@ -343,7 +370,25 @@ def _dormers(block, section, sides, evidence, flags, place, cross_gables=()):
     return result
 
 
-def derive_roof(blocks, observations, evidence, choices):
+def ridge_direction(rect, kinds, plan, plan_ends):
+    beside = {'front': ('left', 'right'), 'rear': ('left', 'right'),
+              'left': ('front', 'rear'), 'right': ('front', 'rear')}
+    cross = [side for side, opposite in (('front', 'rear'), ('rear', 'front'),
+                                         ('left', 'right'), ('right', 'left'))
+             if kinds[side] == 'gable_end' and kinds[opposite] == 'slope'
+             and not any(kinds[b] == 'slope' for b in beside[side])
+             and _SIDES[side] not in plan_ends]
+    if cross:
+        return ('x' if cross[0] in ('front', 'rear') else 'y'), cross
+    votes = {axis: sum(kinds[side] in ('gable_end', 'clipped_gable_end')
+                       for side, end in _SIDES.items() if end.startswith(axis)) for axis in ('x', 'y')}
+    fallback = plan.get('ridge')
+    if fallback not in ('x', 'y'):
+        fallback = 'x' if rect[2] - rect[0] >= rect[3] - rect[1] else 'y'
+    return (max(votes, key=votes.get) if votes['x'] != votes['y'] else fallback), cross
+
+
+def derive_roof(blocks, observations, evidence, choices, measurements=None):
     """Return (derived sections, plain review flags), without mutating inputs.
 
     Person choices match all four rect edges within one foot and are applied
@@ -351,6 +396,10 @@ def derive_roof(blocks, observations, evidence, choices):
     A block with neither photo nor plan form can follow an adjacent roof.
     """
     sections, flags, fixed = [], [], set()
+    measured_pitches = {}
+    measured_blocks = (measurements or {}).get('blocks', {})
+    measured_spans = {tuple(sorted(span['members'])) for span in (measurements or {}).get('merges', [])}
+    photo_flags = deepcopy((measurements or {}).get('flags', []))
     observations = deepcopy(observations)
     cross_gables = {}
     plan_ends_by_block, known_forms, printed_pitches = {}, set(), set()
@@ -359,6 +408,17 @@ def derive_roof(blocks, observations, evidence, choices):
     for block in blocks:
         key, rect = block['id'], block['rect']
         obs, plan = observations.get(key, {}), evidence.get(key, {})
+        matches = [(max(abs(a - b) for a, b in zip(rect, c['rect'])), i, c)
+                   for i, c in enumerate(choices) if i not in used_choices
+                   and isinstance(c.get('rect'), (list, tuple)) and len(c['rect']) == 4]
+        match = min(matches, key=lambda item: (item[0], item[1])) if matches else None
+        chosen = match and match[0] <= 1
+        members = block.get('members')
+        measured_roof = measured_blocks.get(key, {}) if not chosen and (
+            not members or tuple(sorted(members)) in measured_spans) else {}
+        gambrel = plan.get('gambrel') if measured_roof else None
+        if gambrel:
+            measured_roof = {}
         plan_kind = plan.get('kind')
         plan_ends = plan.get('ends', {})
         if plan_kind == 'hip' and plan_ends:
@@ -371,30 +431,63 @@ def derive_roof(blocks, observations, evidence, choices):
         # never an end of the block's ridge. Normalize before per-end inference.
         # When a side beside it is seen sloping too, the ridge runs toward the
         # gable: that is a real gable end with a hipped far end (ruling R22).
-        beside = {'front': ('left', 'right'), 'rear': ('left', 'right'),
-                  'left': ('front', 'rear'), 'right': ('front', 'rear')}
-        cross_gables[key] = [side for side, opposite in (('front', 'rear'), ('rear', 'front'),
-                                                        ('left', 'right'), ('right', 'left'))
-                             if kinds[side] == 'gable_end' and kinds[opposite] == 'slope'
-                             and not any(kinds[b] == 'slope' for b in beside[side])
-                             and _SIDES[side] not in plan_ends]
+        ridge, cross_gables[key] = ridge_direction(rect, kinds, plan, plan_ends)
+        drawn_form = has_drawn_roof_form(plan)
+        measured_ends = measured_roof.get('ends', {})
+        if gambrel and plan.get('ridge') in ('x', 'y'):
+            ridge, low_side, cross_gables[key] = plan['ridge'], None, []
+        if measured_ends:
+            if not drawn_form and not obs.get('low_side'):
+                ridge = measured_roof['ridge']
+                low_side = None
+                if plan_kind in ('flat', 'shed'):
+                    plan_kind = None
+                measured_sides = {side for side, end in _SIDES.items() if end in measured_ends}
+                cross_gables[key] = [side for side in cross_gables[key] if side not in measured_sides]
+            elif drawn_form and plan_kind in ('gable', 'hip') and plan.get('ridge') in ('x', 'y'):
+                ridge = plan['ridge']
+                if measured_roof['ridge'] != ridge:
+                    photo_flags.append({'block': key, 'text': (
+                        f'For {_place(block, blocks).lower()}, the photos suggest a different ridge direction. '
+                        'I kept the ridge direction from the drawings.')})
         for side in cross_gables[key]:
             sides[side]['kind'] = kinds[side] = 'dormer'
-        votes = {axis: sum(kinds[side] in ('gable_end', 'clipped_gable_end')
-                           for side, end in _SIDES.items() if end.startswith(axis)) for axis in ('x', 'y')}
-        fallback = plan.get('ridge')
-        if fallback not in ('x', 'y'):
-            fallback = 'x' if rect[2] - rect[0] >= rect[3] - rect[1] else 'y'
-        ridge = max(votes, key=votes.get) if votes['x'] != votes['y'] else fallback
-        if cross_gables[key]:
-            ridge = 'x' if cross_gables[key][0] in ('front', 'rear') else 'y'
+        if block.get('members'):
+            ridge = block['ridge']
         styles = {end: kinds[side] if kinds[side] in _STYLES else plan_ends.get(end, 'gable')
                   for side, end in _SIDES.items()}
+        if measured_roof.get('ridge') == ridge:
+            drawn_ends = dict(plan_ends) if drawn_form else {}
+            if drawn_form and plan_kind in ('gable', 'hip') and plan.get('ridge') == ridge:
+                for slot in (0, 1):
+                    drawn_ends.setdefault(ridge + str(slot), plan_kind)
+            for side, end in _SIDES.items():
+                if end in measured_ends:
+                    style = measured_ends[end]
+                    if end in drawn_ends and drawn_ends[end] != style:
+                        kept = drawn_ends[end]
+                        name = 'clipped gable' if kept == 'clip' else kept
+                        photo_flags.append({'block': key, 'text': (
+                            f'For {_place(block, blocks).lower()}, the photo measurement suggests a {style} '
+                            f'at the {side} end. I kept the {name} from the drawings.')})
+                        style = kept
+                    styles[end] = style
+                    kinds[side] = {'gable': 'gable_end', 'clip': 'clipped_gable_end', 'hip': 'slope'}[style]
+                    sides[side] = {**sides.get(side, {}), 'kind': kinds[side]}
+            if measured_ends:
+                obs['sides'] = sides
+                observations[key] = obs
+        if gambrel:
+            styles.update({ridge + '0': 'gable', ridge + '1': 'gable'})
         kind, ends = ridge_form('gable', ridge, styles)
         if low_side:
             kind = 'shed'
         elif plan_kind == 'flat':
             kind = 'flat'
+        guessed_kind = plan.get('kind')
+        if measured_ends and not drawn_form and guessed_kind in ('shed', 'flat') and kind != guessed_kind:
+            photo_flags.append({'block': key, 'text': (
+                f'For {_place(block, blocks).lower()}, the photos changed the guessed {guessed_kind} roof to {kind}.')})
         if plan_ends or plan_kind in ('shed', 'flat') or obs.get('low_side'):
             known_forms.add(len(sections))
 
@@ -410,6 +503,8 @@ def derive_roof(blocks, observations, evidence, choices):
                 kind, drawn, measured, elevation=plan_pitch if source == 'elevation' else None)
             if pitch_source == 'drawn':
                 printed_pitches.add(len(sections))
+        if block.get('carried_pitch') and pitch_source not in ('drawn', 'elevation'):
+            pitch, pitch_source = block['carried_pitch']
         section = {'id': f'roof-{key}', 'rect': list(rect), 'block': list(rect),
                    'level': block['level'], 'kind': kind,
                    'plate': block['plate'], 'pitch': pitch, 'overhang': 1,
@@ -419,15 +514,14 @@ def derive_roof(blocks, observations, evidence, choices):
             section['low_side'] = low_side
         elif kind in ('gable', 'hip'):
             section.update(ridge=ridge, ends=ends)
+            if gambrel:
+                section['gambrel'] = deepcopy(gambrel)
+                known_forms.add(len(sections))
             if plan.get('drawn_gable') and ridge == plan.get('ridge'):
                 section['drawn_gable'] = plan['drawn_gable']
         if source == 'drawn' and plan.get('pitches') and (kind == 'shed' or ridge == plan.get('ridge')):
             section['pitches'] = deepcopy(plan['pitches'])
-        matches = [(max(abs(a - b) for a, b in zip(rect, c['rect'])), i, c)
-                   for i, c in enumerate(choices) if i not in used_choices
-                   and isinstance(c.get('rect'), (list, tuple)) and len(c['rect']) == 4]
-        match = min(matches, key=lambda item: (item[0], item[1])) if matches else None
-        if match and match[0] <= 1:
+        if chosen:
             _, choice_index, choice = match
             used_choices.add(choice_index)
             fixed.add(len(sections))
@@ -460,6 +554,18 @@ def derive_roof(blocks, observations, evidence, choices):
                 section['pitch'] = _pitch(section['pitch'])
         else:
             place = _place(block, blocks)
+            if measured_roof and kind != 'flat' and (kind == 'shed' or measured_roof['ridge'] == ridge):
+                printed = pitch_source in ('drawn', 'elevation')
+                if abs(measured_roof['pitch'] - pitch) > measured_roof['pitch_error']:
+                    drawing = (f'I kept the {pitch:g}:12 slope from the drawings.'
+                               if printed else 'The drawings give no slope.')
+                    photo_flags.append({'block': key, 'text': (
+                        f'For {place.lower()}, {_photo_list(measured_roof["photos"])} '
+                        f'put the ridge at {measured_roof["height"]:.1f} ft '
+                        f'(within {measured_roof["error"]:.1f} ft). {drawing}')})
+                if not printed:
+                    section.update(pitch=measured_roof['pitch'], pitch_source='photos')
+                    measured_pitches[len(sections)] = measured_roof
             for side in cross_gables[key]:
                 opposite = {'front': 'rear', 'rear': 'front', 'left': 'right', 'right': 'left'}[side]
                 flags.append({'block': key, 'side': side, 'text':
@@ -477,7 +583,8 @@ def derive_roof(blocks, observations, evidence, choices):
     # Historical drafts did not identify printed pitches. A visible relative
     # slope can still correct those numbers when the photo gives a pitch.
     legacy_pitches = {i for i, section in enumerate(sections)
-                      if section['pitch_source'] == 'drawn' and i not in printed_pitches and i not in fixed}
+                      if section['pitch_source'] == 'drawn' and i not in printed_pitches and i not in fixed
+                      and blocks[i]['id'] not in measured_blocks and not blocks[i].get('carried_pitch')}
     photo_pitches = set()
     for i, block in enumerate(blocks):
         obs = observations.get(block['id'], {})
@@ -502,7 +609,9 @@ def derive_roof(blocks, observations, evidence, choices):
         sections[i]['pitch'] = _pitch(observations[blocks[i]['id']]['pitch'])
         sections[i]['pitch_source'] = 'photos'
 
-    _inherit_unseen(blocks, sections, observations, fixed | known_forms)
+    _share_measured_heights(blocks, sections, measured_pitches)
+    locked_slopes = set(measured_pitches) | {i for i, block in enumerate(blocks) if block.get('carried_pitch')}
+    _inherit_unseen(blocks, sections, observations, fixed | known_forms | locked_slopes)
     wholly_unseen = set()
     for i, (block, section) in enumerate(zip(blocks, sections)):
         if i in fixed:
@@ -516,7 +625,7 @@ def derive_roof(blocks, observations, evidence, choices):
             if not any(f['block'] == block['id'] for f in flags):
                 flags.append({'block': block['id'], 'text':
                               f'{_place(block, blocks)} was not visible in the photos; please check its roof form.'})
-    for i in sorted(_align_ridges(sections, fixed | printed_pitches) - fixed):
+    for i in sorted(_align_ridges(sections, fixed | printed_pitches | locked_slopes) - fixed):
         block = blocks[i]
         # Keep the single review line promised for a wholly unseen block.
         text = f'{_place(block, blocks)}: its ridge could not line up with its neighbours; please check its slope.'
@@ -558,4 +667,57 @@ def derive_roof(blocks, observations, evidence, choices):
             mine[0]['text'] = ' '.join(f['text'] for f in mine)
             mine[0]['sides'] = list(dict.fromkeys(side for f in mine for side in f.get('sides', [])))
             flags = [f for f in flags if f['block'] != key or f is mine[0]]
+    fixed_keys = {blocks[i]['id'] for i in fixed}
+    live_keys = {block['id'] for block in blocks}
+    for flag in photo_flags:
+        if flag['block'] in fixed_keys or flag['block'] not in live_keys:
+            continue
+        previous = next((item for item in flags if item['block'] == flag['block']), None)
+        if previous is None:
+            flags.append(flag)
+            continue
+        previous['text'] += ' ' + flag['text']
+    for block in blocks if measurements else ():
+        key = block['id']
+        mine = [f for f in flags if f['block'] == key]
+        if mine:
+            mine[0]['text'] = _dedupe_photo_flag(' '.join(f['text'] for f in mine), _place(block, blocks))
+            flags = [f for f in flags if f['block'] != key or f is mine[0]]
     return sections + dormers, flags
+
+
+def _share_measured_heights(blocks, sections, measured):
+    """Share the height of adjoining, collinear ridges with compatible intervals."""
+    pending = set(measured)
+    while pending:
+        i = min(pending)
+        pending.remove(i)
+        section = sections[i]
+        if section['kind'] != 'gable' or blocks[i].get('members'):
+            continue
+        along = 0 if section['ridge'] == 'x' else 1
+        group, joining = [i], [i]
+        while joining:
+            k = joining.pop()
+            for j in sorted(pending):
+                other = sections[j]
+                if (other['kind'] != 'gable' or blocks[j].get('members') or other['ridge'] != section['ridge']
+                        or not _neighbours(sections[k]['rect'], other['rect'], along)
+                        or abs(_ridge(other)[0] - _ridge(section)[0]) > .01
+                        or any(abs(measured[j]['height'] - measured[n]['height'])
+                               > hypot(measured[j]['error'], measured[n]['error']) for n in group)):
+                    continue
+                pending.remove(j)
+                group.append(j)
+                joining.append(j)
+        if len(group) == 1:
+            continue
+        height, _ = weighted_estimate((measured[j]['height'], measured[j]['error']) for j in group)
+        pitches = {}
+        for j in group:
+            rect = sections[j]['rect']
+            axis = 1 - along
+            pitches[j] = 24 * (height - sections[j]['plate']) / (rect[axis + 2] - rect[axis])
+        if all(3 <= pitch <= 14 for pitch in pitches.values()):
+            for j, pitch in pitches.items():
+                sections[j]['pitch'] = pitch

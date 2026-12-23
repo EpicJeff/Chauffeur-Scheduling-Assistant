@@ -35,6 +35,7 @@ photo tagged to the main house stands in for Review Focus 2.
 
 Run from chauffeur/:  env -u HA_BASE_URL python tests/test_twin_build_roof_blocks.py
 """
+import base64
 import copy
 import io
 import json
@@ -174,7 +175,7 @@ class BlocksReader(Reader):
             return copy.deepcopy(NO_CORRECTIONS)
         if kind == 'heights':
             return {'photos': []}
-        if kind == 'porch_measure':
+        if kind in ('porch_measure', 'roof_measure'):
             return {'photos': [], 'unsupported': []}
         if kind == 'photo_map':
             label = self.labels.get(images[-1].get('b64')) if images else None
@@ -379,6 +380,11 @@ def test_reads_in_order():
           ('every photo is in the map once', [label for label, _ in entries]))
     for label, entry in entries:
         _check_entry(label, entry, ids)
+    measure = _calls(reader, 'roof_measure')
+    check(len(measure) == 1 and measure[0]['mimes'][0] == 'image/png'
+          and measure[0]['photos'][1:] == observe['photos'][1:]
+          and len(measure[0]['context']['openings']) >= 2, measure)
+    check(reader.kinds.index('porch_measure') < reader.kinds.index('roof_measure'), reader.kinds)
 
 
 def test_derived_roof_replaces_draft_roof():
@@ -559,7 +565,7 @@ def test_estimate_and_checkpoint():
     trace = _without_metered_details(trace)
     end = trace.index('draft_rooms') + 1 if 'draft_rooms' in trace else len(trace)
     check(trace[:end] == ['clear', 'draft', 'clear', 'heights'] + ['clear', 'photo_map'] * len(HOUSE_PHOTOS)
-          + ['clear', 'roof_observe', 'clear', 'porch_measure', 'clear', 'draft_rooms'],
+          + ['clear', 'roof_observe', 'clear', 'porch_measure', 'clear', 'roof_measure', 'clear', 'draft_rooms'],
           ('one require_clear before each read', trace[:end]))
 
     draft = _calls(reader, 'draft')[0]
@@ -570,7 +576,9 @@ def test_estimate_and_checkpoint():
     roof_observe = tc.estimate('roof_observe', observe[0]['images'])
     heights = tc.estimate('heights', len(HOUSE_PHOTOS))
     porch_measure = tc.estimate('porch_measure', len(HOUSE_PHOTOS))
-    wanted = tc.estimate('draft', draft['images']) + tc.estimate('outline', 1) + photo_map + roof_observe + heights + porch_measure
+    roof_measure = tc.estimate('roof_measure', 1 + 2 * len(HOUSE_PHOTOS))
+    wanted = (tc.estimate('draft', draft['images']) + tc.estimate('outline', 1) + photo_map
+              + roof_observe + heights + porch_measure + roof_measure)
     step = _draft_step(st)
     check(isinstance(step.get('estimate'), (int, float)) and abs(step['estimate'] - wanted) < 0.005,
           ('the draft step estimate includes each photo read, no roof_check',
@@ -583,11 +591,13 @@ def test_estimate_and_checkpoint():
     check(abs(build_estimate.get('photo_map', -1) - photo_map) < 0.005
           and abs(build_estimate.get('heights', -1) - heights) < 0.005
           and abs(build_estimate.get('roof_observe', -1) - roof_observe) < 0.005
-          and abs(build_estimate.get('porch_measure', -1) - porch_measure) < 0.005,
+          and abs(build_estimate.get('porch_measure', -1) - porch_measure) < 0.005
+          and abs(build_estimate.get('roof_measure', -1) - roof_measure) < 0.005,
           ('the build estimate has photo_map per photo and roof_observe', build_estimate, photo_map, roof_observe))
     details = tb.detail_estimates([r for r in ts.page_roles() if r['role'] == 'floor'])
     check(all(build_estimate[kind] == estimate for kind, estimate in details.items()), build_estimate)
-    total = (build_estimate['draft'] + build_estimate['draft_rooms'] + photo_map + roof_observe + heights + porch_measure
+    total = (build_estimate['draft'] + build_estimate['draft_rooms'] + photo_map + roof_observe + heights
+             + porch_measure + roof_measure
              + tc.estimate('finishes', len(HOUSE_PHOTOS)) + sum(details.values()))
     check(abs(build_estimate['total'] - total) < 0.005, ('the total adds the photo reads', build_estimate, total))
 
@@ -758,10 +768,11 @@ def test_multi_image_photo_estimates_match_build():
           and estimate['roof_observe'] == tc.estimate('roof_observe', 7)
           and estimate['heights'] == tc.estimate('heights', 6)
           and estimate['porch_measure'] == tc.estimate('porch_measure', 6)
+          and estimate['roof_measure'] == tc.estimate('roof_measure', 13)
           and estimate['draft'] == tc.estimate('draft', _calls(reader, 'draft')[0]['images']), estimate)
     expected = tc.estimate('draft', _calls(reader, 'draft')[0]['images']) + tc.estimate('outline', 1)
     check(abs(_draft_step(st)['estimate'] - expected - estimate['photo_map'] - estimate['roof_observe']
-              - estimate['heights'] - estimate['porch_measure']) < .005,
+              - estimate['heights'] - estimate['porch_measure'] - estimate['roof_measure']) < .005,
           ('both estimates count images', _draft_step(st), estimate))
 
 
@@ -854,7 +865,558 @@ def test_remapped_person_window_uses_merged_carrier_id():
     check(not any(s['id'] == legacy['id'] for s in house['roof']['sections']), house['roof']['sections'])
 
 
+def test_measurement_precedence_and_alignment():
+    from services.twin_roof_derive import derive_roof, _ridge
+    blocks = [{'id': name, 'rect': rect, 'level': 'down', 'plate': 9}
+              for name, rect in (('A', [0, 0, 30, 20]), ('B', [30, 1, 58, 17]))]
+    observations = {'A': {'sides': {'left': {'kind': 'gable_end'}}}}
+    measurement = {'height': 15, 'error': .7, 'pitch': 7.2, 'pitch_error': .84, 'ridge': 'x',
+                   'ends': {'x0': 'gable'}, 'photos': ['1']}
+    data = {'blocks': {'A': measurement}, 'flags': []}
+    check(derive_roof(blocks, observations, {}, []) == derive_roof(blocks, observations, {}, [], None),
+          'Omitting measurements and passing None give the same roof.')
+    sections, _ = derive_roof(blocks, observations, {}, [], data)
+    check(sections[0]['pitch'] == 7.2 and sections[0]['pitch_source'] == 'photos', sections)
+    check(abs(_ridge(sections[0])[0] - _ridge(sections[1])[0]) < 1e-8, sections)
+    for source in ('drawn', 'elevation'):
+        sections, _ = derive_roof(blocks, observations, {'A': {'pitch': 10, 'pitch_source': source}}, [], data)
+        check(sections[0]['pitch'] == 10 and sections[0]['pitch_source'] == source, sections)
+    sections, _ = derive_roof(blocks, observations, {}, [{'rect': blocks[0]['rect'], 'pitch': 11}], data)
+    check(sections[0]['pitch'] == 11 and sections[0]['pitch_source'] == 'person', sections)
+
+
+def test_measured_ends_keep_drawings_and_choices_quiet():
+    from services.twin_roof_derive import derive_roof
+    block = {'id': 'A', 'rect': [0, 0, 36, 20], 'level': 'down', 'plate': 9}
+    observed = {'A': {'sides': {'left': {'kind': 'slope'}}}}
+    measured = {'ridge': 'x', 'ends': {'x0': 'hip'}, 'pitch': 8, 'pitch_error': 1,
+                'height': 15.7, 'error': 1, 'photos': ['1']}
+    data = {'blocks': {'A': measured}, 'flags': [{'block': 'A', 'text': 'Check the front eave.'}]}
+    plan = {'ridge': 'x', 'kind': 'gable', 'ends': {'x0': 'gable'}, 'pitch': 8}
+    for source in (None, 'drawn', 'elevation', 'default', 'photos'):
+        drawn = source in (None, 'drawn', 'elevation')
+        evidence = {**plan, 'pitch_source': source}
+        sections, flags = derive_roof([block], observed, {'A': evidence}, [], data)
+        check(sections[0]['ends']['x0'] == ('gable' if drawn else 'hip'), (source, sections))
+        check(len(flags) == 1 and 'Check the front eave.' in flags[0]['text'], flags)
+        check(('kept the gable' in flags[0]['text']) == drawn, flags)
+    choice = {'rect': block['rect'], 'kind': 'gable', 'pitch': 7}
+    sections, flags = derive_roof([block], observed, {'A': plan}, [choice], data)
+    check(sections[0]['pitch'] == 7 and not flags, (sections, flags))
+
+
+def test_measured_direction_beats_guesses_and_formats_photo_list():
+    from services.twin_roof_derive import derive_roof
+
+    block = {'id': 'A', 'rect': [0, 0, 28, 20], 'level': 'down', 'plate': 9}
+    measured = {'ridge': 'x', 'ends': {'x0': 'hip'}, 'pitch': 11, 'pitch_error': .5,
+                'height': 18.2, 'error': 1, 'photos': ['4', '5', '6']}
+    flag = 'Check the front eave.'
+    data = {'blocks': {'A': measured}, 'flags': [{'block': 'A', 'text': flag + ' ' + flag}]}
+    guess = {'ridge': 'y', 'kind': 'shed', 'low_side': 'x0', 'pitch': 6, 'pitch_source': 'default'}
+    sections, flags = derive_roof([block], {}, {'A': guess}, [], data)
+    check(sections[0]['ridge'] == 'x' and sections[0]['ends']['x0'] == 'hip', sections)
+    check(len(flags) == 1 and 'photos 4, 5 and 6' in flags[0]['text'], flags)
+    check(flags[0]['text'].count(flag) == 1, flags)
+    for evidence in ({**guess, 'pitch_source': 'drawn'}, {**guess, 'pitch_source': 'elevation'}):
+        sections, _ = derive_roof([block], {}, {'A': evidence}, [], data)
+        check(sections[0]['kind'] == 'shed' and sections[0]['low_side'] == 'x0', sections)
+    gambrel = {'break_ft': 4, 'lower_pitch': 20}
+    sections, _ = derive_roof([block], {}, {'A': {'kind': 'gable', 'ridge': 'y', 'gambrel': gambrel}}, [], data)
+    check(sections[0]['ridge'] == 'y' and sections[0]['gambrel'] == gambrel, sections)
+
+
+def test_saved_union_requires_clearance_and_no_member_edits():
+    from test_twin_roof_photos import A, SPAN
+    floors = {'down': 0, 'up': 10}
+    saved = {'rect': A['rect'], 'kind': 'gable', 'ridge': 'x', 'plate': 9, 'pitch': 5}
+    newer = {'rect': SPAN[0]['rect'], 'kind': 'hip', 'ridge': 'x', 'pitch': 7}
+    rear = [dict(SPAN[0], rect=[0, 10, 40, 24]), dict(SPAN[1], rect=[0, 0, 40, 10])]
+    for choice, member_edit in ((saved, []), (saved, [dict(newer, rect=rear[0]['rect'])])):
+        blocks, _, covered = tb._merge_photo_roofs(rear, {}, [choice, *member_edit], [], None, {}, floors=floors)
+        check(blocks == rear and not covered, (blocks, covered))
+        if member_edit:
+            sections, _ = tb.twin_roof_derive.derive_roof(blocks, {}, {}, [choice, *member_edit])
+            check(sections[0]['kind'] == 'hip' and sections[0]['pitch'] == 7, sections)
+    steep = {**saved, 'pitch': 12}
+    protected = {**steep, 'block': steep['rect']}
+    for picks, sections in (([steep], []), ([], [protected])):
+        blocks, _, covered = tb._merge_photo_roofs(SPAN, {}, picks, sections, None, {}, floors=floors)
+        check(len(blocks) == 1 and covered, (blocks, covered))
+        for extra_picks, extra_sections in (([newer], []), ([], [{**newer, 'block': newer['rect']}])):
+            blocks, _, covered = tb._merge_photo_roofs(
+                SPAN, {}, [*picks, *extra_picks], [*sections, *extra_sections], None, {}, floors=floors)
+            check(blocks == SPAN and not covered, (blocks, covered))
+    for fields in ({'kind': 'hip'}, {'ends': {'x0': 'hip'}}, {'plate': 5},
+                   {'kind': 'shed', 'low_side': 'x0'}, {'kind': 'flat'}):
+        blocks, _, covered = tb._merge_photo_roofs(SPAN, {}, [{**steep, **fields}], [], None, {}, floors=floors)
+        check(blocks == SPAN and not covered, (fields, blocks, covered))
+
+
+def test_smaller_photo_span_does_not_veto_a_saved_dormer_parent():
+    from services import twin_roof_photos
+    from test_twin_roof_photos import A, SPAN
+
+    parent = {'rect': A['rect'], 'kind': 'gable', 'ridge': 'x', 'pitch': 12, 'pitch_source': 'photos'}
+    span = twin_roof_photos.span_block(SPAN[:2], SPAN, ridge='x')
+    measurements = {'merges': [span], 'blocks': {span['id']: {'pitch': 11}}}
+    roofs, _, _ = tb._merge_photo_roofs(SPAN, {}, [], [], measurements, {}, floors={'down': 0, 'up': 10},
+                                        dormer_parents=[parent])
+    check(len(roofs) == 1 and roofs[0]['rect'] == A['rect'] and roofs[0]['carried_pitch'] == (12, 'photos'),
+          roofs)
+
+
+def _attic_draft():
+    from test_twin_roof_photos import ATTIC
+    building = copy.deepcopy(ATTIC)
+    building['id'] = 'house'
+    building['name'] = 'Invented house'
+    building.update(rooms=[], stairs=[], roof={'sections': [], 'extensions': []})
+    for wall in building['walls']:
+        wall.update(height=9, thickness=.5)
+    for level, name in zip(building['levels'], ('Ground floor', 'Upper floor')):
+        level['name'] = name
+        for i, (a, b) in enumerate(zip(level['outline'], level['outline'][1:] + level['outline'][:1])):
+            if any(w['level'] == level['id'] and {tuple(w['from']), tuple(w['to'])} == {tuple(a), tuple(b)}
+                   for w in building['walls']):
+                continue
+            building['walls'].append({'id': f"{level['id']}-{i}", 'level': level['id'],
+                                      'from': a, 'to': b, 'exterior': True, 'kind': 'exterior',
+                                      'height': level['ceiling'], 'thickness': .5})
+    return building
+
+
+def test_saved_union_small_refit_and_porch_overlap():
+    from test_twin_roof_photos import A, SPAN
+    floors = {'down': 0, 'up': 10}
+    pick = {**A, 'kind': 'gable', 'ridge': 'x', 'pitch': 9}
+    refitted = [dict(SPAN[0], rect=[0, 8, 40, 17.5]), SPAN[1],
+                dict(SPAN[2], rect=[0, 17.5, 40, 24])]
+    porch = {'rect': [7, -5, 22, .3], 'kind': 'shed', 'pitch': 4}
+    for original, sections in ((refitted, []), (SPAN, [porch])):
+        blocks, _, _ = tb._merge_photo_roofs(original, {}, [pick], sections, None, {}, floors=floors)
+        check(len(blocks) == 1, (original, sections, blocks))
+    for reach, expected in ((.3, False), (.5, True)):
+        profiles = tb._roof_photo_blocks(SPAN, {}, {b['id']: {} for b in SPAN}, [],
+                                        [dict(porch, rect=[7, -5, 22, reach])])
+        check(profiles[1]['protected'] == expected, profiles)
+
+
+def _attic_sources(building, *, photo=False, second_photo=False):
+    from PIL import Image
+    from test_twin_roof_photos import SIZE
+    engine_tests._fresh()
+    sheet = ts.save_source('drawing', 'attic.pdf', _pdf(2))
+    ts.set_page_roles([{'source': sheet, 'page': i, 'role': 'floor', 'building': 'house',
+                        'box': None, 'level': level['name']} for i, level in enumerate(building['levels'], 1)])
+    if photo:
+        raster = io.BytesIO()
+        Image.new('RGB', SIZE, 'tan').save(raster, format='JPEG')
+        ts.save_source('photo', 'attic.jpg', raster.getvalue(), part='house')
+        if second_photo:
+            raster = io.BytesIO()
+            Image.new('RGB', SIZE, 'blue').save(raster, format='JPEG')
+            ts.save_source('photo', 'attic-detail.jpg', raster.getvalue(), part='house')
+    return sheet
+
+
+def test_legacy_roof_still_checks_real_warnings():
+    from test_twin_build_draft import DraftReader
+    building = _attic_draft()
+    sheet = _attic_sources(building)
+    legacy = {'id': 'old-roof', 'rect': [0, 0, 40, 24], 'level': 'down',
+              'kind': 'hip', 'ridge': 'y', 'pitch': 7, 'plate': 9, 'overhang': 1}
+    building['roof']['sections'] = [legacy]
+    reader = DraftReader(answer={'building': building})
+    with patch.object(tb, '_read_roof_blocks', side_effect=lambda build, step, reader, ticket, result: result):
+        build = tb.start({'part': 'house', 'compose': False}, reader=reader, inline=True)
+        check(engine_tests._accept_all(build)['state'] == 'done', tb.status(build))
+    plan = ts.current()
+    house = next(b for b in plan['buildings'] if b['id'] == 'house')
+    roof = house['roof']['sections'][0]
+    roof.pop('block', None)
+    roof.update(src={'person': True, 'sheet': sheet, 'page': 1}, read_geometry={'rect': list(legacy['rect'])})
+    ts.push_round(plan, 'build')
+    build = tb.start({'part': 'house', 'compose': False}, reader=reader, inline=True)
+    state = engine_tests._accept_all(build)
+    cached = json.loads(tb._cache_path(state, _draft_step(state)).read_text(encoding='utf8'))['roof_blocks']
+    check(cached.get('legacy_lines'), cached)
+    check(any(issue['kind'] == 'hip_point' for issue in cached['issues']), cached)
+
+
+def test_merged_roof_person_edits():
+    from services import twin_edit, twin_roof_photos
+    from test_twin_build_draft import DraftReader
+    from test_twin_roof_photos import A, marks, pose
+
+    building = _attic_draft()
+
+    class Reader(DraftReader):
+        skip = False
+        dormer = False
+        separate_claim = False
+        reread = None
+
+        def __call__(self, kind, images, context, *, run, step):
+            if kind in ('heights', 'porch_measure'):
+                return {'photos': [], 'unsupported': []}
+            if kind == 'photo_map':
+                return {'from_side': 'front', 'blocks': [{'id': b['id'], 'sides': ['front']}
+                                                         for b in context['blocks']]}
+            if kind == 'roof_observe':
+                front = min(context['blocks'], key=lambda b: b['rect'][1])
+                return {'blocks': {front['id']: {'sides': {
+                    'front': {'kind': 'dormer', 'centre': 19, 'width': 6}}}} if self.dormer and not self.skip else {}}
+            if kind == 'roof_measure':
+                if self.skip:
+                    return {'skipped': True}
+                blocks = context['blocks']
+                shot = marks(twin_roof_photos.contexts(building, blocks), pose(),
+                             points=((0, 12, 21), (40, 12, 21)), ids=[b['id'] for b in blocks],
+                             eave=((6, 0, 9), (33, 0, 9)))
+                ctx = twin_roof_photos.contexts(building, blocks)
+                front = min(blocks, key=lambda b: b['rect'][1])['id']
+                upper = max(blocks, key=lambda b: b['plate'])['id']
+                photos = [shot]
+                if self.reread == 'member':
+                    photos = [marks(ctx, pose(), ids=[upper],
+                                    points=((0, 12.5, 21), (40, 12.5, 21)),
+                                    eave=((6, 8, 18), (33, 8, 18)))]
+                if self.reread in ('break', 'unsolved break'):
+                    shot['roofs'] = []
+                    shot['breaks'] = [[front, upper]]
+                    if self.reread == 'unsolved break':
+                        shot['openings'] = shot['openings'][:1]
+                if self.reread == 'no eave':
+                    shot['roofs'][0].pop('eaves')
+                if self.reread == 'one ridge end':
+                    shot['roofs'][0]['ridge']['ends_seen'][0] = False
+                if self.reread == 'front eave flag':
+                    photos = [marks(ctx, pose(), ids=[front], points=None,
+                                    eave=((6, 0, 11), (33, 0, 11)))]
+                if len(context['photo_sizes']) == 2:
+                    detail = (marks(ctx, pose(), index=1, ids=[front, upper],
+                                    points=((0, 12, 26), (40, 12, 26)))
+                              if self.reread == 'partial conflict'
+                              else {'photo': 1, 'openings': [], 'roofs': [], 'breaks': []})
+                    photos.append(detail)
+                if self.separate_claim:
+                    front = min(blocks, key=lambda b: b['rect'][1])
+                    separate = marks(twin_roof_photos.contexts(building, blocks), pose(), points=None,
+                                     ids=[front['id']], eave=((6, 0, 14), (33, 0, 14)))
+                    shot['roofs'].extend(separate['roofs'])
+                return {'photos': photos, 'unsupported': []}
+            return super().__call__(kind, images, context, run=run, step=step)
+
+    def build(reader):
+        state = engine_tests._accept_all(tb.start({'part': 'house', 'compose': False}, reader=reader, inline=True))
+        check(state['state'] == 'done', state)
+        cached = json.loads(tb._cache_path(state, _draft_step(state)).read_text(encoding='utf8'))['roof_blocks']
+        check(not cached.get('derive_error'), cached)
+        return _house()['roof']['sections'], cached
+
+    def edit(section, field, value):
+        twin_edit.save({'op': 'set', 'building': 'house', 'piece': section['id'],
+                        'field': field, 'value': value}, 'tester')
+
+    for main_edit in (None, ('pitch', 11), ('pitch', 7), ('kind', 'hip')):
+        _attic_sources(building, photo=True)
+        reader = Reader(answer={'building': building})
+        reader.dormer = main_edit in (None, ('pitch', 11))
+        sections, _ = build(reader)
+        main = next(s for s in sections if s.get('block') == A['rect'])
+        if main_edit:
+            edit(main, *main_edit)
+            reader.separate_claim = True
+        if reader.dormer:
+            dormer = next(s for s in sections if s.get('dormer_of'))
+            edit(dormer, 'pitch', 10)
+        for skipped in (False, True) if main_edit is None else (False,):
+            reader.skip = skipped
+            sections, cached = build(reader)
+            main_roofs = [s for s in sections if not s.get('dormer_of')]
+            check(len(main_roofs) == 1 and main_roofs[0].get('block') == A['rect'], (main_edit, skipped, sections))
+            if skipped:
+                check(abs(main_roofs[0]['pitch'] - 12) < .1 and main_roofs[0]['pitch_source'] == 'photos',
+                      main_roofs)
+                check(not cached['issues'], cached['issues'])
+            if reader.dormer:
+                kept = next((s for s in sections if s['id'] == dormer['id']), {})
+                check(kept.get('pitch') == 10 and kept.get('state') != 'ghost', (main_edit, skipped, sections))
+            if main_edit:
+                check(main_roofs[0][main_edit[0]] == main_edit[1] and not cached['flags'], (main_edit, cached))
+                check(any(issue['kind'] == 'upper_walls_cut' for issue in cached['issues']), (main_edit, cached))
+
+    def dormer_flags(did):
+        return [f for f in _house()['flags'] if f.get('piece') == did]
+
+    for mode in ('no eave', 'one ridge end', 'front eave flag', 'unsolved break',
+                 'break', 'member', 'partial conflict'):
+        _attic_sources(building, photo=True, second_photo=mode == 'partial conflict')
+        reader = Reader(answer={'building': building})
+        reader.dormer = True
+        sections, _ = build(reader)
+        main = next(s for s in sections if s.get('block') == A['rect'])
+        dormer = next(s for s in sections if s.get('dormer_of'))
+        did = dormer['id']
+        edit(dormer, 'pitch', 10)
+        reader.reread = mode
+        sections, cached = build(reader)
+        main_roofs = [s for s in sections if not s.get('dormer_of')]
+        if mode in ('no eave', 'one ridge end', 'front eave flag', 'unsolved break'):
+            check(len(main_roofs) == 1, (mode, sections))
+            check(main_roofs[0]['pitch'] == main['pitch'] and main_roofs[0]['pitch_source'] == 'photos',
+                  (mode, main_roofs))
+            check(any(s['id'] == did and s['pitch'] == 10 for s in sections), (mode, sections))
+            check(not dormer_flags(did), (mode, dormer_flags(did)))
+            continue
+
+        check(sorted(s['plate'] for s in main_roofs) == [9, 9, 18], (mode, sections))
+        check(not cached['issues'], cached['issues'])
+        flags = dormer_flags(did)
+        check(len(flags) == 1 and 'now separate roofs' in flags[0]['text'], (mode, flags))
+        if mode == 'break':
+            check(flags[0]['at'] == [20, 4], flags)
+            edit(main_roofs[-1], 'overhang', 2)
+            check(dormer_flags(did) == flags, dormer_flags(did))
+            lost = next(d for d in _house()['dormers'] if d['id'] == did)
+            check(lost['why'] == flags[0]['text'], lost)
+            current_round = ts.rounds()[-1]['id']
+            twin_edit.save({'op': 'delete', 'building': 'house', 'id': did}, 'tester')
+            check(not dormer_flags(did), dormer_flags(did))
+            ts.revert(current_round)
+            check(dormer_flags(did) == flags and any(d['id'] == did for d in _house()['dormers']), _house())
+        if mode in ('break', 'member'):
+            flag = flags[0]
+            twin_edit.save({'op': 'set', 'building': 'house', 'field': 'flag_ok',
+                            'value': {'index': _house()['flags'].index(flag), 'text': flag['text'], 'flag': flag}},
+                           'tester')
+            check(not dormer_flags(did) and flag in _house()['checked_flags'], _house()['flags'])
+            edit(main_roofs[-1], 'overhang', 2.5)
+            check(not dormer_flags(did), dormer_flags(did))
+            build(reader)
+            check(not dormer_flags(did) and flag in _house()['checked_flags'], _house()['flags'])
+
+    lower = copy.deepcopy(building)
+    lower['levels'] = lower['levels'][:1]
+    lower['walls'] = [w for w in lower['walls'] if w['level'] == 'down']
+    sheet = _attic_sources(lower)
+    sections, _ = build(Reader(answer={'building': lower}))
+    edit(sections[0], 'pitch', 5)
+    ts.set_page_roles([{'source': sheet, 'page': i, 'role': 'floor', 'building': 'house',
+                        'box': None, 'level': level['name']} for i, level in enumerate(building['levels'], 1)])
+    sections, cached = build(Reader(answer={'building': building}))
+    check(len(sections) == 1 and sections[0]['pitch'] == 5, sections)
+    check(not cached['flags'] and any(i['kind'] == 'upper_walls_cut' for i in cached['issues']), cached)
+
+
+def test_photo_roof_resume_and_keep_merged_edit():
+    from services import twin_edit, twin_place, twin_roof_photos
+    from test_twin_build_draft import DraftReader
+    from test_twin_roof_photos import A, marks, pose
+
+    building = _attic_draft()
+
+    class Reader(DraftReader):
+        def __init__(self):
+            super().__init__(answer={'building': building})
+            self.photo_calls = 0
+            self.fail = True
+            self.skip = False
+
+        def __call__(self, kind, images, context, *, run, step):
+            if kind in ('heights', 'porch_measure'):
+                return {'photos': [], 'unsupported': []}
+            if kind == 'photo_map':
+                return {'from_side': 'front', 'blocks': [{'id': b['id'], 'sides': ['front']}
+                                                         for b in context['blocks']]}
+            if kind == 'roof_observe':
+                return {'blocks': {}}
+            if kind == 'roof_measure':
+                self.photo_calls += 1
+                if self.fail:
+                    self.fail = False
+                    tb.stop(run)
+                    raise TimeoutError('invented read timeout')
+                if self.skip:
+                    return {'skipped': True}
+                ids = [b['id'] for b in context['blocks']]
+                check(len(ids) == 3, context['blocks'])
+                metrology = twin_roof_photos.contexts(building, context['blocks'])
+                shot = marks(metrology, pose(), points=((0, 12, 21), (40, 12, 21)), ids=ids,
+                             eave=((6, 0, 9), (33, 0, 9)))
+                return {'photos': [shot], 'unsupported': []}
+            return super().__call__(kind, images, context, run=run, step=step)
+
+    _attic_sources(building, photo=True)
+    reader = Reader()
+    build = tb.start({'part': 'house', 'compose': False}, reader=reader, inline=True)
+    state = engine_tests._accept_all(build)
+    check(state['state'] == 'stopped' and reader.photo_calls == 1, state)
+    path = tb._cache_path(state, _draft_step(state))
+    cached = json.loads(path.read_text(encoding='utf8'))
+    check(cached.get('roof_measure_pending') and not cached['roof_blocks'].get('roof_contract'), cached.keys())
+    with patch.object(twin_roof_photos, 'recommendations', side_effect=ValueError('invented calculation failure')) as calc:
+        settle = tb._settle
+        def interrupt(build, step, *args, **kwargs):
+            if step['kind'] == 'draft':
+                raise RuntimeError('invented interruption after the roof calculation')
+            return settle(build, step, *args, **kwargs)
+
+        with patch.object(tb, '_settle', side_effect=interrupt):
+            for _ in range(3):
+                tb.resume(build, reader=reader, inline=True)
+                check(tb.status(build)['state'] in ('failed', 'stopped'), tb.status(build))
+                cached = json.loads(path.read_text(encoding='utf8'))
+                check(cached.get('roof_measure_pending') and cached['roof_blocks'].get('roof_read'), cached.keys())
+        check(calc.call_count == 3 and reader.photo_calls == 2, (calc.call_count, reader.photo_calls))
+    cached['roof_blocks']['roof_contract'] = 1
+    cached.pop('roof_measure_pending', None)
+    cached.pop('roof_blocks_pending', None)
+    path.write_text(json.dumps(cached), encoding='utf8')
+    with patch.object(tb, '_settle', side_effect=interrupt):
+        tb.resume(build, reader=reader, inline=True)
+        upgraded = json.loads(path.read_text(encoding='utf8'))
+        check(upgraded['roof_blocks']['roof_contract'] == 2 and reader.photo_calls == 3, upgraded.keys())
+    tb.resume(build, reader=reader, inline=True)
+    state = engine_tests._accept_all(build)
+    check(state['state'] == 'done' and reader.photo_calls == 3, state)
+    house = _house()
+    sections = house['roof']['sections']
+    check(len(sections) == 1 and sections[0]['block'] == A['rect']
+          and sections[0]['pitch_source'] == 'photos', (sections, _trouble(state)))
+    roof = copy.deepcopy(sections[0])
+    cached = json.loads(path.read_text(encoding='utf8'))
+    check(not cached.get('roof_measure_pending'), cached.keys())
+    check(not cached['roof_blocks']['issues'], cached['roof_blocks']['issues'])
+    pose_ft = {'offset': [0, 0], 'angle': 0}
+    survey = {'projections': [{'side': 'front', 'feet': 3.25, 'label': "3' 3\""}]}
+    for evidence in (survey, survey, {}, survey):
+        twin_place.apply_survey(house, evidence, pose_ft)
+        check(house['roof']['sections'] == [roof], house['roof'])
+    twin_edit.save({'op': 'set', 'building': 'house', 'piece': roof['id'],
+                    'field': 'pitch', 'value': 11}, 'p1')
+    reader.skip = True
+    state = engine_tests._accept_all(tb.start({'part': 'house', 'compose': False}, reader=reader, inline=True))
+    check(state['state'] == 'done', state)
+    sections = _house()['roof']['sections']
+    check(len(sections) == 1 and sections[0]['block'] == A['rect'] and sections[0]['pitch'] == 11, sections)
+    photo = next(source['id'] for source in ts.sources() if source['kind'] == 'photo')
+    ts.set_photo_tags(photo, [])
+    photo_calls = reader.photo_calls
+    state = engine_tests._accept_all(tb.start({'part': 'house', 'compose': False}, reader=reader, inline=True))
+    check(state['state'] == 'done' and reader.photo_calls == photo_calls, state)
+    sections = _house()['roof']['sections']
+    check(len(sections) == 1 and sections[0]['block'] == A['rect'] and sections[0]['pitch'] == 11, sections)
+
+
+def test_roof_read_appends_only_successful_overlays_in_photo_order():
+    from PIL import Image
+    from services import twin_porch_photos, twin_roof_photos
+    from test_twin_build_draft import DraftReader
+    from test_twin_porch_metrology import photo_house, pixel_marks, SIZE
+
+    building = photo_house()
+    building['roof']['sections'] = [
+        {'id': 'body', 'kind': 'gable', 'rect': [-8, 0, 33, 21], 'plate': 10, 'pitch': 5,
+         'ridge': 'x', 'overhang': .75},
+        {'id': 'cover', 'kind': 'shed', 'rect': [2, -7, 20, 0], 'plate': 9, 'pitch': 2,
+         'low_side': 'y0', 'overhang': .75},
+    ]
+    geometry = twin_porch_photos.contexts(building)
+    calls = []
+
+    class OverlayReader(DraftReader):
+        def __call__(self, kind, images, context, *, run, step):
+            if kind == 'heights':
+                return {'photos': []}
+            if kind == 'photo_map':
+                return {'from_side': 'front', 'blocks': [{'id': b['id'], 'sides': ['front']}
+                                                         for b in context['blocks']]}
+            if kind == 'roof_observe':
+                return {'blocks': {}}
+            if kind == 'porch_measure':
+                rows = [pixel_marks(geometry, photo=i) for i in range(len(images))]
+                rows[1]['openings'] = rows[1]['openings'][:1]
+                return {'photos': rows, 'unsupported': []}
+            if kind == 'roof_measure':
+                calls.append((images, context))
+                return {'photos': [], 'unsupported': []}
+            return super().__call__(kind, images, context, run=run, step=step)
+
+    engine_tests._fresh()
+    sheet = ts.save_source('drawing', 'invented.pdf', _pdf(1))
+    ts.set_page_roles([{'source': sheet, 'page': 1, 'role': 'floor', 'building': 'house',
+                        'box': None, 'level': 'Ground floor'}])
+    sources = []
+    for i, shade in enumerate((35, 75, 115, 155)):
+        buf = io.BytesIO()
+        Image.new('RGB', SIZE, (shade,) * 3).save(buf, 'JPEG')
+        sources.append(ts.save_source('photo', f'invented-{i}.jpg', buf.getvalue(), part='house'))
+    photo_images = [ts.source_images(source)[0] for source in sources]
+    overlay = twin_roof_photos.overlay
+
+    def draw(raster, *args):
+        if raster.getpixel((0, 0))[0] == 115:
+            raise OSError('invented overlay failure')
+        return overlay(raster, *args)
+
+    with patch.object(twin_roof_photos, 'overlay', side_effect=draw):
+        state = engine_tests._accept_all(tb.start({'part': 'house', 'compose': False},
+                                                  reader=OverlayReader(answer={'building': building}), inline=True))
+    check(state['state'] == 'done' and len(calls) == 1, (state['state'], _trouble(state), len(calls)))
+    images, context = calls[0]
+    check(context['overlay_photos'] == [0, 3], context['overlay_photos'])
+    check(len(images) == 7 and images[1:5] == photo_images, 'All clean photos must precede the overlays.')
+    for image, shade in zip(images[5:], (35, 155)):
+        check(image['mime'] == 'image/jpeg', image['mime'])
+        with Image.open(io.BytesIO(base64.b64decode(image['b64']))) as raster:
+            check(raster.size == SIZE and raster.getpixel((0, 0))[0] == shade, raster.size)
+
+
+def test_saved_span_ignores_single_block_measurement():
+    from services import twin_roof_derive, twin_roof_photos
+    from test_twin_roof_photos import SPAN
+
+    span = twin_roof_photos.span_block(SPAN, SPAN)
+    span['carried_pitch'] = (12, 'photos')
+    measured = {'blocks': {span['id']: {'height': 21, 'error': .2, 'pitch': 8, 'pitch_error': .2,
+                                        'ridge': 'x', 'ends': {}, 'photos': ['1']}}}
+    for evidence, expected in (({}, (12, 'photos')),
+                               ({'pitch': 10, 'pitch_source': 'drawn'}, (10, 'drawn')),
+                               ({'pitch': 11, 'pitch_source': 'elevation'}, (11, 'elevation'))):
+        sections, _ = twin_roof_derive.derive_roof([span], {}, {span['id']: evidence}, [], measured)
+        section = sections[0]
+        check((section['pitch'], section['pitch_source']) == expected, section)
+
+
+def test_roof_overlay_request_budget():
+    from services.twin_draft import MAX_REQUEST_B64
+
+    diagram = {'b64': 'A' * 1024}
+    photos = [{'b64': 'B' * (5 * 1024 * 1024)}] * 3
+    overlays = [{'b64': 'C' * (2 * 1024 * 1024)}] * 3
+    images, indices = tb._roof_measure_images(diagram, photos, overlays, [0, 1, 2])
+    check(images == [diagram, *photos, overlays[0]] and indices == [0], (len(images), indices))
+    over_limit = [*photos, photos[0]]
+    images, indices = tb._roof_measure_images(diagram, over_limit, overlays, [0, 1, 2])
+    check(images == [diagram, *over_limit] and not indices, (len(images), indices))
+    check(sum(len(image['b64']) for image in images) > MAX_REQUEST_B64, len(images))
+
+
 TESTS = (
+    test_saved_span_ignores_single_block_measurement,
+    test_roof_overlay_request_budget,
+    test_measurement_precedence_and_alignment,
+    test_measured_ends_keep_drawings_and_choices_quiet,
+    test_measured_direction_beats_guesses_and_formats_photo_list,
+    test_saved_union_requires_clearance_and_no_member_edits,
+    test_smaller_photo_span_does_not_veto_a_saved_dormer_parent,
+    test_saved_union_small_refit_and_porch_overlap,
+    test_legacy_roof_still_checks_real_warnings,
+    test_photo_roof_resume_and_keep_merged_edit,
+    test_roof_read_appends_only_successful_overlays_in_photo_order,
+    test_merged_roof_person_edits,
     test_garbage_observation_uses_drawings_and_logs_once,
     test_remapped_person_window_uses_merged_carrier_id,
     test_cross_gable_evidence_ignores_touching_wing_and_porch,

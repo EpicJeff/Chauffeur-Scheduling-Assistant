@@ -473,7 +473,7 @@ class _BuildReader:
 
     def _key(self, kind, context, step):
         building = (context.get('building') or context.get('part') or {}).get('id', 'lot')
-        if kind in ('heights', 'porch_measure'):
+        if kind in ('heights', *self.reads.PHOTO_MEASURES):
             return re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{kind}')
         stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{step}')
         # Both paired reads carry step='draft'. Reserve their ordinals so OS
@@ -588,6 +588,11 @@ class _BuildReader:
         return answer
 
     def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset):
+        roof_contract = None
+        if kind == 'roof_measure':
+            from services.twin_roof_photos import ROOF_CONTRACT
+
+            roof_contract = ROOF_CONTRACT
         reservation = 0
         recorded = None
         try:
@@ -600,23 +605,26 @@ class _BuildReader:
                         and not path.is_file()):
                     self.notes.append(f'Missing optional recording {key}; kept draft heights.')
                     return {'photos': []}
-                if (kind == 'porch_measure' and path is not None and self.resume_dir is None
+                if (kind in self.reads.PHOTO_MEASURES and path is not None and self.resume_dir is None
                         and not path.is_file()):
-                    self.notes.append(f'Missing optional recording {key}; skipped porch photo measurements.')
+                    feature = 'porch' if kind == 'porch_measure' else 'roof'
+                    self.notes.append(f'Missing optional recording {key}; skipped {feature} photo measurements.')
                     return {'skipped': True}
                 if (kind in ('draft_tiles', 'stair_detail') and path is not None
                         and self.resume_dir is None and not path.is_file()):
                     raise ValueError(f'Incomplete detail recordings: missing {key}')
                 replay = path is not None and (self.resume_dir is None or path.is_file())
-                if replay and self.resume_dir is not None and kind == 'porch_measure':
+                if replay and self.resume_dir is not None and kind in self.reads.PHOTO_MEASURES:
                     recorded = self._load_recording(path, key, kind, step)
                     fragment, problems = self.reads.parse(kind, recorded['answer'], context)
                     replay = self.reads._usable(kind, fragment, problems) and not recorded['answer'].get('error')
+                    if roof_contract is not None:
+                        replay = replay and recorded.get('roof_contract') == roof_contract
                 if replay and self.resume_dir is not None and kind == 'heights':
                     recorded = self._load_recording(path, key, kind, step)
                     # Retry failed recordings. A valid empty answer still replays.
                     replay = self._height_read_error(recorded['answer'], context) is None
-                if replay and self.resume_dir is not None and kind in self.reads.DIAGNOSTIC_KINDS:
+                if replay and self.resume_dir is not None and kind in self.reads.DETAIL_KINDS:
                     recorded = self._load_recording(path, key, kind, step)
                     answer = recorded['answer']
                     replay = not (isinstance(answer, dict) and answer.get('error'))
@@ -650,7 +658,7 @@ class _BuildReader:
                     except (self.costs.CheckpointReached, self.reads.Cancelled):
                         raise
                     except Exception as exc:
-                        if kind not in ('heights', 'porch_measure'):
+                        if kind not in ('heights', *self.reads.PHOTO_MEASURES):
                             raise
                         answer = {'error': f'{type(exc).__name__}: {exc}'}
                     with self.lock:
@@ -676,6 +684,8 @@ class _BuildReader:
                             'kind': kind, 'step': step,
                             'context_digest': hashlib.sha256(json.dumps(context, sort_keys=True,
                                 ensure_ascii=False).encode('utf-8')).hexdigest(), 'stream': combined}
+                if roof_contract is not None:
+                    recorded['roof_contract'] = roof_contract
                 if kind in ('draft_tiles', 'stair_detail'):
                     recorded['detail_coordinates'] = context.get('detail_coordinates', 'feet')
                     views = [context.get('tile', {})] if kind == 'draft_tiles' else context.get('views', [])

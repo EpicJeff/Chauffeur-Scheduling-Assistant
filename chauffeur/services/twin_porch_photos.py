@@ -418,9 +418,7 @@ def _anchor(view, porch):
 
 
 def _estimate(marks):
-    weights = [1 / max(.001, mark['error']) ** 2 for mark in marks.values()]
-    total = sum(weights)
-    return sum(w * mark['position'] for w, mark in zip(weights, marks.values())) / total, total ** -.5
+    return metrology.weighted_estimate((mark['position'], mark['error']) for mark in marks.values())
 
 
 def _align(groups, number, marks):

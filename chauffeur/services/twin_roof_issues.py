@@ -4,6 +4,7 @@ from services.twin_model_supports import is_supported
 
 
 _EPS = 1e-9
+_BLOCK_SNAP = .5
 
 
 def _end_kind(section, end):
@@ -109,7 +110,7 @@ def _full_height(wall):
     return wall.get('exterior') is True and wall.get('height', 0) >= 6
 
 
-def _bearing_area(rect, level, walls):
+def _bearing_area(rect, level, walls, covered=()):
     """One-foot cells, weighted at the edges, over the full-height area only.
 
     Draft rooms are not read yet. Use the nearest wall to distinguish a
@@ -133,6 +134,8 @@ def _bearing_area(rect, level, walls):
             point = ((left + right) / 2, (front + rear) / 2)
             if not _inside(point, outline):
                 continue
+            if any(r[0] <= point[0] <= r[2] and r[1] <= point[1] <= r[3] for r in covered):
+                continue
             distances = [(_distance(point, w), w) for w in walls]
             nearest = min(d for d, _ in distances)
             if all(_full_height(w) for d, w in distances if d <= nearest + _EPS):
@@ -140,7 +143,7 @@ def _bearing_area(rect, level, walls):
     return area
 
 
-def roof_issues(building) -> list[dict]:
+def roof_issues(building, *, covered=()) -> list[dict]:
     """Find contradictions without changing the building or deciding its roof."""
     levels = building.get('levels', [])
     sections = [s for s in building.get('roof', {}).get('sections', [])
@@ -149,6 +152,19 @@ def roof_issues(building) -> list[dict]:
     ground = min((l['elevation'] for l in levels), default=0)
     upper = [l for l in levels if l['elevation'] > ground]
     roofs = []
+    supported = {}
+    for sid, level_id, rect in covered:
+        section = next((s for s in sections if s['id'] == sid), None)
+        level = next((l for l in levels if l['id'] == level_id), None)
+        if section is None or level is None:
+            continue
+        x0, y0, x1, y1 = rect
+        outer = section['rect']
+        if (outer[0] > x0 or outer[1] > y0 or outer[2] < x1 or outer[3] < y1
+                or min(a * x + b * y + c for a, b, c in _planes(section)
+                       for x in (x0, x1) for y in (y0, y1)) < level['elevation'] + 4 - _EPS):
+            continue
+        supported.setdefault((sid, level_id), []).append(rect)
     for section in sections:
         x0, y0, x1, y1 = section['rect']
         overhang = section.get('overhang', 0)
@@ -161,7 +177,14 @@ def roof_issues(building) -> list[dict]:
         for index, wall in enumerate(walls):
             if wall.get('level') != level['id'] or not _full_height(wall):
                 continue
-            if _cut_length(wall, level['elevation'] + wall['height'], roofs) < 3 - _EPS:
+            # The renderer caps attic walls against the visible roof. A
+            # certified attic span is only exempt where that roof covers the wall.
+            wall_roofs = [roof for section, roof in zip(sections, roofs)
+                          if not any(all(r[0] - _BLOCK_SNAP <= x <= r[2] + _BLOCK_SNAP
+                                         and r[1] - _BLOCK_SNAP <= y <= r[3] + _BLOCK_SNAP
+                                         for x, y in (wall['from'], wall['to']))
+                                     for r in supported.get((section['id'], level['id']), []))]
+            if _cut_length(wall, level['elevation'] + wall['height'], wall_roofs) < 3 - _EPS:
                 continue
             axis = 0 if abs(wall['to'][0] - wall['from'][0]) < abs(wall['to'][1] - wall['from'][1]) else 1
             line = (wall['from'][axis] + wall['to'][axis]) / 2
@@ -187,7 +210,8 @@ def roof_issues(building) -> list[dict]:
             if section['plate'] > level['elevation']:
                 continue
             level_walls = [w for w in walls if w.get('level') == level['id']]
-            if _bearing_area(section['rect'], level, level_walls) + _EPS < width * depth / 2:
+            if _bearing_area(section['rect'], level, level_walls,
+                             supported.get((sid, level['id']), ())) + _EPS < width * depth / 2:
                 continue
             issues.append({'id': f"bears_below_floor:{sid}:{level['id']}", 'section': sid,
                            'kind': 'bears_below_floor',
