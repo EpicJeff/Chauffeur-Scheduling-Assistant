@@ -51,6 +51,9 @@ class Reader(ReplayReader):
         elif kind == 'heights':
             self.kinds.append(kind)
             result = {'photos': []}
+        elif kind == 'roof_measure':
+            self.kinds.append(kind)
+            result = {'photos': [], 'unsupported': []}
         else:
             result = super().__call__(kind, images, context, run=run, step=step)
         twin_cost.record('step:' + kind, [{'model': 'anthropic:claude-sonnet-5-5',
@@ -106,6 +109,8 @@ def scenario_record_replay_and_redaction():
     check([(key, kind) for key, kind in roof_reads if kind in ('photo_map', 'roof_observe')] == [
         ('main-house-draft-3', 'photo_map'), ('main-house-draft-4', 'roof_observe'),
     ], roof_reads)
+    check([(key, kind) for key, kind in roof_reads if kind == 'roof_measure'] ==
+          [('main-house-roof_measure', 'roof_measure')], roof_reads)
     for path in saved:
         row = json.loads(path.read_text())
         check({'answer', 'usage', 'model', 'kind', 'step', 'context_digest'} <= row.keys(), row.keys())
@@ -207,6 +212,37 @@ def scenario_heights_record_resume_and_legacy_replay():
         check(run(root, resume=recordings, reader=reader) == 0, 'resume with an unusable heights recording')
         check(reader.kinds == ['heights'] and path.read_bytes() == saved and ceiling(root) == 10,
               (answer, reader.kinds))
+
+
+def scenario_roof_contract_resume_refreshes_once():
+    from services import model_pools, storage, twin_reads
+
+    engine_tests._fresh()
+    tool = _tool()
+    answer = {'photos': [], 'unsupported': []}
+    context = {'building': {'id': 'invented'}, 'photo_sizes': [[120, 90]], 'overlay_photos': []}
+    calls = []
+
+    def read(kind, images, ctx, *, run, step):
+        calls.append(kind)
+        return answer
+
+    with tempfile.TemporaryDirectory(prefix='twin_live_roof_contract_') as root:
+        recordings = Path(root)
+        path = recordings / 'invented-roof_measure.json'
+        old = {'answer': answer, 'kind': 'roof_measure', 'step': 'draft', 'roof_contract': 1}
+        path.write_text(json.dumps(old), encoding='utf-8')
+        options = dict(reads=twin_reads, costs=twin_cost, pools=model_pools, storage=storage, budget=1,
+                       model='claude', secrets=[], record_dir=None, reader=read, ceiling=lambda kind: .01)
+        invoke = ('roof_measure', [], context)
+        replay = tool._BuildReader(**options, replay_dir=recordings)
+        check(replay(*invoke, run='test', step='draft') == answer and not calls, 'legacy offline replay is free')
+        resume = tool._BuildReader(**options, replay_dir=None, resume_dir=recordings)
+        check(resume(*invoke, run='test', step='draft') == answer, 'contract 1 reply refreshes')
+        check(json.loads(path.read_text(encoding='utf-8'))['roof_contract'] == 2, 'contract 2 is recorded')
+        resume = tool._BuildReader(**options, replay_dir=None, resume_dir=recordings)
+        check(resume(*invoke, run='test', step='draft') == answer and calls == ['roof_measure'],
+              'the next resume reuses the contract 2 reply')
 
 
 def scenario_budget_and_unsafe_storage():
@@ -631,6 +667,7 @@ if __name__ == '__main__':
     import traceback
     failed = 0
     for fn in (scenario_record_replay_and_redaction, scenario_heights_record_resume_and_legacy_replay,
+               scenario_roof_contract_resume_refreshes_once,
                scenario_budget_and_unsafe_storage,
                scenario_real_ceiling, scenario_pause_decisions, scenario_stream_record_replay,
                scenario_roles_and_terminal_pause, scenario_repeated_keys_and_error_redaction,

@@ -14,7 +14,6 @@ _EPS = 1e-6
 _READ_WELD = .1 + _EPS
 _ROOM_CLOSURES = ('rooms', 'migration', 'rooms_verify', 'rooms_corner')
 _SEPARATOR = 'I added an invisible wall here to keep two rooms apart; check it.'
-_DORMER = 'This dormer lost its roof; place it again.'
 
 
 def _migrate_extensions(value):
@@ -891,6 +890,28 @@ def _dormer_sections(dormer, parent):
     return roofs.dormer_sections(dormer, parent)
 
 
+def _split_dormer_block(dormer, old_roof, new_roofs):
+    if not _person(dormer) or not (old_roof and old_roof.get('block')):
+        return None
+    old_sections = _dormer_sections(dormer, old_roof)
+    if not old_sections:
+        return None
+    old = old_roof['block']
+    blocks = [r for r in new_roofs if r.get('block') and not is_supported(r)
+              and all(old[i] - 1 <= r['block'][i] and r['block'][i + 2] <= old[i + 2] + 1 for i in (0, 1))]
+    if len(blocks) < 2 or any(max(abs(a - b) for a, b in zip(r['block'], old)) <= 1 for r in blocks):
+        return None
+    footprint = old_sections[0]['rect']
+
+    def overlap(roof):
+        rect = roof['block']
+        return math.prod(max(0, min(rect[i + 2], footprint[i + 2]) - max(rect[i], footprint[i]))
+                         for i in (0, 1))
+
+    block = max(blocks, key=overlap)
+    return block if overlap(block) > 0 else None
+
+
 def _roofs(building, flat_roof, previous, cached_dormers, notes, *, migration=False):
     pinned = [deepcopy(r) for r in previous.get('roofs', []) if _person(r)]
     building['roofs'] = list(pinned)
@@ -993,14 +1014,25 @@ def _roofs(building, flat_roof, previous, cached_dormers, notes, *, migration=Fa
     for dormer in building['dormers']:
         parent = by_id.get(dormer.get('roof'))
         if _dormer_sections(dormer, parent):
+            if dormer.get('state') != 'ghost':
+                roofs.clear_dormer_loss(building, dormer['id'])
             continue
-        dormer['state'], dormer['why'] = 'ghost', _DORMER
+        if previous_loss := roofs.dormer_loss(building, dormer['id']):
+            dormer['state'], dormer['why'] = 'ghost', previous_loss['text']
+            continue
+        block = _split_dormer_block(dormer, old_roofs.get(dormer.get('roof')), building['roofs'])
+        text = roofs.DORMER_SPLIT if block else roofs.DORMER_LOST
+        dormer['state'], dormer['why'] = 'ghost', text
         at = twin_model._centroid(parent['area']) if parent else [0, 0]
-        flag = {'text': _DORMER, 'at': at, 'piece': dormer['id'],
-                'level': parent.get('level') if parent else dormer.get('level')}
+        level = parent.get('level') if parent else dormer.get('level')
+        if block:
+            rect = block['block']
+            at = [(rect[i] + rect[i + 2]) / 2 for i in (0, 1)]
+            level = block['level']
+        flag = {'text': text, 'at': at, 'piece': dormer['id'], 'level': level}
         if flag not in building['flags']:
             building['flags'].append(flag)
-            notes.append(_DORMER)
+            notes.append(text)
     for flag in flat_roof.get('flags', []):
         x0, y0, x1, y1 = flag['block_rect']
         converted = {**deepcopy(flag), 'at': [(x0 + x1) / 2, (y0 + y1) / 2]}

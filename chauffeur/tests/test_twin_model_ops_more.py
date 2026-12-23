@@ -480,6 +480,24 @@ def test_one_bad_dormer_is_flagged_and_every_other_op_proceeds():
     again = _apply(out, {'op': 'set', 'building': 'B1', 'id': 'dining', 'field': 'name', 'value': 'Eat'})
     check(len([f for f in _b(again)['flags'] if f.get('piece') == dormer['id']]) == 1, _b(again)['flags'])
 
+    flagged = next(f for f in _b(again)['flags'] if f.get('piece') == dormer['id'])
+    ticked = _apply(again, {'op': 'set', 'building': 'B1', 'field': 'flag_ok',
+                            'value': {'index': _b(again)['flags'].index(flagged), 'text': text}})
+    check(flagged in _b(ticked)['checked_flags'], _b(ticked)['checked_flags'])
+    check(not any(f.get('piece') == dormer['id'] for f in _b(ticked)['flags']), _b(ticked)['flags'])
+    ticked = _apply(ticked, {'op': 'set', 'building': 'B1', 'id': 'dining', 'field': 'name', 'value': 'Dining room'})
+    check(not any(f.get('piece') == dormer['id'] for f in _b(ticked)['flags']), _b(ticked)['flags'])
+    # A rebuild can report the same lost roof at a different position.
+    rebuilt = copy.deepcopy(_b(ticked))
+    _bridge._roofs(rebuilt, {'sections': []}, _b(ticked), [], [])
+    check(not any(f.get('piece') == dormer['id'] for f in rebuilt['flags']), rebuilt['flags'])
+    _by_id(_b(ticked)['dormers'], dormer['id']).update(edge=dormer['edge'], state='settled')
+    placed = _apply(ticked, {'op': 'set', 'building': 'B1', 'id': 'dining', 'field': 'name', 'value': 'Dining'})
+    check(flagged not in _b(placed)['checked_flags'], _b(placed)['checked_flags'])
+    lost_again = _apply(placed, {'op': 'delete', 'building': 'B1', 'id': roof['id']})
+    check(any(f.get('piece') == dormer['id'] and f['text'] == text for f in _b(lost_again)['flags']),
+          _b(lost_again)['flags'])
+
 
 def test_dormer_reaches_the_roof_whatever_the_pitch():
     # A 20 x 10 gable roof, ridge along x at y 5, gables at x 0 and x 20.

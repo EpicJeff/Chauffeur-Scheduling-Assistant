@@ -270,6 +270,17 @@ def test_synthetic_bears_below_floor_only_over_full_height_walls():
     check(not _of(issues, 'bears_below_floor'), ('over a knee-wall room it is skipped', _summary(issues)))
 
 
+def test_covered_attic_wall_snap_tolerance():
+    from services.twin_roof_issues import roof_issues
+    building = _box(10)
+    building['roof']['sections'][0]['pitch'] = 12
+    for offset, should_warn in ((.3, False), (.6, True)):
+        building['walls'] = [{'id': 'attic', 'level': 'L2', 'from': [0, 7 - offset], 'to': [30, 7 - offset],
+                              'height': 8, 'exterior': True}]
+        issues = roof_issues(building, covered=[('r_box', 'L2', [0, 7, 30, 13])])
+        check(bool(_of(issues, 'upper_walls_cut')) == should_warn, (offset, issues))
+
+
 def test_upper_wall_issue_endpoints_are_private_feet_coordinates():
     building = _box(10)
     before = copy.deepcopy(building)
@@ -295,6 +306,7 @@ TESTS = (
     test_synthetic_hip_ridge_direction,
     test_synthetic_hip_tolerance,
     test_synthetic_upper_walls_cut,
+    test_covered_attic_wall_snap_tolerance,
     test_synthetic_bears_below_floor_only_over_full_height_walls,
     test_upper_wall_issue_endpoints_are_private_feet_coordinates,
 )

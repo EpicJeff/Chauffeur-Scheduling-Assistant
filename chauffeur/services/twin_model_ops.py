@@ -1065,6 +1065,8 @@ def _delete(building, pid, before, fixtures=()):
             if name == 'anchors':
                 release_anchor_device(building, piece, before)
             building[name].remove(piece)
+            if name == 'dormers':
+                roofs.clear_dormer_loss(building, pid)
             if name == 'fireplaces':
                 twin_room_fireplaces.remove_hung_items(building, pid)
             if name == 'roofs':
@@ -1397,7 +1399,6 @@ def _union(polygons):
 
 
 def _follow_dormers(building, before):
-    text = 'This dormer lost its roof; place it again.'
     def edge_of(roof, edge):
         # One bad dormer is flagged and skipped (M5); it never refuses the op.
         if (roof is None or type(edge) is not int or not 0 <= edge < len(roof.get('edges', []))
@@ -1412,6 +1413,13 @@ def _follow_dormers(building, before):
         if edge is not None:
             length = math.dist(roof['area'][edge], roof['area'][(edge + 1) % len(roof['area'])])
             dormer['at'] = max(0, min(length, dormer['at']))
+            if dormer.get('state') != 'ghost':
+                roofs.clear_dormer_loss(building, dormer['id'])
+                if dormer.get('why') in roofs.DORMER_LOSS_TEXTS:
+                    dormer.pop('why')
+            continue
+        if previous := roofs.dormer_loss(building, dormer['id']):
+            dormer.update(state='ghost', why=previous['text'])
             continue
         old = before['roofs'].get(dormer.get('roof'))
         at, level = None, None
@@ -1430,15 +1438,12 @@ def _follow_dormers(building, before):
                 at = [sum(p[i] for p in area) / len(area) for i in (0, 1)]
                 level = source.get('level')
                 break
-        previous = next((f for f in building['flags']
-                         if f.get('piece') == dormer['id'] and f.get('text') == text), None)
         if at is None:
             at, level = hosts.last_position(building, dormer, {}, before)
         if level is None:
             level = levels[-1] if levels else None
-        dormer.update(state='ghost', why=text)
-        if previous is None:
-            building['flags'].append({'level': level, 'at': at, 'piece': dormer['id'], 'text': text})
+        dormer.update(state='ghost', why=roofs.DORMER_LOST)
+        building['flags'].append({'level': level, 'at': at, 'piece': dormer['id'], 'text': roofs.DORMER_LOST})
 
 
 def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
@@ -1482,8 +1487,10 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
         flag = flags.pop(index)
         piece = next((p for name in ('openings', 'anchors', 'items', 'devices', 'dormers')
                       for p in building.get(name, []) if p['id'] == flag.get('piece')), None)
+        if piece is not None and roofs.is_dormer_loss(flag, piece['id']):
+            roofs.clear_dormer_loss(building, piece['id'])
         if (text == twin_model.NOT_CLOSED or piece is not None
-                and text in (*hosts._texts(piece), 'This dormer lost its roof; place it again.')):
+                and text in (*hosts._texts(piece), *roofs.DORMER_LOSS_TEXTS)):
             if flag not in building.setdefault('checked_flags', []):
                 building['checked_flags'].append(deepcopy(flag))
         return

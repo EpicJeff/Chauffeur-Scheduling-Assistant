@@ -1,4 +1,4 @@
-"""Pinhole camera fit and propagation of image-mark errors into porch geometry."""
+"""Pinhole camera fit and propagation of image-mark errors into building geometry."""
 from dataclasses import dataclass
 from itertools import combinations
 import math
@@ -44,7 +44,12 @@ def _projection(params, points, size):
 
 
 def project(params, points, size):
-    return _projection(np.asarray(params), np.asarray(points), size)[0]
+    return project_with_depth(params, points, size)[0]
+
+
+def project_with_depth(params, points, size):
+    """Return image pixels and signed distance along the camera's forward axis."""
+    return _projection(np.asarray(params), np.asarray(points), size)
 
 
 def _jacobian(function, value, steps):
@@ -270,6 +275,37 @@ def _pose(camera):
 def _marks(pixels):
     points = np.asarray(pixels, dtype=float).ravel()
     return points, np.full_like(points, .1), None
+
+
+def weighted_estimate(marks):
+    """Combine independent (value, interval) pairs by inverse variance."""
+    marks = list(marks)
+    weights = [1 / max(.001, error) ** 2 for _, error in marks]
+    total = sum(weights)
+    return sum(weight * value for weight, (value, _) in zip(weights, marks)) / total, total ** -.5
+
+
+def vertical_hits(camera, points, axis, coordinate, *, plane_error=0):
+    """Intersect pixels with a wall plane, retaining shared pose error in the mean."""
+    def hits(params, pixels, offset):
+        rays = _rays(params, pixels.reshape(-1, 2), camera.size)
+        if np.any(np.abs(rays[:, axis]) < .01):
+            raise ValueError('Viewing rays are nearly parallel to the reference plane.')
+        distance = (coordinate + offset[0] - params[axis + 1]) / rays[:, axis]
+        if np.any(distance <= 0):
+            raise ValueError('The marked point lies behind the camera.')
+        return params[1:4] + rays * distance[:, None]
+
+    def quantities(*args):
+        world = hits(*args)
+        return np.r_[world.ravel(), world[:, 2].mean(), world[-1, 2] - world[0, 2]]
+
+    offset = np.zeros(1)
+    values = (camera.params, np.ravel(points), offset)
+    world = hits(*values)
+    error, _ = _uncertainty(quantities, _pose(camera), _marks(points),
+                            (offset, np.array([.01]), np.array([[(plane_error / _INTERVAL) ** 2]])))
+    return world, error[:-2].reshape(-1, 3), float(error[-2]), float(error[-1])
 
 
 def row_hit(camera, shaft, start, end):

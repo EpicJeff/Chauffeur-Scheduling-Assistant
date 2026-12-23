@@ -14,23 +14,27 @@ from services.twin_roof_derive import pitch_from_evidence, ridge_form
 KINDS = ('sheet_roles', 'outline', 'walls', 'openings', 'rooms', 'registration',
          'roof', 'pitch', 'plot', 'site', 'finishes', 'photo_parts',
          'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe', 'heights',
-         'draft_tiles', 'stair_detail', 'porch_measure')
+         'draft_tiles', 'stair_detail', 'porch_measure', 'roof_measure')
 MAX_OUTPUT = {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384,
               'openings': 16384, 'rooms': 16384, 'registration': 4096,
               'roof': 8192, 'pitch': 2048, 'plot': 8192, 'site': 8192,
               'finishes': 8192, 'photo_parts': 2048,
               'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
               'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000,
-              'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000}
+              'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000, 'roof_measure': 10000}
 THINKING = {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
-            'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low', 'porch_measure': 'medium'}
+            'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low', 'porch_measure': 'medium',
+            'roof_measure': 'medium'}
 TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
            'photo_map': 120, 'roof_observe': 240, 'heights': 120,
-           'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300}
+           'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300, 'roof_measure': 300}
 OUTPUT_CAP = {'anthropic': 64000, 'openai': 64000, 'gemini': 65536}
 DETAIL_KINDS = ('draft_tiles', 'stair_detail')
-DIAGNOSTIC_KINDS = (*DETAIL_KINDS, 'porch_measure')
-DRAFT_STREAM_KINDS = THINKING.keys() - {'porch_measure'}
+PHOTO_MEASURES = ('porch_measure', 'roof_measure')
+PHOTO_BATCH_LIMIT = 8
+ROOF_MEASURE_IMAGE_LIMIT = 1 + 2 * PHOTO_BATCH_LIMIT  # Diagram, clean photos, then overlays.
+DIAGNOSTIC_KINDS = (*DETAIL_KINDS, *PHOTO_MEASURES)
+DRAFT_STREAM_KINDS = THINKING.keys() - set(PHOTO_MEASURES)
 
 _DIM_NUMBER = r'\d+(?:\.\d+)?'
 _FEET_MARK = r"['′’]|ft\b\.?|feet\b"
@@ -307,6 +311,40 @@ only when the post's contact with the porch floor is visible. Set
 hidden_possible if a post could be obscured, including behind another post.
 Use unsupported for photos or porches you cannot reliably identify.
 Output pixel marks and ids only. Do not estimate dimensions.'''
+PROMPTS['roof_measure'] = '''Mark the visible roof features in photos of one building.
+The first image is the block diagram; it has no photo index. Then come the
+photos, with zero-based indices in photo_sizes and photo_map. Last come
+overlays: copies of the photos listed in overlay_photos, in that order. On an
+overlay each coloured line is the top of a block's walls, computed from the
+drawings, labelled with the block id. Lines may be a few feet off and may pass
+behind nearer parts. Use the overlay to tell which block is which. Mark
+pixels on the clean photo.
+
+All points are [x,y] pixels from the top left at the supplied size. Return JSON:
+{photos:[{photo,openings:[{id,corners}],roofs:[{blocks:[id],ridge?:{points,ends_seen},
+peak?:{side,point},eaves?:[{side,points}]}],breaks:[[id,id]]}],
+unsupported:[{photo,block,reason}]}.
+
+Go through each photo and list every main roof surface you can see: every
+ridge line, every gable apex and every eave line. Then give each the block or
+blocks it covers. Expect several per photo. Small porch, bay and dormer roofs
+are not block roofs; leave them out.
+A block's roof often starts at a lower wall top than its own: when one unbroken slope runs
+from a low block's eave up past the wall-top line of a higher block to one
+ridge, list all the blocks under that whole roof, front and rear, in blocks.
+When you see a wall, eave or step between two blocks' roofs, list that pair in breaks.
+ridge: two points as far apart as possible along the visible ridge.
+ends_seen[i] is true only where the ridge really ends; false where it is
+hidden or cut off.
+peak: the apex of a gable that stands on a block's end wall, with that side.
+eaves: two points along a visible eave. Sides are front, rear, left or right
+as on the diagram.
+Openings: for photos in overlay_photos return an empty list. For other
+photos mark the drawn openings you recognise, bottom-left, bottom-right,
+top-right, top-left.
+Use only supplied ids. Leave out a feature only when you cannot tell which
+block it belongs to; put that block in unsupported. A block that is not in
+the photo needs no entry. Output JSON only, no feet, pitches or roof forms.'''
 PROMPTS['roof_observe'] = '''Observe the visible roof features of each block,
 without choosing a roof form. The first image is the top-view block diagram
 with the street/front marked; all remaining images are photos in order.
@@ -1402,6 +1440,119 @@ def _parse_heights(answer, v, context):
     return out
 
 
+def _photo_point(point, size):
+    return (isinstance(point, list) and len(point) == 2 and all(map(_number, point))
+            and 0 <= point[0] < size[0] and 0 <= point[1] < size[1])
+
+
+def _photo_points(value, size, count):
+    return (isinstance(value, list) and len(value) == count and all(_photo_point(p, size) for p in value)
+            and len({tuple(p) for p in value}) == count)
+
+
+def _known(value, ids):
+    return isinstance(value, str) and value in ids
+
+
+def _photo_openings(raw, out, size, ids, v, path):
+    seen = {item['id'] for item in out}
+    for j, opening in enumerate(raw):
+        if (not isinstance(opening, dict) or not _known(opening.get('id'), ids)
+                or opening['id'] in seen or not _photo_points(opening.get('corners'), size, 4)):
+            v.bad(f'{path}.openings[{j}]', 'dropped an unknown, duplicate or invalid opening mark')
+            continue
+        corners = opening['corners']
+        edges = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(corners, corners[1:] + corners[:1])]
+        turns = [a[0] * b[1] - a[1] * b[0] for a, b in zip(edges, edges[1:] + edges[:1])]
+        if max(turns) >= -1:
+            v.bad(f'{path}.openings[{j}]', 'dropped corners outside the supplied rectangular order')
+            continue
+        out.append({'id': opening['id'], 'corners': corners})
+        seen.add(opening['id'])
+
+
+def _parse_roof_measure(answer, v, context):
+    sizes = context.get('photo_sizes', [])
+    openings = {row['id'] for row in context.get('openings', [])}
+    blocks = {row['id'] for row in context.get('blocks', [])}
+    sides = ('front', 'rear', 'left', 'right')
+    if not all(isinstance(answer.get(key), list) for key in ('photos', 'unsupported')):
+        v.bad('roof_measure', 'expected photos and unsupported lists')
+        return {}
+
+    def photo_row(row):
+        return isinstance(row, dict) and type(row.get('photo')) is int and 0 <= row['photo'] < len(sizes)
+
+    def block_list(ids):
+        return (isinstance(ids, list) and ids and all(_known(key, blocks) for key in ids)
+                and len(set(ids)) == len(ids))
+
+    photos, unsupported = {}, []
+    for i, row in enumerate(answer['photos']):
+        path = f'roof_measure.photos[{i}]'
+        if not photo_row(row):
+            v.bad(path, 'expected a photo index')
+            continue
+        if not any(isinstance(row.get(key), list) for key in ('openings', 'roofs', 'breaks')):
+            v.bad(path, 'expected opening, roof and break lists')
+            continue
+        index = row['photo']
+        size = sizes[index]
+        out = photos.setdefault(index, {'photo': index, 'openings': [], 'roofs': [], 'breaks': []})
+        lists = {}
+        for key in ('openings', 'roofs', 'breaks'):
+            value = row.get(key)
+            if not isinstance(value, list):
+                v.bad(f'{path}.{key}', 'expected a list')
+                value = []
+            lists[key] = value
+        _photo_openings(lists['openings'], out['openings'], size, openings, v, path)
+        for j, pair in enumerate(lists['breaks']):
+            if block_list(pair) and len(pair) == 2:
+                out['breaks'].append(pair)
+            else:
+                v.bad(f'{path}.breaks[{j}]', 'expected two distinct block ids')
+        for j, roof in enumerate(lists['roofs']):
+            where = f'{path}.roofs[{j}]'
+            if not isinstance(roof, dict) or not block_list(roof.get('blocks')):
+                v.bad(where, 'expected distinct known block ids')
+                continue
+            item = {'blocks': roof['blocks']}
+            if (ridge := roof.get('ridge')) is not None:
+                seen = ridge.get('ends_seen') if isinstance(ridge, dict) else None
+                if (isinstance(seen, list) and len(seen) == 2 and all(type(end) is bool for end in seen)
+                        and _photo_points(ridge.get('points'), size, 2)):
+                    item['ridge'] = {'points': ridge['points'], 'ends_seen': seen}
+                else:
+                    v.bad(f'{where}.ridge', 'invalid ridge mark')
+            if (peak := roof.get('peak')) is not None:
+                if (isinstance(peak, dict) and peak.get('side') in sides
+                        and _photo_point(peak.get('point'), size)):
+                    item['peak'] = {'side': peak['side'], 'point': peak['point']}
+                else:
+                    v.bad(f'{where}.peak', 'invalid peak mark')
+            eaves = roof.get('eaves', [])
+            if not isinstance(eaves, list):
+                v.bad(f'{where}.eaves', 'expected a list of eave marks')
+                eaves = []
+            for k, eave in enumerate(eaves):
+                if (isinstance(eave, dict) and eave.get('side') in sides
+                        and _photo_points(eave.get('points'), size, 2)):
+                    item.setdefault('eaves', []).append({'side': eave['side'], 'points': eave['points']})
+                else:
+                    v.bad(f'{where}.eaves[{k}]', 'invalid eave mark')
+            out['roofs'].append(item)
+    for i, row in enumerate(answer['unsupported']):
+        if (photo_row(row) and _known(row.get('block'), blocks)
+                and isinstance(row.get('reason'), str) and row['reason'].strip()):
+            unsupported.append({'photo': row['photo'], 'block': row['block'], 'reason': row['reason'].strip()[:400]})
+        else:
+            v.bad(f'roof_measure.unsupported[{i}]', 'expected a photo index, block id and reason')
+    if not photos and answer['photos'] and not unsupported:
+        return {}
+    return {'photos': list(photos.values()), 'unsupported': unsupported}
+
+
 def _parse_porch_measure(answer, v, context):
     sizes = context.get('photo_sizes', [])
     porch_ids = {p['id'] for p in context.get('porches', [])}
@@ -1419,14 +1570,6 @@ def _parse_porch_measure(answer, v, context):
     def photo_index(value):
         return type(value) is int and 0 <= value < len(sizes)
 
-    def point(point, size):
-        return (isinstance(point, list) and len(point) == 2 and all(map(_number, point))
-                and 0 <= point[0] < size[0] and 0 <= point[1] < size[1])
-
-    def points(value, size, count):
-        return (isinstance(value, list) and len(value) == count and all(point(p, size) for p in value)
-                and len({tuple(p) for p in value}) == count)
-
     photos, unsupported = {}, []
     for i, row in enumerate(answer['photos']):
         path = f'porch_measure.photos[{i}]'
@@ -1437,20 +1580,7 @@ def _parse_porch_measure(answer, v, context):
         index = row['photo']
         size = sizes[index]
         out = photos.setdefault(index, {'photo': index, 'openings': [], 'porches': []})
-        seen_openings = {item['id'] for item in out['openings']}
-        for j, opening in enumerate(row['openings']):
-            if (not isinstance(opening, dict) or not known(opening.get('id'), opening_ids)
-                    or opening['id'] in seen_openings or not points(opening.get('corners'), size, 4)):
-                v.bad(f'{path}.openings[{j}]', 'dropped an unknown, duplicate or invalid opening mark')
-                continue
-            corners = opening['corners']
-            edges = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(corners, corners[1:] + corners[:1])]
-            turns = [a[0] * b[1] - a[1] * b[0] for a, b in zip(edges, edges[1:] + edges[:1])]
-            if max(turns) >= -1:
-                v.bad(f'{path}.openings[{j}]', 'dropped corners outside the supplied rectangular order')
-                continue
-            out['openings'].append({'id': opening['id'], 'corners': corners})
-            seen_openings.add(opening['id'])
+        _photo_openings(row['openings'], out['openings'], size, opening_ids, v, path)
         seen_porches = {item['porch']: item for item in out['porches']}
         for j, porch in enumerate(row['porches']):
             if not isinstance(porch, dict) or not known(porch.get('porch'), porch_ids):
@@ -1470,8 +1600,8 @@ def _parse_porch_measure(answer, v, context):
                 v.bad(f'{path}.porches[{j}].posts', 'expected a list of post marks')
             for k, mark in enumerate(marks):
                 shaft = mark.get('shaft') if isinstance(mark, dict) else None
-                if (not points(shaft, size, 2) or math.dist(*shaft) < 6
-                        or mark.get('base') is not None and not point(mark['base'], size)):
+                if (not _photo_points(shaft, size, 2) or math.dist(*shaft) < 6
+                        or mark.get('base') is not None and not _photo_point(mark['base'], size)):
                     v.bad(f'{path}.porches[{j}].posts[{k}]', 'bad post mark makes its porch count undecided')
                     uncertain = True
                     continue
@@ -1650,6 +1780,8 @@ def parse(kind, answer, context=None):
         return _parse_heights(answer, v, context), v.problems
     if kind == 'porch_measure':
         return _parse_porch_measure(answer, v, context or {}) or {}, v.problems
+    if kind == 'roof_measure':
+        return _parse_roof_measure(answer, v, context or {}), v.problems
     if kind in ('draft_tiles', 'stair_detail'):
         return _parse_detail(kind, answer, v, context), v.problems
     if kind in ('photo_map', 'roof_observe'):
@@ -1893,7 +2025,7 @@ def parse(kind, answer, context=None):
 
 
 def _usable(kind, fragment, problems):
-    if kind == 'porch_measure':
+    if kind in PHOTO_MEASURES:
         return 'photos' in fragment and 'unsupported' in fragment
     if kind in ('draft_tiles', 'stair_detail'):
         return not problems or any(fragment.values())
@@ -1985,6 +2117,8 @@ def read(kind, images, context, *, run, step, checkpoint_checked=False):
         return {'error': 'Unknown twin read kind.'}
     if kind == 'stair_detail' and not images:
         return {'error': 'Stair detail requires drawing crop images.'}
+    if kind == 'roof_measure' and len(images or []) > ROOF_MEASURE_IMAGE_LIMIT:
+        return {'error': f'Roof measurement accepts at most {ROOF_MEASURE_IMAGE_LIMIT} images.'}
     try:
         settings = storage.get_settings()
         model, key = model_pools.credentials('twin', settings)
@@ -2082,6 +2216,8 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
         return {'error': 'Unknown twin read kind.'}
     if kind == 'stair_detail' and not images:
         return {'error': 'Stair detail requires drawing crop images.'}
+    if kind == 'roof_measure' and len(images or []) > ROOF_MEASURE_IMAGE_LIMIT:
+        return {'error': f'Roof measurement accepts at most {ROOF_MEASURE_IMAGE_LIMIT} images.'}
     if cancel.cancelled:
         raise Cancelled('Read stopped.')
     try:

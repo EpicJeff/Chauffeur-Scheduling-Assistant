@@ -10,6 +10,26 @@ from services.twin_model_supports import is_supported, carry_fields, wall_axis
 _EPS = 1e-8
 _SIDES = ('y0', 'x1', 'y1', 'x0')
 
+DORMER_LOST = 'This dormer lost its roof; place it again.'
+DORMER_SPLIT = 'Your dormer edit could not be kept because its roof is now separate roofs.'
+DORMER_LOSS_TEXTS = (DORMER_LOST, DORMER_SPLIT)
+
+
+def is_dormer_loss(flag, dormer_id):
+    return flag.get('piece') == dormer_id and flag.get('text') in DORMER_LOSS_TEXTS
+
+
+def dormer_loss(building, dormer_id):
+    """A loss keeps its reason even if its warning was acknowledged."""
+    return next((flag for name in ('checked_flags', 'flags') for flag in building.get(name, [])
+                 if is_dormer_loss(flag, dormer_id)), None)
+
+
+def clear_dormer_loss(building, dormer_id):
+    for name in ('flags', 'checked_flags'):
+        if name in building:
+            building[name] = [flag for flag in building[name] if not is_dormer_loss(flag, dormer_id)]
+
 
 def walled_gable_end_choices(section, building):
     """Same rectangular rake/open-porch contract as roof_box_contract.js."""
