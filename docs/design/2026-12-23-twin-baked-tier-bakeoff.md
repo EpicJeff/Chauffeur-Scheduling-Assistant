@@ -30,6 +30,7 @@ Measured 2026-12-23 on an isolated copy of the owner's house (export of 2026-12-
 
 - The house has 21 atlas pages of 2048 at 8 texels per foot, and 68,735 charts. Fixtures alone give 22 lamps and 339 lamp-page renders, about 15 pages per lamp.
 - The export does not say which placed devices are lamps. The timed run treats 7 of them as lamps to reach the owner's 29, so the page total is an estimate.
+- The export names the owner's imported models but does not contain their files, so they were missing from the timed scene. Lamps blocked by those models would take somewhat longer to bake.
 
 **One full pass: 19.0 minutes** (62 s to load, 1,079 s to bake) for 29 lamps, 404 lamp-page renders and 7,920 light samples.
 
