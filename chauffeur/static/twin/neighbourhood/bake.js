@@ -51,9 +51,39 @@ function sliceGeometry(object,start,count) {
   return g;
 }
 
+// Put all upright lap courses at world height in feet. Repair U only
+// where the original frame is measurable and does not follow the boards.
+function alignLapCourses(geometry) {
+  const {position,uv}=geometry.attributes;
+  const ft=.3048;
+  const origin=new THREE.Vector3(),edge=new THREE.Vector3(),other=new THREE.Vector3(),normal=new THREE.Vector3();
+  for(let i=0;i<position.count;i+=3){
+    origin.fromBufferAttribute(position,i);
+    edge.fromBufferAttribute(position,i+1).sub(origin);
+    other.fromBufferAttribute(position,i+2).sub(origin);
+    normal.crossVectors(edge,other).normalize();
+    if(Math.abs(normal.y)>1e-4)continue;
+    const {x:nx,z:nz}=normal;
+    const station=j=>(position.getX(j)*nz-position.getZ(j)*nx)/ft;
+    const height=j=>position.getY(j)/ft;
+    const a=i+1,b=i+2,dx=station(a)-station(i),dy=station(b)-station(i);
+    const dz=height(a)-height(i),dw=height(b)-height(i),det=dx*dw-dy*dz;
+    let repairU=false;
+    if(Math.abs(det)>=1e-7){
+      const u=uv.getX(a)-uv.getX(i),v=uv.getX(b)-uv.getX(i);
+      const du=(u*dw-v*dz)/det, tilt=(dx*v-dy*u)/det;
+      const s=uv.getY(a)-uv.getY(i),t=uv.getY(b)-uv.getY(i);
+      const across=(s*dw-t*dz)/det, up=(dx*t-dy*s)/det;
+      repairU=Math.max(Math.abs(Math.abs(du)-1),Math.abs(tilt),Math.abs(across),Math.abs(up-1))>=.004;
+    }
+    for(let j=i;j<i+3;j++)uv.setXY(j,repairU?station(j):uv.getX(j),height(j));
+  }
+}
+
 // Exported for focused filter tests; bakeType is the ownership boundary.
 export function extractExterior(twin, plan, tier) {
   const roles=SLOTS[tier==='low'?'low':'high'],pieces=new Map();
+  const tracedStreet=plan.neighbourhoodType&&!plan.neighbourhoodType.volume;
   const interior=new Set((plan.buildings||[]).flatMap(b=>{
     const walls=new Set((b.walls||[]).filter(w=>!w.exterior).map(w=>w.id));
     return [...walls,...(b.openings||[]).filter(o=>walls.has(o.wall)).map(o=>o.id)].map(id=>`${b.id}:${id}`);
@@ -92,11 +122,14 @@ export function extractExterior(twin, plan, tier) {
           const geometry=sliceGeometry(o,start,end-start),size=geometry.boundingBox.getSize(new THREE.Vector3());
           // Roof and opening cuts can leave structural siding in tiny panels.
           // Keep those panels so the street bake cannot open a hole at the rake.
-          if(!(range.kind==='wall'&&kind==='wall_skin')&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
+          const structural=range.kind==='wall'&&kind==='wall_skin'||
+            tracedStreet&&(kind==='storey_rim'||semantic==='roof-step');
+          if(!structural&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
           geometry.userData.partKind=kind;
           const openingId=range.pieceId||o.userData.pieceId;
           geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;
           const id=material?.userData.materialId||material?.userData.bakeMaterialId||role;
+          if(tracedStreet&&['wall_skin','storey_rim'].includes(kind)&&/^lap_siding_/.test(id))alignLapCourses(geometry);
           geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role};
           const key=JSON.stringify([slot,id]);
           if(!pieces.has(key))pieces.set(key,[]);pieces.get(key).push(geometry);
@@ -119,7 +152,9 @@ export function extractExterior(twin, plan, tier) {
             if(Math.abs(positions.array[i])<1e-8)positions.array[i]=0;
             if(parts[0].userData.slot.slot==='roof'&&i%3!==1)positions.array[i]*=1.0000002;
           }
-          result[slot]=mergeVertices(merged,1e-4);
+          // Clipped lap faces need the finer weld to preserve their UV gradients.
+          const lap=tracedStreet&&/^lap_siding_/.test(parts[0].userData.slot.id);
+          result[slot]=mergeVertices(merged,lap?1e-6:1e-4);
           result[slot].userData.slot=parts[0].userData.slot;
           let start=0;
           result[slot].userData.partRanges=parts.map(g=>{const count=g.attributes.position.count;const range={kind:g.userData.partKind,openingId:g.userData.openingId,start,count};start+=count;return range;});

@@ -1,11 +1,12 @@
 """Real buildTwin source bake, exterior filters, ownership and demo timings."""
 import json
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import sys
 from test_twin_neighbourhood_types_js import ROOT, LOADER, fixtures
 from twin_editor_dom import run_node
+from twin_neighbourhood_template_gate import HORIZONTAL_RAYS, run_wall_shards
 
-DRIVER = LOADER + r"""
+SETUP = LOADER + r"""
 const THREE=await import('three');
 const {buildTwin,buildingKey}=await import(file('static/twin/twin_generator.js'));
 const R=await import(file('static/twin/twin_roof.js'));
@@ -117,6 +118,91 @@ const release=b=>{
  for(const count of counts.values())assert.equal(count,1,'source disposed exactly once');
 };
 const checkReleased=()=>{const c=globalThis.bakedTwin.disposeCounts;assert.equal(c.g,c.geometries);assert.equal(c.m,c.materials);assert.ok(globalThis.bakedTwin.root.userData.disposed);};
+"""
+
+WALL_RAYS = HORIZONTAL_RAYS + r"""
+// Test the baked surfaces, not material names or the generator's unfiltered mesh.
+// Integer stations avoid the procedural battens at half-foot stations.
+function wallCoverage(source,plan){
+ const b=plan.buildings[0],ft=.3048,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const sections=R.tuckedSections(R.mitredSections(R.joinedSections(b.roof.sections)),b.levels,b.roof.sections);
+ const meshes=horizontalRayMeshes(Object.values(source).filter(g=>['cladding','trim','glass','door','garage'].includes(g.userData.slot.slot)),material);
+ // A lower cross-gable can reach a higher wall storey. Exclude that storey's
+ // real apertures too; otherwise recessed glass is misreported as lost siding.
+ const apertures=b.openings.map(o=>{const w=b.walls.find(w=>w.id===o.wall),l=b.levels.find(l=>l.id===w.level),length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+  return {o,w,l,dx:(w.to[0]-w.from[0])/length,dy:(w.to[1]-w.from[1])/length};});
+ let hits=0,total=0,gableHits=0,gableTotal=0;const missing=[];
+ try{for(const w of b.walls.filter(w=>w.exterior)){
+  const level=b.levels.find(l=>l.id===w.level),outline=level.outline;
+  const sign=Math.sign(outline.reduce((n,a,i)=>{const c=outline[(i+1)%outline.length];return n+a[0]*c[1]-a[1]*c[0];},0));
+  const length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]),dx=(w.to[0]-w.from[0])/length,dy=(w.to[1]-w.from[1])/length;
+  const outward=new THREE.Vector3(sign*dy,0,sign*dx);
+  const rows=[2,5,...(b.levels.length>1?[13]:[])].filter(h=>h>=level.elevation&&h<level.elevation+level.ceiling).map(height=>({height}));
+  for(const section of b.roof.sections.filter(s=>s.kind==='gable'&&!s.dormer_of&&!s.porch&&s.level===w.level)){
+   const axis=section.ridge==='x'?0:1,r=section.rect;
+   if(![r[axis],r[axis+2]].some(end=>Math.abs(w.from[axis]-end)<.3&&Math.abs(w.to[axis]-end)<.3))continue;
+   const peak=R.heightAt([section],(r[0]+r[2])/2,(r[1]+r[3])/2);
+   rows.push({height:section.plate+(peak-section.plate)/3,gable:section});
+  }
+  for(const {height,gable} of rows)for(let along=1;along<length;along+=1){
+   const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
+   if(height>halfGambrelTop(sections,level,x+sign*dy*w.thickness/2,y-sign*dx*w.thickness/2)+.001)continue;
+   if(gable&&(R.heightAt([gable],x,y)??-Infinity)<=height+.1)continue;
+   if(apertures.some(({o,w,l,dx,dy})=>Math.abs((x-w.from[0])*dy-(y-w.from[1])*dx)<1e-6
+    &&Math.abs((x-w.from[0])*dx+(y-w.from[1])*dy-o.at)<o.width/2+1e-6&&height>=l.elevation+o.sill&&height<=l.elevation+o.head))continue;
+   const origin=new THREE.Vector3((w.from[0]+dx*along)*ft,height*ft,-(w.from[1]+dy*along)*ft).addScaledVector(outward,3*ft);
+   // The outer skin sits half the .5 ft wall out from the centreline, so the
+   // first surface must be 2.75 ft away: skins on the inner face (walls built
+   // inside out) sit at 3.25 ft and fail here.
+   const ray=new THREE.Raycaster(origin,outward.clone().negate(),1.5*ft,4.5*ft),first=ray.intersectObjects(meshes.at(origin.y),false)[0];
+   total++;if(gable)gableTotal++;
+   if(first&&first.distance<=2.85*ft){hits++;if(gable)gableHits++;}else missing.push(`${w.id}@${along},${height}:${first?(first.distance/ft).toFixed(2):'none'}`);
+  }
+ }}finally{meshes.dispose();material.dispose();}
+ return {hits,total,ratio:hits/total,gableHits,gableTotal,missing:missing.slice(0,8)};
+}
+"""
+
+WALL_DRIVER = SETUP + WALL_RAYS + r"""
+const cases=[];
+for(const starter of kits.values())for(const seed of ['wall-0','wall-1','wall-2'])for(const host of ['demo','board_and_batten'])for(const shape of ['rectangle','L']){
+ cases.push({starter,seed,host,shape,caseId:[starter.id,seed,host,shape].join('/')});
+}
+assert.equal(cases.length,288,'wall matrix size');
+console.log('WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
+for(const [i,{starter,seed,host,shape,caseId}] of cases.entries()){
+ if(i%input.shards!==input.shard)continue;
+ const type=kitFixtures().find(t=>t.spec.kit===starter.id);
+ type.spec=houseFromKit(starter,{width_ft:52,depth_ft:36},seed);
+ if(shape==='L'){type.record.outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];type.spec=houseFromKit(starter,type.record.outline,seed);}
+ const plan=typePlan(type),hostKit=structuredClone(kit);
+ if(shape==='L'){
+  assert.equal(plan.buildings[0].levels[0].outline.length,6,'reflex corner retained');
+  assert.ok(plan.buildings[0].roof.sections.filter(s=>!s.porch&&!s.dormer_of).length>=2,'map volumes get wall rays');
+ }
+ if(host==='board_and_batten')hostKit.materials.siding={asset:'board_and_batten',color:'#c3c6c2'};
+ let emitted;
+ const b=await bakeType(plan,hostKit,'high',{beforeExtract(){
+  emitted=[];globalThis.bakedTwin.root.traverse(o=>{
+   const ranges=o.userData.snapRanges||o.geometry?.userData.snapRanges||[];
+   for(const r of ranges)if(r.kind==='wall')emitted.push({part:r.part,bakePart:r.bakePart,material:o.material?.name,id:o.material?.userData.materialId||o.material?.userData.bakeMaterialId});
+  });
+ }});
+ const parts=Object.values(b.source).map(g=>({slot:g.userData.slot,kinds:[...new Set(g.userData.partRanges.map(r=>r.kind))]}));
+ const row={caseId,kit:starter.id,seed,host,shape,...wallCoverage(b.source,plan),triangles:sum(b.source),parts,emitted:[...new Map(emitted.map(r=>[JSON.stringify(r),r])).values()]};
+ console.log('WALL_COVERAGE '+JSON.stringify(row));
+ verify(()=>assert.equal(row.hits,row.total,`${starter.id}/${seed}/${host}/${shape}: wall coverage ${row.hits}/${row.total}, missing ${row.missing}`));
+ const ids=Object.values(b.slots).filter(s=>s.slot==='cladding').map(s=>s.id);
+ const building=plan.buildings[0],expected=new Set([building.materials.siding.id,...building.levels.flatMap(l=>l.materials?.cladding_split?[l.materials.cladding_split.material.id]:[])]);
+ for(const id of expected)verify(()=>assert.ok(ids.includes(id),`${starter.id}/${seed}/${host}: missing cladding ${id}`));
+ if(![type.spec.cladding.lower,type.spec.cladding.upper].includes('board_and_batten'))verify(()=>assert.ok(!parts.some(p=>p.kinds.includes('batten')),`${starter.id}/${seed}/${host}: inherited battens`));
+ release(b);
+}
+console.log('QUALITY_FAILURES '+JSON.stringify([...new Set(failures)]));
+assert.deepEqual([...new Set(failures)],[],'wall source quality gates');
+"""
+
+DRIVER = SETUP + WALL_RAYS + r"""
 // Every high role has an explicit low mapping; unknown/interior roles fail closed.
 for(const role of Object.keys(SLOTS.high))assert.ok(Object.values(SLOTS.low).includes(SLOTS.low[role]),role);
 const root=new THREE.Group(),mats=[],geos=[];
@@ -144,6 +230,7 @@ for(const [id,role,kind,bakePart] of [
  ['wall-siding','siding','wall'],
  ['wall-batten','siding','wall','batten'],
  ['trim-detail','trim','opening'],
+ ['wall-trim','trim','wall'],
  ['non-wall-siding','siding','roof'],
 ]){
  const mesh=box(role,.2,{kind,bakePart},smallParts);
@@ -196,46 +283,6 @@ const {disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'))
 assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);disposeBuiltTwin(t);assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);
 console.log('ok built twin disposed exactly once',gs.size,'geometries',ms.size,'materials');
 const measurements=[];
-// Test the baked surfaces, not material names or the generator's unfiltered mesh.
-// Integer stations avoid the procedural battens at half-foot stations.
-function wallCoverage(source,plan){
- const b=plan.buildings[0],ft=.3048,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
- const sections=R.tuckedSections(R.mitredSections(R.joinedSections(b.roof.sections)),b.levels,b.roof.sections);
- const meshes=Object.values(source).filter(g=>['cladding','trim','glass','door','garage'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
- // A lower cross-gable can reach a higher wall storey. Exclude that storey's
- // real apertures too; otherwise recessed glass is misreported as lost siding.
- const apertures=b.openings.map(o=>{const w=b.walls.find(w=>w.id===o.wall),l=b.levels.find(l=>l.id===w.level),length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
-  return {o,w,l,dx:(w.to[0]-w.from[0])/length,dy:(w.to[1]-w.from[1])/length};});
- let hits=0,total=0,gableHits=0,gableTotal=0;const missing=[];
- try{for(const w of b.walls.filter(w=>w.exterior)){
-  const level=b.levels.find(l=>l.id===w.level),outline=level.outline;
-  const sign=Math.sign(outline.reduce((n,a,i)=>{const c=outline[(i+1)%outline.length];return n+a[0]*c[1]-a[1]*c[0];},0));
-  const length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]),dx=(w.to[0]-w.from[0])/length,dy=(w.to[1]-w.from[1])/length;
-  const outward=new THREE.Vector3(sign*dy,0,sign*dx);
-  const rows=[2,5,...(b.levels.length>1?[13]:[])].filter(h=>h>=level.elevation&&h<level.elevation+level.ceiling).map(height=>({height}));
-  for(const section of b.roof.sections.filter(s=>s.kind==='gable'&&!s.dormer_of&&!s.porch&&s.level===w.level)){
-   const axis=section.ridge==='x'?0:1,r=section.rect;
-   if(![r[axis],r[axis+2]].some(end=>Math.abs(w.from[axis]-end)<.3&&Math.abs(w.to[axis]-end)<.3))continue;
-   const peak=R.heightAt([section],(r[0]+r[2])/2,(r[1]+r[3])/2);
-   rows.push({height:section.plate+(peak-section.plate)/3,gable:section});
-  }
-  for(const {height,gable} of rows)for(let along=1;along<length;along+=1){
-   const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
-   if(height>halfGambrelTop(sections,level,x+sign*dy*w.thickness/2,y-sign*dx*w.thickness/2)+.001)continue;
-   if(gable&&(R.heightAt([gable],x,y)??-Infinity)<=height+.1)continue;
-   if(apertures.some(({o,w,l,dx,dy})=>Math.abs((x-w.from[0])*dy-(y-w.from[1])*dx)<1e-6
-    &&Math.abs((x-w.from[0])*dx+(y-w.from[1])*dy-o.at)<o.width/2+1e-6&&height>=l.elevation+o.sill&&height<=l.elevation+o.head))continue;
-   const origin=new THREE.Vector3((w.from[0]+dx*along)*ft,height*ft,-(w.from[1]+dy*along)*ft).addScaledVector(outward,3*ft);
-   // The outer skin sits half the .5 ft wall out from the centreline, so the
-   // first surface must be 2.75 ft away: skins on the inner face (walls built
-   // inside out) sit at 3.25 ft and fail here.
-   const ray=new THREE.Raycaster(origin,outward.clone().negate(),1.5*ft,4.5*ft),first=ray.intersectObjects(meshes,false)[0];
-   total++;if(gable)gableTotal++;
-   if(first&&first.distance<=2.85*ft){hits++;if(gable)gableHits++;}else missing.push(`${w.id}@${along},${height}:${first?(first.distance/ft).toFixed(2):'none'}`);
-  }
- }}finally{material.dispose();}
- return {hits,total,ratio:hits/total,gableHits,gableTotal,missing:missing.slice(0,8)};
-}
 
 {
  const type=kitFixtures()[0],spec=type.spec;spec.width_ft=60;spec.depth_ft=40;
@@ -244,7 +291,7 @@ function wallCoverage(source,plan){
  spec.garage=null;spec.chimney=null;spec.dormers=null;spec.porch=null;
  const plan=typePlan(type),building=plan.buildings[0],b=await bakeType(plan,kit,'high');
  assert.ok(building.levels.some(l=>l.id==='V1L0'&&l.elevation===4));
- verify(()=>continuity(b.source,plan,'raised wing'));verify(()=>roofContinuity(b.source,plan,'raised wing'));
+ verify(()=>continuity(b.source,plan,'raised wing',horizontalRayMeshes));verify(()=>roofContinuity(b.source,plan,'raised wing'));
  const check=wallCoverage(b.source,plan);verify(()=>assert.equal(check.hits,check.total,'raised wing wall rays'));
  // The raised wing's explicit concrete foundation reaches from grade to 4 ft.
  const mat=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),meshes=Object.values(b.source).map(g=>new THREE.Mesh(g,mat));
@@ -254,40 +301,9 @@ function wallCoverage(source,plan){
  }
  mat.dispose();release(b);console.log('ok split-level real bake, floor 4, foundation and wall rays');
 }
-const coverage=[];
-for(const starter of kits.values())for(const seed of ['wall-0','wall-1','wall-2'])for(const host of ['demo','board_and_batten'])for(const shape of ['rectangle','L']){
- const type=kitFixtures().find(t=>t.spec.kit===starter.id);
- type.spec=houseFromKit(starter,{width_ft:52,depth_ft:36},seed);
- if(shape==='L'){type.record.outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];type.spec=houseFromKit(starter,type.record.outline,seed);}
- const plan=typePlan(type),hostKit=structuredClone(kit);
- if(shape==='L'){
-  assert.equal(plan.buildings[0].levels[0].outline.length,6,'reflex corner retained');
-  assert.ok(plan.buildings[0].roof.sections.filter(s=>!s.porch&&!s.dormer_of).length>=2,'map volumes get wall rays');
- }
- if(host==='board_and_batten')hostKit.materials.siding={asset:'board_and_batten',color:'#c3c6c2'};
- let emitted;
- const b=await bakeType(plan,hostKit,'high',{beforeExtract(){
-  emitted=[];globalThis.bakedTwin.root.traverse(o=>{
-   const ranges=o.userData.snapRanges||o.geometry?.userData.snapRanges||[];
-   for(const r of ranges)if(r.kind==='wall')emitted.push({part:r.part,bakePart:r.bakePart,material:o.material?.name,id:o.material?.userData.materialId||o.material?.userData.bakeMaterialId});
-  });
- }});
- const parts=Object.values(b.source).map(g=>({slot:g.userData.slot,kinds:[...new Set(g.userData.partRanges.map(r=>r.kind))]}));
- const row={kit:starter.id,seed,host,shape,...wallCoverage(b.source,plan),triangles:sum(b.source),parts,emitted:[...new Map(emitted.map(r=>[JSON.stringify(r),r])).values()]};
- coverage.push(row);console.log('WALL_COVERAGE '+JSON.stringify(row));
- verify(()=>assert.equal(row.hits,row.total,`${starter.id}/${seed}/${host}/${shape}: wall coverage ${row.hits}/${row.total}, missing ${row.missing}`));
- const ids=Object.values(b.slots).filter(s=>s.slot==='cladding').map(s=>s.id);
- const building=plan.buildings[0],expected=new Set([building.materials.siding.id,...building.levels.flatMap(l=>l.materials?.cladding_split?[l.materials.cladding_split.material.id]:[])]);
- for(const id of expected)verify(()=>assert.ok(ids.includes(id),`${starter.id}/${seed}/${host}: missing cladding ${id}`));
- if(![type.spec.cladding.lower,type.spec.cladding.upper].includes('board_and_batten'))verify(()=>assert.ok(!parts.some(p=>p.kinds.includes('batten')),`${starter.id}/${seed}/${host}: inherited battens`));
- release(b);
-}
-console.log('WALL_COVERAGE_TOTAL '+JSON.stringify({hits:coverage.reduce((n,r)=>n+r.hits,0),total:coverage.reduce((n,r)=>n+r.total,0)}));
-assert.ok(coverage.some(r=>r.gableTotal>0),'gable infill rows were sampled');
-assert.ok(coverage.filter(r=>r.shape==='L').every(r=>r.total>0),'L record walls were sampled');
 for(const type of kitFixtures()){
  const plan=typePlan(type),building=plan.buildings[0];openingChecks(building,type.id);
- const b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
+ const b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id,horizontalRayMeshes));
  assert.equal(tri(slotGeometry(b.source,'garage'))>0,building.openings.some(o=>o.kind==='garage'),type.id+' planned garage survives bake');
  if(type.spec.chimney)assert.ok(Object.values(b.slots).some(s=>s.slot==='cladding'&&s.id===plan.buildings[0].chimneys[0].material.id),'chimney survives exterior extraction');
  verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,kit:type.spec.kit,...b.stats});release(b);
@@ -298,7 +314,7 @@ for(const [style,{records}]of Object.entries(input.fixtures))for(const tier of [
   const plan=typePlan(type),b=await bakeType(plan,kit,tier),label=`${style}/${tier}/${type.id}`;
   checkReleased();
   for(const [key,descriptor]of Object.entries(b.slots)){assert.ok(Object.values(SLOTS[tier]).includes(descriptor.slot));assert.ok(b.source[key]);}
-  quality(b,label);verify(()=>continuity(b.source,plan,label+' source'));verify(()=>roofContinuity(b.source,plan,label+' source'));
+  quality(b,label);verify(()=>continuity(b.source,plan,label+' source',horizontalRayMeshes));verify(()=>roofContinuity(b.source,plan,label+' source'));
   measurements.push({style,tier,type:type.id,kit:type.spec.kit,own:type.own,...b.stats});release(b);
  }
  console.log('ok real buildTwin source',style,tier,types.length,'types');
@@ -346,8 +362,19 @@ if __name__ == '__main__':
     # so this geometry benchmark needs neither a browser nor network/storage.
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
-    code, out = run_node(DRIVER, dict(root=ROOT.as_posix(), fixtures=fixtures(), kit=kit), timeout=1200)
+    payload = dict(root=ROOT.as_posix(), fixtures=fixtures(), kit=kit)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        core = pool.submit(run_node, DRIVER, payload, timeout=1200, below_normal=True)
+        wall_code, coverage = run_wall_shards(WALL_DRIVER, payload, 'WALL_CASES ',
+                                             'WALL_COVERAGE ', 1200, count=3)
+        code, out = core.result()
     print(out)
+    if wall_code == 0:
+        print('WALL_COVERAGE_TOTAL ' + json.dumps({
+            key: sum(row[key] for row in coverage) for key in ('hits', 'total')
+        }))
+        assert any(row['gableTotal'] > 0 for row in coverage), 'gable infill rows were sampled'
+        assert all(row['total'] > 0 for row in coverage if row['shape'] == 'L'), 'L record walls were sampled'
     hook_code, hook_out = hook_test()
     print(hook_out)
-    sys.exit(0 if code == 0 and hook_code == 0 else 1)
+    sys.exit(0 if code == 0 and wall_code == 0 and hook_code == 0 else 1)

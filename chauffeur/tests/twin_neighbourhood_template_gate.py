@@ -1,10 +1,34 @@
 """Shared test inputs for the traced template and street wall gates."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from test_twin_neighbourhood_types_js import LOADER
+from twin_editor_dom import run_node
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_wall_shards(driver, payload, roster_key, result_key, timeout, *, count=4):
+    """Check the actual cases reported by every child against the full roster."""
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        jobs = [pool.submit(run_node, driver, dict(payload, shard=i, shards=count),
+                            timeout, below_normal=True) for i in range(count)]
+        results = [job.result() for job in jobs]
+    for _, output in results:
+        print(output, end='')
+    rosters = []
+    rows = []
+    for _, output in results:
+        lines = output.splitlines()
+        shard_rosters = [json.loads(line[len(roster_key):]) for line in lines if line.startswith(roster_key)]
+        assert len(shard_rosters) == 1, 'wall shard failed to report its case roster'
+        rosters.extend(shard_rosters)
+        rows.extend(json.loads(line[len(result_key):]) for line in lines if line.startswith(result_key))
+    assert all(roster == rosters[0] for roster in rosters)
+    assert len(set(rosters[0])) == len(rosters[0]), 'unique wall case roster'
+    assert sorted(row['caseId'] for row in rows) == sorted(rosters[0]), 'complete wall shard coverage'
+    return int(any(code != 0 for code, _ in results)), rows
 
 
 def template_kit():
