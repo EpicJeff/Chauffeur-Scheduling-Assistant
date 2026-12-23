@@ -867,7 +867,7 @@
         "head": 6.25,
         "split": "single_hung",
         "window_type": "single_hung",
-        "at": 25.25,
+        "at": 22.75,
         "id": "derived-upper-w1-1",
         "derived": "rule"
       },
@@ -878,7 +878,7 @@
         "head": 6.25,
         "split": "single_hung",
         "window_type": "single_hung",
-        "at": 38.75,
+        "at": 36.25,
         "id": "derived-upper-w1-2",
         "derived": "rule"
       }
@@ -1041,22 +1041,62 @@
       "kind": "shed",
       "rect": [
         23.4,
+        2.1,
+        30.05,
+        12.1
+      ],
+      "plate": 10.5,
+      "pitch": 2,
+      "overhang": 0,
+      "pitch_source": "photos",
+      "edges": [
+        {
+          "overhang_ft": 1
+        },
+        {},
+        {},
+        {}
+      ],
+      "low_side": "y0"
+    },
+    {
+      "id": "right-entry-skirt",
+      "level": "main",
+      "kind": "shed",
+      "rect": [
+        30.05,
         6.6,
+        39.4,
+        11.077499999999999
+      ],
+      "plate": 10.5,
+      "pitch": 4.010050251256282,
+      "overhang": 0,
+      "pitch_source": "photos",
+      "edges": [
+        {
+          "overhang_ft": 0.49874686716791966
+        },
+        {},
+        {},
+        {}
+      ],
+      "low_side": "y0"
+    },
+    {
+      "id": "back-entry-skirt",
+      "level": "main",
+      "kind": "shed",
+      "rect": [
+        30.05,
+        11.077499999999999,
         39.4,
         12.1
       ],
-      "plate": 11.25,
+      "plate": 11.99625,
       "pitch": 2,
-      "overhang": 1,
+      "overhang": 0,
       "pitch_source": "photos",
-      "edges": [
-        {},
-        {},
-        {
-          "overhang_ft": 0
-        },
-        {}
-      ],
       "low_side": "y0"
     },
     {
@@ -1070,12 +1110,14 @@
         38.7
       ],
       "ridge": "y",
-      "plate": 11.25,
+      "plate": 10.5,
       "pitch": 2.5,
       "overhang": 1.25,
       "pitch_source": "photos",
       "edges": [
-        {},
+        {
+          "overhang_ft": 0.49874686716791966
+        },
         {},
         {},
         {
@@ -1084,7 +1126,7 @@
       ],
       "pitches": {
         "x0": 8,
-        "y0": 2
+        "y0": 4.010050251256282
       }
     },
     {
@@ -1122,8 +1164,8 @@
         6.6
       ],
       "ridge": "y",
-      "plate": 8.8,
-      "pitch": 6,
+      "plate": 10.5,
+      "pitch": 2.7,
       "overhang": 1.25,
       "pitch_source": "photos",
       "porch": true,
@@ -1136,11 +1178,15 @@
       },
       "edges": [
         {},
-        {},
         {
-          "overhang_ft": 5.5
+          "overhang_ft": 0.7407407407407407
         },
-        {}
+        {
+          "overhang_ft": 4.7
+        },
+        {
+          "overhang_ft": 0.7407407407407407
+        }
       ]
     }
   ],
@@ -1224,12 +1270,12 @@
   "estimates": [
     "The municipal polygon includes the porch roof. The actual centre entry wall sits at y6.6 behind it and shares a straight run with the right windows. The fit proxy fills the shallow front strip and narrow rear step, preserving wall bounds for selection.",
     "Upper wall at y12.1 is an estimated 10 ft behind the garage and 5.5 ft behind the right wing. The wall dormers project 2 ft from it to y10.1. This follows the visible breadth of the low skirt and its exposed run below the upper windows.",
-    "The photo shows a broad front-facing upper gable. Its estimated 4/12 pitch and 19 ft plate carry the two ordinary walled 6/12 dormers. Both upper window sills are 12.9 ft above the living datum, above the lower skirt at their faces. Lower hip runs meet along the wall lines, with the hidden rear projection under a matching hip. The attached porch roof uses the observed 6/12 estimate and a conventional cedar gable beam.",
-    "The main floor and porch are estimated 0.5 ft above grade; the solid porch riser expresses the single shallow step. The garage room is offset to grade. Upper floor 10.5 ft, porch plate 8.8 ft; lower hip plate 10.5 ft closes the skirt around that level. Exact wall segmentation, dormer cheeks, roof junctions, eaves, openings, post sizes and finishes are estimates.",
+    "The photo shows a broad front-facing upper gable. Its shallow estimated 2.7/12 pitch and 19 ft plate carry the two ordinary walled 6/12 dormers. Both upper window sills are 12.9 ft above the living datum, above the lower skirt at their faces. Lower hip runs meet along the wall lines, with the hidden rear projection under a matching hip. The attached porch roof uses the shallow estimated 2.7/12 pitch and a conventional cedar gable beam.",
+    "The main floor and porch are estimated 0.5 ft above grade; the solid porch riser expresses the single shallow step. The garage room is offset to grade. Upper floor 10.5 ft, porch plate 10.5 ft; lower hip plate 10.5 ft closes the skirt around that level. Exact wall segmentation, dormer cheeks, roof junctions, eaves, openings, post sizes and finishes are estimates.",
     "Door has two ordinary fixed sidelights. Right three lights use three flat units in one package over the stone split. Timber posts use ordinary square records; separate masonry piers and the decorative truss are approximated by the stone wainscot and timber gable beam, respectively. The garage door uses the authored top row glazing rather than specific lite widths.",
     "Width fixed to protect the porch and dormers across the split facade; stretch through lower and upper blank depth runs while preserving the porch and front sill clearance.",
     "The upper front is a continuous plaster carrier behind the two projecting walled dormers. Its exposed gable and wall share one plane across the former cheek splits.",
-    "The garage and middle skirts rise toward the upper front and the dormer walls. The shallower front pitch leaves the photographed dormer sills clear. The right wing and the unseen rear hip rise toward the upper walls.",
+    "The porch and garage eave tops align at 10 1/3 ft. Ahead of the upper wall, the left side of the skirt continues the garage 2/12 plane. The recessed right eave climbs on a 4.01/12 plane shared with the front of the right hip. The two planes meet at y11.0775, where the porch ridge disappears into the skirt. Its 4.7 ft rear extension gives the slopes 0.22 ft of overlap past this join and ends before the upper wall.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w6 on main-w6: rule, not photo evidence.",
     "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",

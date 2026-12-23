@@ -38,7 +38,7 @@ import { pieceFrame, pieceVector } from './piece_frames.js';
 import { reseatPiecePoint, pieceRenderMeshIndex, pieceHostKey } from './piece_host_reseat.js';
 import { createPieceOwnerKey } from './piece_owner.js';
 import { clearPieceHostChecks, setPieceHostCheck, copyPieceHostChecks } from './piece_host_checks.js';
-import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, dormerOpeningPolygons, createSectionClipper, clipTrianglesAboveSections, clipTrianglesAboveRoofTops, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, sectionFaces, shedRakeHighCuts, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, dormerOpeningPolygons, createSectionClipper, clipTrianglesAboveSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, sectionFaces, shedRakeHighCuts, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -4257,15 +4257,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       const clearTrim = trim.length && trimCovers.length ? clipTrianglesOutsideSlabs(trim,
         trimCovers, FASCIA.depthFt, trimCovers.flatMap(s=>roofClipFaces.get(s)||[])) : trim;
-      // At a porch valley the skirt and the porch form one roof surface.
-      // A board below the other slope is inside that roof, even if it lies
-      // entirely below the shingle slab and survived the slab clip.
-      const porchValleys = tracedStreet ? trimCovers.filter(other =>
-        roofLevel(other)?.id === roofLevel(section)?.id &&
-        (section.porch ? section.kind === 'gable' && !other.porch : other.porch && other.kind === 'gable')) : [];
-      const valleyTrim = clearTrim.length && porchValleys.length
-        ? clipTrianglesAboveRoofTops(clearTrim, porchValleys) : clearTrim;
-      const drawnTrim = dormerParents ? clipTrianglesAboveSections(valleyTrim, dormerParents) : valleyTrim;
+      const drawnTrim = dormerParents ? clipTrianglesAboveSections(clearTrim, dormerParents) : clearTrim;
       if (drawnTrim.length) {
         const fascia = mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
         if (plan.neighbourhoodType) fascia.userData.bakePart = 'fascia';
@@ -4760,16 +4752,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const [start, end] = stations.map(at);
         const side = sign > 0 ? 'right' : 'left', ref = surfaceRef('siding', l, wall.faces?.[side]);
         const material = mat('siding', l, ref);
-        // A dormer can overhang the storey below at an eave. Its exposed
-        // slab edge keeps its normal depth across that cantilever.
-        const bearingRuns = l.half ? [...lowerIds].flatMap(id => outlines.get(id)).flatMap(poly => {
-          const inset = outward.map(v => -v * (wall.thickness + .03));
-          const move = (p, sign) => p.map((v, i) => v + sign * inset[i]);
-          return clipBoundarySegment(move(start, 1), move(end, 1), [poly])
-            .map(run => run.map(p => move(p, -1)));
-        }) : [[start, end]];
         const contacts = lowerRoofFaces.flatMap(({polygon: face, plane: [a, c, k]}) =>
-          bearingRuns.flatMap(([start, end]) => clipBoundarySegment(start, end, [face])).map(([p, q]) => {
+          clipBoundarySegment(start, end, [face]).map(([p, q]) => {
             const lo = station(p), hi = station(q);
             const height = ([x, y]) => a * x + c * y + k;
             return {lo, hi, height};

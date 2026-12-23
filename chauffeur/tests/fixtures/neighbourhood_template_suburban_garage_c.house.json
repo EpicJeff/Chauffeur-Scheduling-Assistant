@@ -1507,7 +1507,7 @@
             "head": 6.25,
             "split": "single_hung",
             "window_type": "single_hung",
-            "at": 25.25,
+            "at": 22.75,
             "id": "derived-upper-w1-1",
             "wall": "upper-w1",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1519,7 +1519,7 @@
             "head": 6.25,
             "split": "single_hung",
             "window_type": "single_hung",
-            "at": 38.75,
+            "at": 36.25,
             "id": "derived-upper-w1-2",
             "wall": "upper-w1",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1750,22 +1750,62 @@
               "kind": "shed",
               "rect": [
                 -2.2,
+                -33.2,
+                4.45,
+                -23.2
+              ],
+              "plate": 10.5,
+              "pitch": 2,
+              "overhang": 0,
+              "pitch_source": "photos",
+              "edges": [
+                {
+                  "overhang_ft": 1
+                },
+                {},
+                {},
+                {}
+              ],
+              "low_side": "y0"
+            },
+            {
+              "id": "right-entry-skirt",
+              "level": "main",
+              "kind": "shed",
+              "rect": [
+                4.45,
                 -28.7,
+                13.8,
+                -24.2225
+              ],
+              "plate": 10.5,
+              "pitch": 4.010050251256282,
+              "overhang": 0,
+              "pitch_source": "photos",
+              "edges": [
+                {
+                  "overhang_ft": 0.49874686716791966
+                },
+                {},
+                {},
+                {}
+              ],
+              "low_side": "y0"
+            },
+            {
+              "id": "back-entry-skirt",
+              "level": "main",
+              "kind": "shed",
+              "rect": [
+                4.45,
+                -24.2225,
                 13.8,
                 -23.2
               ],
-              "plate": 11.25,
+              "plate": 11.99625,
               "pitch": 2,
-              "overhang": 1,
+              "overhang": 0,
               "pitch_source": "photos",
-              "edges": [
-                {},
-                {},
-                {
-                  "overhang_ft": 0
-                },
-                {}
-              ],
               "low_side": "y0"
             },
             {
@@ -1779,12 +1819,14 @@
                 3.4
               ],
               "ridge": "y",
-              "plate": 11.25,
+              "plate": 10.5,
               "pitch": 2.5,
               "overhang": 1.25,
               "pitch_source": "photos",
               "edges": [
-                {},
+                {
+                  "overhang_ft": 0.49874686716791966
+                },
                 {},
                 {},
                 {
@@ -1793,7 +1835,7 @@
               ],
               "pitches": {
                 "x0": 8,
-                "y0": 2
+                "y0": 4.010050251256282
               }
             },
             {
@@ -1831,8 +1873,8 @@
                 -28.7
               ],
               "ridge": "y",
-              "plate": 8.8,
-              "pitch": 6,
+              "plate": 10.5,
+              "pitch": 2.7,
               "overhang": 1.25,
               "pitch_source": "photos",
               "porch": true,
@@ -1845,11 +1887,15 @@
               },
               "edges": [
                 {},
-                {},
                 {
-                  "overhang_ft": 5.5
+                  "overhang_ft": 0.7407407407407407
                 },
-                {}
+                {
+                  "overhang_ft": 4.7
+                },
+                {
+                  "overhang_ft": 0.7407407407407407
+                }
               ]
             }
           ],
@@ -1914,7 +1960,7 @@
       }
     }
   },
-  "size": 18104,
+  "size": 18675,
   "state": {
     "place": {
       "buildings": [

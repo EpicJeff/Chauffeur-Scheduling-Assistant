@@ -235,8 +235,8 @@
         "id": "dormer-window",
         "at": 6,
         "width": 3,
-        "sill": 1.5,
-        "head": 5.5,
+        "sill": 2,
+        "head": 6,
         "kind": "window",
         "split": "double_hung"
       }
@@ -335,7 +335,7 @@
   },
   "estimates": [
     "Street outline is porch roof; main wall starts y7.8. Source right bump retained, rear 0.1 ft skew squared. Base1 ft from estimated stair rises, attached rear garage at grade (-1 ft).",
-    "Main plate9; half storey is the ordinary gable interior without invented low exterior knee windows. Main eave estimated at1.6 ft to cover the1.6 ft right wall projection beyond the35.3 ft bearing rect; no uncovered roof strip or additional roof shape. Walled side dormer floor10/plate16.5, main pitch10/12, dormer7/12, garage8/12, hip porch4/12.",
+    "Main plate 9 ft, main pitch 10/12. The right eave reaches past the projected lower wall. The 7/12 side dormer stands on the main slope at x33, leaving 2.3 ft of roof to the inset wall line plus its eave. Its footprint, 10 ft floor and 16.5 ft plate retain their size and height, and the window rises 0.5 ft to clear the shingles. Rear garage pitch 8/12, hip porch 4/12.",
     "Four square white porch columns and white pickets; blue-grey lap, wood tone door and brown architectural shingles. All opening positions, dimensions beyond source, eaves and exact colours are photo estimates. Peak truss omitted; paired gable unit uses ordinary aperture. No invented alley-facing garage door; hidden openings rule-derived only.",
     "Busy full porch and rigid right dormer fix x; y zones are blank runs beyond dormer and within rear wing.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
@@ -409,19 +409,19 @@
       "ceiling": 6.5,
       "outline": [
         [
-          24,
+          20.1,
           22
         ],
         [
-          36.9,
+          33.0,
           22
         ],
         [
-          36.9,
+          33.0,
           34
         ],
         [
-          24,
+          20.1,
           34
         ]
       ],
@@ -489,19 +489,19 @@
       "height": 6.5,
       "outline": [
         [
-          24,
+          20.1,
           22
         ],
         [
-          36.9,
+          33.0,
           22
         ],
         [
-          36.9,
+          33.0,
           34
         ],
         [
-          24,
+          20.1,
           34
         ]
       ]
@@ -617,9 +617,9 @@
       "level": "dormer",
       "kind": "gable",
       "rect": [
-        24,
+        20.1,
         22,
-        36.9,
+        33.0,
         34
       ],
       "plate": 16.5,

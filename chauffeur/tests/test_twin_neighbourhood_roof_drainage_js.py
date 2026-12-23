@@ -10,6 +10,8 @@ DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
 const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
+const {FASCIA}=await import(file('static/twin/trim_dims.js'));
+const {FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
 const ft=.3048;
 const revisedRoofs={
  neo_traditional_a:['porch-skirt','garage-wing-roof'],
@@ -18,12 +20,20 @@ const revisedRoofs={
  suburban_1990s_c:['rear-wall-saddle'],
  suburban_1990s_d:['left-wing','left-rear-roof','single-roof','garage-skirt'],
  suburban_1990s_e:['garage-roof'],
- suburban_garage_c:['garage-skirt','middle-skirt','right-wing-hip','rear-hip'],
+ suburban_garage_c:['garage-skirt','middle-skirt','right-entry-skirt','back-entry-skirt','right-wing-hip','rear-hip','entry-gable'],
 };
 // 1990s C's parent roof changed only on the rear facet. Its front dormer
 // contact has its own existing upload and cladding probes.
 const revisedAt=(body,section,upper)=>revisedRoofs[body.id]?.includes(section.id)||
  body.id==='suburban_1990s_c'&&section.id==='body-main'&&upper.id==='rearupper';
+
+// Existing joints outside the two retraces, measured at each of the three
+// depths. Keep them in the census and reject any new fault or larger gap.
+const existingJoints={
+ craftsman_a:[{joint:'porch-shed / y0',kind:'missing exposed porch fascia',samples:1,max:1}],
+ neo_traditional_d:[{joint:'mudroom-hip / porch-side',kind:'skirt eave above porch roof',samples:8,max:1.213}],
+ suburban_1990s_b:[{joint:'garage-roof / lower-front',kind:'skirt eave above porch roof',samples:10,max:.893}],
+};
 
 function wallRoofContacts(body, meshes) {
  const groups=new Map(), sills=new Map();
@@ -62,7 +72,7 @@ function wallRoofContacts(body, meshes) {
    if(!owner)continue;
    const {section}=owner;
    checked++;
-   if(revisedAt(body,section,level))for(const window of windows) {
+   if(revisedAt(body,section,level)||body.id==='neo_traditional_c'&&section.id==='main-gable')for(const window of windows) {
     if(Math.abs(station-window.at)>window.width/2)continue;
     const clearance=level.elevation+window.sill-(hit.point.y/ft-base);
     if(clearance<1-.01)sills.set(window.id,Math.min(clearance,sills.get(window.id)??Infinity));
@@ -94,6 +104,18 @@ function garageFrontPlane(body,meshes) {
  }
 }
 
+function fasciaMeshes(slots, material) {
+ return slots.flatMap(g=>{
+  const indices=g.userData.partRanges.filter(r=>r.kind==='fascia')
+   .flatMap(r=>Array.from(g.index.array.slice(r.start,r.start+r.count)));
+  if(!indices.length)return [];
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',g.attributes.position);
+  geometry.setIndex(indices);
+  return [new THREE.Mesh(geometry,material)];
+ });
+}
+
 function jointProbes(body, roofs, skins, fascia) {
  const cast=(list,[x,y],z,[dx,dy,dz],far)=>new THREE.Raycaster(
   new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft),new THREE.Vector3(dx,dz,-dy),0,far*ft)
@@ -112,6 +134,63 @@ function jointProbes(body, roofs, skins, fascia) {
  };
  let stations=0;
  const exterior=body.walls.filter(w=>w.exterior);
+ let halfStations=0, eaveStations=0;
+ for(const level of body.levels.filter(l=>l.half)) {
+  const lower=body.levels.filter(l=>l.elevation<level.elevation);
+  const supporting=lower.filter(l=>l.elevation===Math.max(...lower.map(l=>l.elevation)));
+  const under=body.roof.sections.filter(s=>supporting.some(l=>l.id===s.level));
+  for(const wall of exterior.filter(w=>w.level===level.id)) {
+   const length=wallLength(wall);
+   for(let u=.25;u<length-.2;u+=.25) {
+    const point=wall.from.map((v,k)=>v+(wall.to[k]-v)*u/length);
+    if(supporting.some(l=>contains(l.outline,point)) || exterior.some(w=>
+     supporting.some(l=>l.id===w.level)&&w.footprint&&contains(w.footprint,point)))continue;
+    const below=under.map(s=>R.sectionHeight(s,...point)).filter(h=>h!==null);
+    if(!below.length)continue;
+    halfStations++;
+    const expected=Math.max(...below), bottom=level.elevation-FLOOR_SLAB_FT;
+    if(expected>=bottom-.08)continue;
+    const top=roof(point,bottom+.02,bottom-expected+.15);
+    if(top===null||top<bottom-.08)note(wall.id,'half-storey overhang above roof',bottom-(top??expected));
+   }
+  }
+ }
+ const sections=R.joinedSections(body.roof.sections);
+ for(const s of sections) {
+  const bounds=R.roofBounds(s);
+  const neighbours=sections.filter(other=>other!==s&&other.level===s.level&&(s.porch||other.porch));
+  for(const axis of [0,1])for(const sign of [-1,1]) {
+   const side=(axis?'y':'x')+(sign<0?'0':'1');
+   if(!R.planes(s).some(p=>p.side===side))continue;
+   const along=1-axis, end=bounds[axis+(sign>0?2:0)];
+   const point=(u,d)=>axis?[u,end+sign*d]:[end+sign*d,u];
+   const inward=axis?[0,-sign,0]:[-sign,0,0];
+   for(let u=bounds[along]+.08;u<bounds[along+2]-.06;u+=.12) {
+    const inside=point(u,-.02), outside=point(u,.035);
+    const edge=R.sectionHeight(s,...inside);
+    if(edge===null)continue;
+    const covers=neighbours.map(other=>({other,height:R.sectionHeight(other,...outside)}))
+     .filter(row=>row.height!==null);
+    if(!s.porch&&!covers.length)continue;
+    const top=roof(inside,edge+.04,.075);
+    if(top===null||Math.abs(top-edge)>.015)continue;
+    const board=cast(fascia,outside,edge-FASCIA.depthFt*.67,inward,.075);
+    eaveStations++;
+    for(const {other,height} of covers) {
+     if(s.porch||height>=edge-FASCIA.depthFt-.06)continue;
+     const below=roof(outside,height+.04,.075);
+     if(below!==null)note(s.id+' / '+other.id,'skirt eave above porch roof',edge-below);
+    }
+    if(!s.porch||board)continue;
+    // A flush join replaces the board. A higher overhang can shelter it,
+    // but only the other roof's bearing rectangle can bury it.
+    if(covers.some(({other,height})=>Math.abs(height-edge)<FASCIA.depthFt+.06 ||
+     (height>edge&&outside.every((v,k)=>v>other.rect[k]+.03&&v<other.rect[k+2]-.03))))continue;
+    if(exterior.some(w=>w.footprint&&contains(w.footprint,outside)))continue;
+    note(s.id+' / '+side,'missing exposed porch fascia',1);
+   }
+  }
+ }
  for(const wall of exterior) {
   const level=body.levels.find(l=>l.id===wall.level);
   const lower=body.roof.sections.filter(s=>body.levels.some(l=>l.id===s.level&&l.elevation<level.elevation));
@@ -185,30 +264,42 @@ function jointProbes(body, roofs, skins, fascia) {
   const entry=section('entry-gable');
   const ridge=(entry.rect[0]+entry.rect[2])/2;
   const peak=R.sectionHeight(entry,ridge,entry.rect[3]);
-  const valleyEnd=middle.rect[1]+(peak-middle.plate)*12/middle.pitch;
-  const front=R.roofBounds(middle)[1];
-  const eave=R.sectionHeight(middle,ridge,front);
-  for(const sign of [-1,1])for(const clearance of [.05,.12,.2]){
-   const x=ridge+sign*(peak-eave-clearance)*12/entry.pitch;
-   const z=eave-.1;
-   if(cast(fascia,[x,front-.12],z,[0,1,0],.23))
-    note(entry.id,'skirt fascia inside porch valley',clearance);
-  }
-  for(const fraction of [.2,.5,.8]){
-   const y=entry.rect[3]+fraction*(valleyEnd-entry.rect[3]);
-   const top=roof([ridge,y],peak+1,3);
-   if(top===null||Math.abs(top-peak)>.015)note(entry.id,'ridge ends before valley',top===null?3:Math.abs(top-peak));
-   const skirt=R.sectionHeight(middle,ridge,y);
-   const offset=(peak-skirt)*12/entry.pitch;
-   for(const sign of [-1,1])for(const scale of [.8,1.2]){
-    const x=ridge+sign*scale*offset;
-    const expected=Math.max(skirt,peak-scale*offset*entry.pitch/12);
-    const top=roof([x,y],peak+1,3);
-    if(top===null||Math.abs(top-expected)>.015)note(entry.id,'valley slope',top===null?3:Math.abs(top-expected));
+  for(const [sign,skirt] of [[-1,middle],[1,section('right-entry-skirt')??middle]]) {
+   const front=R.roofBounds(skirt)[1];
+   const valleyEnd=skirt.rect[1]+(peak-skirt.plate)*12/skirt.pitch;
+   const skirtLine=ridge+sign*.0001;
+   const eave=R.sectionHeight(skirt,skirtLine,front);
+   for(const clearance of [.05,.12,.2,.5,1,1.35]) {
+    const x=ridge+sign*(peak-eave-clearance)*12/entry.pitch;
+    if(cast(fascia,[x,front-.12],eave-.1,[0,1,0],.23))
+     note(skirt.id,'skirt fascia inside porch valley',clearance);
+   }
+   const start=Math.max(entry.rect[3],front);
+   for(const fraction of [.12,.3,.5,.7,.88]){
+    const y=start+fraction*(valleyEnd-start);
+    const top=roof([ridge,y],peak+1,3);
+    if(top===null||Math.abs(top-peak)>.015)note(entry.id,'ridge ends before valley',top===null?3:Math.abs(top-peak));
+    const skirtHeight=R.sectionHeight(skirt,skirtLine,y);
+    const offset=(peak-skirtHeight)*12/entry.pitch;
+    for(const scale of [.8,1.2]){
+     const x=ridge+sign*scale*offset;
+     const expected=Math.max(skirtHeight,peak-scale*offset*entry.pitch/12);
+     const top=roof([x,y],peak+1,3);
+     if(top===null||Math.abs(top-expected)>.015)note(skirt.id,'valley slope',top===null?3:Math.abs(top-expected));
+    }
    }
   }
+  const right=section('right-wing-hip'), rightEntry=section('right-entry-skirt');
+  if(rightEntry)for(const dx of [2,3,4])for(const dy of [.4,1.4,2.4]) {
+   const x=right.rect[0]+dx, y=right.rect[1]+dy;
+   const h=R.sectionHeight(rightEntry,x,y);
+   const expected=Math.max(h,R.sectionHeight(entry,x,y)??-Infinity);
+   const top=roof([x,y],expected+1,2);
+   if(top===null||Math.abs(R.sectionHeight(right,x,y)-h)>.015||Math.abs(top-expected)>.015)
+    note('right-entry-skirt / right-wing-hip','common plane',top===null?2:Math.abs(top-expected));
+  }
   for(const d of [1.1,1.5,1.9]){
-   const y=middle.rect[1]+d;
+   const y=garage.rect[1]+d;
    const height=garage.plate+(y-garage.rect[1])*garage.pitch/12;
    for(const x of [middle.rect[0]-.35,middle.rect[0]+.35,middle.rect[0]+6.3]){
     const point=[x,y],top=roof(point,14,5);
@@ -232,15 +323,24 @@ function jointProbes(body, roofs, skins, fascia) {
   const [x,y]=front.to;
   if(wallHit([x+.12,y-1],8.4,[0,1,0],1.1))
    note(front.id,'wall above right eave',.4);
-  const dormer=section('right-dormer'), rear=dormer.rect[3];
-  const hit=wallHit([dormer.rect[2]-.1,rear+1],8.7,[0,-1,0],1.4);
-  if(hit){
-   const start=hit.object.userData.faceStarts[hit.faceIndex];
-   if(hit.object.geometry.userData.partRanges.some(r=>r.kind==='storey_rim'&&start>=r.start&&start<r.start+r.count))
-    note(dormer.id,'rim below cantilever',1);
+  const dormer=section('right-dormer'), main=section('main-gable');
+  const eave=R.roofBounds(main)[2];
+  for(let y=dormer.rect[1]-.8;y<dormer.rect[3]+1;y+=.22) {
+   const height=R.sectionHeight(main,eave-.001,y);
+   if(!cast(fascia,[eave+.04,y],height-FASCIA.depthFt*.67,[-1,0,0],.075))
+    note(main.id,'missing fascia below dormer',1);
+  }
+  for(const [lo,hi] of [[dormer.rect[2]+.3,main.rect[2]], [main.rect[2],eave-.03]]) {
+   if(hi<=lo)note(dormer.id,'no roof strip below dormer',1);
+   for(let x=lo;x<hi;x+=.24)for(let y=dormer.rect[1]-.8;y<dormer.rect[3]+1;y+=.22) {
+    if(y<=dormer.rect[3]+.75&&y>=dormer.rect[1]-.75&&x<dormer.rect[2]+.78)continue;
+    const expected=R.sectionHeight(main,x,y);
+    const top=roof([x,y],expected+.025,.065);
+    if(top===null||Math.abs(top-expected)>.012)note(dormer.id,'missing roof strip below dormer',.065);
+   }
   }
  }
- return {stations,faults};
+ return {stations,halfStations,eaveStations,faults};
 }
 
 // Count retained top triangles under the occupied footprint separately from
@@ -275,7 +375,7 @@ function roofOverlaps(body,meshes) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-let contacts=0;
+let contacts=0,halfStations=0,eaveStations=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
  const colours=kitColours(kits.get(kitId),template.id);
@@ -295,20 +395,25 @@ for(const template of input.templates) {
     const overlaps=roofOverlaps(body,meshes);
     contacts+=checked;
     const triangles=slots.reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0);
-    const fascia=slots.filter(g=>g.userData.partRanges.some(r=>r.kind==='fascia')).map(g=>new THREE.Mesh(g,material));
-    const joints=jointProbes(body,meshes,skins,fascia);
+    const fascia=fasciaMeshes(slots,material);
+    let joints;
+    try {joints=jointProbes(body,meshes,skins,fascia);}
+    finally {for(const mesh of fascia)mesh.geometry.dispose();}
+    halfStations+=joints.halfStations;
+    eaveStations+=joints.eaveStations;
     console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,triangles,draws:slots.length,falls,sills,overlaps,joints}));
     if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
     assert.deepEqual(falls.map(({section,wall})=>[section,wall]),[]);
     assert.deepEqual(sills,[],'lower roof must clear upper window sills by 1 ft');
     assert.deepEqual(Object.entries(overlaps).filter(([,row])=>row.inRoom),[],'lower roof crosses upper floor');
     if(template.id==='suburban_1990s_d')garageFrontPlane(body,meshes);
-    assert.deepEqual(joints.faults,[],'continuous baked roof-to-wall joints');
+    assert.deepEqual(joints.faults,existingJoints[template.id]??[],'continuous baked roof and wall joints');
    }finally{skins.dispose();material.dispose();baked.dispose();}
   });
  }
 }
 assert.ok(contacts>0,'the drainage gate must sample built lower roofs');
+assert.ok(halfStations>0&&eaveStations>0,'the joint gate must sample overhangs and eaves');
 console.log(`${passed} drainage checks passed; ${failed} failed`);
 if(failed)process.exitCode=1;
 """

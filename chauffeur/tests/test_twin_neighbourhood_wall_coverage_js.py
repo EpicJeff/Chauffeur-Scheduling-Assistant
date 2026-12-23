@@ -20,6 +20,7 @@ const {defaultStage}=await import(file('static/twin/stage_settings.js'));
 const {yardRect,lotRect,distanceFromLot}=await import(file('static/twin/yard_bounds.js'));
 const {wallFloorProfile,openingFloor}=await import(file('static/twin/twin_floors.js'));
 const {roofPoint,isSupported}=await import(file('static/twin/roof_supports.js'));
+const {ROOF_THICKNESS}=await import(file('static/twin/trim_dims.js'));
 // Find closed ridge ends on this wall's storey in each roof's local frame.
 // The authored section profile keeps the expected coverage independent of the bake.
 function wallGables(body, w, normal) {
@@ -146,9 +147,11 @@ function lapUvProblems(skins, ft) {
 
 // Probe height differences at the edge of a shed where its overhang meets
 // a lower roof on the same level. Cast back across the joint from the low side.
-function shedRoofJoints(body, meshes, ft) {
+function shedRoofJoints(body, meshes, roofMeshes, ft) {
  const misses=[];
  let rays=0;
+ const porches=body.roof.sections.filter(s=>s.porch&&s.kind==='gable'&&!s.roof_frame&&!isSupported(s));
+ const base=body.base||0;
  for(const upper of body.roof.sections.filter(s=>s.kind==='shed'&&!s.roof_frame&&!isSupported(s))) {
   const axis=upper.low_side[0]==='x'?1:0, along=1-axis;
   const edge=R.roofBounds(upper);
@@ -159,8 +162,21 @@ function shedRoofJoints(body, meshes, ft) {
      const [x,y]=point(u), high=R.sectionHeight(upper,...point(u,-.001));
      const low=R.sectionHeight(lower,...point(u,.04));
      if(high===null||low===null||high-low<.36||high-low>1)continue;
+     // The two planes behind a cross gable can meet below its roof. Verify
+     // the higher skin actually spans the seam before expecting an outside wall.
+     const covered=porches.some(porch=>{
+      if(porch.level!==upper.level||porch===upper||porch===lower)return false;
+      return [-.06,.06].every(offset=>{
+       const p=point(u,offset),h=R.sectionHeight(porch,...p);
+       if(h===null||h-ROOF_THICKNESS<high+.02)return false;
+       const origin=new THREE.Vector3(p[0]*ft,(h+base+.04)*ft,-p[1]*ft);
+       const [hit]=new THREE.Raycaster(origin,new THREE.Vector3(0,-1,0),0,.08*ft).intersectObjects(roofMeshes,false);
+       return hit&&Math.abs(hit.point.y/ft-base-h)<.012;
+      });
+     });
+     if(covered)continue;
      const [ox,oy]=point(u,.04), z=(high+low)/2;
-     const origin=new THREE.Vector3(ox*ft,(z+(body.base||0))*ft,-oy*ft);
+     const origin=new THREE.Vector3(ox*ft,(z+base)*ft,-oy*ft);
      const direction=new THREE.Vector3(axis===0?-sign:0,0,axis===1?sign:0);
      const hits=new THREE.Raycaster(origin,direction,0,.09*ft).intersectObjects(meshes.at(origin.y),false);
      rays++;
@@ -182,7 +198,8 @@ async function streetWallRays(type, kitId, label, caseId) {
  const meshes=horizontalRayMeshes(skins,material);
  const template=!!type.spec.template;
  const uvCheck=template?lapUvProblems(skins,ft):null;
- const roofJoints=template?shedRoofJoints(body,meshes,ft):null;
+ const roofMeshes=template?skins.filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material)):[];
+ const roofJoints=template?shedRoofJoints(body,meshes,roofMeshes,ft):null;
  const sharedRakes=template?sharedRakeCoverage(body,meshes,ft):null;
  if(sharedRakes)misses.push(...sharedRakes.misses);
  let cornerRays=0;
@@ -480,14 +497,12 @@ def main():
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
-    # The continuous 1990s C cheek and the garage C skirt change which band
-    # stations are exposed. Wall and gable counts are unchanged.
-    assert totals == ((155790, 34254, 32136, 16636) if args.full else (54237, 13398, 12543, 16636))
+    # The dormer now sits on the roof slope and the porch joins two skirt
+    # slopes. These move the wall, gable and exposed band samples.
+    assert totals == ((155799, 34251, 32136, 16600) if args.full else (54246, 13395, 12543, 16600))
     # Both runs cover the same traced templates. The extra procedural cases
     # in --full do not add samples to these checks.
-    # Shared rake siding and the clipped dormer rim change the lap triangle
-    # counts. Corner and shed-joint stations stay fixed.
-    expected = (3183, 20, 126521, 3934)
+    expected = (3147, 20, 125747, 3742)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 
