@@ -1,9 +1,7 @@
 """Check gable joins and farmhouse finishes in the traced street mesh."""
-import json
 import sys
 
-from twin_editor_dom import run_node
-from twin_neighbourhood_template_gate import DRIVER_SETUP, ROOT, template_kit
+from twin_neighbourhood_template_gate import DRIVER_SETUP, run_template_shards
 
 
 DRIVER = DRIVER_SETUP + r"""
@@ -53,6 +51,7 @@ function buriedEnds(body) {
 function crossbarClearance(body, source, buried, expectedEnds=[]) {
  const trim=triangles(source,'trim','trim');
  const findings={};
+ const required=new Set(expectedEnds);
  const base=body.base||0;
  for(const roof of body.roof.sections.filter(s=>s.gable_beam)){
   const axis=roof.ridge==='x'?0:1, across=1-axis;
@@ -77,8 +76,10 @@ function crossbarClearance(body, source, buried, expectedEnds=[]) {
     console.log('CROSSBAR '+JSON.stringify({roof:roof.id,end,label,edge,station,
      bottom:Math.min(...heights),top:Math.max(...heights),proud}));
    }
+   required.delete(roof.id+'/'+end);
   }
  }
+ assert.deepEqual([...required],[],'required gable ends retain their crossbars');
  return findings;
 }
 
@@ -307,7 +308,8 @@ for(const template of input.templates){
     assert.deepEqual(farSlope(body,ends),input.farSlopePins[id]?.[fit]||{});
    });
    await test(id+' '+fit+' gable crossbars stay below their roof',()=>{
-    const expected=id==='contemporary_farmhouse_c'?['left-cross/0','right-cross/0']:[];
+    const expected={contemporary_farmhouse_c:['left-cross/0','right-cross/0'],
+     craftsman_a:['front-cross/0','entry-cross/0']}[id]||[];
     assert.deepEqual(crossbarClearance(body,source,ends,expected),{});
    });
    await test(id+' '+fit+' cross eaves clear exposed gables',()=>{
@@ -336,7 +338,7 @@ for(const template of input.templates){
   }
  }
 }
-await test('traced x-ridge crossbars clear both roof ends',async()=>{
+if(input.firstShard)await test('traced x-ridge crossbars clear both roof ends',async()=>{
  const outline=[[0,0],[24,0],[24,16],[0,16]];
  const roof={id:'gable',level:'main',kind:'gable',ridge:'x',rect:[0,0,24,16],
   plate:9,pitch:10,overhang:1.1,gable_beam:true};
@@ -350,7 +352,7 @@ await test('traced x-ridge crossbars clear both roof ends',async()=>{
   assert.deepEqual(crossbarClearance(body,bake.source,[],['gable/0','gable/1']),{});
  }finally{bake.dispose();}
 });
-console.log(`${passed} gable detail checks passed; ${failed} failed`);
+console.log('SHARD_RESULT '+JSON.stringify({passed,failed}));
 if(failed)process.exitCode=1;
 """
 
@@ -379,13 +381,11 @@ FAR_SLOPE_PINS = {
 
 
 def main():
-    directory = ROOT / 'static/twin/neighbourhood/templates'
-    templates = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(directory.glob('*.json'))
-                 if not path.name.endswith('.trace.json')]
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(),
-                                       templates=templates, farSlopePins=FAR_SLOPE_PINS), timeout=180)
-    print(output, end='')
-    assert code is not None, 'Node is required'
+    code, reports = run_template_shards(DRIVER, 'DETAIL ', 180, farSlopePins=FAR_SLOPE_PINS)
+    passed = sum(report['passed'] for report in reports)
+    failed = sum(report['failed'] for report in reports)
+    print(f'{passed} gable detail checks passed; {failed} failed')
+    assert passed + failed == 263, 'gable detail check count'
     return code
 
 

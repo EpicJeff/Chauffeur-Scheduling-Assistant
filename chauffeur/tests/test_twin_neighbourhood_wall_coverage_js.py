@@ -615,7 +615,11 @@ def main():
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
     assert totals == ((160668, 35565, 33450, 21650) if args.full else (59115, 14709, 13857, 21650))
-    # The revised roof contacts remove 13 lap-wall triangles on B and 406 on C.
+    # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
+    # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
+    # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
+    # the entry tower band finish on suburban_1990s_d and +24 from craftsman_b's
+    # band taking the lap finish. The three farmhouses account for the rest.
     expected = (3831, 20, 151941, 4210)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code

@@ -1,9 +1,7 @@
 """Check lower street roofs at taller walls using the baked roof triangles."""
-import json
 import sys
 
-from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, ROOT, template_kit
-from twin_editor_dom import run_node
+from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_template_shards
 
 
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
@@ -503,7 +501,6 @@ function roofOverlaps(body,meshes) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-assert.equal(input.templates.length,19);
 let contacts=0,halfStations=0,eaveStations=0,valleyStations=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
@@ -549,21 +546,21 @@ for(const template of input.templates) {
   });
  }
 }
-assert.ok(contacts>0,'the drainage gate must sample built lower roofs');
-assert.ok(halfStations>0&&eaveStations>0,'the joint gate must sample overhangs and eaves');
-assert.ok(valleyStations>0,'the joint gate must sample intersecting roof planes');
-console.log(`${passed} drainage checks passed; ${failed} failed`);
+console.log('SHARD_RESULT '+JSON.stringify({passed,failed,contacts,halfStations,eaveStations,valleyStations}));
 if(failed)process.exitCode=1;
 """
 
 
 def main():
-    directory = ROOT / 'static/twin/neighbourhood/templates'
-    templates = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(directory.glob('*.json'))
-                 if not path.name.endswith('.trace.json')]
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(), templates=templates), timeout=240)
-    print(output, end='')
-    assert code is not None, 'Node is required'
+    code, reports = run_template_shards(DRIVER, 'DRAINAGE ', 240)
+    totals = {key: sum(report[key] for report in reports) for key in
+              ('passed', 'failed', 'contacts', 'halfStations', 'eaveStations', 'valleyStations')}
+    print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
+    assert totals['passed'] + totals['failed'] == 57, 'drainage check count'
+    assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
+    assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
+    assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'
+    print('DRAINAGE_TOTALS', totals)
     return code
 
 
