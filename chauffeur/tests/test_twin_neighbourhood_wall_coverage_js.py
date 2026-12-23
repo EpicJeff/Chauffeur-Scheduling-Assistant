@@ -56,6 +56,68 @@ function bandSamples(lo,hi) {
  return Array.from({length:Math.max(0,count)},(_,i)=>lo+(hi-lo)*(i+.41)/count);
 }
 
+// A flat lap face maps one foot to one UV unit along and across the boards.
+// Recover the gradients from the triangle as the normal-map shader does.
+function lapUvProblems(skins, ft) {
+ const problems=[], counts={wall_skin:0,storey_rim:0};
+ for(const geometry of skins) {
+  const {slot,partRanges}=geometry.userData;
+  if(!/^lap_siding_/.test(slot.id))continue;
+  const {position,uv}=geometry.attributes, index=geometry.index;
+  for(const {kind,start,count} of partRanges) {
+   if(!(kind in counts))continue;
+   for(let i=start;i<start+count;i+=3) {
+    const [a,b,c]=[0,1,2].map(j=>index.getX(i+j));
+    const p=j=>new THREE.Vector3().fromBufferAttribute(position,j).divideScalar(ft);
+    const origin=p(a), e=p(b).sub(origin), f=p(c).sub(origin);
+    const cross=e.clone().cross(f);
+    // A sub-millimetre clipping shard does not give a stable derivative
+    // after the positions and UVs have both been rounded to Float32.
+    if(cross.length()<.002*Math.max(e.length(),f.length())||Math.abs(cross.clone().normalize().y)>1e-4)continue;
+    const along=new THREE.Vector3(cross.z,0,-cross.x).normalize();
+    const eRun=e.dot(along), fRun=f.dot(along), det=eRun*f.y-fRun*e.y;
+    const gradient=get=>{
+     const de=get.call(uv,b)-get.call(uv,a), df=get.call(uv,c)-get.call(uv,a);
+     return [(de*f.y-df*e.y)/det,(eRun*df-fRun*de)/det];
+    };
+    const [uRun,uUp]=gradient(uv.getX), [vRun,vUp]=gradient(uv.getY);
+    counts[kind]++;
+    if(Math.max(Math.abs(Math.abs(uRun)-1),Math.abs(uUp),Math.abs(vRun),Math.abs(vUp-1))>.008)
+     problems.push({kind,point:origin.toArray().map(v=>+v.toFixed(3)),gradient:[uRun,uUp,vRun,vUp].map(v=>+v.toFixed(3))});
+   }
+  }
+ }
+ return {problems,counts};
+}
+
+// Probe height differences at the edge of a shed where its overhang meets
+// a lower roof on the same level. Cast back across the joint from the low side.
+function shedRoofJoints(body, meshes, ft) {
+ const misses=[];
+ let rays=0;
+ for(const upper of body.roof.sections.filter(s=>s.kind==='shed'&&!s.roof_frame&&!isSupported(s))) {
+  const axis=upper.low_side[0]==='x'?1:0, along=1-axis;
+  const edge=R.roofBounds(upper);
+  for(const lower of body.roof.sections.filter(s=>s!==upper&&s.level===upper.level&&!s.porch&&!isSupported(s))) {
+   for(const sign of [-1,1]) {
+    const point=(u,depth=0)=>axis===0?[edge[sign>0?2:0]+depth*sign,u]:[u,edge[sign>0?3:1]+depth*sign];
+    for(const u of bandSamples(edge[along],edge[along+2])) {
+     const [x,y]=point(u), high=R.sectionHeight(upper,...point(u,-.001));
+     const low=R.sectionHeight(lower,...point(u,.04));
+     if(high===null||low===null||high-low<.36||high-low>1)continue;
+     const [ox,oy]=point(u,.04), z=(high+low)/2;
+     const origin=new THREE.Vector3(ox*ft,(z+(body.base||0))*ft,-oy*ft);
+     const direction=new THREE.Vector3(axis===0?-sign:0,0,axis===1?sign:0);
+     const hits=new THREE.Raycaster(origin,direction,0,.09*ft).intersectObjects(meshes.at(origin.y),false);
+     rays++;
+     if(!hits.length)misses.push({upper:upper.id,lower:lower.id,point:[x,y,z]});
+    }
+   }
+  }
+ }
+ return {rays,misses};
+}
+
 async function streetWallRays(type, kitId, label, caseId) {
  const plan=typePlan(type),body=plan.buildings[0],ft=.3048;
  const baked=await bakeType(plan,input.kit,'high');
@@ -64,6 +126,10 @@ async function streetWallRays(type, kitId, label, caseId) {
  const misses=[];
  const skins=Object.values(baked.source).filter(g=>['cladding','roof'].includes(g.userData.slot.slot));
  const meshes=horizontalRayMeshes(skins,material);
+ const template=!!type.spec.template;
+ const uvCheck=template?lapUvProblems(skins,ft):null;
+ const roofJoints=template?shedRoofJoints(body,meshes,ft):null;
+ let cornerRays=0;
  try {
   const bearingRoofs=body.roof.sections.filter(s=>!s.porch&&!isSupported(s)&&!s.dormer_of);
   const exterior=body.walls.filter(w=>w.exterior);
@@ -164,6 +230,49 @@ async function streetWallRays(type, kitId, label, caseId) {
       probe('band',along,x,y,z);
     }
    }
+   if(template&&w.footprint&&lower.length)for(const [vertex,sign] of [[w.from,1],[w.to,-1]]) {
+    const corner=exterior.find(v=>v!==w&&v.level===w.level&&[v.from,v.to].some(p=>
+     Math.hypot(p[0]-vertex[0],p[1]-vertex[1])<1e-5)&&
+     Math.abs((v.to[0]-v.from[0])*dy-(v.to[1]-v.from[1])*dx)>1e-5);
+    if(!corner)continue;
+    const half=w.thickness/2;
+    const support=lower[0];
+    const outer=w.footprint.filter(p=>Math.abs((p[0]-w.from[0])*normal[0]+(p[1]-w.from[1])*normal[1]-half)<1e-5)
+     .sort((a,b)=>sign*((a[0]-b[0])*dx+(a[1]-b[1])*dy))[0];
+    if(!outer)continue;
+    for(const inset of [.05,.2]) {
+     const [x,y]=outer.map((v,i)=>v+[dx,dy][i]*sign*inset);
+     const inside=[x-normal[0]*(half+.02),y-normal[1]*(half+.02)];
+     const covered=contains(support.outline,inside)||exterior.some(v=>v.level===support.id&&v.footprint&&contains(v.footprint,inside));
+     const roof=Math.max(-Infinity,...body.roof.sections.flatMap(s=>{
+      if(s.level!==support.id||s.dormer_of)return [];
+      const h=R.sectionHeight(s,x,y);
+      return h===null?[]:[h];
+     }));
+     const outside=[x+normal[0]*.03,y+normal[1]*.03];
+     const slab=level.elevation-.8;
+     // A coplanar lower wall owns the span from its plate to the rim.
+     // Use the mitred outer edge so a station past the centreline vertex
+     // still checks the siding that should meet at the tip.
+     const plates=exterior.filter(v=>v.level===support.id&&v.footprint).flatMap(v=>{
+      const onFace=v.footprint.filter(p=>Math.abs((p[0]-x)*normal[0]+(p[1]-y)*normal[1])<1e-5);
+      if(onFace.length!==2||Math.abs((v.to[0]-v.from[0])*dy-(v.to[1]-v.from[1])*dx)>1e-5)return [];
+      const stations=onFace.map(p=>(p[0]-x)*dx+(p[1]-y)*dy);
+      if(stations[0]*stations[1]>0)return [];
+      return [support.elevation+(v.height??support.ceiling)];
+     });
+     const bottom=plates.length?Math.min(slab,...plates):
+      contains(support.outline,outside)&&Number.isFinite(roof)?roof:slab;
+     const lo=Math.max(bottom,roof);
+     if(!covered||lo>=level.elevation-.02)continue;
+     for(const z of [lo+.01,lo+.5*(level.elevation-lo),level.elevation-.01]) {
+      const origin=new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft).addScaledVector(outward,.45*ft);
+      const hits=new THREE.Raycaster(origin,outward.clone().negate(),0,.48*ft).intersectObjects(meshes.at(origin.y),false);
+      cornerRays++;
+      if(!hits.length)misses.push({kind:'corner',wall:w.id,corner:corner.id,inset,point:[x,y,z]});
+     }
+    }
+   }
    for(const {section,axis,end,span,openings:gableOpenings,rakeDistance} of gables) {
     const cuts=cutsFor([span,...openings.map(o=>o.slice(0,2)),...gableOpenings.map(o=>o.slice(0,2))]);
     for(const along of samples(cuts).filter(u=>span[0]<u&&u<span[1])) {
@@ -190,10 +299,15 @@ async function streetWallRays(type, kitId, label, caseId) {
    }
   }
  }finally{meshes.dispose();baked.dispose();material.dispose();}
- console.log('STREET_WALL_RAYS '+JSON.stringify({caseId,kitId,label,...counts}));
+ console.log('STREET_WALL_RAYS '+JSON.stringify({caseId,kitId,label,...counts,cornerRays,
+  lap:uvCheck?.counts,roofRays:roofJoints?.rays??0}));
+ if(uvCheck?.problems.length)console.log('LAP_UV_MISSES '+JSON.stringify({caseId,count:uvCheck.problems.length,
+  examples:uvCheck.problems.slice(0,4)}));
+ if(roofJoints?.misses.length)console.log('ROOF_JOINT_MISSES '+JSON.stringify({caseId,misses:roofJoints.misses.slice(0,8)}));
  if(misses.length)console.log('STREET_WALL_MISSES '+JSON.stringify({caseId,misses:misses.slice(0,12)}));
  assert.ok(counts.wall>0,label+' must get wall rays');
- assert.equal(misses.length,0,'outside wall rays missed');
+ assert.deepEqual([misses.length,uvCheck?.problems.length??0,roofJoints?.misses.length??0],[0,0,0],
+  'outside wall, lap UV or roof joint checks failed');
 }
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
