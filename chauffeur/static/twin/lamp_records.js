@@ -53,7 +53,8 @@ export const pieceLamp = item => item?.object_kind === 'lamp' && !!item.host?.pi
 const PLACEMENT = ['host', 'offset', 'position', 'elevation', 'level', 'rotation', 'pitch', 'roll', 'scale', 'scale_axes', 'mirror_x', 'mirror_y'];
 export const seatedFor = piece => pieceLamp(piece)
   ? structuredClone(Object.fromEntries(PLACEMENT.map(field => [field, piece[field]]))) : null;
-const equal = (a, b) => a === b || !!a && !!b && typeof a === 'object' && typeof b === 'object'
+// Alike to the last digit, leaving out who made a change.
+export const equal = (a, b) => a === b || !!a && !!b && typeof a === 'object' && typeof b === 'object'
   && Object.keys(a).every(key => key === 'src' || equal(a[key], b[key])) && Object.keys(b).every(key => key === 'src' || key in a);
 
 // Lamps the plan now places elsewhere than their seat was measured for: a preview moved them, and only

@@ -823,6 +823,8 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
   const variants = new Set();
   const useVariant = variant => { variants.add(variant); variant.users.add(root); };
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
+  const overdue = new Set(); // furniture models this yard still waits for
+  Object.defineProperty(root.userData, 'overdueModels', { value: overdue });
   const keys = yardPartKeys(plan, kit, tier, { viewing, stage, bakeSource, glowPartsByHost }), reused = new Map();
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null, lampSeats = null;
@@ -1423,8 +1425,10 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
     },
     furniture: async group => {
       const stopModels = part('furniture');
-      const models = new Map(), latePlacements = new Map();
+      const models = new Map(), latePlacements = new Map(), ended = new Set();
+      const end = id => { ended.add(id); overdue.delete(id); };
       const onLate = id => source => {
+        end(id);
         const beds = new Set();
         try {
           for (const draw of latePlacements.get(id) || []) {
@@ -1486,10 +1490,11 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
         };
         if (!models.has(assetId)) {
           latePlacements.set(assetId, []);
-          models.set(assetId, loadModel(assetId, modelKit, onLate(assetId), { tier: modelTier, editor: !viewing }));
+          models.set(assetId, loadModel(assetId, modelKit, onLate(assetId), { tier: modelTier, editor: !viewing, onFailure: lighter => { if (!lighter) end(assetId); } }));
         }
         latePlacements.get(assetId).push(place);
         const source = await models.get(assetId);
+        if (!source && !ended.has(assetId)) overdue.add(assetId);
         return source ? place(source.clone(true)) : null;
       }));
       placements.filter(Boolean).forEach(model => group.add(model));
@@ -1710,7 +1715,8 @@ async function buildYardParts(plan, kit, tier, lamps, { viewing = false, materia
     if(name==='furniture'&&!bakeSource)await seatYardDependents();
     if (modelSource && !['furniture','fireplaces'].includes(name)) continue;
     if (bakeSource && ['plants', 'grass', 'furniture'].includes(name)) continue;
-    if (previous && previousKeys[name] === keys[name]) {
+    // An overdue model draws into the yard it was asked for, so furniture still waiting for one is built again here.
+    if (previous && previousKeys[name] === keys[name] && !(name === 'furniture' && previous.userData.overdueModels?.size)) {
       // Host seats/checks were refreshed above, including device-only changes.
       reused.set(name, previous.children.filter(o => o.userData.yardPart === name));
       if (name === 'grass') {

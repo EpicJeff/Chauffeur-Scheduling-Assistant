@@ -12,7 +12,7 @@ import { bedPlantBase } from './bed_plant_scene.js';
 import { plantMixMap } from './plant_mixes.js';
 import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
 import { withDraft } from './draft_mode.js';
-import { fingerprintScene, diffFingerprints, renderRecord } from './scene_parity.js';
+import { fingerprintScene, diffFingerprints, renderRecord, planText } from './scene_parity.js';
 import { gutterPlacement, GUTTER_SITE_FIELDS } from './gutters.js';
 import { planHasGutters } from './gutter_presence.js';
 import { porchStairs, stairSide } from './porch_stairs.js';
@@ -28,7 +28,7 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 import { buildTwin, buildingKey, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, stairFloorGeometry, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
 import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
-import { unseatedLamps, buildingLampsMoved, yardLampsMoved } from './lamp_records.js';
+import { unseatedLamps, buildingLampsMoved, yardLampsMoved, equal as samePlacing } from './lamp_records.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, groundSamples, buildingGround, buildingBase } from './twin_ground.js';
@@ -1387,10 +1387,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         && !yardLampsMoved(yardPlan || shown, nextPlan);
     },
     // A plan that draws alike needs no settle, unless its last digits move such a lamp: false then, and the caller
-    // settles it. Every other lamp is signed from the accepted plan itself.
+    // settles it. Every other lamp is signed from the accepted plan itself, so the bake follows it at once, and the
+    // Bake button asks again whether the drawn house is the saved one.
     acceptPlan(nextPlan) {
       if (!view.lampsSeated(nextPlan)) return false;
-      plan = nextPlan; view.plan = nextPlan; return true;
+      plan = nextPlan; view.plan = nextPlan;
+      view.syncBake(); view.bake?.syncBlocked?.();
+      return true;
     },
     get effects() { return twin?.effects; },
     viewingState() {
@@ -3426,7 +3429,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }).finally(() => { parityWork = null; });
       return parityWork;
     },
-    syncBake() { if (bakeSignature !== JSON.stringify(plan) || !view.bake?.active?.()) startBake(); },
+    syncBake() {
+      const active = view.bake?.active?.(), text = planText(plan);
+      if (active && bakeSignature === text) return;
+      // Who made a change is not baked: the running bake keeps what it read and built, for the new plan.
+      if (active && samePlacing(view.bakePlan, plan) && view.bake.adopt?.(plan)) bakeSignature = text;
+      else startBake();
+    },
     rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false, previewCurrent = null } = {}) {
       const work = (async () => {
       const version = ++revision; view.ready = false; view.houseSettling = false;
@@ -3492,6 +3501,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       stopDispose();
       yardGroup = next.yardGroup;
       twin = next; plan = nextPlan; scene.add(twin.root);
+      // A model that is still loading is placed in the building as it stands when it arrives.
+      for (const [id, { model }] of twin.buildings || []) if (model.pendingItems) model.pendingItems.building =() => plan.buildings.find(b => b.id === id);
       if (reuseYard ? !preserveYard : !yardLater) yardPlan = nextPlan;
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
       generatedPorches = new Map(nextPlan.buildings.map(b => [b.id,porchGeometry(b)]));
@@ -3859,7 +3870,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     view.bake?.stop();
     if (!bakes || state.unlit && !editor) return;
     view.bakePlan = plan;
-    bakeSignature = JSON.stringify(plan);
+    bakeSignature = planText(plan);
     if (editor) {
       // Re-read the final plan after in-place deforms. Never clone the edited
       // scene: it contains sheets, handles and temporarily ghosted finishes.

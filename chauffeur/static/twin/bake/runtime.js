@@ -178,7 +178,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     }
     catch (error) { if (error instanceof TypeError) offline.add(error); throw error; }
   };
-  const round = view.bakePlan || view.plan, halt = new AbortController(), baked = [], fresh = new Set(), tints = new Map();
+  let round = view.bakePlan || view.plan;
+  const halt = new AbortController(), baked = [], fresh = new Set(), tints = new Map();
   const query = new URLSearchParams(location.search);
   // Only a parent's High or Max desk bakes (the lease is PARENTS: a child is refused, M4).
   const interactive = !query.has('panel') && !query.has('kiosk');
@@ -1130,6 +1131,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       showProgress();
     },
     active: valid,
+    // Take over a plan that bakes alike without starting again: only the object it is known by changes. A bake at
+    // work holds the old plan throughout, so it is not handed another one.
+    adopt(next) {
+      if (running || !valid()) return false;
+      round = view.bakePlan = next; return true;
+    },
     // Publish uses the same persisted completeness and freshness as the bake control.
     // Denied permission settles startup without needing a manifest read.
     state: () => ({ checking: !permissionChecked || allowed && !manifestRead,

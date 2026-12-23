@@ -38,7 +38,7 @@ import { mountDialogs } from './dialog.js';
 import { createContextMenu } from './context_menu.js';
 import { houseMaterialsShelf } from './house_materials.js';
 import { createVisibility, existingPostIds, postParentId } from './visibility.js';
-import { PARITY_PROVEN, parityOpKey, parityOpKeys, planContentKey, planRenderKey } from '../scene_parity.js';
+import { PARITY_PROVEN, parityOpKey, parityOpKeys, planContentKey, planRenderKey, planText } from '../scene_parity.js';
 
 const el = id => document.getElementById(id);
 const notSaved = label => `${label} ${label === 'The selected pieces' ? 'were' : 'was'} not saved`;
@@ -324,7 +324,7 @@ export async function boot() {
   const roundOf = state => state.current_round ?? state.round ?? [...(state.rounds || [])].reverse().find(row => !row.stale)?.id ?? null;
   const opInfo = new WeakMap();
   let pushing = false, optimistic = 0, sceneWork = Promise.resolve(), refusedSelection = null, refusedMembers = null, queueSignedOut = false, rollback = false;
-  let deferredFallback = false, deferredAnswer = false;
+  let deferredFallback = false, deferredAnswer = false, deferredExact = false;
   const queueOptions = {
     async send(operation) {
       const info = opInfo.get(operation);
@@ -380,16 +380,24 @@ export async function boot() {
   const shownPlan = () => queue.shown() || snapshot.plan;
   // The plan keys round to 0.001 ft and leave out who made a change. A bake signs its lights from the drawn plan to
   // the last digit, so a plan that only looks equal is still accepted, and settled if it moves a hung lamp.
-  const drawnExactly = plan => plan === view.plan || JSON.stringify(plan) === JSON.stringify(view.plan);
+  const drawnExactly = plan => plan === view.plan || planText(plan) === planText(view.plan);
   const lampsSeated = plan => view.lampsSeated?.(plan) !== false;
-  function catchUp() {
+  // An answer under a gesture is compared again when the gesture ends: the pointer's preview is drawn until then. One
+  // that moves a hung lamp owes a settle; any other needs only to be accepted, which an ordinary release does itself.
+  function deferAnswer(plan) {
+    if (!lampsSeated(plan)) deferredAnswer = true;
+    else if (!drawnExactly(plan)) deferredExact = true;
+  }
+  function catchUp({ released = false } = {}) {
     sceneWork = sceneWork.catch(report).then(async () => {
       await view.openingsSettled?.();
       const plan = shownPlan();
-      if (gestureActive()) { if (!lampsSeated(plan)) deferredAnswer = true; return; }
-      // Different content, or a preview still owed, has its own correction.
-      if (planContentKey(plan) !== lastScene || view.hasPendingPreview?.() || drawnExactly(plan)) return;
-      if (view.acceptPlan(plan) !== false) return;
+      if (gestureActive()) { deferAnswer(plan); return; }
+      if (drawnExactly(plan)) return;
+      // Different content, or a preview still owed, has its own correction, unless the gesture ended without one.
+      if (planContentKey(plan) !== lastScene || view.hasPendingPreview?.({ release: released })) {
+        if (!released) return;
+      } else if (view.acceptPlan(plan) !== false) return;
       const result = await settleView(plan, { op: null, correction: true });
       if (result.path !== 'superseded') { tools?.refresh(); library?.refresh(); devices?.refresh(); }
     });
@@ -404,7 +412,7 @@ export async function boot() {
       if (gestureActive()) {
         // A corrected answer is just as expensive as an equal-plan settle.
         // Keep the pointer's preview and pay this debt at gesture end.
-        if (signature !== lastScene || !lampsSeated(plan)) deferredAnswer = true;
+        if (signature !== lastScene) deferredAnswer = true; else deferAnswer(plan);
         return;
       }
       if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.() && view.acceptPlan(plan) !== false) {
@@ -419,12 +427,13 @@ export async function boot() {
     return sceneWork;
   }
   async function gestureEnded() {
-    if (!deferredAnswer) return;
+    if (!deferredAnswer && !deferredExact) return;
     // A release can commit through promise lanes. Let it enqueue its local
     // settle before paying correction debt against the current shown plan.
     await new Promise(resolve => setTimeout(resolve, 0));
-    if (!deferredAnswer || gestureActive()) return;
-    const work = queueSceneCorrection(true);
+    if (!deferredAnswer && !deferredExact || gestureActive()) return;
+    deferredExact = false;
+    const work = deferredAnswer ? queueSceneCorrection(true) : catchUp({ released: true });
     sceneWork = work.catch(() => {});
     return work;
   }
@@ -1119,9 +1128,9 @@ export async function boot() {
     view = await mountTwin(el('editor-scene'), { plan: emptyPlan(), kit, preserveCamera: true,
       bake: { host: statusChip.bakeHost, background: backgroundBake, blocked: () => previewing ? 'Back to now to bake'
         : queue.pending() ? 'Saving edits; bake when they land'
-        : JSON.stringify(previewPlan()) !== JSON.stringify(shownPlan() || emptyPlan())
+        : JSON.stringify(previewPlan()) !== planText(shownPlan() || emptyPlan())
           ? 'Finish or cancel the preview to bake'
-        : view?.bakePlan && JSON.stringify(view.bakePlan) !== JSON.stringify(snapshot.plan || emptyPlan())
+        : view?.bakePlan && planText(view.bakePlan) !== planText(snapshot.plan || emptyPlan())
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
     mountSlowFrameGuard({ view, getPlan: shownPlan, op: applyOp, canEdit, signal: lifecycle.signal,

@@ -74,6 +74,17 @@ try {
   editor.rebuildLevel(input.pool,'L1',structuredClone(authored),{walls:[building.walls[0].id]});
   editor.syncBake();assert.equal(editor.bake,controller,'cancel restores without a restart');
  });
+ await test('an_accepted_plan_with_only_a_new_author_keeps_the_controller_and_its_built_source',()=>{
+  roots();const controller=editor.bake,source=bakeSource(er),authored=editor.plan;
+  const signed=structuredClone(authored);signed.buildings[0].src={person:true};signed.buildings[0].walls[0].src={person:true};
+  assert.equal(editor.acceptPlan(signed),true);
+  assert.equal(editor.bake,controller,'no restart');assert.equal(editor.bakePlan,signed);assert.equal(controller.active(),true);
+  assert.equal(bakeSource(er),source,'the bake geometry is not built again');
+  const moved=structuredClone(signed);moved.buildings[0].walls[0].to[0]+=.0002;
+  assert.equal(editor.acceptPlan(moved),true);assert.equal(editor.bakePlan,moved);
+  assert.notEqual(editor.bake,controller,'a moved wall starts the bake again');assert.equal(controller.active(),false);assert.equal(editor.bake.active(),true);
+  assert.equal(editor.acceptPlan(authored),true);assert.equal(editor.bakePlan,authored);
+ });
  await test('mounted_editor_bakes_the_same_light_as_viewer',async()=>{
   const job=input, B={encodePage,decodePage};
 """

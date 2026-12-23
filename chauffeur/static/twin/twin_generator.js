@@ -14,7 +14,7 @@ import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { resolvePart } from './model_parts.js';
 import { reflectionMaterial } from './reflection_probes.js';
 import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, lampRecord, draftedLamp, placementFrame, expandKeepMaterials } from './objects.js';
-import { LampRecords, bindLampRecords } from './lamp_records.js';
+import { LampRecords, bindLampRecords, seatedFor } from './lamp_records.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -6520,12 +6520,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       object.position.set(l.at[0], y + (l.elevation || 0), -l.at[1]); object.updateMatrixWorld(true);
       bakeMatrix(geometry, object.matrixWorld); mesh(local[level.id], geometry, object.material);
     }
-    function hostLevel(host) {
+    function hostLevel(host, home = b) {
+      const b = home;
       host ||= {};
       if (host.piece) return levels[pieceFrame(b,host.piece)?.level] || first;
       if (host.fireplace) {
         const fp = b.fireplaces?.find(f => f.id === host.fireplace);
-        return fp ? hostLevel(fp.host) : first;
+        return fp ? hostLevel(fp.host, b) : first;
       }
       const surface = 'wall' in host ? b.walls.find(w => w.id === host.wall)
         : 'floor' in host || 'ceiling' in host ? (b.rooms || []).find(r => r.id === (host.floor ?? host.ceiling))
@@ -6734,7 +6735,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const faceMeshes = faces && pieceRenderMeshIndex(faces.root, {includeHidden: true});
     const jobs = shown.map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
-      let point, source, seat = 0;
+      let point, source, seat = 0, lift = 0;
       try { point = item.host ? hostPoint(b, item.host, item.offset || 0) : freeObjectPoint(b, item); }
       catch { /* Retain any legacy fixture when its host is unavailable. */ }
       if (point && item.host?.piece && item.state !== 'ghost') {
@@ -6746,13 +6747,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const objects=own.get(pieceHostKey(b.id,ref)) || [];
         const frameGroup=own===faceMeshes?faces.groups.levels[levelKey(first.id)].children[0]:local[first.id];
         const seated=reseatPiecePoint(stored,normal,objects,frameGroup,{building:b.id,ref});
+        lift=faceSeat(stored,seated.point,normal);
         if(item.object_kind==='lamp'){
-          seat=faceSeat(stored,seated.point,normal);
+          seat=lift;
           point=stored.map((v,i)=>v+normal[i]*((item.offset || 0)+seat));
         }else point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
         setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);
       }
       drafted(item);
+      const seatOwner = seatedFor(item);
       const fallback = fixtureFallbacks.get(item.id);
       // Keep an expired request's fallback separate from shared batches, so a
       // late model can replace just that item without disturbing its neighbours.
@@ -6761,17 +6764,21 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const key = `${b.id}:${item.id}`;
       // Who may draw this item's model. A patch that replaces or deletes the item drops the entry, and a patch's
       // own entry moves to the live model with its pieces while its model is still loading: a late model is drawn
-      // only while the building it would be drawn in still holds this very entry.
+      // only while the building it would be drawn in still holds this very entry. The entry goes when a late
+      // model is drawn, or when the load fails for good and the fallback is up; an overdue load keeps it.
       const pending = {
-        live: null, drawn: false,
+        live: null, tried: false, drawn: false, failed: false,
+        owner: () => pending.live?.model || { root, pendingItems },
         wanted: () => {
-          const owner = pending.live?.model || { root, pendingItems };
-          return !owner.root.userData.disposed && owner.pendingItems?.get(key) === pending;
+          const owner = pending.owner();
+          return !owner.root.userData.disposed && owner.pendingItems.get(key) === pending;
         },
+        forget() { if (pending.owner().pendingItems.get(key) === pending) pending.owner().pendingItems.delete(key); },
+        fail() { pending.failed = true; if (pending.tried) pending.forget(); },
         adopt(model, options) {
           if (pending.drawn) return;
           pending.live = { model, ...options };
-          (model.pendingItems ||= new Map()).set(key, pending);
+          model.pendingItems.set(key, pending);
           // The drawn fallback now belongs to the live building.
           pieces.delete(key); pieceBounds.delete(key); pickObjects.delete(key); records.delete(key);
           holder = new THREE.Group(); ghostUpdate = null;
@@ -6780,9 +6787,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const draw = (source, late = false) => {
         if (!pending.wanted()) { if (source) disposeObject(source); return; }
         const { live } = pending;
+        pending.tried = true;
         if (source) pending.drawn = true;
+        if (source && late || pending.failed) pending.forget();
         if (!live) return drawItem(source, late);
-        if (source) live.model.pendingItems.delete(key);
         // The patch is gone. Draw in its detached groups, then exchange this one item in the live building.
         const install = () => {
           for (const [name, value] of live.model.materials) materials.set(name, value);
@@ -6798,9 +6806,24 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!live.onLateItem) install();
         else if (live.onLateItem(install) === false && source) disposeObject(source);
       };
+      // A preview or an accepted move only deforms what is drawn, so a late model takes its place from the building
+      // the view shows now (`building`, set by the view that adopts this model). The seat stays the one measured
+      // here: a lamp hung on a piece keeps it, and its record says which placement it was measured for.
+      const standing = late => {
+        const captured = { home: b, piece: item, at: point };
+        const home = late && pending.owner().pendingItems.building?.(), piece = home && home.items?.find(i => i.id === item.id);
+        if (!piece) return captured;
+        try {
+          if (!piece.host) return { home, piece, at: freeObjectPoint(home, piece) };
+          if (!lift || !piece.host.piece) return { home, piece, at: hostPoint(home, piece.host, piece.offset || 0) };
+          const normal = pieceVector(pieceFrame(home, piece.host.piece), piece.host.normal);
+          return { home, piece, at: hostPoint(home, piece.host).map((v, i) => v + normal[i] * ((piece.offset || 0) + lift)) };
+        } catch { return captured; } // Its host is gone from the shown building; the settle that follows owns it.
+      };
       const drawItem = (source, late, seats = lamps) => {
         if (!source && !fallback) return;
-        const level = !source && fallback ? levels[fallback.piece.level] : !item.host && levels[item.level] || hostLevel(item.host);
+        const { home, piece: item, at: point } = standing(late);
+        const level = !source && fallback ? levels[fallback.piece.level] : !item.host && levels[item.level] || hostLevel(item.host, home);
         if (!level) {
           // This copy borrowed record overrides from the still-live scene cache.
           if (source) disposeObject(source, { keepMaterials: new Set(materials.values()) });
@@ -6831,7 +6854,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (source) {
           const model = source;
           const frame = placementFrame(model);
-          const mounted = hostedLampTransform(b, item, point, frame);
+          const mounted = hostedLampTransform(home, item, point, frame);
           applyPartMaterials(model, model.userData.modelRecord, item.model_materials || {}, modelKit);
           const own_glow = hostedGlowParts(plan,{kind:'item',id:item.id,building:b.id},glowPartsByHost);
           applyObject(model, {...item, own_glow}, { id: `${b.id}:${item.id}`, rotate: !mounted });
@@ -6845,7 +6868,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           } else model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
           model.updateMatrixWorld(true);
           const lamp = seats && lampRecord(model, item, key, { seat, frame });
-          if (lamp) seats.set(key, lamp);
+          if (lamp) seats.set(key, { ...lamp, seatedFor: seatOwner });
           use(item, 'item', item.id);
           if (viewing && ['mower', 'robot_vacuum', 'robot_mop', 'cleaner_dock'].includes(item.object_kind)) {
             Object.assign(model.userData, {twinRobot: true, twinMower: item.object_kind === 'mower', pieceId: item.id, buildingId: b.id, kind: 'item'});
@@ -6873,19 +6896,22 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (!pending.live) writeWeatherOpen(holder, createSkyCover(plan, roofSurfaces));
         }
       };
+      // Nowhere to stand: nothing is loaded, and only a fallback is drawn.
+      if (!point) { if (!root.userData.disposed) drawItem(); return; }
       pendingItems.set(key, pending);
-      if (point) {
-        if (!models.has(asset)) {
-          lateItems.set(asset, []);
-          models.set(asset, loadModel(asset, modelKit, model => {
-            const waiting = lateItems.get(asset).filter(entry => entry.pending.wanted());
-            if (!waiting.length) disposeObject(model);
-            for (const entry of waiting) entry.draw(model.clone(true), true);
-          }, { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }));
-        }
-        lateItems.get(asset).push({ pending, draw });
-        source = await models.get(asset);
+      if (!models.has(asset)) {
+        lateItems.set(asset, []);
+        models.set(asset, loadModel(asset, modelKit, model => {
+          const waiting = lateItems.get(asset).filter(entry => entry.pending.wanted());
+          if (!waiting.length) disposeObject(model);
+          for (const entry of waiting) entry.draw(model.clone(true), true);
+        }, { tier: modelTier, editor: !viewing, onFailure: lighter => {
+          onAssetFailure();
+          if (!lighter) for (const entry of lateItems.get(asset)) entry.pending.fail();
+        } }));
       }
+      lateItems.get(asset).push({ pending, draw });
+      source = await models.get(asset);
       draw(source?.clone(true));
     });
     faces?.discard(); // Every job seats before its first await.

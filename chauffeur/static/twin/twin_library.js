@@ -788,7 +788,8 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     await Promise.all([null, 'lod1.glb', tier === 'medium' ? null : 'lod2.glb'].map(async (name, i) => {
       if (i && (!name || !names.has(name))) return;
       const model = i === 0 ? await fullLoad : await loadModel(assetId, kit, onLate ? late(i) : undefined,
-        { tier: 'high', kind, shared, editor: true, lodName: name, onFailure, sourceDecision: decision });
+        // A lighter level that fails (`true`) leaves the model itself still to come.
+        { tier: 'high', kind, shared, editor: true, lodName: name, onFailure: () => onFailure?.(true), sourceDecision: decision });
       if (model) levels[i] = model;
     }));
     initial = false;

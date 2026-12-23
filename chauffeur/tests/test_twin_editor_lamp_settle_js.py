@@ -1,7 +1,8 @@
 """The editor's own save queue keeps every lamp where a cold bake build signs it.
 
 Plan keys round to 0.001 ft and a light is signed with exact coordinates, so an edit or an answer can look
-equal and still move a lamp. Real editor, real queue, real view and yard; the server and the renderer are doubled.
+equal and still move a lamp. Real editor, real queue, real view and yard; the server, the renderer and the
+bake controller are doubled.
 
 Run from chauffeur/:  python tests/test_twin_editor_lamp_settle_js.py
 """
@@ -29,6 +30,10 @@ BOOT = BOOT.replace("['./api.js',", "['./scene_search_target.js','../bed_plants.
 # Modules the shared stubs do not name yet.
 STUBS = '\n'.join([STUBS, *(f'export const {name}=()=>({value});' for name, value in {
     'mountGameView': '{}', 'mountLightPreview': '{refresh(){},dispose(){},onChange(){}}'}.items() if f'const {name}' not in STUBS)])
+# The editor's own reason for blocking the Bake button.
+assert 'mountTwin=async()=>globalThis.editorView' in STUBS
+STUBS = STUBS.replace('mountTwin=async()=>globalThis.editorView',
+                      'mountTwin=async(host,options)=>{globalThis.editorBakeBlocked=options.bake.blocked;return globalThis.editorView;}')
 
 DRIVER = PREFIX + r"""
 try {
@@ -62,7 +67,19 @@ async function cold(plan){
  try{return signedOf(twin.root,plan);}finally{disposeObject(twin.root);}
 }
 const ids=input.ids;for(const id of ids){if(!document.getElementById(id)){const n=document.createElement('div');n.id=id;document.body.append(n);}}
-const v=await mount(before);v.afterNextRender=async()=>{};globalThis.editorView=v;await idle(v);
+// The view keeps its bake plan as it does for the owner. Only the controller is doubled: it holds the plan object it
+// was started for, and signs from that. `starts` counts the restarts, `adopted` the plans taken over without one.
+let starts=0,adopted=0;
+function mountBakeDouble(view){
+ const blocked=()=>globalThis.editorBakeBlocked?.()||'';
+ let stopped=false,round=view.bakePlan;starts++;
+ view.bake={stop(){stopped=true;},active:()=>!stopped&&view.bakePlan===round,refresh:async()=>{},state:()=>({}),blocked:blocked(),
+  syncBlocked(){this.blocked=blocked();},
+  adopt(next){if(stopped||view.bakePlan!==round)return false;round=view.bakePlan=next;adopted++;return true;}};
+}
+location.search='?test=1';const shell=new Element(),sceneHost=new Element();shell.className='editor-shell';shell.append(sceneHost);
+const v=await mountTwin(sceneHost,{plan:before,kit,tier:'low',bake:{mount:mountBakeDouble}});
+v.afterNextRender=async()=>{};globalThis.editorView=v;await idle(v);
 """ + BOOT + r"""
 let shown=before,round=0,answer=p=>p,gate=null,arrived=0;
 const response=body=>({ok:true,status:200,text:async()=>JSON.stringify(body),json:async()=>structuredClone(body)});
@@ -97,8 +114,12 @@ async function send(op,reply=p=>p){
  return {settles:settles.slice(from),rebuilds:rebuilds-built,written:lampRecordStats.written-written};
 }
 async function agrees(label){
- // What a bake started now would sign, and what the runner signs for the saved house.
- v.syncBake?.();const want=await cold(shown),have=signedOf(v.scene,v.bakePlan||v.plan);
+ // What a bake started now would sign, and what the runner signs for the saved house. The bake plan is read as the
+ // editor left it: a poll would repair it only a minute later.
+ assert.equal(JSON.stringify(v.bakePlan),JSON.stringify(shown),label+': the bake reads the saved house');
+ assert.equal(v.bake.active(),true,label+': the bake is running for that plan');
+ assert.equal(v.bake.blocked,'',label+': the Bake button is free');
+ const want=await cold(shown),have=signedOf(v.scene,v.bakePlan);
  assert.deepEqual(Object.keys(have).sort(),Object.keys(want).sort(),label+': the same lamps');
  for(const id of Object.keys(want))assert.equal(JSON.stringify(have[id]),JSON.stringify(want[id]),label+', '+id);
 }
@@ -132,6 +153,17 @@ await only('a wall, a floor and a free lamp moved by less than the plan keys sho
  const answered=await send(offset('wall',.1004),p=>{p.buildings[0].items.find(i=>i.id==='free').position=[4.0003,5];return p;});
  assert.deepEqual(answered.settles,[]);await agrees('free');
 });
+await only('the bake reads an exact edit, an exact answer and a provenance-only answer as soon as they are saved',async()=>{
+ await send(offset('wall',.1));await send(offset('floor',.1));await agrees('start');
+ for(const [id,value] of [['wall',.1004],['floor',.1002]]){
+  const r=await send(offset(id,value));assert.deepEqual([r.settles,r.rebuilds],[[],0],id);await agrees(id);
+ }
+ const from=[starts,adopted];
+ const r=await send(offset('wall',.1004),p=>{p.buildings[0].items[1].src={person:'again'};return p;});
+ assert.deepEqual(r,{settles:[],rebuilds:0,written:0},'provenance');await agrees('provenance');
+ assert.deepEqual([starts-from[0],adopted-from[1]],[0,1],'who made a change never restarts the bake');
+ await send(offset('wall',.1004));assert.deepEqual([starts-from[0],adopted-from[1]],[0,1],'an equal save does nothing');
+});
 await only('an answer that moves a fence lamp in its last digits is settled once, and its repeat is not',async()=>{
  const deeper=p=>{const f=p.site.furniture[0];f.host.at[1]+=1e-9;f.src={person:true};return p;};
  const first=await send(offset('wall',.1004),deeper);assert.equal(first.settles.length,1,'one correction');assert.equal(first.rebuilds,0);await agrees('fence');
@@ -159,6 +191,22 @@ await only('an answer during a gesture waits, then settles once',async()=>{
   assert.equal(settles.length,from,'nothing under the pointer');
   dragging=false;answer=p=>p;const up=new Event('pointerup');up.pointerId=7;document.dispatchEvent(up);await sceneOptions.onGestureEnd();
   await quiet();assert.equal(settles.length,from+1,'the gesture end pays once');await agrees('after the gesture');
+ }
+});
+await only('a small correction received during a gesture is accepted when the gesture ends without an edit',async()=>{
+ let dragging=false,open;globalThis.editorTestDragging=()=>dragging;
+ for(const [x,cancelled] of [[4.0001,false],[4.0002,true]]){
+  gate=new Promise(r=>open=r);answer=p=>{p.buildings[0].items.find(i=>i.id==='free').position=[x,5];return p;};
+  const from=settles.length,save=window.__twinEditor.op(offset('wall',.1004));await wait(60);
+  dragging=true;const start=v.plan;
+  if(cancelled){const moved=structuredClone(start);moved.buildings[0].items.find(i=>i.id==='wall').host.at=5;v.rebuildLevel('b','L1',moved,{items:['wall']});}
+  open();gate=null;await save;await wait(80);
+  assert.equal(settles.length,from,'nothing under the pointer');
+  if(cancelled)v.rebuildLevel('b','L1',start,{items:['wall']});
+  dragging=false;answer=p=>p;const up=new Event('pointerup');up.pointerId=7;document.dispatchEvent(up);await sceneOptions.onGestureEnd();
+  await quiet();assert.equal(shown.buildings[0].items.find(i=>i.id==='free').position[0],x);
+  assert.equal(JSON.stringify(v.plan),JSON.stringify(shown),x+': the drawn plan is the saved one');await agrees('free lamp at '+x);
+  assert.equal(settles.length,from,x+': nothing to settle');
  }
 });
 assert.deepEqual(escaped,[],'no asynchronous errors');assert.deepEqual(domErrors,[]);assert.deepEqual(notices,[]);
