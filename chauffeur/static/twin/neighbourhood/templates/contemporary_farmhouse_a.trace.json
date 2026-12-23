@@ -419,91 +419,7 @@
     "garage-w0": []
   },
   "cladding_split": {
-    "main-w0": {
-      "height_ft": 9.2,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "main-w1": {
-      "height_ft": 9.2,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "main-w3": {
-      "height_ft": 9.2,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "main-w4": {
-      "height_ft": 9.2,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "main-w5": {
-      "height_ft": 9.2,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "main-w6": {
-      "height_ft": 9.2,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "main-w7": {
-      "height_ft": 9.2,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "upper-w0": {
-      "height_ft": 8,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "upper-w1": {
-      "height_ft": 8,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "upper-w3": {
-      "height_ft": 8,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "upper-w4": {
-      "height_ft": 8,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
     "upper-w5": {
-      "height_ft": 8,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "upper-w6": {
       "height_ft": 8,
       "material": {
         "id": "lap_siding_smooth",
@@ -517,29 +433,8 @@
         "color": "#273747"
       }
     },
-    "garage-w1": {
-      "height_ft": 8.4,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
     "garage-w2": {
-      "height_ft": 8.4,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "garage-w3": {
-      "height_ft": 8.4,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#273747"
-      }
-    },
-    "main-w6-2": {
-      "height_ft": 9.2,
+      "height_ft": 10.4,
       "material": {
         "id": "lap_siding_smooth",
         "color": "#273747"
@@ -826,17 +721,6 @@
         "head": 5,
         "panels": 1,
         "split": "double_hung",
-        "at": 22.25,
-        "id": "derived-upper-w6-1",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 2.5,
-        "sill": 1.5,
-        "head": 5,
-        "panels": 1,
-        "split": "double_hung",
         "at": 32.75,
         "id": "derived-upper-w6-2",
         "derived": "rule"
@@ -874,13 +758,7 @@
       "plate": 18,
       "pitch": 9,
       "overhang": 1.1,
-      "pitch_source": "photos",
-      "materials": {
-        "siding": {
-          "id": "board_and_batten",
-          "color": "#273747"
-        }
-      }
+      "pitch_source": "photos"
     },
     {
       "id": "porch-hip",
@@ -1038,6 +916,7 @@
     "Two-foot raised floor, 9 and 8 ft nominal plates, 10 ft upper datum. Lower wall meets the upper slab underside at 9.2 ft. Front roof planes approximate the photo; 3.5/12 three-sided porch hip rises to the house.",
     "Rear garage at grade. The 16 by 7 ft door and 5/12 rear gable with 8.4 ft plate above the raised datum are estimates; the unseen openings are derived.",
     "Window centres and heights are approximated from the photo/source trace. Navy lap and battens, warm white trim, a yellow door and dark shingles use authored materials. Peak louver, solar panels and separate wall accents are omitted.",
+    "Lap reaches the eaves outside the clad bay. The main side gables and the rear garage pediment retain battens above their eave lines.",
     "Fixed frontage protects the full-width porch and dense front openings. Depth stretches through mid-body and blank alley wall runs.",
     "Derived opening derived-patio-main-w6-2 on main-w6-2: rule, not photo evidence.",
     "Derived opening derived-main-w7-1 on main-w7: rule, not photo evidence.",
@@ -1046,7 +925,6 @@
     "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence.",
     "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence.",
     "Derived opening derived-upper-w7-3 on upper-w7: rule, not photo evidence.",
-    "Derived opening derived-upper-w6-1 on upper-w6: rule, not photo evidence.",
     "Derived opening derived-upper-w6-2 on upper-w6: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-garage-w3-1 on garage-w3: rule, not photo evidence."
@@ -1060,6 +938,102 @@
     "main-w6": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w6-2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 18.20 ft).",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
+    "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "derived-upper-w6-1": "Alley view: the attached garage obscures this upper unit."
+  },
+  "wall_faces": {
+    "main-w0": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "main-w1": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "main-w3": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "main-w4": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "main-w5": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "main-w6": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "main-w7": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "upper-w0": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "upper-w1": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "upper-w3": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "upper-w4": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "upper-w6": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "garage-w1": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "garage-w3": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    },
+    "main-w6-2": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#273747"
+      }
+    }
+  },
+  "omit_derived_windows": {
+    "derived-upper-w6-1": "Alley view: the attached garage obscures this upper unit."
   }
 }

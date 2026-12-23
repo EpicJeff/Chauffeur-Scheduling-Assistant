@@ -23,16 +23,23 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, temp
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
     'contemporary_farmhouse_a': dict(garage=[16], dormers=[], cross=['front-cross'], columns=4,
+                                    gable_finish={'front-cross': 'board_and_batten'},
                                     storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
     'contemporary_farmhouse_b': dict(garage=[16], dormers=[], cross=['left-cross'], columns=3,
+                                    gable_finish={'left-cross': 'lap_siding_smooth'}, front_rail=['inset-porch'],
                                     storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
     'contemporary_farmhouse_c': dict(garage=[9, 9], dormers=[], cross=['left-cross', 'right-cross'], columns=6,
+                                    gable_finish=dict.fromkeys(['left-cross', 'right-cross'], 'board_and_batten'),
+                                    front_rail=['front-porch'],
                                     storeys=2, reference_author='Fireside Home Construction LLC via U.S. DOE'),
     'craftsman_a': dict(garage=[16], dormers=[], cross=['front-cross', 'entry-cross'], columns=4,
+                        front_rail=['front-porch'],
                         storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
     'craftsman_b': dict(garage=[16], dormers=[], cross=['bay-cross'], columns=4,
+                        gable_finish={'bay-cross': 'board_and_batten'}, front_rail=['left-entry', 'right-wrap'],
                         storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
     'craftsman_c': dict(garage=[16], dormers=[], cross=['left-cross'], columns=2,
+                        gable_finish={'left-cross': 'board_and_batten'}, front_rail=['right-porch'],
                         storeys=2, reference_author='Philgreen Construction / Revive Properties via U.S. DOE'),
     'craftsman_d': dict(garage=[], dormers=[], cross=[], columns=2,
                         storeys=1, reference_author='Forge Craft Architecture + Design via U.S. DOE'),
@@ -40,16 +47,19 @@ EVIDENCE = {
     'neo_traditional_b': dict(garage=[], dormers=['front-dormer'], cross=[], columns=3),
     'neo_traditional_c': dict(garage=[], dormers=['right-dormer'], cross=[], columns=4),
     'neo_traditional_d': dict(garage=[], dormers=[], cross=['left-cross-gable'], columns=5),
-    'suburban_1990s_a': dict(garage=[9, 16], dormers=[], cross=['body-cross'], columns=4),
+    'suburban_1990s_a': dict(garage=[9, 16], dormers=[], cross=['body-cross'], columns=4,
+                           front_rail=['front-porch']),
     'suburban_1990s_b': dict(garage=[9, 9, 9], dormers=[], cross=[], columns=2),
     'suburban_1990s_c': dict(garage=[9, 9], dormers=['front-dormer'], cross=[], columns=0,
                            piers=['main-w2', 'main-w6']),
     'suburban_1990s_d': dict(garage=[9, 16], dormers=[], cross=['nested-cross', 'entry-cross'], columns=0),
     # The broad lower living roof is a continuous primary run. Its blank right
     # wall can lengthen; the upper attached gable and portico remain rigid.
-    'suburban_1990s_e': dict(garage=[10], dormers=[], cross=['living-cross', 'upper-cross'], columns=2),
+    'suburban_1990s_e': dict(garage=[10], dormers=[], cross=['living-cross', 'upper-cross'], columns=2,
+                           gable_finish=dict.fromkeys(['living-cross', 'upper-cross'], 'lap_siding_smooth')),
     'suburban_garage_a': dict(garage=[16], dormers=[], cross=['upper-cross'], columns=2),
     'suburban_garage_b': dict(garage=[16], dormers=[], cross=['left-cross', 'right-cross'], columns=1,
+                             gable_finish=dict.fromkeys(['left-cross', 'right-cross'], 'lap_siding_smooth'),
                              reference_author='KB Home via U.S. DOE'),
     'suburban_garage_c': dict(garage=[16], dormers=['left-wall-dormer', 'right-wall-dormer'], cross=[], columns=2,
                              reference_author='One Sky Homes via U.S. DOE'),
@@ -67,9 +77,171 @@ STRETCH_EXCEPTIONS = {
     'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
 }
 
+# Lancaster needs its two gable faces isolated from the continuous stucco
+# carrier. Record the existing wrong slot and its exact triangle counts
+# at all three depths until that retrace is done.
+GABLE_FINISH_PINS = {
+    'suburban_garage_b': {
+        'left-cross': {'white_plaster_02': 6},
+        'right-cross': {'white_plaster_02': 9},
+    },
+}
+
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
+const {gutterPlacement}=await import(file('static/twin/gutters.js'));
+const ft=.3048;
+
+function* bakedTriangles(source, slot, kinds) {
+ for(const g of Object.values(source)){
+  if(g.userData.slot.slot!==slot)continue;
+  const position=g.attributes.position;
+  for(const range of g.userData.partRanges.filter(r=>kinds.includes(r.kind))){
+   for(let i=range.start;i<range.start+range.count;i+=3){
+    const points=[i,i+1,i+2].map(j=>{
+     const k=g.index.getX(j);
+     return [position.getX(k)/ft,-position.getZ(k)/ft,position.getY(k)/ft];
+    });
+    yield {points,id:g.userData.slot.id};
+   }
+  }
+ }
+}
+
+function frontGableFinishes(source,body,expected) {
+ const counts=Object.fromEntries(Object.keys(expected).map(id=>[id,{}]));
+ if(!Object.keys(expected).length)return counts;
+ const material=new THREE.MeshBasicMaterial();
+ const skins=horizontalRayMeshes(Object.values(source).filter(g=>g.userData.slot.slot==='cladding'),material);
+ const sections=body.roof.sections.filter(s=>Object.hasOwn(expected,s.id));
+ try{
+  for(const {points,id} of bakedTriangles(source,'cladding',['wall_skin','batten'])){
+   // Cut the aperture at the recorded plate and rake. Ignore overlaps wholly
+   // behind the exterior face, including the inboard gable infill.
+   const [a,b,c]=points;
+   const outward=(b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]);
+   if(outward<1e-7||points.some(p=>Math.abs(p[1]-a[1])>1e-4))continue;
+   const x=(a[0]+b[0]+c[0])/3,height=(a[2]+b[2]+c[2])/3,z=height-(body.base||0);
+   for(const section of sections){
+    const [left,y,right]=section.rect;
+    const rise=Math.min(x-left,right-x)*section.pitch/12;
+    if(Math.abs(a[1]-y)>.54||rise<=0||z<=section.plate+.01||z>section.plate+rise+.025)continue;
+    const origin=new THREE.Vector3(x*ft,height*ft,-(y-.65)*ft);
+    const ray=new THREE.Raycaster(origin,new THREE.Vector3(0,0,-1),0,1.3*ft);
+    const [hit]=ray.intersectObjects(skins.at(origin.y),false);
+    if(hit&&-hit.point.z/ft<a[1]-.001)continue;
+    const row=counts[section.id];row[id]=(row[id]||0)+1;
+   }
+  }
+ }finally{
+  skins.dispose();
+  material.dispose();
+ }
+ return counts;
+}
+
+function frontRails(source,body,porchId) {
+ const porch=body.porches.find(p=>p.id===porchId);
+ const front=Math.min(...porch.polygon.map(p=>p[1]));
+ const stairs=porch.stairs.filter(s=>Math.abs(s.at[1]-front)<.05);
+ const [lo,hi]=[Math.min,Math.max].map(fn=>fn(...porch.polygon.filter(p=>p[1]===front).map(p=>p[0])));
+ let triangles=0,blocked=0;
+ for(const {points} of [...bakedTriangles(source,'trim',['porch-sides-frame','porch-sides-lower']),
+                        ...bakedTriangles(source,'porch',['porch-sides-frame','porch-sides-lower'])]){
+  if(points.some(p=>Math.abs(p[1]-front)>.35||p[0]<lo-.05||p[0]>hi+.05))continue;
+  triangles++;
+  const start=Math.min(...points.map(p=>p[0])),end=Math.max(...points.map(p=>p[0]));
+  if(stairs.some(s=>start<s.at[0]+s.width_ft/2-.05&&end>s.at[0]-s.width_ft/2+.05))blocked++;
+ }
+ return {triangles,blocked};
+}
+
+function downspoutOverlaps(plan) {
+ const body=plan.buildings[0],hits=[];
+ const {spouts}=gutterPlacement(plan);
+ for(const spout of spouts)for(let i=1;i<spout.path.length;i++){
+  const [a,b]=spout.path.slice(i-1,i+1).map(p=>[p[0]/ft,-p[2]/ft,p[1]/ft-(body.base||0)]);
+  if(Math.hypot(a[0]-b[0],a[1]-b[1])>1e-5)continue;
+  for(const o of body.openings){
+   const w=body.walls.find(w=>w.id===o.wall&&w.exterior);
+   if(!w)continue;
+   const length=wallLength(w),x=(w.to[0]-w.from[0])/length,y=(w.to[1]-w.from[1])/length;
+   const dx=a[0]-w.from[0],dy=a[1]-w.from[1];
+   // 0.345 ft casing overhang, plus the 3-inch pipe's half width.
+   const overlap=o.width/2+.345+.125-Math.abs(dx*x+dy*y-o.at);
+   const floor=body.levels.find(l=>l.id===w.level).elevation+(o.floor_reference_ft||0);
+   if(overlap>1e-5&&Math.abs(dx*y-dy*x)<w.thickness/2+.12+.085
+      &&Math.min(a[2],b[2])<floor+o.head+.345&&Math.max(a[2],b[2])>floor+o.sill-.345){
+    hits.push({roof:spout.edge.roof,opening:o.id,overlap:+overlap.toFixed(4)});
+   }
+  }
+ }
+ return {spouts:spouts.length,hits};
+}
+
+function garageScreensUpperWindows(body) {
+ const garage=body.roof.sections.find(s=>s.id==='alley-gable');
+ return body.openings.filter(o=>{
+  if(!o.id.startsWith('derived-')||o.kind!=='window')return false;
+  const w=body.walls.find(w=>w.id===o.wall&&w.level==='upper'&&w.from[1]===w.to[1]&&w.from[0]>w.to[0]);
+  if(!w||Math.abs(w.from[1]-garage.rect[1])>1e-6)return false;
+  const x=w.from[0]-o.at;
+  return x+o.width/2>garage.rect[0]&&x-o.width/2<garage.rect[2];
+ }).map(o=>o.id);
+}
+
+function garageEaveFinishes(source,body) {
+ const roof=body.roof.sections.find(s=>s.id==='alley-gable');
+ const [left,front,right,rear]=roof.rect;
+ const height=(roof.plate+(body.base||0)-.2)*ft;
+ const y=(front+rear)/2;
+ const material=new THREE.MeshBasicMaterial();
+ const walls=Object.values(source).filter(g=>g.userData.slot.slot==='cladding')
+  .map(g=>new THREE.Mesh(g,material));
+ try{
+  return [[left,-1],[right,1]].map(([x,side])=>{
+   const ray=new THREE.Raycaster(new THREE.Vector3((x+side)*ft,height,-y*ft),
+    new THREE.Vector3(-side,0,0),0,1.5*ft);
+   return ray.intersectObjects(walls,false)[0]?.object.geometry.userData.slot.id;
+  });
+ }finally{material.dispose();}
+}
+
+async function photoDetails(plan,label,evidence,fit) {
+ const street={...plan,neighbourhoodType:{id:label,own:true}};
+ const spouts=downspoutOverlaps(street);
+ await test(label+' downspout clearance '+fit,()=>assert.deepEqual(spouts.hits,[]));
+ if(!evidence.gable_finish&&!evidence.front_rail)return;
+ const body=street.buildings[0],bake=await bakeType(street,input.kit,'high');
+ try{
+  const counts=frontGableFinishes(bake.source,body,evidence.gable_finish||{});
+  const rails=Object.fromEntries((evidence.front_rail||[]).map(id=>[id,frontRails(bake.source,body,id)]));
+  console.log('PHOTO DETAILS '+JSON.stringify({label,fit,counts,rails,spouts}));
+  for(const [id,expected] of Object.entries(evidence.gable_finish||{})){
+   await test(label+' '+id+' baked gable finish '+fit,()=>{
+    const pin=input.gableFinishPins[label]?.[id];
+    if(pin)assert.deepEqual(counts[id],pin,'recheck the pinned departure from '+expected);
+    else assert.deepEqual(Object.keys(counts[id]),[expected],JSON.stringify(counts[id]));
+   });
+  }
+  for(const [id,rail] of Object.entries(rails)){
+   await test(label+' '+id+' front railing '+fit,()=>{
+    assert.ok(rail.triangles,'front railing has no baked triangles');
+    assert.equal(rail.blocked,0,'front railing overlaps the stair gap');
+   });
+  }
+  if(label==='contemporary_farmhouse_a'){
+   await test(label+' upper rear windows face the exposed alley bay '+fit,()=>{
+    assert.deepEqual(garageScreensUpperWindows(body),[]);
+   });
+   await test(label+' garage sides are lap below the eave '+fit,()=>{
+    assert.deepEqual(garageEaveFinishes(bake.source,body),['lap_siding_smooth','lap_siding_smooth']);
+   });
+  }
+ }finally{bake.dispose();}
+}
+
 function cantileverContinuity(source, b, fit, label) {
  const lower=b.levels.find(l=>l.id==='main');
  const upper=b.levels.filter(l=>l.elevation>lower.elevation);
@@ -147,6 +319,26 @@ function cantileverContinuity(source, b, fit, label) {
 const variants=[];
 const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
 const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
+await test('downspout clearance detects a trim-only overlap',()=>{
+ const outline=corners([0,0,30,20]);
+ const section={id:'roof',roof:'roof',level:'main',rect:[0,0,30,20],kind:'gable',ridge:'x',
+  plate:10,pitch:6,overhang:0,plane_edges:{y0:0,x1:1,y1:2,x0:3},
+  gutters:{y0:true},downspouts:{y0:[{at:.5}]}};
+ const body={id:'house',position:[0,0],rotation:0,base:0,
+  levels:[{id:'main',elevation:0,ceiling:10,outline}],rooms:[],
+  walls:outline.map((from,i)=>({id:'w'+i,from,to:outline[(i+1)%4],exterior:true,thickness:.5,height:10,level:'main'})),
+  openings:[{id:'window',kind:'window',wall:'w0',at:16.2,width:2,sill:3,head:7}],
+  roof:{sections:[section],extensions:[]},
+  roofs:[{id:'roof',area:outline,overhang:0,edges:[
+   {setting:'sloped',gutter:true,downspouts:[{at:.5}]},{setting:'gable'},
+   {setting:'sloped',gutter:false},{setting:'gable'}]}]};
+ const plan={units:'ft',site:{},buildings:[body]};
+ const hit=downspoutOverlaps(plan);
+ assert.equal(hit.spouts,1);
+ assert.ok(hit.hits.some(h=>h.opening==='window'&&h.overlap>.2));
+ body.openings[0].at=17;
+ assert.deepEqual(downspoutOverlaps(plan),{spouts:1,hits:[]});
+});
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 const stretchOptimum=template=>elasticOptimum(template);
 const donorUnit=(template,wall)=>{
@@ -310,6 +502,7 @@ for(const template of input.templates){
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });
+  if(sx===sy)await photoDetails(p,label,evidence,[sx,sy]);
  }
 }
 console.log(`${passed} template-set checks passed; ${failed} failed`);
@@ -479,7 +672,8 @@ def main():
             exports += 1
     print(f'ok {exports} demo house exports reproduce and pass upload/download validation', flush=True)
     code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=template_kit(), evidence=EVIDENCE,
-                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows), timeout=850)
+                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows,
+                                       gableFinishPins=GABLE_FINISH_PINS), timeout=850)
     for line in output.splitlines():
         if not line.startswith('PLANS '):
             print(line)

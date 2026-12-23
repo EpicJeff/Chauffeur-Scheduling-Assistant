@@ -68,7 +68,7 @@
         ],
         "materials": {
           "siding": {
-            "id": "lap_siding_smooth",
+            "id": "board_and_batten",
             "color": "#224154"
           },
           "trim": {
@@ -93,6 +93,12 @@
             "id": "main",
             "elevation": 0,
             "ceiling": 9.5,
+            "materials": {
+              "siding": {
+                "id": "lap_siding_smooth",
+                "color": "#224154"
+              }
+            },
             "outline": [
               [
                 -21.8,
@@ -140,6 +146,12 @@
             "id": "upper",
             "elevation": 10.5,
             "ceiling": 8.5,
+            "materials": {
+              "siding": {
+                "id": "lap_siding_smooth",
+                "color": "#224154"
+              }
+            },
             "outline": [
               [
                 -21.8,
@@ -441,15 +453,114 @@
               -27.45
             ],
             "to": [
+              1.6,
+              -27.45
+            ],
+            "height": 8.5,
+            "thickness": 0.5,
+            "exterior": true,
+            "cladding_split": {
+              "height_ft": 8.5,
+              "material": {
+                "id": "lap_siding_smooth",
+                "color": "#224154"
+              }
+            },
+            "faces": {
+              "right": {
+                "id": "board_and_batten",
+                "color": "#224154"
+              }
+            },
+            "footprint": [
+              [
+                -21.55,
+                -27.2
+              ],
+              [
+                1.6,
+                -27.2
+              ],
+              [
+                1.6,
+                -27.7
+              ],
+              [
+                -22.05,
+                -27.7
+              ]
+            ]
+          },
+          {
+            "id": "upper-w0-1",
+            "level": "upper",
+            "from": [
+              1.6,
+              -27.45
+            ],
+            "to": [
+              23.6,
+              -27.45
+            ],
+            "height": 8.5,
+            "thickness": 0.5,
+            "exterior": true,
+            "cladding_split": {
+              "height_ft": 8.5,
+              "material": {
+                "id": "lap_siding_smooth",
+                "color": "#224154"
+              }
+            },
+            "footprint": [
+              [
+                1.6,
+                -27.2
+              ],
+              [
+                23.6,
+                -27.2
+              ],
+              [
+                23.6,
+                -27.7
+              ],
+              [
+                1.6,
+                -27.7
+              ]
+            ]
+          },
+          {
+            "id": "upper-w0-2",
+            "level": "upper",
+            "from": [
+              23.6,
+              -27.45
+            ],
+            "to": [
               44.4,
               -27.45
             ],
             "height": 8.5,
             "thickness": 0.5,
             "exterior": true,
+            "cladding_split": {
+              "height_ft": 8.5,
+              "material": {
+                "id": "lap_siding_smooth",
+                "color": "#224154"
+              }
+            },
+            "faces": {
+              "right": {
+                "id": "board_and_batten",
+                "color": "#224154"
+              }
+            },
             "footprint": [
               [
-                -21.55,
+                23.6,
                 -27.2
               ],
               [
@@ -461,7 +572,7 @@
                 -27.7
               ],
               [
-                -22.05,
+                23.6,
                 -27.7
               ]
             ]
@@ -853,50 +964,6 @@
             "wall": "main-w0"
           },
           {
-            "id": "left-gable-triple",
-            "kind": "window",
-            "at": 11.9,
-            "width": 7.5,
-            "sill": 1.6,
-            "head": 6.1,
-            "panels": 3,
-            "split": "double_hung",
-            "wall": "upper-w0"
-          },
-          {
-            "id": "upper-square-left",
-            "kind": "window",
-            "at": 30.4,
-            "width": 2,
-            "sill": 3.1,
-            "head": 5.6,
-            "panels": 1,
-            "split": "fixed",
-            "wall": "upper-w0"
-          },
-          {
-            "id": "upper-square-right",
-            "kind": "window",
-            "at": 37.4,
-            "width": 2,
-            "sill": 3.1,
-            "head": 5.6,
-            "panels": 1,
-            "split": "fixed",
-            "wall": "upper-w0"
-          },
-          {
-            "id": "right-gable-triple",
-            "kind": "window",
-            "at": 55.4,
-            "width": 7,
-            "sill": 1.6,
-            "head": 6.1,
-            "panels": 3,
-            "split": "double_hung",
-            "wall": "upper-w0"
-          },
-          {
             "id": "left-carriage",
             "kind": "garage",
             "at": 6,
@@ -1171,7 +1238,7 @@
             "head": 5.6,
             "panels": 1,
             "split": "fixed",
-            "at": 6,
+            "at": 8,
             "id": "derived-upper-w4-1",
             "wall": "upper-w4",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1183,7 +1250,7 @@
             "head": 5.6,
             "panels": 1,
             "split": "fixed",
-            "at": 24,
+            "at": 22,
             "id": "derived-upper-w4-2",
             "wall": "upper-w4",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1211,6 +1278,50 @@
             "id": "derived-bump-w1-1",
             "wall": "bump-w1",
             "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "id": "left-gable-triple",
+            "kind": "window",
+            "at": 11.9,
+            "width": 7.5,
+            "sill": 1.6,
+            "head": 6.1,
+            "panels": 3,
+            "split": "double_hung",
+            "wall": "upper-w0"
+          },
+          {
+            "id": "upper-square-left",
+            "kind": "window",
+            "at": 7,
+            "width": 2,
+            "sill": 3.1,
+            "head": 5.6,
+            "panels": 1,
+            "split": "fixed",
+            "wall": "upper-w0-1"
+          },
+          {
+            "id": "upper-square-right",
+            "kind": "window",
+            "at": 14,
+            "width": 2,
+            "sill": 3.1,
+            "head": 5.6,
+            "panels": 1,
+            "split": "fixed",
+            "wall": "upper-w0-1"
+          },
+          {
+            "id": "right-gable-triple",
+            "kind": "window",
+            "at": 10,
+            "width": 7,
+            "sill": 1.6,
+            "head": 6.1,
+            "panels": 3,
+            "split": "double_hung",
+            "wall": "upper-w0-2"
           }
         ],
         "porches": [
@@ -1326,10 +1437,6 @@
                 [
                   11.3,
                   -27.45
-                ],
-                [
-                  20.6,
-                  -35.45
                 ]
               ],
               "materials": {
@@ -1378,13 +1485,7 @@
               "pitch": 10,
               "overhang": 1.1,
               "pitch_source": "photos",
-              "gable_beam": true,
-              "materials": {
-                "siding": {
-                  "id": "board_and_batten",
-                  "color": "#224154"
-                }
-              }
+              "gable_beam": true
             },
             {
               "id": "right-cross",
@@ -1401,13 +1502,7 @@
               "pitch": 10,
               "overhang": 1.1,
               "pitch_source": "photos",
-              "gable_beam": true,
-              "materials": {
-                "siding": {
-                  "id": "board_and_batten",
-                  "color": "#224154"
-                }
-              }
+              "gable_beam": true
             },
             {
               "id": "rear-ell",
@@ -1424,12 +1519,6 @@
               "pitch": 5,
               "overhang": 1.1,
               "pitch_source": "photos",
-              "materials": {
-                "siding": {
-                  "id": "board_and_batten",
-                  "color": "#224154"
-                }
-              },
               "ends": {
                 "y0": "hip"
               }
@@ -1576,7 +1665,7 @@
       }
     }
   },
-  "size": 15990,
+  "size": 16752,
   "state": {
     "place": {
       "buildings": [

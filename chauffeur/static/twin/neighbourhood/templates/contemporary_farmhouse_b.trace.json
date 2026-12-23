@@ -304,6 +304,13 @@
         "id": "lap_siding_smooth",
         "color": "#f1eee1"
       }
+    },
+    "upper-w0": {
+      "height_ft": 8.5,
+      "material": {
+        "id": "board_and_batten",
+        "color": "#f1eee1"
+      }
     }
   },
   "wall_segments": {
@@ -666,13 +673,7 @@
       "pitch": 7.5,
       "overhang": 1.25,
       "pitch_source": "photos",
-      "gable_beam": true,
-      "materials": {
-        "siding": {
-          "id": "lap_siding_smooth",
-          "color": "#f1eee1"
-        }
-      }
+      "gable_beam": true
     },
     {
       "id": "inset-porch-shed",
@@ -810,10 +811,6 @@
           [
             38.65,
             7.3
-          ],
-          [
-            38.5,
-            0
           ]
         ],
         "materials": {
@@ -854,5 +851,13 @@
   "derived_openings_skipped": {
     "main-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 7.30 ft).",
     "upper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 7.30 ft)."
+  },
+  "wall_faces": {
+    "upper-w0": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#f1eee1"
+      }
+    }
   }
 }

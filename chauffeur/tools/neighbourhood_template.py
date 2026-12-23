@@ -119,6 +119,7 @@ def derive_openings(trace):
     skipped = trace['derived_openings_skipped'] = {}
     walls = source_walls(trace)
     observed_blank = set(trace.get('observed_blank_fronts', []))
+    omitted_windows = trace.get('omit_derived_windows', {})
     front_ids = {w['id'] for w in walls if w['exterior'] and w['from'][1] == w['to'][1]
                  and w['from'][0] < w['to'][0]}
     if observed_blank - front_ids or any(openings.get(wid) for wid in observed_blank):
@@ -372,7 +373,12 @@ def derive_openings(trace):
                 break
         for v in group:
             for i, at in enumerate(chosen):
-                add(v, dict(unit(v), at=at), f'{v["id"]}-{i+1}')
+                suffix = f'{v["id"]}-{i+1}'
+                opening_id = f'derived-{suffix}'
+                if opening_id in omitted_windows:
+                    skipped[opening_id] = omitted_windows[opening_id]
+                else:
+                    add(v, dict(unit(v), at=at), suffix)
             if not chosen:
                 mechanism = 'elastic zones/roof/porch' if 'elastic' in trace else 'stretch/roof/porch'
                 skipped[v['id']] = (f'Clearance: no front unit fits 2 ft corners, 1 ft {mechanism} '
@@ -472,8 +478,11 @@ def compile_trace(trace):
             wall['height'] = trace['wall_heights'][wall['id']]
         if not wall['exterior']:
             wall.pop('cladding_split', None)
-        elif wall['id'] in trace.get('cladding_split', {}):
+            continue
+        if wall['id'] in trace.get('cladding_split', {}):
             wall['cladding_split'] = deepcopy(trace['cladding_split'][wall['id']])
+        if wall['id'] in trace.get('wall_faces', {}):
+            wall['faces'] = deepcopy(trace['wall_faces'][wall['id']])
     if trace.get('wall_footprints'):
         # The connected editor's own mitres and slab-rim carriers; these are
         # standard plan fields, not a second renderer geometry path.

@@ -26,7 +26,8 @@
     "main-w6": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w6-2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 18.20 ft).",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
+    "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "derived-upper-w6-1": "Alley view: the attached garage obscures this upper unit."
   },
   "max_stretch": 0.25,
   "frontage_ft": 44.1,
@@ -281,9 +282,8 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 9.2,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -321,9 +321,8 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 9.2,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -394,9 +393,8 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 9.2,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -434,9 +432,8 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 9.2,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -474,9 +471,8 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 9.2,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -514,9 +510,8 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 9.2,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -587,9 +582,8 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 9.2,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -627,9 +621,8 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 9.2,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -667,9 +660,8 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -707,9 +699,8 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -780,9 +771,8 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -820,9 +810,8 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -900,9 +889,8 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -980,9 +968,8 @@
             "height": 8.4,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8.4,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -1021,7 +1008,7 @@
             "thickness": 0.5,
             "exterior": true,
             "cladding_split": {
-              "height_ft": 8.4,
+              "height_ft": 10.4,
               "material": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
@@ -1060,9 +1047,8 @@
             "height": 8.4,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8.4,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "lap_siding_smooth",
                 "color": "#273747"
               }
@@ -1361,18 +1347,6 @@
             "head": 5,
             "panels": 1,
             "split": "double_hung",
-            "at": 22.25,
-            "id": "derived-upper-w6-1",
-            "wall": "upper-w6",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 2.5,
-            "sill": 1.5,
-            "head": 5,
-            "panels": 1,
-            "split": "double_hung",
             "at": 32.75,
             "id": "derived-upper-w6-2",
             "wall": "upper-w6",
@@ -1516,13 +1490,7 @@
               "plate": 18,
               "pitch": 9,
               "overhang": 1.1,
-              "pitch_source": "photos",
-              "materials": {
-                "siding": {
-                  "id": "board_and_batten",
-                  "color": "#273747"
-                }
-              }
+              "pitch_source": "photos"
             },
             {
               "id": "porch-hip",

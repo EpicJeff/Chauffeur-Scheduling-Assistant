@@ -404,6 +404,19 @@
             "height": 8.5,
             "thickness": 0.5,
             "exterior": true,
+            "cladding_split": {
+              "height_ft": 8.5,
+              "material": {
+                "id": "board_and_batten",
+                "color": "#f1eee1"
+              }
+            },
+            "faces": {
+              "right": {
+                "id": "lap_siding_smooth",
+                "color": "#f1eee1"
+              }
+            },
             "footprint": [
               [
                 -23.8,
@@ -1085,10 +1098,6 @@
                 [
                   14.6,
                   -22.2
-                ],
-                [
-                  14.45,
-                  -29.5
                 ]
               ],
               "materials": {
@@ -1140,13 +1149,7 @@
               "pitch": 7.5,
               "overhang": 1.25,
               "pitch_source": "photos",
-              "gable_beam": true,
-              "materials": {
-                "siding": {
-                  "id": "lap_siding_smooth",
-                  "color": "#f1eee1"
-                }
-              }
+              "gable_beam": true
             },
             {
               "id": "inset-porch-shed",
@@ -1261,7 +1264,7 @@
       }
     }
   },
-  "size": 12413,
+  "size": 12490,
   "state": {
     "place": {
       "buildings": [
