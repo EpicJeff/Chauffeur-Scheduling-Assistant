@@ -3733,7 +3733,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const object=markEditorOverlay(mesh(roofGroup,roofGeometry(empty),plain('solar_zone','#285888'))); object.material.transparent=true; object.material.opacity=.2;}
     }
     porches = allPorches(b);
-    const porchEdges = porchRoofEdges(b, allSections);
+    const porchEdges = porchRoofEdges(b, allSections, { fitPosts: tracedStreet });
     postGeometry.screenRows = nextPorches => {
       const grouped = new Map();
       for (const r of porchRoofEdges({ ...b, porches: nextPorches }, allSections)) {
@@ -5246,11 +5246,49 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!isClosed) {
           const apron=[],p=u=>edgePoint(row,u,fasciaEdge,0);
           const top=u=>Math.max(z,Math.min(section.plate,heightAt([plainSection],...p(u).slice(0,2)) ?? section.plate)-FASCIA.depthFt);
-          // Include the ridge so an apron never crosses a pitched roof shell.
-          const cuts=[sLo,sHi,(sLo+sHi)/2].sort((a,c)=>a-c);
-          for(let i=0;i+1<cuts.length;i++){
-            const a=cuts[i],c=cuts[i+1],ta=top(a),tc=top(c);
-            if(Math.max(ta,tc)>z+1e-5)quad(apron,edgePoint(row,a,fasciaLine,z),edgePoint(row,c,fasciaLine,z),edgePoint(row,c,fasciaLine,tc),edgePoint(row,a,fasciaLine,ta));
+          // At a street valley, the apron ends with the exposed roof edge.
+          // Using the full framing span leaves trim under the adjoining roof.
+          const runs = [];
+          if (tracedStreet && !isSupported(section) && !section.roof_frame) {
+            const index = allSections.indexOf(section);
+            for (let i = 0; i < allEnvelope.section.length; i++) {
+              if (allEnvelope.section[i] !== index) continue;
+              const points = [0,3,6].map(k=>allEnvelope.positions.slice(i*9+k,i*9+k+3));
+              for (let j = 0; j < points.length; j++) {
+                const a=points[j], c=points[(j+1)%points.length];
+                if (Math.abs(a[axis]-fasciaEdge)>1e-5 || Math.abs(c[axis]-fasciaEdge)>1e-5) continue;
+                const lo=Math.max(sLo,Math.min(a[other],c[other])), hi=Math.min(sHi,Math.max(a[other],c[other]));
+                if (hi-lo>1e-5) runs.push([lo,hi]);
+              }
+            }
+            runs.sort((a,c)=>a[0]-c[0]);
+            for (let i=runs.length-1;i>0;i--) if (runs[i][0]<=runs[i-1][1]+1e-5) {
+              runs[i-1][1]=Math.max(runs[i-1][1],runs[i][1]);
+              runs.splice(i,1);
+            }
+          } else {
+            runs.push([sLo,(sLo+sHi)/2],[(sLo+sHi)/2,sHi]);
+          }
+          for(const [lo,hi] of runs){
+            // Include the ridge and the intersections with the flat plate so
+            // a straight apron segment cannot pass through a pitched shell.
+            const cuts=[lo,hi];
+            if (tracedStreet) {
+              const edge = ps.map(p=>[p[other],p[axis]*fasciaEdge+p[2]]);
+              for (const [slope,intercept] of edge) {
+                const u=(section.plate-intercept)/slope;
+                if(u>lo&&u<hi)cuts.push(u);
+              }
+              for (const [i,[slope,intercept]] of edge.entries()) for (const [m,k] of edge.slice(i+1)) {
+                const u=(k-intercept)/(slope-m);
+                if(u>lo&&u<hi)cuts.push(u);
+              }
+              cuts.sort((a,c)=>a-c);
+            }
+            for (let i=0;i+1<cuts.length;i++){
+              const a=cuts[i],c=cuts[i+1],ta=top(a),tc=top(c);
+              if(c-a>1e-7&&Math.max(ta,tc)>z+1e-5)quad(apron,edgePoint(row,a,fasciaLine,z),edgePoint(row,c,fasciaLine,z),edgePoint(row,c,fasciaLine,tc),edgePoint(row,a,fasciaLine,ta));
+            }
           }
           if(axis===0&&sign<0 || axis===1&&sign>0)for(let i=0;i<apron.length;i+=9){const c=apron.slice(i+3,i+6);apron.splice(i+3,3,...apron.slice(i+6,i+9));apron.splice(i+6,3,...c);}
           if(apron.length){

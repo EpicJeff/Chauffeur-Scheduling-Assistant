@@ -1169,7 +1169,6 @@
       "overhang": 1.25,
       "pitch_source": "photos",
       "porch": true,
-      "gable_beam": true,
       "materials": {
         "trim": {
           "id": "painted_trim",
@@ -1276,6 +1275,7 @@
     "Width fixed to protect the porch and dormers across the split facade; stretch through lower and upper blank depth runs while preserving the porch and front sill clearance.",
     "The upper front is a continuous plaster carrier behind the two projecting walled dormers. Its exposed gable and wall share one plane across the former cheek splits.",
     "The porch and garage eave tops align at 10 1/3 ft. Ahead of the upper wall, the left side of the skirt continues the garage 2/12 plane. The recessed right eave climbs on a 4.01/12 plane shared with the front of the right hip. The two planes meet at y11.0775, where the porch ridge disappears into the skirt. Its 4.7 ft rear extension gives the slopes 0.22 ft of overlap past this join and ends before the upper wall.",
+    "The entry porch has one continuous beam carried by the two photographed posts. The rear gable joins the house and has no separate decorative beam or corner posts.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w6 on main-w6: rule, not photo evidence.",
     "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",

@@ -5,7 +5,7 @@ import { plantSpeciesRevisions, plantSpeciesMap } from '../plant_species.js';
 import { plantMixMap, plantMixRevisions } from '../plant_mixes.js';
 import { bakeSource, bakeReceiverRoots } from './source.js';
 import { bindReceivers } from './bindings.js';
-import { ATLAS_VERSION, ATLAS_WORKER_VERSION } from './atlas_versions.js';
+import { ATLAS_VERSION, ATLAS_WORKER_VERSION, chimneyFeetStamp } from './atlas_versions.js';
 import { atlasParts, receiverPart } from './atlas_parts.js';
 
 export function covered(root) {
@@ -53,7 +53,11 @@ export function atlasJob(root, plan, layout) {
     if (m.geometry.index) hash.add(m.geometry.index);
     uvs.add(m.geometry.attributes.uv?.array || new Float32Array(0)); uvs.add('|');
   }
-  if(!neutral)hash.add('uv:' + uvs.key());
+  // Neutral buffers share topology across render tiers. Keep that shared key
+  // while invalidating stored pre-feet chimney UVs once.
+  const chimneyStamp = neutral ? chimneyFeetStamp(plan) : '';
+  const uvKey = neutral ? 'neutral-surface-topology' + chimneyStamp : uvs.key();
+  if (!neutral || chimneyStamp) hash.add('uv:' + uvKey);
   // The layout key ignores base uv, but the cached result carries clipped geometry with
   // it: uvKey says which base uv that geometry holds (see loadAtlas).
   const terrainStep=Math.max(1,...meshes.filter(m=>m.geometry.userData?.bakeHeightfield)
@@ -62,7 +66,7 @@ export function atlasJob(root, plan, layout) {
   const plantSpecies = Object.fromEntries(Object.entries({...plantSpeciesRevisions(plan), ...mixRevisions.mix_species})
     .filter(([id]) => plantSpeciesMap()[id]).map(([id, revision]) => [id, {id, revision}]));
   const plantMixes = Object.fromEntries(Object.keys(mixRevisions.plant_mixes || {}).filter(id => plantMixMap()[id]).map(id => [id, plantMixMap()[id]]));
-  return { meshes, plan, layout, plantSpecies, plantMixes, terrainStep, cacheKey: hash.key(), uvKey: neutral?'neutral-surface-topology':uvs.key() };
+  return { meshes, plan, layout, plantSpecies, plantMixes, terrainStep, cacheKey: hash.key(), uvKey };
 }
 export function packAtlas(atlas, meshes) {
   if (atlas.sourceRoot) meshes=atlas.transportMeshes || covered(atlas.sourceRoot);

@@ -1878,7 +1878,6 @@
               "overhang": 1.25,
               "pitch_source": "photos",
               "porch": true,
-              "gable_beam": true,
               "materials": {
                 "trim": {
                   "id": "painted_trim",
@@ -1960,7 +1959,7 @@
       }
     }
   },
-  "size": 18675,
+  "size": 18655,
   "state": {
     "place": {
       "buildings": [

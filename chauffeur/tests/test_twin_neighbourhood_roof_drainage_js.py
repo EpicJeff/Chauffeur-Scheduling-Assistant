@@ -12,6 +12,7 @@ const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
 const {FASCIA}=await import(file('static/twin/trim_dims.js'));
 const {FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
+const {porchRoofEdges}=await import(file('static/twin/porch_beams.js'));
 const ft=.3048;
 const revisedRoofs={
  neo_traditional_a:['porch-skirt','garage-wing-roof'],
@@ -116,7 +117,16 @@ function fasciaMeshes(slots, material) {
  });
 }
 
-function jointProbes(body, roofs, skins, fascia) {
+function* bakedParts(slots, kind, base) {
+ for(const g of slots)for(const range of g.userData.partRanges.filter(r=>r.kind===kind)) {
+  const p=g.attributes.position;
+  const points=Array.from(g.index.array.slice(range.start,range.start+range.count),i=>
+   [p.getX(i)/ft,-p.getZ(i)/ft,p.getY(i)/ft-base]);
+  yield points;
+ }
+}
+
+function jointProbes(body, roofs, skins, fascia, slots) {
  const cast=(list,[x,y],z,[dx,dy,dz],far)=>new THREE.Raycaster(
   new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft),new THREE.Vector3(dx,dz,-dy),0,far*ft)
   .intersectObjects(list,false)[0];
@@ -132,7 +142,7 @@ function jointProbes(body, roofs, skins, fascia) {
   if(row){row.samples++;row.max=Math.max(row.max,+value.toFixed(3));}
   else faults.push({joint,kind,samples:1,max:+value.toFixed(3)});
  };
- let stations=0;
+ let stations=0, valleyStations=0;
  const exterior=body.walls.filter(w=>w.exterior);
  let halfStations=0, eaveStations=0;
  for(const level of body.levels.filter(l=>l.half)) {
@@ -156,6 +166,85 @@ function jointProbes(body, roofs, skins, fascia) {
   }
  }
  const sections=R.joinedSections(body.roof.sections);
+ const base=body.base||0;
+ for(const porchRoof of sections.filter(s=>s.porch)) {
+  const bounds=R.roofBounds(porchRoof);
+  const upper=body.levels.filter(l=>l.elevation>body.levels.find(k=>k.id===porchRoof.level)?.elevation);
+  for(const neighbour of sections.filter(s=>s!==porchRoof&&s.level===porchRoof.level)) {
+   const other=R.roofBounds(neighbour);
+   for(const a of R.planes(porchRoof))for(const b of R.planes(neighbour)) {
+    const [dx,dy,d]=a.map((v,i)=>v-b[i]);
+    if(Math.hypot(dx,dy)<1e-5)continue;
+    const axis=Math.abs(dx)>Math.abs(dy)?0:1, along=1-axis;
+    for(let u=Math.max(bounds[along],other[along])+.012;u<Math.min(bounds[along+2],other[along+2])-.006;u+=.035) {
+     const p=[0,0];
+     p[along]=u;
+     p[axis]=-(d+[dx,dy][along]*u)/[dx,dy][axis];
+     if(upper.some(l=>l.outline&&contains(l.outline,p)))continue;
+     const ha=R.sectionHeight(porchRoof,...p), hb=R.sectionHeight(neighbour,...p);
+     if(ha===null||hb===null||Math.abs(ha-hb)>.0001||Math.abs(ha-a[0]*p[0]-a[1]*p[1]-a[2])>.0001)continue;
+     if(sections.some(s=>s!==porchRoof&&s!==neighbour&&(R.sectionHeight(s,...p)??-Infinity)>ha+.01))continue;
+     for(const offset of [-.025,0,.025]) {
+      const sample=[...p];sample[axis]+=offset;
+      const expected=Math.max(R.sectionHeight(porchRoof,...sample)??-Infinity,R.sectionHeight(neighbour,...sample)??-Infinity);
+      if(!Number.isFinite(expected))continue;
+      valleyStations++;
+      const top=roof(sample,expected+.07,.13);
+      if(top===null||top<expected-.045)
+       note(porchRoof.id+' / '+neighbour.id,'valley pinhole',top===null?.06:expected-top);
+     }
+    }
+   }
+  }
+ }
+ const porchRows=porchRoofEdges(body,sections,{fitPosts:true});
+ const beams=[...bakedParts(slots,'porch-beam',base)];
+ const surveyedEdges=new Set(), beamSurvey=[];
+ for(const row of porchRows) {
+  const {axis,other,line,edgeLow,edgeHigh,porch}=row;
+  const key=porch.id+' / '+row.edgeIndex;
+  if(surveyedEdges.has(key))continue;
+  surveyedEdges.add(key);
+  const posts=(porch.columns||[]).filter(c=>Math.abs(c.at[axis]-line)<.125&&
+   c.at[other]>=edgeLow-.5&&c.at[other]<=edgeHigh+.5);
+  if(posts.length<2)continue;
+  const ends=[Math.min(...posts.map(c=>c.at[other]-c.size/2)),Math.max(...posts.map(c=>c.at[other]+c.size/2))];
+  const half=Math.max(...posts.map(c=>c.size/2));
+  const spans=beams.filter(points=>points.every(p=>Math.abs(p[axis]-line)<=half+.03)&&
+   points.some(p=>p[other]>edgeLow&&p[other]<edgeHigh)).flat();
+  if(!spans.length)continue;
+  const extent=[Math.min(...spans.map(p=>p[other])),Math.max(...spans.map(p=>p[other]))];
+  for(const sign of [-1,1]) {
+   const i=sign<0?0:1, overrun=sign*(extent[i]-ends[i]);
+   if(overrun<=.04)continue;
+   beamSurvey.push({porch:porch.id,side:row.side,end:i,feet:+overrun.toFixed(3)});
+   // Ends of an authored post-bearing corner must land on the post. Keep
+   // surveying ordinary returns too, including beams terminating at walls.
+   const fittedCorner=porchRows.some(r=>r.porch===porch&&r.edgeIndex===row.edgeIndex&&
+    (i?r.cornerHigh:r.cornerLow)?.through&&Math.abs((i?r.cornerHigh:r.cornerLow).beamOffset)>.25);
+   if(fittedCorner||body.id==='suburban_garage_c')
+    note(porch.id+' / '+row.side,'beam end past post face',overrun);
+  }
+ }
+ for(const points of bakedParts(slots,'porch-fascia-extension',base)) {
+  for(let i=0;i<points.length;i+=3) {
+   const tri=points.slice(i,i+3);
+   const axis=Math.abs(tri[0][0]-tri[1][0])+Math.abs(tri[0][0]-tri[2][0])<.001?0:1;
+   const owner=porchRows.find(row=>row.axis===axis&&Math.abs(
+    R.roofBounds(row.section)[axis+(row.sign>0?2:0)]+row.sign*FASCIA.proudFt-tri[0][axis])<.002);
+   if(!owner)continue;
+   const along=1-axis, lo=Math.min(...tri.map(p=>p[along])), hi=Math.max(...tri.map(p=>p[along]));
+   for(let u=lo+.025;u<hi-.015;u+=.05) {
+    const p=tri[0].slice(0,2);
+    p[axis]-=owner.sign*(FASCIA.proudFt+.004);
+    p[along]=u;
+    const h=R.sectionHeight(owner.section,...p);
+    if(h===null)continue;
+    const top=roof(p,h+.012,.03);
+    if(top===null)note(owner.section.id+' / '+owner.side,'porch trim without roof edge',hi-lo);
+   }
+  }
+ }
  for(const s of sections) {
   const bounds=R.roofBounds(s);
   const neighbours=sections.filter(other=>other!==s&&other.level===s.level&&(s.porch||other.porch));
@@ -298,6 +387,16 @@ function jointProbes(body, roofs, skins, fascia) {
    if(top===null||Math.abs(R.sectionHeight(right,x,y)-h)>.015||Math.abs(top-expected)>.015)
     note('right-entry-skirt / right-wing-hip','common plane',top===null?2:Math.abs(top-expected));
   }
+  if(rightEntry)for(const dx of [-.12,-.04,-.01,0,.01,.04,.12]) {
+   const x=rightEntry.rect[2]+dx, y=R.roofBounds(rightEntry)[1];
+   const expected=R.sectionHeight(rightEntry,x-dx,y+.01);
+   valleyStations++;
+   const top=roof([x,y+.01],expected+.03,.065);
+   if(top===null||Math.abs(top-expected)>.015)
+    note('right-entry-skirt / right-wing-hip','roof gap at the common eave',.035);
+   if(!cast(fascia,[x,y-.028],expected-.2,[0,1,0],.055))
+    note('right-entry-skirt / right-wing-hip','fascia gap at the common eave',.035);
+  }
   for(const d of [1.1,1.5,1.9]){
    const y=garage.rect[1]+d;
    const height=garage.plate+(y-garage.rect[1])*garage.pitch/12;
@@ -340,7 +439,7 @@ function jointProbes(body, roofs, skins, fascia) {
    }
   }
  }
- return {stations,halfStations,eaveStations,faults};
+ return {stations,halfStations,eaveStations,valleyStations,beamSurvey,faults};
 }
 
 // Count retained top triangles under the occupied footprint separately from
@@ -375,7 +474,7 @@ function roofOverlaps(body,meshes) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-let contacts=0,halfStations=0,eaveStations=0;
+let contacts=0,halfStations=0,eaveStations=0,valleyStations=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
  const colours=kitColours(kits.get(kitId),template.id);
@@ -397,23 +496,28 @@ for(const template of input.templates) {
     const triangles=slots.reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0);
     const fascia=fasciaMeshes(slots,material);
     let joints;
-    try {joints=jointProbes(body,meshes,skins,fascia);}
+    try {joints=jointProbes(body,meshes,skins,fascia,slots);}
     finally {for(const mesh of fascia)mesh.geometry.dispose();}
     halfStations+=joints.halfStations;
     eaveStations+=joints.eaveStations;
+    valleyStations+=joints.valleyStations;
     console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,triangles,draws:slots.length,falls,sills,overlaps,joints}));
     if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
     assert.deepEqual(falls.map(({section,wall})=>[section,wall]),[]);
     assert.deepEqual(sills,[],'lower roof must clear upper window sills by 1 ft');
     assert.deepEqual(Object.entries(overlaps).filter(([,row])=>row.inRoom),[],'lower roof crosses upper floor');
     if(template.id==='suburban_1990s_d')garageFrontPlane(body,meshes);
-    assert.deepEqual(joints.faults,existingJoints[template.id]??[],'continuous baked roof and wall joints');
+    const pinned=existingJoints[template.id]??[];
+    const unexpected=joints.faults.filter(f=>!pinned.some(p=>p.joint===f.joint&&p.kind===f.kind&&
+     f.samples<=p.samples&&f.max<=p.max));
+    assert.deepEqual(unexpected,[],'continuous baked roof and wall joints');
    }finally{skins.dispose();material.dispose();baked.dispose();}
   });
  }
 }
 assert.ok(contacts>0,'the drainage gate must sample built lower roofs');
 assert.ok(halfStations>0&&eaveStations>0,'the joint gate must sample overhangs and eaves');
+assert.ok(valleyStations>0,'the joint gate must sample intersecting roof planes');
 console.log(`${passed} drainage checks passed; ${failed} failed`);
 if(failed)process.exitCode=1;
 """

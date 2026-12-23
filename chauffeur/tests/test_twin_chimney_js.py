@@ -13,7 +13,51 @@ b.chimneys=[{id:'c1',at:[10,14],size_ft:[3,6],top_ft:3},
 near(detail.chimneyTop(b.chimneys[0],[section]),20.5);
 assert.equal(detail.chimneyGeometry(b.chimneys[0],[section]).length,2);
 assert.equal(detail.chimneyGeometry(b.chimneys[1],[section]).length,1);
+const bottom=2.25, top=20.5, stack=b.chimneys[0];
+const {BoxGeometry}=await import('three');
+const {offsetSurfaceUvs}=await import(file('static/twin/twin_library.js'));
+const [stackGeometry,capGeometry]=detail.chimneyGeometry(stack,[section],bottom);
+for(const [geometry,width,depth,low,height] of [[stackGeometry,3,6,bottom,top-bottom],[capGeometry,3.6,6.6,top,.25]]) {
+  const old=new BoxGeometry(width,height,depth).toNonIndexed().translate(10,low+height/2,-14);
+  const {position,normal,uv}=geometry.attributes;
+  assert.equal(geometry.index,old.index);
+  assert.deepEqual(position.array,old.attributes.position.array);
+  assert.deepEqual(normal.array,old.attributes.normal.array);
+  assert.equal(position.count/3,12);
+  for(let i=0;i<position.count;i+=3)for(const [j,k] of [[i,i+1],[i+1,i+2],[i+2,i]]) {
+    const feet=Math.hypot(position.getX(j)-position.getX(k),position.getY(j)-position.getY(k),position.getZ(j)-position.getZ(k));
+    const texels=Math.hypot(uv.getX(j)-uv.getX(k),uv.getY(j)-uv.getY(k));
+    assert.ok(Math.abs(feet-texels)<1e-4,'chimney UV edges measure their length in feet');
+    if(Math.abs(normal.getY(j))<.5) near(uv.getY(j),position.getY(j),'side V follows building-local height');
+    else {
+      near(uv.getX(j),position.getX(j),'cap U follows X');
+      near(uv.getY(j),position.getZ(j),'cap V follows Z');
+    }
+  }
+  const centre=[5,7], offset={u:.25,v:-.375,rot:90}, tileFt=[2,4];
+  const before=uv.clone();
+  offsetSurfaceUvs(geometry,{userData:{tileFt}},'chimney',offset,centre);
+  for(let i=0;i<uv.count;i++) {
+    near(uv.getX(i),centre[0]+(-(before.getY(i)-centre[1])/4+offset.u)*2,'quarter-turn U in repeat space');
+    near(uv.getY(i),centre[1]+((before.getX(i)-centre[0])/2+offset.v)*4,'quarter-turn V in repeat space');
+  }
+  old.dispose();geometry.dispose();
+}
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
+const baseStamp='windows-wall-cap-1+flat-ceiling-bearing-1';
+const stampFor=chimneys=>{
+  const plan=house();
+  if(chimneys)plan.buildings[0].chimneys=chimneys;
+  return keyInputs({plan}).generator;
+};
+assert.equal(stampFor(),baseStamp);
+assert.equal(stampFor([{...stack,state:'ghost'},{...stack,state:'proposal'}]),baseStamp);
+assert.equal(stampFor([stack]),baseStamp+'+chimney-feet-1');
+assert.equal(stampFor(b.chimneys),baseStamp+'+chimney-feet-1','suffix is applied once');
 const t=await build(p);
+const {atlasJob}=await import(file('static/twin/bake/atlas_transport.js'));
+assert.equal(atlasJob(t.root,p,{}).uvKey,'neutral-surface-topology+chimney-feet-1',
+  'the neutral atlas cannot restore pre-feet chimney geometry');
 const meshes=[];t.root.traverse(o=>{if(o.isMesh&&o.userData.ranges?.some(r=>r.kind==='chimney'))meshes.push(o);});
 // The generator merges structural geometry per material; retained originals
 // remain in pieces for precise picking, but are not additional scene draws.

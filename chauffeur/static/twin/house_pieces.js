@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { isSupported } from './roof_supports.js';
 import { sectionFaces } from './twin_roof.js';
+import { worldFeetUVs } from './twin_porch_foundation.js';
 
 export function gambrelProblem(section) {
   const g = section.gambrel;
@@ -96,7 +97,7 @@ export function chimneyGeometry(record, sections, bottom = 0, building = {}) {
   const top=chimneyTop(record,sections,building);
   if (top===null || top<=bottom) return [];
   const [x,y]=record.at,[w,d]=record.size_ft || [3,3];
-  const box=(w,h,d,z)=>new THREE.BoxGeometry(w,h,d).toNonIndexed().translate(x,z+h/2,-y);
+  const box=(w,h,d,z)=>worldFeetUVs(new THREE.BoxGeometry(w,h,d).translate(x,z+h/2,-y));
   return [box(w,top-bottom,d,bottom), ...(record.cap!==false?[box(w+.6,.25,d+.6,top)]:[])];
 }
 
