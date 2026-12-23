@@ -19,8 +19,13 @@ def run_shards(driver, payloads, timeout):
     for shard, job in enumerate(jobs, 1):
         try:
             code, output = job.result()
-        except TimeoutExpired:
+        except TimeoutExpired as exc:
             timed_out.append(shard)
+            output = exc.stdout or exc.output or ''
+            if isinstance(output, bytes):
+                output = output.decode('utf-8', errors='replace')
+            if output:
+                print(output, end='' if output.endswith('\n') else '\n')
             print(f'shard {shard} timed out')
             continue
         print(output or '', end='')

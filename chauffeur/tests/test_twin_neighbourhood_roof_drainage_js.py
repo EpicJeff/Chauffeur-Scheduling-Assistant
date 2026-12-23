@@ -16,6 +16,8 @@ const revisedRoofs={
  contemporary_farmhouse_a:['porch-hip','alley-gable'],
  contemporary_farmhouse_b:['inset-porch-shed','alley-gable'],
  contemporary_farmhouse_c:['front-porch-shed','left-garage-gable','rear-bump-shed'],
+ modern_box_a:['porch-shed','alley-shed'],
+ modern_box_b:['entry-shed','corner-canopy','rear-shed'],
  neo_traditional_a:['porch-skirt','garage-wing-roof'],
  neo_traditional_d:['mudroom-hip'],
  suburban_1990s_b:['garage-wall-roof'],
@@ -556,7 +558,7 @@ def main():
     totals = {key: sum(report[key] for report in reports) for key in
               ('passed', 'failed', 'contacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    assert totals['passed'] + totals['failed'] == 57, 'drainage check count'
+    assert totals['passed'] + totals['failed'] == 63, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
     assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'
