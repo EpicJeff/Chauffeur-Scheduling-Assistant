@@ -73,7 +73,7 @@ export function fitIssues(plan,fp){
 }
 
 /** Yard-owned context: same body, finishes, bake and pick pipeline as other yard parts. */
-export async function buildYardFireplaces(group,plan,kit,tier,{materials=new Map(),ground=(x,y)=>groundAt(plan,x,y),mat=null,surfaceMesh=null,modelsOnly=false,modelTier=tier,viewing=false,liveRoot=group,notify=()=>{},onFireplaceModelLoaded=()=>{}}={}){
+export async function buildYardFireplaces(group,plan,kit,tier,{materials=new Map(),ground=(x,y)=>groundAt(plan,x,y),mat=null,surfaceMesh=null,modelsOnly=false,modelTier=tier,viewing=false,liveRoot=group,signal=undefined,notify=()=>{},onFireplaceModelLoaded=()=>{}}={}){
   const ctx=createYardFireplaceContext({group,plan,kit,tier,materials,mat,surfaceMesh});
   for(const fp of plan.site?.fireplaces||[]){
     if(['ghost','proposal'].includes(fp.state))continue;
@@ -104,6 +104,6 @@ export async function buildYardFireplaces(group,plan,kit,tier,{materials=new Map
       if(!modelsOnly)onFireplaceModelLoaded(fp.id,{frame:record,transform:placed.world,placementKey:yardFireplaceModelKey(fp,frame)});
       if(late)notify();
     };
-    install(await loadModel(parsed.model,modelKit,source=>install(source,true),{tier:modelTier,editor:!viewing,source:modelsOnly}));
+    install(await loadModel(parsed.model,modelKit,source=>install(source,true),{tier:modelTier,editor:!viewing,source:modelsOnly,signal}));
   }
 }

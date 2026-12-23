@@ -5,9 +5,10 @@ import { restoreWeatherBase, retainWeatherRanges } from './sky/sky_cover.js';
 // Replace generated owners inside retained material batches. Base attributes in
 // neighbouring ranges survive byte-for-byte; the new ranges get cold-build UVs
 // and bake ownership, never stretched trim or an old lightmap allocation.
-export function installOpeningPatch(model, patch, owners, {domains = null, gableOnly = null, onFireplaceModelLoaded = undefined} = {}) {
+export function installOpeningPatch(model, patch, owners, {domains = null, gableOnly = null, onFireplaceModelLoaded = undefined, onLateItem = undefined} = {}) {
   const keepMaterials = new Set([...model.materials.values(), ...patch.materials.values()]);
   const patched = new Set();
+  model.lamps?.take(patch.lamps, owners);
   const gableDomains = gableOnly?.size && domains ? new Set([...(domains.gableFull || []), ...(domains.gableCut || [])]) : null;
   const inGableDomain = object => {
     if (!gableDomains) return false;
@@ -64,10 +65,21 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
   const patchGroups = domains
     ? new Set([...patch.pieces.values()].flat().map(o => retainedRoot(o, patch).parent))
     : new Set([...patch.pieceBounds.values()].map(r => r.group));
+  // Pick boxes are placed one by one below. When a model arrives before its level is batched, its meshes
+  // move into the level's batch and leave a group holding only its pick box: installing that group would
+  // add a second pick box on every edit.
+  const emptied = new Set();
+  for (const key of owners) {
+    const proxy = patch.pickObjects.get(key), parent = proxy?.parent;
+    if (!parent) continue;
+    proxy.removeFromParent();
+    if (!parent.children.length) emptied.add(parent);
+  }
   for (const group of patchGroups) {
     const destination = targetGroup(group);
     if (!destination) continue;
     for (const object of [...group.children]) {
+      if (emptied.has(object)) continue;
       // Nested switchable domains (supported roofs) are visited themselves.
       // Moving their container as a loose piece would install their original
       // meshes as well as the replacement ranges copied below.
@@ -253,6 +265,12 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     const dest = targetGroup(pending.group);
     if (dest) pending.adopt(model, dest, onFireplaceModelLoaded);
     else pending.cancel?.();
+  }
+  // A model still loading for a replaced or deleted item may no longer be drawn; the patch's own may.
+  for (const key of owners) {
+    if (gableOnly?.has(key)) continue;
+    model.pendingItems?.delete(key);
+    patch.pendingItems?.get(key)?.adopt(model, {domains, onLateItem, install: installOpeningPatch});
   }
   if (model.fireplaceErrors || patch.fireplaceErrors?.size) {
     model.fireplaceErrors ||= new Map();

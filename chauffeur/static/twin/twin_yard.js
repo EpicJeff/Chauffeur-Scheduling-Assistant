@@ -3,7 +3,8 @@ import { instanceHandPlants } from './hand_plant_scene.js';
 import { createPlantCosts } from './plant_cost.js';
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
 import { lawnWidthMm, widthGain } from './grass_field.js';
-import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
+import { applyObject, objectShown, objectMaterialKey, sitePieces, lampRecord, placementFrame, sourceMaterialOf, expandKeepMaterials } from './objects.js';
+import { LampRecords, bindLampRecords, lampRecordsOf } from './lamp_records.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
 import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_cover.js';
@@ -82,8 +83,8 @@ import { resolveSurfaceMaterial } from './surface_material.js';
 import { waterDrives, createWaterDrive, driveGains } from './effects/water_drive.js';
 import { setWaterDriveGains } from './effects/water_surface.js';
 import { withoutSurfaceMaterials } from './bake/geometry_key.js';
-import { bakeAuthoredMaterial, captureBakeMaterials, registerBakeSource } from './bake/source.js';
-import { groundAt, poolDatum, POOL_SEAT, buildingBase, buildingFootprint } from './twin_ground.js';
+import { bakeAuthoredMaterial, captureBakeMaterials, registerBakeSource, BAKE_SOURCE_TIER } from './bake/source.js';
+import { groundAt, poolDatum, POOL_SEAT, buildingBase, buildingFootprint, furnitureGround, insideRing } from './twin_ground.js';
 import { yardRect } from './yard_bounds.js';
 import { span as editSpan } from './edit_timing.js';
 import { terrainGeometry, terrainSlabGeometry, drapeGeometry, tintGrade } from './twin_terrain_mesh.js';
@@ -102,7 +103,7 @@ import { buildFence } from './fence_geometry.js';
 import { pieceFrame, pieceVector, sitePieceRecord } from './piece_frames.js';
 import { hostPoint } from './twin_hosts.js';
 import { hostedLampTransform } from './model_anchors.js';
-import { reseatPiecePoint, pieceRenderMeshIndex, pieceHostKey, clearYardSeats, cacheYardSeat, yardSeat } from './piece_host_reseat.js';
+import { reseatPiecePoint, faceSeat, pieceRenderMeshIndex, pieceHostKey, clearYardSeats, cacheYardSeat, yardSeat } from './piece_host_reseat.js';
 import { clearPieceHostChecks, setPieceHostCheck } from './piece_host_checks.js';
 import { buildPadEdge, stairTopLift } from './pad_edge_geometry.js';
 import { buildPoolFeatures, cutSurface, offsetOutline, outlineNormal, waterlineMaterial, WATERLINE_BELOW } from './pool_features.js';
@@ -559,7 +560,7 @@ function yardMaterialInputs(plan, kit) {
 export const yardMaterialKey = (plan, kit, tier) => JSON.stringify([tier, yardMaterialInputs(plan, kit)]);
 
 const fields = (value, names) => names.split(' ').map(k => value?.[k]);
-const objectFields = 'id kind asset at elevation visible_in scale scale_axes pitch rotation roll tint casts_shadow object_kind emissive emissive_color light_entity mower_entity dock deck_width_m gps_anchor bearing_fix_deg preset height seed model_materials';
+const objectFields = 'id kind asset at elevation visible_in scale scale_axes pitch rotation roll tint casts_shadow object_kind emissive emissive_color light_entity mower_entity dock deck_width_m gps_anchor bearing_fix_deg preset height seed model_materials mirror_x mirror_y';
 const objectInputs=p=>[...fields(p,objectFields),...(p.host?.piece?.site===true?[p.host,p.offset]:[])];
 
 function yardHostDependents(plan, devices = false) {
@@ -589,6 +590,7 @@ function yardHostInputs(plan, dependents = yardHostDependents(plan)) {
   return used.size?[...used.values(),...(anchors.length?[anchors]:[])]:[];
 }
 
+const lampSeatKey = f => JSON.stringify([pieceHostKey(null, f.host.piece), f.host.at, f.host.normal]);
 function yardSeatingPlan(plan, refs) {
   const site=plan.site || {},ids=kind=>new Set(refs.filter(r=>r.kind===kind).map(r=>r.id));
   const filter=(name,kind)=>{const used=ids(kind);return sitePieces(site[name]).filter(p=>used.has(p.id));};
@@ -793,10 +795,28 @@ function queuePlantBake(bake) {
   return result;
 }
 
-export async function buildYard(plan, kit, tier, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, onFireplaceModelLoaded = () => {} } = {}) {
+// A build that fails is dropped by its caller and never disposed: it borrows parts and materials from the shown
+// yard. Its lamp records are its own, so they let go here, and a model that arrives later writes none. Its model
+// requests may never be answered: a closed or failed yard stops waiting for them, or they would keep it whole.
+export async function buildYard(plan, kit, tier, options = {}) {
+  // No lights are read from the bake's own yard copies.
+  const lamps = options.bakeSource || options.modelSource ? null : new LampRecords(), waits = [];
+  try { return await buildYardParts(plan, kit, tier, lamps, waits, options); }
+  catch (error) { lamps?.dispose(); for (const wait of waits) wait.abort(); throw error; }
+}
+// The requests of one group end with it. An unchanged bed moves on to the next yard, and still waits there.
+function waitWith(group, waits, onDispose = () => {}) {
+  const wait = new AbortController(); waits.push(wait);
+  Object.defineProperty(group.userData, 'onDispose', {value: () => { onDispose(); wait.abort(); }});
+  return wait.signal;
+}
+
+async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, onFireplaceModelLoaded = () => {} } = {}) {
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
+  if (lamps) bindLampRecords(root, lamps);
+  const signal = waitWith(root, waits, () => lamps?.dispose());
   const bakePool = renderer ? cardBakePool(renderer) : null;
   let bakePoolHeld = false;
   if (bakePool) { bakePool.users.add(root); bakePoolHeld = true; }
@@ -808,9 +828,11 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   const variants = new Set();
   const useVariant = variant => { variants.add(variant); variant.users.add(root); };
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
+  const overdue = new Set(); // furniture models this yard still waits for
+  Object.defineProperty(root.userData, 'overdueModels', { value: overdue });
   const keys = yardPartKeys(plan, kit, tier, { viewing, stage, bakeSource, glowPartsByHost }), reused = new Map();
   const plantPlacements = [];
-  let grassCommit = null, pendingJointMesh = null;
+  let grassCommit = null, pendingJointMesh = null, lampSeats = null;
   const site = plan.site || {}, mats = materials && materials !== previous?.userData.materials
     ? materials : new Map(materials || previous?.userData.materials || []);
   const grassSubKeys = (() => {
@@ -917,7 +939,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   const part = name => editSpan(timing, 'yard_' + name);
   if (timing) for (const name of ['terrain', 'grass', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'retaining_walls', 'cards', 'batch', 'models', 'furniture', 'materials']) timing['yard_' + name] = 0;
   const pool = site.pool?.polygon;
-  const inside = (p, poly) => { let v = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if ((poly[i][1] > p[1]) !== (poly[j][1] > p[1]) && p[0] < (poly[j][0] - poly[i][0]) * (p[1] - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) v = !v; return v; };
+  const inside = insideRing;
   // Query the owning ground function with a unit-height pad to get its exact
   // influence, including blend bands and sharp-edge taper, even at height zero.
   const visibilityPads = viewing ? [] : [...(site.terraces || [])].reverse().map(pad => ({pad,
@@ -1136,7 +1158,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       stopPool();
     },
     fireplaces: async group => {
-      await buildYardFireplaces(group,plan,materialKit,tier,{materials:mats,mat:(role,ref)=>mat(role,ref),surfaceMesh,modelsOnly:modelSource,modelTier,viewing,liveRoot:root,notify,onFireplaceModelLoaded});
+      await buildYardFireplaces(group,plan,materialKit,tier,{materials:mats,mat:(role,ref)=>mat(role,ref),surfaceMesh,modelsOnly:modelSource,modelTier,viewing,liveRoot:root,signal,notify,onFireplaceModelLoaded});
     },
     fire_pits: async group => {
       const stopFirePits = part('fire_pits');
@@ -1408,11 +1430,13 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     },
     furniture: async group => {
       const stopModels = part('furniture');
-      const models = new Map(), latePlacements = new Map();
-      const onLate = id => source => {
+      const models = new Map(), ended = new Set();
+      const end = id => { ended.add(id); overdue.delete(id); };
+      const onLate = (id, places) => source => {
+        end(id);
         const beds = new Set();
         try {
-          for (const draw of latePlacements.get(id) || []) {
+          for (const draw of places) {
             const bed = draw.bedPlantGroup, owner = bed ? yardOwner(bed, root) : root;
             if (owner.userData.disposed || bed?.userData.disposed) continue;
             if (bed) { draw(source); beds.add(bed); }
@@ -1431,6 +1455,16 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           disposeObject(source, {keepMaterials: keep});
         }
       };
+      // One request for each asset of a group: the yard's own furniture, or one bed.
+      const request = (models, id, signal, place) => {
+        if (!models.has(id)) {
+          const places = [];
+          models.set(id, { places, loaded: loadModel(id, modelKit, onLate(id, places), { tier: modelTier, editor: !viewing,
+            signal, onFailure: lighter => { if (!lighter) end(id); } }) });
+        }
+        const { places, loaded } = models.get(id);
+        places.push(place); return loaded;
+      };
       const placements = await Promise.all([...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))].filter(f => objectShown(f, !viewing)).map(async f => {
         const assetId = (f.asset || kit.furniture?.[f.kind] || '').replace(/^polyhaven:/, '');
         if (!assetId || !f.at) return;
@@ -1441,28 +1475,22 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           applyObject(model, {...f,own_glow}, { id: `site:${f.id || f.at.join(',')}`,rotate:!f.host?.piece });
           cacheModelMaterials(model, 'yard:' + assetId + ':' + JSON.stringify([model.userData.modelMaterialKey, f.model_materials || {}])
             + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`, model.userData.modelRecord) + ':' + JSON.stringify(own_glow), mats);
-          syncObjectLight(model);
-          let elevation = groundAt(plan, ...f.at);
-          for (const b of plan.buildings || []) for (const porch of allPorches(b)) if (porch.polygon) {
-            const pos = b.position || [0, 0], angle = -(b.rotation || 0) * Math.PI / 180;
-            const x = f.at[0] - pos[0], y = f.at[1] - pos[1];
-            const point = [Math.cos(angle) * x - Math.sin(angle) * y, Math.sin(angle) * x + Math.cos(angle) * y];
-            if (inside(point, porch.polygon)) {
-              const room = (b.rooms || []).find(r => r.kind === 'porch' && r.state !== 'ghost'
-                && r.level === (porch.level || b.levels[0]?.id) && inside(point, r.polygon));
-              elevation = buildingBase(plan, b) + porch.floor + (room?.floor_offset_ft || 0);
-            }
-          }
+          const elevation = furnitureGround(plan, f.at), modelFrame = placementFrame(model);
+          let seat = 0;
           if(f.host?.piece?.site===true){
             const frame=pieceFrame(plan,f.host.piece);if(!frame){disposeObject(model);return;}
             const point=hostPoint(plan,f.host),normal=pieceVector(frame,f.host.normal);
-            const hit=yardSeat(plan,f.host.piece,f.host.at,f.host.normal) || {point,hit:false};
+            const canonical=lampSeats?.get(lampSeatKey(f));
+            const hit=canonical || yardSeat(plan,f.host.piece,f.host.at,f.host.normal) || {point,hit:false};
             setPieceHostCheck(plan,null,f,frame,point,!hit.hit);
-            const at=hit.point.map((v,i)=>v+normal[i]*(f.offset || 0));
-            const transform=hostedLampTransform(plan,f,at,model.userData.modelRecord);
+            seat=faceSeat(point,hit.point,normal);
+            const at=(canonical?point.map((v,i)=>v+normal[i]*seat):hit.point).map((v,i)=>v+normal[i]*(f.offset || 0));
+            const transform=hostedLampTransform(plan,f,at,modelFrame);
             if(transform){model.position.copy(transform.position).multiplyScalar(1/FT);model.quaternion.copy(transform.quaternion);}
             else model.position.set(at[0],at[2]+(f.elevation || 0),-at[1]);
           }else model.position.set(f.at[0], elevation + (f.elevation || 0), -f.at[1]);
+          const lampId = `site:${f.id || f.at.join(',')}`, lamp = lamps && lampRecord(model, f, lampId, { seat, frame: modelFrame });
+          if (lamp) lamps.set(lampId, lamp);
           model.traverse(object => {
             Object.assign(object.userData, {pieceId:f.id, kind:(site.planting || []).includes(f) ? 'planting' : 'furniture', visibilityKind: f.object_kind === 'lamp' ? 'fixture' : undefined});
           });
@@ -1475,12 +1503,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           }
           return model;
         };
-        if (!models.has(assetId)) {
-          latePlacements.set(assetId, []);
-          models.set(assetId, loadModel(assetId, modelKit, onLate(assetId), { tier: modelTier, editor: !viewing }));
-        }
-        latePlacements.get(assetId).push(place);
-        const source = await models.get(assetId);
+        const source = await request(models, assetId, signal, place);
+        if (!source && !ended.has(assetId)) overdue.add(assetId);
         return source ? place(source.clone(true)) : null;
       }));
       placements.filter(Boolean).forEach(model => group.add(model));
@@ -1499,6 +1523,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         Object.assign(bedGroup.userData, {bedPlantsFor: record.bed.id, viewingTree: true, bedAppearance: appearance});
         Object.defineProperty(bedGroup.userData, 'bedPlantRecord', {value: record, configurable: true});
         group.add(bedGroup);
+        const bedModels = new Map(), bedSignal = waitWith(bedGroup, waits);
         for (const plant of imported) {
           const id = plant.look.asset;
           const place = source => {
@@ -1517,12 +1542,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             cacheModelMaterials(holder, 'bed-model:' + id + ':' + model.userData.modelMaterialKey + ':' + modelAssetKey(id, kit), yardOwner(bedGroup, root).userData.materials); bedGroup.add(holder);
             return holder;
           };
-          if (!models.has(id)) {
-            latePlacements.set(id, []);
-            models.set(id, loadModel(id, modelKit, onLate(id), {tier: modelTier, editor: !viewing}));
-          }
-          place.bedPlantGroup = bedGroup; latePlacements.get(id).push(place);
-          const source = await models.get(id); if (source) place(source);
+          place.bedPlantGroup = bedGroup;
+          const source = await request(bedModels, id, bedSignal, place); if (source) place(source);
         }
         if (viewing) mergeStatic(bedGroup);
       }
@@ -1634,7 +1655,30 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       }
     },
   };
+  // Lamps on yard pieces hang on one canonical copy of their hosts, whatever tier is drawn and whatever
+  // this build kept from the last one: the bake signs the seat. Kept while the hosts and lamps stand still.
+  async function seatYardLamps() {
+      const lamps=[...(site.furniture || []),...(site.planting || [])].filter(f=>f.object_kind==='lamp'&&f.host?.piece?.site===true);
+      if(!lamps.length)return;
+      const refs=lamps.map(f=>f.host.piece),seating=yardSeatingPlan(plan,refs),neutral={...kit,manifest:{}};
+      const key=JSON.stringify([yardPartKeys(seating,neutral,BAKE_SOURCE_TIER,{stage,bakeSource:true}),plan.materials,lamps.map(lampSeatKey)]);
+      const kept=previous?.userData.lampSeats;
+      if(kept?.key===key)lampSeats=kept.seats;
+      else{
+        const started=performance.now(),source=(await buildYard(seating,neutral,BAKE_SOURCE_TIER,{bakeSource:true,stage,skyCover,seatingRefs:refs})).group;
+        try{
+          const meshes=pieceRenderMeshIndex(source,{includeHidden:true,plan});lampSeats=new Map();
+          for(const f of lamps){
+            const h=f.host,frame=pieceFrame(plan,h.piece);if(!frame||lampSeats.has(lampSeatKey(f)))continue;
+            lampSeats.set(lampSeatKey(f),reseatPiecePoint(hostPoint(plan,h),pieceVector(frame,h.normal),meshes.get(pieceHostKey(null,h.piece)) || [],source,{building:null,ref:h.piece,plan}));
+          }
+        }finally{disposeObject(source);}
+        root.userData.lampSeatingMs=performance.now()-started;
+      }
+      Object.defineProperty(root.userData,'lampSeats',{value:{key,seats:lampSeats},configurable:true});
+  }
   async function seatYardDependents() {
+      await seatYardLamps();
       clearPieceHostChecks(plan,null);
       const dependents=yardHostDependents(plan,!modelSource),hasYardHosts=dependents.length>0;
       const refs=dependents.map(i=>i.host.piece),started=performance.now();
@@ -1678,7 +1722,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     if(name==='furniture'&&!bakeSource)await seatYardDependents();
     if (modelSource && !['furniture','fireplaces'].includes(name)) continue;
     if (bakeSource && ['plants', 'grass', 'furniture'].includes(name)) continue;
-    if (previous && previousKeys[name] === keys[name]) {
+    // An overdue model draws into the yard it was asked for, so furniture still waiting for one is built again here.
+    if (previous && previousKeys[name] === keys[name] && !(name === 'furniture' && previous.userData.overdueModels?.size)) {
       // Host seats/checks were refreshed above, including device-only changes.
       reused.set(name, previous.children.filter(o => o.userData.yardPart === name));
       if (name === 'grass') {
@@ -1883,6 +1928,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       neutralGroup.userData.adoptParts?.({exposure});
     }
     for (const objects of reused.values()) for (const object of objects) root.add(object);
+    if (reused.has('furniture')) lamps?.take(lampRecordsOf(previous));
     for(const cell of root.children)for(const entry of cell.userData.handPlantEntries || [])
       Object.defineProperty(entry.carrier.userData,'plantRenderCell',{value:cell,writable:true,configurable:true});
     if (grassCommit) { const fn = grassCommit; grassCommit = null; fn(); }

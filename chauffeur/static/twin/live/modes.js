@@ -1,7 +1,9 @@
 import { roomFloor } from '../twin_floors.js';
 import * as THREE from 'three';
 import { FT, polygon, contains, stairHoles } from '../twin_generator.js';
-import { objectLightAt, resolveObjectLightPosition } from '../objects.js';
+import { objectLightAt } from '../objects.js';
+import { lampRecordAt } from '../lamp_records.js';
+import { litLampPosition } from '../bake/lamp_placement.js';
 export { lightRange, LAMP_HEIGHT } from '../twin_light_math.js';
 import { buildingGround, groundAt } from '../twin_ground.js';
 import { lightColor, createRealLights, paletteLineEntities } from './real_lights.js';
@@ -235,8 +237,9 @@ export function mountModes(view, live) {
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
       const object = material.userData?.objectLight;
       if (!object) continue;
-      if (!objectLamps.has(object.id)) objectLamps.set(object.id, { object, materials: new Set(), box: new THREE.Box3(), position: null });
+      if (!objectLamps.has(object.id)) objectLamps.set(object.id, { object, record: null, materials: new Set(), box: new THREE.Box3(), position: null });
       const row = objectLamps.get(object.id); row.materials.add(material); row.box.expandByObject(mesh);
+      row.record ||= lampRecordAt(mesh, object.id)?.record || null;
       row.position ||= objectLightAt(mesh, object);
     }
   });
@@ -266,10 +269,10 @@ export function mountModes(view, live) {
     }
   }
   bindFixtureMaterials();
-  for (const { object, materials, box, position: lightPosition } of objectLamps.values()) {
+  for (const { object, record, materials, box, position: lightPosition } of objectLamps.values()) {
     const derived = object.fire && lamps.find(lamp => lamp.emitter?.fire_pit && lamp.emitter.device_id === 'object:' + object.id);
     if (derived) {derived.objectMaterials = [...materials];continue;}
-    const position = resolveObjectLightPosition(lightPosition, box, object);
+    const position = litLampPosition(view.plan, object.id, record, lightPosition, box);
     const at = [position.x / FT, -position.z / FT, position.y / FT];
     // A fire only takes over a legacy marker lamp; authored fixtures keep theirs.
     const existing = object.entity && lamps.find(lamp => lamp.marker.entity_id === object.entity &&
@@ -287,7 +290,7 @@ export function mountModes(view, live) {
       }
       continue;
     }
-    const bulb = object.lightAt ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: object.color, toneMapped: false }));
+    const bulb = record?.lightAt ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: object.color, toneMapped: false }));
     if (bulb) { bulb.position.copy(position); bulb.visible = false; view.scene.add(bulb); }
     const rgb = new THREE.Color(object.color).getRGB(new THREE.Color(), THREE.SRGBColorSpace);
     const owner = view.plan.buildings.find(b => object.id.startsWith(b.id + ':'));

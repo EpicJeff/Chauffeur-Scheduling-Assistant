@@ -2,12 +2,14 @@ import { withDraft } from '../draft_mode.js';
 import { jobMessage } from '../editor/bake_queue.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
-import { objectLightAt, resolveObjectLightPosition, sitePieces } from '../objects.js';
+import { objectLightAt, objectLightOf, resolveObjectLightPosition, sitePieces } from '../objects.js';
+import { lampRecordAt } from '../lamp_records.js';
 import { contains, FT } from '../twin_generator.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { loadAtlas, lightmapUniforms, applyChartIndices, chartLightmapUniforms, patchLightmaps, setLightTintColor, tintSum, pickTranscode,
   setLightSource, setChartFill, setRoomFill, clearFills, roomRegions, patchWindowGlow, needsFixtureShader, bankLayerBases } from './lightmap_material.js';
 import { lightSource } from './reach.js';
+import { placedLamp } from './lamp_placement.js';
 import { resolveEmitters, emitterSignature, lightMarkers } from '../live/emitters.js';
 import { kindOf, exactRects } from './fixture_terms.js';
 import { createBaker, bakeLayout, realtimeReason } from './baker.js';
@@ -73,25 +75,29 @@ export const lightsOf = layout => lightMarkers(layout).filter(m => m.placed && m
 // Object lamps (fire pits, lamp furniture) as live modes.js makes them: 'object:<id>', at the
 // fire's light point or the lamp's top, 18 ft reach. A light-domain pit also owns its marker's
 // light (modes.js moves that lamp to the fire); a lamp object with a marker is that marker.
-export function objectLightsOf(root, layout) {
+// The scene says which lamps are drawn; the plan says where a placed one's light is, because the
+// editor, the bake runner and a viewer draw the same lamp to different last digits.
+export function objectLightsOf(root, layout, plan = null) {
   const markers = lightMarkers(layout);
   const rows = new Map();
   root.updateMatrixWorld(true);
   root.traverse(mesh => {
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
-      const object = material.userData?.objectLight;
+      const object = objectLightOf(material);
       if (!object) continue;
-      if (!rows.has(object.id)) rows.set(object.id, { object, box: new THREE.Box3(), position: null });
+      if (!rows.has(object.id)) rows.set(object.id, { object, record: null, box: new THREE.Box3(), position: null });
       const row = rows.get(object.id); row.box.expandByObject(mesh);
+      row.record ||= lampRecordAt(mesh, object.id)?.record || null;
       row.position ||= objectLightAt(mesh, object);
     }
   });
   const lights = [], replaced = new Set();
-  for (const { object, box, position } of rows.values()) {
+  for (const { object, record, box, position } of rows.values()) {
     const owner = object.entity && markers.find(m => m.entity_id === object.entity);
     if (owner && !object.fire) continue;
     if (owner) replaced.add(owner.device_id);
-    const p = resolveObjectLightPosition(position, box, object);
+    const { position: at, box: bounds } = placedLamp(plan, object.id, record) || { position, box };
+    const p = resolveObjectLightPosition(at, bounds, record);
     lights.push({ device: 'object:' + object.id, building: null, level: null, room: null,
       at: [p.x / FT, -p.z / FT, p.y / FT], absolute: true, range: 18 });
   }
@@ -135,7 +141,7 @@ function separateLights(layout, root, plan = {}) {
   const fixtures = [...groups].map(([entity, emitters]) => ({device: entity, entity, emitters,
     kind: kindOf(emitters), signature: emitterSignature(emitters), at: [...(emitters[0].at || emitters[0].path[0])],
     building: emitters[0].building || null, level: emitters[0].level || null, room: emitters[0].room || null}));
-  const objects = root ? objectLightsOf(root, layout) : { lights: [], replaced: new Set() };
+  const objects = root ? objectLightsOf(root, layout, plan) : { lights: [], replaced: new Set() };
   const replaced = new Set(lightMarkers(layout).filter(m => groups.has(m.entity_id)).map(m => m.device_id));
   const pitIds = new Set([...groups.values()].flat().filter(e => e.fire_pit).map(e => e.device_id));
   return [...lightsOf(layout).filter(l => !objects.replaced.has(l.device) && !replaced.has(l.device)),
@@ -172,7 +178,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     }
     catch (error) { if (error instanceof TypeError) offline.add(error); throw error; }
   };
-  const round = view.bakePlan || view.plan, halt = new AbortController(), baked = [], fresh = new Set(), tints = new Map();
+  let round = view.bakePlan || view.plan;
+  const halt = new AbortController(), baked = [], fresh = new Set(), tints = new Map();
   const query = new URLSearchParams(location.search);
   // Only a parent's High or Max desk bakes (the lease is PARENTS: a child is refused, M4).
   const interactive = !query.has('panel') && !query.has('kiosk');
@@ -1124,6 +1131,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       showProgress();
     },
     active: valid,
+    // Take over a plan that bakes alike without starting again: only the object it is known by changes. A bake at
+    // work holds the old plan throughout, so it is not handed another one.
+    adopt(next) {
+      if (running || !valid()) return false;
+      round = view.bakePlan = next; return true;
+    },
     // Publish uses the same persisted completeness and freshness as the bake control.
     // Denied permission settles startup without needing a manifest read.
     state: () => ({ checking: !permissionChecked || allowed && !manifestRead,

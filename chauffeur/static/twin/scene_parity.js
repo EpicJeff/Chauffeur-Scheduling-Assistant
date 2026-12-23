@@ -63,6 +63,14 @@ function contentKey(value, renderOnly) {
 }
 export const planContentKey = value => contentKey(value, false);
 export const planRenderKey = value => contentKey(value, true);
+// The exact text of a whole plan, for comparisons to the last digit. An accepted plan is never changed in place (an
+// edit, an answer and a preview each make a new one), so its text is written once.
+const planTexts = new WeakMap();
+export function planText(plan) {
+  if (!plan) return JSON.stringify(plan);
+  if (!planTexts.has(plan)) planTexts.set(plan, JSON.stringify(plan));
+  return planTexts.get(plan);
+}
 const materialKey = m => JSON.stringify([m.userData?.materialKey || m.name || m.type,
   m.color?.getHexString() ?? null, !!m.transparent, rounded(m.opacity ?? 1, 100), m.side ?? null, !!m.map]);
 const named = o => o.name || `${o.type}[${o.parent ? o.parent.children.filter(c => c.type === o.type).indexOf(o) : 0}]`;

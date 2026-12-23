@@ -1,6 +1,7 @@
 import { isSupported } from './roof_supports.js';
 import { padSurfaceAt, padEdgeAt } from './pad_surface.js';
 import { applyGradeMarks } from './grade_marks.js';
+import { allPorches } from './gutter_presence.js';
 
 const NO_PADS = [];
 const smoothGround = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
@@ -202,6 +203,23 @@ export function footprintGround(plan, b) {
 }
 export function buildingBase(plan, b) {
   return b?.foundation?.mode === 'auto' ? footprintGround(plan, b).high + (b.foundation.offset_ft || 0) : b?.base || 0;
+}
+// Plain crossing test; unlike inPolygon, a point on an edge gets no special answer.
+export const insideRing = (p, poly) => { let v = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if ((poly[i][1] > p[1]) !== (poly[j][1] > p[1]) && p[0] < (poly[j][0] - poly[i][0]) * (p[1] - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) v = !v; return v; };
+// What a yard piece at `at` stands on: the lot's ground, or the deck of a porch over it.
+export function furnitureGround(plan, at) {
+  let elevation = groundAt(plan, ...at);
+  for (const b of plan.buildings || []) for (const porch of allPorches(b)) if (porch.polygon) {
+    const pos = b.position || [0, 0], angle = -(b.rotation || 0) * Math.PI / 180;
+    const x = at[0] - pos[0], y = at[1] - pos[1];
+    const point = [Math.cos(angle) * x - Math.sin(angle) * y, Math.sin(angle) * x + Math.cos(angle) * y];
+    if (insideRing(point, porch.polygon)) {
+      const room = (b.rooms || []).find(r => r.kind === 'porch' && r.state !== 'ghost'
+        && r.level === (porch.level || b.levels[0]?.id) && insideRing(point, r.polygon));
+      elevation = buildingBase(plan, b) + porch.floor + (room?.floor_offset_ft || 0);
+    }
+  }
+  return elevation;
 }
 // Existing marker/host consumers add the saved base themselves.
 export const buildingGround = (plan, b) => buildingBase(plan, b) - (b?.base || 0);

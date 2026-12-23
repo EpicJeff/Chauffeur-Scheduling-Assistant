@@ -4,7 +4,13 @@ from twin_live_node_rig import run
 
 DRIVER = r"""
 const {MODE_STORAGE_KEY}=await import(file('static/twin/live/mode_state.js'));
-const {applyObject}=await import(file('static/twin/objects.js'));
+const {applyObject,lampRecord}=await import(file('static/twin/objects.js'));
+const {LampRecords,bindLampRecords,lampRecordsOf}=await import(file('static/twin/lamp_records.js'));
+// What a builder does with a lamp it has placed: its record goes to the registry of the group it stands in.
+const placeLamp=(group,model,piece,id)=>{
+  const records=lampRecordsOf(group)||new LampRecords();
+  bindLampRecords(group,records);records.set(id,lampRecord(model,piece,id));group.add(model);
+};
 const {copyPoint}=await import(file('static/twin/model_anchors.js'));
 const {objectLightsOf}=await import(file('static/twin/bake/runtime.js'));
 const {mergeStatic}=await import(file('static/twin/twin_generator.js'));
@@ -168,7 +174,7 @@ check('lamp_object_light_anchors_match_bake_and_fallback_unchanged',async()=>{
   const anchored=makeModel(record);
   applyObject(anchored,piece,{id:'b:lamp-a'});
   anchored.position.set(5,2,-6);
-  buildingRoot.add(anchored);
+  placeLamp(buildingRoot,anchored,piece,'b:lamp-a');
   const plain=makeModel({anchors:[]});
   applyObject(plain,{id:'lamp-b',object_kind:'lamp',emissive:true,emissive_color:'#ffffff',rotation:25},{id:'b:lamp-b'});
   plain.position.set(12,0,-3);
@@ -179,7 +185,7 @@ check('lamp_object_light_anchors_match_bake_and_fallback_unchanged',async()=>{
   const yardLamp=makeModel(record);
   applyObject(yardLamp,piece,{id:'site:lamp-y'});
   yardLamp.position.set(-4,1,-8);
-  yardGroup.add(yardLamp);
+  placeLamp(yardGroup,yardLamp,piece,'site:lamp-y');
   t.view.scene.add(buildingRoot);
   t.view.scene.add(yardGroup);
   t.view.scene.updateMatrixWorld(true);
@@ -248,9 +254,10 @@ check('object_lamp_with_anchors_omits_bulb_and_lights_only_glow_parts',async()=>
    ],
   };
   const anchored=buildLampModel(anchoredRecord);
-  applyObject(anchored.root,{id:'floor-lamp',object_kind:'lamp',light_entity:'light.floor',emissive:false,emissive_color:'#ffd89a'},{id:'b:floor-lamp'});
+  const floorLamp={id:'floor-lamp',object_kind:'lamp',light_entity:'light.floor',emissive:false,emissive_color:'#ffd89a'};
+  applyObject(anchored.root,floorLamp,{id:'b:floor-lamp'});
   anchored.root.position.set(6,0,-8);
-  buildingRoot.add(anchored.root);
+  placeLamp(buildingRoot,anchored.root,floorLamp,'b:floor-lamp');
   const plain=buildLampModel({anchors:[]});
   applyObject(plain.root,{id:'plain-lamp',object_kind:'lamp',emissive:true,emissive_color:'#ffd89a'},{id:'b:plain-lamp'});
   plain.root.position.set(14,0,-8);
@@ -330,7 +337,7 @@ check('lamp_heavy_stand_in_branches_match_full_model_in_live_and_bake',async()=>
   assert.equal(early.userData.heavyStandIn,true);
   assert.equal(fallback.userData.heavyStandIn,true);
   for(const [id,m] of [['b:full',full],['b:early',early],['b:fallback',fallback]]){
-   applyObject(m,piece,{id}); m.position.set(5,2,-6); buildingRoot.add(m);
+   applyObject(m,piece,{id}); m.position.set(5,2,-6); placeLamp(buildingRoot,m,piece,id);
   }
   // Also check merged yard path for both stand-in branches.
   const yardGroup=new THREE.Group(); yardGroup.scale.setScalar(FT);
@@ -338,7 +345,7 @@ check('lamp_heavy_stand_in_branches_match_full_model_in_live_and_bake',async()=>
   const earlyY=await loadModel(earlyId,{},undefined,{tier:'low'});
   const fallbackY=await loadModel(fallbackId,{},undefined,{tier:'low'});
   for(const [id,m] of [['site:full',fullY],['site:early',earlyY],['site:fallback',fallbackY]]){
-   applyObject(m,piece,{id}); m.position.set(-4,1,-8); yardGroup.add(m);
+   applyObject(m,piece,{id}); m.position.set(-4,1,-8); placeLamp(yardGroup,m,piece,id);
   }
   t.view.scene.add(buildingRoot); t.view.scene.add(yardGroup);
   mergeStatic(yardGroup);

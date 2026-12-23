@@ -10,6 +10,7 @@ import { roofInStorey, joinedSections, dormerParentsMap } from './twin_roof.js';
 import { porchGutterSections } from './twin_generator.js';
 import { stairOpening } from './twin_ceilings.js';
 import { stairFlights } from './stair_path.js';
+import { pieceLamp } from './lamp_records.js';
 
 export function unionStructureScopes(...scopes) {
   const present = scopes.filter(Boolean);
@@ -326,9 +327,12 @@ export function structurePreview(before, after) {
   return {walls, rooms, porches, roofs, owners: new Set([...walls, ...rooms, ...porches, ...roofs]), preview: true};
 }
 
+const itemById = (b, id) => b.items?.find(p => p.id === id);
+
 // Compute from the complete plan diff, never the editor's optional touched hint.
 // Room boundaries also change the adjacent walls' mitres, caps and floor steps.
-export function structurePatch(before, after, stretched = null) {
+// `unseated` names piece-hung lamps that stand off their seat (lamp_records.js): they need one even in an equal plan.
+export function structurePatch(before, after, stretched = null, unseated = null) {
   const walls = new Set([...changedIds(before.walls || [], after.walls || []), ...stretched?.walls || []]);
   const changedRuns = changedIds(before.runs || [], after.runs || []);
   const changedFireplaces = changedIds(before.fireplaces || [], after.fireplaces || []);
@@ -393,14 +397,19 @@ export function structurePatch(before, after, stretched = null) {
     // Hosted child records can be generated alone using the live host meshes.
     // Non-deformable hosted object transforms (scale, rotation, scale_axes,
     // mirror) patch only their own item/anchor owners without rebuilding.
-    const children = new Set();
+    const children = new Set(unseated || []);
+    const changed = { items: changedIds(before.items || [], after.items || []), anchors: changedIds(before.anchors || [], after.anchors || []) };
+    const seating = !!children.size || [...changed.items]
+      .some(id => pieceLamp(itemById(before, id)) || pieceLamp(itemById(after, id)));
     let eligible = true;
     for (const list of ['items', 'anchors']) {
-      for (const id of changedIds(before[list] || [], after[list] || [])) {
+      for (const id of changed[list]) {
         const a = before[list]?.find(p => p.id === id), b = after[list]?.find(p => p.id === id);
         if (list==='items' && (a?.host?.piece || b?.host?.piece) && !a?.device && !b?.device) {children.add(id);continue;}
+        // A plain move keeps its fast deform, unless a piece-hung lamp moves in the same edit: one
+        // settle takes one path per building, so the whole set is then generated.
         if (!a || !b || a.device || b.device || a.state === 'ghost' || b.state === 'ghost'
-            || same(stripFields(a, ITEM_DEFORMABLE), stripFields(b, ITEM_DEFORMABLE))
+            || !seating && same(stripFields(a, ITEM_DEFORMABLE), stripFields(b, ITEM_DEFORMABLE))
             || !same(stripFields(a, OBJECT_PATCH_FIELDS), stripFields(b, OBJECT_PATCH_FIELDS))) {
           eligible = false; break;
         }
@@ -417,7 +426,8 @@ export function structurePatch(before, after, stretched = null) {
       return {walls: new Set(), rooms: new Set(), floors: new Set(), children, owners: new Set(children),
         roofs: new Set(), porches: new Set(), foundation: false, fallback, allowFollow: false, childrenOnly: true};
     }
-    return null;
+    // No child patch covers this set, and a deform would keep the old seat: rebuild.
+    return seating ? unionStructureScopes({fallback: 'hung lamp seat'}) : null;
   }
   const topologyChanged = walls.size || rooms.size;
   const levels = new Set();
@@ -605,6 +615,7 @@ export function structurePatch(before, after, stretched = null) {
   // Legacy fixtures/lights infer their host from space rather than a model
   // host. Keep their established complete-generation behaviour.
   if ([before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))) fallback = 'implicit fixture hosts';
+  if ([...unseated || []].some(id => !children.has(id))) fallback ||= 'hung lamp seat';
   return {walls, rooms, floors: levels, children, owners, roofs, porches, foundation, fallback, allowFollow: !!topologyChanged};
 }
 

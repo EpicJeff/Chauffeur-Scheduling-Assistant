@@ -38,7 +38,7 @@ import { mountDialogs } from './dialog.js';
 import { createContextMenu } from './context_menu.js';
 import { houseMaterialsShelf } from './house_materials.js';
 import { createVisibility, existingPostIds, postParentId } from './visibility.js';
-import { PARITY_PROVEN, parityOpKey, parityOpKeys, planContentKey, planRenderKey } from '../scene_parity.js';
+import { PARITY_PROVEN, parityOpKey, parityOpKeys, planContentKey, planRenderKey, planText } from '../scene_parity.js';
 
 const el = id => document.getElementById(id);
 const notSaved = label => `${label} ${label === 'The selected pieces' ? 'were' : 'was'} not saved`;
@@ -49,7 +49,11 @@ export async function boot() {
   const hooks = window.__editor = { ready: false };
   let view = null, snapshot = { plan: null, rounds: [], cost: {}, build: null };
   let sheets = { sources: [], page_roles: [] };
-  let currentBuild = null, ghostBuild = null, renderedGhosts = 0, lastScene = '';
+  let currentBuild = null, ghostBuild = null, renderedGhosts = 0;
+  // The plan the scene last settled or took over, and its render key. view.plan cannot say this: a preview and its
+  // cancel write there too.
+  let drawnPlan = null, lastScene = '';
+  const drew = plan => { drawnPlan = plan; lastScene = planRenderKey(plan); };
   let mirrorRepairAttempted = false;
   let resuming = false, stopping = false;
   let menuBusy = false, directing = false, downloading = false, advancedBase = null, lastStepKey = '';
@@ -125,9 +129,9 @@ export async function boot() {
             const ids = [...refreshPending], topLevel = refreshTopLevel;
             refreshPending.clear(); refreshTopLevel = false;
             try {
-              await view.refreshBuildings(ids, shownPlan());
+              const plan = shownPlan(), result = await view.refreshBuildings(ids, plan);
               refreshAttempts = 0;
-              lastScene = planContentKey(view.plan);
+              if (result?.adopted !== false) drew(plan);
               tools?.refresh(); library?.refresh(); devices?.refresh();
             } catch (error) {
               console.warn('Building refresh failed', error);
@@ -173,8 +177,8 @@ export async function boot() {
     if (event.type === 'pointerup' || event.type === 'pointercancel') checkPointers.delete(event.pointerId);
     if (checkPending) scheduleEditCheck(checkAttempts);
     // Library rows and pad ordering can own a pointer outside the scene
-    // arbiter. Pay deferred answers after their release handlers have run too.
-    if (deferredAnswer && ['pointerup', 'pointercancel', 'keyup'].includes(event.type)) gestureEnded().catch(report);
+    // arbiter. Pay for answers under them after their release handlers have run too.
+    if (owed && ['pointerup', 'pointercancel', 'keyup'].includes(event.type)) gestureEnded().catch(report);
   };
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input'])
     document.addEventListener(type, checkActivity, { capture: true, signal: lifecycle.signal });
@@ -324,7 +328,10 @@ export async function boot() {
   const roundOf = state => state.current_round ?? state.round ?? [...(state.rounds || [])].reverse().find(row => !row.stale)?.id ?? null;
   const opInfo = new WeakMap();
   let pushing = false, optimistic = 0, sceneWork = Promise.resolve(), refusedSelection = null, refusedMembers = null, queueSignedOut = false, rollback = false;
-  let deferredFallback = false, deferredAnswer = false;
+  // An answer came under a gesture, or a settle gave way to one. The gesture's end pays, whoever owned the pointer.
+  let owed = false;
+  // A released preview needs the server's topology before it can be generated: its save pays, not a gesture's end.
+  let awaitsSave = false;
   const queueOptions = {
     async send(operation) {
       const info = opInfo.get(operation);
@@ -357,12 +364,11 @@ export async function boot() {
     },
     onChange(change) {
       syncSaveState();
+      // A refusal can land before the plan it refused is drawn: only the scene's own lane can compare then. Before the first house there is no plan to go back to.
+      const undone = rollback || change.refused.length || change.dropped.length;
       rollback = false;
-      if (change.state.saved && deferredFallback) deferredAnswer = true;
-      if (!pushing && optimistic && change.plan && (planContentKey(change.plan) !== lastScene
-          || deferredAnswer && !gestureActive())) {
-        queueSceneCorrection();
-      }
+      if (change.plan && (undone || !pushing && optimistic && (planText(change.plan) !== planText(drawnPlan)
+          || change.state.saved && awaitsSave))) reconcile();
       if (change.refused.length || change.dropped.length) {
         const first = change.refused[0];
         let text = first ? `${notSaved(first.label)}: ${first.reason}` : '';
@@ -378,37 +384,33 @@ export async function boot() {
   };
   let queue = createEditQueue(queueOptions);
   const shownPlan = () => queue.shown() || snapshot.plan;
-  function queueSceneCorrection(deferredOnly = false) {
+  // The one step that brings the scene to the plan on show, after an answer, a release or a cancel. It settles what
+  // draws otherwise, a preview still owed and a lamp off its seat. The keys round to 0.001 ft and a bake signs its
+  // lights to the last digit, so any other plan is still taken over, the bake with it. Under a gesture nothing moves.
+  // A closed page owes nothing: its view is disposed, and work already in the lane ends without touching it.
+  function reconcile() {
     sceneWork = sceneWork.catch(report).then(async () => {
-      if (deferredOnly && !deferredAnswer) return;
-      const plan = queue.shown(), signature = planContentKey(plan);
-      // A released fallback can wait through the next live gesture. Its
-      // answer must not restore that gesture's start under the pointer.
-      if (gestureActive()) {
-        // A corrected answer is just as expensive as an equal-plan settle.
-        // Keep the pointer's preview and pay this debt at gesture end.
-        if (signature !== lastScene) deferredAnswer = true;
-        return;
-      }
-      if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.()) {
-        deferredFallback = deferredAnswer = false; lastScene = signature;
-        view.acceptPlan(plan);
-        view.lightPreview?.refresh();
-        return;
+      await view.openingsSettled?.();
+      if (lifecycle.signal.aborted) return;
+      if (gestureActive()) { owed = true; return; }
+      owed = false;
+      const plan = shownPlan();
+      if (planRenderKey(plan) === lastScene && !view.hasPendingPreview?.({ release: !queue.state().saved })
+          && view.acceptPlan(plan) !== false) {
+        drew(plan); view.lightPreview?.refresh(); return;
       }
       const result = await settleView(plan, { op: null, correction: true });
-      if (result.path === 'superseded') return;
-      tools?.refresh(); library?.refresh(); devices?.refresh();
+      if (result.path !== 'superseded') { tools?.refresh(); library?.refresh(); devices?.refresh(); }
     });
     return sceneWork;
   }
   async function gestureEnded() {
-    if (!deferredAnswer) return;
+    if (!owed) return;
     // A release can commit through promise lanes. Let it enqueue its local
-    // settle before paying correction debt against the current shown plan.
+    // settle before paying against the current shown plan.
     await new Promise(resolve => setTimeout(resolve, 0));
-    if (!deferredAnswer || gestureActive()) return;
-    const work = queueSceneCorrection(true);
+    if (!owed || gestureActive() || lifecycle.signal.aborted) return;
+    const work = reconcile();
     sceneWork = work.catch(() => {});
     return work;
   }
@@ -421,7 +423,9 @@ export async function boot() {
     view?.bake?.syncBlocked?.();
   }
   async function settleView(plan, info) {
-    const before = view.plan;
+    if (lifecycle.signal.aborted) return { path: 'superseded', selection: null, buildings: [] };
+    // A preview or a cancel may have written records into view.plan that it did not draw.
+    const overwritten = planRenderKey(view.plan) !== lastScene, before = info.correction ? drawnPlan || view.plan : view.plan;
     const selection = info.selection ?? tools?.selected?.() ?? null;
     const buildingId = info.buildingId ?? selection?.buildingId ?? selection?.building ?? null;
     const building = view.plan?.buildings?.find(b => b.id === buildingId);
@@ -431,21 +435,21 @@ export async function boot() {
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
       touched: info.touched ?? null, selection, timing: info.timing ?? null, op: info.op ?? null });
     if (result.path === 'superseded') {
-      if (view.hasPendingPreview?.({release: true})) {
-        deferredAnswer = true;
+      if (lifecycle.signal.aborted) return result;
+      if (info.correction || gestureActive() || view.hasPendingPreview?.({release: true})) {
+        owed = true;
         // A click/Escape can end before the cancelled generator unwinds.
         // Recheck here as well as at the gesture-end event.
         if (!gestureActive()) setTimeout(() => gestureEnded().catch(report), 0);
       }
       return result;
     }
-    if (!view.hasPendingPreview?.()) deferredFallback = deferredAnswer = false;
-    lastScene = planContentKey(plan);
+    drew(plan); awaitsSave &&= !!view.hasPendingPreview?.();
     if (result.path === 'rebuild') {
       refreshPending.clear(); refreshTopLevel = false;
       cancelEditCheck();
     }
-    if ((result.path === 'deform' || result.path === 'patch' && (!info.correction || result.siteOnly)) && !provenOp(info.op ?? null)) {
+    if ((result.path === 'deform' || result.path === 'patch' && (!info.correction || result.siteOnly || overwritten)) && !provenOp(info.op ?? null)) {
       // Top-level effects/yard edits can also leave generated geometry stale.
       // With no level owner, rebuild against the current plan to refresh those domains.
       if (info.correction) {
@@ -533,13 +537,15 @@ export async function boot() {
       // still need a settle; both paths need the unproven-operation safety net.
       const localPlan = queue.shown();
       const localWork = sceneWork.catch(report).then(() => {
-        const signature = planContentKey(localPlan);
-        if (gestureActive()) { deferredAnswer = true; return null; }
-        // Only released fallback debt is payable by an equal answer. If an
-        // earlier answer waited through this gesture, pay it at this release.
-        if (!deferredAnswer && planContentKey(view.plan) === signature && !view.hasPendingPreview?.({release: true})) {
-          deferredFallback ||= !!view.hasPendingPreview?.();
-          lastScene = signature; return null;
+        if (gestureActive()) { owed = true; return null; }
+        // The gesture drew this very plan. If an earlier answer waited through
+        // it (the edit began from a plan that is not drawn, or an earlier
+        // release is now saved), settle that here.
+        if (planRenderKey(beforeEdit) === lastScene && planRenderKey(view.plan) === planRenderKey(localPlan)
+            && !(owed && awaitsSave) && !view.hasPendingPreview?.({release: true}) && view.lampsSeated?.(localPlan) !== false) {
+          awaitsSave = !!view.hasPendingPreview?.();
+          drew(localPlan); reconcile();
+          return null;
         }
         return settleView(localPlan, { selection, op: info.op });
       });
@@ -720,15 +726,17 @@ export async function boot() {
     view?.setSite?.(snapshot.site);
     if (gestureActive()) return;
     await view?.setStage?.(snapshot.stage);
-    const plan = timeline?.preview() || previewPlan(), signature = planContentKey(plan);
-    const changed = signature !== lastScene;
+    const plan = timeline?.preview() || previewPlan(), changed = planRenderKey(plan) !== lastScene;
     if (view && changed) {
       await settleView(plan, { timing, op });
       view.scene.background?.set?.('#171e27');
-      lastScene = signature;
+      drew(plan);
       // The first view of the house: from the street, past the yard's plants (M3).
       const eye = !aimed && streetView(plan, streetSegment(sheets.place, plan));
       if (eye) { aimed = true; view.aim(eye.position, eye.target); }
+    } else if (view && !optimistic && !view.hasPendingPreview?.() && planText(plan) !== planText(view.plan)) {
+      if (view.acceptPlan(plan) !== false) drew(plan);
+      else await settleView(plan, { timing, op: null, correction: true });
     }
     view?.syncBake?.();
     renderedGhosts = countGhosts(plan);
@@ -764,7 +772,7 @@ export async function boot() {
     // house plan is unchanged. Retain every unaffected group and part.
     const plan = timeline?.preview() || previewPlan();
     await view.rebuild(plan);
-    lastScene = planContentKey(plan);
+    drew(plan);
     await renderScene();
   }
   function drawFloors() {
@@ -1100,9 +1108,9 @@ export async function boot() {
     view = await mountTwin(el('editor-scene'), { plan: emptyPlan(), kit, preserveCamera: true,
       bake: { host: statusChip.bakeHost, background: backgroundBake, blocked: () => previewing ? 'Back to now to bake'
         : queue.pending() ? 'Saving edits; bake when they land'
-        : JSON.stringify(previewPlan()) !== JSON.stringify(shownPlan() || emptyPlan())
+        : JSON.stringify(previewPlan()) !== planText(shownPlan() || emptyPlan())
           ? 'Finish or cancel the preview to bake'
-        : view?.bakePlan && JSON.stringify(view.bakePlan) !== JSON.stringify(snapshot.plan || emptyPlan())
+        : view?.bakePlan && planText(view.bakePlan) !== planText(snapshot.plan || emptyPlan())
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
     mountSlowFrameGuard({ view, getPlan: shownPlan, op: applyOp, canEdit, signal: lifecycle.signal,

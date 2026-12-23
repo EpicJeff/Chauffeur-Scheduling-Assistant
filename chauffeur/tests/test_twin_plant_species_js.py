@@ -21,10 +21,13 @@ const yard = await import(file('static/twin/twin_yard.js'));
 const species = await import(file('static/twin/plant_species.js'));
 const {plantSeason} = await import(file('static/twin/sky/seasons.js'));
 const {authoredGeometry} = await import(file('static/twin/bake/geometry_key.js'));
-function baseline(path) {
- const source=input.baseline[path].replace(/((?:from|import)\s*['"])(\.[^'"]+)(['"])/g,(_,a,s,b)=>a+new URL(s,file(path)).href+b);
- return import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+// The old yard brings its own objects.js: the two change together.
+function baselineUrl(path) {
+ const objects='static/twin/objects.js',source=input.baseline[path].replace(/((?:from|import)\s*['"])(\.[^'"]+)(['"])/g,(_,a,s,b)=>{
+  const target=new URL(s,file(path)).href;return a+(target===file(objects)?baselineUrl(objects):target)+b;});
+ return 'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
 }
+const baseline=path=>import(baselineUrl(path));
 const oldYard = await baseline('static/twin/twin_yard.js');
 const oldKey = await baseline('static/twin/bake/geometry_key.js');
 const options={branch:{levels:3},leaves:{count:30},bark:{tint:0x246824}};
@@ -258,7 +261,7 @@ finish();
 
 def main():
     baseline = {p: subprocess.check_output(['git', 'show', '29669dbcb7cfe89636f9b2609a7b7699d5b3fe21:chauffeur/' + p], cwd=ROOT, encoding='utf-8')
-                for p in ('static/twin/twin_yard.js', 'static/twin/bake/geometry_key.js')}
+                for p in ('static/twin/twin_yard.js', 'static/twin/objects.js', 'static/twin/bake/geometry_key.js')}
     plan = json.loads((ROOT / 'tests/fixtures/twin_poolhouse.plan.json').read_text(encoding='utf-8'))
     code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'baseline': baseline, 'plan': plan}, timeout=300)
     print(out)

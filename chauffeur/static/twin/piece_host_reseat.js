@@ -106,6 +106,13 @@ export function sitePieceRayHit(ray, objects, refs, plan) {
   return null;
 }
 
+// How far a host face stands off its stored point, along the host normal. A bake signs this number at
+// full precision, and any rounding step has an edge that float noise can straddle, so it is never
+// rounded: every build must cast on the same canonical faces instead (hostFaceSteps in twin_generator,
+// lampSeats in twin_yard), never on whatever the current tier or a patched scene happens to draw.
+export const faceSeat = (stored, seated, normal) =>
+  seated.reduce((sum, v, i) => sum + (v - stored[i]) * normal[i], 0) / normal.reduce((sum, v) => sum + v * v, 0);
+
 // All inputs and the ray distance are building-local feet. Only the piece's
 // existing render meshes participate; transparent pick boxes never seat items.
 export function reseatPiecePoint(point, normal, objects, buildingGroup, owner = null) {

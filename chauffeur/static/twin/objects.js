@@ -3,8 +3,10 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { twinGlass, twinText } from './palette.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
-import { anchorsOf, copyPoint } from './model_anchors.js';
+import { anchorsOf, copyPoint, modelFrame } from './model_anchors.js';
 import { ownGlow, emissiveCopy } from './own_glow.js';
+import { litPoints } from './lit_extents.js';
+import { lampRecordAt } from './lamp_records.js';
 
 const FT = .3048;
 export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fireplaces: 'Outdoor fireplace', fence: 'Fence', yard_rooms: 'Yard room', mow_zones: 'Mowing zone' };
@@ -254,12 +256,18 @@ export function fitOpening(model, width, height, thickness) {
   return wrapper;
 }
 
+// The record a lamp is placed by. `size` is optional on an import, and the default wall mount needs one:
+// the loaded model answers then, at its full level. Drawing and baking must both use this frame.
+export function placementFrame(model, record = model?.userData?.modelRecord) {
+  const size = record?.size || model?.userData?.modelSize || model?.levels?.[0]?.object?.userData?.modelSize;
+  return size && size !== record?.size ? { ...record, size } : record || {};
+}
+
 // Copy-frame centroid of a model record's light anchors, or null when none exist.
 export function objectLightCentroid(model, record = model?.userData?.modelRecord) {
   const lights = anchorsOf(record, 'light');
   if (!lights.length) return null;
-  const size = record?.size || model?.userData?.modelSize || model?.levels?.[0]?.object?.userData?.modelSize;
-  const frame = size && size !== record.size ? { ...record, size } : record;
+  const frame = placementFrame(model, record);
   const sum = new THREE.Vector3();
   for (const a of lights) {
     const point = copyPoint(frame, a.at);
@@ -268,44 +276,50 @@ export function objectLightCentroid(model, record = model?.userData?.modelRecord
   return sum.multiplyScalar(1 / lights.length).toArray();
 }
 
-export function objectLightFrame(mesh, object) {
-  for (let p = mesh; p; p = p.parent) {
-    if (p.userData?.objectLightRoot === object?.id) return p;
-  }
-  return mesh;
+// A lamp's lit parts in the model's own frame, before any placement. A model with LODs answers for its
+// full level only: a decimated level has other bounds. A Low viewer has nothing but the level or the
+// stand-in it draws (loadModel), so there a lamp without a light point answers for that substitute.
+function litParts(model, id) {
+  const parts = [];
+  const visit = (o, matrix) => {
+    if (o.isMesh && [].concat(o.material).some(m => m?.userData?.objectLight?.id === id)) parts.push({ geometry: o.geometry, matrix });
+    for (const child of o.children) {
+      if (child.matrixAutoUpdate) child.updateMatrix();
+      visit(child, matrix.clone().multiply(child.matrix));
+    }
+  };
+  visit(model.isLOD ? model.levels[0].object : model, new THREE.Matrix4());
+  return parts;
 }
 
-// Shared by bake/runtime.js and live/modes.js so baked and live object lights agree.
+// The placement record of a lamp (lamp_records.js). Call after applyObject, once the model stands in its building's
+// or yard's feet. `frame` is the placementFrame the lamp was hung by. Null for anything but a lamp.
+export function lampRecord(model, piece, id, { seat = 0, frame = placementFrame(model) } = {}) {
+  if (piece.object_kind !== 'lamp') return null;
+  const point = objectLightCentroid(model);
+  if (model.matrixAutoUpdate) model.updateMatrix();
+  return { ...draftedLamp(piece), seat, frame: { ...modelFrame(frame), size: frame.size }, point,
+    lit: point ? null : litPoints(litParts(model, id)),
+    lightAt: point && new THREE.Vector3(...point).applyMatrix4(model.matrix).toArray() };
+}
+// A lamp drawn without a model has only the side its light stands on.
+export const draftedLamp = piece => ({ ceiling: !!piece.host?.ceiling, seat: 0, frame: null, point: null, lit: null, lightAt: null, seatedFor: null });
+
+// The lamp a material lights for, also while Unlit stands in for it.
+export const objectLightOf = material => material?.userData?.objectLight || material?.userData?.unlitSource?.userData?.objectLight || null;
+
+// The drawn light point, for live lamps and for baked lights the plan does not place.
 export function objectLightAt(mesh, object) {
   if (object?.fireLightAt) return mesh.parent.localToWorld(new THREE.Vector3(...object.fireLightAt));
-  if (object?.lightAt) return objectLightFrame(mesh, object).localToWorld(new THREE.Vector3(...object.lightAt));
-  return null;
+  const { record, group } = lampRecordAt(mesh, object?.id) || {};
+  return record?.lightAt ? group.localToWorld(new THREE.Vector3(...record.lightAt)) : null;
 }
 
-export function resolveObjectLightPosition(position, box, object = null) {
+export function resolveObjectLightPosition(position, box, record = null) {
   if (position) return position.clone();
   const fallback = box.getCenter(new THREE.Vector3());
-  fallback.y = object?.ceiling ? box.min.y - .05 : box.max.y + .05;
+  fallback.y = record?.ceiling ? box.min.y - .05 : box.max.y + .05;
   return fallback;
-}
-
-// Refresh cached lamp materials with the current placement's local light point and ceiling flag.
-export function syncObjectLight(model, matrix = null) {
-  const base = model?.userData?.objectLightAt;
-  const next = base ? (matrix ? new THREE.Vector3(...base).applyMatrix4(matrix).toArray() : [...base]) : null;
-  const ceiling = !!model?.userData?.objectLightCeiling;
-  const seen = new Set();
-  model?.traverse(o => {
-    for (const material of o.material ? [].concat(o.material) : []) {
-      const tag = material?.userData?.objectLight;
-      if (!tag || seen.has(material)) continue;
-      seen.add(material);
-      if (next) tag.lightAt = [...next];
-      else delete tag.lightAt;
-      if (ceiling) tag.ceiling = true;
-      else delete tag.ceiling;
-    }
-  });
 }
 
 const MATERIAL_IDENTITY = ['releaseMaterialParams', 'materialId', 'materialRevision', 'materialRef', 'materialKey', 'ready'];
@@ -354,18 +368,6 @@ function syncOverrideMaterial(source, target, tint) {
 
 export function applyObjectMaterials(model, piece, { id = piece.id, record = model.userData?.modelRecord } = {}) {
   const isLamp = piece.object_kind === 'lamp';
-  const lightAt = isLamp ? objectLightCentroid(model, record) : null;
-  if (lightAt) {
-    model.userData.objectLightRoot = id;
-    model.userData.objectLightAt = lightAt;
-  } else if (isLamp) {
-    delete model.userData.objectLightRoot;
-    delete model.userData.objectLightAt;
-  }
-  if (isLamp) {
-    if (piece.host?.ceiling) model.userData.objectLightCeiling = true;
-    else delete model.userData.objectLightCeiling;
-  }
   const glow = isLamp && !model.userData?.heavyStandIn && record?.glow?.length ? new Set(record.glow) : null;
   const copies = new Map(), glowCopies = new Map();
   model.traverse(o => {
@@ -421,9 +423,7 @@ export function applyObjectMaterials(model, piece, { id = piece.id, record = mod
         if (lightsUp && material.emissive) {
           material.emissive.set(piece.emissive_color || '#ffd89a');
           material.emissiveIntensity = piece.light_entity ? 0 : piece.emissive ? 1 : 0;
-          material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a',
-            ...(piece.host?.ceiling ? { ceiling: true } : {}),
-            ...(lightAt ? { lightAt: [...lightAt] } : {}) };
+          material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a' };
           if (own) {
             delete material.userData.objectLight;
             material.userData.fixtureModelGlow = own.emitter;
