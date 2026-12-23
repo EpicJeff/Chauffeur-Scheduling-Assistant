@@ -450,6 +450,7 @@ class _BuildReader:
         self.started = len(costs.entries())
         self.counts, self.failure = {}, None
         self.paired_seen = set()
+        self.missing_height_reads = set()
         self.lock = threading.RLock()
         self.reserved = 0
         # The ledger is shared and has no per-call identifier. Keep each read's
@@ -463,19 +464,21 @@ class _BuildReader:
     def spent(self):
         return math.fsum(entry['usd'] for entry in self.costs.entries()[self.started:])
 
-    def __call__(self, kind, images, context, *, run, step, cancel=None, on_text=None, on_reset=None):
+    def __call__(self, kind, images, context, *, run, step, cancel=None, on_text=None, on_reset=None, height_read=None):
         # The editor's disposable preview is swallowed by its caller. Refuse it
         # before bookkeeping in both modes, without marking the build failed.
         if threading.current_thread().name.startswith('twin-outline-'):
             raise RuntimeError('Disposable first-look outline is disabled for local builds.')
         return self._call(kind, images, context, run=run, step=step,
-                          cancel=cancel, on_text=on_text, on_reset=on_reset)
+                          cancel=cancel, on_text=on_text, on_reset=on_reset, height_read=height_read)
 
-    def _key(self, kind, context, step):
+    def _key(self, kind, context, step, *, height_read=None):
         building = (context.get('building') or context.get('part') or {}).get('id', 'lot')
-        if kind in ('heights', *self.reads.PHOTO_MEASURES):
+        if kind in self.reads.PHOTO_MEASURES:
             return re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{kind}')
-        stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{step}')
+        stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f"{building}-{kind if kind == 'heights' else step}")
+        if height_read is not None:
+            return stem if height_read == 0 else f'{stem}-{height_read + 1}'
         # Both paired reads carry step='draft'. Reserve their ordinals so OS
         # scheduling cannot swap the outline and draft recording on replay.
         paired = step == 'draft' and kind in ('outline', 'draft')
@@ -587,7 +590,7 @@ class _BuildReader:
                 return recovered
         return answer
 
-    def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset):
+    def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset, height_read=None):
         roof_contract = None
         if kind == 'roof_measure':
             from services.twin_roof_photos import ROOF_CONTRACT
@@ -599,12 +602,23 @@ class _BuildReader:
             with self.lock:
                 if self.failure:
                     raise RuntimeError(self.failure)
-                key = self._key(kind, context, step)
+                key = self._key(kind, context, step, height_read=height_read)
                 path = self.replay_dir / f'{key}.json' if self.replay_dir is not None else None
                 if (kind == 'heights' and path is not None and self.resume_dir is None
                         and not path.is_file()):
-                    self.notes.append(f'Missing optional recording {key}; kept draft heights.')
-                    return {'photos': []}
+                    stem = key.rsplit('-heights', 1)[0] + '-heights'
+                    base = self.replay_dir / f'{stem}.json'
+                    third = self.replay_dir / f'{stem}-3.json'
+                    if key == stem:
+                        has_later = (self.replay_dir / f'{stem}-2.json').is_file() or third.is_file()
+                        detail = 'no measurement for read 1.' if has_later else 'kept draft heights.'
+                        self.notes.append(f'Missing optional recording {key}; {detail}')
+                    elif stem not in self.missing_height_reads and (base.is_file() or third.is_file()):
+                        self.missing_height_reads.add(stem)
+                        self.notes.append(f'Missing optional recording {key}; no additional height measurement.')
+                    legacy = key == f'{stem}-2' and not third.is_file() and (not base.is_file() or
+                        'height_read' not in self._load_recording(base, stem, kind, step))
+                    return {'photos': [], 'legacy_heights_end': True} if legacy else {'photos': []}
                 if (kind in self.reads.PHOTO_MEASURES and path is not None and self.resume_dir is None
                         and not path.is_file()):
                     feature = 'porch' if kind == 'porch_measure' else 'roof'
@@ -684,6 +698,8 @@ class _BuildReader:
                             'kind': kind, 'step': step,
                             'context_digest': hashlib.sha256(json.dumps(context, sort_keys=True,
                                 ensure_ascii=False).encode('utf-8')).hexdigest(), 'stream': combined}
+                if kind == 'heights':
+                    recorded['height_read'] = height_read
                 if roof_contract is not None:
                     recorded['roof_contract'] = roof_contract
                 if kind in ('draft_tiles', 'stair_detail'):
@@ -726,6 +742,8 @@ class _BuildReader:
                     answer = {**answer, 'legacy_detail_raster': True}
             return answer
         except Exception as exc:
+            if kind == 'heights' and isinstance(exc, (self.costs.CheckpointReached, self.reads.Cancelled)):
+                raise
             with self.lock:
                 self.failure = self.failure or _redact(f'{type(exc).__name__}: {exc}', self.secrets)
             raise RuntimeError(self.failure) from None

@@ -46,6 +46,8 @@ _DEFAULT_FLOOR_FRAMING_FT = 1.08
 PHOTO_BATCH_LIMIT = twin_reads.PHOTO_BATCH_LIMIT
 _MIN_PHOTO_CEILING_FT = 6
 _MAX_PHOTO_CEILING_FT = 14
+_HEIGHT_READ_LIMIT = 3
+_HEIGHT_AGREEMENT_FT = .6 + 1e-9
 _DRAWN_HEIGHT_SOURCES = ('note', 'section', 'elevation')
 _OPENING_ROUNDING_FT = .01  # draft coordinates are printed to hundredths
 _clock = time.monotonic
@@ -307,6 +309,10 @@ def status(build_id, since=0):
                          for key in ('id', 'state', 'steps', 'events', 'seq', 'pause', 'cost')}})
 
 
+def height_read_estimate(photos):
+    return _HEIGHT_READ_LIMIT * twin_cost.estimate('heights', min(PHOTO_BATCH_LIMIT, photos)) if photos else 0
+
+
 def remaining_estimate(build_id):
     with twin_store.LIFECYCLE, _LOCK:
         build = _get(build_id)
@@ -326,7 +332,7 @@ def remaining_estimate(build_id):
             if estimate is None:
                 estimate = twin_cost.estimate(kind, images)
                 if kind == 'draft' and photos:
-                    estimate += twin_cost.estimate('heights', min(PHOTO_BATCH_LIMIT, photos))
+                    estimate += height_read_estimate(photos)
                     estimate += twin_cost.estimate('porch_measure', min(PHOTO_BATCH_LIMIT, photos))
                     estimate += twin_cost.estimate_roof_measure(photos)
                 if kind == 'draft_tiles':
@@ -2435,16 +2441,17 @@ def _ceiling_door_head(ceiling):
     return 8 if ceiling >= 10 else 7 if ceiling >= 9 else 80 / 12
 
 
-def _move_photo_opening_heads(building, original, openings, sizes, photos):
+def _move_photo_opening_heads(building, original, openings, sizes, photos_by_read):
     levels = {l['id']: l for l in building['levels']}
     walls = {w['id']: w['level'] for w in building.get('walls', [])}
     measured = {id(openings[oid]): inches / 12 for oid, inches in sizes.items()}
     garage_labels = {}
-    for photo in photos:
-        ref = photo['reference']
-        opening = openings.get(ref.get('opening'))
-        if opening and opening['kind'] == 'garage' and ref['kind'] in ('garage_7', 'garage_8'):
-            garage_labels.setdefault(id(opening), set()).add(twin_reads.HEIGHT_REFERENCE_INCHES[ref['kind']] / 12)
+    for batch in photos_by_read:
+        for photo in batch:
+            ref = photo['reference']
+            opening = openings.get(ref.get('opening'))
+            if opening and opening['kind'] == 'garage' and ref['kind'] in ('garage_7', 'garage_8'):
+                garage_labels.setdefault(id(opening), set()).add(twin_reads.HEIGHT_REFERENCE_INCHES[ref['kind']] / 12)
     for opening in building.get('openings', []):
         lid = walls.get(opening.get('wall'))
         window = opening['kind'] == 'window'
@@ -2471,19 +2478,84 @@ def _move_photo_opening_heads(building, original, openings, sizes, photos):
             opening.update(head=head, sill=sill)
 
 
-def _apply_photo_heights(fragment, photo_read):
-    photos = photo_read.get('photos', [])
-    building = fragment['building']
+def _height_read_openings(building, photos):
+    return _height_openings(building)[1] if any('opening' in p['reference'] for p in photos) else {}
+
+
+def _measure_height_read(building, photos, openings):
     entry_inches = _drawn_entry_inches(building) if any(p['reference']['kind'] == 'entry' for p in photos) else None
-    _, openings = _height_openings(building) if any('opening' in p['reference'] for p in photos) else ([], {})
     sizes, measured_inches = _measured_openings(photos, openings)
     measured, rejected = _measure_photo_heights(photos, entry_inches=entry_inches,
                                                 openings=openings, measured_inches=measured_inches)
+    return sizes, measured, rejected
+
+
+def _height_summary(measured):
+    summary = {}
+    for lid, rows in measured.items():
+        rank = min(row['rank'] for row in rows)
+        summary[lid] = (rank, median(row['ceiling'] for row in rows if row['rank'] == rank))
+    return summary
+
+
+def _height_reads_agree(building, replies, lowest):
+    summaries = []
+    for reply in replies:
+        photos = reply.get('fragment', {}).get('photos', [])
+        _, measured, _ = _measure_height_read(building, photos, _height_read_openings(building, photos))
+        summaries.append(_height_summary(measured))
+    first, second = summaries
+    return (lowest in first and first.keys() == second.keys()
+            and all(abs(value - second[lid][1]) <= _HEIGHT_AGREEMENT_FT for lid, (_, value) in first.items()))
+
+
+def _height_read_group(votes):
+    """Pick the largest group at the best rank, breaking ties by spread."""
+    rank = min(rank for _, rank, _ in votes)
+    values = sorted((value, index) for index, quality, value in votes if quality == rank)
+    if len(values) == 1:
+        value, index = values[0]
+        return rank, {index: value}
+    best, spread = [], math.inf
+    for start, (low, _) in enumerate(values):
+        for end in range(start + 1, len(values)):
+            width = values[end][0] - low
+            if width > _HEIGHT_AGREEMENT_FT:
+                break
+            size = end - start + 1
+            if size > len(best) or (size == len(best) and width < spread - 1e-9):
+                best, spread = values[start:end + 1], width
+    return rank, {index: value for value, index in best}
+
+
+def _apply_photo_heights(fragment, photo_read):
+    photo_reads = [photo_read] if isinstance(photo_read, dict) else photo_read
+    photos_by_read = [reply.get('photos', []) for reply in photo_reads]
+    building = fragment['building']
+    openings = _height_read_openings(building, (photo for batch in photos_by_read for photo in batch))
+    measured, rejected, votes, opening_sizes = {}, {}, {}, {}
+    multiple = len(photo_reads) > 1
+    for index, batch in enumerate(photos_by_read):
+        sizes, rows, outliers = _measure_height_read(building, batch, openings)
+        for oid, size in sizes.items():
+            opening_sizes.setdefault(oid, []).append(size)
+        for lid, (rank, value) in _height_summary(rows).items():
+            votes.setdefault(lid, []).append((index, rank, value))
+        for source, target in ((rows, measured), (outliers, rejected)):
+            for lid, marks in source.items():
+                if multiple:
+                    for mark in marks:
+                        mark['read'] = index
+                target.setdefault(lid, []).extend(marks)
+
+    sizes = {oid: min(values, key=lambda size: (-values.count(size), size)) for oid, values in opening_sizes.items()}
+    choices = {lid: _height_read_group(level_votes) for lid, level_votes in votes.items()}
+    chosen_levels = {lid for lid, (_, group) in choices.items() if group}
     levels = sorted(building['levels'], key=lambda level: level['elevation'])
     original = {l['id']: (l['elevation'], l['ceiling']) for l in levels}
     if not measured and not rejected:
         if openings:
-            _move_photo_opening_heads(building, original, openings, sizes, photos)
+            _move_photo_opening_heads(building, original, openings, sizes, photos_by_read)
         return
     drawn = _drawn_heights(fragment)
     evidence = fragment.setdefault('checks', {}).setdefault('heights', [])
@@ -2492,39 +2564,51 @@ def _apply_photo_heights(fragment, photo_read):
     for i, level in enumerate(levels):
         lid = level['id']
         rows = measured.get(lid, [])
-        # _draft_levels already applies drawn elevations, so skip them when every photo is rejected.
+        best_rank, group = choices.get(lid, (None, {}))
+        # Apply drawn elevations whenever any photo read measured a storey.
         new_elevation = drawn.get((lid, 'elevation')) if measured else None
         if i and new_elevation is None:
             below = levels[i - 1]
             bottom, ceiling = original[below['id']]
             framing = drawn.get((lid, 'framing'), _DEFAULT_FLOOR_FRAMING_FT)
-            if rows or below['id'] in measured or (below['elevation'], below['ceiling']) != (bottom, ceiling):
+            if group or below['id'] in chosen_levels or (below['elevation'], below['ceiling']) != (bottom, ceiling):
                 new_elevation = round(below['elevation'] + below['ceiling'] + framing, 2)
         if new_elevation is not None:
             level['elevation'] = new_elevation
 
-        raw = snapped = note = None
+        raw = snapped = None
+        notes = []
         if rows:
-            best_rank = min(row['rank'] for row in rows)
-            raw = median(row['ceiling'] for row in rows if row['rank'] == best_rank)
-            snapped = _snap_photo_ceiling(raw)
             printed = drawn.get((lid, 'ceiling'))
             plate = drawn.get((lid, 'plate'))
             if printed is None and plate is not None and plate > level['elevation']:
                 printed = round(plate - level['elevation'], 2)
-            level['ceiling'] = printed if printed is not None else snapped
-            for row in rows:
-                row['used'] = printed is None and row['rank'] == best_rank
-            if printed is None and best_rank == 4:
-                note = f"Storey height for {level.get('name') or lid} is assumed from an entry door and should be checked."
+            name = level.get('name') or lid
+            if group:
+                raw = median(group.values())
+                snapped = _snap_photo_ceiling(raw)
+                for row in rows:
+                    row['used'] = printed is None and row['rank'] == best_rank and row.get('read', 0) in group
+            if printed is not None:
+                level['ceiling'] = printed
+            elif group:
+                level['ceiling'] = snapped
+                if multiple and len(votes[lid]) == 1:
+                    notes.append(f'Only one photo read could measure the height of {name}; check it.')
+                if best_rank == 4:
+                    notes.append(f'Storey height for {name} is assumed from an entry door and should be checked.')
+            else:
+                notes.append(f'Photo reads disagree on the height of {name}; check it.')
         if rows or lid in rejected:
             evidence.append(dict(level=lid, field='ceiling', source='photo', scale_ref='pixel rows',
                                  raw=raw, snap=snapped, value=level['ceiling'], measurements=rows,
                                  rejected=rejected.get(lid, [])))
-            if note:
-                evidence[-1]['note'] = note
+            if notes:
+                evidence[-1]['note'] = ' '.join(notes)
 
-    _move_photo_opening_heads(building, original, openings, sizes, photos)
+    lowest_group = choices.get(levels[0]['id'], (None, {}))[1] if levels else {}
+    label_reads = [photos_by_read[index] for index in lowest_group] if lowest_group else photos_by_read
+    _move_photo_opening_heads(building, original, openings, sizes, label_reads)
     by_id = {l['id']: l for l in levels}
     for wall in building.get('walls', []):
         lid = wall['level']
@@ -3283,14 +3367,15 @@ def _start_draft_heartbeat(build, step, ticket, context, finished, mode, *, star
     return pulse
 
 
-def _read(build, step, reader, ticket, kind, images, context, *, checkpoint_checked=False):
+def _read(build, step, reader, ticket, kind, images, context, *, checkpoint_checked=False, height_read=None):
     product = (reader is _REAL_READER and reader is twin_reads.read
                and build['inputs'].get('part') is not None)
     parameters = inspect.signature(reader).parameters
+    reader_options = {'height_read': height_read} if height_read is not None and 'height_read' in parameters else {}
     accepts_stream = all(name in parameters for name in ('cancel', 'on_text'))
     if not product and not accepts_stream:
         options = {'checkpoint_checked': True} if checkpoint_checked and reader is _REAL_READER else {}
-        return reader(kind, images, context, run=build['id'], step=step['id'], **options)
+        return reader(kind, images, context, run=build['id'], step=step['id'], **options, **reader_options)
 
     cancel = llm_stream.Cancel()
     pieces_enabled = kind in ('draft', 'draft_level', 'draft_rooms')
@@ -3389,7 +3474,7 @@ def _read(build, step, reader, ticket, kind, images, context, *, checkpoint_chec
             else:
                 reset = {'on_reset': on_reset} if _accepts(reader, 'on_reset') else {}
                 raw = reader(kind, images, context, run=build['id'], step=step['id'],
-                             cancel=cancel, on_text=on_text, **reset)
+                             cancel=cancel, on_text=on_text, **reset, **reader_options)
         except twin_reads.Cancelled:
             if not call.get('keep_complete'):
                 raise
@@ -4128,7 +4213,7 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                          for image in twin_store.source_images(source)]
         photos = [image for _, image in photo_sources]
 
-        def read(kind, read_images, ctx):
+        def read(kind, read_images, ctx, *, height_read=None):
             with twin_store.LIFECYCLE, _LOCK:
                 if not _live(build, ticket):
                     return None
@@ -4137,7 +4222,8 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             mode = kind if kind in ('heights', *twin_reads.PHOTO_MEASURES) else 'roof_observe'
             pulse = _start_draft_heartbeat(build, step, ticket, context, finished, mode)
             try:
-                raw = _read(build, step, reader, ticket, kind, read_images, ctx, checkpoint_checked=True)
+                options = {'height_read': height_read} if height_read is not None else {}
+                raw = _read(build, step, reader, ticket, kind, read_images, ctx, checkpoint_checked=True, **options)
                 if kind in twin_reads.PHOTO_MEASURES and isinstance(raw, dict) and raw.get('skipped'):
                     return {'skipped': True}
                 if isinstance(raw, dict) and raw.get('error'):
@@ -4153,12 +4239,14 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                 finished.set()
                 pulse.join()
 
+        def photo_error(exc):
+            error = re.sub(r'sk-[A-Za-z0-9_-]{10,}', '[redacted]', str(exc))
+            return re.sub(r'(\b(?:key|token)=)[^&\s]+', r'\1[redacted]', error, flags=re.I)
+
         def log_photo_failure(message, exc):
             with twin_store.LIFECYCLE, _LOCK:
                 if _live(build, ticket):
-                    error = re.sub(r'sk-[A-Za-z0-9_-]{10,}', '[redacted]', str(exc))
-                    error = re.sub(r'(\b(?:key|token)=)[^&\s]+', r'\1[redacted]', error, flags=re.I)
-                    _event(build, 'log', step=step['id'], text=f'{message} {error}')
+                    _event(build, 'log', step=step['id'], text=f'{message} {photo_error(exc)}')
                     _save(build)
 
         if photos and not progress.get('heights', {}).get('fragment'):
@@ -4186,26 +4274,58 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                 height_context = {'building': deepcopy(context['building']), 'photo_count': len(height_photos),
                                   'photo_sizes': sizes, 'openings': openings,
                                   'levels': [{'id': l['id'], 'name': l['name']} for l in levels]}
-                reply = read('heights', height_photos, height_context)
-                if reply is None:
-                    return None
-                for key in ('photos', 'unsupported'):
-                    for row in reply['fragment'].get(key, []):
-                        row['photo'] = photo_indices[row['photo']]
-                updated = deepcopy(result['fragment'])
-                _apply_photo_heights(updated, reply['fragment'])
-                if updated['building']['levels'] != draft['levels']:
-                    # A resumed height read can change the diagram used by earlier maps.
-                    progress['maps'] = []
-                    progress.pop('observe', None)
-                    progress.pop('porch_contract', None)
-                    progress.pop('roof_contract', None)
-                result['fragment'] = updated
-                draft = updated['building']
-                if 'openings' in draft:
-                    # Roof retries restore this geometry before remapping gable attachments.
-                    progress['source_geometry']['openings'] = deepcopy(draft['openings'])
-                progress['heights'] = reply
+                saved = progress.get('height_reads', [])
+                if len(saved) >= _HEIGHT_READ_LIMIT and not any('fragment' in reply for reply in saved):
+                    progress.pop('height_reads')
+                replies = progress.setdefault('height_reads', [])
+                while len(replies) < _HEIGHT_READ_LIMIT:
+                    if len(replies) == 2 and _height_reads_agree(draft, replies, levels[0]['id']):
+                        break
+                    try:
+                        reply = read('heights', height_photos, height_context, height_read=len(replies))
+                        if reply is None:
+                            return None
+                        if reply['reply'].get('legacy_heights_end'):
+                            # A replay made before repeat reads keeps its original evidence.
+                            break
+                        for key in ('photos', 'unsupported'):
+                            for row in reply['fragment'].get(key, []):
+                                row['photo'] = photo_indices[row['photo']]
+                    except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                        raise
+                    except Exception as exc:
+                        reply = {'error': photo_error(exc)}
+                    replies.append(reply)
+                    if _cache_result(build, step, ticket, result) is None:
+                        return None
+                    with twin_store.LIFECYCLE, _LOCK:
+                        if not _live(build, ticket):
+                            return None
+
+                usable = [reply for reply in replies if 'fragment' in reply]
+                if usable:
+                    for index, reply in enumerate(replies):
+                        if 'error' in reply:
+                            log_photo_failure(f'Photo height read {index + 1} failed.', reply['error'])
+                    updated = deepcopy(result['fragment'])
+                    _apply_photo_heights(updated, [reply.get('fragment', {}) for reply in replies])
+                    if updated['building']['levels'] != draft['levels']:
+                        # A resumed height read can change the diagram used by earlier maps.
+                        progress['maps'] = []
+                        progress.pop('observe', None)
+                        progress.pop('porch_contract', None)
+                        progress.pop('roof_contract', None)
+                    result['fragment'] = updated
+                    draft = updated['building']
+                    if 'openings' in draft:
+                        # Roof retries restore this geometry before remapping gable attachments.
+                        progress['source_geometry']['openings'] = deepcopy(draft['openings'])
+                    # Preserve a usable single fragment for consumers of older caches.
+                    progress['heights'] = next((r for r in usable if r['fragment'].get('photos')), usable[0])
+                else:
+                    errors = dict.fromkeys(reply['error'] for reply in replies)
+                    log_photo_failure('Photo heights could not be measured; kept draft heights.', ' '.join(errors))
+                    progress.pop('height_reads')
             except (twin_cost.CheckpointReached, twin_reads.Cancelled):
                 raise
             except Exception as exc:
@@ -4672,7 +4792,7 @@ def _obtain(build, step, reader, ticket):
                 step['estimate'] = (twin_cost.estimate('draft', len(images)) + twin_cost.estimate('outline', 1)
                                     + photos * twin_cost.estimate('photo_map', 2)
                                     + (twin_cost.estimate('roof_observe', 1 + min(PHOTO_BATCH_LIMIT, photos))
-                                        + twin_cost.estimate('heights', min(PHOTO_BATCH_LIMIT, photos))
+                                        + height_read_estimate(photos)
                                         + twin_cost.estimate('porch_measure', min(PHOTO_BATCH_LIMIT, photos))
                                         + twin_cost.estimate_roof_measure(photos)
                                         if photos else 0))

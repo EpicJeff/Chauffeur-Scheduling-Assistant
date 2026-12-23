@@ -9835,7 +9835,7 @@ def _house_editor_sheets():
         photo_map = tagged_photos * twin_cost.estimate('photo_map', 2)
         batch = min(twin_build.PHOTO_BATCH_LIMIT, tagged_photos)
         roof_observe = twin_cost.estimate('roof_observe', 1 + batch) if batch else 0
-        heights = twin_cost.estimate('heights', batch) if batch else 0
+        heights = twin_build.height_read_estimate(tagged_photos)
         porch_measure = twin_cost.estimate('porch_measure', batch) if batch else 0
         roof_measure = twin_cost.estimate_roof_measure(tagged_photos)
         rooms = sum(twin_cost.estimate('draft_rooms', len(s['pages']))

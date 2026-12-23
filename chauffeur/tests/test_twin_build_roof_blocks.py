@@ -351,9 +351,10 @@ def test_reads_in_order():
     labels = _main_house()
     reader = BlocksReader(labels)
     _build(reader)
-    check(_order(reader) == ['draft', 'heights', 'photo_map', 'photo_map', 'photo_map', 'photo_map', 'roof_observe',
+    check(_order(reader) == ['draft', 'heights', 'heights', 'heights',
+                             'photo_map', 'photo_map', 'photo_map', 'photo_map', 'roof_observe',
                              'draft_rooms', 'draft_rooms'],
-          ('heights runs once before the roof photo reads', reader.kinds))
+          ('three heights reads without measurements precede the roof photo reads', reader.kinds))
     check('roof_check' not in reader.kinds, ('roof_check is no longer called', reader.kinds))
     blocks = _fixture_blocks()
     maps = _calls(reader, 'photo_map')
@@ -564,7 +565,7 @@ def test_estimate_and_checkpoint():
         _, st = _build(reader)
     trace = _without_metered_details(trace)
     end = trace.index('draft_rooms') + 1 if 'draft_rooms' in trace else len(trace)
-    check(trace[:end] == ['clear', 'draft', 'clear', 'heights'] + ['clear', 'photo_map'] * len(HOUSE_PHOTOS)
+    check(trace[:end] == ['clear', 'draft'] + ['clear', 'heights'] * 3 + ['clear', 'photo_map'] * len(HOUSE_PHOTOS)
           + ['clear', 'roof_observe', 'clear', 'porch_measure', 'clear', 'roof_measure', 'clear', 'draft_rooms'],
           ('one require_clear before each read', trace[:end]))
 
@@ -574,7 +575,7 @@ def test_estimate_and_checkpoint():
     check(len(maps) == len(HOUSE_PHOTOS) and len(observe) == 1, ('test setup: the photo reads ran', reader.kinds))
     photo_map = sum(tc.estimate('photo_map', c['images']) for c in maps)
     roof_observe = tc.estimate('roof_observe', observe[0]['images'])
-    heights = tc.estimate('heights', len(HOUSE_PHOTOS))
+    heights = 3 * tc.estimate('heights', len(HOUSE_PHOTOS))
     porch_measure = tc.estimate('porch_measure', len(HOUSE_PHOTOS))
     roof_measure = tc.estimate('roof_measure', 1 + 2 * len(HOUSE_PHOTOS))
     wanted = (tc.estimate('draft', draft['images']) + tc.estimate('outline', 1) + photo_map
@@ -766,7 +767,7 @@ def test_multi_image_photo_estimates_match_build():
     check(len(_calls(reader, 'photo_map')) == 6, reader.kinds)
     check(estimate['photo_map'] == 6 * tc.estimate('photo_map', 2)
           and estimate['roof_observe'] == tc.estimate('roof_observe', 7)
-          and estimate['heights'] == tc.estimate('heights', 6)
+          and estimate['heights'] == 3 * tc.estimate('heights', 6)
           and estimate['porch_measure'] == tc.estimate('porch_measure', 6)
           and estimate['roof_measure'] == tc.estimate('roof_measure', 13)
           and estimate['draft'] == tc.estimate('draft', _calls(reader, 'draft')[0]['images']), estimate)

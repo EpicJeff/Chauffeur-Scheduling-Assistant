@@ -120,6 +120,7 @@ def test_site_retaining_wall_formats():
     fragment, problems = twin_reads.parse('site', {'retaining_walls': [
         {**segment, 'line': line[:1]}]})
     check(fragment == {'retaining_walls': [segment]}, (fragment, problems))
+    check(any(p.startswith('site.retaining_walls[0].line:') for p in problems), problems)
 
 
 def test_site_retaining_wall_prompt():
@@ -1426,9 +1427,31 @@ def test_heights_opening_marks_and_legacy_reply():
         check(parsed == expected and len(problems) == 1 and field in problems[0], (parsed, problems))
 
 
+def test_height_prompt_and_storey_order():
+    prompt = twin_reads.PROMPTS['heights']
+    check('80-inch' not in prompt and 'any height' in prompt, prompt)
+    ground = {'floor': 220, 'plate': 120}
+    upper = {'floor': 119, 'plate': 20}
+    crossed = {'floor': 130, 'plate': 20}
+    reversed_rows = {'floor': 90, 'plate': 100}
+    reference = {'kind': 'entry', 'top': 140, 'bottom': 220}
+    for levels, order, expected, dropped in (
+        ({'upper': crossed, 'ground': ground}, ['ground', 'upper'], {'ground': ground}, 'upper'),
+        ({'ground': ground, 'upper': reversed_rows}, [], {'ground': ground}, 'upper'),
+        ({'upper': reversed_rows, 'ground': ground}, ['upper', 'ground'], {'ground': ground}, 'upper'),
+        ({'ground': ground, 'upper': upper}, [], {'ground': ground, 'upper': upper}, None),
+        ({'upper': reversed_rows}, [], None, 'upper'),
+    ):
+        reply = {'photos': [{'photo': 0, 'reference': reference, 'levels': levels}]}
+        out, problems = twin_reads.parse('heights', reply, {'levels': [{'id': lid} for lid in order]})
+        check(out['photos'] == ([] if expected is None else [{**reply['photos'][0], 'levels': expected}]), out)
+        check(not problems if dropped is None else len(problems) == 1 and
+              problems[0].startswith(f'heights.photos[0].levels.{dropped}:'), problems)
+
+
 if __name__ == '__main__':
     failed = []
-    for fn in (test_heights_opening_marks_and_legacy_reply,
+    for fn in (test_heights_opening_marks_and_legacy_reply, test_height_prompt_and_storey_order,
                test_site_retaining_wall_formats, test_site_retaining_wall_prompt,
                test_plain_stream_parse_retry, test_plain_parse_retry, scenario_kinds_and_output_caps_are_pinned,
                scenario_each_kind_parses_its_fixture,
