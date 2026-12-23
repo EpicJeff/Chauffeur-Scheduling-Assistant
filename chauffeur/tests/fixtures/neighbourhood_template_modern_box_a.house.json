@@ -937,6 +937,7 @@
           {
             "id": "entry",
             "kind": "door",
+            "door_style": "fifteen_lite",
             "at": 5,
             "width": 3,
             "sill": 0,
@@ -1540,7 +1541,7 @@
       }
     }
   },
-  "size": 14667,
+  "size": 14697,
   "state": {
     "place": {
       "buildings": [

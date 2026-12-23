@@ -367,6 +367,27 @@ for(const template of input.templates) {
     const rimContacts=overlaps(wallSide,rim,{});
     const openRakes=openShedRakes(plan.buildings[0],faces).sort();
     slots=Object.values(extractExterior(twin,plan,'high'));
+    await test(template.id+' '+fit+' street normals',()=>{
+     const origin=new THREE.Vector3(),edge=new THREE.Vector3(),winding=new THREE.Vector3(),normal=new THREE.Vector3();
+     const short=new Set(),opposed=new Set();
+     for(const g of slots) {
+      const {position,normal:normals}=g.attributes, index=g.index;
+      const vertex=i=>index?index.getX(i):i;
+      for(let i=0;i<(index?.count??position.count);i+=3) {
+       const a=vertex(i),b=vertex(i+1),c=vertex(i+2);
+       origin.fromBufferAttribute(position,a);
+       edge.fromBufferAttribute(position,b).sub(origin);
+       winding.fromBufferAttribute(position,c).sub(origin).crossVectors(edge,winding);
+       if(winding.length()/2<=1e-6)continue;
+       for(const j of [a,b,c]) {
+        normal.fromBufferAttribute(normals,j);
+        if(normal.length()<.5)short.add(g.userData.slot.slot);
+        if(normal.dot(winding)<0)opposed.add(g.userData.slot.slot);
+       }
+      }
+     }
+     assert.ok(!short.size&&!opposed.size,JSON.stringify({short:[...short].sort(),opposed:[...opposed].sort()}));
+    });
     const triangles=slots.reduce((sum,g)=>sum+(g.index?.count??g.attributes.position.count)/3,0);
     const exposed=exposedCapEdges(roof,capEdges);
     const wallCaps=proudWallCaps(faces);

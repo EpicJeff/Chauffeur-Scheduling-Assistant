@@ -986,6 +986,7 @@
           {
             "id": "entry",
             "kind": "door",
+            "door_style": "fifteen_lite",
             "at": 5,
             "width": 3,
             "sill": 0,

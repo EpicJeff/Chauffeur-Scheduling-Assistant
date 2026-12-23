@@ -30,6 +30,31 @@ for(const o of parts){const pos=o.geometry.attributes.position,n=o.geometry.attr
 // other walls unsplit so the added band is the tested variable.
 for(const w of b.walls.slice(1))w.cladding_split=null;
 const one=await build(p);assert.ok(wallTriangles(one)<=count*1.1,`${wallTriangles(one)} vs ${count}`);
+// The exterior face of a short wall bounded by mitres. Each end has a
+// zero-area triangle from the corner cut, sharing a vertex with the wall.
+const mitredFace=new THREE.BufferGeometry();
+mitredFace.setAttribute('position',new THREE.Float32BufferAttribute([
+  0,0,0,  3,0,0,  3,8,0,  0,0,0,  3,8,0,  0,8,0,
+  0,0,0,  0,0,0,  0,8,0,  3,0,0,  3,8,0,  3,8,0,
+],3));
+mitredFace.computeVertexNormals();
+const mitredBands=detail.splitCladdingFace(mitredFace,4);
+assert.ok(mitredBands.every(Boolean),'both cladding bands must be built');
+for(const band of mitredBands) {
+  const {position,normal}=band.attributes;
+  const point=i=>new THREE.Vector3().fromBufferAttribute(position,i);
+  for(let i=0;i<position.count;i+=3) {
+    const winding=point(i+1).sub(point(i)).cross(point(i+2).sub(point(i)));
+    if(!winding.lengthSq())continue;
+    winding.normalize();
+    for(let j=i;j<i+3;j++) {
+      const n=new THREE.Vector3().fromBufferAttribute(normal,j);
+      near(n.length(),1,'mitred wall normal must be unit length');
+      near(n.dot(winding),1,'mitred wall normal must agree with winding');
+    }
+  }
+}
+console.log('PASS short mitred wall cladding normals');
 const {drawHousePieceSlots,housePieceFields}=await import(file('static/twin/editor/house_piece_fields.js'));
 const {idleLibrary}=await import(file('static/twin/editor/slot_row.js'));
 const host=document.createElement('section'),saved=[];

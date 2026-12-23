@@ -925,6 +925,7 @@
           {
             "id": "red-entry",
             "kind": "door",
+            "door_style": "full_lite",
             "at": 11.9,
             "width": 3,
             "sill": 0,

@@ -57,6 +57,16 @@ test('outline classes', () => {
   assert.equal(t.outlineClass([[-20,-15],[0,-14.5],[20,-15],[20,15],[-20,15]]),'rectangle','keep the 1 ft colinear drop');
 });
 
+test('a door style survives a nonzero wall stretch', () => {
+  const q=structuredClone(T.rect), b=q.plan.buildings[0];
+  b.walls=[{id:'front',from:[-20,-15],to:[20,-15]}];
+  b.openings=[{id:'entry',kind:'door',wall:'front',at:30,width:3,door_style:'full_lite'}];
+  assert.deepEqual(t.templateProblems(q),[]);
+  const stretched=t.stretchPlan(q.plan,q,[4,2]).buildings[0];
+  assert.notDeepEqual(stretched.walls,b.walls);
+  assert.equal(stretched.openings[0].door_style,'full_lite');
+});
+
 test('valid templates pass', () => {
   for (const x of Object.values(T)) assert.deepEqual(t.templateProblems(x), [], x.id);
 });
