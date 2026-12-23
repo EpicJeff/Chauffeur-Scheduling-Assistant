@@ -973,6 +973,37 @@ for (const end of ['cancelled', 'released', 'deleted']) await check(`a model tha
   });
   assert.deepEqual(failures, []);
 });
+await check('a model that comes after a patch and its rebuild both failed waits without a timer for the next plan', async () => {
+  const failures = [], quiet = console.error; console.error = () => {};
+  const ends = {
+    settled: async (view, first, next) => { assert.equal((await view.settle(structuredClone(next))).path, 'patch'); return next; },
+    rebuilt: async (view, first, next) => { await view.rebuild(structuredClone(next)); return next; },
+    accepted: (view, first) => { assert.equal(view.acceptPlan(structuredClone(first)), true); return first; },
+    'dragged back': (view, first) => { view.rebuildLevel('b1', 'L1', structuredClone(first), { items: ['lamp'] }); return first; },
+  };
+  try {
+    for (const [name, end] of Object.entries(ends)) await holding(async (asset, arrive) => {
+      const first = groupPlan(b => { b.items.push({ id: 'chair', asset, object_kind: 'furniture', scale: 1, state: 'settled', host: { floor: 'r1', u: .5, v: .5 } }); });
+      const next = structuredClone(first); itemOf(next, 'lamp').host.at[0] = -1.42;
+      const timer = globalThis.setTimeout; let polls = 0;
+      globalThis.setTimeout = (call, ...rest) => { if (call.name === 'installHeldModels') polls++; return timer(call, ...rest); };
+      await withEditor(first, 'high', async view => {
+        const { rebuild } = view, before = itemPoints(view.scene, 'chair').length; let armed = true;
+        view.rebuildLevel('b1', 'L1', structuredClone(next), { items: ['lamp'] });
+        view.isGestureActive = () => { if (armed) { armed = false; throw new Error('patch failed'); } return false; };
+        view.rebuild = async () => { throw new Error('rebuild failed'); };
+        await assert.rejects(view.settle(structuredClone(next)), /rebuild failed/); view.rebuild = rebuild;
+        await arrive(); await rest(80); const from = polls; await rest(200);
+        assert.equal(polls, from, `${name}: no timer is left running`);
+        assert.equal(itemPoints(view.scene, 'chair').length, before, `${name}: the model waits`);
+        const plan = await end(view, first, next); await rest(120);
+        failures.push(...await drawnOff(view, plan, 'high', ['chair'], name));
+        const after = polls; await rest(120); assert.equal(polls, after, `${name}: nothing is left waiting`);
+      });
+    });
+  } finally { console.error = quiet; }
+  assert.deepEqual(failures, []);
+});
 await check('a model held under a drag is let go when the editor closes', async () => {
   await holding(async (asset, arrive) => {
     const base = liveModels(), first = raisedPlan(asset), { dispose } = THREE.BufferGeometry.prototype; let freed = 0;

@@ -364,8 +364,10 @@ export async function boot() {
     },
     onChange(change) {
       syncSaveState();
+      // A refusal can land before the plan it refused is drawn: only the scene's own lane can compare then.
+      const undone = rollback || change.refused.length || change.dropped.length;
       rollback = false;
-      if (!pushing && optimistic && change.plan && (planText(change.plan) !== planText(drawnPlan)
+      if (undone || !pushing && optimistic && change.plan && (planText(change.plan) !== planText(drawnPlan)
           || change.state.saved && awaitsSave)) reconcile();
       if (change.refused.length || change.dropped.length) {
         const first = change.refused[0];
@@ -385,9 +387,11 @@ export async function boot() {
   // The one step that brings the scene to the plan on show, after an answer, a release or a cancel. It settles what
   // draws otherwise, a preview still owed and a lamp off its seat. The keys round to 0.001 ft and a bake signs its
   // lights to the last digit, so any other plan is still taken over, the bake with it. Under a gesture nothing moves.
+  // A closed page owes nothing: its view is disposed, and work already in the lane ends without touching it.
   function reconcile() {
     sceneWork = sceneWork.catch(report).then(async () => {
       await view.openingsSettled?.();
+      if (lifecycle.signal.aborted) return;
       if (gestureActive()) { owed = true; return; }
       owed = false;
       const plan = shownPlan();
@@ -405,7 +409,7 @@ export async function boot() {
     // A release can commit through promise lanes. Let it enqueue its local
     // settle before paying against the current shown plan.
     await new Promise(resolve => setTimeout(resolve, 0));
-    if (!owed || gestureActive()) return;
+    if (!owed || gestureActive() || lifecycle.signal.aborted) return;
     const work = reconcile();
     sceneWork = work.catch(() => {});
     return work;
@@ -419,6 +423,7 @@ export async function boot() {
     view?.bake?.syncBlocked?.();
   }
   async function settleView(plan, info) {
+    if (lifecycle.signal.aborted) return { path: 'superseded', selection: null, buildings: [] };
     // A preview or a cancel may have written records into view.plan that it did not draw.
     const overwritten = planRenderKey(view.plan) !== lastScene, before = info.correction ? drawnPlan || view.plan : view.plan;
     const selection = info.selection ?? tools?.selected?.() ?? null;
@@ -430,6 +435,7 @@ export async function boot() {
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
       touched: info.touched ?? null, selection, timing: info.timing ?? null, op: info.op ?? null });
     if (result.path === 'superseded') {
+      if (lifecycle.signal.aborted) return result;
       if (info.correction || gestureActive() || view.hasPendingPreview?.({release: true})) {
         owed = true;
         // A click/Escape can end before the cancelled generator unwinds.

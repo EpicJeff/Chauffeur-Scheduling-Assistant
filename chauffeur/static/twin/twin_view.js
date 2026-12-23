@@ -303,17 +303,21 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let acceptedPlan = plan;
   // A model that arrives under a gesture or over a preview would be placed off the accepted plan, and the end of the
   // gesture would not carry it back. It waits until the scene is at that plan again. A viewer previews nothing.
+  // A failed rebuild leaves a plan nothing will settle by itself: the model then waits, without a timer, for the
+  // next plan that is drawn or accepted.
   const heldModels = [];
   let heldTimer = null;
   function installHeldModels() {
     clearTimeout(heldTimer); heldTimer = null;
     if (!heldModels.length) return;
     if (!disposed && (view.isGestureActive?.() || planText(plan) !== planText(acceptedPlan))) {
-      heldTimer = setTimeout(installHeldModels, 50); return;
+      if (view.isGestureActive?.() || plan !== heldSeats && view.hasPendingPreview()) wakeHeldModels();
+      return;
     }
     for (const install of heldModels.splice(0)) install(); // One whose item was replaced, deleted or closed drops its model.
     if (!disposed) { sun.shadow.needsUpdate = true; render(); }
   }
+  function wakeHeldModels() { if (heldModels.length) heldTimer ??= setTimeout(installHeldModels, 50); }
   const holdModel = install => { heldModels.push(install); installHeldModels(); };
   const lampsOf = id => twin?.buildings.get(id)?.model.lamps;
   const pendingStructurePlans = new Map();
@@ -1405,7 +1409,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Bake button asks again whether the drawn house is the saved one.
     acceptPlan(nextPlan) {
       if (!view.lampsSeated(nextPlan)) return false;
-      plan = acceptedPlan = nextPlan; view.plan = nextPlan;
+      plan = acceptedPlan = nextPlan; view.plan = nextPlan; wakeHeldModels();
       view.syncBake(); view.bake?.syncBlocked?.();
       return true;
     },
@@ -2355,6 +2359,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
       const before = plan.buildings.find(b => b.id === buildingId), after = flat.buildings.find(b => b.id === buildingId);
       if (!group || !before || !after) return;
+      wakeHeldModels();
       // Every preview, including a non-opening deform, invalidates an older
       // asynchronous ghost fallback for this building.
       const stamp = (openingVersions.get(buildingId) || 0) + 1;
@@ -3295,7 +3300,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         view.rebuildLevel(change.buildingId, change.levelId, nextPlan, hint, { keep: true });
       }
       if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
-      plan = acceptedPlan = nextPlan; view.plan = nextPlan; syncStage(plan);
+      plan = acceptedPlan = nextPlan; view.plan = nextPlan; syncStage(plan); wakeHeldModels();
       restoreMode();
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan); render();
       const nextEffectsKey = effectsKey(nextPlan, { kit, modelFrames: twin?.fireplaceModelFrames });
@@ -3444,6 +3449,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return parityWork;
     },
     syncBake() {
+      if (disposed) return;
       const active = view.bake?.active?.(), text = planText(plan);
       if (active && bakeSignature === text) return;
       // Who made a change is not baked: the running bake keeps what it read and built, for the new plan.
@@ -3514,7 +3520,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (twin) { scene.remove(twin.root); release(twin, keepAfter); }
       stopDispose();
       yardGroup = next.yardGroup;
-      twin = next; plan = acceptedPlan = nextPlan; scene.add(twin.root);
+      twin = next; plan = acceptedPlan = nextPlan; scene.add(twin.root); wakeHeldModels();
       // A model that is still loading is placed in the building as it stands when it arrives.
       for (const [id, { model }] of twin.buildings || []) if (model.pendingItems) Object.assign(model.pendingItems, { building: () => plan.buildings.find(b => b.id === id), hold: holdModel });
       if (reuseYard ? !preserveYard : !yardLater) yardPlan = nextPlan;

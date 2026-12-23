@@ -34,6 +34,9 @@ STUBS = '\n'.join([STUBS, *(f'export const {name}=()=>({value});' for name, valu
 assert 'mountTwin=async()=>globalThis.editorView' in STUBS
 STUBS = STUBS.replace('mountTwin=async()=>globalThis.editorView',
                       'mountTwin=async(host,options)=>{globalThis.editorBakeBlocked=options.bake.blocked;return globalThis.editorView;}')
+# Closing the page disposes the chip first.
+assert 'createStatusChip=()=>({update(){}})' in STUBS
+STUBS = STUBS.replace('createStatusChip=()=>({update(){}})', 'createStatusChip=()=>({update(){},dispose(){}})')
 
 DRIVER = PREFIX + r"""
 try {
@@ -81,7 +84,7 @@ location.search='?test=1';const shell=new Element(),sceneHost=new Element();shel
 const v=await mountTwin(sceneHost,{plan:before,kit,tier:'low',bake:{mount:mountBakeDouble}});
 v.afterNextRender=async()=>{};globalThis.editorView=v;await idle(v);
 """ + BOOT + r"""
-let shown=before,round=0,answer=p=>p,gate=null,arrived=0;
+let shown=before,round=0,answer=p=>p,gate=null,arrived=0,refuse=false;
 const response=body=>({ok:true,status:200,text:async()=>JSON.stringify(body),json:async()=>structuredClone(body)});
 const state=()=>({plan:shown,model:shown,rounds:[{id:round}],round,cost:{},build:null});
 globalThis.fetch=window.fetch=async(url,init={})=>{
@@ -94,6 +97,7 @@ globalThis.fetch=window.fetch=async(url,init={})=>{
  if(path==='twin/kit/modern_farmhouse')return response(kit);
  if(path==='editor/op'){
   const op=JSON.parse(init.body).op;await gate;
+  if(refuse){arrived++;const body={detail:'Too far from the surface'};return {ok:false,status:422,text:async()=>JSON.stringify(body),json:async()=>body};}
   shown=answer(structuredClone(applyLocal(shown,op).plan));round++;arrived++;return response({...state(),words:'Saved',summary:'Saved'});
  }
  return {ok:false,status:404,json:async()=>({}),text:async()=>''};
@@ -101,7 +105,9 @@ globalThis.fetch=window.fetch=async(url,init={})=>{
 const {boot}=await import(file('static/twin/editor/editor.js'));await boot();
 assert.ok(window.__editor.ready,'real editor boot: '+notices);
 const settles=[],settle=v.settle.bind(v);
-v.settle=async(...args)=>{const r=await settle(...args);settles.push(r.path);return r;};
+// `during` runs once, while the next settle is generating; what it returns runs as that settle gives its answer.
+let calls=0,during=null;
+v.settle=async(...args)=>{calls++;const work=settle(...args),hook=during;during=null;const end=hook?.(),r=await work;settles.push(r.path);end?.();return r;};
 let rebuilds=0;const rebuild=v.rebuild.bind(v);v.rebuild=(...args)=>{rebuilds++;return rebuild(...args);};
 async function quiet(){
  for(let i=0,still=0;i<4000&&still<12;i++){await wait(5);still=window.__editor.editRefreshIdle()&&!v.yardSettling?still+1:0;}
@@ -259,9 +265,45 @@ await only('a library row let go off the canvas, or cancelled, pays from the doc
  const who=await answeredUnder(p=>{p.buildings[0].items[1].src={person:'under a drag'};return p;},{end:fromDocument('pointerup')});
  await agrees('provenance');assert.deepEqual(who,{settles:[],rebuilds:0},'who made a change generates nothing');
 });
+// A refusal answered at once lands while the local patch is still building: the plan it restores is the one last drawn.
+await only('a refusal that lands before the local patch is drawn leaves the view, the bake and the button on the saved house',async()=>{
+ const warn=window.showGlobalAlert,keep=shown.buildings[0].items[0].offset,saved=JSON.stringify(shown);
+ // The last value moves the lamp by less than the plan keys show.
+ for(const value of [100001,.4,keep+.0004]){
+  const from=settles.length;let drawn=-1;window.showGlobalAlert=()=>{drawn=settles.length-from;};refuse=true;
+  try{await assert.rejects(window.__twinEditor.op(offset('cabinet',value)),/Too far/);await quiet();}
+  finally{refuse=false;window.showGlobalAlert=warn;}
+  assert.equal(drawn,0,value+': the refusal came first');assert.equal(JSON.stringify(shown),saved,'the server kept its house');
+  assert.equal(JSON.stringify(v.plan),saved,value+': the drawn plan is the saved one');await agrees('refused '+value);
+  assert.deepEqual(settles.slice(from),['patch','patch'],value+': drawn once and taken back once');
+ }
+ assert.deepEqual((await send(offset('wall',.1004))).settles,[],'an ordinary save still settles nothing');
+});
+const lampBy=value=>p=>{p.buildings[0].items[0].offset=value;return p;};
+await only('a correction that gave way to a gesture is tried again when the gesture ended while it was generating',async()=>{
+ let dragging=false;globalThis.editorTestDragging=()=>dragging;
+ during=()=>{dragging=true;return ()=>{dragging=false;};};
+ const r=await send(offset('wall',.1004),lampBy(.3));
+ assert.deepEqual(r.settles,['superseded','patch']);await agrees('tried again');
+});
+await only('closing the page during a correction ends the scene work, also what was queued behind it',async()=>{
+ let closed=-1,begun=0;
+ during=()=>{
+  window.__twinEditor.op(offset('cabinet',.2)).catch(()=>{});
+  window.dispatchEvent(new Event('pagehide'));closed=calls;begun=starts;
+ };
+ answer=lampBy(.5);window.__twinEditor.op(offset('wall',.1004)).catch(()=>{});
+ for(let i=0;i<400&&closed<0;i++)await wait(5);
+ assert.ok(closed>0,'the page closed during the correction');
+ const over=()=>settles.filter(p=>p==='superseded').length;
+ for(let i=0;i<400&&over()<2;i++)await wait(5);
+ assert.equal(settles.at(-1),'superseded','the disposed view gave up');
+ for(let i=0;i<40;i++)await wait(5);
+ assert.equal(calls,closed,'no settle starts after the page closed');assert.equal(starts,begun,'and no bake');
+});
 assert.deepEqual(escaped,[],'no asynchronous errors');assert.deepEqual(domErrors,[]);assert.deepEqual(notices,[]);
 console.log(`${passed}/${passed+failed} passed`);
-window.dispatchEvent(new Event('pagehide'));v.dispose();process.exit(failed?1:0);
+process.exit(failed?1:0);
 }catch(error){console.error(error);process.exit(1);}
 """
 
