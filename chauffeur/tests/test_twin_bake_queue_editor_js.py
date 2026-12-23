@@ -43,7 +43,8 @@ await regression('history is baseline; live and enqueued finishes emit once acro
   off();let remount=[];const stop=q.onFinished(j=>remount.push(j));await poll();assert.deepEqual(remount,[]);
   value={...value,active:{id:'live',state:'running',publish:true}};await poll();
   value={...value,active:null,recent:[{id:'live',state:'failed',publish:true,error:'GPU gone'}]};await poll();await poll();
-  assert.deepEqual(remount.map(j=>j.id),['live']);assert.match(host.textContent,/GPU gone/);stop();
+  assert.deepEqual(remount.map(j=>j.id),['live']);assert.match(host.textContent,/Publish failed/);
+  assert.doesNotMatch(host.textContent,/GPU gone/);assert.equal(q.result().text,'Bake failed: GPU gone');stop();
  }finally{chip.dispose();off();q.dispose();}
 });
 await regression('Bake waits for initial read and force travels to enqueue',async()=>{
@@ -70,7 +71,8 @@ await regression('connected Publish with no bake runtime says so',async()=>{
  const q=createBakeQueue(),host=document.createElement('div');await flush();
  const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({current_round:1,lighting:'new',published:{matches:false,lighting:'old'}}),getRuntime:()=>undefined});
  try{host.querySelectorAll('button').find(b=>b.textContent==='Publish').click();await flush();
- assert.match(host.textContent,/Lighting bake is not available on this view\./);assert.doesNotMatch(host.textContent,/Cannot read/);
+ assert.match(host.textContent,/Publish did not start/);
+ assert.equal(q.result().text,'Bake failed: Lighting bake is not available on this view.');
  }finally{chip.dispose();q.dispose();}
 });
 await regression('ready times out at three seconds and two failed polls disconnect',async()=>{
@@ -145,6 +147,51 @@ await regression('server codes use shared plain messages',async()=>{
  }
  assert.equal(jobMessage({state:'cancelled'}),'Cancelled on the PC');assert.equal(jobMessage({error:'GPU gone'}),'GPU gone');
 });
+await regression('witnessed outcomes last until a press or a different round',async()=>{
+ let active=null,recent=[],terminal,refuse=false;
+ globalThis.fetch=async(url,init={})=>{
+   if(init.method==='POST'&&refuse)return Response.json({detail:'Queue unreachable'},{status:503});
+   if(init.method==='POST')return Response.json(url.endsWith('/cancel')?terminal:active);
+   return Response.json({runner:{connected:true},active,recent});
+ };
+ const q=createBakeQueue();let notifications=0;
+ const off=q.subscribe(()=>notifications++);
+ try {
+   await q.ready();q.setRound(2);
+   const cases=[
+     [{state:'done',baked:1},'Baked 1 lamp'],
+     [{state:'done',baked:4,publish:true},'Baked 4 lamps'],
+     [{state:'done',baked:0},'Lighting was already up to date'],
+     [{state:'done'},'Lighting bake finished'],
+     [{state:'cancelled'},'Bake cancelled'],
+     [{state:'failed',error:'GPU gone',publish:true},'Bake failed: GPU gone'],
+     [{state:'cancelled',error:'replaced'},null],
+   ];
+   for (const [i,[fields,message]] of cases.entries()) {
+     q.begin(2);assert.equal(q.result(),null);
+     active={id:String(i),round:2,state:'running'};
+     await q.enqueue(2,'key',false);
+     recent=[{...active,...fields}];active=null;
+     document.dispatchEvent(new Event('visibilitychange'));await flush();
+     assert.deepEqual(q.result(),message?{state:fields.state,text:message,round:2}:null);
+   }
+   active={id:'fallback-result',round:2,state:'queued'};await q.enqueue(2,'key',false);
+   terminal={...active,state:'cancelled'};await q.cancel(active.id,{fallback:true});
+   assert.equal(q.result(),null);
+   await assert.rejects(()=>startEditorBake(q,{key:async()=>{throw Error('bad atlas');}},()=>2),/bad atlas/);
+   assert.equal(q.result().text,'Bake failed: bad atlas');
+   let round=2;
+   await assert.rejects(()=>startEditorBake(q,{key:async()=>{q.setRound(++round);return 'old-key';}},()=>round),/Edit made/);
+   assert.deepEqual(q.result(),{state:'failed',text:'Bake failed: Edit made: press Bake again when the edits are saved.',round:3});
+   refuse=true;
+   await assert.rejects(()=>startEditorBake(q,{key:async()=>'key'},()=>round),/Queue unreachable/);
+   assert.equal(q.result().text,'Bake failed: Queue unreachable');
+   q.begin(round);await assert.rejects(()=>q.cancel('job'),/Queue unreachable/);
+   assert.deepEqual(q.result(),{state:'failed',text:'Bake failed: Queue unreachable',round:3});
+   const before=notifications;q.setRound(4);q.setRound(3);
+   assert.equal(q.result(),null);assert.ok(notifications>before);
+ } finally {off();q.dispose();}
+});
 process.exit(failures?1:0);
 """
 
@@ -212,7 +259,7 @@ job={...job,state:'running',progress:{done:2,total:3}};listener({active:job,rece
 button('Cancel').click();await flush();assert.deepEqual(cancels,['publish']);
 job={...job,state:'done',publish_result:'published'};listener({active:null,recent:[job]});finishedListener(job);await flush();assert.equal(refreshes,1);
 listener({active:null,recent:[job]});await flush();assert.equal(refreshes,1,'terminal updates handled once');
-job={...job,id:'failed',state:'failed',error:'PC lost its GPU'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/PC lost its GPU/);
+job={...job,id:'failed',state:'failed',error:'PC lost its GPU'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/Publish failed/);
 job={...job,id:'skipped',state:'done',error:null,publish_result:'skipped-draft-changed'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/The draft changed while the PC baked. Publish again./);
 job=null;runtime.state=()=>({complete:true,key:'fresh-key'});chip.update({});
 button('Publish').click();await flush();assert.deepEqual(instantPosts.pop(),['publish',{round:2,key:'fresh-key'}]);assert.equal(enqueues.length,1);
@@ -226,10 +273,10 @@ chip.dispose();assert.equal(listener,null);console.log('PASS PC Publish, progres
 
 STRIP = r"""
 await check('offline_queue_strip_and_tab_progress', async () => {
- let connected=false,listener,finishedListener,job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
+ let connected=false,listener,result=null,job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
  const background={connected:()=>connected,active:()=>job,round:()=>1,
-   cancelledForFallback:id=>id==='offline',
-   subscribe:fn=>{listener=fn;return()=>{};},onFinished:fn=>{finishedListener=fn;return()=>{};},cancel:async()=>{},bake:async()=>{}};
+   result:()=>result,
+   subscribe:fn=>{listener=fn;return()=>{};},onFinished:()=>()=>{},cancel:async()=>{},bake:async()=>{}};
  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
  try{
   await until(()=>desk.controller.state().stale.length===4,'editor ready');
@@ -247,11 +294,11 @@ await check('offline_queue_strip_and_tab_progress', async () => {
   const baking=desk.controller.start();
   await until(()=>!!release,'local bake started');listener({});
   assert.match(output.textContent,/Baking lights 0 of 4/);
-   job=null;finishedListener({id:'offline',state:'cancelled'});listener({});
-   assert.doesNotMatch(desk.host.textContent,/Cancelled on the PC/);
+   job=null;listener({});
+   assert.doesNotMatch(desk.host.textContent,/Bake cancelled/);
    assert.match(output.textContent,/Baking lights 0 of 4/);
-   finishedListener({id:'other',state:'cancelled'});
-   assert.match(desk.host.textContent,/Cancelled on the PC/);
+   result={state:'cancelled',text:'Bake cancelled',round:1};listener({});
+   assert.match(desk.host.textContent,/Bake cancelled/);
   desk.controller.cancel();release();await baking;
  }finally{desk.controller.stop();}
 });

@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1212 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1213 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1213 (2026-12-23, Python and node tests plus a live Chrome run with a PC bake page on the demo house, NOT device-verified): Bake lighting always ends with a result you can see.** Design `docs/design/2026-12-23-twin-bake-fixes.md`, piece 1.
+
+- **Fault.** After an undo back to a house that was already baked, a press showed Queued, Starting, then "Lighting out of date" again. The PC held a finished bake for that house, but the editor judged the most recently written bake, which belonged to the other version.
+- **Right bake.** `GET /api/house/bakes` answers with `twin_bakes.editor_manifest()`: the newest bake, finished or not, made for the current saved lighting, else the newest of all. Undoing to a baked house now reads as up to date with nothing to press.
+- **A result that stays.** Each press ends with Baked N lamps, Lighting was already up to date, Bake cancelled, or Bake failed and why. It stays beside the lighting status until the next press or edit. The editor's bake queue holds it (`editor/bake_queue.js`), so a rebuilt view does not lose it. Baking in the editor tab reports the same way, and a rebuilt view, a moved lamp or a changed material ends that press with the reason. A bake started from another editor clears the old result. Publish keeps its own notice.
+- **Honest finish.** The PC reports a job done only when the bake is complete and marked for the current house (`state().settled`). Otherwise it tries once more, then fails with a reason.
+- **Re-bake all bakes each lamp once.** On an out-of-date house it baked everything twice. The job id is the force round, so a re-queued job resumes. The lamp count covers the whole job (`baked_ids`, unioned over runner claims), not only the last claim.
+- **Tests.** `test_twin_bake_press_live.py --live` (opt in, about 10 minutes) walks bake, edit, undo, re-bake all, an edit that does not touch lighting, cancel and failure. Node and Python tests cover the queue, runtime, runner and manifests.
+- **Known gap.** A forced job re-queued after its bake completed but before it was reported bakes again. Bake speed is unchanged here apart from the second pass.
 
 **v2.499.1212 (2026-12-23, Python tests, three free replays and one live photo-height check of one house, NOT device-verified): storey heights from photos come from up to three reads.** Generator round 2 build.
 

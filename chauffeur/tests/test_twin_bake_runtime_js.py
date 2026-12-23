@@ -94,9 +94,9 @@ async function context(tier = 'high', sharedServer = null, placed = null, extra 
   return { view, controller, server, out, renderer, host };
 }
 let passed = 0, ran = 0, published = null;
-const only = process.argv[3];
+const only = process.argv[3]?.split(','); // names, so a long run can be split across processes
 async function check(name, fn) {
-  if (only && name !== only) return;
+  if (only && !only.includes(name)) return;
   ran++;
   try { await fn(); passed++; console.log('  ok   ' + name); }
   catch (error) { console.log('  FAIL ' + name + ' ' + error.stack); }
@@ -176,11 +176,15 @@ await check('background_history_and_remount_never_replay_finished_jobs', async (
     const fallback=()=>desk.host.children[0].children.find(n=>n.textContent==='No background runner connected; baking in this tab.');
     assert.equal(fallback().hidden,true,'unknown runner does not show fallback');
     resolveFirst(Response.json(remote));await flush();assert.equal(refreshes,0);assert.ok(!desk.host.textContent.includes('old GPU error'));
-    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-1',state:'done'}]};await poll();await poll();assert.equal(refreshes,1);
+    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-1',state:'done',round:1,baked:1}]};await poll();await poll();assert.equal(refreshes,1);
+    assert.match(desk.host.querySelectorAll('output')[0].textContent,/out of date/);
+    assert.match(desk.host.textContent,/Baked 1 lamp/);
     desk.controller.stop();await mount();await poll();assert.equal(refreshes,1,'new mount with same queue does not replay done');
-    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-2',state:'failed',error:'new GPU error'}]};await poll();await poll();
-    assert.ok(desk.host.textContent.includes('new GPU error'));desk.controller.stop();await mount();await poll();
-    assert.ok(!desk.host.textContent.includes('new GPU error'),'errors do not replay on remount');assert.equal(refreshes,1);
+    assert.match(desk.host.textContent,/Baked 1 lamp/);
+    queue.begin(1);assert.doesNotMatch(desk.host.textContent,/Baked 1 lamp/);
+    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-2',state:'failed',round:1,error:'new GPU error'}]};await poll();await poll();
+    assert.match(desk.host.textContent,/Bake failed: new GPU error/);desk.controller.stop();await mount();await poll();
+    assert.match(desk.host.textContent,/Bake failed: new GPU error/);assert.equal(refreshes,1);
   } finally {desk?.controller.stop();queue.dispose();globalThis.fetch=nativeFetch;}
 });
 await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt_in', async () => {
@@ -220,22 +224,36 @@ await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt
   } finally {desk.controller.stop();assert.equal(listener,null);}
 });
 await check('background_mismatch_uses_the_expected_editor_atlas_parts', async () => {
-  let finished;
-  const background={connected:()=>true,active:()=>null,round:()=>1,
-    subscribe:()=>()=>{},onFinished:fn=>{finished=fn;return()=>{};}};
-  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+  const {createBakeQueue}=await import(file('static/twin/editor/bake_queue.js'));
+  let desk, ownParts, id, result;
+  const nativeFetch=globalThis.fetch;
+  globalThis.fetch=async(url,init={})=>Response.json(init.method==='POST'?{id,state:'queued',round:1}
+    :{runner:{connected:true},active:null,recent:result?[result]:[]});
+  const queue=createBakeQueue({keyParts:()=>ownParts});
+  const background={...queue,round:()=>1};
   const warn=console.warn;let warnings=0;console.warn=()=>warnings++;
   try {
+    desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+    await queue.ready();
     await until(()=>desk.controller.state().stale.length===4,'editor ready');
-    const key=await desk.controller.key(),own=desk.controller.keyParts();
+    const key=await desk.controller.key(),own=ownParts=desk.controller.keyParts();
     const batch=own.parts.find(p=>p.id.includes('/batch:'));
     assert.ok(batch,'fixture has receiving batches');
     const parts=own.parts.map(p=>p===batch?{...p,key:'different'}:p);
     warnings=0;
-    finished({id:'runtime-mismatch',state:'failed',key,error:'key-mismatch: runner',mismatch:{key:'runner',parts}});
-    assert.ok(desk.host.textContent.includes(`Bake runner built ${batch.label} differently`));
+    async function finish(jobId) {
+      id=jobId;queue.begin(1);await queue.enqueue(1,key,false);
+      result={id,state:'failed',round:1,key,error:'key-mismatch: runner',mismatch:{key:'runner',parts}};
+      document.dispatchEvent(new Event('visibilitychange'));
+      await until(()=>!!queue.result(),'mismatch result');
+    }
+    await finish('runtime-mismatch');
+    assert.ok(desk.host.textContent.includes(`Bake failed: Bake runner built ${batch.label} differently`));
     assert.equal(warnings,1);
-  } finally {console.warn=warn;desk.controller.stop();}
+    ownParts=null;
+    await finish('rebuilt-mismatch');
+    assert.match(desk.host.textContent,/Bake failed: key-mismatch: runner/);
+  } finally {console.warn=warn;desk?.controller.stop();queue.dispose();globalThis.fetch=nativeFetch;}
 });
 await check('manual_key_rejects_saving_and_unknown_lamps', async () => {
   for(const saving of [true,false]) {
@@ -252,6 +270,7 @@ await check('runner_light_callback_can_cancel_before_the_next_light', async () =
   try {
     await until(()=>notified.length&&!desk.controller.state().baking,'callback cancellation');
     assert.deepEqual(notified,[1]);assert.equal(desk.controller.state().done,1);
+    assert.equal(desk.controller.state().settled,false);
   } finally {desk.controller.stop();}
 });
 await check('runner_empty_house_receipt_is_opt_in_and_default_auto_path_is_unchanged', async () => {
@@ -264,7 +283,57 @@ await check('runner_empty_house_receipt_is_opt_in_and_default_auto_path_is_uncha
   try {
     await until(()=>[...desk.server.manifests.values()].some(m=>m.complete===true)&&!desk.controller.state().baking,'empty receipt');
     assert.deepEqual([...desk.server.manifests.values()][0].lights,{});
+    assert.equal(desk.controller.state().settled,true);
   } finally {desk.controller.stop();}
+});
+await check('settled_waits_for_round_stamp_and_resets_on_new_run_and_cancel', async () => {
+  let stampStarted, releaseStamp;
+  const stamping = new Promise(resolve => stampStarted = resolve);
+  const holdStamp = new Promise(resolve => releaseStamp = resolve);
+  const desk = await context('max', null, [], {poll:0, runtime:{allowEmpty:true},
+    api:async(path, init, next) => {
+      if (init?.method === 'PUT' && JSON.parse(init.body).complete) {
+        stampStarted(); await holdStamp;
+      }
+      return next(path, init);
+    }});
+  try {
+    assert.equal(desk.controller.state().settled,false,'startup has no settlement');
+    await stamping;
+    assert.equal(desk.controller.state().settled,false,'the manifest write is still in flight');
+    releaseStamp();
+    await until(() => desk.controller.state().settled,'empty bake stamps its round');
+    const again = desk.controller.start();
+    assert.equal(desk.controller.state().settled,false,'starting another run clears settlement');
+    await again;
+    assert.equal(desk.controller.state().settled,true);
+    desk.controller.cancel();
+    assert.equal(desk.controller.state().settled,false,'cancel clears settlement');
+  } finally { releaseStamp(); desk.controller.stop(); }
+});
+await check('forced_mount_runs_once_and_resumes_the_same_job', async () => {
+  const forceRound = 'forced-job-123';
+  let first, resumed, complete;
+  first = await context('max', null, null, {poll:0, runtime:{forceRound,
+    onLight: state => { if (state.baked.length === 2) first.controller.cancel(); }}});
+  try {
+    await until(() => first.controller.state().baked.length && !first.controller.state().baking,'first claim interrupted');
+    const {key,baked} = first.controller.state();
+    assert.deepEqual(baked,['k1','k2']);
+    assert.equal(first.server.manifests.get(key).forceRound,forceRound);
+    first.controller.stop();
+    resumed = await context('max', first.server, null, {poll:0, runtime:{forceRound}});
+    await until(() => resumed.controller.state().baked.length && !resumed.controller.state().baking,'same id resumes');
+    assert.deepEqual(resumed.controller.state().baked,['h1','c1']);
+    const manifest = first.server.manifests.get(key);
+    assert.equal(manifest.complete,true);
+    assert.ok(Object.values(manifest.lights).every(entry => entry.forceRound === forceRound));
+    assert.equal(resumed.controller.state().settled,true);
+    resumed.controller.stop();
+    complete = await context('max', first.server, null, {poll:0, runtime:{forceRound}});
+    await until(() => complete.controller.state().settled,'same id can also resume a completed job');
+    assert.deepEqual(complete.controller.state().baked,[]);
+  } finally {first.controller.stop();resumed?.controller.stop();complete?.controller.stop();}
 });
 await check('merged_array_layer_limit_keeps_lights_real_time_and_accepts_the_boundary', async () => {
   const limited = await context('high',null,null,{maxArrayLayers:1,poll:0});
@@ -344,6 +413,7 @@ await check('material_revision_invalidates_bake_and_refreshes_affected_clones', 
   const desk = await context('high',null,null,{materialRole:'interior_wall'});
   try {
     await until(() => desk.controller.fresh().length === 4 && !desk.controller.state().baking, 'initial bake');
+    assert.equal(desk.controller.state().settled,true);
     const mesh = covered(desk.out.root).find(m => m.material.userData.materialId === 'material-baked');
     const clone = mesh.material;
     assert.equal(clone.userData.materialRevision,1,'metadata is present before the initial bake');
@@ -355,6 +425,7 @@ await check('material_revision_invalidates_bake_and_refreshes_affected_clones', 
       applyMaterialParams(material,{household:true,revision:2,params:{tint:'#56789a'},maps:{}},{id:'material-baked'},material.name,'high');
     }
     assert.equal(desk.controller.materialsChanged(['material-baked']), true);
+    assert.equal(desk.controller.state().settled,false);
     assert.ok(desk.controller.state().stale.length, 'revision marks existing stale state');
     assert.equal(mesh.material,clone);assert.equal(mesh.material.color.getHexString(),'56789a');
     await desk.controller.refresh();
@@ -1165,6 +1236,324 @@ async function retryClock(work) {
 const outputOf = desk => desk.host.querySelectorAll('output')[0];
 const buttonsOf = desk => desk.host.querySelectorAll('button');
 const signedOut = 'Home Assistant signed this tab out. Open Chauffeur in Home Assistant (or use your usual app address), then press Resume.';
+
+await check('editor_queue_and_runtime_keep_results_current', async () => {
+  const {createBakeQueue, startEditorBake} = await import(file('static/twin/editor/bake_queue.js'));
+  const round = 5, previousFetch = globalThis.fetch;
+  let status = {runner:{connected:false}, active:null, recent:[]};
+  globalThis.fetch = async (url, init) => init?.method === 'POST' && String(url).endsWith('/cancel')
+    ? Response.json({detail:'Cancel was refused'}, {status:503}) : Response.json(status);
+  const queue = createBakeQueue();
+  queue.setRound(round);
+  const background = {...queue, round:()=>round};
+  let desk, release, press;
+  const poll = async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await sleep(0);
+  };
+  try {
+    await queue.ready();
+    for (const interrupt of ['stop', 'materialsChanged', 'relight']) {
+      release = null;
+      let layout = liveLayout([k1, k2, h1, c1]);
+      desk = await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),
+        view:{live:{layout:()=>layout}},runtime:{background},api:async (path,init,next)=>{
+          if (path.endsWith('/lease') && !path.includes('/0000000000000000/') &&
+              JSON.parse(init.body).action === 'acquire' && !release)
+            await new Promise(resolve=>release=resolve);
+          return next(path,init);
+        }});
+      try {
+        press = startEditorBake(queue,desk.controller,()=>round);
+        await until(()=>!!release,'real editor press reaches a lease');
+        const changedState = {...layout, states:{k1:{state:'on',attributes:{rgb_color:[255,0,0]}}},
+          markers:layout.markers.map(m=>({...m,state:'on',rgb_color:[255,0,0]}))};
+        assert.deepEqual(bakeLights(layout,desk.out.root,desk.view.plan),
+          bakeLights(changedState,desk.out.root,desk.view.plan));
+        layout = changedState; await desk.controller.refresh();
+        assert.equal(queue.result(),null,'HA state and colour do not interrupt the bake');
+        if (interrupt === 'relight') {
+          layout = liveLayout([k2,h1,c1]);
+          await desk.controller.refresh();
+        } else desk.controller[interrupt]();
+        const reason = {stop:'The view was rebuilt.',materialsChanged:'A material changed during the bake.',
+          relight:'A lamp changed during the bake.'}[interrupt];
+        assert.equal(queue.result()?.text,'Bake failed: '+reason+' Press Bake lighting again.');
+      } finally {
+        desk.controller.stop(); release?.(); await press;
+      }
+    }
+    desk = await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),
+      runtime:{background}});
+    const first = {id:'first',round,state:'running',created:1};
+    status = {runner:{connected:true},active:first,recent:[]};
+    await poll();
+    assert.equal(queue.result(),null,'another editor starts a new bake');
+    assert.match(desk.host.textContent,/Starting on the PC/);
+    assert.doesNotMatch(desk.host.textContent,/Bake failed/);
+    await assert.rejects(queue.cancel(first.id),/Cancel was refused/);
+    await poll();
+    assert.equal(queue.result()?.text,'Bake failed: Cancel was refused');
+    status.active = null; status.recent = [{...first,state:'done',baked:4}];
+    await poll();
+    assert.equal(queue.result()?.text,'Baked 4 lamps');
+    assert.match(desk.host.textContent,/Baked 4 lamps/);
+    const second = {id:'second',round,state:'running',created:2};
+    status.active = second;
+    await poll();
+    assert.equal(queue.result(),null);
+    status.active = {id:'third',round,state:'queued',created:3};
+    status.recent = [{...second,state:'cancelled'},...status.recent];
+    await poll();
+    assert.equal(queue.result(),null,'a finish cannot replace newer progress');
+    assert.match(desk.host.textContent,/Queued on the PC/);
+    assert.doesNotMatch(desk.host.textContent,/Bake cancelled/);
+  } finally {desk?.controller.stop();queue.dispose();globalThis.fetch=previousFetch;}
+});
+await check('joining_local_press_preserves_lamps_already_baked', async () => {
+  const results = [];
+  let desk, joined = false;
+  desk = await context('high',null,null,{mode:'manual',display:false,poll:0,runtime:{
+    async onLight() {
+      if (!joined) { joined = true; await desk.controller.start(result=>results.push(result)); }
+    }
+  }});
+  try {
+    await desk.controller.start(()=>assert.fail('latest press owns the result'));
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+  } finally {desk.controller.stop();}
+});
+await check('early_forced_failure_cannot_consult_the_previous_baker', async () => {
+  let deny = false;
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>{
+    if (deny && path === 'api/house/models') return Promise.resolve(new Response('',{status:401}));
+    return next(path,init);
+  }});
+  try {
+    await desk.controller.start();
+    assert.equal(desk.controller.state().baked.length,4);
+    deny = true;
+    await desk.controller.now();
+    assert.ok(desk.controller.state().paused);
+    deny = false;
+    await desk.controller.resume();
+    assert.equal(desk.controller.state().baked.length,8);
+  } finally {desk.controller.stop();}
+});
+await check('ordinary_press_after_a_cancelled_rebake_bakes_nothing_fresh', async () => {
+  let armed = false, cancelled = 0;
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>{
+    if (armed && path.endsWith('/lease')) { // before the saved bake records the re-bake, which then resumes by design
+      armed = false; ++cancelled; desk.controller.cancel(); }
+    return next(path,init);
+  }});
+  try {
+    await desk.controller.start();
+    assert.equal(desk.controller.state().baked.length,4);
+    armed = true;
+    await desk.controller.now(()=>{});
+    assert.equal(cancelled,1);
+    const before = desk.controller.state().baked.length, results = [];
+    await desk.controller.start(result=>results.push(result));
+    assert.equal(desk.controller.state().baked.length,before,'the abandoned re-bake must not force every lamp');
+    assert.deepEqual(results,[{state:'done',baked:0}]);
+  } finally {desk.controller.stop();}
+});
+await check('ordinary_press_joining_a_rebake_keeps_it_forced', async () => {
+  let armed = false; const results = [];
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>{
+    if (armed && path.endsWith('/lease')) { armed = false; desk.controller.start(result=>results.push(result)); }
+    return next(path,init);
+  }});
+  try {
+    await desk.controller.start();
+    armed = true;
+    await desk.controller.now(()=>{});
+    assert.equal(armed,false);
+    assert.equal(desk.controller.state().baked.length,8,'every lamp is baked again');
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+  } finally {desk.controller.stop();}
+});
+await check('abandoned_rebake_never_forces_a_later_press_or_resume', async () => {
+  // How the re-bake is withdrawn while its lease is asked for, then what the person presses next.
+  for (const [withdraw, press] of [['cancel','start'],['cancel','resume'],['material','start'],['block','start'],['unwinding','start']]) {
+    let armed = false, reason = '', queued = null; const results = [];
+    const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,blocked:()=>reason,api:(path,init,next)=>{
+      if (armed && path.endsWith('/lease')) {
+        armed = false;
+        if (withdraw === 'material') desk.controller.materialsChanged();
+        else if (withdraw === 'block') { reason = 'Save first'; desk.controller.syncBlocked(); reason = ''; desk.controller.syncBlocked(); }
+        else desk.controller.cancel();
+        if (withdraw === 'unwinding') queued = desk.controller.start(result=>results.push(result));
+      }
+      return next(path,init);
+    }});
+    try {
+      await desk.controller.start();
+      const before = desk.controller.state().baked.length;
+      armed = true;
+      await desk.controller.now(()=>{});
+      assert.equal(armed,false);
+      if (queued) { await queued; await until(()=>results.length===1,'the queued press reports'); }
+      else if (press === 'start') await desk.controller.start(result=>results.push(result));
+      else await desk.controller.resume();
+      assert.equal(desk.controller.state().baked.length,before,`${withdraw} then ${press} forced every lamp`);
+      assert.equal(desk.controller.state().settled,true,`${withdraw} then ${press} did not finish`);
+      if (press === 'start') assert.deepEqual(results,[{state:'done',baked:0}]);
+    } finally {desk.controller.stop();}
+  }
+});
+await check('failed_then_cancelled_rebake_does_not_come_back_with_resume', async () => {
+  let deny = false;
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>
+    deny && path === 'api/house/models' ? Promise.resolve(new Response('',{status:503})) : next(path,init)});
+  try {
+    await desk.controller.start();
+    deny = true;
+    await desk.controller.now(()=>{});
+    assert.ok(desk.controller.state().retryAt,'the re-bake is waiting to retry');
+    desk.controller.cancel(); deny = false;
+    await desk.controller.resume();
+    assert.equal(desk.controller.state().baked.length,4);
+  } finally {desk.controller.stop();}
+});
+await check('press_joining_a_retrying_rebake_without_a_report_keeps_it_forced', async () => {
+  let deny = false; const results = [];
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>
+    deny && path === 'api/house/models' ? Promise.resolve(new Response('',{status:503})) : next(path,init)});
+  try {
+    await desk.controller.start();
+    deny = true;
+    await desk.controller.now();
+    assert.ok(desk.controller.state().retryAt);
+    deny = false;
+    await desk.controller.start(result=>results.push(result));
+    assert.equal(desk.controller.state().baked.length,8);
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+  } finally {desk.controller.stop();}
+});
+await check('rebake_cancelled_during_startup_does_not_force_the_next_press', async () => {
+  const server = fakeServer({leaseRequired:true});
+  const seeded = await context('high',server,null,{mode:'manual',display:false,poll:0});
+  try { await seeded.controller.start(); } finally {seeded.controller.stop();}
+  const desk = await context('high',server,null,{mode:'manual',display:false,poll:0});
+  const results = [];
+  try {
+    const first = desk.controller.now(()=>{});
+    desk.controller.cancel();
+    await desk.controller.start(result=>results.push(result));
+    await first;
+    assert.deepEqual(results,[{state:'done',baked:0}]);
+  } finally {desk.controller.stop();}
+});
+await check('rebake_pressed_while_a_bake_finishes_still_runs', async () => {
+  let armed = true; const results = [];
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>{
+    // The last manifest write of an ordinary bake: every lamp is stored, the run has not ended.
+    if (armed && init?.method === 'PUT' && JSON.parse(init.body).complete === true) {
+      armed = false; desk.controller.now(result=>results.push(result)); }
+    return next(path,init);
+  }});
+  try {
+    await desk.controller.start();
+    assert.equal(armed,false);
+    await until(()=>results.length===1,'the re-bake reports');
+    assert.equal(desk.controller.state().baked.length,8);
+    assert.equal(results[0].state,'done');
+  } finally {desk.controller.stop();}
+});
+await check('unsettled_forced_run_retains_intent_for_the_next_attempt', async () => {
+  const server = fakeServer({leaseRequired:true});
+  const seeded = await context('high',server,null,{mode:'manual',display:false,poll:0});
+  try { await seeded.controller.now(); }
+  finally {seeded.controller.stop();}
+  const key = seeded.controller.state().key;
+  const saved = server.manifests.get(key);
+  const force = saved.lights.k1.forceRound;
+  assert.ok(force);
+  saved.complete = false;
+  saved.forceRound = force;
+  let competingWrite = false;
+  const desk = await context('high',server,null,{mode:'manual',display:false,poll:0,runtime:{forceRound:force},
+    async api(path,init,next) {
+      if (!competingWrite && path === `api/house/bakes/${key}/lease` &&
+          JSON.parse(init.body).action === 'acquire') {
+        competingWrite = true;
+        delete saved.forceRound;
+        delete saved.lights.k1;
+        for (const light of Object.values(saved.lights)) delete light.forceRound;
+      }
+      return next(path,init);
+    }});
+  const results = [];
+  try {
+    await desk.controller.start(result=>results.push(result));
+    assert.ok(competingWrite,'a newer manifest landed during settlement');
+    assert.equal(results[0]?.state,'failed','the in-tab press ends even without settling');
+    assert.equal(desk.controller.state().settled,false);
+    await desk.controller.start();
+    assert.equal(desk.controller.state().settled,true);
+    assert.ok(Object.values(server.manifests.get(key).lights).every(light=>light.forceRound===force));
+  } finally {desk.controller.stop();}
+});
+await check('local_press_counts_its_own_lamps_across_retry', async () => retryClock(async advance => {
+  const server = fakeServer({leaseRequired:true}); let failed = false;
+  server.fail = (method,path) => {
+    if (!failed && method === 'POST' && path.endsWith('.png') && Object.keys([...server.manifests.values()][0]?.lights || {}).length === 2) {
+      failed = true; return 503;
+    }
+  };
+  const desk = await context('high',server,null,{mode:'manual',poll:0,host:new Node('div')});
+  const results=[], report=result=>results.push(result);
+  try {
+    await desk.controller.start(report);
+    assert.ok(desk.controller.state().retryAt);assert.deepEqual(results,[]);
+    await advance(5000);
+    await until(()=>results.length===1,'retry reports a result');
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+    await desk.controller.start(report);
+    assert.deepEqual(results.at(-1),{state:'done',baked:0});
+    await desk.controller.now(report);
+    assert.deepEqual(results.at(-1),{state:'done',baked:4});
+  } finally {desk.controller.stop();}
+}));
+await check('local_press_silent_on_edit_and_reports_cancel', async () => {
+  let reason='', release;
+  const desk=await context('high',null,null,{mode:'manual',poll:0,blocked:()=>reason,host:new Node('div')});
+  const original=desk.server.api;
+  desk.server.api=async(path,init)=>{
+    if(path.endsWith('/lease')&&!release)await new Promise(resolve=>release=resolve);
+    return original(path,init);
+  };
+  const results=[], report=result=>results.push(result);
+  try {
+    const started=desk.controller.start(report);
+    await until(()=>!!release,'bake reached lease');
+    reason='Saving edits; bake when they land';desk.controller.syncBlocked();release();
+    await started;
+    assert.deepEqual(results,[]);
+    reason='';desk.controller.syncBlocked();
+    const next=desk.controller.start(report);desk.controller.cancel();await next;
+    assert.deepEqual(results,[{state:'cancelled'}]);
+  } finally {desk.controller.stop();}
+});
+await check('local_press_waits_for_resume_before_reporting', async () => {
+  let denied=false;
+  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),api:(path,init,next)=>{
+    if (!denied && path.endsWith('/lease') && !path.includes('/0000000000000000/') && JSON.parse(init.body).action==='acquire') {
+      denied=true;return Promise.resolve(new Response('',{status:401}));
+    }
+    return next(path,init);
+  }});
+  const results=[];
+  try {
+    await desk.controller.start(result=>results.push(result));
+    assert.equal(desk.controller.state().paused,true);
+    assert.deepEqual(results,[]);
+    await desk.controller.resume();
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+  } finally {desk.controller.stop();}
+});
 await check('failed_third_light_retries_plain_and_keeps_finished_lights', async () => retryClock(async advance => {
   const server = fakeServer({leaseRequired:true}); let failed = false;
   server.fail = (method,path) => {
@@ -1358,7 +1747,7 @@ def run():
         data.write_text(json.dumps(job), encoding='utf-8')
         try:
             result = subprocess.run([B.node(), str(driver), str(data), *sys.argv[1:]], capture_output=True,
-                                    text=True, encoding='utf-8', timeout=420)
+                                    text=True, encoding='utf-8', timeout=840)
         except subprocess.TimeoutExpired as exc:
             print((exc.stdout or b'').decode('utf-8', errors='replace'), end='')
             raise

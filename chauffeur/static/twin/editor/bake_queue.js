@@ -44,23 +44,59 @@ export function jobMessage(job, own) {
     || (job.state === 'cancelled' ? 'Cancelled on the PC' : 'PC bake failed');
 }
 
+function resultText({state, baked, error}) {
+  if (state === 'cancelled') return 'Bake cancelled';
+  if (state === 'failed') return 'Bake failed: ' + error;
+  if (baked == null) return 'Lighting bake finished';
+  if (baked === 0) return 'Lighting was already up to date';
+  return baked === 1 ? 'Baked 1 lamp' : `Baked ${baked} lamps`;
+}
+
+export function beginBake(queue, round) {
+  const press = queue?.begin?.(round);
+  return (outcome, resultRound = round) => queue?.report?.(
+    {state: outcome.state, text: resultText(outcome), round: resultRound}, press);
+}
+
 // One queue per editor, shared by lighting controls and Publish.
-export function createBakeQueue() {
+export function createBakeQueue({keyParts} = {}) {
   let value = {runner: {connected: false}, active: null, recent: []};
+  const unknownRound = Symbol();
+  let lastResult = null, currentRound = unknownRound, currentPress;
   let timer = null, disposed = false, reading = null, revision = 0;
   let known = false, failures = 0, readyTimer = null, settleReady;
   const firstRead = new Promise(resolve => { settleReady = resolve; });
   const observed = new Set(), finished = new Set(), completions = new Set();
   const fallbackCancellations = new Set();
   const listeners = new Set(), halt = new AbortController();
+  const notify = () => { for (const fn of listeners) fn(value); };
+  const matchesRound = round => currentRound === unknownRound || round === currentRound;
+  function report(result, press = currentPress) {
+    if (disposed || press !== currentPress || !matchesRound(result.round)) return;
+    lastResult = result;
+    notify();
+  }
   const emit = () => {
     if (disposed) return;
-    if (['queued', 'running'].includes(value.active?.state)) observed.add(value.active.id);
+    const active = ['queued', 'running'].includes(value.active?.state) ? value.active : null;
+    if (active && !observed.has(active.id)) {
+      if (matchesRound(active.round)) lastResult = null;
+      observed.add(active.id);
+    }
     // History is a baseline. Only work witnessed by this editor can finish here.
     const jobs = (value.recent || []).filter(job => observed.has(job.id) && !finished.has(job.id)
       && ['done', 'failed', 'cancelled'].includes(job.state));
+    const completed = jobs.filter(job => job.error !== 'replaced'
+      && !(job.state === 'cancelled' && fallbackCancellations.has(job.id)));
     for (const job of jobs) { finished.add(job.id); observed.delete(job.id); }
-    for (const fn of listeners) fn(value);
+    // The queue history is newest first. A poll may see several finishes together.
+    const job = completed.find(job => matchesRound(job.round)
+      && (!active || active.round !== job.round || job.created > active.created));
+    if (job) {
+      const error = job.state === 'failed' ? jobMessage(job, keyParts?.()) : undefined;
+      lastResult = {state: job.state, text: resultText({...job, error}), round: job.round};
+    }
+    notify();
     for (const job of jobs) for (const fn of completions) fn(job);
   };
   function markKnown() {
@@ -104,11 +140,10 @@ export function createBakeQueue() {
     })();
     return reading;
   }
-  async function mutate(path, body, enqueue = false) {
+  async function mutate(path, body) {
     ++revision;
     const job = await request(path, body);
     if (!disposed) {
-      if (enqueue) observed.add(job.id);
       ++revision; // Discard a GET begun while this write was in flight, too.
       const active = ['queued', 'running'].includes(job.state);
       value = {...value, active: active ? job : value.active?.id === job.id ? null : value.active,
@@ -121,6 +156,20 @@ export function createBakeQueue() {
   document.addEventListener('visibilitychange', visible);
   poll();
   return {
+    result: () => lastResult,
+    report,
+    begin(round) {
+      currentPress = Symbol();
+      currentRound = round;
+      if (lastResult) { lastResult = null; notify(); }
+      return currentPress;
+    },
+    setRound(round) {
+      if (round === currentRound) return;
+      currentRound = round;
+      if (lastResult && lastResult.round !== round) lastResult = null;
+      notify();
+    },
     known: () => known,
     ready() {
       if (!known && readyTimer === null) readyTimer = setTimeout(() => {
@@ -131,11 +180,17 @@ export function createBakeQueue() {
     disposed: () => disposed,
     connected: () => value.runner?.connected === true,
     active: () => value.active,
-    enqueue: (round, key, publish, force = false) => mutate('', {round, key, publish, force}, true),
+    enqueue: (round, key, publish, force = false) => mutate('', {round, key, publish, force}),
     async cancel(id, {fallback = false} = {}) {
+      const round = value.active?.round, press = currentPress;
       if (fallback) fallbackCancellations.add(id); // Before mutate emits completion.
       try { return await mutate(`/jobs/${encodeURIComponent(id)}/cancel`, {}); }
-      catch (error) { if (fallback) fallbackCancellations.delete(id); throw error; }
+      catch (error) {
+        if (fallback) fallbackCancellations.delete(id);
+        else report({state: 'failed', text: resultText({state: 'failed', error: error.message}),
+          round: currentRound === unknownRound ? round : currentRound}, press);
+        throw error;
+      }
     },
     cancelledForFallback: id => fallbackCancellations.has(id),
     subscribe(fn) { listeners.add(fn); fn(value); return () => listeners.delete(fn); },
@@ -145,23 +200,30 @@ export function createBakeQueue() {
 }
 
 export async function startEditorBake(queue, runtime, getRound, force = false, publishInTab) {
-  await queue.ready?.();
-  if (queue.disposed?.()) return;
-  if (!queue.connected()) {
-    const job = queue.active?.(), round = getRound();
-    if (job?.state === 'queued') {
-      await queue.cancel(job.id, {fallback: true});
-      if (queue.disposed?.()) return;
-      if (getRound() !== round || runtime.active?.() === false || runtime.state?.().blocked)
-        throw new Error('Edit made: press Bake again when the edits are saved.');
+  const round = getRound(), report = beginBake(queue, round);
+  const edited = () => getRound() !== round || runtime.active?.() === false;
+  const editError = () => new Error('Edit made: press Bake again when the edits are saved.');
+  try {
+    await queue.ready?.();
+    if (queue.disposed?.()) return;
+    if (edited()) throw editError();
+    if (!queue.connected()) {
+      const job = queue.active?.();
+      if (job?.state === 'queued') {
+        await queue.cancel(job.id, {fallback: true});
+        if (queue.disposed?.()) return;
+        if (edited() || runtime.state?.().blocked) throw editError();
+      }
+      const start = () => force ? runtime.now(report) : runtime.start(report);
+      return await (job?.state === 'queued' && job.publish && job.round === round
+        ? publishInTab(start) : start());
     }
-    const start = () => force ? runtime.now() : runtime.start();
-    return job?.state === 'queued' && job.publish && job.round === round
-      ? publishInTab(start) : start();
+    const key = await runtime.key();
+    // Atlas preparation can overlap a save or a controller replacement.
+    if (edited() || runtime.state?.().blocked) throw editError();
+    return await queue.enqueue(round, key, false, force);
+  } catch (error) {
+    report({state: 'failed', error: error.message}, edited() ? getRound() : round);
+    throw error;
   }
-  const round = getRound(), key = await runtime.key();
-  // Atlas preparation can overlap a save or a controller replacement.
-  if (getRound() !== round || runtime.active?.() === false || runtime.state?.().blocked)
-    throw new Error('Edit made: press Bake again when the edits are saved.');
-  return queue.enqueue(round, key, false, force);
 }

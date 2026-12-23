@@ -79,6 +79,40 @@ export async function waitForHouse(view, sleep = ms => new Promise(resolve => se
   if (view.yardError) throw view.yardError;
 }
 
+function bakeProgress({done, total, baked}) {
+  const bakedIds = [...new Set(baked)];
+  return {done, total, phase: 'bake', baked: bakedIds.length, baked_ids: bakedIds};
+}
+
+export async function waitForBake(controller, { expectedKey, signal, report, readManifest, now = Date.now,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  let lastManifest = -Infinity, retried = false;
+  while (!signal.aborted) {
+    const state = controller.state();
+    if (state.error) throw Object.assign(new Error(state.error), state.mismatch || {});
+    if (state.blocked && !state.blocked.startsWith('Checking')) throw new Error(state.blocked);
+    await report(bakeProgress(state));
+    if (signal.aborted) return;
+    if (!state.checking && !state.baking && !state.paused && state.retryAt == null) {
+      if (state.settled && state.key === expectedKey) {
+        if (now() - lastManifest < 1000) { await sleep(100); continue; }
+        lastManifest = now();
+        let manifest;
+        try { manifest = await readManifest(); }
+        catch (error) { if (error.status !== 404) throw error; }
+        if (signal.aborted) return;
+        const current = controller.state();
+        if (!current.settled || current.key !== expectedKey) { await sleep(100); continue; }
+        if (manifest?.complete === true) return;
+      }
+      if (retried) throw new Error('The PC bake did not finish every light.');
+      retried = true;
+      controller.start();
+    }
+    await sleep(100);
+  }
+}
+
 export function createRunner({ api, runner, mount, bake, status, reload, now = Date.now, renderer = () => '',
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {} }) {
   let refused = false, active = null, hardwareRenderer = null;
@@ -112,7 +146,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         }
       }, now);
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
-      let error = null, ok = false, mismatch = null;
+      let error = null, ok = false, mismatch = null, bakedIds;
       try {
         const house = await json(api, path + '/house');
         await report(current);
@@ -127,7 +161,10 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
           assertAuth(); if (fault) throw fault;
           if (!active.signal.aborted) {
             current = { ...current, phase: 'bake' };
-            await bake(mounted.view, snapshot, report, active.signal, job.key, job.force === true);
+            await bake(mounted.view, snapshot, report, active.signal, {
+              expectedKey: job.key, forceRound: job.force === true ? job.id : null,
+              setBakedIds: ids => { bakedIds = ids; }
+            });
             assertAuth(); if (fault) throw fault;
             ok = !active.signal.aborted;
           }
@@ -148,7 +185,11 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       if (fault) { ok = false; error = saveError(fault); mismatch = null; }
       let waited = 0, finishStarted = now();
       for (;;) {
-        try { await json(api, path + '/finish', { runner, ok, ...(error ? { error } : {}), ...(mismatch ? {mismatch} : {}) }); break; }
+        try {
+          await json(api, path + '/finish', { runner, ok, baked: bakedIds?.length, baked_ids: bakedIds,
+            ...(error ? {error} : {}), ...(mismatch ? {mismatch} : {}) });
+          break;
+        }
         catch (failure) {
           if (failure.status === 401) throw failure;
           if (failure.status === 409) break; // The job no longer belongs to this runner.
@@ -217,7 +258,6 @@ export async function bootRunner() {
     import('./twin_view.js'), import('./bake/runtime.js'), import('./twin_library.js')]);
   const api = (path, init) => globalThis.fetch(base() + path, init);
   let root;
-  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   runner = createRunner({ api, runner: name, status: text => { output.textContent = text; },
     lastError: sessionStorage.getItem('chf.bake-runner.error') || '',
     rememberError: text => sessionStorage.setItem('chf.bake-runner.error', text),
@@ -230,35 +270,21 @@ export async function bootRunner() {
       view.lighting = house.lighting;
       return { view, dispose: () => view.dispose() };
     },
-    bake: async (view, snapshot, report, signal, expectedKey, force) => {
+    bake: async (view, snapshot, report, signal, { expectedKey, forceRound, setBakedIds }) => {
       await waitForHouse(view);
       if (signal.aborted) return;
-      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, allowEmpty: true, expectedKey,
-        onLight: state => report({ done: state.done, total: state.total, phase: 'bake' }, true) });
+      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, allowEmpty: true, expectedKey, forceRound,
+        onLight: state => report(bakeProgress(state), true) });
       const cancel = () => controller.cancel();
       signal.addEventListener('abort', cancel);
-      let lastManifest = -Infinity;
-      let forced = !force;
       try {
-        while (!signal.aborted) {
-          const state = controller.state();
-          if (state.error) throw Object.assign(new Error(state.error), state.mismatch || {});
-          if (state.blocked && !state.blocked.startsWith('Checking')) throw new Error(state.blocked);
-          await report({ done: state.done, total: state.total, phase: 'bake' });
-          if (signal.aborted) break;
-          if (!forced && state.key === expectedKey && !state.blocked && !state.baking && !state.paused && !state.retryAt) {
-            // now() resolves after the forced run; an old complete manifest is
-            // not evidence that this request has actually re-baked anything.
-            await controller.now(); forced = true; continue;
-          }
-          if (forced && state.key === expectedKey && !state.blocked && !state.baking && !state.stale.length && Date.now() - lastManifest >= 1000) {
-            lastManifest = Date.now();
-            const manifest = await json(snapshot, `api/house/bakes/${expectedKey}`);
-            if (manifest.complete === true) return;
-          }
-          await delay(100);
-        }
-      } finally { signal.removeEventListener('abort', cancel); controller.stop(); }
+        await waitForBake(controller, { expectedKey, signal, report,
+          readManifest: () => json(snapshot, `api/house/bakes/${expectedKey}`) });
+      } finally {
+        signal.removeEventListener('abort', cancel);
+        setBakedIds([...new Set(controller.state().baked)]);
+        controller.stop();
+      }
     }
   });
   while (await runner.step() !== 'reload') { /* A reload ends this document's work. */ }

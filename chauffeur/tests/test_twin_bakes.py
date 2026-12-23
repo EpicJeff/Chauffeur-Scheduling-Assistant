@@ -165,6 +165,53 @@ class Ctx:
 
 # ---------------------------------------------------------------- tests
 
+def test_editor_manifest_follows_undo_and_prefers_incomplete_matches():
+    import json
+    from pathlib import Path
+
+    first, moved, undo = 41, 42, 43
+    history = {first: 'original', moved: 'edited', undo: 'original'}
+    original_key, moved_key, retry_key = (key_of(n) for n in range(1, 4))
+    current = first
+
+    with tempfile.TemporaryDirectory() as directory, Ctx() as c, \
+         patch.object(twin_store, 'DATA_DIR', directory), \
+         patch.object(twin_store, 'rounds', side_effect=lambda: [
+             {'id': round_id, **({'lighting': lighting} if lighting is not None else {})}
+             for round_id, lighting in history.items()]), \
+         patch.object(twin_store, 'round_lighting', side_effect=history.get), \
+         patch.object(twin_store, 'current_id', side_effect=lambda: current):
+        def save(key, round_id, complete, mtime):
+            path = Path(directory) / 'bakes' / key / 'manifest.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({**manifest(), 'round': round_id, 'complete': complete}), encoding='utf-8')
+            os.utime(path, (mtime, mtime))
+
+        def editor_bake():
+            response = c.client.get('/api/house/bakes', headers=c.mum)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        save(original_key, first, True, 100)
+        current = moved
+        assert editor_bake()['key'] == original_key, 'no match falls back to the newest bake'
+        save(moved_key, moved, True, 300)
+        assert editor_bake()['key'] == moved_key
+        current = undo
+        assert editor_bake()['key'] == original_key, 'undo returns the original bake'
+        save(retry_key, undo, False, 200)
+        retry = editor_bake()
+        assert retry['key'] == retry_key and retry['manifest']['complete'] is False
+        save(retry_key, undo, False, 50)
+        assert editor_bake()['key'] == original_key, 'choose the newest matching bake'
+        save(retry_key, undo, False, 100)
+        assert editor_bake()['key'] == original_key, 'complete wins a timestamp tie'
+        save(retry_key, undo, True, 100)
+        assert editor_bake()['key'] == retry_key, 'higher round wins between complete matches'
+        history[first] = history[undo] = None
+        assert editor_bake()['key'] == moved_key, 'absent lighting supplies no evidence of a match'
+
+
 def test_latest_manifest_is_parent_only_metadata_and_signatures_stay_bounded():
     from pathlib import Path
     key = key_of(0xf333)
@@ -1006,6 +1053,7 @@ TESTS = (
     test_grid_atomic_failure_preserves_previous_chunk,
     test_grid_pruned_with_key,
     test_manifest_accepts_grid_fields,
+    test_editor_manifest_follows_undo_and_prefers_incomplete_matches,
     test_latest_manifest_is_parent_only_metadata_and_signatures_stay_bounded,
     test_conditional_page_reads_stat_without_opening_and_detects_damage,
     test_viewer_bake_status_parent_flag_uses_authenticated_identity,

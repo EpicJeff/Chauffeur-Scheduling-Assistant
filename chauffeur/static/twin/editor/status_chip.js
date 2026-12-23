@@ -1,4 +1,4 @@
-import { jobMessage } from './bake_queue.js';
+import { beginBake, jobMessage } from './bake_queue.js';
 
 export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh, reset, confirmReset, queue } = {}) {
   const state = document.createElement('span'), spend = document.createElement('span'), estimate = document.createElement('span');
@@ -72,9 +72,13 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     if (posting || pending || remote() || disposed) return;
     const snapshot = getSnapshot(), bake = runtimeState(), round = snapshot.current_round;
     tell('');
-    if (bake.blocked === 'Saving edits; bake when they land') { tell(bake.blocked); drawPublish(); return; }
     if (fresh(bake)) { await send(round, bake.key); return; }
-    if (bake.blocked) { tell(bake.blocked); drawPublish(); return; }
+    const report = beginBake(queue, round);
+    function bakeFailed(message) {
+      report({state: 'failed', error: message}, getSnapshot().current_round);
+      tell(queue?.report ? 'Publish did not start' : message); drawPublish();
+    }
+    if (bake.blocked) { bakeFailed(bake.blocked); return; }
     const runtime = getRuntime?.();
     if (queue?.ready) {
       posting = true; drawPublish();
@@ -84,24 +88,25 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
         if (getSnapshot().current_round !== round || runtime?.active?.() === false)
           throw new Error('Edit made: publish cancelled');
         if (runtimeState().blocked) throw new Error(runtimeState().blocked);
-      } catch (error) { tell(error.message); return; }
+      } catch (error) { bakeFailed(error.message); return; }
       finally { posting = false; if (!disposed) drawPublish(); }
     }
     if (queue?.connected()) {
-      if (!runtime?.key) { tell('Lighting bake is not available on this view.'); drawPublish(); return; }
+      if (!runtime?.key) { bakeFailed('Lighting bake is not available on this view.'); return; }
       posting = true; drawPublish();
       try {
         const key = await runtime.key();
         if (disposed) return;
-        if (getSnapshot().current_round !== round || runtime.active?.() === false || runtimeState().blocked)
+        if (getSnapshot().current_round !== round || runtime.active?.() === false)
           throw new Error('Edit made: publish cancelled');
+        if (runtimeState().blocked) throw new Error(runtimeState().blocked);
         await queue.enqueue(round, key, true);
-      } catch (error) { tell(error.message); }
+      } catch (error) { bakeFailed(error.message); }
       finally { posting = false; if (!disposed) drawPublish(); }
       return;
     }
-    if (!runtime?.start) { tell('Lighting bake is not available on this view.'); drawPublish(); return; }
-    await publishInTab(() => runtime.start());
+    if (!runtime?.start) { bakeFailed('Lighting bake is not available on this view.'); return; }
+    await publishInTab(() => runtime.start(report));
   });
   // Shared by Publish and Bake taking over an offline queued publish job.
   async function publishInTab(start) {
@@ -124,7 +129,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
   cancel.addEventListener('click', async () => {
     const job = pending ? null : remote();
     if (job) {
-      try { await queue.cancel(job.id); } catch (error) { tell(error.message); }
+      try { await queue.cancel(job.id); } catch (error) { tell(queue.report ? 'Could not cancel publish' : error.message); }
     } else { drop('Publish cancelled'); getRuntime?.()?.cancel?.(); }
     if (!disposed) drawPublish();
   });
@@ -153,12 +158,12 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
   const stopQueue = queue?.subscribe(() => { if (!disposed) drawPublish(); });
   const stopFinished = queue?.onFinished(job => {
     if (disposed) return;
-    if (job.publish) {
+    if (job.publish && job.error !== 'replaced' && !(job.state === 'cancelled' && queue.cancelledForFallback?.(job.id))) {
       if (job.state === 'done' && job.publish_result === 'published') {
         Promise.resolve().then(() => refresh()).catch(error => { if (!disposed) { tell(error.message); drawPublish(); } });
-      } else if (job.state === 'done' || job.state === 'failed' || job.state === 'cancelled') {
-        tell(job.state === 'cancelled' && !job.error ? 'Publish cancelled' : jobMessage(job, getRuntime?.()?.keyParts?.()));
-      }
+      } else if (job.state === 'done' && job.publish_result) tell(jobMessage({publish_result: job.publish_result}));
+      else if (job.state === 'failed') tell('Publish failed');
+      else if (job.state === 'cancelled') tell('Publish cancelled');
     }
     drawPublish();
   });
