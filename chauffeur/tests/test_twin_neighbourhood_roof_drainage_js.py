@@ -96,6 +96,9 @@ function wallRoofContacts(body, meshes) {
    return owner?{section:owner.section,height,normal:hit.face.normal}:null;
   };
   const sillRoofs=lower.filter(s=>s.level!==level.id);
+  // Survey the wall's own storey apart: its main roof can cover a lower roof
+  // on another level, and one ray would stop at the upper of the two.
+  const surveys=[sillRoofs,lower.filter(s=>s.level===level.id)].filter(g=>g.length);
   for(let i=0;i<intervals;i++) {
    const station=length*(i+.5)/intervals;
    const sides=[offset(station,half+.03),offset(station,-half-.03)];
@@ -112,21 +115,23 @@ function wallRoofContacts(body, meshes) {
     }
    }
    const ambiguous=sides.every(p=>contains(outline,p));
-   const side=ambiguous?lowerRoofSide(lower,sides):defaultSide;
-   if(side===null)continue;
-   const point=sides[side],outward=right.map(v=>side?-v:v);
-   if(!ambiguous&&contains(outline,point))continue;
-   const contact=bakedContact(lower,point);
-   if(!contact)continue;
-   const {section,normal}=contact;
-   checked++;
-   const fall=-(normal.x*outward[0]-normal.z*outward[1])/normal.y;
-   if(fall<=.01)continue;
-   const key=section.id+' / '+wall.id;
-   if(!groups.has(key))groups.set(key,{section:section.id,wall:wall.id,feet:0,first:station});
-   const row=groups.get(key);
-   row.feet+=length/intervals;
-   row.last=station;
+   for(const roofs of surveys) {
+    const side=ambiguous?lowerRoofSide(roofs,sides):defaultSide;
+    if(side===null)continue;
+    const point=sides[side],outward=right.map(v=>side?-v:v);
+    if(!ambiguous&&contains(outline,point))continue;
+    const contact=bakedContact(roofs,point);
+    if(!contact)continue;
+    const {section,normal}=contact;
+    checked++;
+    const fall=-(normal.x*outward[0]-normal.z*outward[1])/normal.y;
+    if(fall<=.01)continue;
+    const key=section.id+' / '+wall.id;
+    if(!groups.has(key))groups.set(key,{section:section.id,wall:wall.id,feet:0,first:station});
+    const row=groups.get(key);
+    row.feet+=length/intervals;
+    row.last=station;
+   }
   }
  }
  return {checked,sills:[...sills],falls:[...groups.values()].map(({section,wall,feet,first,last})=>

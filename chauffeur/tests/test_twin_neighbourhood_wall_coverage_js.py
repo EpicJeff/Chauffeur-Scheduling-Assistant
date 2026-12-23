@@ -78,7 +78,7 @@ function exposedWallCoverage(body, w, level, roofs, meshes, ft, floor, openings)
    // The bake groups wall bodies with siding, so a coincident wall-skin
    // hit can survive a reversed wall even though its finish faces inward.
    const wrongFace=side!==authoredSide&&sides.every(p=>contains(level.outline,p));
-   if(!hit||wrongFace)misses.push({wall:w.id,along:+along.toFixed(3),z:+z.toFixed(3),
+   if(!hit||wrongFace)misses.push({wall:w.id,along:+along.toFixed(3),z:+z.toFixed(3),...(!hit&&{noSkin:true}),
     ...(wrongFace&&{wrongFace})});
   }
  }
@@ -89,6 +89,8 @@ async function checkReversedExposedWall(plan, wall, level, roofs, ft, floor, ope
  const reversedPlan=structuredClone(plan),body=reversedPlan.buildings[0];
  const reversed=body.walls.find(w=>w.id===wall.id);
  [reversed.from,reversed.to]=[reversed.to,reversed.from];
+ // Mitred corners run from-left, to-left, to-right, from-right.
+ if(reversed.footprint){const [a,b,c,d]=reversed.footprint;reversed.footprint=[c,d,a,b];}
  const baked=await bakeType(reversedPlan,input.kit,'high');
  const material=new THREE.MeshBasicMaterial();
  const skins=Object.values(baked.source).filter(g=>['cladding','roof'].includes(g.userData.slot.slot));
@@ -99,9 +101,11 @@ async function checkReversedExposedWall(plan, wall, level, roofs, ft, floor, ope
   const {rays,misses}=exposedWallCoverage(body,reversed,level,roofs,meshes,ft,
    {bottom:along=>floor.bottom(length-along)},apertures);
   console.log('EXPOSED_WALL_REVERSED '+JSON.stringify({template:body.id,wall:wall.id,
-   originalRays:original.rays,rays,misses:misses.length}));
+   originalRays:original.rays,rays,misses:misses.length,missedByRay:misses.filter(m=>m.noSkin).length}));
   assert.ok(original.rays>0&&original.misses.length===0,'authored wall must cover the exposed band');
   assert.ok(rays>0&&misses.length>0,'reversing the wall must register exposed-band misses');
+  // C keeps a coincident skin at some stations; B must lose its skin outright.
+  if(body.id==='split_level_b')assert.ok(misses.some(m=>m.noSkin),'a reversed wall must fail the ray test itself');
  }finally{meshes.dispose();baked.dispose();material.dispose();}
 }
 // Find closed ridge ends on this wall's storey in each roof's local frame.
