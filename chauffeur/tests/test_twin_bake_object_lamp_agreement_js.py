@@ -460,6 +460,7 @@ await check('yard seats on a rounding boundary and on sloped ground agree betwee
 // The box around a turned box is larger than the lamp. The turned lit vertices give the real extremes.
 const lampRules = await import(file('static/twin/bake/lamp_placement.js')), { placedLamp } = lampRules;
 const { resolveObjectLightPosition } = await import(file('static/twin/objects.js'));
+const { lampRecordAt } = await import(file('static/twin/lamp_records.js'));
 const tilted = (asset, extra = {}) => makePlan([{ id: 'lamp', asset, object_kind: 'lamp', emissive: true, state: 'settled',
   position: [4, 5], level: 'L1', roll: 45, scale_axes: [3, 3, 3], ...extra }], { position: [0, 0], rotation: 0, base: 0 });
 const eachLit = (root, fn) => root.traverse(o => {
@@ -485,40 +486,35 @@ await check('a tilted two-part lamp without a light point signs the top of its t
 });
 await check('a live lamp without a light point stands where its bake is signed', async () => {
   const plan = tilted(assets['no light point, LODs']), twin = buildTwin(plan, kit, 'max', { viewing: true }); await twin.ready;
-  const signed = lampOf(twin.root, plan).at, box = new THREE.Box3(); let object;
-  eachLit(twin.root, (o, tag) => { object = tag; box.expandByObject(o); });
-  const live = lampRules.litLampPosition(plan, object, null, box); disposeObject(twin.root);
+  const signed = lampOf(twin.root, plan).at, box = new THREE.Box3(); let object, record;
+  eachLit(twin.root, (o, tag) => { object = tag; ({ record } = lampRecordAt(o, tag.id)); box.expandByObject(o); });
+  const live = lampRules.litLampPosition(plan, object.id, record, null, box); disposeObject(twin.root);
   assert.deepEqual([live.x / FT, -live.z / FT, live.y / FT], signed);
-  assert.ok(/litLampPosition\(view\.plan, object, lightPosition, box\)/.test(readFileSync(root + '/static/twin/live/modes.js', 'utf8')), 'live lamps use the shared rule');
+  assert.ok(/litLampPosition\(view\.plan, object\.id, record, lightPosition, box\)/.test(readFileSync(root + '/static/twin/live/modes.js', 'utf8')), 'live lamps use the shared rule');
 });
+const { litExtentStats, litPoints, litExtents } = await import(file('static/twin/lit_extents.js'));
 await check('a relight reads no vertices', async () => {
-  const { litExtentStats: stats } = await import(file('static/twin/lit_extents.js'));
+  const stats = litExtentStats;
   const plan = tilted(assets['no light point, LODs']), twin = buildTwin(plan, kit, 'high', { viewing: false }); await twin.ready;
-  let object; eachLit(twin.root, (o, tag) => { object ||= tag; });
-  const first = placedLamp(plan, object); let scans = stats.scans;
+  let record; eachLit(twin.root, (o, tag) => { record ||= lampRecordAt(o, tag.id).record; });
+  const placed = shown => placedLamp(shown, 'b1:lamp', record), first = placed(plan); let scans = stats.scans;
   try {
-    assert.deepEqual(placedLamp(plan, object), first); assert.equal(stats.scans, scans, 'the same placement is remembered');
+    assert.deepEqual(placed(plan), first); assert.equal(stats.scans, scans, 'the same placement is remembered');
     const slid = structuredClone(plan); slid.buildings[0].items[0].position = [6, 5];
-    near(placedLamp(slid, object).box.min.x - first.box.min.x, 2 * FT, 1e-9, 'a slide moves the remembered bounds');
+    near(placed(slid).box.min.x - first.box.min.x, 2 * FT, 1e-9, 'a slide moves the remembered bounds');
     assert.equal(stats.scans, scans, 'a slide keeps the turn and the size');
-    const rolled = structuredClone(plan); rolled.buildings[0].items[0].roll = 10; placedLamp(rolled, object); placedLamp(rolled, object);
+    const rolled = structuredClone(plan); rolled.buildings[0].items[0].roll = 10; placed(rolled); placed(rolled);
     assert.equal(stats.scans, scans + 1, 'a new turn measures once');
     const again = buildTwin(structuredClone(plan), kit, 'max', { viewing: true }); await again.ready; scans = stats.scans;
-    eachLit(again.root, (o, tag) => placedLamp(plan, tag)); disposeObject(again.root);
+    eachLit(again.root, (o, tag) => placedLamp(plan, tag.id, lampRecordAt(o, tag.id).record)); disposeObject(again.root);
     assert.equal(stats.scans, scans, 'another build of the same lamp is remembered');
   } finally { disposeObject(twin.root); }
 });
 
 // The points behind those answers: one measure per lamp, none kept for a lamp that is gone.
-const { setFlagsFromString } = await import('node:v8'), { runInNewContext } = await import('node:vm');
-setFlagsFromString('--expose_gc'); const collectGarbage = runInNewContext('gc');
-const liveModels = async want => {
-  const { litExtentStats: stats } = await import(file('static/twin/lit_extents.js'));
-  for (let i = 0; i < 20 && stats.models !== want; i++) { await new Promise(r => setTimeout(r, 5)); collectGarbage(); }
-  return stats.models;
-};
+const liveModels = () => litExtentStats.models;
 await check('a hundred lamps at different turns are measured once each', async () => {
-  const { litExtentStats: stats } = await import(file('static/twin/lit_extents.js'));
+  const stats = litExtentStats;
   for (const count of [33, 100]) {
     const plan = tilted(assets['no light point, LODs']), [lamp] = plan.buildings[0].items;
     plan.buildings[0].items = Array.from({ length: count }, (_, i) => ({ ...lamp, id: 'lamp' + i, roll: i * 3 + count / 1000 }));
@@ -532,41 +528,260 @@ await check('a hundred lamps at different turns are measured once each', async (
     } finally { disposeObject(twin.root); }
   }
 });
-await check('lit points live as long as a tag for them, clones included', async () => {
-  const { rememberLitParts, holdLitParts, litExtents, litExtentStats: stats } = await import(file('static/twin/lit_extents.js'));
-  const { syncObjectLight } = await import(file('static/twin/objects.js'));
-  const base = await liveModels(0), pose = turn => ({ position: new THREE.Vector3(), scale: [1, 1, 1],
+await check('lit points live as long as a record for them', async () => {
+  const { LampRecords } = await import(file('static/twin/lamp_records.js'));
+  const base = liveModels(), pose = turn => ({ position: new THREE.Vector3(), scale: [1, 1, 1],
     quaternion: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), turn) });
-  const lamp = top => {
-    const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, top, 0], 3));
-    const material = new THREE.MeshStandardMaterial(), mesh = new THREE.Mesh(geometry, material);
-    material.userData.objectLight = { id: 'x' };
-    mesh.userData.objectLightPlaced = holdLitParts({ seat: 0 }, rememberLitParts([{ geometry, matrix: new THREE.Matrix4() }]));
-    syncObjectLight(mesh); return mesh;
-  };
-  const placedOf = material => material.userData.objectLight.placed, top = (material, turn) => litExtents(placedOf(material), pose(turn)).max.y;
-  let one = lamp(2), two = lamp(2);
-  assert.equal(await liveModels(base + 1), base + 1, 'two lamps alike share their points');
-  let copy = one.material.clone().clone(); assert.notEqual(placedOf(copy), placedOf(one.material), 'three copies the tag');
-  one.geometry.dispose(); one.material.dispose(); one = null;
-  await liveModels(base); near(top(two.material, .1), 2 * Math.cos(.1), 1e-6, 'the other lamp still resolves');
-  two = null; await liveModels(base); assert.equal(stats.models, base + 1, 'a clone alone keeps the points');
-  near(top(copy, .2), 2 * Math.cos(.2), 1e-6, 'a clone never read before measures a new turn');
-  copy = null; assert.equal(await liveModels(base), base, 'the last tag releases the points');
-  // The same material carries another model, or another set of glowing parts, after a rebuild.
-  let kept = lamp(3); const other = lamp(4);
-  kept.userData.objectLightPlaced = other.userData.objectLightPlaced; syncObjectLight(kept);
-  assert.equal(await liveModels(base + 1), base + 1, 'the replaced points are released'); near(top(kept.material, 0), 4, 1e-6, 'and the new ones answer');
+  const lamp = top => ({ seat: 0, lit: litPoints([{ matrix: new THREE.Matrix4(),
+    geometry: new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, top, 0], 3)) }]) });
+  const top = (records, id, turn) => litExtents(records.get(id).lit, pose(turn)).max.y;
+  const live = new LampRecords(), built = new LampRecords();
+  live.set('one', lamp(2)); live.set('two', lamp(2)); assert.equal(liveModels(), base + 1, 'two lamps alike share their points');
+  live.delete('one'); near(top(live, 'two', .1), 2 * Math.cos(.1), 1e-6, 'the other lamp still resolves');
+  built.set('two', live.get('two')); live.dispose(); assert.equal(liveModels(), base + 1, 'a record in another registry keeps the points');
+  near(top(built, 'two', .2), 2 * Math.cos(.2), 1e-6, 'and measures a new turn');
+  // The same lamp gets another model, or another set of glowing parts, after a rebuild.
+  built.set('two', lamp(4)); assert.equal(liveModels(), base + 1, 'the replaced points are released'); near(top(built, 'two', 0), 4, 1e-6, 'and the new ones answer');
+  built.set('two', built.get('two')); assert.equal(liveModels(), base + 1, 'writing the same record again holds it once');
+  built.dispose(); assert.equal(liveModels(), base, 'the last record releases the points');
+  built.set('two', lamp(5)); assert.equal(liveModels(), base, 'a scene that is gone keeps no late lamp');
 });
 await check('a replaced lamp model and a closed editor release their lit points', async () => {
   const tall = 'import-' + '0'.repeat(31) + '1'; rememberImport({ ...plainLod, id: tall, glow: ['Shade'] });
-  const base = await liveModels(0), first = porchPlan(assets['no light point, LODs'], hosts.wall), next = porchPlan(tall, hosts.wall);
+  const base = liveModels(), first = porchPlan(assets['no light point, LODs'], hosts.wall), next = porchPlan(tall, hosts.wall);
   await withEditor(first, 'high', async view => {
-    lampOf(view.scene, first); assert.equal(await liveModels(base + 1), base + 1);
+    lampOf(view.scene, first); assert.equal(liveModels(), base + 1);
     for (const plan of [next, first, next]) { await view.settle(structuredClone(plan)); lampOf(view.scene, plan);
-      assert.equal(await liveModels(base + 1), base + 1, 'only the shown model keeps its points'); }
+      assert.equal(liveModels(), base + 1, 'only the shown model keeps its points'); }
   });
-  assert.equal(await liveModels(base), base, 'a closed editor keeps none');
+  assert.equal(liveModels(), base, 'a closed editor keeps none');
+});
+
+// One placement record per lamp: selecting it, interrupting its patch or failing a rebuild may not change where
+// it is signed or drawn.
+const PLAIN = assets['no light point, LODs'], TALL = 'import-' + '0'.repeat(30) + '20';
+rememberImport({ ...plainLod, id: TALL, glow: ['Shade'] });
+const select = async (view, picked, extra = {}) => {
+  view.setSelection({ selected: picked.length ? 'b1:' + picked.at(-1) : null, room: null,
+    members: picked.map(pieceId => ({ kind: 'item', building: 'b1', pieceId })), ...extra });
+  await view.selectionReady;
+};
+const tagsOf = o => (o.material ? [].concat(o.material) : [])
+  .map(m => m.userData?.objectLight || m.userData?.unlitSource?.userData?.objectLight).filter(Boolean);
+// Signed like the runner, and drawn there: at its light point, or with its lit vertices reaching the signed height.
+const sameLamps = (cold, root, plan, label) => {
+  const shown = readLamps(root, plan), failures = [];
+  for (const [id, want] of Object.entries(cold.signed)) {
+    if (!shown.signed[id]) { failures.push(`${label}, ${id}: not found in the scene`); continue; }
+    failures.push(...differs(want, shown.signed[id], `${label}, ${id} signed`));
+    let at = shown.drawn[id].at;
+    const item = plan.buildings.flatMap(b => (b.items || []).map(i => [`object:${b.id}:${i.id}`, i])).find(([key]) => key === id)[1];
+    if (item.asset !== ids.sconceLod) {
+      const box = new THREE.Box3(), v = new THREE.Vector3();
+      root.traverse(o => {
+        if (!o.isMesh || !tagsOf(o).some(tag => 'object:' + tag.id === id)) return;
+        const p = o.geometry.attributes.position, index = o.geometry.index;
+        for (let i = 0; i < (index?.count ?? p.count); i++) box.expandByPoint(v.fromBufferAttribute(p, index ? index.getX(i) : i).applyMatrix4(o.matrixWorld));
+      });
+      const top = resolveObjectLightPosition(null, box, null); at = [top.x / FT, -top.z / FT, top.y / FT];
+    }
+    const off = Math.hypot(...want.at.map((v, i) => v - at[i]));
+    if (off > 1e-4) failures.push(`${label}, ${id} drawn ${off} ft away`);
+  }
+  return failures;
+};
+const lampGroups = () => ({ 'light point': groupPlan(), 'no light point': groupPlan(b => { for (const i of b.items) i.asset = PLAIN; }) });
+await check('selected lamps take the cold seat through a group move, undo and redo, and when the selection is dropped and made again', async () => {
+  const failures = [], both = ['lamp', 'sconce'];
+  for (const [kind, first] of Object.entries(lampGroups())) {
+    const next = moveLeft(first, [LAMP, SCONCE]), cold = [await coldLamps(next), await coldLamps(first)];
+    for (const tier of ['high', 'low']) await withEditor(first, tier, async view => {
+      const read = (step, plan, i) => failures.push(...sameLamps(cold[i], view.scene, plan, `${kind}, ${step}, ${tier}`));
+      await select(view, both);
+      for (const [i, [step, plan]] of [['move', next], ['undo', first], ['redo', next]].entries()) {
+        await view.settle(structuredClone(plan)); read(step, plan, i % 2);
+      }
+      await select(view, []); read('deselected', next, 0);
+      await select(view, both); read('selected again', next, 0);
+    });
+  }
+  assert.deepEqual(failures, []);
+});
+await check('a selected lamp keeps the cold seat ghosted, in Unlit and on a hidden or faint floor', async () => {
+  const room = { id: 'p1', building: 'b1', level: 'L1', allowed: ['p1'], walls: [] }, both = ['lamp', 'sconce'];
+  const views = {
+    ghosted: [v => select(v, both, { room }), v => select(v, both)],
+    Unlit: [v => v.setViewMode('unlit'), v => v.setViewMode('lit')],
+    'hidden floor': [v => v.showLevels([]), v => v.showLevels(null)],
+    'faint floor': [v => v.showLevels([], { faint: ['b1:L1'] }), v => v.showLevels(null)],
+  };
+  const failures = [];
+  for (const [kind, first] of Object.entries(lampGroups())) {
+    const next = moveLeft(first, [LAMP, SCONCE]), cold = [await coldLamps(next), await coldLamps(first)];
+    for (const [name, [on, off]] of Object.entries(views)) await withEditor(first, 'high', async view => {
+      const read = (step, plan, i) => failures.push(...sameLamps(cold[i], view.scene, plan, `${kind}, ${name}, ${step}`));
+      await select(view, both); await on(view); read('opened', first, 1);
+      await view.settle(structuredClone(next)); read('moved', next, 0);
+      await off(view); await view.selectionReady; read('left', next, 0);
+    });
+  }
+  assert.deepEqual(failures, []);
+});
+await check('a patch stopped after its models arrive changes no lamp, for undo and for a cancelled drag', async () => {
+  const failures = [];
+  for (const [kind, first] of Object.entries(lampGroups())) {
+    const next = structuredClone(first); next.buildings[0].items[0].host.at[0] = -1.42;
+    const cold = await coldLamps(first);
+    for (const tier of ['high', 'low']) await withEditor(first, tier, async view => {
+      const settle = async at => {
+        let calls = 0; view.isGestureActive = () => ++calls >= at;
+        const { path } = await view.settle(structuredClone(next)); view.isGestureActive = () => false; return { path, calls };
+      };
+      const read = step => failures.push(...sameLamps(cold, view.scene, first, `${kind}, ${step}, ${tier}`));
+      // The last checks before installation come after the lamp's model is placed: look back from the end of a whole run.
+      let { calls: at } = await settle(Infinity), stopped = 0;
+      await view.settle(structuredClone(first)); read('undo');
+      for (at += 3; at > 0 && stopped < 3; at--) {
+        const { path } = await settle(at);
+        await view.settle(structuredClone(first)); read(`undo after ${path} at ${at}`);
+        if (path !== 'superseded') continue;
+        stopped++;
+        view.rebuildLevel('b1', 'L1', structuredClone(next), { items: ['lamp'] });
+        if ((await settle(at)).path === 'superseded') assert.equal(view.hasPendingPreview({ release: true }), true, 'the stopped release still owes the seat');
+        view.rebuildLevel('b1', 'L1', structuredClone(first), { items: ['lamp'] });
+        await view.settle(structuredClone(first));
+        assert.equal(view.hasPendingPreview(), false, 'a cancelled drag owes nothing');
+        read(`cancel after a stop at ${at}`);
+      }
+      assert.equal(stopped, 3, 'three stops before installation');
+    });
+  }
+  assert.deepEqual(failures, []);
+});
+await check('when a patch and its rebuild both fail, the same plan still settles to the cold seat, also after a newer drag', async () => {
+  const failures = [], quiet = console.error;
+  const at = (plan, u) => { const next = structuredClone(plan); next.buildings[0].items[0].host.at[0] = u; return next; };
+  const drag = (view, plan) => view.rebuildLevel('b1', 'L1', structuredClone(plan), { items: ['lamp'] });
+  console.error = () => {};
+  try {
+    for (const [kind, first] of Object.entries(lampGroups())) {
+      const plans = { first, next: at(first, -1.42), later: at(first, -1.1) }, cold = {};
+      for (const name of Object.keys(plans)) cold[name] = await coldLamps(plans[name]);
+      const fail = async (view, during = () => {}) => {
+        const { rebuild } = view; let armed = true;
+        view.isGestureActive = () => { if (armed) { armed = false; throw new Error('patch failed'); } return false; };
+        view.rebuild = async () => { during(); throw new Error('rebuild failed'); };
+        try { await assert.rejects(view.settle(structuredClone(plans.next)), /rebuild failed/); }
+        finally { view.rebuild = rebuild; view.isGestureActive = () => false; }
+      };
+      for (const tier of ['high', 'low']) {
+        const settle = async (view, name) => {
+          const { path } = await view.settle(structuredClone(plans[name]));
+          failures.push(...sameLamps(cold[name], view.scene, plans[name], `${kind}, ${name}, ${tier}`)); return path;
+        };
+        await withEditor(first, tier, async view => {
+          drag(view, plans.next); await fail(view);
+          assert.deepEqual([view.hasPendingPreview(), view.hasPendingPreview({ release: true })], [false, false], 'nothing retries by itself');
+          assert.equal(await settle(view, 'next'), 'patch', 'the next settle seats the lamp');
+          assert.equal(await settle(view, 'next'), 'deform', 'and pays once');
+        });
+        await withEditor(first, tier, async view => { await fail(view); await settle(view, 'first'); await settle(view, 'next'); });
+        await withEditor(first, tier, async view => {
+          drag(view, plans.next); await fail(view, () => drag(view, plans.later));
+          assert.equal(view.hasPendingPreview({ release: true }), true, 'the newer drag still owes its seat');
+          await settle(view, 'later'); assert.equal(view.hasPendingPreview(), false);
+        });
+        await withEditor(first, tier, async view => {
+          drag(view, plans.next); await fail(view, () => drag(view, first));
+          assert.equal(view.hasPendingPreview(), false, 'the newer drag went back'); await settle(view, 'first');
+        });
+      }
+    }
+  } finally { console.error = quiet; }
+  assert.deepEqual(failures, []);
+});
+await check('a saved plan whose last digits move a hung lamp is settled, not just accepted', async () => {
+  const first = groupPlan(), saved = structuredClone(first), other = structuredClone(first), failures = [];
+  saved.buildings[0].items[0].host.at[1] += 1e-9; other.buildings[0].items[1].host.at += 1e-9;
+  const cold = await coldLamps(saved);
+  await withEditor(first, 'high', async view => {
+    assert.equal(view.acceptPlan(structuredClone(other)), true, 'a wall lamp has no seat to lose');
+    assert.equal(view.acceptPlan(structuredClone(saved)), false); assert.equal(view.hasPendingPreview(), false, 'a refused plan is not shown');
+    assert.equal((await view.settle(structuredClone(saved))).path, 'patch'); failures.push(...sameLamps(cold, view.scene, saved, 'settled'));
+    assert.equal(view.acceptPlan(structuredClone(saved)), true);
+  });
+  assert.deepEqual(failures, []);
+  assert.match(readFileSync(root + '/static/twin/editor/editor.js', 'utf8'), /view\.acceptPlan\(plan\) !== false/, 'the editor settles a refused answer');
+});
+await check('a model swapped under a selection leaves no old lit points', async () => {
+  const base = liveModels(), first = porchPlan(PLAIN, hosts.wall), next = porchPlan(TALL, hosts.wall);
+  await withEditor(first, 'high', async view => {
+    await select(view, ['lamp']); lampOf(view.scene, first);
+    for (const [step, plan] of [['swap', next], ['undo', first], ['redo', next]]) {
+      await view.settle(structuredClone(plan)); lampOf(view.scene, plan);
+      assert.equal(liveModels(), base + 1, `${step}, selected`);
+    }
+    await select(view, []); lampOf(view.scene, next); assert.equal(liveModels(), base + 1, 'deselected');
+  });
+  assert.equal(liveModels(), base, 'a closed editor keeps none');
+});
+// The harness replaces the yard with a stub. A second copy of the view draws the real one.
+registerHooks({ resolve(spec, ctx, next) {
+  return spec === './twin_yard.js' && ctx.parentURL?.endsWith('?real-yard') ? { url: file('static/twin/twin_yard.js'), shortCircuit: true } : next(spec, ctx);
+}, load(url, ctx, next) {
+  return url.endsWith('?real-yard') ? { ...next(url, { ...ctx, format: 'module' }), format: 'module' } : next(url, ctx);
+} });
+await check('a fence lamp turned, swapped and removed in the open editor signs the cold seat and leaves no lit points', async () => {
+  const { mountTwin: mountReal } = await import(file('static/twin/twin_view.js') + '?real-yard');
+  const first = sitePlan(PLAIN, fenceFace([2, .02, 3]), fence), swapped = sitePlan(TALL, fenceFace([2, .02, 3]), fence);
+  const turned = structuredClone(first), gone = structuredClone(first), want = new Map(), failures = [];
+  turned.site.furniture[0].rotation = 30; gone.site.furniture = [];
+  for (const plan of [first, turned, swapped]) want.set(plan, (await yardLamp(plan, 'max', true)).lamp);
+  for (const tier of ['high', 'low']) {
+    const base = liveModels(); location.search = '?test=1&tier=' + tier;
+    const host = new Element(), shell = new Element(); shell.className = 'editor-shell'; shell.append(host);
+    const view = await mountReal(host, { plan: structuredClone(first), kit, tier, bake: false });
+    try {
+      view.materialWatcher?.stop?.();
+      const settled = async plan => {
+        if (plan) await view.settle(structuredClone(plan));
+        for (let i = 0; i < 4000 && view.yardSettling; i++) await new Promise(r => setTimeout(r, 5));
+        assert.equal(view.yardError, null); assert.equal(view.yardSettling, false);
+      };
+      await settled();
+      for (const [step, plan] of [['turned', turned], ['swapped', swapped], ['undo', turned], ['swapped again', swapped], ['first', first]]) {
+        await settled(plan); failures.push(...differs(want.get(plan), lampOf(view.scene, plan), `${step}, ${tier}`));
+        assert.equal(liveModels(), base + 1, `${step}, ${tier}: only the shown model keeps its points`);
+      }
+      await settled(gone); assert.equal(liveModels(), base, `removed, ${tier}`);
+    } finally { view.dispose(); }
+  }
+  assert.deepEqual(failures, []);
+});
+const crowd = (hung, chairs = 200) => groupPlan(b => {
+  const [lamp] = b.items;
+  b.items = [...Array.from({ length: hung }, (_, i) => ({ ...structuredClone(lamp), id: 'hung' + i, host: { ...lamp.host, at: [-1.2 + .9 * i / hung, ...lamp.host.at.slice(1)] } })),
+    ...Array.from({ length: chairs }, (_, i) => ({ id: 'chair' + i, asset: ids.sconceLod, object_kind: 'furniture', state: 'settled', host: { floor: 'r1', u: .1 + .8 * i / chairs, v: .5 } }))];
+});
+await check('a preview does lamp work for piece-hung lamps only', async () => {
+  const texts = {}, work = {}, { stringify } = JSON;
+  const stats = await import(file('static/twin/lamp_records.js')).then(m => m.lampRecordStats, () => null);
+  for (const hung of [0, 10]) await withEditor(crowd(hung), 'high', async view => {
+    const plan = structuredClone(view.plan), chair = plan.buildings[0].items.find(i => i.id === 'chair7');
+    const drag = touched => {
+      let count = 0; const before = { ...stats };
+      JSON.stringify = (...args) => { count++; return stringify(...args); };
+      try { view.rebuildLevel('b1', 'L1', structuredClone(plan), { items: [touched] }); } finally { JSON.stringify = stringify; }
+      return [count, stats && [stats.written - before.written, stats.compared - before.compared]];
+    };
+    for (const v of [.4, .45, .55]) { chair.host.v = v; [texts[hung], work[hung]] = drag('chair7'); }
+    if (!stats) return;
+    const before = stats.compared; assert.equal(view.hasPendingPreview({ release: true }), false, 'every lamp has its seat');
+    assert.equal(stats.compared - before, hung, 'a release compares each piece-hung lamp once');
+    if (hung) { plan.buildings[0].items[3].host.at[0] += .05; assert.deepEqual(drag('hung3')[1], [1, 0], 'one dragged lamp, one record'); }
+  });
+  assert.equal(texts[10], texts[0], 'no lamp record is written out as text');
+  assert.deepEqual(work, { 0: [0, 0], 10: [0, 0] }, 'a dragged chair touches no lamp record');
 });
 
 // Known limit: a Low viewer never loads the full model, so a lamp without a light point is measured on what

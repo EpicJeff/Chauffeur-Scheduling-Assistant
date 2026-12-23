@@ -394,7 +394,7 @@ finish();
 def run():
     baseline = {path: subprocess.check_output(['git', 'show', 'HEAD:chauffeur/' + path],
                 cwd=ROOT, encoding='utf-8') for path in
-                ['static/twin/twin_yard.js', 'static/twin/pool_features.js',
+                ['static/twin/twin_yard.js', 'static/twin/objects.js', 'static/twin/lit_extents.js', 'static/twin/pool_features.js',
                  'static/twin/effects/water_surface.js', 'static/twin/effects/underwater.js',
                  'static/twin/effects/water_ripples.js']}
     node = shutil.which('node')

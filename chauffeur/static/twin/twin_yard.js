@@ -3,7 +3,8 @@ import { instanceHandPlants } from './hand_plant_scene.js';
 import { createPlantCosts } from './plant_cost.js';
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
 import { lawnWidthMm, widthGain } from './grass_field.js';
-import { applyObject, objectShown, objectMaterialKey, sitePieces, placeObjectLight, placementFrame, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
+import { applyObject, objectShown, objectMaterialKey, sitePieces, lampRecord, placementFrame, sourceMaterialOf, expandKeepMaterials } from './objects.js';
+import { LampRecords, bindLampRecords, lampRecordsOf } from './lamp_records.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
 import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_cover.js';
@@ -798,6 +799,12 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
+  // No lights are read from the bake's own yard copies.
+  const lamps = bakeSource || modelSource ? null : new LampRecords();
+  if (lamps) {
+    bindLampRecords(root, lamps);
+    Object.defineProperty(root.userData, 'onDispose', {value: () => lamps.dispose()});
+  }
   const bakePool = renderer ? cardBakePool(renderer) : null;
   let bakePoolHeld = false;
   if (bakePool) { bakePool.users.add(root); bakePoolHeld = true; }
@@ -1456,7 +1463,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             if(transform){model.position.copy(transform.position).multiplyScalar(1/FT);model.quaternion.copy(transform.quaternion);}
             else model.position.set(at[0],at[2]+(f.elevation || 0),-at[1]);
           }else model.position.set(f.at[0], elevation + (f.elevation || 0), -f.at[1]);
-          placeObjectLight(model, f, `site:${f.id || f.at.join(',')}`, seat, modelFrame); syncObjectLight(model);
+          const lampId = `site:${f.id || f.at.join(',')}`, lamp = lamps && lampRecord(model, f, lampId, { seat, frame: modelFrame });
+          if (lamp) lamps.set(lampId, lamp);
           model.traverse(object => {
             Object.assign(object.userData, {pieceId:f.id, kind:(site.planting || []).includes(f) ? 'planting' : 'furniture', visibilityKind: f.object_kind === 'lamp' ? 'fixture' : undefined});
           });
@@ -1900,6 +1908,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       neutralGroup.userData.adoptParts?.({exposure});
     }
     for (const objects of reused.values()) for (const object of objects) root.add(object);
+    if (reused.has('furniture')) lamps?.take(lampRecordsOf(previous));
     for(const cell of root.children)for(const entry of cell.userData.handPlantEntries || [])
       Object.defineProperty(entry.carrier.userData,'plantRenderCell',{value:cell,writable:true,configurable:true});
     if (grassCommit) { const fn = grassCommit; grassCommit = null; fn(); }

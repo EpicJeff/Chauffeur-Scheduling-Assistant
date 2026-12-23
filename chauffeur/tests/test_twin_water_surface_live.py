@@ -26,7 +26,7 @@ STATE = {}
 SERVED = None
 BASELINE = {path: subprocess.check_output(['git', 'show', 'HEAD:chauffeur/' + path],
             cwd=ROOT, encoding='utf-8') for path in
-            ['static/twin/twin_yard.js', 'static/twin/pool_features.js']}
+            ['static/twin/twin_yard.js', 'static/twin/objects.js', 'static/twin/lit_extents.js', 'static/twin/pool_features.js']}
 
 
 def _rect(x, y, width, height=None):
@@ -141,10 +141,11 @@ def scenario_tier(tier):
             }
             const sourceUrl=path=>new URL(window.chfBase+path,location.href).href;
             const data=source=>'data:text/javascript;base64,'+btoa(unescape(encodeURIComponent(source)));
-            const rewrite=(path,source,featureUrl)=>source.replace(/((?:from|import)\s*['"])(\.[^'"]+)(['"])/g,
-                (_,a,s,b)=>a+(s==='./pool_features.js'?featureUrl:new URL(s,sourceUrl(path)).href)+b);
-            const feature=data(rewrite('static/twin/pool_features.js',baseline['static/twin/pool_features.js']));
-            const old=await import(data(rewrite('static/twin/twin_yard.js',baseline['static/twin/twin_yard.js'],feature)));
+            // HEAD's yard brings the HEAD modules listed beside it.
+            const headUrl=path=>data(baseline[path].replace(/((?:from|import)\s*['"])(\.[^'"]+)(['"])/g,(_,a,s,b)=>{
+                const own=s.replace('./','static/twin/');
+                return a+(baseline[own]?headUrl(own):new URL(s,sourceUrl(path)).href)+b;}));
+            const old=await import(headUrl('static/twin/twin_yard.js'));
             const before=await old.buildYard(v.plan,{materials:{},manifest:window.twinManifest},tier);
             const count=g=>g.children.filter(o=>o.isMesh&&o.userData.yardPart==='pool').length;
             const poolBefore=count(before.group),poolAfter=count(yard);

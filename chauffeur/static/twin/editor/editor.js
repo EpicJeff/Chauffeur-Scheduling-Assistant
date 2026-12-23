@@ -390,9 +390,8 @@ export async function boot() {
         if (signature !== lastScene) deferredAnswer = true;
         return;
       }
-      if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.()) {
+      if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.() && view.acceptPlan(plan) !== false) {
         deferredFallback = deferredAnswer = false; lastScene = signature;
-        view.acceptPlan(plan);
         view.lightPreview?.refresh();
         return;
       }

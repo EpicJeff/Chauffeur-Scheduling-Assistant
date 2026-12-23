@@ -13,7 +13,8 @@ import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { resolvePart } from './model_parts.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, placeObjectLight, placementFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
+import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, lampRecord, draftedLamp, placementFrame, expandKeepMaterials } from './objects.js';
+import { LampRecords, bindLampRecords } from './lamp_records.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -239,11 +240,6 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     catch { /* Keep the originals if a model cannot be merged. */ }
     finally { entries.forEach(e => e.geometry.dispose()); }
     if (!geometry) continue;
-    const light = mat.userData?.objectLight;
-    if (light?.lightAt) {
-      const frame = objectLightFrame(entries[0].mesh, light);
-      light.lightAt = new THREE.Vector3(...light.lightAt).applyMatrix4(frame.matrixWorld).applyMatrix4(inverse).toArray();
-    }
     entries.forEach(e => { e.mesh.removeFromParent(); old.add(e.mesh.geometry); });
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.layers.mask = entries[0].mesh.layers.mask;
@@ -1698,7 +1694,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, hostFaces = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -1718,6 +1714,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   };
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const pieces = new BuildingRegistry(), pieceBounds = new BuildingRegistry(), pickObjects = new BuildingRegistry(), roofSurfaces = new BuildingRegistry(), mergeGroups = [], ghostBatches = [];
+  // No lights are read from the bake's own copies, and releaseBakeSource disposes no groups: they keep no records.
+  const lamps = bakeSource ? null : new LampRecords();
+  if (lamps) Object.defineProperty(root.userData, 'onDispose', {value: () => lamps.dispose()});
   const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
@@ -1737,7 +1736,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const pickMaterial = material(() => materials.get('pick') || new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide }));
   const roomLights = [], levelElevations = {}, notes = [], pendingModels = [];
   // First checkpoint exposes the owned resources before generation can yield.
-  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks};
+  const partial = {root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks};
   Object.defineProperty(partial, 'discard', {value() {
     if (root.userData.disposed) return;
     for (const entry of [...pendingFireplaceModels.values()]) entry.cancel?.();
@@ -1878,7 +1877,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       g.userData.buildingId = b.id; g.userData.levelKey = levels[id] ? key : null;
       (groups[id] || groups.levels[key]).add(g);
       if (!['lights', 'cleaners'].includes(id)) mergeGroups.push(g);
+      if (lamps) bindLampRecords(g, lamps);
     }
+    const drafted = piece => {
+      const id = `${b.id}:${piece.id}`;
+      if (lamps && piece.object_kind === 'lamp' && !lamps.has(id)) lamps.set(id, draftedLamp(piece));
+    };
     ordered.forEach(l => { levelElevations[levelKey(l.id)] = base + l.elevation; });
     const wallFull = {}, wallCut = {};
     if (viewing) for (const l of ordered) {
@@ -6453,6 +6457,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (!objectShown(f, showAnchors || !!editableLevel)) return;
       use(owner || f, owner ? 'item' : 'fixture', `fixture:${index}`);
       const l = levels[f.level]; if (!l || !f.rect) return;
+      drafted(f);
       const g = group || local[l.id], [x0, y0, x1, y1] = f.rect;
       const floorRoom = f.host && !f.host.floor ? null
         : b.rooms?.find(r => r.id === f.host?.floor) || roomAt(b, l.id, [(x0+x1)/2, (y0+y1)/2]);
@@ -6507,7 +6512,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       Object.assign(light.userData, activePiece);
       local.lights.add(light); roomLights.push(light);
       const geometry = boxRect(-size / 2, -size / 2, size / 2, size / 2, 0, .05);
-      const object = applyObject(new THREE.Mesh(geometry, fixture), l, { units: 1, id: `${b.id}:${l.id}` });
+      const object = applyObject(new THREE.Mesh(geometry, fixture), l, { units: 1, id: `${b.id}:${l.id}` }); drafted(l);
       object.position.set(l.at[0], y + (l.elevation || 0), -l.at[1]); object.updateMatrixWorld(true);
       bakeMatrix(geometry, object.matrixWorld); mesh(local[level.id], geometry, object.material);
     }
@@ -6569,7 +6574,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       let anchorMaterial = plain(equipment?'equipment':'anchor',equipment?'#8c9399':'#38bdf8');
       if (!anchor.device) {
         const object = applyObject(new THREE.Mesh(geometry, anchorMaterial), anchor, { units: 1, id: `${b.id}:${anchor.id}` });
-        object.updateMatrixWorld(true); bakeMatrix(geometry, object.matrixWorld); anchorMaterial = object.material;
+        object.updateMatrixWorld(true); bakeMatrix(geometry, object.matrixWorld); anchorMaterial = object.material; drafted(anchor);
       }
       geometry.translate(point[0], point[2] + (anchor.elevation || 0), -point[1]);
       if (!equipment) activePiece.editorOverlay = true;
@@ -6743,6 +6748,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }else point=seated.point.map((v,i)=>v+normal[i]*(item.offset || 0));
         setPieceHostCheck(plan,b.id,item,frame,stored,!seated.hit);
       }
+      drafted(item);
       const fallback = fixtureFallbacks.get(item.id);
       // Keep an expired request's fallback separate from shared batches, so a
       // late model can replace just that item without disturbing its neighbours.
@@ -6791,23 +6797,21 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           // item's imported materials (even when its piece id is unchanged).
           cacheModelMaterials(model, 'item:' + b.id + ':' + item.id + ':' + JSON.stringify([asset, model.userData.modelMaterialKey])
             + ':' + objectMaterialKey(item, `${b.id}:${item.id}`, model.userData.modelRecord) + ':' + JSON.stringify([item.model_materials || {},own_glow]), materials);
-          placeObjectLight(model, item, `${b.id}:${item.id}`, seat, frame);
           if (mounted) {
             model.quaternion.copy(mounted.quaternion);
             model.position.copy(mounted.position).divideScalar(FT);
           } else model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
           model.updateMatrixWorld(true);
+          const lamp = lamps && lampRecord(model, item, key, { seat, frame });
+          if (lamp) lamps.set(key, lamp);
           use(item, 'item', item.id);
           if (viewing && ['mower', 'robot_vacuum', 'robot_mop', 'cleaner_dock'].includes(item.object_kind)) {
             Object.assign(model.userData, {twinRobot: true, twinMower: item.object_kind === 'mower', pieceId: item.id, buildingId: b.id, kind: 'item'});
-            syncObjectLight(model);
             retainLod(group, model); registerRecords(); return;
           }
           if (model.isLOD) {
-            syncObjectLight(model);
             retainLod(group, model); registerRecords(); return;
           }
-          syncObjectLight(model, model.matrixWorld);
           model.traverse(object => {
             if (object.isMesh) {
               const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);
@@ -6948,6 +6952,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   // These two shared materials may have no objects in a settled-only plan.
   materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
   if (timing) detail.generate += Math.max(0, performance.now() - generationStart - (detail.materials - materialBefore) - (detail.batch - batchBefore));
-  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks,
+  return { root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks,
     stale: false, get degraded() { return failedModel || [...materials.values()].some(m => m.userData.assetFailed); } };
 }

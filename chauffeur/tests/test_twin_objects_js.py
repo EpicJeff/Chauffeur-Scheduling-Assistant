@@ -155,6 +155,12 @@ console.log('ok a page-relative base loads an import');
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'model/gltf+json' } });
   };
   const nearV = (a, b, eps = 1e-6) => b.forEach((v, i) => assert.ok(Math.abs(a[i] - v) <= eps, `${a} != ${b}`));
+  const { LampRecords, bindLampRecords } = await import(file('static/twin/lamp_records.js'));
+  // What a builder does with a lamp it has placed: its record goes to the registry of the group it stands in.
+  const placeLamp = (group, model, piece, id) => {
+    const records = new LampRecords();
+    bindLampRecords(group, records); records.set(id, objects.lampRecord(model, piece, id)); group.add(model);
+  };
   const worldLightOf = root => {
     let found = null;
     root.traverse(o => {
@@ -173,7 +179,9 @@ console.log('ok a page-relative base loads an import');
     const fallbackProbe = await loadModel(fallbackId, {}, undefined, { tier: 'low' });
     assert.equal(fallbackProbe.userData.heavyStandIn, true);
     for (const [label, m] of [['full', fullProbe], ['early', earlyProbe], ['fallback', fallbackProbe]]) {
-      objects.applyObject(m, { id: 'probe-' + label, object_kind: 'lamp', emissive: true, rotation: 0 }, { units: 1 });
+      const probe = { id: 'probe-' + label, object_kind: 'lamp', emissive: true, rotation: 0 };
+      objects.applyObject(m, probe, { units: 1 });
+      placeLamp(new THREE.Group(), m, probe, probe.id);
       m.updateMatrixWorld(true);
       nearV(worldLightOf(m), [0.2, 1, -0.5], 1e-6);
       disposeObject(m);
@@ -186,7 +194,7 @@ console.log('ok a page-relative base loads an import');
       host.scale.setScalar(.3048); host.position.set(3, 1, -4); host.rotation.y = Math.PI / 5;
       objects.applyObject(m, piece, { id: 'b:lamp-rm' });
       m.position.set(2, 0.5, -3);
-      host.add(m); host.updateMatrixWorld(true);
+      placeLamp(host, m, piece, 'b:lamp-rm'); host.updateMatrixWorld(true);
       const pt = worldLightOf(m);
       disposeObject(m);
       return pt;
@@ -256,7 +264,7 @@ console.log('ok a page-relative base loads an import');
     assert.equal(shade.material.emissive.getHexString(), 'ffd89a');
     assert.equal(shade.material.emissiveIntensity, 1);
     assert.equal(shade.material.userData.objectLight?.id, 'floor-lamp');
-    assert.ok(Array.isArray(shade.material.userData.objectLight?.lightAt), 'shade carries anchor lightAt');
+    assert.deepEqual(objects.lampRecord(root, { id: 'floor-lamp', object_kind: 'lamp' }, 'floor-lamp').lightAt, [0, 1.2, 0], 'the lamp record carries the anchor');
     assert.equal(shadeMat.userData.objectLight, undefined, 'original shade material untouched');
   }
 

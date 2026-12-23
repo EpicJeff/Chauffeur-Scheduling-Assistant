@@ -8,6 +8,7 @@ import { restoreWeatherBase, retainWeatherRanges } from './sky/sky_cover.js';
 export function installOpeningPatch(model, patch, owners, {domains = null, gableOnly = null, onFireplaceModelLoaded = undefined} = {}) {
   const keepMaterials = new Set([...model.materials.values(), ...patch.materials.values()]);
   const patched = new Set();
+  model.lamps?.take(patch.lamps, owners);
   const gableDomains = gableOnly?.size && domains ? new Set([...(domains.gableFull || []), ...(domains.gableCut || [])]) : null;
   const inGableDomain = object => {
     if (!gableDomains) return false;

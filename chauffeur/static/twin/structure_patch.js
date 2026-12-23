@@ -10,6 +10,7 @@ import { roofInStorey, joinedSections, dormerParentsMap } from './twin_roof.js';
 import { porchGutterSections } from './twin_generator.js';
 import { stairOpening } from './twin_ceilings.js';
 import { stairFlights } from './stair_path.js';
+import { pieceLamp } from './lamp_records.js';
 
 export function unionStructureScopes(...scopes) {
   const present = scopes.filter(Boolean);
@@ -326,14 +327,11 @@ export function structurePreview(before, after) {
   return {walls, rooms, porches, roofs, owners: new Set([...walls, ...rooms, ...porches, ...roofs]), preview: true};
 }
 
-// A lamp hung on a piece is seated on that piece's drawn face, and its light is signed with that seat. A
-// deform carries the old seat along, so such a lamp may only move through generation.
-export const pieceLamp = item => item?.object_kind === 'lamp' && !!item.host?.piece;
 const itemById = (b, id) => b.items?.find(p => p.id === id);
 
 // Compute from the complete plan diff, never the editor's optional touched hint.
 // Room boundaries also change the adjacent walls' mitres, caps and floor steps.
-// `unseated` names piece-hung lamps a preview has already deformed: they need a seat even in an equal plan.
+// `unseated` names piece-hung lamps that stand off their seat (lamp_records.js): they need one even in an equal plan.
 export function structurePatch(before, after, stretched = null, unseated = null) {
   const walls = new Set([...changedIds(before.walls || [], after.walls || []), ...stretched?.walls || []]);
   const changedRuns = changedIds(before.runs || [], after.runs || []);
@@ -400,11 +398,12 @@ export function structurePatch(before, after, stretched = null, unseated = null)
     // Non-deformable hosted object transforms (scale, rotation, scale_axes,
     // mirror) patch only their own item/anchor owners without rebuilding.
     const children = new Set(unseated || []);
-    const seating = !!children.size || [...changedIds(before.items || [], after.items || [])]
+    const changed = { items: changedIds(before.items || [], after.items || []), anchors: changedIds(before.anchors || [], after.anchors || []) };
+    const seating = !!children.size || [...changed.items]
       .some(id => pieceLamp(itemById(before, id)) || pieceLamp(itemById(after, id)));
     let eligible = true;
     for (const list of ['items', 'anchors']) {
-      for (const id of changedIds(before[list] || [], after[list] || [])) {
+      for (const id of changed[list]) {
         const a = before[list]?.find(p => p.id === id), b = after[list]?.find(p => p.id === id);
         if (list==='items' && (a?.host?.piece || b?.host?.piece) && !a?.device && !b?.device) {children.add(id);continue;}
         // A plain move keeps its fast deform, unless a piece-hung lamp moves in the same edit: one

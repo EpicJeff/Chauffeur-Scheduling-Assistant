@@ -2,7 +2,8 @@ import { withDraft } from '../draft_mode.js';
 import { jobMessage } from '../editor/bake_queue.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
-import { objectLightAt, resolveObjectLightPosition, sitePieces } from '../objects.js';
+import { objectLightAt, objectLightOf, resolveObjectLightPosition, sitePieces } from '../objects.js';
+import { lampRecordAt } from '../lamp_records.js';
 import { contains, FT } from '../twin_generator.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { loadAtlas, lightmapUniforms, applyChartIndices, chartLightmapUniforms, patchLightmaps, setLightTintColor, tintSum, pickTranscode,
@@ -82,20 +83,21 @@ export function objectLightsOf(root, layout, plan = null) {
   root.updateMatrixWorld(true);
   root.traverse(mesh => {
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
-      const object = material.userData?.objectLight;
+      const object = objectLightOf(material);
       if (!object) continue;
-      if (!rows.has(object.id)) rows.set(object.id, { object, box: new THREE.Box3(), position: null });
+      if (!rows.has(object.id)) rows.set(object.id, { object, record: null, box: new THREE.Box3(), position: null });
       const row = rows.get(object.id); row.box.expandByObject(mesh);
+      row.record ||= lampRecordAt(mesh, object.id)?.record || null;
       row.position ||= objectLightAt(mesh, object);
     }
   });
   const lights = [], replaced = new Set();
-  for (const { object, box, position } of rows.values()) {
+  for (const { object, record, box, position } of rows.values()) {
     const owner = object.entity && markers.find(m => m.entity_id === object.entity);
     if (owner && !object.fire) continue;
     if (owner) replaced.add(owner.device_id);
-    const placed = placedLamp(plan, object);
-    const p = placed ? resolveObjectLightPosition(placed.position, placed.box, object) : resolveObjectLightPosition(position, box, object);
+    const { position: at, box: bounds } = placedLamp(plan, object.id, record) || { position, box };
+    const p = resolveObjectLightPosition(at, bounds, record);
     lights.push({ device: 'object:' + object.id, building: null, level: null, room: null,
       at: [p.x / FT, -p.z / FT, p.y / FT], absolute: true, range: 18 });
   }

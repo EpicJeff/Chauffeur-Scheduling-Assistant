@@ -54,15 +54,15 @@ function surfaceTop(tris,x,y){const hits=[];
   for(let i=0;i<3;i++){const a=t[i],b=t[(i+1)%3];if(Math.abs(a[0]-b[0])<1e-8)continue;
    const u=(x-a[0])/(b[0]-a[0]);if(u>=-1e-6&&u<=1+1e-6)hits.push(a[2]+u*(b[2]-a[2]));}
  }assert.ok(hits.length,'sample hits actual wall face');return Math.max(...hits);}
-// Both complete pre-change modules come from the named baseline commit.
+// The complete pre-change modules come from the named baseline commit, each with its own twin_roof.js and objects.js.
 registerHooks({resolve(spec,ctx,next){
  if(spec==='pre-volumes-generator')return {url:file('static/twin/twin_generator.js')+'?preVolumes',shortCircuit:true};
- if(ctx.parentURL?.endsWith('?preVolumes')&&spec==='./twin_roof.js')return {url:file('static/twin/twin_roof.js')+'?preVolumes',shortCircuit:true};
+ const own=ctx.parentURL?.match(/\?(baseline|preVolumes)$/)?.[0];
+ if(own&&['./twin_roof.js','./objects.js'].includes(spec))return {url:file('static/twin/'+spec.slice(2))+own,shortCircuit:true};
  if(spec==='old-wall-generator')return {url:file('static/twin/twin_generator.js')+'?baseline',shortCircuit:true};
- if(ctx.parentURL?.endsWith('?baseline')&&spec==='./twin_roof.js')return {url:file('static/twin/twin_roof.js')+'?baseline',shortCircuit:true};
  return next(spec,ctx);},load(url,ctx,next){
  if(!url.endsWith('?baseline')&&!url.endsWith('?preVolumes'))return next(url,ctx);
- const name=url.includes('twin_generator.js')?'twin_generator.js':'twin_roof.js';
+ const name=url.match(/([^/]+)\?/)[1];
  return {format:'module',source:(url.endsWith('?preVolumes')?input.preVolumes:input.baseline)[name],shortCircuit:true};}});
 const old=await import('old-wall-generator');
 const preVolumes=await import('pre-volumes-generator');
@@ -373,10 +373,10 @@ finish();
 if __name__ == '__main__':
     baseline = {name: subprocess.check_output(
         ['git', 'show', f'89d9275d:chauffeur/static/twin/{name}'], cwd=ROOT,
-        encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js')}
+        encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js', 'objects.js')}
     pre_volumes = {name: subprocess.check_output(
         ['git', 'show', f'389e44f7^:chauffeur/static/twin/{name}'], cwd=ROOT,
-        encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js')}
+        encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js', 'objects.js')}
     failed = 0
     for driver in (DRIVER, COST, TUCK_COST):
         code, output = run_node(driver, {'root': ROOT.as_posix(), 'baseline': baseline, 'preVolumes': pre_volumes}, timeout=240)
