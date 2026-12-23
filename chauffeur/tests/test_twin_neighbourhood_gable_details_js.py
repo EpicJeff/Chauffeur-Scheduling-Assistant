@@ -173,6 +173,86 @@ function rayHit(source, slots, [x,y,z], direction, distance=3) {
  }finally{material.dispose();}
 }
 
+function shedDetails(id, body, source, fit) {
+ const base=body.base||0;
+ for(const section of body.roof.sections.filter(s=>s.kind==='shed')){
+  const axis=section.low_side[0]==='x'?0:1;
+  const bounds=R.roofBounds(section);
+  for(const across of [axis,1-axis])for(const end of [0,1]){
+   const side=2*end+across,along=1-across,direction=end?1:-1;
+   const depth=Math.abs(bounds[side]-section.rect[side]);
+   for(const fraction of [.13,.37,.63,.87]){
+    const point=[0,0];
+    point[along]=section.rect[along]+fraction*(section.rect[along+2]-section.rect[along]);
+    if(depth>.05){
+     point[across]=section.rect[side]+direction*depth*.68;
+     const height=R.sectionHeight(section,...point);
+     const above=body.roof.sections.some(other=>other!==section&&
+      (R.sectionHeight(other,...point)??-Infinity)>height+.01);
+     if(!above){
+      const underside=rayHit(source,['roof','trim','porch'],[...point,base+height-ROOF_THICKNESS-.13],[0,0,1],.38);
+      assert.ok(underside?.normal[1]<-.1,`${id} ${fit} ${section.id} open overhang underside at ${point}`);
+     }
+    }
+   }
+   if(section.porch||across===axis&&section.low_side[1]===String(end))continue;
+   for(const wall of body.walls.filter(w=>w.exterior&&w.level===section.level&&
+    Math.sign(w.to[along]-w.from[along])*(across===0?1:-1)===direction&&
+    Math.abs(w.from[across]-w.to[across])<1e-6)){
+    const start=Math.max(section.rect[along],Math.min(wall.from[along],wall.to[along]));
+    const finish=Math.min(section.rect[along+2],Math.max(wall.from[along],wall.to[along]));
+    if(finish-start<.1)continue;
+    for(const fraction of [.13,.37,.63,.87]){
+     const point=[0,0],inward=[0,0,0];
+     point[along]=start+fraction*(finish-start);
+     point[across]=wall.from[across]+direction*wall.thickness/2;
+     const height=R.sectionHeight(section,...point);
+     if(height===null)continue;
+     const z=height-ROOF_THICKNESS-.045;
+     const storey=body.levels.find(l=>l.id===wall.level);
+     if(body.openings.some(o=>o.wall===wall.id&&
+      Math.abs(Math.abs(point[along]-wall.from[along])-o.at)<o.width/2+.05&&
+      z>=storey.elevation+o.sill-.05&&z<=storey.elevation+o.head+.05))continue;
+     point[across]+=direction*.18;
+     inward[across]=-direction;
+     const closure=rayHit(source,['cladding','roof','trim'],[...point,base+z],inward,.24);
+     assert.ok(closure,`${id} ${fit} ${section.id} ${wall.id} open wall top at ${point},${z}`);
+    }
+   }
+  }
+ }
+}
+
+function lowShedEdges(body, source) {
+ const [left,right]=['left-shed','right-shed'].map(id=>body.roof.sections.find(s=>s.id===id));
+ const seam=left.rect[2];
+ assert.equal(seam,right.rect[0]);
+ assert.equal(left.plate,right.plate);
+ assert.deepEqual([left.low_side,right.low_side],['x1','x0']);
+ for(const fraction of [.09,.31,.57,.83,.94]){
+  const y=right.rect[1]+fraction*(left.rect[3]-right.rect[1]);
+  for(const offset of [-.16,-.03,0,.03,.16]){
+   const x=seam+offset,section=offset<=0?left:right;
+   const z=R.sectionHeight(section,x,y)+(body.base||0);
+   const hit=rayHit(source,['roof'],[x,y,z+.07],[0,0,-1],.14);
+   assert.ok(hit&&Math.abs(hit.height-z)<.015,`open shed valley at ${x},${y}`);
+  }
+ }
+}
+
+function modernGableFinish(body, source) {
+ const roof=body.roof.sections.find(s=>s.id==='main-gable');
+ const x0=roof.rect[0],y=roof.rect[1],base=body.base||0;
+ for(const [x,id] of [[x0+4,'white_plaster_02'],[x0+8,'lap_siding_cedar'],
+  [x0+13,'lap_siding_cedar'],[x0+20,'white_plaster_02']]){
+  const top=R.sectionHeight(roof,x,y);
+  for(const z of [roof.plate+.38,top-ROOF_THICKNESS-.13]){
+   assert.equal(rayHit(source,['cladding'],[x,y-.8,base+z],[0,1,0],1)?.id,id,
+    `finish above gable plate at ${x},${z}`);
+  }
+ }
+}
+
 async function farmhouseDetails(id, body, source, fit) {
  const [x0,y0,x1]=body.roof.sections[0].rect;
  const base=body.base||0;
@@ -317,6 +397,12 @@ for(const template of input.templates){
      id==='craftsman_a'?{'front-cross/0/body-side-gable':.5}:{});
    });
    if(id.startsWith('contemporary_farmhouse_'))await farmhouseDetails(id,body,source,fit);
+   if(id.startsWith('modern_box_'))await test(id+' '+fit+' shed wall tops, rakes and soffits',
+    ()=>shedDetails(id,body,source,fit));
+   if(id==='modern_box_a')await test(id+' '+fit+' both sheds meet at the open valley',
+    ()=>lowShedEdges(body,source));
+   if(id==='modern_box_b')await test(id+' '+fit+' cedar and stucco follow the gable rake',
+    ()=>modernGableFinish(body,source));
   }finally{bake.dispose();}
   if(id==='contemporary_farmhouse_c'&&fit==='authored'){
    await test('traced trim skips a buried gable even when its rake is exposed',async()=>{
@@ -385,7 +471,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    assert passed + failed == 263, 'gable detail check count'
+    assert passed + failed == 299, 'gable detail check count'
     return code
 
 

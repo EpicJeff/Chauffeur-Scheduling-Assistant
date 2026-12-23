@@ -117,7 +117,22 @@ export function splitCladdingFace(geometry, height) {
   const cross=(a,b,c)=>(b[axis]-a[axis])*(c[1]-a[1])-(b[1]-a[1])*(c[axis]-a[axis]);
   const half=list=>{const out=[];for(const p of list){while(out.length>1&&cross(out.at(-2),out.at(-1),p)<=1e-9)out.pop();out.push(p);}return out;};
   const polygon=[...half(unique).slice(0,-1),...half([...unique].reverse()).slice(0,-1)];
-  const n=new THREE.Vector3().fromBufferAttribute(geometry.attributes.normal,0);
+  // A mitre sliver can overwrite the normal at a shared hull vertex.
+  // Use the winding of the largest triangle as the reference for this face.
+  const n=new THREE.Vector3(), a=new THREE.Vector3(), b=new THREE.Vector3(), c=new THREE.Vector3();
+  let largestAreaSq=0;
+  for(let i=0;i<pos.count;i+=3) {
+    a.fromBufferAttribute(pos,i);
+    b.fromBufferAttribute(pos,i+1).sub(a);
+    c.fromBufferAttribute(pos,i+2).sub(a);
+    const areaSq=b.cross(c).lengthSq();
+    if(areaSq>largestAreaSq) {
+      largestAreaSq=areaSq;
+      n.copy(b);
+    }
+  }
+  if(!largestAreaSq)return [null,null];
+  n.normalize();
   return [clip(polygon,1,height,-1),clip(polygon,1,height,1)].map(poly=>{
     const values=[];
     for(let i=1;i+1<poly.length;i++) {
@@ -130,7 +145,15 @@ export function splitCladdingFace(geometry, height) {
     }
     if(!values.length)return null;
     const out=new THREE.BufferGeometry();let offset=0;
-    for(const [name,attr] of attrs){out.setAttribute(name,new THREE.Float32BufferAttribute(values.flatMap(r=>r.slice(offset,offset+attr.itemSize)),attr.itemSize));offset+=attr.itemSize;}
+    for(const [name,attr] of attrs) {
+      const components=values.flatMap(r=>r.slice(offset,offset+attr.itemSize));
+      // Keep intact faces byte-identical because atlas identity hashes normals.
+      if(name==='normal' && polygon.some(r=>!(r[offset]*n.x+r[offset+1]*n.y+r[offset+2]*n.z>=.999))) {
+        for(let i=0;i<components.length;i+=attr.itemSize)n.toArray(components,i);
+      }
+      out.setAttribute(name,new THREE.Float32BufferAttribute(components,attr.itemSize));
+      offset+=attr.itemSize;
+    }
     return out;
   });
 }

@@ -36,12 +36,29 @@ const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
 const {extractExterior}=await import(file('static/twin/neighbourhood/bake.js'));
 const {PICK_LAYER}=await import(file('static/twin/twin_generator.js'));
+const {porchRoofEdges,rakeSides,framingLineAt}=await import(file('static/twin/porch_beams.js'));
 const ft=.3048, tolerance=.005, minArea=.01;
 const garageProbes=[[1.206,-28.776],[10.883,-28.658]];
 const ledgeProbes={
  neo_traditional_d:['main-w4','mudroom-hip',[.94,.08]],
  suburban_garage_a:['garage-w3-1','garage-gable',[.02,-1.12]],
  suburban_1990s_e:['garage-w3-1','garage-roof',[.06,-.14]],
+};
+// Existing conditions in landed templates, in all three depth fits. Compare
+// exact wall and roof-side names so a new finding cannot extend a pin.
+const rimPins={
+ suburban_1990s_d:['garage-double-w0','main-w0','main-w0-1'],
+};
+const openRakePins={
+ contemporary_farmhouse_b:['inset-porch-shed:x0','inset-porch-shed:x1'],
+ contemporary_farmhouse_c:['front-porch-shed:x0','front-porch-shed:x1'],
+ craftsman_a:['porch-shed:x0','porch-shed:x1'],
+ craftsman_b:['entry-shed:x0','entry-shed:x1','wrap-front-shed:x0','wrap-return-shed:y1'],
+ craftsman_c:['porch-shed:x0','porch-shed:x1'],
+ neo_traditional_b:['porch-sweep:x0','porch-sweep:x1'],
+ suburban_1990s_a:['porch-front-roof:x0'],
+ suburban_1990s_d:['garage-skirt:x0'],
+ suburban_garage_a:['entry-shed:x0'],
 };
 
 function verticalHit(faces,[x,y],height,direction) {
@@ -71,6 +88,80 @@ function ledgeContact(body,{roof,wall},[wallId,roofId,offset]) {
  const shingle=verticalHit(roof.filter(f=>f.id===roofId),point,40,-1);
  const cap=verticalHit(wall.filter(f=>f.id===wallId),point,40,-1);
  assert.ok(shingle-cap>.01&&shingle-cap<.25,`${wallId} must terminate inside ${roofId} at ${point}`);
+}
+
+function openShedRakes(body,{beam,wallSide}) {
+ const findings=[];
+ for(const row of porchRoofEdges(body,body.roof.sections,{fitPosts:true})) {
+  const {porch,owner,section,side,axis,other,low,high}=row;
+  if(section.kind!=='shed'||owner.porch_beam===false||!rakeSides(section).includes(side))continue;
+  const sign=side.endsWith('0')?-1:1;
+  for(const fraction of [.2,.5,.8]) {
+   const u=low+(high-low)*fraction, p=[];
+   p[other]=u;p[axis]=framingLineAt(row,u);
+   const beamTop=verticalHit(beam.filter(f=>f.id===porch.id),p,100,-1);
+   const roofBottom=R.heightAt([section],...p)+(body.base||0)-.26;
+   if(!Number.isFinite(beamTop)||roofBottom-beamTop<.08)continue;
+   const origin=new THREE.Vector3(p[0],(roofBottom+beamTop)/2,-p[1]);
+   const outward=axis?new THREE.Vector3(0,0,-sign):new THREE.Vector3(sign,0,0);
+   const ray=new THREE.Ray(origin.addScaledVector(outward,.4),outward.clone().negate());
+   const hit=new THREE.Vector3();
+   if(!wallSide.some(f=>f.id===section.id&&ray.intersectTriangle(...f.points,true,hit)&&hit.distanceTo(origin)<.8)) {
+    findings.push(`${section.id}:${side}`);
+    break;
+   }
+  }
+ }
+ return findings;
+}
+
+function modernPorchContacts(body,{roof,beam},id) {
+ if(id==='modern_box_a') {
+  const slider=body.openings.find(o=>o.id==='front-slider');
+  const carrier=body.walls.find(w=>w.id===slider.wall);
+  const x=carrier.from[0]+slider.at, y=body.porches[0].columns[0].at[1];
+  const underside=verticalHit(beam.filter(f=>f.id==='front-porch'),[x,y],0,1);
+  assert.ok(underside>body.base+slider.head,'front porch beam projects across the slider head');
+ }
+ if(id==='modern_box_b') {
+  const porch=body.porches.find(p=>p.id==='entry-porch');
+  const wall=body.walls.find(w=>w.id==='main-w4');
+  const y=wall.from[1]-wall.thickness/2-.02;
+  const x=porch.columns[0].at[0];
+  assert.ok(Number.isFinite(verticalHit(roof.filter(f=>f.id==='entry-shed'),[x,y],100,-1)),
+   'entry roof must shelter the left recess up to the wall');
+  assert.ok(Number.isFinite(verticalHit(beam.filter(f=>f.id===porch.id),[x,y],0,1)),
+   'left porch beam must reach the recessed wall');
+ }
+}
+
+function boulderSteps(body,steps) {
+ const porch=body.porches.find(p=>p.id==='entry-porch');
+ const {at:[x,y],tread_in}=porch.stairs[0],tread=tread_in/12;
+ const first=verticalHit(steps,[x,y-tread/2],100,-1);
+ const second=verticalHit(steps,[x,y-1.5*tread],100,-1);
+ assert.ok(first<body.base+porch.floor&&first-second>.1&&second>.1,
+  'two exposed steps must descend from the deck to grade');
+}
+
+function denverCorner(body,slots) {
+ const w=body.walls.find(w=>w.id==='main-w3');
+ const [x,y]=w.to, half=w.thickness/2;
+ const material=new THREE.MeshBasicMaterial();
+ const meshes=slots.filter(g=>g.userData.slot.slot==='cladding').map(g=>new THREE.Mesh(g,material));
+ try {
+  for(const height of [1,4,8,9.5,10.05,13,17])for(const offset of [.002,.03,.12]) {
+   const z=body.base+height;
+   const probes=[[[x+half+.45,z,-y+half+offset],[-1,0,0]],
+    [[x+half+offset,z,-y+half+.45],[0,0,-1]]];
+   for(const [origin,direction] of probes) {
+    const ray=new THREE.Raycaster(new THREE.Vector3(...origin).multiplyScalar(ft),new THREE.Vector3(...direction),0,.6*ft);
+    const hit=ray.intersectObjects(meshes,false)[0];
+    assert.ok(hit&&Math.abs(hit.distance/ft-.45)<.001&&hit.face.normal.dot(ray.ray.direction)<-.999,
+     `exterior cladding must meet at the Denver return, ${height} ft above the floor and ${offset} ft from the mitre`);
+   }
+  }
+ } finally {material.dispose();}
 }
 
 // Intersect the whole edge with the projected roof triangles and their
@@ -111,6 +202,8 @@ function exposedCapEdges(roof, edges) {
 function faceKind(range, material) {
  const part=range.bakePart||range.part;
  if(part==='porch-beam')return 'beam';
+ if(range.kind==='porch_stair')return 'stairs';
+ if(range.part==='floor'&&material.name==='siding')return 'rim';
  if(range.kind==='porch_post'&&part==='column')return 'post';
  if(range.kind==='wall'&&['siding','interior_wall','cladding'].includes(material.name))return 'wall';
  if(['gable-skin','gable-end-wall','roof-step','dormer-wall'].includes(part)||
@@ -119,7 +212,7 @@ function faceKind(range, material) {
 }
 
 function collectFaces(twin) {
- const faces={roof:[],wall:[],beam:[],post:[]};
+ const faces={roof:[],wall:[],wallSide:[],rim:[],beam:[],post:[],stairs:[]};
  twin.root.updateMatrixWorld(true);
  twin.root.traverseVisible(mesh=>{
   if(!mesh.isMesh||mesh.layers.isEnabled(PICK_LAYER))return;
@@ -141,9 +234,15 @@ function collectFaces(twin) {
     const normal=points[1].clone().sub(points[0]).cross(points[2].clone().sub(points[0]));
     if(normal.lengthSq()<1e-14)continue;
     normal.normalize();
-    if(['roof','wall'].includes(kind)&&normal.y<=1e-5)continue;
+    if(kind==='roof'&&normal.y<=1e-5)continue;
+    if(kind==='rim'&&Math.abs(normal.y)>1e-5)continue;
+    const verticalWall=kind==='wall'&&Math.abs(normal.y)<=1e-5;
+    if(verticalWall&&material.name==='interior_wall')continue;
+    if(kind==='wall'&&!verticalWall&&normal.y<=1e-5)continue;
     const box=new THREE.Box3().setFromPoints(points);
-    faces[kind].push({points,normal,box,id:range.pieceId,material:material.userData.materialId||material.name});
+    const bucket=verticalWall?'wallSide':kind;
+    faces[bucket].push({points,normal,box,id:range.pieceId,
+     material:material.userData.materialId||material.userData.bakeMaterialId||material.name});
    }
   }
  });
@@ -242,7 +341,7 @@ function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-assert.equal(input.templates.length,19);
+assert.equal(input.templates.length,21);
 let checkedEdges=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
@@ -257,7 +356,7 @@ for(const template of input.templates) {
    let slots=[];
    try {
     await twin.ready;
-    const faces=collectFaces(twin), {roof,wall,beam,post}=faces;
+    const faces=collectFaces(twin), {roof,wall,wallSide,rim,beam,post}=faces;
     assert.ok(roof.length&&wall.length,'the generated roof and wall faces must be surveyed');
     const probes=template.id==='suburban_garage_c'&&fit==='authored'?garageProbes:[];
     if(probes.length)assert.ok(beam.length&&post.length,'the reported porch framing must be surveyed');
@@ -265,14 +364,60 @@ for(const template of input.templates) {
     // Framing can share the trim material and still fight because its
     // independent UVs and normals produce different shading.
     const postContacts=overlaps(post,beam,{distinctMaterials:false});
+    const rimContacts=overlaps(wallSide,rim,{});
+    const openRakes=openShedRakes(plan.buildings[0],faces).sort();
     slots=Object.values(extractExterior(twin,plan,'high'));
+    await test(template.id+' '+fit+' street normals',()=>{
+     const origin=new THREE.Vector3(),edge=new THREE.Vector3(),winding=new THREE.Vector3(),normal=new THREE.Vector3();
+     const short=new Set(),misaligned=new Set();
+     let checkedCladding=0;
+     for(const g of slots) {
+      const {position,normal:normals}=g.attributes, index=g.index;
+      const vertex=i=>index?index.getX(i):i;
+      const {slot,id}=g.userData.slot;
+      const flat=slot==='cladding';
+      for(let i=0;i<(index?.count??position.count);i+=3) {
+       const a=vertex(i),b=vertex(i+1),c=vertex(i+2);
+       origin.fromBufferAttribute(position,a);
+       edge.fromBufferAttribute(position,b).sub(origin);
+       winding.fromBufferAttribute(position,c).sub(origin).crossVectors(edge,winding);
+       // Skip Float32 rounding slivers below 0.0001 sq ft for flat cladding.
+       if(winding.length()/2<=(flat?1e-4*ft*ft:1e-6))continue;
+       if(flat)checkedCladding++;
+       winding.normalize();
+       for(const j of [a,b,c]) {
+        normal.fromBufferAttribute(normals,j);
+        if(!(normal.length()>=.5))short.add(slot);
+        if(!(normal.dot(winding)>=(flat?.999:0)))misaligned.add(slot+':'+id);
+       }
+      }
+     }
+     assert.ok(checkedCladding>0,'each fit must check flat cladding triangles');
+     assert.ok(!short.size&&!misaligned.size,JSON.stringify({short:[...short].sort(),misaligned:[...misaligned].sort()}));
+    });
     const triangles=slots.reduce((sum,g)=>sum+(g.index?.count??g.attributes.position.count)/3,0);
     const exposed=exposedCapEdges(roof,capEdges);
     const wallCaps=proudWallCaps(faces);
     checkedEdges+=capEdges.length;
-    console.log('COPLANAR '+JSON.stringify({id:template.id,fit,roofContacts,postContacts,capEdges:capEdges.length,
+    console.log('COPLANAR '+JSON.stringify({id:template.id,fit,roofContacts,postContacts,rimContacts,openRakes,capEdges:capEdges.length,
      exposed,wallCaps,triangles,draws:slots.length}));
+    if(template.id.startsWith('modern_box_')) {
+     await test(`${template.id} ${fit} porch contacts`,()=>modernPorchContacts(plan.buildings[0],faces,template.id));
+     await test(`${template.id} ${fit} modern window types`,()=>{
+      const windows=plan.buildings[0].openings.filter(o=>o.kind==='window');
+      assert.ok(windows.length&&windows.every(o=>['fixed','picture','casement','slider','awning'].includes(o.window_type)));
+     });
+     if(template.id==='modern_box_b')await test(`${template.id} ${fit} porch steps`,()=>boulderSteps(plan.buildings[0],faces.stairs));
+     if(template.id==='modern_box_a')await test(template.id+' '+fit+' buff brick slot',()=>{
+      assert.ok(slots.some(g=>g.userData.slot.slot==='cladding'&&g.userData.slot.id==='brick_buff'));
+      assert.equal(slots.length,13);
+     });
+     if(template.id==='modern_box_a')await test(`${template.id} ${fit} cladding meets at the inside corner`,()=>denverCorner(plan.buildings[0],slots));
+    }
     assert.deepEqual([...roofContacts,...postContacts],[],'exposed surfaces share a plane');
+    assert.deepEqual([...new Set(rimContacts.map(row=>row.parts[0]))].sort(),rimPins[template.id]||[],
+     'differently finished vertical walls and storey rims share a plane');
+    assert.deepEqual(openRakes,openRakePins[template.id]||[],'open wedge between a shed rake and its porch beam');
     assert.deepEqual(exposed,[],'every recessed cap edge is covered by the generated roof skin');
     assert.deepEqual(wallCaps.proud,[],'wall caps at a bearing contact must stay within the shingles');
     if(probes.length)garageContacts(plan.buildings[0],faces);

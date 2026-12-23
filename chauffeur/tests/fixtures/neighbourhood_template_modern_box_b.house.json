@@ -1,0 +1,1478 @@
+{
+  "format": "chauffeur-house",
+  "format_version": 1,
+  "id": "7e9ccb3fa59653c99699c34fe7183516",
+  "name": "Demo template modern_box_b 100.000%",
+  "created_at": "2026-12-14T00:00:00Z",
+  "created_by": null,
+  "thumbnail": null,
+  "summary": {
+    "building_count": 1,
+    "room_count": 2
+  },
+  "model": {
+    "schema": "chauffeur.twin.plan/2",
+    "units": "ft",
+    "materials": {},
+    "buildings": [
+      {
+        "id": "house",
+        "name": "Demo suburban house",
+        "position": [
+          0,
+          0
+        ],
+        "rotation": 0,
+        "base": 0.8,
+        "footprint": [
+          [
+            -15.4,
+            -24.85
+          ],
+          [
+            25.5,
+            -24.85
+          ],
+          [
+            25.5,
+            19.15
+          ],
+          [
+            6.7,
+            19.15
+          ],
+          [
+            6.7,
+            24.85
+          ],
+          [
+            -11.4,
+            24.85
+          ],
+          [
+            -11.4,
+            19.15
+          ],
+          [
+            -25.5,
+            19.15
+          ],
+          [
+            -25.5,
+            -18.65
+          ],
+          [
+            -15.4,
+            -18.65
+          ]
+        ],
+        "materials": {
+          "siding": {
+            "id": "white_plaster_02",
+            "color": "#c5c4c1"
+          },
+          "trim": {
+            "id": "painted_trim",
+            "color": "#292827"
+          },
+          "roof": {
+            "id": "standing_seam",
+            "color": "#393739"
+          },
+          "door": {
+            "id": "painted_trim",
+            "color": "#a22d25"
+          },
+          "fascia": {
+            "id": "painted_trim",
+            "color": "#292827"
+          }
+        },
+        "levels": [
+          {
+            "id": "main",
+            "elevation": 0,
+            "ceiling": 9.5,
+            "outline": [
+              [
+                -15.4,
+                -24.85
+              ],
+              [
+                25.5,
+                -24.85
+              ],
+              [
+                25.5,
+                19.15
+              ],
+              [
+                6.7,
+                19.15
+              ],
+              [
+                6.7,
+                24.85
+              ],
+              [
+                -11.4,
+                24.85
+              ],
+              [
+                -11.4,
+                19.15
+              ],
+              [
+                -25.5,
+                19.15
+              ],
+              [
+                -25.5,
+                -18.65
+              ],
+              [
+                -15.4,
+                -18.65
+              ]
+            ]
+          },
+          {
+            "id": "upper",
+            "elevation": 10.5,
+            "ceiling": 9,
+            "outline": [
+              [
+                -15.4,
+                -24.85
+              ],
+              [
+                25.5,
+                -24.85
+              ],
+              [
+                25.5,
+                19.15
+              ],
+              [
+                -25.5,
+                19.15
+              ],
+              [
+                -25.5,
+                -18.65
+              ],
+              [
+                -15.4,
+                -18.65
+              ]
+            ]
+          }
+        ],
+        "walls": [
+          {
+            "id": "main-w0",
+            "level": "main",
+            "from": [
+              -15.4,
+              -24.85
+            ],
+            "to": [
+              25.5,
+              -24.85
+            ],
+            "height": 9.7,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -15.15,
+                -24.6
+              ],
+              [
+                25.25,
+                -24.6
+              ],
+              [
+                25.75,
+                -25.1
+              ],
+              [
+                -15.65,
+                -25.1
+              ]
+            ]
+          },
+          {
+            "id": "main-w1",
+            "level": "main",
+            "from": [
+              25.5,
+              -24.85
+            ],
+            "to": [
+              25.5,
+              19.15
+            ],
+            "height": 9.7,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                25.25,
+                -24.6
+              ],
+              [
+                25.25,
+                18.9
+              ],
+              [
+                25.75,
+                19.4
+              ],
+              [
+                25.75,
+                -25.1
+              ]
+            ]
+          },
+          {
+            "id": "main-w2",
+            "level": "main",
+            "from": [
+              25.5,
+              19.15
+            ],
+            "to": [
+              6.7,
+              19.15
+            ],
+            "height": 9.7,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                25.25,
+                18.9
+              ],
+              [
+                6.7,
+                18.9
+              ],
+              [
+                6.7,
+                19.4
+              ],
+              [
+                25.75,
+                19.4
+              ]
+            ]
+          },
+          {
+            "id": "main-w2-1",
+            "level": "main",
+            "from": [
+              6.7,
+              19.15
+            ],
+            "to": [
+              -11.4,
+              19.15
+            ],
+            "height": 9.7,
+            "thickness": 0.5,
+            "exterior": false,
+            "footprint": [
+              [
+                6.7,
+                18.9
+              ],
+              [
+                -11.4,
+                18.9
+              ],
+              [
+                -11.4,
+                19.4
+              ],
+              [
+                6.7,
+                19.4
+              ]
+            ]
+          },
+          {
+            "id": "main-w2-2",
+            "level": "main",
+            "from": [
+              -11.4,
+              19.15
+            ],
+            "to": [
+              -25.5,
+              19.15
+            ],
+            "height": 9.7,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -11.4,
+                18.9
+              ],
+              [
+                -25.25,
+                18.9
+              ],
+              [
+                -25.75,
+                19.4
+              ],
+              [
+                -11.4,
+                19.4
+              ]
+            ]
+          },
+          {
+            "id": "main-w3",
+            "level": "main",
+            "from": [
+              -25.5,
+              19.15
+            ],
+            "to": [
+              -25.5,
+              -18.65
+            ],
+            "height": 9.7,
+            "thickness": 0.5,
+            "exterior": true,
+            "faces": {
+              "right": {
+                "id": "white_plaster_02",
+                "color": "#363638"
+              }
+            },
+            "footprint": [
+              [
+                -25.25,
+                18.9
+              ],
+              [
+                -25.25,
+                -18.4
+              ],
+              [
+                -25.75,
+                -18.9
+              ],
+              [
+                -25.75,
+                19.4
+              ]
+            ]
+          },
+          {
+            "id": "main-w4",
+            "level": "main",
+            "from": [
+              -25.5,
+              -18.65
+            ],
+            "to": [
+              -15.4,
+              -18.65
+            ],
+            "height": 9.7,
+            "thickness": 0.5,
+            "exterior": true,
+            "faces": {
+              "right": {
+                "id": "white_plaster_02",
+                "color": "#363638"
+              }
+            },
+            "footprint": [
+              [
+                -25.25,
+                -18.4
+              ],
+              [
+                -15.15,
+                -18.4
+              ],
+              [
+                -15.65,
+                -18.9
+              ],
+              [
+                -25.75,
+                -18.9
+              ]
+            ]
+          },
+          {
+            "id": "main-w5",
+            "level": "main",
+            "from": [
+              -15.4,
+              -18.65
+            ],
+            "to": [
+              -15.4,
+              -24.85
+            ],
+            "height": 9.7,
+            "thickness": 0.5,
+            "exterior": true,
+            "faces": {
+              "right": {
+                "id": "white_plaster_02",
+                "color": "#363638"
+              }
+            },
+            "footprint": [
+              [
+                -15.15,
+                -18.4
+              ],
+              [
+                -15.15,
+                -24.6
+              ],
+              [
+                -15.65,
+                -25.1
+              ],
+              [
+                -15.65,
+                -18.9
+              ]
+            ]
+          },
+          {
+            "id": "upper-w0",
+            "level": "upper",
+            "from": [
+              -15.4,
+              -24.85
+            ],
+            "to": [
+              -9.5,
+              -24.85
+            ],
+            "height": 9,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -15.15,
+                -24.6
+              ],
+              [
+                -9.5,
+                -24.6
+              ],
+              [
+                -9.5,
+                -25.1
+              ],
+              [
+                -15.65,
+                -25.1
+              ]
+            ]
+          },
+          {
+            "id": "upper-w0-1",
+            "level": "upper",
+            "from": [
+              -9.5,
+              -24.85
+            ],
+            "to": [
+              0,
+              -24.85
+            ],
+            "height": 13.7,
+            "thickness": 0.5,
+            "exterior": true,
+            "faces": {
+              "right": {
+                "id": "lap_siding_cedar",
+                "color": "#bd8a5d"
+              }
+            },
+            "footprint": [
+              [
+                -9.5,
+                -24.6
+              ],
+              [
+                0,
+                -24.6
+              ],
+              [
+                0,
+                -25.1
+              ],
+              [
+                -9.5,
+                -25.1
+              ]
+            ]
+          },
+          {
+            "id": "upper-w0-2",
+            "level": "upper",
+            "from": [
+              0,
+              -24.85
+            ],
+            "to": [
+              25.5,
+              -24.85
+            ],
+            "height": 9,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                0,
+                -24.6
+              ],
+              [
+                25.25,
+                -24.6
+              ],
+              [
+                25.75,
+                -25.1
+              ],
+              [
+                0,
+                -25.1
+              ]
+            ]
+          },
+          {
+            "id": "upper-w1",
+            "level": "upper",
+            "from": [
+              25.5,
+              -24.85
+            ],
+            "to": [
+              25.5,
+              19.15
+            ],
+            "height": 9,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                25.25,
+                -24.6
+              ],
+              [
+                25.25,
+                18.9
+              ],
+              [
+                25.75,
+                19.4
+              ],
+              [
+                25.75,
+                -25.1
+              ]
+            ]
+          },
+          {
+            "id": "upper-w2",
+            "level": "upper",
+            "from": [
+              25.5,
+              19.15
+            ],
+            "to": [
+              -15.4,
+              19.15
+            ],
+            "height": 9,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                25.25,
+                18.9
+              ],
+              [
+                -15.4,
+                18.9
+              ],
+              [
+                -15.4,
+                19.4
+              ],
+              [
+                25.75,
+                19.4
+              ]
+            ]
+          },
+          {
+            "id": "upper-w2-1",
+            "level": "upper",
+            "from": [
+              -15.4,
+              19.15
+            ],
+            "to": [
+              -25.5,
+              19.15
+            ],
+            "height": 5.6,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -15.4,
+                18.9
+              ],
+              [
+                -25.25,
+                18.9
+              ],
+              [
+                -25.75,
+                19.4
+              ],
+              [
+                -15.4,
+                19.4
+              ]
+            ]
+          },
+          {
+            "id": "upper-w3",
+            "level": "upper",
+            "from": [
+              -25.5,
+              19.15
+            ],
+            "to": [
+              -25.5,
+              -18.65
+            ],
+            "height": 5.6,
+            "thickness": 0.5,
+            "exterior": true,
+            "faces": {
+              "right": {
+                "id": "white_plaster_02",
+                "color": "#363638"
+              }
+            },
+            "footprint": [
+              [
+                -25.25,
+                18.9
+              ],
+              [
+                -25.25,
+                -18.4
+              ],
+              [
+                -25.75,
+                -18.9
+              ],
+              [
+                -25.75,
+                19.4
+              ]
+            ]
+          },
+          {
+            "id": "upper-w4",
+            "level": "upper",
+            "from": [
+              -25.5,
+              -18.65
+            ],
+            "to": [
+              -15.4,
+              -18.65
+            ],
+            "height": 5.6,
+            "thickness": 0.5,
+            "exterior": true,
+            "faces": {
+              "right": {
+                "id": "white_plaster_02",
+                "color": "#363638"
+              }
+            },
+            "footprint": [
+              [
+                -25.25,
+                -18.4
+              ],
+              [
+                -15.15,
+                -18.4
+              ],
+              [
+                -15.65,
+                -18.9
+              ],
+              [
+                -25.75,
+                -18.9
+              ]
+            ]
+          },
+          {
+            "id": "upper-w5",
+            "level": "upper",
+            "from": [
+              -15.4,
+              -18.65
+            ],
+            "to": [
+              -15.4,
+              -24.85
+            ],
+            "height": 9,
+            "thickness": 0.5,
+            "exterior": true,
+            "faces": {
+              "right": {
+                "id": "white_plaster_02",
+                "color": "#363638"
+              }
+            },
+            "footprint": [
+              [
+                -15.15,
+                -18.4
+              ],
+              [
+                -15.15,
+                -24.6
+              ],
+              [
+                -15.65,
+                -25.1
+              ],
+              [
+                -15.65,
+                -18.9
+              ]
+            ]
+          },
+          {
+            "id": "rear-w1",
+            "level": "main",
+            "from": [
+              6.7,
+              19.15
+            ],
+            "to": [
+              6.7,
+              24.85
+            ],
+            "height": 9.4,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                6.45,
+                19.4
+              ],
+              [
+                6.45,
+                24.6
+              ],
+              [
+                6.95,
+                25.1
+              ],
+              [
+                6.95,
+                19.4
+              ]
+            ]
+          },
+          {
+            "id": "rear-w2",
+            "level": "main",
+            "from": [
+              6.7,
+              24.85
+            ],
+            "to": [
+              -11.4,
+              24.85
+            ],
+            "height": 9.4,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                6.45,
+                24.6
+              ],
+              [
+                -11.15,
+                24.6
+              ],
+              [
+                -11.65,
+                25.1
+              ],
+              [
+                6.95,
+                25.1
+              ]
+            ]
+          },
+          {
+            "id": "rear-w3",
+            "level": "main",
+            "from": [
+              -11.4,
+              24.85
+            ],
+            "to": [
+              -11.4,
+              19.15
+            ],
+            "height": 9.4,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -11.15,
+                24.6
+              ],
+              [
+                -11.15,
+                19.4
+              ],
+              [
+                -11.65,
+                19.4
+              ],
+              [
+                -11.65,
+                25.1
+              ]
+            ]
+          }
+        ],
+        "openings": [
+          {
+            "id": "red-entry",
+            "kind": "door",
+            "door_style": "full_lite",
+            "at": 11.9,
+            "width": 3,
+            "sill": 0,
+            "head": 7.5,
+            "panels": 1,
+            "wall": "main-w0"
+          },
+          {
+            "id": "corner-front-pair",
+            "kind": "window",
+            "at": 34.2,
+            "width": 7,
+            "sill": 2,
+            "head": 6.7,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "wall": "main-w0"
+          },
+          {
+            "id": "corner-return-pair",
+            "kind": "window",
+            "at": 5.2,
+            "width": 4.5,
+            "sill": 2,
+            "head": 6.7,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "wall": "main-w1"
+          },
+          {
+            "id": "dark-lower-pair",
+            "kind": "window",
+            "at": 5.05,
+            "width": 5.5,
+            "sill": 1.8,
+            "head": 6.8,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "wall": "main-w4"
+          },
+          {
+            "id": "stair-upright",
+            "kind": "window",
+            "at": 2.95,
+            "width": 1.8,
+            "sill": 2.4,
+            "head": 6.9,
+            "panels": 1,
+            "split": "fixed",
+            "window_type": "picture",
+            "wall": "upper-w0"
+          },
+          {
+            "id": "front-ribbon",
+            "kind": "window",
+            "at": 7.5,
+            "width": 9,
+            "sill": 3.4,
+            "head": 6.9,
+            "panels": 3,
+            "split": "fixed",
+            "window_type": "fixed",
+            "wall": "upper-w0-2"
+          },
+          {
+            "id": "balcony-window",
+            "kind": "window",
+            "at": 19,
+            "width": 5.5,
+            "sill": 2.6,
+            "head": 7,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "wall": "upper-w0-2"
+          },
+          {
+            "id": "dark-upper-pair",
+            "kind": "window",
+            "at": 5.05,
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "wall": "upper-w4"
+          },
+          {
+            "kind": "slider",
+            "at": 6,
+            "width": 6,
+            "sill": 0,
+            "head": 6.666666666666667,
+            "panels": 2,
+            "id": "derived-patio-rear-w2",
+            "wall": "rear-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.8,
+            "head": 6.8,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 9.5,
+            "id": "derived-main-w2-1",
+            "wall": "main-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.8,
+            "head": 6.8,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 7,
+            "id": "derived-main-w2-2-1",
+            "wall": "main-w2-2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.8,
+            "head": 6.8,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 12.5,
+            "id": "derived-main-w3-1",
+            "wall": "main-w3",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.8,
+            "head": 6.8,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 25.5,
+            "id": "derived-main-w3-2",
+            "wall": "main-w3",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 12.5,
+            "id": "derived-upper-w3-1",
+            "wall": "upper-w3",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 25.5,
+            "id": "derived-upper-w3-2",
+            "wall": "upper-w3",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 10.5,
+            "id": "derived-upper-w1-1",
+            "wall": "upper-w1",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 22,
+            "id": "derived-upper-w1-2",
+            "wall": "upper-w1",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 33.5,
+            "id": "derived-upper-w1-3",
+            "wall": "upper-w1",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 9,
+            "id": "derived-upper-w2-1",
+            "wall": "upper-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 20.5,
+            "id": "derived-upper-w2-2",
+            "wall": "upper-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 5.5,
+            "sill": 1.4,
+            "head": 4.4,
+            "panels": 2,
+            "split": "fixed",
+            "window_type": "fixed",
+            "at": 32,
+            "id": "derived-upper-w2-3",
+            "wall": "upper-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          }
+        ],
+        "porches": [
+          {
+            "id": "entry-porch",
+            "level": "main",
+            "floor": 0,
+            "polygon": [
+              [
+                -20.5,
+                -30.05
+              ],
+              [
+                6.4,
+                -30.05
+              ],
+              [
+                6.4,
+                -24.85
+              ],
+              [
+                -15.4,
+                -24.85
+              ],
+              [
+                -15.4,
+                -18.65
+              ],
+              [
+                -20.5,
+                -18.65
+              ]
+            ],
+            "columns": [
+              {
+                "at": [
+                  -19.9,
+                  -29.6
+                ],
+                "size": 0.5,
+                "base_size": 0.78,
+                "base_height": 0.25
+              },
+              {
+                "at": [
+                  5.8,
+                  -29.6
+                ],
+                "size": 0.5,
+                "base_size": 0.78,
+                "base_height": 0.25
+              }
+            ],
+            "stairs": [
+              {
+                "at": [
+                  3.4,
+                  -30.05
+                ],
+                "width_ft": 4,
+                "riser_in": 4,
+                "tread_in": 11
+              }
+            ],
+            "materials": {
+              "column": {
+                "id": "lap_siding_cedar",
+                "color": "#bd8a5d"
+              }
+            },
+            "foundation": {
+              "type": "solid",
+              "lip_in": 1,
+              "materials": {
+                "solid": {
+                  "id": "painted_trim",
+                  "color": "#898784"
+                },
+                "posts": null,
+                "beams": null,
+                "skirt": null
+              },
+              "post_in": 6,
+              "post_shape": "square",
+              "spacing_ft": 8,
+              "skirt_inset_in": 0
+            }
+          }
+        ],
+        "roof": {
+          "sections": [
+            {
+              "id": "main-gable",
+              "level": "upper",
+              "kind": "gable",
+              "rect": [
+                -15.4,
+                -24.85,
+                25.5,
+                19.15
+              ],
+              "plate": 19.5,
+              "pitch": 2,
+              "overhang": 1.8,
+              "pitch_source": "photos",
+              "ridge": "y",
+              "edges": [
+                {},
+                {},
+                {},
+                {
+                  "overhang_ft": 0.55
+                }
+              ],
+              "pitches": {
+                "x0": 4
+              }
+            },
+            {
+              "id": "wing-shed",
+              "level": "upper",
+              "kind": "shed",
+              "rect": [
+                -25.5,
+                -18.65,
+                -15.4,
+                19.15
+              ],
+              "plate": 16.133333333333333,
+              "pitch": 4,
+              "overhang": 1.8,
+              "pitch_source": "photos",
+              "low_side": "x0",
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 0.55
+                },
+                {},
+                {}
+              ]
+            },
+            {
+              "id": "entry-shed",
+              "level": "main",
+              "kind": "shed",
+              "rect": [
+                -20.5,
+                -30.05,
+                6.4,
+                -18.65
+              ],
+              "plate": 8.9,
+              "pitch": 2,
+              "overhang": 0.7,
+              "pitch_source": "photos",
+              "low_side": "y0",
+              "porch": true,
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ],
+              "gable_ends": {
+                "x0": "closed",
+                "x1": "closed"
+              }
+            },
+            {
+              "id": "corner-canopy",
+              "level": "main",
+              "kind": "shed",
+              "rect": [
+                12.5,
+                -26.4,
+                26,
+                -21.45
+              ],
+              "plate": 7.9,
+              "pitch": 2,
+              "overhang": 0.55,
+              "pitch_source": "photos",
+              "low_side": "y0",
+              "porch": true,
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ]
+            },
+            {
+              "id": "rear-shed",
+              "level": "main",
+              "kind": "shed",
+              "rect": [
+                -11.4,
+                19.15,
+                6.7,
+                24.85
+              ],
+              "plate": 9.4,
+              "pitch": 1.25,
+              "overhang": 0.65,
+              "pitch_source": "default",
+              "low_side": "y1",
+              "edges": [
+                {
+                  "overhang_ft": 0
+                },
+                {},
+                {},
+                {}
+              ]
+            }
+          ],
+          "extensions": []
+        },
+        "foundation": {
+          "mode": "fixed",
+          "offset_ft": 0,
+          "thickness_ft": 0.8,
+          "materials": {
+            "slab": {
+              "id": "painted_trim",
+              "color": "#85817a"
+            }
+          }
+        },
+        "rooms": [
+          {
+            "id": "main-floor",
+            "name": "Main floor",
+            "level": "main",
+            "polygon": [
+              [
+                -15.4,
+                -24.85
+              ],
+              [
+                25.5,
+                -24.85
+              ],
+              [
+                25.5,
+                19.15
+              ],
+              [
+                -25.5,
+                19.15
+              ],
+              [
+                -25.5,
+                -18.65
+              ],
+              [
+                -15.4,
+                -18.65
+              ]
+            ],
+            "floor_offset_ft": 0
+          },
+          {
+            "id": "rear-floor",
+            "name": "Rear living area",
+            "level": "main",
+            "polygon": [
+              [
+                -11.4,
+                19.15
+              ],
+              [
+                6.7,
+                19.15
+              ],
+              [
+                6.7,
+                24.85
+              ],
+              [
+                -11.4,
+                24.85
+              ]
+            ],
+            "floor_offset_ft": 0
+          }
+        ],
+        "stairs": [],
+        "fixtures": [],
+        "lights": []
+      }
+    ],
+    "site": {
+      "fire_pit": null,
+      "fence": null,
+      "beds": [],
+      "planting": [],
+      "furniture": [],
+      "edges": [],
+      "hardscape": [],
+      "terraces": [],
+      "yard_rooms": [],
+      "mow_zones": [],
+      "devices": [],
+      "compose_overrides": {
+        "removed": [],
+        "moved": {}
+      }
+    }
+  },
+  "size": 13627,
+  "state": {
+    "place": {
+      "buildings": [
+        {
+          "id": "house",
+          "name": "Demo suburban house",
+          "kind": "main_house",
+          "shell": {
+            "storeys": 2,
+            "wall_height": 9.5,
+            "roof": "gable",
+            "pitch": 2,
+            "door_side": "front"
+          }
+        }
+      ],
+      "lot": {
+        "front_bearing_deg": 180
+      },
+      "photo_tags": {}
+    },
+    "sources": [],
+    "page_roles": [],
+    "registrations": []
+  }
+}

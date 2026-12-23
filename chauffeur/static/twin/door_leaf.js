@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-export const DOOR_STYLES = Object.freeze(['six_panel', 'two_panel', 'three_panel', 'four_panel',
-  'five_panel', 'flush', 'full_lite', 'half_lite', 'fifteen_lite', 'louvered']);
+import { DOOR_STYLES } from './door_styles.js';
+
+export { DOOR_STYLES };
 
 export function leafHinges(leaves, hinge = 'left') {
   const firstLeft = leaves % 2 === 0 || hinge !== 'right';

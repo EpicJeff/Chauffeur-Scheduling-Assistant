@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "templates": ["modern_box_a", "modern_box_b"],
   "source": {
     "kind": "library",
     "era": "2000-present",

@@ -514,7 +514,7 @@ const expectedCoverage={
  tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[0,16,0],
  contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
  suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
- shingle_cottage:[0,16,0],modern_box:[0,15,0],pueblo:[0,15,0],
+ shingle_cottage:[0,16,0],modern_box:[2,15,0],pueblo:[0,15,0],
 };
 // Keep a representative of each kit in the default sweep. Pin the seven
 // porch regressions and the three procedural cases with repaired gables.
@@ -579,7 +579,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-assert.equal(cases.length,input.full?506:165,'wall probe case count');
+assert.equal(cases.length,input.full?512:171,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -596,7 +596,7 @@ def main():
     args = parser.parse_args()
     code, rows = run_wall_shards(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(),
                                  demo=neighbourhood_demo('plan'), demoPlan=demo_plan(), full=args.full),
-                                 'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 390)
+                                 'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 390, count=6)
     totals = tuple(sum(row[key] for row in rows) for key in ('wall', 'gable', 'fullStoreyGable', 'band'))
     print('STREET_WALL_TOTALS (wall, gable, full-storey gable, band)', totals)
     corners, roof_joints = (sum(row[key] for row in rows) for key in ('cornerRays', 'roofRays'))
@@ -609,18 +609,23 @@ def main():
     print('STREET_WALL_TOTALS (rim finish rays, fitted skirt faces)', rims, rim_drops)
     # B's shallower step and shorter west wall remove 111 rim stations.
     # Its split front carrier still adds two fitted skirt faces at each depth.
-    assert (rims, rim_drops) == (31540, 45)
+    # The raised porch roofs leave 2,315 Denver and 1,962 Boulder rim
+    # finish rays across the three fits, down 388 and 420 respectively.
+    assert (rims, rim_drops) == (35817, 45)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
-    assert totals == ((160668, 35565, 33450, 21650) if args.full else (59115, 14709, 13857, 21650))
+    # The porch roofs screen 60 Denver and 90 Boulder band rays. Across
+    # three fits each, the modern boxes contribute (2772, 432, 432, 3504).
+    assert totals == ((163440, 35997, 33882, 25154) if args.full else (61887, 15141, 14289, 25154))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
     # the entry tower band finish on suburban_1990s_d and +24 from craftsman_b's
-    # band taking the lap finish. The three farmhouses account for the rest.
-    expected = (3831, 20, 151941, 4210)
+    # band taking the lap finish. The modern boxes add 468 corner rays and
+    # 400 lap-wall and 48 lap-rim triangles over the farmhouse baseline.
+    expected = (4299, 20, 152341, 4258)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

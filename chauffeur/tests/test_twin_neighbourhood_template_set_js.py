@@ -22,6 +22,12 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, temp
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'modern_box_a': dict(door_style='fifteen_lite', garage=[16], dormers=[], cross=[], columns=2, storeys=2,
+                         roofs=['shed', 'shed', 'shed', 'shed'],
+                         front_rail=['front-porch'], reference_author='Thrive Home Builders via U.S. DOE'),
+    'modern_box_b': dict(door_style='full_lite', garage=[], dormers=[], cross=[], columns=2, storeys=2,
+                         roofs=['gable', 'shed', 'shed', 'shed', 'shed'],
+                         reference_author='Boulder ZED Design Build via U.S. DOE'),
     'contemporary_farmhouse_a': dict(garage=[16], dormers=[], cross=['front-cross'], columns=4,
                                     gable_finish={'front-cross': 'board_and_batten'},
                                     storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
@@ -421,7 +427,7 @@ for(const template of input.templates){
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
   console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
-  const minimum=/^(contemporary_farmhouse|craftsman|neo_traditional|suburban_garage)_/.test(label)?.10:.20;
+  const minimum=/^(contemporary_farmhouse|craftsman|modern_box|neo_traditional|suburban_garage)_/.test(label)?.10:.20;
   assert.ok(limit>=minimum||exception,label+' must reach its style minimum or name its evidenced constraint');
   assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   if(exception){
@@ -446,7 +452,7 @@ for(const template of input.templates){
    const buried=[];
    for(const o of c.openings){
     const derived=o.id.startsWith('derived-');
-    if(!derived&&!/^(contemporary_farmhouse|craftsman)_/.test(label))continue;
+    if(!derived&&!/^(contemporary_farmhouse|craftsman|modern_box)_/.test(label))continue;
     const w=c.walls.find(w=>w.id===o.wall),host=c.roof.sections.find(s=>s.id===o.section);
     const level=c.levels.find(l=>l.id===(w||host).level),sill=(w?level.elevation:host.plate)+o.sill;
     const ends=w?[-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/wallLength(w)))
@@ -481,7 +487,9 @@ for(const template of input.templates){
    try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});
     for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
     const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
+    if(evidence.door_style)assert.deepEqual(c.openings.filter(o=>o.door_style).map(o=>o.door_style),[evidence.door_style]);
     if(evidence.storeys)assert.equal(new Set(c.levels.map(l=>l.elevation)).size,evidence.storeys);
+    if(evidence.roofs)assert.deepEqual(c.roof.sections.map(s=>s.kind).sort(),evidence.roofs);
     assert.deepEqual([...new Set(c.roof.sections.filter(s=>isDormer(s,evidence)).map(s=>s.roof_group||s.id))].sort(),[...evidence.dormers].sort());
     assert.deepEqual(c.roof.sections.filter(s=>/cross/.test(s.id)).map(s=>s.id).sort(),[...evidence.cross].sort());
     for(const s of c.roof.sections.filter(s=>isDormer(s,evidence)||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
@@ -499,7 +507,7 @@ for(const template of input.templates){
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
-    if(/^(contemporary_farmhouse|craftsman|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    if(/^(contemporary_farmhouse|craftsman|modern_box|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });
