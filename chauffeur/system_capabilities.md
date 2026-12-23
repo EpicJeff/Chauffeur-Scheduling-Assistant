@@ -9,7 +9,7 @@
 - **A result that stays.** Each press ends with Baked N lamps, Lighting was already up to date, Bake cancelled, or Bake failed and why. It stays beside the lighting status until the next press or edit. The editor's bake queue holds it (`editor/bake_queue.js`), so a rebuilt view does not lose it. Baking in the editor tab reports the same way. Publish keeps its own notice.
 - **Honest finish.** The PC reports a job done only when the bake is complete and marked for the current house (`state().settled`). Otherwise it tries once more, then fails with a reason.
 - **Re-bake all bakes each lamp once.** On an out-of-date house it baked everything twice. The job id is the force round, so a re-queued job resumes.
-- **Tests.** `test_twin_bake_press_live.py` (opt in, about 8 minutes) walks bake, edit, undo, re-bake all, an edit that does not touch lighting, cancel and failure. Node and Python tests cover the queue, runtime, runner and manifests.
+- **Tests.** `test_twin_bake_press_live.py --live` (opt in, about 10 minutes) walks bake, edit, undo, re-bake all, an edit that does not touch lighting, cancel and failure. Node and Python tests cover the queue, runtime, runner and manifests.
 - **Known gap.** A forced job re-queued after its bake completed but before it was reported bakes again. Bake speed is unchanged here apart from the second pass.
 
 **v2.499.1212 (2026-12-23, Python tests, three free replays and one live photo-height check of one house, NOT device-verified): storey heights from photos come from up to three reads.** Generator round 2 build.

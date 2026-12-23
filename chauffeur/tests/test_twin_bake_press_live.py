@@ -1,6 +1,7 @@
 """Every Bake lighting press ends with a result that stays, in real Chrome with a real PC runner page.
 
-Opt in: python tests/test_twin_bake_press_live.py (about 10 minutes, needs a desktop GPU).
+Opt in: python tests/test_twin_bake_press_live.py --live (about 10 minutes, needs a desktop GPU).
+Without --live it skips, so suite and focused runs do not spend ten minutes baking.
 
 Isolated: the live harness's scratch data dir and free port, and a runner credential made here.
 One editor and one runner page walk a house through bake, edit, undo, re-bake all, a neutral
@@ -47,6 +48,11 @@ def settle(page):
     page.wait_for_function(
         "() => /^Lighting /.test(document.querySelector('#twin-bake-controls output')?.textContent || '')",
         timeout=90000)
+
+
+def edited_in_place(page, result):
+    """No reload: the edit reaches the open editor and takes the last result with it."""
+    page.wait_for_function(f'text => !({STRIP})().includes(text)', arg=result, timeout=90000)
 
 
 def jobs():
@@ -123,6 +129,7 @@ def scenario_every_press_ends_with_a_result(served):
 
         log('2. a building moves')
         twin_store.update_model(shift, 'edit', 'press-live')
+        edited_in_place(page, 'Baked 4 lamps')
         settle(page)
         assert 'Lighting is up to date' not in strip(page), strip(page)
         job = press(page)
@@ -132,7 +139,7 @@ def scenario_every_press_ends_with_a_result(served):
         log('3. the move is undone: the first bake is right again, with nothing to press')
         count = len(jobs()['recent'])
         twin_store.revert(first)
-        settle(page)
+        edited_in_place(page, f"Baked {job['baked']} lamps")
         wait_strip(page, 'Lighting is up to date')
         assert not page.get_by_role('button', name='Bake lighting', exact=True).is_visible()
         assert len(jobs()['recent']) == count
@@ -167,7 +174,12 @@ def scenario_every_press_ends_with_a_result(served):
 
 
 if __name__ == '__main__':
+    if '--live' not in sys.argv[1:]:
+        print('skip: opt in with --live')
+        sys.exit(0)
     served = L.serve()
+    if served is None:
+        sys.exit(0)
     L.reset()
     try:
         scenario_every_press_ends_with_a_result(served)
