@@ -18,7 +18,7 @@ The proof needs path traced sky, bounce and per-lamp light. Which baker makes it
 |---|---|---|
 | One bake per lamp in Cycles | Yes. A bake creates a single render pass, so light groups cannot split lamps in one bake. N lamps means N bakes. | Cycles `session.cpp`, `bake_setup_pass` (main branch) |
 | Separate denoise step | Not always. The combined pass can be denoised during the bake; the diffuse passes are not on the denoisable list. Plan: bake combined, diffuse only, without surface colour. | Same file, and `scene/pass.cpp` |
-| Blender on this PC | 5.3, installed by the owner. | Checked 2026-12-23; not run yet |
+| Blender on this PC | 5.3, in the folder the owner named in the build chat. | Checked 2026-12-23; not run yet |
 | Libraries for A | `three-gpu-pathtracer` 0.0.31 (MIT) needs three 0.188 or later; we vendor 0.187. `oidn-web` 0.5.0 packages Intel's denoiser for the browser. Neither is vendored or tried. | Package metadata |
 | Today's full bake | The recorded 9 to 14 minutes (2026-11-21) is out of date: the owner sees 30 to 60. A timed full run is under way; see Baseline. | `system_capabilities.md:2765`, owner |
 
@@ -40,13 +40,19 @@ Measured 2026-12-23 on an isolated copy of the owner's house (export of 2026-12-
 | Waiting for idle before every sample | 3.7 s | 12% |
 | Light grid mask | 3.6 s | 11% |
 | Filling chart borders on the main thread | 2.9 s | 9% |
-| Shadow cubes, GPU | 0.7 s | 2% |
-| Atlas draws, GPU | 0.4 s | 1% |
-| Readback, filtering, other CPU work and upload (remainder) | 5.8 s | 19% |
+| Rest of the page render, not timed separately (mostly turning half-floats into bytes) | 2.8 s | 9% |
+| Rest of the lamp step, not timed separately (includes copying charts into pages) | 1.4 s | 4% |
+| Readback | 0.7 s | 2% |
+| Smoothing charts | 0.6 s | 2% |
+| Issuing GPU draws | 0.6 s | 2% |
+| Upload, manifest and grid saves | 0.5 s | 2% |
+| Reading existing pages, and room fills | 0.3 s | 1% |
+
+GPU time overlaps these rows: 0.7 s for shadow cubes and 0.4 s for atlas draws. The store was empty, so there were no stored pages to decode; later lamps have to decode pages that earlier lamps wrote.
 
 The GPU does about 1 s of work in 31 s. Shadow maps are redrawn for every page, but on this lamp that costs little. The time is in encoding, repeated setup, waiting and single-threaded CPU work.
 
-**Baker A is costed with these fixed:** scene and shadow maps reused across a lamp's pages, no idle wait on the dedicated runner, encoding in parallel workers, and each page encoded once per run instead of once per lamp.
+**Baker A is costed with these fixed:** scene and shadow maps reused across a lamp's pages, no idle wait on the dedicated runner, encoding in parallel workers, and each page held in memory and encoded once per run instead of once per lamp. Finished lamps must still survive an interrupted run, so resume needs its own checkpoint.
 
 ## Time target (for the owner to approve)
 
