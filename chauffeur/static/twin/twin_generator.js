@@ -4912,9 +4912,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const stations = outsideEdge.length === 2 ? outsideEdge.map(station).sort((a, b) => a - b) : [0, length];
         const at = u => wall.from.map((v, i) => v + u * direction[i] + wall.thickness / 2 * outward[i]);
         const [start, end] = stations.map(at);
-        const side = sign > 0 ? 'right' : 'left', ref = surfaceRef('siding', l, wall.faces?.[side]);
+        const side = sign > 0 ? 'right' : 'left';
+        const cladding = lowerCladding(wall, l);
+        const sidingRef = surfaceRef('siding', l, wall.faces?.[side]);
+        const ref = cladding ? surfaceRef('siding', l, cladding.material) : sidingRef;
         const material = mat('siding', l, ref);
         const battened = materialKitFor({siding:ref}).materials.siding?.asset === 'board_and_batten';
+        // Keep the fitted outer skirt on split walls whose main siding used
+        // it before. The finish at the floor line controls the battens.
+        const fittedSkirt = battened || (cladding &&
+          materialKitFor({siding:sidingRef}).materials.siding?.asset === 'board_and_batten');
         const contacts = lowerRoofFaces.flatMap(({polygon: face, plane: [a, c, k]}) =>
           clipBoundarySegment(start, end, [face]).map(([p, q]) => {
             const lo = station(p), hi = station(q);
@@ -4924,7 +4931,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // The roof supplies a skirt only where the exterior wall below does
         // not already close the facade. Use that wall's actual panel top,
         // including its mitre, rather than the centreline or nominal plate.
-        const covers = battened && contacts.length ? supportingWalls.flatMap(({w, l: host, outward: normal, dx, dy, panels}) => {
+        const covers = fittedSkirt && contacts.length ? supportingWalls.flatMap(({w, l: host, outward: normal, dx, dy, panels}) => {
           if (!lowerIds.has(w.level) || !w.footprint) return [];
           const edge = outerWallEdge(w, normal);
           if (edge.length !== 2 || edge.some(p => Math.abs(outward[0] * (p[0] - start[0]) +
@@ -4956,7 +4963,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             return {lo, hi, contact, cover, drops};
           });
           let geometry;
-          const edge = battened ? area.filter(p => Math.abs(outward[0] * (p[0] - start[0]) +
+          const edge = fittedSkirt ? area.filter(p => Math.abs(outward[0] * (p[0] - start[0]) +
             outward[1] * (p[1] - start[1])) < 1e-5).map(station).sort((a,c)=>a-c) : [];
           const faceSpans = [];
           if (edge.length >= 2) for (const span of spans) {
@@ -4985,7 +4992,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               }
             }
           }
-          if (battened && faceSpans.some(span => Math.min(span.bottom, span.top) < bottom - 1e-6)) {
+          if (fittedSkirt && faceSpans.some(span => Math.min(span.bottom, span.top) < bottom - 1e-6)) {
             // Keep the slab body at its normal thickness. Only the outside
             // siding needs to reach a lower roof. Extruding each roof-cut
             // interval through the slab made exposed returns at its corners.
@@ -5003,7 +5010,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               positions.push(...(sign > 0 ? [foot,toe,last,foot,last,first] : [foot,last,toe,foot,first,last]).flat());
             }
             geometry = roofGeometry(positions);
-          } else if (battened || !spans.some(({drops}) => drops)) {
+          } else if (fittedSkirt || !spans.some(({drops}) => drops)) {
             geometry = polygon(area, bottom, top);
           } else {
             const strips = spans.flatMap(({lo, hi, contact}) => {
