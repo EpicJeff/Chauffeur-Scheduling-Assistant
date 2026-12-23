@@ -720,7 +720,8 @@ def main():
     # C's pent and opening changes remove 30 rim rays and 12 skirt faces.
     assert (rims, rim_drops) == (38484, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
-    assert shared_rakes == 3152
+    # The rear saddle covers 234 of the former shared-rake stations.
+    assert shared_rakes == 2918
     traced = {}
     for row in rows:
         if 'template' in row:
@@ -752,7 +753,8 @@ def main():
     # band taking the lap finish. The modern boxes add 468 corner rays and
     # 400 lap-wall and 48 lap-rim triangles over the farmhouse baseline.
     # The split-level cases add 360 corner rays and use no lap siding.
-    expected = (4659, 20, 152341, 4258)
+    # Neo-traditional C roof cuts add 57 lap-wall triangles.
+    expected = (4659, 20, 152398, 4258)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

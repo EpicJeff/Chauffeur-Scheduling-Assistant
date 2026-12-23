@@ -10,8 +10,8 @@ from twin_editor_dom import run_node
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_shards(driver, payloads, timeout):
-    with ThreadPoolExecutor(max_workers=len(payloads)) as pool:
+def run_shards(driver, payloads, timeout, *, omit=(), max_workers=None):
+    with ThreadPoolExecutor(max_workers=max_workers or len(payloads)) as pool:
         jobs = [pool.submit(run_node, driver, payload, timeout, below_normal=True) for payload in payloads]
     # Print every shard before any check can raise, so no failure is hidden.
     results = []
@@ -28,10 +28,13 @@ def run_shards(driver, payloads, timeout):
                 print(output, end='' if output.endswith('\n') else '\n')
             print(f'shard {shard} timed out')
             continue
-        print(output or '', end='')
+        lines = (output or '').splitlines()
+        for line in lines:
+            if not line.startswith(omit):
+                print(line)
         if code != 0:
             print(f'shard {shard} exited {code}')
-        results.append((shard, code, (output or '').splitlines()))
+        results.append((shard, code, lines))
     assert not timed_out, f'shards timed out: {timed_out}'
     return results
 
@@ -54,7 +57,7 @@ def run_wall_shards(driver, payload, roster_key, result_key, timeout, *, count=4
     return int(failed), rows
 
 
-def run_template_shards(driver, case_key, timeout, **inputs):
+def run_template_shards(driver, case_key, timeout, *, standalone=False, omit=(), **inputs):
     directory = ROOT / 'static/twin/neighbourhood/templates'
     templates = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(directory.glob('*.json'))
                  if not path.name.endswith('.trace.json')]
@@ -63,10 +66,13 @@ def run_template_shards(driver, case_key, timeout, **inputs):
     kit = template_kit()
     payloads = [dict(inputs, root=ROOT.as_posix(), kit=kit,
                      templates=templates[i::count], firstShard=i == 0) for i in range(count)]
+    if standalone:
+        payloads.insert(0, dict(inputs, root=ROOT.as_posix(), kit=kit, templates=[],
+                                firstShard=False, standalone=True))
     reports = []
     failed = False
     result_key = 'SHARD_RESULT '
-    for shard, code, lines in run_shards(driver, payloads, timeout):
+    for shard, code, lines in run_shards(driver, payloads, timeout, omit=omit, max_workers=4):
         results = [json.loads(line[len(result_key):]) for line in lines if line.startswith(result_key)]
         assert len(results) == 1, f'template shard {shard} failed to report its result (exit {code})'
         reports.extend(results)

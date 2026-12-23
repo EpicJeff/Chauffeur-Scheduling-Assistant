@@ -338,6 +338,7 @@
     "Main plate 9 ft, main pitch 10/12. The right eave reaches past the projected lower wall. The 7/12 side dormer stands on the main slope at x33, leaving 2.3 ft of roof to the inset wall line plus its eave. Its footprint, 10 ft floor and 16.5 ft plate retain their size and height, and the window rises 0.5 ft to clear the shingles. Rear garage pitch 8/12, hip porch 4/12.",
     "Four square white porch columns and white pickets; blue-grey lap, wood tone door and brown architectural shingles. All opening positions, dimensions beyond source, eaves and exact colours are photo estimates. Peak truss omitted; paired gable unit uses ordinary aperture. No invented alley-facing garage door; hidden openings rule-derived only.",
     "Busy full porch and rigid right dormer fix x; y zones are blank runs beyond dormer and within rear wing.",
+    "The low saddle at the main rear wall is inferred for drainage and is not visible in the source photo, and neither is the garage's left end, whose rake is flush so it does not drain onto the main rear wall.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w4-1 on main-w4-1: rule, not photo evidence.",
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
@@ -359,6 +360,10 @@
       ],
       [
         44.61,
+        50
+      ],
+      [
+        50,
         60.6
       ]
     ]
@@ -610,6 +615,14 @@
       "pitch": 8,
       "ridge": "x",
       "overhang": 0.75,
+      "edges": [
+        {},
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        }
+      ],
       "pitch_source": "photos"
     },
     {
@@ -632,7 +645,7 @@
     {
       "id": "porch-hip",
       "level": "main",
-      "kind": "hip",
+      "kind": "gable",
       "rect": [
         0,
         0,
@@ -644,7 +657,34 @@
       "ridge": "y",
       "overhang": 0.75,
       "pitch_source": "photos",
-      "porch": true
+      "porch": true,
+      "ends": {
+        "y0": "hip"
+      },
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
+    },
+    {
+      "id": "rear-wall-saddle",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        10.2,
+        43.6,
+        35.3,
+        50
+      ],
+      "plate": 8.2,
+      "pitch": 2.5,
+      "ridge": "y",
+      "overhang": 0,
+      "pitch_source": "default"
     }
   ],
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",

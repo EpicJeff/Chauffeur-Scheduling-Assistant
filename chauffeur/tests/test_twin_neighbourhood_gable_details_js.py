@@ -448,7 +448,7 @@ FAR_SLOPE_PINS = {
     'craftsman_a': {fit: {'entry-cross/1': .7542, 'front-cross/1': height}
                    for fit, height in zip(('authored', 'min', 'max'), (4.5625, 5.7878, 3.3372))},
     'neo_traditional_a': dict.fromkeys(('authored', 'min', 'max'), {'main-gable/0': 11}),
-    'neo_traditional_c': dict.fromkeys(('authored', 'min', 'max'), {'main-gable/1': 15.7083}),
+    'neo_traditional_c': dict.fromkeys(('authored', 'min', 'max'), {'main-gable/1': 13.9562}),
     'neo_traditional_d': dict.fromkeys(('authored', 'min', 'max'),
                                       {'main-front-gable/0': 9.8667, 'main-rear-gable/0': 1.6}),
     'suburban_1990s_a': dict.fromkeys(('authored', 'min', 'max'), {'garage-double-roof/0': 1.75}),
