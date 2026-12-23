@@ -559,6 +559,76 @@ class ScorerTests(unittest.TestCase):
         del building['survey_body']
         self.assertEqual(features(score(g, h))['placement']['truth'], 'hand')
 
+    def test_survey_tie_uses_hand_above_quarter_foot_when_available(self):
+        hand, generated = house(), house()
+        building = generated['buildings'][0]
+        building['position'][1] += 2.75
+        px, py = building['position']
+        outline = building['levels'][0]['outline']
+        body = {'axis': 0, 'outline': [[px + x, py + y] for x, y in outline]}
+        building['survey_body'] = body
+        for shift, truth in ((None, 'survey'), ([0.15, 0.2], 'survey'), ([0.2, 0.2], 'hand'),
+                             ([0, 2.75], 'hand')):
+            with self.subTest(shift=shift):
+                if shift is not None:
+                    body['lot_tie_shift'] = shift
+                result = score(generated, hand)
+                placement = features(result)['placement']
+                self.assertEqual(placement['truth'], truth)
+                self.assertEqual(placement['pass'], truth == 'survey')
+                line = next(line for line in format_scorecard(result).splitlines() if line.startswith('placement'))
+                self.assertEqual('lot tie shift' in line, shift is not None)
+        hand['buildings'][0]['levels'][0].pop('outline')
+        placement = features(score(generated, hand))['placement']
+        self.assertEqual(placement['truth'], 'survey')
+        self.assertTrue(placement['pass'])
+
+    def test_placement_uses_hand_for_a_survey_body_with_an_extra_porch(self):
+        hand, generated = house(), house()
+        building, = generated['buildings']
+        x, y = building['position']
+        ground = building['levels'][0]['outline']
+        survey = dict(outline=[[x + a, y + b] for a, b in ground], axis=0, axis_period=360)
+        building['survey_body'] = survey
+        self.assertEqual(features(score(generated, hand))['placement']['truth'], 'survey')
+
+        survey.update(outline=[[x + a, y + b] for a, b in
+                              [[0, 0], [30, 0], [30, 34], [0, 34]]], axis=90)
+        result = score(generated, hand)
+        placement = features(result)['placement']
+        self.assertTrue(placement['pass'], placement)
+        self.assertEqual(placement['truth'], 'hand')
+        self.assertEqual(placement['distance'], 0)
+        self.assertEqual(placement['rotation_error'], 0)
+        self.assertIn('(hand reference; survey body is a different shape)', format_scorecard(result))
+
+        hand['buildings'][0]['levels'][0].pop('outline')
+        result = score(generated, hand)
+        placement = features(result)['placement']
+        self.assertEqual(placement['truth'], 'survey')
+        self.assertEqual(placement['rotation_error'], 90)
+        self.assertNotIn('survey body is a different shape', format_scorecard(result))
+
+    def test_placement_survey_area_limit(self):
+        hand, generated = house(), house()
+        building, = generated['buildings']
+        x, y = building['position']
+        building['levels'][0]['outline'] = [[0, 0], [25, 0], [25, 20], [0, 20]]
+        for difference in (-.06, -.04, .04, .06):
+            with self.subTest(difference=difference):
+                width = 25 * (1 + difference)
+                building['survey_body'] = dict(
+                    outline=[[x, y], [x + width, y], [x + width, y + 20], [x, y + 20]], axis=0)
+                placement = features(score(generated, hand))['placement']
+                mismatch = abs(difference) > .05
+                self.assertEqual(placement['truth'], 'hand' if mismatch else 'survey')
+                self.assertEqual(placement.get('survey_shape_mismatch', False), mismatch)
+
+        hand['buildings'][0]['levels'][0].pop('outline')
+        placement = features(score(generated, hand))['placement']
+        self.assertEqual(placement['truth'], 'survey')
+        self.assertFalse(placement.get('survey_shape_mismatch'))
+
     def test_turned_survey_heading_with_traced_corners(self):
         from tools.twin_score import _turn
 
@@ -1013,6 +1083,81 @@ class ScorerTests(unittest.TestCase):
         r = score(house(), house())
         r['normalization_notes']['generated'] = ['Reset invalid wall material.', 'Reset invalid roof material.']
         self.assertIn('2 material resets (not scored)', format_scorecard(r))
+
+
+
+class FitRefinementTests(unittest.TestCase):
+    outline = [[0, 0], [30, 0], [30, 12], [12, 12], [12, 24], [0, 24]]
+
+    @staticmethod
+    def building(poly):
+        return dict(levels=[dict(id='L1', elevation=0, outline=poly)])
+
+    def generated(self, poly, angle=0):
+        from tools.twin_score import _centre, _turn, _add, _sub
+        centre = _centre(poly)
+        return [_add(_add(_turn(_sub(p, centre), angle), centre), [.23, -.37])
+                for p in poly]
+
+    def grid(self, gp, hp, angles, shifts):
+        from tools.twin_score import _centre, _turn, _add, _sub, _iou
+        gc, hc = _centre(gp), _centre(hp)
+        def row(a, dx=0, dy=0):
+            off = _add(_sub(hc, _turn(gc, -a)), [dx, dy])
+            residual = 1-_iou([_add(_turn(p, -a), off) for p in gp], hp)
+            return (round(residual, 12), abs((a+180)%360-180),
+                    abs(dx)+abs(dy), a%360, residual)
+        return min(row(a, x, y) for a in angles for x in shifts for y in shifts)
+
+    def coarse(self, gp, hp):
+        quarter = self.grid(gp, hp, (0, 90, 180, 270), (0,))
+        local = self.grid(gp, hp, [quarter[3]+d for d in (-2, -1, -.5, 0, .5, 1, 2)],
+                          (-1, -.5, 0, .5, 1))
+        return min(quarter, local)[-1]
+
+    def test_shift_and_fractional_turn(self):
+        from tools.twin_score import _fit
+        for angle, tolerance in ((0, .03), (.8, .05)):
+            gp = self.generated(self.outline, angle)
+            fit, forward, _ = _fit(self.building(gp), self.building(self.outline))
+            self.assertLessEqual(max(math.dist(forward(p), h)
+                                     for p, h in zip(gp, self.outline)), tolerance)
+
+    def test_changed_wing_beats_fine_grid(self):
+        from tools.twin_score import _fit
+        poly = deepcopy(self.outline)
+        poly[1][0] += 1
+        poly[2][0] += 1
+        gp = self.generated(poly, .8)
+        fine = self.grid(gp, self.outline, [i/16 for i in range(8, 19)],
+                         [i/16 for i in range(-8, 9)])[-1]
+        fit, _, _ = _fit(self.building(gp), self.building(self.outline))
+        self.assertLessEqual(fit['residual'], fine+1e-3)
+
+    def test_identical_and_quarter_turn(self):
+        from tools.twin_score import _fit
+        b = self.building(self.outline)
+        fit, _, _ = _fit(b, b)
+        self.assertEqual((fit['rotation'], fit['offset'], fit['residual']), (0, [0, 0], 0))
+        gp = self.generated(self.outline, 90)
+        fit, forward, _ = _fit(self.building(gp), b)
+        self.assertEqual(fit['rotation'], 90)
+        self.assertLess(max(math.dist(forward(p), h) for p, h in zip(gp, self.outline)), 1e-10)
+
+    def test_seeded_outlines_never_worsen(self):
+        import random
+        from tools.twin_score import _fit
+        rng = random.Random(44)
+        for _ in range(20):
+            w, h = rng.uniform(18, 40), rng.uniform(16, 32)
+            hp = [[0, 0], [w, 0], [w, h/2], [w/3, h/2], [w/3, h], [0, h]]
+            poly = deepcopy(hp)
+            poly[1][0] += rng.uniform(-1, 1)
+            poly[2][0] = poly[1][0]
+            gp = self.generated(poly, rng.choice((0, 90, 180, 270))+rng.uniform(-2, 2))
+            baseline = self.coarse(gp, hp)
+            fit, _, _ = _fit(self.building(gp), self.building(hp))
+            self.assertLessEqual(fit['residual'], baseline)
 
 
 if __name__ == '__main__':

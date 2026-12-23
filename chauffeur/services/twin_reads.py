@@ -271,8 +271,9 @@ Describe only what is seen. Return only JSON, within 4000 tokens.
 '''
 
 HEIGHT_REFERENCE_INCHES = {'garage_7': 84, 'garage_8': 96, 'entry': 80, 'brick_3': 8}
+HEIGHT_REFERENCE_OPENINGS = {'entry': ('door', 'slider'), 'garage_7': ('garage',), 'garage_8': ('garage',)}
 PROMPTS['heights'] = '''Measure storey heights in the attached building photos.
-Return only JSON {photos:[{photo, reference:{kind,bottom,top,inches?},
+Return only JSON {photos:[{photo, reference:{kind,bottom,top,inches?,opening?,corners?,square_on?},
 levels:{L1:{floor,plate},L2:{floor,plate}}}],unsupported:[{photo,level,reason}]}.
 photo is the zero-based index
 of the attached photo. Report PIXEL rows in that photo's own pixels, origin
@@ -284,14 +285,22 @@ door, only if identified), entry (80-inch entry door), brick_3 (8 inches across
 three standard brick courses), printed (known printed height) and siding
 (printed exposure). For printed or siding also give the reference's inches.
 For siding, measure exactly the number of exposures represented by inches.
+For entry, garage_7 or garage_8, use the opening id in context if you can
+match it to the plan. Give corners as four [x,y] points in photo pixels:
+top left, top right, bottom right, bottom left. Mark the whole opening
+covered by the plan width. Include both leaves or sidelights if that width
+includes them, and mark just the leaf if the width is for the leaf alone.
+Leave opening and corners out if the edges are hidden or the match is
+uncertain. Use square_on:true only when the camera faces the wall straight
+on. A slanted view must give square_on:false.
 Use the level ids in context. Check every visible storey in each photo. Mark
 both floor and plate: the slab, floor band or other actual floor line, and
 the plate (rafter bearing or eave) line for that same storey. If either line is
 obscured, or its facade lacks a usable scale, list that photo and level in
 unsupported with the reason. Omit its rows. Leave photos without a reliable reference
 out of photos, but list their visible unsupported storeys in unsupported.
-Use photos:[] if no measurement is supported. Report pixel rows only for
-measured features; do not calculate or report heights in feet.'''
+Use photos:[] if no measurement is supported. Report pixel marks only for
+measured features. Do not calculate heights.'''
 PROMPTS['porch_measure'] = '''Mark drawn openings and porch posts in each attached photo.
 Use zero-based photo indices and photo_sizes. All points are [x,y] pixels
 from the top left of that image, at the supplied pixel size.
@@ -874,6 +883,7 @@ def _draft_opening_size(value, building, context, notes):
     if not isinstance(value, dict):
         return value
     out = deepcopy(value)
+    out.pop('size_source', None)
     if ('wall' in value) == ('gable' in value):
         return out
     tag = value.get('size_tag')
@@ -909,14 +919,16 @@ def _draft_opening_size(value, building, context, notes):
                         key=lambda l: l['elevation'], default=None)
         else:
             plate = None
-    label = value.get('id') or f"{value.get('kind', 'opening')} at {value.get('at', '?')}"
+    opening_id = value.get('id')
+    label = opening_id if isinstance(opening_id, str) and opening_id else (
+        f"{value.get('kind', 'opening')} at {value.get('at', '?')}")
     if size:
         out['width'] = size[0]
         out['size_source'] = 'tag'
         notes.append(f"Opening {label}: width and height from tag {tag}.")
     elif known_height:
-        out.setdefault('size_source', 'callout')
-        notes.append(f"Opening {label}: width and height from {value.get('size_source', 'callout')}.")
+        out['size_source'] = 'callout'
+        notes.append(f"Opening {label}: height from a printed callout.")
     if 'wall' in value and value.get('kind') != 'window' and known_height:
         out.update(sill=0, head=height)
     else:
@@ -936,7 +948,7 @@ def _draft_opening_size(value, building, context, notes):
             ceiling = level.get('ceiling', 9)
             head = max(sorted(set(heads)), key=heads.count) if heads else (8 if ceiling >= 10 else 7 if ceiling >= 9 else 6+8/12)
             out['head'] = head + (level['elevation']-plate if plate is not None else 0)
-            if value.get('kind') == 'door' and 'wall' in value:
+            if value.get('kind') in ('door', 'window') and 'wall' in value:
                 out['head_defaulted'] = True
             notes.append(f"Opening {label}: head default to level door head {head:g} ft.")
         if known_height and _number(out.get('head')):
@@ -1045,7 +1057,7 @@ def _parse_draft(kind, answer, v, context=None):
         out = v.fields(value, path, {
             'kind': lambda x, p: v.choice(x, p, ('window', 'door', 'slider', 'bifold', 'passage', 'garage')),
             'width': positive, 'sill': v.numeric, 'head': positive},
-            {'id': v.text, 'leaf_count': integer, 'size_source': v.text})
+            {'id': v.text, 'leaf_count': integer})
         if out is None:
             return None
         if ('wall' in value) == ('gable' in value):
@@ -1063,10 +1075,18 @@ def _parse_draft(kind, answer, v, context=None):
                 'section': v.text, axis: signed})
         if reference is None:
             return None
+        source = value.get('size_source')
+        if source:
+            # Keep the printed inputs so the build's second parse can verify the label.
+            out['size_source'] = source
+            if source == 'tag':
+                out['size_tag'] = value['size_tag']
+            if _number(value.get('height')) and value['height'] > 0:
+                out['height'] = value['height']
         if 'leaf_count' in out and (out['leaf_count'] == 0) != (out['kind'] == 'passage'):
             v.bad(path + '.leaf_count', 'expected zero for a passage and at least one for other openings')
             del out['leaf_count']
-        if value.get('head_defaulted') is True and out['kind'] == 'door' and 'wall' in reference:
+        if value.get('head_defaulted') is True and out['kind'] in ('door', 'window') and 'wall' in reference:
             out['head_defaulted'] = True
         evidence_notes.extend(notes)
         return {**out, **reference}
@@ -1280,6 +1300,9 @@ def _parse_draft(kind, answer, v, context=None):
         out = v.fields(answer, kind, {'rooms': lambda x, p: v.items(x, p, room)},
                        {'walls': lambda x, p: v.items(x, p, wall),
                         'openings': lambda x, p: v.items(x, p, opening)}) or {}
+        notes = answer.get('notes') if isinstance(answer, dict) else None
+        if isinstance(notes, list):
+            out['notes'] = [note for note in notes if isinstance(note, str)]
         out.setdefault('walls', [])
         for item in out.get('rooms', []):
             if not item['name'].strip():
@@ -1296,7 +1319,7 @@ def _parse_draft(kind, answer, v, context=None):
                 if key in out:
                     out[key] = kept
         if evidence_notes:
-            out['notes'] = list(dict.fromkeys(evidence_notes))
+            out['notes'] = list(dict.fromkeys([*out.get('notes', []), *evidence_notes]))
         return out
 
     building_fields = {
@@ -1363,6 +1386,8 @@ def _parse_draft(kind, answer, v, context=None):
 def _parse_heights(answer, v, context):
     context = context or {}
     level_order = [l['id'] for l in context.get('levels', [])]
+    openings = {o['id']: o['kind'] for o in context.get('openings', [])}
+    sizes = context.get('photo_sizes', [])
     row = lambda x, p: v.numeric(x, p, maximum=100_000)
     seen = set()
 
@@ -1390,6 +1415,27 @@ def _parse_heights(answer, v, context):
         parsed = v.fields(value, path, {'photo': index, 'reference': reference, 'levels': v.object})
         if parsed is None:
             return None
+        ref = parsed['reference']
+        raw_ref = value['reference']
+        allowed = HEIGHT_REFERENCE_OPENINGS.get(ref['kind'], ())
+        ref_path = path + '.reference.'
+        if 'opening' in raw_ref:
+            oid = raw_ref['opening']
+            if _known(oid, openings) and openings[oid] in allowed:
+                ref['opening'] = oid
+            else:
+                v.bad(ref_path + 'opening', 'expected a matching opening id from context')
+        if 'corners' in raw_ref:
+            size = sizes[parsed['photo']] if parsed['photo'] < len(sizes) else (math.inf, math.inf)
+            if allowed and _height_reference_corners(raw_ref['corners'], size):
+                ref['corners'] = raw_ref['corners']
+            else:
+                v.bad(ref_path + 'corners', 'expected in-photo corners in top-left clockwise order, at least 8 pixels per edge')
+        if 'square_on' in raw_ref:
+            if allowed and type(raw_ref['square_on']) is bool:
+                ref['square_on'] = raw_ref['square_on']
+            else:
+                v.bad(ref_path + 'square_on', 'expected true or false for a door reference')
         levels = {}
         for lid, measurement in parsed['levels'].items():
             p = f'{path}.levels.{lid}'
@@ -1448,6 +1494,16 @@ def _photo_point(point, size):
 def _photo_points(value, size, count):
     return (isinstance(value, list) and len(value) == count and all(_photo_point(p, size) for p in value)
             and len({tuple(p) for p in value}) == count)
+
+
+def _height_reference_corners(corners, size):
+    if not _photo_points(corners, size, 4):
+        return False
+    edges = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(corners, corners[1:] + corners[:1])]
+    top, right, bottom, left = edges
+    return (top[0] > 0 and right[1] > 0 and bottom[0] < 0 and left[1] < 0
+            and all(math.hypot(*edge) >= 8 for edge in edges)
+            and all(a[0] * b[1] > a[1] * b[0] for a, b in zip(edges, edges[1:] + edges[:1])))
 
 
 def _known(value, ids):
@@ -2173,7 +2229,8 @@ def read(kind, images, context, *, run, step, checkpoint_checked=False):
         parse_failure = 'Failed to parse LLM JSON' in error or 'Two JSON objects' in error
         if detail and error and 'raw_reply' in answer:
             diagnostics.append({'error': error, 'raw_reply': answer['raw_reply']})
-        if attempt or not ((truncated and not draft) or (lenient and parse_failure and not truncated)):
+        # Retry once after a malformed or truncated reply where the read allows it.
+        if attempt or not ((truncated and not draft) or (parse_failure and not truncated)):
             break
         if truncated:
             output_limit *= 2
@@ -2208,7 +2265,7 @@ class Cancelled(RuntimeError):
 def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=None):
     """Read one model answer with live text and the usual twin validation.
 
-    on_reset, when given, is called before a second attempt (a refused or truncated reply): the
+    on_reset, when given, is called before retrying a malformed or truncated reply: the
     text already sent through on_text belongs to an attempt that is not the answer."""
     from services import llm_stream
 
@@ -2305,7 +2362,7 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
         except llm.JSONReplyError as exc:
             if detail:
                 diagnostics.append({'error': str(exc), 'raw_reply': exc.raw_reply})
-            if lenient and not attempt:
+            if not attempt:
                 continue
             return _with_diagnostics({'error': str(exc)}, diagnostics)
         break

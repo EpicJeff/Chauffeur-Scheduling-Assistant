@@ -151,6 +151,29 @@ def _fit(g, h):
                     row = candidate(coarse+da, dx, dy)
                     if row[:4] < best[:4]:
                         best = row
+        # Refine the coarse winner on a deterministic shrinking pattern.
+        # Retain the centroid-relative shifts (offset itself changes with angle).
+        base = _sub(hc, _turn(gc, -best[3]))
+        x, y = _sub(best[4], base)
+        step = .25
+        while step >= 1/64:
+            for _ in range(64):  # Bound moves even on pathological outlines.
+                winner, move = best, (0, 0)
+                for da in (-step, 0, step):
+                    for dx in (-step, 0, step):
+                        for dy in (-step, 0, step):
+                            if da == dx == dy == 0:
+                                continue
+                            row = candidate(best[3]+da, x+dx, y+dy)
+                            # Rounded ties still prefer the smaller reframe;
+                            # never trade even a tiny raw residual increase.
+                            if row[:4] < winner[:4] and row[5] <= best[5]:
+                                winner, move = row, (dx, dy)
+                if winner is best:
+                    break
+                best = winner
+                x, y = x+move[0], y+move[1]
+            step /= 2
         angle, offset, residual = best[3:]
     def forward(p):
         return _add(_turn(p, -angle), offset)
@@ -783,14 +806,23 @@ def _building(g, h, worst):
         lambda a, b: None if stair_errors(a, b) else stair_iou(a, b), 1, worst, all_found=True,
         near=lambda a, b: _near(a, b, 1) or stair_iou(a, b) > EPS, explain=stair_errors)
     ground = _l1(g).get('outline') or []
-    gc, hc = _lot(g, _centre(ground)), _lot(h, _centre(_l1(h).get('outline') or []))
+    hand_ground = _l1(h).get('outline') or []
+    gc, hc = _lot(g, _centre(ground)), _lot(h, _centre(hand_ground))
     hand_distance = math.dist(gc, hc)
     hand_rotation = abs(math.remainder(g['rotation'] - h['rotation'], 360))
     survey = g.get('survey_body')
     heading_ok = True
     heading_unresolved = False
-    if (isinstance(survey, dict) and twin_plan._polygon(survey.get('outline'))
-            and twin_plan._number(survey.get('axis'))):
+    have_survey = (isinstance(survey, dict) and twin_plan._polygon(survey.get('outline'))
+                   and twin_plan._number(survey.get('axis')))
+    tie_shift = survey.get('lot_tie_shift') if have_survey else None
+    if not twin_plan._point(tie_shift):
+        tie_shift = None
+    shifted_survey = bool(tie_shift and hand_ground and math.hypot(*tie_shift) > .25)
+    ground_area = _area(ground)
+    different_shape = (have_survey and bool(ground and hand_ground)
+                       and abs(_area(survey['outline']) - ground_area) > .05 * ground_area)
+    if have_survey and not (different_shape or shifted_survey):
         reference = _centre(survey['outline'])
         distance = math.dist(gc, reference)
         period = 360 if survey.get('axis_period') == 360 else 90
@@ -810,7 +842,7 @@ def _building(g, h, worst):
         reference = hc
         distance = hand_distance
         rotation = hand_rotation
-        truth, have_reference = 'hand', bool(_l1(h).get('outline'))
+        truth, have_reference = 'hand', bool(hand_ground)
     ok = bool(ground) and have_reference and distance <= 1+EPS and rotation <= EPS and heading_ok
     reason = ('another quarter turn fits the survey heading better' if not heading_ok
               else 'centroid or rotation outside tolerance')
@@ -820,6 +852,10 @@ def _building(g, h, worst):
                            generated_position=gc, hand_position=hc, reference_position=reference,
                            worst=[] if ok or not worst else [dict(id=g['id'], side='generated', position=gc,
                                                                  frame='lot', reason=reason)])
+    if different_shape:
+        fs['placement']['survey_shape_mismatch'] = True
+    if tie_shift is not None:
+        fs['placement']['lot_tie_shift'] = tie_shift
     return dict(generated=g['id'], hand=h['id'], name=h.get('name', h['id']),
                 kind=h.get('kind'), status='paired', fit=fit, features=fs,
                 **{'pass': all(f['pass'] for f in fs.values() if f.get('scored', True))})
@@ -895,11 +931,17 @@ def format_scorecard(result) -> str:
             if name in ('exterior_walls', 'interior_walls'):
                 detail = f"; segment_f1 {f['segment_f1']:.3f} (info)"
             if name == 'placement':
+                reference = f"{f['truth']} reference"
+                if f.get('survey_shape_mismatch'):
+                    reference += '; survey body is a different shape'
                 detail = (f"; position error {f['distance']:.3f} ft, rotation error {f['rotation_error']:.3f} deg"
-                          f" ({f['truth']} reference), hand distance {f['hand_distance']:.3f} ft,"
+                          f" ({reference}), hand distance {f['hand_distance']:.3f} ft,"
                           f" hand rotation error {f['hand_rotation_error']:.3f} deg")
                 if f.get('heading_unresolved'):
                     detail += ', heading unresolved'
+                if 'lot_tie_shift' in f:
+                    dx, dy = f['lot_tie_shift']
+                    detail += f", lot tie shift ({dx:+.3f}, {dy:+.3f}) ft"
             if name == 'roofs':
                 shifted = f['surface_shifted']
                 offset = f"{shifted['offset_ft']:+.3f} ft" if shifted['offset_ft'] is not None else 'unavailable'

@@ -125,6 +125,8 @@ def _publish(row, changed, *, clear_survey=False):
         if len(level.get('outline', [])) >= 3:
             fits[bid], _ = twin_register.fit_outline(level['outline'], footprints[bid])
             updates[bid] = updates.get(bid, ()) + ('position', 'rotation')
+            if not clear_survey and 'survey_body' in building:
+                updates[bid] += ('survey_body',)
     if updates:
         def refit(current):
             for building in current['buildings']:
@@ -135,6 +137,7 @@ def _publish(row, changed, *, clear_survey=False):
                     move = fits[bid]
                     rotation = move['angle'] % 360
                     building.update(position=move['offset'], rotation=0 if rotation == 360 else rotation)
+                    twin_place.clear_lot_tie_shift(building)
             return current
 
         def update_state(state):

@@ -508,6 +508,7 @@ def test_opening_size_tags_and_callouts_are_parsed_without_typical_sills():
         window, door, callout = out['building']['openings']
         check(window['width'] == 3 and abs(window['head']-6-8/12) < 1e-6
               and abs(window['sill']-(6+8/12-5)) < 1e-6, window)
+        check(window.get('head_defaulted') and not callout.get('head_defaulted'), (window, callout))
         check(abs(door['width']-2-8/12) < 1e-6 and door['sill'] == 0
               and abs(door['head']-6-8/12) < 1e-6, door)
         check((callout['width'], callout['sill'], callout['head']) == (4, 3.5, 7.5), callout)
@@ -528,6 +529,83 @@ def test_opening_default_head_follows_ceiling_height():
         opening = out['building']['openings'][0]
         check(abs(opening['head']-expected) < 1e-6 and abs(opening['sill']-(expected-5)) < 1e-6,
               (ceiling, opening))
+
+
+def test_opening_size_evidence_survives_a_second_parse():
+    outline = [[0, 0], [28, 0], [28, 16], [0, 16]]
+    building = dict(
+        levels=[dict(id='L1', name='Ground', elevation=0, ceiling=9, outline=outline)],
+        walls=[dict(id='wall', level='L1', exterior=True, height=9, thickness=.5,
+                    **{'from': outline[0], 'to': outline[1]})],
+        rooms=[], stairs=[], roof={'sections': []})
+    cases = [
+        ('tag', {'size_tag': '3050'}, 'tag'),
+        ('numeric id', {'size_tag': '3050', 'id': 7}, 'tag'),
+        ('height', {'height': 5, 'size_source': 'callout'}, 'callout'),
+        ('both', {'size_tag': '3050', 'height': 6}, 'tag'),
+        ('width only', {'size_source': 'callout'}, None),
+        ('claimed tag', {'size_source': 'tag'}, None),
+        ('no label', {}, None),
+    ]
+    failures = []
+    for read_kind in ('draft', 'draft_level', 'draft_rooms'):
+        hosts = [('window', dict(wall='wall', at=4)), ('door', dict(wall='wall', at=7)),
+                 ('garage', dict(wall='wall', at=14))]
+        if read_kind != 'draft_rooms':
+            hosts.append(('window', dict(gable='front', section='roof', y=5)))
+        for kind, host in hosts:
+            for case, evidence, source in cases:
+                geometry = dict(sill=0, head=7)
+                if 'wall' in host and source and kind == 'window':
+                    geometry = {}  # Also preserve the default-head note and marker.
+                opening = dict(kind=kind, width=4, **host, **geometry, **evidence)
+                context = {'settled': building}
+                if read_kind == 'draft_rooms':
+                    answer = dict(rooms=[], openings=[opening])
+                else:
+                    answer = dict(building=dict(building, openings=[opening]))
+                first, problems = twin_reads.parse(read_kind, answer, context)
+                second, again = twin_reads.parse(read_kind, first, context)
+                row, = first.get('building', first)['openings']
+                expected_problems = 1 if case == 'numeric id' else 0
+                check(len(problems) == expected_problems and not again, (problems, again))
+                check(row.get('size_source') == source, (case, row))
+                if first != second:
+                    failures.append((read_kind, kind, host, case))
+    check(not failures, ('opening parse changed on second pass', failures))
+
+
+def test_live_draft_keeps_printed_opening_sizes_before_photo_heights():
+    from services import twin_build
+
+    outline = [[0, 0], [28, 0], [28, 16], [0, 16]]
+    wall = dict(id='front', level='L1', exterior=True, height=9, thickness=.5,
+                **{'from': outline[0], 'to': outline[1]})
+    levels = [dict(id='L1', name='Ground', elevation=0, ceiling=9, outline=outline)]
+    photo = dict(photo=0, reference=dict(kind='entry', opening='entry', top=12, bottom=36,
+                square_on=True, corners=[[20, 12], [32, 12], [32, 36], [20, 36]]),
+                levels={'L1': dict(floor=36, plate=6)})
+    failures = []
+    for evidence, source in ((dict(size_tag='4070'), 'tag'),
+                             (dict(height=7, size_source='callout'), 'callout')):
+        openings = [dict(id='entry', kind='door', wall='front', at=4, width=4, **evidence),
+                    dict(id='window', kind='window', wall='front', at=12, size_tag='3050', head=7)]
+        answer = dict(building=dict(levels=levels, walls=[wall], openings=openings,
+                                    rooms=[], stairs=[], roof={'sections': []}))
+        _fresh()
+        with Pool(answer=answer) as pool:
+            live = twin_reads.read('draft', [img()], {}, run='r1', step='draft')
+        check(len(pool.calls) == 1, pool.calls)
+        parsed, problems = twin_reads.parse('draft', live)
+        check(not problems, problems)
+        twin_build._apply_photo_heights(parsed, {'photos': [photo]})
+        building = parsed['building']
+        door, window = building['openings']
+        actual = (door.get('size_source'), window.get('size_source'), building['levels'][0]['ceiling'],
+                  door['head'], window['sill'], window['head'])
+        if actual != (source, 'tag', 9, 7, 2, 7):
+            failures.append((source, actual))
+    check(not failures, ('live size evidence and geometry', failures))
 
 
 def test_gable_size_tags_require_height_location_and_keep_door_sills():
@@ -729,6 +807,22 @@ def test_parse_draft_rooms_shape():
         fragment, problems = twin_reads.parse('draft_rooms', {'rooms': [room], 'walls': [bad, wall]})
         check(problems and fragment == expected, ('invalid walls leave valid rooms and siblings intact',
                                                fragment, problems))
+
+
+def test_finish_rooms_keeps_only_string_notes():
+    failures = []
+    for notes, expected in (
+        ('No interior walls drawn.', None),
+        (None, None),
+        (['a', 5], ['a']),
+        (['a', 'b'], ['a', 'b']),
+    ):
+        reply = twin_reads._finish_read(
+            'draft_rooms', {'rooms': [], 'walls': [], 'notes': notes}, {}, [])
+        if ('error' in reply or 'problems' in reply or
+                reply.get('notes') != expected or reply.get('rooms') != []):
+            failures.append((notes, reply))
+    check(not failures, failures)
 
 
 def test_parse_draft_rooms_without_walls():
@@ -1002,10 +1096,17 @@ def test_draft_truncation_and_other_errors_still_stop_after_one_attempt():
             if error is DRAFT_TRUNCATED or error.get('truncated'):
                 check(out.get('truncated') is True, out)
             check(len(tc.entries()) == 1, ('one attempted read is charged', tc.entries()))
-    _fresh()
-    with SeqPool([MALFORMED_DRAFT, fixture('outline')]) as pool:
-        out = twin_reads.read('outline', [img()], {}, run='r35', step='outline')
-    check(out == MALFORMED_DRAFT and len(pool.calls) == 1, ('crop parse errors do not retry', out))
+
+
+def test_outline_parse_failure_retries_once():
+    for error in (MALFORMED_DRAFT, {'error': 'Two JSON objects in one reply'}):
+        _fresh()
+        with SeqPool([error, fixture('outline')]) as pool:
+            out = twin_reads.read('outline', [img()], {}, run='r35', step='outline')
+        check('error' not in out and len(pool.calls) == 2, ('crop parse errors retry once', out))
+        check([c['max_output_tokens'] for c in pool.calls] == [twin_reads.MAX_OUTPUT['outline']] * 2,
+              ('outline parse retries keep the output size', pool.calls))
+        check(len(tc.entries()) == 2, 'both outline attempts are charged')
 
 
 def test_draft_parse_retry_checks_checkpoint_even_when_first_check_was_shared():
@@ -1220,9 +1321,89 @@ def test_draft_prompt_reads_the_roof_plan_by_the_conventions():
         check(words in prompt, ('the draft prompt reads roof plans by the conventions', words))
 
 
+def test_plain_stream_parse_retry():
+    from unittest.mock import patch
+    from services import llm_stream
+    for replies, stop in ((['{bad', json.dumps(fixture('site'))], False),
+                          (['{bad', '{bad'], False),
+                          (['{bad'], True)):
+        _fresh()
+        cancel = llm_stream.Cancel()
+        calls, resets = [], []
+        def stream(*args, **kwargs):
+            text = replies[len(calls)]
+            calls.append(text)
+            cancel.usage.update(dispatched=True, complete=True, input_tokens=12, output_tokens=5)
+            yield text
+        def reset():
+            resets.append(True)
+        original_decode = twin_reads.llm.decode_json_reply
+        def decode(*args, **kwargs):
+            try:
+                return original_decode(*args, **kwargs)
+            finally:
+                if stop:
+                    cancel.cancel()
+        with patch.object(llm_stream, 'stream_json', stream), patch.object(twin_reads.llm, 'decode_json_reply', decode):
+            try:
+                out = twin_reads.read_stream('site', {}, [img()], cancel=cancel,
+                    on_text=lambda text: None, on_reset=reset, run='retry', step='site')
+            except twin_reads.Cancelled:
+                check(stop, 'only the cancelled read stops')
+            else:
+                check(not stop, 'cancellation must propagate')
+                check(('error' in out) == (replies[-1] == '{bad'), out)
+        check(len(calls) == len(replies), calls)
+        check(len(resets) == (0 if stop else 1), resets)
+        check(len(tc.entries()) == len(calls), tc.entries())
+
+
+def test_plain_parse_retry():
+    for kind, answers in (('site', [MALFORMED_DRAFT, fixture('site')]),
+                          ('plot', [MALFORMED_DRAFT, MALFORMED_DRAFT]),
+                          ('site', [{'error': 'finish=max_tokens'}, MALFORMED_DRAFT]),
+                          ('site', [{'error': 'refused'}])):
+        _fresh()
+        with SeqPool(answers) as pool:
+            out = twin_reads.read(kind, [img()], {}, run='retry', step=kind)
+        check(len(pool.calls) == len(answers), (kind, out, len(pool.calls)))
+        check(len(tc.entries()) == len(answers), tc.entries())
+        check(('error' not in out) == (kind == 'site' and len(answers) == 2 and answers[0] == MALFORMED_DRAFT), out)
+
+
+def test_heights_opening_marks_and_legacy_reply():
+    context = {'photo_count': 1, 'photo_sizes': [[300, 300]], 'levels': [{'id': 'L1'}],
+               'openings': [{'id': 'entry', 'kind': 'door', 'side': 'front', 'width_in': 42}]}
+    old = {'kind': 'entry', 'top': 40, 'bottom': 220}
+    levels = {'L1': {'floor': 220, 'plate': 10}}
+
+    def parse(ref):
+        answer = {'photos': [{'photo': 0, 'reference': ref, 'levels': levels}], 'unsupported': []}
+        out, problems = twin_reads.parse('heights', answer, context)
+        check(out['photos'][0]['levels'] == levels, out)
+        return out['photos'][0]['reference'], problems
+
+    corners = [[50, 40], [140, 40], [140, 220], [50, 220]]
+    valid = dict(old, opening='entry', corners=corners, square_on=True)
+    check(parse(old) == (old, []), parse(old))
+    check(parse(valid) == (valid, []), parse(valid))
+    slanted = dict(valid, square_on=False)
+    check(parse(slanted) == (slanted, []), parse(slanted))
+    for field, value in [
+        ('opening', 'unknown'), ('opening', ['entry']), ('square_on', 1),
+        ('corners', [corners[2], corners[3], corners[0], corners[1]]),
+        ('corners', [corners[0], [300, 40], corners[2], corners[3]]),
+        ('corners', [[50, 40], [51, 40], [51, 220], [50, 220]]),
+    ]:
+        expected = {k: v for k, v in valid.items() if k != field}
+        parsed, problems = parse(dict(valid, **{field: value}))
+        check(parsed == expected and len(problems) == 1 and field in problems[0], (parsed, problems))
+
+
 if __name__ == '__main__':
     failed = []
-    for fn in (scenario_kinds_and_output_caps_are_pinned,
+    for fn in (test_heights_opening_marks_and_legacy_reply,
+               test_plain_stream_parse_retry, test_plain_parse_retry, scenario_kinds_and_output_caps_are_pinned,
                scenario_each_kind_parses_its_fixture,
                scenario_out_of_range_points_are_named_not_kept,
                scenario_wrong_shapes_are_problems_not_crashes,
@@ -1248,6 +1429,9 @@ if __name__ == '__main__':
                test_draft_call_settings,
                test_draft_truncated_no_retry,
                test_opening_size_tags_and_callouts_are_parsed_without_typical_sills,
+               test_opening_size_evidence_survives_a_second_parse,
+               test_finish_rooms_keeps_only_string_notes,
+               test_live_draft_keeps_printed_opening_sizes_before_photo_heights,
                test_gable_size_tags_require_height_location_and_keep_door_sills,
                test_opening_default_head_follows_ceiling_height,
                test_draft_size_prompts_define_tag_and_head_rules,
@@ -1274,6 +1458,7 @@ if __name__ == '__main__':
                test_draft_parse_failure_retries_once_and_meters_both_attempts,
                test_draft_two_parse_failures_stop_after_two_attempts,
                test_draft_truncation_and_other_errors_still_stop_after_one_attempt,
+               test_outline_parse_failure_retries_once,
                test_draft_parse_retry_checks_checkpoint_even_when_first_check_was_shared,
                test_photo_reads_call_settings,
                test_roof_measure_keeps_valid_marks_in_a_mixed_reply,

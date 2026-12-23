@@ -932,10 +932,18 @@ def _porch_level(piece, house):
     return piece.get('level') or next((l['id'] for l in (house or {}).get('levels', [])), None)
 
 
+def _opening_heights_overlap(a, b):
+    if any(key not in opening for opening in (a, b) for key in ('head', 'sill')):
+        return False
+    shorter = min(a['head'] - a['sill'], b['head'] - b['sill'])
+    overlap = min(a['head'], b['head']) - max(a['sill'], b['sill'])
+    return shorter > 0 and overlap > 0 and overlap + 1e-6 >= shorter / 2
+
+
 def _same_wall_opening(a, b):
     """Compare observations measured along the same settled wall."""
     if ('wall' not in a or a.get('wall') != b.get('wall') or a['kind'] != b['kind']
-            or abs(a['sill'] - b['sill']) > .5):
+            or not _opening_heights_overlap(a, b)):
         return False
     distance = abs(a['at'] - b['at'])
     return (distance < (a['width'] + b['width']) / 2
@@ -980,6 +988,8 @@ def _matches(a, b, kind, house, *, original=False):
                 return math.dist(_centroid([ga['from'], ga['to']]),
                                  _centroid([gb['from'], gb['to']])) <= min(a['width'], b['width']) / 2
             # A joint split changes the carrier ID but leaves its line intact.
+            if not original and not _opening_heights_overlap(a, b):
+                return False
             start, end = ga['from'], ga['to']
             length = math.dist(start, end)
             if not length or any(abs((end[0] - start[0]) * (p[1] - start[1])
@@ -2165,14 +2175,13 @@ def _dedupe_wall_openings(house, notes):
 def _same_tile_opening(tile, wall, prior, other, house):
     prior_step = prior.get('src', {}).get('step', '')
     if (not tile.get('src', {}).get('step', '').startswith('draft_tiles-')
-            or (prior_step != 'draft' and not prior_step.startswith('draft_rooms'))
-            or abs(tile['sill'] - prior['sill']) > .5):
+            or (prior_step != 'draft' and not prior_step.startswith('draft_rooms'))):
         return False
     if tile['kind'] != prior['kind'] and {tile['kind'], prior['kind']} != {'door', 'passage'}:
         return False
     if wall is other:
         return _same_wall_opening({**tile, 'kind': prior['kind']}, prior)
-    if not _parallel_opening_walls(wall, other) or min(
+    if not _opening_heights_overlap(tile, prior) or not _parallel_opening_walls(wall, other) or min(
             math.dist(wall[a], other[b]) for a in ('from', 'to') for b in ('from', 'to')) > _OPENING_ROUNDING_FT:
         return False
     # Use the tile observation before clipping moved its centre into the split.
@@ -2301,29 +2310,105 @@ def _drawn_heights(fragment):
 
 
 def _drawn_entry_inches(building):
+    """Legacy entry scale for photos that did not identify a plan opening."""
     lowest = min(building['levels'], key=lambda level: level['elevation'], default=None)
     if lowest is None:
         return None
     exterior = {wall['id'] for wall in building.get('walls', [])
                 if wall['level'] == lowest['id'] and wall.get('exterior')}
-    tallest = max(((door['head'] - door.get('sill', 0)) * 12 for door in building.get('openings', [])
+    tallest = max((_entry_span_inches(door) for door in building.get('openings', [])
                    if door['kind'] == 'door' and door.get('wall') in exterior
                    and not door.get('head_defaulted')), default=0)
     return tallest if 80 <= tallest <= 108 else None
 
 
-def _measure_photo_heights(photos, *, entry_inches=None):
+def _entry_span_inches(opening):
+    # A retry must use the same assumed scale even after a head or sill moves.
+    return opening.get('height_read_original_inches', (opening['head'] - opening.get('sill', 0)) * 12)
+
+
+def _height_openings(building):
+    ground = min(building['levels'], key=lambda level: level['elevation'], default={}).get('id')
+    lookup = {}
+    geometry = twin_porch_photos.contexts(building, opening_lookup=lookup)
+    kinds = {kind for group in twin_reads.HEIGHT_REFERENCE_OPENINGS.values() for kind in group}
+    rows = [{key: o[key] for key in ('id', 'side', 'kind', 'width_in')} for o in geometry['openings']
+            if o['storey'] == ground and o['kind'] in kinds]
+    return rows, {o['id']: lookup[o['id']] for o in rows}
+
+
+def _opening_photo_inches(ref, width):
+    corners = ref.get('corners')
+    if ref.get('square_on') is not True or not corners:
+        return None
+    tl, tr, br, bl = corners
+    span = ref['bottom'] - ref['top']
+    if (abs((tl[1] + tr[1]) / 2 - ref['top']) > .05 * span
+            or abs((bl[1] + br[1]) / 2 - ref['bottom']) > .05 * span):
+        return None
+    sides = (math.dist(tl, bl), math.dist(tr, br))
+    widths = (math.dist(tl, tr), math.dist(bl, br))
+    # Allow more marking error across the narrower horizontal edges.
+    if (abs(sides[0] - sides[1]) > .04 * (sum(sides) / 2)
+            or abs(widths[0] - widths[1]) > .06 * (sum(widths) / 2)):
+        return None
+    implied = width * sum(sides) / sum(widths)
+    standards = (80, 84, 96) if ref['kind'] == 'entry' else (84, 96)
+    # Foreshortening inflates the apparent height. Allow less undershoot.
+    return min((n for n in standards if .97 * n <= implied <= 1.06 * n),
+               key=lambda n: abs(n - implied), default=None)
+
+
+def _measured_openings(photos, openings):
+    sizes, accepted = {}, {}
+    for photo in photos:
+        ref = photo['reference']
+        oid = ref.get('opening')
+        opening = openings.get(oid)
+        if not opening or opening['kind'] not in twin_reads.HEIGHT_REFERENCE_OPENINGS.get(ref['kind'], ()):
+            continue
+        inches = _opening_photo_inches(ref, opening['width'] * 12)
+        if inches is not None:
+            sizes[oid] = min(inches, sizes.get(oid, inches))
+            accepted[photo['photo']] = oid
+    return sizes, {index: sizes[oid] for index, oid in accepted.items()}
+
+
+def _printed_opening(opening):
+    return opening.get('size_source') in ('tag', 'callout')
+
+
+def _printed_door_height(opening):
+    return _printed_opening(opening) and not opening.get('head_defaulted')
+
+
+def _photo_reference_scale(ref, entry_inches, opening, measured_inches):
+    kind = ref['kind']
+    if kind == 'printed':
+        return ref['inches'], 'read', 1
+    if kind == 'entry' and opening and _printed_door_height(opening):
+        return _entry_span_inches(opening), 'drawn', 1
+    if measured_inches is not None:
+        return measured_inches, 'measured', 2
+    if kind == 'entry':
+        if opening:
+            span = _entry_span_inches(opening)
+            entry_inches = span if not opening.get('head_defaulted') and 80 <= span <= 108 else None
+        return entry_inches or twin_reads.HEIGHT_REFERENCE_INCHES[kind], 'assumed', 4
+    if kind == 'siding':
+        return ref['inches'], 'read', 3
+    return twin_reads.HEIGHT_REFERENCE_INCHES[kind], 'default', 3
+
+
+def _measure_photo_heights(photos, *, entry_inches=None, openings=None, measured_inches=None):
     measurements, rejected = {}, {}
-    references = twin_reads.HEIGHT_REFERENCE_INCHES
+    openings = openings or {}
+    measured_inches = measured_inches or {}
     for photo in photos:
         ref = photo['reference']
         kind = ref['kind']
-        if kind == 'entry' and entry_inches is not None:
-            inches, source = entry_inches, 'drawn'
-        elif kind in references:
-            inches, source = references[kind], 'default'
-        else:
-            inches, source = ref['inches'], 'read'
+        inches, source, rank = _photo_reference_scale(
+            ref, entry_inches, openings.get(ref.get('opening')), measured_inches.get(photo['photo']))
         base, span = ref['bottom'], ref['bottom'] - ref['top']
         size = inches / 12
         for lid, rows in photo['levels'].items():
@@ -2331,7 +2416,7 @@ def _measure_photo_heights(photos, *, entry_inches=None):
                 continue
             ceiling = size * (rows['floor'] - rows['plate']) / span
             measure = dict(photo=photo['photo'], reference=kind, reference_inches=inches,
-                           reference_source=source, ceiling=ceiling)
+                           reference_source=source, rank=rank, used=False, ceiling=ceiling)
             if not _MIN_PHOTO_CEILING_FT <= ceiling <= _MAX_PHOTO_CEILING_FT:
                 measure['reason'] = f'Ceiling outside {_MIN_PHOTO_CEILING_FT} to {_MAX_PHOTO_CEILING_FT} ft.'
                 rejected.setdefault(lid, []).append(measure)
@@ -2346,17 +2431,64 @@ def _snap_photo_ceiling(height):
     return standard if abs(standard - height) <= .6 + 1e-9 else round(height * 4) / 4
 
 
+def _ceiling_door_head(ceiling):
+    return 8 if ceiling >= 10 else 7 if ceiling >= 9 else 80 / 12
+
+
+def _move_photo_opening_heads(building, original, openings, sizes, photos):
+    levels = {l['id']: l for l in building['levels']}
+    walls = {w['id']: w['level'] for w in building.get('walls', [])}
+    measured = {id(openings[oid]): inches / 12 for oid, inches in sizes.items()}
+    garage_labels = {}
+    for photo in photos:
+        ref = photo['reference']
+        opening = openings.get(ref.get('opening'))
+        if opening and opening['kind'] == 'garage' and ref['kind'] in ('garage_7', 'garage_8'):
+            garage_labels.setdefault(id(opening), set()).add(twin_reads.HEIGHT_REFERENCE_INCHES[ref['kind']] / 12)
+    for opening in building.get('openings', []):
+        lid = walls.get(opening.get('wall'))
+        window = opening['kind'] == 'window'
+        if (lid not in original or 'gable' in opening
+                or (not window and _printed_door_height(opening))
+                or opening.get('src', {}).get('person')):
+            continue
+        sill = opening.get('sill', 0)
+        if id(opening) in measured:
+            head = measured[id(opening)]
+        elif labels := garage_labels.get(id(opening)):
+            if len(labels) != 1:
+                continue
+            head, = labels
+        else:
+            old_default = _ceiling_door_head(original[lid][1])
+            head = _ceiling_door_head(levels[lid]['ceiling'])
+            if old_default == head or abs(opening['head'] - old_default) > .01:
+                continue
+            if (_printed_opening(opening) if window else sill > 0):
+                sill += head - opening['head']
+        if 0 <= sill < head and (head, sill) != (opening['head'], opening.get('sill', 0)):
+            opening.setdefault('height_read_original_inches', _entry_span_inches(opening))
+            opening.update(head=head, sill=sill)
+
+
 def _apply_photo_heights(fragment, photo_read):
     photos = photo_read.get('photos', [])
     building = fragment['building']
     entry_inches = _drawn_entry_inches(building) if any(p['reference']['kind'] == 'entry' for p in photos) else None
-    measured, rejected = _measure_photo_heights(photos, entry_inches=entry_inches)
-    if not measured and not rejected:
-        return
+    _, openings = _height_openings(building) if any('opening' in p['reference'] for p in photos) else ([], {})
+    sizes, measured_inches = _measured_openings(photos, openings)
+    measured, rejected = _measure_photo_heights(photos, entry_inches=entry_inches,
+                                                openings=openings, measured_inches=measured_inches)
     levels = sorted(building['levels'], key=lambda level: level['elevation'])
     original = {l['id']: (l['elevation'], l['ceiling']) for l in levels}
+    if not measured and not rejected:
+        if openings:
+            _move_photo_opening_heads(building, original, openings, sizes, photos)
+        return
     drawn = _drawn_heights(fragment)
     evidence = fragment.setdefault('checks', {}).setdefault('heights', [])
+    evidence[:] = [h for h in evidence if not (h.get('scale_ref') == 'pixel rows'
+                   and h['source'] == 'photo' and (h['level'] in measured or h['level'] in rejected))]
     for i, level in enumerate(levels):
         lid = level['id']
         rows = measured.get(lid, [])
@@ -2371,20 +2503,28 @@ def _apply_photo_heights(fragment, photo_read):
         if new_elevation is not None:
             level['elevation'] = new_elevation
 
-        raw = snapped = None
+        raw = snapped = note = None
         if rows:
-            raw = median(row['ceiling'] for row in rows)
+            best_rank = min(row['rank'] for row in rows)
+            raw = median(row['ceiling'] for row in rows if row['rank'] == best_rank)
             snapped = _snap_photo_ceiling(raw)
             printed = drawn.get((lid, 'ceiling'))
             plate = drawn.get((lid, 'plate'))
             if printed is None and plate is not None and plate > level['elevation']:
                 printed = round(plate - level['elevation'], 2)
             level['ceiling'] = printed if printed is not None else snapped
+            for row in rows:
+                row['used'] = printed is None and row['rank'] == best_rank
+            if printed is None and best_rank == 4:
+                note = f"Storey height for {level.get('name') or lid} is assumed from an entry door and should be checked."
         if rows or lid in rejected:
             evidence.append(dict(level=lid, field='ceiling', source='photo', scale_ref='pixel rows',
                                  raw=raw, snap=snapped, value=level['ceiling'], measurements=rows,
                                  rejected=rejected.get(lid, [])))
+            if note:
+                evidence[-1]['note'] = note
 
+    _move_photo_opening_heads(building, original, openings, sizes, photos)
     by_id = {l['id']: l for l in levels}
     for wall in building.get('walls', []):
         lid = wall['level']
@@ -2495,8 +2635,8 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
     draft = deepcopy(fragment.get('building', {}) if step['kind'] == 'draft' else fragment)
     # Keep scale-selection metadata in the cached fragment, outside house pieces.
     for opening in draft.get('openings', []):
-        opening.pop('head_defaulted', None)
-        opening.pop('size_source', None)
+        for field in ('head_defaulted', 'size_source', 'size_tag', 'height', 'height_read_original_inches'):
+            opening.pop(field, None)
     if step['kind'] == 'draft_rooms':
         draft = {**_scope_rooms(draft, step.get('level'), notes), 'openings': draft.get('openings', [])}
     framing = {}
@@ -2544,6 +2684,8 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
         if notes is not None and not partial:
             for height in fragment.get('checks', {}).get('heights', []):
                 evidence = {**height, 'level': remap.get(height['level'], height['level'])}
+                if height.get('note'):
+                    notes.append(height['note'])
                 notes.append('Height evidence: ' + json.dumps(evidence, ensure_ascii=False, allow_nan=False))
 
     def pieces(key, kind, values=None):
@@ -3175,8 +3317,8 @@ def _read(build, step, reader, ticket, kind, images, context, *, checkpoint_chec
         call['seq_from'], call['items_from'] = build['seq'], len(stream['items'])
 
     def on_reset():
-        # read_stream reads again (a refused or truncated reply): the refused attempt's text and
-        # pieces are not this read's. A Stop during the retry keeps only the retry's pieces.
+        # After a malformed or truncated reply, clear that attempt's text and pieces.
+        # A Stop during the retry keeps only the retry's pieces.
         with twin_store.LIFECYCLE, _LOCK:
             call['text'] = []
             call['parser'] = twin_stream.Pieces(paths)
@@ -3967,8 +4109,8 @@ def _read_roof_blocks(build, step, reader, ticket, result):
     context = result['context']
     draft = result['fragment'].get('building', {})
     progress = result.setdefault('roof_blocks', {'maps': []})
-    # A retry starts from the drawing read. Derived sections must not become
-    # printed evidence or remap a second time onto themselves.
+    # A retry restores the geometry from before roof derivation. Derived sections
+    # must not become printed evidence or remap attachments onto themselves.
     geometry_fields = ('roof', 'openings')
     if 'source_geometry' in progress:
         for key in geometry_fields:
@@ -4021,18 +4163,35 @@ def _read_roof_blocks(build, step, reader, ticket, result):
 
         if photos and not progress.get('heights', {}).get('fragment'):
             progress.pop('heights', None)  # Old caches may contain a failed read.
-            # Heights runs before photo maps and takes the first PHOTO_BATCH_LIMIT photos.
-            height_photos = photos[:PHOTO_BATCH_LIMIT]
-            drawn = _drawn_heights(result['fragment'])
-            levels = sorted(draft['levels'], key=lambda l: l['elevation'])
-            height_context = {'building': deepcopy(context['building']), 'photo_count': len(height_photos),
-                              'levels': [{'id': l['id'], 'name': l['name'],
-                                          'drawn': {field: value for (lid, field), value in drawn.items()
-                                                    if lid == l['id']}} for l in levels]}
+            height_photos, sizes, photo_indices = [], [], []
+            for index, photo in enumerate(photos):
+                try:
+                    with Image.open(BytesIO(base64.b64decode(photo['b64'], validate=True))) as raster:
+                        raster.load()
+                        size = list(raster.size)
+                except Exception as exc:
+                    log_photo_failure(f'Skipped photo {index + 1} for heights.', exc)
+                    continue
+                height_photos.append(photo)
+                sizes.append(size)
+                photo_indices.append(index)
+                if len(height_photos) == PHOTO_BATCH_LIMIT:
+                    break
+        else:
+            height_photos = []
+        if height_photos:
             try:
+                levels = sorted(draft['levels'], key=lambda l: l['elevation'])
+                openings, _ = _height_openings(draft)
+                height_context = {'building': deepcopy(context['building']), 'photo_count': len(height_photos),
+                                  'photo_sizes': sizes, 'openings': openings,
+                                  'levels': [{'id': l['id'], 'name': l['name']} for l in levels]}
                 reply = read('heights', height_photos, height_context)
                 if reply is None:
                     return None
+                for key in ('photos', 'unsupported'):
+                    for row in reply['fragment'].get(key, []):
+                        row['photo'] = photo_indices[row['photo']]
                 updated = deepcopy(result['fragment'])
                 _apply_photo_heights(updated, reply['fragment'])
                 if updated['building']['levels'] != draft['levels']:
@@ -4043,6 +4202,9 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                     progress.pop('roof_contract', None)
                 result['fragment'] = updated
                 draft = updated['building']
+                if 'openings' in draft:
+                    # Roof retries restore this geometry before remapping gable attachments.
+                    progress['source_geometry']['openings'] = deepcopy(draft['openings'])
                 progress['heights'] = reply
             except (twin_cost.CheckpointReached, twin_reads.Cancelled):
                 raise
@@ -4592,8 +4754,140 @@ def _plot_registration(crop, fragment):
 
 
 def _plot_body_disagrees(outline, footprint, rms):
-    body_area = twin_model._area(footprint)
-    return rms > 2 or abs(twin_model._area(outline) - body_area) > .2 * body_area
+    return rms > 2 or twin_place.survey_body_area_disagrees(outline, footprint)
+
+
+def _plot_ring_fit(outline, ring, axis, porches, survey, preferred, *, heading=None, person_heading=None):
+    """Fit the enclosed trace and resolve comparable square fits with survey evidence."""
+    square = twin_register.square_outline_candidates(outline, ring, axis)
+    if not square:
+        move, rms = twin_register.fit_outline(outline, ring, preferred_angle=preferred)
+        return ring, {'position': move['offset'], 'rotation': move['angle']}, rms, False
+
+    candidates = []
+    for move, rms in square:
+        enclosed = twin_place.enclosed_plot_outline(ring, outline, porches, move, survey_axis=axis)
+        if enclosed != ring:
+            (move, rms), = twin_register.fit_outline_candidates(outline, enclosed, fixed_angles=[move['angle']])
+        candidates.append((enclosed, {'position': move['offset'], 'rotation': move['angle']}, rms))
+    best = min(row[2] for row in candidates)
+    scale_error = survey.get('scale_uncertainty', 0) * math.sqrt(twin_model._area(outline))
+    # Sub-foot differences are often trace noise. Include a fraction of the
+    # residual when the drawing and trace already disagree about the shape.
+    tolerance = min(.75, max(.05, .25 * best, scale_error))
+    if heading is not None:
+        # A separately accepted (possibly dragged) footprint has its own
+        # translation. Keep the heading settled on its matching survey body.
+        enclosed, pose, rms = min(candidates, key=lambda row: twin_register.angle_distance(row[1]['rotation'], heading))
+        return enclosed, pose, rms, False
+    near = [row for row in candidates if row[2] <= best + tolerance]
+    if person_heading is not None:
+        near = [min(near, key=lambda row: twin_register.angle_distance(row[1]['rotation'], person_heading))]
+    if len(near) > 1 and survey.get('projections'):
+        local_axis = twin_register.survey_axis(outline)
+        support = [twin_place.printed_porch_support(survey, pose, outline, porches, local_axis) if enclosed == ring
+                   else 0 for enclosed, pose, _ in near]
+        best_support = max(support)
+        near = [row for row, score in zip(near, support, strict=True) if score == best_support]
+    outer = survey.get('outline') or ring
+    if len(near) > 1 and (outer != ring or any(enclosed != ring for enclosed, _, _ in near)):
+        errors = twin_place.full_footprint_errors(outline, porches, outer, [pose for _, pose, _ in near])
+        best_error = min(errors)
+        near = [row for row, error in zip(near, errors, strict=True) if error <= best_error + tolerance]
+    ambiguous = len(near) > 1
+    if ambiguous:
+        old, _ = twin_register.fit_outline(outline, ring, preferred_angle=preferred)
+        near.sort(key=lambda row: twin_register.angle_distance(row[1]['rotation'], old['angle']))
+    enclosed, pose, rms = near[0]
+    return enclosed, pose, rms, ambiguous
+
+
+def _shift_survey(survey, pose, delta):
+    def shift(point):
+        return [coordinate + correction for coordinate, correction in zip(point, delta)]
+
+    for key in ('body_outline', 'outline', 'projection_body'):
+        if key in survey:
+            survey[key] = [shift(point) for point in survey[key]]
+    return {**pose, 'position': shift(pose['position'])}
+
+
+def _same_plot_ring(footprint, trace):
+    if not trace:
+        return False
+    footprint = twin_place.clean_outline(footprint)
+    trace = twin_place.clean_outline(trace)
+    if len(footprint) != len(trace):
+        return False
+    # Ignore registration roundoff and ring order, but keep their lot coordinates.
+    count = len(trace)
+    return any(all(math.dist(p, trace[(start + step * i) % count]) <= .001
+                   for i, p in enumerate(footprint))
+               for start in range(count) for step in (1, -1))
+
+
+def _apply_placement_survey(house, survey, pose, review):
+    if house.get('position_from') == 'person' and (survey.get('lot_tie_shift') or survey.get('placement_review')):
+        survey = dict(survey)
+        if delta := survey.pop('lot_tie_shift', None):
+            pose = _shift_survey(survey, pose, [-value for value in delta])
+        survey.pop('placement_review', None)
+    return twin_place.apply_survey(house, survey, pose, review=review)
+
+
+def _survey_placement(house, floor, footprint, axis, survey):
+    """Place a building and register an independently traced survey body."""
+    outline = floor['outline']
+    locked = house.get('position_from') == 'person'
+    porches = []
+    for porch in twin_plan.porches(house):
+        if porch.get('state') in ('ghost', 'proposal') or porch.get('level', floor['id']) != floor['id']:
+            continue
+        original = porch.get('survey_depth') or porch.get('photo_depth') or {}
+        polygon = original.get('polygon') if not porch.get('src', {}).get('person') else None
+        porches.append({**porch, 'polygon': polygon or porch['polygon']})
+    body = survey.get('body_outline')
+    preferred = house['rotation'] if body else None
+    survey_body = None
+    if body:
+        survey_body, survey_pose, survey_rms, ambiguous = _plot_ring_fit(
+            outline, body, survey['axis'], porches, survey, preferred,
+            person_heading=house['rotation'] if locked else None)
+    if not body or footprint != body:
+        enclosed, pose, rms, _ = _plot_ring_fit(
+            outline, footprint, axis, porches, {}, preferred,
+            heading=survey_pose['rotation'] if body else None)
+    else:
+        enclosed, pose, rms = survey_body, survey_pose, survey_rms
+    review = _plot_body_disagrees(outline, enclosed, rms)
+    if body:
+        review |= _plot_body_disagrees(outline, survey_body, survey_rms)
+        if survey_body != body:
+            survey['body_outline'] = survey_body
+            if survey.pop('projections', None):
+                survey['projection_review'] = ('Check the site survey projection depths. The recorded body '
+                                               'edges include a porch beyond the enclosed walls.')
+            survey.pop('projection_body', None)
+    else:
+        survey_pose = pose
+
+    notes = []
+    if not locked:
+        if body and ambiguous:
+            notes.append("Check the building's facing on the site survey. More than one heading fits the outline.")
+        traces = [ring for ring in (body, survey_body, survey.get('outline')) if ring]
+        if survey.get('lot_ties') and (not traces or any(_same_plot_ring(footprint, ring) for ring in traces)):
+            delta, tie_notes = twin_place.lot_tie_shift(outline, pose, survey)
+            notes.extend(tie_notes)
+            if any(delta):
+                survey['lot_tie_shift'] = delta
+                survey_pose = _shift_survey(survey, survey_pose, delta)
+                pose = _shift_survey({}, pose, delta)
+    else:
+        pose = {'position': deepcopy(house['position']), 'rotation': house['rotation']}
+    if notes:
+        survey['placement_review'] = notes
+    return pose, survey_pose, rms, review
 
 
 def _building_fit(build):
@@ -4604,9 +4898,8 @@ def _building_fit(build):
     footprint = target.get('footprint')
     transform = {'position': deepcopy(house['position']), 'rotation': house['rotation']}
     survey = twin_place.accepted_survey(target, place.get('lot', {}))
-    floor = (twin_place.ground_level(house) if survey.get('body_outline')
+    floor = (twin_place.ground_level(house) if survey.get('body_outline') or survey.get('lot_ties')
              else min(house['levels'], key=lambda level: level['elevation']))
-    outline = floor.get('outline', [])
     rms = None
     survey_pose = transform
     review = False
@@ -4619,37 +4912,7 @@ def _building_fit(build):
             plot = lot.get('placement') or lot.get('read') or {}
             boundary = plot.get('outline') or plot.get('lot') or plan.get('site', {}).get('lot') or []
             axis = twin_register.survey_axis(footprint, boundary, plot.get('street_edge') or [])
-        body = survey.get('body_outline')
-        porches = twin_plan.porches(house)
-
-        def fit_ring(ring, ring_axis, preferred_angle):
-            move, error = twin_register.fit_outline(outline, ring, survey_axis=ring_axis,
-                                                    preferred_angle=preferred_angle)
-            if ring_axis is not None:
-                enclosed = twin_place.enclosed_plot_outline(ring, outline, porches, move, survey_axis=ring_axis)
-                if enclosed != ring:
-                    ring = enclosed
-                    move, error = twin_register.fit_outline(outline, ring, survey_axis=ring_axis,
-                                                            preferred_angle=move['angle'])
-            return ring, {'position': move['offset'], 'rotation': move['angle']}, error
-
-        enclosed, footprint_pose, rms = fit_ring(footprint, axis, house['rotation'] if body else None)
-        survey_pose = footprint_pose
-        if house.get('position_from') != 'person':
-            transform = footprint_pose
-        review = _plot_body_disagrees(outline, enclosed, rms)
-        if body:
-            if body == footprint and survey['axis'] == axis:
-                survey_body = enclosed
-            else:
-                survey_body, survey_pose, survey_rms = fit_ring(body, survey['axis'], footprint_pose['rotation'])
-                review |= _plot_body_disagrees(outline, survey_body, survey_rms)
-            if survey_body != body:
-                survey['body_outline'] = survey_body
-                if survey.pop('projections', None):
-                    survey['projection_review'] = ('Check the site survey projection depths. The recorded body '
-                                                   'edges include a porch beyond the enclosed walls.')
-                survey.pop('projection_body', None)
+        transform, survey_pose, rms, review = _survey_placement(house, floor, footprint, axis, survey)
         why = "The drawings and the plot plan disagree about this building's shape. Check where it sits." if review else ''
     else:
         review = True
@@ -4723,17 +4986,17 @@ def _pause(build, step, result):
                 lot = [_map(result['crop'], reg, p) for p in fragment['lot']]
                 survey = twin_place.survey_building(match, result['crop'], reg, lot,
                                                    fragment.get('street_edge') or [])
-                outline = _outline(plan, build)
                 body = survey.get('body_outline')
                 footprint = body or [_map(result['crop'], reg, p) for p in match['outline']]
-                move, rms = twin_register.fit_outline(outline, footprint, survey_axis=survey.get('axis'))
-                transform = {'position': move['offset'], 'rotation': move['angle']}
-                if body or survey.get('dimensions'):
-                    review = _plot_body_disagrees(outline, footprint, rms)
-                    pause['survey_fit'] = {'evidence': survey, 'pose': transform, 'review': review}
+                floor = twin_place.ground_level(house) if body or survey.get('lot_ties') else house['levels'][0]
+                transform, survey_pose, _, review = _survey_placement(
+                    house, floor, footprint, survey.get('axis'), survey)
+                if body or survey.get('dimensions') or survey.get('placement_review'):
+                    pause['survey_fit'] = {'evidence': survey, 'pose': survey_pose, 'review': review}
                     if review:
                         pause['why'] = (pause['why'] + " The drawings and the plot plan disagree about this "
                                         "building's shape. Check where it sits.").strip()
+                    pause['why'] = ' '.join(filter(None, [pause['why'], *survey.get('placement_review', [])]))
             elif len(plan['buildings']) > 1:
                 others = [twin_register.to_world(b, p) for b in plan['buildings'] if b is not house
                           for l in b['levels'] for p in l.get('outline', [])]
@@ -5116,8 +5379,8 @@ def _settle(build, step, result, decision=None):
                     if 'transform' in decision:
                         house['position_from'] = 'person'
                 if survey_fit := build['pause'].get('survey_fit'):
-                    notes.extend(twin_place.apply_survey(house, survey_fit['evidence'], survey_fit['pose'],
-                                                         review=survey_fit['review']))
+                    notes.extend(_apply_placement_survey(house, survey_fit['evidence'], survey_fit['pose'],
+                                                         survey_fit['review']))
                 notes.append(f"Placed {house.get('name', house['id'])} on the lot, turned {house['rotation']:g}\N{DEGREE SIGN}")
         elif kind == 'fit':
             if house.get('position_from') != 'person':
@@ -5127,8 +5390,8 @@ def _settle(build, step, result, decision=None):
             else:
                 notes.append('Kept the building where you placed it.')
             if 'survey' in fragment:
-                notes.extend(twin_place.apply_survey(house, fragment['survey'], fragment['survey_pose'],
-                                                     review=fragment['survey_review']))
+                notes.extend(_apply_placement_survey(house, fragment['survey'], fragment['survey_pose'],
+                                                     fragment['survey_review']))
             elif any(p.get('photo_measure') for p in twin_plan.porches(house)):
                 notes.extend(twin_place.apply_survey(house, {}, {}))
         elif kind == 'site':

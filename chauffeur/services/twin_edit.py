@@ -5,7 +5,7 @@ import math
 import re
 
 from services.twin_timing import timed as _edit_timed
-from services import twin_joints, twin_plan, twin_register
+from services import twin_joints, twin_place, twin_plan, twin_register
 from services.twin_model_supports import CHOICE_FIELDS, carry_fields, edge_pairs
 
 
@@ -339,6 +339,7 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
     _mark(piece)
     if kind == 'building' and field in ('position', 'rotation'):
         piece['position_from'] = 'person'
+        twin_place.clear_lot_tie_shift(piece)
 
 
 def _transform(piece, transform):
@@ -686,6 +687,7 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
             _mark(piece)
             if kind == 'building':
                 piece['position_from'] = 'person'
+                twin_place.clear_lot_tie_shift(piece)
             direction = ('toward the rear' if dy >= 0 else 'toward the front') if abs(dy) >= abs(dx) else (
                 'to the right' if dx >= 0 else 'to the left')
             summary = f'Moved {label} {twin_register.feet_inches(math.hypot(dx, dy))} {direction}'
