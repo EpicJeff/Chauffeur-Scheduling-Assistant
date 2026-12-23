@@ -18,11 +18,39 @@ The proof needs path traced sky, bounce and per-lamp light. Which baker makes it
 |---|---|---|
 | One bake per lamp in Cycles | Yes. A bake creates a single render pass, so light groups cannot split lamps in one bake. N lamps means N bakes. | Cycles `session.cpp`, `bake_setup_pass` (main branch) |
 | Separate denoise step | Not always. The combined pass can be denoised during the bake; the diffuse passes are not on the denoisable list. Plan: bake combined, diffuse only, without surface colour. | Same file, and `scene/pass.cpp` |
-| Blender on this PC | Not on PATH, not in the uninstall registry, not in the usual folders. | Checked 2026-12-23 |
+| Blender on this PC | 5.3, installed by the owner. | Checked 2026-12-23; not run yet |
 | Libraries for A | `three-gpu-pathtracer` 0.0.31 (MIT) needs three 0.188 or later; we vendor 0.187. `oidn-web` 0.5.0 packages Intel's denoiser for the browser. Neither is vendored or tried. | Package metadata |
-| Today's full bake | 9 to 14 minutes on the owner's house (2026-11-21), for lamp visibility only. | `system_capabilities.md:2765` |
+| Today's full bake | The recorded 9 to 14 minutes (2026-11-21) is out of date: the owner sees 30 to 60. A timed full run is under way; see Baseline. | `system_capabilities.md:2765`, owner |
 
 The Cycles findings are from source on the main branch. Step 0 confirms them on the version we install.
+
+## Baseline: where today's bake time goes
+
+Measured 2026-12-23 on an isolated copy of the owner's house (export of 2026-12-22), using the real runner page on the PC's GPU.
+
+- The house has 21 atlas pages of 2048 at 8 texels per foot, and 68,735 charts. Fixtures alone give 22 lamps and 339 lamp-page renders, about 15 pages per lamp.
+- The export does not say which placed devices are lamps. The timed runs treat 7 of them as lamps to reach the owner's 29, so the page total is an estimate.
+
+**First lamp only: 31.5 s for 7 pages, 16 samples.** The full run replaces this table.
+
+| Stage | Time | Share |
+|---|---|---|
+| Encoding pages (one worker, one page at a time) | 9.6 s | 31% |
+| Building the bake scene again for every page | 4.8 s | 15% |
+| Waiting for idle before every sample | 3.7 s | 12% |
+| Light grid mask | 3.6 s | 11% |
+| Filling chart borders on the main thread | 2.9 s | 9% |
+| Shadow cubes, GPU | 0.7 s | 2% |
+| Atlas draws, GPU | 0.4 s | 1% |
+| Readback, filtering, other CPU work and upload (remainder) | 5.8 s | 19% |
+
+The GPU does about 1 s of work in 31 s. Shadow maps are redrawn for every page, but on this lamp that costs little. The time is in encoding, repeated setup, waiting and single-threaded CPU work.
+
+**Baker A is costed with these fixed:** scene and shadow maps reused across a lamp's pages, no idle wait on the dedicated runner, encoding in parallel workers, and each page encoded once per run instead of once per lamp.
+
+## Time target (for the owner to approve)
+
+Proposed: **5 minutes for the full house and 30 seconds after moving one lamp**, on the owner's PC, from pressing Bake to published. This is a goal set from what feels usable, not a prediction. Path traced sky and bounce are new work whose cost the bake-off measures. A baker that cannot be projected to meet it is reported as missing the target.
 
 ## Test
 
@@ -61,4 +89,4 @@ Time box: the spike stops at 3 hours of work per baker. If one cannot produce bo
 ## Needs the owner
 
 - Approval of this bake-off.
-- For B, a yes to a portable Blender copy on the PC, outside the project and removable by deleting its folder. Nothing is downloaded before that.
+- Approval of the time target.
