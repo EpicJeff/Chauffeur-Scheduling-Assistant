@@ -607,18 +607,18 @@ def main():
     rims = sum(row['rims'] for row in rows)
     rim_drops = sum(row['rimDrops'] for row in rows)
     print('STREET_WALL_TOTALS (rim finish rays, fitted skirt faces)', rims, rim_drops)
-    # At each depth A's lap faces add 127 rim finish samples, and C's
-    # gable-wall splits change the sampling stations and remove 176.
-    assert (rims, rim_drops) == (31660, 39)
+    # A's bay returns change nine rim stations across the three fits.
+    # B's split front carrier adds two fitted skirt faces at each depth.
+    assert (rims, rim_drops) == (31651, 45)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
-    # At each depth A loses 12 wall probes when the rear aperture cuts are
-    # removed. C's two carrier breaks add 18 wall and 9 full-storey gable probes.
-    assert totals == ((160686, 35700, 33585, 21764) if args.full else (59133, 14844, 13992, 21764))
-    # The farmhouse surface changes add 739 lap wall and 316 lap rim
-    # triangles across all three depths. Full mode adds procedural cases.
-    expected = (3831, 20, 145422, 4348)
+    # B's narrowed gable, west hip, and rear window rhythm remove 18 wall
+    # and 135 gable ray stations across its three fits.
+    assert totals == ((160668, 35565, 33450, 21764) if args.full else (59115, 14709, 13857, 21764))
+    # Lap wall triangles change by +7216 on A, -291 on B, +50 on C, and
+    # -37 on Craftsman C. Lap rim triangles change by -108 on A and -30 on B.
+    expected = (3831, 20, 152360, 4210)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

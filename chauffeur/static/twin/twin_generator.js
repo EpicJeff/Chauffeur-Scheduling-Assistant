@@ -2589,7 +2589,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         ? allSections.filter(s => s.level === activeSurface.level &&
           Math.abs(s.plate - elevation - (activeSurface.height ?? levels[s.level]?.ceiling ?? 9)) < .01)
           .flatMap(s => roofClipFaces.get(s)) : [];
-      const roofCaps = bearingFaces.length ? (ring, ceiling) => {
+      const roofCaps = bearingFaces.length ? (ring, ceiling, relief = 0) => {
         const planAt = ([x, depth]) => [matrix.elements[12] + matrix.elements[0] * x + matrix.elements[8] * depth,
           -matrix.elements[14] - matrix.elements[2] * x - matrix.elements[10] * depth];
         // Clip in the wall's footprint plane. Plane distances are affine,
@@ -2619,7 +2619,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const crossfall = Math.abs(sx * matrix.elements[8] - sy * matrix.elements[10]) * thickness;
           // At an upper roof junction the station fit can also inherit the
           // other roof's plane for a small part of the meeting edge.
-          if (proud <= .008 || proud > crossfall + (topStorey ? .025 : .008)) continue;
+          // Battens project past the wall's sampling plane. At a junction
+          // their caps can also pick up the adjacent roof's slope.
+          if (proud <= .008 || proud > Math.max(relief, crossfall + (topStorey ? .025 : .008))) continue;
           parts = parts.flatMap(part => {
             const tucked = p => surface(p) - ROOF_THICKNESS / 2;
             const planes = [...distances, p => part.ceiling(p) - tucked(p)];
@@ -2806,7 +2808,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const depth = offset + sign * (thickness / 2 + 0.045) - 0.045;
             if (roofCaps && !Number.isFinite(hi)) {
               const ring = [[a,depth],[c,depth],[c,depth+.09],[a,depth+.09]];
-              const fitted = roofCaps(ring, ([u]) => ta + (tc - ta) * (u - a) / (c - a));
+              const fitted = roofCaps(ring, ([u]) => ta + (tc - ta) * (u - a) / (c - a), .09);
               if (fitted.length !== 1 || fitted[0].ring !== ring) {
                 for (const [, geometry] of footprintPanel(ring, a, c, lo, ta, tc, () => fitted))
                   panel(geometry, material, ref, side, 'batten', false);
@@ -3764,8 +3766,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const endPositions = clipGableBelowPlate(section, axis, end, rawEndPositions);
         if (!endPositions.length) continue;
         const front = end === (alongX ? x0 : y0);
-        // Retain P0's gable plate and corner trim on the supporting floor.
-        if (!skipBeam && section.gable_beam === true && !porchEdges.some(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${front ? 0 : 1}`)) {
+        // Keep the beam and legs at exposed gables. On traced street plans a
+        // cross roof can end inside its storey with a leg on the side wall.
+        const beamIsBuried = () => {
+          const outline = roofLevel(section)?.outline;
+          const probe = section.rect.slice(0, 2);
+          probe[axis] = end + (front ? -.01 : .01);
+          probe[other] = (section.rect[other] + section.rect[other + 2]) / 2;
+          return outline?.length >= 3 && contains(outline, roofPoint(section, probe));
+        };
+        if (!skipBeam && section.gable_beam === true
+          && !(tracedStreet && beamIsBuried())
+          && !porchEdges.some(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${front ? 0 : 1}`)) {
           mesh(local[first.id], alongX
             ? boxRect(end - .35, y0 - .35, end + .35, y1 + .35, section.plate - .65, section.plate)
             : boxRect(x0 - .35, end - .35, x1 + .35, end + .35, section.plate - .65, section.plate), mat('trim'));

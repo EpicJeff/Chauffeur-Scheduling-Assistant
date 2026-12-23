@@ -8,7 +8,7 @@
   "thumbnail": null,
   "summary": {
     "building_count": 1,
-    "room_count": 1
+    "room_count": 2
   },
   "model": {
     "schema": "chauffeur.twin.plan/2",
@@ -394,11 +394,44 @@
             "id": "upper-w0",
             "level": "upper",
             "from": [
-              -24.05,
+              -3.05,
               -29.5
             ],
             "to": [
               5.15,
+              -29.5
+            ],
+            "height": 8.5,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -3.05,
+                -29.25
+              ],
+              [
+                4.9,
+                -29.25
+              ],
+              [
+                5.4,
+                -29.75
+              ],
+              [
+                -3.05,
+                -29.75
+              ]
+            ]
+          },
+          {
+            "id": "upper-w0-1",
+            "level": "upper",
+            "from": [
+              -24.05,
+              -29.5
+            ],
+            "to": [
+              -3.05,
               -29.5
             ],
             "height": 8.5,
@@ -423,11 +456,11 @@
                 -29.25
               ],
               [
-                4.9,
+                -3.05,
                 -29.25
               ],
               [
-                5.4,
+                -3.05,
                 -29.75
               ],
               [
@@ -582,13 +615,6 @@
             "height": 8.5,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8.5,
-              "material": {
-                "id": "lap_siding_smooth",
-                "color": "#f1eee1"
-              }
-            },
             "footprint": [
               [
                 -23.8,
@@ -753,20 +779,9 @@
             "wall": "main-w2"
           },
           {
-            "id": "upper-left-pair",
-            "kind": "window",
-            "at": 10.5,
-            "width": 6,
-            "sill": 2,
-            "head": 7,
-            "panels": 2,
-            "split": "double_hung",
-            "wall": "upper-w0"
-          },
-          {
             "id": "stair-upper",
             "kind": "window",
-            "at": 25,
+            "at": 4,
             "width": 3,
             "sill": 0,
             "head": 6,
@@ -952,7 +967,7 @@
             "head": 7,
             "panels": 1,
             "split": "fixed",
-            "at": 7.125,
+            "at": 8,
             "id": "derived-upper-w4-1",
             "wall": "upper-w4",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -964,7 +979,7 @@
             "head": 7,
             "panels": 1,
             "split": "fixed",
-            "at": 18.375,
+            "at": 24,
             "id": "derived-upper-w4-2",
             "wall": "upper-w4",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -976,20 +991,8 @@
             "head": 7,
             "panels": 1,
             "split": "fixed",
-            "at": 29.625,
+            "at": 40,
             "id": "derived-upper-w4-3",
-            "wall": "upper-w4",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 2,
-            "sill": 5,
-            "head": 7,
-            "panels": 1,
-            "split": "fixed",
-            "at": 40.875,
-            "id": "derived-upper-w4-4",
             "wall": "upper-w4",
             "why": "Derived by rule from front units; not photographic evidence."
           },
@@ -1004,6 +1007,17 @@
             "id": "derived-garage-w3-1",
             "wall": "garage-w3",
             "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "id": "upper-left-pair",
+            "kind": "window",
+            "at": 10.5,
+            "width": 6,
+            "sill": 2,
+            "head": 7,
+            "panels": 2,
+            "split": "double_hung",
+            "wall": "upper-w0-1"
           }
         ],
         "porches": [
@@ -1131,7 +1145,12 @@
               "overhang": 1.25,
               "pitch_source": "photos",
               "ends": {
-                "x1": "hip"
+                "x1": "hip",
+                "x0": "hip"
+              },
+              "pitches": {
+                "x0": 7.75,
+                "y0": 8.25
               }
             },
             {
@@ -1141,15 +1160,50 @@
               "rect": [
                 -24.05,
                 -29.5,
-                5.15,
-                -3
+                -3.05,
+                -12.5
               ],
               "ridge": "y",
               "plate": 18.5,
               "pitch": 7.5,
               "overhang": 1.25,
               "pitch_source": "photos",
-              "gable_beam": true
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ]
+            },
+            {
+              "id": "bay-hip",
+              "level": "upper",
+              "kind": "gable",
+              "rect": [
+                -24.05,
+                -29.5,
+                5.15,
+                -12.5
+              ],
+              "ridge": "y",
+              "plate": 18.5,
+              "pitch": 7,
+              "overhang": 1.25,
+              "pitch_source": "photos",
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ],
+              "ends": {
+                "y0": "hip",
+                "y1": "hip"
+              }
             },
             {
               "id": "inset-porch-shed",
@@ -1210,12 +1264,44 @@
           "thickness_ft": 3,
           "materials": {
             "slab": {
-              "id": "painted_trim",
-              "color": "#aaa49b"
+              "id": "brick_red",
+              "color": "#ffffff"
             }
           }
         },
         "rooms": [
+          {
+            "id": "main-floor",
+            "name": "Main floor",
+            "level": "main",
+            "polygon": [
+              [
+                -24.05,
+                -29.5
+              ],
+              [
+                5.15,
+                -29.5
+              ],
+              [
+                5.15,
+                -22.2
+              ],
+              [
+                24.05,
+                -22.2
+              ],
+              [
+                24.05,
+                10.3
+              ],
+              [
+                -24.05,
+                10.3
+              ]
+            ],
+            "floor_offset_ft": 0
+          },
           {
             "id": "garage-floor",
             "name": "Garage",
@@ -1264,7 +1350,7 @@
       }
     }
   },
-  "size": 12490,
+  "size": 12902,
   "state": {
     "place": {
       "buildings": [

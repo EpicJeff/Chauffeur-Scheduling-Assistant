@@ -1468,7 +1468,17 @@
               "plate": 19,
               "pitch": 9,
               "overhang": 1.1,
-              "pitch_source": "photos"
+              "pitch_source": "photos",
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 0.85
+                },
+                {},
+                {
+                  "overhang_ft": 0.85
+                }
+              ]
             },
             {
               "id": "left-cross",
@@ -1502,7 +1512,10 @@
               "pitch": 10,
               "overhang": 1.1,
               "pitch_source": "photos",
-              "gable_beam": true
+              "gable_beam": true,
+              "ends": {
+                "y1": "hip"
+              }
             },
             {
               "id": "rear-ell",
@@ -1665,7 +1678,7 @@
       }
     }
   },
-  "size": 16752,
+  "size": 16840,
   "state": {
     "place": {
       "buildings": [

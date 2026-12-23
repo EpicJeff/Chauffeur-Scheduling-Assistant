@@ -59,8 +59,8 @@
     "thickness_ft": 3,
     "materials": {
       "slab": {
-        "id": "painted_trim",
-        "color": "#aaa49b"
+        "id": "brick_red",
+        "color": "#ffffff"
       }
     }
   },
@@ -253,6 +253,37 @@
   ],
   "rooms": [
     {
+      "id": "main-floor",
+      "name": "Main floor",
+      "level": "main",
+      "polygon": [
+        [
+          0,
+          0
+        ],
+        [
+          29.2,
+          0
+        ],
+        [
+          29.2,
+          7.3
+        ],
+        [
+          48.1,
+          7.3
+        ],
+        [
+          48.1,
+          39.8
+        ],
+        [
+          0,
+          39.8
+        ]
+      ]
+    },
+    {
       "id": "garage-floor",
       "name": "Garage",
       "level": "main",
@@ -298,14 +329,7 @@
   },
   "max_stretch": 0.25,
   "cladding_split": {
-    "upper-w5": {
-      "height_ft": 8.5,
-      "material": {
-        "id": "lap_siding_smooth",
-        "color": "#f1eee1"
-      }
-    },
-    "upper-w0": {
+    "upper-w0-1": {
       "height_ft": 8.5,
       "material": {
         "id": "board_and_batten",
@@ -338,7 +362,31 @@
         "exterior": false
       }
     ],
-    "garage-w0": []
+    "garage-w0": [],
+    "upper-w0": [
+      {
+        "from": [
+          21,
+          0
+        ],
+        "to": [
+          29.2,
+          0
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          0,
+          0
+        ],
+        "to": [
+          21,
+          0
+        ],
+        "exterior": true
+      }
+    ]
   },
   "openings": {
     "main-w0": [
@@ -386,19 +434,9 @@
     ],
     "upper-w0": [
       {
-        "id": "upper-left-pair",
-        "kind": "window",
-        "at": 10.5,
-        "width": 6,
-        "sill": 2,
-        "head": 7,
-        "panels": 2,
-        "split": "double_hung"
-      },
-      {
         "id": "stair-upper",
         "kind": "window",
-        "at": 25,
+        "at": 4,
         "width": 3,
         "sill": 0,
         "head": 6,
@@ -586,7 +624,7 @@
         "head": 7,
         "panels": 1,
         "split": "fixed",
-        "at": 7.125,
+        "at": 8.0,
         "id": "derived-upper-w4-1",
         "derived": "rule"
       },
@@ -597,7 +635,7 @@
         "head": 7,
         "panels": 1,
         "split": "fixed",
-        "at": 18.375,
+        "at": 24.0,
         "id": "derived-upper-w4-2",
         "derived": "rule"
       },
@@ -608,19 +646,8 @@
         "head": 7,
         "panels": 1,
         "split": "fixed",
-        "at": 29.625,
+        "at": 40.0,
         "id": "derived-upper-w4-3",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 2,
-        "sill": 5,
-        "head": 7,
-        "panels": 1,
-        "split": "fixed",
-        "at": 40.875,
-        "id": "derived-upper-w4-4",
         "derived": "rule"
       }
     ],
@@ -635,6 +662,18 @@
         "at": 9.5,
         "id": "derived-garage-w3-1",
         "derived": "rule"
+      }
+    ],
+    "upper-w0-1": [
+      {
+        "id": "upper-left-pair",
+        "kind": "window",
+        "at": 10.5,
+        "width": 6,
+        "sill": 2,
+        "head": 7,
+        "panels": 2,
+        "split": "double_hung"
       }
     ]
   },
@@ -655,7 +694,12 @@
       "overhang": 1.25,
       "pitch_source": "photos",
       "ends": {
-        "x1": "hip"
+        "x1": "hip",
+        "x0": "hip"
+      },
+      "pitches": {
+        "x0": 7.75,
+        "y0": 8.25
       }
     },
     {
@@ -665,15 +709,50 @@
       "rect": [
         0,
         0,
-        29.2,
-        26.5
+        21,
+        17
       ],
       "ridge": "y",
       "plate": 18.5,
       "pitch": 7.5,
       "overhang": 1.25,
       "pitch_source": "photos",
-      "gable_beam": true
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
+    },
+    {
+      "id": "bay-hip",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        0,
+        0,
+        29.2,
+        17
+      ],
+      "ridge": "y",
+      "plate": 18.5,
+      "pitch": 7,
+      "overhang": 1.25,
+      "pitch_source": "photos",
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ],
+      "ends": {
+        "y0": "hip",
+        "y1": "hip"
+      }
     },
     {
       "id": "inset-porch-shed",
@@ -827,9 +906,9 @@
     }
   ],
   "estimates": [
-    "Squared the OSM corners to a 48.1 by 59 ft envelope, with a 29.2 ft projecting left wall and 18.9 by 7.3 ft inset porch. The right roof end is hipped as the photo shows.",
-    "The left cross covers the whole projecting bay so its roof reaches the return and leaves no unsupported patch. Gable pitch 7.5/12, main 7/12. Lap in the pediment approximates the short returns with an authored gable beam.",
-    "The 3 ft base, 9 ft nominal ground plate, 10 ft upper datum and 8.5 ft upper plate follow the source. The brick lower facade and off-white battens use authored materials.",
+    "Squared the OSM corners to a 48.1 by 59 ft envelope, with a 29.2 ft projecting left wall and 18.9 by 7.3 ft inset porch. Both ends of the main roof are hipped.",
+    "The 21 ft lap gable covers the paired window at 7.5/12. A 7/12 hip wraps the projecting bay at the same plate. Both sections stop at y17 on the depth stretch boundary. The main front plane rises at 8.25/12 to cover the buried rake, and the west hip rises at 7.75/12 to separate the west roof planes. Short corner cornice returns are omitted.",
+    "The 3 ft brick base, 9 ft nominal ground plate, 10 ft upper datum and 8.5 ft upper plate follow the source. The brick lower facade and off-white battens use authored materials. The raised body and grade-level garage have separate floor carriers for the brick foundation.",
     "The stair window is two aligned fixed units. The ordinary storey rim closes the framing across the datum. Stations, glass divisions, porch pickets and stair geometry are estimated.",
     "The grade-level garage uses a 16 by 7 ft estimated rear door and a low 5/12 gable; unknown side and rear openings come from the compiler. Fixed frontage protects the porch and bay; the depth cuts avoid openings and corners.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
@@ -842,7 +921,6 @@
     "Derived opening derived-upper-w4-1 on upper-w4: rule, not photo evidence.",
     "Derived opening derived-upper-w4-2 on upper-w4: rule, not photo evidence.",
     "Derived opening derived-upper-w4-3 on upper-w4: rule, not photo evidence.",
-    "Derived opening derived-upper-w4-4 on upper-w4: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-garage-w3-1 on garage-w3: rule, not photo evidence."
   ],
@@ -853,7 +931,7 @@
     "upper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 7.30 ft)."
   },
   "wall_faces": {
-    "upper-w0": {
+    "upper-w0-1": {
       "right": {
         "id": "lap_siding_smooth",
         "color": "#f1eee1"

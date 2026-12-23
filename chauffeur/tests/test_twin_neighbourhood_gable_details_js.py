@@ -1,0 +1,261 @@
+"""Check gable joins and farmhouse finishes in the traced street mesh."""
+import json
+import sys
+
+from twin_editor_dom import run_node
+from twin_neighbourhood_template_gate import DRIVER_SETUP, ROOT, template_kit
+
+
+DRIVER = DRIVER_SETUP + r"""
+const ft=.3048;
+const lap='lap_siding_smooth', battens='board_and_batten';
+const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
+const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
+const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
+
+function triangles(source, slot, kind) {
+ const faces=[];
+ for(const geometry of Object.values(source)){
+  if(geometry.userData.slot.slot!==slot)continue;
+  const {index,attributes:{position}}=geometry;
+  for(const range of geometry.userData.partRanges.filter(r=>r.kind===kind)){
+   for(let i=range.start;i<range.start+range.count;i+=3){
+    faces.push([i,i+1,i+2].map(j=>{
+     const k=index.getX(j);
+     return [position.getX(k)/ft,-position.getZ(k)/ft,position.getY(k)/ft];
+    }));
+   }
+  }
+ }
+ return faces;
+}
+
+function buriedEnds(body) {
+ const ends=[];
+ for(const section of body.roof.sections){
+  const outline=body.levels.find(l=>l.id===section.level)?.outline;
+  if(!outline || !['x','y'].includes(section.ridge))continue;
+  const axis=section.ridge==='x'?0:1, other=1-axis;
+  const mid=(section.rect[other]+section.rect[other+2])/2;
+  for(const [end,sign] of [[0,-1],[1,1]]){
+   const kind=R.endKind(section,section.ridge+end);
+   if(!['gable','clip'].includes(kind))continue;
+   const station=section.rect[axis+end*2];
+   const point=(along,across)=>axis===0?[along,across]:[across,along];
+   if(!contains(outline,point(station+sign*.01,mid)))continue;
+   ends.push({section,end,axis,other,mid,station,point});
+  }
+ }
+ return ends;
+}
+
+function exposedLegs(body, ends, source) {
+ const trim=triangles(source,'trim','trim');
+ const found=[];
+ for(const {section,end,other,station,point} of ends){
+  if(!section.gable_beam)continue;
+  for(const across of [section.rect[other],section.rect[other+2]]){
+   const centre=point(station,across);
+   const walls=body.walls.filter(w=>{
+    if(!w.exterior) return false;
+    const length=wallLength(w), dir=w.to.map((v,i)=>(v-w.from[i])/length);
+    const [x,y]=centre.map((v,i)=>v-w.from[i]);
+    const along=x*dir[0]+y*dir[1], normal=x*dir[1]-y*dir[0];
+    return Math.abs(normal)<.31 && along>.31 && along<length-.31;
+   });
+   if(!walls.length)continue;
+   if(trim.some(face=>face.every(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])<.44)
+    && Math.max(...face.map(p=>p[2]))-Math.min(...face.map(p=>p[2]))>section.plate-.7)){
+    found.push({end:section.id+'/'+end,centre,walls:walls.map(w=>w.id)});
+   }
+  }
+ }
+ return found;
+}
+
+function farSlope(body, ends) {
+ const exposed={};
+ for(const {section,end,axis,mid,station,point} of ends){
+  const otherRoofs=body.roof.sections.filter(s=>s!==section&&s.level===section.level);
+  const rake=R.roofBounds(section)[axis+end*2];
+  const samples=[station,rake].map(along=>{
+   const at=point(along,mid);
+   const own=Math.min(...R.planes(section).map(([a,b,c])=>a*at[0]+b*at[1]+c));
+   const host=R.heightAt(otherRoofs,...at);
+   return host===null?0:own-host;
+  });
+  const rise=Math.max(...samples);
+  if(rise>.025)exposed[section.id+'/'+end]=+rise.toFixed(4);
+ }
+ return exposed;
+}
+
+function rayHit(source, slots, [x,y,z], direction, distance=3) {
+ const material=new THREE.MeshBasicMaterial();
+ try{
+  const meshes=Object.values(source).filter(g=>slots.includes(g.userData.slot.slot))
+   .map(g=>new THREE.Mesh(g,material));
+  const ray=new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-y*ft),
+   new THREE.Vector3(direction[0],direction[2],-direction[1]),0,distance*ft);
+  const [hit]=ray.intersectObjects(meshes,false);
+  return hit&&{id:hit.object.geometry.userData.slot.id,height:hit.point.y/ft};
+ }finally{material.dispose();}
+}
+
+async function farmhouseDetails(id, body, source, fit) {
+ const [x0,y0,x1]=body.roof.sections[0].rect;
+ const base=body.base||0;
+ const byId=name=>body.roof.sections.find(s=>s.id===name);
+ const front=(x,y,z)=>rayHit(source,['cladding'],[x,y-1,z+base],[0,1,0])?.id;
+ if(id.endsWith('_a')){
+  const main=byId('main-side-gable'), garage=byId('alley-gable'), bay=byId('front-cross');
+  await test(id+' '+fit+' side and garage pediments are lap',()=>{
+   const middle=(main.rect[1]+main.rect[3])/2;
+   const height=main.plate+base+2;
+   const left=rayHit(source,['cladding'],[x0-1,middle,height],[1,0,0]);
+   const right=rayHit(source,['cladding'],[x1+1,middle,height],[-1,0,0]);
+   const rear=rayHit(source,['cladding'],[(garage.rect[0]+garage.rect[2])/2,garage.rect[3]+1,garage.plate+base+2],[0,-1,0]);
+   assert.deepEqual([left?.id,right?.id,rear?.id],[lap,lap,lap]);
+  });
+  await test(id+' '+fit+' bay front and returns are battens',()=>{
+   const [left,frontY,right]=bay.rect;
+   const y=(frontY+y0)/2;
+   const finishes=[front(left+3,frontY,16),front((left+right)/2,frontY,20)];
+   for(const z of [5,15]){
+    finishes.push(rayHit(source,['cladding'],[left-.5,y,z+base],[1,0,0],1)?.id);
+    finishes.push(rayHit(source,['cladding'],[right+.5,y,z+base],[-1,0,0],1)?.id);
+   }
+   assert.deepEqual(finishes,Array(6).fill(battens));
+  });
+ }
+ if(id.endsWith('_b')){
+  const gable=byId('left-cross'), y=gable.rect[1];
+  const x=x0+26.5;
+  await test(id+' '+fit+' lap ends at the narrow gable',()=>{
+   assert.deepEqual([front(x0+10.5,y,21),front(x0+5,y,17),front(x,y,17)],[lap,battens,battens]);
+   assert.ok(Math.abs(gable.rect[2]-x0-21)<.1,'21 ft gable wall');
+   assert.ok(R.roofBounds(gable)[2]<x0+23.5,'rake clears stair window');
+  });
+  await test(id+' '+fit+' level eave wraps the front corner and west wall',()=>{
+   const target=gable.plate+base;
+   const probes=[[x,y+.02],[x0+29.18,y+1],[x0+.02,y0+3]];
+   for(const [x,y] of probes){
+    const hit=rayHit(source,['roof'],[x,y,target+12],[0,0,-1],15);
+    assert.ok(hit&&Math.abs(hit.height-target)<.06,JSON.stringify({x,y,hit,target}));
+   }
+   assert.equal(rayHit(source,['cladding'],[x0-1,y0+3,target-.5],[1,0,0])?.id,battens);
+  });
+  await test(id+' '+fit+' brick runs to grade',()=>{
+   assert.equal(rayHit(source,['cladding','foundation','porch','trim'],[x0+10,y-2,base-1],[0,1,0])?.id,'brick_red');
+  });
+ }
+ if(id.endsWith('_c')){
+  const trim=triangles(source,'trim','fascia').flat();
+  await test(id+' '+fit+' front gable corners clear the main fascia',()=>{
+   const findings={};
+   for(const [name,sign] of [['left-cross',-1],['right-cross',1]]){
+    const cross=byId(name), edge=R.roofBounds(cross)[sign<0?0:2];
+    const frontY=R.roofBounds(cross)[1];
+    const nearby=trim.filter(([x,y])=>Math.abs(x-edge)<.36&&Math.abs(y-frontY)<.23);
+    assert.ok(nearby.length,name+' keeps its own rake');
+    const plane=R.planes(cross).find(p=>p.side===(sign<0?'x0':'x1'));
+    const proud=Math.max(...nearby.map(([x,y,z])=>z-base-(plane[0]*x+plane[1]*y+plane[2])));
+    if(proud>.025)findings[name]=+proud.toFixed(4);
+   }
+   assert.deepEqual(findings,{});
+  });
+  await test(id+' '+fit+' keeps the middle eave and side rakes',()=>{
+   const main=byId('main-side-gable'), [left,yFront,right,yRear]=R.roofBounds(main);
+   const midX=(byId('left-cross').rect[2]+byId('right-cross').rect[0])/2;
+   const midY=(yFront+yRear)/2;
+   for(const [x,y,dx,dy] of [[midX,yFront,0,1],[left,midY,1,0],[right,midY,-1,0]]){
+    const z=R.sectionHeight(main,x,y)+base-.18;
+    assert.ok(rayHit(source,['trim'],[x-dx,y-dy,z],[dx,dy,0],1.2),JSON.stringify({x,y,z}));
+   }
+  });
+ }
+}
+
+const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
+assert.deepEqual(problems,[]);
+for(const template of input.templates){
+ const {id}=template, limit=T.axisLimit(template,'y')*template.depth_ft;
+ const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===id));
+ const colours=kitColours(kits.get(kitId),id);
+ for(const [fit,dy] of [['authored',0],['min',-limit],['max',limit]]){
+  const plan=typePlan({id,own:true,template,spec:{template:id,delta:[0,dy],
+    colours,optional:template.optional.map(o=>o.id)}});
+  const body=plan.buildings[0], ends=buriedEnds(body);
+  const bake=await bakeType(plan,input.kit,'high');
+  try{
+   const source=bake.source;
+   const slots=Object.values(source);
+   const triangles=slots.reduce((n,g)=>n+g.index.count/3,0);
+   console.log('DETAIL '+JSON.stringify({id,fit,triangles,draws:slots.length}));
+   await test(id+' '+fit+' buried trim legs',()=>assert.deepEqual(exposedLegs(body,ends,source),[]));
+   await test(id+' '+fit+' buried rake clearance',()=>{
+    assert.deepEqual(farSlope(body,ends),input.farSlopePins[id]?.[fit]||{});
+   });
+   if(id.startsWith('contemporary_farmhouse_'))await farmhouseDetails(id,body,source,fit);
+  }finally{bake.dispose();}
+  if(id==='contemporary_farmhouse_c'&&fit==='authored'){
+   await test('traced trim skips a buried gable even when its rake is exposed',async()=>{
+    // Reopen the rear gable to exercise the generator independently of the
+    // production trace, which now hips that end into the rear ell.
+    const gable=body.roof.sections.find(s=>s.id==='right-cross');
+    assert.equal(gable.gable_beam,true);
+    delete gable.ends.y1;
+    const ends=buriedEnds(body);
+    assert.ok(ends.some(e=>e.section===gable&&e.end===1));
+    const street=await bakeType(plan,input.kit,'high');
+    try{
+     assert.deepEqual(exposedLegs(body,ends,street.source),[]);
+     const trim=rayHit(street.source,['trim'],[(gable.rect[0]+gable.rect[2])/2,
+      gable.rect[1]-1,(body.base||0)+gable.plate-.3],[0,1,0],.9);
+     assert.equal(trim?.id,'painted_trim','front beam still carries its trim');
+    }finally{street.dispose();}
+   });
+  }
+ }
+}
+console.log(`${passed} gable detail checks passed; ${failed} failed`);
+if(failed)process.exitCode=1;
+"""
+
+# Existing traced roof junctions that require a separate retrace. Values are
+# the maximum ridge heights above the other same-storey roofs, in feet.
+FAR_SLOPE_PINS = {
+    'craftsman_a': {fit: {'entry-cross/1': .7542, 'front-cross/1': height}
+                   for fit, height in zip(('authored', 'min', 'max'), (4.5625, 5.7878, 3.3372))},
+    'neo_traditional_a': dict.fromkeys(('authored', 'min', 'max'), {'main-gable/0': 11}),
+    'neo_traditional_c': dict.fromkeys(('authored', 'min', 'max'), {'main-gable/1': 15.7083}),
+    'neo_traditional_d': dict.fromkeys(('authored', 'min', 'max'),
+                                      {'main-front-gable/0': 9.8667, 'main-rear-gable/0': 1.6}),
+    'suburban_1990s_a': dict.fromkeys(('authored', 'min', 'max'), {'garage-double-roof/0': 1.75}),
+    'suburban_1990s_c': dict.fromkeys(('authored', 'min', 'max'), {'rear-wall-saddle/1': 1.0875}),
+    'suburban_1990s_d': dict.fromkeys(('authored', 'min', 'max'),
+                                     {'main-gable/0': 2.9167, 'main-gable/1': 1.75}),
+    'suburban_1990s_e': {
+        'authored': {'body-main/0': 10.3333, 'body-rear/0': 2.6, 'body-rear/1': 1.2667},
+        'min': {'body-main/0': 8.171, 'body-rear/0': 2.6, 'body-rear/1': 1.2667, 'body-right-rear/1': 8.5877},
+        'max': {'body-rear/0': 2.6, 'body-rear/1': 1.2667},
+    },
+    'suburban_garage_a': dict.fromkeys(('authored', 'min', 'max'), {'upper-cross/1': 3.1667}),
+    'suburban_garage_c': {fit: {'entry-gable/1': height}
+                         for fit, height in zip(('authored', 'min', 'max'), (.7463, .7462, .7463))},
+}
+
+
+def main():
+    directory = ROOT / 'static/twin/neighbourhood/templates'
+    templates = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(directory.glob('*.json'))
+                 if not path.name.endswith('.trace.json')]
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(),
+                                       templates=templates, farSlopePins=FAR_SLOPE_PINS), timeout=180)
+    print(output, end='')
+    assert code is not None, 'Node is required'
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

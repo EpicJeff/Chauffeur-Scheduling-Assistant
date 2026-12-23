@@ -151,7 +151,7 @@
         ],
         "materials": {
           "siding": {
-            "id": "board_and_batten",
+            "id": "lap_siding_smooth",
             "color": "#273747"
           },
           "trim": {
@@ -282,12 +282,6 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 -21.8,
@@ -323,7 +317,7 @@
             "exterior": true,
             "faces": {
               "right": {
-                "id": "lap_siding_smooth",
+                "id": "board_and_batten",
                 "color": "#273747"
               }
             },
@@ -360,6 +354,12 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "board_and_batten",
+                "color": "#273747"
+              }
+            },
             "footprint": [
               [
                 -7.800000000000001,
@@ -395,7 +395,7 @@
             "exterior": true,
             "faces": {
               "right": {
-                "id": "lap_siding_smooth",
+                "id": "board_and_batten",
                 "color": "#273747"
               }
             },
@@ -432,12 +432,6 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 7.7,
@@ -471,12 +465,6 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 21.8,
@@ -510,12 +498,6 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 21.8,
@@ -582,12 +564,6 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 -3.85,
@@ -621,12 +597,6 @@
             "height": 9.2,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 -21.8,
@@ -660,12 +630,6 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 -21.8,
@@ -701,7 +665,7 @@
             "exterior": true,
             "faces": {
               "right": {
-                "id": "lap_siding_smooth",
+                "id": "board_and_batten",
                 "color": "#273747"
               }
             },
@@ -738,6 +702,12 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "board_and_batten",
+                "color": "#273747"
+              }
+            },
             "footprint": [
               [
                 -7.800000000000001,
@@ -773,7 +743,7 @@
             "exterior": true,
             "faces": {
               "right": {
-                "id": "lap_siding_smooth",
+                "id": "board_and_batten",
                 "color": "#273747"
               }
             },
@@ -810,12 +780,6 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 7.7,
@@ -849,13 +813,6 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8,
-              "material": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 21.8,
@@ -889,12 +846,6 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 21.8,
@@ -928,13 +879,6 @@
             "height": 8,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 8,
-              "material": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 -21.8,
@@ -968,12 +912,6 @@
             "height": 8.4,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 20.7,
@@ -1007,13 +945,6 @@
             "height": 8.4,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 10.4,
-              "material": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 20.7,
@@ -1047,12 +978,6 @@
             "height": 8.4,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "lap_siding_smooth",
-                "color": "#273747"
-              }
-            },
             "footprint": [
               [
                 -3.6,
