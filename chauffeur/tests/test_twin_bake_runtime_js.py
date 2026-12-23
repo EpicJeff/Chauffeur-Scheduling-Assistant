@@ -1625,7 +1625,7 @@ def run():
         data.write_text(json.dumps(job), encoding='utf-8')
         try:
             result = subprocess.run([B.node(), str(driver), str(data), *sys.argv[1:]], capture_output=True,
-                                    text=True, encoding='utf-8', timeout=900)
+                                    text=True, encoding='utf-8', timeout=840)
         except subprocess.TimeoutExpired as exc:
             print((exc.stdout or b'').decode('utf-8', errors='replace'), end='')
             raise
