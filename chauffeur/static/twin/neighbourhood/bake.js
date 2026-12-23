@@ -123,7 +123,7 @@ export function extractExterior(twin, plan, tier) {
           // Roof and opening cuts can leave structural siding in tiny panels.
           // Keep those panels so the street bake cannot open a hole at the rake.
           const structural=range.kind==='wall'&&kind==='wall_skin'||
-            tracedStreet&&(kind==='storey_rim'||semantic==='roof-step');
+            tracedStreet&&(kind==='storey_rim'||semantic==='roof-step'||semantic==='gable-skin');
           if(!structural&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
           geometry.userData.partKind=kind;
           const openingId=range.pieceId||o.userData.pieceId;

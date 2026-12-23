@@ -1258,7 +1258,7 @@
               "level": "main",
               "kind": "hip",
               "rect": [
-                14.2,
+                10.2,
                 -7,
                 17.5,
                 1.2
@@ -1303,7 +1303,15 @@
               "overhang": 0.5,
               "pitch_source": "photos",
               "porch": true,
-              "roof_group": "wrap-porch"
+              "roof_group": "wrap-porch",
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ]
             }
           ],
           "extensions": []
@@ -1343,7 +1351,7 @@
       }
     }
   },
-  "size": 11968,
+  "size": 12011,
   "state": {
     "place": {
       "buildings": [

@@ -62,6 +62,9 @@ function continuity(slots,plan,label,makeRayMeshes=(geometries,material)=>{
  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
  const meshes=makeRayMeshes(Object.values(slots).filter(g=>['cladding','walls','trim','foundation'].includes(g.userData.slot.slot)),material);
  const roofs=makeRayMeshes(Object.values(slots).filter(g=>g.userData.slot.slot==='roof'),material);
+ const roofShell=Object.values(slots).filter(g=>['roof','trim'].includes(g.userData.slot.slot)||
+  g.userData.slot.role==='porch_ceiling')
+  .map(g=>new THREE.Mesh(g,material));
  const sections=R.tuckedSections(R.mitredSections(R.joinedSections(building.roof.sections)),building.levels,building.roof.sections);
  // Include the middle and both sides of every structural rim, as well as
  // regular 10 cm height samples from the foundation top to the top plate.
@@ -90,10 +93,37 @@ function continuity(slots,plan,label,makeRayMeshes=(geometries,material)=>{
    // skin even when baking rounds the authored top down by one float step.
    const plateProbe=Math.min(top*ft,Math.fround(top*ft))-1e-7;
    const heights=[bottom*ft,top*ft-.001,plateProbe,...Array.from({length:Math.ceil((top-bottom)*ft/.1)},(_,i)=>bottom*ft+i*.1+.001),...building.levels.slice(1).flatMap(l=>[l.elevation-.79,l.elevation-.4,l.elevation-.01].map(y=>y*ft))].filter(y=>y>=bottom*ft&&y<=top*ft);
+   // A rake wall can run uphill with the roof. The horizontal wall ray then
+   // runs parallel to both slab faces and cannot hit either. Check the actual
+   // slab thickness at the outer face and still require siding up to its bottom.
+   let tangentSlab;
+   const closesAtTangentSlab=height=>{
+    if(tangentSlab===undefined){
+     tangentSlab=null;
+     const faceDepth=.3-(wall.footprint?wall.thickness/2*ft:0);
+     const plumb=origin.clone().addScaledVector(inward,faceDepth-.02*ft);
+     plumb.y=top*ft+.015;
+     const hits=new THREE.Raycaster(plumb,new THREE.Vector3(0,-1,0),0,.12).intersectObjects(roofShell,false);
+     const upper=hits.find(h=>h.object.geometry.userData.slot.slot==='roof'&&h.face.normal.y>.1&&
+      Math.abs(h.point.y-top*ft)<.005&&Math.abs(h.face.normal.dot(inward))<.001);
+     if(upper){
+      const lower=hits.find(h=>h.point.y<upper.point.y-.01&&upper.point.y-h.point.y<.27*ft&&
+       h.face.normal.dot(upper.face.normal)<-.999);
+      if(lower){
+       const pier=origin.clone();pier.y=lower.point.y-.001;
+       const skin=new THREE.Raycaster(pier,inward,0,faceDepth+.025).intersectObjects(meshes.at(pier.y),false);
+       if(skin.some(h=>Math.abs(h.distance-faceDepth)<.025))tangentSlab=[lower.point.y,upper.point.y];
+      }
+     }
+    }
+    return tangentSlab&&height>=tangentSlab[0]&&height<=tangentSlab[1];
+   };
    for(const height of heights){origin.y=height;const ray=new THREE.Raycaster(origin,inward,0,.3+.5*ft+.05);
     // At intersecting lower roofs the sloped slab occupies the last .25 ft
     // of the contact. Require wall skin below it and a closed shell through it.
-    assert.ok(ray.intersectObjects(meshes.at(height),false).length||height>=(top-.25)*ft&&ray.intersectObjects(roofs.at(height),false).length,`${label} ${level.id} edge ${edge} line ${sample} at ${height.toFixed(4)}m has a wall hole`);
+    assert.ok(ray.intersectObjects(meshes.at(height),false).length||height>=(top-.25)*ft&&
+     (ray.intersectObjects(roofs.at(height),false).length||closesAtTangentSlab(height)),
+     `${label} ${level.id} edge ${edge} line ${sample} at ${height.toFixed(4)}m has a wall hole`);
    }
   }
  }}}finally{meshes.dispose();roofs.dispose();material.dispose();}

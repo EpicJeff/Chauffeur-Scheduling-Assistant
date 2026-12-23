@@ -505,7 +505,7 @@
       "level": "main",
       "kind": "hip",
       "rect": [
-        31.7,
+        27.7,
         19.6,
         35,
         27.8
@@ -550,7 +550,15 @@
       "overhang": 0.5,
       "pitch_source": "photos",
       "porch": true,
-      "roof_group": "wrap-porch"
+      "roof_group": "wrap-porch",
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
     }
   ],
   "porches": [
@@ -697,6 +705,7 @@
     "Opening centres/sills/heads, .75 ft body and .5 ft porch eaves, post centres and stair position are photo estimates. Olive-tan lap and shingle gable infill, white trim and grey-brown architectural_shingle from photo. Rectangular fixed aperture is nearest to louver vent; decorative column panel mouldings omitted.",
     "Front triple and upper pair use single wide apertures; 5.5 ft front entry unit uses nearest double-panel door aperture, separate sidelights/transom not separately drawn.",
     "Busy front cross x0..16.9 and rigid wrap porch x16.9..35 cover all frontage, so x fixed; y zones behind porch and mudroom preserve all front parts. Fit outline fills minor right-side/rear pockets only, for classification/area; real walls stay traced.",
+    "The driveway obscures most of the mudroom roof. Its outer eave and hip ends are retained and its ridge tucks into the upper wall so the roof drains toward the driveway.",
     "Derived opening derived-patio-main-w10 on main-w10: rule, not photo evidence.",
     "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
     "Derived opening derived-main-w7-1 on main-w7: rule, not photo evidence.",

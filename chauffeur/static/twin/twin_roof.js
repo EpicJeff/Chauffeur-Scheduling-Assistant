@@ -1337,8 +1337,9 @@ export function roofRemovedPolygons(sections, mesh) {
 
 /** Clip any 3D triangle in its own barycentric plane. This also handles
  * vertical end panels, whose plan projection has zero area. Returned points
- * are weights of the second/third vertices; the first weight is 1-u-v. */
-export function roofTrianglePieces(triangle, cutters, inside = false) {
+ * are weights of the second/third vertices; the first weight is 1-u-v.
+ * When supplied, removed collects the non-overlapping cut pieces. */
+export function roofTrianglePieces(triangle, cutters, inside = false, removed = null) {
   const [a,b,c] = triangle;
   let pieces = [[[0,0],[1,0],[0,1]]];
   for (const cutter of cutters) {
@@ -1354,7 +1355,7 @@ export function roofTrianglePieces(triangle, cutters, inside = false) {
       } else overlap=clip(overlap,mapped);
     }
     if (inside) return overlap.length ? [overlap] : [];
-    if (overlap.length) pieces = pieces.flatMap(piece=>subtract(piece,overlap));
+    if (overlap.length) pieces = pieces.flatMap(piece=>subtract(piece,overlap,removed));
     if (!pieces.length) break;
   }
   return pieces;
@@ -1687,6 +1688,10 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
           lower = winner(mid, true, true);
         }
         if (upper?.index !== index || !lower) continue;
+        // A traced street has a wall and floor rim between storeys. A drop
+        // from its upper eave to a lower roof is open air outside that wall,
+        // not an elevated roof step to fill at the edge of the overhang.
+        if (storey && storey(index) !== storey(lower.index)) continue;
         const height = (j, u) => Math.min(...allPlanes[j].map(p => valueAt(p, ...xy(u))));
         const gap = u => height(index, u) - height(lower.index, u);
         // Retain only the portion whose drop exceeds the step tolerance.

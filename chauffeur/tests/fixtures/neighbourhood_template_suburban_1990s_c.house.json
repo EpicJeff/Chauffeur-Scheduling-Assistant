@@ -1073,7 +1073,7 @@
             ],
             "to": [
               5.5,
-              -6.5
+              -1.5
             ],
             "height": 6,
             "thickness": 0.5,
@@ -1085,39 +1085,6 @@
               ],
               [
                 5.25,
-                -6.5
-              ],
-              [
-                5.75,
-                -6.5
-              ],
-              [
-                5.75,
-                -19.75
-              ]
-            ]
-          },
-          {
-            "id": "dormer-high-w1-1",
-            "level": "dormer",
-            "from": [
-              5.5,
-              -6.5
-            ],
-            "to": [
-              5.5,
-              -1.5
-            ],
-            "height": 6,
-            "thickness": 0.5,
-            "exterior": false,
-            "footprint": [
-              [
-                5.25,
-                -6.5
-              ],
-              [
-                5.25,
                 -1.75
               ],
               [
@@ -1126,7 +1093,7 @@
               ],
               [
                 5.75,
-                -6.5
+                -19.75
               ]
             ]
           },
@@ -1547,7 +1514,10 @@
               "pitch": 8,
               "overhang": 1,
               "pitch_source": "photos",
-              "roof": "body-roof"
+              "roof": "body-roof",
+              "pitches": {
+                "y1": 7
+              }
             },
             {
               "id": "wing-roof",
@@ -1598,6 +1568,28 @@
               "pitch": 6,
               "overhang": 1,
               "pitch_source": "photos"
+            },
+            {
+              "id": "rear-wall-saddle",
+              "level": "main",
+              "kind": "gable",
+              "rect": [
+                12.5,
+                14,
+                29.5,
+                16.5
+              ],
+              "plate": 15.65,
+              "pitch": 1,
+              "ridge": "y",
+              "overhang": 0.25,
+              "pitch_source": "default",
+              "ends": {
+                "y0": "hip"
+              },
+              "pitches": {
+                "y0": 12
+              }
             }
           ],
           "extensions": []
@@ -1649,7 +1641,7 @@
       }
     }
   },
-  "size": 14175,
+  "size": 14216,
   "state": {
     "place": {
       "buildings": [

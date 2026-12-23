@@ -18,7 +18,7 @@ const ovenRail=(r,e)=>e.type==='oven_tower'&&e.upper?.type!=='stacked'&&(r.kind?
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
 // generated receiving geometry changes (including changes outside atlas.js).
-import { ATLAS_VERSION, ATLAS_WORKER_VERSION } from './atlas_versions.js';
+import { ATLAS_VERSION, ATLAS_WORKER_VERSION, chimneyFeetStamp } from './atlas_versions.js';
 export { ATLAS_VERSION, ATLAS_WORKER_VERSION };
 // Continuous exterior wall/slab contacts, below-plate gable clipping, door leaves
 // leaving the atlas and real window panes change receiving/occluding geometry; rebake once.
@@ -111,7 +111,8 @@ const generatorStamp = (plan, modelMirror = false) => {
     + (lineCorners ? '+line-corners-1' : '')
     + (shutters ? '+shutters-1' : '')
     + (plan?.site?.grade_marks?.length ? '+marks-over-pads-1' : '')
-    + ((plan?.buildings || []).some(b => b.stairs?.some(s => !['ghost', 'proposal'].includes(s.state))) ? '+stair-wall-fit-2' : '');
+    + ((plan?.buildings || []).some(b => b.stairs?.some(s => !['ghost', 'proposal'].includes(s.state))) ? '+stair-wall-fit-2' : '')
+    + chimneyFeetStamp(plan);
 };
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };

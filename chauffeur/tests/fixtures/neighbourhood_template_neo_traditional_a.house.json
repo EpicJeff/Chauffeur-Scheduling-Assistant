@@ -1392,7 +1392,7 @@
             {
               "id": "garage-wing-roof",
               "level": "main",
-              "kind": "gable",
+              "kind": "shed",
               "rect": [
                 17.15,
                 -4.05,
@@ -1400,10 +1400,10 @@
                 19.35
               ],
               "plate": 8,
-              "pitch": 5,
-              "ridge": "x",
+              "pitch": 3,
               "overhang": 0.75,
-              "pitch_source": "photos"
+              "pitch_source": "photos",
+              "low_side": "x1"
             },
             {
               "id": "porch-skirt",
@@ -1413,11 +1413,11 @@
                 -14.85,
                 -27.15,
                 17.15,
-                -19.85
+                -10.65
               ],
               "plate": 8,
               "pitch": 4,
-              "ridge": "y",
+              "ridge": "x",
               "overhang": 0.75,
               "pitch_source": "photos",
               "porch": true
@@ -1501,7 +1501,7 @@
       }
     }
   },
-  "size": 12706,
+  "size": 12709,
   "state": {
     "place": {
       "buildings": [

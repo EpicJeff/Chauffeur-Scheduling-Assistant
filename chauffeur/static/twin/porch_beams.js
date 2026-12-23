@@ -64,7 +64,7 @@ function pointOnWall(pt, w) {
 }
 // Authored columns along an open porch edge define one framing line for beam,
 // closed-end fill and boxed soffit. Returns null when no column sits on the edge.
-function edgePostLine(porch, buildingWalls, axis, other, edgeLine, lo, hi, sign) {
+function edgePostLine(porch, buildingWalls, axis, other, edgeLine, lo, hi, sign, fitPosts) {
   const cols = (porch.columns || []).filter(c => {
     if (!Array.isArray(c?.at) || c.at.length < 2 || !c.at.every(Number.isFinite)) return false;
     const size = Number.isFinite(c.size) ? c.size : .5;
@@ -72,7 +72,7 @@ function edgePostLine(porch, buildingWalls, axis, other, edgeLine, lo, hi, sign)
     const outDist = sign * (c.at[axis] - edgeLine);
     const inDist = -outDist;
     if (outDist > size / 2 + .5 + EPS) return false;
-    if (inDist > Math.max(1.0, size / 2 + .65) + EPS) return false;
+    if (inDist > Math.max(1.0, size / 2 + (fitPosts ? .95 : .65)) + EPS) return false;
     return c.at[other] >= lo - .5 - EPS && c.at[other] <= hi + .5 + EPS;
   });
   if (!cols.length) return null;
@@ -103,7 +103,7 @@ function edgePostLine(porch, buildingWalls, axis, other, edgeLine, lo, hi, sign)
     ? best.reduce((s, v) => s + (v.at[other] - along) * (v.at[axis] - line), 0) / variance : 0;
   // A short baseline cannot define the whole beam; even a long fit stays within the cluster tolerance.
   const slope = Math.max(-.1 / span, Math.min(.1 / span, fitted));
-  return { line, along, slope };
+  return { line, along, slope, posts: best };
 }
 export const framingLineAt = (row, u) => row.line + (row.slope || 0) * (u - (row.along || 0));
 // Intersection of this beam face with the neighbouring beam's near/far face.
@@ -114,7 +114,7 @@ export function framingCornerAt(row, corner, faceOffset = 0, fill = false) {
   const otherIntercept = corner.otherLine - c * (corner.otherAlong || 0);
   return (otherIntercept + c * (intercept + faceOffset) + (fill ? corner.fillOffset : corner.beamOffset)) / (1 - a * c);
 }
-function resolvePorchCorners(rows, buildingWalls) {
+function resolvePorchCorners(rows, buildingWalls, fitPosts) {
   const half = BEAM_WIDTH / 2;
   for (const r of rows) {
     r.sign = r.side[1] === '0' ? -1 : 1;
@@ -151,10 +151,16 @@ function resolvePorchCorners(rows, buildingWalls) {
         const aThrough = a.closed !== b.closed ? a.closed : a.axis === 1;
         const dirA = endA ? 1 : -1, dirB = endB ? 1 : -1;
         const aRake = rakeSides(a.section).includes(a.side), bRake = rakeSides(b.section).includes(b.side);
+        // On traced porches with a shared corner post, the through beam ends
+        // on the outside post face. The return still butts into the beam.
+        const through = aThrough ? a : b, returning = aThrough ? b : a;
+        const post = fitPosts && through.posts.length >= 2
+          ? through.posts.find(c => returning.posts.includes(c)) : null;
+        const reach = post ? (post.size ?? .5) / 2 : half;
         const infoA = { through: aThrough, otherClosed: b.closed, otherRake: bRake, otherLine: b.line, otherAlong: b.along, otherSlope: b.slope,
-          beamOffset: (aThrough ? dirA : -dirA) * half, fillOffset: dirA * half };
+          beamOffset: aThrough ? dirA * reach : -dirA * half, fillOffset: dirA * half };
         const infoB = { through: !aThrough, otherClosed: a.closed, otherRake: aRake, otherLine: a.line, otherAlong: a.along, otherSlope: a.slope,
-          beamOffset: (aThrough ? -dirB : dirB) * half, fillOffset: dirB * half };
+          beamOffset: aThrough ? -dirB * half : dirB * reach, fillOffset: dirB * half };
         const aTarget = framingCornerAt(a, infoA), bTarget = framingCornerAt(b, infoB);
         const aFillTarget = framingCornerAt(a, infoA, a.sign * half, true), bFillTarget = framingCornerAt(b, infoB, b.sign * half, true);
         infoA.farFace = aFillTarget; infoB.farFace = bFillTarget;
@@ -170,26 +176,38 @@ function resolvePorchCorners(rows, buildingWalls) {
         if (!Array.isArray(c?.at) || c.at.length < 2 || !c.at.every(Number.isFinite)) return false;
         return Math.abs(c.at[r.axis] - framingLineAt(r, c.at[r.other])) <= .25 + EPS;
       });
+      // Keep a traced span's end on the post when the post is close to that
+      // end and the whole row bears on posts. Long wall-supported bays keep
+      // their authored span.
+      const endPost = (end, direction) => fitPosts && r.posts.length >= 2
+        ? r.posts.find(c => Math.abs(c.at[r.other]-end) <= (c.size ?? .5)/2+2 &&
+          !buildingWalls.some(w=>pointOnWall(c.at,w)) &&
+          !buildingWalls.some(w=>pointOnWall(r.axis ? [end,r.line] : [r.line,end],w)) &&
+          r.posts.every(p=>direction*(p.at[r.other]-c.at[r.other])<=EPS)) : null;
       if (!r.cornerLow && Math.abs(r.low - r.edgeLow) <= EPS) {
+        const post = endPost(r.low,-1);
+        if (post) r.beamLow = post.at[r.other]-(post.size??.5)/2;
         for (const c of cols) {
           if (Math.abs(c.at[r.other] - r.low) <= 1.25 + EPS && !buildingWalls.some(w => pointOnWall(c.at, w))) {
             const reach = c.at[r.other] - half;
-            if (reach < r.beamLow) { r.beamLow = reach; r.fillLow = reach; }
+            if (!post && reach < r.beamLow) { r.beamLow = reach; r.fillLow = reach; }
           }
         }
       }
       if (!r.cornerHigh && Math.abs(r.high - r.edgeHigh) <= EPS) {
+        const post = endPost(r.high,1);
+        if (post) r.beamHigh = post.at[r.other]+(post.size??.5)/2;
         for (const c of cols) {
           if (Math.abs(c.at[r.other] - r.high) <= 1.25 + EPS && !buildingWalls.some(w => pointOnWall(c.at, w))) {
             const reach = c.at[r.other] + half;
-            if (reach > r.beamHigh) { r.beamHigh = reach; r.fillHigh = reach; }
+            if (!post && reach > r.beamHigh) { r.beamHigh = reach; r.fillHigh = reach; }
           }
         }
       }
     }
   }
 }
-export function porchRoofEdges(building, sections) {
+export function porchRoofEdges(building, sections, { fitPosts = false } = {}) {
   const rows=[];
   const levelWalls = new Map();
   const wallsFor = level => {
@@ -240,23 +258,24 @@ export function porchRoofEdges(building, sections) {
         }
         if(!spanChoices.length)continue;
         const spanSign=spanChoices[0].choice.side[1]==='0'?-1:1;
-        const postLine = edgePostLine(porch, bWalls, axis, other, line, lo, hi, spanSign);
+        const postLine = edgePostLine(porch, bWalls, axis, other, line, lo, hi, spanSign, fitPosts);
         for(const {segLow,segHigh,choice} of spanChoices){
           const {section,side}=choice,closed=section.gable_ends?.[side] && rakeSides(section).includes(side);
           const wall=closed?alignedEndWall(building,level,axis,line,segLow,segHigh):null;
           const frameLine = postLine?.line ?? line;
           rows.push({porch,owner,level,axis,other,side,section,edgeIndex:i,low:segLow,high:segHigh,edgeLow:low,edgeHigh:high,edgeLine:line,
-            postLine:postLine?.line ?? null,line:frameLine,along:postLine?.along ?? 0,slope:postLine?.slope ?? 0,wall});
+            postLine:postLine?.line ?? null,line:frameLine,along:postLine?.along ?? 0,slope:postLine?.slope ?? 0,wall,
+            posts:postLine?.posts ?? []});
         }
       }
     }
   }
-  resolvePorchCorners(rows, [...levelWalls.values()].flat());
+  resolvePorchCorners(rows, [...levelWalls.values()].flat(), fitPosts);
   // A turned roof still uses its authored side names. Resolve its porch and
   // wall spans in that frame, then let the renderer rotate only the additions.
   for(const section of sections.filter(s=>s.roof_frame)){
     const framed=porchRoofFrame(building,section),plain={...section,roof_frame:null};
-    for(const row of porchRoofEdges(framed,[plain])){
+    for(const row of porchRoofEdges(framed,[plain],{fitPosts})){
       const index=framed.porches.indexOf(row.porch),porch=endPorches(building)[index];
       rows.push({...row,porch,owner:porchOwner(building,porch),section,
         sourceWall:row.wall&&(building.walls || []).find(w=>w.id===row.wall.id)});
