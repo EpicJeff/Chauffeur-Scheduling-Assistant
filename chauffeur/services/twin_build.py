@@ -6,6 +6,7 @@ keep complete pieces as a partial round; only complete replies can be cached.
 from copy import deepcopy
 import base64
 import inspect
+from io import BytesIO
 import json
 import logging
 import math
@@ -19,8 +20,10 @@ import time
 from urllib.parse import quote
 import uuid
 
+from PIL import Image
+
 from services import (llm, llm_stream, twin_blocks, twin_compose, twin_cost, twin_details, twin_draft, twin_library,
-                      twin_joints, twin_place, twin_plan, twin_reads, twin_register,
+                      twin_joints, twin_place, twin_plan, twin_porch_photos, twin_reads, twin_register,
                       twin_model, twin_model_bridge, twin_model_graph, twin_roof_derive, twin_roof_issues, twin_store,
                       twin_stream)
 from services.twin_site_shapes import pieces as site_pieces
@@ -323,6 +326,7 @@ def remaining_estimate(build_id):
                 estimate = twin_cost.estimate(kind, images)
                 if kind == 'draft' and photos:
                     estimate += twin_cost.estimate('heights', min(PHOTO_BATCH_LIMIT, photos))
+                    estimate += twin_cost.estimate('porch_measure', min(PHOTO_BATCH_LIMIT, photos))
                 if kind == 'draft_tiles':
                     estimate = sum(_page_tile_count(row) for row in step['pages'][:1]) * twin_cost.estimate(kind, 2)
                 elif kind == 'stair_detail':
@@ -994,7 +998,7 @@ def _matches(a, b, kind, house, *, original=False):
 
 
 def _match_geometry(piece, kind, house):
-    if (piece.get('src', {}).get('person') or piece.get('survey_depth')) and piece.get('read_geometry'):
+    if (piece.get('src', {}).get('person') or piece.get('survey_depth') or piece.get('photo_depth')) and piece.get('read_geometry'):
         return piece['read_geometry']
     if kind == 'porch' and piece.get('src', {}).get('person'):
         room = next((r for r in (house or {}).get('rooms', []) if r['id'] == piece['id']), None)
@@ -1553,8 +1557,11 @@ def _migrate_crop_draft_frame(house, draft, step, tombstones, notes):
             geometry(column)
         if piece.get('read_geometry'):
             geometry(piece['read_geometry'])
-        if piece.get('survey_depth'):
-            geometry(piece['survey_depth'])
+        for key in ('survey_depth', 'photo_depth'):
+            if piece.get(key):
+                geometry(piece[key])
+        for column in piece.get('photo_drawn_columns', []):
+            geometry(column)
 
     gables = {o['id']: _geometry(o, 'opening', house) for o in house['openings'] if 'gable' in o}
     porch_alias = house.get('porch')
@@ -2487,6 +2494,7 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
     # Keep scale-selection metadata in the cached fragment, outside house pieces.
     for opening in draft.get('openings', []):
         opening.pop('head_defaulted', None)
+        opening.pop('size_source', None)
     if step['kind'] == 'draft_rooms':
         draft = {**_scope_rooms(draft, step.get('level'), notes), 'openings': draft.get('openings', [])}
     framing = {}
@@ -2524,6 +2532,9 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
                 piece['level'] = remap.get(piece.get('level'), piece.get('level'))
                 if key == 'stairs' and 'to_level' in piece:
                     piece['to_level'] = remap.get(piece['to_level'], piece['to_level'])
+        for porch in twin_plan.porches(draft):
+            if 'level' in porch:
+                porch['level'] = remap.get(porch['level'], porch['level'])
         for section in draft.get('roof', {}).get('sections', []):
             if 'level' in section:
                 section['level'] = remap.get(section['level'], section['level'])
@@ -2746,8 +2757,16 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
     # Keep the legacy field as an alias when that is what the read supplied.
     # Merge the complete collection through the usual person-edit protections.
     legacy = house.get('porch')
-    house['porches'] = _merge_list(twin_plan.porches(house), pieces('', 'porch', twin_plan.porches(draft)),
+    read_porches = pieces('', 'porch', twin_plan.porches(draft))
+    house['porches'] = _merge_list(twin_plan.porches(house), read_porches,
                                   'porch', house, build, step, tombstones=tombstones)
+    # Retain the observations for review even when the normal merge keeps a hand edit.
+    photo_measures = {p['id']: p['photo_measure'] for p in read_porches if 'photo_measure' in p}
+    for porch in house['porches']:
+        if porch['id'] in photo_measures:
+            porch['photo_measure'] = deepcopy(photo_measures[porch['id']])
+        elif step['kind'] == 'draft' and not partial:
+            porch.pop('photo_measure', None)
     if not (legacy or {}).get('src', {}).get('person'):
         house['porch'] = (next((p for p in house['porches']
                                if p['polygon'] == draft['porch']['polygon']), None)
@@ -3102,6 +3121,7 @@ def _start_draft_heartbeat(build, step, ticket, context, finished, mode, *, star
                     name = context['building']['name']
                     text = ('Checking the roofs against the photos, ' if mode == 'roof_observe'
                             else 'Measuring storey heights from photos, ' if mode == 'heights'
+                            else 'Measuring porches from photos, ' if mode == 'porch_measure'
                             else f'Reading the rooms of the {name} drawings, ' if step['kind'] == 'draft_rooms'
                             else f'Reading the {name} drawings {mode}, ')
                     _event(build, 'log', step=step['id'],
@@ -3764,8 +3784,9 @@ def _read_roof_blocks(build, step, reader, ticket, result):
     if _cache_result(build, step, ticket, result) is None:
         return None
     try:
-        photos = [image for source in build['inputs'].get('photos', [])
-                  for image in twin_store.source_images(source)]
+        photo_sources = [(source, image) for source in build['inputs'].get('photos', [])
+                         for image in twin_store.source_images(source)]
+        photos = [image for _, image in photo_sources]
 
         def read(kind, read_images, ctx):
             with twin_store.LIFECYCLE, _LOCK:
@@ -3773,22 +3794,32 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                     return None
             twin_cost.require_clear()
             finished = threading.Event()
-            mode = 'heights' if kind == 'heights' else 'roof_observe'
+            mode = kind if kind in ('heights', 'porch_measure') else 'roof_observe'
             pulse = _start_draft_heartbeat(build, step, ticket, context, finished, mode)
             try:
                 raw = _read(build, step, reader, ticket, kind, read_images, ctx, checkpoint_checked=True)
+                if kind == 'porch_measure' and isinstance(raw, dict) and raw.get('skipped'):
+                    return {'skipped': True}
                 if isinstance(raw, dict) and raw.get('error'):
                     raise _ReadError(raw['error'])
                 fragment, problems = (_roof_observations(raw, ctx) if kind == 'roof_observe'
                                       else twin_reads.parse(kind, raw, ctx))
                 if not twin_reads._usable(kind, fragment, problems):
-                    raise _ReadError('No usable photo observations.')
-                if kind == 'heights' and isinstance(raw, dict):
+                    raise _ReadError('; '.join(problems) or 'No usable photo observations.')
+                if kind in ('heights', 'porch_measure') and isinstance(raw, dict):
                     problems = [*(raw.get('problems') or []), *problems]
                 return {'fragment': fragment, 'problems': problems, 'reply': raw}
             finally:
                 finished.set()
                 pulse.join()
+
+        def log_photo_failure(message, exc):
+            with twin_store.LIFECYCLE, _LOCK:
+                if _live(build, ticket):
+                    error = re.sub(r'sk-[A-Za-z0-9_-]{10,}', '[redacted]', str(exc))
+                    error = re.sub(r'(\b(?:key|token)=)[^&\s]+', r'\1[redacted]', error, flags=re.I)
+                    _event(build, 'log', step=step['id'], text=f'{message} {error}')
+                    _save(build)
 
         if photos and not progress.get('heights', {}).get('fragment'):
             progress.pop('heights', None)  # Old caches may contain a failed read.
@@ -3810,19 +3841,14 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                     # A resumed height read can change the diagram used by earlier maps.
                     progress['maps'] = []
                     progress.pop('observe', None)
+                    progress.pop('porch_contract', None)
                 result['fragment'] = updated
                 draft = updated['building']
                 progress['heights'] = reply
             except (twin_cost.CheckpointReached, twin_reads.Cancelled):
                 raise
             except Exception as exc:
-                with twin_store.LIFECYCLE, _LOCK:
-                    if _live(build, ticket):
-                        error = re.sub(r'sk-[A-Za-z0-9_-]{10,}', '[redacted]', str(exc))
-                        error = re.sub(r'(\b(?:key|token)=)[^&\s]+', r'\1[redacted]', error, flags=re.I)
-                        _event(build, 'log', step=step['id'], text=
-                               f'Photo heights could not be measured; kept draft heights. {error}')
-                        _save(build)
+                log_photo_failure('Photo heights could not be measured; kept draft heights.', exc)
             if _cache_result(build, step, ticket, result) is None:
                 return None
 
@@ -3870,6 +3896,47 @@ def _read_roof_blocks(build, step, reader, ticket, result):
         except Exception as exc:
             progress['error'] = str(exc)
             observations = {}
+
+        if photos and progress.get('porch_contract') != twin_porch_photos.PORCH_CONTRACT:
+            progress.pop('porch_measurements', None)
+            progress.pop('porch_diagnostics', None)
+            try:
+                geometry = twin_porch_photos.contexts(draft)
+                porch_context = twin_porch_photos.prompt_context(geometry)
+                if porch_context['porches'] and len(porch_context['openings']) >= 2:
+                    maps = progress['maps']
+                    selected = twin_porch_photos.photo_selection(maps, len(photos), geometry, PHOTO_BATCH_LIMIT)
+                    sizes = []
+                    for index in selected:
+                        with Image.open(BytesIO(base64.b64decode(photos[index]['b64']))) as raster:
+                            sizes.append(list(raster.size))
+                    reply = read('porch_measure', [photos[j] for j in selected], {
+                        **porch_context, 'building': read_context['building'], 'photo_sizes': sizes,
+                        'photo_map': {i: maps[j]['fragment'] for i, j in enumerate(selected) if j < len(maps)},
+                    })
+                    if reply is None:
+                        return None
+                    if not reply.get('skipped'):
+                        def check_live():
+                            with twin_store.LIFECYCLE, _LOCK:
+                                if not _live(build, ticket):
+                                    raise twin_reads.Cancelled('Porch measurement stopped.')
+
+                        measurements, diagnostics = twin_porch_photos.recommendations(
+                            geometry, reply['fragment'], photo_sizes=sizes,
+                            photo_numbers=[str(index + 1) for index in selected], check_live=check_live)
+                        progress['porch_measurements'] = measurements
+                        progress['porch_diagnostics'] = {'photos': diagnostics, 'problems': reply['problems'],
+                                                        'notes': [m['notes'] for m in measurements]}
+                progress['porch_contract'] = twin_porch_photos.PORCH_CONTRACT
+                result.pop('porch_measure_pending', None)
+            except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                raise
+            except Exception as exc:
+                result['porch_measure_pending'] = True
+                log_photo_failure('Porch photos could not be measured. Kept draft geometry.', exc)
+            if _cache_result(build, step, ticket, result) is None:
+                return None
 
         roof = deepcopy(draft.get('roof', {}))
         sections = roof.get('sections', [])
@@ -4105,7 +4172,7 @@ def _obtain(build, step, reader, ticket):
             progress = result
         elif not result.get('error') and step['kind'] in ('draft_tiles', 'stair_detail'):
             return result
-        if result.get('roof_blocks_pending') or result.get('roof_check_pending'):
+        if any(result.get(key) for key in ('roof_blocks_pending', 'roof_check_pending', 'porch_measure_pending')):
             return _read_roof_blocks(build, step, reader, ticket, result)
         if result.get('fallback_pending'):
             progress = result
@@ -4138,7 +4205,9 @@ def _obtain(build, step, reader, ticket):
                 step['estimate'] = (twin_cost.estimate('draft', len(images)) + twin_cost.estimate('outline', 1)
                                     + photos * twin_cost.estimate('photo_map', 2)
                                     + (twin_cost.estimate('roof_observe', 1 + min(PHOTO_BATCH_LIMIT, photos))
-                                        + twin_cost.estimate('heights', min(PHOTO_BATCH_LIMIT, photos)) if photos else 0))
+                                        + twin_cost.estimate('heights', min(PHOTO_BATCH_LIMIT, photos))
+                                        + twin_cost.estimate('porch_measure', min(PHOTO_BATCH_LIMIT, photos))
+                                        if photos else 0))
                 _save(build)
         if progress is not None:
             raw = progress['whole_draft']['reply']
@@ -4558,10 +4627,21 @@ def _settle(build, step, result, decision=None):
         house = _house(plan, build)
         level = next((l for l in (house or {}).get('levels', []) if l['id'] == step['level']), None)
         reg = twin_store.registration(step['source'], step['page'], step['level']) if crop else None
+        if kind in ('draft', 'shell'):
+            house['flags'] = [flag for flag in house.get('flags', []) if flag.get('source') != 'porch photos']
         if kind in ('draft', 'draft_rooms'):
+            incoming = fragment
             if kind == 'draft':
                 _migrate_crop_draft(house, fragment.get('building', {}), step, draft_tombstones, notes)
-            _merge_draft(build, step, fragment, house, tombstones=draft_tombstones, notes=notes, materials=plan.get('materials', {}))
+                if measurements := roof_blocks.get('porch_measurements'):
+                    incoming = deepcopy(fragment)
+                    for porch, measurement in zip(twin_plan.porches(incoming['building']), measurements, strict=True):
+                        porch['photo_measure'] = measurement
+            _merge_draft(build, step, incoming, house, tombstones=draft_tombstones, notes=notes,
+                         materials=plan.get('materials', {}))
+            if (kind == 'draft' and not any(s['kind'] == 'fit' for s in build['steps'])
+                    and any(p.get('photo_measure') for p in twin_plan.porches(house))):
+                notes.extend(twin_place.apply_survey(house, {}, {}))
         elif kind == 'draft_tiles':
             _merge_tile_graph(build, step, fragment, house, notes)
         elif kind == 'stair_detail':
@@ -4743,6 +4823,8 @@ def _settle(build, step, result, decision=None):
             if 'survey' in fragment:
                 notes.extend(twin_place.apply_survey(house, fragment['survey'], fragment['survey_pose'],
                                                      review=fragment['survey_review']))
+            elif any(p.get('photo_measure') for p in twin_plan.porches(house)):
+                notes.extend(twin_place.apply_survey(house, {}, {}))
         elif kind == 'site':
             reg = ((twin_store.place()['lot'].get('placement') or build.get('placement'))['registration']
                    if is_lot else twin_store.registration(step['source'], step['page'], None))

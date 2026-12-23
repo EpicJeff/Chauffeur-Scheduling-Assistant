@@ -20,6 +20,8 @@ runs parallel to the real one, 0.75 to 4 ft off. Roof (0.25) and top-floor heigh
    code rectifies the wall plane from those points (vanishing lines), uses the known opening as the ruler, and computes
    feet. The model never guesses a number. A photo measurement replaces a drawn size only when it disagrees by more
    than its own error, and the piece says so.
+   *As built:* one opening was not enough on real, stepped porches. The code solves the whole camera from every drawn
+   opening a photo shows, then places posts per open porch edge and combines photos that each hide a different post.
 4. **Read the dimension strings (paid, about $3-5).** One read per main floor plan returns each printed dimension
    string: its text ("12'-6\"") and the pixel positions of its tick marks. The code turns the ticks into wall lines and
    moves a generated wall onto the line it sits within 4 ft of, when the run of dimensions agrees with the overall
@@ -39,3 +41,5 @@ generated house with a survey and photos.
 **Pieces.** The build ran long, so it lands in two. First, items 1 and 2: a generated house whose porch depths follow the
 printed survey, with placement checked against the survey. Then items 3 to 5: porches also measured from photos, and
 interior walls that sit on the printed dimensions.
+
+Item 3 is usable by itself, so it lands before items 4 and 5: porch posts come from the photos.

@@ -91,6 +91,8 @@ class ReplayReader(Reader):
             return {'materials': {}}
         if kind == 'photo_map':
             return {'from_side': 'front', 'blocks': [{'id': b['id'], 'sides': ['front']} for b in context['blocks']]}
+        if kind == 'porch_measure':
+            return {'photos': [], 'unsupported': []}
         if kind == 'roof_observe':
             # Recorded photos have no new recorded observation yet: explicit hidden
             # sides exercise the plan-evidence fallback without a failed read.

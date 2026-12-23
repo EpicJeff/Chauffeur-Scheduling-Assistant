@@ -16,7 +16,7 @@ ROUND_CAP = 5
 UNKNOWN_OUTPUT_TOKENS = 65536
 IMAGE_TOKENS = {'draft': 5000, 'draft_level': 5000, 'draft_rooms': 5000, 'roof_check': 5000,
                 'photo_map': 3500, 'roof_observe': 4625, 'heights': 3500,
-                'draft_tiles': 5000, 'stair_detail': 2500}
+                'draft_tiles': 5000, 'stair_detail': 2500, 'porch_measure': 3500}
 
 # USD per million input/output tokens, checked 2026-11-06.
 PRICES: dict[str, tuple[float, float]] = {

@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1202 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1203 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1203 (2026-12-22, Python tests on invented fixtures plus one paid photo read and private replay scores of the owner's house, NOT device-verified): a generated house takes its porch posts from the photos when they show the porch well enough.** Piece 2 of the generator round 2 build, photo part.
+
+Design `docs/design/generator-rebuilds-hand-twin-piece2.md` item 3.
+
+- **The read.** `porch_measure` runs once per generated building that has photos, a porch with an open side and at least two drawn openings on its exterior walls. The model marks pixels only: corners of drawn doors and windows it recognises, and porch posts. It never states a size. The build estimate includes it. A failed read keeps the drawing and is retried on resume.
+- **Camera.** Code solves each photo's camera from every marked opening, whose size and place the drawings give. Openings that do not fit together are left out. A photo is skipped when fewer than two openings, or less than half of those marked, agree.
+- **Posts.** Each open edge of a porch is a row, decided by itself. Photos that each hide a different post are combined. A post that is missing from a photo counts only when that photo could have shown it. The drawn posts stay when the photos disagree, when more than one count fits, when no posts were marked, when a drawn post stands more than 2 ft, or more than a third of the porch's depth, in from the edge, when two posts would overlap, when a row end was not accounted for (a post within 3 ft of it counts), or when posts may be hidden and fewer were found than drawn. End posts within 3 ft of the drawn end, or of the row end when none is drawn, take that position.
+- **Depth.** A porch's depth changes only when the photos differ from the drawing by more than their own error, on a porch with one open row parallel to its wall. A depth printed on the survey always wins; the photo can then only flag a difference.
+- **Hand edits win**, through fit, refit, unlinking and relinking the survey. A changed count or position, disagreeing photos or a kept hand edit gives one flag per porch.
+- **Tests.** `test_twin_porch_metrology.py`, `test_twin_porch_camera.py`, `test_twin_build_roof_blocks.py`, `test_twin_reads.py`.
+- **Cost and gaps.** No viewer or render change. The read cost $0.22 with six photos. Houses generated before this version need generating again. On the owner's main house the porch post score rises from 0.25 to 0.375, still under the 0.85 bar. Posts that look like screen framing or piers in a photo are left as drawn.
 
 **v2.499.1202 (2026-12-22, node tests on invented fixtures incl. a 72-check runner/editor/tier agreement file, an 18-check file through the editor's own save queue, and a real Chrome runner bake on the demo house, NOT device-verified): an object lamp with a model reads fresh after a PC bake.**
 
