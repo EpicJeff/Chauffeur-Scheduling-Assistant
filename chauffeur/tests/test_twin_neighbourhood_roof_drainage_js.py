@@ -94,7 +94,7 @@ function garageFrontPlane(body,meshes) {
  }
 }
 
-function jointProbes(body, roofs, skins) {
+function jointProbes(body, roofs, skins, fascia) {
  const cast=(list,[x,y],z,[dx,dy,dz],far)=>new THREE.Raycaster(
   new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft),new THREE.Vector3(dx,dz,-dy),0,far*ft)
   .intersectObjects(list,false)[0];
@@ -182,11 +182,40 @@ function jointProbes(body, roofs, skins) {
  }
  if(body.id==='suburban_garage_c'){
   const garage=section('garage-skirt'), middle=section('middle-skirt');
+  const entry=section('entry-gable');
+  const ridge=(entry.rect[0]+entry.rect[2])/2;
+  const peak=R.sectionHeight(entry,ridge,entry.rect[3]);
+  const valleyEnd=middle.rect[1]+(peak-middle.plate)*12/middle.pitch;
+  const front=R.roofBounds(middle)[1];
+  const eave=R.sectionHeight(middle,ridge,front);
+  for(const sign of [-1,1])for(const clearance of [.05,.12,.2]){
+   const x=ridge+sign*(peak-eave-clearance)*12/entry.pitch;
+   const z=eave-.1;
+   if(cast(fascia,[x,front-.12],z,[0,1,0],.23))
+    note(entry.id,'skirt fascia inside porch valley',clearance);
+  }
+  for(const fraction of [.2,.5,.8]){
+   const y=entry.rect[3]+fraction*(valleyEnd-entry.rect[3]);
+   const top=roof([ridge,y],peak+1,3);
+   if(top===null||Math.abs(top-peak)>.015)note(entry.id,'ridge ends before valley',top===null?3:Math.abs(top-peak));
+   const skirt=R.sectionHeight(middle,ridge,y);
+   const offset=(peak-skirt)*12/entry.pitch;
+   for(const sign of [-1,1])for(const scale of [.8,1.2]){
+    const x=ridge+sign*scale*offset;
+    const expected=Math.max(skirt,peak-scale*offset*entry.pitch/12);
+    const top=roof([x,y],peak+1,3);
+    if(top===null||Math.abs(top-expected)>.015)note(entry.id,'valley slope',top===null?3:Math.abs(top-expected));
+   }
+  }
   for(const d of [1.1,1.5,1.9]){
    const y=middle.rect[1]+d;
-   const top=roof([middle.rect[0]+6.3,y],14,5);
    const height=garage.plate+(y-garage.rect[1])*garage.pitch/12;
-   if(top===null||Math.abs(top-height)>.05)note('garage-skirt / middle-skirt','common plane',top===null?5:Math.abs(top-height));
+   for(const x of [middle.rect[0]-.35,middle.rect[0]+.35,middle.rect[0]+6.3]){
+    const point=[x,y],top=roof(point,14,5);
+    const expected=Math.max(height,R.sectionHeight(entry,...point)??-Infinity);
+    if(top===null||Math.abs(top-expected)>.05)
+     note('garage-skirt / middle-skirt','common plane',top===null?5:Math.abs(top-expected));
+   }
   }
  }
  if(body.id==='suburban_1990s_c'){
@@ -196,6 +225,19 @@ function jointProbes(body, roofs, skins) {
    const h=R.sectionHeight(dormer,x,y)-below;
    const hit=wallHit([x+.55,y],h,[-1,0,0],.58);
    if(!hit||Math.abs(hit.distance/ft-.55)>.025)note(dormer.id,'rear cheek slit',hit?Math.abs(hit.distance/ft-.55):.58);
+  }
+ }
+ if(body.id==='neo_traditional_c'){
+  const front=body.walls.find(w=>w.id==='main-w0');
+  const [x,y]=front.to;
+  if(wallHit([x+.12,y-1],8.4,[0,1,0],1.1))
+   note(front.id,'wall above right eave',.4);
+  const dormer=section('right-dormer'), rear=dormer.rect[3];
+  const hit=wallHit([dormer.rect[2]-.1,rear+1],8.7,[0,-1,0],1.4);
+  if(hit){
+   const start=hit.object.userData.faceStarts[hit.faceIndex];
+   if(hit.object.geometry.userData.partRanges.some(r=>r.kind==='storey_rim'&&start>=r.start&&start<r.start+r.count))
+    note(dormer.id,'rim below cantilever',1);
   }
  }
  return {stations,faults};
@@ -253,7 +295,8 @@ for(const template of input.templates) {
     const overlaps=roofOverlaps(body,meshes);
     contacts+=checked;
     const triangles=slots.reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0);
-    const joints=jointProbes(body,meshes,skins);
+    const fascia=slots.filter(g=>g.userData.partRanges.some(r=>r.kind==='fascia')).map(g=>new THREE.Mesh(g,material));
+    const joints=jointProbes(body,meshes,skins,fascia);
     console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,triangles,draws:slots.length,falls,sills,overlaps,joints}));
     if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
     assert.deepEqual(falls.map(({section,wall})=>[section,wall]),[]);

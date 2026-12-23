@@ -56,6 +56,58 @@ function bandSamples(lo,hi) {
  return Array.from({length:Math.max(0,count)},(_,i)=>lo+(hi-lo)*(i+.41)/count);
 }
 
+// The floor plan marks a partition shared with an attached wing as interior.
+// Its rake can still face outdoors above the wing's roof. Probe that exposed
+// band at the roof end, independently of the wall's exterior classification.
+function sharedRakeCoverage(body, meshes, ft) {
+ const misses=[];
+ let rays=0;
+ const roofs=body.roof.sections.filter(s=>!s.porch&&!s.dormer_of&&!isSupported(s));
+ for(const section of roofs) {
+  const axis=section.ridge==='y'?1:0, along=1-axis;
+  for(const side of [0,1]) {
+   const key='xy'[axis]+side,sign=side?1:-1,end=section.rect[axis+2*side];
+   if(!['gable','clip'].includes(R.endKind(section,key))||section.gable_ends?.[key]==='open')continue;
+   for(const wall of body.walls.filter(w=>w.level===section.level&&!w.exterior&&w.kind!=='separator'&&w.state!=='ghost')) {
+    const a=roofPoint(section,wall.from,true),b=roofPoint(section,wall.to,true);
+    if(Math.max(Math.abs(a[axis]-end),Math.abs(b[axis]-end))>.001)continue;
+    const lo=Math.max(section.rect[along],Math.min(a[along],b[along]));
+    const hi=Math.min(section.rect[along+2],Math.max(a[along],b[along]));
+    const at=(u,offset=0)=>roofPoint(section,axis?[u,end+sign*offset]:[end+sign*offset,u]);
+    const start=Math.abs(R.roofBounds({...section,roof_frame:null})[axis+2*side]-end)+.04;
+    const [dx,dy]=at(0,1).map((v,i)=>v-at(0)[i]);
+    const openings=body.openings.filter(o=>o.section===section.id&&o.gable===(side?'rear':'front'));
+    for(const u of bandSamples(lo+.05,hi-.05)) {
+     const point=at(u),top=R.sectionHeight(section,...point)-.27;
+     const covers=roofs.filter(s=>s!==section&&s.level===section.level)
+       .map(s=>R.sectionHeight(s,...at(u,.001))).filter(h=>h!==null);
+     if(!covers.length)continue;
+     const bottom=Math.max(section.plate,...covers)+.035;
+     if(top<=bottom)continue;
+     for(const z of bandSamples(bottom,top)) {
+      if(openings.some(o=>Math.abs(o['xy'[along]]-u)<o.width/2+.05&&
+       z>section.plate+o.sill-.05&&z<section.plate+o.head+.05))continue;
+      const [x,y]=at(u,start),origin=new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft);
+      const hits=new THREE.Raycaster(origin,new THREE.Vector3(-dx,0,dy),0,(start+.02)*ft)
+       .intersectObjects(meshes.at(origin.y),false);
+      const hit=hits.find(h=>{
+       const {slot,partRanges}=h.object.geometry.userData;
+       const face=h.object.userData.faceStarts[h.faceIndex];
+       return h.distance>=(start-wall.thickness/2-.07)*ft&&slot.slot==='cladding'&&
+        partRanges.some(r=>r.kind==='wall_skin'&&face>=r.start&&face<r.start+r.count);
+      });
+      rays++;
+      if(!hit||(/^lap_siding_/.test(body.materials?.siding?.id)&&hit.object.geometry.userData.slot.id!==body.materials.siding.id))
+       misses.push({kind:'shared rake',section:section.id,wall:wall.id,point:[...point,z].map(v=>+v.toFixed(3)),
+        material:hit?.object.geometry.userData.slot.id});
+     }
+    }
+   }
+  }
+ }
+ return {rays,misses};
+}
+
 // Lap faces share a world-height origin and map one UV unit per foot.
 // Recover the gradients from the triangle as the normal-map shader does.
 function lapUvProblems(skins, ft) {
@@ -131,6 +183,8 @@ async function streetWallRays(type, kitId, label, caseId) {
  const template=!!type.spec.template;
  const uvCheck=template?lapUvProblems(skins,ft):null;
  const roofJoints=template?shedRoofJoints(body,meshes,ft):null;
+ const sharedRakes=template?sharedRakeCoverage(body,meshes,ft):null;
+ if(sharedRakes)misses.push(...sharedRakes.misses);
  let cornerRays=0;
  try {
   const bearingRoofs=body.roof.sections.filter(s=>!s.porch&&!isSupported(s)&&!s.dormer_of);
@@ -305,7 +359,7 @@ async function streetWallRays(type, kitId, label, caseId) {
   }
  }finally{meshes.dispose();baked.dispose();material.dispose();}
  console.log('STREET_WALL_RAYS '+JSON.stringify({caseId,kitId,label,...counts,cornerRays,
-  lap:uvCheck?.counts,roofRays:roofJoints?.rays??0}));
+  lap:uvCheck?.counts,roofRays:roofJoints?.rays??0,sharedRakes:sharedRakes?.rays??0}));
  if(uvCheck?.problems.length)console.log('LAP_UV_MISSES '+JSON.stringify({caseId,count:uvCheck.problems.length,
   examples:uvCheck.problems.slice(0,4)}));
  if(roofJoints?.misses.length)console.log('ROOF_JOINT_MISSES '+JSON.stringify({caseId,misses:roofJoints.misses.slice(0,8)}));
@@ -422,15 +476,18 @@ def main():
     lap_walls, lap_rims = (sum(row.get('lap', {}).get(kind, 0) for row in rows)
                           for kind in ('wall_skin', 'storey_rim'))
     extra_totals = (corners, roof_joints, lap_walls, lap_rims)
+    shared_rakes = sum(row['sharedRakes'] for row in rows)
+    print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
+    assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The continuous 1990s C cheek and the garage C skirt change which band
     # stations are exposed. Wall and gable counts are unchanged.
     assert totals == ((155790, 34254, 32136, 16636) if args.full else (54237, 13398, 12543, 16636))
     # Both runs cover the same traced templates. The extra procedural cases
     # in --full do not add samples to these checks.
-    # Removed upper-eave steps and revised contacts change the clipped lap
-    # counts. Matching the garage C front planes leaves no drop there to probe.
-    expected = (3183, 20, 125738, 3886)
+    # Shared rake siding and the clipped dormer rim change the lap triangle
+    # counts. Corner and shed-joint stations stay fixed.
+    expected = (3183, 20, 126521, 3934)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

@@ -1847,7 +1847,7 @@
                 {},
                 {},
                 {
-                  "overhang_ft": 0
+                  "overhang_ft": 5.5
                 },
                 {}
               ]
@@ -1914,7 +1914,7 @@
       }
     }
   },
-  "size": 18102,
+  "size": 18104,
   "state": {
     "place": {
       "buildings": [

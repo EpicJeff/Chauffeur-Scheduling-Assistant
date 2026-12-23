@@ -2526,6 +2526,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!profile.cutaway) {
           const object = mesh(group, geo.applyMatrix4(matrix), material, null, null, ref, side);
           if (bakePart && plan.neighbourhoodType) object.userData.bakePart = bakePart;
+          else if (profile.bakePart) object.userData.bakePart = profile.bakePart;
           return object;
         }
         // Cut variants have plain solid tops, without cladding relief. Batch
@@ -3022,6 +3023,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     };
     // Null means no aligned wall; intervals are the spans it leaves for fill.
     const ownsGable = (w, section, end) => {
+      // The street extractor drops shared partitions. Above an attached
+      // lower roof, the rake must supply its own exterior cladding.
+      if (tracedStreet && !w.exterior) return null;
       const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
       const from=roofPoint(section,w.from,true),to=roofPoint(section,w.to,true);
       const normal=wallNormal(w).outward;
@@ -3512,6 +3516,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (endKind(section, `${section.ridge}${end === section.rect[axis] ? 0 : 1}`) === 'hip') continue;
         // Walls own gable fill wherever a top-level wall already follows it.
         const other = 1 - axis;
+        const sharedRake = tracedStreet && b.walls.some(w => {
+          if (w.exterior || w.level !== roofLevel(section)?.id || w.kind === 'separator' || w.state === 'ghost') return false;
+          const a = roofPoint(section, w.from, true), c = roofPoint(section, w.to, true);
+          return Math.max(Math.abs(a[axis] - end), Math.abs(c[axis] - end)) < 1e-4 &&
+            Math.max(a[other], c[other]) > section.rect[other] &&
+            Math.min(a[other], c[other]) < section.rect[other + 2];
+        });
         let released = [[section.rect[other], section.rect[other + 2]]];
         for (const row of porchEdges.filter(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${end === section.rect[axis] ? 0 : 1}` && section.gable_ends?.[r.side])) {
           const rLo = Math.min(row.low, row.fillLow ?? row.low), rHi = Math.max(row.high, row.fillHigh ?? row.high);
@@ -3616,7 +3627,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const point = u => roofPoint(section,from.map((v, k) => k === other ? v + direction * u : v));
             const holes = openings.filter(o => o.u1 > start && o.u0 < finish)
               .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
-            wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true);
+            wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true,
+              null, true, sharedRake ? {bakePart:'gable-skin'} : {});
             wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true);
           }
           const base = [];
@@ -3624,9 +3636,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const triangle = endPositions.slice(i, i + 9);
             if ([2, 5, 8].every(j => triangle[j] <= section.plate + 1e-5)) base.push(...triangle);
           }
-          if (base.length) for (const group of [local.gableFull, local.gableCut]) mesh(group, roofGeometry(base), mat('siding'));
+          if (base.length) for (const group of [local.gableFull, local.gableCut]) {
+            const skin = mesh(group, roofGeometry(base), mat('siding'));
+            if (sharedRake) skin.userData.bakePart = 'gable-skin';
+          }
         } else {
-          mesh(local.gableFull, roofGeometry(endPositions), mat('siding'));
+          const skin = mesh(local.gableFull, roofGeometry(endPositions), mat('siding'));
+          if (sharedRake) skin.userData.bakePart = 'gable-skin';
           // Clip each triangle to the same eight-foot cutaway used by P0.
           const cut = [];
           for (let i = 0; i < endPositions.length; i += 9) {
@@ -4241,7 +4257,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       const clearTrim = trim.length && trimCovers.length ? clipTrianglesOutsideSlabs(trim,
         trimCovers, FASCIA.depthFt, trimCovers.flatMap(s=>roofClipFaces.get(s)||[])) : trim;
-      const drawnTrim = dormerParents ? clipTrianglesAboveSections(clearTrim, dormerParents) : clearTrim;
+      // At a porch valley the skirt and the porch form one roof surface.
+      // A board below the other slope is inside that roof, even if it lies
+      // entirely below the shingle slab and survived the slab clip.
+      const porchValleys = tracedStreet ? trimCovers.filter(other =>
+        roofLevel(other)?.id === roofLevel(section)?.id &&
+        (section.porch ? section.kind === 'gable' && !other.porch : other.porch && other.kind === 'gable')) : [];
+      const valleyTrim = clearTrim.length && porchValleys.length
+        ? clipTrianglesAboveRoofTops(clearTrim, porchValleys) : clearTrim;
+      const drawnTrim = dormerParents ? clipTrianglesAboveSections(valleyTrim, dormerParents) : valleyTrim;
       if (drawnTrim.length) {
         const fascia = mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
         if (plan.neighbourhoodType) fascia.userData.bakePart = 'fascia';
@@ -4736,8 +4760,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const [start, end] = stations.map(at);
         const side = sign > 0 ? 'right' : 'left', ref = surfaceRef('siding', l, wall.faces?.[side]);
         const material = mat('siding', l, ref);
+        // A dormer can overhang the storey below at an eave. Its exposed
+        // slab edge keeps its normal depth across that cantilever.
+        const bearingRuns = l.half ? [...lowerIds].flatMap(id => outlines.get(id)).flatMap(poly => {
+          const inset = outward.map(v => -v * (wall.thickness + .03));
+          const move = (p, sign) => p.map((v, i) => v + sign * inset[i]);
+          return clipBoundarySegment(move(start, 1), move(end, 1), [poly])
+            .map(run => run.map(p => move(p, -1)));
+        }) : [[start, end]];
         const contacts = lowerRoofFaces.flatMap(({polygon: face, plane: [a, c, k]}) =>
-          clipBoundarySegment(start, end, [face]).map(([p, q]) => {
+          bearingRuns.flatMap(([start, end]) => clipBoundarySegment(start, end, [face])).map(([p, q]) => {
             const lo = station(p), hi = station(q);
             const height = ([x, y]) => a * x + c * y + k;
             return {lo, hi, height};

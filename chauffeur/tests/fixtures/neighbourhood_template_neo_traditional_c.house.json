@@ -908,7 +908,15 @@
               "pitch": 10,
               "ridge": "y",
               "overhang": 1.6,
-              "pitch_source": "photos"
+              "pitch_source": "photos",
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 1.9
+                },
+                {},
+                {}
+              ]
             },
             {
               "id": "garage-roof",
@@ -1016,7 +1024,7 @@
       }
     }
   },
-  "size": 9210,
+  "size": 9255,
   "state": {
     "place": {
       "buildings": [
