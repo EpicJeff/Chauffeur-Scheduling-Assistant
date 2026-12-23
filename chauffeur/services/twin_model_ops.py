@@ -1568,7 +1568,10 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
                 if hosted.get('host', {}).get('floor') == piece['id'] and 'position' in hosted:
                     hosted['position'] = hosts.world_point(building, hosted['host'], hosted.get('offset', 0))
     if kind == 'building' and op['field'] in ('position', 'rotation'):
+        from services.twin_place import clear_lot_tie_shift
+
         piece['position_from'] = 'person'
+        clear_lot_tie_shift(piece)
     if kind == 'opening':
         for field in ('unit_widths', 'unit_types', 'transom'):
             if field in checked:
@@ -2198,19 +2201,22 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person', _stair
         building['levels'].append({'id': _id(building, 'level'), 'name': _text(op.get('name')),
                                     'elevation': _number(op.get('elevation')),
                                     'ceiling': _positive(op.get('ceiling')), 'state': 'settled'})
-    elif kind == 'move_building':
-        building['position'] = _point(op.get('to'))
+    elif kind in ('move_building', 'rotate_building'):
+        from services.twin_place import clear_lot_tie_shift
+
+        if kind == 'move_building':
+            building['position'] = _point(op.get('to'))
+        else:
+            rotation = _number(op.get('rotation')) % 360
+            if 'about' in op:
+                about = _point(op['about'])
+                angle = math.radians(rotation - building['rotation'])
+                vector = [building['position'][i] - about[i] for i in (0, 1)]
+                building['position'] = [about[0] + vector[0] * math.cos(angle) - vector[1] * math.sin(angle),
+                                        about[1] + vector[0] * math.sin(angle) + vector[1] * math.cos(angle)]
+            building['rotation'] = rotation
         building['position_from'] = 'person'
-    elif kind == 'rotate_building':
-        rotation = _number(op.get('rotation')) % 360
-        if 'about' in op:
-            about = _point(op['about'])
-            angle = math.radians(rotation - building['rotation'])
-            vector = [building['position'][i] - about[i] for i in (0, 1)]
-            building['position'] = [about[0] + vector[0] * math.cos(angle) - vector[1] * math.sin(angle),
-                                    about[1] + vector[0] * math.sin(angle) + vector[1] * math.cos(angle)]
-        building['rotation'] = rotation
-        building['position_from'] = 'person'
+        clear_lot_tie_shift(building)
     elif kind == 'set':
         removed_shutters = False
         if op.get('field') == 'kind' and op.get('value') != 'window' and any(

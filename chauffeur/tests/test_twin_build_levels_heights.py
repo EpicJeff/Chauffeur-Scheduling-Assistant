@@ -296,7 +296,7 @@ def prompts_measure_before_assuming():
                      'last resort', '1.08', 'checks.heights', 'scale_ref',
                      'seen square-on', 'horizontal length printed on the plan',
                      'standard entry door', '6\'-8\"', '7\'-0\"', 'brick courses',
-                     'every door swing and cased opening', 'interior doors and passages',
+                     'every door swing and cased opening', 'for every interior opening', 'leafless passages (passage)',
                      'interior host wall', 'opposite end', 'window/door schedules',
                      'sill as head minus the printed window height'):
             assert rule in text, (kind, rule)

@@ -164,7 +164,7 @@ def _assign_drawn_posts(rows, columns, polygon):
                 for adjacent in neighbors]
 
 
-def contexts(building):
+def contexts(building, *, opening_lookup=None):
     """Build the model's public context and retain 3D references for the fit."""
     levels = {level['id']: level for level in building.get('levels', [])}
     ground = min(levels.values(), key=lambda level: level['elevation']) if levels else {'id': None, 'elevation': 0}
@@ -209,13 +209,15 @@ def contexts(building):
             while oid in opening_ids:
                 oid += '-read'
             opening_ids[oid] = 1
+        if opening_lookup is not None:
+            opening_lookup[oid] = opening
         openings.append({'id': oid, 'storey': wall['level'],
                          'storey_name': levels[wall['level']].get('name') or wall['level'],
                          'side': _side(outward), 'kind': opening['kind'], 'width_in': round(width * 12, 3),
                          'height_in': round(height * 12, 3), 'normal': outward,
                          'corners': [(*left, low), (*end, low), (*end, high), (*left, high)],
                          'station': float(right @ centre),
-                         'size_source': ('default head' if opening.get('head_defaulted')
+                         'size_source': ('default head' if opening['kind'] == 'door' and opening.get('head_defaulted')
                                          else opening.get('size_source') or 'drawn')})
     for side in _SIDES:
         group = [opening for opening in openings if opening['side'] == side]

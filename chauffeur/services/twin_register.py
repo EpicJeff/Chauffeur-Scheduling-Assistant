@@ -235,36 +235,39 @@ def survey_axis(footprint, lot=(), street_edge=()):
 
 def fit_outline(moving_ft: list, fixed_ft: list, *, survey_axis=None, preferred_angle=None) -> tuple:
     """Return the preferred rigid perimeter fit and its trimmed RMS in feet."""
+    square = square_outline_candidates(moving_ft, fixed_ft, survey_axis)
+    if square:
+        near = [row for row in square if row[1] <= square[0][1] + .05]
+        if len(near) == 1:
+            return near[0]
+        free, _ = fit_outline(moving_ft, fixed_ft, preferred_angle=preferred_angle)
+        return min(near, key=lambda row: angle_distance(row[0]['angle'], free['angle']))
     candidates = fit_outline_candidates(moving_ft, fixed_ft)
     move, rms = candidates[0]
     if preferred_angle is not None:
         # Removing a projection can make the ring symmetric. Keep the heading
         # already supported by the full survey and the drawn projection.
         move, rms = min((row for row in candidates if row[1] <= rms + .05),
-                        key=lambda row: abs(math.remainder(row[0]['angle'] - preferred_angle, 360)))
-    if survey_axis is None or not has_survey_axes(fixed_ft, survey_axis):
-        return move, rms
-    # The drawings use their own grid, which may have a different zero axis.
-    turn = move['angle'] - survey_axis
-    angle = (survey_axis + 90 * round(turn / 90) + 180) % 360 - 180
-    if (abs(math.remainder(move['angle'] - angle, 360)) > 2
-            or not has_survey_axes(moving_ft, survey_axis - angle)):
-        return move, rms
-    samples = _outline_samples(moving_ft)
-    centre = _centroid(samples)
-    before, after = _rotate(centre, move['angle']), _rotate(centre, angle)
-    offset = [p + a - b for p, a, b in zip(move['offset'], before, after)]
-    edges = [(p, q[0] - p[0], q[1] - p[1], math.dist(p, q) ** 2)
-             for p, q in zip(fixed_ft, fixed_ft[1:] + fixed_ft[:1])]
-    errors = []
-    for point in samples:
-        x, y = _rotate(point, angle)
-        errors.append(_nearest_on_edges([x + offset[0], y + offset[1]], edges)[1])
-    retained = sorted(errors)[:math.ceil(len(samples) * .8)]
-    return {'angle': angle, 'offset': offset}, math.sqrt(math.fsum(retained) / len(retained))
+                        key=lambda row: angle_distance(row[0]['angle'], preferred_angle))
+    return move, rms
 
 
-def fit_outline_candidates(moving_ft: list, fixed_ft: list) -> list:
+def angle_distance(first, second):
+    return abs(math.remainder(first - second, 360))
+
+
+def square_outline_candidates(moving, fixed, axis):
+    """Solve translation at each heading that aligns the two outline grids."""
+    if axis is None or not has_survey_axes(fixed, axis):
+        return []
+    local_axis = survey_axis(moving)
+    if local_axis is None:
+        return []
+    return fit_outline_candidates(moving, fixed, fixed_angles=[
+        axis - local_axis + quarter * 90 for quarter in range(4)])
+
+
+def fit_outline_candidates(moving_ft: list, fixed_ft: list, *, fixed_angles=None) -> list:
     """Refine one rigid fit per quarter turn, ordered by trimmed RMS.
 
     Outlines are ordered, closed polygon boundaries; the closing vertex may
@@ -297,15 +300,18 @@ def fit_outline_candidates(moving_ft: list, fixed_ft: list) -> list:
     keep = max(1, math.ceil(len(centered) * 0.8))
     candidates = []
 
-    for seed in (0.0, 90.0, 180.0, 270.0):
+    for seed in fixed_angles if fixed_angles is not None else (0.0, 90.0, 180.0, 270.0):
         angle = seed
         center = fixed_center[:]
         best_move, best_error = None, math.inf
         previous_rms = math.inf
+        if fixed_angles is not None:
+            rotated = [_rotate(p, angle) for p in centered]
         for _ in range(100):
-            radians = math.radians(angle)
-            c, s = math.cos(radians), math.sin(radians)
-            rotated = [[x * c - y * s, x * s + y * c] for x, y in centered]
+            if fixed_angles is None:
+                radians = math.radians(angle)
+                c, s = math.cos(radians), math.sin(radians)
+                rotated = [[x * c - y * s, x * s + y * c] for x, y in centered]
             placed = [[p[0] + center[0], p[1] + center[1]] for p in rotated]
             matches = [(_nearest_indexed(p, edges, tree), r)
                        for p, r in zip(placed, rotated)]
@@ -326,6 +332,9 @@ def fit_outline_candidates(moving_ft: list, fixed_ft: list) -> list:
                 break
             previous_rms = rms
             source_center, target_center = _centroid(sources), _centroid(targets)
+            if fixed_angles is not None:
+                center = [q - p for p, q in zip(source_center, target_center)]
+                continue
             # Least-squares incremental rotation about the retained centroid.
             cross = dot = 0.0
             for p, q in zip(sources, targets):
@@ -350,6 +359,9 @@ def fit_outline_candidates(moving_ft: list, fixed_ft: list) -> list:
         rms = round(math.sqrt(best_error), 12)
         # Remove floating-point noise from exact fits, including symmetries.
         candidates.append((best_move, 0.0 if rms < 1e-9 else rms))
+
+    if fixed_angles is not None:
+        return sorted(candidates, key=lambda row: (row[1], abs(row[0]['angle'])))
 
     # Symmetric seeds have the same objective, but may converge at slightly
     # different rates. Share the better equivalent fit when RMS ties within

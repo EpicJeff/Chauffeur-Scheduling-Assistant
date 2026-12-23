@@ -6,6 +6,9 @@ import re
 from statistics import median
 import uuid
 
+from shapely.geometry import Polygon, box
+from shapely.ops import unary_union
+
 from services import twin_register
 
 
@@ -313,6 +316,12 @@ def survey_building(building, crop, reg, lot, street_edge):
     """Keep independent survey rings and printed dimensions in the lot frame."""
     evidence = {'scale_uncertainty': reg.get('scale_uncertainty', 0),
                 'dimensions': building.get('body_dimensions', {})}
+    if evidence['dimensions']:
+        evidence['dimension_axis'] = reg.get('angle')
+        if len(street_edge) == 2 and all(0 <= i < len(lot) for i in street_edge):
+            a, b = (lot[i] for i in street_edge)
+            if a != b:
+                evidence['dimension_axis'] = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
     for key in ('outline', 'body_outline'):
         try:
             pixels = [to_master(crop, p) for p in building.get(key) or []]
@@ -325,6 +334,10 @@ def survey_building(building, crop, reg, lot, street_edge):
             evidence['projections'] = building['projections']
     if 'body_outline' in evidence:
         evidence['axis'] = twin_register.survey_axis(evidence['body_outline'], lot, street_edge)
+    if building.get('lot_ties'):
+        # Indices belong to this read, which can differ from the accepted lot.
+        evidence['lot_ties'] = deepcopy(building['lot_ties'])
+        evidence['tie_lot'] = lot
     return evidence
 
 
@@ -352,6 +365,13 @@ def accepted_survey(target, lot):
 def ground_level(building):
     levels = sorted(building['levels'], key=lambda level: level['elevation'])
     return next((level for level in levels if level['elevation'] >= -1e-8), levels[0])
+
+
+def survey_body_area_disagrees(drawn, body):
+    from services import twin_model
+
+    body_area = twin_model._area(body)
+    return abs(twin_model._area(drawn) - body_area) > .2 * body_area
 
 
 def _projection_depth(outline, axis, sign, edge, start, end):
@@ -393,6 +413,182 @@ def _printed_projection_edges(evidence, pose):
 
 def _bounds(polygon):
     return [min(p[i] for p in polygon) for i in (0, 1)] + [max(p[i] for p in polygon) for i in (0, 1)]
+
+
+def _frontages(pieces, edge, extent):
+    axis, sign = edge % 2, 1 if edge >= 2 else -1
+    inner = extent[edge]
+    return [(piece, rect) for piece, rect in pieces if sign * (rect[edge] - inner) > .5
+            and sign * ((rect[axis] + rect[axis + 2]) / 2 - inner) > 0]
+
+
+def _printed_porch_matches(evidence, pose, body_bounds, front_porch):
+    candidates = [set() for _ in evidence.get('projections', [])]
+    for index, a, b, winding in _printed_projection_edges(evidence, pose):
+        for edge, matches in enumerate(front_porch):
+            axis, along, sign = edge % 2, 1 - edge % 2, 1 if edge >= 2 else -1
+            normal = winding * (b[along] - a[along]) * (1 if axis == 0 else -1)
+            if sign * normal <= abs(b[axis] - a[axis]) or abs((a[axis] + b[axis]) / 2 - body_bounds[edge]) > .5:
+                continue
+            for porch, rect in matches:
+                if min(max(a[along], b[along]), rect[along + 2]) > max(min(a[along], b[along]), rect[along]) + .25:
+                    candidates[index].add((edge, porch['id']))
+    return candidates
+
+
+def printed_porch_support(evidence, pose, drawn, porches, local_axis):
+    """Count printed rows that identify one porch of a plausible depth."""
+    if not evidence.get('projections') or not porches:
+        return 0
+    grid = {'position': [0, 0], 'rotation': local_axis}
+    extent = _bounds([twin_register.to_local(grid, point) for point in drawn])
+    bounds = {p['id']: _bounds([twin_register.to_local(grid, point) for point in p['polygon']])
+              for p in porches if p.get('id')}
+    front_porch = [_frontages([(dict(id=pid), rect) for pid, rect in bounds.items()], edge, extent)
+                   for edge in range(4)]
+    grid_pose = {**pose, 'rotation': pose['rotation'] + local_axis}
+    body_bounds = _bounds([twin_register.to_local(grid_pose, point) for point in evidence['body_outline']])
+    candidates = _printed_porch_matches(evidence, grid_pose, body_bounds, front_porch)
+    depths = {}
+    for row, matches in zip(evidence['projections'], candidates, strict=True):
+        if len(matches) == 1:
+            match, = matches
+            depths.setdefault(match, []).append(row['feet'])
+    supported = 0
+    for (edge, pid), values in depths.items():
+        drawn_depth = abs(bounds[pid][edge] - extent[edge])
+        lo, hi = min(values), max(values)
+        if drawn_depth / 2 <= lo <= hi <= 2 * drawn_depth and hi - lo <= .01:
+            supported += 1
+    return supported
+
+
+def _tie_ring(outline, origin, nx, ny):
+    """Express a ring along the lot line and inward from it, counterclockwise."""
+    edges = list(zip(outline, outline[1:] + outline[:1]))
+    if sum(a[0] * b[1] - b[0] * a[1] for a, b in edges) < 0:
+        outline = outline[::-1]
+    return [(ny * (x - origin[0]) - nx * (y - origin[1]), nx * (x - origin[0]) + ny * (y - origin[1]))
+            for x, y in outline]
+
+
+def _tie_facing_wall(a, b):
+    # A counterclockwise ring travels forward along this side of the building.
+    return b[0] - a[0] > max(1e-8, 2 * abs(b[1] - a[1]))
+
+
+def _tie_steps(ring):
+    """Yield each square step's position along the line and signed change in setback."""
+    for i, b in enumerate(ring):
+        a, c, d = ring[i-1], ring[(i+1) % len(ring)], ring[(i+2) % len(ring)]
+        change = c[1] - b[1]
+        rise = abs(change)
+        # Require a short return between two sustained runs. A sloping or
+        # jagged trace of a single flat wall alone is weak evidence of a step.
+        if (rise > 1.25 and abs(c[0] - b[0]) <= rise / 2
+                and b[0] - a[0] >= 4 and d[0] - c[0] >= 4
+                and _tie_facing_wall(a, b) and _tie_facing_wall(c, d)):
+            yield (b[0] + c[0]) / 2, change
+
+
+def _tie_distance(walls, trace):
+    distance = min(p[1] for p in walls)
+    drawn_extent = max(p[1] for p in walls) - distance
+    traced_extent = max(p[1] for p in trace) - min(p[1] for p in trace)
+    misfit = abs(drawn_extent - traced_extent)
+    runs = clean_outline(walls)
+    nearest = [(a, b) for a, b in zip(runs, runs[1:] + runs[:1])
+               if _tie_facing_wall(a, b) and min(a[1], b[1]) <= distance + 1e-8]
+    if not nearest:
+        return distance, misfit
+    a, b = max(nearest, key=lambda wall: wall[1][0] - wall[0][0])
+    start, end = a[0] - .75, b[0] + .75
+    drawn_steps = list(_tie_steps(runs))
+    undrawn_step = any(
+        start <= at <= end
+        and not any(abs(at - drawn_at) <= 3 + 1e-8 and change * drawn_change > 0
+                    for drawn_at, drawn_change in drawn_steps)
+        for at, change in _tie_steps(trace)
+    )
+    if not undrawn_step:
+        return distance, misfit
+
+    traced_distances = []
+    for a, b in zip(trace, trace[1:] + trace[:1]):
+        if _tie_facing_wall(a, b):
+            left, right = max(a[0], start), min(b[0], end)
+            if left < right:
+                slope = (b[1] - a[1]) / (b[0] - a[0])
+                traced_distances.extend(a[1] + slope * (at - a[0]) for at in (left, right))
+    return (min(traced_distances), 0) if traced_distances else (distance, misfit)
+
+
+def lot_tie_shift(drawn, pose, evidence):
+    """Return the translation implied by printed setbacks to the surveyed walls."""
+    lot = evidence.get('tie_lot') or []
+    edges = list(zip(lot, lot[1:] + lot[:1]))
+    winding = 1 if sum(a[0] * b[1] - b[0] * a[1] for a, b in edges) > 0 else -1
+    walls = [twin_register.to_world(pose, point) for point in drawn]
+    body = evidence.get('body_outline')
+    measurements = []
+    notes = []
+    for row in evidence.get('lot_ties', []):
+        index, feet = row['edge'], row['feet']
+        if not 0 <= index < len(edges) or not _bounded(feet, 0, math.inf):
+            continue
+        a, b = edges[index]
+        length = math.dist(a, b)
+        if length <= 1e-8:
+            continue
+        nx, ny = winding * (a[1] - b[1]) / length, winding * (b[0] - a[0]) / length
+        drawn_ring = _tie_ring(walls, a, nx, ny)
+        if body:
+            distance, misfit = _tie_distance(drawn_ring, _tie_ring(body, a, nx, ny))
+        else:
+            distance, misfit = min(p[1] for p in drawn_ring), 0
+        limit = min(3, max(2, 1 + misfit + feet * evidence.get('scale_uncertainty', 0)))
+        measurements.append((nx, ny, feet - distance, limit))
+
+    # Parallel ties constrain the same translation component. Compare the
+    # implied shifts before applying any, including shifts outside the limit.
+    contradictory = set()
+    for i, (nx, ny, shift, _) in enumerate(measurements):
+        for j, (mx, my, other, _) in enumerate(measurements[:i]):
+            dot = nx * mx + ny * my
+            if abs(nx * my - ny * mx) <= 1e-6 and abs(shift - dot * other) > .1:
+                contradictory.update((i, j))
+    if contradictory:
+        notes.append('Check the site survey lot ties. The printed distances contradict each other.')
+    usable = []
+    for i, row in enumerate(measurements):
+        if i in contradictory:
+            continue
+        if abs(row[2]) > row[3]:
+            notes.append('Check the site survey lot tie. The printed distance is too far from the fitted wall.')
+        else:
+            usable.append(row)
+    if not usable:
+        return [0, 0], list(dict.fromkeys(notes))
+
+    nx, ny, _, _ = usable[0]
+    if all(abs(nx * y - ny * x) <= 1e-6 for x, y, _, _ in usable):
+        shift = sum((nx * x + ny * y) * value for x, y, value, _ in usable) / len(usable)
+        delta = [nx * shift, ny * shift]
+    else:
+        xx = sum(x * x for x, _, _, _ in usable)
+        xy = sum(x * y for x, y, _, _ in usable)
+        yy = sum(y * y for _, y, _, _ in usable)
+        bx = sum(x * value for x, _, value, _ in usable)
+        by = sum(y * value for _, y, value, _ in usable)
+        determinant = xx * yy - xy * xy
+        delta = [(yy * bx - xy * by) / determinant, (xx * by - xy * bx) / determinant]
+    if any(abs(x * delta[0] + y * delta[1] - value) > .1 for x, y, value, _ in usable):
+        notes.append('Check the site survey lot ties. The printed distances contradict each other.')
+    elif math.hypot(*delta) > max(row[3] for row in usable):
+        notes.append('Check the site survey lot ties. Together they move the building too far.')
+    else:
+        return delta, list(dict.fromkeys(notes))
+    return [0, 0], list(dict.fromkeys(notes))
 
 
 def _move_projection(point, axis, sign, inner, depth, delta, setback=0):
@@ -509,6 +705,16 @@ def _restore_projection_depths(porches, rooms, sections, protected_porches, prot
         porch['polygon'] = deepcopy(polygon)
         if room := rooms.get(porch.get('id')):
             room['polygon'] = deepcopy(polygon)
+
+
+def clear_lot_tie_shift(building):
+    """Restore the independent survey outline when a person replaces the tied pose."""
+    from services.twin_plan import _point, _polygon
+
+    body = building.get('survey_body')
+    if (isinstance(body, dict) and _point(delta := body.pop('lot_tie_shift', None))
+            and _polygon(body.get('outline'))):
+        body['outline'] = [[x - delta[0], y - delta[1]] for x, y in body['outline']]
 
 
 def apply_survey(building, evidence, pose, *, review=False):
@@ -730,6 +936,8 @@ def _apply_survey_depths(building, evidence, pose, *, review, porches, sections,
     if body:
         axis = evidence['axis']
         building['survey_body'] = {'outline': body, 'axis': axis if axis is not None else pose['rotation']}
+        if 'lot_tie_shift' in evidence:
+            building['survey_body']['lot_tie_shift'] = evidence['lot_tie_shift']
         if axis is None:
             building['survey_body']['axis_period'] = 360
         elif local_axis is not None:
@@ -745,17 +953,32 @@ def _apply_survey_depths(building, evidence, pose, *, review, porches, sections,
 
     extent = _bounds(drawn)
     centre = twin_model._centroid(drawn)
+    for message in evidence.get('placement_review', []):
+        flag(message, centre)
     if message := evidence.get('projection_review'):
         flag(message, centre)
-    dimensions = evidence.get('dimensions') or {}
-    measured = _bounds([twin_register.to_local({'position': [0, 0], 'rotation': local_axis or 0}, p)
-                        for p in drawn])
-    for axis, name in enumerate(('width', 'depth')):
-        printed = dimensions.get(name + '_ft')
-        dimension = measured[axis + 2] - measured[axis]
-        if printed is not None and abs(printed - dimension) > .5:
-            flag(f'Site survey body {name}: {printed:g} ft. Drawn outline: {dimension:g} ft. Check the footprint.',
-                 centre)
+    if dimensions := evidence.get('dimensions'):
+        dimension_axis = evidence.get('dimension_axis')
+        drawing_axis = local_axis or 0
+        measured = _bounds([twin_register.to_local({'rotation': drawing_axis}, p) for p in drawn])
+        sizes = [measured[2] - measured[0], measured[3] - measured[1]]
+        names = ('width', 'depth')
+        printed_sizes = [dimensions.get(name + '_ft') for name in names]
+        if dimension_axis is not None:
+            quarter_turns = round((dimension_axis - pose['rotation'] - drawing_axis) / 90)
+            if quarter_turns % 2:
+                sizes.reverse()
+        else:
+            # Keep the labels together. Prefer fewer discrepancies, then a smaller total error.
+            def mismatch(pair):
+                errors = [abs(printed - size) for printed, size in zip(printed_sizes, pair) if printed is not None]
+                return sum(error > .5 for error in errors), sum(errors)
+
+            sizes = min((sizes, sizes[::-1]), key=mismatch)
+        for name, printed, dimension in zip(names, printed_sizes, sizes):
+            if printed is not None and abs(printed - dimension) > .5:
+                flag(f'Site survey body {name}: {printed:g} ft. Drawn outline: {dimension:g} ft. Check the footprint.',
+                     centre)
     if not body:
         return notes
 
@@ -769,24 +992,9 @@ def _apply_survey_depths(building, evidence, pose, *, review, porches, sections,
     porch_bounds = [(p, _bounds(p['polygon'])) for p in porches]
     covers = [(s, list(s['rect'])) for s in sections]
 
-    def frontages(pieces, edge):
-        axis, sign = edge % 2, 1 if edge >= 2 else -1
-        inner = extent[edge]
-        return [(piece, rect) for piece, rect in pieces if sign * (rect[edge] - inner) > .5
-                and sign * ((rect[axis] + rect[axis + 2]) / 2 - inner) > 0]
-
-    front_porch = [frontages(porch_bounds, edge) for edge in range(4)]
+    front_porch = [_frontages(porch_bounds, edge, extent) for edge in range(4)]
     rows = evidence.get('projections', [])
-    candidates = [set() for _ in rows]
-    for index, a, b, winding in _printed_projection_edges(evidence, pose):
-        for edge, matches in enumerate(front_porch):
-            axis, along, sign = edge % 2, 1 - edge % 2, 1 if edge >= 2 else -1
-            normal = winding * (b[along] - a[along]) * (1 if axis == 0 else -1)
-            if sign * normal <= abs(b[axis] - a[axis]) or abs((a[axis] + b[axis]) / 2 - body_bounds[edge]) > .5:
-                continue
-            for porch, rect in matches:
-                if min(max(a[along], b[along]), rect[along + 2]) > max(min(a[along], b[along]), rect[along]) + .25:
-                    candidates[index].add((edge, porch['id']))
+    candidates = _printed_porch_matches(evidence, pose, body_bounds, front_porch)
     names = {p['id']: p.get('name') or p['id'] for p in porches}
     values_by_porch = {}
     for row, matches in zip(rows, candidates, strict=True):
@@ -825,7 +1033,7 @@ def _apply_survey_depths(building, evidence, pose, *, review, porches, sections,
                      f'{printed_text} Check the {label} side.', at, piece=piece['id'])
 
         matches = front_porch[edge]
-        roofs = frontages(covers, edge)
+        roofs = _frontages(covers, edge, extent)
         if projection > max(.5, projection * scale_uncertainty) and not any(
                 (depth := traced(rect)) > max(.5, depth * scale_uncertainty) for _, rect in matches + roofs):
             at = twin_model._centroid(drawn)
@@ -887,18 +1095,69 @@ def _apply_survey_depths(building, evidence, pose, *, review, porches, sections,
     return notes
 
 
+def full_footprint_errors(outline, porches, outer, poses):
+    """Score the symmetric difference in feet of area per foot of perimeter."""
+    traced = Polygon(outer)
+    drawn = Polygon(outline)
+    if not traced.is_valid or not drawn.is_valid:
+        return [0.0] * len(poses)
+    pieces = [Polygon(p['polygon']) for p in porches]
+    full = unary_union([drawn, *(piece for piece in pieces if piece.is_valid)])
+    errors = []
+    for pose in poses:
+        local = Polygon([twin_register.to_local(pose, p) for p in outer])
+        errors.append(local.symmetric_difference(full).area / ((local.length + full.length) / 2))
+    return errors
+
+
+def _trim_porch_in_notch(footprint, body, porches, pose):
+    """Remove a substantially traced porch where it fills a drawn recess."""
+    drawn = Polygon(body)
+    original = traced = Polygon([twin_register.to_local(pose, p) for p in footprint])
+    if not drawn.is_valid or not traced.is_valid:
+        return footprint
+    bounds = box(*drawn.bounds)
+    for porch in porches:
+        shape = Polygon(porch['polygon'])
+        if not shape.is_valid or not bounds.covers(shape) or drawn.distance(shape) > .25:
+            continue
+        outside = shape.difference(drawn)
+        if outside.area < 4 or traced.intersection(outside).area < .8 * outside.area:
+            continue
+        # Allow for roughly a foot of trace error and the shift of the rough
+        # fit. Keep the drawn wall as the inside boundary of the cut.
+        cut = outside.buffer(2, join_style='mitre').difference(drawn)
+        trimmed = traced.difference(cut)
+        if trimmed.geom_type != 'Polygon' or trimmed.is_empty or trimmed.interiors:
+            continue
+        try:
+            ring = check_footprint(clean_outline(list(trimmed.exterior.coords)[:-1]))
+        except ValueError:
+            continue
+        traced = Polygon(ring)
+    if traced is original:
+        return footprint
+    return [twin_register.to_world(pose, p) for p in list(traced.exterior.coords)[:-1]]
+
+
 def enclosed_plot_outline(footprint, body, porches, move, *, survey_axis=0):
     """Trim a projection only when a drawn porch identifies the extra side."""
     from services import twin_model
 
-    if abs(math.remainder(move['angle'] - survey_axis, 90)) > 1e-6 or len(body) < 3 or not porches:
+    if len(body) < 3 or not porches:
+        return footprint
+    local_axis = twin_register.survey_axis(body)
+    if local_axis is None or abs(math.remainder(move['angle'] + local_axis - survey_axis, 90)) > 1e-6:
         return footprint
     if not twin_register.has_survey_axes(footprint, survey_axis):
         return footprint
+    pose = dict(position=move['offset'], rotation=move['angle'])
+    trimmed = _trim_porch_in_notch(footprint, body, porches, pose)
+    if trimmed != footprint:
+        return trimmed
     original = footprint
     survey_frame = dict(position=[0, 0], rotation=survey_axis)
     footprint = [twin_register.to_local(survey_frame, p) for p in footprint]
-    pose = dict(position=move['offset'], rotation=move['angle'])
 
     def in_survey(point):
         return twin_register.to_local(survey_frame, twin_register.to_world(pose, point))

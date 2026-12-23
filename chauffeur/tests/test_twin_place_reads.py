@@ -771,7 +771,13 @@ def scenario_confirm_edge_then_accept():
 def scenario_dragged_footprint_moves_and_refits_in_one_save():
     _, plot = _setup(_plan())
     tpr.read_plot(reader=PlotReader())
-    dragged = _moved(RECT40, 60, 90)
+    tpr.confirm_placement(None, [])
+    survey = _moved(RECT40, 60, 88)
+    model = ts.current_model()
+    house = next(b for b in model['buildings'] if b['id'] == 'house')
+    house['survey_body'] = dict(outline=_moved(survey, 0, 1), axis=0, lot_tie_shift=[0, 1])
+    ts.push_round(model, 'build')
+    dragged = _moved(survey, 0, 2)
     saved = []
     original = ts._save
 
@@ -786,6 +792,8 @@ def scenario_dragged_footprint_moves_and_refits_in_one_save():
         check(_building('house')['footprint_from'] == 'plot', _building('house'))
         check(len(saved) == 1 and len(ts.rounds()) == rounds_before + 1, 'drag refit saves once in one round')
         check(_fits(_plan_building('house'), RECT40, dragged), 'the drag refits the built house')
+        check(_plan_building('house')['survey_body'] == dict(outline=survey, axis=0),
+              'the drag restores the independent survey outline and clears the applied tie')
         old_reg = _lot()['placement']['registration']
         saved.clear()
         tpr.confirm_placement([0, 1], [])

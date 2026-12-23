@@ -533,8 +533,8 @@ class WallCarriers(TestCase):
                 ({'edge': 3, 'feet': 8.375}, 2.75, 0, False, False, True),
                 ({'side': 'rear', 'feet': 8.375}, 0, 0, False, False, True),
                 ({'side': 3, 'feet': 5.875}, 2.75, .5, False, False, True),
-                ({'edge': 0, 'feet': 8.375}, 2.75, 0, False, False, False),
-                ({'side': 'front', 'feet': 8.375}, 2.75, 0, False, False, False),
+                ({'edge': 0, 'feet': 8.375}, 2.75, 0, False, False, True),
+                ({'side': 'front', 'feet': 8.375}, 2.75, 0, False, False, True),
                 ({'edge': 3, 'feet': drawn + .25}, 2.75, 0, False, False, False),
                 (None, 2.75, 0, False, False, False),
                 (None, .375, 0, False, False, False),
@@ -590,6 +590,9 @@ class WallCarriers(TestCase):
                         walls = solid_segments()
                         result = tb._building_fit(build)
                         self.assertEqual(bool(result['why']), bad_fit, result)
+                        printed_front = row and (row.get('edge') == 0 or row.get('side') == 'front')
+                        if printed_front:
+                            self.assertEqual(abs(result['transform']['rotation']), 180)
                         tb._settle(build, fit, {'fragment': result})
                         house, = tb.twin_store.current_model()['buildings']
                         self.assertEqual(solid_segments(), walls)
@@ -630,7 +633,11 @@ class WallCarriers(TestCase):
                         self.assertTrue(any('34.125' in f['text'] and '33.25' in f['text'] for f in house['flags']),
                                         (result, house['flags'], starting['levels']))
                         review = [f['text'] for f in house['flags'] if 'traced projection' in f['text']]
-                        if trace_delta > max(.5, trace_depth * uncertainty):
+                        if printed_front:
+                            self.assertTrue(any('with no drawn porch or overhang' in f['text']
+                                                for f in house['flags']), house['flags'])
+                            self.assertTrue(any('traced projection: 0 ft' in note for note in review), review)
+                        elif trace_delta > max(.5, trace_depth * uncertainty):
                             self.assertTrue(any(f'{trace_depth:g} ft' in note and f'{drawn:g} ft' in note
                                                 for note in review), house['flags'])
                             if row and (row.get('edge') == 3 or row.get('side') in ('rear', 3)):

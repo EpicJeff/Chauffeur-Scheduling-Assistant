@@ -43,3 +43,5 @@ printed survey, with placement checked against the survey. Then items 3 to 5: po
 interior walls that sit on the printed dimensions.
 
 Item 3 is usable by itself, so it lands before items 4 and 5: porch posts come from the photos.
+
+Proposed replacement for item 4: `generator-rebuilds-hand-twin-interior.md` (a free check against the drawn wall lines).
