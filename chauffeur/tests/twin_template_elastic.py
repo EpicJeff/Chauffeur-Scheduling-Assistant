@@ -39,7 +39,11 @@ const cornerExceptions={
  // to the right return. Fixed frontage preserves all three visible margins.
  "suburban_garage_b|garage-w0|garage-double|start": 1.5,
  "suburban_garage_b|garage-w0|garage-double|end": 1.0,
- "suburban_garage_b|main-w0|entry-door|end": 0.4
+ "suburban_garage_b|main-w0|entry-door|end": 0.4,
+ // The photographed porch-window pairs sit close to their fixed-width bay ends.
+ "craftsman_c|main-w2|porch-square-left|start": 1.1,
+ "craftsman_c|upper-w2|upper-porch-left|start": 0.85,
+ "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
  "suburban_1990s_a|main-w2|bay-window-left|bay-window-right": 0.8,
@@ -100,6 +104,7 @@ const openingClearances=(before,after,id)=>{
 };
 const isDormer=s=>!!s.dormer_of||/dormer/.test(s.roof_group||s.id||'');
 const rigidSections={neo_traditional_a:['front-cross'],neo_traditional_d:['left-cross-gable'],suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross'],
+ craftsman_a:['front-cross','entry-cross'],craftsman_b:['bay-cross'],craftsman_c:['left-cross'],
  suburban_garage_a:['garage-gable','upper-cross'],suburban_garage_b:['left-cross','right-cross']};
 const rigidDepths={suburban_1990s_b:['lower-front'],suburban_1990s_e:['living-cross']};
 const rectOf=points=>[0,1,0,1].map((k,i)=>(i<2?Math.min:Math.max)(...points.map(p=>p[k])));

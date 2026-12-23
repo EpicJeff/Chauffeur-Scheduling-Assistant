@@ -98,7 +98,7 @@ for(const {id,plan}of input.houses){
   }
   console.log('BAND_PROBES '+id+' '+checked);
  });
- if(/^(neo_traditional|suburban_garage)_/.test(id))await test(id+' uploaded roof covers every exterior wall run',()=>{
+ if(/^(craftsman|neo_traditional|suburban_garage)_/.test(id))await test(id+' uploaded roof covers every exterior wall run',()=>{
   for(const w of b.walls.filter(w=>w.exterior)){
    const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],len=Math.hypot(dx,dy);
    for(const f of [.17,.5,.83]){
@@ -301,7 +301,7 @@ def main():
             model, _, notes = twin_house_saves._normalize(document)  # load() repeats this validation.
             assert not notes, notes
             houses.append(dict(id=label, plan=flatten(model)))
-        for style in ('neo_traditional', 'suburban_garage'):
+        for style in ('neo_traditional', 'suburban_garage', 'craftsman'):
             kit_path = ROOT / f'static/twin/neighbourhood/kits/{style}.json'
             kit = json.loads(kit_path.read_text(encoding='utf-8'))
             for tid in kit['templates']:

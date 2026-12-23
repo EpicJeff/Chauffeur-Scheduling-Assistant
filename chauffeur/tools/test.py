@@ -38,7 +38,8 @@ TESTS = os.path.join(HERE, 'tests')
 # in parallel with the ordinary fan-out, so the sweep stays a single command
 # and stays honest. Timings are reported exactly as before.
 HEAVY = {'test_house_facade_live.py', 'test_house_shell_live.py',
-         'test_house_variants_live.py', 'test_house_nav_live.py'}
+         'test_house_variants_live.py', 'test_house_nav_live.py',
+         'test_twin_neighbourhood_template_set_js.py'}
 
 
 def all_tests():

@@ -4,6 +4,7 @@ Plain script; Node and Python scratch are confined to TEMP.
 """
 import json
 from copy import deepcopy
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -16,11 +17,19 @@ from tools.neighbourhood_template import compile_trace, derive_openings, stretch
 from twin_editor_dom import run_node
 from twin_template_elastic import CHECKS
 from test_twin_neighbourhood_template_proof_js import GATES
-from test_twin_neighbourhood_types_js import LOADER
+from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, template_kit
 
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'craftsman_a': dict(garage=[16], dormers=[], cross=['front-cross', 'entry-cross'], columns=4,
+                        storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
+    'craftsman_b': dict(garage=[16], dormers=[], cross=['bay-cross'], columns=4,
+                        storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
+    'craftsman_c': dict(garage=[16], dormers=[], cross=['left-cross'], columns=2,
+                        storeys=2, reference_author='Philgreen Construction / Revive Properties via U.S. DOE'),
+    'craftsman_d': dict(garage=[], dormers=[], cross=[], columns=2,
+                        storeys=1, reference_author='Forge Craft Architecture + Design via U.S. DOE'),
     'neo_traditional_a': dict(garage=[9, 16], dormers=[], cross=['front-cross'], columns=1),
     'neo_traditional_b': dict(garage=[], dormers=['front-dormer'], cross=[], columns=3),
     'neo_traditional_c': dict(garage=[], dormers=['right-dormer'], cross=[], columns=4),
@@ -52,12 +61,7 @@ STRETCH_EXCEPTIONS = {
     'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
 }
 
-DRIVER = LOADER.split('const {houseTypes', 1)[0] + r"""
-const THREE=await import('three');
-const R=await import(file('static/twin/twin_roof.js'));
-const {buildTwin}=await import(file('static/twin/twin_generator.js'));
-const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
-const T=await import(file('static/twin/neighbourhood/templates.js'));
+DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
 function cantileverContinuity(source, b, fit, label) {
@@ -86,7 +90,7 @@ function cantileverContinuity(source, b, fit, label) {
   const samples=[.1,.3,.5,.7,.9];
   const lowerWalls=b.walls.filter(w=>w.level===lower.id&&w.exterior);
   const supports=[lower.outline,...lowerWalls.filter(w=>w.footprint?.length).map(w=>w.footprint)];
-  // The garage plans have orthogonal outlines. Their corners partition the
+  // These plans have orthogonal outlines. Their corners partition the
   // footprint into cells that are wholly supported or wholly overhanging.
   // Sample across every exposed cell, including returns and recessed entries.
   for(const level of upper){
@@ -134,12 +138,10 @@ function cantileverContinuity(source, b, fit, label) {
   assert.equal(gaps.length,0,'exposed slab and wall joins must be closed: '+gaps.join(', '));
  }finally{material.dispose();}
 }
-let passed=0,failed=0;const variants=[];
-const test=async(name,fn)=>{try{await fn();passed++;console.log('ok '+name);}catch(e){failed++;console.log('FAIL '+name+' '+e.stack);}};
+const variants=[];
 const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
 const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
-const wallLength=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
 const stretchOptimum=template=>elasticOptimum(template);
 const donorUnit=(template,wall)=>{
  const body=template.plan.buildings[0],level=id=>body.levels.find(l=>l.id===id).elevation;
@@ -220,7 +222,7 @@ for(const template of input.templates){
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
   console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
-  const minimum=/^(neo_traditional|suburban_garage)_/.test(label)?.10:.20;
+  const minimum=/^(craftsman|neo_traditional|suburban_garage)_/.test(label)?.10:.20;
   assert.ok(limit>=minimum||exception,label+' must reach its style minimum or name its evidenced constraint');
   assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   if(exception){
@@ -241,9 +243,11 @@ for(const template of input.templates){
  for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
   const delta=[sx*T.axisLimit(template,'x')*template.frontage_ft,sy*T.axisLimit(template,'y')*template.depth_ft],p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];
   variants.push(p);
-  await test(label+' no derived opening below a lower-level roof '+[sx,sy],()=>{
+  await test(label+' openings clear lower-level roofs '+[sx,sy],()=>{
    const buried=[];
-   for(const o of c.openings.filter(o=>o.id.startsWith('derived-'))){
+   for(const o of c.openings){
+    const derived=o.id.startsWith('derived-');
+    if(!derived&&!label.startsWith('craftsman_'))continue;
     const w=c.walls.find(w=>w.id===o.wall),host=c.roof.sections.find(s=>s.id===o.section);
     const level=c.levels.find(l=>l.id===(w||host).level),sill=(w?level.elevation:host.plate)+o.sill;
     const ends=w?[-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/wallLength(w)))
@@ -254,13 +258,13 @@ for(const template of input.templates){
       for(const v of [s.rect[k],(s.rect[k]+s.rect[k+2])/2,s.rect[k+2]])samples.push((v-ends[0][k])/(ends[1][k]-ends[0][k]));
      if(samples.filter(t=>t>=0&&t<=1).some(t=>{
       const point=ends[0].map((v,k)=>v+(ends[1][k]-v)*t);
-      if(point.some((v,k)=>v<s.rect[k]-1e-7||v>s.rect[k+2]+1e-7))return false;
-      const h=R.heightAt([{...s,overhang:0}],...point);
+      if(derived&&point.some((v,k)=>v<s.rect[k]-1e-7||v>s.rect[k+2]+1e-7))return false;
+      const h=R.heightAt([derived?{...s,overhang:0}:s],...point);
       return h!==null&&h>sill-1+1e-7;
      }))buried.push(o.id+' under '+s.id);
     }
    }
-   assert.deepEqual(buried,[],'buried derived openings: '+buried.join(', '));
+   assert.deepEqual(buried,[],'openings below lower-level roofs: '+buried.join(', '));
   });
   // A retains its existing proof-specific clearance gate. Check its gable
   // openings here too, including the rear end, at every fit.
@@ -278,6 +282,7 @@ for(const template of input.templates){
    try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});
     for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
     const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
+    if(evidence.storeys)assert.equal(new Set(c.levels.map(l=>l.elevation)).size,evidence.storeys);
     assert.deepEqual([...new Set(c.roof.sections.filter(s=>isDormer(s,evidence)).map(s=>s.roof_group||s.id))].sort(),[...evidence.dormers].sort());
     assert.deepEqual(c.roof.sections.filter(s=>/cross/.test(s.id)).map(s=>s.id).sort(),[...evidence.cross].sort());
     for(const s of c.roof.sections.filter(s=>isDormer(s,evidence)||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
@@ -295,8 +300,8 @@ for(const template of input.templates){
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
-    if(label.startsWith('suburban_garage_'))cantileverContinuity(bake.source,c,[sx,sy],label);
-    quality(bake,label);continuity(bake.source,world,label);roofContinuity(bake.source,world,label);
+    if(/^(craftsman|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });
  }
@@ -425,12 +430,18 @@ def main():
     compiled = {}
     for t in templates:
         assert normalize(t['plan']) == (t['plan'], []), t['id']
+        if t['source']['kind'] == 'osm':
+            assert t['source']['attribution'] == '\u00a9 OpenStreetMap contributors', t['id']
         trace_path = ROOT / f'static/twin/neighbourhood/templates/{t["id"]}.trace.json'
         trace = json.loads(trace_path.read_text(encoding='utf-8'))
         compiled[t['id']] = compile_trace(trace)
         assert compiled[t['id']] == t, f'{t["id"]}: offline compiler must reproduce the template'
         derived = derive_openings(trace)
         assert derived == trace, f'{t["id"]}: persisted derived trace must be current'
+        if t['id'] == 'craftsman_c':
+            patios = [(wall, o['width']) for wall, rows in derived['openings'].items()
+                      for o in rows if o['id'].startswith('derived-patio-')]
+            assert patios == [('main-w5', 6)], 'Stanley patio slider uses the rear end of the clear left wall'
         for wall, rows in trace['openings'].items():
             evidenced = [o for o in rows if o.get('derived') != 'rule']
             assert [o for o in derived['openings'][wall] if o.get('derived') != 'rule'] == evidenced
@@ -461,11 +472,8 @@ def main():
             assert openings(uploaded) == openings(document['model']), path.name
             exports += 1
     print(f'ok {exports} demo house exports reproduce and pass upload/download validation', flush=True)
-    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
-    manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
-    kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=kit, evidence=EVIDENCE,
-                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows), timeout=900)
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=template_kit(), evidence=EVIDENCE,
+                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows), timeout=850)
     for line in output.splitlines():
         if not line.startswith('PLANS '):
             print(line)
@@ -478,4 +486,6 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    with tempfile.TemporaryDirectory(prefix='chauffeur_template_set_data_', ignore_cleanup_errors=True) as data_dir:
+        with patch.dict(os.environ, CHAUFFEUR_DATA_DIR=data_dir):
+            sys.exit(main())

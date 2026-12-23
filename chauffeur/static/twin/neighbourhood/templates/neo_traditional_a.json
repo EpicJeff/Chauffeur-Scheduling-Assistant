@@ -75,6 +75,7 @@
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/1180734651",
     "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
     "era": 2000,
     "note": "Pierce County Assessor Parcel 3000600710 (1830 Fisher Ave, DuPont, WA 98327), Year Built 2000; House number 1830 on porch column matches 1830 Fisher Ave; 54.5x54.3 ft footprint matches 2-storey front massing plus stepped right side-load 3-car garage.",
     "photo": {

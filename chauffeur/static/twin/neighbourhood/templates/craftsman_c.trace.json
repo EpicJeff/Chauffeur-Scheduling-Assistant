@@ -1,0 +1,761 @@
+{
+  "id": "craftsman_c",
+  "class": "L",
+  "wall_footprints": true,
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/1564575115",
+    "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
+    "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+    "era": 2017,
+    "era_source": "DOE Efficient New Homes / Tour of Zero The Stanley Model case study (2017 HIA, Philgreen Construction: https://www7.eere.energy.gov/buildings/residential/exploredenh/explore-the-tour/stanley-model)",
+    "note": "Matched, not same house. The DOE Stanley Model photo and OpenStreetMap way 1564575115 share the Urban Prairie Street tract, narrow frontage, left cross-gable, right porch and rear alley garage. The source records the 2017 DOE award. Philgreen Construction / Revive Properties, The Stanley Model, U.S. DOE Housing Innovation Award 2017. Builder photograph used as elevation reference only.",
+    "photo": {
+      "url": "https://www7.eere.energy.gov/buildings/residential/exploredenh/explore-the-tour/stanley-model",
+      "licence": "reference only (builder photo, DOE case study)",
+      "author": "Philgreen Construction / Revive Properties via U.S. DOE",
+      "reference_only": true
+    }
+  },
+  "footprint": [
+    [
+      0,
+      3.1
+    ],
+    [
+      16.4,
+      3.1
+    ],
+    [
+      16.4,
+      7.5
+    ],
+    [
+      33.2,
+      7.5
+    ],
+    [
+      33.2,
+      59.4
+    ],
+    [
+      3.5,
+      59.4
+    ],
+    [
+      3.5,
+      40.4
+    ],
+    [
+      0,
+      40.4
+    ]
+  ],
+  "base": 0.8,
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 0.8,
+    "materials": {
+      "slab": {
+        "id": "painted_trim",
+        "color": "#8c8880"
+      }
+    }
+  },
+  "materials": {
+    "siding": {
+      "id": "lap_siding_smooth",
+      "color": "#746d69"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#efeee3"
+    },
+    "roof": {
+      "id": "architectural_shingle",
+      "color": "#747377"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#bcb5a6"
+    },
+    "garage_door": {
+      "id": "painted_trim",
+      "color": "#6d6961"
+    }
+  },
+  "levels": [
+    {
+      "id": "main",
+      "outline": [
+        [
+          0,
+          3.1
+        ],
+        [
+          16.4,
+          3.1
+        ],
+        [
+          16.4,
+          7.5
+        ],
+        [
+          33.2,
+          7.5
+        ],
+        [
+          33.2,
+          59.4
+        ],
+        [
+          3.5,
+          59.4
+        ],
+        [
+          3.5,
+          40.4
+        ],
+        [
+          0,
+          40.4
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 9
+    },
+    {
+      "id": "upper",
+      "outline": [
+        [
+          0,
+          3.1
+        ],
+        [
+          16.4,
+          3.1
+        ],
+        [
+          16.4,
+          7.5
+        ],
+        [
+          33.2,
+          7.5
+        ],
+        [
+          33.2,
+          40.4
+        ],
+        [
+          0,
+          40.4
+        ]
+      ],
+      "elevation": 10,
+      "ceiling": 8,
+      "materials": {
+        "siding": {
+          "id": "board_and_batten",
+          "color": "#44536c"
+        }
+      }
+    }
+  ],
+  "wall_loops": [
+    {
+      "id": "main",
+      "level": "main",
+      "outline": [
+        [
+          0,
+          3.1
+        ],
+        [
+          16.4,
+          3.1
+        ],
+        [
+          16.4,
+          7.5
+        ],
+        [
+          33.2,
+          7.5
+        ],
+        [
+          33.2,
+          40.4
+        ],
+        [
+          0,
+          40.4
+        ]
+      ],
+      "height": 9.2
+    },
+    {
+      "id": "upper",
+      "level": "upper",
+      "outline": [
+        [
+          0,
+          3.1
+        ],
+        [
+          16.4,
+          3.1
+        ],
+        [
+          16.4,
+          7.5
+        ],
+        [
+          33.2,
+          7.5
+        ],
+        [
+          33.2,
+          40.4
+        ],
+        [
+          0,
+          40.4
+        ]
+      ],
+      "height": 8
+    },
+    {
+      "id": "garage",
+      "level": "main",
+      "outline": [
+        [
+          3.5,
+          40.4
+        ],
+        [
+          33.2,
+          40.4
+        ],
+        [
+          33.2,
+          59.4
+        ],
+        [
+          3.5,
+          59.4
+        ]
+      ],
+      "height": 9
+    }
+  ],
+  "rooms": [
+    {
+      "id": "garage-floor",
+      "name": "Alley garage",
+      "level": "main",
+      "polygon": [
+        [
+          3.5,
+          40.4
+        ],
+        [
+          33.2,
+          40.4
+        ],
+        [
+          33.2,
+          59.4
+        ],
+        [
+          3.5,
+          59.4
+        ]
+      ],
+      "floor_offset_ft": -0.8
+    }
+  ],
+  "fixed_axes": [
+    "x"
+  ],
+  "elastic": {
+    "y": [
+      [
+        29,
+        39.4
+      ],
+      [
+        41.4,
+        58.4
+      ]
+    ]
+  },
+  "max_stretch": 0.25,
+  "estimates": [
+    "Squared the 33.2 ft narrow outline. The upper and ground walls follow the bearing planes: the left bay fronts y3.1 and the right body y7.5, behind the porch. The alley wing occupies x3.5–33.2 and y40.4–59.4.",
+    "The 0.8 ft base and 9 ft / 8 ft nominal plates follow the source, with the upper floor at 10 ft and the lower walls reaching the slab underside. Main side gable 6/12, left cross-gable 7/12 and porch shed 3/12. The 6/12 alley gable and its ridge orientation are estimates.",
+    "Blue upper board-and-batten and grey lower lap use authored materials. The vent is a small fixed gable aperture; the record has no louver and no exposed knee-brace geometry. Square white posts mark the two tapered columns. Independent stone bases and intermediate railing newel are not represented.",
+    "Ground front has a left pair, two porch squares and glazed door; the upper front has a left pair and two right pairs, plus the gable vent. One lower and one upper right-side window approximate photo-read placement. The standard entry leaf approximates the glazed door. Sill/head dimensions, porch deck and steps, and finish colors are estimates.",
+    "Unseen openings are rule-derived except the estimated double alley door. The attached garage sits at grade. The 3.5 ft rear living-wall return cannot carry a 6 ft slider; the rule uses the rear end of the clear west side instead.",
+    "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
+    "Derived opening derived-patio-main-w5 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-main-w5-2 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w5-2 on upper-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w4-1 on upper-w4: rule, not photo evidence.",
+    "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
+    "Derived opening derived-garage-w3-1 on garage-w3: rule, not photo evidence."
+  ],
+  "wall_segments": {
+    "main-w4": [
+      {
+        "from": [
+          33.2,
+          40.4
+        ],
+        "to": [
+          3.5,
+          40.4
+        ],
+        "exterior": false
+      },
+      {
+        "from": [
+          3.5,
+          40.4
+        ],
+        "to": [
+          0,
+          40.4
+        ],
+        "exterior": true
+      }
+    ],
+    "garage-w0": []
+  },
+  "openings": {
+    "main-w0": [
+      {
+        "id": "front-left-pair",
+        "kind": "window",
+        "at": 8.2,
+        "width": 5,
+        "sill": 2.65,
+        "head": 7.15,
+        "panels": 2,
+        "split": "fixed"
+      }
+    ],
+    "main-w2": [
+      {
+        "id": "porch-square-left",
+        "kind": "window",
+        "at": 2.1,
+        "width": 2,
+        "sill": 4.1,
+        "head": 6.1,
+        "panels": 1,
+        "split": "fixed"
+      },
+      {
+        "id": "porch-square-right",
+        "kind": "window",
+        "at": 5.6,
+        "width": 2,
+        "sill": 4.1,
+        "head": 6.1,
+        "panels": 1,
+        "split": "fixed"
+      },
+      {
+        "id": "glazed-entry",
+        "kind": "door",
+        "at": 9.1,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "panels": 1
+      }
+    ],
+    "upper-w0": [
+      {
+        "id": "upper-gable-pair",
+        "kind": "window",
+        "at": 8.2,
+        "width": 5,
+        "sill": 2.1,
+        "head": 6.1,
+        "panels": 2,
+        "split": "double_hung",
+        "grille": "top_only",
+        "grille_cols": 3,
+        "grille_rows": 1
+      }
+    ],
+    "upper-w2": [
+      {
+        "id": "upper-porch-left",
+        "kind": "window",
+        "at": 3.6,
+        "width": 5.5,
+        "sill": 2.1,
+        "head": 6.1,
+        "panels": 2,
+        "split": "fixed"
+      },
+      {
+        "id": "upper-porch-right",
+        "kind": "window",
+        "at": 12.6,
+        "width": 5.5,
+        "sill": 2.1,
+        "head": 6.1,
+        "panels": 2,
+        "split": "fixed"
+      }
+    ],
+    "main-w3": [
+      {
+        "id": "right-dining-window",
+        "kind": "window",
+        "at": 6,
+        "width": 3.5,
+        "sill": 3,
+        "head": 7,
+        "panels": 1,
+        "split": "fixed"
+      }
+    ],
+    "upper-w3": [
+      {
+        "id": "right-upper-window",
+        "kind": "window",
+        "at": 6,
+        "width": 3.5,
+        "sill": 2.1,
+        "head": 6.6,
+        "panels": 1,
+        "split": "fixed"
+      }
+    ],
+    "garage-w2": [
+      {
+        "id": "alley-double",
+        "kind": "garage",
+        "at": 14.85,
+        "width": 16,
+        "sill": 0,
+        "head": 7,
+        "panels": 1,
+        "why": "Estimated 16 × 7 ft double door serving the source outline’s alley garage; rear unseen."
+      }
+    ],
+    "garage-w1": [
+      {
+        "kind": "door",
+        "at": 6.25,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "panels": 1,
+        "id": "derived-service-garage-w1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2,
+        "sill": 4.1,
+        "head": 6.1,
+        "panels": 1,
+        "split": "fixed",
+        "at": 13.5,
+        "id": "derived-garage-w1-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w5": [
+      {
+        "kind": "slider",
+        "at": 12.5,
+        "width": 6,
+        "sill": 0,
+        "head": 6.666666666666667,
+        "panels": 2,
+        "id": "derived-patio-main-w5",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2,
+        "sill": 4.1,
+        "head": 6.1,
+        "panels": 1,
+        "split": "fixed",
+        "at": 17.5,
+        "id": "derived-main-w5-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2,
+        "sill": 4.1,
+        "head": 6.1,
+        "panels": 1,
+        "split": "fixed",
+        "at": 28.0,
+        "id": "derived-main-w5-2",
+        "derived": "rule"
+      }
+    ],
+    "upper-w5": [
+      {
+        "kind": "window",
+        "width": 5.5,
+        "sill": 2.1,
+        "head": 6.1,
+        "panels": 2,
+        "split": "fixed",
+        "at": 17.5,
+        "id": "derived-upper-w5-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 5.5,
+        "sill": 2.1,
+        "head": 6.1,
+        "panels": 2,
+        "split": "fixed",
+        "at": 28.0,
+        "id": "derived-upper-w5-2",
+        "derived": "rule"
+      }
+    ],
+    "upper-w4": [
+      {
+        "kind": "window",
+        "width": 5.5,
+        "sill": 2.1,
+        "head": 6.1,
+        "panels": 2,
+        "split": "fixed",
+        "at": 28.25,
+        "id": "derived-upper-w4-1",
+        "derived": "rule"
+      }
+    ],
+    "garage-w3": [
+      {
+        "kind": "window",
+        "width": 2,
+        "sill": 4.1,
+        "head": 6.1,
+        "panels": 1,
+        "split": "fixed",
+        "at": 9.5,
+        "id": "derived-garage-w3-1",
+        "derived": "rule"
+      }
+    ]
+  },
+  "gable_openings": [
+    {
+      "id": "stanley-gable-vent",
+      "section": "left-cross",
+      "gable": "front",
+      "kind": "window",
+      "x": 8.2,
+      "width": 1.5,
+      "sill": 1.3,
+      "head": 3.3,
+      "split": "fixed"
+    }
+  ],
+  "roof_sections": [
+    {
+      "id": "body-side-gable",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        0,
+        7.5,
+        33.2,
+        40.4
+      ],
+      "ridge": "x",
+      "plate": 18,
+      "pitch": 6,
+      "overhang": 1.5,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "left-cross",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        0,
+        3.1,
+        16.4,
+        28
+      ],
+      "ridge": "y",
+      "plate": 18,
+      "pitch": 7,
+      "overhang": 1.5,
+      "pitch_source": "photos",
+      "gable_beam": true
+    },
+    {
+      "id": "porch-shed",
+      "level": "main",
+      "kind": "shed",
+      "rect": [
+        16.4,
+        0,
+        33.2,
+        7.5
+      ],
+      "ridge": "y",
+      "plate": 7.2,
+      "pitch": 3,
+      "overhang": 0.75,
+      "pitch_source": "photos",
+      "porch": true,
+      "low_side": "y0",
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
+    },
+    {
+      "id": "alley-gable",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        3.5,
+        40.4,
+        33.2,
+        59.4
+      ],
+      "ridge": "y",
+      "plate": 9,
+      "pitch": 6,
+      "overhang": 0.75,
+      "pitch_source": "default",
+      "edges": [
+        {
+          "overhang_ft": 0
+        },
+        {},
+        {},
+        {}
+      ]
+    }
+  ],
+  "porches": [
+    {
+      "id": "right-porch",
+      "level": "main",
+      "floor": 0,
+      "polygon": [
+        [
+          16.4,
+          0
+        ],
+        [
+          33.2,
+          0
+        ],
+        [
+          33.2,
+          7.5
+        ],
+        [
+          16.4,
+          7.5
+        ]
+      ],
+      "columns": [
+        {
+          "at": [
+            17.5,
+            0.65
+          ],
+          "size": 1
+        },
+        {
+          "at": [
+            31.8,
+            0.65
+          ],
+          "size": 1
+        }
+      ],
+      "stairs": [
+        {
+          "at": [
+            22.4,
+            0
+          ],
+          "width_ft": 4.8,
+          "riser_in": 4.8,
+          "tread_in": 11
+        }
+      ],
+      "sides": {
+        "type": "railing",
+        "lower": "pickets",
+        "skip": [
+          [
+            16.4,
+            3.75
+          ],
+          [
+            33.2,
+            3.75
+          ]
+        ],
+        "materials": {
+          "frame": {
+            "id": "painted_trim",
+            "color": "#efeee3"
+          },
+          "lower": {
+            "id": "painted_trim",
+            "color": "#efeee3"
+          }
+        }
+      },
+      "materials": {
+        "column": {
+          "id": "painted_trim",
+          "color": "#efeee3"
+        }
+      },
+      "foundation": {
+        "type": "solid",
+        "lip_in": 1,
+        "materials": {
+          "solid": {
+            "id": "painted_trim",
+            "color": "#9d9991"
+          }
+        }
+      }
+    }
+  ],
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "derived_openings_skipped": {
+    "main-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "main-w4-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "derived-stanley-gable-vent-rear": "No exposed matching gable end: aperture meets an adjacent roof at a permitted fit."
+  }
+}

@@ -1,5 +1,11 @@
 {
   "version": 2,
+  "templates": [
+    "craftsman_a",
+    "craftsman_b",
+    "craftsman_c",
+    "craftsman_d"
+  ],
   "source": {
     "kind": "library",
     "era": "1900-1935",

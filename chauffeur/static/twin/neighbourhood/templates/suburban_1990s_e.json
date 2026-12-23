@@ -46,6 +46,7 @@
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/349955776",
     "licence": "ODbL",
+    "attribution": "© OpenStreetMap contributors",
     "era": 1999,
     "note": "Oregon Metro RLIS taxlot 21E05CD90044, YEARBUILT 1999; detached house on MFR planned-unit plat",
     "photo": {

@@ -6,6 +6,7 @@
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/472689779",
     "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
     "era": 2014,
     "note": "Same house. The 1036 plaque on the entry column matches OSM way/472689779 and Los Angeles County Assessor AIN 3170059002 (YearBuilt1=2014). KB Home, Double ZeroHouse, U.S. DOE Housing Innovation Award 2014. Builder photograph used as elevation reference only.",
     "photo": {
