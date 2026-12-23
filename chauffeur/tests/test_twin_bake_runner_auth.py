@@ -84,6 +84,7 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/twin/imports/{asset_id}/{name:path}'),
             ('GET', '/api/house/twin/library/{asset_id}/{name:path}'),
             ('GET', '/api/house/twin/plants'),
+            ('GET', '/api/house/twin/plant-mixes'),
             ('GET', '/api/house/models'),
             ('GET', '/api/house/models/{asset_id}'),
             ('GET', '/api/house/facades'),

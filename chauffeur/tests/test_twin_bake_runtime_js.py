@@ -176,11 +176,15 @@ await check('background_history_and_remount_never_replay_finished_jobs', async (
     const fallback=()=>desk.host.children[0].children.find(n=>n.textContent==='No background runner connected; baking in this tab.');
     assert.equal(fallback().hidden,true,'unknown runner does not show fallback');
     resolveFirst(Response.json(remote));await flush();assert.equal(refreshes,0);assert.ok(!desk.host.textContent.includes('old GPU error'));
-    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-1',state:'done'}]};await poll();await poll();assert.equal(refreshes,1);
+    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-1',state:'done',round:1,baked:1}]};await poll();await poll();assert.equal(refreshes,1);
+    assert.match(desk.host.querySelectorAll('output')[0].textContent,/out of date/);
+    assert.match(desk.host.textContent,/Baked 1 lamp/);
     desk.controller.stop();await mount();await poll();assert.equal(refreshes,1,'new mount with same queue does not replay done');
-    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-2',state:'failed',error:'new GPU error'}]};await poll();await poll();
-    assert.ok(desk.host.textContent.includes('new GPU error'));desk.controller.stop();await mount();await poll();
-    assert.ok(!desk.host.textContent.includes('new GPU error'),'errors do not replay on remount');assert.equal(refreshes,1);
+    assert.match(desk.host.textContent,/Baked 1 lamp/);
+    queue.begin(1);assert.doesNotMatch(desk.host.textContent,/Baked 1 lamp/);
+    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-2',state:'failed',round:1,error:'new GPU error'}]};await poll();await poll();
+    assert.match(desk.host.textContent,/Bake failed: new GPU error/);desk.controller.stop();await mount();await poll();
+    assert.match(desk.host.textContent,/Bake failed: new GPU error/);assert.equal(refreshes,1);
   } finally {desk?.controller.stop();queue.dispose();globalThis.fetch=nativeFetch;}
 });
 await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt_in', async () => {
@@ -220,22 +224,36 @@ await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt
   } finally {desk.controller.stop();assert.equal(listener,null);}
 });
 await check('background_mismatch_uses_the_expected_editor_atlas_parts', async () => {
-  let finished;
-  const background={connected:()=>true,active:()=>null,round:()=>1,
-    subscribe:()=>()=>{},onFinished:fn=>{finished=fn;return()=>{};}};
-  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+  const {createBakeQueue}=await import(file('static/twin/editor/bake_queue.js'));
+  let desk, ownParts, id, result;
+  const nativeFetch=globalThis.fetch;
+  globalThis.fetch=async(url,init={})=>Response.json(init.method==='POST'?{id,state:'queued',round:1}
+    :{runner:{connected:true},active:null,recent:result?[result]:[]});
+  const queue=createBakeQueue({keyParts:()=>ownParts});
+  const background={...queue,round:()=>1};
   const warn=console.warn;let warnings=0;console.warn=()=>warnings++;
   try {
+    desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+    await queue.ready();
     await until(()=>desk.controller.state().stale.length===4,'editor ready');
-    const key=await desk.controller.key(),own=desk.controller.keyParts();
+    const key=await desk.controller.key(),own=ownParts=desk.controller.keyParts();
     const batch=own.parts.find(p=>p.id.includes('/batch:'));
     assert.ok(batch,'fixture has receiving batches');
     const parts=own.parts.map(p=>p===batch?{...p,key:'different'}:p);
     warnings=0;
-    finished({id:'runtime-mismatch',state:'failed',key,error:'key-mismatch: runner',mismatch:{key:'runner',parts}});
-    assert.ok(desk.host.textContent.includes(`Bake runner built ${batch.label} differently`));
+    async function finish(jobId) {
+      id=jobId;queue.begin(1);await queue.enqueue(1,key,false);
+      result={id,state:'failed',round:1,key,error:'key-mismatch: runner',mismatch:{key:'runner',parts}};
+      document.dispatchEvent(new Event('visibilitychange'));
+      await until(()=>!!queue.result(),'mismatch result');
+    }
+    await finish('runtime-mismatch');
+    assert.ok(desk.host.textContent.includes(`Bake failed: Bake runner built ${batch.label} differently`));
     assert.equal(warnings,1);
-  } finally {console.warn=warn;desk.controller.stop();}
+    ownParts=null;
+    await finish('rebuilt-mismatch');
+    assert.match(desk.host.textContent,/Bake failed: key-mismatch: runner/);
+  } finally {console.warn=warn;desk?.controller.stop();queue.dispose();globalThis.fetch=nativeFetch;}
 });
 await check('manual_key_rejects_saving_and_unknown_lamps', async () => {
   for(const saving of [true,false]) {
@@ -1218,6 +1236,64 @@ async function retryClock(work) {
 const outputOf = desk => desk.host.querySelectorAll('output')[0];
 const buttonsOf = desk => desk.host.querySelectorAll('button');
 const signedOut = 'Home Assistant signed this tab out. Open Chauffeur in Home Assistant (or use your usual app address), then press Resume.';
+await check('local_press_counts_its_own_lamps_across_retry', async () => retryClock(async advance => {
+  const server = fakeServer({leaseRequired:true}); let failed = false;
+  server.fail = (method,path) => {
+    if (!failed && method === 'POST' && path.endsWith('.png') && Object.keys([...server.manifests.values()][0]?.lights || {}).length === 2) {
+      failed = true; return 503;
+    }
+  };
+  const desk = await context('high',server,null,{mode:'manual',poll:0,host:new Node('div')});
+  const results=[], report=result=>results.push(result);
+  try {
+    await desk.controller.start(report);
+    assert.ok(desk.controller.state().retryAt);assert.deepEqual(results,[]);
+    await advance(5000);
+    await until(()=>results.length===1,'retry reports a result');
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+    await desk.controller.start(report);
+    assert.deepEqual(results.at(-1),{state:'done',baked:0});
+    await desk.controller.now(report);
+    assert.deepEqual(results.at(-1),{state:'done',baked:4});
+  } finally {desk.controller.stop();}
+}));
+await check('local_press_silent_on_edit_and_reports_cancel', async () => {
+  let reason='', release;
+  const desk=await context('high',null,null,{mode:'manual',poll:0,blocked:()=>reason,host:new Node('div')});
+  const original=desk.server.api;
+  desk.server.api=async(path,init)=>{
+    if(path.endsWith('/lease')&&!release)await new Promise(resolve=>release=resolve);
+    return original(path,init);
+  };
+  const results=[], report=result=>results.push(result);
+  try {
+    const started=desk.controller.start(report);
+    await until(()=>!!release,'bake reached lease');
+    reason='Saving edits; bake when they land';desk.controller.syncBlocked();release();
+    await started;
+    assert.deepEqual(results,[]);
+    reason='';desk.controller.syncBlocked();
+    const next=desk.controller.start(report);desk.controller.cancel();await next;
+    assert.deepEqual(results,[{state:'cancelled'}]);
+  } finally {desk.controller.stop();}
+});
+await check('local_press_waits_for_resume_before_reporting', async () => {
+  let denied=false;
+  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),api:(path,init,next)=>{
+    if (!denied && path.endsWith('/lease') && !path.includes('/0000000000000000/') && JSON.parse(init.body).action==='acquire') {
+      denied=true;return Promise.resolve(new Response('',{status:401}));
+    }
+    return next(path,init);
+  }});
+  const results=[];
+  try {
+    await desk.controller.start(result=>results.push(result));
+    assert.equal(desk.controller.state().paused,true);
+    assert.deepEqual(results,[]);
+    await desk.controller.resume();
+    assert.deepEqual(results,[{state:'done',baked:4}]);
+  } finally {desk.controller.stop();}
+});
 await check('failed_third_light_retries_plain_and_keeps_finished_lights', async () => retryClock(async advance => {
   const server = fakeServer({leaseRequired:true}); let failed = false;
   server.fail = (method,path) => {
