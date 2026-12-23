@@ -201,6 +201,19 @@ regression('modern box lots pick their best matching attributed templates',()=>{
   assert.equal(result.fallback_lots,0);
  }
 });
+regression('a split-level lot picks the matching Blackburn Street template',()=>{
+ const kit=kits.get('split_level');
+ assert.deepEqual(kit.templates,['split_level_a','split_level_b','split_level_c']);
+ const templates=kit.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
+ const template=templates.find(t=>t.id==='split_level_b');
+ const lot=templateLot(template.id,T.templateFootprint(template));
+ const result=houseTypes([lot],{kits,mix:[{kit:kit.id,weight:1}],
+   templates:new Map([[kit.id,templates]]),seed:39,near:1});
+ assert.equal(result.types[0].spec.template,template.id);
+ assert.deepEqual(result.types[0].spec.delta,[0,0]);
+ assert.equal(result.template_lots,1);
+ assert.equal(result.fallback_lots,0);
+});
 regression('template option rolls and palettes use the stable lot key',()=>{
  const t=structuredClone(templateA);t.optional=[{id:'entry',chance:.35,records:[t.plan.buildings[0].openings[0].id]}];
  const options={...templateOptions,templates:new Map([[suburban.id,[t]]])};

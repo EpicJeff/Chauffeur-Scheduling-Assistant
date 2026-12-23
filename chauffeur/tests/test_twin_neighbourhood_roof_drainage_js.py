@@ -18,6 +18,8 @@ const revisedRoofs={
  contemporary_farmhouse_c:['front-porch-shed','left-garage-gable','rear-bump-shed'],
  modern_box_a:['porch-shed','alley-shed'],
  modern_box_b:['entry-shed','corner-canopy','rear-shed'],
+ split_level_b:['garage-shed','living-hip'],
+ split_level_c:['garage-pent','living-hip'],
  neo_traditional_a:['porch-skirt','garage-wing-roof'],
  neo_traditional_d:['mudroom-hip'],
  suburban_1990s_b:['garage-wall-roof'],
@@ -45,19 +47,23 @@ const existingBeamOverruns={
  suburban_garage_a:{'entry-porch / y0 / 0':1.725,'entry-porch / y0 / 1':10.675},
 };
 
-function wallRoofContacts(body, meshes) {
+function wallRoofContacts(body, meshes, continuousTallWing) {
  const groups=new Map(), sills=new Map();
  let checked=0;
  const caster=new THREE.Raycaster(undefined,new THREE.Vector3(0,-1,0));
  const base=body.base||0;
  for(const wall of body.walls.filter(w=>w.exterior)) {
   const level=body.levels.find(l=>l.id===wall.level);
-  const lower=body.roof.sections.filter(s=>body.levels.find(l=>l.id===s.level).elevation<level.elevation);
+  const wing=continuousTallWing&&body.rooms.find(r=>r.id===continuousTallWing&&
+   r.polygon.some(p=>p.every((v,i)=>v===wall.from[i]))&&r.polygon.some(p=>p.every((v,i)=>v===wall.to[i])));
+  const outline=wing?.polygon||level.outline;
+  const lower=body.roof.sections.filter(s=>body.levels.find(l=>l.id===s.level).elevation<level.elevation||
+   (wing&&s.plate<level.elevation+wall.height));
   if(!lower.length)continue;
   const length=wallLength(wall), along=wall.to.map((v,i)=>(v-wall.from[i])/length);
   let outward=[along[1],-along[0]];
   const middle=wall.from.map((v,i)=>v+along[i]*length/2+outward[i]*.1);
-  if(contains(level.outline,middle))outward=outward.map(v=>-v);
+  if(contains(outline,middle))outward=outward.map(v=>-v);
   const half=wall.footprint?wall.thickness/2:0;
   const windows=body.openings.filter(o=>o.wall===wall.id&&o.kind==='window');
   const intervals=Math.ceil(length/.25);
@@ -65,7 +71,7 @@ function wallRoofContacts(body, meshes) {
   for(let i=0;i<intervals;i++) {
    const station=length*(i+.5)/intervals;
    const point=wall.from.map((v,k)=>v+along[k]*station+outward[k]*(half+.03));
-   if(contains(level.outline,point))continue;
+   if(contains(outline,point))continue;
    const candidates=lower.flatMap(s=>{
     const height=R.sectionHeight(s,...point);
     return height===null?[]:[{section:s,height}];
@@ -519,7 +525,9 @@ for(const template of input.templates) {
    try {
     const meshes=slots.filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
     const body=plan.buildings[0];
-    const {checked,falls,sills}=wallRoofContacts(body,meshes);
+    // Churchill Downs uses a tall continuous wall from grade. It still has
+    // a lower roof contact even though both carriers start at grade.
+    const {checked,falls,sills}=wallRoofContacts(body,meshes,template.id==='split_level_a'?'left-floor':null);
     const overlaps=roofOverlaps(body,meshes);
     contacts+=checked;
     const triangles=slots.reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0);
@@ -558,7 +566,7 @@ def main():
     totals = {key: sum(report[key] for report in reports) for key in
               ('passed', 'failed', 'contacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    assert totals['passed'] + totals['failed'] == 63, 'drainage check count'
+    assert totals['passed'] + totals['failed'] == 72, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
     assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'

@@ -22,6 +22,18 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, temp
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'split_level_a': dict(door_style='six_panel', garage=[16], dormers=[], cross=[], columns=4, storeys=1,
+                          roofs=['gable', 'gable', 'gable', 'shed'], photo_author='Carl Nurmi / Cascade Painting and Restoration',
+                          stagger=dict(high=['upper-left-slider', 'upper-right-slider'], low=['loggia-picture'],
+                                       lower='lower-visible-slider', eaves=['bedroom-gable', 'arcade-shed'])),
+    'split_level_b': dict(door_style='flush', garage=[8, 8], dormers=[], cross=[], columns=0, storeys=2,
+                          roofs=['gable', 'gable', 'hip', 'shed'], photo_author='Rick Obst',
+                          stagger=dict(high=['bedroom-slider', 'side-clerestory'], low=['living-pair', 'living-return'],
+                                       eaves=['bedroom-gable', 'living-hip'])),
+    'split_level_c': dict(door_style='six_panel', garage=[8, 8], dormers=[], cross=[], columns=0, storeys=2,
+                          roofs=['hip', 'hip', 'hip', 'hip', 'hip'], photo_author='Rick Obst',
+                          stagger=dict(high=['bedroom-1', 'bedroom-2', 'bedroom-3'], low=['four-pane-bank'],
+                                       eaves=['bedroom-hip', 'living-hip'])),
     'modern_box_a': dict(door_style='fifteen_lite', garage=[16], dormers=[], cross=[], columns=2, storeys=2,
                          roofs=['shed', 'shed', 'shed', 'shed'],
                          front_rail=['front-porch'], reference_author='Thrive Home Builders via U.S. DOE'),
@@ -250,7 +262,7 @@ async function photoDetails(plan,label,evidence,fit) {
 }
 
 function cantileverContinuity(source, b, fit, label) {
- const lower=b.levels.find(l=>l.id==='main');
+ const lower=b.levels.find(l=>l.id==='main')??b.levels[0];
  const upper=b.levels.filter(l=>l.elevation>lower.elevation);
  const material=new THREE.MeshBasicMaterial();
  try{
@@ -422,12 +434,18 @@ for(const template of input.templates){
    assert.equal(s.photo.author,evidence.reference_author);
    assert.equal(s.photo.licence,'reference only (builder photo, DOE case study)');
   }
+  if(evidence.photo_author){
+   assert.equal(s.photo.author,evidence.photo_author);
+   assert.match(s.photo.licence,/^CC BY /);
+   assert.equal(s.photo.reference_only,undefined);
+   assert.ok(b.openings.filter(o=>o.kind==='window').every(o=>o.window_type));
+  }
   assert.deepEqual(T.stretchPlan(plan,(template.elastic??template.stretch),[0,0]),plan);
  });
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
   console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
-  const minimum=/^(contemporary_farmhouse|craftsman|modern_box|neo_traditional|suburban_garage)_/.test(label)?.10:.20;
+  const minimum=/^(contemporary_farmhouse|craftsman|modern_box|neo_traditional|split_level|suburban_garage)_/.test(label)?.10:.20;
   assert.ok(limit>=minimum||exception,label+' must reach its style minimum or name its evidenced constraint');
   assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   if(exception){
@@ -448,11 +466,25 @@ for(const template of input.templates){
  for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
   const delta=[sx*T.axisLimit(template,'x')*template.frontage_ft,sy*T.axisLimit(template,'y')*template.depth_ft],p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];
   variants.push(p);
+  if(evidence.stagger&&sx===sy)await test(label+' street-facing stagger '+[sx,sy],()=>{
+   const {high,low,lower,eaves}=evidence.stagger;
+   const sill=id=>{
+    const o=c.openings.find(o=>o.id===id);
+    assert.equal(o.kind,'window');
+    const w=c.walls.find(w=>w.id===o.wall);
+    assert.ok(w.exterior);
+    return c.levels.find(l=>l.id===w.level).elevation+o.sill;
+   };
+   assert.ok(Math.min(...high.map(sill))-Math.max(...low.map(sill))>=4,'window rows are staggered');
+   if(lower)assert.ok(sill(lower)>=1&&sill(lower)<=1.5,'lower sill just above grade');
+   const [tall,short]=eaves.map(id=>c.roof.sections.find(s=>s.id===id));
+   assert.ok(tall.plate-short.plate>=4,'eaves are staggered');
+  });
   await test(label+' openings clear lower-level roofs '+[sx,sy],()=>{
    const buried=[];
    for(const o of c.openings){
     const derived=o.id.startsWith('derived-');
-    if(!derived&&!/^(contemporary_farmhouse|craftsman|modern_box)_/.test(label))continue;
+    if(!derived&&!/^(contemporary_farmhouse|craftsman|modern_box|split_level)_/.test(label))continue;
     const w=c.walls.find(w=>w.id===o.wall),host=c.roof.sections.find(s=>s.id===o.section);
     const level=c.levels.find(l=>l.id===(w||host).level),sill=(w?level.elevation:host.plate)+o.sill;
     const ends=w?[-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/wallLength(w)))
@@ -480,7 +512,7 @@ for(const template of input.templates){
   await test(label+' real build / rigid parts '+[sx,sy],async()=>{
    assert.equal(T.outlineClass(template.fit_outline?T.stretchPoints(template.fit_outline,template,delta):T.templateFootprint({...template,plan:p})),template.class,'class preserved at every fit');
    for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.kind,n.width,n.sill,n.head],[o.kind,o.width,o.sill,o.head]);if(n.wall){const w=c.walls.find(w=>w.id===n.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-6&&n.at+n.width/2<=l+1e-6,n.id+' within wall');}}
-   for(let i=0;i<b.porches.length;i++){assert.deepEqual(c.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]),b.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]));assert.deepEqual(c.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]),b.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]));}
+   for(let i=0;i<b.porches.length;i++){assert.deepEqual(c.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]),b.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]));assert.deepEqual((c.porches[i].stairs||[]).map(v=>[v.width_ft,v.riser_in,v.tread_in]),(b.porches[i].stairs||[]).map(v=>[v.width_ft,v.riser_in,v.tread_in]));}
    for(const s of b.roof.sections.filter(s=>isDormer(s,evidence))){const n=c.roof.sections.find(n=>n.id===s.id);close(n.rect[2]-n.rect[0],s.rect[2]-s.rect[0]);close(n.rect[3]-n.rect[1],s.rect[3]-s.rect[1]);}
    for(const chimney of b.chimneys||[]){const n=c.chimneys.find(n=>n.id===chimney.id);assert.deepEqual(n.size_ft,chimney.size_ft);assert.equal(n.top_ft,chimney.top_ft);}
    const out=buildTwin(p,input.kit,'high',{viewing:true});
@@ -496,7 +528,7 @@ for(const template of input.templates){
     assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
     assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
      for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');close(wallLength(c.walls.find(w=>w.id===id)),2);}
-    if(c.porches.some(p=>p.stairs.length))assert.ok(rows.some(r=>/stair/.test(r.kind||'')||/stair/.test(r.part||r.bakePart||'')),'built stair geometry');
+    if(c.porches.some(p=>p.stairs?.length))assert.ok(rows.some(r=>/stair/.test(r.kind||'')||/stair/.test(r.part||r.bakePart||'')),'built stair geometry');
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
@@ -507,7 +539,7 @@ for(const template of input.templates){
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
-    if(/^(contemporary_farmhouse|craftsman|modern_box|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    if(/^(contemporary_farmhouse|craftsman|modern_box|split_level|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });

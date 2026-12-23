@@ -504,12 +504,12 @@ const rect=yardRect(input.demoPlan),demoRect=[rect[0],-rect[3],rect[2],-rect[1]]
 const parts=houseParts(input.demo,()=>0,{rect:demoRect,lotRect:demoLot,centre,radiusFt:stage.radius,tier:'high'});
 let shells=parts.next();while(!shells.done)shells=parts.next();
 const records=shells.value.records,distance=r=>distanceFromLot(housePosition(r),demoLot,centre);
-const demoTypes=kit=>houseTypes(records,{kits,templates:kitTemplates,mix:[{kit,weight:1}],
+const demoTypes=(kit,templates=kitTemplates)=>houseTypes(records,{kits,templates,mix:[{kit,weight:1}],
  tier:'high',distance,seed:input.demo.seed??0,near:NEAR_MAX});
 // Expected [authored templates, procedural demo types, fitted demo template types].
 const expectedCoverage={
  ranch:[0,16,0],dutch_colonial:[0,15,0],craftsman:[4,14,1],suburban_garage:[3,13,3],
- raised_ranch:[0,16,0],split_level:[0,16,0],cape_cod:[0,16,0],colonial:[0,16,0],
+ raised_ranch:[0,16,0],split_level:[3,16,1],cape_cod:[0,16,0],colonial:[0,16,0],
  georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[0,15,0],foursquare:[0,15,0],
  tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[0,16,0],
  contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
@@ -531,7 +531,9 @@ const add=(type,kitId,label)=>cases.push({type,kitId,label,caseId:label});
 const outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
 for(const [kitId,kit] of kits) {
  const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
- const procedural=selected.types.filter(t=>!t.spec.template),fitted=selected.types.filter(t=>t.spec.template);
+ // Retain the split-level procedural probes when real plans take over demo lots.
+ const procedural=kitId==='split_level'?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
+ const fitted=selected.types.filter(t=>t.spec.template);
  assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
  const representative=regressionTypes[kitId]?procedural.find(t=>t.id===regressionTypes[kitId]):procedural[0];
  assert.ok(representative,kitId+' default procedural representative');
@@ -554,7 +556,8 @@ for(const [kitId,kit] of kits) {
    add(type,kitId,label);
   }
  }
- for(const type of input.full?selected.types:[representative,...extraProcedural,...fitted]) {
+ const fullTypes=kitId==='split_level'?[...procedural,...fitted]:selected.types;
+ for(const type of input.full?fullTypes:[representative,...extraProcedural,...fitted]) {
   const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
     :kitId+' '+type.id;
   add(type,kitId,label);
@@ -579,7 +582,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-assert.equal(cases.length,input.full?512:171,'wall probe case count');
+assert.equal(cases.length,input.full?522:181,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -611,21 +614,25 @@ def main():
     # Its split front carrier still adds two fitted skirt faces at each depth.
     # The raised porch roofs leave 2,315 Denver and 1,962 Boulder rim
     # finish rays across the three fits, down 388 and 420 respectively.
-    assert (rims, rim_drops) == (35817, 45)
+    # The split-level templates and the fitted Blackburn lot add 2,685 rim
+    # finish rays and 24 fitted skirt faces. The procedural probes stay in.
+    assert (rims, rim_drops) == (38502, 69)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
     # The porch roofs screen 60 Denver and 90 Boulder band rays. Across
     # three fits each, the modern boxes contribute (2772, 432, 432, 3504).
-    assert totals == ((163440, 35997, 33882, 25154) if args.full else (61887, 15141, 14289, 25154))
+    # Nine split-level depth fits and one demo fit add (3450, 873, 873, 1938).
+    assert totals == ((166890, 36870, 34755, 27092) if args.full else (65337, 16014, 15162, 27092))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
     # the entry tower band finish on suburban_1990s_d and +24 from craftsman_b's
     # band taking the lap finish. The modern boxes add 468 corner rays and
     # 400 lap-wall and 48 lap-rim triangles over the farmhouse baseline.
-    expected = (4299, 20, 152341, 4258)
+    # The split-level cases add 360 corner rays and use no lap siding.
+    expected = (4659, 20, 152341, 4258)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

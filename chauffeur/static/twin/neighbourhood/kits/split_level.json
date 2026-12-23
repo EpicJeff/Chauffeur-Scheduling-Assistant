@@ -193,6 +193,7 @@
   },
   "id": "split_level",
   "name": "Split-level",
+  "templates": ["split_level_a", "split_level_b", "split_level_c"],
   "compositions": [
     {
       "weight": 1,

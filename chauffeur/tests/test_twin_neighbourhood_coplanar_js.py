@@ -341,7 +341,7 @@ function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-assert.equal(input.templates.length,21);
+assert.equal(input.templates.length,24);
 let checkedEdges=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
@@ -367,6 +367,12 @@ for(const template of input.templates) {
     const rimContacts=overlaps(wallSide,rim,{});
     const openRakes=openShedRakes(plan.buildings[0],faces).sort();
     slots=Object.values(extractExterior(twin,plan,'high'));
+    if(template.id==='split_level_a'){
+     assert.ok(beam.length&&post.length,'the arcade has built beams and piers');
+     const beamSlots=slots.filter(g=>g.userData.partRanges.some(r=>r.kind==='porch-beam'));
+     assert.deepEqual(beamSlots.map(g=>g.userData.slot.id),['white_plaster_02'],
+      'the arcade beam bakes with the stucco finish');
+    }
     await test(template.id+' '+fit+' street normals',()=>{
      const origin=new THREE.Vector3(),edge=new THREE.Vector3(),winding=new THREE.Vector3(),normal=new THREE.Vector3();
      const short=new Set(),misaligned=new Set();
