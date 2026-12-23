@@ -473,8 +473,8 @@ class _BuildReader:
 
     def _key(self, kind, context, step):
         building = (context.get('building') or context.get('part') or {}).get('id', 'lot')
-        if kind == 'heights':
-            return re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-heights')
+        if kind in ('heights', 'porch_measure'):
+            return re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{kind}')
         stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{step}')
         # Both paired reads carry step='draft'. Reserve their ordinals so OS
         # scheduling cannot swap the outline and draft recording on replay.
@@ -540,7 +540,7 @@ class _BuildReader:
         estimates = []
         for candidate in candidates:
             limit = self.reads.MAX_OUTPUT[kind]
-            if kind in self.reads.THINKING:
+            if kind in self.reads.DRAFT_STREAM_KINDS:
                 provider, _ = self.pools.split_model(candidate)
                 cap = self.reads.OUTPUT_CAP.get(provider, 0)
                 if cap:
@@ -600,15 +600,23 @@ class _BuildReader:
                         and not path.is_file()):
                     self.notes.append(f'Missing optional recording {key}; kept draft heights.')
                     return {'photos': []}
+                if (kind == 'porch_measure' and path is not None and self.resume_dir is None
+                        and not path.is_file()):
+                    self.notes.append(f'Missing optional recording {key}; skipped porch photo measurements.')
+                    return {'skipped': True}
                 if (kind in ('draft_tiles', 'stair_detail') and path is not None
                         and self.resume_dir is None and not path.is_file()):
                     raise ValueError(f'Incomplete detail recordings: missing {key}')
                 replay = path is not None and (self.resume_dir is None or path.is_file())
+                if replay and self.resume_dir is not None and kind == 'porch_measure':
+                    recorded = self._load_recording(path, key, kind, step)
+                    fragment, problems = self.reads.parse(kind, recorded['answer'], context)
+                    replay = self.reads._usable(kind, fragment, problems) and not recorded['answer'].get('error')
                 if replay and self.resume_dir is not None and kind == 'heights':
                     recorded = self._load_recording(path, key, kind, step)
                     # Retry failed recordings. A valid empty answer still replays.
                     replay = self._height_read_error(recorded['answer'], context) is None
-                if replay and self.resume_dir is not None and kind in ('draft_tiles', 'stair_detail'):
+                if replay and self.resume_dir is not None and kind in self.reads.DIAGNOSTIC_KINDS:
                     recorded = self._load_recording(path, key, kind, step)
                     answer = recorded['answer']
                     replay = not (isinstance(answer, dict) and answer.get('error'))
@@ -642,7 +650,7 @@ class _BuildReader:
                     except (self.costs.CheckpointReached, self.reads.Cancelled):
                         raise
                     except Exception as exc:
-                        if kind != 'heights':
+                        if kind not in ('heights', 'porch_measure'):
                             raise
                         answer = {'error': f'{type(exc).__name__}: {exc}'}
                     with self.lock:
@@ -689,7 +697,7 @@ class _BuildReader:
             with self.lock:
                 self.notes.append(f"{'Replayed' if replay else 'Read'} {key}.")
             answer = recorded['answer']
-            if replay and kind in ('draft_tiles', 'stair_detail') and isinstance(answer, dict) and answer.get('error'):
+            if replay and kind in self.reads.DIAGNOSTIC_KINDS and isinstance(answer, dict) and answer.get('error'):
                 answer = self._recover_detail_reply(answer, kind, context, key)
             if on_text is not None:
                 events = recorded.get('stream') or [{'text': json.dumps(answer)}]

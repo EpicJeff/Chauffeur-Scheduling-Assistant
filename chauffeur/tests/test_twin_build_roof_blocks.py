@@ -174,6 +174,8 @@ class BlocksReader(Reader):
             return copy.deepcopy(NO_CORRECTIONS)
         if kind == 'heights':
             return {'photos': []}
+        if kind == 'porch_measure':
+            return {'photos': [], 'unsupported': []}
         if kind == 'photo_map':
             label = self.labels.get(images[-1].get('b64')) if images else None
             if label not in PHOTO_MAPS:
@@ -557,7 +559,7 @@ def test_estimate_and_checkpoint():
     trace = _without_metered_details(trace)
     end = trace.index('draft_rooms') + 1 if 'draft_rooms' in trace else len(trace)
     check(trace[:end] == ['clear', 'draft', 'clear', 'heights'] + ['clear', 'photo_map'] * len(HOUSE_PHOTOS)
-          + ['clear', 'roof_observe', 'clear', 'draft_rooms'],
+          + ['clear', 'roof_observe', 'clear', 'porch_measure', 'clear', 'draft_rooms'],
           ('one require_clear before each read', trace[:end]))
 
     draft = _calls(reader, 'draft')[0]
@@ -567,7 +569,8 @@ def test_estimate_and_checkpoint():
     photo_map = sum(tc.estimate('photo_map', c['images']) for c in maps)
     roof_observe = tc.estimate('roof_observe', observe[0]['images'])
     heights = tc.estimate('heights', len(HOUSE_PHOTOS))
-    wanted = tc.estimate('draft', draft['images']) + tc.estimate('outline', 1) + photo_map + roof_observe + heights
+    porch_measure = tc.estimate('porch_measure', len(HOUSE_PHOTOS))
+    wanted = tc.estimate('draft', draft['images']) + tc.estimate('outline', 1) + photo_map + roof_observe + heights + porch_measure
     step = _draft_step(st)
     check(isinstance(step.get('estimate'), (int, float)) and abs(step['estimate'] - wanted) < 0.005,
           ('the draft step estimate includes each photo read, no roof_check',
@@ -579,11 +582,12 @@ def test_estimate_and_checkpoint():
     check('roof_check' not in build_estimate, ('the build estimate drops roof_check', build_estimate))
     check(abs(build_estimate.get('photo_map', -1) - photo_map) < 0.005
           and abs(build_estimate.get('heights', -1) - heights) < 0.005
-          and abs(build_estimate.get('roof_observe', -1) - roof_observe) < 0.005,
+          and abs(build_estimate.get('roof_observe', -1) - roof_observe) < 0.005
+          and abs(build_estimate.get('porch_measure', -1) - porch_measure) < 0.005,
           ('the build estimate has photo_map per photo and roof_observe', build_estimate, photo_map, roof_observe))
     details = tb.detail_estimates([r for r in ts.page_roles() if r['role'] == 'floor'])
     check(all(build_estimate[kind] == estimate for kind, estimate in details.items()), build_estimate)
-    total = (build_estimate['draft'] + build_estimate['draft_rooms'] + photo_map + roof_observe + heights
+    total = (build_estimate['draft'] + build_estimate['draft_rooms'] + photo_map + roof_observe + heights + porch_measure
              + tc.estimate('finishes', len(HOUSE_PHOTOS)) + sum(details.values()))
     check(abs(build_estimate['total'] - total) < 0.005, ('the total adds the photo reads', build_estimate, total))
 
@@ -753,10 +757,11 @@ def test_multi_image_photo_estimates_match_build():
     check(estimate['photo_map'] == 6 * tc.estimate('photo_map', 2)
           and estimate['roof_observe'] == tc.estimate('roof_observe', 7)
           and estimate['heights'] == tc.estimate('heights', 6)
+          and estimate['porch_measure'] == tc.estimate('porch_measure', 6)
           and estimate['draft'] == tc.estimate('draft', _calls(reader, 'draft')[0]['images']), estimate)
     expected = tc.estimate('draft', _calls(reader, 'draft')[0]['images']) + tc.estimate('outline', 1)
     check(abs(_draft_step(st)['estimate'] - expected - estimate['photo_map'] - estimate['roof_observe']
-              - estimate['heights']) < .005,
+              - estimate['heights'] - estimate['porch_measure']) < .005,
           ('both estimates count images', _draft_step(st), estimate))
 
 

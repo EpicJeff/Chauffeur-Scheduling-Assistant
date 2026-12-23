@@ -14,25 +14,27 @@ from services.twin_roof_derive import pitch_from_evidence, ridge_form
 KINDS = ('sheet_roles', 'outline', 'walls', 'openings', 'rooms', 'registration',
          'roof', 'pitch', 'plot', 'site', 'finishes', 'photo_parts',
          'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe', 'heights',
-         'draft_tiles', 'stair_detail')
+         'draft_tiles', 'stair_detail', 'porch_measure')
 MAX_OUTPUT = {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384,
               'openings': 16384, 'rooms': 16384, 'registration': 4096,
               'roof': 8192, 'pitch': 2048, 'plot': 8192, 'site': 8192,
               'finishes': 8192, 'photo_parts': 2048,
               'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
               'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000,
-              'draft_tiles': 12000, 'stair_detail': 1500}
+              'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000}
 THINKING = {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
-            'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low'}
+            'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low', 'porch_measure': 'medium'}
 TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
            'photo_map': 120, 'roof_observe': 240, 'heights': 120,
-           'draft_tiles': 600, 'stair_detail': 120}
+           'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300}
 OUTPUT_CAP = {'anthropic': 64000, 'openai': 64000, 'gemini': 65536}
 DETAIL_KINDS = ('draft_tiles', 'stair_detail')
+DIAGNOSTIC_KINDS = (*DETAIL_KINDS, 'porch_measure')
+DRAFT_STREAM_KINDS = THINKING.keys() - {'porch_measure'}
 
 _DIM_NUMBER = r'\d+(?:\.\d+)?'
 _FEET_MARK = r"['′’]|ft\b\.?|feet\b"
-_INCH_MARK = r'["″”]|in\.|inches\b'
+_INCH_MARK = r"""['‘’′]{2}|["″”]|in\.|inches\b"""
 _FRACTION_CHAR = r'[\u00bc-\u00be\u2150-\u215e]'
 _INCH_DENOMINATORS = (2, 4, 8, 16, 32, 64)
 _PROJECTION_PAIR = re.compile(r"""(?<=[\d'′’"″”])[ \t]*[x×][ \t]*(?=\d)""", re.IGNORECASE)
@@ -286,6 +288,25 @@ unsupported with the reason. Omit its rows. Leave photos without a reliable refe
 out of photos, but list their visible unsupported storeys in unsupported.
 Use photos:[] if no measurement is supported. Report pixel rows only for
 measured features; do not calculate or report heights in feet.'''
+PROMPTS['porch_measure'] = '''Mark drawn openings and porch posts in each attached photo.
+Use zero-based photo indices and photo_sizes. All points are [x,y] pixels
+from the top left of that image, at the supplied pixel size.
+
+Return JSON {photos:[{photo,openings:[{id,corners}],porches:[{porch,
+posts:[{shaft:[[x,y],[x,y]],base?}],hidden_possible}]}],
+unsupported:[{photo,porch?,reason}]}.
+
+Mark every drawn opening you can identify with confidence on any storey
+or side. Use the opening's bottom-left, bottom-right, top-right and
+top-left corners as seen in the photo. Leave out an opening you are unsure
+of. Do not guess ids or mark shutters or trim.
+Mark every visible post of each identified porch, left to right, including
+posts along the sides and on other rows. Do not mark wall pilasters.
+For shaft, give two well-separated points on its centre line. Give base
+only when the post's contact with the porch floor is visible. Set
+hidden_possible if a post could be obscured, including behind another post.
+Use unsupported for photos or porches you cannot reliably identify.
+Output pixel marks and ids only. Do not estimate dimensions.'''
 PROMPTS['roof_observe'] = '''Observe the visible roof features of each block,
 without choosing a roof form. The first image is the top-view block diagram
 with the street/front marked; all remaining images are photos in order.
@@ -853,8 +874,10 @@ def _draft_opening_size(value, building, context, notes):
     label = value.get('id') or f"{value.get('kind', 'opening')} at {value.get('at', '?')}"
     if size:
         out['width'] = size[0]
+        out['size_source'] = 'tag'
         notes.append(f"Opening {label}: width and height from tag {tag}.")
     elif known_height:
+        out.setdefault('size_source', 'callout')
         notes.append(f"Opening {label}: width and height from {value.get('size_source', 'callout')}.")
     if 'wall' in value and value.get('kind') != 'window' and known_height:
         out.update(sill=0, head=height)
@@ -984,7 +1007,7 @@ def _parse_draft(kind, answer, v, context=None):
         out = v.fields(value, path, {
             'kind': lambda x, p: v.choice(x, p, ('window', 'door', 'slider', 'bifold', 'passage', 'garage')),
             'width': positive, 'sill': v.numeric, 'head': positive},
-            {'id': v.text, 'leaf_count': integer})
+            {'id': v.text, 'leaf_count': integer, 'size_source': v.text})
         if out is None:
             return None
         if ('wall' in value) == ('gable' in value):
@@ -1153,7 +1176,7 @@ def _parse_draft(kind, answer, v, context=None):
 
     def porch(value, path):
         return v.fields(value, path, {'polygon': polygon}, {
-            'id': v.text, 'screened': boolean,
+            'id': v.text, 'name': v.text, 'level': v.text, 'screened': boolean,
             'floor': signed, 'columns': lambda x, p: v.items(x, p, lambda x, p: v.fields(
                 x, p, {'at': point, 'size': positive}, {'id': v.text}))})
 
@@ -1379,6 +1402,103 @@ def _parse_heights(answer, v, context):
     return out
 
 
+def _parse_porch_measure(answer, v, context):
+    sizes = context.get('photo_sizes', [])
+    porch_ids = {p['id'] for p in context.get('porches', [])}
+    opening_ids = {r['id'] for r in context.get('openings', [])}
+    if not all(isinstance(answer.get(field), list) for field in ('photos', 'unsupported')):
+        v.bad('porch_measure', 'expected photos and unsupported lists')
+        return {}
+    if any(isinstance(r, dict) and ('whole_front' in r or 'wall_ref' in r) for r in [*answer['photos'], *answer['unsupported']]):
+        v.bad('porch_measure', 'recording uses the retired porch photo contract')
+        return {}
+
+    def known(value, ids):
+        return isinstance(value, str) and value in ids
+
+    def photo_index(value):
+        return type(value) is int and 0 <= value < len(sizes)
+
+    def point(point, size):
+        return (isinstance(point, list) and len(point) == 2 and all(map(_number, point))
+                and 0 <= point[0] < size[0] and 0 <= point[1] < size[1])
+
+    def points(value, size, count):
+        return (isinstance(value, list) and len(value) == count and all(point(p, size) for p in value)
+                and len({tuple(p) for p in value}) == count)
+
+    photos, unsupported = {}, []
+    for i, row in enumerate(answer['photos']):
+        path = f'porch_measure.photos[{i}]'
+        if (not isinstance(row, dict) or not photo_index(row.get('photo'))
+                or not isinstance(row.get('openings'), list) or not isinstance(row.get('porches'), list)):
+            v.bad(path, 'expected a photo index and opening and porch lists')
+            continue
+        index = row['photo']
+        size = sizes[index]
+        out = photos.setdefault(index, {'photo': index, 'openings': [], 'porches': []})
+        seen_openings = {item['id'] for item in out['openings']}
+        for j, opening in enumerate(row['openings']):
+            if (not isinstance(opening, dict) or not known(opening.get('id'), opening_ids)
+                    or opening['id'] in seen_openings or not points(opening.get('corners'), size, 4)):
+                v.bad(f'{path}.openings[{j}]', 'dropped an unknown, duplicate or invalid opening mark')
+                continue
+            corners = opening['corners']
+            edges = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(corners, corners[1:] + corners[:1])]
+            turns = [a[0] * b[1] - a[1] * b[0] for a, b in zip(edges, edges[1:] + edges[:1])]
+            if max(turns) >= -1:
+                v.bad(f'{path}.openings[{j}]', 'dropped corners outside the supplied rectangular order')
+                continue
+            out['openings'].append({'id': opening['id'], 'corners': corners})
+            seen_openings.add(opening['id'])
+        seen_porches = {item['porch']: item for item in out['porches']}
+        for j, porch in enumerate(row['porches']):
+            if not isinstance(porch, dict) or not known(porch.get('porch'), porch_ids):
+                v.bad(f'{path}.porches[{j}]', 'unknown porch')
+                continue
+            pid = porch['porch']
+            if pid in seen_porches:
+                seen_porches[pid]['hidden_possible'] = True
+                v.bad(f'{path}.porches[{j}]', 'duplicate porch makes its count undecided')
+                continue
+            uncertain = type(porch.get('hidden_possible')) is not bool or porch['hidden_possible']
+            posts = []
+            seen_shafts = set()
+            marks = porch.get('posts')
+            if not isinstance(marks, list):
+                uncertain, marks = True, []
+                v.bad(f'{path}.porches[{j}].posts', 'expected a list of post marks')
+            for k, mark in enumerate(marks):
+                shaft = mark.get('shaft') if isinstance(mark, dict) else None
+                if (not points(shaft, size, 2) or math.dist(*shaft) < 6
+                        or mark.get('base') is not None and not point(mark['base'], size)):
+                    v.bad(f'{path}.porches[{j}].posts[{k}]', 'bad post mark makes its porch count undecided')
+                    uncertain = True
+                    continue
+                signature = tuple(sorted(map(tuple, shaft)))
+                if signature in seen_shafts:
+                    v.bad(f'{path}.porches[{j}].posts[{k}]', 'duplicate shaft makes its porch count undecided')
+                    uncertain = True
+                    continue
+                seen_shafts.add(signature)
+                posts.append({'shaft': shaft, **({'base': mark['base']} if mark.get('base') is not None else {})})
+            item = {'porch': pid, 'posts': posts, 'hidden_possible': uncertain}
+            out['porches'].append(item)
+            seen_porches[pid] = item
+
+    for i, row in enumerate(answer['unsupported']):
+        if (not isinstance(row, dict) or not photo_index(row.get('photo'))
+                or row.get('porch') is not None and not known(row['porch'], porch_ids)
+                or not isinstance(row.get('reason'), str) or not row['reason'].strip()):
+            v.bad(f'porch_measure.unsupported[{i}]', 'expected a photo index, optional porch and reason')
+            continue
+        unsupported.append({'photo': row['photo'], 'reason': row['reason'].strip()[:400],
+                            **({'porch': row['porch']} if row.get('porch') is not None else {})})
+    if not photos and answer['photos'] and not unsupported:
+        return {}
+    return {'photos': list(photos.values()), 'unsupported': unsupported}
+
+
 def _parse_photo_read(kind, answer, v, context):
     """Keep observed sides only; roof-form derivation belongs to the caller."""
     sides = ('front', 'rear', 'left', 'right')
@@ -1528,6 +1648,8 @@ def parse(kind, answer, context=None):
         return {}, v.problems
     if kind == 'heights':
         return _parse_heights(answer, v, context), v.problems
+    if kind == 'porch_measure':
+        return _parse_porch_measure(answer, v, context or {}) or {}, v.problems
     if kind in ('draft_tiles', 'stair_detail'):
         return _parse_detail(kind, answer, v, context), v.problems
     if kind in ('photo_map', 'roof_observe'):
@@ -1771,6 +1893,8 @@ def parse(kind, answer, context=None):
 
 
 def _usable(kind, fragment, problems):
+    if kind == 'porch_measure':
+        return 'photos' in fragment and 'unsupported' in fragment
     if kind in ('draft_tiles', 'stair_detail'):
         return not problems or any(fragment.values())
     if kind == 'heights':
@@ -1870,8 +1994,8 @@ def read(kind, images, context, *, run, step, checkpoint_checked=False):
         return {'error': str(exc)}
     if not key:
         return {'error': 'No model key is configured for twin reads.'}
-    draft = kind in THINKING
-    detail = kind in DETAIL_KINDS
+    draft = kind in DRAFT_STREAM_KINDS
+    detail = kind in DIAGNOSTIC_KINDS
     lenient = draft or detail
     output_limit = MAX_OUTPUT[kind]
     if draft:
@@ -1935,7 +2059,7 @@ def _finish_read(kind, answer, context, diagnostics, *, raw_reply=None):
     fragment, problems = parse(kind, answer, context)
     if not _usable(kind, fragment, problems):
         error = '; '.join(problems) or f'{kind} returned no usable fragment.'
-        if kind in DETAIL_KINDS and raw_reply is not None:
+        if kind in DIAGNOSTIC_KINDS and raw_reply is not None:
             diagnostics.append({'error': error, 'raw_reply': raw_reply[:20000]})
         return _with_diagnostics({'error': error}, diagnostics)
     if problems:
@@ -1970,8 +2094,8 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
     if not key:
         return {'error': 'No model key is configured for twin reads.'}
     provider, bare = model_pools.split_model(model)
-    draft = kind in THINKING
-    detail = kind in DETAIL_KINDS
+    draft = kind in DRAFT_STREAM_KINDS
+    detail = kind in DIAGNOSTIC_KINDS
     lenient = draft or detail
     cap = OUTPUT_CAP.get(provider, 0)
     if draft and (cap <= 0 or (kind == 'draft' and cap < 32000)):
