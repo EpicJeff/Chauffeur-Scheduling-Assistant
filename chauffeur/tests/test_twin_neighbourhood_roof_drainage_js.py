@@ -1,9 +1,7 @@
 """Check lower street roofs at taller walls using the baked roof triangles."""
-import json
 import sys
 
-from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, ROOT, template_kit
-from twin_editor_dom import run_node
+from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_template_shards
 
 
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
@@ -15,6 +13,9 @@ const {FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
 const {porchRoofEdges}=await import(file('static/twin/porch_beams.js'));
 const ft=.3048;
 const revisedRoofs={
+ contemporary_farmhouse_a:['porch-hip','alley-gable'],
+ contemporary_farmhouse_b:['inset-porch-shed','alley-gable'],
+ contemporary_farmhouse_c:['front-porch-shed','left-garage-gable','rear-bump-shed'],
  neo_traditional_a:['porch-skirt','garage-wing-roof'],
  neo_traditional_d:['mudroom-hip'],
  suburban_1990s_b:['garage-wall-roof'],
@@ -140,6 +141,21 @@ function jointProbes(body, roofs, skins, fascia, slots) {
  const roof=(p,z,far)=>{
   const hit=cast(roofs,p,z,[0,0,-1],far);
   return hit ? hit.point.y/ft-(body.base||0) : null;
+ };
+ const skinAt=(p,z,far,plane)=>{
+  const hits=new THREE.Raycaster(
+   new THREE.Vector3(p[0]*ft,(z+(body.base||0))*ft,-p[1]*ft),
+   new THREE.Vector3(0,-1,0),0,far*ft).intersectObjects(roofs,false);
+  if(!hits.length)return null;
+  const height=h=>h.point.y/ft-(body.base||0);
+  const first=hits[0],top=height(first);
+  // Standing-seam ribs rise 0.08 ft above the metal skin. Require an
+  // actual hit on the authored plane below a rib to confirm continuity.
+  if(first.object.geometry.userData.slot.id==='standing_seam'&&top>plane+.012&&top<=plane+.10){
+   const skin=hits.find(h=>Math.abs(height(h)-plane)<.012);
+   if(skin)return height(skin);
+  }
+  return top;
  };
  const section=id=>body.roof.sections.find(s=>s.id===id);
  const faults=[];
@@ -305,11 +321,11 @@ function jointProbes(body, roofs, skins, fascia, slots) {
    }).sort((a,b)=>b.b-a.b)[0];
    if(!pair)continue;
    const {s,a,b}=pair;
-   const outer=roof(far,b+.055,.075);
+   const outer=skinAt(far,b+.055,.075,b);
    if(outer===null||Math.abs(outer-b)>.012)continue;
    // Another roof's authored overlap can replace this skin near a dormer.
    // Check for that surface in the slab-thickness zone before calling a step.
-   const inner=roof(near,a+.31,.96);
+   const inner=skinAt(near,a+.31,.96,a);
    const screened=inner!==null&&inner>a+.05&&body.roof.sections.some(other=>{
     if(lower.includes(other))return false;
     const h=R.sectionHeight(other,...near);
@@ -530,21 +546,21 @@ for(const template of input.templates) {
   });
  }
 }
-assert.ok(contacts>0,'the drainage gate must sample built lower roofs');
-assert.ok(halfStations>0&&eaveStations>0,'the joint gate must sample overhangs and eaves');
-assert.ok(valleyStations>0,'the joint gate must sample intersecting roof planes');
-console.log(`${passed} drainage checks passed; ${failed} failed`);
+console.log('SHARD_RESULT '+JSON.stringify({passed,failed,contacts,halfStations,eaveStations,valleyStations}));
 if(failed)process.exitCode=1;
 """
 
 
 def main():
-    directory = ROOT / 'static/twin/neighbourhood/templates'
-    templates = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(directory.glob('*.json'))
-                 if not path.name.endswith('.trace.json')]
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(), templates=templates), timeout=240)
-    print(output, end='')
-    assert code is not None, 'Node is required'
+    code, reports = run_template_shards(DRIVER, 'DRAINAGE ', 240)
+    totals = {key: sum(report[key] for report in reports) for key in
+              ('passed', 'failed', 'contacts', 'halfStations', 'eaveStations', 'valleyStations')}
+    print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
+    assert totals['passed'] + totals['failed'] == 57, 'drainage check count'
+    assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
+    assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
+    assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'
+    print('DRAINAGE_TOTALS', totals)
     return code
 
 

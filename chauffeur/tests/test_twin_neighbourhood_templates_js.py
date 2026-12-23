@@ -469,6 +469,7 @@ def main():
     keyless_dormer_regression()
     exposed_gable_regression()
     service_door_skip_regression()
+    unused_trace_overrides_regression()
     templates = {
         'rect': template(RECT, 'rectangle', 'rect_1'),
         'ell': template(ELL, 'L', 'ell_1'),
@@ -543,6 +544,35 @@ def service_door_skip_regression():
     assert compile_trace(result)['derived_openings_skipped'] == result['derived_openings_skipped']
     assert derive_openings(result) == result
     print('ok missing garage service carrier skips the convenience opening with a reason', flush=True)
+
+
+def unused_trace_overrides_regression():
+    from tools.neighbourhood_template import compile_trace, derive_openings
+
+    outline = [[0, 0], [20, 0], [20, 20], [0, 20]]
+    trace = dict(id='unused-overrides', **{'class': 'rectangle'}, source={}, materials={},
+                 footprint=outline, levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                 elastic={}, max_stretch=0, estimates=[], porches=[], openings={}, roof_sections=[],
+                 wall_segments={'main-w0': [
+                     {'from': [0, 0], 'to': [14, 0], 'exterior': False},
+                     {'from': [14, 0], 'to': [20, 0], 'exterior': True},
+                 ]})
+    derived = derive_openings(trace)
+    assert 'no front unit fits' in derived['derived_openings_skipped']['main-w0-1']
+    faces = {'right': {'id': 'lap'}}
+    walls = compile_trace(dict(derived, wall_faces={'main-w0-1': faces}))['plan']['buildings'][0]['walls']
+    assert next(w for w in walls if w['id'] == 'main-w0-1')['faces'] == faces
+    for key, entries in (
+        ('omit_derived_windows', {'derived-main-w0-1-1': 'No clearance', 'unknown-window': 'Typo'}),
+        ('wall_faces', {'main-w0': faces, 'unknown-wall': faces}),
+    ):
+        try:
+            compile_trace(dict(derived, **{key: entries}))
+        except ValueError as exc:
+            assert key in str(exc) and all(entry in str(exc) for entry in entries), str(exc)
+        else:
+            raise AssertionError(f'{key}: expected ValueError naming {list(entries)}')
+    print('ok trace overrides must match derived openings and exterior wall segments', flush=True)
 
 
 if __name__ == '__main__':

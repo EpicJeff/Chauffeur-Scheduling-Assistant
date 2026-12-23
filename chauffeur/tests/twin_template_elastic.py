@@ -5,6 +5,11 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // The full-width porch entry sits tight to the projecting bay. The
+ // Pleasant Street garage has two 9 ft doors on a 22.6 ft carrier.
+ "contemporary_farmhouse_a|main-w0|yellow-entry|end": 0.75,
+ "contemporary_farmhouse_c|garage-w0|left-carriage|start": 1.5,
+ "contemporary_farmhouse_c|garage-w0|right-carriage|end": 1.6,
  "suburban_1990s_a|garage-single-level-w0|garage-single|start": 1.5,
  "suburban_1990s_a|garage-single-level-w0|garage-single|end": 1.5,
  "suburban_1990s_a|garage-w0|garage-double|end": 0.9,

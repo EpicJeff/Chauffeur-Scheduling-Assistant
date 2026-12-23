@@ -295,7 +295,7 @@
   "max_stretch": 0.25,
   "estimates": [
     "Squared the 33.2 ft narrow outline. The upper and ground walls follow the bearing planes: the left bay fronts y3.1 and the right body y7.5, behind the porch. The alley wing occupies x3.5–33.2 and y40.4–59.4.",
-    "The 0.8 ft base and 9 ft / 8 ft nominal plates follow the source, with the upper floor at 10 ft and the lower walls reaching the slab underside. Main side gable 6/12, left cross-gable 7/12 and porch shed 3/12. The 6/12 alley gable and its ridge orientation are estimates.",
+    "The 0.8 ft base and 9 ft / 8 ft nominal plates follow the source, with the upper floor at 10 ft and the lower walls reaching the slab underside. Main side gable 6/12, left cross-gable 7/12 and porch shed 3/12. The 6/12 alley gable and its ridge orientation are estimates. The cross gable ends at y23.5 so its buried rake clears the rear slope at minimum depth.",
     "Blue upper board-and-batten and grey lower lap use authored materials. The vent is a small fixed gable aperture; the record has no louver and no exposed knee-brace geometry. Square white posts mark the two tapered columns. Independent stone bases and intermediate railing newel are not represented.",
     "Ground front has a left pair, two porch squares and glazed door; the upper front has a left pair and two right pairs, plus the gable vent. One lower and one upper right-side window approximate photo-read placement. The standard entry leaf approximates the glazed door. Sill/head dimensions, porch deck and steps, and finish colors are estimates.",
     "Unseen openings are rule-derived except the estimated double alley door. The attached garage sits at grade. The 3.5 ft rear living-wall return cannot carry a 6 ft slider; the rule uses the rear end of the clear west side instead.",
@@ -599,7 +599,7 @@
         0,
         3.1,
         16.4,
-        28
+        23.5
       ],
       "ridge": "y",
       "plate": 18,

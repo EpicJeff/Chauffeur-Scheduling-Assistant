@@ -170,6 +170,47 @@ function intersection(poly, clip) {
  return poly;
 }
 
+function proudWallCaps({roof,wall}) {
+ const down=new THREE.Vector3(0,-1,0), ray=new THREE.Ray(), hit=new THREE.Vector3();
+ const project=face=>face.points.map(p=>[p.x,-p.z]);
+ const roofs=roof.map(face=>({...face,plan:project(face)}));
+ const findings=new Map();
+ let rays=0;
+ for(const face of wall) {
+  const plan=project(face);
+  const overlapping=roofs.filter(({box})=>box.min.x<=face.box.max.x&&box.max.x>=face.box.min.x&&
+   box.min.z<=face.box.max.z&&box.max.z>=face.box.min.z);
+  // Project every up-facing wall triangle and probe inside each roof
+  // overlap as well as its centre. A cap can cross only a sliver of an eave.
+  const centre=poly=>poly.reduce((sum,p)=>sum.map((n,k)=>n+p[k]/poly.length),[0,0]);
+  const samples=[centre(plan)];
+  for(const shingle of overlapping) {
+   const poly=intersection(plan,shingle.plan);
+   if(poly.length<3||Math.abs(area2(poly))<1e-7)continue;
+   const mid=centre(poly);
+   samples.push(mid,...poly.map(p=>p.map((v,k)=>v*.99+mid[k]*.01)));
+  }
+  for(const [x,y] of samples) {
+   ray.set(ray.origin.set(x,1000,-y),down);
+   rays++;
+   if(!ray.intersectTriangle(...face.points,true,hit))continue;
+   const cap=hit.y;
+   let surface=-Infinity,roofId;
+   for(const shingle of overlapping)if(ray.intersectTriangle(...shingle.points,true,hit)&&hit.y>surface) {
+    surface=hit.y;roofId=shingle.id;
+   }
+   const gap=cap-surface;
+   // A roof within its own slab depth is a bearing contact. A separate
+   // lower roof under a window head or higher gable is not a contact.
+   if(gap<=.008||gap>.258)continue;
+   const key=JSON.stringify([face.id,roofId]);
+   if(!findings.has(key)||findings.get(key).gap<gap)
+    findings.set(key,{wall:face.id,roof:roofId,gap,point:[x,y,cap].map(v=>+v.toFixed(3))});
+  }
+ }
+ return {faces:wall.length,rays,proud:[...findings.values()].map(row=>({...row,gap:+row.gap.toFixed(3)}))};
+}
+
 function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
  const found=new Map();
  for(const a of first) {
@@ -201,7 +242,7 @@ function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-assert.equal(input.templates.length,16);
+assert.equal(input.templates.length,19);
 let checkedEdges=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
@@ -227,11 +268,13 @@ for(const template of input.templates) {
     slots=Object.values(extractExterior(twin,plan,'high'));
     const triangles=slots.reduce((sum,g)=>sum+(g.index?.count??g.attributes.position.count)/3,0);
     const exposed=exposedCapEdges(roof,capEdges);
+    const wallCaps=proudWallCaps(faces);
     checkedEdges+=capEdges.length;
     console.log('COPLANAR '+JSON.stringify({id:template.id,fit,roofContacts,postContacts,capEdges:capEdges.length,
-     exposed,triangles,draws:slots.length}));
+     exposed,wallCaps,triangles,draws:slots.length}));
     assert.deepEqual([...roofContacts,...postContacts],[],'exposed surfaces share a plane');
     assert.deepEqual(exposed,[],'every recessed cap edge is covered by the generated roof skin');
+    assert.deepEqual(wallCaps.proud,[],'wall caps at a bearing contact must stay within the shingles');
     if(probes.length)garageContacts(plan.buildings[0],faces);
     if(ledgeProbes[template.id])ledgeContact(plan.buildings[0],faces,ledgeProbes[template.id]);
    } finally {slots.forEach(g=>g.dispose());disposeBuiltTwin(twin);}

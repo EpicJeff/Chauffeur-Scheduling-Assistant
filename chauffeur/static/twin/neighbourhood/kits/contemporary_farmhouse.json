@@ -172,6 +172,7 @@
   },
   "id": "contemporary_farmhouse",
   "name": "Modern farmhouse",
+  "templates": ["contemporary_farmhouse_a", "contemporary_farmhouse_b", "contemporary_farmhouse_c"],
   "compositions": [
     {
       "weight": 1,

@@ -2,6 +2,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from subprocess import TimeoutExpired
 
 from test_twin_neighbourhood_types_js import LOADER
 from twin_editor_dom import run_node
@@ -9,18 +10,35 @@ from twin_editor_dom import run_node
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def run_shards(driver, payloads, timeout):
+    with ThreadPoolExecutor(max_workers=len(payloads)) as pool:
+        jobs = [pool.submit(run_node, driver, payload, timeout, below_normal=True) for payload in payloads]
+    # Print every shard before any check can raise, so no failure is hidden.
+    results = []
+    timed_out = []
+    for shard, job in enumerate(jobs, 1):
+        try:
+            code, output = job.result()
+        except TimeoutExpired:
+            timed_out.append(shard)
+            print(f'shard {shard} timed out')
+            continue
+        print(output or '', end='')
+        if code != 0:
+            print(f'shard {shard} exited {code}')
+        results.append((shard, code, (output or '').splitlines()))
+    assert not timed_out, f'shards timed out: {timed_out}'
+    return results
+
+
 def run_wall_shards(driver, payload, roster_key, result_key, timeout, *, count=4):
     """Check the actual cases reported by every child against the full roster."""
-    with ThreadPoolExecutor(max_workers=count) as pool:
-        jobs = [pool.submit(run_node, driver, dict(payload, shard=i, shards=count),
-                            timeout, below_normal=True) for i in range(count)]
-        results = [job.result() for job in jobs]
-    for _, output in results:
-        print(output, end='')
     rosters = []
     rows = []
-    for _, output in results:
-        lines = output.splitlines()
+    failed = False
+    payloads = [dict(payload, shard=i, shards=count) for i in range(count)]
+    for _, code, lines in run_shards(driver, payloads, timeout):
+        failed |= code != 0
         shard_rosters = [json.loads(line[len(roster_key):]) for line in lines if line.startswith(roster_key)]
         assert len(shard_rosters) == 1, 'wall shard failed to report its case roster'
         rosters.extend(shard_rosters)
@@ -28,7 +46,31 @@ def run_wall_shards(driver, payload, roster_key, result_key, timeout, *, count=4
     assert all(roster == rosters[0] for roster in rosters)
     assert len(set(rosters[0])) == len(rosters[0]), 'unique wall case roster'
     assert sorted(row['caseId'] for row in rows) == sorted(rosters[0]), 'complete wall shard coverage'
-    return int(any(code != 0 for code, _ in results)), rows
+    return int(failed), rows
+
+
+def run_template_shards(driver, case_key, timeout, **inputs):
+    directory = ROOT / 'static/twin/neighbourhood/templates'
+    templates = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(directory.glob('*.json'))
+                 if not path.name.endswith('.trace.json')]
+    assert len({template['id'] for template in templates}) == len(templates), 'unique template ids'
+    count = 4
+    kit = template_kit()
+    payloads = [dict(inputs, root=ROOT.as_posix(), kit=kit,
+                     templates=templates[i::count], firstShard=i == 0) for i in range(count)]
+    reports = []
+    failed = False
+    result_key = 'SHARD_RESULT '
+    for shard, code, lines in run_shards(driver, payloads, timeout):
+        results = [json.loads(line[len(result_key):]) for line in lines if line.startswith(result_key)]
+        assert len(results) == 1, f'template shard {shard} failed to report its result (exit {code})'
+        reports.extend(results)
+        failed |= code != 0 or results[0]['failed'] != 0
+        if code == 0:
+            cases = [json.loads(line[len(case_key):]) for line in lines if line.startswith(case_key)]
+            expected = [(t['id'], fit) for t in payloads[shard-1]['templates'] for fit in ('authored', 'min', 'max')]
+            assert [(row['id'], row['fit']) for row in cases] == expected, f'incomplete template shard {shard}'
+    return int(failed), reports
 
 
 def template_kit():
