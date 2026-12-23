@@ -835,6 +835,7 @@ await check('a_poll_with_nothing_new_rebuilds_nothing', async () => {
   // changed page updates only its own layer of the array it lives in.
   const wall = await bakedWall(), server = wall.server;
   try {
+    await new Promise(r => setTimeout(r, 150)); // the setup's model warm-up redraws once
     let renders = 0, refreshes = 0;
     wall.view.render = () => { renders++; };
     wall.view.live = { refresh: async () => { refreshes++; }, layout: () => liveLayout([k1, k2, h1, c1]) };

@@ -668,10 +668,10 @@ function batchGhost(root, objects, material, edgeMaterial) {
 
 // A panel keeps the wall's mitred cross-section, clipped at opening edges.
 // Its top is linear between roof samples, just like the legacy extrusion.
-function footprintPanel(footprint, a, c, lo, ta, tc) {
-  const height = x => ta + (tc - ta) * (x - a) / (c - a);
+function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null) {
+  const height = ([x]) => ta + (tc - ta) * (x - a) / (c - a);
   let poly = footprint;
-  for (const distance of [p => p[0] - a, p => c - p[0], p => height(p[0]) - lo]) {
+  for (const distance of [p => p[0] - a, p => c - p[0], p => height(p) - lo]) {
     const clipped = [];
     for (let i = 0; i < poly.length; i++) {
       const p = poly[i], q = poly[(i + 1) % poly.length], dp = distance(p), dq = distance(q);
@@ -686,21 +686,24 @@ function footprintPanel(footprint, a, c, lo, ta, tc) {
   if (poly.length < 3) return [];
   const parts = { body: [], left: [], right: [] };
   const emit = (part, ...points) => parts[part].push(...points.flat());
-  const bottom = p => [p[0], lo, p[1]], top = p => [p[0], Math.max(lo, height(p[0])), p[1]];
+  const bottom = p => [p[0], lo, p[1]];
   // The footprint runs counter-clockwise in local x/depth.
   const onEdge = (p, edge) => {
     const q = footprint[edge], r = footprint[(edge + 1) % 4];
     return Math.abs((p[0] - q[0]) * (r[1] - q[1]) - (p[1] - q[1]) * (r[0] - q[0])) < 1e-6;
   };
-  for (let i = 0; i < poly.length; i++) {
-    const p = poly[i], q = poly[(i + 1) % poly.length];
-    const side = onEdge(p, 0) && onEdge(q, 0) ? 'left' : onEdge(p, 2) && onEdge(q, 2) ? 'right' : 'body';
-    emit(side, bottom(q), bottom(p), top(p), bottom(q), top(p), top(q));
-  }
-  for (const indices of THREE.ShapeUtils.triangulateShape(poly.map(p => new THREE.Vector2(...p)), [])) {
-    const [p, q, r] = indices.map(i => poly[i]);
-    // triangulateShape returns CCW triangles in x/depth: their normal is down.
-    emit('body', bottom(p), bottom(q), bottom(r), top(p), top(r), top(q));
+  for (const {ring, ceiling} of roofCaps?.(poly, height) ?? [{ring:poly, ceiling:height}]) {
+    const top = p => [p[0], Math.max(lo, ceiling(p)), p[1]];
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i], q = ring[(i + 1) % ring.length];
+      const side = onEdge(p, 0) && onEdge(q, 0) ? 'left' : onEdge(p, 2) && onEdge(q, 2) ? 'right' : 'body';
+      emit(side, bottom(q), bottom(p), top(p), bottom(q), top(p), top(q));
+    }
+    for (const indices of THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(...p)), [])) {
+      const [p, q, r] = indices.map(i => ring[i]);
+      // triangulateShape returns CCW triangles in x/depth: their normal is down.
+      emit('body', bottom(p), bottom(q), bottom(r), top(p), top(r), top(q));
+    }
   }
   return Object.entries(parts).filter(([, positions]) => positions.length).map(([side, positions]) => {
     const geometry = new THREE.BufferGeometry();
@@ -2578,6 +2581,59 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         cuts.push(...crossings); cuts.sort((a, c) => a - c);
       }
       const wallMat = role ? mat(role) : mat(exterior ? 'siding' : 'interior_wall');
+      // A roof bearing on this wall's plate can cover just one side of its
+      // footprint. The station fit gives both sides the same height, which
+      // can leave a flat strip above the low end of the shingle plane.
+      const bearingFaces = tracedStreet && exterior && clipRoof && !role && profile.footprint &&
+        ordered.some(l => l.elevation > elevation)
+        ? allSections.filter(s => s.level === activeSurface.level &&
+          Math.abs(s.plate - elevation - (activeSurface.height ?? levels[s.level]?.ceiling ?? 9)) < .01)
+          .flatMap(s => roofClipFaces.get(s)) : [];
+      const roofCaps = bearingFaces.length ? (ring, ceiling) => {
+        const planAt = ([x, depth]) => [matrix.elements[12] + matrix.elements[0] * x + matrix.elements[8] * depth,
+          -matrix.elements[14] - matrix.elements[2] * x - matrix.elements[10] * depth];
+        // Clip in the wall's footprint plane. Plane distances are affine,
+        // so the boundary through the panel is a straight line.
+        const half = (poly, distance, sign = 1) => {
+          const d = distance([0, 0]), x = distance([1, 0]) - d, y = distance([0, 1]) - d;
+          if (Math.abs(x) + Math.abs(y) < 1e-9) return (d >= 0) === (sign > 0) ? poly : [];
+          const foot = [-d * x / (x * x + y * y), -d * y / (x * x + y * y)];
+          return clipHalf(poly, foot, [foot[0] + y, foot[1] - x], sign);
+        };
+        let parts = [{ring, ceiling}];
+        for (const face of bearingFaces) {
+          const [sx, sy, z] = face.plane;
+          const surface = p => {
+            const [x, y] = planAt(p);
+            return sx * x + sy * y + z - elevation;
+          };
+          if (!ring.some(p => ceiling(p) > surface(p) + .008)) continue;
+          const distances = face.edges.map(([line, length]) => p => {
+            const [x, y] = planAt(p);
+            return (line[0] * x + line[1] * y + line[2]) / length;
+          });
+          const inside = distances.reduce((poly, distance) => half(poly, distance), ring);
+          const proud = Math.max(...inside.map(p => ceiling(p) - surface(p)));
+          // Allow the rise across the thickness of this wall. A cap higher
+          // than that belongs to a wall that continues above the roof.
+          const crossfall = Math.abs(sx * matrix.elements[8] - sy * matrix.elements[10]) * thickness;
+          if (proud <= .008 || proud > crossfall + .008) continue;
+          parts = parts.flatMap(part => {
+            const tucked = p => surface(p) - ROOF_THICKNESS / 2;
+            const planes = [...distances, p => part.ceiling(p) - tucked(p)];
+            let rest = part.ring;
+            const outside = [];
+            for (const distance of planes) {
+              const piece = half(rest, distance, -1);
+              if (piece.length) outside.push({ring:piece, ceiling:part.ceiling});
+              rest = half(rest, distance);
+              if (!rest.length) return [part];
+            }
+            return [...outside, {ring:rest, ceiling:tucked}];
+          });
+        }
+        return parts;
+      } : null;
       // A wall crossing a gable can step up at its end plane. Keep the
       // gable's carry there and subtract only its covered area from the
       // coplanar wall cap, retaining the strip below the roof contact.
@@ -2688,7 +2744,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const ta = Math.min(hi, top(a, mid)), tc = Math.min(hi, top(c, mid));
           if (ta <= lo && tc <= lo) continue;
           if (profile.footprint && !role) {
-            for (const [side, geo] of footprintPanel(profile.footprint, a, c, lo, ta, tc)) {
+            for (const [side, geo] of footprintPanel(profile.footprint, a, c, lo, ta, tc, Number.isFinite(hi) ? null : roofCaps)) {
               separateRoofContact(geo, a, c, top(a, mid), top(c, mid), 0, true);
               panel(geo, profile.materials[side] || wallMat, profile.refs?.[side], side);
             }

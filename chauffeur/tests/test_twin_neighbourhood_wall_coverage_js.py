@@ -501,8 +501,9 @@ def main():
     # slopes. These move the wall, gable and exposed band samples.
     assert totals == ((155799, 34251, 32136, 16600) if args.full else (54246, 13395, 12543, 16600))
     # Both runs cover the same traced templates. The extra procedural cases
-    # in --full do not add samples to these checks.
-    expected = (3147, 20, 125747, 3742)
+    # in --full do not add samples to these checks. Fitting the wall caps
+    # to the bearing roof splits some lap-wall triangles.
+    expected = (3147, 20, 128459, 3742)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

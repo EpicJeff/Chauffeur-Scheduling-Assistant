@@ -6,7 +6,31 @@ from twin_editor_dom import run_node
 from twin_neighbourhood_template_gate import DRIVER_SETUP, ROOT, template_kit
 
 
-DRIVER = DRIVER_SETUP + r"""
+LOADER, IMPORTS = DRIVER_SETUP.split("const THREE=", 1)
+DRIVER = LOADER + r"""
+// Observe the original perimeter of every recessed triangle. That includes
+// any cut shared with an untouched cap in the next wall panel or triangle.
+const capEdges=[];
+registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ if(url!==file('static/twin/twin_generator.js'))return loaded;
+ const source=String(loaded.source);
+ const anchor='        cuts.set(i,triangles);';
+ assert.equal(source.split(anchor).length,2,'unique cap recess observation point');
+ return {...loaded,source:source.replace(anchor,`
+        for(const {points:poly,depth} of triangles)if(depth){
+          const placement=new THREE.Matrix4().makeRotationY((b.rotation||0)*Math.PI/180)
+            .setPosition(local.roof.position);
+          const ring=poly.map(([u,v])=>{
+            const [x,y,z]=points[0].map((n,k)=>(1-u-v)*n+u*points[1][k]+v*points[2][k]);
+            return new THREE.Vector3(x,z,-y).applyMatrix4(placement);
+          });
+          globalThis.observeCapEdges(activePiece.pieceId,ring);
+        }
+`+anchor)};
+}});
+globalThis.observeCapEdges=(id,ring)=>ring.forEach((a,i)=>capEdges.push({id,a,b:ring[(i+1)%ring.length]}));
+""" + "const THREE=" + IMPORTS + r"""
 const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
 const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
@@ -14,6 +38,11 @@ const {extractExterior}=await import(file('static/twin/neighbourhood/bake.js'));
 const {PICK_LAYER}=await import(file('static/twin/twin_generator.js'));
 const ft=.3048, tolerance=.005, minArea=.01;
 const garageProbes=[[1.206,-28.776],[10.883,-28.658]];
+const ledgeProbes={
+ neo_traditional_d:['main-w4','mudroom-hip',[.94,.08]],
+ suburban_garage_a:['garage-w3-1','garage-gable',[.02,-1.12]],
+ suburban_1990s_e:['garage-w3-1','garage-roof',[.06,-.14]],
+};
 
 function verticalHit(faces,[x,y],height,direction) {
  const ray=new THREE.Ray(new THREE.Vector3(x,height,-y),new THREE.Vector3(0,direction,0));
@@ -35,6 +64,48 @@ function garageContacts(body,{roof,wall,beam,post}) {
   const top=verticalHit(post.filter(f=>f.id===`post:${porch.id}:${i}`),at,15,-1);
   assert.ok(Math.abs(underside-top)<.005,`entry post ${i} must meet its beam underside`);
  }
+}
+
+function ledgeContact(body,{roof,wall},[wallId,roofId,offset]) {
+ const point=body.walls.find(w=>w.id===wallId).from.map((n,i)=>n+offset[i]);
+ const shingle=verticalHit(roof.filter(f=>f.id===roofId),point,40,-1);
+ const cap=verticalHit(wall.filter(f=>f.id===wallId),point,40,-1);
+ assert.ok(shingle-cap>.01&&shingle-cap<.25,`${wallId} must terminate inside ${roofId} at ${point}`);
+}
+
+// Intersect the whole edge with the projected roof triangles and their
+// height half-spaces, then check their combined coverage for gaps.
+function exposedCapEdges(roof, edges) {
+ const point=p=>[p.x,-p.z], margin=.0001;
+ return edges.filter(({a,b})=>{
+  const length=Math.hypot(b.x-a.x,b.z-a.z);
+  if(length<1e-5)return false;
+  const intervals=[];
+  for(const {points,normal,box} of roof) {
+   if(box.min.x>Math.max(a.x,b.x)+margin||box.max.x<Math.min(a.x,b.x)-margin||
+      box.min.z>Math.max(a.z,b.z)+margin||box.max.z<Math.min(a.z,b.z)-margin)continue;
+   const poly=points.map(point), sign=Math.sign(area2(poly));
+   const distances=poly.map((p,i)=>{
+    const q=poly[(i+1)%3],scale=Math.hypot(q[0]-p[0],q[1]-p[1]);
+    return v=>sign*cross(p,q,point(v))+margin*scale;
+   });
+   distances.push(v=>.0061-normal.dot(v.clone().sub(points[0])));
+   let lo=0,hi=1;
+   for(const distance of distances) {
+    const from=distance(a),to=distance(b);
+    if(from<0&&to<0){hi=-1;break;}
+    if(from<0)lo=Math.max(lo,from/(from-to));
+    if(to<0)hi=Math.min(hi,from/(from-to));
+   }
+   if(lo<=hi)intervals.push([lo,hi]);
+  }
+  let end=0;
+  for(const [lo,hi] of intervals.sort(([a],[b])=>a-b)) {
+   if((lo-end)*length>1e-5)break;
+   end=Math.max(end,hi);
+  }
+  return (1-end)*length>1e-5;
+ });
 }
 
 function faceKind(range, material) {
@@ -131,6 +202,7 @@ function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
 assert.equal(input.templates.length,16);
+let checkedEdges=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
  const colours=kitColours(kits.get(kitId),template.id);
@@ -139,6 +211,7 @@ for(const template of input.templates) {
   const plan=typePlan({id:template.id,own:true,template,spec:{template:template.id,
    delta:[0,depth],colours,optional:template.optional.map(o=>o.id)}});
   await test(template.id+' '+fit+' coplanar faces',async()=>{
+   capEdges.length=0;
    const twin=buildTwin(plan,input.kit,'high',{viewing:true,exteriorBake:true});
    let slots=[];
    try {
@@ -153,13 +226,19 @@ for(const template of input.templates) {
     const postContacts=overlaps(post,beam,{distinctMaterials:false});
     slots=Object.values(extractExterior(twin,plan,'high'));
     const triangles=slots.reduce((sum,g)=>sum+(g.index?.count??g.attributes.position.count)/3,0);
-    console.log('COPLANAR '+JSON.stringify({id:template.id,fit,roofContacts,postContacts,triangles,draws:slots.length}));
+    const exposed=exposedCapEdges(roof,capEdges);
+    checkedEdges+=capEdges.length;
+    console.log('COPLANAR '+JSON.stringify({id:template.id,fit,roofContacts,postContacts,capEdges:capEdges.length,
+     exposed,triangles,draws:slots.length}));
     assert.deepEqual([...roofContacts,...postContacts],[],'exposed surfaces share a plane');
+    assert.deepEqual(exposed,[],'every recessed cap edge is covered by the generated roof skin');
     if(probes.length)garageContacts(plan.buildings[0],faces);
+    if(ledgeProbes[template.id])ledgeContact(plan.buildings[0],faces,ledgeProbes[template.id]);
    } finally {slots.forEach(g=>g.dispose());disposeBuiltTwin(twin);}
   });
  }
 }
+assert.ok(checkedEdges>0,'the cap recess gate must survey built geometry');
 console.log(`${passed} coplanar checks passed; ${failed} failed`);
 if(failed)process.exitCode=1;
 """

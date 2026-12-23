@@ -29,11 +29,17 @@ const revisedAt=(body,section,upper)=>revisedRoofs[body.id]?.includes(section.id
  body.id==='suburban_1990s_c'&&section.id==='body-main'&&upper.id==='rearupper';
 
 // Existing joints outside the two retraces, measured at each of the three
-// depths. Keep them in the census and reject any new fault or larger gap.
+// depths. Positions are feet from the low end of the named roof edge.
 const existingJoints={
- craftsman_a:[{joint:'porch-shed / y0',kind:'missing exposed porch fascia',samples:1,max:1}],
- neo_traditional_d:[{joint:'mudroom-hip / porch-side',kind:'skirt eave above porch roof',samples:8,max:1.213}],
- suburban_1990s_b:[{joint:'garage-roof / lower-front',kind:'skirt eave above porch roof',samples:10,max:.893}],
+ craftsman_a:[{joint:'porch-shed / y0',kind:'missing exposed porch fascia',samples:1,max:1,side:'y0',from:11,to:11}],
+ neo_traditional_d:[{joint:'mudroom-hip / porch-side',kind:'skirt eave above porch roof',samples:8,max:1.213,side:'y0',from:7.4,to:8.24}],
+ suburban_1990s_b:[{joint:'garage-roof / lower-front',kind:'skirt eave above porch roof',samples:10,max:.893,side:'x1',from:.08,to:1.16}],
+};
+const existingBeamOverruns={
+ neo_traditional_d:{'wrap-porch / y0 / 0':.15,'wrap-porch / x1 / 1':.25},
+ suburban_1990s_a:{'front-porch / y0 / 0':1.525,'front-porch / y0 / 1':2.225},
+ suburban_1990s_e:{'entry-portico / y0 / 0':.25},
+ suburban_garage_a:{'entry-porch / y0 / 0':1.725,'entry-porch / y0 / 1':10.675},
 };
 
 function wallRoofContacts(body, meshes) {
@@ -137,10 +143,10 @@ function jointProbes(body, roofs, skins, fascia, slots) {
  };
  const section=id=>body.roof.sections.find(s=>s.id===id);
  const faults=[];
- const note=(joint,kind,value)=>{
+ const note=(joint,kind,value,location)=>{
   const row=faults.find(r=>r.joint===joint&&r.kind===kind);
-  if(row){row.samples++;row.max=Math.max(row.max,+value.toFixed(3));}
-  else faults.push({joint,kind,samples:1,max:+value.toFixed(3)});
+  if(row){row.samples++;row.max=Math.max(row.max,+value.toFixed(3));if(location)row.locations.push(location);}
+  else faults.push({joint,kind,samples:1,max:+value.toFixed(3),...(location&&{locations:[location]})});
  };
  let stations=0, valleyStations=0;
  const exterior=body.walls.filter(w=>w.exterior);
@@ -217,7 +223,7 @@ function jointProbes(body, roofs, skins, fascia, slots) {
   for(const sign of [-1,1]) {
    const i=sign<0?0:1, overrun=sign*(extent[i]-ends[i]);
    if(overrun<=.04)continue;
-   beamSurvey.push({porch:porch.id,side:row.side,end:i,feet:+overrun.toFixed(3)});
+   beamSurvey.push({porch:porch.id,side:row.side,end:i,feet:overrun});
    // Ends of an authored post-bearing corner must land on the post. Keep
    // surveying ordinary returns too, including beams terminating at walls.
    const fittedCorner=porchRows.some(r=>r.porch===porch&&r.edgeIndex===row.edgeIndex&&
@@ -268,7 +274,7 @@ function jointProbes(body, roofs, skins, fascia, slots) {
     for(const {other,height} of covers) {
      if(s.porch||height>=edge-FASCIA.depthFt-.06)continue;
      const below=roof(outside,height+.04,.075);
-     if(below!==null)note(s.id+' / '+other.id,'skirt eave above porch roof',edge-below);
+     if(below!==null)note(s.id+' / '+other.id,'skirt eave above porch roof',edge-below,{side,along:u-bounds[along]});
     }
     if(!s.porch||board)continue;
     // A flush join replaces the board. A higher overhang can shelter it,
@@ -276,7 +282,7 @@ function jointProbes(body, roofs, skins, fascia, slots) {
     if(covers.some(({other,height})=>Math.abs(height-edge)<FASCIA.depthFt+.06 ||
      (height>edge&&outside.every((v,k)=>v>other.rect[k]+.03&&v<other.rect[k+2]-.03))))continue;
     if(exterior.some(w=>w.footprint&&contains(w.footprint,outside)))continue;
-    note(s.id+' / '+side,'missing exposed porch fascia',1);
+    note(s.id+' / '+side,'missing exposed porch fascia',1,{side,along:u-bounds[along]});
    }
   }
  }
@@ -320,13 +326,18 @@ function jointProbes(body, roofs, skins, fascia, slots) {
     const point=[hit.point.x/ft,-hit.point.z/ft];
     // A neighbouring wall return or projecting dormer cheek is itself a
     // wall. Its mitre can intersect a ray intended for this facade.
-    const hasWall=exterior.some(other=>other!==wall&&other.footprint&&
-      [0,.001,-.001].some(nudge=>contains(other.footprint,point.map((v,i)=>v+normal[i]*nudge))));
+    const hasWall=exterior.some(other=>{
+     if(other===wall||!other.footprint)return false;
+     const floor=body.levels.find(l=>l.id===other.level);
+     return z>=floor.elevation-1e-5&&z<=floor.elevation+(other.height??floor.ceiling??9)+1e-5&&
+      [0,.001,-.001].some(nudge=>contains(other.footprint,point.map((v,i)=>v+normal[i]*nudge)));
+    });
     if(hasWall)continue;
     const start=hit.object.userData.faceStarts[hit.faceIndex];
     const range=hit.object.geometry.userData.partRanges.find(r=>start>=r.start&&start<r.start+r.count);
     if(['wall_skin','storey_rim','roof-step'].includes(range?.kind)
-      && hit.face.normal.dot(new THREE.Vector3(normal[0],0,-normal[1]))>.95)note(label,range.kind+' projection',.9-hit.distance/ft);
+      && hit.face.normal.dot(new THREE.Vector3(normal[0],0,-normal[1]))>.95)
+     note(label,range.kind+' projection',.9-hit.distance/ft,{point,z});
    }
   }
  }
@@ -509,8 +520,12 @@ for(const template of input.templates) {
     if(template.id==='suburban_1990s_d')garageFrontPlane(body,meshes);
     const pinned=existingJoints[template.id]??[];
     const unexpected=joints.faults.filter(f=>!pinned.some(p=>p.joint===f.joint&&p.kind===f.kind&&
-     f.samples<=p.samples&&f.max<=p.max));
+     f.samples<=p.samples&&f.max<=p.max&&f.locations?.length===f.samples&&
+     f.locations.every(({side,along})=>side===p.side&&along>=p.from-1e-6&&along<=p.to+1e-6)));
     assert.deepEqual(unexpected,[],'continuous baked roof and wall joints');
+    const beamPins=existingBeamOverruns[template.id]??{};
+    assert.deepEqual(joints.beamSurvey.filter(({porch,side,end,feet})=>
+     feet>(beamPins[porch+' / '+side+' / '+end]??0)+1e-5),[],'no new or larger porch beam overruns');
    }finally{skins.dispose();material.dispose();baked.dispose();}
   });
  }
