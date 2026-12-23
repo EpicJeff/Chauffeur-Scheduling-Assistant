@@ -5,12 +5,14 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, ROOT, run_wall_shards, template_kit
+from twin_neighbourhood_template_gate import (
+    DRIVER_SETUP, HORIZONTAL_RAYS, LOWER_ROOF_SIDE, ROOT, run_wall_shards, template_kit,
+)
 
 sys.path.insert(0, str(ROOT))
 from tools.demo_seed import demo_plan, neighbourhood_demo
 
-DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
+DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + LOWER_ROOF_SIDE + r"""
 const {houseTypes,housePosition,typePlan}=await import(file('static/twin/neighbourhood/types.js'));
 const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {houseFromKit,kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
@@ -19,8 +21,93 @@ const {NEAR_FT,NEAR_MAX}=await import(file('static/twin/neighbourhood/view.js'))
 const {defaultStage}=await import(file('static/twin/stage_settings.js'));
 const {yardRect,lotRect,distanceFromLot}=await import(file('static/twin/yard_bounds.js'));
 const {wallFloorProfile,openingFloor}=await import(file('static/twin/twin_floors.js'));
-const {roofPoint,isSupported}=await import(file('static/twin/roof_supports.js'));
+const {isSupported}=await import(file('static/twin/roof_supports.js'));
 const {ROOF_THICKNESS}=await import(file('static/twin/trim_dims.js'));
+// At a wall inside the storey outline the lower roof identifies the
+// exposed face even when the rooms join on either side.
+function exposedWallSide(body, w, level, lower, sides) {
+ const inside=sides.map(p=>contains(level.outline,p));
+ if(inside.every(Boolean)) {
+  const roofSide=lowerRoofSide(lower,sides);
+  if(roofSide!==null)return roofSide;
+  const rooms=sides.map(p=>body.rooms.some(r=>r.level===w.level&&contains(r.polygon,p)));
+  if(rooms[0]!==rooms[1])return rooms[0]?1:0;
+  return null;
+ }
+ return inside[0]?1:0;
+}
+
+function exposedWallCoverage(body, w, level, roofs, meshes, ft, floor, openings) {
+ const length=wallLength(w);
+ const [dx,dy]=w.to.map((v,i)=>(v-w.from[i])/length);
+ const right=[dy,-dx];
+ const midpoint=w.from.map((v,i)=>(v+w.to[i])/2);
+ const authoredSide=contains(level.outline,midpoint.map((v,i)=>v+.1*right[i]))?1:0;
+ const half=w.footprint?w.thickness/2:0,base=body.base||0;
+ const plate=level.elevation+(w.height??level.ceiling);
+ const lowerRoofs=roofs.filter(s=>s.plate<plate-.08);
+ let rays=0;
+ const misses=[];
+ for(const along of bandSamples(.1,length-.1)) {
+  const sides=[1,-1].map(sign=>w.from.map((v,i)=>v+[dx,dy][i]*along+right[i]*sign*(half+.03)));
+  const side=exposedWallSide(body,w,level,lowerRoofs,sides);
+  if(side===null)continue;
+  const normal=right.map(v=>side?-v:v);
+  const outward=new THREE.Vector3(normal[0],0,-normal[1]);
+  const point=offset=>w.from.map((v,i)=>v+[dx,dy][i]*along+normal[i]*offset);
+  const inside=point(-w.thickness/2-.03),outside=sides[side];
+  const lower=lowerRoofs.flatMap(s=>{
+   if(!inRoofRect(s,outside))return [];
+   const height=R.sectionHeight(s,...outside);
+   return height===null?[]:[height];
+  });
+  if(!lower.length)continue;
+  const face=point(Math.max(0,half-1e-5));
+  const top=Math.min(plate,R.heightAt(roofs,...inside)??plate,R.heightAt(roofs,...face)??plate);
+  const bottom=Math.max(...lower,level.elevation+floor.bottom(along));
+  for(const z of bandSamples(bottom+.05,top-.05)) {
+   if(openings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo+level.elevation&&z<=hi+level.elevation))continue;
+   const origin=new THREE.Vector3(outside[0]*ft,(z+base)*ft,-outside[1]*ft);
+   const hits=new THREE.Raycaster(origin,outward.clone().negate(),0,.07*ft)
+    .intersectObjects(meshes.at(origin.y),false);
+   const hit=hits.some(h=>{
+    const start=h.object.userData.faceStarts[h.faceIndex];
+    return h.object.geometry.userData.partRanges.some(r=>start>=r.start&&start<r.start+r.count&&r.kind==='wall_skin');
+   });
+   rays++;
+   // The bake groups wall bodies with siding, so a coincident wall-skin
+   // hit can survive a reversed wall even though its finish faces inward.
+   const wrongFace=side!==authoredSide&&sides.every(p=>contains(level.outline,p));
+   if(!hit||wrongFace)misses.push({wall:w.id,along:+along.toFixed(3),z:+z.toFixed(3),...(!hit&&{noSkin:true}),
+    ...(wrongFace&&{wrongFace})});
+  }
+ }
+ return {rays,misses};
+}
+
+async function checkReversedExposedWall(plan, wall, level, roofs, ft, floor, openings, original) {
+ const reversedPlan=structuredClone(plan),body=reversedPlan.buildings[0];
+ const reversed=body.walls.find(w=>w.id===wall.id);
+ [reversed.from,reversed.to]=[reversed.to,reversed.from];
+ // Mitred corners run from-left, to-left, to-right, from-right.
+ if(reversed.footprint){const [a,b,c,d]=reversed.footprint;reversed.footprint=[c,d,a,b];}
+ const baked=await bakeType(reversedPlan,input.kit,'high');
+ const material=new THREE.MeshBasicMaterial();
+ const skins=Object.values(baked.source).filter(g=>['cladding','roof'].includes(g.userData.slot.slot));
+ const meshes=horizontalRayMeshes(skins,material);
+ try {
+  const length=wallLength(wall);
+  const apertures=openings.map(([lo,hi,sill,head])=>[length-hi,length-lo,sill,head]);
+  const {rays,misses}=exposedWallCoverage(body,reversed,level,roofs,meshes,ft,
+   {bottom:along=>floor.bottom(length-along)},apertures);
+  console.log('EXPOSED_WALL_REVERSED '+JSON.stringify({template:body.id,wall:wall.id,
+   originalRays:original.rays,rays,misses:misses.length,missedByRay:misses.filter(m=>m.noSkin).length}));
+  assert.ok(original.rays>0&&original.misses.length===0,'authored wall must cover the exposed band');
+  assert.ok(rays>0&&misses.length>0,'reversing the wall must register exposed-band misses');
+  // C keeps a coincident skin at some stations; B must lose its skin outright.
+  if(body.id==='split_level_b')assert.ok(misses.some(m=>m.noSkin),'a reversed wall must fail the ray test itself');
+ }finally{meshes.dispose();baked.dispose();material.dispose();}
+}
 // Find closed ridge ends on this wall's storey in each roof's local frame.
 // The authored section profile keeps the expected coverage independent of the bake.
 function wallGables(body, w, normal) {
@@ -306,8 +393,12 @@ async function streetWallRays(type, kitId, label, caseId) {
  const rimReturns=boardSiding?rimReturnsBelowSlab(body,skins,ft,type.spec.template==='craftsman_b'):null;
  if(sharedRakes)misses.push(...sharedRakes.misses);
  let cornerRays=0;
+ let exposedRays=0;
+ const exposedMisses=[];
  try {
   const bearingRoofs=body.roof.sections.filter(s=>!s.porch&&!isSupported(s)&&!s.dormer_of);
+  const exposedRoofs=template?R.mitredSections(bearingRoofs):[];
+  const reverseWall={'split_level_b authored':'garage-w1-1','split_level_c authored':'living-w9-2'}[caseId];
   const exterior=body.walls.filter(w=>w.exterior);
   for(const w of exterior) {
    const level=body.levels.find(l=>l.id===w.level),length=wallLength(w);
@@ -322,6 +413,13 @@ async function streetWallRays(type, kitId, label, caseId) {
     const {offset,step_down_ft}=openingFloor(body,w,o.at);
     return [o.at-o.width/2,o.at+o.width/2,o.sill+offset-step_down_ft,o.head+offset];
    });
+   if(template) {
+    const exposed=exposedWallCoverage(body,w,level,exposedRoofs,meshes,ft,floor,openings);
+    exposedRays+=exposed.rays;
+    exposedMisses.push(...exposed.misses);
+    if(w.id===reverseWall)
+     await checkReversedExposedWall(plan,w,level,exposedRoofs,ft,floor,openings,exposed);
+   }
    const inset=Math.min(.1,length/10);
    const cutsFor=spans=>[...new Set([inset,length-inset,...spans.flat()])]
      .filter(u=>u>=inset&&u<=length-inset).sort((a,b)=>a-b);
@@ -478,9 +576,9 @@ async function streetWallRays(type, kitId, label, caseId) {
    }
   }
  }finally{meshes.dispose();baked.dispose();material.dispose();}
- console.log('STREET_WALL_RAYS '+JSON.stringify({caseId,kitId,label,...counts,cornerRays,
+ console.log('STREET_WALL_RAYS '+JSON.stringify({caseId,kitId,label,template:type.spec.template,...counts,cornerRays,
   lap:uvCheck?.counts,roofRays:roofJoints?.rays??0,sharedRakes:sharedRakes?.rays??0,
-  rims:rims?.rays??0,rimDrops:rimReturns?.faces??0}));
+  rims:rims?.rays??0,rimDrops:rimReturns?.faces??0,exposedRays}));
  if(rims?.misses.length)console.log('RIM_MISSES '+JSON.stringify({caseId,count:rims.misses.length,
   examples:rims.misses.slice(0,8)}));
  if(rimReturns?.misses.length)console.log('RIM_RETURN_MISSES '+JSON.stringify({caseId,count:rimReturns.misses.length,
@@ -489,6 +587,9 @@ async function streetWallRays(type, kitId, label, caseId) {
   examples:uvCheck.problems.slice(0,4)}));
  if(roofJoints?.misses.length)console.log('ROOF_JOINT_MISSES '+JSON.stringify({caseId,misses:roofJoints.misses.slice(0,8)}));
  if(misses.length)console.log('STREET_WALL_MISSES '+JSON.stringify({caseId,misses:misses.slice(0,12)}));
+ if(exposedMisses.length)console.log('EXPOSED_WALL_MISSES '+JSON.stringify({caseId,count:exposedMisses.length,
+  walls:[...new Set(exposedMisses.map(m=>m.wall))],examples:exposedMisses.slice(0,6)}));
+ assert.equal(exposedMisses.length,0,'exposed wall above a lower roof');
  assert.ok(counts.wall>0,label+' must get wall rays');
  assert.deepEqual([misses.length,uvCheck?.problems.length??0,roofJoints?.misses.length??0],[0,0,0],
   'outside wall, lap UV or roof joint checks failed');
@@ -504,12 +605,12 @@ const rect=yardRect(input.demoPlan),demoRect=[rect[0],-rect[3],rect[2],-rect[1]]
 const parts=houseParts(input.demo,()=>0,{rect:demoRect,lotRect:demoLot,centre,radiusFt:stage.radius,tier:'high'});
 let shells=parts.next();while(!shells.done)shells=parts.next();
 const records=shells.value.records,distance=r=>distanceFromLot(housePosition(r),demoLot,centre);
-const demoTypes=kit=>houseTypes(records,{kits,templates:kitTemplates,mix:[{kit,weight:1}],
+const demoTypes=(kit,templates=kitTemplates)=>houseTypes(records,{kits,templates,mix:[{kit,weight:1}],
  tier:'high',distance,seed:input.demo.seed??0,near:NEAR_MAX});
 // Expected [authored templates, procedural demo types, fitted demo template types].
 const expectedCoverage={
  ranch:[0,16,0],dutch_colonial:[0,15,0],craftsman:[4,14,1],suburban_garage:[3,13,3],
- raised_ranch:[0,16,0],split_level:[0,16,0],cape_cod:[0,16,0],colonial:[0,16,0],
+ raised_ranch:[0,16,0],split_level:[3,16,1],cape_cod:[0,16,0],colonial:[0,16,0],
  georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[0,15,0],foursquare:[0,15,0],
  tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[0,16,0],
  contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
@@ -531,7 +632,9 @@ const add=(type,kitId,label)=>cases.push({type,kitId,label,caseId:label});
 const outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
 for(const [kitId,kit] of kits) {
  const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
- const procedural=selected.types.filter(t=>!t.spec.template),fitted=selected.types.filter(t=>t.spec.template);
+ // Retain the split-level procedural probes when real plans take over demo lots.
+ const procedural=kitId==='split_level'?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
+ const fitted=selected.types.filter(t=>t.spec.template);
  assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
  const representative=regressionTypes[kitId]?procedural.find(t=>t.id===regressionTypes[kitId]):procedural[0];
  assert.ok(representative,kitId+' default procedural representative');
@@ -554,7 +657,8 @@ for(const [kitId,kit] of kits) {
    add(type,kitId,label);
   }
  }
- for(const type of input.full?selected.types:[representative,...extraProcedural,...fitted]) {
+ const fullTypes=kitId==='split_level'?[...procedural,...fitted]:selected.types;
+ for(const type of input.full?fullTypes:[representative,...extraProcedural,...fitted]) {
   const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
     :kitId+' '+type.id;
   add(type,kitId,label);
@@ -579,7 +683,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-assert.equal(cases.length,input.full?512:171,'wall probe case count');
+assert.equal(cases.length,input.full?522:181,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -611,21 +715,44 @@ def main():
     # Its split front carrier still adds two fitted skirt faces at each depth.
     # The raised porch roofs leave 2,315 Denver and 1,962 Boulder rim
     # finish rays across the three fits, down 388 and 420 respectively.
-    assert (rims, rim_drops) == (35817, 45)
+    # The split-level templates and the fitted Blackburn lot add 2,697 rim
+    # finish rays and 24 fitted skirt faces. The procedural probes stay in.
+    # C's pent and opening changes remove 30 rim rays and 12 skirt faces.
+    assert (rims, rim_drops) == (38484, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
+    traced = {}
+    for row in rows:
+        if 'template' in row:
+            traced.setdefault(row['template'], {})[row['label']] = row['exposedRays']
+    for template, cases in sorted(traced.items()):
+        fits = [cases[f'{template} {fit}'] for fit in ('min depth', 'authored', 'max depth')]
+        print(f'EXPOSED_WALL_RAYS {template} min/authored/max={fits} all_cases={sum(cases.values())}')
+    assert {template for template, cases in traced.items() if not any(cases.values())} == {
+        'craftsman_d',  # The two roof heights meet on a shared interior rake.
+        'suburban_garage_b',  # Its only low roof covers the porch, outside this survey.
+    }
+    exposed = sum(row['exposedRays'] for row in rows)
+    print('STREET_WALL_TOTALS (exposed above an adjacent roof)', exposed)
+    # The wider survey adds 11,194 rays on the original templates. C's
+    # pent, wall and openings then remove 18 of those rays at its three fits.
+    assert exposed == 34847
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
     # The porch roofs screen 60 Denver and 90 Boulder band rays. Across
     # three fits each, the modern boxes contribute (2772, 432, 432, 3504).
-    assert totals == ((163440, 35997, 33882, 25154) if args.full else (61887, 15141, 14289, 25154))
+    # Nine split-level depth fits and one demo fit add (3486, 927, 927, 2051).
+    # C's three fits add 171 wall rays and 225 band rays, and remove 27
+    # gable rays, all on full-storey gables.
+    assert totals == ((167097, 36897, 34782, 27430) if args.full else (65544, 16041, 15189, 27430))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
     # the entry tower band finish on suburban_1990s_d and +24 from craftsman_b's
     # band taking the lap finish. The modern boxes add 468 corner rays and
     # 400 lap-wall and 48 lap-rim triangles over the farmhouse baseline.
-    expected = (4299, 20, 152341, 4258)
+    # The split-level cases add 360 corner rays and use no lap siding.
+    expected = (4659, 20, 152341, 4258)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

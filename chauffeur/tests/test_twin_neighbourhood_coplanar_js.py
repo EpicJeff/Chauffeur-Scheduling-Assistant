@@ -1,9 +1,7 @@
 """Check overlapping, same-facing surfaces on the generated traced street."""
-import json
 import sys
 
-from twin_editor_dom import run_node
-from twin_neighbourhood_template_gate import DRIVER_SETUP, ROOT, template_kit
+from twin_neighbourhood_template_gate import DRIVER_SETUP, run_template_shards
 
 
 LOADER, IMPORTS = DRIVER_SETUP.split("const THREE=", 1)
@@ -341,7 +339,6 @@ function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-assert.equal(input.templates.length,21);
 let checkedEdges=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
@@ -367,6 +364,12 @@ for(const template of input.templates) {
     const rimContacts=overlaps(wallSide,rim,{});
     const openRakes=openShedRakes(plan.buildings[0],faces).sort();
     slots=Object.values(extractExterior(twin,plan,'high'));
+    if(template.id==='split_level_a'){
+     assert.ok(beam.length&&post.length,'the arcade has built beams and piers');
+     const beamSlots=slots.filter(g=>g.userData.partRanges.some(r=>r.kind==='porch-beam'));
+     assert.deepEqual(beamSlots.map(g=>g.userData.slot.id),['white_plaster_02'],
+      'the arcade beam bakes with the stucco finish');
+    }
     await test(template.id+' '+fit+' street normals',()=>{
      const origin=new THREE.Vector3(),edge=new THREE.Vector3(),winding=new THREE.Vector3(),normal=new THREE.Vector3();
      const short=new Set(),misaligned=new Set();
@@ -375,6 +378,8 @@ for(const template of input.templates) {
       const {position,normal:normals}=g.attributes, index=g.index;
       const vertex=i=>index?index.getX(i):i;
       const {slot,id}=g.userData.slot;
+      // Cladding is flat, so its normals must match the winding. The other slots only
+      // have to face the right way: trim is the one that reads lower, down to 0.863.
       const flat=slot==='cladding';
       for(let i=0;i<(index?.count??position.count);i+=3) {
        const a=vertex(i),b=vertex(i+1),c=vertex(i+2);
@@ -427,18 +432,17 @@ for(const template of input.templates) {
  }
 }
 assert.ok(checkedEdges>0,'the cap recess gate must survey built geometry');
-console.log(`${passed} coplanar checks passed; ${failed} failed`);
+console.log('SHARD_RESULT '+JSON.stringify({passed,failed}));
 if(failed)process.exitCode=1;
 """
 
 
 def main():
-    directory = ROOT / 'static/twin/neighbourhood/templates'
-    templates = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(directory.glob('*.json'))
-                 if not path.name.endswith('.trace.json')]
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(), templates=templates), timeout=240)
-    print(output, end='')
-    assert code is not None, 'Node is required'
+    code, reports = run_template_shards(DRIVER, 'COPLANAR ', 240)
+    passed = sum(report['passed'] for report in reports)
+    failed = sum(report['failed'] for report in reports)
+    print(f'{passed} coplanar checks passed; {failed} failed')
+    assert passed + failed == 165, 'coplanar check count'
     return code
 
 

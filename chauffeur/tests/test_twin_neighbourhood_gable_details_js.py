@@ -471,7 +471,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    assert passed + failed == 299, 'gable detail check count'
+    assert passed + failed == 335, 'gable detail check count'
     return code
 
 

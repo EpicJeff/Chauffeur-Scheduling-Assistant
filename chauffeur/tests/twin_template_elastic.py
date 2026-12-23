@@ -80,10 +80,14 @@ const openingClearances=(before,after,id)=>{
    const end=derived(o)?2:evidenceMinimum(cornerExceptions,id+'|'+w.id+'|'+o.id+'|end',len(old)-prev.at-prev.width/2,2);
    assert.ok(len(w)-o.at-o.width/2>=end-1e-6,w.id+' / '+o.id+' end corner');
   }
-  for(let i=1;i<rows.length;i++){
-   const a=rows[i-1],b=rows[i],oa=original(a),ob=original(b);
-   const minimum=derived(a)||derived(b)?1:evidenceMinimum(gapExceptions,id+'|'+w.id+'|'+a.id+'|'+b.id,ob.at-oa.at-(oa.width+ob.width)/2,1);
-   assert.ok(b.at-a.at-(a.width+b.width)/2>=minimum-1e-6,w.id+' / '+a.id+' / '+b.id+' opening gap');
+  for(const [i,b] of rows.entries()){
+   // Only openings at overlapping heights compete for horizontal clearance.
+   for(const a of rows.slice(0,i)){
+    if(a.sill>=b.head||b.sill>=a.head)continue;
+    const oa=original(a),ob=original(b);
+    const minimum=derived(a)||derived(b)?1:evidenceMinimum(gapExceptions,id+'|'+w.id+'|'+a.id+'|'+b.id,ob.at-oa.at-(oa.width+ob.width)/2,1);
+    assert.ok(b.at-a.at-(a.width+b.width)/2>=minimum-1e-6,w.id+' / '+a.id+' / '+b.id+' opening gap');
+   }
   }
  }
  const fixed=body=>{

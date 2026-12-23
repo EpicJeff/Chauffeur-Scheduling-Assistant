@@ -1,0 +1,790 @@
+{
+  "id": "split_level_a",
+  "class": "T",
+  "wall_footprints": true,
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/349934335",
+    "licence": "ODbL 1.0",
+    "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+    "attribution": "© OpenStreetMap contributors",
+    "era": 1970,
+    "era_source": "Clackamas County / Lake Oswego property records list year built 1970 (https://www.clackamas.us/assess)",
+    "note": "The photo and outline show the same house. The year is from the cited property records. The OpenStreetMap roof-edge outline was simplified and squared.",
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/File:Exterior_Painting_Lake_Oswego-Cascade_Painting_and_Restoration_-_panoramio.jpg",
+      "licence": "CC BY 3.0",
+      "author": "Carl Nurmi / Cascade Painting and Restoration"
+    }
+  },
+  "footprint": [
+    [
+      48,
+      0
+    ],
+    [
+      71.1,
+      0
+    ],
+    [
+      71.1,
+      63
+    ],
+    [
+      48,
+      63
+    ],
+    [
+      48,
+      56.1
+    ],
+    [
+      0,
+      56.1
+    ],
+    [
+      0,
+      19.5
+    ],
+    [
+      26,
+      19.5
+    ],
+    [
+      26,
+      24.5
+    ],
+    [
+      48,
+      24.5
+    ]
+  ],
+  "base": 0,
+  "fixed_axes": [
+    "x"
+  ],
+  "elastic": {
+    "y": [
+      [
+        26,
+        35
+      ],
+      [
+        42,
+        55
+      ]
+    ]
+  },
+  "max_stretch": 0.25,
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 0.5,
+    "materials": {
+      "slab": {
+        "id": "painted_trim",
+        "color": "#89837d"
+      }
+    }
+  },
+  "materials": {
+    "siding": {
+      "id": "white_plaster_02",
+      "color": "#c0b9ac"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#49382f"
+    },
+    "fascia": {
+      "id": "painted_trim",
+      "color": "#49382f"
+    },
+    "roof": {
+      "id": "architectural_shingle",
+      "color": "#6f564b"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#493128"
+    },
+    "garage_door": {
+      "id": "painted_trim",
+      "color": "#b3a898"
+    }
+  },
+  "porches": [
+    {
+      "id": "arcade",
+      "level": "loggia",
+      "floor": 0,
+      "polygon": [
+        [
+          26,
+          19.5
+        ],
+        [
+          47.15,
+          19.5
+        ],
+        [
+          47.15,
+          24.5
+        ],
+        [
+          26,
+          24.5
+        ]
+      ],
+      "columns": [
+        {
+          "at": [
+            26.45,
+            19.5
+          ],
+          "size": 0.9
+        },
+        {
+          "at": [
+            33.4,
+            19.5
+          ],
+          "size": 0.9
+        },
+        {
+          "at": [
+            40.6,
+            19.5
+          ],
+          "size": 0.9
+        },
+        {
+          "at": [
+            46.4,
+            19.5
+          ],
+          "size": 0.9
+        }
+      ],
+      "materials": {
+        "column": {
+          "id": "white_plaster_02",
+          "color": "#c0b9ac"
+        }
+      }
+    }
+  ],
+  "estimates": [
+    "One grade-level continuous 13 ft bedroom wall with two opening rows avoids a fictitious slab band at the half-buried floor. The ground-level centre and garage carriers are 8.5 ft.",
+    "The shrub screens the source description’s second lower window. Only the right lower slider is visible. Left side and rear window units and their placements are estimates.",
+    "A 5 ft loggia recess and four square piers with a beam stand in for the three stucco arches. The arch shapes in the loggia, window recesses and garage door surround are omitted.",
+    "Wall coordinates follow the squared outline. Pitches, eave depth, rear roof continuation, chimney dimensions and opening centres/dimensions are estimated from the elevation and source outline.",
+    "The shared level outline spans both sides of the bedroom wing’s east wall. Its carrier faces the exposed side above the living roof.",
+    "Derived opening derived-patio-left-w2 on left-w2: rule, not photo evidence."
+  ],
+  "fit_outline": [
+    [
+      48,
+      0
+    ],
+    [
+      71.1,
+      0
+    ],
+    [
+      71.1,
+      63
+    ],
+    [
+      48,
+      63
+    ],
+    [
+      48,
+      56.1
+    ],
+    [
+      0,
+      56.1
+    ],
+    [
+      0,
+      19.5
+    ],
+    [
+      48,
+      19.5
+    ]
+  ],
+  "levels": [
+    {
+      "id": "tall",
+      "elevation": 0,
+      "ceiling": 13,
+      "outline": [
+        [
+          48,
+          0
+        ],
+        [
+          71.1,
+          0
+        ],
+        [
+          71.1,
+          63
+        ],
+        [
+          48,
+          63
+        ],
+        [
+          48,
+          56.1
+        ],
+        [
+          0,
+          56.1
+        ],
+        [
+          0,
+          19.5
+        ],
+        [
+          26,
+          19.5
+        ],
+        [
+          26,
+          24.5
+        ],
+        [
+          48,
+          24.5
+        ]
+      ],
+      "name": "Ground and split bedroom wing"
+    },
+    {
+      "id": "loggia",
+      "outline": [
+        [
+          26,
+          24.5
+        ],
+        [
+          48,
+          24.5
+        ],
+        [
+          48,
+          56.1
+        ],
+        [
+          26,
+          56.1
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 8.5,
+      "name": "Living wing",
+      "materials": {
+        "trim": {
+          "id": "white_plaster_02",
+          "color": "#c0b9ac"
+        }
+      }
+    }
+  ],
+  "wall_loops": [
+    {
+      "id": "left",
+      "level": "tall",
+      "outline": [
+        [
+          0,
+          19.5
+        ],
+        [
+          26,
+          19.5
+        ],
+        [
+          26,
+          56.1
+        ],
+        [
+          0,
+          56.1
+        ]
+      ],
+      "height": 13
+    },
+    {
+      "id": "centre",
+      "level": "loggia",
+      "outline": [
+        [
+          26,
+          24.5
+        ],
+        [
+          48,
+          24.5
+        ],
+        [
+          48,
+          56.1
+        ],
+        [
+          26,
+          56.1
+        ]
+      ],
+      "height": 8.5
+    },
+    {
+      "id": "garage",
+      "level": "tall",
+      "outline": [
+        [
+          48,
+          0
+        ],
+        [
+          71.1,
+          0
+        ],
+        [
+          71.1,
+          63
+        ],
+        [
+          48,
+          63
+        ]
+      ],
+      "height": 8.5
+    }
+  ],
+  "rooms": [
+    {
+      "id": "left-floor",
+      "name": "Left",
+      "level": "tall",
+      "polygon": [
+        [
+          0,
+          19.5
+        ],
+        [
+          26,
+          19.5
+        ],
+        [
+          26,
+          56.1
+        ],
+        [
+          0,
+          56.1
+        ]
+      ]
+    },
+    {
+      "id": "centre-floor",
+      "name": "Centre",
+      "level": "loggia",
+      "polygon": [
+        [
+          26,
+          24.5
+        ],
+        [
+          48,
+          24.5
+        ],
+        [
+          48,
+          56.1
+        ],
+        [
+          26,
+          56.1
+        ]
+      ]
+    },
+    {
+      "id": "garage-floor",
+      "name": "Garage",
+      "level": "tall",
+      "polygon": [
+        [
+          48,
+          0
+        ],
+        [
+          71.1,
+          0
+        ],
+        [
+          71.1,
+          63
+        ],
+        [
+          48,
+          63
+        ]
+      ]
+    }
+  ],
+  "wall_segments": {
+    "centre-w3": [],
+    "centre-w1": [],
+    "garage-w3": [
+      {
+        "from": [
+          48,
+          63
+        ],
+        "to": [
+          48,
+          56.1
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          48,
+          56.1
+        ],
+        "to": [
+          48,
+          24.5
+        ],
+        "exterior": false
+      },
+      {
+        "from": [
+          48,
+          24.5
+        ],
+        "to": [
+          48,
+          0
+        ],
+        "exterior": true
+      }
+    ],
+    "left-w1": [
+      {
+        "from": [
+          26,
+          56.1
+        ],
+        "to": [
+          26,
+          19.5
+        ],
+        "exterior": true
+      }
+    ]
+  },
+  "openings": {
+    "left-w0": [
+      {
+        "id": "upper-left-slider",
+        "kind": "window",
+        "at": 6,
+        "width": 4,
+        "sill": 7.5,
+        "head": 11.5,
+        "window_type": "slider"
+      },
+      {
+        "id": "upper-right-slider",
+        "kind": "window",
+        "at": 19,
+        "width": 4,
+        "sill": 7.5,
+        "head": 11.5,
+        "window_type": "slider"
+      },
+      {
+        "id": "lower-visible-slider",
+        "kind": "window",
+        "at": 19,
+        "width": 4,
+        "sill": 1.4,
+        "head": 3.6,
+        "window_type": "slider"
+      }
+    ],
+    "left-w2": [
+      {
+        "id": "rear-upper-slider",
+        "kind": "window",
+        "at": 7,
+        "width": 4,
+        "sill": 7.5,
+        "head": 11.5,
+        "window_type": "slider",
+        "why": "Estimated side or rear opening using the photographed front units."
+      },
+      {
+        "id": "rear-lower-slider",
+        "kind": "window",
+        "at": 20,
+        "width": 4,
+        "sill": 1.4,
+        "head": 3.6,
+        "window_type": "slider",
+        "why": "Estimated side or rear opening using the photographed front units."
+      },
+      {
+        "kind": "slider",
+        "at": 13.0,
+        "width": 6,
+        "sill": 0,
+        "head": 6.666666666666667,
+        "panels": 2,
+        "id": "derived-patio-left-w2",
+        "derived": "rule"
+      }
+    ],
+    "left-w3": [
+      {
+        "id": "left-upper-slider",
+        "kind": "window",
+        "at": 15,
+        "width": 4,
+        "sill": 7.5,
+        "head": 11.5,
+        "window_type": "slider",
+        "why": "Estimated side or rear opening using the photographed front units."
+      },
+      {
+        "id": "left-lower-slider",
+        "kind": "window",
+        "at": 15,
+        "width": 4,
+        "sill": 1.4,
+        "head": 3.6,
+        "window_type": "slider",
+        "why": "Estimated side or rear opening using the photographed front units."
+      }
+    ],
+    "centre-w0": [
+      {
+        "id": "entry-double",
+        "kind": "door",
+        "at": 4.6,
+        "width": 5.2,
+        "sill": 0,
+        "head": 6.7,
+        "door_style": "six_panel",
+        "panels": 2
+      },
+      {
+        "id": "loggia-picture",
+        "kind": "window",
+        "at": 17,
+        "width": 6,
+        "sill": 2.1,
+        "head": 7.1,
+        "window_type": "picture",
+        "panels": 2
+      }
+    ],
+    "garage-w0": [
+      {
+        "id": "garage-double",
+        "kind": "garage",
+        "at": 11.55,
+        "width": 16,
+        "sill": 0,
+        "head": 7,
+        "style": "raised"
+      }
+    ],
+    "garage-w2": [
+      {
+        "id": "garage-rear-slider",
+        "kind": "window",
+        "at": 11.55,
+        "width": 4,
+        "sill": 3,
+        "head": 5.5,
+        "window_type": "slider",
+        "why": "Estimated rear window from the front sliding units."
+      }
+    ],
+    "garage-w3-2": [],
+    "garage-w1": [
+      {
+        "id": "garage-side-slider",
+        "kind": "window",
+        "at": 30,
+        "width": 4,
+        "sill": 3,
+        "head": 5.5,
+        "window_type": "slider",
+        "why": "Estimated side window from the front sliding units."
+      }
+    ]
+  },
+  "roof_sections": [
+    {
+      "id": "bedroom-gable",
+      "level": "tall",
+      "kind": "gable",
+      "rect": [
+        0,
+        19.5,
+        26,
+        56.1
+      ],
+      "plate": 13,
+      "pitch": 4,
+      "overhang": 1.7,
+      "pitch_source": "photos",
+      "ridge": "y",
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0.8
+        },
+        {},
+        {}
+      ]
+    },
+    {
+      "id": "loggia-side-gable",
+      "level": "loggia",
+      "kind": "gable",
+      "rect": [
+        26,
+        24.5,
+        58,
+        56.1
+      ],
+      "plate": 9.333333333333334,
+      "pitch": 2,
+      "overhang": 0.65,
+      "pitch_source": "photos",
+      "ridge": "x",
+      "edges": [
+        {
+          "overhang_ft": 0
+        },
+        {
+          "overhang_ft": 0
+        },
+        {},
+        {
+          "overhang_ft": 0
+        }
+      ],
+      "ends": {
+        "x1": "hip"
+      },
+      "pitches": {
+        "x1": 5,
+        "y1": 1.65
+      }
+    },
+    {
+      "id": "garage-gable",
+      "level": "tall",
+      "kind": "gable",
+      "rect": [
+        47.75,
+        0,
+        71.35,
+        63
+      ],
+      "plate": 8.5,
+      "pitch": 3.5,
+      "overhang": 1,
+      "pitch_source": "photos",
+      "ridge": "y",
+      "edges": [
+        {},
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        }
+      ]
+    },
+    {
+      "id": "arcade-shed",
+      "level": "loggia",
+      "kind": "shed",
+      "rect": [
+        26.4,
+        19.5,
+        52.2,
+        24.5
+      ],
+      "plate": 8.5,
+      "pitch": 2,
+      "overhang": 0.55,
+      "pitch_source": "photos",
+      "low_side": "y0",
+      "porch": true,
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {
+          "overhang_ft": 0
+        },
+        {
+          "overhang_ft": 0.4
+        }
+      ],
+      "gable_ends": {
+        "x0": "closed",
+        "x1": "closed"
+      },
+      "materials": {
+        "trim": {
+          "id": "white_plaster_02",
+          "color": "#c0b9ac"
+        }
+      }
+    }
+  ],
+  "chimneys": [
+    {
+      "id": "stucco-stack",
+      "at": [
+        43,
+        38.5
+      ],
+      "size_ft": [
+        2,
+        2
+      ],
+      "top_ft": 2.6,
+      "material": {
+        "id": "white_plaster_02",
+        "color": "#c0b9ac"
+      }
+    }
+  ],
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "gable_openings": [],
+  "derived_openings_skipped": {
+    "service-door": "No clear non-street garage wall for a service door; derived convenience opening omitted.",
+    "left-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 20.85 ft).",
+    "centre-w2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 22.00 ft).",
+    "garage-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 6.90 ft).",
+    "garage-w3-2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 24.50 ft)."
+  },
+  "wall_heights": {
+    "left-w3": 12.9
+  }
+}
