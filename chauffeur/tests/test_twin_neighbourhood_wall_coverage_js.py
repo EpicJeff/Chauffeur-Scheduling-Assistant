@@ -423,14 +423,14 @@ def main():
                           for kind in ('wall_skin', 'storey_rim'))
     extra_totals = (corners, roof_joints, lap_walls, lap_rims)
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
-    # Re-derived openings move the wall stations. The revised hips, garage
-    # roofs and rear saddle change which gable and band spans are exposed.
-    assert totals == ((155790, 34254, 32136, 16640) if args.full else (54237, 13398, 12543, 16640))
+    # The continuous 1990s C cheek and the garage C skirt change which band
+    # stations are exposed. Wall and gable counts are unchanged.
+    assert totals == ((155790, 34254, 32136, 16636) if args.full else (54237, 13398, 12543, 16636))
     # Both runs cover the same traced templates. The extra procedural cases
     # in --full do not add samples to these checks.
-    # The new roof contacts change the rim spans, shed joins and clipped lap
-    # faces. The inside end of 1990s D's tower junction also loses 18 corner rays.
-    expected = (3183, 16, 126629, 3910)
+    # Removed upper-eave steps and revised contacts change the clipped lap
+    # counts. Matching the garage C front planes leaves no drop there to probe.
+    expected = (3183, 20, 125738, 3886)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

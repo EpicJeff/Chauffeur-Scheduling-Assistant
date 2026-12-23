@@ -1354,7 +1354,15 @@
               "overhang": 0.5,
               "pitch_source": "photos",
               "porch": true,
-              "roof_group": "wrap-porch"
+              "roof_group": "wrap-porch",
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ]
             }
           ],
           "extensions": []

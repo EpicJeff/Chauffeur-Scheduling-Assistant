@@ -1532,7 +1532,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 7.5,
+            "at": 9.5,
             "id": "derived-entryupper-w3-1",
             "wall": "entryupper-w3",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1662,7 +1662,8 @@
                 {}
               ],
               "pitches": {
-                "x1": 18
+                "x1": 18,
+                "y0": 4
               }
             },
             {
@@ -1940,7 +1941,7 @@
       }
     }
   },
-  "size": 17219,
+  "size": 17228,
   "state": {
     "place": {
       "buildings": [

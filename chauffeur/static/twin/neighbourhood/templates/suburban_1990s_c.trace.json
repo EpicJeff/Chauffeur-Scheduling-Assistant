@@ -441,30 +441,6 @@
         "exterior": true
       }
     ],
-    "dormer-high-w1": [
-      {
-        "from": [
-          38,
-          8
-        ],
-        "to": [
-          38,
-          21
-        ],
-        "exterior": true
-      },
-      {
-        "from": [
-          38,
-          21
-        ],
-        "to": [
-          38,
-          26
-        ],
-        "exterior": false
-      }
-    ],
     "dormer-high-w2": [
       {
         "from": [
@@ -955,7 +931,7 @@
     "garage-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "dormer-low-w2": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "dormer-low-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 18.00 ft).",
-    "dormer-high-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 13.00 ft).",
+    "dormer-high-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 18.00 ft).",
     "dormer-high-w2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.00 ft).",
     "rearupper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 15.00 ft).",
     "rearupper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.00 ft).",

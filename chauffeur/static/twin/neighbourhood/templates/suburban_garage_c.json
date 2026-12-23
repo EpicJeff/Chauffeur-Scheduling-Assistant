@@ -1559,7 +1559,7 @@
             "head": 6.25,
             "split": "single_hung",
             "window_type": "single_hung",
-            "at": 22.75,
+            "at": 25.25,
             "id": "derived-upper-w1-1",
             "wall": "upper-w1",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1571,7 +1571,7 @@
             "head": 6.25,
             "split": "single_hung",
             "window_type": "single_hung",
-            "at": 36.25,
+            "at": 38.75,
             "id": "derived-upper-w1-2",
             "wall": "upper-w1",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1806,7 +1806,7 @@
                 13.8,
                 -23.2
               ],
-              "plate": 10.5,
+              "plate": 11.25,
               "pitch": 2,
               "overhang": 1,
               "pitch_source": "photos",
@@ -1831,7 +1831,7 @@
                 3.4
               ],
               "ridge": "y",
-              "plate": 10.5,
+              "plate": 11.25,
               "pitch": 2.5,
               "overhang": 1.25,
               "pitch_source": "photos",
@@ -1844,7 +1844,8 @@
                 }
               ],
               "pitches": {
-                "x0": 8
+                "x0": 8,
+                "y0": 2
               }
             },
             {

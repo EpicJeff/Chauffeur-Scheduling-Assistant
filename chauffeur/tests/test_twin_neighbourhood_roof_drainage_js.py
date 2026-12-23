@@ -2,11 +2,11 @@
 import json
 import sys
 
-from twin_neighbourhood_template_gate import DRIVER_SETUP, ROOT, template_kit
+from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, ROOT, template_kit
 from twin_editor_dom import run_node
 
 
-DRIVER = DRIVER_SETUP + r"""
+DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
 const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
@@ -94,6 +94,113 @@ function garageFrontPlane(body,meshes) {
  }
 }
 
+function jointProbes(body, roofs, skins) {
+ const cast=(list,[x,y],z,[dx,dy,dz],far)=>new THREE.Raycaster(
+  new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft),new THREE.Vector3(dx,dz,-dy),0,far*ft)
+  .intersectObjects(list,false)[0];
+ const wallHit=(p,z,dir,far)=>cast(skins.at((z+(body.base||0))*ft),p,z,dir,far);
+ const roof=(p,z,far)=>{
+  const hit=cast(roofs,p,z,[0,0,-1],far);
+  return hit ? hit.point.y/ft-(body.base||0) : null;
+ };
+ const section=id=>body.roof.sections.find(s=>s.id===id);
+ const faults=[];
+ const note=(joint,kind,value)=>{
+  const row=faults.find(r=>r.joint===joint&&r.kind===kind);
+  if(row){row.samples++;row.max=Math.max(row.max,+value.toFixed(3));}
+  else faults.push({joint,kind,samples:1,max:+value.toFixed(3)});
+ };
+ let stations=0;
+ const exterior=body.walls.filter(w=>w.exterior);
+ for(const wall of exterior) {
+  const level=body.levels.find(l=>l.id===wall.level);
+  const lower=body.roof.sections.filter(s=>body.levels.some(l=>l.id===s.level&&l.elevation<level.elevation));
+  if(!lower.length)continue;
+  const length=wallLength(wall), along=wall.to.map((v,i)=>(v-wall.from[i])/length);
+  let normal=[along[1],-along[0]];
+  if(contains(level.outline,wall.from.map((v,i)=>v+along[i]*length/2+normal[i]*.1)))normal=normal.map(v=>-v);
+  const half=wall.footprint?wall.thickness/2:0;
+  const backward=[-normal[0],-normal[1],0];
+  for(let u=.56;u<length-.55;u+=.12){
+   const at=d=>wall.from.map((v,i)=>v+along[i]*u+normal[i]*(half+d));
+   if(contains(level.outline,at(.02)))continue;
+   const near=at(.02), far=at(.14);
+   const pair=lower.flatMap(s=>{
+    const a=R.sectionHeight(s,...near),b=R.sectionHeight(s,...far);
+    return a===null||b===null?[]:[{s,a,b}];
+   }).sort((a,b)=>b.b-a.b)[0];
+   if(!pair)continue;
+   const {s,a,b}=pair;
+   const outer=roof(far,b+.055,.075);
+   if(outer===null||Math.abs(outer-b)>.012)continue;
+   // Another roof's authored overlap can replace this skin near a dormer.
+   // Check for that surface in the slab-thickness zone before calling a step.
+   const inner=roof(near,a+.31,.96);
+   const screened=inner!==null&&inner>a+.05&&body.roof.sections.some(other=>{
+    if(lower.includes(other))return false;
+    const h=R.sectionHeight(other,...near);
+    return h!==null&&Math.abs(h-inner)<.012;
+   });
+   if(screened)continue;
+   stations++;
+   const label=s.id+' / '+wall.id;
+   if(inner===null||Math.abs(inner-a)>.05)note(label,'roof departure',inner===null?.705:Math.abs(inner-a));
+   for(const z of [a+.055,a+.16,level.elevation-.12]){
+    if(z<a+.05)continue;
+    const hit=wallHit(at(.9),z,backward,.88);
+    if(!hit||hit.distance/ft>=.85)continue;
+    const point=[hit.point.x/ft,-hit.point.z/ft];
+    // A neighbouring wall return or projecting dormer cheek is itself a
+    // wall. Its mitre can intersect a ray intended for this facade.
+    const hasWall=exterior.some(other=>other!==wall&&other.footprint&&
+      [0,.001,-.001].some(nudge=>contains(other.footprint,point.map((v,i)=>v+normal[i]*nudge))));
+    if(hasWall)continue;
+    const start=hit.object.userData.faceStarts[hit.faceIndex];
+    const range=hit.object.geometry.userData.partRanges.find(r=>start>=r.start&&start<r.start+r.count);
+    if(['wall_skin','storey_rim','roof-step'].includes(range?.kind)
+      && hit.face.normal.dot(new THREE.Vector3(normal[0],0,-normal[1]))>.95)note(label,range.kind+' projection',.9-hit.distance/ft);
+   }
+  }
+ }
+
+ if(body.id==='neo_traditional_d'){
+  const mud=section('mudroom-hip'), wall=body.walls.find(w=>w.id==='upper-w3');
+  for(const d of [.1,.2,.3]){
+   const p=[wall.from[0]+wall.thickness/2+.03,mud.rect[1]+d];
+   const h=R.sectionHeight(mud,...p),top=roof(p,h+2,2.5);
+   if(top===null||Math.abs(top-h)>.05)note(mud.id,'separate upper skin',top===null?2.5:Math.abs(top-h));
+  }
+ }
+ if(body.id==='suburban_1990s_d'){
+  const wing=section('left-wing'), tower=body.walls.find(w=>w.id==='entryupper-w3');
+  const x=tower.from[0]-tower.thickness/2-.08;
+  for(const endOffset of [1.4,1.8,2.2,2.6,3,3.4]){
+   const p=[x,Math.max(tower.from[1],tower.to[1])-endOffset];
+   const h=R.sectionHeight(wing,...p),top=roof(p,h+2,2.5);
+   if(top===null||Math.abs(top-h)>.05)note('left-wing / left-rear-roof','tower seam',top===null?2.5:Math.abs(top-h));
+  }
+ }
+ if(body.id==='suburban_garage_c'){
+  const garage=section('garage-skirt'), middle=section('middle-skirt');
+  for(const d of [1.1,1.5,1.9]){
+   const y=middle.rect[1]+d;
+   const top=roof([middle.rect[0]+6.3,y],14,5);
+   const height=garage.plate+(y-garage.rect[1])*garage.pitch/12;
+   if(top===null||Math.abs(top-height)>.05)note('garage-skirt / middle-skirt','common plane',top===null?5:Math.abs(top-height));
+  }
+ }
+ if(body.id==='suburban_1990s_c'){
+  const dormer=section('front-dormer');
+  for(const offset of [.08,.16,.26,.4,.65,.9])for(const below of [.55,1.05,1.55]){
+   const y=dormer.rect[3]-offset, x=dormer.rect[2]+.25;
+   const h=R.sectionHeight(dormer,x,y)-below;
+   const hit=wallHit([x+.55,y],h,[-1,0,0],.58);
+   if(!hit||Math.abs(hit.distance/ft-.55)>.025)note(dormer.id,'rear cheek slit',hit?Math.abs(hit.distance/ft-.55):.58);
+  }
+ }
+ return {stations,faults};
+}
+
 // Count retained top triangles under the occupied footprint separately from
 // exposed skin. Avoid the wall's thickness and the baked contact tolerance.
 function roofOverlaps(body,meshes) {
@@ -137,21 +244,24 @@ for(const template of input.templates) {
   await test(template.id+' '+fit+' lower roofs drain away from taller walls',async()=>{
    const baked=await bakeType(plan,input.kit,'high');
    const material=new THREE.MeshBasicMaterial();
+   const slots=Object.values(baked.source);
+   const skins=horizontalRayMeshes(slots.filter(g=>['cladding','walls'].includes(g.userData.slot.slot)),material);
    try {
-    const slots=Object.values(baked.source);
     const meshes=slots.filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
     const body=plan.buildings[0];
     const {checked,falls,sills}=wallRoofContacts(body,meshes);
     const overlaps=roofOverlaps(body,meshes);
     contacts+=checked;
     const triangles=slots.reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0);
-    console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,triangles,draws:slots.length,falls,sills,overlaps}));
+    const joints=jointProbes(body,meshes,skins);
+    console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,triangles,draws:slots.length,falls,sills,overlaps,joints}));
     if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
     assert.deepEqual(falls.map(({section,wall})=>[section,wall]),[]);
     assert.deepEqual(sills,[],'lower roof must clear upper window sills by 1 ft');
     assert.deepEqual(Object.entries(overlaps).filter(([,row])=>row.inRoom),[],'lower roof crosses upper floor');
     if(template.id==='suburban_1990s_d')garageFrontPlane(body,meshes);
-   }finally{material.dispose();baked.dispose();}
+    assert.deepEqual(joints.faults,[],'continuous baked roof-to-wall joints');
+   }finally{skins.dispose();material.dispose();baked.dispose();}
   });
  }
 }
