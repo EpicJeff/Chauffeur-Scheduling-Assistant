@@ -375,6 +375,8 @@ for(const template of input.templates) {
       const {position,normal:normals}=g.attributes, index=g.index;
       const vertex=i=>index?index.getX(i):i;
       const {slot,id}=g.userData.slot;
+      // Cladding is flat, so its normals must match the winding. The other slots only
+      // have to face the right way: trim is the one that reads lower, down to 0.863.
       const flat=slot==='cladding';
       for(let i=0;i<(index?.count??position.count);i+=3) {
        const a=vertex(i),b=vertex(i+1),c=vertex(i+2);
