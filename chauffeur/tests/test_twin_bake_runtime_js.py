@@ -94,9 +94,9 @@ async function context(tier = 'high', sharedServer = null, placed = null, extra 
   return { view, controller, server, out, renderer, host };
 }
 let passed = 0, ran = 0, published = null;
-const only = process.argv[3];
+const only = process.argv[3]?.split(','); // names, so a long run can be split across processes
 async function check(name, fn) {
-  if (only && name !== only) return;
+  if (only && !only.includes(name)) return;
   ran++;
   try { await fn(); passed++; console.log('  ok   ' + name); }
   catch (error) { console.log('  FAIL ' + name + ' ' + error.stack); }
@@ -1338,6 +1338,40 @@ await check('early_forced_failure_cannot_consult_the_previous_baker', async () =
     deny = false;
     await desk.controller.resume();
     assert.equal(desk.controller.state().baked.length,8);
+  } finally {desk.controller.stop();}
+});
+await check('ordinary_press_after_a_cancelled_rebake_bakes_nothing_fresh', async () => {
+  let armed = false, cancelled = 0;
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>{
+    if (armed && path.endsWith('/lease')) { // before the saved bake records the re-bake, which then resumes by design
+      armed = false; ++cancelled; desk.controller.cancel(); }
+    return next(path,init);
+  }});
+  try {
+    await desk.controller.start();
+    assert.equal(desk.controller.state().baked.length,4);
+    armed = true;
+    await desk.controller.now(()=>{});
+    assert.equal(cancelled,1);
+    const before = desk.controller.state().baked.length, results = [];
+    await desk.controller.start(result=>results.push(result));
+    assert.equal(desk.controller.state().baked.length,before,'the abandoned re-bake must not force every lamp');
+    assert.deepEqual(results,[{state:'done',baked:0}]);
+  } finally {desk.controller.stop();}
+});
+await check('ordinary_press_joining_a_rebake_keeps_it_forced', async () => {
+  let armed = false; const results = [];
+  const desk = await context('high',null,null,{mode:'manual',display:false,poll:0,api:(path,init,next)=>{
+    if (armed && path.endsWith('/lease')) { armed = false; desk.controller.start(result=>results.push(result)); }
+    return next(path,init);
+  }});
+  try {
+    await desk.controller.start();
+    armed = true;
+    await desk.controller.now(()=>{});
+    assert.equal(armed,false);
+    assert.equal(desk.controller.state().baked.length,8,'every lamp is baked again');
+    assert.deepEqual(results,[{state:'done',baked:4}]);
   } finally {desk.controller.stop();}
 });
 await check('unsettled_forced_run_retains_intent_for_the_next_attempt', async () => {

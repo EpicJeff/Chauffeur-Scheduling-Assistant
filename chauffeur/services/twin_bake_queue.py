@@ -90,6 +90,11 @@ def _claimed(state, job_id, runner):
     return job
 
 
+def _public(job):
+    """A job as the editor sees it: the lamp count, not the ids behind it."""
+    return deepcopy({k: v for k, v in job.items() if k != 'baked_ids'})
+
+
 def enqueue(round_id, key, publish, asked_by, force=False):
     twin_bakes.check_key(key)
     if type(round_id) is not int:
@@ -113,7 +118,7 @@ def enqueue(round_id, key, publish, asked_by, force=False):
                 if publish and not job['publish'] or force and not job['force']:
                     job.update(publish=job['publish'] or publish, force=job['force'] or force, updated=now)
                     _save(state)
-                return deepcopy(job)
+                return _public(job)
         for job in state['jobs']:
             if job['state'] == 'queued':
                 job.update(state='cancelled', error='replaced', updated=now)
@@ -242,7 +247,7 @@ def cancel(job_id):
         elif job['state'] == 'running':
             job.update(cancel_requested=True, updated=_now())
         _save(state)
-        return deepcopy(job)
+        return _public(job)
 
 
 def get(job_id):
@@ -263,8 +268,5 @@ def status():
             active = min(queued, key=lambda j: j['created']) if queued else None
         recent = sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
                         key=lambda j: j['updated'], reverse=True)[:10]
-        for job in [active, *recent]:
-            if job is not None:
-                job.pop('baked_ids', None)
-        return deepcopy({'runner': {**runner, 'connected': connected}, 'active': active,
-                         'recent': recent, 'draft_round': twin_store.current_id()})
+        return {'runner': {**runner, 'connected': connected}, 'active': _public(active) if active else None,
+                'recent': [_public(job) for job in recent], 'draft_round': twin_store.current_id()}

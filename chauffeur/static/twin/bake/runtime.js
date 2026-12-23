@@ -973,8 +973,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     else report({state: 'failed', error: errorReason || controller.state().blocked || 'Lighting bake did not complete.'});
   }
   function start(force, report) {
+    const joining = localPress?.generation === generation;
+    // A cancelled or unsettled re-bake must not force a later ordinary press.
+    // A press still at work, or waiting to retry, keeps its own token.
+    if (!force && !joining && !(running && runningGeneration === generation)) forceIntent = forceRound;
     if (typeof report === 'function') {
-      const first = running && localPress?.generation === generation ? localPress.first : baked.length;
+      const first = joining ? localPress.first : baked.length;
       localPress = {report, first, generation};
     }
     requested = true; manualWait = false; retryAttempts = lapseStreak = 0;
@@ -1080,6 +1084,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!current()) return;
       if (!settled) {
         if (inspectOnly) await loadPages();
+        if (!automatic) requested = false;
         return false;
       }
       forceIntent = null; retryAttempts = 0;

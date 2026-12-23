@@ -162,6 +162,11 @@ def test_http_queue_and_bake_uploads():
         result = c.client.post(base + '/progress', headers=headers,
                                json={**progress, 'baked': 2, 'baked_ids': ['lamp-a', 'lamp-b']})
         assert result.json() == {'cancel': False}, result.text
+        assert c.client.get(QUEUE, headers=c.mum).json()['active']['baked'] == 2
+        again = c.client.post(QUEUE, headers=c.mum, json={'round': job['round'], 'key': KEY, 'publish': job['publish'],
+                                                          'force': job['force']})
+        assert again.status_code == 200 and again.json()['id'] == job['id'], again.text
+        assert again.json()['baked'] == 2 and 'baked_ids' not in again.json()
         from services import twin_bake_queue
         with patch.object(twin_bake_queue, '_now', return_value=twin_bake_queue._now() + 121):
             resumed = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
