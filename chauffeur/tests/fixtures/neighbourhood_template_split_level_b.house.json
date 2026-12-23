@@ -220,9 +220,9 @@
               7,
               -7.55
             ],
-            "height": 8.5,
+            "height": 10.5,
             "thickness": 0.5,
-            "exterior": false,
+            "exterior": true,
             "footprint": [
               [
                 6.75,
@@ -1105,9 +1105,9 @@
             {
               "id": "living-hip",
               "level": "main",
-              "kind": "hip",
+              "kind": "shed",
               "rect": [
-                3.75,
+                6.75,
                 -12.45,
                 21,
                 4.45
@@ -1116,7 +1116,6 @@
               "pitch": 2.5,
               "overhang": 1.05,
               "pitch_source": "photos",
-              "ridge": "y",
               "edges": [
                 {},
                 {},
@@ -1127,13 +1126,39 @@
                   "overhang_ft": 0
                 }
               ],
-              "ends": {
-                "y1": "gable"
-              },
-              "pitches": {
-                "x0": 14,
-                "y0": 4
+              "low_side": "y0",
+              "roof_group": "living-roof",
+              "gable_ends": {
+                "x0": "closed"
               }
+            },
+            {
+              "id": "living-east-hip",
+              "level": "main",
+              "kind": "shed",
+              "rect": [
+                6.75,
+                -12.45,
+                21,
+                4.45
+              ],
+              "plate": 10.5,
+              "pitch": 2.5,
+              "overhang": 1.05,
+              "pitch_source": "photos",
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {
+                  "overhang_ft": 0
+                }
+              ],
+              "low_side": "x1",
+              "roof_group": "living-roof",
+              "gable_ends": {}
             },
             {
               "id": "rear-gable",
@@ -1314,7 +1339,7 @@
               2,
               2.8
             ],
-            "top_ft": 1.25,
+            "top_ft": 1,
             "material": {
               "id": "brick_red",
               "color": "#ffffff"
@@ -1344,7 +1369,7 @@
       }
     }
   },
-  "size": 11910,
+  "size": 12207,
   "state": {
     "place": {
       "buildings": [

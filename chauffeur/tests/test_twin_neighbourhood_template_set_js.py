@@ -27,7 +27,7 @@ EVIDENCE = {
                           stagger=dict(high=['upper-left-slider', 'upper-right-slider'], low=['loggia-picture'],
                                        lower='lower-visible-slider', eaves=['bedroom-gable', 'arcade-shed'])),
     'split_level_b': dict(door_style='flush', garage=[8, 8], dormers=[], cross=[], columns=0, storeys=2,
-                          roofs=['gable', 'gable', 'hip', 'shed'], photo_author='Rick Obst',
+                          roofs=['gable', 'gable', 'shed', 'shed', 'shed'], photo_author='Rick Obst',
                           stagger=dict(high=['bedroom-slider', 'side-clerestory'], low=['living-pair', 'living-return'],
                                        eaves=['bedroom-gable', 'living-hip'])),
     'split_level_c': dict(door_style='six_panel', garage=[8, 8], dormers=[], cross=[], columns=0, storeys=2,

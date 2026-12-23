@@ -625,7 +625,20 @@
       {
         "from": [
           31.9,
+          5.4
+        ],
+        "to": [
+          31.9,
           9.6
+        ],
+        "exterior": true
+      }
+    ],
+    "garage-w1": [
+      {
+        "from": [
+          31.9,
+          4.8
         ],
         "to": [
           31.9,
@@ -913,39 +926,57 @@
       "level": "main",
       "kind": "hip",
       "rect": [
-        27,
+        31.65,
         0,
         63.3,
         44.4
       ],
       "plate": 9.5,
-      "pitch": 3,
+      "pitch": 2,
       "overhang": 1.3,
       "pitch_source": "photos",
-      "ridge": "y",
+      "ridge": "x",
       "pitches": {
-        "x0": 19,
         "x1": 2.5
-      }
+      },
+      "ends": {
+        "x0": "gable"
+      },
+      "edges": [
+        {},
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        }
+      ]
     },
     {
       "id": "right-return-hip",
       "level": "main",
       "kind": "hip",
       "rect": [
-        58,
+        45,
         10.8,
         72.8,
-        37.3
+        37.65
       ],
       "plate": 9.5,
-      "pitch": 3,
+      "pitch": 2,
       "overhang": 1.3,
       "pitch_source": "photos",
-      "ridge": "y",
-      "pitches": {
-        "x0": 8
-      }
+      "ridge": "x",
+      "ends": {
+        "x0": "gable"
+      },
+      "edges": [
+        {},
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        }
+      ]
     }
   ],
   "chimneys": [

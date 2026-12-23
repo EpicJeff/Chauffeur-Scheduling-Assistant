@@ -279,24 +279,16 @@
             "level": "tall",
             "from": [
               -9.55,
-              -12.0
+              24.6
             ],
             "to": [
               -9.55,
-              24.6
+              -12.0
             ],
             "height": 13,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
-              [
-                -9.8,
-                -11.75
-              ],
-              [
-                -9.8,
-                24.35
-              ],
               [
                 -9.3,
                 24.85
@@ -304,6 +296,14 @@
               [
                 -9.3,
                 -12.25
+              ],
+              [
+                -9.8,
+                -11.75
+              ],
+              [
+                -9.8,
+                24.35
               ]
             ]
           },
@@ -647,7 +647,6 @@
             "sill": 7.5,
             "head": 11.5,
             "window_type": "slider",
-            "panels": 2,
             "wall": "left-w0"
           },
           {
@@ -658,7 +657,6 @@
             "sill": 7.5,
             "head": 11.5,
             "window_type": "slider",
-            "panels": 2,
             "wall": "left-w0"
           },
           {
@@ -669,7 +667,6 @@
             "sill": 1.4,
             "head": 3.6,
             "window_type": "slider",
-            "panels": 2,
             "wall": "left-w0"
           },
           {
@@ -681,7 +678,6 @@
             "head": 11.5,
             "window_type": "slider",
             "why": "Estimated side or rear opening using the photographed front units.",
-            "panels": 2,
             "wall": "left-w2"
           },
           {
@@ -693,7 +689,6 @@
             "head": 3.6,
             "window_type": "slider",
             "why": "Estimated side or rear opening using the photographed front units.",
-            "panels": 2,
             "wall": "left-w2"
           },
           {
@@ -716,7 +711,6 @@
             "head": 11.5,
             "window_type": "slider",
             "why": "Estimated side or rear opening using the photographed front units.",
-            "panels": 2,
             "wall": "left-w3"
           },
           {
@@ -728,7 +722,6 @@
             "head": 3.6,
             "window_type": "slider",
             "why": "Estimated side or rear opening using the photographed front units.",
-            "panels": 2,
             "wall": "left-w3"
           },
           {
@@ -878,13 +871,13 @@
               "level": "loggia",
               "kind": "gable",
               "rect": [
-                -9.8,
+                -9.55,
                 -7.0,
                 22.45,
                 24.6
               ],
-              "plate": 9.104166666666666,
-              "pitch": 1.45,
+              "plate": 9.333333333333334,
+              "pitch": 2,
               "overhang": 0.65,
               "pitch_source": "photos",
               "ridge": "x",
@@ -904,7 +897,8 @@
                 "x1": "hip"
               },
               "pitches": {
-                "x1": 5
+                "x1": 5,
+                "y1": 1.65
               }
             },
             {
@@ -927,7 +921,7 @@
                 {},
                 {},
                 {
-                  "overhang_ft": 0.6
+                  "overhang_ft": 0
                 }
               ]
             },
@@ -938,11 +932,11 @@
               "rect": [
                 -9.15,
                 -12.0,
-                10.95,
+                16.65,
                 -7.0
               ],
               "plate": 8.5,
-              "pitch": 1.45,
+              "pitch": 2,
               "overhang": 0.55,
               "pitch_source": "photos",
               "low_side": "y0",
@@ -950,7 +944,7 @@
               "edges": [
                 {},
                 {
-                  "overhang_ft": 0.65
+                  "overhang_ft": 0
                 },
                 {
                   "overhang_ft": 0

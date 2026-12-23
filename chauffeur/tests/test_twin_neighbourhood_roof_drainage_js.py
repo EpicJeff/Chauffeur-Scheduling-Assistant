@@ -18,8 +18,8 @@ const revisedRoofs={
  contemporary_farmhouse_c:['front-porch-shed','left-garage-gable','rear-bump-shed'],
  modern_box_a:['porch-shed','alley-shed'],
  modern_box_b:['entry-shed','corner-canopy','rear-shed'],
- split_level_b:['garage-shed','living-hip'],
- split_level_c:['garage-pent','living-hip'],
+ split_level_b:['garage-shed','living-hip','living-east-hip'],
+ split_level_c:['garage-pent','living-hip','right-return-hip'],
  neo_traditional_a:['porch-skirt','garage-wing-roof'],
  neo_traditional_d:['mudroom-hip'],
  suburban_1990s_b:['garage-wall-roof'],
@@ -47,30 +47,35 @@ const existingBeamOverruns={
  suburban_garage_a:{'entry-porch / y0 / 0':1.725,'entry-porch / y0 / 1':10.675},
 };
 
-function wallRoofContacts(body, meshes, continuousTallWing) {
+function wallRoofContacts(body, meshes) {
  const groups=new Map(), sills=new Map();
  let checked=0;
  const caster=new THREE.Raycaster(undefined,new THREE.Vector3(0,-1,0));
  const base=body.base||0;
  for(const wall of body.walls.filter(w=>w.exterior)) {
   const level=body.levels.find(l=>l.id===wall.level);
-  const wing=continuousTallWing&&body.rooms.find(r=>r.id===continuousTallWing&&
-   r.polygon.some(p=>p.every((v,i)=>v===wall.from[i]))&&r.polygon.some(p=>p.every((v,i)=>v===wall.to[i])));
-  const outline=wing?.polygon||level.outline;
-  const lower=body.roof.sections.filter(s=>body.levels.find(l=>l.id===s.level).elevation<level.elevation||
-   (wing&&s.plate<level.elevation+wall.height));
+  const wallRooms=body.rooms.filter(r=>r.level===wall.level&&[wall.from,wall.to]
+   .every(p=>r.polygon.some(q=>p.every((v,i)=>v===q[i]))));
+  const outline=wallRooms.length===1?wallRooms[0].polygon:level.outline;
+  const ceiling=level.elevation+(wall.height??level.ceiling);
+  const lower=body.roof.sections.filter(s=>{
+   const host=body.levels.find(l=>l.id===s.level);
+   // A different volume can sit at the same datum while carrying a lower
+   // plate. Roofs on the wall's own carrier still belong to that storey.
+   const adjacent=host.id!==level.id&&host.elevation===level.elevation&&s.plate<ceiling;
+   return host.elevation<level.elevation||adjacent;
+  });
   if(!lower.length)continue;
   const length=wallLength(wall), along=wall.to.map((v,i)=>(v-wall.from[i])/length);
   let outward=[along[1],-along[0]];
-  const middle=wall.from.map((v,i)=>v+along[i]*length/2+outward[i]*.1);
-  if(contains(outline,middle))outward=outward.map(v=>-v);
+  const offset=(station,distance)=>wall.from.map((v,k)=>v+along[k]*station+outward[k]*distance);
+  if(contains(outline,offset(length/2,.1)))outward=outward.map(v=>-v);
   const half=wall.footprint?wall.thickness/2:0;
   const windows=body.openings.filter(o=>o.wall===wall.id&&o.kind==='window');
   const intervals=Math.ceil(length/.25);
-  const ceiling=level.elevation+(wall.height??level.ceiling);
   for(let i=0;i<intervals;i++) {
    const station=length*(i+.5)/intervals;
-   const point=wall.from.map((v,k)=>v+along[k]*station+outward[k]*(half+.03));
+   const point=offset(station,half+.03);
    if(contains(outline,point))continue;
    const candidates=lower.flatMap(s=>{
     const height=R.sectionHeight(s,...point);
@@ -105,6 +110,57 @@ function wallRoofContacts(body, meshes, continuousTallWing) {
  }
  return {checked,sills:[...sills],falls:[...groups.values()].map(({section,wall,feet,first,last})=>
   ({section,wall,feet:+feet.toFixed(2),first:+first.toFixed(2),last:+last.toFixed(2)}))};
+}
+
+function splitLevelRoofDetails(template, body, skins) {
+ const sections=Object.fromEntries(body.roof.sections.map(s=>[s.id,s]));
+ const walls=Object.fromEntries(body.walls.map(w=>[w.id,w]));
+ const problems=[];
+ const check=(ok,description)=>{if(!ok)problems.push(description);};
+ if(template.id==='split_level_b'||template.id==='split_level_c') {
+  const living=sections['living-hip'];
+  const carrier=walls[template.id==='split_level_b'?'garage-w1-1':'living-w9-2'];
+  const west=carrier.from[0]-carrier.thickness/2;
+  const rake=R.endKind(living,'x0')==='gable'||living.low_side==='y0'&&living.gable_ends?.x0==='closed';
+  check(rake&&Math.abs(R.roofBounds(living)[0]-west)<1e-6,
+   'living roof terminates at a flush west rake');
+  const frontCorner=walls[template.id==='split_level_b'?'upper-left-w1':'upper-w1'].from[1];
+  const at=(frontCorner+living.rect[1])/2;
+  const top=R.sectionHeight(living,west,at);
+  const height=(top+living.plate)/2;
+  const origin=new THREE.Vector3((west-.32)*ft,(height+(body.base||0))*ft,-at*ft);
+  const hits=new THREE.Raycaster(origin,new THREE.Vector3(1,0,0),0,.43*ft)
+   .intersectObjects(skins.at(origin.y),false);
+  check(top>living.plate+.1&&hits.length,'cladding closes the projecting west rake');
+  if(template.id==='split_level_c') {
+   const side=sections['right-return-hip'];
+   check(R.endKind(side,'x0')==='gable'&&R.roofBounds(side)[0]===side.rect[0],
+    'return roof terminates against the main roof without a west hip');
+   const window=body.openings.find(o=>o.id.startsWith('derived-left-w2-'));
+   const wall=walls[window.wall];
+   const [a,b]=[window.at-window.width/2,window.at+window.width/2];
+   const bounds=R.roofBounds(living);
+   check(wall.from[0]-a<bounds[0]-1e-6||wall.from[0]-b>bounds[2]+1e-6||wall.from[1]>bounds[3]+1e-6,
+    'living eave leaves the full derived rear window clear');
+   const upper=sections['bedroom-hip'];
+   const peak=Math.max(...R.sectionFaces(living).flatMap(f=>f.polygon.map(p=>R.sectionHeight(living,...p))));
+   check(peak<upper.plate-1,'living ridge stays below the bedroom eave');
+  }
+ }
+ if(template.id==='split_level_a') {
+  const garage=sections['garage-gable'],arcade=sections['arcade-shed'];
+  const leftFace=walls['garage-w3'].from[0]-walls['garage-w3'].thickness/2;
+  check(R.roofBounds(garage)[0]>=leftFace-1e-6,'garage left eave ends at the west wall face');
+  const join=[R.roofBounds(arcade)[2],arcade.rect[3]];
+  check(R.sectionHeight(garage,...join)>R.sectionHeight(arcade,...join)+FASCIA.depthFt,
+   'arcade high edge and end trim tuck under the garage slope');
+  const centre=sections['loggia-side-gable'],bedroom=sections['bedroom-gable'];
+  const wall=walls['left-w1'],outer=wall.from[0]+wall.thickness/2;
+  const peak=Math.max(...R.sectionFaces(centre).flatMap(f=>f.polygon.map(p=>R.sectionHeight(centre,...p))));
+  check(peak<R.sectionHeight(bedroom,outer,(wall.from[1]+wall.to[1])/2),
+   'centre ridge meets the bedroom wall below its eave');
+ }
+ return problems;
 }
 
 function garageFrontPlane(body,meshes) {
@@ -525,9 +581,8 @@ for(const template of input.templates) {
    try {
     const meshes=slots.filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
     const body=plan.buildings[0];
-    // Churchill Downs uses a tall continuous wall from grade. It still has
-    // a lower roof contact even though both carriers start at grade.
-    const {checked,falls,sills}=wallRoofContacts(body,meshes,template.id==='split_level_a'?'left-floor':null);
+    const {checked,falls,sills}=wallRoofContacts(body,meshes);
+    const splitDetails=splitLevelRoofDetails(template,body,skins);
     const overlaps=roofOverlaps(body,meshes);
     contacts+=checked;
     const triangles=slots.reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0);
@@ -538,7 +593,8 @@ for(const template of input.templates) {
     halfStations+=joints.halfStations;
     eaveStations+=joints.eaveStations;
     valleyStations+=joints.valleyStations;
-    console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,triangles,draws:slots.length,falls,sills,overlaps,joints}));
+    console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,triangles,draws:slots.length,falls,sills,overlaps,joints,splitDetails}));
+    assert.deepEqual(splitDetails,[],'split-level roof details');
     if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
     assert.deepEqual(falls.map(({section,wall})=>[section,wall]),[]);
     assert.deepEqual(sills,[],'lower roof must clear upper window sills by 1 ft');

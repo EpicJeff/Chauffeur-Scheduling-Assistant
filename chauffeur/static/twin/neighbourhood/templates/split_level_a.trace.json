@@ -179,6 +179,7 @@
     "The shrub screens the source description’s second lower window. Only the right lower slider is visible. Left side and rear window units and their placements are estimates.",
     "A 5 ft loggia recess and four square piers with a beam stand in for the three stucco arches. The arch shapes in the loggia, window recesses and garage door surround are omitted.",
     "Wall coordinates follow the squared outline. Pitches, eave depth, rear roof continuation, chimney dimensions and opening centres/dimensions are estimated from the elevation and source outline.",
+    "The shared level outline spans both sides of the bedroom wing’s east wall. Its carrier faces the exposed side above the living roof.",
     "Derived opening derived-patio-left-w2 on left-w2: rule, not photo evidence."
   ],
   "fit_outline": [
@@ -474,6 +475,19 @@
         ],
         "exterior": true
       }
+    ],
+    "left-w1": [
+      {
+        "from": [
+          26,
+          56.1
+        ],
+        "to": [
+          26,
+          19.5
+        ],
+        "exterior": true
+      }
     ]
   },
   "openings": {
@@ -485,8 +499,7 @@
         "width": 4,
         "sill": 7.5,
         "head": 11.5,
-        "window_type": "slider",
-        "panels": 2
+        "window_type": "slider"
       },
       {
         "id": "upper-right-slider",
@@ -495,8 +508,7 @@
         "width": 4,
         "sill": 7.5,
         "head": 11.5,
-        "window_type": "slider",
-        "panels": 2
+        "window_type": "slider"
       },
       {
         "id": "lower-visible-slider",
@@ -505,8 +517,7 @@
         "width": 4,
         "sill": 1.4,
         "head": 3.6,
-        "window_type": "slider",
-        "panels": 2
+        "window_type": "slider"
       }
     ],
     "left-w2": [
@@ -518,8 +529,7 @@
         "sill": 7.5,
         "head": 11.5,
         "window_type": "slider",
-        "why": "Estimated side or rear opening using the photographed front units.",
-        "panels": 2
+        "why": "Estimated side or rear opening using the photographed front units."
       },
       {
         "id": "rear-lower-slider",
@@ -529,8 +539,7 @@
         "sill": 1.4,
         "head": 3.6,
         "window_type": "slider",
-        "why": "Estimated side or rear opening using the photographed front units.",
-        "panels": 2
+        "why": "Estimated side or rear opening using the photographed front units."
       },
       {
         "kind": "slider",
@@ -552,8 +561,7 @@
         "sill": 7.5,
         "head": 11.5,
         "window_type": "slider",
-        "why": "Estimated side or rear opening using the photographed front units.",
-        "panels": 2
+        "why": "Estimated side or rear opening using the photographed front units."
       },
       {
         "id": "left-lower-slider",
@@ -563,8 +571,7 @@
         "sill": 1.4,
         "head": 3.6,
         "window_type": "slider",
-        "why": "Estimated side or rear opening using the photographed front units.",
-        "panels": 2
+        "why": "Estimated side or rear opening using the photographed front units."
       }
     ],
     "centre-w0": [
@@ -656,13 +663,13 @@
       "level": "loggia",
       "kind": "gable",
       "rect": [
-        25.75,
+        26,
         24.5,
         58,
         56.1
       ],
-      "plate": 9.104166666666666,
-      "pitch": 1.45,
+      "plate": 9.333333333333334,
+      "pitch": 2,
       "overhang": 0.65,
       "pitch_source": "photos",
       "ridge": "x",
@@ -682,7 +689,8 @@
         "x1": "hip"
       },
       "pitches": {
-        "x1": 5
+        "x1": 5,
+        "y1": 1.65
       }
     },
     {
@@ -705,7 +713,7 @@
         {},
         {},
         {
-          "overhang_ft": 0.6
+          "overhang_ft": 0
         }
       ]
     },
@@ -716,11 +724,11 @@
       "rect": [
         26.4,
         19.5,
-        46.5,
+        52.2,
         24.5
       ],
       "plate": 8.5,
-      "pitch": 1.45,
+      "pitch": 2,
       "overhang": 0.55,
       "pitch_source": "photos",
       "low_side": "y0",
@@ -728,7 +736,7 @@
       "edges": [
         {},
         {
-          "overhang_ft": 0.65
+          "overhang_ft": 0
         },
         {
           "overhang_ft": 0

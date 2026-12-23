@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1207 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1208 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1208 (2026-12-23, node tests incl. coplanar, wall-coverage, gable-detail and roof-drainage gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): split-level neighbours use real traced plans.**
+
+Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", plan task 38.
+
+- **Three split-level houses.** `split_level_a`, `split_level_b` and `split_level_c` replace the procedural massing for the Split-level style when a lot suits one; the best-fitting plan is picked per lot as for the other traced styles. A (Lake Oswego 1970, 71.1 x 63 ft) has a tall front-gabled bedroom wing with a low window under the upper pair, a low living wing behind an open front arcade, and a front-gabled garage wing. B (Eugene 1979, 42 x 39.1 ft) has bedrooms over a two-door garage with a shed roof, a hipped low living wing, a taller rear block and a brick chimney. C (Eugene 1968, 72.8 x 44.4 ft) has hip roofs throughout, bedrooms over a two-door garage and a wide living wing with a four-pane front window. All three keep their true width and stretch only in depth.
+- **How the split shows.** Neighbours stand on flat ground, so half levels read as staggered window rows and eaves. Nothing is built below grade.
+- **Sources.** Outlines are OpenStreetMap (ODbL 1.0), simplified and squared; build years are from county property records. The photos are openly licensed (CC BY). Credits and licences are in each template's source header. The photos are not shipped.
+- **Gates.** The wall-coverage gate now also checks, on every traced house at three depths, that a wall rising above a lower roof beside it has its outside skin. Where a storey outline spans two volumes, the enclosing room decides which side is outside. The drainage gate finds lower roofs that start at the same floor height as the taller wall, and checks how the low split-level roofs end against the tall wing.
+- **Cost.** Triangles / draws at authored size: split-level A 8,154 / 12, B 19,200 / 9, C 19,745 / 9. No generator, bake or household change; no other template changes and no lighting rebake is needed.
+- **Known gaps.** A's stucco arches are square openings on piers, and its arched window recesses and rounded garage door corners are left out. C's steep upper roof tier is left out, so its roofs are plain hips. B's chimney stands about 1 ft above the rear ridge, higher than in its photo, because the chimney rule sets a minimum height above roofs within 10 ft. Side and rear windows are estimates. Each house takes one wall colour.
 
 **v2.499.1207 (2026-12-23, node tests incl. coplanar, wall-coverage, gable-detail and roof-drainage gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): modern box neighbours use real traced plans, and short walls with a second material below no longer show a black strip in the corner.**
 

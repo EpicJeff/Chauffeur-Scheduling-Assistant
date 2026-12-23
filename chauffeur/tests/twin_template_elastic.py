@@ -81,10 +81,8 @@ const openingClearances=(before,after,id)=>{
    assert.ok(len(w)-o.at-o.width/2>=end-1e-6,w.id+' / '+o.id+' end corner');
   }
   for(const [i,b] of rows.entries()){
-   // The tall Churchill Downs wall carries stacked openings on one carrier.
-   const a=id==='split_level_a'&&w.id.startsWith('left-')
-    ? rows.slice(0,i).findLast(a=>a.sill<b.head&&b.sill<a.head)
-    : rows[i-1];
+   // Only openings at overlapping heights compete for horizontal clearance.
+   const a=rows.slice(0,i).findLast(a=>a.sill<b.head&&b.sill<a.head);
    if(!a)continue;
    const oa=original(a),ob=original(b);
    const minimum=derived(a)||derived(b)?1:evidenceMinimum(gapExceptions,id+'|'+w.id+'|'+a.id+'|'+b.id,ob.at-oa.at-(oa.width+ob.width)/2,1);
