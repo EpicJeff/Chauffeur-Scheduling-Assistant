@@ -821,6 +821,47 @@ def scenario_plot_registration_preserves_fragment_edge():
           'the legacy area centroid decides which side holds the lot')
 
 
+def scenario_street_edge_refit_drops_previous_survey_frame():
+    _setup(_plan())
+    tpr.read_plot(reader=PlotReader())
+    tpr.answer_suggestion('plot-1', 'accept', building='house')
+    tpr.confirm_placement(None, [])
+    model = ts.current_model()
+    house = next(b for b in model['buildings'] if b['id'] == 'house')
+    house['survey_body'] = {'outline': [[15.375, 33.625], [49.625, 33.625],
+                                       [49.625, 53.25], [15.375, 53.25]], 'axis': 0}
+    ts.push_round(model, 'build')
+    check('survey_body' in _plan_building('house'), 'the stored house has survey evidence')
+    tpr.confirm_placement(None, [])
+    check('survey_body' in _plan_building('house'), 'confirming the same frame keeps the evidence')
+    before = _plan_building('house')
+    tpr.confirm_placement([0, 1], [])
+    after = _plan_building('house')
+    check(before['position'] != after['position'], 'the house was refit')
+    check('survey_body' not in after, 'the refit dropped evidence from the previous frame')
+
+
+def scenario_scale_uncertainty_ignores_single_edge_outlier():
+    lot = [[.12, .18], [.78, .18], [.78, .73], [.12, .73]]
+    crop = {'box': [0, 0, 1, 1], 'master': [300, 300]}
+    lengths = [99, 82.5, 128.375, 82.5]
+    fragment = {'lot': lot, 'street_edge': [0, 1],
+                'edges': [{'edge': i, 'feet': length} for i, length in enumerate(lengths)]}
+    reg = tp.plot_registration(crop, fragment)
+    check(reg.get('scale_uncertainty', 0) < .001, reg)
+
+
+def scenario_scale_uncertainty_uses_bar_with_only_one_edge():
+    lot = [[.14, .21], [.64, .21], [.64, .83], [.14, .83]]
+    crop = {'box': [0, 0, 1, 1], 'master': [280, 280]}
+    fragment = {'lot': lot, 'street_edge': [0, 1], 'edges': [{'edge': 0, 'feet': 84}],
+                'scale': {'a': lot[0], 'b': lot[1], 'feet': 105}}
+    reg = tp.plot_registration(crop, fragment)
+    check(math.isclose(math.dist(tr.apply(reg, tp.to_master(crop, lot[0])),
+                                 tr.apply(reg, tp.to_master(crop, lot[1]))), 84), reg)
+    check(math.isclose(reg.get('scale_uncertainty', 0), .25), reg)
+
+
 # --- estimates ---------------------------------------------------------------
 
 def scenario_estimate():
@@ -1033,6 +1074,9 @@ SCENARIOS = (
     scenario_confirm_edge_then_accept,
     scenario_dragged_footprint_moves_and_refits_in_one_save,
     scenario_plot_registration_preserves_fragment_edge,
+    scenario_street_edge_refit_drops_previous_survey_frame,
+    scenario_scale_uncertainty_ignores_single_edge_outlier,
+    scenario_scale_uncertainty_uses_bar_with_only_one_edge,
     scenario_plot_math,
     scenario_plot_read_needs_plot_page,
     scenario_plot_read_stores_suggestions,

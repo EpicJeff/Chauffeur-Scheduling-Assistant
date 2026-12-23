@@ -151,15 +151,28 @@ def scenario_feet_inches_refuses_non_finite():
 def scenario_fit_outline_is_fast_on_dense_outlines():
     # Re-review finding: a noisy 200-point outline took 35 s; a pause must answer in a moment.
     import random
-    import time
+    from statistics import median
+    from time import perf_counter
+    from test_twin_model_bridge import _rect_poly, _share_inside
+
     rng = random.Random(7)
     fixed = [[30 * math.cos(2 * math.pi * i / 200) + rng.uniform(-0.2, 0.2),
               18 * math.sin(2 * math.pi * i / 200) + rng.uniform(-0.2, 0.2)] for i in range(200)]
     moved = [rot(p, 4.0, shift=(2, -1)) for p in fixed]
-    start = time.perf_counter()
-    twin_register.fit_outline(moved, fixed)
-    took = time.perf_counter() - start
-    check(took < 3.0, f'{took:.1f} s')
+    reference = _rect_poly(0, 0, 109.5, 89.625)
+    target = _rect_poly(4.625, 3.375, 114.125, 93)
+    reference_times, fit_times = [], []
+    for _ in range(3):
+        start = perf_counter()
+        _share_inside(reference, target)
+        reference_times.append(perf_counter() - start)
+        start = perf_counter()
+        twin_register.fit_outline(moved, fixed)
+        fit_times.append(perf_counter() - start)
+    took, baseline = median(fit_times), median(reference_times)
+    ratio = took / baseline
+    print(f'  dense fit {took:.3f} s, reference {baseline:.3f} s, {ratio:.2f}x (3.0 s informational)')
+    check(ratio < 11, f'dense fit took {ratio:.2f}x the reference workload (limit 11x)')
 
 
 def test_from_points_exact():

@@ -399,6 +399,38 @@ class FreeBuildFixes(TestCase):
         self.assertAlmostEqual(fit['transform']['rotation'], 17)
         self.assertGreater(fit['rms'], 0)
 
+    def test_legacy_survey_body_including_porch_is_trimmed(self):
+        outline = rectangle(0, 0, 38.625, 21.375)
+        porch = dict(id='terrace', polygon=rectangle(2.75, -4.875, 31.625, 0))
+        house = dict(id='atelier', position=[0, 0], rotation=0, porches=[porch],
+                     levels=[dict(id='L1', elevation=0, outline=outline)])
+        footprint = [[18.625, 31.375], [21.375, 31.375], [21.375, 26.5], [50.25, 26.5],
+                     [50.25, 31.375], [57.25, 31.375], [57.25, 52.75], [18.625, 52.75]]
+        target = dict(id='atelier', footprint=footprint, footprint_from='plot')
+        survey = dict(axis=0, body_outline=footprint, outline=footprint, scale_uncertainty=0)
+        build = {'inputs': {'building': {'id': 'atelier'}}}
+        with patch.object(tb.twin_store, 'current', return_value=None), \
+             patch.object(tb.twin_store, 'place', return_value={'buildings': [target]}), \
+             patch.object(tb, '_base', return_value={'buildings': [house]}), \
+             patch.object(twin_place, 'accepted_survey', return_value={}):
+            base = tb._building_fit(build)
+        for rows in ({}, {'projections': [{'edge': 0, 'feet': 6.875}], 'projection_body': footprint}):
+            with self.subTest(rows=bool(rows)), \
+                 patch.object(tb.twin_store, 'current', return_value=None), \
+                 patch.object(tb.twin_store, 'place', return_value={'buildings': [target]}), \
+                 patch.object(tb, '_base', return_value={'buildings': [house]}), \
+                 patch.object(twin_place, 'accepted_survey', return_value={**survey, **rows}):
+                fit = tb._building_fit(build)
+                self.assertEqual(fit['transform'], base['transform'])
+                self.assertEqual(fit['why'], '')
+                self.assertLess(fit['rms'], 1e-6)
+                house.update(rooms=[], openings=[], roof={'sections': []})
+                notes = twin_place.apply_survey(house, fit['survey'], fit['survey_pose'], review=fit['survey_review'])
+                expected = rectangle(18.625, 31.375, 57.25, 52.75)
+                self.assertEqual({tuple(p) for p in house['survey_body']['outline']}, {tuple(p) for p in expected})
+                self.assertNotIn('survey_depth', porch)
+                self.assertEqual(any('edge' in n and 'enclosed wall' in n for n in notes), bool(rows))
+
     def test_porch_trim_accepts_small_angle_roundoff(self):
         ring = rectangle(11, 17, 35, 39)
         body = rectangle(0, 0, 24, 16)
@@ -406,6 +438,77 @@ class FreeBuildFixes(TestCase):
         clipped = twin_place.enclosed_plot_outline(ring, body, [porch],
                                                    dict(angle=-1e-9, offset=[11, 20]))
         self.assertLess(math.dist(tb._centroid(clipped), [23, 31]), 1e-6)
+
+    def test_footprint_and_survey_body_trim_in_their_own_positions(self):
+        local = rectangle(0, 0, 41.125, 23.625)
+        survey_origin = [16.625, 35.125]
+        drag = 6.75
+        body = rectangle(*survey_origin, 57.75, 58.75)
+        projected = [[16.625, 35.125], [21, 35.125], [21, 30.375], [50.75, 30.375],
+                     [50.75, 35.125], [57.75, 35.125], [57.75, 58.75], [16.625, 58.75]]
+        footprint = [[x + drag, y] for x, y in projected]
+        place = {'buildings': [dict(id='studio', footprint=footprint, footprint_from='plot')]}
+        projections = [{'edge': 0, 'feet': 6.375}]
+        build = {'inputs': {'building': {'id': 'studio'}}}
+        for includes_porch in (True, False):
+            with self.subTest(includes_porch=includes_porch):
+                porch = dict(id='gallery', polygon=rectangle(4.375, -4.75, 34.125, 0))
+                house = dict(id='studio', position=[0, 0], rotation=0, porches=[porch],
+                             levels=[dict(id='L1', elevation=0, ceiling=8.5, outline=local)],
+                             rooms=[], openings=[], roof={'sections': []})
+                ring = projected if includes_porch else body
+                survey = dict(axis=0, body_outline=ring, outline=projected, scale_uncertainty=0,
+                              projections=projections, projection_body=ring)
+                with patch.object(tb.twin_store, 'current', return_value=None), \
+                     patch.object(tb.twin_store, 'place', return_value=place), \
+                     patch.object(tb, '_base', return_value={'buildings': [house]}), \
+                     patch.object(twin_place, 'accepted_survey', return_value=survey):
+                    fit = tb._building_fit(build)
+                self.assertLess(math.dist(fit['transform']['position'], [survey_origin[0] + drag, survey_origin[1]]),
+                                1e-6)
+                notes = twin_place.apply_survey(house, fit['survey'], fit['survey_pose'], review=fit['survey_review'])
+                self.assertEqual({tuple(p) for p in house['survey_body']['outline']}, {tuple(p) for p in body})
+                self.assertEqual(any('recorded body' in note for note in notes), includes_porch)
+                if includes_porch:
+                    self.assertNotIn('projections', fit['survey'])
+                    self.assertNotIn('projection_body', fit['survey'])
+                else:
+                    self.assertEqual(fit['survey']['projections'], projections)
+                    self.assertEqual(fit['survey']['projection_body'], body)
+                    self.assertEqual(porch['survey_depth']['survey_ft'], projections[0]['feet'])
+
+    def test_separate_survey_body_keeps_footprint_heading(self):
+        body = [[0, 0], [43.75, 0], [43.75, 24.125], [35.5, 24.125],
+                [35.5, 22.875], [32.25, 22.875], [32.25, 24.125], [0, 24.125]]
+        front = rectangle(3.375, -6.625, 28.75, 0)
+        rear = rectangle(7.375, 24.125, 16.25, 28.5)
+        outer = [body[0], front[3], front[0], front[1], front[2], *body[1:-1],
+                 rear[1], rear[2], rear[3], rear[0], body[-1]]
+
+        for angle in (0, 90, 180, 270):
+            with self.subTest(angle=angle):
+                pose = dict(rotation=angle, position=[74.375, 66.125])
+                survey_body = [twin_register.to_world(pose, p) for p in body]
+                footprint = [twin_register.to_world(pose, p) for p in outer]
+                survey = dict(axis=0, body_outline=survey_body, outline=footprint, scale_uncertainty=0,
+                              projections=[{'edge': 0, 'feet': 9.375}], projection_body=survey_body)
+                house = dict(id='workshop', position=[0, 0], rotation=0,
+                             levels=[dict(id='L1', elevation=0, ceiling=8, outline=body)],
+                             porches=[dict(id='front', polygon=deepcopy(front)),
+                                      dict(id='rear', polygon=deepcopy(rear))])
+                place = {'buildings': [dict(id='workshop', footprint=footprint, footprint_from='plot')]}
+                with patch.object(tb.twin_store, 'current', return_value=None), \
+                     patch.object(tb.twin_store, 'place', return_value=place), \
+                     patch.object(tb, '_base', return_value={'buildings': [house]}), \
+                     patch.object(twin_place, 'accepted_survey', return_value=survey):
+                    fit = tb._building_fit({'inputs': {'building': {'id': 'workshop'}}})
+                notes = twin_place.apply_survey(house, fit['survey'], fit['survey_pose'], review=fit['survey_review'])
+                self.assertAlmostEqual(math.remainder(fit['transform']['rotation'] - angle, 360), 0)
+                self.assertAlmostEqual(math.remainder(fit['survey_pose']['rotation'] - angle, 360), 0)
+                self.assertFalse(fit['survey_review'])
+                self.assertEqual(house['porches'][0]['polygon'], rectangle(3.375, -9.375, 28.75, 0))
+                self.assertEqual(house['porches'][1]['polygon'], rear)
+                self.assertFalse(any('matched' in note or 'no drawn porch' in note for note in notes), notes)
 
     def test_plot_suggestion_prefers_explicit_enclosed_outline(self):
         body, projected = rectangle(5, 4, 28, 20), rectangle(5, 0, 28, 20)

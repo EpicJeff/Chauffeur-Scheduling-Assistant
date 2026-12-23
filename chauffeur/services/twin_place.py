@@ -229,8 +229,9 @@ def plot_registration(crop, fragment, edge=None) -> dict:
         except ValueError:
             if not printed:
                 raise
-    scale = (median(twin_register.from_dimension(lot[e['edge']], lot[(e['edge'] + 1) % len(lot)], e['feet'])
-                    for e in printed) if printed else bar_scale)
+    edge_scales = [twin_register.from_dimension(lot[e['edge']], lot[(e['edge'] + 1) % len(lot)], e['feet'])
+                   for e in printed]
+    scale = median(edge_scales) if edge_scales else bar_scale
     if scale is None:
         raise ValueError('A plot needs printed lot edge lengths or a scale dimension.')
     explicit_edge = edge is not None
@@ -248,6 +249,11 @@ def plot_registration(crop, fragment, edge=None) -> dict:
               if abs(area2) >= 1e-9 else [sum(p[i] for p in lot) / len(lot) for i in (0, 1)])
     if twin_register.apply(reg, centre)[1] < 0:
         reg = twin_register.from_two_points(b, a, [0, 0], [math.dist(a, b) * scale, 0])
+    uncertainty = median(abs(value / scale - 1) for value in (edge_scales or [bar_scale]))
+    if len(edge_scales) == 1 and bar_scale is not None:
+        uncertainty = abs(bar_scale / scale - 1)
+    if uncertainty > 1e-9:
+        reg['scale_uncertainty'] = uncertainty
     if printed and bar_scale is not None:
         disagreement = abs(bar_scale / scale - 1) * 100
         if disagreement > 5 and not math.isclose(disagreement, 5, abs_tol=1e-9):
@@ -301,6 +307,442 @@ def plot_suggestions(fragment, crop, reg) -> list[dict]:
                             'where': 'at the ' + where, 'name': building['name'],
                             'state': 'open', 'building': None})
     return suggestions
+
+
+def survey_building(building, crop, reg, lot, street_edge):
+    """Keep independent survey rings and printed dimensions in the lot frame."""
+    evidence = {'scale_uncertainty': reg.get('scale_uncertainty', 0),
+                'dimensions': building.get('body_dimensions', {})}
+    for key in ('outline', 'body_outline'):
+        try:
+            pixels = [to_master(crop, p) for p in building.get(key) or []]
+            evidence[key] = check_footprint([twin_register.apply(reg, p) for p in clean_outline(pixels)])
+        except ValueError:
+            continue
+        if key == 'body_outline' and building.get('projections'):
+            # Keep the original order and vertices for the reply's edge indices.
+            evidence['projection_body'] = [twin_register.apply(reg, p) for p in pixels]
+            evidence['projections'] = building['projections']
+    if 'body_outline' in evidence:
+        evidence['axis'] = twin_register.survey_axis(evidence['body_outline'], lot, street_edge)
+    return evidence
+
+
+def accepted_survey(target, lot):
+    """Use the read linked to this building, even if its accepted outline was dragged."""
+    plot = lot.get('read') or {}
+    if not plot or target.get('footprint_from') != 'plot' or target.get('footprint_read') != plot['id']:
+        return {}
+    accepted = [s for s in plot.get('suggestions', [])
+                if s.get('state') == 'accepted' and s.get('building') == target['id']]
+    if not accepted:
+        return {}
+    suggestion = next((s for s in accepted if s['id'] == target.get('footprint_suggestion')), None)
+    if suggestion is None:
+        suggestion = next((s for s in accepted if s['outline'] == target.get('footprint')), accepted[-1])
+    # Suggestion numbers track the original read index, including skipped outlines.
+    number = re.fullmatch(r'plot-([1-9]\d*)', suggestion.get('id', ''))
+    buildings = (plot.get('fragment') or {}).get('buildings', [])
+    if not number or int(number[1]) > len(buildings):
+        return {}
+    return survey_building(buildings[int(number[1]) - 1], plot['crop'], plot['registration'],
+                           plot.get('lot') or [], plot.get('street_edge') or [])
+
+
+def ground_level(building):
+    levels = sorted(building['levels'], key=lambda level: level['elevation'])
+    return next((level for level in levels if level['elevation'] >= -1e-8), levels[0])
+
+
+def _projection_depth(outline, axis, sign, edge, start, end):
+    """Farthest projection within the span of one drawn frontage."""
+    along = 1 - axis
+    depth = 0
+    for a, b in zip(outline, outline[1:] + outline[:1]):
+        lo, hi = sorted((a, b), key=lambda p: p[along])
+        span = hi[along] - lo[along]
+        if span <= 1e-8:
+            if start < lo[along] < end:
+                depth = max(depth, *(sign * (p[axis] - edge) for p in (a, b)))
+            continue
+        left, right = max(start, lo[along]), min(end, hi[along])
+        if left < right:
+            for at in (left, right):
+                value = lo[axis] + (hi[axis] - lo[axis]) * ((at - lo[along]) / span)
+                depth = max(depth, sign * (value - edge))
+    return depth
+
+
+def _printed_projection_edges(evidence, pose):
+    """Resolve printed rows to body edges in the building's fitted frame."""
+    body = evidence.get('projection_body') or []
+    edges = list(zip(body, body[1:] + body[:1]))
+    # Positive winding puts the exterior to the right of a directed edge.
+    winding = 1 if sum(a[0] * b[1] - b[0] * a[1] for a, b in edges) > 0 else -1
+    local = [twin_register.to_local(pose, p) for p in body]
+    for i, (a, b) in enumerate(edges):
+        if a == b:
+            continue
+        dx, dy = winding * (b[0] - a[0]), winding * (b[1] - a[1])
+        # The lot frame places the street on x and the lot behind it on +y.
+        side = ('right' if dy > 0 else 'left') if abs(dy) > abs(dx) else ('rear' if dx < 0 else 'front')
+        for index, row in enumerate(evidence.get('projections', [])):
+            if row.get('edge') == i or row.get('side') == side:
+                yield index, local[i], local[(i + 1) % len(local)], winding
+
+
+def _bounds(polygon):
+    return [min(p[i] for p in polygon) for i in (0, 1)] + [max(p[i] for p in polygon) for i in (0, 1)]
+
+
+def _move_projection(point, axis, sign, inner, depth, delta, setback=0):
+    distance = sign * (point[axis] - inner)
+    fraction = 1 if abs(distance - depth) <= setback else max(0, min(1, distance / depth))
+    result = list(point)
+    result[axis] += sign * delta * fraction
+    return result
+
+
+def _covered_porches(porch_bounds, roof_rect, edge, margin, *, inner=None, protected=()):
+    """Rank porch coverage in the drawn frame, ignoring incidental eave overlap.
+
+    A protected porch may have been moved off the roof's outer edge by hand; it is still covered.
+    """
+    along, sign = 1 - edge % 2, 1 if edge >= 2 else -1
+    overlaps = []
+    for porch, rect in porch_bounds:
+        wall = rect[edge ^ 2] if inner is None else inner
+        overlap = min(rect[along + 2], roof_rect[along + 2]) - max(rect[along], roof_rect[along])
+        if (overlap > 1e-6 and sign * (wall - roof_rect[edge ^ 2]) <= margin
+                and (porch['id'] in protected or abs(roof_rect[edge] - rect[edge]) <= margin)):
+            overlaps.append((overlap, rect[along + 2] - rect[along], porch['id']))
+    overlaps.sort(key=lambda match: match[0], reverse=True)
+    return [porch_id for i, (overlap, width, porch_id) in enumerate(overlaps)
+            if i == 0 or overlap > width / 2]
+
+
+def _restore_survey_depths(porches, rooms, sections, protected_porches, protected_roofs):
+    drawn_porches = [(p, _bounds((p.get('survey_depth') or {}).get('polygon')
+                               or p.get('read_geometry', {}).get('polygon') or p['polygon']))
+                     for p in porches if p.get('id') and p.get('state') not in ('ghost', 'proposal')]
+    for section in sections:
+        saved = section.get('survey_depth')
+        if not saved:
+            continue
+        current = section['rect']
+        drawn = saved.get('rect') or section.get('read_geometry', {}).get('rect')
+        delta = saved['survey_ft'] - saved['drawn_ft']
+        offsets = [-delta, -delta, delta, delta]
+        edge = min(range(4), key=lambda i: abs(current[i] - drawn[i] - offsets[i])) if drawn else None
+        porch_ids = saved.get('porch_ids')
+        if porch_ids is None:
+            # Old records either kept the first overlapping porch or omitted
+            # the link altogether. Recover the full coverage when possible.
+            porch_ids = (_covered_porches(drawn_porches, drawn, edge, max(.75, section.get('overhang', 0)),
+                                          protected=protected_porches)
+                         if edge is not None else [])
+            if not porch_ids and saved.get('porch_id'):
+                porch_ids = [saved['porch_id']]
+        if protected_porches.intersection(porch_ids):
+            saved['porch_ids'] = porch_ids
+            saved.pop('porch_id', None)
+            protected_roofs.add(section['id'])
+            continue
+        section.pop('survey_depth')
+        if section['id'] in protected_roofs:
+            continue
+        if 'rect' in saved:
+            section['rect'] = list(drawn)
+        elif edge is not None:
+            # Existing records only saved the depth change. Reverse it on
+            # the edge where it best explains the difference from the read.
+            rect = list(current)
+            rect[edge] -= offsets[edge]
+            section['rect'] = rect
+    for porch in porches:
+        saved = porch.pop('survey_depth', None)
+        if not saved or porch.get('id') in protected_porches:
+            continue
+        polygon = saved.get('polygon') or porch.get('read_geometry', {}).get('polygon')
+        if not polygon:
+            continue
+        columns = porch.get('columns', [])
+        if 'columns' in saved:
+            originals = saved['columns']
+            by_id = {column['id']: column for column in originals if column.get('id')}
+            for index, column in enumerate(columns):
+                original = by_id.get(column.get('id'))
+                if (original is None and len(columns) == len(originals) and not originals[index].get('id')
+                        and (not by_id or not column.get('id'))):
+                    original = originals[index]
+                if original is not None:
+                    column['at'] = list(original['at'])
+        elif columns:
+            # Older fits saved the polygon and depths but not the drawn post positions.
+            original, adjusted = _bounds(polygon), _bounds(porch['polygon'])
+            edge = max(range(4), key=lambda i: abs(original[i] - adjusted[i]))
+            axis, sign = edge % 2, 1 if edge >= 2 else -1
+            depth = saved['survey_ft']
+            inner = adjusted[edge] - sign * depth
+            for column in columns:
+                column['at'] = _move_projection(column['at'], axis, sign, inner, depth,
+                                                saved['drawn_ft'] - depth, max(.75, column['size']))
+        porch['polygon'] = deepcopy(polygon)
+        if room := rooms.get(porch.get('id')):
+            room['polygon'] = deepcopy(polygon)
+
+
+def apply_survey(building, evidence, pose, *, review=False):
+    """Apply documented projection depths without changing the enclosed walls."""
+    from services import twin_model, twin_plan
+
+    notes = []
+    building['flags'] = [flag for flag in building.get('flags', []) if flag.get('source') != 'site survey']
+    all_porches = twin_plan.porches(building)
+    all_sections = (building.get('roof') or {}).get('sections', [])
+    porch_rooms = {r['id']: r for r in building.get('rooms', []) if r.get('kind') == 'porch'}
+    protected_porches = {p.get('id') for p in [*all_porches, *porch_rooms.values()] if p.get('src', {}).get('person')}
+    protected_roofs = {o.get('section') for o in building.get('openings', []) if o.get('src', {}).get('person')}
+    protected_roofs.update(s['id'] for s in all_sections if s.get('src', {}).get('person'))
+    alias = building.get('porch')
+    if alias and alias.get('src', {}).get('person'):
+        protected_porches.add(alias.get('id'))
+    _restore_survey_depths(all_porches, porch_rooms, all_sections, protected_porches, protected_roofs)
+    if alias and alias.pop('survey_depth', None) and alias.get('id') not in protected_porches:
+        saved_porch = next((p for p in all_porches if p.get('id') == alias.get('id')), None)
+        if saved_porch is not None:
+            alias.update(polygon=saved_porch['polygon'], columns=saved_porch.get('columns', []))
+    if not evidence:
+        building.pop('survey_body', None)
+        return notes
+    level = ground_level(building)
+    drawn = level.get('outline') or []
+    body = evidence.get('body_outline')
+    local_axis = twin_register.survey_axis(drawn)
+    if body:
+        axis = evidence['axis']
+        building['survey_body'] = {'outline': body, 'axis': axis if axis is not None else pose['rotation']}
+        if axis is None:
+            building['survey_body']['axis_period'] = 360
+        elif local_axis is not None:
+            building['survey_body']['local_axis'] = local_axis
+    else:
+        building.pop('survey_body', None)
+    if not drawn:
+        return notes
+
+    def flag(text, at, **fields):
+        building['flags'].append({'text': text, 'at': at, 'level': level['id'], 'source': 'site survey', **fields})
+        notes.append(text)
+
+    def resize_roof(roof, edge, position, depth, projection, porch_ids):
+        other = edge ^ 2
+        if (position - roof['rect'][other]) * (1 if edge >= 2 else -1) <= 1e-6:
+            return
+        drawn_rect = list(roof['rect'])
+        roof.setdefault('read_geometry', {'rect': drawn_rect})
+        rect = drawn_rect[:]
+        rect[edge] = position
+        roof['rect'] = rect
+        roof['survey_depth'] = {'drawn_ft': depth, 'survey_ft': projection, 'rect': drawn_rect, 'porch_ids': porch_ids}
+        return True
+
+    extent = _bounds(drawn)
+    centre = twin_model._centroid(drawn)
+    if message := evidence.get('projection_review'):
+        flag(message, centre)
+    dimensions = evidence.get('dimensions') or {}
+    measured = _bounds([twin_register.to_local({'position': [0, 0], 'rotation': local_axis or 0}, p)
+                        for p in drawn])
+    for axis, name in enumerate(('width', 'depth')):
+        printed = dimensions.get(name + '_ft')
+        dimension = measured[axis + 2] - measured[axis]
+        if printed is not None and abs(printed - dimension) > .5:
+            flag(f'Site survey body {name}: {printed:g} ft. Drawn outline: {dimension:g} ft. Check the footprint.',
+                 centre)
+    if not body:
+        return notes
+
+    body_bounds = _bounds([twin_register.to_local(pose, p) for p in body])
+    outer = [twin_register.to_local(pose, p) for p in evidence.get('outline', [])]
+    outer_bounds = _bounds(outer) if outer else body_bounds
+    porches = [p for p in all_porches if p.get('id')
+               and p.get('state') not in ('ghost', 'proposal') and p.get('level', level['id']) == level['id']]
+    sections = [s for s in all_sections if s.get('state') not in ('ghost', 'proposal')
+                and s.get('plate', 0) <= level['elevation'] + level['ceiling'] + 3]
+    porch_bounds = [(p, _bounds(p['polygon'])) for p in porches]
+    covers = [(s, list(s['rect'])) for s in sections]
+
+    def frontages(pieces, edge):
+        axis, sign = edge % 2, 1 if edge >= 2 else -1
+        inner = extent[edge]
+        return [(piece, rect) for piece, rect in pieces if sign * (rect[edge] - inner) > .5
+                and sign * ((rect[axis] + rect[axis + 2]) / 2 - inner) > 0]
+
+    front_porch = [frontages(porch_bounds, edge) for edge in range(4)]
+    rows = evidence.get('projections', [])
+    candidates = [set() for _ in rows]
+    for index, a, b, winding in _printed_projection_edges(evidence, pose):
+        for edge, matches in enumerate(front_porch):
+            axis, along, sign = edge % 2, 1 - edge % 2, 1 if edge >= 2 else -1
+            normal = winding * (b[along] - a[along]) * (1 if axis == 0 else -1)
+            if sign * normal <= abs(b[axis] - a[axis]) or abs((a[axis] + b[axis]) / 2 - body_bounds[edge]) > .5:
+                continue
+            for porch, rect in matches:
+                if min(max(a[along], b[along]), rect[along + 2]) > max(min(a[along], b[along]), rect[along]) + .25:
+                    candidates[index].add((edge, porch['id']))
+    names = {p['id']: p.get('name') or p['id'] for p in porches}
+    values_by_porch = {}
+    for row, matches in zip(rows, candidates, strict=True):
+        printed = row['feet']
+        if len(matches) != 1:
+            candidates_text = ', '.join(names[pid] for pid in sorted({pid for _, pid in matches}))
+            detail = f'Possible porches are {candidates_text}.' if candidates_text else 'No drawn porch matched.'
+            flag(f'Check the {printed:g} ft site survey projection. {detail}', centre)
+            continue
+        match, = matches
+        values_by_porch.setdefault(match, set()).add(printed)
+
+    edited = set()
+    for edge, label in enumerate(('left', 'front', 'right', 'rear')):
+        axis = edge % 2
+        along = 1 - axis
+        sign = 1 if edge >= 2 else -1
+        inner = extent[edge]
+        survey_edge = body_bounds[edge]
+        projection = sign * (outer_bounds[edge] - survey_edge)
+        scale_uncertainty = evidence['scale_uncertainty']
+
+        def traced(rect):
+            return _projection_depth(outer, axis, sign, survey_edge, rect[along] + .25, rect[along + 2] - .25)
+
+        def review_trace(piece, rect, drawn_ft, values=()):
+            depth = traced(rect)
+            if outer and abs(depth - drawn_ft) > max(.5, depth * scale_uncertainty):
+                printed_text = (' Site survey prints ' + ' or '.join(f'{ft:g} ft' for ft in sorted(values)) + '.'
+                                if values else '')
+                at = [0, 0]
+                at[axis], at[along] = inner, (rect[along] + rect[along + 2]) / 2
+                flag(f'Site survey traced projection: {depth:g} ft. Drawings show {drawn_ft:g} ft.'
+                     f'{printed_text} Check the {label} side.', at, piece=piece['id'])
+
+        matches = front_porch[edge]
+        roofs = frontages(covers, edge)
+        if projection > max(.5, projection * scale_uncertainty) and not any(
+                (depth := traced(rect)) > max(.5, depth * scale_uncertainty) for _, rect in matches + roofs):
+            at = twin_model._centroid(drawn)
+            at[axis] = inner
+            flag(f'Site survey shows a {projection:g} ft projection on the {label} side with no drawn porch or overhang.', at)
+
+        coverage = {section['id']: _covered_porches(matches, cover, edge, max(.75, section.get('overhang', 0)),
+                                                   inner=inner, protected=protected_porches)
+                    for section, cover in roofs}
+        for section, _ in roofs:
+            # A roof still carrying a survey depth was kept for an edited porch. Its porches are already known.
+            linked = (section.get('survey_depth') or {}).get('porch_ids', ())
+            covered_ids = coverage[section['id']]
+            covered_ids += [p['id'] for p, _ in matches if p['id'] in linked and p['id'] not in covered_ids]
+
+        def reach(section):
+            return sign * (section['rect'][edge] - inner) + section.get('overhang', 0)
+
+        def flag_strip(porch, rect, section, depth, printed, at):
+            covered = max(depth, reach(section))
+            strip = printed - covered
+            if strip <= 1e-6:
+                return
+            start, end = max(rect[along], section['rect'][along]), min(rect[along + 2], section['rect'][along + 2])
+            spans = []
+            for other, _ in covers:
+                eave = other.get('overhang', 0) + 1e-6
+                if (other is not section and reach(other) >= printed - 1e-6
+                        and sign * (other['rect'][edge ^ 2] - inner) - eave <= covered):
+                    spans.append((other['rect'][along] - eave, other['rect'][along + 2] + eave))
+            for left, right in sorted(spans):
+                if left <= start:
+                    start = max(start, right)
+            if start >= end:
+                return
+            flag(f'Check the uncovered {strip:g} ft strip of {names[porch["id"]]} beyond the shared '
+                 f'roof {section["id"]}.', at, piece=porch['id'])
+
+        for porch, rect in matches:
+            depth = sign * (rect[edge] - inner)
+            values = []
+            for value in sorted(values_by_porch.get((edge, porch['id']), ())):
+                # 7.42 and 7'-5" are the same print.
+                if not values or value - values[-1] > .01:
+                    values.append(value)
+            review_trace(porch, rect, depth, values)
+            porch_roofs = [(section, cover) for section, cover in roofs
+                           if porch['id'] in coverage[section['id']]]
+            at = twin_model._centroid(porch['polygon'])
+            if len(values) != 1:
+                if values:
+                    printed_text = ' and '.join(f'{ft:g} ft' for ft in values)
+                    flag(f'Site survey depths disagree for {names[porch["id"]]}: {printed_text}. '
+                         f'Kept {depth:g} ft.', at, piece=porch['id'])
+                continue
+            printed, = values
+            if printed < depth / 2 or printed > 2 * depth:
+                flag(f'Check the {printed:g} ft site survey projection for {names[porch["id"]]}. '
+                     f'The drawn porch is {depth:g} ft deep.', at, piece=porch['id'])
+                continue
+            delta = printed - depth
+            if abs(delta) <= .25 or porch['id'] in protected_porches or porch['id'] in edited:
+                continue
+            if review:
+                flag(f'Check the {printed:g} ft site survey projection for {names[porch["id"]]}. Kept {depth:g} ft because the '
+                     f"drawings and the plot plan disagree about the building's shape.", at, piece=porch['id'])
+                continue
+            held = []
+            for section, cover in porch_roofs:
+                if protected_porches.intersection(coverage[section['id']]):
+                    held.append(section)  # Another porch under this roof was sized by hand.
+                elif section['id'] not in edited and section['id'] not in protected_roofs:
+                    if resize_roof(section, edge, cover[edge] + sign * delta, depth, printed, coverage[section['id']]):
+                        edited.add(section['id'])
+            if not porch_roofs:
+                # A roof that starts well behind the wall covers the porch without being sized to it.
+                held = [section for section, cover in covers
+                        if sign * (inner - cover[edge ^ 2]) > max(.75, section.get('overhang', 0))
+                        and reach(section) > .5
+                        and min(cover[along + 2], rect[along + 2]) > max(cover[along], rect[along])]
+            if delta > 0:
+                for section in held:
+                    flag_strip(porch, rect, section, depth, printed, at)
+            drawn_polygon = porch['polygon']
+            porch.setdefault('read_geometry', {'polygon': drawn_polygon})
+            porch['polygon'] = [_move_projection(p, axis, sign, inner, depth, delta) for p in porch['polygon']]
+            if room := porch_rooms.get(porch['id']):
+                room['polygon'] = deepcopy(porch['polygon'])
+            drawn_columns = []
+            for column in porch.get('columns', []):
+                original = {'at': list(column['at'])}
+                if column.get('id'):
+                    original['id'] = column['id']
+                drawn_columns.append(original)
+                column['at'] = _move_projection(column['at'], axis, sign, inner, depth, delta, max(.75, column['size']))
+            if alias and alias is not porch and alias.get('id') == porch['id']:
+                alias.update(polygon=porch['polygon'], columns=porch.get('columns', []))
+            note = f'Site survey prints {printed:g} ft for the porch depth. Drawings show {depth:g} ft.'
+            porch['survey_depth'] = {'drawn_ft': depth, 'survey_ft': printed, 'note': note,
+                                     'polygon': drawn_polygon, 'columns': drawn_columns}
+            if alias and alias.get('id') == porch['id']:
+                alias['survey_depth'] = porch['survey_depth']
+            notes.append(note)
+            edited.add(porch['id'])
+        for section, rect in roofs:
+            if (coverage[section['id']] or section['id'] in edited
+                    or sign * (rect[edge ^ 2] - inner) > .75
+                    or (depth := traced(rect)) <= max(.5, depth * scale_uncertainty)):
+                continue
+            review_trace(section, rect, sign * (rect[edge] - inner))
+    for porch in porches:
+        if saved := porch.get('survey_depth'):
+            building['flags'].append({'text': saved['note'], 'at': twin_model._centroid(porch['polygon']),
+                                      'level': level['id'], 'source': 'site survey', 'piece': porch['id']})
+    return notes
 
 
 def enclosed_plot_outline(footprint, body, porches, move, *, survey_axis=0):

@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1199 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1200 (2026-12-22).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1200 (2026-12-22, Python tests on invented fixtures plus a private replay score of the owner's house, NOT device-verified): porch depths printed on the site survey replace the drawn ones, and the survey is the reference for where a building sits.** Piece 2 of the generator round 2 build, survey part.
+
+Design `docs/design/generator-rebuilds-hand-twin-piece2.md` items 1 and 2.
+
+- **Plot read.** Each building may carry `projections` (`edge` or `side`, `feet`, `label`): porch, overhang or deck depths printed on the survey. A row is kept only when its copied label contains a dimension that supports the number and the number is under 40 ft.
+- **Printed depth on a porch.** A printed projection resizes a porch when exactly one drawn porch matches that edge and the depths differ by more than 0.25 ft. Its posts and the roofs that cover it follow; walls do not move. The porch keeps a note with both numbers. A value under half or over twice the drawn depth, one that matches no porch or several, or two different values for one porch is flagged and not applied. Nothing is resized while the drawings and the plot plan disagree about the building's shape; each skipped depth is flagged to check instead. A depth only traced from the survey outlines is flagged, never applied.
+- **Hand edits win.** A porch or roof a person edited keeps its size, and a roof stays put when any porch it covers was edited, including a changed depth, with a flag for any strip a lengthened neighbour leaves uncovered by every roof. Every fit first restores unedited pieces to their drawn depth, so refits do not accumulate and unlinking the survey restores the drawings.
+- **Survey body.** The accepted survey's enclosed outline is saved on the building as `survey_body` in the lot frame, trimmed of its porch and turned the same way as the house. Confirming a changed lot placement clears it until the next fit. Printed body width or depth more than 0.5 ft from the drawing raises a flag.
+- **Scorer.** Placement is judged against the survey body when there is one, otherwise against the hand-built house; the hand distance and rotation are always printed. It also fails when another quarter turn fits the survey better, except on near-square rectangles, which report "heading unresolved".
+- **Wall joints.** Rounded T joints that share a joint with another wall or a room closure now land on their carrier wall, so rooms there stay closed. Build saves retry a briefly locked file on Windows.
+- **Tests.** `test_twin_build_free_fixes.py`, `test_twin_build_wall_carriers.py`, `test_twin_place_reads.py`, `test_twin_score.py`, `test_twin_build.py`, `test_twin_register.py`.
+- **Cost and gaps.** No viewer or render change and no extra read; a lot plan read before this version has to be read again to pick up printed depths. On the owner's house the pool house passes every bar. The main house still misses levels, exterior and interior walls, openings, rooms, roof and porch post count. A plain rectangular body can still be placed half a turn off on its first placement, and a roof that mainly covers another porch and half or less of a lengthened one can keep its size without a flag.
 
 **v2.499.1199 (2026-12-22, node tests incl. template street bakes and a wall-coverage ray gate; manager look in Chrome on the demo street; NOT device-verified): craftsman neighbours use real traced plans, and fewer neighbour houses show holes above a porch or at the lower corners of a gable.**
 

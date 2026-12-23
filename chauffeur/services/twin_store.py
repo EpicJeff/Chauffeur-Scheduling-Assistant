@@ -1012,10 +1012,10 @@ def update_model(mutator, kind='edit', note='', changes=(), generation=None, *, 
         before = (deepcopy(_READ_MODEL) if _READ_MODEL is not None and _READ_KEY == _read_key(row)
                   else _read_round(row, row['current']))
         if building_fields is not None:
-            # Setup actions already validate these scalar fields. Publish them
-            # on the raw house, and refuse any incidental structural rewrite.
+            # Setup actions validate their scalar fields and may clear stale
+            # survey evidence. Refuse any incidental structural rewrite.
             if kind != 'edit' or not building_fields or any(
-                    not set(fields) <= {'name', 'kind', 'position', 'rotation'}
+                    not set(fields) <= {'name', 'kind', 'position', 'rotation', 'survey_body'}
                     for fields in building_fields.values()):
                 raise ValueError('Choose a building detail to change.')
             model = mutator(deepcopy(before))
@@ -1024,7 +1024,10 @@ def update_model(mutator, kind='edit', note='', changes=(), generation=None, *, 
                 if building['id'] in building_fields:
                     candidate = next(b for b in model['buildings'] if b['id'] == building['id'])
                     for field in building_fields[building['id']]:
-                        if field in candidate:
+                        if field == 'survey_body':
+                            if field not in candidate:
+                                building.pop(field, None)
+                        elif field in candidate:
                             building[field] = deepcopy(candidate[field])
             if model != expected:
                 raise ValueError('The building edit changed unrelated house records. Nothing was saved.')
