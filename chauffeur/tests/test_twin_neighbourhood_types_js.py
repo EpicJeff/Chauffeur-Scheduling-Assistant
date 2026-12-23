@@ -174,6 +174,19 @@ regression('craftsman lots pick their best matching attributed templates',()=>{
   assert.equal(result.fallback_lots,0);
  }
 });
+regression('contemporary farmhouse lots pick their best matching attributed templates',()=>{
+ const kit=kits.get('contemporary_farmhouse');
+ assert.deepEqual(kit.templates,['contemporary_farmhouse_a','contemporary_farmhouse_b','contemporary_farmhouse_c']);
+ const templates=kit.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
+ for(const t of templates){
+  const lot=templateLot(t.id,t.fit_outline??T.templateFootprint(t));
+  const result=houseTypes([lot],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,templates]]),seed:39,near:1});
+  assert.equal(result.types[0].spec.template,t.id);
+  assert.equal(result.types[0].spec.delta[0],0);
+  assert.equal(result.template_lots,1);
+  assert.equal(result.fallback_lots,0);
+ }
+});
 regression('template option rolls and palettes use the stable lot key',()=>{
  const t=structuredClone(templateA);t.optional=[{id:'entry',chance:.35,records:[t.plan.buildings[0].openings[0].id]}];
  const options={...templateOptions,templates:new Map([[suburban.id,[t]]])};

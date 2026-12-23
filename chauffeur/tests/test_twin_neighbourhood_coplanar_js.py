@@ -242,7 +242,7 @@ function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-assert.equal(input.templates.length,16);
+assert.equal(input.templates.length,19);
 let checkedEdges=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));

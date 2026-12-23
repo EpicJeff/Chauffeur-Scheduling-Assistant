@@ -512,7 +512,7 @@ const expectedCoverage={
  raised_ranch:[0,16,0],split_level:[0,16,0],cape_cod:[0,16,0],colonial:[0,16,0],
  georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[0,15,0],foursquare:[0,15,0],
  tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[0,16,0],
- contemporary_farmhouse:[0,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
+ contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
  suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
  shingle_cottage:[0,16,0],modern_box:[0,15,0],pueblo:[0,15,0],
 };
@@ -579,7 +579,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-assert.equal(cases.length,input.full?497:156,'wall probe case count');
+assert.equal(cases.length,input.full?506:165,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -607,20 +607,15 @@ def main():
     rims = sum(row['rims'] for row in rows)
     rim_drops = sum(row['rimDrops'] for row in rows)
     print('STREET_WALL_TOTALS (rim finish rays, fitted skirt faces)', rims, rim_drops)
-    assert (rims, rim_drops) == (25427, 30)
+    assert (rims, rim_drops) == (31807, 39)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
-    # The dormer now sits on the roof slope and the porch joins two skirt
-    # slopes. These move the wall, gable and exposed band samples.
-    assert totals == ((155799, 34251, 32136, 16600) if args.full else (54246, 13395, 12543, 16600))
-    # Both runs cover the same traced templates. The extra procedural cases
-    # in --full do not add samples to these checks. Fitting the upper caps
-    # on suburban_1990s_d adds 72, 80 and 84 upright siding triangles at
-    # authored, minimum and maximum depth. They also get the UV check.
-    # The lap rim count gains 24 Craftsman B faces and loses 244 brick
-    # entry-tower faces on 1990s D.
-    expected = (3147, 20, 128695, 3522)
+    # Both runs cover all three farmhouse traces at their three depths.
+    # They add 4,869 wall, 1,422 full-storey gable and 5,164 band rays.
+    assert totals == ((160668, 35673, 33558, 21764) if args.full else (59115, 14817, 13965, 21764))
+    # The additional procedural cases in --full do not add these probes.
+    expected = (3831, 20, 144683, 4032)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

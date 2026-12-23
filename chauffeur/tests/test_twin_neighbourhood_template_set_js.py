@@ -22,6 +22,12 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, temp
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'contemporary_farmhouse_a': dict(garage=[16], dormers=[], cross=['front-cross'], columns=4,
+                                    storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
+    'contemporary_farmhouse_b': dict(garage=[16], dormers=[], cross=['left-cross'], columns=3,
+                                    storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
+    'contemporary_farmhouse_c': dict(garage=[9, 9], dormers=[], cross=['left-cross', 'right-cross'], columns=6,
+                                    storeys=2, reference_author='Fireside Home Construction LLC via U.S. DOE'),
     'craftsman_a': dict(garage=[16], dormers=[], cross=['front-cross', 'entry-cross'], columns=4,
                         storeys=2, reference_author='Thrive Home Builders via U.S. DOE'),
     'craftsman_b': dict(garage=[16], dormers=[], cross=['bay-cross'], columns=4,
@@ -222,7 +228,7 @@ for(const template of input.templates){
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
   console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
-  const minimum=/^(craftsman|neo_traditional|suburban_garage)_/.test(label)?.10:.20;
+  const minimum=/^(contemporary_farmhouse|craftsman|neo_traditional|suburban_garage)_/.test(label)?.10:.20;
   assert.ok(limit>=minimum||exception,label+' must reach its style minimum or name its evidenced constraint');
   assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   if(exception){
@@ -247,7 +253,7 @@ for(const template of input.templates){
    const buried=[];
    for(const o of c.openings){
     const derived=o.id.startsWith('derived-');
-    if(!derived&&!label.startsWith('craftsman_'))continue;
+    if(!derived&&!/^(contemporary_farmhouse|craftsman)_/.test(label))continue;
     const w=c.walls.find(w=>w.id===o.wall),host=c.roof.sections.find(s=>s.id===o.section);
     const level=c.levels.find(l=>l.id===(w||host).level),sill=(w?level.elevation:host.plate)+o.sill;
     const ends=w?[-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/wallLength(w)))
@@ -300,7 +306,7 @@ for(const template of input.templates){
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
-    if(/^(craftsman|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    if(/^(contemporary_farmhouse|craftsman|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });

@@ -15,6 +15,9 @@ const {FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
 const {porchRoofEdges}=await import(file('static/twin/porch_beams.js'));
 const ft=.3048;
 const revisedRoofs={
+ contemporary_farmhouse_a:['porch-hip','alley-gable'],
+ contemporary_farmhouse_b:['inset-porch-shed','alley-gable'],
+ contemporary_farmhouse_c:['front-porch-shed','left-garage-gable','rear-bump-shed'],
  neo_traditional_a:['porch-skirt','garage-wing-roof'],
  neo_traditional_d:['mudroom-hip'],
  suburban_1990s_b:['garage-wall-roof'],
@@ -140,6 +143,21 @@ function jointProbes(body, roofs, skins, fascia, slots) {
  const roof=(p,z,far)=>{
   const hit=cast(roofs,p,z,[0,0,-1],far);
   return hit ? hit.point.y/ft-(body.base||0) : null;
+ };
+ const skinAt=(p,z,far,plane)=>{
+  const hits=new THREE.Raycaster(
+   new THREE.Vector3(p[0]*ft,(z+(body.base||0))*ft,-p[1]*ft),
+   new THREE.Vector3(0,-1,0),0,far*ft).intersectObjects(roofs,false);
+  if(!hits.length)return null;
+  const height=h=>h.point.y/ft-(body.base||0);
+  const first=hits[0],top=height(first);
+  // Standing-seam ribs rise 0.08 ft above the metal skin. Require an
+  // actual hit on the authored plane below a rib to confirm continuity.
+  if(first.object.geometry.userData.slot.id==='standing_seam'&&top>plane+.012&&top<=plane+.10){
+   const skin=hits.find(h=>Math.abs(height(h)-plane)<.012);
+   if(skin)return height(skin);
+  }
+  return top;
  };
  const section=id=>body.roof.sections.find(s=>s.id===id);
  const faults=[];
@@ -305,11 +323,11 @@ function jointProbes(body, roofs, skins, fascia, slots) {
    }).sort((a,b)=>b.b-a.b)[0];
    if(!pair)continue;
    const {s,a,b}=pair;
-   const outer=roof(far,b+.055,.075);
+   const outer=skinAt(far,b+.055,.075,b);
    if(outer===null||Math.abs(outer-b)>.012)continue;
    // Another roof's authored overlap can replace this skin near a dormer.
    // Check for that surface in the slab-thickness zone before calling a step.
-   const inner=roof(near,a+.31,.96);
+   const inner=skinAt(near,a+.31,.96,a);
    const screened=inner!==null&&inner>a+.05&&body.roof.sections.some(other=>{
     if(lower.includes(other))return false;
     const h=R.sectionHeight(other,...near);
@@ -485,6 +503,7 @@ function roofOverlaps(body,meshes) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
+assert.equal(input.templates.length,19);
 let contacts=0,halfStations=0,eaveStations=0,valleyStations=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
