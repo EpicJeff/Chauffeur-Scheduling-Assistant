@@ -453,6 +453,22 @@ function neoTraditionalRoofDetails(body, meshes, cladding, shared) {
    if(!hit||!meshes.includes(hit.object))rakeMisses.push([x,y]);
   }
  }
+ // The saddle's ends must cover the tops of both garage side walls too, or a
+ // block of siding stands beside the rear wall and dams the saddle's valley.
+ assert.ok(Math.abs(saddleBounds[0]-westFace)<1e-6&&Math.abs(saddleBounds[2]-eastFace)<1e-6,
+  'saddle ends at the outer faces of both garage side walls');
+ const dams=[];
+ let damProbes=0;
+ for(let y=rearFace+.01;y<rearFace+1;y+=.05)for(let run=.01;run<.5;run+=.04)for(const x of [westFace+run,eastFace-run]){
+  // Past the seam the garage roof takes over and runs in under the main eave.
+  if(garage.plate+(y-garage.rect[1])*garage.pitch/12>saddle.plate+run*saddle.pitch/12)continue;
+  rakeCaster.ray.origin.set(x*ft,(main.plate-.05+(body.base||0))*ft,-y*ft);
+  const [hit]=rakeCaster.intersectObjects(roofAndCladding,false);
+  damProbes++;
+  if(!hit||!meshes.includes(hit.object))dams.push([x,y]);
+ }
+ assert.ok(damProbes>100,'the strip beside the saddle was probed');
+ assert.deepEqual(dams,[],'roof covers the garage side walls beside the saddle');
  assert.deepEqual({flush:Math.abs(R.roofBounds(garage)[0]-westFace)<1e-6,uncovered:rakeMisses.length},
   {flush:true,uncovered:0},'garage left rake reaches and covers the outer wall face');
  assert.equal(garage.ridge,'x');
