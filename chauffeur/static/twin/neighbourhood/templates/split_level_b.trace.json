@@ -319,7 +319,7 @@
           39.1
         ]
       ],
-      "height": 8.75
+      "height": 7.5
     }
   ],
   "rooms": [
@@ -801,7 +801,7 @@
         0,
         12,
         28,
-        39.1
+        24
       ],
       "plate": 17.5,
       "pitch": 4,
@@ -813,7 +813,9 @@
         {
           "overhang_ft": 0.6
         },
-        {},
+        {
+          "overhang_ft": 0
+        },
         {}
       ]
     },
@@ -880,13 +882,13 @@
       "level": "upper",
       "kind": "gable",
       "rect": [
-        28,
+        -0.25,
         24,
         42,
         39.1
       ],
-      "plate": 19,
-      "pitch": 4,
+      "plate": 17.75,
+      "pitch": 5,
       "overhang": 1.25,
       "pitch_source": "photos",
       "ridge": "y",
@@ -895,7 +897,7 @@
         {},
         {},
         {
-          "overhang_ft": 0
+          "overhang_ft": 1
         }
       ]
     }

@@ -450,9 +450,14 @@ FAR_SLOPE_PINS = {
     'neo_traditional_a': dict.fromkeys(('authored', 'min', 'max'), {'main-gable/0': 11}),
     'neo_traditional_c': dict.fromkeys(('authored', 'min', 'max'), {'main-gable/1': 15.7083}),
     'neo_traditional_d': dict.fromkeys(('authored', 'min', 'max'),
-                                      {'main-front-gable/0': 9.8667, 'main-rear-gable/0': 1.6}),
+                                      {'main-front-gable/0': 9.8667, 'main-rear-gable/0': 1.6, 'mudroom-hip/0': .0322}),
     'suburban_1990s_a': dict.fromkeys(('authored', 'min', 'max'), {'garage-double-roof/0': 1.75}),
-    'suburban_1990s_c': dict.fromkeys(('authored', 'min', 'max'), {'rear-wall-saddle/1': 1.0875}),
+    # The full-width split-level rear roof stands above the bedroom roof.
+    'split_level_b': dict.fromkeys(('authored', 'min', 'max'), {'rear-gable/0': 6.6771}),
+    # The saddle's front hip and rear height now vary relative to the rear
+    # slope as the elastic bands shorten or lengthen.
+    'suburban_1990s_c': {fit: {'rear-wall-saddle/1': height}
+                       for fit, height in zip(('authored', 'min', 'max'), (1.6477, 1.1289, 1.6477))},
     'suburban_1990s_d': dict.fromkeys(('authored', 'min', 'max'),
                                      {'main-gable/0': 2.9167, 'main-gable/1': 1.75}),
     'suburban_1990s_e': {
@@ -460,7 +465,6 @@ FAR_SLOPE_PINS = {
         'min': {'body-main/0': 8.171, 'body-rear/0': 2.6, 'body-rear/1': 1.2667, 'body-right-rear/1': 8.5877},
         'max': {'body-rear/0': 2.6, 'body-rear/1': 1.2667},
     },
-    'suburban_garage_a': dict.fromkeys(('authored', 'min', 'max'), {'upper-cross/1': 3.1667}),
     'suburban_garage_c': {fit: {'entry-gable/1': height}
                          for fit, height in zip(('authored', 'min', 'max'), (.7463, .7462, .7463))},
 }

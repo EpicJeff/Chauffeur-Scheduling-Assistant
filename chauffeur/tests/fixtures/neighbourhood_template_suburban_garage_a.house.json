@@ -1062,7 +1062,7 @@
               ],
               "ridge": "x",
               "plate": 18,
-              "pitch": 3,
+              "pitch": 7.5,
               "overhang": 1,
               "pitch_source": "photos"
             },
@@ -1074,7 +1074,7 @@
                 -23.75,
                 -11.9,
                 -4.75,
-                -2.3
+                -0.8
               ],
               "ridge": "y",
               "plate": 18,
@@ -1113,7 +1113,7 @@
               "rect": [
                 -23.75,
                 -17.3,
-                2.95,
+                8.75,
                 -11.9
               ],
               "ridge": "y",
@@ -1196,7 +1196,7 @@
       }
     }
   },
-  "size": 12457,
+  "size": 12461,
   "state": {
     "place": {
       "buildings": [
@@ -1208,7 +1208,7 @@
             "storeys": 2,
             "wall_height": 9,
             "roof": "hip",
-            "pitch": 3,
+            "pitch": 7.5,
             "door_side": "front"
           }
         }

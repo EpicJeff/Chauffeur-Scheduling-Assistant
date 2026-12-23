@@ -297,18 +297,6 @@
         "id": "derived-upper-w1-1",
         "derived": "rule"
       }
-    ],
-    "dormer-w2": [
-      {
-        "width": 8.5,
-        "sill": 1.5,
-        "head": 6.5,
-        "kind": "window",
-        "split": "double_hung",
-        "at": 7.0,
-        "id": "derived-dormer-w2-1",
-        "derived": "rule"
-      }
     ]
   },
   "estimates": [
@@ -320,17 +308,16 @@
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
     "Derived opening derived-upper-w3-1 on upper-w3: rule, not photo evidence.",
     "Derived opening derived-upper-w1-1 on upper-w1: rule, not photo evidence.",
-    "Derived opening derived-dormer-w2-1 on dormer-w2: rule, not photo evidence.",
     "Derived opening derived-side-attic-front: mirrored evidenced gable unit by rule, not photo evidence."
   ],
-  "max_stretch": 0.01134,
+  "max_stretch": 0.00946,
   "fixed_axes": [
     "x"
   ],
   "elastic": {
     "y": [
       [
-        21.01,
+        24.26,
         40.59
       ]
     ]
@@ -479,6 +466,21 @@
       ]
     }
   ],
+  "wall_segments": {
+    "dormer-w2": [
+      {
+        "from": [
+          20.5,
+          20
+        ],
+        "to": [
+          6.5,
+          20
+        ],
+        "exterior": false
+      }
+    ]
+  },
   "roof_sections": [
     {
       "id": "main-side-gable",
@@ -504,7 +506,7 @@
         6.5,
         6,
         20.5,
-        20
+        24.25
       ],
       "plate": 18,
       "pitch": 6,
@@ -517,7 +519,15 @@
           "id": "shingle_siding",
           "color": "#c6b76d"
         }
-      }
+      },
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
     },
     {
       "id": "porch-sweep",

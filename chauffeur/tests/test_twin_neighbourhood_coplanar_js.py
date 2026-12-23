@@ -39,7 +39,8 @@ const ft=.3048, tolerance=.005, minArea=.01;
 const garageProbes=[[1.206,-28.776],[10.883,-28.658]];
 const ledgeProbes={
  neo_traditional_d:['main-w4','mudroom-hip',[.94,.08]],
- suburban_garage_a:['garage-w3-1','garage-gable',[.02,-1.12]],
+ // Probe the exposed garage eave ahead of the entry roof's new valley.
+ suburban_garage_a:['garage-w3-1','garage-gable',[.02,-6.65]],
  suburban_1990s_e:['garage-w3-1','garage-roof',[.06,-.14]],
 };
 // Existing conditions in landed templates, in all three depth fits. Compare

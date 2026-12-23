@@ -350,17 +350,22 @@ function shedRoofJoints(body, meshes, roofMeshes, ft) {
      if(high===null||low===null||high-low<.36||high-low>1)continue;
      // The two planes behind a cross gable can meet below its roof. Verify
      // the higher skin actually spans the seam before expecting an outside wall.
-     const covered=porches.some(porch=>{
-      if(porch.level!==upper.level||porch===upper||porch===lower)return false;
-      return [-.06,.06].every(offset=>{
-       const p=point(u,offset),h=R.sectionHeight(porch,...p);
-       if(h===null||h-ROOF_THICKNESS<high+.02)return false;
-       const origin=new THREE.Vector3(p[0]*ft,(h+base+.04)*ft,-p[1]*ft);
-       const [hit]=new THREE.Raycaster(origin,new THREE.Vector3(0,-1,0),0,.08*ft).intersectObjects(roofMeshes,false);
-       return hit&&Math.abs(hit.point.y/ft-base-h)<.012;
-      });
+     const spansEdge=(section,validHeight)=>[-.06,.06].every(offset=>{
+      const p=point(u,offset),h=R.sectionHeight(section,...p);
+      if(h===null||!validHeight(h))return false;
+      const origin=new THREE.Vector3(p[0]*ft,(h+base+.04)*ft,-p[1]*ft);
+      const [hit]=new THREE.Raycaster(origin,new THREE.Vector3(0,-1,0),0,.08*ft).intersectObjects(roofMeshes,false);
+      return hit&&Math.abs(hit.point.y/ft-base-h)<.012;
      });
-     if(covered)continue;
+     const covered=porches.some(porch=>porch.level===upper.level&&porch!==lower&&
+      spansEdge(porch,h=>h-ROOF_THICKNESS>=high+.02));
+     // A coplanar shed return carries the shingles past the authored edge.
+     // Check its built skin on both sides before ruling out a siding step.
+     const continued=upper.roof_group&&body.roof.sections.some(other=>
+      other!==upper&&other!==lower&&other.level===upper.level&&other.kind==='shed'&&
+      other.roof_group===upper.roof_group&&other.low_side===upper.low_side&&
+      spansEdge(other,h=>Math.abs(h-high)<.012));
+     if(covered||continued)continue;
      const [ox,oy]=point(u,.04), z=(high+low)/2;
      const origin=new THREE.Vector3(ox*ft,(z+base)*ft,-oy*ft);
      const direction=new THREE.Vector3(axis===0?-sign:0,0,axis===1?sign:0);
@@ -718,7 +723,8 @@ def main():
     # The split-level templates and the fitted Blackburn lot add 2,697 rim
     # finish rays and 24 fitted skirt faces. The procedural probes stay in.
     # C's pent and opening changes remove 30 rim rays and 12 skirt faces.
-    assert (rims, rim_drops) == (38484, 57)
+    # The roof changes alter which rim faces are visible at the six traces.
+    assert (rims, rim_drops) == (38266, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     # Neo-traditional C's saddle starts at the outer face, so it no longer
     # covers the shared-rake samples taken just past the wall centreline.
@@ -738,7 +744,8 @@ def main():
     print('STREET_WALL_TOTALS (exposed above an adjacent roof)', exposed)
     # The wider survey adds 11,194 rays on the original templates. C's
     # pent, wall and openings then remove 18 of those rays at its three fits.
-    assert exposed == 34847
+    # The revised roof edges shelter 367 of the previous wall samples.
+    assert exposed == 34480
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
     # The porch roofs screen 60 Denver and 90 Boulder band rays. Across
@@ -746,7 +753,8 @@ def main():
     # Nine split-level depth fits and one demo fit add (3486, 927, 927, 2051).
     # C's three fits add 171 wall rays and 225 band rays, and remove 27
     # gable rays, all on full-storey gables.
-    assert totals == ((167097, 36897, 34782, 27430) if args.full else (65544, 16041, 15189, 27430))
+    # Updated trace and fitted-demo cases occur in both rosters.
+    assert totals == ((167043, 36942, 34854, 27318) if args.full else (65490, 16086, 15261, 27318))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -756,7 +764,9 @@ def main():
     # The split-level cases add 360 corner rays and use no lap siding.
     # Neo-traditional C roof cuts add 138 lap-wall triangles, including 81
     # from the adjusted garage rake and rear saddle.
-    expected = (4659, 20, 152479, 4258)
+    # New roof cuts change the visible siding counts. The coplanar shed
+    # return replaces steps where a real roof surface spans the seam.
+    expected = (4587, 3, 150451, 4114)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 
