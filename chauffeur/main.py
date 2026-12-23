@@ -7968,7 +7968,7 @@ def house_bake_queue_finish(job_id: str, request: Request, body: dict = Body(...
     from services import twin_bake_queue
     _house_queue_actor(request, runner=True)
     return _house_queue_call(twin_bake_queue.finish, job_id, body.get('runner'),
-                             body.get('ok'), body.get('error'), body.get('mismatch'))
+                             body.get('ok'), body.get('error'), body.get('mismatch'), body.get('baked'))
 
 
 @app.post('/api/house/bake-queue/jobs/{job_id}/cancel')
@@ -8995,7 +8995,7 @@ async def house_atlas_put(key: str, request: Request):
 @app.get('/api/house/bakes')
 def house_bake_latest():
     from services import twin_bakes
-    return twin_bakes.latest_manifest()
+    return twin_bakes.editor_manifest()
 
 
 @app.post('/api/house/bakes/{key}/{page}.png')

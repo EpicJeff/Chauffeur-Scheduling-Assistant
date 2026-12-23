@@ -252,6 +252,7 @@ await check('runner_light_callback_can_cancel_before_the_next_light', async () =
   try {
     await until(()=>notified.length&&!desk.controller.state().baking,'callback cancellation');
     assert.deepEqual(notified,[1]);assert.equal(desk.controller.state().done,1);
+    assert.equal(desk.controller.state().settled,false);
   } finally {desk.controller.stop();}
 });
 await check('runner_empty_house_receipt_is_opt_in_and_default_auto_path_is_unchanged', async () => {
@@ -264,7 +265,57 @@ await check('runner_empty_house_receipt_is_opt_in_and_default_auto_path_is_uncha
   try {
     await until(()=>[...desk.server.manifests.values()].some(m=>m.complete===true)&&!desk.controller.state().baking,'empty receipt');
     assert.deepEqual([...desk.server.manifests.values()][0].lights,{});
+    assert.equal(desk.controller.state().settled,true);
   } finally {desk.controller.stop();}
+});
+await check('settled_waits_for_round_stamp_and_resets_on_new_run_and_cancel', async () => {
+  let stampStarted, releaseStamp;
+  const stamping = new Promise(resolve => stampStarted = resolve);
+  const holdStamp = new Promise(resolve => releaseStamp = resolve);
+  const desk = await context('max', null, [], {poll:0, runtime:{allowEmpty:true},
+    api:async(path, init, next) => {
+      if (init?.method === 'PUT' && JSON.parse(init.body).complete) {
+        stampStarted(); await holdStamp;
+      }
+      return next(path, init);
+    }});
+  try {
+    assert.equal(desk.controller.state().settled,false,'startup has no settlement');
+    await stamping;
+    assert.equal(desk.controller.state().settled,false,'the manifest write is still in flight');
+    releaseStamp();
+    await until(() => desk.controller.state().settled,'empty bake stamps its round');
+    const again = desk.controller.start();
+    assert.equal(desk.controller.state().settled,false,'starting another run clears settlement');
+    await again;
+    assert.equal(desk.controller.state().settled,true);
+    desk.controller.cancel();
+    assert.equal(desk.controller.state().settled,false,'cancel clears settlement');
+  } finally { releaseStamp(); desk.controller.stop(); }
+});
+await check('forced_mount_runs_once_and_resumes_the_same_job', async () => {
+  const forceRound = 'forced-job-123';
+  let first, resumed, complete;
+  first = await context('max', null, null, {poll:0, runtime:{forceRound,
+    onLight: state => { if (state.baked.length === 2) first.controller.cancel(); }}});
+  try {
+    await until(() => first.controller.state().baked.length && !first.controller.state().baking,'first claim interrupted');
+    const {key,baked} = first.controller.state();
+    assert.deepEqual(baked,['k1','k2']);
+    assert.equal(first.server.manifests.get(key).forceRound,forceRound);
+    first.controller.stop();
+    resumed = await context('max', first.server, null, {poll:0, runtime:{forceRound}});
+    await until(() => resumed.controller.state().baked.length && !resumed.controller.state().baking,'same id resumes');
+    assert.deepEqual(resumed.controller.state().baked,['h1','c1']);
+    const manifest = first.server.manifests.get(key);
+    assert.equal(manifest.complete,true);
+    assert.ok(Object.values(manifest.lights).every(entry => entry.forceRound === forceRound));
+    assert.equal(resumed.controller.state().settled,true);
+    resumed.controller.stop();
+    complete = await context('max', first.server, null, {poll:0, runtime:{forceRound}});
+    await until(() => complete.controller.state().settled,'same id can also resume a completed job');
+    assert.deepEqual(complete.controller.state().baked,[]);
+  } finally {first.controller.stop();resumed?.controller.stop();complete?.controller.stop();}
 });
 await check('merged_array_layer_limit_keeps_lights_real_time_and_accepts_the_boundary', async () => {
   const limited = await context('high',null,null,{maxArrayLayers:1,poll:0});
@@ -344,6 +395,7 @@ await check('material_revision_invalidates_bake_and_refreshes_affected_clones', 
   const desk = await context('high',null,null,{materialRole:'interior_wall'});
   try {
     await until(() => desk.controller.fresh().length === 4 && !desk.controller.state().baking, 'initial bake');
+    assert.equal(desk.controller.state().settled,true);
     const mesh = covered(desk.out.root).find(m => m.material.userData.materialId === 'material-baked');
     const clone = mesh.material;
     assert.equal(clone.userData.materialRevision,1,'metadata is present before the initial bake');
@@ -355,6 +407,7 @@ await check('material_revision_invalidates_bake_and_refreshes_affected_clones', 
       applyMaterialParams(material,{household:true,revision:2,params:{tint:'#56789a'},maps:{}},{id:'material-baked'},material.name,'high');
     }
     assert.equal(desk.controller.materialsChanged(['material-baked']), true);
+    assert.equal(desk.controller.state().settled,false);
     assert.ok(desk.controller.state().stale.length, 'revision marks existing stale state');
     assert.equal(mesh.material,clone);assert.equal(mesh.material.color.getHexString(),'56789a');
     await desk.controller.refresh();

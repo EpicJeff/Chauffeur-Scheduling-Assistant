@@ -175,14 +175,18 @@ def _mismatch(value):
     return deepcopy(value)
 
 
-def finish(job_id, runner, ok, error=None, mismatch=None):
+def finish(job_id, runner, ok, error=None, mismatch=None, baked=None):
     if type(ok) is not bool or (error is not None and not isinstance(error, str)):
         raise ValueError('Invalid bake result.')
+    if baked is not None and (type(baked) is not int or baked < 0):
+        raise ValueError('The baked count must be a non-negative integer.')
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
         _seen(runner, now)
         job.update(updated=now, heartbeat=now)
+        if baked is not None:
+            job['baked'] = baked
         if job['cancel_requested']:
             job['state'] = 'cancelled'
         elif not ok:

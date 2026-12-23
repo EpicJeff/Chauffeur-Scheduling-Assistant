@@ -211,6 +211,28 @@ def test_finish_validation_and_error():
     raises(PermissionError, queue.finish, job['id'], 'pc', True)
 
 
+def test_finish_persists_optional_baked_count():
+    seed()
+    for state, count in (('done', 0), ('failed', 2), ('cancelled', 1), ('failed', None)):
+        job = add()
+        job_id = job['id']
+        queue.claim('pc')
+        if state == 'cancelled':
+            queue.cancel(job_id)
+        for bad in (-1, True, False, 2.0, '2', []):
+            raises(ValueError, queue.finish, job_id, 'pc', False, None, None, bad)
+        if state == 'done':
+            legacy_manifest(KEY, job['round'])
+        options = {} if count is None else {'baked': count}
+        result = queue.finish(job_id, 'pc', state == 'done', **options)
+        assert result['state'] == state
+        stored = queue.get(job_id)
+        if count is None:
+            assert 'baked' not in stored
+        else:
+            assert stored['baked'] == result['baked'] == count
+
+
 def test_finish_publish_results():
     for expected in ('published', 'skipped-draft-changed', 'skipped-not-ready'):
         seed()

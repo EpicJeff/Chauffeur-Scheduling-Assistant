@@ -416,36 +416,33 @@ def latest_manifest():
     return {'key': latest[1].parent.name, 'manifest': body}
 
 
-def key_for_round(round_id) -> str | None:
-    """Newest complete bake with matching saved lighting; read manifests only.
-
-    Snapshot round evidence before taking the bake lock. Pruning callers must
-    likewise resolve their published key before taking that lock.
-    """
-    with twin_store._LOCK:
-        lighting = twin_store.round_lighting(round_id)
-        if lighting is None:
+def _matching_manifest(round_id, *, publish=False):
+    """Caller holds the store lock. Read round evidence before the bake lock."""
+    lighting = twin_store.round_lighting(round_id)
+    if lighting is None:
+        return None
+    records = {row['id']: row for row in twin_store.rounds()}
+    root = Path(twin_store.DATA_DIR) / 'bakes'
+    with _LOCK:
+        if not root.is_dir():
             return None
-        records = {row['id']: row for row in twin_store.rounds()}
-        root = Path(twin_store.DATA_DIR) / 'bakes'
-        with _LOCK:
-            if not root.is_dir():
-                return None
-            latest = None
-            for path in root.iterdir():
-                if not _KEY.fullmatch(path.name) or path.is_symlink():
-                    continue
-                manifest = path / 'manifest.json'
-                try:
-                    when = manifest.stat().st_mtime_ns
-                    body = json.loads(manifest.read_bytes())
-                except (OSError, ValueError):
-                    continue
-                if (not isinstance(body, dict) or body.get('complete') is not True
-                        or type(body.get('round')) is not int):
-                    continue
-                record = records.get(body['round'])
-                if record is None or record.get('lighting') != lighting:
+        latest = None
+        for path in root.iterdir():
+            if not _KEY.fullmatch(path.name) or path.is_symlink():
+                continue
+            manifest = path / 'manifest.json'
+            try:
+                when = manifest.stat().st_mtime_ns
+                body = json.loads(manifest.read_bytes())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(body, dict) or type(body.get('round')) is not int:
+                continue
+            record = records.get(body['round'])
+            if record is None or record.get('lighting') != lighting:
+                continue
+            if publish:
+                if body.get('complete') is not True:
                     continue
                 try:
                     created = datetime.fromisoformat(record['created']).timestamp()
@@ -453,9 +450,22 @@ def key_for_round(round_id) -> str | None:
                     continue  # No trustworthy evidence that this bake belongs to this round.
                 if when / 1_000_000_000 < created:
                     continue
-                if latest is None or when > latest[0]:
-                    latest = (when, path.name)
-            return latest[1] if latest else None
+            if latest is None or when > latest[0]:
+                latest = (when, {'key': path.name, 'manifest': body})
+        return latest[1] if latest else None
+
+
+def editor_manifest():
+    """Prefer the newest bake for the current lighting, even if unfinished."""
+    with twin_store._LOCK:
+        return _matching_manifest(twin_store.current_id()) or latest_manifest()
+
+
+def key_for_round(round_id) -> str | None:
+    """Newest complete bake with trustworthy matching saved lighting."""
+    with twin_store._LOCK:
+        match = _matching_manifest(round_id, publish=True)
+        return match['key'] if match else None
 
 
 def status(current_round):

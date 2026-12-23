@@ -165,7 +165,7 @@ export function staleLightStatus(ids, names, reasons, grid = false) {
 }
 
 export function mountBake(view, root, { host, mode = 'manual', parent = false, display = true, disabledReason = '', blocked = () => '', controls = view.controls, layout: requestedLayout, poll: pollMs = 10000,
-  expectedKey = null, allowEmpty = false, onLight = null, background = null,
+  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
   // A fetch that rejects is the network being away, which the poll rides out in silence.
@@ -206,7 +206,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     return snapshot;
   };
   let layers = [], bankBase = [], layerOverflow = false, baker = null, codec = null, running = false, pendingForce = false, pendingRun = false;
-  let dragging = false, stillAt = performance.now(), generation = 0, runningGeneration = null;
+  let dragging = false, stillAt = performance.now(), generation = 0, runningGeneration = null, settledGeneration = null;
   let progress = { done: 0, total: 0 }, stale = [], timer = null, patched = false;
   let failure = '', failureSource = null, errorReason = null, manifestText = null, initialized = false, mounting = null, manifestRead = false;
   let editorKey = null, editorManifest = null, editedRound = false, materialDirty = false;
@@ -223,7 +223,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const presentGrids = new Set();
   let blockReason = blocked();
   let authPaused = false, manualWait = false, retryAt = null, retryTimer = null, retryAttempts = 0, lapseStreak = 0;
-  let forceIntent = null, resumePending = false;
+  let forceIntent = forceRound, resumePending = false;
   const signOutMessage = 'Home Assistant signed this tab out. Open Chauffeur in Home Assistant (or use your usual app address), then press Resume.';
   const needsResume = () => allowed || canBake && !permissionChecked;
   function clearRetry() { retryTimer = null; retryAt = null; }
@@ -966,7 +966,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (force) forceIntent = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
     failure = ''; failureSource = null; errorReason = null; mismatch = null;
     progress = {...(inspectOnly ? {done: force ? 0 : progress.done, total: lights.length} : {done: 0, total: 0}), grid: progress.grid};
-    running = true; runningGeneration = generation; showProgress();
+    running = true; runningGeneration = generation; settledGeneration = null; showProgress();
     const mine = generation, input = lightsKey;
     try {
       if (inspectOnly) {
@@ -1041,13 +1041,19 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (inspectOnly) manifestText = null;
         await loadPages();
       }
-      // Publish completion for the current house round.
-      if (valid() && mine === generation && input === lightsKey && !(await baker.staleLights()).length) {
-        await baker.settle(); forceIntent = null; retryAttempts = 0;
-        if (inspectOnly) { materialDirty = false; await loadPages(); }
-        if (!automatic) requested = false;
-        if (!authPaused) { clearRetry(); manualWait = false; clearFailure(); }
-      }
+      // A competing publication can change the lights while settle takes the lease.
+      const current = () => valid() && mine === generation && input === lightsKey;
+      if (!current() || (await baker.staleLights()).length || !current()) return;
+      await baker.settle();
+      if (!current()) return;
+      const settled = !(await baker.staleLights()).length;
+      if (!current()) return;
+      forceIntent = null; retryAttempts = 0;
+      if (inspectOnly) { materialDirty = false; await loadPages(); }
+      if (!current()) return;
+      if (settled) settledGeneration = mine;
+      if (!automatic) requested = false;
+      if (!authPaused) { clearRetry(); manualWait = false; clearFailure(); }
     } catch (error) {
       if (baker && !baker.forcePending()) forceIntent = null;
       if (baker) progress = bakeProgress();
@@ -1066,8 +1072,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     prepare(lights,manifest?.ownership,manifest);
     await loadPages(); if (!valid()) return;
     showProgress();
-    if (automatic && allowed) run(false, recordsConfirmed ? records : null);
     initialized = true;
+    if (automatic && allowed) run(false, recordsConfirmed ? records : null);
   }
   async function refresh() {
     controller.syncBlocked();
@@ -1083,6 +1089,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const changed = snapshot !== null && projection(snapshot) !== projection(records);
     if (snapshot !== null) { records = snapshot; recordsConfirmed = true; }
     if (changed && atlas && !inspectOnly) {
+      settledGeneration = null;
       packed = bakeLayout(atlas, layout, lights, packed?.ownership, packed?.entries, records, view.materialManifest);
       // Re-evaluate exact keys even when the published manifest is unchanged.
       manifestText = null;
@@ -1135,11 +1142,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // work holds the old plan throughout, so it is not handed another one.
     adopt(next) {
       if (running || !valid()) return false;
+      if (round !== next) settledGeneration = null;
       round = view.bakePlan = next; return true;
     },
     // Publish uses the same persisted completeness and freshness as the bake control.
     // Denied permission settles startup without needing a manifest read.
-    state: () => ({ checking: !permissionChecked || allowed && !manifestRead,
+    state: () => ({ checking: !permissionChecked || allowed && !manifestRead || automatic && !initialized,
+      settled: !running && valid() && settledGeneration === generation,
       complete: valid() && (inspectOnly ? editorManifest : pageManifest)?.complete === true
         && !editedRound && !materialDirty && !lightsReason && manifestText !== null
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
