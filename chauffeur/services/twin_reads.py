@@ -205,8 +205,9 @@ distance between the two outlines. Return
 invent planting or furnishings. Return {"pool":{"polygon":[[0.1,0.1],
 [0.3,0.1],[0.3,0.4]],"depth_ft":5},"hardscape":[{"kind":"patio",
 "polygon":[[0.4,0.1],[0.8,0.1],[0.8,0.5]]}],"fire_pit":{"at":[0.5,0.7],
-"radius_ft":3},"retaining_walls":[{"from":[0.1,0.8],"to":[0.9,0.8],
-"height_ft":2}]}.''',
+"radius_ft":3},"retaining_walls":[{"line":[[0.1,0.8],[0.9,0.8]],
+"height_ft":2}]}. A retaining wall's line is a list of exactly two points,
+its two ends.''',
 }
 PROMPTS = {kind: prompt + _CROP_RULES for kind, prompt in PROMPTS.items()}
 PROMPTS['finishes'] = FINISHES_PROMPT
@@ -1999,6 +2000,22 @@ def parse(kind, answer, context=None):
             building['projections'] = rows
         return building
 
+    def retaining_wall(row, path):
+        required = {**segment, 'height_ft': positive}
+        if isinstance(row, dict) and 'line' in row:
+            line = row['line']
+            line_path = path + '.line'
+            if isinstance(line, list) and len(line) == 2:
+                start = v.point(line[0], line_path)
+                end = v.point(line[1], line_path)
+                if start is not None and end is not None:
+                    return v.fields({**row, 'from': start, 'to': end}, path, required)
+            else:
+                v.bad(line_path, 'expected a list of exactly two points')
+            if 'from' not in row or 'to' not in row:
+                return None
+        return v.fields(row, path, required)
+
     lists = {
         'edges': plot_edge,
         'photos': photo, 'shells': shell,
@@ -2015,7 +2032,7 @@ def parse(kind, answer, context=None):
                                         {'confidence': confidence, 'why': v.text}),
         'buildings': plot_building,
         'hardscape': lambda x, p: v.fields(x, p, {'kind': v.text, 'polygon': v.polygon}),
-        'retaining_walls': lambda x, p: v.fields(x, p, {**segment, 'height_ft': positive}),
+        'retaining_walls': retaining_wall,
     }
     fields = {
         'sheet_roles': ('pages',),

@@ -1,6 +1,13 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1209 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1210 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1210 (2026-12-23, Python tests plus eight live reads of one lot plan, NOT device-verified): a lot plan with retaining walls no longer stops a rebuild.** Generator round 2 build.
+
+- **Fault.** The yard read asked for each retaining wall as separate `from` and `to` points while every other feature in the same reply is a list of points. In four of five recorded live reads the model mixed the two forms and returned invalid JSON. When the one retry failed too, the lot build stopped.
+- **Fix.** The read now asks for each wall as a two-point `line`. The parser (`twin_reads.parse`) turns it into the same `from`/`to` shape as before, so saved reads and builds are unchanged and the old form still works. A malformed line drops that wall with a named problem and keeps the others.
+- **Checked.** Eight of eight live reads with the new wording were valid on the first try and kept both retaining walls. Tests in `test_twin_reads.py`.
+- **Gaps.** A reply that is still malformed after the retry stops the lot build as before, with the offer to read it again.
 
 **v2.499.1209 (2026-12-23, node tests incl. coplanar, wall-coverage, gable-detail and roof-drainage gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): split-level neighbours use real traced plans.**
 

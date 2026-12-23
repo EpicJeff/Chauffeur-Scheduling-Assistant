@@ -101,6 +101,32 @@ def scenario_each_kind_parses_its_fixture():
               f'{kind}: a clean answer passes through unchanged apart from documented defaults')
 
 
+def test_site_retaining_wall_formats():
+    segment = {'from': [0.2, 0.3], 'to': [0.7, 0.3], 'height_ft': 3}
+    line = [segment['from'], segment['to']]
+    for row in (segment, {'line': line, 'height_ft': 3},
+                {**segment, 'from': [0.4, 0.5], 'line': line}):
+        fragment, problems = twin_reads.parse('site', {'retaining_walls': [row]})
+        check(fragment == {'retaining_walls': [segment]} and not problems,
+              (fragment, problems))
+
+    for invalid in (line[:1], line + [[0.8, 0.3]], 'invalid', [line[0], [1.5, 0.3]]):
+        fragment, problems = twin_reads.parse('site', {'retaining_walls': [
+            {'line': invalid, 'height_ft': 3}, {'line': line, 'height_ft': 3}]})
+        check(fragment == {'retaining_walls': [segment]}, (fragment, problems))
+        check(problems and all(p.startswith('site.retaining_walls[0].line:') for p in problems),
+              problems)
+
+    fragment, problems = twin_reads.parse('site', {'retaining_walls': [
+        {**segment, 'line': line[:1]}]})
+    check(fragment == {'retaining_walls': [segment]}, (fragment, problems))
+
+
+def test_site_retaining_wall_prompt():
+    prompt = twin_reads.PROMPTS['site']
+    check('"line":[[' in prompt and '"from"' not in prompt and '"to"' not in prompt, prompt)
+
+
 def scenario_out_of_range_points_are_named_not_kept():
     frag, problems = twin_reads.parse('walls', {'walls': [{'from': [0.1, 0.1], 'to': [1.4, 0.1], 'exterior': True},
                                                           {'from': [0.1, 0.1], 'to': [0.9, 0.1], 'exterior': True}]})
@@ -1403,6 +1429,7 @@ def test_heights_opening_marks_and_legacy_reply():
 if __name__ == '__main__':
     failed = []
     for fn in (test_heights_opening_marks_and_legacy_reply,
+               test_site_retaining_wall_formats, test_site_retaining_wall_prompt,
                test_plain_stream_parse_retry, test_plain_parse_retry, scenario_kinds_and_output_caps_are_pinned,
                scenario_each_kind_parses_its_fixture,
                scenario_out_of_range_points_are_named_not_kept,
