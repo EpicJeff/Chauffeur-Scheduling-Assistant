@@ -2584,8 +2584,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // A roof bearing on this wall's plate can cover just one side of its
       // footprint. The station fit gives both sides the same height, which
       // can leave a flat strip above the low end of the shingle plane.
-      const bearingFaces = tracedStreet && exterior && clipRoof && !role && profile.footprint &&
-        ordered.some(l => l.elevation > elevation)
+      const topStorey = tracedStreet && !ordered.some(l => l.elevation > elevation);
+      const bearingFaces = tracedStreet && (exterior || topStorey) && clipRoof && !role && profile.footprint
         ? allSections.filter(s => s.level === activeSurface.level &&
           Math.abs(s.plate - elevation - (activeSurface.height ?? levels[s.level]?.ceiling ?? 9)) < .01)
           .flatMap(s => roofClipFaces.get(s)) : [];
@@ -2617,7 +2617,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           // Allow the rise across the thickness of this wall. A cap higher
           // than that belongs to a wall that continues above the roof.
           const crossfall = Math.abs(sx * matrix.elements[8] - sy * matrix.elements[10]) * thickness;
-          if (proud <= .008 || proud > crossfall + .008) continue;
+          // At an upper roof junction the station fit can also inherit the
+          // other roof's plane for a small part of the meeting edge.
+          if (proud <= .008 || proud > crossfall + (topStorey ? .025 : .008)) continue;
           parts = parts.flatMap(part => {
             const tucked = p => surface(p) - ROOF_THICKNESS / 2;
             const planes = [...distances, p => part.ceiling(p) - tucked(p)];
@@ -2797,14 +2799,25 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const a = edges[i], c = edges[i + 1], mid = (a + c) / 2;
             const ta = Math.min(hi, top(a, mid)), tc = Math.min(hi, top(c, mid));
             if (ta <= lo && tc <= lo) continue;
-            const shape = new THREE.Shape([[a, lo], [c, lo], [c, Math.max(lo, tc)], [a, Math.max(lo, ta)]].map(p => new THREE.Vector2(...p)));
-            const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.09, bevelEnabled: false, steps: 1 });
-            separateRoofContact(geo, a, c, top(a, mid), top(c, mid), offset + sign * (thickness / 2 + 0.045) - 0.045);
-            geo.translate(0, 0, offset + sign * (thickness / 2 + 0.045) - 0.045);
             const side = sign > 0 ? 'right' : 'left';
             const lower = profile.cladding && hi <= claddingTop;
-            panel(geo, lower ? profile.cladding.material : profile.materials?.[side] || wallMat,
-              lower ? profile.cladding.ref : profile.refs?.[side], side, 'batten', false);
+            const material = lower ? profile.cladding.material : profile.materials?.[side] || wallMat;
+            const ref = lower ? profile.cladding.ref : profile.refs?.[side];
+            const depth = offset + sign * (thickness / 2 + 0.045) - 0.045;
+            if (roofCaps && !Number.isFinite(hi)) {
+              const ring = [[a,depth],[c,depth],[c,depth+.09],[a,depth+.09]];
+              const fitted = roofCaps(ring, ([u]) => ta + (tc - ta) * (u - a) / (c - a));
+              if (fitted.length !== 1 || fitted[0].ring !== ring) {
+                for (const [, geometry] of footprintPanel(ring, a, c, lo, ta, tc, () => fitted))
+                  panel(geometry, material, ref, side, 'batten', false);
+                continue;
+              }
+            }
+            const shape = new THREE.Shape([[a, lo], [c, lo], [c, Math.max(lo, tc)], [a, Math.max(lo, ta)]].map(p => new THREE.Vector2(...p)));
+            const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.09, bevelEnabled: false, steps: 1 });
+            separateRoofContact(geo, a, c, top(a, mid), top(c, mid), depth);
+            geo.translate(0, 0, depth);
+            panel(geo, material, ref, side, 'batten', false);
           }
         }
       }
@@ -4877,6 +4890,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       // Room boundaries stop at the wall lines. Their slab plus these mitred
       // wall footprints fills the level through to its exterior faces.
+      const rimBattens = new Map();
       if (l.id !== first.id && (!patch || patch.floors.has(l.id))) for (const wall of b.walls.filter(w => w.level === l.id && w.exterior
         && w.kind !== 'separator' && w.state !== 'ghost' && w.footprint?.length === 4)) {
         use({ ...l, id: `floor:${l.id}` }, 'floor', `floor:${l.id}`);
@@ -4900,26 +4914,96 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const [start, end] = stations.map(at);
         const side = sign > 0 ? 'right' : 'left', ref = surfaceRef('siding', l, wall.faces?.[side]);
         const material = mat('siding', l, ref);
+        const battened = materialKitFor({siding:ref}).materials.siding?.asset === 'board_and_batten';
         const contacts = lowerRoofFaces.flatMap(({polygon: face, plane: [a, c, k]}) =>
           clipBoundarySegment(start, end, [face]).map(([p, q]) => {
             const lo = station(p), hi = station(q);
             const height = ([x, y]) => a * x + c * y + k;
             return {lo, hi, height};
           }));
+        // The roof supplies a skirt only where the exterior wall below does
+        // not already close the facade. Use that wall's actual panel top,
+        // including its mitre, rather than the centreline or nominal plate.
+        const covers = battened && contacts.length ? supportingWalls.flatMap(({w, l: host, outward: normal, dx, dy, panels}) => {
+          if (!lowerIds.has(w.level) || !w.footprint) return [];
+          const edge = outerWallEdge(w, normal);
+          if (edge.length !== 2 || edge.some(p => Math.abs(outward[0] * (p[0] - start[0]) +
+            outward[1] * (p[1] - start[1])) > 1e-5)) return [];
+          const bounds = edge.map(station).sort((a, c) => a - c);
+          const origin = station(w.from), directionDot = dx * direction[0] + dy * direction[1];
+          return panels.flatMap(([a, c, ta, tc]) => {
+            const u = origin + a * directionDot, v = origin + c * directionDot;
+            const lo = Math.max(bounds[0], Math.min(u, v)), hi = Math.min(bounds[1], Math.max(u, v));
+            if (hi - lo < 1e-6) return [];
+            const slope = (tc - ta) / (v - u);
+            return [{lo, hi, height: t => host.elevation + ta + slope * (t - u)}];
+          });
+        }) : [];
         for (const {polygon: area, top} of parts) {
           const bottom = top - FLOOR_SLAB_FT;
           const min = Math.min(...area.map(station)), max = Math.max(...area.map(station));
           const touching = contacts.filter(({lo, hi}) => hi > min + 1e-6 && lo < max - 1e-6);
-          const cuts = [...new Set([min, max, ...touching.flatMap(({lo, hi}) => [Math.max(min, lo), Math.min(max, hi)])])]
+          const boundaries = [...touching, ...covers.filter(({lo, hi}) => touching.some(s => lo < s.hi && hi > s.lo))];
+          const cuts = [...new Set([min, max, ...boundaries.filter(({lo, hi}) => lo < max && hi > min)
+            .flatMap(({lo, hi}) => [Math.max(min, lo), Math.min(max, hi)])])]
             .sort((a, c) => a - c);
           const spans = cuts.slice(1).map((hi, i) => {
             const lo = cuts[i], mid = (lo + hi) / 2;
             const contact = touching.filter(row => row.lo <= mid && row.hi >= mid)
               .reduce((best, row) => !best || row.height(at(mid)) > best.height(at(mid)) ? row : best, null);
-            return {lo, hi, contact};
+            const cover = contact && covers.find(row => row.lo <= mid && row.hi >= mid);
+            const drops = contact && Math.min(contact.height(at(lo)), contact.height(at(hi))) < bottom;
+            return {lo, hi, contact, cover, drops};
           });
           let geometry;
-          if (!spans.some(({lo, hi, contact}) => contact && Math.min(contact.height(at(lo)), contact.height(at(hi))) < bottom)) {
+          const edge = battened ? area.filter(p => Math.abs(outward[0] * (p[0] - start[0]) +
+            outward[1] * (p[1] - start[1])) < 1e-5).map(station).sort((a,c)=>a-c) : [];
+          const faceSpans = [];
+          if (edge.length >= 2) for (const span of spans) {
+            const lo = Math.max(span.lo, edge[0]), hi = Math.min(span.hi, edge.at(-1));
+            if (hi - lo < 1e-6) continue;
+            const roof = u => span.contact ? span.contact.height(at(u)) - ROOF_THICKNESS : bottom;
+            const under = u => Math.min(bottom, Math.max(roof(u), span.cover?.height(u) ?? -Infinity));
+            const breaks = [lo, hi];
+            // Each part must be planar. Otherwise a diagonal can hang below
+            // the wall where the sloped garage roof meets the flat slab.
+            const cover = span.cover ? u => span.cover.height(u) : () => bottom;
+            for (const distance of [u => roof(u) - bottom, u => cover(u) - bottom, u => roof(u) - cover(u)]) {
+              const a = distance(lo), c = distance(hi);
+              if (a * c < 0) breaks.push(lo + (hi - lo) * a / (a - c));
+            }
+            breaks.sort((a,c)=>a-c);
+            for (let i = 1; i < breaks.length; i++) {
+              const a = breaks[i-1], c = breaks[i];
+              if (c - a < 1e-6) continue;
+              const za = under(a), zc = under(c), slope = (zc-za)/(c-a);
+              const last = faceSpans.at(-1);
+              if (last && Math.abs(last.hi-a)<1e-6 && Math.abs(last.top-za)<1e-6 && Math.abs(last.slope-slope)<1e-6) {
+                last.hi = c; last.top = zc;
+              } else {
+                faceSpans.push({lo:a,hi:c,bottom:za,top:zc,slope});
+              }
+            }
+          }
+          if (battened && faceSpans.some(span => Math.min(span.bottom, span.top) < bottom - 1e-6)) {
+            // Keep the slab body at its normal thickness. Only the outside
+            // siding needs to reach a lower roof. Extruding each roof-cut
+            // interval through the slab made exposed returns at its corners.
+            const shell = polygon(area, bottom, top), {position:p,normal:n} = shell.attributes;
+            const positions = [];
+            for (let i = 0; i < p.count; i += 3) {
+              if (n.getX(i)*outward[0] - n.getZ(i)*outward[1] > .999 && [i,i+1,i+2].every(j =>
+                Math.abs(outward[0]*(p.getX(j)-start[0]) + outward[1]*(-p.getZ(j)-start[1])) < 1e-5)) continue;
+              for (let j = i; j < i + 3; j++) positions.push(p.getX(j), -p.getZ(j), p.getY(j));
+            }
+            shell.dispose();
+            for (const span of faceSpans) {
+              const a = at(span.lo), c = at(span.hi), foot = [...a, span.bottom], toe = [...c, span.top];
+              const first = [...a, top], last = [...c, top];
+              positions.push(...(sign > 0 ? [foot,toe,last,foot,last,first] : [foot,last,toe,foot,first,last]).flat());
+            }
+            geometry = roofGeometry(positions);
+          } else if (battened || !spans.some(({drops}) => drops)) {
             geometry = polygon(area, bottom, top);
           } else {
             const strips = spans.flatMap(({lo, hi, contact}) => {
@@ -4946,7 +5030,30 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             uv.setXY(i, station([position.getX(i), -position.getZ(i)]), position.getY(i) - l.elevation);
           }
           tagPart(mesh(local[l.id], geometry, material, null, ownerKey({buildingId:b.id,pieceId:wall.id}), ref, side), 'floor');
+          if (!battened) continue;
+          const {matrix} = wallBasis(wall.from, wall.to, 0);
+          const key = JSON.stringify([material.uuid, ref.uv || null]);
+          if (!rimBattens.has(key)) rimBattens.set(key, {material, ref, strips:[]});
+          const {strips} = rimBattens.get(key);
+          // Match the upper wall's one-foot stations and its mitred end.
+          for (let u = .5; u < length; u += 1) for (const span of faceSpans) {
+            const lo = Math.max(u - .07, span.lo), hi = Math.min(u + .07, span.hi);
+            if (hi - lo < 1e-5) continue;
+            const g = boxGeometry(hi - lo, top - bottom, .09).translate((lo + hi) / 2,
+              (top + bottom) / 2, sign * (wall.thickness / 2 + .045));
+            const p = g.attributes.position;
+            for (let i = 0; i < p.count; i++) if (Math.abs(p.getY(i) - bottom) < 1e-5)
+              p.setY(i, span.bottom + (p.getX(i) - span.lo) * span.slope);
+            g.computeVertexNormals();
+            strips.push(g.applyMatrix4(matrix));
+          }
         }
+      }
+      for (const {material, ref, strips} of rimBattens.values()) if (strips.length) {
+        const geometry = mergeGeometries(strips);
+        strips.forEach(g => g.dispose());
+        const batten = mesh(local[l.id], geometry, material, null, null, ref, 'batten');
+        batten.userData.bakePart = 'batten';
       }
       stopLevel();
     }

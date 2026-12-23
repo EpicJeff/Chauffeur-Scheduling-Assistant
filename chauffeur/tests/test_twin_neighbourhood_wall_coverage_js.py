@@ -57,6 +57,93 @@ function bandSamples(lo,hi) {
  return Array.from({length:Math.max(0,count)},(_,i)=>lo+(hi-lo)*(i+.41)/count);
 }
 
+// A rim carrying board-and-batten siding must join the facade without
+// masking the lower wall or interrupting the upper wall's batten rhythm.
+function boardRimCoverage(body, meshes, roofMeshes, ft) {
+ const misses=[];
+ let rays=0;
+ const part=h=>{
+  const start=h.object.userData.faceStarts[h.faceIndex];
+  return h.object.geometry.userData.partRanges.find(r=>start>=r.start&&start<r.start+r.count)?.kind;
+ };
+ for(const wall of body.walls.filter(w=>w.exterior&&w.footprint)) {
+  const level=body.levels.find(l=>l.id===wall.level);
+  if(!body.levels.some(l=>l.elevation<level.elevation))continue;
+  const length=wallLength(wall),[dx,dy]=wall.to.map((v,i)=>(v-wall.from[i])/length);
+  const midpoint=wall.from.map((v,i)=>(v+wall.to[i])/2);
+  const sign=contains(level.outline,[midpoint[0]+dy*.1,midpoint[1]-dx*.1])?-1:1;
+  const outward=new THREE.Vector3(sign*dy,0,sign*dx);
+  for(let station=.5;station<length;station+=1) {
+   const [x,y]=wall.from.map((v,i)=>v+[dx,dy][i]*station);
+   const hitAt=z=>{
+    const start=wall.thickness/2+.4;
+    const origin=new THREE.Vector3(x*ft,(z+(body.base||0))*ft,-y*ft).addScaledVector(outward,start*ft);
+    return new THREE.Raycaster(origin,outward.clone().negate(),0,(start+.001)*ft)
+     .intersectObjects(meshes.at(origin.y),false);
+   };
+   const hasUpperBatten=hitAt(level.elevation+.07).some(h=>part(h)==='batten'&&
+    h.object.geometry.userData.slot.id==='board_and_batten');
+   for(const inset of [.13,.4,.67,.87,1.08,1.28,1.48,1.68,1.88]) {
+    const z=level.elevation-inset,hits=hitAt(z);
+    const rim=hits.find(h=>part(h)==='storey_rim'&&h.object.geometry.userData.slot.id==='board_and_batten'&&
+     Math.abs(h.distance/ft-.4)<.005);
+    if(!rim||hits[0].object.geometry.userData.slot.slot==='roof')continue;
+    if(inset>.8) {
+     // A side roof can be parallel to the horizontal ray yet entirely
+     // cover the panel below the shingles at the wall line.
+     const origin=rim.point.clone().addScaledVector(outward,.001*ft);
+     origin.y=(level.elevation+(body.base||0)+.01)*ft;
+     if(new THREE.Raycaster(origin,new THREE.Vector3(0,-1,0),0,(inset+.01)*ft)
+      .intersectObjects(roofMeshes,false).length)continue;
+    }
+    rays++;
+    const skin=hits.find(h=>part(h)==='wall_skin'&&Math.abs(h.distance-rim.distance)<.005*ft);
+    const batten=hits.find(h=>part(h)==='batten'&&rim.distance-h.distance>.02*ft&&rim.distance-h.distance<.1*ft);
+    if(skin||hasUpperBatten&&!batten)
+     misses.push({wall:wall.id,point:[x,y,z].map(v=>+v.toFixed(3)),overlap:!!skin,missingBatten:hasUpperBatten&&!batten});
+   }
+  }
+ }
+ return {rays,misses};
+}
+
+// A roof-following skirt below the slab is an exterior face. In particular,
+// a strip end that turns into the slab at a garage corner can make a flap.
+function boardRimReturns(body, skins, ft) {
+ const levels=body.levels.map(l=>l.elevation).sort((a,b)=>a-b);
+ const walls=body.walls.filter(w=>w.exterior&&w.footprint).map(w=>{
+  const length=wallLength(w),[dx,dy]=w.to.map((v,i)=>(v-w.from[i])/length);
+  const level=body.levels.find(l=>l.id===w.level);
+  const midpoint=w.from.map((v,i)=>(v+w.to[i])/2);
+  const sign=contains(level.outline,[midpoint[0]+dy*.1,midpoint[1]-dx*.1])?-1:1;
+  const along=([x,y])=>(x-w.from[0])*dx+(y-w.from[1])*dy;
+  const distance=([x,y])=>sign*((x-w.from[0])*dy-(y-w.from[1])*dx)-w.thickness/2;
+  const edge=w.footprint.filter(p=>Math.abs(distance(p))<1e-5).map(along);
+  return {elevation:level.elevation,distance,along,lo:Math.min(...edge),hi:Math.max(...edge)};
+ });
+ const misses=[];
+ let faces=0;
+ for(const geometry of skins) {
+  if(geometry.userData.slot.id!=='board_and_batten')continue;
+  const {index,attributes:{position,normal}}=geometry;
+  for(const {kind,start,count} of geometry.userData.partRanges)if(kind==='storey_rim') {
+   for(let i=start;i<start+count;i+=3) {
+    const vertices=[0,1,2].map(k=>index.getX(i+k));
+    if(Math.abs(normal.getY(vertices[0]))>.001)continue;
+    const points=vertices.map(v=>[position.getX(v)/ft,-position.getZ(v)/ft,position.getY(v)/ft-(body.base||0)]);
+    const highest=Math.max(...points.map(p=>p[2])),lowest=Math.min(...points.map(p=>p[2]));
+    const level=levels.find(z=>z>=highest-.01);
+    if(lowest>=level-.805)continue;
+    faces++;
+    if(!walls.some(w=>w.elevation===level&&points.every(p=>Math.abs(w.distance(p))<.005&&
+     w.along(p)>=w.lo-.005&&w.along(p)<=w.hi+.005)))
+     misses.push(points.map(p=>p.map(v=>+v.toFixed(3))));
+   }
+  }
+ }
+ return {faces,misses};
+}
+
 // The floor plan marks a partition shared with an attached wing as interior.
 // Its rake can still face outdoors above the wing's roof. Probe that exposed
 // band at the roof end, independently of the wall's exterior classification.
@@ -201,6 +288,9 @@ async function streetWallRays(type, kitId, label, caseId) {
  const roofMeshes=template?skins.filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material)):[];
  const roofJoints=template?shedRoofJoints(body,meshes,roofMeshes,ft):null;
  const sharedRakes=template?sharedRakeCoverage(body,meshes,ft):null;
+ const boardSiding=template&&skins.some(g=>g.userData.slot.id==='board_and_batten');
+ const boardRims=boardSiding?boardRimCoverage(body,meshes,roofMeshes,ft):null;
+ const rimReturns=boardSiding?boardRimReturns(body,skins,ft):null;
  if(sharedRakes)misses.push(...sharedRakes.misses);
  let cornerRays=0;
  try {
@@ -376,7 +466,12 @@ async function streetWallRays(type, kitId, label, caseId) {
   }
  }finally{meshes.dispose();baked.dispose();material.dispose();}
  console.log('STREET_WALL_RAYS '+JSON.stringify({caseId,kitId,label,...counts,cornerRays,
-  lap:uvCheck?.counts,roofRays:roofJoints?.rays??0,sharedRakes:sharedRakes?.rays??0}));
+  lap:uvCheck?.counts,roofRays:roofJoints?.rays??0,sharedRakes:sharedRakes?.rays??0,
+  boardRims:boardRims?.rays??0,rimDrops:rimReturns?.faces??0}));
+ if(boardRims?.misses.length)console.log('BOARD_RIM_MISSES '+JSON.stringify({caseId,count:boardRims.misses.length,
+  examples:boardRims.misses.slice(0,8)}));
+ if(rimReturns?.misses.length)console.log('RIM_RETURN_MISSES '+JSON.stringify({caseId,count:rimReturns.misses.length,
+  examples:rimReturns.misses.filter(triangle=>triangle.some(p=>p[1]>0)).slice(0,8)}));
  if(uvCheck?.problems.length)console.log('LAP_UV_MISSES '+JSON.stringify({caseId,count:uvCheck.problems.length,
   examples:uvCheck.problems.slice(0,4)}));
  if(roofJoints?.misses.length)console.log('ROOF_JOINT_MISSES '+JSON.stringify({caseId,misses:roofJoints.misses.slice(0,8)}));
@@ -384,6 +479,8 @@ async function streetWallRays(type, kitId, label, caseId) {
  assert.ok(counts.wall>0,label+' must get wall rays');
  assert.deepEqual([misses.length,uvCheck?.problems.length??0,roofJoints?.misses.length??0],[0,0,0],
   'outside wall, lap UV or roof joint checks failed');
+ assert.equal(boardRims?.misses.length??0,0,'board-and-batten rim must join the walls');
+ assert.equal(rimReturns?.misses.length??0,0,'rim below the slab must follow an exterior wall plane');
 }
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
@@ -494,6 +591,10 @@ def main():
                           for kind in ('wall_skin', 'storey_rim'))
     extra_totals = (corners, roof_joints, lap_walls, lap_rims)
     shared_rakes = sum(row['sharedRakes'] for row in rows)
+    board_rims = sum(row['boardRims'] for row in rows)
+    rim_drops = sum(row['rimDrops'] for row in rows)
+    print('STREET_WALL_TOTALS (board-and-batten rim rays, drops)', board_rims, rim_drops)
+    assert (board_rims, rim_drops) == (2745, 30)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     assert shared_rakes == 3152
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
@@ -501,9 +602,10 @@ def main():
     # slopes. These move the wall, gable and exposed band samples.
     assert totals == ((155799, 34251, 32136, 16600) if args.full else (54246, 13395, 12543, 16600))
     # Both runs cover the same traced templates. The extra procedural cases
-    # in --full do not add samples to these checks. Fitting the wall caps
-    # to the bearing roof splits some lap-wall triangles.
-    expected = (3147, 20, 128459, 3742)
+    # in --full do not add samples to these checks. Fitting the upper caps
+    # on suburban_1990s_d adds 72, 80 and 84 upright siding triangles at
+    # authored, minimum and maximum depth. They also get the UV check.
+    expected = (3147, 20, 128695, 3742)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 
