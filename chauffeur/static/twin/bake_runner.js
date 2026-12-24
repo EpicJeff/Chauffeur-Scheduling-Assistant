@@ -1,6 +1,117 @@
 import { loadingBakeStatus } from './bake/progress.js';
 
 const UPDATE_RELOADS = 'chf.bake-runner.update-reloads';
+const HOUSE_ASSET = /^api\/house\/twin\/(imports|library|kit|materials)\/.+/;
+const HOUSE_BAKE = /^api\/house\/(atlases\/.+|bakes(?:\/.*)?)$/;
+
+// Keep native body readers and clone semantics, including streaming and the
+// normal tee when a caller explicitly clones. Forward the fetch-only metadata.
+function withFetchMetadata(body, response) {
+  for (const name of ['url', 'type', 'redirected', 'headers']) {
+    Object.defineProperty(body, name, { value: response[name] });
+  }
+  Object.defineProperty(body, 'clone', {
+    value() { return withFetchMetadata(Response.prototype.clone.call(this), response); },
+  });
+  return body;
+}
+
+function trackDownload(response, signal, idleMs, release) {
+  const reader = response.body.getReader();
+  let idle, finished = false, output;
+  const finish = () => {
+    finished = true;
+    clearTimeout(idle);
+    signal?.removeEventListener('abort', abort);
+    release();
+  };
+  const cancel = reason => {
+    const closing = reader.cancel(reason);
+    finish();
+    return closing;
+  };
+  const fail = error => {
+    if (finished) return;
+    output.error(error);
+    cancel(error).catch(() => {});
+  };
+  const abort = () => fail(signal.reason);
+  // A discarded response (or one left partway through) must hand back its
+  // connection. Time only the wait for the consumer, never a pending read.
+  const armIdle = () => {
+    idle = setTimeout(() => fail(new DOMException('House download body was left unread', 'TimeoutError')), idleMs);
+  };
+  const body = new ReadableStream({
+    type: 'bytes',
+    start(controller) { output = controller; },
+    async pull(controller) {
+      clearTimeout(idle);
+      try {
+        const { done, value } = await reader.read();
+        if (finished) return;
+        if (done) {
+          controller.close();
+          controller.byobRequest?.respond(0);
+          finish();
+        }
+        else { controller.enqueue(value); armIdle(); }
+      } catch (error) { fail(error); }
+    },
+    cancel,
+  });
+  reader.closed.catch(fail);
+  armIdle();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  return withFetchMetadata(new Response(body, {
+    status: response.status, statusText: response.statusText, headers: response.headers,
+  }), response);
+}
+
+// Only the bake page uses this queue. Leave two of the browser's six HTTP/1.1
+// connections available for reports, leases and other short requests.
+export function limitHouseDownloads(request, appURL, { idleMs = 60000 } = {}) {
+  const app = new URL(appURL), queue = [];
+  let active = 0;
+  function pump() {
+    while (active < 4 && queue.length) {
+      const start = queue.shift();
+      active++;
+      start();
+    }
+  }
+  return (input, init) => {
+    const url = new URL(input.url || input, app);
+    const method = init?.method ?? input.method ?? 'GET';
+    const path = url.pathname.slice(app.pathname.length);
+    if (method.toUpperCase() !== 'GET' || url.origin !== app.origin || !url.pathname.startsWith(app.pathname) ||
+        !(HOUSE_ASSET.test(path) || HOUSE_BAKE.test(path))) return request(input, init);
+    const signal = init?.signal === undefined ? input.signal : init.signal;
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        queue.splice(queue.indexOf(start), 1);
+        reject(signal.reason);
+      };
+      const start = async () => {
+        signal?.removeEventListener('abort', abort);
+        const release = () => { active--; pump(); };
+        try {
+          const response = await request(input, init);
+          if (response.ok && response.body) {
+            resolve(trackDownload(response, signal, idleMs, release));
+            return;
+          }
+          resolve(response);
+        } catch (error) { reject(error); }
+        release();
+      };
+      if (signal?.aborted) { reject(signal.reason); return; }
+      queue.push(start);
+      signal?.addEventListener('abort', abort, { once: true });
+      pump();
+    });
+  };
+}
 
 // This module has no eager viewer imports: launch codes are stripped before any
 // assets load, and the controller can run under Node with a fake bake adapter.
@@ -19,6 +130,7 @@ export function runnerFetch({ base, href, fetch: request, on401 = () => {} }) {
     const headers = new Headers(init.headers || (isRequest ? path.headers : undefined));
     const response = await request(isRequest ? path : url.href, { ...init, headers, credentials: 'same-origin' });
     if (response.status === 401) {
+      response.body?.cancel().catch(() => {});
       on401();
       throw Object.assign(new Error('Runner token refused'), { status: 401 });
     }
@@ -330,7 +442,8 @@ export async function bootRunner() {
   const { runner: name } = credentials(location, history);
   let runner;
   const nativeFetch = globalThis.fetch.bind(globalThis), app = new URL(window.chfBase, location.href);
-  const request = runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() });
+  const request = limitHouseDownloads(
+    runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() }), app);
   // All viewer dependencies (including model loaders and atlas cache) inherit
   // the session cookie. API paths use base(); resolved fetch URLs stay resolved.
   let houseFiles;
@@ -359,7 +472,7 @@ export async function bootRunner() {
       const requests = new Set();
       houseFiles = url => {
         const path = url.pathname.slice(app.pathname.length);
-        if (!/^api\/house\/twin\/(imports|library|kit|materials)\/.+/.test(path) || path.endsWith('/manifest')) return;
+        if (!HOUSE_ASSET.test(path) || path.endsWith('/manifest')) return;
         if (!requests.has(url.href)) { requests.add(url.href); reportFiles(requests.size); }
       };
       try {

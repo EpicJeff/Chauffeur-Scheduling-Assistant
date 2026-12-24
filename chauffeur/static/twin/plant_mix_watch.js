@@ -1,7 +1,7 @@
 import { base } from './twin_library.js';
 import { setPlantMixes, plantMixMap } from './plant_mixes.js';
 import { shareServerStream } from './server_stream.js';
-import { readPlantCatalogue, readRequiredPlants, validPlantCatalogue } from './plant_catalogue_read.js';
+import { plantCatalogueValidator, readPlantCatalogue, readRequiredPlants } from './plant_catalogue_read.js';
 
 export function watchPlantMixes(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
@@ -14,7 +14,7 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
     halt.abort(required?.reason); clearInterval(timer); stopStream();
   }
   const read = timeout => readPlantCatalogue(api, 'api/house/twin/plant-mixes', halt.signal, timeout, 'Plant mixes');
-  const valid = catalogue => validPlantCatalogue(catalogue, 'mixes');
+  const valid = plantCatalogueValidator('mixes', 'Plant mixes');
   async function clear() {
     const had = Object.keys(plantMixMap()).length;
     view.plantMixes = {}; setPlantMixes({}); revision = null;
@@ -44,7 +44,7 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
         return;
       }
       if (!response.ok) { console.error('Plant mixes read failed: HTTP', response.status); return; }
-      if (!valid(catalogue) || !needsRefresh && catalogue.revision === revision) return;
+      if (!valid(catalogue, response.status) || !needsRefresh && catalogue.revision === revision) return;
       if (catalogue.revision !== revision) {
         setPlantMixes(catalogue.mixes);
         view.plantMixes = plantMixMap();

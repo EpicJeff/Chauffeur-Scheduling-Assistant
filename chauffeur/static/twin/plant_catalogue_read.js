@@ -1,8 +1,29 @@
-export function validPlantCatalogue(catalogue, key) {
+function catalogueFault(catalogue, key) {
+  if (!Number.isSafeInteger(catalogue?.revision) || catalogue.revision < 0) return 'invalid catalogue revision';
   const entries = catalogue?.[key];
-  return Number.isSafeInteger(catalogue?.revision) && catalogue.revision >= 0 &&
-    entries && typeof entries === 'object' && !Array.isArray(entries) &&
-    Object.entries(entries).every(([id, record]) => record?.id === id && Number.isSafeInteger(record.revision));
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return `invalid ${key} record map`;
+  for (const [id, record] of Object.entries(entries)) {
+    if (record?.id !== id) return 'record ID does not match its key';
+    if (!Number.isSafeInteger(record.revision)) return 'record is missing a valid integer revision';
+  }
+  return null;
+}
+
+export function validPlantCatalogue(catalogue, key) {
+  return !catalogueFault(catalogue, key);
+}
+
+export function plantCatalogueValidator(key, label) {
+  const reported = new Set();
+  return (catalogue, status) => {
+    const fault = catalogueFault(catalogue, key);
+    if (!fault) reported.clear();
+    else if (status === 200 && !reported.has(fault)) {
+      reported.add(fault);
+      console.error(`${label} catalogue rejected: ${fault}.`);
+    }
+    return !fault;
+  };
 }
 
 export async function readPlantCatalogue(api, path, halt, timeout, label) {
@@ -44,7 +65,7 @@ export async function readRequiredPlants(read, signal, valid) {
       const result = await read(30000);
       signal.throwIfAborted();
       if ([401, 403].includes(result.response.status) ||
-          result.response.ok && valid(result.catalogue)) return result;
+          result.response.ok && valid(result.catalogue, result.response.status)) return result;
     } catch (error) {
       if ([401, 403].includes(error.status)) throw error;
       signal.throwIfAborted();
