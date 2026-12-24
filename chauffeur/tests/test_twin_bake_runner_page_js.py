@@ -22,7 +22,11 @@ function harness(extra={}){
   if(path.endsWith('/claim'))return response({job:extra.idle?null:job});
   if(path.endsWith('/house'))return response(house);
   if(path.endsWith('/progress'))return response({cancel:!!extra.cancel},extra.progressStatus?.(++progressCalls)||200);
-  if(path.endsWith('/begin-commit'))return response({commit:extra.commit});
+  if(path.endsWith('/begin-commit')){
+   const code=extra.beginReply?.();
+   if(code==='lost')throw new TypeError('lost reply');
+   return response({commit:extra.commit},code||200);
+  }
   if(path.endsWith('/finish'))return response({},extra.finishStatus?.(++finishCalls)||200);
   return response({});
  };
@@ -117,6 +121,29 @@ await test('the runner asks the claimed job to begin saving and stops on refusal
     ['api/house/bake-queue/jobs/job1/begin-commit',{runner:'pc-test'}]);
   assert.equal(h.events.at(-1)[1].ok,commit);
   assert.equal(h.counts.cancelled,commit?0:1);
+ }
+});
+await test('begin saving retries lost replies and 5xx at most twice',async()=>{
+ for(const losses of [['lost'],[503,'lost'],['lost','lost','lost'],[403]]){
+  const replies=[...losses];
+  const h=harness({commit:true,beginReply:()=>replies.shift()});
+  await h.runner.step();
+  const terminal=losses.length===3||losses[0]===403;
+  assert.equal(h.events.at(-1)[1].ok,!terminal);
+  assert.equal(h.events.filter(([path])=>path.endsWith('/begin-commit')).length,
+    terminal?losses.length:losses.length+1);
+  assert.deepEqual(h.delays,[1000,3000].slice(0,losses[0]===403?0:losses.length));
+  if(losses.length===3)assert.equal(h.events.at(-1)[1].error,'Could not reach the app.');
+ }
+});
+await test('begin saving handles 401 and 409 immediately',async()=>{
+ for(const code of [401,409]){
+  const h=harness({commit:true,beginReply:()=>code});
+  await h.runner.step();
+  assert.equal(h.events.filter(([path])=>path.endsWith('/begin-commit')).length,1);
+  assert.ok(!h.events.some(([path])=>path.endsWith('/finish')));
+  assert.deepEqual(h.delays,code===401?[60000]:[]);
+  assert.equal(h.counts.cancelled,1);
  }
 });
 await test('cancel during a light aborts the active bake',async()=>{

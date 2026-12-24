@@ -1,4 +1,5 @@
 import { withDraft } from '../draft_mode.js';
+import { cancelStatus } from '../editor/bake_queue.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
 import { objectLightAt, objectLightOf, resolveObjectLightPosition, sitePieces } from '../objects.js';
@@ -426,7 +427,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       const job = background.active();
       drawnRound = background.round();
       if (job && !running) {
-        status.textContent = job.cancel_requested ? 'Cancelling on the PC'
+        status.textContent = job.cancel_requested ? cancelStatus(job)
           : job.state === 'queued' ? background.connected() ? 'Queued on the PC' : 'PC runner offline'
           : !job.progress?.total ? 'Starting on the PC'
           : `${job.progress.phase === 'Saving' ? 'Saving lighting on the PC' : 'Baking on the PC'}: ${job.progress.done || 0} of ${job.progress.total || 0}`;

@@ -169,6 +169,11 @@ await regression('witnessed outcomes last until a press or a different round',as
      [{state:'failed',baked:1,error:'No answer.'},'Bake failed: No answer. 1 finished lamp is kept for the next bake, but not on the house yet.'],
      [{state:'failed',baked:1,error:'Unreadable page.',manifest_saved:true},'Bake failed: Unreadable page.'],
      [{state:'cancelled',baked:2,force:true},'Bake cancelled. The house keeps its earlier lighting.'],
+     [{state:'cancelled',baked:2,force:true,partial_manifest_saved:true},'Bake cancelled. Lamps finished before the cancel may already be on the house.'],
+     [{state:'failed',baked:1,error:'The PC stopped while saving the lighting. Bake again.'},
+      'Bake failed: The PC stopped while saving the lighting. Bake again. 1 finished lamp is kept for the next bake, but not on the house yet.'],
+     [{state:'failed',baked:1,force:true,error:'The PC stopped while saving the lighting. Bake again.'},
+      'Bake failed: The PC stopped while saving the lighting. Bake again.'],
      [{state:'failed',baked:1,force:true,error:'No answer.'},'Bake failed: No answer.'],
      [{state:'failed',error:'GPU gone',publish:true},'Bake failed: GPU gone'],
      [{state:'cancelled',error:'replaced'},null],
@@ -264,6 +269,8 @@ assert.match(host.textContent,/Queued on the PC/);
 job={...job,state:'running',progress:{done:2,total:3}};listener({active:job,recent:[]});assert.match(host.textContent,/baking 2 of 3/);
 job={...job,progress:{done:3,total:3,phase:'Saving'}};listener({active:job,recent:[]});assert.match(host.textContent,/saving 3 of 3/);
 button('Cancel').click();await flush();assert.deepEqual(cancels,['publish']);
+job={...job,cancel_requested:true};listener({active:job,recent:[]});assert.match(host.textContent,/Cancelling on the PC/);
+job={...job,committing:true};listener({active:job,recent:[]});assert.match(host.textContent,/Finishing the save on the PC/);
 job={...job,state:'done',publish_result:'published'};listener({active:null,recent:[job]});finishedListener(job);await flush();assert.equal(refreshes,1);
 listener({active:null,recent:[job]});await flush();assert.equal(refreshes,1,'terminal updates handled once');
 job={...job,id:'failed',state:'failed',error:'PC lost its GPU'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/Publish failed/);
@@ -290,6 +297,10 @@ await check('offline_queue_strip_and_tab_progress', async () => {
   const output=desk.host.querySelectorAll('output')[0];
   listener({});assert.equal(output.textContent,'PC runner offline');
   connected=true;listener({});assert.equal(output.textContent,'Queued on the PC');
+  job={...job,state:'running',cancel_requested:true};listener({});
+  assert.equal(output.textContent,'Cancelling on the PC');
+  job={...job,committing:true};listener({});assert.equal(output.textContent,'Finishing the save on the PC');
+  job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
   connected=false;listener({});assert.equal(output.textContent,'PC runner offline');
   let release;
   const original=desk.server.api;

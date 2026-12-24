@@ -52,8 +52,10 @@ async function json(api, path, body) {
     if (!response.ok) throw Object.assign(new Error(`The app returned HTTP ${response.status}.`), { status: response.status });
     return await response.json();
   } catch (error) {
-    if (!error.status && signal.aborted) throw new Error('The app did not answer in time.');
-    if (error.name === 'TypeError') throw new Error('Could not reach the app.');
+    if (!error.status && (signal.aborted || error.name === 'TimeoutError'))
+      throw Object.assign(new Error('The app did not answer in time.'), { retryable: true });
+    if (error.name === 'TypeError')
+      throw Object.assign(new Error('Could not reach the app.'), { retryable: true });
     if (error.name === 'SyntaxError') throw new Error('The app returned an unreadable response.');
     throw error;
   }
@@ -176,18 +178,24 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       }, now);
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
       const beginCommit = async () => {
-        if (active.signal.aborted) return false;
-        try {
-          const answer = await json(api, path + '/begin-commit', { runner });
-          if (answer.commit === false) active.abort();
-          if (typeof answer.commit !== 'boolean') throw new Error('The app did not confirm the lighting save.');
-          if (answer.commit) lastHeartbeat = now();
-          return answer.commit && !active.signal.aborted;
-        } catch (error) {
-          if (error.status === 401) refuse();
-          if (error.status === 409) { lostJob = true; fault = error; active.abort(); }
-          throw error;
+        const delays = [1000, 3000];
+        for (let attempt = 0; !active.signal.aborted; attempt++) {
+          try {
+            const answer = await json(api, path + '/begin-commit', { runner });
+            if (answer.commit === false) active.abort();
+            if (typeof answer.commit !== 'boolean') throw new Error('The app did not confirm the lighting save.');
+            if (answer.commit) lastHeartbeat = now();
+            return answer.commit && !active.signal.aborted;
+          } catch (error) {
+            if (error.status === 401) { refuse(); throw error; }
+            if (error.status === 409) { lostJob = true; fault = error; active.abort(); throw error; }
+            if (active.signal.aborted) return false;
+            if (attempt >= delays.length || !(error.retryable || error.status >= 500 && error.status < 600))
+              throw error;
+            await sleep(delays[attempt]);
+          }
         }
+        return false;
       };
       let error = null, ok = false, mismatch = null, bakedIds;
       try {

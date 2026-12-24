@@ -78,8 +78,10 @@ def _stale(state, now):
         heartbeat = job['heartbeat']
         if job['state'] == 'running' and (heartbeat is None or now - heartbeat >= 120):
             if job['cancel_requested']:
-                if _saved_job_result(job, _ready_manifest(job)):
+                if job.get('manifest_saved') or _saved_job_result(job, _ready_manifest(job)):
                     job.update(state='done', error=None)
+                elif job.get('committing'):
+                    job.update(state='failed', error='The PC stopped while saving the lighting. Bake again.')
                 else:
                     job['state'] = 'cancelled'
             else:
@@ -155,6 +157,7 @@ def claim(runner):
             if queued:
                 job = min(queued, key=lambda j: j['created'])
                 job.pop('committing', None)
+                job.pop('manifest_saved', None)
                 job.update(state='running', claimed_by=runner, heartbeat=now, updated=now)
                 changed = True
         if changed:
@@ -228,13 +231,21 @@ def save_manifest(key, body, owner):
     # the job that wrote it even if the runner missed the server's response.
     with twin_store._LOCK, _LOCK:
         try:
-            job = _job(_load(), job_id)
+            state = _load()
+            job = _job(state, job_id)
         except LookupError as exc:
             raise twin_bakes.BakeLeaseConflict('The PC bake job has ended.') from exc
         if (job['state'] != 'running' or (job['cancel_requested'] and not job.get('committing'))
                 or job['key'] != key or job['round'] != body.get('round')):
             raise twin_bakes.BakeLeaseConflict('The PC bake job has ended or changed.')
-        return twin_bakes.save_manifest(key, body, owner)
+        saved = twin_bakes.save_manifest(key, body, owner)
+        if saved.get('complete') is True:
+            job['manifest_saved'] = True
+        else:
+            job['partial_manifest_saved'] = True
+            job.pop('committing', None)
+        _save(state)
+        return saved
 
 
 def _ready_manifest(job):
@@ -271,7 +282,7 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
         # A real save or readback failure still belongs in the result after a late Cancel.
         commit_failed = job.pop('committing', False) and not ok and bool(error)
         manifest = _ready_manifest(job)
-        saved = _saved_job_result(job, manifest)
+        saved = job.get('manifest_saved') or _saved_job_result(job, manifest)
         if cancelled and not commit_failed:
             if saved:
                 job.update(state='done', error=None)

@@ -329,6 +329,59 @@ def test_replacement_waits_for_commit_and_skips_old_publish():
     assert queue.claim('other')['id'] == successor['id']
 
 
+def test_incomplete_save_reopens_cancel_and_releases_replacement():
+    seed()
+    job = queue.enqueue(ts.current_id(), KEY, False, None, force=True)
+    job_id = job['id']
+    queue.claim('pc')
+    queue.begin_commit(job_id, 'pc')
+    bakes = queue.twin_bakes
+    body = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': False, 'bakeJob': job_id}
+    bakes.lease(KEY, 'pc', 'acquire')
+    queue.save_manifest(KEY, body, 'pc')
+    bakes.lease(KEY, 'pc', 'release')
+    queue.cancel(job_id)
+    assert queue.progress(job_id, 'pc', 1, 4, 'bake') == {'cancel': True}
+    replacement = add('c' * 16)
+    assert queue.claim('other') is None
+    result = queue.finish(job_id, 'pc', False)
+    assert result['state'] == 'cancelled' and result['partial_manifest_saved']
+    assert queue.claim('other')['id'] == replacement['id']
+
+
+def test_complete_save_survives_overwrite_before_finish_or_stale():
+    for ending in ('finish', 'failed readback', 'stale', 'reclaim'):
+        seed()
+        with patch.object(queue, '_now', return_value=100):
+            job = add(publish=True)
+            job_id = job['id']
+            queue.claim('pc')
+            queue.begin_commit(job_id, 'pc')
+            bakes = queue.twin_bakes
+            body = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True, 'bakeJob': job_id}
+            bakes.lease(KEY, 'pc', 'acquire')
+            queue.save_manifest(KEY, body, 'pc')
+            bakes.save_manifest(KEY, {**body, 'bakeJob': 'b' * 16}, 'pc')
+            bakes.lease(KEY, 'pc', 'release')
+            if ending != 'reclaim':
+                queue.cancel(job_id)
+        with patch.object(queue, '_now', return_value=220), patch.object(twin_publish, 'publish') as publish:
+            if ending == 'reclaim':
+                claim = queue.claim('other')
+                assert claim['id'] == job_id and not claim.get('manifest_saved')
+                continue
+            if ending == 'stale':
+                queue.status()
+                result = queue.get(job_id)
+            elif ending == 'failed readback':
+                result = queue.finish(job_id, 'pc', False, 'Unreadable page', baked=1)
+            else:
+                result = queue.finish(job_id, 'pc', True)
+            assert result['state'] == ('failed' if ending == 'failed readback' else 'done')
+            assert result['manifest_saved']
+            publish.assert_not_called()
+
+
 def test_stale_commit_can_be_reclaimed_and_cancelled_before_new_commit():
     seed()
     with patch.object(queue, '_now', return_value=100):
@@ -364,7 +417,8 @@ def test_stale_cancelled_job_checks_its_saved_result():
             with patch.object(queue, '_now', return_value=220), patch.object(twin_publish, 'publish') as publish:
                 queue.claim('other') if sweep == 'claim' else queue.status()
                 result = queue.get(job_id)
-                assert result['state'] == ('done' if saved else 'cancelled')
+                assert result['state'] == ('done' if saved else 'failed')
+                assert result['error'] == (None if saved else 'The PC stopped while saving the lighting. Bake again.')
                 assert 'committing' not in result
                 publish.assert_not_called()
 

@@ -170,6 +170,58 @@ await check('unattended_mount_reports_saved_lamps_before_publication', async () 
     assert.ok(phases.every(p => !p.complete && !p.settled && !p.manifest && !p.pages));
   } finally { desk.controller.stop(); }
 });
+for (const saveFails of [false, true]) {
+  await check(saveFails ? 'unattended_partial_publish_failure_stops' : 'unattended_partial_save_cancel_stops', async () => {
+    const abort = new AbortController();
+    const job = {committing: false, cancel: false};
+    let rawWrites = 0, manifestWrites = 0, rendersAtSave;
+    const report = async () => { if (job.cancel && !job.committing) abort.abort(); };
+    const desk = await context('high', null, [k1, k2, h1, c1], {poll: 0, view: {round: 1},
+      runtime: {unattended: true, jobId: 'partial-job', onLight: report,
+        async beginCommit() { job.committing = true; return true; }},
+      async api(path, init, next) {
+        if (path.includes('/raw/') && init?.method === 'POST') {
+          if (++rawWrites === 1) return new Response('', {status: 500});
+        }
+        if (init?.method === 'PUT') {
+          if (++manifestWrites !== 1) return next(path, init);
+          assert.equal(JSON.parse(init.body).complete, false);
+          rendersAtSave = desk.renderer.log.renders;
+          job.cancel = true;
+          if (saveFails) return new Response('', {status: 500});
+          const response = await next(path, init);
+          assert.equal(response.ok, true);
+          // The queue releases the save boundary after accepting an incomplete manifest.
+          job.committing = false;
+          return response;
+        }
+        return next(path, init);
+      }});
+    abort.signal.addEventListener('abort', () => desk.controller.cancel());
+    try {
+      const key = await desk.controller.key();
+      const wait = waitForBake(desk.controller, {expectedKey: key, signal: abort.signal, report,
+        readManifest: async () => desk.server.manifests.get(key),
+        async sleep(ms) {
+          assert.ok(manifestWrites < 2, 'cancelled partial save continued to a second publish');
+          await sleep(ms);
+        }});
+      if (saveFails) {
+        await assert.rejects(wait, /Could not save the bake manifest/);
+        assert.equal(job.committing, true);
+        assert.equal(desk.server.manifests.has(key), false);
+      } else {
+        await wait;
+        assert.equal(abort.signal.aborted, true, 'the job ends cancelled');
+        assert.equal(desk.server.manifests.get(key)?.complete, false);
+      }
+      await until(() => !desk.controller.state().baking, 'partial bake stopped');
+      assert.equal(rawWrites, 1);
+      assert.equal(manifestWrites, 1);
+      assert.equal(desk.renderer.log.renders, rendersAtSave, 'no later lamp was rendered');
+    } finally { desk.controller.stop(); }
+  });
+}
 for (const failure of ['cancel_before', 'cancel', 'upload', 'manifest', 'none', 'readback', 'readback_503', 'readback_competing', 'startup_damage']) {
   await check('unattended_saving_' + failure, async () => {
     const server = fakeServer({leaseRequired: true}), raw = new Map();
