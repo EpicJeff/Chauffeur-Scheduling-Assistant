@@ -31,7 +31,7 @@ const viewer=await mountTwin(host(false),{plan:structuredClone(plan),kit,tier:'h
 const atlas=buildAtlas(viewer.scene.children.find(isBakeRoot),viewer.plan,layout);
 const lights=bakeLights(live,viewer.scene.children.find(isBakeRoot),plan),packed=bakeLayout(atlas,layout,lights);
 const cheap=cheapSignatures(lights,packed.ownership,packed.entries),digest='"'+'a'.repeat(64)+'"';
-const manifest={round:42,complete:true,keyInputs:keyInputs(viewer),pages:packed.pages,ownership:packed.ownership,
+const manifest={round:42,complete:true,canonicalYard:true,keyInputs:keyInputs(viewer),pages:packed.pages,ownership:packed.ownership,
  lights:Object.fromEntries(Object.entries(packed.entries).map(([id,e])=>[id,{...e,cheap:cheap[id]}])),
  realtime:Object.fromEntries(lights.filter(l=>!packed.entries[l.device]).map(l=>[l.device,{cheap:cheap[l.device],reason:realtimeReason(packed,l.device)}])),
  pageIntegrity:Object.fromEntries(Array.from({length:packed.pages},(_,p)=>[p,{size:100,digest}]))};
@@ -46,6 +46,29 @@ const bake={host:new Element(),poll:0,api:async(path,init)=>{
 const editor=await mountTwin(host(true),{plan,kit,tier:'high',round:42,bake});
 try{
  await editor.bake.idle();await editor.bake.refresh();
+ await test('editor_recovers_plant_check_after_refused_mix_catalogue',async()=>{
+  const nativeFetch=globalThis.fetch;
+  let denied=true;
+  globalThis.fetch=(url,init)=>String(url).endsWith('/plant-mixes')
+   ? Promise.resolve(denied?new Response(null,{status:401}):Response.json({revision:0,mixes:{}})) : nativeFetch(url,init);
+  try{
+   await editor.plantMixWatcher.check();
+   assert.equal(editor.bake.state().checking,true);
+   denied=false;
+   await editor.plantMixWatcher.check();
+   assert.equal(editor.bake.state().checking,false);
+  }finally{globalThis.fetch=nativeFetch;}
+ });
+ await test('legacy_manifest_offers_one_bake_without_idle_geometry',async()=>{
+  delete manifest.canonicalYard;
+  globalThis.__calls={buildTwin:0,bakeSource:0,bakeLayout:0,loadAtlas:0,buildAtlas:0,atlasJob:0,bakeLights:0};
+  try{
+   await editor.bake.refresh();
+   assert.deepEqual({...globalThis.__calls,bakeLights:0},{buildTwin:0,bakeSource:0,bakeLayout:0,loadAtlas:0,buildAtlas:0,atlasJob:0,bakeLights:0});
+   assert.equal(bake.host.querySelectorAll('output')[0].textContent,'This lighting was saved by an older version. One bake checks it.');
+   assert.equal(editor.bake.state().stale.length,0,'existing baked lights stay fresh');
+  }finally{globalThis.__calls=null;manifest.canonicalYard=true;await editor.bake.refresh();}
+ });
  await test('same_round_input_stamp_checks_only_compute_cheap_status_under_16ms',async()=>{
   const samples=[];
   for(const field of ['atlas','materials','stage']){
@@ -67,7 +90,8 @@ try{
   for(let i=0;i<3;i++){
    const next=structuredClone(input.plan);next.buildings[0].walls[0].to[0]+=.01*(i+1);editor.round=43+i;
    globalThis.__calls={buildTwin:0,bakeSource:0,bakeLayout:0,loadAtlas:0,buildAtlas:0,atlasJob:0,bakeLights:0};globalThis.__cost=0;
-   const result=await editor.settle(next,{});assert.equal(result.path,'deform');
+   // Committed wall endpoints go through the structural patch path.
+   const result=await editor.settle(next,{});assert.equal(result.path,'patch');
    await editor.bake.idle();await editor.bake.refresh();
    const calls={...globalThis.__calls},ms=globalThis.__cost;globalThis.__calls=null;globalThis.__cost=null;
    // Mount initialization and one explicit poll may both compute status. The

@@ -19,9 +19,17 @@ export const isBakeRoot = node => providers.has(node) || madeRoots.has(node);
 // Its focused/cut/selected scene is presentation, not a physical material input.
 export function bakeReceiverRoots(root) {
   const receiverRoots = providers.get(root)?.receiverRoots;
-  if (!receiverRoots) return [root];
-  const roots = receiverRoots();
+  const roots = [...(receiverRoots?.() || [root]), ...extraReceiverRoots(root)];
   for (const node of roots) { if (node !== root) madeRoots.add(node); node.updateMatrixWorld(true); }
+  return roots;
+}
+function extraReceiverRoots(root) {
+  const roots = [];
+  root.updateMatrixWorld(true);
+  root.traverse(node => {
+    const extra = providers.get(node)?.extraReceivers?.();
+    if (extra) roots.push(extra);
+  });
   return roots;
 }
 // The neutral receiving topology deliberately has no kit models. The editor
@@ -81,7 +89,7 @@ export function captureBakeMaterials(root) {
   });
 }
 export function bakeAuthoredMaterial(root, mesh) { return authoredByMesh.get(mesh); }
-export function registerBakeSource(root, make, {extras=true,children=root.children,receiverRoots=null,alphaRoots=null,modelRoot=null,modelReady=null,dispose=null,retainMaterials=null}={}) {
+export function registerBakeSource(root, make, {extras=true,children=root.children,receiverRoots=null,extraReceivers=null,alphaRoots=null,modelRoot=null,modelReady=null,dispose=null,retainMaterials=null}={}) {
   // Classify only captured model materials. Re-registering a provider after a
   // deform must never adopt selection, focus, faint or Unlit presentation.
   const alphaClasses = new WeakMap();
@@ -91,7 +99,7 @@ export function registerBakeSource(root, make, {extras=true,children=root.childr
     const mode = m.userData.alphaMode;
     alphaClasses.set(mesh, mode ? mode !== 'opaque' : !!(m.name === 'glass' || m.alphaTest > 0 || m.transparent && !m.userData.viewingOpaque));
   });
-  providers.set(root, {make,extras,receiverRoots,alphaRoots,modelRoot,modelReady,dispose,retainMaterials,alphaClasses,children:new Set(children)});
+  providers.set(root, {make,extras,receiverRoots,extraReceivers,alphaRoots,modelRoot,modelReady,dispose,retainMaterials,alphaClasses,children:new Set(children)});
 }
 // Editor presentation may partition a batch into several material groups.
 // Baking always sees the captured authored material and original group layout.
@@ -139,7 +147,7 @@ function makeBakeSource(root) {
   }
   source.updateMatrixWorld(true);
   const authored = providers.get(root)?.alphaRoots;
-  for (const receivers of authored?.() || bakeReceiverRoots(root))
+  for (const receivers of authored ? [...authored(), ...extraReceiverRoots(root)] : bakeReceiverRoots(root))
     filterAlphaSource(source, receivers, authored ? providers.get(receivers)?.alphaClasses : null);
   sources.set(root, {source,signature});
   return source;

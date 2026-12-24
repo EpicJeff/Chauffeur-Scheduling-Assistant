@@ -104,14 +104,18 @@ export function bindReceivers(atlas, meshes, pageSize) {
   if(matched.size===sourceMeshes.length && !unused.size) {
     for(const chart of atlas.room.charts){chart.mesh=matched.get(chart.mesh);
       if(chart.proxies)chart.proxies=chart.proxies.map(p=>({...p,mesh:matched.get(p.mesh)}));
-      bindings.set(chart.faces,[{mesh:chart.mesh,faces:chart.faces},...(chart.proxies||[]).map(p=>({...p,proxy:true}))]);}
+      const parts = [{mesh:chart.mesh,faces:chart.faces},...(chart.proxies||[]).map(p=>({...p,proxy:true}))];
+      bindings.set(chart.faces,parts);
+      if (parts.some(part => part.mesh.userData.bakeOnlyReceiver)) {
+        Object.defineProperty(chart,'receivers',{value:parts.filter(part => !part.mesh.userData.bakeOnlyReceiver), configurable:true});
+      }
+    }
     atlas.transportMeshes=meshes;
     return atlas;
   }
   const exact=new Map(), grid=new Map(), records=[];
   for(const chart of atlas.room.charts) {
     Object.defineProperty(chart,'receivers',{value:[], configurable:true});
-    bindings.set(chart.faces,chart.receivers);
     compound.add(chart.faces);
     for(const part of [{mesh:chart.mesh,faces:chart.faces},...(chart.proxies||[])]) {
       const proxy=part.mesh!==chart.mesh || part.faces!==chart.faces, drawn=matched.get(part.mesh);
@@ -198,6 +202,12 @@ export function bindReceivers(atlas, meshes, pageSize) {
     replaceBakeGeometry(mesh, geometry);
     for(const [chart,groups] of byChart)for(const [kind,faces] of Object.entries(groups))if(faces.length)
       chart.receivers.push({mesh,faces,proxy:kind==='proxy'});
+  }
+  for (const chart of atlas.room.charts) {
+    bindings.set(chart.faces, chart.receivers);
+    if (chart.receivers.some(part => part.mesh.userData.bakeOnlyReceiver)) {
+      Object.defineProperty(chart, 'receivers', {value:chart.receivers.filter(part => !part.mesh.userData.bakeOnlyReceiver), configurable:true});
+    }
   }
   return atlas;
 }

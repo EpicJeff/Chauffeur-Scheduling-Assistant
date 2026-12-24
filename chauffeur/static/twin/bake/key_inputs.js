@@ -3,9 +3,11 @@ import { porchSides } from '../porch_sides.js';
 import { authoredMaterialIds, fingerprint } from './geometry_key.js';
 import { hasMultipleLineRuns } from '../live/fixture_geometry.js';
 import { porchFireplace, porchFireplaceFrame } from '../porch_fireplaces.js';
+import { fireplaceRoles } from '../fireplace_body.js';
 import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
+import { bakeStage } from '../stage_settings.js';
 import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
 import { floorPiece, runError, takesPanels, KITCHEN_DETAIL_UPPERS, UPPERS } from '../kitchen_runs.js';
 import { cachedModelRecord } from '../twin_library.js';
@@ -151,7 +153,7 @@ export function keyInputs(view) {
     .map(([id, e]) => [id, ...materialFields(e)]);
   materials.push(...mirrorInputs(view, mirrors));
   // Site (lat/lon/bearing) only drives sun and sky; it never feeds the atlas key.
-  const stage = view.stage;
+  const stage = view.bakeStage || (view.stage && bakeStage(plan, view.stage));
   return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan,mirrors.length > 0),
     planGenerator: plan?.generatorVersion ?? null, materials: hash(materials),
     stage: hash([stage?.centre ?? null, stage?.radius ?? null]) };
@@ -175,6 +177,55 @@ export function receiverMaterialInputs(view, layout) {
     if (!Object.hasOwn(catalogue, id)) ids.add(id);
   return {materials: Object.fromEntries([...ids].sort().map(id => [id, materialStamp(catalogue, id)])),
     mirrors: hash(mirrorInputs(view, mirrorModels(view)))};
+}
+
+// The exact baker can see the full-detail bindings, neutral shadow casters,
+// and any settled model casters. A finish can be relevant before it receives a
+// chart (for example an alpha finish that can become opaque in another kit).
+export function receiverKitRoles(view, atlas, copies, records) {
+  const kit = view.kitMaterials || {}, plan = atlas.room.plan;
+  const ids = authoredMaterialIds(plan);
+  const meshes = new Set();
+  for (const chart of atlas.room.charts) {
+    meshes.add(chart.mesh);
+    for (const {mesh} of chart.proxies || []) meshes.add(mesh);
+    for (const {mesh} of materialParts(chart)) meshes.add(mesh);
+  }
+  for (const root of new Set([atlas.sourceRoot || view.scene, view.bake?.modelRoot?.()]))
+    root?.traverse(mesh => { if (mesh.isMesh) meshes.add(mesh); });
+  for (const mesh of meshes) for (const material of [].concat(mesh.material || [])) {
+    if (!material) continue;
+    const {materialRole, materialId, bakeMaterialId, materialRef} = material.userData;
+    for (const id of [material.name, materialRole, materialId, bakeMaterialId, materialRef?.id, materialRef?.asset])
+      if (id) ids.add(id);
+  }
+  // Some yard surfaces take the kit role directly from a string selector.
+  const site = plan?.site;
+  for (const item of [site?.pool, ...(site?.hardscape || []), ...(site?.beds || []), ...(site?.edges || [])])
+    if (typeof item?.material === 'string') ids.add(item.material);
+  // A missing fireplace role ahead of the current finish can take over on a
+  // kit edit. Yard selectors above already record their preferred role.
+  const built = piece => !['ghost', 'proposal'].includes(piece.state);
+  if (site?.fireplaces?.some(built)) fireplaceRoles({materials:kit}, role => ids.add(role));
+  for (const building of plan?.buildings || []) {
+    const porches = [...allPorches(building), ...(building.porches_detail || [])];
+    if (building.fireplaces?.some(built) || porches.some(porch => built(porch) && porch.fireplaces?.some(built))) {
+      fireplaceRoles({materials:{...kit, ...plan.materials, ...building.materials}}, role => ids.add(role));
+    }
+  }
+  for (const copy of copies) {
+    const model = records[copy.asset];
+    for (const part of model?.parts || []) {
+      const {material} = resolvePart(part, model.materials, copy.model_materials);
+      if (material) ids.add(material);
+    }
+  }
+  // A selected asset can resolve through more than one alias. Keep them all
+  // when the material seen by the baker cannot distinguish their provenance.
+  const roles = new Set(ids);
+  for (const [role, ref] of Object.entries(kit))
+    if (ids.has(ref?.id) || ids.has(ref?.asset)) roles.add(role);
+  return [...roles].filter(id => id.length > 0 && id.length <= 256).sort();
 }
 
 export function viewerKeyInputsMatch(manifest, view) {

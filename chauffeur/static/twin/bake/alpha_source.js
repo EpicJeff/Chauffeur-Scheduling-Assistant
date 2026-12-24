@@ -49,12 +49,16 @@ function staticMesh(m) {
     (m.userData.merged||m.geometry?.userData.bakeHeightfield)&&!m.geometry.userData.bakeExcluded&&
     m.material.name!=='fixture';
 }
-export function filterAlphaSource(source,root,authoredClasses=null) {
-  const domains=new Set();source.traverse(m=>{if(staticMesh(m))domains.add(domain(m));});
+const canonicalRuns = new WeakMap();
+export function registerCanonicalRunAlpha(group, collect) {
+  canonicalRuns.set(group, collect);
+}
+
+export function collectAlphaSource(root, domains, authoredClasses=null) {
   const classes=new Map(),alpha=new Map();
-  root.traverse(mesh=>{
+  const collect=(mesh,d)=>{
     if(!staticMesh(mesh))return;
-    const d=domain(mesh);if(!domains.has(d))return;
+    if(!domains.has(d))return;
     const excluded=authoredClasses?.get(mesh) ?? !!nonOpaque(mesh.material),g=mesh.geometry;
     const ranges=g.userData.snapRanges||mesh.userData.snapRanges||[{start:0,count:g.index?.count||g.attributes.position.count}];
     for(const r of ranges){const key=owner(d,r);if(!classes.has(key))classes.set(key,new Set());classes.get(key).add(excluded);}
@@ -67,7 +71,20 @@ export function filterAlphaSource(source,root,authoredClasses=null) {
       const tri=new THREE.Triangle(...points),normal=tri.getNormal(new THREE.Vector3());
       if(tri.getArea()>1e-12)alpha.get(d).push({points,normal,piece:piece(d,ranges[ri]),bounds:new THREE.Box3().setFromPoints(points).expandByScalar(.16)});
     }
+  };
+  root.traverse(node=>{
+    const canonical=canonicalRuns.get(node);
+    if(canonical){
+      const d=domain(node);
+      if(domains.has(d))canonical(mesh=>collect(mesh,d));
+    }else if(staticMesh(node)&&!canonicalRuns.has(node.parent))collect(node,domain(node));
   });
+  return {classes,alpha};
+}
+
+export function filterAlphaSource(source,root,authoredClasses=null) {
+  const domains=new Set();source.traverse(m=>{if(staticMesh(m))domains.add(domain(m));});
+  const {classes,alpha}=collectAlphaSource(root,domains,authoredClasses);
   source.traverse(mesh=>{
     if(!staticMesh(mesh))return;
     const d=domain(mesh),old=mesh.geometry,attrs=Object.entries(old.attributes),output=attrs.map(()=>[]);

@@ -5,7 +5,7 @@ import { plantCatalogueValidator, plantReadSchedule, readPlantCatalogue, readReq
 
 export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
-  view.plantSpecies = {}; setPlantSpecies({});
+  view.plantSpecies = {}; view.plantSpeciesLoaded = false; view.plantSpeciesDenied = false; setPlantSpecies({});
   let initial = true, revision = null, busy = null, rerun = false, warned = false;
   let needsRefresh = false;
   const stopStream = stream && !required ? shareServerStream() : () => {};
@@ -37,7 +37,19 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
         return;
       }
       if (halt.signal.aborted) return;
-      if (response.status === 401 || response.status === 403) { stop(); return; }
+      if (response.status === 401 || response.status === 403) {
+        answered = true;
+        if (view.plantSpeciesDenied) return;
+        const had = Object.keys(view.plantSpecies).length;
+        view.plantSpeciesDenied = true;
+        view.plantSpecies = {}; view.plantSpeciesLoaded = false; setPlantSpecies({}); revision = null;
+        try {
+          view.bake?.plantsChanged?.();
+          if (had && !initial) await view.refreshPlants();
+          document.dispatchEvent(new CustomEvent('chf-plant-species-changed'));
+        } finally { if (required) stop(); }
+        return;
+      }
       if (!response.ok) { console.error('Plant species read failed: HTTP', response.status); return; }
       if (!valid(catalogue, response.status)) return;
       answered = true;
@@ -53,6 +65,9 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
         if (halt.signal.aborted) return;
         needsRefresh = false;
       }
+      const recovered = view.plantSpeciesDenied;
+      view.plantSpeciesLoaded = true; view.plantSpeciesDenied = false;
+      view.bake?.plantsChanged?.(recovered);
       document.dispatchEvent(new CustomEvent('chf-plant-species-changed'));
       if (required) stop();
     })().catch(error => {

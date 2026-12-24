@@ -56,6 +56,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   let siteCut=null;
   function dropMesh(entry) {
     if(!entry.mesh)return;
+    entry.warmup?.abort();
     entry.mesh.removeFromParent();entry.mesh.geometry.dispose();entry.mesh.material.dispose();entry.texture.dispose();
     entry.mesh=null;entry.texture=null;
   }
@@ -132,7 +133,12 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     mesh.renderOrder=3.5;mesh.visible=false;overlays.add(mesh);entry.ready=false;
     // Jobs arrive after the modes' initial warm-up. Warm this program before
     // showing it too; warmObjects also includes it for later time-look changes.
-    if(view.renderer3.compileAsync){
+    if(view.warmViewerObjects){
+      entry.warmup=new AbortController();
+      view.warmViewerObjects(mesh,{signal:entry.warmup.signal}).then(ready=>{
+        if(ready && !stopped && entry.mesh===mesh){entry.ready=true;mesh.visible=enabled && !live.stale();view.render?.();}
+      }).catch(()=>{});
+    }else if(view.renderer3.compileAsync){
       mesh.visible=true;
       let ready;
       try{ready=view.renderer3.compileAsync(view.scene,view.camera);}finally{mesh.visible=false;}

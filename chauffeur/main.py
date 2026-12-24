@@ -9021,6 +9021,15 @@ def house_atlas_get(key: str):
     return Response(content=data, media_type='application/octet-stream')
 
 
+@app.head('/api/house/atlases/{key}')
+def house_atlas_head(key: str):
+    from services import twin_bakes
+    try:
+        return Response(status_code=200 if twin_bakes.has_atlas(key) else 404)
+    except ValueError:
+        return Response(status_code=400)
+
+
 @app.put('/api/house/atlases/{key}')
 async def house_atlas_put(key: str, request: Request):
     from services import twin_bakes

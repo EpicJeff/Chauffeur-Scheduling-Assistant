@@ -26,8 +26,8 @@ export function plantCatalogueValidator(key, label) {
   };
 }
 
-// Before a catalogue answers, the ordinary poll is too slow for the house's
-// first lighting setup. Focus and server events can still request a read sooner.
+// Retry quickly while the first read is unanswered. A list or access refusal
+// settles startup and starts the ordinary poll. Focus and server events can read sooner.
 export function plantReadSchedule(check, signal, required) {
   const delays = [1000, 2000, 4000, 8000, 15000];
   let resolveFirst, answered = false, attempt = 0, retry, poll;

@@ -43,6 +43,9 @@ const opts = {plan, poll:0, async api(path,init,next) {
   root.traverse(mesh=>{
     if (mesh.material?.name==='interior_wall') mesh.material.userData.materialId='fixture-paint';
   });
+  const caster=new THREE.Mesh(new THREE.BoxGeometry(.1,.1,.1),new THREE.MeshStandardMaterial({name:'test-caster-kit-role'}));
+  caster.geometry.userData.bakeExcluded=true;
+  root.add(caster);
   const cachedCard=new THREE.MeshStandardMaterial({alphaTest:.5});
   cachedCard.userData.cardSeed=1000;
   const materials=new Map([['plant_card:Bush 1',cachedCard]]);
@@ -137,6 +140,35 @@ await check('published_receipt_replaces_an_incomplete_one_in_an_open_view',async
     assert.deepEqual(c.controller.fresh().sort(),all);
   }});
 });
+await check('a_replacing_stop_hides_the_pool_before_unpatching_and_allows_readoption',async()=>{
+  const {createBakeExpectation,createPoolWarmup}=await import(file('static/twin/live/viewer_lighting.js'));
+  const bakedLighting=createBakeExpectation(true,{status(){}});
+  let set='hidden', shown, beforeRestore, original, syncs=0;
+  const pool=createPoolWarmup({bake:bakedLighting,queued:true,caster:()=> 'point',current:()=>set,
+    show(next){if (set==='point' && next==='hidden') beforeRestore=shown.material;set=next;},
+    covered:mesh=>mesh===shown,compile:async()=>true,initialHiddenReady:()=>true,alternate:()=>[]});
+  pool.intent(true);
+  try {
+    await read({view:{bakedLighting,warmViewerObjects:true,compileBehind:async ({materials})=>{
+      if (materials?.size && !shown) {shown=materials.keys().next().value;original=shown.material;}
+      return true;
+    }},run:async c=>{
+      assert.equal(set,'point');assert.notEqual(shown.material,original);
+      const clone=shown.material;
+      c.view.live.syncLighting=()=>{syncs++;assert.equal(shown.material,original);assert.deepEqual(c.controller.fresh(),[]);};
+      c.controller.stop({replacing:true});
+      assert.equal(beforeRestore,clone,'the pool changed while the clone was still installed');
+      assert.equal(shown.material,original);assert.equal(syncs,1);
+      delete c.view.live.syncLighting;
+      const next=await context('high',server,list,{...opts,mode:'readonly',remount:c,prepareRoot:null});
+      try {
+        await until(()=>next.controller.fresh().length===all.length,'replacement bake reaches the screen');
+        assert.notEqual(shown.material,original);assert.notEqual(shown.material,clone);
+        assert.equal(set,'point');
+      } finally {next.controller.stop();}
+    }});
+  } finally {pool.stop();bakedLighting.stop();}
+});
 await check('open_view_with_changed_lamps_or_models_rechecks_exact_keys',async()=>{
   await read({run:async c=>{
     const before=reachCalls;
@@ -189,26 +221,81 @@ await check('legacy_receipt_keeps_lighting_without_a_rewrite',async()=>{
     await c.controller.refresh();
     assert.deepEqual(c.controller.fresh().sort(),all);
   }});
-  await read({manifest:legacy,mode:'auto',unattended:true,reach:true,
-    run:c=>until(()=>c.controller.state().settled,'legacy writer settles')});
   const writes=server.calls.slice(before).filter(c=>c.method!=='GET' && !c.path.endsWith('/lease'));
   assert.deepEqual(writes,[],'the existing receipt and page bytes require no writes');
   assert.deepEqual(server.manifests.get(key),legacy);
 });
-await check('ordinary_pc_bake_renews_unused_kit_role_stamp',async()=>{
+await check('unused_kit_role_keeps_low_bake_and_used_roles_are_checked',async()=>{
   const view={kitMaterials:{...receipt.kitMaterials,unused:{color:'#123456'}}};
-  await read({tier:'low',view,reach:true,ids:[]});
+  await read({tier:'low',view});
+  assert.ok(saved.lampKitRoles.roles.interior_wall,'record even a used role with no kit entry yet');
+  assert.ok(saved.lampKitRoles.roles.stainless,'record the cabinet appliance detail');
+  assert.ok(saved.lampKitRoles.roles['test-caster-kit-role'],'record a role outside the receiving atlas');
+  assert.ok(!Object.hasOwn(saved.lampKitRoles.roles,'unused'));
+  await read({tier:'low',view:{kitMaterials:{stainless:{color:'#123456'}}},reach:true,ids:null});
+  await read({tier:'low',view:{kitMaterials:{'test-caster-kit-role':{color:'#123456'}}},reach:true,ids:null});
+});
+await check('an_unused_role_that_becomes_a_used_finish_alias_is_checked',async()=>{
+  const view={kitMaterials:{unused:{asset:'omitted-siding',color:'#123456'}}};
+  await read({tier:'low',view,reach:true,ids:null});
+});
+await check('a_new_preferred_fireplace_role_invalidates_the_saved_proof',async()=>{
+  const previous=plan.site.fireplaces, previousFence=plan.site.fence, previousMaterials=job.kit.materials;
+  const kitMaterials={door:{color:'#456789'},porch_brick:{color:'#987654'}};
+  plan.site.fireplaces=[{id:'test-fireplace',at:[25,18],rotation:0}];
+  plan.site.fence=[];
+  job.kit.materials=kitMaterials;
+  const options={...opts,view:{...receipt,kitMaterials}};
+  let writer;
+  try {
+    writer=await context('high',null,list,options);
+    await until(()=>writer.controller.state().settled,'fireplace writer settles');
+    const key=writer.controller.state().key, server=writer.server;
+    const proof=server.manifests.get(key);
+    assert.equal(proof.lampKitRoles.roles.base,'missing');
+    assert.equal(proof.lampKitRoles.roles.retaining_timber,'missing');
+    assert.equal(B.viewerBakeInputsMatch(proof,writer.view),true);
+    for (const role of ['base','retaining_timber']) {
+      const view={...writer.view,kitMaterials:{...kitMaterials,[role]:{color:'#abcdef'}}};
+      assert.equal(B.viewerBakeInputsMatch(proof,view),false,role+' takes precedence');
+    }
+    assert.equal(B.viewerBakeInputsMatch(proof,{...writer.view,kitMaterials:{...kitMaterials,fence:{color:'#abcdef'}}}),true,
+      'a lower priority role does not displace the door');
+    const before=server.calls.length;
+    const repeat=await context('high',server,list,{...options,view:{...receipt,kitMaterials}});
+    try { await until(()=>repeat.controller.state().settled,'repeat fireplace bake settles'); }
+    finally { repeat.controller.stop(); }
+    assert.deepEqual(server.writes(before),[]);
+  } finally { writer?.controller.stop();plan.site.fireplaces=previous;plan.site.fence=previousFence;job.kit.materials=previousMaterials; }
+});
+await check('fresh_pages_backfill_missing_role_proof',async()=>{
+  const legacy={...saved}; delete legacy.lampKitRoles;
+  const before=server.calls.length;
+  await read({manifest:legacy,mode:'auto',unattended:true,reach:true,
+    run:c=>until(()=>c.controller.state().settled,'legacy writer settles')});
+  assert.deepEqual(server.writes(before).map(({method,path})=>[method,path]),[['PUT',`api/house/bakes/${key}`]]);
+  assert.deepEqual(server.manifests.get(key),saved,'the normal bake adds only the kit role proof');
+});
+await check('ordinary_pc_bake_renews_legacy_receipt_once',async()=>{
+  const view={kitMaterials:{...receipt.kitMaterials,unused:{color:'#123456'}}};
+  const legacy={...saved}; delete legacy.lampKitRoles;
+  await read({tier:'low',view,manifest:legacy,reach:true,ids:[]});
   const before=server.calls.length;
   shadowRanges.clear();
-  await read({mode:'auto',unattended:true,reach:true,view,
+  await read({mode:'auto',unattended:true,reach:true,view,manifest:legacy,
     run:c=>until(()=>c.controller.state().settled,'normal PC bake settles')});
   assert.deepEqual([...shadowRanges],[],'no lamp rendered');
   assert.deepEqual(server.writes(before).map(({method,path})=>[method,path]),
     [['PUT',`api/house/bakes/${key}`]]);
   const renewed=server.manifests.get(key);
   assert.notEqual(renewed.lampRules,saved.lampRules);
-  assert.deepEqual({...renewed,lampRules:saved.lampRules},saved,'only the lamp rule stamp changes');
+  assert.deepEqual({...renewed,lampRules:saved.lampRules},saved,'only the whole kit stamp changes');
   await read({tier:'low',view,manifest:renewed});
+  const second=server.calls.length;
+  await read({mode:'auto',unattended:true,reach:true,view,manifest:renewed,
+    run:c=>until(()=>c.controller.state().settled,'second PC bake settles')});
+  assert.deepEqual(server.writes(second),[],'the second bake writes nothing');
+  assert.deepEqual([...shadowRanges],[],'neither bake rendered a lamp');
 });
 await check('kit_colours_and_lamp_rule_version_gate_the_quick_path',async()=>{
   assert.match(saved.lampRules,/^[0-9a-f]+$/);
@@ -219,9 +306,11 @@ await check('kit_colours_and_lamp_rule_version_gate_the_quick_path',async()=>{
   await read({tier:'low',view:{kitMaterials:{interior_wall:{color:'#fefefe'}}},reach:true,ids:[]});
   const futureVersion=registerHooks({load(url,ctx,next) {
     const loaded=next(url,ctx);
-    if(url.endsWith('/bake/runtime.js?future')) return {...loaded,source:String(loaded.source).replace(
-      "'./baker.js'","'./baker.js?future'")};
-    if(url.endsWith('/bake/baker.js?future')) return {...loaded,source:String(loaded.source).replace(
+    if(url.endsWith('/bake/runtime.js?future')) return {...loaded,source:String(loaded.source)
+      .replace("'./baker.js'","'./baker.js?future'").replace("'./freshness.js'","'./freshness.js?future'")};
+    if(url.endsWith('/bake/baker.js?future')) return {...loaded,source:String(loaded.source)
+      .replace("'./freshness.js'","'./freshness.js?future'").replace("'../twin_light_math.js'","'../twin_light_math.js?future'")};
+    if(url.endsWith('/bake/freshness.js?future')) return {...loaded,source:String(loaded.source).replace(
       "'../twin_light_math.js'","'../twin_light_math.js?future'")};
     if(url.endsWith('/twin_light_math.js?future')) return {...loaded,source:String(loaded.source).replace(
       /BAKE_LIGHT_MATH_VERSION = (\d+)/,(_,n)=>'BAKE_LIGHT_MATH_VERSION = '+(Number(n)+1))};
@@ -230,7 +319,7 @@ await check('kit_colours_and_lamp_rule_version_gate_the_quick_path',async()=>{
   try {
     const future=await import(file('static/twin/bake/baker.js')+'?future');
     const view={...receipt,plan};
-    const legacy={...saved}; delete legacy.lampRules;
+    const legacy={...saved}; delete legacy.lampRules; delete legacy.lampKitRoles;
     for(const manifest of [saved,legacy]) {
       assert.equal(B.viewerBakeInputsMatch(manifest,view),true);
       assert.equal(future.viewerBakeInputsMatch(manifest,view),false);
@@ -255,6 +344,30 @@ await check('kit_colours_and_lamp_rule_version_gate_the_quick_path',async()=>{
       assert.equal(future.viewerBakeInputsMatch(updated,view),true);
     } finally {futureDesk.controller.stop();}
   } finally {futureVersion.deregister();}
+});
+await check('editor_marks_version_one_receipt_stale_when_light_math_changes',async()=>{
+  const hook=registerHooks({load(url,ctx,next) {
+    const loaded=next(url,ctx);
+    if(url.endsWith('/bake/runtime.js?editor-v2')) return {...loaded,source:String(loaded.source)
+      .replace("'./freshness.js'","'./freshness.js?editor-v2'")};
+    if(url.endsWith('/bake/freshness.js?editor-v2')) return {...loaded,source:String(loaded.source)
+      .replace("'../twin_light_math.js'","'../twin_light_math.js?editor-v2'")};
+    if(url.endsWith('/twin_light_math.js?editor-v2')) return {...loaded,source:String(loaded.source)
+      .replace(/BAKE_LIGHT_MATH_VERSION = (\d+)/,(_,n)=>'BAKE_LIGHT_MATH_VERSION = '+(Number(n)+1))};
+    return loaded;
+  }});
+  try {
+    const {mountBake: futureMount}=await import(file('static/twin/bake/runtime.js')+'?editor-v2');
+    for(const [mount,stale] of [[mountBake,[]],[futureMount,all]]) {
+      server.manifests.set(key,saved);
+      const editor=await context('high',server,list,{...opts,mode:'manual',display:false,host:new Node('div'),
+        view:{...receipt},mountBake:mount});
+      try {
+        await until(()=>!editor.controller.state().checking && editor.controller.state().key===key,'editor checks persisted bake');
+        assert.deepEqual(editor.controller.state().stale.sort(),stale);
+      } finally {editor.controller.stop();}
+    }
+  } finally {hook.deregister();}
 });
 await check('transient_start_faults_retry_on_low_then_stop_doing_layout_work',async()=>{
   for (const fault of ['models','live']) {

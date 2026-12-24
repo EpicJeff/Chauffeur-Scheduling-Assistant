@@ -403,7 +403,9 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     // paving (user, 2026-11-17). The path chip and the framing name the room.
     icons.push({r: room.id, sprite, button});
   }
+  let arrowWarmup = null;
   function clearArrows() {
+    arrowWarmup?.abort();
     for (const arrow of arrows) { arrow.sprite.removeFromParent(); arrow.sprite.material.dispose(); arrow.button.remove(); }
     arrows.length = 0;
   }
@@ -484,6 +486,15 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
       button.addEventListener('click', () => followLink(link)); targets.append(button);
       arrows.push({link, sprite, button, occluded: false});
     }
+    if (view.warmViewerObjects && arrows.length) {
+      arrowWarmup = new AbortController();
+      const batch = arrows.slice();
+      view.warmViewerObjects(batch.map(arrow => arrow.sprite), {
+        signal:AbortSignal.any([events.signal, arrowWarmup.signal]),
+      }).then(ready => {
+        if (ready) { batch.forEach(arrow => { arrow.ready = true; }); view.render(); }
+      }).catch(() => {});
+    }
   }
   const occluders = [], collectOccluder = o => { if (o.isMesh) occluders.push(o); };
   function drawArrows(rect) {
@@ -502,9 +513,10 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     }
     arrowPoseDirty = false; lastArrowPosition.copy(camera.position);
     for (const arrow of arrows) {
-      const {sprite, button, link} = arrow;
+      const {sprite, button, link, ready} = arrow;
       projected.copy(sprite.position).project(camera);
-      const visible = !view.idle?.active() && Math.abs(projected.z) <= 1 && Math.abs(projected.x) <= 1 && Math.abs(projected.y) <= 1;
+      const visible = (!view.warmViewerObjects || ready) && !view.idle?.active() &&
+        Math.abs(projected.z) <= 1 && Math.abs(projected.x) <= 1 && Math.abs(projected.y) <= 1;
       sprite.visible = visible; button.hidden = fpMotion || !visible || arrow.occluded;
       if (!visible) continue;
       const depth = -projectedDir.copy(sprite.position).applyMatrix4(camera.matrixWorldInverse).z;
@@ -519,7 +531,12 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   }
   // Include both target kinds in initial warm-up, including a house which skips
   // straight to its sole floor. A later idle House pose introduces no program.
-  view.renderer3.compileAsync?.(view.scene, view.camera).catch(() => {});
+  let iconsReady = !view.warmViewerObjects;
+  if (view.warmViewerObjects) {
+    view.warmViewerObjects(icons.map(icon => icon.sprite), {signal:events.signal}).then(ready => {
+      if (ready) { iconsReady = true; view.render(); }
+    }).catch(() => {});
+  } else view.renderer3.compileAsync?.(view.scene, view.camera).catch(() => {});
   function draw() {
     groundLimit();
     if (firstPerson() && !fpMotion) syncLook();
@@ -534,7 +551,8 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     drawArrows(rect);
     let lastY = -Infinity;
     for (const icon of [...icons].reverse()) {
-      const visible = !view.idle?.active() && (state.level === 'house' ? !icon.f : state.level === 'building' && icon.b === state.building && !!icon.f);
+      const visible = iconsReady && !view.idle?.active() &&
+        (state.level === 'house' ? !icon.f : state.level === 'building' && icon.b === state.building && !!icon.f);
       icon.sprite.visible = visible; icon.button.hidden = !visible; if (!visible) continue;
       const p = icon.sprite.position.clone().project(view.camera);
       if (Math.abs(p.z) > 1) { icon.sprite.visible = false; icon.button.hidden = true; continue; }

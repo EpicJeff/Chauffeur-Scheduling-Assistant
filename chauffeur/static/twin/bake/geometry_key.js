@@ -47,6 +47,22 @@ export function withoutSurfaceMaterials(value) {
   }
   return neutral;
 }
+export function plantRevisions(plan) {
+  const species = plantSpeciesRevisions(plan);
+  return { ...(Object.keys(species).length ? {plant_species: species} : {}), ...plantMixRevisions(plan) };
+}
+
+export function samePlantRevisions(saved, current) {
+  return !!saved && Object.keys(saved).length === Object.keys(current).length && Object.entries(current).every(([group, revisions]) =>
+    saved[group] && Object.keys(saved[group]).length === Object.keys(revisions).length &&
+    Object.entries(revisions).every(([id, revision]) => saved[group][id] === revision));
+}
+
+export function usesPlantCatalogue(plan) {
+  return (plan.site?.planting || []).some(p => p.species && !p.asset?.startsWith('import-')) ||
+    (plan.site?.beds || []).some(b => typeof b.plants?.mix === 'string');
+}
+
 export function authoredGeometry(plan) {
   plan = withoutSurfaceMaterials(plan);
   const canonical = (value, context = '') => {
@@ -65,10 +81,8 @@ export function authoredGeometry(plan) {
     'walls', 'openings', 'rooms', 'roof', 'porch', 'porches', 'stairs', 'solar_zones'];
   const siteFields = ['lot', 'terraces', 'pool', 'fire_pit', 'hardscape', 'beds', 'fence', 'planting', 'edges', ...(plan.site?.grade_marks?.length ? ['grade_marks'] : []), ...(plan.site?.fireplaces?.length ? ['fireplaces'] : [])];
   const planting = plan.site?.planting?.filter(p => !p.asset?.startsWith('import-'));
-  const species = plantSpeciesRevisions(plan);
   return JSON.stringify(canonical({ generatorVersion: plan.generatorVersion, materials: plan.materials,
-    ...(Object.keys(species).length ? { plant_species: species } : {}),
-    ...plantMixRevisions(plan),
+    ...plantRevisions(plan),
     site: plan.site && Object.fromEntries(siteFields.filter(k => k in plan.site && (k !== 'planting' || planting?.length))
       .map(k => [k, k === 'planting' ? planting : plan.site[k]])),
     buildings: plan.buildings?.map(b => Object.fromEntries(fields.filter(k => k in b).map(k => [k, b[k]]))) }));

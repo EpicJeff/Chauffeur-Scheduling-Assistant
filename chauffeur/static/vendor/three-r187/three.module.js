@@ -7129,7 +7129,7 @@ function WebGLPrograms( renderer, environments, extensions, capabilities, bindin
 
 	}
 
-	function getParameters( material, lights, shadows, scene, object, lightProbeGrids ) {
+	function getParameters( material, lights, shadows, scene, object, lightProbeGrids, warmTarget, warmShadows ) {
 
 		const fog = scene.fog;
 		const geometry = object.geometry;
@@ -7195,7 +7195,7 @@ function WebGLPrograms( renderer, environments, extensions, capabilities, bindin
 
 		}
 
-		const currentRenderTarget = renderer.getRenderTarget();
+		const currentRenderTarget = warmTarget === undefined ? renderer.getRenderTarget() : warmTarget;
 		const reversedDepthBuffer = renderer.state.buffers.depth.getReversed();
 
 		const IS_INSTANCEDMESH = object.isInstancedMesh === true;
@@ -7447,7 +7447,7 @@ function WebGLPrograms( renderer, environments, extensions, capabilities, bindin
 
 			dithering: material.dithering,
 
-			shadowMapEnabled: renderer.shadowMap.enabled && shadows.length > 0,
+			shadowMapEnabled: ( warmShadows ?? renderer.shadowMap.enabled ) && shadows.length > 0,
 			shadowMapType: renderer.shadowMap.type,
 
 			toneMapping: toneMapping,
@@ -9361,6 +9361,9 @@ function WebGLShadowMap( renderer, objects, capabilities ) {
 		return result;
 
 	}
+
+	// Used by the viewer's draw-free, incremental shader preparation.
+	this.getDepthMaterial = getDepthMaterial;
 
 	function renderObject( object, camera, shadowCamera, light, layers, type ) {
 
@@ -17182,6 +17185,130 @@ class WebGLRenderer {
 
 		// Compile
 
+		// Chauffeur viewer only. Stock compile/compileAsync still serve the editor
+		// and bake runner. Capture lights once, while the requested rig is active.
+		this.createProgramWarmup = function ( root, camera, scene, options ) {
+
+			const warmState = new WebGLRenderState( extensions );
+			warmState.init( camera );
+			const gatherLight = object => {
+				if ( object.isLight && object.layers.test( camera.layers ) ) {
+					warmState.pushLight( object );
+					if ( object.castShadow ) warmState.pushShadow( object );
+				}
+			};
+			scene.traverseVisible( gatherLight );
+			if ( root !== scene && ! Array.isArray( root ) && ! root.parent ) root.traverseVisible( gatherLight );
+			warmState.setupLights();
+			const shadows = shadowMap.enabled && options.shadows ? warmState.state.shadowsArray : [];
+			const shadowType = shadowMap.type;
+			const shadowKinds = new Map();
+			for ( const light of shadows ) {
+				if ( light.shadow ) shadowKinds.set( light.isPointLight === true, light );
+			}
+			const backgroundScene = options.background ? scene : null;
+			const visited = new WeakMap();
+
+			function compileOne( object, material, destination, passScene, side, shadow, shadowsEnabled = shadowMap.enabled ) {
+				const savedState = currentRenderState;
+				const savedClipping = _clippingEnabled;
+				const savedLocalClipping = _localClippingEnabled;
+				const savedSide = material.side;
+				const useEnvironment = options.environmentMaps?.has( material );
+				const savedEnvironment = material.envMap;
+				// Environments can render a PMREM inside getParameters().
+				renderStateStack.push( warmState );
+				try {
+					currentRenderState = warmState;
+					material.side = side;
+					if ( useEnvironment ) material.envMap = options.environmentMaps.get( material );
+					const environment = ( material.isMeshStandardMaterial || material.isMeshLambertMaterial || material.isMeshPhongMaterial ) ? passScene.environment : null;
+					const map = material.envMap || environment;
+					if ( map ) {
+						const usePMREM = material.isMeshStandardMaterial || ( material.isMeshLambertMaterial && ! material.envMap ) || ( material.isMeshPhongMaterial && ! material.envMap );
+						// The PMREM's nested draws reset clipping. Do the conversion
+						// before installing the clipped material's program state.
+						environments.get( map, usePMREM );
+					}
+					_localClippingEnabled = _this.localClippingEnabled;
+					_clippingEnabled = clipping.init( _this.clippingPlanes, _localClippingEnabled );
+					if ( _clippingEnabled ) {
+						clipping.setGlobalState( _this.clippingPlanes, camera );
+						if ( shadow ) clipping.beginShadows();
+						clipping.setState( material, shadow?.shadow.camera || camera, false );
+					}
+					const lights = warmState.state;
+					const parameters = programCache.getParameters( material, lights.lights.state,
+						lights.shadowsArray, passScene, object, lights.lightProbeGridArray, destination, shadowsEnabled );
+					const key = programCache.getProgramCacheKey( parameters );
+					let keys = visited.get( material );
+					if ( ! keys ) { keys = new Set(); visited.set( material, keys ); }
+					if ( keys.has( key ) && properties.get( material ).programs?.has( key ) ) return;
+					const program = getProgram( material, passScene, object, parameters, key );
+					keys.add( key );
+					return program;
+				} finally {
+					if ( shadow && _clippingEnabled ) clipping.endShadows();
+					material.side = savedSide;
+					if ( useEnvironment ) material.envMap = savedEnvironment;
+					renderStateStack.pop();
+					currentRenderState = savedState;
+					_clippingEnabled = savedClipping;
+					_localClippingEnabled = savedLocalClipping;
+				}
+			}
+
+			function* variants( object, material ) {
+				const destination = options.destination;
+				if ( material.transparent && material.side === DoubleSide && ! material.forceSinglePass ) {
+					yield compileOne( object, material, destination, scene, BackSide );
+					yield compileOne( object, material, destination, scene, FrontSide );
+				} else {
+					yield compileOne( object, material, destination, scene, material.side );
+				}
+				if ( object.castShadow || options.castsShadow?.( object ) || object.receiveShadow && shadowType === VSMShadowMap ) {
+					for ( const light of shadowKinds.values() ) {
+						const depth = shadowMap.getDepthMaterial( object, material, light, shadowType );
+						yield compileOne( object, depth, options.linearTarget, _emptyScene, depth.side, light );
+					}
+				}
+				const normal = options.normal?.material( object, material );
+				if ( normal ) yield compileOne( object, normal, options.normal.target, scene, normal.side, null, false );
+			}
+
+			return ( function* () {
+				if ( backgroundScene ) {
+					for ( const texture of options.background ) {
+						let mesh;
+						const saved = backgroundScene.background;
+						try {
+							backgroundScene.background = texture;
+							background.addToRenderList( { unshift( object ) { mesh = object; } }, backgroundScene );
+						} finally { backgroundScene.background = saved; }
+						if ( mesh ) yield compileOne( mesh, mesh.material, options.destination, scene, mesh.material.side );
+					}
+				}
+				// A stack of child iterators avoids building a mesh list or traversing
+				// the house again when the driver has room for the next batch.
+				const stack = [ ( Array.isArray( root ) ? root : [ root ] ).values() ];
+				while ( stack.length ) {
+					const { done, value: object } = stack[ stack.length - 1 ].next();
+					if ( done ) { stack.pop(); yield; continue; }
+					stack.push( object.children.values() );
+					if ( ! ( object.isMesh || object.isPoints || object.isLine || object.isSprite ) ||
+						options.include && ! options.include( object ) ) { yield; continue; }
+					const selected = options.materials?.get( object ) || object.material;
+					if ( ! selected ) { yield; continue; }
+					options.prepare( object, selected );
+					for ( const material of Array.isArray( selected ) ? selected : [ selected ] ) {
+						if ( material ) yield* variants( object, material );
+					}
+					yield;
+				}
+			} )();
+
+		};
+
 		function prepareMaterial( material, scene, camera, object ) {
 
 			if ( _nodesHandler !== null && material.isNodeMaterial ) _nodesHandler.setObject( object, material );
@@ -17570,6 +17697,8 @@ class WebGLRenderer {
 
 			const shadowsArray = currentRenderState.state.shadowsArray;
 
+			// Keep the viewer shadow keys independent of the preceding frame.
+			if ( this.stableShadowProgramLights === true && shadowMap.enabled ) currentRenderState.setupLights();
 			shadowMap.render( shadowsArray, scene, camera );
 
 			if ( _clippingEnabled === true ) clipping.endShadows();
@@ -18033,7 +18162,7 @@ class WebGLRenderer {
 
 		}
 
-		function getProgram( material, scene, object ) {
+		function getProgram( material, scene, object, preparedParameters, preparedKey ) {
 
 			if ( scene.isScene !== true ) scene = _emptyScene; // scene could be a Mesh, Line, Points, ...
 
@@ -18044,8 +18173,8 @@ class WebGLRenderer {
 
 			const lightsStateVersion = lights.state.version;
 
-			const parameters = programCache.getParameters( material, lights.state, shadowsArray, scene, object, currentRenderState.state.lightProbeGridArray );
-			const programCacheKey = programCache.getProgramCacheKey( parameters );
+			const parameters = preparedParameters || programCache.getParameters( material, lights.state, shadowsArray, scene, object, currentRenderState.state.lightProbeGridArray );
+			const programCacheKey = preparedKey ?? programCache.getProgramCacheKey( parameters );
 
 			let programs = materialProperties.programs;
 

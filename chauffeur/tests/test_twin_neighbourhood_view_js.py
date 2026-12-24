@@ -84,6 +84,26 @@ await check('ready mount, merged indexed houses, lighting flags, tags and dispos
  let materials=0,geometry=0;v.group.traverse(o=>{o.material?.addEventListener('dispose',()=>materials++);o.geometry?.addEventListener('dispose',()=>geometry++);});
  v.dispose();assert.equal(v.group.parent,null);assert.equal(v.group.children.length,0);assert.equal(materials,6);assert.equal(geometry,6);v.dispose();
 });
+await check('only an in-range real-time house lamp can light the neighbourhood terrain',async()=>{
+ const {createRealLights}=await import(pathToFileURL(input.root+'/static/twin/live/real_lights.js').href);
+ const v=mount();await v.ready;
+ const pool=createRealLights({scene,tier:'high'});
+ try{
+  const terrain=v.group.getObjectByName('neighbourhood-terrain');scene.updateMatrixWorld(true);
+  const ft=.3048,position=new THREE.Vector3(29*ft,4*ft,0),point=new THREE.Vector3();
+  const vertices=terrain.geometry.attributes.position;let nearest=Infinity;
+  for(let i=0;i<vertices.count;i++)nearest=Math.min(nearest,position.distanceTo(point.fromBufferAttribute(vertices,i).applyMatrix4(terrain.matrixWorld)));
+  assert.ok(nearest>50*ft&&nearest<70*ft,'the sampled yard extends beyond the lot before the neighbourhood starts');
+  const lamp={device:'lot-edge',at:[29,0,4],position,rgb:[255,255,255],intensity:1,distance:70*ft};
+  pool.show(true);assert.ok(pool.update([lamp],lamp.at,[]).has(lamp.device));
+  const real=scene.children.find(l=>l.isPointLight&&l.intensity>0);
+  assert.ok(real?.visible&&real.distance>nearest&&real.layers.test(terrain.layers));
+  assert.ok(terrain.material.isMeshStandardMaterial,'default light layers reach its lit material');
+  assert.equal(terrain.receiveShadow,false);
+  pool.update([lamp],lamp.at,[lamp.device]);assert.equal(real.intensity,0);
+  assert.equal(terrain.userData.noBake,true);assert.equal(terrain.geometry.attributes.uv3,undefined);
+ }finally{pool.stop();v.dispose();}
+});
 await check('winter canopy retains branches, stable evergreens, and the shared season uniform',async()=>{
  const {installSeasons,seasonState}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
  const v=mount();assert.equal(await v.ready,true);

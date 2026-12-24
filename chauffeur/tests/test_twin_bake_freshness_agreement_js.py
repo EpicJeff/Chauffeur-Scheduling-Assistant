@@ -11,6 +11,45 @@ const output=d=>d.host.querySelectorAll('output')[0];
 const opts=extra=>({mode:'manual',display:false,poll:0,host:new Node('div'),view:{round:42},...extra});
 const ready=d=>until(()=>/^Lighting /.test(output(d)?.textContent),'editor inspection ready');
 const at=k1.at, point=(id,dx=0)=>({id,shape:'point',ref:'absolute',at:[at[0]+dx,at[1],at[2]]});
+await check('plant_receipt_renews_without_render_and_tracks_used_records',async()=>{
+ const {setPlantSpecies}=await import(file('static/twin/plant_species.js'));
+ const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
+ const plan=structuredClone(job.plan);
+ plan.site={...plan.site,beds:[{id:'bed',plants:{mix:'mix-test'}}]};
+ const species={'plant-test':{id:'plant-test',revision:1}};
+ const mixes={'mix-test':{id:'mix-test',revision:1,rows:[{plant:{species:'plant-test'}}]}};
+ setPlantSpecies(species);setPlantMixes(mixes);
+ const d=await context('high',null,[k1],opts({plan,view:{round:42,plantSpeciesLoaded:true,plantMixesLoaded:true}}));
+ try{
+  await ready(d);await d.controller.start();
+  const key=d.controller.state().key,m=d.server.manifests.get(key);
+  assert.equal(m.complete,true);
+  assert.deepEqual(m.plantRevisions,{plant_mixes:{'mix-test':1},mix_species:{'plant-test':1}});
+  const up=()=>assert.match(output(d).textContent,/^Lighting is up to date/);
+  const changed=()=>assert.match(output(d).textContent,/A plant or bed mix changed/);
+  up();
+  d.view.plantMixesLoaded=false;await d.controller.refresh();assert.match(output(d).textContent,/^Checking/);
+  d.view.plantMixesLoaded=true;await d.controller.refresh();up();
+  setPlantSpecies({...species,unrelated:{id:'unrelated',revision:9}});d.controller.plantsChanged();up();
+  setPlantSpecies({'plant-test':{...species['plant-test'],revision:2}});d.controller.plantsChanged();changed();
+  const viewer=await context('high',d.server,[k1],{plan,mode:'readonly',parent:true,poll:0});
+  try{
+   await until(()=>viewer.controller.status().state==='missing','the changed species requests a different atlas');
+   assert.equal(viewer.controller.isFresh(k1.device),false);changed();
+  }finally{viewer.controller.stop();}
+  setPlantSpecies(species);setPlantMixes({'mix-test':{...mixes['mix-test'],revision:2}});d.controller.plantsChanged();changed();
+  setPlantMixes(mixes);
+  m.plantRevisions={plant_mixes:{'mix-test':null},mix_species:{}};
+  await d.controller.refresh();changed();
+  delete m.plantRevisions;await d.controller.refresh();
+  assert.match(output(d).textContent,/Plants may have changed since this bake/);
+  const since=d.server.calls.length, baked=d.controller.state().baked;
+  await d.controller.start();
+  assert.deepEqual(d.controller.state().baked,baked);
+  assert.ok(d.server.writes(since).every(c=>!c.path.endsWith('.png')));
+  assert.ok(d.server.manifests.get(key).plantRevisions);up();
+ }finally{d.controller.stop();setPlantSpecies({});setPlantMixes({});}
+});
 const cases=[
  ['room',[k1],{}],
  ['yard',[{device:'yard',yard:true,room:'yard-test',at:[...at]}],{}],

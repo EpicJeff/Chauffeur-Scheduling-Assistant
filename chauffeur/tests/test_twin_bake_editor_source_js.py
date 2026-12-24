@@ -144,11 +144,112 @@ await test('runner_deferred_mount_uses_viewer_source_and_keeps_default_modes',as
   assert.equal(buildAtlas(captured.root,runner.bakePlan,layout).key,buildAtlas(normalRoot,normal.bakePlan,layout).key);
  }finally{runner.dispose();normal.dispose();}
 });
+await test('a_viewer_adopts_the_same_stored_bake_through_neighbourhood_switches',async()=>{
+ const {mountBake,bakeLights}=await import(file('static/twin/bake/runtime.js'));
+ const {covered,geometryFrom,packAtlas}=await import(file('static/twin/bake/atlas_transport.js'));
+ const {transcodePage}=await import(file('static/twin/bake/lightmap_material.js'));
+ const job=input,B={encodePage,decodePage};
+"""
+DRIVER += B.DRIVER[B.DRIVER.index("// --- the fake GPU"):B.DRIVER.index("// --- the house, the lights")]
+DRIVER += B.DRIVER[B.DRIVER.index("const building ="):B.DRIVER.index("async function setup")]
+DRIVER += r"""
+ const require=createRequire(import.meta.url),quiet={print(){},printErr(){}};
+ const E=await require(input.root+'/static/vendor/basis-universal/basis_encoder.js')({...quiet,wasmBinary:readFileSync(input.root+'/static/vendor/basis-universal/basis_encoder.wasm')});E.initializeBasis();
+ const T=await require(input.root+'/static/vendor/three-r187/addons/libs/basis/basis_transcoder.js')({...quiet,wasmBinary:readFileSync(input.root+'/static/vendor/three-r187/addons/libs/basis/basis_transcoder.wasm')});T.initializeBasis();
+ const oldWorker=globalThis.Worker,oldFetch=globalThis.fetch,oldSearch=location.search;
+ globalThis.Worker=class{
+  constructor(url){this.codec=String(url).includes('codec_worker');if(String(url).includes('bake_clock_worker'))throw Error('use local clock');}
+  postMessage(message){setImmediate(()=>{
+   try{
+    if(this.codec){this.onmessage?.({data:{id:message.id,result:transcodePage(T,message.bytes,message.format)}});return;}
+    const source=new THREE.Group();
+    for(const row of message.meshes){
+     const mesh=new THREE.Mesh(geometryFrom(row.geometry),new THREE.MeshStandardMaterial({name:row.name}));
+     mesh.matrixAutoUpdate=false;mesh.matrix.fromArray(row.matrix);mesh.userData={merged:true,buildingId:row.buildingId,atlasPart:row.atlasPart};source.add(mesh);
+    }
+    this.onmessage?.({data:packAtlas(buildAtlas(source,message.plan,message.layout),covered(source))});
+   }catch(error){this.onmessage?.({data:{id:message.id,error:error.message}});}
+  });}
+  terminate(){}
+ };
+ const server=fakeServer(), live={markers:[{...k1,device_id:k1.device,placed:true,kind:'light'}]};
+ let mounted, editor, desk, pc, mapReads=0, holdMap=false, releaseMap;
+ const mapGate=new Promise(resolve=>releaseMap=resolve);
+ const api=(path,init)=>path==='api/house/live'?Promise.resolve(Response.json(live)):server.api(path,init);
+ const opts={plan:structuredClone(plan),kit,tier:'high',round:42,lighting:'1122334455667788',liveUpdates:false,stage:{radius_override:185}};
+ const wait=async(test,message)=>{
+  const end=performance.now()+30000;
+  while(!test()&&performance.now()<end)await new Promise(r=>setTimeout(r,10));
+  assert.ok(test(),message);
+ };
+ const switchView=async(view,on)=>{
+  let timer;
+  try{
+   await Promise.race([view.setNeighbourhoodEnabled(on),new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(Error(`Neighbourhood switch did not settle (${on})`)),30000);
+   })]);
+  }finally{clearTimeout(timer);}
+ };
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url).split('?')[0];
+  if(path.endsWith('/neighbourhood')){mapReads++;if(holdMap)await mapGate;return Response.json({...input.map,houses:[]});}
+  if(path.includes('/atlases/'))return new Response(null,{status:init?.method==='PUT'?403:404});
+  return oldFetch(url,init);
+ };
+ try{
+  location.search='?test=1&neighbourhood=0';
+  desk=await mountTwin(host(false),{...opts,bake:{mount(){}}});
+  const root=desk.scene.children.find(isBakeRoot), atlas=buildAtlas(root,desk.plan,layout), lights=bakeLights(live,root,desk.plan);
+  const renderer=fakeRenderer(), codec={encode:async j=>encodePage(E,j),decode:async bytes=>decodePage(T,bytes)};
+  const writer=createBaker(desk,{renderer,atlas,layout,lights,api,codec,unattended:true});
+  assert.equal(await writer.bakeNext(),k1.device);await writer.settle();
+  const saved=server.manifests.get(atlas.key);assert.ok(saved.complete);
+  delete saved.canonicalYard; // A stored bake created before the switch fix.
+  location.search='?test=1&neighbourhood=1';holdMap=true;
+  const {waitForHouse}=await import(file('static/twin/bake_runner.js'));
+  pc=await mountTwin(host(false),{...opts,kit:{...kit,bakeOnly:true},tier:'max',bake:{mount(){}}});
+  const houseDeadline=AbortSignal.timeout(10000);
+  await waitForHouse(pc,undefined,houseDeadline);
+  assert.equal(houseDeadline.aborted,false,'the PC settles without the map');
+  assert.equal(mapReads,0,'the PC ignores even a forced switch while the map is unavailable');
+  assert.equal(buildAtlas(pc.scene.children.find(isBakeRoot),pc.plan,layout).key,atlas.key);
+  pc.dispose();pc=null;
+  const viewerBake={mount:(view,root,settings)=>{
+   view.renderer3.extensions={has:()=>false};
+   return mountBake(view,root,{...settings,layout,api,poll:0,parent:true});
+  }};
+  const bakeHost=new Element();
+  const editorBake={...viewerBake,host:bakeHost};
+  mounted=await mountTwin(host(false),{...opts,bake:viewerBake});
+  editor=await mountTwin(host(true),{...opts,bake:editorBake});
+  const adopted=async on=>{
+   await wait(()=>mounted.stage.neighbourhood===on&&!mounted.yardSettling&&mounted.bake?.isFresh(k1.device),`stored lamp adopted with scenery ${on}`);
+   assert.equal(mounted.bake.state().key,atlas.key);
+  };
+  const editorStatus=()=>bakeHost.querySelectorAll('output')[0]?.textContent || '';
+  assert.ok(mounted.neighbourhoodBusy);
+  await adopted(false);await wait(()=>editorStatus().includes('One bake checks it'),'editor offers one bake during the map read');
+  holdMap=false;releaseMap();await adopted(true);
+  location.search='?test=1'; // Further toggles use the view's device switch.
+  for(const on of [false,true]){
+   await switchView(mounted,on);await switchView(editor,on);await adopted(on);
+   await editor.bake.refresh();assert.match(editorStatus(),/One bake checks it/);
+  }
+  assert.ok(mapReads>=3);
+  const before=server.calls.length;
+  await editor.bake.refresh();assert.match(editorStatus(),/One bake checks it/);
+  assert.ok(server.calls.slice(before).every(call=>!['PUT','POST'].includes(call.method)));
+  await editor.bake.start();
+  await wait(()=>server.manifests.get(atlas.key)?.canonicalYard,'one ordinary bake renews the receipt');
+  await editor.bake.refresh();assert.match(editorStatus(),/^Lighting is up to date/);
+  assert.equal(server.writes(before).filter(call=>call.path.endsWith('.png')).length,0,'unchanged lamps are not rendered again');
+ }finally{releaseMap();editor?.dispose();mounted?.dispose();desk?.dispose();pc?.dispose();globalThis.Worker=oldWorker;globalThis.fetch=oldFetch;location.search=oldSearch;}
+});
 finish();
 """
 if __name__ == '__main__':
-    from services.twin_model_bridge import assemble, flatten
+    from test_twin_neighbourhood_contract_js import ready
     fixture=json.loads((ROOT/'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))
     kit=json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'));kit['manifest']={}
-    code,out=run_node(DRIVER,{'root':ROOT.as_posix(),'plan':B.household_pool_house(),'kit':kit,'pool':B.POOL,'kitchen':B.KITCHEN,'hall':B.HALL,'changing':B.CHANGING},timeout=240)
+    code,out=run_node(DRIVER,{'root':ROOT.as_posix(),'plan':B.household_pool_house(),'kit':kit,'pool':B.POOL,'kitchen':B.KITCHEN,'hall':B.HALL,'changing':B.CHANGING,'map':ready()},timeout=240)
     print(out);sys.exit(code or 0)

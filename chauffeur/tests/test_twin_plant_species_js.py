@@ -159,7 +159,21 @@ await test('watch_initial_failure_recovery_events_poll_and_refusal',async()=>{
   await settle();const stream=streams[0];assert.ok(stream);revision++;const before=reads;
   for(let i=0;i<3;i++)stream.onmessage({data:'update'});await settle();assert.equal(reads,before);
   await new Promise(r=>setTimeout(r,1550));await settle();assert.equal(reads,before+1);assert.equal(view.plantSpecies.A.revision,revision);
-  status=403;await watch.check();const stopped=reads;await poll();window.dispatchEvent(new Event('focus'));await settle();assert.equal(reads,stopped);assert.equal(stream.closed,true);
+  status=403;await watch.check();const refused=reads;
+  assert.deepEqual(view.plantSpecies,{});assert.deepEqual(species.plantSpeciesMap(),{});
+  assert.equal(view.plantSpeciesLoaded,false);assert.equal(period,60000);
+  await poll();assert.equal(reads,refused+1);
+  status=200;window.dispatchEvent(new Event('focus'));await settle();
+  assert.equal(reads,refused+2);assert.equal(view.plantSpecies.A.revision,revision);
+  assert.equal(view.plantSpeciesLoaded,true);assert.notEqual(stream.closed,true);
+  watch.stop();assert.equal(stream.closed,true);
+  let requiredReads=0;
+  watch=watchPlantSpecies(view,{required:new AbortController().signal,api:async()=>{
+   requiredReads++;return new Response(null,{status:403});
+  }});
+  await watch.ready;await watch.first;await watch.check();
+  window.dispatchEvent(new Event('focus'));await settle();
+  assert.equal(requiredReads,1);assert.deepEqual(view.plantSpecies,{});
  }finally{watch?.stop();globalThis.setInterval=oldInterval;globalThis.clearInterval=oldClear;globalThis.EventSource=native;}
 });
 await test('mounted_editor_and_viewer_wait_then_refresh_selectively',async()=>{

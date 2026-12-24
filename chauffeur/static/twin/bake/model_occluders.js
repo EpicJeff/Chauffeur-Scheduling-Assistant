@@ -13,9 +13,9 @@ import { resolveFixture } from '../live/emitters.js';
 export const MODEL_REACH_MARGIN_M = 5;
 
 // Optional until the model-record route ships. One snapshot per bake/status read.
-export async function modelRecords(api) {
+export async function modelRecords(api, signal) {
   try {
-    const response = await api('api/house/models');
+    const response = await api('api/house/models', signal ? {signal} : undefined);
     if (response.status === 401) throw bakeHTTPError('Could not read the model catalog', 401);
     if (response.status === 404) return {};
     if (!response.ok) return null;

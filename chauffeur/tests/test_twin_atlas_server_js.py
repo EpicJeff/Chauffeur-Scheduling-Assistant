@@ -48,7 +48,12 @@ await test('server_hit_then_indexeddb_hit_and_cached_desk_upload', async () => {
   const root=small(), data=dataFor(root), bytes=await A.encodeAtlas(data), idb=fakeIndexedDB(), calls=[];
   const expected = window.chfBase+'api/house/atlases/'+A.atlasJob(root,job.plan,job.layout).cacheKey;
   class NeverWorker { constructor(){throw new Error('server hit started a worker');} }
-  const fetch = async (url, init={}) => { calls.push([url,init]); return init.method==='PUT' ? new Response('') : new Response(bytes); };
+  let head = 200;
+  const fetch = async (url, init={}) => {
+    calls.push([url,init]);
+    if (init.method==='HEAD') return new Response(null,{status:head});
+    return init.method==='PUT' ? new Response('') : new Response(bytes);
+  };
   const first = await M.loadAtlas(root,job.plan,job.layout,options({fetch,indexedDB:idb,Worker:NeverWorker}));
   assert.equal(first.key,data.key); assert.equal(calls.length,1); assert.equal(calls[0][0],expected);
   const withParts = {...data, parts:A.cachedAtlasParts(data,{...A.atlasJob(root,job.plan,job.layout),generator})};
@@ -59,8 +64,18 @@ await test('server_hit_then_indexeddb_hit_and_cached_desk_upload', async () => {
   assert.equal(second.key,data.key);
   assert.deepEqual(second.parts,first.parts);
   await until(()=>calls.length===2);
-  assert.equal(calls[1][0],expected); assert.equal(calls[1][1].method,'PUT'); assert.equal(calls[1][1].chfQuietAuth,true);
-  assert.deepEqual(await A.decodeAtlas(calls[1][1].body),withParts);
+  assert.equal(calls[1][0],expected); assert.equal(calls[1][1].method,'HEAD'); assert.equal(calls[1][1].body,undefined);
+  await tick(); assert.equal(calls.length,2,'server hit sends no atlas bytes');
+  head=404;
+  assert.equal((await M.loadAtlas(small(),job.plan,job.layout,options({fetch,indexedDB:idb,Worker:NeverWorker}))).key,data.key);
+  await until(()=>calls.length===4);
+  assert.deepEqual(calls.slice(2).map(([,init])=>init.method),['HEAD','PUT']);
+  assert.equal(calls[3][1].chfQuietAuth,true);
+  assert.deepEqual(await A.decodeAtlas(calls[3][1].body),withParts);
+  head=405;
+  assert.equal((await M.loadAtlas(small(),job.plan,job.layout,options({fetch,indexedDB:idb,Worker:NeverWorker}))).key,data.key);
+  await until(()=>calls.length===5); await tick();
+  assert.deepEqual(calls.slice(4).map(([,init])=>init.method),['HEAD'],'older server still gets the local atlas');
   const db=await new Promise(resolve=>{const r=idb.open('twin-lightmap-atlases',1);r.onsuccess=()=>resolve(r.result);});
   const get = key => new Promise(resolve=>{const r=db.transaction('atlases').objectStore('atlases').get(key);r.onsuccess=()=>resolve(r.result);});
   assert.equal(await get('input:'+expected.split('/').at(-1)),data.key);

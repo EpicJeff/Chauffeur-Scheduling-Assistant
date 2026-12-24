@@ -343,7 +343,11 @@ for (const [key, path, event, module, exportName, registry] of [
   revision++;reply=()=>good({});await watch.check();assert.deepEqual(registry(),{});assert.equal(refresh,4);
   revision++;reply=()=>good();await watch.check();assert.equal(refresh,5);
   reply=()=>new Response(null,{status:403});await watch.check();
-  if(key==='mixes'){assert.deepEqual(registry(),{});assert.equal(refresh,6);}
+  assert.deepEqual(registry(),{});assert.equal(refresh,6);
+  const refusedAt=reads;
+  reply=()=>good();await watch.check();assert.equal(reads,refusedAt+1);
+  assert.equal(view[viewKey][record.id].revision,revision);assert.equal(refresh,7);
+  watch.stop();
   const stoppedAt=reads;await watch.check();assert.equal(reads,stoppedAt);
  } finally {
   watch.stop();AbortSignal.timeout=nativeTimeout;document.removeEventListener(event,changed);

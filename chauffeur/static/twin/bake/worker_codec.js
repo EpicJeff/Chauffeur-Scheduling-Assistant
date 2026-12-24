@@ -39,17 +39,23 @@ function codecWorker(url, onDeath) {
   };
 }
 
-export function workerCodec() {
+export function workerCodec({pageReaders = 1} = {}) {
   const plain = new URL('./codec_worker.js', import.meta.url).href;
   let url = plain;
   try { if (import.meta.resolve) url = import.meta.resolve(plain); } catch { /* Use the plain URL. */ }
-  const encoders = new Set(), limit = encoderCount();
+  const encoders = new Set(), decoders = new Set(), limit = encoderCount();
   let stopped = false;
-  const startDecoder = () => codecWorker(url, () => { decoder = null; });
-  let decoder = startDecoder();
+  function startDecoder() {
+    const decoder = codecWorker(url, () => decoders.delete(decoder));
+    decoders.add(decoder);
+    return decoder;
+  }
+  startDecoder();
   function read(kind, data) {
     if (stopped) return Promise.reject(new Error('Lightmap worker stopped.'));
-    decoder ||= startDecoder();
+    let decoder;
+    for (const candidate of decoders) if (!decoder || candidate.load < decoder.load) decoder = candidate;
+    if (!decoder || decoder.load && decoders.size < pageReaders) decoder = startDecoder();
     return decoder.call(kind, data);
   }
   function stopEncoders() {
@@ -70,6 +76,10 @@ export function workerCodec() {
     decode: bytes => read('decode', {bytes}),
     transcode: (bytes, format) => read('transcode', {bytes, format}),
     stopEncoders,
-    stop() { stopped = true; decoder?.stop(); stopEncoders(); }
+    stop() {
+      stopped = true;
+      for (const decoder of decoders) decoder.stop();
+      decoders.clear(); stopEncoders();
+    }
   };
 }

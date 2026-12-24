@@ -75,7 +75,9 @@ const modelFamilies = new WeakMap(), familyOwners = new WeakMap();
 export function createViewing(view, model, ground, changed, {explicit = false} = {}) {
   const owner = {}, transferred = new Set();
   const channels = [], buildings = [], obstacles = [];
+  const shadowCasters = new WeakSet();
   const bindings = new Map(), replacements = [], derivedListeners = new Map();
+  let warmup = null, warmPending = false;
   let pinned = null, active = false, signature = '', selected = 'ext', transition = 0, previous = 0;
   let pinnedDistance = 0;
   const distanceToTarget = () => view.camera.position.distanceTo(view.controls.target) / .3048;
@@ -117,7 +119,10 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
     function visit(object) {
       if (skipWalls && object.userData.viewingWalls) return;
       if (object.material && !object.layers.isEnabled(31)) {
-        if (object.isMesh) shadows.push({object, cast: object.castShadow});
+        if (object.isMesh) {
+          shadows.push({object, cast: object.castShadow});
+          if (object.castShadow) shadowCasters.add(object);
+        }
         const clone = source => {
           const family = modelFamilies.get(source);
           if (family) {
@@ -188,6 +193,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
   });
   function set(c, alpha, height = 1e6) { c.to = alpha; c.plane.constant = height * .3048; }
   function update(now) {
+    if (warmPending && !view.firstPictureReady?.()) return;
     const camera = vector(view.camera.position), target = vector(view.controls.target);
     const nextSignature = [...camera, ...target, pinned].join(',');
     if (signature !== nextSignature) {
@@ -266,6 +272,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
   }
   return {
     update,
+    castsShadow: object => shadowCasters.has(object),
     levelAlpha(key) { return buildings.flatMap(b => b.floors).find(f => f.key === key)?.body.alpha ?? 1; },
     roofAlpha(id) { const b = buildings.find(b => b.b.id === id); return b?.roofs.length ? Math.max(...b.roofs.map(c => c.alpha)) : 1; },
     select(key) {
@@ -354,6 +361,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
       });
     },
     dispose({ deferMaterials = false } = {}) {
+      warmup?.abort();
       for (const stop of [...derivedListeners.values()]) stop();
       domainVisibility.forEach(([group, visible]) => { group.visible = visible; });
       for (const {object, source, next} of replacements) {
@@ -376,6 +384,14 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
       return release;
     },
     warm() {
+      if (view.warmViewerObjects) {
+        warmup?.abort();
+        const active = warmup = new AbortController();
+        warmPending = true;
+        return view.warmViewerObjects(view.scene, {signal:active.signal}).finally(() => {
+          if (!active.signal.aborted) { warmPending = false; view.render?.(); }
+        }).catch(() => {});
+      }
       if (!view.renderer3.compileAsync) return;
       const visible = []; model.root.traverse(o => { visible.push([o, o.visible]); o.visible = true; });
       try { return view.renderer3.compileAsync(view.scene, view.camera).catch(() => {}); }

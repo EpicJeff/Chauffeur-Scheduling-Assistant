@@ -42,6 +42,71 @@ await test('shallow_porch_crossings_never_certify_scalar_open_points',()=>{
  });
  assert.equal(certified,false,'on-edge porch tolerance must defer to scalar open');
 });
+await test('indoor_box_proof_matches_every_vertex_query',()=>{
+ let seed=7;const random=()=>(seed=(seed*16807)%2147483647)/2147483647;
+ const L=[[0,0],[30,0],[30,12],[14,12],[14,26],[0,26]];
+ const porch={id:'porch',kind:'porch',level:'L',polygon:[[20,4],[30,4],[30,12],[20,12]]};
+ const house=(id,position,rotation,rooms=[porch])=>({id,position,rotation,levels:[{id:'L',elevation:0,ceiling:9,outline:L}],rooms,walls:[],
+  roof:{sections:[{id:'r',kind:'gable',rect:[0,0,30,26],plate:9,pitch:5,overhang:2,ridge:'x'},
+   {id:'low',kind:'shed',rect:[30,0,36,12],low_side:'x1',plate:6,pitch:2,overhang:1}]}});
+ let proven=0,open=0,tall=0;
+ for(const buildings of [[house('a',[0,0],0)],[house('a',[12,-7],33)],[house('a',[0,0],0),house('c',[24,20],15,[])]]){
+  const plan={buildings},fast=createSkyCover(plan),slow=createSkyCover(plan);slow.boxIndoor=()=>null;
+  let calls=0;const prove=fast.boxIndoor;fast.boxIndoor=function(box){const limit=prove.call(this,box);if(limit!==null){calls++;if(box.max.y>=limit)tall++;}return limit;};
+  const make=()=>{const root=new THREE.Group(),b=buildings[0],angle=b.rotation*Math.PI/180;
+   for(let i=0;i<260;i++){
+    const w=.2+random()*3,g=new THREE.BoxGeometry(w,.2+random()*3,.2+random()*3,2,2,2);
+    // Corners, wall lines and the eave are all hit; every tenth copy sits on an edge.
+    const x=i%10?-3+random()*36:w/2,y=-3+random()*32,h=random()*13;
+    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial());mesh.rotation.y=random()*6;
+    if(i%10===0)mesh.rotation.y=angle;
+    mesh.position.set(b.position[0]+x*Math.cos(angle)-y*Math.sin(angle),h,-(b.position[1]+x*Math.sin(angle)+y*Math.cos(angle)));
+    if(i%17===0)mesh.userData.kind='roof';
+    root.add(mesh);}
+   // One batch per ten boxes, each box owned by a range, as building batches are.
+   const batch=new THREE.Group();
+   for(let i=0;i<150;i+=10){
+    const parts=root.children.slice(i,i+10).map(m=>{m.updateMatrix();return m.geometry.toNonIndexed().applyMatrix4(m.matrix);});
+    const size=parts[0].attributes.position.count,g=new THREE.BufferGeometry();
+    for(const name of ['position','normal'])g.setAttribute(name,new THREE.Float32BufferAttribute(parts.flatMap(q=>[...q.attributes[name].array]),3));
+    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial());
+    mesh.userData.snapRanges=parts.map((q,j)=>({buildingId:b.id,pieceId:'p'+j,kind:j===3?'roof':'trim',start:j*size,count:size}));
+    batch.add(mesh);
+   }
+   while(batch.children.length)root.add(batch.children[0]);
+   root.scale.setScalar(FT);return root;};
+  const start=seed,quick=make();seed=start;const exact=make();
+  writeWeatherOpen(quick,fast);writeWeatherOpen(exact,slow);
+  quick.children.forEach((mesh,i)=>{const other=exact.children[i],A=written.get(mesh),B=written.get(other);
+   assert.deepEqual([...mesh.geometry.attributes.position.array],[...other.geometry.attributes.position.array],'mesh '+i+' keeps its vertices');
+   assert.deepEqual([...mesh.geometry.attributes.weatherOpen.array],[...other.geometry.attributes.weatherOpen.array],'mesh '+i+' exposure');
+   assert.deepEqual([...A.base],[...B.base]);assert.deepEqual([...A.faces],[...B.faces],'mesh '+i+' indoor witness');
+   const boxes=s=>[...s.rangeBounds].map(([k,v])=>[k,v.indoor,v.box.min.toArray(),v.box.max.toArray()]);
+   assert.deepEqual(boxes(A),boxes(B),'mesh '+i+' owner bounds');
+   if(B.base.some(v=>v>0))open++;});
+  proven+=calls;
+  assert.equal(fast.boxIndoor(new THREE.Box3()),null,'empty bounds cannot certify a mesh');
+  assert.equal(fast.boxIndoor(new THREE.Box3(new THREE.Vector3(NaN,0,0),new THREE.Vector3(1,1,1))),null,
+    'nonfinite bounds cannot certify a mesh');
+  assert.equal(prove.call({staticOpen(){}},new THREE.Box3(new THREE.Vector3(1,1,-2),new THREE.Vector3(1.1,1.1,-1.9))),null,'a custom sampler keeps its own answers');
+ }
+ assert.ok(proven>60,'many boxes are proven indoors: '+proven);assert.ok(tall>5,'some above the lowest roof: '+tall);assert.ok(open>60,'and many see the sky: '+open);
+});
+await test('indoor_box_declines_at_a_low_awning_and_slab_edges',()=>{
+ const outline=[[0,0],[12,0],[12,12],[0,12]], b={id:'b',position:[0,0],rooms:[],walls:[],
+  levels:[{id:'ground',elevation:0,ceiling:9,outline},{id:'upper',elevation:9,ceiling:8,outline}]};
+ const panel=(x0,z0,x1,z1,left,right)=>[x0,z0,left,x1,z0,right,x1,z1,right,x0,z0,left,x1,z1,right,x0,z1,left];
+ const cover=createSkyCover({buildings:[b]},new Map([['b',{
+  coverPositions:panel(-2,2,3,8,4,5),slabPositions:panel(-2,2,0,8,9,9)}]]));
+ const point=(x,y,z)=>new THREE.Vector3(x*FT,y*FT,-z*FT);
+ const box=(x0,y0,z0,x1,y1,z1)=>new THREE.Box3().setFromPoints([point(x0,y0,z0),point(x1,y1,z1)]);
+ const under=box(1,1,3,2,3,7), through=box(1,3,3,2,10,7), edge=box(-.2,2,3,.2,3,4);
+ assert.notEqual(cover.boxIndoor(under),null);
+ assert.equal(cover.boxIndoor(through),null,'a range crossing the awning and floor must sample');
+ assert.equal(cover.boxIndoor(edge),null,'the upper slab meets the edge of the indoor footprint');
+ assert.equal(cover.staticOpen(...point(1,2,4).toArray()),0);
+ assert.equal(cover.staticOpen(...point(1,7,4).toArray()),1);
+});
 await test('owner_regrouped_cover_keeps_cold_yard_clip_bytes',()=>{
  for(const receiver of ['terrain','hardscape','porch','deck']){
  const b={id:'b',position:[0,0],levels:[],rooms:[],walls:[],roof:{sections:[]}};

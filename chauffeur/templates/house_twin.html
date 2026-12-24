@@ -92,6 +92,7 @@
     #twin-controls button:disabled { opacity:.5; cursor:default; }
     #twin-bake-status { pointer-events:auto; flex-basis:100%; max-width:fit-content; font-weight:400; white-space:normal; overflow-wrap:anywhere; }
     #twin-bake-status a { color:inherit; }
+    #twin-bake-status[data-loading] { position:absolute; top:calc(100% + 8px); right:0; width:max-content; max-width:calc(100vw - 32px); pointer-events:none; }
     /* A floor holding something that wants attention (an unlocked lock, an open door) wears the
        marker's attention colour, so it shows whichever floor is on screen. */
     #twin-views button[data-attention]::after { content:''; display:inline-block; width:9px; height:9px; margin-left:6px; border-radius:50%; background:var(--twinAttention); box-shadow:0 0 0 2px var(--twinAttentionRing); vertical-align:middle; }
@@ -352,6 +353,7 @@
     #twin-idle #twin-glance strong { font-size:clamp(24px, 3vw, 34px); font-weight:400; }
     #twin-idle #twin-glance svg { width:34px; height:34px; }
     html[data-twin-idle] #twin-controls, html[data-twin-idle] #twin-tier, html[data-twin-idle] #twin-hud, html[data-twin-idle] #top-nav-bar, html[data-twin-idle] .twin-mode-labels, html[data-twin-idle] .twin-room-cards { visibility:hidden; }
+    html[data-twin-idle] #twin-bake-status[data-loading] { visibility:visible; }
     /* The photo screensaver covers Argyle with its opaque scene (panel_skin,
        z 300 over Argyle's 80); it never toggles the orb's hidden/open state.
        Our opaque WebGL scene provides that cover while the house stays live.

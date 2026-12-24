@@ -1,7 +1,7 @@
 // Geometry/UV density use plan feet; reach queries use world metres.
 import * as THREE from '../../vendor/three-r187/three.module.js';
 import { reachLights } from './reach.js';
-import { fingerprint, authoredGeometry, withoutSurfaceMaterials } from './geometry_key.js';
+import { fingerprint, authoredGeometry, plantRevisions, withoutSurfaceMaterials } from './geometry_key.js';
 import { bakeSource, bakeReceiverRoots, replaceBakeGeometry, withAuthoredMaterials } from './source.js';
 import { bindReceivers } from './bindings.js';
 import { atlasParts, receiverPart } from './atlas_parts.js';
@@ -940,5 +940,5 @@ function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator }
   // uv3 remains the stable base layout. For a sparse bank, add
   // (region.xy - sourceRegion.xy) / page to uv3 and use region.page.
   lightLayout.packBanks = (lights, slots) => packBanks(lightLayout, lights, ro, slots);
-  return { key: hash.key(), parts: diagnostic?.finish(), room: lightLayout };
+  return { key: hash.key(), parts: diagnostic?.finish(), room: lightLayout, plantRevisions: plantRevisions(plan) };
 }

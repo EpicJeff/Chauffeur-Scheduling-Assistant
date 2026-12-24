@@ -2,6 +2,7 @@
 // references survive visibility/uniform changes; linking programs are never freed.
 import * as THREE from '../../vendor/three-r187/three.module.js';
 import { patchModelLighting } from './model_light_material.js';
+import { programsReady, submittedPrograms, waitForLinks } from '../program_links.js';
 
 // Only program-affecting features, never vertex contents/counts or transforms.
 function geometryKey(mesh) {
@@ -158,38 +159,18 @@ export function createModelWarmup(view, uniforms) {
     view.camera.updateMatrixWorld();
     return new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(view.camera.projectionMatrix, view.camera.matrixWorldInverse));
   }
-  function programDone({material, key, program}) {
-    if (disposedMaterials.has(material) || program?.program === undefined || typeof program?.isReady !== 'function') return true;
-    if (view.renderer3.properties?.get(material)?.programs?.get(key) !== program) return true;
-    // Deleted programs/context loss can return null. Unknown representations
-    // fall back to the compileAsync promise instead of rejecting or hanging.
-    try { return program.isReady() !== false; } catch { return true; }
-  }
-  function programsReady(materials, round) {
-    // One material can own several geometry programs. r187 compileAsync polls
-    // only currentProgram, which later stand-ins (or draws) overwrite. Snapshot
-    // every submitted program and use the same nonblocking KHR readiness query.
-    const programs = materials.flatMap(material => [...(view.renderer3.properties?.get(material)?.programs || [])]
-      .map(([key, program]) => ({material, key, program})));
+  const linked = programs => programsReady(view.renderer3, programs, material => disposedMaterials.has(material));
+  function waitForPrograms(materials, round) {
+    const programs = submittedPrograms(view.renderer3, materials);
     round.programs.push(...programs);
-    if (!programs.length) return Promise.resolve(); // CPU-only renderer fakes
-    return new Promise(resolve => {
-      let timer;
-      const finish = () => { clearTimeout(timer); round.stopWaiting.delete(finish); resolve(); };
-      round.stopWaiting.add(finish);
-      const check = () => {
-        if (round.cancelled || stopped || programs.every(programDone)) finish();
-        else timer = setTimeout(check, 10);
-      };
-      check();
-    });
+    return waitForLinks(() => linked(programs), () => round.cancelled || stopped, round.stopWaiting);
   }
   function releaseLinks(round, touched) {
     // Readiness polling is cancelled with the round. After compileAsync settles,
     // retirement alone must still protect any non-current geometry program that
     // is genuinely linking (I4). It cannot hold task or block a later queue.
     const retire = () => {
-      if (!round.programs.every(programDone)) { setTimeout(retire, 10); return; }
+      if (!linked(round.programs)) { setTimeout(retire, 10); return; }
       for (const r of touched) r.linking = 0;
       collect();
     };
@@ -202,7 +183,8 @@ export function createModelWarmup(view, uniforms) {
     if (task) { task.checkRequested = true; return task.promise; }
     let done;
     const promise = new Promise(resolve => { done = resolve; });
-    const round = task = {promise, done, cancelled:false, checkRequested:false, timer:null, programs:[], stopWaiting:new Set()};
+    const round = task = {promise, done, cancelled:false, checkRequested:false, timer:null,
+      programs:[], stopWaiting:new Set(), abort:new AbortController()};
     round.timer = setTimeout(async () => {
       round.timer = null;
       if (round.cancelled || stopped) { if (task === round) task = null; done(); return; }
@@ -217,18 +199,27 @@ export function createModelWarmup(view, uniforms) {
       const pending = [], touched = new Set(), seen = new Set(), coverage = new Map();
       round.records = touched;
       let failed = false, installed = false, retry = false;
-      const submit = root => {
+      const submit = (root, alternate) => {
         if (!root.children.length) return;
         try {
+          if (view.warmViewerObjects && view.compileModelMaterials) {
+            const ready = view.compileModelMaterials(root, {signal:round.abort.signal, alternate}).finally(() => {
+              const materials = new Set();
+              root.traverse(o => { for (const m of [].concat(o.material || [])) materials.add(m); });
+              round.programs.push(...submittedPrograms(view.renderer3, materials));
+            });
+            pending.push(ready);
+            return;
+          }
           pending.push(Promise.resolve(view.compileModelMaterials ? view.compileModelMaterials(root) : view.renderer3.compileAsync(root, view.camera, view.scene)));
           const materials = new Set(); root.traverse(o => { for (const m of [].concat(o.material || [])) materials.add(m); });
-          pending.push(programsReady([...materials], round));
+          pending.push(waitForPrograms(materials, round));
         }
         catch (error) { pending.push(Promise.reject(error)); }
       };
       try {
         if (!selected.length) return;
-        const compile = () => {
+        const compile = ({alternate} = {}) => {
           const key = lightKey(); if (seen.has(key)) return; seen.add(key);
           const root = new THREE.Group(), backs = new THREE.Group();
           for (const [r, meshes] of selectedRecords) {
@@ -251,7 +242,7 @@ export function createModelWarmup(view, uniforms) {
               if (variant.back) { const back = mesh.clone(false); back.material = variant.back; backs.add(back); }
             }
           }
-          submit(root); submit(backs);
+          submit(root, alternate); submit(backs, alternate);
         };
         compile();
         // No rig toggles when this round merely attaches an already-warm shared
@@ -317,6 +308,7 @@ export function createModelWarmup(view, uniforms) {
   function cancel() {
     if (!task) return;
     task.cancelled = true; task.done();
+    task.abort.abort();
     for (const finish of [...task.stopWaiting]) finish();
     // A scheduled round owns no programs yet. A running round cleans up only
     // after all its compile promises settle.
@@ -337,8 +329,9 @@ export function createModelWarmup(view, uniforms) {
       }
     },
     retain(meshes) { for (const [mesh,b] of bindings) if (!meshes.has(mesh)) remove(b); },
-    warm() {
+    warm({restart = false} = {}) {
       if (stopped || !enabled) return Promise.resolve();
+      if (restart && view.warmViewerObjects) cancel();
       const key = lightKey();
       for (const b of bindings.values()) if (!b.records.every(r => r.variants.get(key)?.signatures.has(b.signature))) waiting.add(b);
       return queue();

@@ -17,6 +17,12 @@ export function defaultStage(plan = {}, neighbourhood = null, override = null) {
   return {centre: [centre[0], -centre[1]], radius:override ?? radius, default_radius: radius, radius_override: override};
 }
 
+// The scenery can enlarge the drawn stage. Only an authored radius override
+// can enlarge the bake's stage.
+export function bakeStage(plan, stage = defaultStage(plan)) {
+  return {...(stage.neighbourhood ? defaultStage(plan, null, stage.radius_override ?? null) : stage), neighbourhood:false};
+}
+
 export function mountStageSettings(view, {api = (path, init) => fetch(base() + path, init)} = {}) {
   const section = document.getElementById('twin-stage-settings');
   const field = document.getElementById('house_twin_stage_radius_ft');

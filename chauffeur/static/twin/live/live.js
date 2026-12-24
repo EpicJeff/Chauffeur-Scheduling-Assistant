@@ -150,6 +150,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       draw: () => modes?.draw(), lights: () => modes?.lights() || [],
       paletteLines: () => modes?.paletteLines() || [],
       warm: compile => modes?.warm(compile),
+      syncLighting: () => modes?.update(),
       setMode(value) { const result = modes?.setMode(value); view.render(); return result; },
       setModes(values) { const result = modes?.setModes(values); view.render(); return result; },
       toggleMode(id) { const result = modes?.toggleMode(id); view.render(); return result; },
@@ -177,7 +178,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   const factRooms = new Set(), textures = markerTextureCache(), badges = new Map(), listeners = new Set(), busy = new Set(), waiting = new Map();
   const clusterPool = [];
   const raycaster = new THREE.Raycaster(), projected = new THREE.Vector3(), scratch = new THREE.Vector3();
-  let states = {}, stopped = false, stale = true, timer = null, polling = Promise.resolve();
+  let states = {}, stopped = false, stale = true, timer = null, polling = Promise.resolve(), lightingReady = false;
   let stream = null, subscribed = false, pollChanges = null, pushed = false, warned = false, energyStreamKey = '';
   let selected = null, sheetKey = null, sheetStatus = null;
   let roomPanel = null, modes = null, ring = null, rows = [], levelKeys = [], resizeObserver = null;
@@ -809,6 +810,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     openRing: row => { const from = document.activeElement; roomPanel?.close(); ring?.open(row, {focus: from}); },
     ring: () => ring?.current() || null,
     warm: compile => modes?.warm(compile),
+    syncLighting: () => modes?.update(),
+    lightingReady: () => lightingReady,
     setMode(name) { return changeModes('setMode', name || 'all'); },
     setModes(values) { return changeModes('setModes', values); },
     toggleMode(id) { return changeModes('toggleMode', id); },
@@ -908,6 +911,10 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   void readLooks();
   await refresh();
+  if (!stopped && view.bakedLighting) {
+    lightingReady = true;
+    modes?.update();
+  }
   subscribed = true;
   waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
   view.glance?.attach(live);
