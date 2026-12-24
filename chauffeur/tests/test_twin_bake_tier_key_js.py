@@ -314,7 +314,8 @@ if(!input.owner)await test('editor_provider_keeps_physical_material_tier_and_the
  const shell=new Element();shell.className='editor-shell';const el=new Element();shell.appendChild(el);
  const fetch=globalThis.fetch;globalThis.Renderer.prototype.extensions={has:()=>false};let view;
  globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')?
-  new Response(JSON.stringify({revision:0,species:{}})):String(url).includes('materials/manifest')?
+  new Response(JSON.stringify({revision:0,species:{}})):String(url).endsWith('api/house/twin/plant-mixes')?
+  new Response(JSON.stringify({revision:0,mixes:{}})):String(url).includes('materials/manifest')?
   new Response(JSON.stringify({revision:1,entries:k.manifest})):new Response('{}',{status:404});
  try{
   view=await mountTwin(el,{plan:p,kit:k,tier:'low',bake:{poll:0,api:async()=>new Response('{}',{status:404})}});

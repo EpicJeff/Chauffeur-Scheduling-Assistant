@@ -319,6 +319,21 @@ def _check_manifest(body):
             check_grid_name(entry['grid'])
         if 'gridLayout' in entry:
             check_key(entry['gridLayout'])
+    if 'receiverMaterials' in body:
+        proof = body['receiverMaterials']
+        if not isinstance(proof, dict) or proof.keys() != {'materials', 'mirrors'}:
+            raise ValueError('Bake receiver materials need material and mirror stamps.')
+        check_key(proof['mirrors'])
+        materials = proof['materials']
+        if not isinstance(materials, dict) or len(materials) > 4096:
+            raise ValueError('Bake receiver materials must be a bounded object.')
+        for material_id, stamp in materials.items():
+            if not isinstance(material_id, str) or not 0 < len(material_id) <= 256:
+                raise ValueError('Invalid bake receiver material id.')
+            if stamp != 'missing':
+                check_key(stamp)
+    if 'lampRules' in body:
+        check_key(body['lampRules'])
     # Force intent and completed-light receipts survive reloads. Bounded tokens
     # keep the existing manifest byte cap and legacy manifests unchanged.
     for value in [body, *lights.values()]:

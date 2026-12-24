@@ -25,7 +25,8 @@ const {createBaker,bakeLayout,encodePage,decodePage}=await import(file('static/t
 const host=editor=>{const h=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(h);}return h;};
 location.search='?test=1';
 globalThis.requestIdleCallback=fn=>setImmediate(fn);
-globalThis.fetch=async()=>new Promise(()=>{});
+globalThis.fetch=async url=>String(url).endsWith('/plants')?Response.json({revision:0,species:{}})
+  :String(url).endsWith('/plant-mixes')?Response.json({revision:0,mixes:{}}):new Promise(()=>{});
 const plan=input.plan, kit=input.kit;
 plan.site ||= {};plan.site.hardscape ||= [];plan.site.hardscape.push({id:'bake-editor-pad',polygon:[[0,0],[10,0],[10,10],[0,10]],material:'concrete'});
 const layout={room:{density:1,page:256,gutter:2}};

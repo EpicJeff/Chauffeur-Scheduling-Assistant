@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { lightSource } from './reach.js';
+import { bakedLightSource, lightSource } from './reach.js';
 import { CANDELA } from '../live/real_lights.js';
 import { atlasMesh } from './atlas.js';
 import { bakeSamples, fillStrength } from './fixture_terms.js';
@@ -165,7 +165,7 @@ export async function createLampShadows(view, light, checkpoint = async () => {}
   // Do not publish a fresh page made before those blockers exist.
   await view.bake?.modelReady?.();
   await checkpoint();
-  const { source, range: reach } = lightSource(view.plan, light), far = Math.max(reach * 2, 30);
+  const { source, range: reach } = bakedLightSource(view.plan, light), far = Math.max(reach * 2, 30);
   const fixtureModels = light.emitters?.some(e => e.model_fixture_id != null);
   const blockers = occluders(view, source, reach, false), models = new THREE.Scene();
   const modelSets = new Map();

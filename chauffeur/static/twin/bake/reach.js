@@ -44,6 +44,15 @@ export function lightSource(plan, light) {
   return { source, range };
 }
 
+// Stored object-lamp pages use a known double conversion: reach supplies a
+// metre range and the shadow render treats it as feet. Correcting this changes
+// stored light and needs a new key for object lamps.
+export function bakedLightSource(plan, light) {
+  const result = lightSource(plan, light);
+  if (light.absolute && !light.emitters && light.rangeUnit !== 'm') result.range *= FT;
+  return result;
+}
+
 const cached = new WeakMap();
 const inverses = new WeakMap();
 // The ground point under a heightfield chart closest to the light: the light clamped into the

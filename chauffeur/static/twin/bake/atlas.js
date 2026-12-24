@@ -794,8 +794,12 @@ export function assignChannels(rooms, lights, previous = new Map()) {
 
 export function packBanks(layout, lights, o, assigned) {
   lights=reachLights(layout,lights);
-  const slots = Object.values(assigned || assignChannels(layout.rooms, lights)), banks = [];
   const physical=lights.some(l=>Array.isArray(l.receivingCharts));
+  return packAssignedBanks(layout, o, assigned || assignChannels(layout.rooms, lights), physical);
+}
+
+export function packAssignedBanks(layout, o, assigned, physical) {
+  const slots = Object.values(assigned), banks = [];
   const count = physical ? 3 : slots.length ? 1 + Math.max(...slots.map(s => s.bank)) : 0;
   // Pack geometry once, independently of which lamps currently reach it.
   // Filtering before packing made a remote move relocate untouched texels.
