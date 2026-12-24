@@ -5,7 +5,7 @@ import { createYardFireplaceContext } from './twin_generator.js';
 import { buildFireplaceBody, fireplaceRoles } from './fireplace_body.js';
 import { fireplaceModelPlacement } from './effects/fireplace_fixtures.js';
 import { loadModel, modelMaterialKit, applyPartMaterials, disposeObject } from './twin_library.js';
-import { normaliseModel } from './objects.js';
+import { modelFitSource, normaliseModel } from './objects.js';
 import * as THREE from 'three';
 
 export const FIELDS=['at','rotation','width_ft','depth_ft','height_ft','chimney','band_in','firebox','mantel','hearth','model','fire','materials'];
@@ -93,8 +93,9 @@ export async function buildYardFireplaces(group,plan,kit,tier,{materials=new Map
       if(installed||liveRoot.userData.disposed){disposeObject(source);return;}
       installed=true;
       applyPartMaterials(source,source.userData.modelRecord,fp.model_materials||{},modelKit);
-      const record=source.userData.modelRecord||{},fitted=new THREE.Group();fitted.add(normaliseModel(source));
-      const size=new THREE.Box3().setFromObject(fitted).getSize(new THREE.Vector3()).toArray();
+      const record=source.userData.modelRecord||{},fitted=new THREE.Group(),fitSource=modelFitSource(source);
+      fitted.add(normaliseModel(source,fitSource));
+      const size=new THREE.Box3().setFromObject(fitSource).getSize(new THREE.Vector3()).toArray();
       const placed=fireplaceModelPlacement({position:[0,0]},0,floor,frame,parsed,record,{fbHeightFt:body.fbH,copySizeMeters:size});
       if(!placed){disposeObject(fitted);return;}
       fitted.scale.set(...placed.feetScale);fitted.quaternion.copy(placed.local.quaternion);fitted.position.copy(placed.feetPosition);

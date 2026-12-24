@@ -493,7 +493,11 @@ export function applyMaterialParams(material, entry, ref, role, tier) {
     if (maps.orm) slots.push(['orm', ['roughnessMap', 'metalnessMap', 'aoMap']]);
     else slots.push(['roughness', ['roughnessMap']], ['metalness', ['metalnessMap']], ['ao', ['aoMap']]);
   }
-  material.userData.ready = Promise.all(slots.filter(([slot]) => maps[slot]).map(([slot, properties]) => {
+  // Ingested base-colour JPEGs have their alpha stored in the separate opacity
+  // texture. Retain older alpha-bearing base maps as well as explicit opacity.
+  const used = ([slot]) => maps[slot] && (!material.userData.bakeOnly || slot === 'opacity'
+    || slot === 'base_color' && mode !== 'opaque' && !/\.jpe?g$/i.test(maps[slot]));
+  material.userData.ready = Promise.all(slots.filter(used).map(([slot, properties]) => {
     const url = materialUrl(maps[slot]); urls.add(url);
     if (!householdUrls.has(id)) householdUrls.set(id, new Set());
     householdUrls.get(id).add(url);
@@ -513,7 +517,11 @@ export function kitMaterial(role, kit, tier) {
   const ref = kit.materials?.[role] || {};
   const id = ref.id || ref.asset;
   const asset = manifest(kit)[id];
-  if (asset?.household) return applyMaterialParams(new THREE.MeshStandardMaterial({ side: THREE.FrontSide }), asset, ref, role, tier);
+  if (asset?.household) {
+    const material = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
+    if (kit.bakeOnly) material.userData.bakeOnly = true;
+    return applyMaterialParams(material, asset, ref, role, tier);
+  }
   const material = new THREE.MeshStandardMaterial({
     name: role, color: ref.color || '#c3c6c2', roughness: ref.roughness ?? (role === 'stainless' ? 0.3 : role === 'roof' ? 0.45 : 0.85),
     metalness: ref.metalness ?? (role === 'stainless' ? 0.8 : role === 'roof' ? 0.45 : 0),
@@ -798,13 +806,20 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     // lighter levels too. Geometry-cache hits reuse that source decision.
     const decision = !full && /\.(gltf|glb)$/i.test(asset.model || '')
       ? fullLoad.then(() => sourceOpaqueKeys(asset)).catch(() => new Set()) : null;
-    await Promise.all([null, 'lod1.glb', tier === 'medium' ? null : 'lod2.glb'].map(async (name, i) => {
+    const far = tier === 'medium' ? null : 'lod2.glb';
+    // An object lamp can fall back to the bounds of every drawn lit part.
+    const skipFar = kit?.bakeOnly && !kit.bakeFullLods?.has(assetId);
+    const loadLevel = async (name, i) => {
       if (i && (!name || !names.has(name))) return;
       const model = i === 0 ? await fullLoad : await loadModel(assetId, kit, onLate ? late(i) : undefined,
         // A lighter level that fails (`true`) leaves the model itself still to come.
         { tier: 'high', kind, shared, editor: true, lodName: name, onFailure: () => onFailure?.(true), signal, sourceDecision: decision });
       if (model) levels[i] = model;
-    }));
+    };
+    await Promise.all([null, 'lod1.glb', skipFar ? null : far].map(loadLevel));
+    // LOD0 supplies the mount frame and the full lamp. The shadow LOD is the
+    // next available level, which can be LOD2 when LOD1 is missing or failed.
+    if (skipFar && !levels[1]) await loadLevel(far, 2);
     initial = false;
     if (levels[0]) { delivered = true; return renderOnly(tierModel(levels, tier)); }
     return null;
@@ -821,13 +836,14 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   const url = new URL(libUrl(assetId, name), window.location.href);
   if (revision) url.searchParams.set('v', revision);
   const modelUrl = revision ? url.href : libUrl(assetId, name);
-  const cacheKey = modelUrl + JSON.stringify([asset?.fix || null, secondary ? fullIdentity : null]);
+  const bakeOnly = !!kit?.bakeOnly && !source;
+  const cacheKey = modelUrl + JSON.stringify([asset?.fix || null, secondary ? fullIdentity : null, bakeOnly]);
   // Start with the level, even on a geometry-cache hit: a failed alpha read
   // must retry on the next load instead of pinning the level's old MASK mode.
   const level = isModelLevel(name, asset);
   const sourceKeys = isImport && level && /\.(gltf|glb)$/i.test(asset.model || '')
     ? sourceDecision || sourceOpaqueKeys(asset).catch(() => new Set()) : null;
-  const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity,
+  const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly,
     kit: { manifest: manifest(kit), materials: kit?.materials } });
   return optionalAsset(source ? new Map() : modelCache, cacheKey, load, async model => {
     if (sourceKeys) {
@@ -853,9 +869,9 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
 }
 
 // The read a cached request runs. It may never end, so it holds the file's facts and none of the caller's kit or callbacks.
-function modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, kit }) {
+function modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, kit }) {
   return async () => {
-    const loader = modelLoader(name, manager, asset.files || {});
+    const loader = modelLoader(name, manager, asset.files || {}, {bakeOnly});
     let result;
     try {
       result = await loader.setResourcePath(new URL(name.slice(0, name.lastIndexOf('/') + 1), directory).href).loadAsync(modelUrl);

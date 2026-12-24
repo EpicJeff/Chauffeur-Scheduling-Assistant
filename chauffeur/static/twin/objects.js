@@ -62,9 +62,9 @@ export const objectMaterialKey = (piece, id, record = null) => JSON.stringify([p
 
 // glTF is metres, Y up. A wrapper preserves authored transforms and places the
 // origin at bottom-centre without changing the model's physical size.
-export function normaliseModel(source) {
+export function normaliseModel(source, boundsSource = source) {
   source.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(source);
+  const box = new THREE.Box3().setFromObject(boundsSource);
   if (box.isEmpty()) throw new Error('The model has no visible geometry.');
   const centre = box.getCenter(new THREE.Vector3());
   const group = new THREE.Group();
@@ -222,9 +222,15 @@ export function heavyStandIn(size, kind) {
 
 // Dimensions are plan feet. Model dimensions are metres; after fitting the
 // geometry is in feet, like every other builder in twin_generator.
+export function modelFitSource(model) {
+  const first = model.isLOD && model.levels[0];
+  return first?.distance === 0 ? first.object ?? model : model;
+}
+
 export function fitOpening(model, width, height, thickness) {
-  model = normaliseModel(model);
-  const box = new THREE.Box3().setFromObject(model), size = box.getSize(new THREE.Vector3());
+  const source = modelFitSource(model);
+  model = normaliseModel(model, source);
+  const box = new THREE.Box3().setFromObject(source), size = box.getSize(new THREE.Vector3());
   if (!(size.x > 0 && size.y > 0)) throw new Error('The opening model needs width and height.');
   const sx = width / size.x, sy = height / size.y;
   const sz = (sx + sy) / 2;
@@ -234,7 +240,7 @@ export function fitOpening(model, width, height, thickness) {
   // the head separately; the narrowest depth range best represents the frame.
   // Include authored child transforms in the normalised model frame.
   const inverse = model.matrixWorld.clone().invert();
-  model.traverse(object => {
+  source.traverse(object => {
     const positions = object.geometry?.attributes.position;
     if (!positions) return;
     const matrix = inverse.clone().multiply(object.matrixWorld);

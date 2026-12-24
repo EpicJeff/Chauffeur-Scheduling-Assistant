@@ -1,4 +1,6 @@
 import copy
+from hashlib import sha256
+from threading import Lock
 from services import win_loopback as _win_loopback  # Windows dev loopback guard; no-op elsewhere
 _win_loopback.install()
 import logging
@@ -1555,11 +1557,11 @@ async def add_no_cache_headers(request: Request, call_next):
             and response.status_code == 200
             and response.headers.get('Cache-Control') == 'private, max-age=86400'):
         return response
-    if (request.url.path.startswith('/api/house/twin/materials/')
-            and response.status_code == 200 and 'immutable' in response.headers.get('Cache-Control', '')):
-        return response
-    if (request.url.path.startswith('/api/house/twin/imports/')
-            and response.status_code == 200 and response.headers.get('Cache-Control') == 'no-cache'):
+    if (request.url.path.startswith(tuple('/api/house/twin/' + part + '/'
+                                          for part in ('materials', 'imports', 'library', 'kit')))
+            and response.status_code in (200, 206, 304)
+            and response.headers.get('Cache-Control') in ('private, no-cache',
+                                                          'private, max-age=31536000, immutable')):
         return response
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -1705,6 +1707,34 @@ def _twin_modules() -> list:
 
 
 templates.env.globals['twin_modules'] = _twin_modules
+
+
+_BAKE_RUNNER_TEMPLATE = 'house_twin_bake_runner.html'
+_BAKE_RUNNER_VENDOR = {
+    'three': 'static/vendor/three-r187/three.module.js',
+    'gltf_exporter': 'static/vendor/three-r187/addons/exporters/GLTFExporter.js',
+    'ez_tree': 'static/vendor/ez-tree/ez-tree.es.js',
+    'lucide': 'static/vendor/lucide/icons.js',
+    'meshopt': 'static/vendor/meshoptimizer-1.3.0/meshopt_simplifier.js',
+}
+_BAKE_RUNNER_VERSION = None
+_BAKE_RUNNER_VERSION_LOCK = Lock()
+
+
+def _bake_runner_version() -> str:
+    global _BAKE_RUNNER_VERSION
+    with _BAKE_RUNNER_VERSION_LOCK:
+        if _BAKE_RUNNER_VERSION is None:
+            from services import twin_objects
+
+            # The module list includes the solar conduit and LOD workers.
+            paths = [f'static/twin/{name}.js' for name in _twin_modules()]
+            paths.extend(_BAKE_RUNNER_VENDOR.values())
+            paths.append(f'templates/{_BAKE_RUNNER_TEMPLATE}')
+            versioned_paths = '\n'.join(_versioned(path) for path in paths)
+            schema = json.dumps(twin_objects.SCHEMA, sort_keys=True)
+            _BAKE_RUNNER_VERSION = sha256(f'{versioned_paths}\n{schema}'.encode('utf-8')).hexdigest()[:16]
+        return _BAKE_RUNNER_VERSION
 
 
 def _shelf_order(request: Request) -> list:
@@ -2232,9 +2262,11 @@ def house_twin_bake_runner_page(request: Request):
         launch_hash = runner_launch.resolve(code, consume=True) if who.get('runner') else None
         if not launch_hash:
             raise HTTPException(status_code=401, detail='Runner token refused.')
-    response = templates.TemplateResponse(request=request, name='house_twin_bake_runner.html',
+    response = templates.TemplateResponse(request=request, name=_BAKE_RUNNER_TEMPLATE,
                                       context={'twin_manifest': twin_materials.page_manifest(),
-                                               'twin_object_schema': twin_objects.SCHEMA})
+                                               'twin_object_schema': twin_objects.SCHEMA,
+                                               'runner_version': _bake_runner_version(),
+                                               'runner_vendor': _BAKE_RUNNER_VENDOR})
     if code is None:
         who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
     if who.get('runner') and (code is not None or request.headers.get('x-runner-token')):
@@ -7873,9 +7905,9 @@ def house_twin_draft_reset():
     return {'round': _house_editor_call(twin_store.reset_draft)}
 
 
-def _house_queue_call(operation, *args):
+def _house_queue_call(operation, *args, **kwargs):
     try:
-        return operation(*args)
+        return operation(*args, **kwargs)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -7932,7 +7964,11 @@ def house_bake_queue_launch_code(request: Request):
 def house_bake_queue_claim(request: Request, body: dict = Body(...)):
     from services import twin_bake_queue
     _house_queue_actor(request, runner=True)
-    return {'job': _house_queue_call(twin_bake_queue.claim, body.get('runner'))}
+    legacy = 'version' not in body
+    reload = not legacy and body['version'] != _bake_runner_version()
+    job = _house_queue_call(twin_bake_queue.claim, body.get('runner'),
+                            version_matches=not reload and not legacy, legacy=legacy)
+    return {'job': None, 'reload': True} if reload else {'job': job}
 
 
 @app.get('/api/house/bake-queue/jobs/{job_id}/house')
@@ -9232,14 +9268,38 @@ def house_material_get(id: str):
     return _material_call(twin_materials.get, id)
 
 
+def _twin_asset_headers(etag, cache_control='private, no-cache'):
+    return {'ETag': etag, 'Cache-Control': cache_control,
+            'Vary': 'Cookie, Authorization, X-Member-Token, X-Device-Token, X-Service-Token, X-Runner-Token'}
+
+
+def _twin_asset_unchanged(request, etag):
+    tags = (tag.strip().removeprefix('W/') for tag in request.headers.get('If-None-Match', '').split(','))
+    return any(tag in ('*', etag) for tag in tags)
+
+
+def _twin_asset_file(request, path, *, media_type=None, immutable=False):
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail='Twin asset unavailable.') from exc
+    # Revisions, restores and atomic file replacements can all reuse a URL.
+    etag = f'"{stat.st_dev:x}-{stat.st_ino:x}-{stat.st_mtime_ns:x}-{stat.st_ctime_ns:x}-{stat.st_size:x}"'
+    headers = _twin_asset_headers(etag, 'private, max-age=31536000, immutable' if immutable else 'private, no-cache')
+    headers['X-Content-Type-Options'] = 'nosniff'
+    if _twin_asset_unchanged(request, etag):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, headers=headers, media_type=media_type, stat_result=stat)
+
+
 @app.get('/api/house/twin/materials/{id}/{file:path}')
-def house_material_file(id: str, file: str):
+def house_material_file(request: Request, id: str, file: str):
     from services import twin_materials
     try:
         path = twin_materials.file_path(id, file)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return FileResponse(path, headers={'Cache-Control': 'public, max-age=31536000, immutable'})
+    return _twin_asset_file(request, path, immutable=True)
 
 
 @app.post('/api/house/materials')
@@ -9303,7 +9363,7 @@ def house_material_delete(id: str, request: Request):
 
 
 @app.get("/api/house/twin/library/{asset_id}/{name:path}")
-def house_twin_library_file(asset_id: str, name: str):
+def house_twin_library_file(request: Request, asset_id: str, name: str):
     from services import twin_library
     asset = twin_library.manifest().get(asset_id)
     if asset is None or name not in asset['files']:
@@ -9315,7 +9375,7 @@ def house_twin_library_file(asset_id: str, name: str):
     path = os.path.join(directory, name)
     if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail='Twin asset unavailable.')
-    return FileResponse(path)
+    return _twin_asset_file(request, path)
 
 
 @app.get('/api/house/twin/imports')
@@ -9452,7 +9512,7 @@ def house_model_reset(asset_id: str, body: dict, request: Request):
 
 
 @app.get('/api/house/twin/imports/{asset_id}/{name:path}')
-def house_twin_import_file(asset_id: str, name: str):
+def house_twin_import_file(request: Request, asset_id: str, name: str):
     from services import twin_imports
     entry = twin_imports.get(asset_id)
     if not entry or name not in entry['files']:
@@ -9460,8 +9520,7 @@ def house_twin_import_file(asset_id: str, name: str):
     suffix = name.rsplit('.', 1)[-1].lower()
     media = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'webp': 'image/webp',
              'gltf': 'model/gltf+json', 'glb': 'model/gltf-binary'}.get(suffix, 'application/octet-stream')
-    return FileResponse(twin_imports.root() / asset_id / name,
-                        headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache'}, media_type=media)
+    return _twin_asset_file(request, twin_imports.root() / asset_id / name, media_type=media)
 
 
 @app.post('/api/house/editor/imports')
@@ -9604,12 +9663,18 @@ def house_twin_perf_get():
 
 
 @app.get("/api/house/twin/kit/{kit_id}")
-def house_twin_kit_api(kit_id: str):
+def house_twin_kit_api(request: Request, kit_id: str):
     from services import twin_library
     try:
-        return twin_library.kit(kit_id)
+        response = JSONResponse(twin_library.kit(kit_id))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='No such twin kit.') from exc
+    etag = '"' + hashlib.sha256(response.body).hexdigest() + '"'
+    headers = _twin_asset_headers(etag)
+    if _twin_asset_unchanged(request, etag):
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
+    return response
 
 
 @app.post("/api/house/twin/sources")

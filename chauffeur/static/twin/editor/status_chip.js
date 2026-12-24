@@ -1,4 +1,5 @@
 import { beginBake, cancelStatus, jobMessage } from './bake_queue.js';
+import { loadingBakeStatus } from '../bake/progress.js';
 
 export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh, reset, confirmReset, queue } = {}) {
   const state = document.createElement('span'), spend = document.createElement('span'), estimate = document.createElement('span');
@@ -40,7 +41,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     const job = pending ? null : remote();
     live.textContent = job ? job.cancel_requested ? cancelStatus(job)
       : job.state === 'queued' ? queue.connected() ? 'Queued on the PC' : 'PC runner offline'
-      : !job.progress?.total ? 'Starting on the PC'
+      : !job.progress?.total ? loadingBakeStatus(job.progress?.phase) || 'Starting on the PC'
       : `Publishing on the PC: ${job.progress.phase === 'Saving' ? 'saving' : 'baking'} ${job.progress.done || 0} of ${job.progress.total || 0}`
       : pending ? `Publishing: baking ${bake.done || 0} of ${bake.total || 0}` : differs ? 'Draft not live' : 'Live';
     publish.hidden = preview.hidden = back.hidden = !differs || !!pending || !!job;

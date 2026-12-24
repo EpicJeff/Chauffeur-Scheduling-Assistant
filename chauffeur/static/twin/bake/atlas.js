@@ -2,7 +2,7 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
 import { reachLights } from './reach.js';
 import { fingerprint, authoredGeometry, withoutSurfaceMaterials } from './geometry_key.js';
-import { bakeSource, bakeReceiverRoots, withAuthoredMaterials } from './source.js';
+import { bakeSource, bakeReceiverRoots, replaceBakeGeometry, withAuthoredMaterials } from './source.js';
 import { bindReceivers } from './bindings.js';
 import { atlasParts, receiverPart } from './atlas_parts.js';
 export { fingerprint } from './geometry_key.js';
@@ -298,8 +298,7 @@ function prepare(mesh, data) {
     geometry.userData.gutterFaceRanges = ranges;
   }
   geometry.computeBoundingBox(); geometry.computeBoundingSphere();
-  mesh.geometry = geometry;
-  old.dispose();
+  replaceBakeGeometry(mesh, geometry);
   const state = { owners, gutterFlags, room: null };
   prepared.set(geometry, state);
   return state;

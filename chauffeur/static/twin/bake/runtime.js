@@ -1,5 +1,6 @@
 import { withDraft } from '../draft_mode.js';
 import { cancelStatus } from '../editor/bake_queue.js';
+import { loadingBakeStatus } from './progress.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
 import { objectLightAt, objectLightOf, resolveObjectLightPosition, sitePieces } from '../objects.js';
@@ -12,7 +13,7 @@ import { lightSource } from './reach.js';
 import { placedLamp } from './lamp_placement.js';
 import { resolveEmitters, emitterSignature, lightMarkers } from '../live/emitters.js';
 import { kindOf, exactRects } from './fixture_terms.js';
-import { createBaker, bakeLayout, realtimeReason } from './baker.js';
+import { createBaker, bakeLayout, reuseBakeLayout, realtimeReason } from './baker.js';
 import { mayBake, bakeHTTPError } from './bake_lock.js';
 import { workerCodec } from './worker_codec.js';
 import { covered } from './atlas_transport.js';
@@ -190,6 +191,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const owner = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
   let parentProbed = false;
   let stopped = false, allowed = false, permissionChecked = false, atlas = null, pending = null, layout = requestedLayout || options(8);
+  let saveOnStop = null;
   let preparedAtlas = null;
   let keyAtlas = null;
   let mismatch = null;
@@ -197,6 +199,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     : (preparedAtlas ||= loadAtlas(root, round, layout, {signal: halt.signal, apply: false})
       .catch(error => { preparedAtlas = null; throw error; }));
   let lights = [], lightsKey = '', packed = null, uniforms = null, pages = null;
+  const layoutFor = unattended ? reuseBakeLayout() : bakeLayout;
   let lightsConfirmed = false, lightsReason = '';
   let models = null;
   let records = {}, recordsConfirmed = false;
@@ -429,7 +432,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (job && !running) {
         status.textContent = job.cancel_requested ? cancelStatus(job)
           : job.state === 'queued' ? background.connected() ? 'Queued on the PC' : 'PC runner offline'
-          : !job.progress?.total ? 'Starting on the PC'
+          : !job.progress?.total ? loadingBakeStatus(job.progress?.phase) || 'Starting on the PC'
           : `${job.progress.phase === 'Saving' ? 'Saving lighting on the PC' : 'Baking on the PC'}: ${job.progress.done || 0} of ${job.progress.total || 0}`;
         meter.hidden = job.state !== 'running' || !job.progress?.total;
         meter.max = job.progress?.total || 1; meter.value = job.progress?.done || 0;
@@ -632,7 +635,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     pages = uniforms = null;
     etags.clear(); present.clear(); pageErrors.clear(); manifestText = null; fresh.clear();
     lights = list; lightsKey = JSON.stringify(list);
-    packed = bakeLayout(atlas, layout, lights, history, manifest?.lights, records, view.materialManifest);
+    packed = layoutFor(atlas, layout, lights, history, manifest?.lights, records, view.materialManifest);
     if (packed.banks.some(b => b.chartPacking)) applyChartIndices(atlas);
     // A bank page no placed light writes to (bank zero reserves unlit rooms,
     // Ruling B12) is never fetched or held on the GPU. All lit pages share one
@@ -799,7 +802,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       // fresh under a new scale if its replacement page is offline or damaged.
       for (const l of packed.lights) if (l.kind === 3 && l.scale !== m.lights[l.device]?.scale)
         for (const p of packed.entries[l.device]?.pages || []) { present.delete(p); etags.delete(p); }
-      const next=bakeLayout(atlas,layout,lights,m.ownership || packed.ownership,m.lights,records,view.materialManifest);
+      const next=layoutFor(atlas,layout,lights,m.ownership || packed.ownership,m.lights,records,view.materialManifest);
       if(!sameSlots(next.ownership,packed.ownership)) prepare(lights,m.ownership,m);
       else packed=next;
     }
@@ -1064,9 +1067,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (layerOverflow) return;
         codec ||= workerCodec();
       }
-      if (!inspectOnly) packed = bakeLayout(atlas, layout, lights, packed?.ownership, packed?.entries, records, view.materialManifest);
+      if (!inspectOnly) packed = layoutFor(atlas, layout, lights, packed?.ownership, packed?.entries, records, view.materialManifest);
       baker = createBaker(view, { renderer: view.renderer3, atlas, layout, lights, api, codec, forceRound: forceIntent, owner, damaged, inspectLegacy: inspectOnly, records,
-        damagedGrids, unattended, jobId, beginCommit,
+        damagedGrids, unattended, jobId, beginCommit, layoutFor,
         startupDamage: unattended ? [...pageErrors.keys()].map(page =>
           [page, JSON.stringify(pageManifest?.pageIntegrity?.[page])]) : [],
         async onPhase(phase) {
@@ -1234,14 +1237,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
     // Publish uses the same persisted completeness and freshness as the bake control.
     // Denied permission settles startup without needing a manifest read.
-    state: () => ({ checking: !permissionChecked || allowed && !manifestRead || automatic && !initialized,
+    state: () => ({ stopped, checking: !stopped && (!permissionChecked || allowed && !manifestRead || automatic && !initialized),
       settled: !running && valid() && settledGeneration === generation,
       complete: valid() && (!unattended || !running && settledGeneration === generation)
         && (inspectOnly ? editorManifest : pageManifest)?.complete === true
         && !editedRound && !materialDirty && !lightsReason && manifestText !== null
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
-        : !permissionChecked ? 'Checking baked lighting...' : !allowed ? 'Only a parent can bake lighting' : lightsReason),
+        : !permissionChecked ? (stopped ? '' : 'Checking baked lighting...') : !allowed ? 'Only a parent can bake lighting' : lightsReason),
       staleGrids: [...staleGrids], key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
       ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || (!unattended ? pageReason() : null),
       ...(mismatch ? {mismatch} : {}) }),
@@ -1330,7 +1333,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       catch (error) { reportError(error, 'bake'); }
     },
     stop() {
-      if (stopped) return;
+      if (stopped) return saveOnStop;
+      saveOnStop = baker?.saving() ?? null;
       failLocalPress(errorReason || 'The view was rebuilt. Press Bake lighting again.');
       stopped = true; stopQueue?.(); stopFinished?.(); clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
       document.removeEventListener?.('visibilitychange', onVisibility);
@@ -1349,6 +1353,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       releaseBakeSource(root);
       for (const t of textures) t.dispose();
       if (uniforms) for (const name of ['lmTints', 'lmRegions']) uniforms[name]?.value.dispose();
+      return saveOnStop;
     },
   };
   view.bake = controller;
@@ -1372,11 +1377,18 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         await idle();
       }
       if (disabledReason || !covered(root).length) { initialized = permissionChecked = manifestRead = true; showProgress(); return; }
-      const liveLayout = await readLightLayout();
-      if (mode === 'manual') await idle();
-      if (!valid()) return;
-      lights = bakeLights(liveLayout, root, round);
-      const snapshot = await modelRecords(api);
+      let liveLayout, snapshot;
+      if (unattended) {
+        [liveLayout, snapshot] = await Promise.all([readLightLayout(), modelRecords(api)]);
+        if (!valid()) return;
+        lights = bakeLights(liveLayout, root, round);
+      } else {
+        liveLayout = await readLightLayout();
+        if (mode === 'manual') await idle();
+        if (!valid()) return;
+        lights = bakeLights(liveLayout, root, round);
+        snapshot = await modelRecords(api);
+      }
       if (!valid()) return;
       // Unknown records must not hide unrelated baked lamps or turn a
       // catalog-only offline blip into a mount error. Keys remain exact for

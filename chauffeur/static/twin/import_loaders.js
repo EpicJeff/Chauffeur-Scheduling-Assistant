@@ -88,10 +88,25 @@ class IncludedKMZLoader extends KMZLoader {
   release() { this.objectURLs.forEach(url => URL.revokeObjectURL(url)); this.objectURLs.length = 0; }
 }
 
-export function modelLoader(name, manager, files) {
+export function modelLoader(name, manager, files, {bakeOnly = false} = {}) {
   if (/\.dae$/i.test(name)) return new IncludedColladaLoader(manager, name, files);
   if (/\.kmz$/i.test(name)) return new IncludedKMZLoader(manager);
-  return new GLTFLoader(manager);
+  const loader = new GLTFLoader(manager);
+  if (bakeOnly) loader.register(parser => ({
+    name: 'ChauffeurBakeTextures',
+    beforeRoot() {
+      // Keep the definitions intact for the independent source alpha check.
+      // The depth pass uses opaque geometry, while cutout/blend classification
+      // may need the alpha in the original base-colour image.
+      const alphaMaps = new Set((parser.json.materials || [])
+        .filter(material => ['MASK', 'BLEND'].includes(material.alphaMode))
+        .map(material => material.pbrMetallicRoughness?.baseColorTexture));
+      const assign = parser.assignTexture.bind(parser);
+      parser.assignTexture = (params, property, map, colorSpace) =>
+        property === 'map' && alphaMaps.has(map) ? assign(params, property, map, colorSpace) : Promise.resolve(null);
+    },
+  }));
+  return loader;
 }
 
 // Collada returns its scene before TextureLoader/TGALoader finish. Wait before

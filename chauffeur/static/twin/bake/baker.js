@@ -1,7 +1,7 @@
 import { assignChannels, CHANNEL_FALLBACK, CHART_STATS, fingerprint, atlasMesh } from './atlas.js';
 import { createLampShadows, renderPage, roomFills, dilateCharts, encodeSumPages, filterCharts } from './bake_pass.js';
 import { withBakeLease, bakeHTTPError } from './bake_lock.js';
-import { reachLights, lightSource } from './reach.js';
+import { reachLights, reachMaterials, lightSource } from './reach.js';
 import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
 import { encodeSlots, decodeSlots, sameSlots } from './slots.js';
 import { matchesEntry, cheapSignatures, lightFreshness, lightOccluders, pageDamage } from './freshness.js';
@@ -96,7 +96,7 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
   const offsets = banks.map(b => { const n = offset; offset += b.addressPages ?? b.pages; return n; });
   const entries = {};
   const byChart=banks.map(b=>new Map(b.charts.map(c=>[c.id,c])));
-  const address=new Int32Array(12);
+  const address=new Int32Array(12), addressBytes=new Uint8Array(address.buffer);
   for (const light of lights) {
     const s = slots[light.device]; if (!s) continue;
     const location=fingerprint(), usedPages=new Set();
@@ -108,7 +108,7 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
       address[3]=r.x;address[4]=r.y;address[5]=r.w;address[6]=r.h;
       address[7]=s?.page ?? -1;address[8]=s?.x ?? -1;address[9]=s?.y ?? -1;
       address[10]=s?.w ?? -1;address[11]=s?.h ?? -1;
-      location.add(address);
+      location.add(addressBytes);
     };
     if (s.assignments) for (const a of s.assignments) visit(byChart[a.bank].get(a.chart),a.bank);
     else for (const c of banks[s.bank].charts) if ((s.receivers || [s.room]).includes(c.room)) visit(c,s.bank);
@@ -129,6 +129,31 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
     densities: { room: layout.room.density } };
 }
 
+export function reuseBakeLayout() {
+  let source, layouts = [];
+  return (atlas, layout, lights, history, published = {}, records = {}, materials = {}) => {
+    if (atlas !== source) { source = atlas; layouts = []; }
+    // The mounted runner's atlas owns its applied geometry. Finishes can
+    // settle later, even when the catalogue still has the same revision.
+    const input = JSON.stringify([atlas.key, atlas.room.plan, layout, lights, history,
+      lights.filter(light => light.kind === 3).map(light => published[light.device]?.scale),
+      records, materials, reachMaterials(atlas.room)]);
+    const found = layouts.findIndex(entry => entry.input === input);
+    const cached = found < 0 ? {input, packed: bakeLayout(atlas, layout, lights, history, published, records, materials)}
+      : layouts.splice(found, 1)[0];
+    // Startup alternates between published ownership and its proposed replacement.
+    layouts.unshift(cached);
+    if (layouts.length > 2) layouts.pop();
+    const packed = cached.packed;
+    // Rendering owns light/entry scales and may clear the reset flag. Bank
+    // charts keep the atlas's face identities for receiver bindings.
+    return {...packed, lights: packed.lights.map(light => ({...light})),
+      entries: structuredClone(packed.entries),
+      ownership: {...packed.ownership, lights: Object.assign(Object.create(null), packed.ownership.lights)},
+      offsets: [...packed.offsets], banks: [...packed.banks]};
+  };
+}
+
 export function realtimeReason(packed, id) {
   if (packed.entries[id]) return null;
   const light = packed.lights.find(l => l.device === id);
@@ -147,7 +172,7 @@ async function exists(api, url) {
 export function createBaker(view, { renderer, atlas, layout, lights, api: request, codec, force = false, forceRound = null,
   round = view.round ?? null, lighting = view.lighting ?? null, owner = null, damaged = [], inspectLegacy = false,
   onGrid = () => {}, damagedGrids = [], records = null, unattended = false, jobId = null, onPhase = () => {},
-  beginCommit, startupDamage = [] }) {
+  beginCommit, startupDamage = [], layoutFor = bakeLayout }) {
   const plan = view.bakePlan || view.plan, enabled = ['high', 'max'].includes(view.tier);
   const inputLights = lights; // reachLights adds derived, metre-valued ranges.
   const inputs = enabled ? keyInputs(view) : null;
@@ -236,7 +261,22 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   const requestedForce = forceRound || (force ? [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('') : null);
   let activeForce = requestedForce;
   let forcePending = !!activeForce;
-  const valid = () => !cancelled && (view.bakePlan || view.plan) === plan;
+  let committing = null, saving = false;
+  const valid = () => saving || !cancelled && (view.bakePlan || view.plan) === plan;
+  async function publishWithCommit(uploads, write) {
+    if (!valid()) return false;
+    if (!uploads.size || !beginCommit) return write();
+    // Encoding is finished. Once the queue grants the save, these bytes and
+    // their manifest can be written even if the view has already rebuilt.
+    committing = (async () => {
+      if (!await beginCommit()) return false;
+      saving = true;
+      try { return await write(); }
+      finally { saving = false; }
+    })();
+    try { return await committing; }
+    finally { committing = null; }
+  }
   const readManifest = async () => {
     const response = await api(path);
     if (response.status === 404) return null;
@@ -288,7 +328,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     assignmentHistory=m?.ownership;
     const copies = placedCopies(atlas.room.plan, records), modelInputs = copyInputs(records, view.materialManifest);
     shadowEvidence = new Map(inputLights.map(l => [l.device, lightOccluders(atlas.room.plan, l, copies, modelInputs)]));
-    packed=bakeLayout(atlas,layout,lights,assignmentHistory,m?.lights,records,view.materialManifest);
+    packed=layoutFor(atlas,layout,lights,assignmentHistory,m?.lights,records,view.materialManifest);
     lights=packed.lights;
     if (m?.forceRound === activeForce) forcePending = false;
     if (!forcePending) activeForce = m?.forceRound || null;
@@ -347,7 +387,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     const latest = await readManifest();
     if((unattended || latest?.ownership) && !sameSlots(latest?.ownership,assignmentHistory)) {
       assignmentHistory=latest?.ownership;
-      packed=bakeLayout(atlas,layout,inputLights,assignmentHistory,latest?.lights,records,view.materialManifest);
+      packed=layoutFor(atlas,layout,inputLights,assignmentHistory,latest?.lights,records,view.materialManifest);
       lights=packed.lights;
     }
     // A reload or another desk can have advanced this same force while we waited.
@@ -646,30 +686,29 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       if (!patches.has(page) && !uploads.has(page) && await legacyUpload(page, legacy, latest)) uploads.set(page, legacy.bytes);
     // Prepare every replacement before changing any stored page. Only encoded
     // bytes survive composition, and these independent writes share one lease.
-    if (uploads.size && beginCommit) {
-      await checkpoint();
-      if (!valid() || !await beginCommit()) return false;
-    }
-    if (unattended) await composePages([...uploads.keys()], page => upload(page, uploads.get(page)));
-    else for (const [page, bytes] of uploads) await upload(page, bytes);
-    if (!valid()) return false;
-    await saveGrid?.();
-    if (!valid()) return false;
-    const published = signed(next);
-    const r = await api(path, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(published)});
-    if (!r.ok) throw new Error('Could not save the bake manifest.');
-    manifest = storedManifest = published;
-    assignmentHistory = packed.ownership; packed.ownershipReset = false; legacyPages.clear();
-    for (const page of uploaded) {
-      pendingPages.delete(pendingKey(page)); presentPages.add(page); damagedPages.delete(page);
-    }
-    for (const [id, {entry}] of lamps) {
-      if (entry.gridLayout && entry.gridRule === GRID_MASK_RULE) {
-        gridReceipts.set(entry.grid, entry.gridLayout); presentGridKeys.add(entry.grid);
+    if (uploads.size && beginCommit) await checkpoint();
+    return publishWithCommit(uploads, async () => {
+      if (unattended) await composePages([...uploads.keys()], page => upload(page, uploads.get(page)));
+      else for (const [page, bytes] of uploads) await upload(page, bytes);
+      if (!valid()) return false;
+      await saveGrid?.();
+      if (!valid()) return false;
+      const published = signed(next);
+      const r = await api(path, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(published)});
+      if (!r.ok) throw new Error('Could not save the bake manifest.');
+      manifest = storedManifest = published;
+      assignmentHistory = packed.ownership; packed.ownershipReset = false; legacyPages.clear();
+      for (const page of uploaded) {
+        pendingPages.delete(pendingKey(page)); presentPages.add(page); damagedPages.delete(page);
       }
-      unavailable.delete(id);
-    }
-    return true;
+      for (const [id, {entry}] of lamps) {
+        if (entry.gridLayout && entry.gridRule === GRID_MASK_RULE) {
+          gridReceipts.set(entry.grid, entry.gridLayout); presentGridKeys.add(entry.grid);
+        }
+        unavailable.delete(id);
+      }
+      return true;
+    });
   }
   async function bakeNext() {
     await ready;
@@ -713,24 +752,23 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       const uploads = new Map();
       for (const [page, legacy] of legacyPages)
         if (await legacyUpload(page, legacy, latest)) uploads.set(page, legacy.bytes);
-      if (uploads.size && beginCommit) {
+      if (uploads.size && beginCommit) await check();
+      return publishWithCommit(uploads, async () => {
+        for (const [page, bytes] of uploads) {
+          const r = await api(`${path}/${page}.png`, { method: 'POST', headers: { 'Content-Type': 'image/ktx2' }, body: bytes });
+          if (!r.ok) throw new Error('Could not save the lightmap.');
+          const saved = await r.json();
+          next.pageIntegrity[page] = {size: bytes.length, digest: saved.digest || saved.etag,
+            ...(saved.version ? {version: saved.version} : {})};
+        }
         await check();
-        if (!valid() || !await beginCommit()) return false;
-      }
-      for (const [page, bytes] of uploads) {
-        const r = await api(`${path}/${page}.png`, { method: 'POST', headers: { 'Content-Type': 'image/ktx2' }, body: bytes });
-        if (!r.ok) throw new Error('Could not save the lightmap.');
-        const saved = await r.json();
-        next.pageIntegrity[page] = {size: bytes.length, digest: saved.digest || saved.etag,
-          ...(saved.version ? {version: saved.version} : {})};
-      }
-      await check();
-      const r = await api(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(next) });
-      if (!r.ok) throw new Error('Could not save the bake manifest.');
-      manifest = next;
-      legacyPages.clear();
-      return true;
+        const r = await api(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(next) });
+        if (!r.ok) throw new Error('Could not save the bake manifest.');
+        manifest = next;
+        legacyPages.clear();
+        return true;
+      });
     });
   }
   async function settle() {
@@ -778,7 +816,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       return result;
     } finally { gridCache.clear(); gridReceipts.clear(); runChunks.clear(); runGrids.clear(); runGridLayout = null; }
   }
-  return { staleLights, bakeNext, settle, forcePending: () => forcePending, cancel() { cancelled = true; held.clear(); gridCache.clear(); gridReceipts.clear(); runChunks.clear(); runGrids.clear(); runGridLayout = null; }, progress: () => ({
+  return { staleLights, bakeNext, settle, saving: () => committing, forcePending: () => forcePending, cancel() { cancelled = true; held.clear(); gridCache.clear(); gridReceipts.clear(); runChunks.clear(); runGrids.clear(); runGridLayout = null; }, progress: () => ({
     done: packed && manifest ? lights.length - lights.filter(l => needsWork(l.device)).length : 0,
     total: enabled ? lights.length : 0,
     grid: {...grid},

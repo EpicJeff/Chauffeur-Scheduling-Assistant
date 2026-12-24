@@ -3,7 +3,7 @@
 // those triangles against the neutral triangles, interpolating only attributes.
 // Thus chart IDs/ownership and the geometry used by the baker never move.
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { isBakeRoot } from './source.js';
+import { isBakeRoot, replaceBakeGeometry } from './source.js';
 
 const pointKey = p => p.toArray().map(x => Math.round(x * 1e5)).join(',');
 const faceKey = (role, p) => role + ':' + p.map(pointKey).sort().join('|');
@@ -195,7 +195,7 @@ export function bindReceivers(atlas, meshes, pageSize) {
     geometry.setAttribute('lmLightPage',new THREE.Float32BufferAttribute(pages,1));
     geometry.userData={...old.userData};
     if(sourceRanges)geometry.userData.snapRanges=mesh.userData.snapRanges=snapRanges;
-    mesh.geometry=geometry;old.dispose();
+    replaceBakeGeometry(mesh, geometry);
     for(const [chart,groups] of byChart)for(const [kind,faces] of Object.entries(groups))if(faces.length)
       chart.receivers.push({mesh,faces,proxy:kind==='proxy'});
   }
