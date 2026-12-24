@@ -177,6 +177,45 @@ export function receiverMaterialInputs(view, layout) {
     mirrors: hash(mirrorInputs(view, mirrorModels(view)))};
 }
 
+// The exact baker can see the full-detail bindings, neutral shadow casters,
+// and any settled model casters. A finish can be relevant before it receives a
+// chart (for example an alpha finish that can become opaque in another kit).
+export function receiverKitRoles(view, atlas, copies, records) {
+  const kit = view.kitMaterials || {}, plan = atlas.room.plan;
+  const ids = authoredMaterialIds(plan);
+  const meshes = new Set();
+  for (const chart of atlas.room.charts) {
+    meshes.add(chart.mesh);
+    for (const {mesh} of chart.proxies || []) meshes.add(mesh);
+    for (const {mesh} of materialParts(chart)) meshes.add(mesh);
+  }
+  for (const root of new Set([atlas.sourceRoot || view.scene, view.bake?.modelRoot?.()]))
+    root?.traverse(mesh => { if (mesh.isMesh) meshes.add(mesh); });
+  for (const mesh of meshes) for (const material of [].concat(mesh.material || [])) {
+    if (!material) continue;
+    const {materialRole, materialId, bakeMaterialId, materialRef} = material.userData;
+    for (const id of [material.name, materialRole, materialId, bakeMaterialId, materialRef?.id, materialRef?.asset])
+      if (id) ids.add(id);
+  }
+  // Some yard surfaces take the kit role directly from a string selector.
+  const site = plan?.site;
+  for (const item of [site?.pool, ...(site?.hardscape || []), ...(site?.beds || []), ...(site?.edges || [])])
+    if (typeof item?.material === 'string') ids.add(item.material);
+  for (const copy of copies) {
+    const model = records[copy.asset];
+    for (const part of model?.parts || []) {
+      const {material} = resolvePart(part, model.materials, copy.model_materials);
+      if (material) ids.add(material);
+    }
+  }
+  // A selected asset can resolve through more than one alias. Keep them all
+  // when the material seen by the baker cannot distinguish their provenance.
+  const roles = new Set(ids);
+  for (const [role, ref] of Object.entries(kit))
+    if (ids.has(ref?.id) || ids.has(ref?.asset)) roles.add(role);
+  return [...roles].filter(id => id.length > 0 && id.length <= 256).sort();
+}
+
 export function viewerKeyInputsMatch(manifest, view) {
   if (!manifest?.keyInputs) return false;
   const current = keyInputs(view);

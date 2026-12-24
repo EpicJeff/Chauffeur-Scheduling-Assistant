@@ -339,6 +339,19 @@ def _check_manifest(body):
                 check_key(stamp)
     if 'lampRules' in body:
         check_key(body['lampRules'])
+    if 'lampKitRoles' in body:
+        proof = body['lampKitRoles']
+        if not isinstance(proof, dict) or proof.keys() != {'rules', 'roles'}:
+            raise ValueError('Bake kit roles need rule and role stamps.')
+        check_key(proof['rules'])
+        roles = proof['roles']
+        if not isinstance(roles, dict) or len(roles) > 4096:
+            raise ValueError('Bake kit roles must be a bounded object.')
+        for role, stamp in roles.items():
+            if not 0 < len(role) <= 256:
+                raise ValueError('Invalid bake kit role.')
+            if stamp != 'missing':
+                check_key(stamp)
     # Force intent and completed-light receipts survive reloads. Bounded tokens
     # keep the existing manifest byte cap and legacy manifests unchanged.
     for value in [body, *lights.values()]:

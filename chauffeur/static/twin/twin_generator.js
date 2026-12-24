@@ -977,7 +977,7 @@ class BuildingRegistry extends Map {
 }
 const registries = ['pieces', 'pieceBounds', 'pickObjects', 'roofSurfaces'];
 
-export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
+export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSource = null, ...opts } = {}) {
   opts.glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
@@ -1070,7 +1070,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   }
   let adopted = false;
   next.skyCover = createSkyCover(plan, next.roofSurfaces);
-  writeWeatherOpen(root, next.skyCover, 1, previous?.root);
+  writeWeatherOpen(root, next.skyCover, 1, previous?.root, {sampleSource: weatherSampleSource});
   // Call after ready and the view's revision check, like yard.adoptParts.
   next.adoptBuildings = () => {
     if (adopted) return;
@@ -1145,7 +1145,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     // the neutral house so one atlas serves the editor, runner and every viewer.
     makeBakeSource = () => (tier === 'high' || tier === 'max') && !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
       : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
-        {viewing: !!opts.viewing, bakeSource: true, gutters: placement}).root;
+        {viewing: !!opts.viewing, bakeSource: true, gutters: placement, weatherSampleSource: root}).root;
     registerBakeSource(root, makeBakeSource, {children:owned});
   }
   return next;

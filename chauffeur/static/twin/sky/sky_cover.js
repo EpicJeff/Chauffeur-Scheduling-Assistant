@@ -1228,9 +1228,9 @@ export function retainWeatherRanges(object, replaced) {
 
 // Run only at generation, adoption, late import or editor deformation. Each
 // instance has its own exposure; regular batches retain one float per vertex.
-export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null}={}) {
-  supersedeWeatherWriters({root,exclude});
-  for (const _ of weatherOpenSteps(root,cover,worldScale,previousRoot,{exclude,matrixWorld})) { /* synchronous cold build */ }
+export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,options={}) {
+  supersedeWeatherWriters({root,exclude:options.exclude});
+  for (const _ of weatherOpenSteps(root,cover,worldScale,previousRoot,options)) { /* synchronous cold build */ }
 }
 
 // One iterator owns all scratch/cache state, including the neutral bake copy.
@@ -1297,7 +1297,7 @@ function* prepareChangedEdges(previous, cover) {
   if(cover.edgeSteps)yield* cover.edgeSteps();
 }
 
-export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null}={}) {
+export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null,sampleSource=null}={}) {
   const coverState=coverStates.get(cover);
   if(coverState&&!coverState.ref)coverState.ref=new WeakRef(cover);
   root.updateWorldMatrix(true,true);
@@ -1311,6 +1311,40 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     for(let node=o;node;node=node.parent)if(node.userData.buildingId)return node.userData.buildingId;
     return o.userData.snapRanges?.[0]?.buildingId;
   };
+  const sampleMatches=new Map();
+  const matchingCovers=new Map();
+  const sameExposureCover=prior=>{
+    if(!matchingCovers.has(prior)){
+      // The ordinary cover key uses array identities. A separately generated
+      // house instead needs the same ordered roof and slab coordinates.
+      const same=prior===coverState||prior?.indoorKey===coverState?.indoorKey&&
+        prior?.sources?.length===coverState?.sources?.length&&prior?.sources?.every(([kind,positions,origin,c,s,base],i)=>{
+          const [other,array,at,cos,sin,height]=coverState.sources[i];
+          return kind===other&&Object.is(origin[0],at[0])&&Object.is(origin[1],at[1])&&
+            Object.is(c,cos)&&Object.is(s,sin)&&Object.is(base,height)&&positions.length===array.length&&
+            positions.every((v,j)=>Object.is(v,array[j]));
+        })&&JSON.stringify(prior.fixedParts)===JSON.stringify(coverState.fixedParts);
+      matchingCovers.set(prior,same);
+    }
+    return matchingCovers.get(prior);
+  };
+  const faceKinds=(o,g)=>JSON.stringify([o.userData.kind,(o.userData.snapRanges||g.userData.snapRanges||[]).map(r=>[r.start,r.count,r.kind])]);
+  const sampleBatch=(o,count,kinds)=>JSON.stringify([buildingOf(o),count,kinds]);
+  // A neutral house can batch the same faces under different finishes. Match
+  // sample inputs after its own clipping, without using any drawn topology.
+  if(sampleSource)sampleSource.traverse(o=>{
+    const s=written.get(o),g=o.geometry;
+    if(!s||s.invalid||s.worldScale!==worldScale||o.isInstancedMesh||!sameExposureCover(s.cover)||
+      s.geometry!==g||s.position!==g.attributes.position||s.positionVersion!==s.position.version||
+      s.normal!==g.attributes.normal||s.normalVersion!==s.normal?.version||s.attribute!==g.attributes.weatherOpen||
+      s.attribute.array.constructor!==Float32Array||s.kinds!==faceKinds(o,g))return;
+    const key=sampleBatch(o,s.base.length,s.kinds);
+    if(!sampleMatches.has(key))sampleMatches.set(key,[]);
+    sampleMatches.get(key).push(s);
+  });
+  const sameSampleBuffer=(a,b)=>a===b||!!a&&!!b&&a.itemSize===b.itemSize&&a.normalized===b.normalized&&
+    !a.isInterleavedBufferAttribute&&!b.isInterleavedBufferAttribute&&a.array.constructor===b.array.constructor&&
+    a.array.length===b.array.length&&a.array.every((value,i)=>Object.is(value,b.array[i]));
   const sampleGroup=o=>{
     if(!sampleGroups.has(o))sampleGroups.set(o,JSON.stringify([buildingOf(o),o.userData.kind,
       [].concat(o.material||[]).map(m=>[m.name,m.userData.materialKey])]));
@@ -1440,8 +1474,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     if(savedBase&&!isOurClipped&&!boundByAtlas)unclipped.delete(o);
     const baseGeo=isOurClipped||boundByAtlas?savedBase.base:g;
     const stamp=baseGeo.attributes.position.version+':'+g.attributes.position.version+':'+transform;
-    const faceKinds=()=>JSON.stringify([o.userData.kind,(o.userData.snapRanges||g.userData.snapRanges||[]).map(r=>[r.start,r.count,r.kind])]);
-    const kinds=faceKinds();
+    const kinds=faceKinds(o,g);
     const hasRoof=o.userData.kind==='roof'||(o.userData.snapRanges||g.userData.snapRanges||EMPTY).some(r=>r.kind==='roof');
     const sameFaces=matched||o.isInstancedMesh||!!previous&&previous.kinds===kinds&&(!hasRoof||previous.normal===g.attributes.normal&&previous.normalVersion===g.attributes.normal?.version);
     const sameCount=previous?.base.length===(instanceExposure?o.instanceMatrix.count:o.isInstancedMesh?o.count:g.attributes.position.count);
@@ -1539,6 +1572,22 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     if(!attribute||attribute.count!==count||!!attribute.isInstancedBufferAttribute!==!!o.isInstancedMesh) {
       attribute=new (o.isInstancedMesh?THREE.InstancedBufferAttribute:THREE.BufferAttribute)(new Float32Array(count),1);
       g.setAttribute('weatherOpen',attribute);
+    }
+    if(sampleMatches.size&&!previous&&!o.isInstancedMesh&&attribute.array.constructor===Float32Array){
+      const sampledKinds=faceKinds(o,g);
+      const sampleMatch=sampleMatches.get(sampleBatch(o,count,sampledKinds))?.find(s=>
+        s.world.elements.every((v,i)=>Object.is(v,world.elements[i]))&&sameSampleBuffer(s.position,g.attributes.position)&&
+        sameSampleBuffer(s.normal,g.attributes.normal));
+      if (sampleMatch) {
+        attribute.array.set(sampleMatch.attribute.array);
+        attribute.needsUpdate=true;
+        written.set(o,{...sampleMatch,geometry:g,attribute,stamp:finalStamp,transform,cover:stateOf(cover),
+          coverKey:cover.key,staticKey:cover.staticKey,
+          base:sampleMatch.base.slice(),faces:sampleMatch.faces.slice(),
+          position:g.attributes.position,positionVersion:g.attributes.position.version,
+          normal:g.attributes.normal,normalVersion:g.attributes.normal?.version});
+        return;
+      }
     }
     normal.getNormalMatrix(world);
     const ranges=[...(o.userData.snapRanges||g.userData.snapRanges||[])].sort((a,b)=>a.start-b.start);
@@ -1695,7 +1744,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       if(entry)entry.indoor=faces.subarray(r.start,Math.min(count,r.start+r.count)).every(face=>face===2);
     }
     written.set(o,{geometry:g,attribute,stamp:finalStamp,cover:stateOf(cover),coverKey:cover.key,staticKey:cover.staticKey,transform,base,faces,positionVersion:g.attributes.position.version,world:world.clone(),worldScale,bounds,rangeBounds,
-      position:g.attributes.position,normal:g.attributes.normal,normalVersion:g.attributes.normal?.version,kinds:faceKinds()});
+      position:g.attributes.position,normal:g.attributes.normal,normalVersion:g.attributes.normal?.version,kinds:faceKinds(o,g)});
   }
   for(const o of visit(root)) {
     if(o.userData?.bakeCoverSteps)yield* o.userData.bakeCoverSteps(cover,worldScale,worldOf(o));
