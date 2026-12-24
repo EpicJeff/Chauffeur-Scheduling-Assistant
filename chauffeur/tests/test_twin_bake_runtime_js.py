@@ -16,18 +16,36 @@ import test_twin_lightmap_material_js as M
 
 DRIVER = M.DRIVER[:M.DRIVER.index('const checks = [];')]
 DRIVER = DRIVER.replace("globalThis.window = {chfBase:'../'};", "globalThis.window = Object.assign(new EventTarget(), {chfBase:'../'});")
+DRIVER = DRIVER.replace("const THREE = await import('three');", r"""
+let reachCalls = 0;
+globalThis.countReach = () => reachCalls++;
+registerHooks({load(url, ctx, next) {
+  const loaded = next(url, ctx);
+  if (!url.endsWith('/bake/reach.js')) return loaded;
+  return {...loaded, source:String(loaded.source).replace(
+    'export function reachLights(layout, lights, outer = true) {',
+    'export function reachLights(layout, lights, outer = true) { globalThis.countReach();')};
+}});
+const THREE = await import('three');
+""")
 DRIVER += B.DRIVER[B.DRIVER.index('// --- the fake GPU'):B.DRIVER.index('// --- the house, the lights')]
 DRIVER += B.DRIVER[B.DRIVER.index('const building ='):B.DRIVER.index('async function setup')]
 DRIVER += r"""
-let layoutCalls = 0, uncachedLayout = false;
+let layoutCalls = 0, receiptLayoutCalls = 0, uncachedLayout = false;
 registerHooks({load(url, ctx, next) {
   const loaded = next(url, ctx);
+  if (url.endsWith('/bake/bake_pass.js')) return {...loaded, source:String(loaded.source).replace(
+    'const blockers = occluders(view, source, reach, false)',
+    'globalThis.shadowRanges?.set(light.device, reach); const blockers = occluders(view, source, reach, false)')};
   if (!url.endsWith('/bake/baker.js')) return loaded;
   return {...loaded, source:String(loaded.source)
     .replace('  let prior, ownershipReset = false;', '  globalThis.countBakeLayout(); let prior, ownershipReset = false;')
+    .replace('export function manifestBakeLayout(atlas, layout, lights, manifest, manifestKey, view, records) {',
+      'export function manifestBakeLayout(atlas, layout, lights, manifest, manifestKey, view, records) { globalThis.countReceiptLayout();')
     .replace('export function reuseBakeLayout() {', 'export function reuseBakeLayout() { if (globalThis.useUncachedLayout()) return bakeLayout;')};
 }});
 globalThis.countBakeLayout = () => layoutCalls++;
+globalThis.countReceiptLayout = () => receiptLayoutCalls++;
 globalThis.useUncachedLayout = () => uncachedLayout;
 const B = await import(file('static/twin/bake/baker.js'));
 const { mountBake, lightsOf, objectLightsOf, bakeLights } = await import(file('static/twin/bake/runtime.js'));
@@ -71,6 +89,7 @@ const until = async (fn, what, timeout = 40000) => {
 const liveLayout = list => ({ markers: list.map(l => ({ ...l, device_id: l.device, placed: true, kind: 'light' })) });
 async function context(tier = 'high', sharedServer = null, placed = null, extra = {}) {
   const out = extra.remount?.out || gen.buildTwin(extra.plan || job.plan, job.kit, tier); await out.ready;
+  await extra.prepareRoot?.(out.root, tier);
   if (extra.materialRole) {
     const {applyMaterialParams}=await import(file('static/twin/twin_library.js'));
     for (const material of out.materials.values()) if (material.name===extra.materialRole)

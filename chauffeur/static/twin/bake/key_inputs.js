@@ -1,6 +1,6 @@
 import { allPorches } from '../gutter_presence.js';
 import { porchSides } from '../porch_sides.js';
-import { fingerprint } from './geometry_key.js';
+import { authoredMaterialIds, fingerprint } from './geometry_key.js';
 import { hasMultipleLineRuns } from '../live/fixture_geometry.js';
 import { porchFireplace, porchFireplaceFrame } from '../porch_fireplaces.js';
 import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
@@ -10,6 +10,7 @@ import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
 import { floorPiece, runError, takesPanels, KITCHEN_DETAIL_UPPERS, UPPERS } from '../kitchen_runs.js';
 import { cachedModelRecord } from '../twin_library.js';
 import { resolvePart, occluderInputs } from '../model_parts.js';
+import { materialParts } from './bindings.js';
 
 // A non-stacked oven tower whose run upper top sits under 4 in above its oven
 // fronts now draws a rail there instead of a sliver door.
@@ -116,12 +117,15 @@ const generatorStamp = (plan, modelMirror = false) => {
 };
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };
-export function keyInputs(view) {
+const materialFields = e => [e.revision ?? null, e.params?.tint ?? null, e.params?.alpha_mode || 'opaque',
+  e.params?.opacity ?? null, e.params?.alpha_cutoff ?? null];
+
+function mirrorModels(view) {
   const plan = view.bakePlan || view.plan;
   // Only marked bath uppers change the old model receiver/occluder inputs.
   // Resolve the same record and copy overrides as the drawing path; frame-only
   // models and other rooms retain their existing persisted bake keys.
-  const mirrorModels = (plan?.buildings || []).flatMap(b => (b.runs || []).flatMap(r => {
+  return (plan?.buildings || []).flatMap(b => (b.runs || []).flatMap(r => {
     if (r.kind !== 'bath' || ['ghost','proposal'].includes(r.state) || runError(b,r) !== null) return [];
     return (r.elements || []).flatMap((e,i) => {
       const u=e.upper,record=u?.model && ['mirror','medicine'].includes(u.type)
@@ -130,19 +134,57 @@ export function keyInputs(view) {
       return [{id:[b.id,r.id,i],record,copy:r.model_materials}];
     });
   }));
+}
+
+function mirrorInputs(view, models) {
+  return models.flatMap(({id,record,copy}) => {
+    const inputs=occluderInputs(record,copy,view.materialManifest);
+    return inputs ? [['model-mirror-part',...id,inputs]] : [];
+  });
+}
+
+export function keyInputs(view) {
+  const plan = view.bakePlan || view.plan, mirrors = mirrorModels(view);
   // reach.js uses colour, material id and revision; alpha classification also
   // controls which surfaces exist. Never inspect drawn/faded editor materials.
   const materials = Object.entries(view.materialManifest || {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-    .map(([id, e]) => [id, e.revision ?? null, e.params?.tint ?? null, e.params?.alpha_mode || 'opaque',
-      e.params?.opacity ?? null, e.params?.alpha_cutoff ?? null]);
-  for (const {id,record,copy} of mirrorModels) {
-    const inputs=occluderInputs(record,copy,view.materialManifest);
-    if (inputs) materials.push(['model-mirror-part',...id,inputs]);
-  }
+    .map(([id, e]) => [id, ...materialFields(e)]);
+  materials.push(...mirrorInputs(view, mirrors));
   // Site (lat/lon/bearing) only drives sun and sky; it never feeds the atlas key.
   const stage = view.stage;
-  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan,mirrorModels.length > 0),
+  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan,mirrors.length > 0),
     planGenerator: plan?.generatorVersion ?? null, materials: hash(materials),
     stage: hash([stage?.centre ?? null, stage?.radius ?? null]) };
 }
 export const sameKeyInputs = (a, b) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
+
+function materialStamp(catalogue, id) {
+  return Object.hasOwn(catalogue, id) ? hash(materialFields(catalogue[id])) : 'missing';
+}
+
+// Only the full-detail bake can enumerate the receivers, including proxies
+// and materials for details that a viewer tier may leave out.
+export function receiverMaterialInputs(view, layout) {
+  const catalogue = view.materialManifest || {}, ids = new Set();
+  for (const chart of layout.charts) for (const {mesh} of materialParts(chart)) {
+    const {materialId, bakeMaterialId} = mesh.material.userData;
+    const id = materialId || bakeMaterialId;
+    if (id) ids.add(id);
+  }
+  for (const id of authoredMaterialIds(view.bakePlan || view.plan))
+    if (!Object.hasOwn(catalogue, id)) ids.add(id);
+  return {materials: Object.fromEntries([...ids].sort().map(id => [id, materialStamp(catalogue, id)])),
+    mirrors: hash(mirrorInputs(view, mirrorModels(view)))};
+}
+
+export function viewerKeyInputsMatch(manifest, view) {
+  if (!manifest?.keyInputs) return false;
+  const current = keyInputs(view);
+  if (sameKeyInputs(manifest.keyInputs, current)) return true;
+  const proof = manifest.receiverMaterials;
+  if (!proof?.materials || typeof proof.materials !== 'object' || Array.isArray(proof.materials) ||
+      !sameKeyInputs({...manifest.keyInputs, materials: current.materials}, current)) return false;
+  const catalogue = view.materialManifest || {};
+  return proof.mirrors === hash(mirrorInputs(view, mirrorModels(view))) &&
+    Object.entries(proof.materials).every(([id, stamp]) => materialStamp(catalogue, id) === stamp);
+}

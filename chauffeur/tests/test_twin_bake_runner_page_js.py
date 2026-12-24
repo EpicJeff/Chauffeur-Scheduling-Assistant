@@ -523,6 +523,8 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  globalThis.setInterval=fn=>{globalThis.cancelHeartbeat=()=>{cancelRequested=true;clock+=2001;fn();};return 1;};globalThis.clearInterval=()=>{};
  if(scenario==='cancel'){globalThis.setInterval=nativeInterval;globalThis.clearInterval=nativeClear;}
  Date.now=()=>clock;globalThis.setTimeout=(fn,ms)=>{
+  // House bodies are consumed by the real stream readers within this test.
+  if(ms===60000)return nativeTimeout(fn,ms);
   if(ms===30000){
    if(!abortingSave)return nativeTimeout(fn,ms);
    gracePeriods.push(ms);
@@ -666,6 +668,33 @@ await test('required plant reads retry, reject after three tries and cancel duri
    finally{ordinary.stop();}
   }
  }finally{clearTimeout(keepAlive);AbortSignal.timeout=nativeTimeout;globalThis.setTimeout=nativeTimer;}
+});
+await test('both plant watchers log one invalid catalogue error until a good read',async()=>{
+ globalThis.window=new EventTarget();globalThis.document=new EventTarget();
+ const {watchPlantSpecies}=await import('./static/twin/plant_watch.js');
+ const {watchPlantMixes}=await import('./static/twin/plant_mix_watch.js');
+ const log=console.error, errors=[];
+ console.error=(...args)=>errors.push(args.join(' '));
+ try {
+  for(const [watch,key,label] of [[watchPlantSpecies,'species','Plant species'],[watchPlantMixes,'mixes','Plant mixes']]){
+   errors.length=0;
+   const invalid={revision:1,[key]:{sample:{id:'sample'}}};
+   let next=invalid;
+   const view={refreshPlants(){}};
+   const watcher=watch(view,{stream:false,api:async()=>response(next)});
+   try {
+    await watcher.ready;
+    await watcher.check();
+    assert.equal(errors.length,1);
+    assert.match(errors[0],new RegExp(label+' catalogue rejected:.*integer revision'));
+    next={revision:1,[key]:{}};
+    await watcher.check();
+    next=invalid;
+    await watcher.check();
+    assert.equal(errors.length,2);
+   } finally { watcher.stop(); }
+  }
+ } finally { console.error=log; }
 });
 console.log(`${passed}/${ran} passed`);process.exitCode=passed===ran?0:1;
 '''

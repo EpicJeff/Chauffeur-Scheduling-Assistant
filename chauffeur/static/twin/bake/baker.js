@@ -1,11 +1,12 @@
-import { assignChannels, CHANNEL_FALLBACK, CHART_STATS, fingerprint, atlasMesh } from './atlas.js';
+import { assignChannels, packAssignedBanks, CHANNEL_FALLBACK, CHART_STATS, fingerprint, atlasMesh } from './atlas.js';
 import { createLampShadows, renderPage, roomFills, dilateCharts, encodeSumPages, filterCharts } from './bake_pass.js';
 import { withBakeLease, bakeHTTPError } from './bake_lock.js';
-import { reachLights, reachMaterials, lightSource } from './reach.js';
+import { reachLights, reachMaterials, bakedLightSource } from './reach.js';
 import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
 import { encodeSlots, decodeSlots, sameSlots } from './slots.js';
 import { matchesEntry, cheapSignatures, lightFreshness, lightOccluders, pageDamage } from './freshness.js';
-import { keyInputs, sameKeyInputs } from './key_inputs.js';
+import { keyInputs, sameKeyInputs, receiverMaterialInputs, viewerKeyInputsMatch } from './key_inputs.js';
+import { BAKE_LIGHT_MATH_VERSION } from '../twin_light_math.js';
 import { gridLayout, gridPoints, pointsInRange, maskGridIndices, GRID_INVALID, GRID_MASK_RULE } from './grid_layout.js';
 import { createGridAccumulator } from './grid_pass.js';
 import { encodeGridChunk, decodeGridChunk, MAX_CHUNK_BYTES } from './grid_chunk.js';
@@ -55,12 +56,37 @@ export function gridKey(atlas, light, slot, bank) {
   return lampKey(atlas, light, slot, false);
 }
 
+const POINT_SLOT_RULE = 'light-slots-8', FIXTURE_SLOT_RULE = 'light-slots-9';
+const FIXTURE_RULE = 'fixtures-2', GRID_KEY_RULE = 'grid-mask-2';
+const lampRules = [POINT_SLOT_RULE, FIXTURE_SLOT_RULE, FIXTURE_RULE, GRID_KEY_RULE, GRID_MASK_RULE, BAKE_LIGHT_MATH_VERSION];
+// Receipts written before lampRules existed were made with these rules.
+const LEGACY_LAMP_RULES = '["light-slots-8","light-slots-9","fixtures-2","grid-mask-2","backface-3-close-2-0.5",1]';
+function lampRuleStamp(view) {
+  const colours = Object.keys(view.kitMaterials || {}).sort().map(role => {
+    const {id, asset, color, tint, pattern} = view.kitMaterials[role] || {};
+    return [role,id,asset,color,tint,pattern];
+  });
+  const hash = fingerprint();
+  hash.add(JSON.stringify([lampRules,colours]));
+  return hash.key();
+}
+
+function lampRulesMatch(manifest, view) {
+  return manifest.lampRules === undefined
+    ? JSON.stringify(lampRules) === LEGACY_LAMP_RULES : manifest.lampRules === lampRuleStamp(view);
+}
+
+export function viewerBakeInputsMatch(manifest, view) {
+  return viewerKeyInputsMatch(manifest, view) && lampRulesMatch(manifest, view);
+}
+
 function lampKey(atlas, light, slot, models) {
   const hash=fingerprint();
   // The grid sees receiving geometry only; pages also see placed occluders.
-  hash.add(JSON.stringify([light.signature ? 'light-slots-9' : 'light-slots-8',light.reach || atlas.key,light.device,light.at,
-    ...(models ? [light.occluders || ''] : ['grid-mask-2', GRID_MASK_RULE]),
-    ...(light.signature ? ['fixtures-2', light.signature, ...(light.kind === 3 ? [] : [null])] : [])]));
+  hash.add(JSON.stringify([light.signature ? FIXTURE_SLOT_RULE : POINT_SLOT_RULE,light.reach || atlas.key,light.device,light.at,
+    ...(models ? [light.occluders || ''] : [GRID_KEY_RULE, GRID_MASK_RULE]),
+    ...(light.signature ? [FIXTURE_RULE, light.signature, ...(light.kind === 3 ? [] : [null])] : []),
+    ...(BAKE_LIGHT_MATH_VERSION === 1 ? [] : [BAKE_LIGHT_MATH_VERSION])]));
   if (slot.assignments) {
     const ranking=[...slot.assignments].sort((a,b)=>a.chartKey<b.chartKey?-1:a.chartKey>b.chartKey?1:0), rank=new Uint8Array(2);
     for (const a of ranking) {
@@ -90,6 +116,69 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
     ...(l.kind === 3 ? {scale: Number.isFinite(published[l.device]?.scale) && published[l.device].scale > 0
       ? published[l.device].scale : undefined} : {})}));
   const slots = assignChannels(atlas.room.rooms, lights, prior), banks = atlas.room.packBanks(lights, slots);
+  const packed = packLightLayout(layout, lights, slots, banks, (light, slot) => ({
+    grid: gridKey(atlas, light, slot, banks[slot.bank]),
+    gridRule: GRID_MASK_RULE,
+    occluders: light.occluders,
+    key: lightKey(atlas, light, slot, banks[slot.bank])
+  }));
+  return {...packed, ...(ownershipReset ? {ownershipReset:true} : {}), fallback: slots[CHANNEL_FALLBACK],
+    ownership:encodeSlots(slots,atlas.room.charts.length),
+    ranking:slots[CHART_STATS] || {worstDroppedFraction:0,worstChart:null,droppedCharts:0} };
+}
+
+// A complete receipt can supply the physical chart assignments for display.
+// The manifest URL supplies the atlas key for receipts with no embedded key.
+export function manifestBakeLayout(atlas, layout, lights, manifest, manifestKey, view, records) {
+  if (!manifest || manifestKey !== atlas.key || (manifest.key ?? manifestKey) !== atlas.key ||
+      manifest.complete !== true || manifest.forceRound || !view.lighting || manifest.lighting !== view.lighting ||
+      !manifest.ownership || !viewerBakeInputsMatch(manifest, view)) return null;
+  const { charts, plan } = atlas.room;
+  let decoded;
+  try { decoded = decodeSlots(manifest.ownership, charts.length); }
+  catch (error) {
+    if (error.message !== 'Invalid lightmap ownership history.') throw error;
+    return null;
+  }
+  const owned = manifest.ownership.lights, realtime = manifest.realtime || {};
+  const ids = new Set(lights.map(l => l.device));
+  if (ids.size !== lights.length || Object.keys(owned).length + Object.keys(realtime).length !== ids.size ||
+      lights.some(({device}) => Object.hasOwn(owned, device) === Object.hasOwn(realtime, device))) return null;
+  const slots = Object.fromEntries(Object.keys(owned).map(id => [id, {assignments: []}]));
+  const fallback = Object.keys(realtime).sort();
+  if (fallback.some(id => !['fallback', 'no reach'].includes(realtime[id]?.reason))) return null;
+  for (const [chart, row] of decoded) for (const [id, slot] of row) {
+    if (!Object.hasOwn(slots, id)) return null;
+    slots[id].assignments.push({chart, bank: Math.floor(slot / 2), channel: slot % 2});
+  }
+  for (const slot of Object.values(slots)) {
+    if (!slot.assignments.length) return null;
+    slot.assignments.sort((a, b) => a.chart - b.chart);
+    const {bank, channel} = slot.assignments[0];
+    slot.bank = bank;
+    slot.channel = channel;
+    slot.receivingCharts = slot.assignments.map(a => a.chart);
+  }
+  const cheap = cheapSignatures(lights, manifest.ownership, manifest.lights);
+  const copies = placedCopies(plan, records), inputs = copyInputs(records, view.materialManifest);
+  lights = lights.map(light => {
+    const stored = manifest.lights[light.device];
+    return {...light, occluders: lightOccluders(plan, light, copies, inputs).current,
+      ...(light.kind === 3 ? {scale: Number.isFinite(stored?.scale) && stored.scale > 0 ? stored.scale : undefined} : {})};
+  });
+  const banks = packAssignedBanks(atlas.room, layout.room, slots, lights.length > 0);
+  const packed = packLightLayout(layout, lights, slots, banks, (light, slot, address) => {
+    const stored = manifest.lights[light.device];
+    const proved = typeof stored?.key === 'string' && stored.cheap === cheap[light.device] &&
+      stored.occluders === light.occluders && stored.page === address.page &&
+      stored.location === address.location && stored.channel === address.channel &&
+      JSON.stringify(stored.pages) === JSON.stringify(address.pages);
+    return proved ? {key: stored.key, grid: stored.grid, gridRule: stored.gridRule, occluders: light.occluders} : {};
+  });
+  return {...packed, fromManifest: true, fallback, realtime, cheap, ownership: manifest.ownership, ranking: null};
+}
+
+function packLightLayout(layout, lights, slots, banks, entryFields) {
   let offset = 0;
   // Geometry reserves a fixed address stride, even when its trailing pages are
   // unlit. A lamp reaching a new page must not shift another bank's stored bytes.
@@ -114,19 +203,12 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
     else for (const c of banks[s.bank].charts) if ((s.receivers || [s.room]).includes(c.room)) visit(c,s.bank);
     const pages=[...usedPages].sort((a,b)=>a-b);
     if (!pages.length) continue;
-    entries[light.device] = { page: pages[0], pages, channel: s.channel,
+    const entry = { page: pages[0], pages, channel: s.channel,
       ...(light.kind === 3 ? {scale: light.scale} : {}),
-      location: location.key(),
-      grid: gridKey(atlas, light, s, banks[s.bank]),
-      gridRule: GRID_MASK_RULE,
-      occluders: light.occluders,
-      key: lightKey(atlas, light, s, banks[s.bank]) };
+      location: location.key() };
+    entries[light.device] = {...entry, ...entryFields(light, s, entry)};
   }
-  return { lights, slots, banks, offsets, entries, pages: offset,
-    ...(ownershipReset ? {ownershipReset:true} : {}), fallback: slots[CHANNEL_FALLBACK],
-    ownership:encodeSlots(slots,atlas.room.charts.length),
-    ranking:slots[CHART_STATS] || {worstDroppedFraction:0,worstChart:null,droppedCharts:0},
-    densities: { room: layout.room.density } };
+  return { lights, slots, banks, offsets, entries, pages: offset, densities: { room: layout.room.density } };
 }
 
 export function reuseBakeLayout() {
@@ -156,6 +238,7 @@ export function reuseBakeLayout() {
 
 export function realtimeReason(packed, id) {
   if (packed.entries[id]) return null;
+  if (Object.hasOwn(packed.realtime || {}, id)) return packed.realtime[id].reason;
   const light = packed.lights.find(l => l.device === id);
   return light ? light.receivingCharts?.length ? 'fallback' : 'no reach' : null;
 }
@@ -176,6 +259,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   const plan = view.bakePlan || view.plan, enabled = ['high', 'max'].includes(view.tier);
   const inputLights = lights; // reachLights adds derived, metre-valued ranges.
   const inputs = enabled ? keyInputs(view) : null;
+  let viewerProof;
   const bakeView = Object.create(view); bakeView.plan = plan;
   let packed, assignmentHistory;
   const path = `api/house/bakes/${atlas.key}`;
@@ -239,12 +323,13 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     delete m.bakeJob;
     if (jobId) m.bakeJob = jobId;
     const cheap = signatures(m);
-    return { ...m, lighting, keyInputs: inputs, realtime: realtime(m), lights: Object.fromEntries(Object.entries(m.lights).map(([id, e]) =>
+    return { ...m, ...viewerProof, lighting, keyInputs: inputs, realtime: realtime(m), lights: Object.fromEntries(Object.entries(m.lights).map(([id, e]) =>
       [id, matchesEntry(packed.entries[id], e) ? { ...e, cheap: cheap[id] } : e])) };
   };
   const unsigned = m => {
     const cheap = signatures(m);
-    return m.lighting !== lighting || !sameKeyInputs(m.keyInputs, inputs) || JSON.stringify(m.realtime || {}) !== JSON.stringify(realtime(m)) ||
+    return m.lighting !== lighting || !sameKeyInputs(m.keyInputs, inputs) || !lampRulesMatch(m, view) ||
+      JSON.stringify(m.realtime || {}) !== JSON.stringify(realtime(m)) ||
       lights.some(l => packed.entries[l.device] && m.lights[l.device]?.cheap !== cheap[l.device]);
   };
   // Legacy bytes were read before the lease. Only migrate the exact version
@@ -330,6 +415,8 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     shadowEvidence = new Map(inputLights.map(l => [l.device, lightOccluders(atlas.room.plan, l, copies, modelInputs)]));
     packed=layoutFor(atlas,layout,lights,assignmentHistory,m?.lights,records,view.materialManifest);
     lights=packed.lights;
+    // Capture the viewer proof from the same prepared round as the exact keys.
+    viewerProof = {receiverMaterials: receiverMaterialInputs(view, atlas.room), lampRules: lampRuleStamp(view)};
     if (m?.forceRound === activeForce) forcePending = false;
     if (!forcePending) activeForce = m?.forceRound || null;
     manifest = m && !packed.ownershipReset ? m : { pages: packed.pages, lights: {} };
@@ -497,7 +584,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
         await view.bake?.idle?.();
         if (!valid()) return null;
         data = gridData();
-        const {source, range} = lightSource(plan, light);
+        const {source, range} = bakedLightSource(plan, light);
         indices = pointsInRange(data.layout, data.points, source, range);
         const measured = await maskGridIndices(data.points, data.bvh, data.layout, indices, data.mask, async () => {
           await checkpoint();

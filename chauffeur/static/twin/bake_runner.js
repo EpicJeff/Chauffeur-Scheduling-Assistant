@@ -1,6 +1,126 @@
 import { loadingBakeStatus } from './bake/progress.js';
 
 const UPDATE_RELOADS = 'chf.bake-runner.update-reloads';
+const HOUSE_ASSET = /^api\/house\/twin\/(imports|library|kit|materials)\/.+/;
+const HOUSE_BAKE = /^api\/house\/(atlases\/.+|bakes(?:\/.*)?)$/;
+const START_DEADLINE = Symbol('start house download deadline');
+
+// Keep native body readers and clone semantics, including streaming and the
+// normal tee when a caller explicitly clones. Forward the fetch-only metadata.
+function withFetchMetadata(body, response) {
+  for (const name of ['url', 'type', 'redirected', 'headers']) {
+    Object.defineProperty(body, name, { value: response[name] });
+  }
+  Object.defineProperty(body, 'clone', {
+    value() { return withFetchMetadata(Response.prototype.clone.call(this), response); },
+  });
+  return body;
+}
+
+function trackDownload(response, signal, idleMs, release) {
+  const reader = response.body.getReader();
+  let idle, finished = false, output;
+  const finish = () => {
+    finished = true;
+    clearTimeout(idle);
+    signal?.removeEventListener('abort', abort);
+    release();
+  };
+  const cancel = reason => {
+    const closing = reader.cancel(reason);
+    finish();
+    return closing;
+  };
+  const fail = error => {
+    if (finished) return;
+    output.error(error);
+    cancel(error).catch(() => {});
+  };
+  const abort = () => fail(signal.reason);
+  // A discarded response (or one left partway through) must hand back its
+  // connection. Time only the wait for the consumer, never a pending read.
+  const armIdle = () => {
+    idle = setTimeout(() => fail(new DOMException('House download body was left unread', 'TimeoutError')), idleMs);
+  };
+  const body = new ReadableStream({
+    type: 'bytes',
+    start(controller) { output = controller; },
+    async pull(controller) {
+      clearTimeout(idle);
+      try {
+        const { done, value } = await reader.read();
+        if (finished) return;
+        if (done) {
+          controller.close();
+          controller.byobRequest?.respond(0);
+          finish();
+        }
+        else { controller.enqueue(value); armIdle(); }
+      } catch (error) { fail(error); }
+    },
+    cancel,
+  });
+  reader.closed.catch(fail);
+  armIdle();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  return withFetchMetadata(new Response(body, {
+    status: response.status, statusText: response.statusText, headers: response.headers,
+  }), response);
+}
+
+// Only the bake page uses this queue. Leave two of the browser's six HTTP/1.1
+// connections available for reports, leases and other short requests.
+export function limitHouseDownloads(request, appURL, { idleMs = 60000 } = {}) {
+  const app = new URL(appURL), queue = [];
+  let active = 0;
+  function pump() {
+    while (active < 4 && queue.length) {
+      const start = queue.shift();
+      active++;
+      start();
+    }
+  }
+  return (input, init) => {
+    const url = new URL(input.url || input, app);
+    const method = init?.method ?? input.method ?? 'GET';
+    const path = url.pathname.slice(app.pathname.length);
+    const startDeadline = init?.[START_DEADLINE];
+    const initForRequest = () => {
+      if (!startDeadline) return init;
+      const {[START_DEADLINE]: _, ...options} = init;
+      return {...options, signal: startDeadline()};
+    };
+    if (method.toUpperCase() !== 'GET' || url.origin !== app.origin || !url.pathname.startsWith(app.pathname) ||
+        !(HOUSE_ASSET.test(path) || HOUSE_BAKE.test(path))) return request(input, initForRequest());
+    const queuedSignal = init?.signal === undefined ? input.signal : init.signal;
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        queue.splice(queue.indexOf(start), 1);
+        reject(queuedSignal.reason);
+      };
+      const start = async () => {
+        queuedSignal?.removeEventListener('abort', abort);
+        const release = () => { active--; pump(); };
+        try {
+          const options = initForRequest();
+          const signal = options?.signal === undefined ? queuedSignal : options.signal;
+          const response = await request(input, options);
+          if (response.ok && response.body) {
+            resolve(trackDownload(response, signal, idleMs, release));
+            return;
+          }
+          resolve(response);
+        } catch (error) { reject(error); }
+        release();
+      };
+      if (queuedSignal?.aborted) { reject(queuedSignal.reason); return; }
+      queue.push(start);
+      queuedSignal?.addEventListener('abort', abort, { once: true });
+      pump();
+    });
+  };
+}
 
 // This module has no eager viewer imports: launch codes are stripped before any
 // assets load, and the controller can run under Node with a fake bake adapter.
@@ -19,6 +139,7 @@ export function runnerFetch({ base, href, fetch: request, on401 = () => {} }) {
     const headers = new Headers(init.headers || (isRequest ? path.headers : undefined));
     const response = await request(isRequest ? path : url.href, { ...init, headers, credentials: 'same-origin' });
     if (response.status === 401) {
+      response.body?.cancel().catch(() => {});
       on401();
       throw Object.assign(new Error('Runner token refused'), { status: 401 });
     }
@@ -48,15 +169,22 @@ export function progressReporter(send, now = Date.now) {
   };
 }
 
-async function json(api, path, body) {
-  const signal = AbortSignal.timeout(15000);
+// The kit and stored manifest GETs go through the house download queue.
+export function houseJSON(api, path) {
+  return json(api, path, undefined, true);
+}
+
+async function json(api, path, body, queued = false) {
+  let signal;
+  const start = () => signal = AbortSignal.timeout(15000);
   try {
-    const response = await api(path, { signal, ...(body === undefined ? {} :
+    const deadline = queued ? {[START_DEADLINE]: start} : {signal: start()};
+    const response = await api(path, { ...deadline, ...(body === undefined ? {} :
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
     if (!response.ok) throw Object.assign(new Error(`The app returned HTTP ${response.status}.`), { status: response.status });
     return await response.json();
   } catch (error) {
-    if (!error.status && (signal.aborted || error.name === 'TimeoutError'))
+    if (!error.status && (signal?.aborted || error.name === 'TimeoutError'))
       throw Object.assign(new Error('The app did not answer in time.'), { retryable: true });
     if (error.name === 'TypeError')
       throw Object.assign(new Error('Could not reach the app.'), { retryable: true });
@@ -330,7 +458,8 @@ export async function bootRunner() {
   const { runner: name } = credentials(location, history);
   let runner;
   const nativeFetch = globalThis.fetch.bind(globalThis), app = new URL(window.chfBase, location.href);
-  const request = runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() });
+  const request = limitHouseDownloads(
+    runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() }), app);
   // All viewer dependencies (including model loaders and atlas cache) inherit
   // the session cookie. API paths use base(); resolved fetch URLs stay resolved.
   let houseFiles;
@@ -359,11 +488,11 @@ export async function bootRunner() {
       const requests = new Set();
       houseFiles = url => {
         const path = url.pathname.slice(app.pathname.length);
-        if (!/^api\/house\/twin\/(imports|library|kit|materials)\/.+/.test(path) || path.endsWith('/manifest')) return;
+        if (!HOUSE_ASSET.test(path) || path.endsWith('/manifest')) return;
         if (!requests.has(url.href)) { requests.add(url.href); reportFiles(requests.size); }
       };
       try {
-        const kit = await json(snapshot, 'api/house/twin/kit/' + encodeURIComponent(house.kit_id));
+        const kit = await houseJSON(snapshot, 'api/house/twin/kit/' + encodeURIComponent(house.kit_id));
         const plan = house.plan, site = plan.site || {};
         const pieces = [...(plan.buildings || []).flatMap(building => building.items || []),
           ...(site.furniture || []), ...(site.planting || [])];
@@ -417,7 +546,7 @@ export async function bootRunner() {
         if (signal.aborted) cancel();
         try {
           await waitForBake(controller, { expectedKey, signal, replaced, rebuilding: () => houseSettling(view),
-            report: reportProgress, readManifest: () => json(snapshot, `api/house/bakes/${expectedKey}`) });
+            report: reportProgress, readManifest: () => houseJSON(snapshot, `api/house/bakes/${expectedKey}`) });
         } finally {
           try {
             for (const id of controller.state().baked) baked.add(id);

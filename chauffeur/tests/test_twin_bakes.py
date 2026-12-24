@@ -238,6 +238,22 @@ def test_latest_manifest_is_parent_only_metadata_and_signatures_stay_bounded():
         body['padding'] = 'x' * (1024 * 1024)
         check(c.put_manifest(key, body).status_code == 400, 'the 1 MiB cap is unchanged')
 
+def test_viewer_proof_fields_round_trip_and_reject_invalid_values():
+    key = key_of(0xabc)
+    body = manifest()
+    proof = {'materials': {'finish': 'a' * 16, 'unlisted': 'missing'}, 'mirrors': 'b' * 16}
+    body.update(receiverMaterials=proof, lampRules='c' * 16)
+    with Ctx() as c:
+        response = c.put_manifest(key, body)
+        check(response.status_code == 200, response.text)
+        check(c.client.get(manifest_url(key), headers=c.mum).json() == body, 'proofs round trip')
+        for bad in (None, [], {}, {**proof, 'mirrors': 1}, {**proof, 'materials': {'finish': ''}},
+                    {**proof, 'materials': {'x' * 257: 'missing'}},
+                    {**proof, 'materials': {str(i): 'missing' for i in range(4097)}}):
+            check(c.put_manifest(key, {**body, 'receiverMaterials': bad}).status_code == 400, 'invalid receiver proof')
+        check(c.put_manifest(key, {**body, 'lampRules': []}).status_code == 400, 'invalid lamp rules')
+
+
 def test_force_round_tokens_round_trip_and_reject_invalid_values():
     key = key_of(0xbac)
     body = manifest()
@@ -1116,6 +1132,7 @@ TESTS = (
     test_expired_unclaimed_writes_renew_their_owner,
     test_own_live_writes_succeed_and_owner_is_required,
     test_force_round_tokens_round_trip_and_reject_invalid_values,
+    test_viewer_proof_fields_round_trip_and_reject_invalid_values,
     test_room_only_complete_manifest_and_ignored_legacy_sky,
     test_routes_have_their_tiers,
     test_upload_then_download_with_etag,

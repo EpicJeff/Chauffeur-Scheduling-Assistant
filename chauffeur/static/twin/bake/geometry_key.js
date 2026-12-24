@@ -7,13 +7,29 @@ import { plantMixRevisions } from '../plant_mixes.js';
 
 const renderMetadata = new Set(['tier', 'lod', 'lods', 'src', 'name', 'label', 'notes', 'plane_edges', 'gutter_ack']);
 const finishes = new Set(['materials', 'model_materials', 'material', 'plane_materials', 'floor_material', 'ceiling_material', 'wall_material', 'tint']);
+const isWall = value => value.from !== undefined && value.to !== undefined && value.level !== undefined;
+
+// A missing authored finish may draw with the kit's fallback material. Its
+// original id still matters if that finish is later added to the catalogue.
+export function authoredMaterialIds(plan) {
+  const ids = new Set();
+  function visit(value, inFinish = false) {
+    if (!value || typeof value !== 'object') return;
+    if (inFinish && typeof value.id === 'string' && value.id) ids.add(value.id);
+    for (const [key, child] of Object.entries(value))
+      visit(child, inFinish || finishes.has(key) && key !== 'tint' || key === 'faces' && isWall(value));
+  }
+  visit(plan);
+  return ids;
+}
+
 // Keep geometry records intact; only authored finish slots leave the bake domain.
 // In particular an opening's model/asset and a pad's edge kind remain geometry.
 // A vaulted room's ceiling_material: {} is a presence marker, retained below.
 function stripSurfaceMaterials(value) {
   if (Array.isArray(value)) return value.map(stripSurfaceMaterials);
   if (!value || typeof value !== 'object') return value;
-  const wall = value.from !== undefined && value.to !== undefined && value.level !== undefined;
+  const wall = isWall(value);
   // Only pool and spa features own drive (a live sensor link, not geometry); any future geometric drive key must be renamed or handled here.
   return Object.fromEntries(Object.entries(value).filter(([k]) => k !== 'drive' && !finishes.has(k) && !(wall && k === 'faces'))
     .map(([k, v]) => [k, stripSurfaceMaterials(v)]));

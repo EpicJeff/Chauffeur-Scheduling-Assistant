@@ -43,6 +43,56 @@ const beds=o=>o.children.filter(m=>m.userData.bedPlantsFor);
 const {disposeObject:disposeYard}=await import(file('static/twin/twin_library.js'));
 const releaseRoot=(root,keep=new Set())=>{const retired=root.userData.releasePlants(keep);disposeYard(root,{keepMaterials:keep,skipMaterials:retired});};
 const build=(p,t='high',viewing=false,previous=null)=>yard.buildYard(p,{materials:{}},t,{viewing,previous,canPrebake:()=>false});
+await test('viewer_waits_to_start_lighting_without_holding_the_house',async()=>{
+ const {mountTwin}=await import(file('static/twin/twin_view.js'));
+ const nativeTimeout=globalThis.setTimeout,nativeClear=globalThis.clearTimeout,nativeFetch=globalThis.fetch;
+ const turn=()=>new Promise(resolve=>nativeTimeout(resolve,10));
+ try{for(const scenario of ['late','offline','refused','empty']){
+  let reads=0,ready=false,view;const starts=[],timers=new Map();
+  globalThis.setTimeout=(fn,ms,...args)=>{
+   if(![1000,2000,4000,8000,15000,30000].includes(ms))return nativeTimeout(fn,ms,...args);
+   const token={};timers.set(token,{fn,ms});return token;
+  };
+  globalThis.clearTimeout=id=>{if(!timers.delete(id))nativeClear(id);};
+  const fire=ms=>{
+   const timer=[...timers].find(([,t])=>t.ms===ms);
+   assert.ok(timer,`${scenario} schedules ${ms} ms`);
+   timers.delete(timer[0]);timer[1].fn();
+  };
+  globalThis.fetch=async url=>{
+   if(String(url).endsWith('/plants'))return new Response(JSON.stringify({revision:1,species:{}}));
+   if(!String(url).endsWith('/plant-mixes'))return new Response('',{status:404});
+   reads++;
+   if(scenario==='refused')return new Response('',{status:403});
+   if(scenario==='offline'||scenario==='late'&&!ready)throw new TypeError('offline');
+   return new Response(JSON.stringify({revision:1,mixes:scenario==='late'?{[mix.id]:mix}:{}}));
+  };
+  try{
+   view=await mountTwin(new Element(),{plan:plan(),kit:{materials:{}},tier:'high',liveUpdates:false,
+     bake:{mount(v){starts.push(beds(v.scene.getObjectByName('yard')).length);}}});
+   if(['refused','empty'].includes(scenario)){assert.deepEqual(starts,[0]);assert.equal(reads,1);continue;}
+   assert.ok(view.scene.getObjectByName('yard'),'the house has mounted during the mix retry');
+   assert.deepEqual(starts,[]);
+   if(scenario==='late'){
+    ready=true;fire(1000);
+    for(let i=0;i<100&&!starts.length;i++)await turn();
+    assert.deepEqual(starts,[1],'lighting starts once, after the yard has its bed plants');
+    assert.equal(reads,2);
+   }else{
+    for(const delay of [1000,2000,4000,8000,15000]){
+     fire(delay);await turn();assert.deepEqual(starts,[]);
+    }
+    fire(30000);await turn();
+    assert.deepEqual(starts,[0],'the deadline releases lighting once when retries never succeed');
+    assert.ok([...timers.values()].some(t=>t.ms===15000),'keep retrying after the deadline');
+   }
+  }finally{view?.dispose();}
+ }}finally{
+  globalThis.setTimeout=nativeTimeout;globalThis.clearTimeout=nativeClear;globalThis.fetch=nativeFetch;
+  mixes.setPlantMixes([mix]);
+  species.setPlantSpecies({species:{id:'species',revision:1,base:'Bush 1',season:'deciduous',options:{branch:{levels:1},leaves:{count:10}}}});
+ }
+});
 await test('records_missing_mix_blockers_circles_and_memo',()=>{
  const p=plan();assert.deepEqual(bedPlantRecords(p,{}),[]);
  const first=bedPlantRecords(p,mixes.plantMixMap());assert.ok(first[0].plants.length>10);

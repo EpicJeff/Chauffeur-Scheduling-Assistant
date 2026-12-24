@@ -38,7 +38,7 @@ export function lightFreshness({light, entry, expected, manifest, cheap, occlude
   return {fresh: true, gridFresh, reason: gridFresh ? null : 'grid out of date'};
 }
 
-// Exact freshness inside a pressed run and in the unchanged viewer.
+// Compare exact keys, or a stored key already proved by the read-only layout.
 export function matchesEntry(expected, stored) {
   return !!expected && !!stored && expected.key === stored.key && expected.location === stored.location &&
     expected.channel === stored.channel && expected.scale === stored.scale &&
@@ -50,9 +50,9 @@ export function pageDamage(manifest, page, digest, size) {
   return saved && ((saved.digest && digest && saved.digest !== digest) ||
     (size != null && saved.size !== size)) ? `Lightmap page ${page}: damaged stored page` : null;
 }
-// Chip-only evidence. Never walks geometry, computes reach or assigns channels.
-// The recorded ownership and the entire light set make additions/removals
-// conservative; a press still uses matchesEntry to decide what actually bakes.
+// Cheap evidence for the editor chip and for accepting a complete viewer
+// receipt after the other proofs pass. A stamp difference cannot override an
+// exact match. The recorded ownership and whole light set cover additions/removals.
 export function cheapSignatures(lights, ownership, entries = {}) {
   const hash = fingerprint();
   hash.add(JSON.stringify(['editor-lights-1', lights.map(l => l.device).sort(), ownership || null]));

@@ -1,20 +1,21 @@
 import { base } from './twin_library.js';
 import { setPlantMixes, plantMixMap } from './plant_mixes.js';
 import { shareServerStream } from './server_stream.js';
-import { readPlantCatalogue, readRequiredPlants, validPlantCatalogue } from './plant_catalogue_read.js';
+import { plantCatalogueValidator, plantReadSchedule, readPlantCatalogue, readRequiredPlants } from './plant_catalogue_read.js';
 
 export function watchPlantMixes(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
   view.plantMixes = {}; setPlantMixes({});
-  let initial = true, revision = null, busy = null, rerun = false, timer = null, warned = false;
+  let initial = true, revision = null, busy = null, rerun = false, warned = false;
   let needsRefresh = false;
   const stopStream = stream && !required ? shareServerStream() : () => {};
   function stop() {
     if (halt.signal.aborted) return;
-    halt.abort(required?.reason); clearInterval(timer); stopStream();
+    halt.abort(required?.reason); stopStream();
   }
   const read = timeout => readPlantCatalogue(api, 'api/house/twin/plant-mixes', halt.signal, timeout, 'Plant mixes');
-  const valid = catalogue => validPlantCatalogue(catalogue, 'mixes');
+  const valid = plantCatalogueValidator('mixes', 'Plant mixes');
+  const reads = plantReadSchedule(check, halt.signal, required);
   async function clear() {
     const had = Object.keys(plantMixMap()).length;
     view.plantMixes = {}; setPlantMixes({}); revision = null;
@@ -23,6 +24,8 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
   function check() {
     if (halt.signal.aborted) return initial && required ? Promise.reject(halt.signal.reason) : Promise.resolve();
     if (busy) { rerun = true; return busy; }
+    reads.reading();
+    let answered = false;
     busy = (async () => {
       let response, catalogue;
       try {
@@ -44,7 +47,9 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
         return;
       }
       if (!response.ok) { console.error('Plant mixes read failed: HTTP', response.status); return; }
-      if (!valid(catalogue) || !needsRefresh && catalogue.revision === revision) return;
+      if (!valid(catalogue, response.status)) return;
+      answered = true;
+      if (!needsRefresh && catalogue.revision === revision) return;
       if (catalogue.revision !== revision) {
         setPlantMixes(catalogue.mixes);
         view.plantMixes = plantMixMap();
@@ -64,8 +69,10 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
     }).finally(() => {
       initial = false;
       busy = null;
+      if (answered) reads.settle();
       // A queued read must never extend the initial build's deadline.
       if (rerun && !halt.signal.aborted) { rerun = false; check(); }
+      else reads.retry();
     });
     return busy;
   }
@@ -74,10 +81,9 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
     document.addEventListener('chf-server-update', check, { signal: halt.signal });
     // Picker reads remain parent-only; they signal a fresh viewer-safe read.
     document.addEventListener('chf-plant-mixes', check, { signal: halt.signal });
-    timer = setInterval(check, 60000);
   }
   if (required?.aborted) stop();
   else required?.addEventListener('abort', stop, { signal: halt.signal, once: true });
   const ready = check();
-  return { check, stop, ready };
+  return { check, stop, ready, first: reads.first };
 }
