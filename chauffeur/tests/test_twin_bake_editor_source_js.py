@@ -228,18 +228,21 @@ DRIVER += r"""
   };
   const editorStatus=()=>bakeHost.querySelectorAll('output')[0]?.textContent || '';
   assert.ok(mounted.neighbourhoodBusy);
-  await adopted(false);await wait(()=>editorStatus().startsWith('Lighting is up to date'),'editor is current during the map read');
+  await adopted(false);await wait(()=>editorStatus().includes('One bake checks it'),'editor offers one bake during the map read');
   holdMap=false;releaseMap();await adopted(true);
   location.search='?test=1'; // Further toggles use the view's device switch.
   for(const on of [false,true]){
    await switchView(mounted,on);await switchView(editor,on);await adopted(on);
-   await editor.bake.refresh();assert.match(editorStatus(),/^Lighting is up to date/);
+   await editor.bake.refresh();assert.match(editorStatus(),/One bake checks it/);
   }
   assert.ok(mapReads>=3);
   const before=server.calls.length;
-  server.manifests.delete(atlas.key);server.manifests.set('f'.repeat(32),saved);
-  await editor.bake.refresh();assert.match(editorStatus(),/different ground outside the lot/);
+  await editor.bake.refresh();assert.match(editorStatus(),/One bake checks it/);
   assert.ok(server.calls.slice(before).every(call=>!['PUT','POST'].includes(call.method)));
+  await editor.bake.start();
+  await wait(()=>server.manifests.get(atlas.key)?.canonicalYard,'one ordinary bake renews the receipt');
+  await editor.bake.refresh();assert.match(editorStatus(),/^Lighting is up to date/);
+  assert.equal(server.writes(before).filter(call=>call.path.endsWith('.png')).length,0,'unchanged lamps are not rendered again');
  }finally{releaseMap();editor?.dispose();mounted?.dispose();desk?.dispose();pc?.dispose();globalThis.Worker=oldWorker;globalThis.fetch=oldFetch;location.search=oldSearch;}
 });
 finish();

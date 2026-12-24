@@ -520,12 +520,9 @@ def _plant_revisions(plan):
         for key in ids:
             try:
                 record = catalogue.get(key)
-            except KeyError:
-                result[key] = {}
-            else:
-                if not isinstance(record, dict) or type(record.get('revision')) is not int:
-                    raise ValueError('The plant revision could not be read.')
-                result[key] = record
+            except (KeyError, OSError, ValueError):
+                record = None
+            result[key] = record if isinstance(record, dict) and type(record.get('revision')) is int else {}
         return result
 
     mixes = records(mixed, twin_plant_mixes)

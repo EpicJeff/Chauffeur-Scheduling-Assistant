@@ -149,6 +149,7 @@ await test('mounted_mode_flip_remounts_bake_at_the_new_key',async()=>{
  globalThis.fetch=async url=>{
   const path=String(url).replace(/^\//,'');
   if(path==='api/house/twin/plants')return new Response(JSON.stringify({revision:0,species:{}}));
+  if(path==='api/house/twin/plant-mixes')return Response.json({revision:0,mixes:{}});
   if(path==='api/house/twin/materials/manifest')return new Response(JSON.stringify({revision:1,entries:k.manifest}));
   return server.api(path);
  };

@@ -825,7 +825,11 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   let outsideReceivers;
   const signal = waitWith(root, waits, () => {
     lamps?.dispose();
-    if (outsideReceivers) disposeObject(outsideReceivers, {keepMaterials: new Set(mats.values())});
+    if (outsideReceivers) {
+      disposeObject(outsideReceivers, {keepMaterials: new Set(mats.values())});
+      outsideReceivers.removeFromParent();
+      outsideReceivers = null;
+    }
   });
   const bakePool = renderer ? cardBakePool(renderer) : null;
   let bakePoolHeld = false;
@@ -1926,7 +1930,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));
   root.userData.yardRebuiltParts = YARD_PARTS.filter(name => !reused.has(name));
   const prevNeutral = !bakeSource && !modelSource ? (previous?.userData.bakeNeutral || null) : null;
-  let neutralGroup = null, neutralAdopted = false, neutralReleased = false;
+  let neutralGroup = null, neutralAdopted = false, neutralReleased = false, collectOutsideReceivers;
   // Commit only after twin_view's revision check. Until then the live scene
   // owns reused groups and can survive a failed/superseded asynchronous rebuild.
   // A pending build owns its references too; cancelling it must release only
@@ -1938,6 +1942,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       neutralAdopted = true;
       if (prevNeutral) neutralHandoffs.set(prevNeutral, neutralGroup);
       neutralGroup.userData.adoptParts?.({exposure});
+      collectOutsideReceivers?.();
     }
     for (const objects of reused.values()) for (const object of objects) root.add(object);
     if (reused.has('furniture')) lamps?.take(lampRecordsOf(previous));
@@ -2067,14 +2072,18 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       // These receivers stay detached while the scenery draws its own terrain.
       outsideReceivers = new THREE.Group(); outsideReceivers.name = root.name;
       outsideReceivers.matrixAutoUpdate = false;
-      const skirt = neutralGroup.children.filter(node => node.userData.distantGround);
-      const lawn = skirt.length ? mat('lawn') : null;
-      for (const child of skirt) {
-        const copy = child.clone(false);
-        copy.geometry = child.geometry.clone(); copy.material = lawn;
-        copy.userData.bakeOnlyReceiver = true;
-        outsideReceivers.add(copy);
-      }
+      const lawn = mat('lawn');
+      collectOutsideReceivers = () => {
+        if (!outsideReceivers || outsideReceivers.children.length) return;
+        for (const child of neutralGroup.children) {
+          if (!child.userData.distantGround) continue;
+          const copy = child.clone(false);
+          copy.geometry = child.geometry.clone(); copy.material = lawn;
+          copy.userData.bakeOnlyReceiver = true;
+          outsideReceivers.add(copy);
+        }
+      };
+      collectOutsideReceivers();
       if (lawn?.userData.ready) await lawn.userData.ready;
     }
     // Keep the neutral bake copy clipped to the same roof drip line whenever
@@ -2100,7 +2109,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       return owned;
     };
     registerBakeSource(root, () => cloneNeutral(neutral.group), {extras:false, retainMaterials: retainNeutralMaterials,
-      extraReceivers: outsideReceivers?.children.length ? () => {
+      extraReceivers: outsideReceivers ? () => {
+        if (!outsideReceivers?.children.length) return null;
         // Alpha classification names the entire path. Give the detached
         // receiver the same named ancestors as the drawn skirt would have.
         outsideReceivers.removeFromParent();

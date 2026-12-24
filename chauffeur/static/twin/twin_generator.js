@@ -33,6 +33,7 @@ import { supportMaterialSurface } from './support_material.js';
 import { undersideMaterialSurface } from './underside_material.js';
 import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
+import { registerCanonicalRunAlpha } from './bake/alpha_source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { pieceFrame, pieceVector } from './piece_frames.js';
@@ -6832,7 +6833,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const runGroup=local[level.id];if(!runGroup)continue;
         runGroup.userData.runDragMaterials={red:plain('error',twinDanger),dark:plain('firebox','#161618',{roughness:.95}),glass,hood:kindMat('cabinet',{level:level.id})};
         runGroup.userData.runDragModelPlacement=(id,slot)=>runModelRecordPlacement(cachedModelRecord(id,kit),slot);
-        kitchenBatches.push(buildKitchenRuns({THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
+        const context={THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
           materialSlot,materialKit,materials,mat,kindMat,kindRef,surfaceRef,batch,
           use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},
           dark:plain('firebox','#161618',{roughness:.95}),glass,
@@ -6846,7 +6847,47 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,boxFitRestOn:restOn,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
             return placement;
           },
-        },{building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
+        };
+        const spec={building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:tier,
+          seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'};
+        const kitchen=buildKitchenRuns(context,spec);
+        kitchenBatches.push(kitchen);
+        if(kitchen.group&&!hostFaces&&(tier==='low'||tier==='medium')){
+          // The neutral house already has High geometry. Rebuild only the
+          // authored runs for alpha coverage, including parts omitted by this
+          // view and slots whose finish changes the shape of the run.
+          registerCanonicalRunAlpha(kitchen.group,collect=>{
+            const temporary=new THREE.Group(),parent=new THREE.Group();
+            temporary.scale.setScalar(FT);
+            parent.position.copy(runGroup.position);parent.rotation.copy(runGroup.rotation);
+            temporary.add(parent);
+            const savedMaterials=new Map(materials),keepMaterials=new Set(savedMaterials.values());
+            let owner;
+            try{
+              const coverage=buildKitchenRuns({...context,
+                use:(piece,kind,pieceId,parentPieceId)=>{owner={kind,pieceId,parentPieceId,buildingId:b.id,ghost:piece.state==='ghost'};},
+                mesh:(group,geometry,finish,unused,seed,ref,bakePart)=>{
+                  const part=new THREE.Mesh(geometry,finish);
+                  Object.assign(part.userData,owner,{bakePart});group.add(part);return part;
+                },
+                tagPart:(part,name)=>{part.userData.part=name;return part;},
+                buildApplianceModel:args=>context.buildApplianceModel({...args,measureOnly:true}),
+              },{...spec,group:parent,detail:BAKE_SOURCE_TIER});
+              coverage.merge();
+              temporary.scale.setScalar(1);
+              parent.matrixAutoUpdate=false;parent.matrix.copy(kitchen.group.matrixWorld);
+              temporary.updateMatrixWorld(true);
+              coverage.group?.traverse(collect);
+            }finally{
+              const disposed=new Set();
+              disposeObject(temporary,{keepMaterials,skipMaterials:disposed});
+              for(const finish of new Set(materials.values()))
+                if(!keepMaterials.has(finish)&&!disposed.has(finish))finish.dispose();
+              materials.clear();
+              for(const [key,finish] of savedMaterials)materials.set(key,finish);
+            }
+          });
+        }
       }
     }
     for (const [index, s] of (b.stairs || []).entries()) {

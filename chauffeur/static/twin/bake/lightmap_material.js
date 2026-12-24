@@ -485,7 +485,7 @@ function atlasWait(promise, signal) {
 }
 // apply: false answers {key, apply()} and leaves the meshes alone until apply() (M1).
 export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker, indexedDB = globalThis.indexedDB,
-  fetch = globalThis.fetch, signal, apply = true, checkLocal = true } = {}) {
+  fetch = globalThis.fetch, signal, apply = true, checkLocal = true, download } = {}) {
   const check = () => { if (signal?.aborted) throw new Error('Atlas cancelled.'); };
   check();
   const job = atlasJob(root, plan, layout);
@@ -543,15 +543,21 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
     check();
     if (hit) { await wait(remember(db, localKey(hit.key), localInput).catch(() => null)); check(); publish(hit, checkLocal); return answer(hit); }
     try {
-      const response = await wait(fetch(url(), { signal })); check();
+      const fetchAtlas = readSignal => fetch(url(), {signal:readSignal});
+      const {response, buffer} = download ? await download(fetchAtlas) : {response:await wait(fetchAtlas(signal))};
+      check();
       if (response.ok) {
-        const data = await wait(decodeAtlas(await wait(response.arrayBuffer()), { signal })); check();
+        const data = await wait(decodeAtlas(buffer ?? await wait(response.arrayBuffer()), { signal })); check();
         if (data.uvKey === job.uvKey && data.geometries?.length === job.meshes.length && data.room && typeof data.key === 'string') {
           data.parts = cachedAtlasParts(data, job);
           await save(data); return answer(data);
         }
       } else if (response.status !== 404 && response.status !== 403) throw new Error(`Atlas download: HTTP ${response.status}`);
-    } catch (error) { check(); reportAtlasServer(error, signal); }
+    } catch (error) {
+      check();
+      if (download && error?.name === 'TimeoutError') throw error;
+      reportAtlasServer(error, signal);
+    }
     check();
     const data = await new Promise((resolve, reject) => {
       const w = new Worker(versioned('./atlas_worker.js'), { type: 'module' });

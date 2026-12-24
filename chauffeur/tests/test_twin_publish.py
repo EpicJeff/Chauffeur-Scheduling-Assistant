@@ -274,6 +274,35 @@ def test_plant_revisions_gate_bake_selection():
         assert bakes.editor_manifest()['plantRevisionsCurrent'] is False
 
 
+def test_unreadable_plant_records_use_browser_missing_revisions():
+    from services import twin_plant_mixes, twin_plants
+
+    seed()
+    def plant_bed(model):
+        model.setdefault('site', {})['beds'] = [
+            {'id': f'bed-{i}', 'polygon': [[0, 0], [5, 0], [0, 5]], 'plants': {'mix': mix}}
+            for i, mix in enumerate(('mix-damaged', 'mix-healthy'))]
+        return model
+
+    round_id = ts.update_model(plant_bed)
+    twin_plant_mixes.root().mkdir(parents=True, exist_ok=True)
+    twin_plants.root().mkdir(parents=True, exist_ok=True)
+    (twin_plant_mixes.root() / 'mix-damaged.json').write_text('{', encoding='utf-8')
+    (twin_plant_mixes.root() / 'mix-healthy.json').write_text(json.dumps({
+        'id': 'mix-healthy', 'revision': 8, 'rows': [{'plant': {'species': 'plant-damaged'}}],
+    }), encoding='utf-8')
+    (twin_plants.root() / 'plant-damaged.json').write_text('{', encoding='utf-8')
+    manifest = {'pages': 1, 'lights': {}, 'round': round_id, 'complete': True, 'plantRevisions': {
+        'plant_mixes': {'mix-damaged': None, 'mix-healthy': 8}, 'mix_species': {'plant-damaged': None},
+    }}
+    bakes.save_manifest(KEY, manifest, 'test')
+    assert bakes.key_for_round(round_id) == KEY
+    ts.publish(round_id, KEY)
+    assert ts.published_bake_key() == KEY
+    current = bakes.editor_manifest()
+    assert current['key'] == KEY and current.get('plantRevisionsCurrent', True) is True
+
+
 def test_existing_null_published_key_repairs_before_either_prune():
     for explicit_prune in (False, True):
         seed()

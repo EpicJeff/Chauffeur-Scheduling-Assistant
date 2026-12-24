@@ -91,7 +91,7 @@ const until = async (fn, what, timeout = 40000) => {
 };
 const liveLayout = list => ({ markers: list.map(l => ({ ...l, device_id: l.device, placed: true, kind: 'light' })) });
 async function context(tier = 'high', sharedServer = null, placed = null, extra = {}) {
-  const out = extra.remount?.out || gen.buildTwin(extra.plan || job.plan, job.kit, tier); await out.ready;
+  const out = extra.remount?.out || gen.buildTwin(extra.plan || job.plan, job.kit, tier, {viewing:!!extra.viewing}); await out.ready;
   await extra.prepareRoot?.(out.root, tier);
   if (extra.materialRole) {
     const {applyMaterialParams}=await import(file('static/twin/twin_library.js'));

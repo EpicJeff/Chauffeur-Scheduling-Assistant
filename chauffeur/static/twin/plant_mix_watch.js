@@ -5,7 +5,7 @@ import { plantCatalogueValidator, plantReadSchedule, readPlantCatalogue, readReq
 
 export function watchPlantMixes(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
-  view.plantMixes = {}; view.plantMixesLoaded = false; setPlantMixes({});
+  view.plantMixes = {}; view.plantMixesLoaded = false; view.plantMixesDenied = false; setPlantMixes({});
   let initial = true, revision = null, busy = null, rerun = false, warned = false;
   let needsRefresh = false;
   const stopStream = stream && !required ? shareServerStream() : () => {};
@@ -18,9 +18,10 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
   const reads = plantReadSchedule(check, halt.signal, required);
   async function clear() {
     const had = Object.keys(plantMixMap()).length;
+    view.plantMixesDenied = true;
     view.plantMixes = {}; view.plantMixesLoaded = false; setPlantMixes({}); revision = null;
-    if (had && !initial) await view.refreshPlants();
     view.bake?.plantsChanged?.();
+    if (had && !initial) await view.refreshPlants();
     document.dispatchEvent(new CustomEvent('chf-plant-mixes-changed'));
   }
   function check() {
@@ -45,7 +46,8 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
       }
       if (halt.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
-        try { await clear(); } finally { stop(); }
+        if (view.plantMixesDenied) return;
+        try { await clear(); } finally { if (required) stop(); }
         return;
       }
       if (!response.ok) { console.error('Plant mixes read failed: HTTP', response.status); return; }
@@ -63,8 +65,9 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
         if (halt.signal.aborted) return;
         needsRefresh = false;
       }
-      view.plantMixesLoaded = true;
-      view.bake?.plantsChanged?.();
+      const recovered = view.plantMixesDenied;
+      view.plantMixesLoaded = true; view.plantMixesDenied = false;
+      view.bake?.plantsChanged?.(recovered);
       document.dispatchEvent(new CustomEvent('chf-plant-mixes-changed'));
       if (required) stop();
     })().catch(error => {

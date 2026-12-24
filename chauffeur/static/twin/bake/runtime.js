@@ -198,7 +198,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const progress = () => {
       if (signal.aborted) return;
       clearTimeout(timer);
-      timer = setTimeout(() => abort.abort(new TypeError('The bake read stalled.')), ms);
+      timer = setTimeout(() => abort.abort(Object.assign(new TypeError('The bake read stalled.'), {name:'TimeoutError'})), ms);
     };
     if (signal.aborted) throw signal.reason;
     let stopped;
@@ -217,6 +217,15 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       signal.removeEventListener('abort', stopped);
     }
   }
+  async function readDownload(response, signal, progress) {
+    progress();
+    if (!response.body) return response.arrayBuffer();
+    const body = response.body.pipeThrough(new TransformStream({transform(chunk, output) {
+      if (chunk.byteLength) progress();
+      output.enqueue(chunk);
+    }}), {signal});
+    return new Response(body).arrayBuffer();
+  }
   let round = view.bakePlan || view.plan;
   const halt = new AbortController(), baked = [], fresh = new Set(), tints = new Map();
   const query = new URLSearchParams(location.search);
@@ -227,6 +236,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const inspectOnly = mode === 'manual' && !display;
   const displayOnly = mode === 'readonly' && !unattended && display;
   const viewerLighting = displayOnly ? view.bakedLighting : null;
+  const plantAccessPending = () => displayOnly && (view.plantSpeciesDenied || view.plantMixesDenied || view.yardSettling);
   let requested = automatic;
   const owner = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
   let parentProbed = false;
@@ -235,8 +245,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let preparedAtlas = null;
   let keyAtlas = null;
   let mismatch = null;
+  const loadBakeAtlas = (atlasLayout = layout) => loadAtlas(root, round, atlasLayout, {signal:halt.signal, apply:false, checkLocal:!unattended,
+    download:displayOnly ? fetchAtlas => readWithDeadline(60000, halt.signal, async (signal, progress) => {
+      const response = await fetchAtlas(signal);
+      return {response, buffer:response.ok ? await readDownload(response, signal, progress) : null};
+    }) : undefined});
   const prepareAtlas = () => atlas || pending ? Promise.resolve(atlas || pending)
-    : (preparedAtlas ||= loadAtlas(root, round, layout, {signal: halt.signal, apply: false, checkLocal:!unattended})
+    : (preparedAtlas ||= loadBakeAtlas()
       .catch(error => { preparedAtlas = null; throw error; }));
   let lights = [], lightsKey = '', packed = null, uniforms = null, pages = null;
   const layoutFor = unattended ? reuseBakeLayout() : bakeLayout;
@@ -244,8 +259,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let lightsConfirmed = false, lightsReason = '';
   let models = null;
   let records = {}, recordsConfirmed = false;
+  const readModels = () => displayOnly
+    ? readWithDeadline(30000, halt.signal, signal => modelRecords(api, signal)) : modelRecords(api);
   const requireModelRecords = async () => {
-    const snapshot = await modelRecords(api);
+    const snapshot = await readModels();
     if (snapshot === null) throw new Error('Could not read the model catalog.');
     return snapshot;
   };
@@ -255,7 +272,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let failure = '', failureSource = null, errorReason = null, manifestText = null, initialized = false, mounting = null, manifestRead = false;
   let editorKey = null, editorManifest = null, editedRound = false, materialDirty = false;
   let checkingPlants = false, plantReason = '', serverPlantsCurrent;
-  let legacyYardKey, legacyYardMismatch = false;
+  const legacyYard = () => !!view.bakeStage && editorManifest?.complete === true && editorManifest.canonicalYard !== true;
   let staleGrids = [];
   const lightNames = new Map(), staleReasons = new Map(), gridReasons = new Map();
   let missingManifest = false, missingKey, pageProgress = null;
@@ -461,7 +478,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           : !permissionChecked ? 'Checking baked lighting…' : !allowed ? 'Only a parent can bake lighting'
           : !manifestRead || checkingPlants ? 'Checking baked lighting…'
           : plantReason ? `Lighting out of date · ${plantReason}`
-          : legacyYardMismatch ? 'Lighting out of date · The bake used different ground outside the lot'
+          : legacyYard() ? 'This lighting was saved by an older version. One bake checks it.'
           : !lights.length ? 'Lighting is up to date'
           : stale.length || inspectOnly && editorManifest?.complete !== true ? editedRound ? 'Lighting out of date since your edits' : staleLightStatus(stale, lightNames, staleReasons).text
           : staleGrids.length ? staleLightStatus(staleGrids, lightNames, gridReasons, true).text : upToDate;
@@ -470,7 +487,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       }
       if (blockReason) status.textContent = blockReason;
       meter.hidden = !running || !progress.total; meter.max = progress.total || 1; meter.value = progress.done;
-      startButton.hidden = !allowed || !(stale.length || staleGrids.length || inspectOnly && lights.length && editorManifest?.complete !== true) || running || !!failure || resumePending;
+      startButton.hidden = !allowed || !(legacyYard() || stale.length || staleGrids.length || inspectOnly && lights.length && editorManifest?.complete !== true) || running || !!failure || resumePending;
       startButton.disabled = !manifestRead || checkingPlants || authPaused || layerOverflow || !!blockReason;
       button.hidden = !allowed;
     }
@@ -800,6 +817,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   // null: no bake for this key (404); undefined: the server could not say (keep what is drawn).
   async function readManifest(key) {
+    if (plantAccessPending()) return undefined;
     const read = async signal => {
       const r = await api(`api/house/bakes/${key}`, signal ? {signal} : undefined);
       if (r.status === 404) return null;
@@ -826,7 +844,6 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const layoutHash = gridLayout(round).hash;
     editorKey = latest?.key || null; editorManifest = m;
     serverPlantsCurrent = latest?.plantRevisionsCurrent;
-    legacyYardMismatch = false;
     if (text !== manifestText || !manifestRead) {
       present.clear(); pageErrors.clear();
       presentGrids.clear();
@@ -851,21 +868,6 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (damage) pageErrors.set(p, damage); else present.add(p);
       }
     }
-    // Older manifests only recorded radius and centre. An owner radius can
-    // make those identical even when the old bake omitted the distant ground.
-    if (m?.complete && m.canonicalYard !== true && view.bakeStage && round.site?.lot?.length >= 3 &&
-        !lightingChanged(m) && sameKeyInputs(m.keyInputs, keyInputs(view)) && !usesPlantCatalogue(round)) {
-      const density = m.densities?.room ?? layout.room.density;
-      if (legacyYardKey?.density !== density) {
-        const legacyLayout = {room:{...layout.room, density}};
-        legacyYardKey = {density, key:loadAtlas(root, round, legacyLayout, {signal:halt.signal, apply:false}).then(result => result.key)};
-      }
-      let key;
-      try { key = await legacyYardKey.key; }
-      catch (error) { legacyYardKey = null; throw error; }
-      if (!valid() || mine !== generation) return;
-      legacyYardMismatch = editorKey !== key;
-    }
     editorFreshness(m, layoutHash);
     manifestText = text; manifestRead = true; showProgress();
   }
@@ -880,7 +882,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     plantReason = !m || checkingPlants ? '' : m.plantRevisions === undefined
       ? usesPlantCatalogue(round) ? 'Plants may have changed since this bake' : ''
       : serverPlantsCurrent === false || !samePlantRevisions(m.plantRevisions, plantRevisions(round)) ? 'A plant or bed mix changed' : '';
-    const currentInputs = !editedRound && !materialDirty && !plantReason && !checkingPlants && !legacyYardMismatch && sameKeyInputs(m?.keyInputs, keyInputs(view));
+    const currentInputs = !editedRound && !materialDirty && !plantReason && !checkingPlants && sameKeyInputs(m?.keyInputs, keyInputs(view));
     fresh.clear(); stale = []; staleGrids = []; staleReasons.clear(); gridReasons.clear();
     for (const l of lights) {
       const e = m?.lights?.[l.device];
@@ -888,8 +890,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         occluders: lightOccluders(round, l, copies, modelInputs), present, pageErrors,
         gridLayout: layoutHash, presentGrids});
       if (result.fresh && e) fresh.add(l.device);
-      if (!result.fresh || plantReason || legacyYardMismatch) {
-        stale.push(l.device); staleReasons.set(l.device, plantReason || (legacyYardMismatch ? 'outside ground changed' : result.reason));
+      if (!result.fresh || plantReason) {
+        stale.push(l.device); staleReasons.set(l.device, plantReason || result.reason);
       }
       else if (!result.gridFresh) { staleGrids.push(l.device); gridReasons.set(l.device, result.reason); }
     }
@@ -972,13 +974,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       const load = async (signal, progress) => {
         const r = await request(signal);
         if (!r.ok || !valid()) return {r};
-        progress();
-        if (!r.body) return {r, buffer:await r.arrayBuffer()};
-        const body = r.body.pipeThrough(new TransformStream({transform(chunk, output) {
-          if (chunk.byteLength) progress();
-          output.enqueue(chunk);
-        }}), {signal});
-        return {r, buffer:await new Response(body).arrayBuffer()};
+        return {r, buffer:await readDownload(r, signal, progress)};
       };
       const {r, buffer} = displayOnly ? await readWithDeadline(60000, pageReads?.signal || halt.signal, load)
         : {r:await request(pageReads?.signal)};
@@ -1154,8 +1150,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   async function readLightLayout() {
     try {
-      const response = await api(withDraft('api/house/live'));
-      return confirmLights(response.ok ? await response.json() : null);
+      const read = async signal => {
+        const response = await api(withDraft('api/house/live'), signal ? {signal} : undefined);
+        return response.ok ? response.json() : null;
+      };
+      return confirmLights(await (displayOnly ? readWithDeadline(30000, halt.signal, read) : read()));
     } catch (error) { confirmLights(null); throw error; }
   }
   // Whoever withdraws a request withdraws its re-bake too, or the next ordinary press would force every lamp.
@@ -1385,10 +1384,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   async function refresh() {
     controller.syncBlocked();
-    if (!valid() || needsResume() && (authPaused || manualWait)) return;
+    if (!valid() || plantAccessPending() || needsResume() && (authPaused || manualWait)) return;
     if (mode === 'manual' && blockReason) return;
     if (!initialized) { await initialize(); clearFailure('refresh'); return; }
-    const snapshot = await modelRecords(api);
+    const snapshot = await readModels();
     if (!valid()) return;
     const projection = snapshot => {
       const inputs = copyInputs(snapshot, view.materialManifest);
@@ -1420,7 +1419,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const controller = {
     status() {
       if (networkOffline) return {state:'offline'};
-      if (pageProgress?.total) return {state:'loading', step:'pages', ...pageProgress};
+      if (pageProgress?.total && !viewerLighting?.baked()) return {state:'loading', step:'pages', ...pageProgress};
       if (patchInstalling) return {state:'loading', step:'shaders'};
       if (missingManifest) return {state:'missing', key:missingKey.slice(0, 8)};
       if (viewerLighting?.baked() && fresh.size) {
@@ -1465,14 +1464,15 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       showProgress();
     },
     active: valid,
-    plantsChanged() {
+    plantsChanged(recovered = false) {
       if (inspectOnly && valid() && manifestRead) editorFreshness(editorManifest);
+      if (recovered && displayOnly) refresh().catch(reportError);
     },
     // Take over a plan that bakes alike without starting again: only the object it is known by changes. A bake at
     // work holds the old plan throughout, so it is not handed another one.
     adopt(next) {
       if (running || !valid()) return false;
-      if (round !== next) { settledGeneration = null; legacyYardKey = null; }
+      if (round !== next) settledGeneration = null;
       round = view.bakePlan = next; return true;
     },
     // Publish uses the same persisted completeness and freshness as the bake control.
@@ -1481,7 +1481,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       settled: !running && valid() && settledGeneration === generation,
       complete: valid() && (!unattended || !running && settledGeneration === generation)
         && (inspectOnly ? editorManifest : pageManifest)?.complete === true
-        && !editedRound && !materialDirty && !checkingPlants && !plantReason && !legacyYardMismatch && !lightsReason && manifestText !== null
+        && !editedRound && !materialDirty && !checkingPlants && !plantReason && !legacyYard() && !lightsReason && manifestText !== null
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
         : !permissionChecked ? (stopped ? '' : 'Checking baked lighting...') : !allowed ? 'Only a parent can bake lighting' : lightsReason),
@@ -1609,6 +1609,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function initialize() {
     if (mounting) return mounting;
+    if (plantAccessPending()) return;
     mounting = (async () => {
       if (mode === 'manual') {
         // Permission does not depend on geometry. Check before any atlas work;
@@ -1622,7 +1623,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (disabledReason || !covered(root).length) { viewerLighting?.fallback(); initialized = permissionChecked = manifestRead = true; showProgress(); return; }
       let liveLayout, snapshot;
       if (unattended) {
-        [liveLayout, snapshot] = await Promise.all([readLightLayout(), modelRecords(api)]);
+        [liveLayout, snapshot] = await Promise.all([readLightLayout(), readModels()]);
         if (!valid()) return;
         lights = bakeLights(liveLayout, root, round);
       } else {
@@ -1630,7 +1631,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (mode === 'manual') await idle();
         if (!valid()) return;
         lights = bakeLights(liveLayout, root, round);
-        snapshot = await modelRecords(api);
+        snapshot = await readModels();
       }
       if (!valid()) return;
       // Unknown records must not hide unrelated baked lamps or turn a
@@ -1646,19 +1647,26 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       }
       // The worker lays the atlas out; it is applied to the meshes only once a bake
       // exists or this desk will make one (M1).
-      if (!atlas && !pending) pending = await loadAtlas(root, round, layout, { signal: halt.signal, apply: false, checkLocal:!unattended });
-      if (!valid()) return;
+      if (!atlas && !pending) {
+        const prepared = await loadBakeAtlas();
+        if (!valid() || plantAccessPending()) return;
+        pending = prepared;
+      }
       let key = pending?.key || atlas.key;
       let text = await readManifest(key);
+      if (!valid() || plantAccessPending()) return;
       const manifest = typeof text === 'string' ? JSON.parse(text) : null;
       if (manifest) viewerLighting?.found();
       if (manifest?.densities && (manifest.densities.room !== layout.room.density)) {
-        layout = { room: { ...layout.room, density: manifest.densities.room } };
+        const nextLayout = { room: { ...layout.room, density: manifest.densities.room } };
         if (mode === 'manual') await idle();
-        pending = await loadAtlas(root, round, layout, { signal: halt.signal, apply: false, checkLocal:!unattended });
-        if (!valid()) return;
+        const prepared = await loadBakeAtlas(nextLayout);
+        if (!valid() || plantAccessPending()) return;
+        layout = nextLayout;
+        pending = prepared;
         key = pending.key;
         text = await readManifest(key);
+        if (!valid() || plantAccessPending()) return;
       }
       if (text === null) noManifest(pending?.key || atlas.key);
       else missingManifest = false;
