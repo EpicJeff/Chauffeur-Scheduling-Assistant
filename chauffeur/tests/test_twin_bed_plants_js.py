@@ -881,6 +881,26 @@ await test('failed_live_bake_disposes_target_once_and_restores_caller_target',as
   }
  }finally{console.error=oldError;mixes.setPlantMixes(Object.values(savedMixes));}
 });
+await test('hidden view holds a plant-card draw already waiting on a compile',async()=>{
+ const savedMixes=mixes.plantMixMap();
+ const mix={id:'mix-hold',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'})]};
+ mixes.setPlantMixes([mix]);
+ const p={buildings:[],site:{beds:[{id:'bed-hold',polygon:rect(0,0,15,10),elevation:0,plants:{mix:mix.id,seed:1,
+  pins:[{row:'a',at:[3,5],size:[2,2,2.5],rotation:0,seed:0}]}}]}};
+ let draw=true, root;
+ const r=makeLiveRenderer({onCompile:()=>{draw=false;}});
+ const callerTarget=new THREE.WebGLRenderTarget(64,64);
+ r.setRenderTarget(callerTarget);
+ try{
+  root=(await yard.buildYard(p,{materials:{}},'max',{viewing:true,renderer:r,compileAsync:(s,c)=>r.compileAsync(s,c),
+   canPrebake:()=>false,drawPlantCards:()=>draw})).group;
+  await beds(root)[0].userData.ensureBedPlantCards();
+  assert.equal(r.stats.compileCalls,1);
+  assert.equal(r.stats.renderCalls,0);
+  assert.equal(r.getRenderTarget(),callerTarget);
+  assert.equal(r.stats.seenTargets.get(r.stats.bakeTargets[0]).disposals,1);
+ }finally{if(root)releaseRoot(root);callerTarget.dispose();mixes.setPlantMixes(Object.values(savedMixes));}
+});
 await test('low_tier_cards_request_msaa_clamped_to_max_samples',async()=>{
  const {disposeObject}=await import(file('static/twin/twin_library.js'));
  const savedMixes=mixes.plantMixMap();

@@ -291,6 +291,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   syncStage(plan);
   scene.add(sky.object);
   let twin = null, disposed = false, revision = 0, bakeSignature = null;
+  let drawingHeld = false;
+  const drawPlantCards = () => !drawingHeld;
   let roomFireplacePreviewPlan = null, roomFireplacePreviewWork = null;
   let generatedPorches = new Map(), generatedColumns = new Map();
   const pendingPostCover = new Set();
@@ -1054,6 +1056,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   let plantCostFrame = 0;
   function render() {
+    if (drawingHeld) return;
     if (!disposed && twin && selectionStyle?.room && selectionPiecesRevision !== twin.pieces.revision) { paintSelection(); return; }
     if (disposed) return;
     if (compiling && performance.now() - holdSince < HOLD_MS) return;
@@ -1333,6 +1336,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let renderingPaused = false;
   const frameTiming = new Set(), timingState = { busy: false, visible: true };
   const view = {
+    // The unattended bake owns the renderer until this view is disposed.
+    holdDrawing() {
+      drawingHeld = true;
+      renderer3.setAnimationLoop(null);
+      view.looping = false;
+    },
     get renderingPaused() { return renderingPaused; },
     pauseRendering() { if (editor) renderingPaused = true; },
     resumeRendering() { renderingPaused = false; fpsFrames = 0; fpsSince = performance.now(); },
@@ -3483,7 +3492,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         stopBatch();
         if (!reuseYard && !yardLater) {
           const stopYard = editSpan(detail, 'yard');
-          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {next.fireplaceModelFrames.set(id,data);next.refreshFireplaceEffects?.(nextPlan);}, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
+          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {next.fireplaceModelFrames.set(id,data);next.refreshFireplaceEffects?.(nextPlan);}, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
           stopYard();
           next.yardGroup = yard.group;
         }
@@ -3700,7 +3709,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       let group;
       try {
         const stop = editSpan(timing?.detail, 'yard');
-        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {if(twin){twin.fireplaceModelFrames.set(id,data);twin.refreshFireplaceEffects?.(nextPlan);}}, notify: () => { if (!disposed) render(); } })); }
+        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {if(twin){twin.fireplaceModelFrames.set(id,data);twin.refreshFireplaceEffects?.(nextPlan);}}, notify: () => { if (!disposed) render(); } })); }
         finally { stop(); }
         // Even a completely reused yard resolves in microtasks. Its live and
         // neutral exposure/adoption must have their own task after building.
@@ -3813,6 +3822,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     model.materials.forEach(m => { if (!keep.has(m) && !disposed.has(m)) { disposed.add(m); m.dispose(); } });
   }
   function applyTimeLook(moved = false, forceSky = false, cheap = false) {
+    if (drawingHeld) return;
     view.weather=currentWeather();lastWeather=weatherLightingKey(view.weather);
     const seasonNow=clockNow(),seasonSite=resolveSite(site,seasonNow);
     view.season=seasonState(seasonNow,seasonSite.lat,groundWeather,{neutral:editor&&!state.liveWeather,preview:seasonPreview.get()});

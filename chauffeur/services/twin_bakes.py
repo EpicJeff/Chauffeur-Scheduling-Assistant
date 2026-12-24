@@ -15,6 +15,7 @@ import zlib
 from services import twin_store
 
 MAX_PAGE_BYTES = 16 * 1024 * 1024
+MAX_RAW_BYTES = 16 * 1024 * 1024
 MAX_GRID_BYTES = 8 * 1024 * 1024
 MAX_GRID_EXPANDED_BYTES = 64 * 1024 * 1024
 MAX_ATLAS_BYTES = 64 * 1024 * 1024
@@ -26,6 +27,7 @@ KEEP_RECENT_SECONDS = 600           # a key written this recently is a bake in p
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 KTX2_SIGNATURE = b'\xabKTX 20\xbb\r\n\x1a\n'
 GRID_SIGNATURE = b'MVG1'
+RAW_SIGNATURE = b'RLS1'
 _KEY = re.compile(r'[0-9a-f]{16,64}')
 _GRID_NAME = re.compile(r'[0-9a-f]{16,64}')
 _LOCK = threading.RLock()
@@ -193,6 +195,24 @@ def grid_response(key, name, matches=()):
         return None if hit else data, etag, len(data)
 
 
+def save_raw(key, name, data, owner):
+    path = _directory(key) / 'raw' / f'{check_grid_name(name)}.bin'
+    if len(data) > MAX_RAW_BYTES:
+        raise ValueError('Raw lamp exceeds 16 MiB.')
+    if not data.startswith(RAW_SIGNATURE):
+        raise ValueError('Invalid raw lamp signature.')
+    with _LOCK:
+        _write_lease(key, owner)
+        _write(path, data)
+    return {'saved': True}
+
+
+def read_raw(key, name):
+    path = _directory(key) / 'raw' / f'{check_grid_name(name)}.bin'
+    with _LOCK:
+        return path.read_bytes()
+
+
 def _page_stat(path):
     stat = path.stat()
     stamp = [str(stat.st_size), str(stat.st_mtime_ns), str(stat.st_ctime_ns)]
@@ -337,6 +357,21 @@ def _check_manifest(body):
                 raise ValueError('Invalid lightmap page integrity.')
 
 
+def _discard_raw(directory):
+    try:
+        shutil.rmtree(directory / 'raw')
+    except OSError:
+        pass
+
+
+def discard_raw_if_complete(key):
+    """Clean up after a no-op bake, without touching another desk's work."""
+    with _LOCK:
+        held = _LEASES.get(key)
+        if (not held or held[1] <= _now()) and published_manifest_ok(key):
+            _discard_raw(_directory(key))
+
+
 def save_manifest(key, body, owner):
     path = _directory(key) / 'manifest.json'
     _check_manifest(body)
@@ -349,6 +384,8 @@ def save_manifest(key, body, owner):
         with _LOCK:
             _write_lease(key, owner)
             _write(path, data)
+            if body.get('complete') is True:
+                _discard_raw(path.parent)
             _prune_older_locked(key, published)
     return body
 
@@ -358,6 +395,10 @@ def _touched(path):
     times = [path.stat().st_mtime]
     if manifest.exists():
         times.append(manifest.stat().st_mtime)
+    raw = path / 'raw'
+    if raw.is_dir():
+        times.append(raw.stat().st_mtime)
+        times.extend(file.stat().st_mtime for file in raw.glob('*.bin'))
     return max(times)
 
 
