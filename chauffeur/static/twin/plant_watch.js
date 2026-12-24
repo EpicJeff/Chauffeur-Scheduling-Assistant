@@ -38,6 +38,7 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
       }
       if (halt.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
+        answered = true;
         if (view.plantSpeciesDenied) return;
         const had = Object.keys(view.plantSpecies).length;
         view.plantSpeciesDenied = true;

@@ -46,6 +46,7 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
       }
       if (halt.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
+        answered = true;
         if (view.plantMixesDenied) return;
         try { await clear(); } finally { if (required) stop(); }
         return;

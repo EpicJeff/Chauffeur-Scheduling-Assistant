@@ -236,7 +236,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const inspectOnly = mode === 'manual' && !display;
   const displayOnly = mode === 'readonly' && !unattended && display;
   const viewerLighting = displayOnly ? view.bakedLighting : null;
-  const plantAccessPending = () => displayOnly && (view.plantSpeciesDenied || view.plantMixesDenied || view.yardSettling);
+  const plantAccessDenied = () => displayOnly && (view.plantSpeciesDenied || view.plantMixesDenied) && usesPlantCatalogue(round);
+  const plantAccessPending = () => displayOnly && (view.yardSettling || plantAccessDenied());
   let requested = automatic;
   const owner = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
   let parentProbed = false;
@@ -245,7 +246,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let preparedAtlas = null;
   let keyAtlas = null;
   let mismatch = null;
+  const atlasDownload = {};
   const loadBakeAtlas = (atlasLayout = layout) => loadAtlas(root, round, atlasLayout, {signal:halt.signal, apply:false, checkLocal:!unattended,
+    downloadRetry:atlasDownload,
     download:displayOnly ? fetchAtlas => readWithDeadline(60000, halt.signal, async (signal, progress) => {
       const response = await fetchAtlas(signal);
       return {response, buffer:response.ok ? await readDownload(response, signal, progress) : null};
@@ -1418,6 +1421,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   const controller = {
     status() {
+      if (plantAccessDenied()) return {state:'waiting for sign-in'};
       if (networkOffline) return {state:'offline'};
       if (pageProgress?.total && !viewerLighting?.baked()) return {state:'loading', step:'pages', ...pageProgress};
       if (patchInstalling) return {state:'loading', step:'shaders'};

@@ -485,7 +485,7 @@ function atlasWait(promise, signal) {
 }
 // apply: false answers {key, apply()} and leaves the meshes alone until apply() (M1).
 export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker, indexedDB = globalThis.indexedDB,
-  fetch = globalThis.fetch, signal, apply = true, checkLocal = true, download } = {}) {
+  fetch = globalThis.fetch, signal, apply = true, checkLocal = true, download, downloadRetry = {} } = {}) {
   const check = () => { if (signal?.aborted) throw new Error('Atlas cancelled.'); };
   check();
   const job = atlasJob(root, plan, layout);
@@ -541,6 +541,8 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
     const hit = stored?.uvKey === job.uvKey && stored.geometries?.length === job.meshes.length
       && stored.room && typeof stored.key === 'string' ? {...stored, parts: cachedAtlasParts(stored, job)} : null;
     check();
+    const retryingDownload = downloadRetry.stalledKey === job.cacheKey;
+    downloadRetry.stalledKey = null;
     if (hit) { await wait(remember(db, localKey(hit.key), localInput).catch(() => null)); check(); publish(hit, checkLocal); return answer(hit); }
     try {
       const fetchAtlas = readSignal => fetch(url(), {signal:readSignal});
@@ -555,7 +557,11 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
       } else if (response.status !== 404 && response.status !== 403) throw new Error(`Atlas download: HTTP ${response.status}`);
     } catch (error) {
       check();
-      if (download && error?.name === 'TimeoutError') throw error;
+      // Give a stalled transfer one more poll before falling back to the worker.
+      if (download && error?.name === 'TimeoutError' && !retryingDownload) {
+        downloadRetry.stalledKey = job.cacheKey;
+        throw error;
+      }
       reportAtlasServer(error, signal);
     }
     check();

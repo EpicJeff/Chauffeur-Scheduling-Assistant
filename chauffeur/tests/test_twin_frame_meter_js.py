@@ -66,6 +66,7 @@ check('lighting_status_is_sampled_only_when_the_meter_writes', () => {
   assert.equal(reads,0);
   const cases=[
     [{state:'waiting for plants'},'waiting for plants'],
+    [{state:'waiting for sign-in'},'waiting for sign-in'],
     [{state:'waiting for the yard'},'waiting for the yard'],
     [{state:'loading',step:'layout'},'loading, layout'],
     [{state:'loading',step:'bake list'},'loading, bake list'],
