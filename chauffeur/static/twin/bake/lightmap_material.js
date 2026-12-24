@@ -6,6 +6,7 @@ import { fixturePoint, MAX_LINE_PIECES } from '../live/fixture_geometry.js';
 import { rectPieces } from './fixture_terms.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { materialParts } from './bindings.js';
+import {inheritEnvironmentBindings} from '../sky/stage_haze.js';
 import { keyInputs } from './key_inputs.js';
 
 const floatTexture = (width, height) => {
@@ -279,9 +280,10 @@ export function patchLightmaps(materials, pages, uniforms) {
   // skips its page fetch and its lights (the per-bank early-out).
   // The texture list holds one physical array; metadata counts the logical banks.
   const banks = pages.bankBase || pages.banks;
+  const s = lightSwizzle(pages.banks[0]?.format);
+  const layerKey = pages.bankLayers?.map(n => +!!n).join('') || '';
   const bankCode = banks.map((_, b) => {
     if (pages.bankLayers?.[b] === 0) return '';
-    const s = lightSwizzle(pages.banks[0].format);
     const address = chartMode ? `lmAddress(${b}, int(vLmRoom + 0.5))` : `ivec2(${b}, lmRow)`;
     const owner = k => chartMode ? [`mod(region${b}.w, 4096.0)`, `floor(region${b}.w / 4096.0)`][k] : null;
     const term = k => chartMode
@@ -311,6 +313,7 @@ uniform sampler2D lmLtc1; uniform sampler2D lmLtc2;
 ${shadeGLSL(fixtures)}
 ${chartMode ? chartLookupGLSL(banks.length) : ''}`;
   const slots = uniforms.lmTints.value.image.width, rooms = rowsOf(uniforms.lmTints.value);
+  const suffix = `|lm-9-merged-shadowmask-direct|${fixtures ? 'fixtures|' : ''}${chartMode ? 'charts-2|' : ''}${slots}|${banks.length}|${s}|${layerKey}`;
   if (!uniforms.lmRegions) uniforms.lmRegions = { value: roomRegions(banks.length, rooms) };
   for (const material of new Set(materials)) {
     const before = material.userData.lmBefore || material.onBeforeCompile;
@@ -351,7 +354,8 @@ ${bankCode}
   RE_IndirectDiffuse(lmFill, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
 }`);
     };
-    material.customProgramCacheKey = () => `${key}|lm-9-merged-shadowmask-direct|${fixtures ? 'fixtures|' : ''}${chartMode ? 'charts-2|' : ''}${slots}|${banks.length}|${lightSwizzle(pages.banks[0]?.format)}|${pages.bankLayers?.map(n => +!!n).join('') || ''}`;
+    material.customProgramCacheKey = () => key + suffix;
+    inheritEnvironmentBindings(material, before);
     material.needsUpdate = true;
   }
 }
@@ -365,9 +369,9 @@ export function patchWindowGlow(material, pages, uniforms) {
   const before = material.userData.reflection ? material.onBeforeCompile : null;
   const key = before ? material.customProgramCacheKey() + '|' : '';
   const chartMode = !!uniforms.lmChartMode, banks = pages.bankBase || pages.banks, fixtures = !!uniforms.lmTints.value.userData.fixtureRows;
+  const s = lightSwizzle(pages.banks[0]?.format), layerKey = pages.bankLayers?.map(n => +!!n).join('') || '';
   const sum = banks.map((_, b) => {
     if (pages.bankLayers?.[b] === 0) return '';
-    const s = lightSwizzle(pages.banks[0].format);
     const address = chartMode ? `lmAddress(${b}, int(vGlowRoom + 0.5))` : `ivec2(${b}, glowRow)`;
     const owner = k => [`mod(region${b}.w, 4096.0)`, `floor(region${b}.w / 4096.0)`][k];
     const term = k => {
@@ -409,7 +413,9 @@ if (vGlowRoom > -0.5) {
   totalEmissiveRadiance += glow * 0.5;
 }`);
   };
-  material.customProgramCacheKey = () => `${key}twin-window-glow-8-merged-shadowmask-${fixtures ? 'fixtures-' : ''}${chartMode ? 'charts-' : ''}${banks.length}|${lightSwizzle(pages.banks[0]?.format)}|${pages.bankLayers?.map(n => +!!n).join('') || ''}`;
+  const cacheKey = `${key}twin-window-glow-8-merged-shadowmask-${fixtures ? 'fixtures-' : ''}${chartMode ? 'charts-' : ''}${banks.length}|${s}|${layerKey}`;
+  material.customProgramCacheKey = () => cacheKey;
+  inheritEnvironmentBindings(material, before);
   material.needsUpdate = true;
 }
 

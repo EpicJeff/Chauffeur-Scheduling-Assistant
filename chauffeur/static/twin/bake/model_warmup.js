@@ -183,7 +183,8 @@ export function createModelWarmup(view, uniforms) {
     if (task) { task.checkRequested = true; return task.promise; }
     let done;
     const promise = new Promise(resolve => { done = resolve; });
-    const round = task = {promise, done, cancelled:false, checkRequested:false, timer:null, programs:[], stopWaiting:new Set()};
+    const round = task = {promise, done, cancelled:false, checkRequested:false, timer:null,
+      programs:[], stopWaiting:new Set(), abort:new AbortController()};
     round.timer = setTimeout(async () => {
       round.timer = null;
       if (round.cancelled || stopped) { if (task === round) task = null; done(); return; }
@@ -198,9 +199,18 @@ export function createModelWarmup(view, uniforms) {
       const pending = [], touched = new Set(), seen = new Set(), coverage = new Map();
       round.records = touched;
       let failed = false, installed = false, retry = false;
-      const submit = root => {
+      const submit = (root, alternate) => {
         if (!root.children.length) return;
         try {
+          if (view.warmViewerObjects && view.compileModelMaterials) {
+            const ready = view.compileModelMaterials(root, {signal:round.abort.signal, alternate}).finally(() => {
+              const materials = new Set();
+              root.traverse(o => { for (const m of [].concat(o.material || [])) materials.add(m); });
+              round.programs.push(...submittedPrograms(view.renderer3, materials));
+            });
+            pending.push(ready);
+            return;
+          }
           pending.push(Promise.resolve(view.compileModelMaterials ? view.compileModelMaterials(root) : view.renderer3.compileAsync(root, view.camera, view.scene)));
           const materials = new Set(); root.traverse(o => { for (const m of [].concat(o.material || [])) materials.add(m); });
           pending.push(waitForPrograms(materials, round));
@@ -209,7 +219,7 @@ export function createModelWarmup(view, uniforms) {
       };
       try {
         if (!selected.length) return;
-        const compile = () => {
+        const compile = ({alternate} = {}) => {
           const key = lightKey(); if (seen.has(key)) return; seen.add(key);
           const root = new THREE.Group(), backs = new THREE.Group();
           for (const [r, meshes] of selectedRecords) {
@@ -232,7 +242,7 @@ export function createModelWarmup(view, uniforms) {
               if (variant.back) { const back = mesh.clone(false); back.material = variant.back; backs.add(back); }
             }
           }
-          submit(root); submit(backs);
+          submit(root, alternate); submit(backs, alternate);
         };
         compile();
         // No rig toggles when this round merely attaches an already-warm shared
@@ -298,6 +308,7 @@ export function createModelWarmup(view, uniforms) {
   function cancel() {
     if (!task) return;
     task.cancelled = true; task.done();
+    task.abort.abort();
     for (const finish of [...task.stopWaiting]) finish();
     // A scheduled round owns no programs yet. A running round cleans up only
     // after all its compile promises settle.
@@ -318,8 +329,9 @@ export function createModelWarmup(view, uniforms) {
       }
     },
     retain(meshes) { for (const [mesh,b] of bindings) if (!meshes.has(mesh)) remove(b); },
-    warm() {
+    warm({restart = false} = {}) {
       if (stopped || !enabled) return Promise.resolve();
+      if (restart && view.warmViewerObjects) cancel();
       const key = lightKey();
       for (const b of bindings.values()) if (!b.records.every(r => r.variants.get(key)?.signatures.has(b.signature))) waiting.add(b);
       return queue();

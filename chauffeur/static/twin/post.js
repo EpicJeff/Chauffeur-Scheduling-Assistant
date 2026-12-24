@@ -132,12 +132,12 @@ function guardSample(material, name, ceiling) {
   material.needsUpdate = true;
 }
 
-function excluded(object) {
+function excluded(object, materials = object.material) {
   const d = object.userData;
   return d.noOcclusion || d.ghost || d.preview || d.aimHandle || d.fixtureId ||
     object.isSprite || object.isLine || object.isLine2 || object.isPoints || object.isHelper ||
     object.layers.isEnabled(31) || object.layers.isEnabled(GIZMO_LAYER) ||
-    [].concat(object.material || []).some(m => m.userData.noOcclusion || seeThrough(m) ||
+    [].concat(materials || []).some(m => m.userData.noOcclusion || seeThrough(m) ||
       m.alphaTest > 0 || m.alphaHash || m.depthTest === false || m.isShaderMaterial);
 }
 // The level fades draw every solid surface through a transparent copy, so
@@ -357,7 +357,7 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
   const clipped = new Map();
   const clippedNormal = (m, used) => {
     const key = m.clippingPlanes[0];
-    used.add(key);
+    used?.add(key);
     if (!clipped.has(key)) {
       const normal = occlusion.normalMaterial.clone();
       normal.allowOverride = false; normal.clippingPlanes = m.clippingPlanes;
@@ -406,6 +406,13 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
     }
   }
   return {
+    normalWarmup: {
+      target: occlusion.normalRenderTarget,
+      material(object, material) {
+        if (excluded(object, material)) return null;
+        return material.clippingPlanes?.length ? clippedNormal(material) : occlusion.normalMaterial;
+      },
+    },
     setCamera, setSize, setSun, shafts, wetReflections,
     setWetGround(bindings){wetReflections?.bind(bindings);},
     // Where the scene's materials draw: their programs are keyed on this target.

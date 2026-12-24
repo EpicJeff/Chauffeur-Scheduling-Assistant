@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 const {bakeLoadingStatus, createBakeExpectation, createPoolWarmup} = await import(process.argv[2]);
 const flush = async () => { for (let n=0; n<12; n++) await Promise.resolve(); };
 
-function setup(expected = false, panel = false) {
+function setup(expected = false, panel = false, schedule = null) {
   let time=0, shown='hidden', desired='point', paints=[], loading=[], warnings=[];
   const timers=new Map(), jobs=[];
   const clock={now:()=>time, setTimer(fn,ms){const id={};timers.set(id,[time+ms,fn]);return id;},
@@ -28,15 +28,16 @@ function setup(expected = false, panel = false) {
     } else assert.equal(host.children.length,0);
   }, ...clock});
   const wall={covered:true}, prop={covered:false};
-  const compile=(set, {include,signal})=>{
+  const compile=(set, {include,signal,priority})=>{
     const materials=[wall,prop].filter(include);
     return new Promise((resolve,reject)=>{
-      const job={set,materials,linked:false,link(){job.linked=true;resolve();},fail:reject};
+      const job={set,materials,priority,linked:false,link(){job.linked=true;resolve();},fail:reject};
       jobs.push(job);signal.addEventListener('abort',resolve,{once:true});
     });
   };
   const warm=createPoolWarmup({bake,compile,covered:o=>o.covered,caster:()=>desired, current:()=>shown,
-    show:set=>{shown=set;paints.push(set);}, warn:error=>warnings.push(error), ...clock});
+    show:set=>{shown=set;paints.push(set);}, afterFrames:schedule?.afterFrames,
+    warn:error=>warnings.push(error), ...clock});
   return {warm,bake,jobs,paints,loading,warnings,wall,prop,host,get shown(){return shown;},
     caster(type){desired=type;warm.sync();},
     async advance(ms){time+=ms;for(const [id,[at,fn]] of timers)if(at<=time){timers.delete(id);fn();}await flush();},
@@ -88,6 +89,34 @@ for(const reason of ['timeout','throw']) {
   if(reason==='timeout'){await t.advance(119999);assert.equal(t.shown,'hidden');await t.advance(1);}
   else {t.jobs[0].fail(new Error('compile failed'));await flush();}
   assert.equal(t.shown,'point');assert.equal(t.warnings.length,1);t.warm.stop();
+}
+for(const pagesFinish of [true,false]) {
+  const t=setup(true); t.warm.intent(true);
+  await t.advance(80000); t.bake.found();
+  await t.advance(70000); assert.equal(t.bake.pending(),true);
+  if(pagesFinish) {
+    t.jobs[0].link();
+    await t.bake.install(async()=>{},()=>{});
+    assert.equal(t.shown,'point');
+  } else await t.advance(20000);
+  assert.equal(t.bake.pending(),false);
+  t.warm.stop();
+}
+{
+  const frames = [];
+  const t=setup(false,false,{afterFrames(count, fn){frames.push({count,fn});}});
+  t.warm.intent(true); t.jobs[0].link(); await flush();
+  assert.deepEqual(t.jobs.map(job=>job.set),['point']);
+  assert.equal(frames[0].count,2);
+  t.frame(); t.frame(); frames[0].fn();
+  assert.deepEqual(t.jobs.map(job=>job.set),['point','spot','hidden']);
+  t.warm.stop();
+}
+{
+  const t=setup(); t.warm.intent(true); t.warm.intent(false);
+  t.warm.intent(true);
+  assert.equal(t.jobs.length,2,'discard a stale round on new intent');
+  t.warm.stop();
 }
 console.log('Viewer warm-up cases passed');
 """

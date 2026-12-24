@@ -225,6 +225,36 @@ check('viewer_keeps_drawing_while_the_lamp_pool_links', async () => {
   } finally { live.stop();view.bakedLighting.stop(); }
 });
 
+check('viewer_warms_objects_added_by_a_mode_during_mount', async () => {
+  const {createBakeExpectation}=await import(file('static/twin/live/viewer_lighting.js'));
+  const {registerMode}=await import(file('static/twin/live/modes.js'));
+  const view=makeView('high'), submitted=[];
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());
+  registerMode({id:'mount-test', label:'Mount test', mount({overlays,warm}) {
+    overlays.add(mesh);
+    warm();
+    return {stop(){mesh.removeFromParent();}};
+  }});
+  view.bakedLighting=createBakeExpectation(false,{status(){}});
+  view.renderer3.compileAsync=()=>assert.fail('mount must not use holding compile');
+  view.compileBehind=({include})=>{
+    const objects=[];
+    view.scene.traverse(object=>{if(object.isMesh && include(object))objects.push(object);});
+    submitted.push(objects);
+    return Promise.resolve();
+  };
+  states=initialStates();reachable=true;
+  const live=await mountLive(view,{api});
+  try {
+    live.setMode('lights');
+    await new Promise(setImmediate);
+    assert.ok(submitted[0].includes(mesh),'the first pool submission includes the newly mounted object');
+  } finally {
+    live.stop();view.bakedLighting.stop();mesh.geometry.dispose();mesh.material.dispose();
+    registerMode({id:'mount-test',label:'Mount test',available:()=>false});
+  }
+});
+
 
 check('lights_mode_never_requests_a_time_look_change', async () => {
   const {view, live} = await mounted('low');

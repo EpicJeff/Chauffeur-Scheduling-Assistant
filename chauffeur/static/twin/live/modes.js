@@ -21,7 +21,7 @@ import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
 import { worldToLot } from '../model_anchors.js';
 import { modeShows, modeName, readModes, saveModes, isAllModes } from './mode_state.js';
 import { mountModeKey } from './mode_key.js';
-import { covered } from '../bake/atlas_transport.js';
+import { atlasMesh } from '../bake/atlas.js';
 import { createPoolWarmup } from './viewer_lighting.js';
 export { modeShows } from './mode_state.js';
 
@@ -166,7 +166,7 @@ export function mountModes(view, live) {
   // they mount the current view, whose tier supplies the real-light budget.
   const realLighting = !!view.tier;
   const behind = realLighting && view.bakedLighting && view.compileBehind;
-  let poolWarmup = null, receivers = null;
+  let poolWarmup = null;
   let legacyRooms = [];
   const layout = live.layout(), emitters = resolveEmitters(layout, {}, view.plan);
   const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {fixtures, deferCaster:!!behind});
@@ -348,10 +348,10 @@ export function mountModes(view, live) {
   // The time look (Day/Night) changes the light set every program is keyed on,
   // so the warm-up runs again for the new look (view.onTimeLook), restoring
   // exactly what was shown, whether Lights mode is on or not.
-  function warm(compile = null) {
+  function warm(compile = null, restartModels = false) {
     if (!realLighting || typeof view.renderer3?.compileAsync !== 'function' || !view.camera) return;
     const pending = [];
-    if (!compile) { const models = view.bake?.models?.warm?.(); if (models) pending.push(models); }
+    if (!compile) { const models = view.bake?.models?.warm?.({restart:restartModels}); if (models) pending.push(models); }
     // A mode can ask while it mounts. The queue made at the end of the mount
     // covers it; the holding path below would link every light set at once.
     if (!compile && behind && !poolWarmup) return Promise.all(pending);
@@ -360,8 +360,10 @@ export function mountModes(view, live) {
       if (lights) pending.push(lights);
       return Promise.all(pending);
     }
+    const originalSet = rig.set();
     const enqueue = () => {
-      const ready = compile ? compile() : view.renderer3.compileAsync(view.scene, view.camera).catch(() => {});
+      const ready = compile ? compile({alternate:rig.set() !== originalSet})
+        : view.renderer3.compileAsync(view.scene, view.camera).catch(() => {});
       if (ready) pending.push(ready);
     };
     const extras = [...flames, ...(view.tier === 'low' ? [] : smoke), ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
@@ -383,7 +385,8 @@ export function mountModes(view, live) {
     return Promise.all(pending);
   }
   if (!behind) warm();
-  view.onTimeLook = warm;
+  const timeLookWarm = () => warm(null, true);
+  view.onTimeLook = timeLookWarm;
   let garageMounted = false;
   function stepGarageDoors(dt) {
     let moving = false;
@@ -405,14 +408,12 @@ export function mountModes(view, live) {
     }
     garageMounted = !stale;
     bindFixtureMaterials();
-    receivers = null;
     update();
     poolWarmup?.invalidate();
   }
   const host = view.renderer3?.domElement?.parentElement;
   function onYardRebuilt() {
     bindFixtureMaterials();
-    receivers = null;
     update();
     poolWarmup?.invalidate();
   }
@@ -609,9 +610,15 @@ export function mountModes(view, live) {
   view.scene.addEventListener('twinfixturemodelsrebuilt', fixtureRebuilt);
   const unsubscribe = live.subscribe(update); update();
   if (behind) {
-    poolWarmup = createPoolWarmup({bake:view.bakedLighting, caster:rig.caster, current:rig.set, show:rig.useSet,
+    poolWarmup = createPoolWarmup({bake:view.bakedLighting, caster:rig.caster, current:rig.set,
+      show(set) { rig.useSet(set); view.shaderLookChanged?.(); },
       alternate:rig.warmSets, withSet:rig.withSet,
-      covered:object => (receivers ||= new Set(view.houseRoot ? covered(view.houseRoot) : [])).has(object),
+      afterFrames:view.afterDrawnFrames, queued:!!view.warmViewerObjects,
+      covered(object) {
+        if (!atlasMesh(object)) return false;
+        for (let parent = object; parent; parent = parent.parent) if (parent === view.houseRoot) return true;
+        return false;
+      },
       compile:(set, options) => rig.withSet(set, () => view.compileBehind(options)),
     });
     poolWarmup.intent(enabled.has('lights') && live.lightingReady?.() !== false);
@@ -670,7 +677,7 @@ export function mountModes(view, live) {
       rig.stop();
       for (const effect of effects.values()) effect.stop?.();
       overlays.removeFromParent();
-      if (view.onTimeLook === warm) view.onTimeLook = null;
+      if (view.onTimeLook === timeLookWarm) view.onTimeLook = null;
       for (const { bulb, glow, objectMaterials } of lamps) {
         for (const material of objectMaterials || []) if (material.userData.fixtureModelGlow) material.emissiveIntensity = 0;
         if (glow) glow.stop(); else if (bulb) { bulb.removeFromParent(); bulb.material.dispose(); }

@@ -25,6 +25,7 @@ import { gridLayout, GRID_MASK_RULE } from './grid_layout.js';
 import { mountModelLighting } from './model_lighting.js';
 import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
 import { sleep, yieldTask } from './bake_clock.js';
+import {ProgramPriority} from '../program_queue.js';
 
 // Every tier lays its atlas out at the desk's 8 texels/ft, so a wall that opens before
 // any bake polls the very key the desk will bake (I1).
@@ -504,7 +505,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   let patchRound = 0;
   let patchInstalling = false;
-  async function patch() {
+  let patchAbort = null, settleStagedPages = null;
+  async function patch(pagesReady) {
     // The editor keeps its own Day/Night/Now/Unlit and selection materials.
     // Its bake publishes to viewers without replacing those edit-time materials.
     if (!display) return;
@@ -531,11 +533,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       const apply = useBake => {
         for (const {mesh, original, material} of shown) mesh.material = useBake ? material : original;
       };
-      const receivers = new Set(shown.map(({mesh}) => mesh));
+      const receivers = new Map(shown.map(({mesh, material}) => [mesh, material]));
       apply(false); patchInstalling = true;
+      const abort = patchAbort = new AbortController();
       try {
         await viewerLighting.install((_set, {signal}) => {
           if (!valid() || mine !== patchRound) return;
+          if (view.warmViewerObjects) return view.compileBehind({signal, materials:receivers,
+            include:mesh => receivers.has(mesh), priority:ProgramPriority.bake});
           apply(true);
           try { return view.compileBehind({signal, include:mesh => receivers.has(mesh)}); }
           finally { apply(false); }
@@ -544,11 +549,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           patchInstalling = false;
           apply(true);
           view.live?.syncLighting?.();
-        }, {signal:halt.signal});
+        }, {signal:AbortSignal.any([halt.signal, abort.signal]), pagesReady});
       } catch (error) {
         if (mine === patchRound) { unpatch(); manifestText = null; }
         throw error;
-      } finally { if (mine === patchRound) patchInstalling = false; }
+      } finally {
+        if (patchAbort === abort) patchAbort = null;
+        if (mine === patchRound) patchInstalling = false;
+      }
       return;
     }
     // The lightmapped programs compile off the main thread before a frame draws
@@ -563,6 +571,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function unpatch() {
     ++patchRound;
+    patchAbort?.abort(); patchAbort = null;
+    settleStagedPages?.(false); settleStagedPages = null;
     for (const { mesh, original, material } of clones) { if (mesh.material === material) mesh.material = original; material.dispose(); }
     clones.length = 0; patched = patchInstalling = false;
   }
@@ -817,7 +827,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let readingPages = null;
   function loadPages(verify = false) {
     if (!displayOnly || verify) return readPages(verify);
-    return readingPages ||= readPages(false).finally(() => { readingPages = null; });
+    return readingPages ||= readPages(false).finally(() => {
+      if (settleStagedPages) unpatch();
+      readingPages = null;
+    });
   }
   async function readPages(verify) {
     if (inspectOnly) return loadEditorPages();
@@ -869,6 +882,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     layers.forEach((list, i) => list.forEach(p => wanted.add(packed.offsets[i] + p)));
     const ordered = [...wanted].sort((a, c) => a - c).filter(p =>
       verify || !preservePages.has(p) || !present.has(p) || pageSignature(pageManifest,p)!==pageSignature(m,p));
+    let staged = null, releaseStage = null;
+    if (viewerLighting && view.warmViewerObjects && !verify && !patched && wanted.size) {
+      const ready = new Promise(resolve => { releaseStage = settleStagedPages = resolve; });
+      staged = patch(ready).then(() => ({}), error => ({error}));
+    }
     const width = displayOnly && !verify ? 4 : 1;
     const pageReads = width > 1 ? new AbortController() : null;
     const stopReads = () => pageReads?.abort();
@@ -901,6 +919,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       const {r, at, size, digest, damage, data, error, matched, fetchError} = await reads.get(p);
       reads.delete(p);
       if (!valid()) { stopReads(); return; }
+      if (staged && releaseStage !== settleStagedPages) {
+        stopReads();
+        const {error} = await staged;
+        if (error) throw error;
+        return;
+      }
       if (fetchError) { stopReads(); throw fetchError; }
       if (r.status === 304) {
         const size = r.headers.get('X-Bake-Size');
@@ -968,8 +992,17 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     pageManifest=m;
     if(!stale.length)preservePages.clear();
     setSources(m);fills(m);
-    if (present.size) { await patch(); if (!valid()) return; }
-    else viewerLighting?.fallback();
+    if (staged) {
+      if (!present.size) unpatch();
+      else {
+        releaseStage(true);
+        settleStagedPages = null;
+        const {error} = await staged;
+        if (error) throw error;
+      }
+    } else if (present.size) await patch();
+    if (!valid()) return;
+    if (!present.size) viewerLighting?.fallback();
     showControls();
     if (display) {
       const manifest = {...m, key:atlas.key};

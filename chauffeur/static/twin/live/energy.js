@@ -8,6 +8,7 @@ import { energyTopology, energyPlacementLegend, energyAnchors, worldPoint, flowC
 import { inPolygon, buildingFootprint } from '../twin_ground.js';
 import { solarPlanes, solarPoint } from '../twin_solar.js';
 import { isSupported } from '../roof_supports.js';
+import {inheritEnvironmentBindings} from '../sky/stage_haze.js';
 
 import { createConduitRouter } from './solar_conduit.js';
 
@@ -137,7 +138,7 @@ export function solarWave(material) {
   if (waves.has(material)) return waves.get(material);
   delete material.userData.solarWave;
   const uniforms = {waveHead: {value: -1e6}, waveWidth: {value: 1}, waveDir: {value: new THREE.Vector2(1, 0)}, waveStrength: {value: 0}, waveColor: {value: WAVE_COLOR}};
-  const before = material.onBeforeCompile, key = material.customProgramCacheKey;
+  const before = material.onBeforeCompile, key = material.customProgramCacheKey();
   material.onBeforeCompile = (shader, renderer) => {
     before?.call(material, shader, renderer);
     Object.assign(shader.uniforms, uniforms);
@@ -151,9 +152,14 @@ export function solarWave(material) {
         + 'float solarBand = (1. - smoothstep(0., 3. * waveWidth, solarBehind)) * smoothstep(-.25 * waveWidth, 0., solarBehind);\n'
         + 'totalEmissiveRadiance += waveColor * solarBand * waveStrength;');
   };
-  material.customProgramCacheKey = () => (key ? key.call(material) : '') + '|solarWave';
+  material.customProgramCacheKey = () => key + '|solarWave';
+  inheritEnvironmentBindings(material, before);
   waves.set(material, uniforms); material.needsUpdate = true;
   return uniforms;
+}
+
+export function prepareEnergyCopy(source, material) {
+  if (waves.has(source)) solarWave(material);
 }
 
 export function mountEnergy({view, live, warm, overlays = view.scene}) {

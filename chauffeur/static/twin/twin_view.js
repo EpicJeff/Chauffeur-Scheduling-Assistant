@@ -91,6 +91,8 @@ import { mountGridDebug } from './bake/grid_debug.js';
 import { createPost, EMITTER_GAIN } from './post.js';
 import { createReflectionProbes } from './reflection_probes.js';
 import { programReady, programsReady, submittedPrograms, waitForLinks } from './program_links.js';
+import { createProgramQueue, ProgramPriority } from './program_queue.js';
+import { prepareEnergyCopy } from './live/energy.js';
 import { bakeLoadingStatus, createBakeExpectation } from './live/viewer_lighting.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { freezeViewerMatrices } from './static_matrices.js';
@@ -186,6 +188,50 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // keeps the last picture (HOLD_MS at most): a frame drawn with a program
   // still compiling waits for the GPU on the main thread.
   const compileFor = renderer3.compileAsync?.bind(renderer3), HOLD_MS = 15000;
+  const programQueue = !editor && !kit.bakeOnly && renderer3.createProgramWarmup ? createProgramQueue({
+    rendererBusy: () => renderer3.info.programs?.some(program => !programReady(program)),
+  }) : null;
+  if (programQueue) renderer3.stableShadowProgramLights = true;
+  let firstPictureReady = !programQueue;
+  let shaderLook = new AbortController();
+  let drawnFrames = 0;
+  const frameWaits = new Set();
+  const linearTarget = {};
+  function queuePrograms(root, options = {}) {
+    const {renderTarget, targetScene = scene, include, materials, environmentMaps, signal, priority, eligible,
+      passes = false} = options;
+    const destination = renderTarget !== undefined ? renderTarget
+      : (!state.unlit && state.viewMode !== 'wireframe' && post?.target) || null;
+    const work = renderer3.createProgramWarmup(root, camera, targetScene || root, {
+      destination, linearTarget, include, materials, environmentMaps, shadows: passes,
+      castsShadow: viewing?.castsShadow,
+      background: passes && root === scene && !materials ? new Set([scene.background, sky.cube]) : null,
+      normal: passes && destination === post?.target ? post?.normalWarmup : null,
+      prepare(object, material) {
+        const previous = object.material;
+        const single = {traverse: visit => visit(object)};
+        try {
+          if (materials?.has(object)) prepareEnergyCopy(previous, material);
+          object.material = material;
+          stageHaze.prepare(single); cloudShadow.prepare(single); plantWind.prepare(single);
+          seasons.prepare(single); weatherSurface.prepare(single);
+        } finally { object.material = previous; }
+      },
+    });
+    return programQueue.submit(work, {signal, priority, eligible});
+  }
+  async function warmViewerObjects(root, options = {}) {
+    while (!disposed && !options.signal?.aborted) {
+      const look = shaderLook.signal;
+      const signal = options.signal ? AbortSignal.any([look, options.signal]) : look;
+      const ready = await queuePrograms(root, {...options, passes:true, signal});
+      if (!look.aborted) return ready;
+    }
+    return false;
+  }
+  function shaderLookChanged() {
+    shaderLook.abort(); shaderLook = new AbortController();
+  }
   let compiling = 0, holdSince = 0;
   let linking = 0;
   const compileBehind = (target, eye, targetScene = null, { renderTarget, include, allLinks = false, signal } = {}) => {
@@ -503,8 +549,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let probeRun = null, fps = 0, fpsFrames = 0, fpsSince = performance.now();
   let visibleLevels = null, sheet = null, sheetSpec = null, sheetRevision = 0;
   const reflections = createReflectionProbes({scene, renderer:renderer3, tier,
-    sceneLinking: !editor && bakes ? () => compiling > 0 || linking > 0 ||
+    sceneLinking: !editor && bakes ? () => compiling > 0 || linking > 0 || programQueue?.linking() ||
       renderer3.info.programs?.some(program => !programReady(program)) : null,
+    queueCompile:programQueue ? (objects, options) => queuePrograms(objects, options) : null,
     compile:compileFor ? objects => {
       const target = new THREE.Group(), keys = new Set();
       for (const object of objects) for (const material of [].concat(object.material)) {
@@ -1078,7 +1125,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   let plantCostFrame = 0;
   function render() {
-    if (drawingHeld) return;
+    if (drawingHeld || !firstPictureReady) return;
     if (!disposed && twin && selectionStyle?.room && selectionPiecesRevision !== twin.pieces.revision) { paintSelection(); return; }
     if (disposed) return;
     if (compiling && performance.now() - holdSince < HOLD_MS) return;
@@ -1325,6 +1372,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       scene.matrixWorldAutoUpdate = matrixAuto;
     }
     lastStats = { drawCalls: picture.calls, triangles: picture.triangles, tier, fps };
+    drawnFrames++;
+    for (const wait of frameWaits) if (drawnFrames >= wait.at) {
+      frameWaits.delete(wait);
+      queueMicrotask(wait.fn);
+    }
     if (editFrames.size) {
       let meshes = 0;
       twin?.root.traverse(object => { if (object.isMesh) ++meshes; });
@@ -1593,13 +1645,27 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     isPieceHidden: candidate => pieceVisibility?.hidden(candidate) || false,
     // A warm-up for a change not yet on screen: the picture keeps drawing.
-    compileBehind: options => compileFor ? compileBehind(scene, camera, null, options && { ...options, allLinks:true }) : null,
+    compileBehind: options => programQueue
+      ? queuePrograms(scene, {...options, passes:true})
+      : compileFor ? compileBehind(scene, camera, null, options && { ...options, allLinks:true }) : null,
+    warmViewerObjects: programQueue ? warmViewerObjects : null,
+    shaderLookChanged: programQueue ? shaderLookChanged : null,
+    afterDrawnFrames: programQueue ? (count, fn) => {
+      const wait = {at:drawnFrames + count, fn};
+      frameWaits.add(wait);
+      return () => frameWaits.delete(wait);
+    } : null,
     // Detached model stand-ins never enter a frame. Warm them for this scene's
     // lights/post target (or an explicit renderTarget/targetScene such as null for
     // screen-space gizmos) without the live-scene render hold in compileAsync.
-    compileModelMaterials: (target, options) => compileFor
-      ? compileBehind(target, camera, options?.targetScene !== undefined ? options.targetScene : scene, options)
-      : null,
+    compileModelMaterials(target, options) {
+      if (!programQueue) return compileFor
+        ? compileBehind(target, camera, options?.targetScene !== undefined ? options.targetScene : scene, options)
+        : null;
+      const earliest = drawnFrames + (options?.alternate ? 2 : 0);
+      return queuePrograms(target, {priority:ProgramPriority.model, ...options,
+        eligible: options?.alternate ? () => drawnFrames >= earliest : undefined});
+    },
     prepareViewingMaterial(source, material) { if (material) viewing?.adopt(source, material); else viewing?.refresh(source); },
     prepareModelMaterial(source, material) { viewing?.adopt(source, material, {parameters:false}); },
     modelMaterial(mesh) {
@@ -3650,6 +3716,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       try { await viewing?.warm(); }
       finally { releaseViewing?.(); }
       if (disposed || version !== revision || plan !== nextPlan) return {adopted: false};
+      firstPictureReady = true;
       view.ready = true;
       pieceVisibility?.apply(scene);
       reflections.request();
@@ -3673,6 +3740,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       reflections.dispose();
       if (disposed) return;
       disposed = true; ++revision; view.ready = false;
+      shaderLook.abort(); programQueue?.stop(); frameWaits.clear();
       el.removeEventListener('twinyardrebuilt', redrawAfterYard);
       view.meter?.stop();
       view.gridDebug?.stop();
@@ -3943,6 +4011,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   function updateTime(moved = false, forceSky = false) {
     if (disposed) return;
+    if (programQueue) {
+      shaderLookChanged();
+      view.bakedLighting?.timeChanged();
+    }
     applyTimeLook(moved, forceSky); applyLights(); view.onTimeLook?.();
     if (!view.bakedLighting || !view.onTimeLook) viewing?.warm();
     render();

@@ -7,9 +7,25 @@ const hooks = new WeakMap();
 // One environment wrapper, including on clones. Haze and cloud shadows bind
 // independently, but must not mistake each other's hook for a new base hook.
 const appliedPatches=new WeakMap();
+const inheritedBindings = new WeakMap();
+// A wrapper that calls the previous hook already contains its environment
+// patches. Keep that provenance when adding another effect.
+export function inheritEnvironmentBindings(material, before) {
+  const source = hooks.get(before);
+  const bindings = source ? new Map([...(source.inherited || []), ...source.bindings]) : inheritedBindings.get(before);
+  if (bindings) inheritedBindings.set(material.onBeforeCompile, bindings);
+}
+
+function sameUniforms(a, b) {
+  return a === b || a && Object.keys(a).length === Object.keys(b).length &&
+    Object.keys(a).every(key => a[key] === b[key]);
+}
+
 export function bindEnvironmentMaterial(material, name, uniforms, patch = null) {
   const source=hooks.get(material.onBeforeCompile);
-  if(source?.bindings.get(name)?.uniforms===uniforms)return;
+  const inherited = source?.inherited || inheritedBindings.get(material.onBeforeCompile);
+  const bound = source?.bindings.get(name) || inherited?.get(name);
+  if (bound?.patch === patch && sameUniforms(bound.uniforms, uniforms)) return;
   const compile=source?.compile || material.onBeforeCompile;
   const key=source?.key ?? (material.customProgramCacheKey===THREE.Material.prototype.customProgramCacheKey
     ? compile.toString() : material.customProgramCacheKey());
@@ -27,7 +43,7 @@ export function bindEnvironmentMaterial(material, name, uniforms, patch = null) 
     }
   };
   material.customProgramCacheKey=()=>key+[...bindings.keys()].sort().map(name=>'|'+name).join('');
-  hooks.set(material.onBeforeCompile,{compile,key,bindings});
+  hooks.set(material.onBeforeCompile,{compile,key,bindings,inherited});
 }
 // A scene hook runs before every pass (mirror, AO, beauty, transparent, probe
 // faces); binding walks the whole scene. Nothing joins the scene between the

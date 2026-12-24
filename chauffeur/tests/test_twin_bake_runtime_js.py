@@ -185,6 +185,42 @@ await check('viewer_page_pipeline_preserves_serial_results',async()=>{
   }finally{delete globalThis.serialPageReads;desk.controller.stop();}
 });
 
+await check('viewer_starts_bake_programs_before_downloads_finish', async () => {
+  const lights = [k1];
+  const source = await context('high', null, lights, {mode:'manual', display:false, poll:0});
+  try { await source.controller.start(); } finally { source.controller.stop(); }
+  const {createBakeExpectation} = await import(file('static/twin/live/viewer_lighting.js'));
+  const bake = createBakeExpectation(true, {status() {}});
+  let releasePages, releasePrograms, pageStarted = false, warmed = false;
+  const pages = new Promise(resolve => { releasePages = resolve; });
+  const programs = new Promise(resolve => { releasePrograms = resolve; });
+  const viewer = await context('high', source.server, lights, {mode:'readonly', poll:0,
+    view:{bakedLighting:bake, warmViewerObjects() {}},
+    compileBehind(root, {materials}) {
+      assert.ok(materials.size);
+      for (const [mesh, material] of materials) assert.notEqual(mesh.material,material);
+      warmed = true;
+      return programs;
+    },
+    async api(path, init, next) {
+      if (path.endsWith('.png')) { pageStarted = true; await pages; }
+      return next(path,init);
+    },
+  });
+  try {
+    await until(()=>warmed && pageStarted, 'programs overlap the held page reads', 5000);
+    assert.equal(bake.pending(),true);
+    releasePrograms();
+    await sleep(50);
+    assert.equal(bake.pending(),true,'linked programs alone do not adopt a bake');
+    assert.deepEqual(viewer.controller.fresh(),[]);
+    releasePages();
+    await until(()=>!bake.pending(),'the bake commits once pages and programs are available');
+    assert.deepEqual(viewer.controller.fresh(),['k1']);
+  } finally {
+    releasePages(); releasePrograms(); viewer.controller.stop(); bake.stop();
+  }
+});
 await check('published_bake_status_follows_runtime_outcomes',async()=>{
   const {createBakeExpectation}=await import(file('static/twin/live/viewer_lighting.js'));
   const writer=await context('high',null,null,{poll:0,runtime:{unattended:true}});
