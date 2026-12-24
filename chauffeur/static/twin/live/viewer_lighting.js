@@ -29,7 +29,7 @@ export function bakeLoadingStatus(host) {
 }
 
 export function createBakeExpectation(expected, {status, setTimer = clock.setTimer, clearTimer = clock.clearTimer}) {
-  let pending = expected, timer = null, pool = null;
+  let pending = expected, timer = null, pool = null, complete = false;
   let ownership = new AbortController(), stopped = false;
   function setPool(next) {
     ownership.abort(); ownership = new AbortController(); pool = next;
@@ -42,20 +42,27 @@ export function createBakeExpectation(expected, {status, setTimer = clock.setTim
     status(false);
     return true;
   }
+  function waitAgain() {
+    if (!pending) return;
+    complete = false; clearTimer(timer); timer = setTimer(fallback, BAKE_LIMIT);
+  }
   function fallback() { if (settle()) pool?.invalidate(); }
   return {
     pending: () => pending,
     fallback,
-    // A stored bake is loading: give it a full wait of its own.
-    found() { if (pending) { clearTimer(timer); timer = setTimer(fallback, BAKE_LIMIT); } },
+    // A stored bake is loading: each sign of progress gives it a full wait.
+    found: waitAgain,
+    // Every page is here. Only its shaders are left, and falling back would put
+    // the real-time ones in front of them.
+    arrived() { if (pending) { clearTimer(timer); timer = null; complete = true; } },
     timeChanged() { if (!pool) setPool(null); },
     mount(next) {
       setPool(next);
-      if (pending && timer === null) timer = setTimer(fallback, BAKE_LIMIT);
+      if (pending && !complete && timer === null) timer = setTimer(fallback, BAKE_LIMIT);
       return () => { if (pool === next) setPool(null); };
     },
     async install(submit, commit, {signal, pagesReady} = {}) {
-      while (!stopped && !signal?.aborted) {
+      try { while (!stopped && !signal?.aborted) {
         const owner = pool;
         const active = signal ? AbortSignal.any([signal, ownership.signal]) : ownership.signal;
         const adopt = () => { if (!active.aborted) { commit(); settle(); } };
@@ -68,7 +75,7 @@ export function createBakeExpectation(expected, {status, setTimer = clock.setTim
           if (ready) adopt();
           return;
         }
-      }
+      } } finally { if (complete) waitAgain(); }
     },
     stop() { stopped = true; settle(); setPool(null); },
   };

@@ -53,6 +53,36 @@ assert.deepEqual([...new Set(order)], ['stale', 'next picture', 'bake', 'models'
 assert.equal(order.filter(label => label === 'stale').length, PROGRAM_BATCH_SIZE);
 assert.equal(queue.linking(), false);
 
+// A house is a long walk of cheap steps: only the time slice ends a task.
+{
+  let clock = 0;
+  const tasks = [], queue = createProgramQueue({schedule: fn => tasks.push(fn), now: () => clock += .01});
+  const walked = queue.submit((function* () { for (let n = 0; n < 20000; n++) yield; })());
+  let count = 0;
+  while (tasks.length) { count++; tasks.shift()(); }
+  assert.equal(await walked, true);
+  assert.ok(count < 60, `20000 cheap steps took ${count} tasks`);
+}
+// Before the first picture one batch fills over many tasks, then links as a whole.
+{
+  let clock = 0, limit = Infinity, linked = false, made = 0, waits = 0;
+  const used = new Set(), tasks = [];
+  const queue = createProgramQueue({schedule: fn => tasks.push(fn), now: () => clock++, batchSize: () => limit});
+  const all = queue.submit((function* () {
+    for (let n = 0; n < 81; n++) { made++; yield {n, isReady: () => linked, getUniforms() { used.add(n); }}; }
+  })());
+  while (made < 81 || waits < 3) {
+    tasks.shift()();
+    if (made === 81) waits++;
+    assert.equal(used.size, 0);
+    assert.ok(waits < 100);
+  }
+  linked = true;
+  while (tasks.length) tasks.shift()();
+  assert.equal(await all, true);
+  assert.equal(used.size, 81);
+}
+
 const {createBakeExpectation,createPoolWarmup} =
   await import(new URL('live/viewer_lighting.js',process.argv[2]));
 for (const scenario of ['published','none','late','lights toggle','time look','models']) {
@@ -193,7 +223,8 @@ for (const Light of [PointLight, SpotLight]) {
   for(let n=0;n<96;n++) scene.add(new Mesh(geometry,material));
 
   const normal = new MeshNormalMaterial(), normalTarget = new WebGLRenderTarget(8,8);
-  const tasks = [], queue = createProgramQueue({schedule: fn => tasks.push(fn),now:()=>0});
+  let clock = 0;
+  const tasks = [], queue = createProgramQueue({schedule: fn => tasks.push(fn),now:()=>clock++});
   let meshes = 0, maxMeshes = 0;
   const ready = queue.submit(renderer.createProgramWarmup(scene, camera, scene, {
     shadows:true, destination:null, linearTarget:{}, background:[scene.background],

@@ -961,6 +961,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         }
         unpublished.delete(p);
         writeLayer(at.texture, at.layer, data); present.add(p); etags.set(p, r.headers.get('etag')); changed = true;
+        viewerLighting?.found();
         if (pageErrors.delete(p)) showProgress();
       } catch (error) {
         // A damaged page keeps its lights real-time; a broken build stays visible.
@@ -995,6 +996,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (staged) {
       if (!present.size) unpatch();
       else {
+        viewerLighting.arrived();
         releaseStage(true);
         settleStagedPages = null;
         const {error} = await staged;

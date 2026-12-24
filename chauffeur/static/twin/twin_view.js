@@ -91,7 +91,7 @@ import { mountGridDebug } from './bake/grid_debug.js';
 import { createPost, EMITTER_GAIN } from './post.js';
 import { createReflectionProbes } from './reflection_probes.js';
 import { programReady, programsReady, submittedPrograms, waitForLinks } from './program_links.js';
-import { createProgramQueue, ProgramPriority } from './program_queue.js';
+import { createProgramQueue, PROGRAM_BATCH_SIZE, ProgramPriority } from './program_queue.js';
 import { prepareEnergyCopy } from './live/energy.js';
 import { bakeLoadingStatus, createBakeExpectation } from './live/viewer_lighting.js';
 import { createPieceVisibility } from './twin_visibility.js';
@@ -190,6 +190,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const compileFor = renderer3.compileAsync?.bind(renderer3), HOLD_MS = 15000;
   const programQueue = !editor && !kit.bakeOnly && renderer3.createProgramWarmup ? createProgramQueue({
     rendererBusy: () => renderer3.info.programs?.some(program => !programReady(program)),
+    // Nothing is on screen to keep smooth before the first picture.
+    batchSize: () => firstPictureReady ? PROGRAM_BATCH_SIZE : Infinity,
   }) : null;
   if (programQueue) renderer3.stableShadowProgramLights = true;
   let firstPictureReady = !programQueue;
@@ -228,6 +230,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (!look.aborted) return ready;
     }
     return false;
+  }
+  // What a time or weather look can change in every material's program key.
+  function programLook() {
+    const lights = [];
+    scene.traverseVisible(o => {
+      if (o.isLight) lights.push(o.type + (o.castShadow ? 'S' : '') + (o.map ? 'M' : ''));
+    });
+    return [lights.sort().join(), renderer3.toneMapping, renderer3.shadowMap.enabled, scene.fog?.type,
+      scene.environment?.uuid, scene.background?.isTexture ? scene.background.mapping : 'colour',
+      state.unlit, state.viewMode].join('|');
   }
   function shaderLookChanged() {
     shaderLook.abort(); shaderLook = new AbortController();
@@ -4011,12 +4023,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   function updateTime(moved = false, forceSky = false) {
     if (disposed) return;
-    if (programQueue) {
-      shaderLookChanged();
-      view.bakedLighting?.timeChanged();
+    const before = programQueue && programLook();
+    applyTimeLook(moved, forceSky); applyLights();
+    // The clock runs every minute. Shaders already queued stay valid unless
+    // the look changes what their programs are keyed on.
+    if (!programQueue || before !== programLook()) {
+      if (programQueue) {
+        shaderLookChanged();
+        view.bakedLighting?.timeChanged();
+      }
+      view.onTimeLook?.();
+      if (!view.bakedLighting || !view.onTimeLook) viewing?.warm();
     }
-    applyTimeLook(moved, forceSky); applyLights(); view.onTimeLook?.();
-    if (!view.bakedLighting || !view.onTimeLook) viewing?.warm();
     render();
     el.dispatchEvent(new CustomEvent('twintimechange', { detail: state.time }));
   }

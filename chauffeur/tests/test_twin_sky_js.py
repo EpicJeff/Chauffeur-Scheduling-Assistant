@@ -124,6 +124,34 @@ await test('mounted view keeps every light/environment flag at noon dusk midnigh
   const beforeTick=warm; minuteTick(); assert.equal(warm,beforeTick+1,'registered minute callback exercises the clock path');
   assert.ok(view.roomLights.every(l=>l.intensity>=0));
 });
+await test('the minute clock keeps queued viewer shaders; a changed look starts them again', async () => {
+  const proto = Object.getPrototypeOf(view.renderer3), saved = proto.createProgramWarmup, oldInterval = globalThis.setInterval;
+  let tick, linked = true, walks = 0, viewer;
+  proto.createProgramWarmup = () => { walks++; return [{isReady:() => linked, getUniforms() {}}].values(); };
+  globalThis.setInterval = (fn,ms) => { if (ms===60000) tick = fn; return oldInterval(fn,ms); };
+  try {
+    viewer = await mountTwin(new Element(), {plan:input.plan,kit:{materials:{}},tier:'low',bake:false,
+      site:{lat:40,lon:-75,front_bearing_deg:180,source:'home_location',timezone:'America/New_York'}});
+    globalThis.setInterval = oldInterval;
+    assert.equal(typeof viewer.warmViewerObjects, 'function', 'the viewer owns a shader queue');
+    viewer.setClock('2026-06-21T17:00:00Z');
+    let looks = 0, done = false; viewer.onTimeLook = () => looks++;
+    linked = false; walks = 0;
+    viewer.warmViewerObjects(viewer.scene).then(ready => { done = ready; });
+    assert.equal(walks, 1);
+    tick(); viewer.setClock('2026-06-22T05:00:00Z');
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(walks, 1, 'the queued shaders were not walked again');
+    assert.equal(looks, 0); assert.equal(done, false);
+    viewer.setUnlit(true);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(walks >= 2, 'Unlit changes the program keys');
+    linked = true;
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(done, true);
+  } finally { globalThis.setInterval = oldInterval; viewer?.dispose();
+    if (saved) proto.createProgramWarmup = saved; else delete proto.createProgramWarmup; }
+});
 await test('viewer weather updates fixed textures and lights; editor ignores weather', async () => {
   const viewer=await mountTwin(new Element(),{plan:input.plan,kit:{materials:{}},tier:'low',bake:false});
   const host=new Element();host.className='editor-shell';

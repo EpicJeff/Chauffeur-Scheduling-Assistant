@@ -2,16 +2,17 @@ import {programReady} from './program_links.js';
 
 export const PROGRAM_BATCH_SIZE = 4;
 export const ProgramPriority = Object.freeze({picture: 0, bake: 1, model: 2, alternate: 3});
-const STEPS_PER_TASK = 32;
 const CPU_SLICE_MS = 4;
 const FRAME_INTERVAL_MS = 16;
 
 // Iterators submit at most one program per step. Finish the entire batch
 // before querying uniforms, since even a linked program can wait on the driver.
 export function createProgramQueue({schedule = (fn, ms) => setTimeout(fn, ms),
-  now = () => performance.now(), rendererBusy = () => false} = {}) {
+  now = () => performance.now(), rendererBusy = () => false,
+  batchSize = () => PROGRAM_BATCH_SIZE} = {}) {
   const jobs = [], batch = new Map(), initialized = new WeakSet();
-  let scheduled = false, stopped = false;
+  // A batch fills over as many tasks as it needs, then waits as a whole.
+  let scheduled = false, stopped = false, full = false;
 
   function scheduleWork(ms = 0) {
     if (scheduled || stopped) return;
@@ -30,44 +31,50 @@ export function createProgramQueue({schedule = (fn, ms) => setTimeout(fn, ms),
   function step() {
     scheduled = false;
     if (stopped) return;
-    if ([...batch.keys()].some(program => !programReady(program)) ||
-      (jobs.length || batch.size) && rendererBusy()) {
-      scheduleWork(10);
-      return;
-    }
-    const linkedBatch = batch.size > 0;
-    for (const [program, job] of batch) {
-      try {
-        if (!Object.hasOwn(program, 'program') || program.program !== undefined) program.getUniforms?.();
-        initialized.add(program);
-      } catch (error) { finish(job, error); }
-    }
-    batch.clear();
-    if (linkedBatch && jobs.length) {
-      // Give the animation loop a chance to draw and capture with an idle
-      // driver before feeding it again.
-      scheduleWork(FRAME_INTERVAL_MS);
-      return;
+    const limit = batchSize();
+    if (batch.size >= limit || !jobs.length) full = true;
+    if (batch.size && full || !batch.size && jobs.length) {
+      if ([...batch.keys()].some(program => !programReady(program)) || rendererBusy()) {
+        scheduleWork(10);
+        return;
+      }
+      const linkedBatch = batch.size > 0;
+      for (const [program, job] of batch) {
+        try {
+          if (!Object.hasOwn(program, 'program') || program.program !== undefined) program.getUniforms?.();
+          initialized.add(program);
+        } catch (error) { finish(job, error); }
+      }
+      batch.clear(); full = false;
+      if (linkedBatch && jobs.length) {
+        // Give the animation loop a chance to draw and capture with an idle
+        // driver before feeding it again.
+        scheduleWork(FRAME_INTERVAL_MS);
+        return;
+      }
     }
     const deadline = now() + CPU_SLICE_MS;
     const priorityOf = job => typeof job.priority === 'function' ? job.priority() : job.priority;
     jobs.sort((a, b) => priorityOf(a) - priorityOf(b));
     let gated = false;
-    for (let steps = 0; jobs.length && steps < STEPS_PER_TASK; steps++) {
+    // Only the time slice bounds a task: a house is tens of thousands of cheap
+    // steps, and each task costs a frame while the picture draws.
+    while (jobs.length) {
       const job = jobs.find(job => !job.eligible || job.eligible());
-      if (!job) { gated = true; break; }
+      if (!job) { gated = full = true; break; }
       try {
         const {done, value: program} = job.iterator.next();
         if (done) {
-          if (batch.size) break;
+          if (batch.size) { full = true; break; }
           finish(job, null, true);
           break;
         }
         else if (program && !initialized.has(program)) batch.set(program, job);
       } catch (error) { finish(job, error); }
-      if (batch.size >= PROGRAM_BATCH_SIZE || now() >= deadline) break;
+      if (batch.size >= limit) { full = true; break; }
+      if (now() >= deadline) break;
     }
-    if (jobs.length || batch.size) scheduleWork(batch.size || gated ? 10 : 0);
+    if (jobs.length || batch.size) scheduleWork(full || gated ? 10 : 0);
   }
   return {
     submit(iterator, {priority = ProgramPriority.picture, signal, eligible} = {}) {

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 const {bakeLoadingStatus, createBakeExpectation, createPoolWarmup} = await import(process.argv[2]);
 const flush = async () => { for (let n=0; n<12; n++) await Promise.resolve(); };
 
-function setup(expected = false, panel = false, schedule = null) {
+function setup(expected = false, panel = false, schedule = null, queued = false) {
   let time=0, shown='hidden', desired='point', paints=[], loading=[], warnings=[];
   const timers=new Map(), jobs=[];
   const clock={now:()=>time, setTimer(fn,ms){const id={};timers.set(id,[time+ms,fn]);return id;},
@@ -36,12 +36,34 @@ function setup(expected = false, panel = false, schedule = null) {
     });
   };
   const warm=createPoolWarmup({bake,compile,covered:o=>o.covered,caster:()=>desired, current:()=>shown,
-    show:set=>{shown=set;paints.push(set);}, afterFrames:schedule?.afterFrames,
+    show:set=>{shown=set;paints.push(set);}, afterFrames:schedule?.afterFrames, queued,
     warn:error=>warnings.push(error), ...clock});
   return {warm,bake,jobs,paints,loading,warnings,wall,prop,host,get shown(){return shown;},
     caster(type){desired=type;warm.sync();},
     async advance(ms){time+=ms;for(const [id,[at,fn]] of timers)if(at<=time){timers.delete(id);fn();}await flush();},
     frame(){if(shown!=='hidden')assert.ok(jobs.some(j=>j.set===shown&&j.linked));}};
+}
+
+// Pages that keep arriving, then shaders that take minutes, never fall back.
+{
+  const t=setup(true,false,null,true);t.warm.intent(true);let pages, committed=0, link;
+  t.bake.found();
+  const done=t.bake.install(()=>new Promise(resolve=>{link=resolve;}),()=>{committed++;},
+    {pagesReady:new Promise(resolve=>{pages=resolve;})});
+  for(let page=0;page<4;page++){await t.advance(60000);t.bake.found();}
+  assert.equal(t.bake.pending(),true,'240 s of arriving pages');
+  t.bake.arrived();pages(true);await t.advance(100000);
+  assert.equal(t.bake.pending(),true,'only shaders are left');
+  for(const job of t.jobs)job.link();link(true);await flush();await done;
+  assert.equal(committed,1);assert.equal(t.bake.pending(),false);
+}
+// An abandoned install counts its wait again.
+{
+  const t=setup(true);t.warm.intent(true);const stop=new AbortController();
+  t.bake.found();const done=t.bake.install(()=>new Promise(()=>{}),()=>assert.fail('abandoned'),{signal:stop.signal});
+  t.bake.arrived();stop.abort();await done;
+  await t.advance(89000);assert.equal(t.bake.pending(),true);
+  await t.advance(2000);assert.equal(t.bake.pending(),false);
 }
 
 {
