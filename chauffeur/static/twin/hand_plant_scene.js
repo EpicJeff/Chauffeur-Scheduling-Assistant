@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyObject, objectMaterialKey } from './objects.js';
 import { cacheModelMaterials } from './twin_library.js';
 import { seasonHash } from './sky/seasons.js';
-import { bedPlantCardFt } from './twin_tiers.js';
+import { addPlantCardLevels, handPlantHeight, handPlantLodGroups } from './plant_card_lod.js';
 import { branchInstance } from './plant_generations.js';
 
 export function handCardGeometry(aspect) {
@@ -70,15 +70,18 @@ export function handPlantHit(hit) {
 }
 
 // Low batches across cells; full geometry swaps by a 40 ft cell centre.
-export async function instanceHandPlants(group, entries, {low, cardFor, mats, getMaterials = () => mats, cardsReady, useVariant, canPrebake = () => true}) {
+export async function instanceHandPlants(group, entries, {tier, cardFor, mats, getMaterials = () => mats, cardsReady, useVariant, canPrebake = () => true}) {
   if (!entries.length) return;
+  const low = tier === 'low';
   const cells = new Map();
   for (const entry of entries) {
     const key = low ? 'all' : entry.at.map(v => Math.floor(v / 40)).join(',');
     if (!cells.has(key)) cells.set(key, []);
     cells.get(key).push(entry);
   }
-  for (const [key, plants] of cells) {
+  const batches = [...cells].flatMap(([key, plants]) =>
+    (low ? [plants] : handPlantLodGroups(plants)).map(batch => [key, batch]));
+  for (const [key, plants] of batches) {
     const high = new THREE.Group(), cards = new THREE.Group(), cell = low ? cards : new THREE.LOD();
     Object.assign(cell.userData, {handPlantCell:key, viewingTree:true});
     Object.defineProperty(cell.userData,'handPlantEntries',{value:plants});
@@ -89,7 +92,7 @@ export async function instanceHandPlants(group, entries, {low, cardFor, mats, ge
     variants.forEach(useVariant);
     if (!low) {
       const [x,y] = key.split(',').map(Number);cell.position.set(x*40+20,0,-(y*40+20));
-      cell.addLevel(high,0);cell.addLevel(cards,bedPlantCardFt*.3048,.1);cards.visible=false;
+      addPlantCardLevels(cell, high, cards, plants.map(entry => handPlantHeight(entry.p)), tier);
     }
     group.add(cell);
     const offset = new THREE.Matrix4().makeTranslation(-cell.position.x,0,-cell.position.z);

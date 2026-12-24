@@ -40,7 +40,7 @@ function draw(p,tier='low',probeOnly=false){
   mesh(parent,g,m,_a,_b,_c,slot){parts.push({slot:slot.replace('kitchen-run-',''),bounds:g.userData.bounds,g});const o=new THREE.Mesh(g,m);parent.add(o);return o;},
   tagPart:o=>o,mat:()=>finish,kindMat:()=>finish,kindRef:()=>null,surfaceRef:()=>null,use(){},batch(){},dark:finish,glass:finish,red:()=>finish,
   buildApplianceModel(slot){if(!slot.measureOnly){calls.push(slot);if(probeOnly)return;}return runModelRecordPlacement(records[slot.element.model],slot);}};
- buildKitchenRuns(ctx,{building:b,runs:b.runs,level:b.levels[0],group:new THREE.Group(),tier});
+ buildKitchenRuns(ctx,{building:b,runs:b.runs,level:b.levels[0],group:new THREE.Group(),tier,detail:tier});
  const boxes=parts.flatMap(p=>p.bounds.map(v=>({slot:p.slot,x0:v.min.x,x1:v.max.x,y0:v.min.y,y1:v.max.y,z0:v.min.z,z1:v.max.z})));
  const hash=createHash('sha256');for(const p of parts){hash.update(p.slot);for(const a of Object.values(p.g.attributes))hash.update(Buffer.from(a.array.buffer));if(p.g.index)hash.update(Buffer.from(p.g.index.array.buffer));}
  return {boxes,calls,parts,hash:hash.digest('hex'),triangles:parts.reduce((n,p)=>n+(p.g.index?.count??p.g.attributes.position.count)/3,0),draws:parts.length};
@@ -173,8 +173,8 @@ for(const tier of ['high','low'])for(const neighbours of [false,true]){
   assert.ok(frontDepth.length&&Math.min(...frontDepth)>22/12,'invented front faces the room');
  }
  const cost=kitchenStats(o.root,{tier});
- if(!neighbours)assert.deepEqual(cost,{triangles:tier==='high'?1464:984,draws:tier==='high'?8:7,tier});
- else assert.deepEqual(cost,{triangles:tier==='high'?1992:1152,draws:tier==='high'?10:9,tier});
+ if(!neighbours)assert.deepEqual(cost,{triangles:1464,draws:8,tier});
+ else assert.deepEqual(cost,{triangles:1992,draws:10,tier});
  console.log('OVEN_MODELS_DEMO_COST '+JSON.stringify({neighbours,...cost}));
  const warm=buildTwin(p,config.kit,tier,{editableLevel:'synth-house:L1'});await warm.ready;
  const bakeCounts=o=>{const root=bakeSource(o.root);let meshes=0,triangles=0;root.traverse(m=>{if(m.isMesh&&!m.layers.isEnabled(31)){meshes++;triangles+=(m.geometry.index?.count??m.geometry.attributes.position.count)/3;}});return {meshes,triangles};};

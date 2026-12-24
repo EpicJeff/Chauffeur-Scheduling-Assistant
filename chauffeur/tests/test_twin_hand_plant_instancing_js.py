@@ -34,9 +34,10 @@ if(!input.baseline){
  assert.ok(high.count.draws<=36,'one cell, 18 generations with two meshes each');
  assert.ok(high.all.every(o=>o.isInstancedMesh),'viewer trees use instancing');
  const cells=high.root.children.filter(o=>o.userData.handPlantCell);assert.equal(cells.length,1);
- const lod=cells[0];assert.ok(lod.isLOD);assert.equal(lod.levels[1].distance,120*.3048);
- const camera=new THREE.PerspectiveCamera();high.root.scale.setScalar(.3048);high.root.updateMatrixWorld(true);
- await lod.userData.ensureBedPlantCards();camera.position.copy(lod.getWorldPosition(new THREE.Vector3())).add(new THREE.Vector3(0,0,121*.3048));camera.updateMatrixWorld();lod.update(camera);
+ const {plantCardDistance}=await import(file('static/twin/plant_card_lod.js'));
+ const lod=cells[0];assert.ok(lod.isLOD);assert.equal(lod.levels[1].distance,plantCardDistance(4*.3048,.08,38));
+ const camera=new THREE.PerspectiveCamera(38);high.root.scale.setScalar(.3048);high.root.updateMatrixWorld(true);
+ await lod.userData.ensureBedPlantCards();camera.position.copy(lod.getWorldPosition(new THREE.Vector3())).add(new THREE.Vector3(0,0,90*.3048));camera.updateMatrixWorld();lod.update(camera);
  assert.equal(lod.levels[1].object.visible,true);camera.position.copy(lod.getWorldPosition(new THREE.Vector3()));camera.updateMatrixWorld();lod.update(camera);assert.equal(lod.levels[0].object.visible,true);
  for(const mesh of meshes(lod.levels[0].object))for(let i=0;i<mesh.count;i++){
   const owner=mesh.userData.plantInstances[i],p=high.p.site.planting[owner.yardPlantIndex];
@@ -98,6 +99,29 @@ const editor=await measured(300,'high',false);if(!input.baseline){
 }
 releaseRoot(editor.root);
 if(!input.baseline){
+ const mixed={buildings:[],site:{planting:[{id:'tall-oak',preset:'Oak Medium',height:25,seed:1,at:[20,20]},
+  ...Array.from({length:10},(_,i)=>({id:'short-'+i,preset:'Bush 1',height:3,seed:1,at:[12+i,20]}))]}};
+ for(const tier of ['medium','high','max']){
+  const root=(await build(mixed,tier,true)).group;
+  root.scale.setScalar(.3048);root.updateMatrixWorld(true);
+  const cells=root.children.filter(o=>o.userData.handPlantCell);
+  assert.equal(cells.length,2,'mixed cell splits because short plants carry more than 20% of the triangles');
+  await Promise.all(cells.map(o=>o.userData.ensureBedPlantCards()));
+  const [tall,short]=cells.sort((a,b)=>a.userData.handPlantEntries.length-b.userData.handPlantEntries.length);
+  const camera=new THREE.PerspectiveCamera(38);
+  const counts=distance=>{
+   camera.position.copy(tall.getWorldPosition(new THREE.Vector3())).add(new THREE.Vector3(0,0,distance*.3048));
+   camera.updateMatrixWorld(true);cells.forEach(o=>o.update(camera));
+   const draws=[];cells.forEach(o=>o.traverseVisible(m=>{if(m.isMesh)draws.push(m);}));
+   return {draws:draws.length,triangles:draws.reduce((n,m)=>n+(m.geometry.index?.count??m.geometry.attributes.position.count)/3*m.count,0)};
+  };
+  const close=counts(10),middle=counts(200);
+  assert.ok(tall.levels[0].object.visible && short.levels[1].object.visible);
+  assert.ok(middle.draws<=close.draws && middle.triangles<close.triangles);
+  assert.deepEqual(counts(600),{draws:2,triangles:44});
+  console.log('MIXED_CELL '+JSON.stringify({tier,close,middle,far:counts(600)}));
+  releaseRoot(root);
+ }
  const spread=plan(300);spread.site.planting.forEach((p,i)=>p.at=[(i%20)*5,Math.floor(i/20)*5]);
  const root=(await build(spread,'high',true)).group,cells=root.children.filter(o=>o.userData.handPlantCell);
  const draws=cells.reduce((n,c)=>n+meshes(c.levels[0].object).length,0);
@@ -187,7 +211,7 @@ if(!input.baseline){
    const carrier=new THREE.Object3D();group.add(carrier);
    return {p:{height:3},at:[i,0],id:'idle'+i,index:i,look:{key:'look'+i,seasonKind:'deciduous'},seed:1000,hue:.3,carrier,position:new THREE.Vector3(i,0,0),matrix:new THREE.Matrix4(),meshes:[{geometry,material,matrix:new THREE.Matrix4()}]};
   });
-  await instanceHandPlants(group,entries,{low:false,cardFor,mats:new Map(),cardsReady:()=>{},useVariant:()=>{},canPrebake:allowed});
+  await instanceHandPlants(group,entries,{tier:'high',cardFor,mats:new Map(),cardsReady:()=>{},useVariant:()=>{},canPrebake:allowed});
   const cell=group.children.find(o=>o.isLOD);return {cell,cleanup:()=>{disposeTestPlant(group);geometry.dispose();material.dispose();}};
  };
  const material=new THREE.MeshStandardMaterial();material.defines={PLANT_CARD_INSTANCING:1};
@@ -228,7 +252,7 @@ if(!input.baseline){
   lowGroup.add(lowCarrier);
   try{
    await assert.rejects(()=>instanceHandPlants(lowGroup,[{p:{height:3},at:[0,0],id:'low0',index:0,look:{key:'low-look',seasonKind:'deciduous'},seed:1000,hue:.3,carrier:lowCarrier,position:new THREE.Vector3(),matrix:new THREE.Matrix4(),meshes:[{geometry:lowGeom,material:lowMat,matrix:new THREE.Matrix4()}]}],
-    {low:true,cardFor:async()=>{throw Error('low card failure');},mats:new Map(),cardsReady:()=>{},useVariant:()=>{}}),/low card failure/);
+    {tier:'low',cardFor:async()=>{throw Error('low card failure');},mats:new Map(),cardsReady:()=>{},useVariant:()=>{}}),/low card failure/);
    assert.equal(timers.length,0,'Low build card bake rejection schedules zero timers');
   }finally{disposeTestPlant(lowGroup);lowGeom.dispose();lowMat.dispose();}
   idle.length=0;timers.length=0;let resolve,lateCalls=0;

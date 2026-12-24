@@ -119,12 +119,14 @@ await test('variants_reused_across_beds_and_rebuilds_transforms_pick_and_seasons
   b=(await build(p,'high',false,a)).group;
   assert.ok(generated<=16,'at most three variants plus one card per look across both beds');
   for(const bed of beds(b)){
-   assert.ok(bed.isLOD);assert.equal(bed.levels.length,2);assert.equal(bed.levels[1].distance,120*FT);
+   assert.ok(bed.isLOD);assert.equal(bed.levels.length,2);
    assert.ok(bed.levels[1].hysteresis>0);
    for(const m of meshes(bed))assert.equal(m.userData.kind,'bed');
    const high=bed.levels[0].object;high.updateMatrixWorld(true);
    for(const m of meshes(high)){assert.equal(m.userData.pieceId,bed.userData.bedPlantsFor);assert.ok(m.userData.bedPlantKey);}
    const records=bedPlantRecords(p,mixes.plantMixMap()).find(r=>r.bed.id===bed.userData.bedPlantsFor);
+   const {plantCardDistance}=await import(file('static/twin/plant_card_lod.js'));
+   assert.equal(bed.levels[1].distance,plantCardDistance(Math.max(...records.plants.map(p=>p.size[2]))*FT,.08,38));
    for(const plant of records.plants){
     const holder=high.children.find(o=>o.userData.bedPlantKey===plant.key);assert.ok(holder);
     const box=new THREE.Box3().setFromObject(holder),size=box.getSize(new THREE.Vector3());
@@ -198,7 +200,7 @@ await test('plant_stats_hand_and_bed_frustum_distance_swap_and_reuse',async()=>{
  const beforeCards=root.userData.plantCosts.groups().reduce((n,g)=>n+g.authoredTriangles,0);
  await lod.userData.ensureBedPlantCards();
  assert.ok(root.userData.plantCosts.groups().reduce((n,g)=>n+g.authoredTriangles,0)>beforeCards,'late cards refresh the cost index');
- const costs=root.userData.plantCosts,camera=new THREE.PerspectiveCamera(90,1,.01,1000);
+ const costs=root.userData.plantCosts,camera=new THREE.PerspectiveCamera(38,1.5,.01,1000);
  const point=new THREE.Vector3(10,2,-5).multiplyScalar(FT).add(parent.position);
  const aim=distance=>{camera.position.copy(point).add(new THREE.Vector3(0,distance*FT,0));camera.up.set(0,0,-1);camera.lookAt(point);camera.updateMatrixWorld();};
  aim(30);costs.update(camera);const close=costs.stats();
@@ -208,7 +210,7 @@ await test('plant_stats_hand_and_bed_frustum_distance_swap_and_reuse',async()=>{
  aim(160);const traverse=root.traverse;root.traverse=()=>{throw Error('frame traversed scene');};
  try{costs.update(camera);}finally{root.traverse=traverse;}
  const fallback=costs.stats();assert.equal(fallback.near,1);assert.equal(fallback.far,n);
- assert.equal(hand.levels[0].object.visible,true,'hand trees stay visible past 120 ft before cards exist');
+ assert.equal(hand.levels[0].object.visible,true,'hand trees stay visible past the card threshold until cards exist');
  await Promise.all([lod.userData.ensureBedPlantCards(),hand.userData.ensureBedPlantCards()]);
  costs.update(camera);
  const far=costs.stats();assert.equal(far.placed,n+1);assert.equal(far.near,0);assert.equal(far.far,n+1);assert.equal(far.drawnNow,n+1);
@@ -667,7 +669,7 @@ await test('high_cards_prebake_in_idle_slots_without_crossing_distance',async()=
   const root=(await yard.buildYard(plan(),{materials:{}},'high',{viewing:true,notify:()=>notified++})).group;
   const lod=beds(root)[0];
   assert.equal(meshes(lod.levels[1].object).length,0,'High defers card build until idle');
-  assert.ok(queue.some(q=>!q.cancelled),'High schedules idle pre-bake without camera crossing 120 ft');
+  assert.ok(queue.some(q=>!q.cancelled),'High schedules idle pre-bake without crossing the switch distance');
   const bakedCards=()=>[...root.userData.materials.keys()].filter(k=>k.startsWith('plant_card:')).length;
   assert.equal(bakedCards(),0,'no cards baked before first idle slot');
   const cardsPerSlot=[];
@@ -682,7 +684,7 @@ await test('high_cards_prebake_in_idle_slots_without_crossing_distance',async()=
   assert.ok(cardsPerSlot.length>=4,'at least one idle slot per unique look');
   assert.ok(cardsPerSlot.every(n=>n<=1),'each idle slot bakes at most one look');
   assert.equal(bakedCards(),4,'all four looks baked across idle slots');
-  assert.ok(meshes(lod.levels[1].object).length>0,'cards built in idle without camera crossing 120 ft');
+  assert.ok(meshes(lod.levels[1].object).length>0,'cards built in idle without crossing the switch distance');
   assert.ok(Number.isFinite(lod.userData.bedPlantCost.cardMs),'cardMs recorded after idle pre-bake');
   assert.ok(notified>=1,'notifies view when idle cards finish');
   root.userData.releasePlants();disposeObject(root);
@@ -724,9 +726,11 @@ await test('low_bed_cards_yield_between_looks',async()=>{
  rendererCost.onRender=()=>{yieldCountsAtRender.push(yields);};
  try{
   const root=(await build(plan(),'low',true)).group;
-  assert.equal(yieldCountsAtRender.length,4,'baked all four bed looks on Low');
-  for(let i=1;i<yieldCountsAtRender.length;i++)
-   assert.ok(yieldCountsAtRender[i]>yieldCountsAtRender[i-1],`Low yielded between look ${i-1} and ${i}`);
+  assert.equal(yieldCountsAtRender.length,8,'two pictures for each of four deciduous looks');
+  for(let i=0;i<yieldCountsAtRender.length;i+=2){
+   assert.equal(yieldCountsAtRender[i],yieldCountsAtRender[i+1],'both pictures share one bake');
+   if(i)assert.ok(yieldCountsAtRender[i]>yieldCountsAtRender[i-1],`Low yielded before look ${i/2}`);
+  }
   root.userData.releasePlants();disposeObject(root);
  }finally{rendererCost.onRender=null;globalThis.setTimeout=savedSetTimeout;}
 });
@@ -783,7 +787,7 @@ function makeLiveRenderer({isWebGL2=true,maxSamples=8,pixelRatio=1,onCompile=nul
    target=rt;face=f;mip=m;
    if(rt){
     trackTarget(rt);
-    if(rt.width===256&&rt.height===512&&!stats.bakeTargets.includes(rt))stats.bakeTargets.push(rt);
+    if([256,512].includes(rt.width)&&rt.height===512&&!stats.bakeTargets.includes(rt))stats.bakeTargets.push(rt);
     currentViewport.copy(rt.viewport);currentScissor.copy(rt.scissor);currentScissorTest=rt.scissorTest;
    }else{
     currentViewport.copy(viewport).multiplyScalar(pixelRatio).floor();
@@ -828,6 +832,97 @@ function effectiveScissor(renderer){
  const gl=renderer.getContext();
  return Array.from(gl.getParameter(gl.SCISSOR_BOX));
 }
+await test('seasonal_card_views_share_framing_and_drive_the_same_uv_in_every_pass',async()=>{
+ const {installSeasons}=await import(file('static/twin/sky/seasons.js'));
+ const p=plan();
+ p.site.planting=[{id:'oak1',preset:'Oak Medium',height:25,at:[18,4]},
+  {id:'pine',preset:'Pine Small',height:5,at:[22,4]},
+  {id:'boxwood',kind:'boxwood',preset:'Oak Medium',height:5,at:[26,4]}];
+ for(const viewing of [true,false]){
+  const passes=[];
+  const renderer=makeLiveRenderer({onRender(scene,camera,target){
+   const views=camera.isArrayCamera?camera.cameras:[camera];
+   passes.push(views.length);
+   if(views.length===1){assert.equal(target.width,256);return;}
+   assert.equal(target.width,512);assert.equal(target.height,512);
+   const [leafy,bare]=views;
+   assert.deepEqual(leafy.projectionMatrix.elements,bare.projectionMatrix.elements);
+   assert.deepEqual(leafy.matrixWorld.elements,bare.matrixWorld.elements);
+   assert.deepEqual(leafy.viewport.toArray(),[0,0,256,512]);
+   assert.deepEqual(bare.viewport.toArray(),[256,0,256,512]);
+   const inView=view=>meshes(scene).filter(m=>m.layers.test(view.layers));
+   assert.ok(inView(leafy).some(m=>m.geometry.attributes.seasonLeaf));
+   assert.deepEqual(inView(bare),inView(leafy).filter(m=>!m.geometry.attributes.seasonLeaf));
+  }});
+  const root=(await yard.buildYard(p,{materials:{}},'low',{viewing,renderer})).group;
+  assert.equal(passes.filter(n=>n===1).length,2,'pine and evergreen override use separate single images');
+  assert.equal(passes.filter(n=>n===2).length,5,'oak and four bed looks use two images');
+  const seasons=installSeasons(root);seasons.prepare();
+  const cardMeshes=meshes(root).filter(m=>m.material?.userData.seasonFoliage==='card');
+  assert.ok(cardMeshes.some(m=>!!m.isInstancedMesh===viewing && m.material.name==='plant card: Oak Medium'));
+  assert.ok(cardMeshes.some(m=>m.material.name==='plant card: Bush 1'));
+  for(const m of cardMeshes){
+   const uv=m.geometry.attributes.uv;
+   for(let i=0;i<uv.count;i++)assert.ok(uv.getX(i)>=0&&uv.getX(i)<=1);
+   for(const [mat,kind] of [[m.material,'standard'],[m.customDepthMaterial,'depth'],[m.customDistanceMaterial,'distance']]){
+    const shader={...THREE.ShaderLib[kind],uniforms:{}};mat.onBeforeCompile(shader,renderer);
+    assert.equal(shader.uniforms.seasonCardAtlas.value,2);
+    assert.equal(mat.map,m.material.map);
+    const select=shader.fragmentShader.match(/bool seasonCardBare = ([^;]+);/)[1];
+    const isBare=Function('seasonCardAtlas','vSeasonLeaf','seasonFoliage','return '+select);
+    const coordinate=shader.fragmentShader.match(/float u = ([^;]+);/)[1];
+    const u=Function('clamp','vMapUv','inset','seasonCardBare','return '+coordinate);
+    const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+    for(const presence of [0,.5,1]){
+     seasons.update({presence,autumn:1,spring:1,dormancy:0});
+     const current=shader.uniforms.seasonFoliage.value;
+     assert.equal(current.x,presence);
+     for(const threshold of [.25,.75]){
+      const bare=isBare(2,{x:threshold},current);
+      assert.equal(bare,threshold>=presence);
+      for(const mip of [0,1,7,8])for(const x of [0,.25,.5,1]){
+       const inset=2**mip/1024,value=u(clamp,{x},inset,bare),start=bare?.5:0;
+       assert.ok(value>=start+inset&&value<=start+.5-inset);
+      }
+     }
+    }
+    assert.match(shader.fragmentShader,/diffuseColor.a < 0.20/);
+    if(kind==='standard')assert.match(shader.fragmentShader,/if \(!seasonCardBare\) \{[\s\S]*leafAutumn[\s\S]*seasonFoliage.z[^\n]*\n\}/);
+   }
+  }
+  const textures=[...new Set(cardMeshes.map(m=>m.material.map))];
+  const disposed=new Map();for(const t of textures)t.addEventListener('dispose',()=>disposed.set(t,(disposed.get(t)||0)+1));
+  releaseRoot(root);
+  for(const t of textures)assert.equal(disposed.get(t),1,'shared atlas released once');
+ }
+ const lone={buildings:[],site:{planting:p.site.planting.slice(0,1)}};
+ const fallback=makeLiveRenderer({onRender(scene,camera){
+  if(!camera.isArrayCamera)return;
+  const bare=camera.cameras[1];
+  meshes(scene).find(m=>m.layers.test(bare.layers)).onBeforeRender(fallback,scene,bare);
+  throw Error('second picture failed');
+ }});
+ const root=(await yard.buildYard(lone,{materials:{}},'low',{viewing:true,renderer:fallback})).group;
+ const m=meshes(root).find(o=>o.material?.userData.seasonFoliage==='card');
+ assert.equal(m.material.userData.seasonCardAtlas,1,'foliage picture survives a failed bare view');
+ assert.equal(fallback.stats.renderCalls,2,'one leafy fallback');
+ releaseRoot(root);
+
+ const savedSpecies=species.plantSpeciesMap();
+ // An Oak preset always emits one tip leaf per branch, including at count zero.
+ species.setPlantSpecies({...savedSpecies,'no-leaves':{id:'no-leaves',revision:1,base:'Pine Small',
+  season:'deciduous',options:{leaves:{count:0}}}});
+ try{
+  const plan=structuredClone(lone);plan.site.planting[0].species='no-leaves';
+  const renderer=makeLiveRenderer({onRender(_scene,camera,target){
+   assert.ok(!camera.isArrayCamera);assert.equal(target.width,256);
+  }});
+  const root=(await yard.buildYard(plan,{materials:{}},'low',{viewing:true,renderer})).group;
+  assert.equal(renderer.stats.renderCalls,1,'a species with no leaf mesh uses its existing picture');
+  assert.ok(meshes(root).some(o=>o.material.userData.seasonCardAtlas===0));
+  releaseRoot(root);
+ }finally{species.setPlantSpecies(savedSpecies);}
+});
 function effectiveScissorTest(renderer){
  const gl=renderer.getContext();
  return gl.isEnabled(gl.SCISSOR_TEST);

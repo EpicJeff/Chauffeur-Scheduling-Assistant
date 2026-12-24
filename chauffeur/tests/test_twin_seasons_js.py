@@ -313,11 +313,12 @@ await test('built real household r187 census: seasons stay on vegetation; keys a
   for(const row of rows){
    const m=row.material,source=programSource(renderer,cache,scene,row.object,lights),before=uniformBudget(row.base[2]),after=uniformBudget(source[2]);
    const category=m.userData.seasonFoliage?(m.name.startsWith('plant card')?'card':'leaves'):m.userData.seasonLawn?(m.userData.grassUniforms?'blades':m.name==='edge grass'?'edge grass':'lawn'):m.userData.plantWind==='branches'?'branches':'other';
-   const expected=m.userData.seasonFoliage||m.userData.seasonLawn?1:0;
+   const atlas=m.userData.seasonFoliage==='card';
+   const expected=atlas?2:m.userData.seasonFoliage||m.userData.seasonLawn?1:0;
    assert.equal(after.vectors-before.vectors,expected,category+' '+m.name);assert.deepEqual(after.samplers,before.samplers);
    assert.ok(after.vectors<224,category+' '+after.vectors);assert.ok(after.samplers.length<=16);
    const uniforms=Object.keys(source.shader.uniforms).filter(n=>n.startsWith('season'));
-   assert.deepEqual(uniforms,m.userData.seasonFoliage?['seasonFoliage']:m.userData.seasonLawn?['seasonDormancy']:[]);
+   assert.deepEqual(uniforms,atlas?['seasonFoliage','seasonCardAtlas']:m.userData.seasonFoliage?['seasonFoliage']:m.userData.seasonLawn?['seasonDormancy']:[]);
    if(!expected){assert.equal(source[2],row.base[2]);assert.equal(source[1],row.base[1]);}else changed++;
    const t=totals.get(category)||{count:0,min:Infinity,max:0,samplers:0};t.count++;t.min=Math.min(t.min,after.vectors);t.max=Math.max(t.max,after.vectors);t.samplers=Math.max(t.samplers,after.samplers.length);totals.set(category,t);
    row.source=source;row.version=m.version;row.customKey=m.customProgramCacheKey();

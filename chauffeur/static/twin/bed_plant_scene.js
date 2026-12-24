@@ -1,9 +1,9 @@
 // Bed-local scene assembly. Uses the hand planting generators and material cache.
 import * as THREE from 'three';
-import { mergeStatic, FT } from './twin_generator.js';
+import { mergeStatic } from './twin_generator.js';
 import { groundAt } from './twin_ground.js';
 import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
-import { bedPlantCardFt } from './twin_tiers.js';
+import { addPlantCardLevels } from './plant_card_lod.js';
 import { seasonHash } from './sky/seasons.js';
 import { centroid } from './levels.js';
 import { plantGeneration, branchInstance } from './plant_generations.js';
@@ -65,7 +65,7 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
   if (!low) {
     const centre = centroid(bed.polygon);
     group.position.set(centre[0], 0, -centre[1]);
-    group.addLevel(high, 0); group.addLevel(cards, bedPlantCardFt * FT, .1); cards.visible = false;
+    addPlantCardLevels(group, high, cards, plants.map(plant => plant.size[2]), tier);
   }
   const start = performance.now();
   let variantMs = 0;

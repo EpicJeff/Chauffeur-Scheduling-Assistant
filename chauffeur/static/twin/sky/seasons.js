@@ -141,6 +141,36 @@ leafAutumn*=leafLuminance/max(dot(leafAutumn,vec3(.2126,.7152,.0722)),.0001);
 diffuseColor.rgb=mix(diffuseColor.rgb,leafAutumn,seasonFoliage.y);
 diffuseColor.rgb*=mix(vec3(1.0),vec3(1.12,1.18,.85),seasonFoliage.z);`);
 };
+const cardFoliagePatch = shader => {
+  foliagePatch(shader);
+  shader.fragmentShader = 'uniform float seasonCardAtlas;\n' + shader.fragmentShader;
+  shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
+bool seasonCardBare = seasonCardAtlas > 1.0 && vSeasonLeaf.x >= seasonFoliage.x;
+#ifdef USE_MAP
+if (seasonCardAtlas > 0.0) {
+  // The 256x512 images stay separate down to mip 8. Inset to the
+  // coarser mip's texel centers to keep trilinear filtering inside each half.
+  vec2 pixelUv = vMapUv * vec2(256.0, 512.0);
+  vec2 dx = dFdx(pixelUv), dy = dFdy(pixelUv);
+  float lod = clamp(0.5 * log2(max(max(dot(dx,dx), dot(dy,dy)), 1.0)), 0.0, 8.0);
+  float inset = exp2(ceil(lod)) / 1024.0;
+  float u = clamp(vMapUv.x * 0.5, inset, 0.5 - inset) + (seasonCardBare ? 0.5 : 0.0);
+  diffuseColor *= textureLod(map, vec2(u, vMapUv.y), lod);
+} else {
+  #include <map_fragment>
+}
+#endif`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <alphatest_fragment>', `if (seasonCardBare) {
+  // Keep sparse branch coverage from disappearing as the card shrinks.
+  if (diffuseColor.a < 0.20) discard;
+} else {
+  #include <alphatest_fragment>
+}`)
+    .replace('if(vSeasonLeaf.x>=seasonFoliage.x)discard;', 'if(seasonCardAtlas<2.0 && vSeasonLeaf.x>=seasonFoliage.x)discard;')
+    .replace('float leafLuminance=', 'if (!seasonCardBare) {\nfloat leafLuminance=')
+    .replace('vec3(1.12,1.18,.85),seasonFoliage.z);', 'vec3(1.12,1.18,.85),seasonFoliage.z);\n}');
+};
 // Distant canopy cards keep twig mass rather than dropping whole crowns.
 // seasonLeaf.x marks stable evergreens; y retains the existing autumn hue.
 const bareFoliagePatch=shader=>{
@@ -173,8 +203,19 @@ vSeasonWorld=(modelMatrix*seasonWorld).xz;`}
 export function installSeasons(scene) {
   const uniforms={seasonFoliage:{value:new THREE.Vector3(1,0,0)},seasonDormancy:{value:0}};
   const foliage={seasonFoliage:uniforms.seasonFoliage},lawn={seasonDormancy:uniforms.seasonDormancy};
+  const cards = [0, 1, 2].map(value =>
+    ['season-foliage-card-1', {...foliage, seasonCardAtlas:{value}}, cardFoliagePatch]);
+  const leaves = ['season-foliage-2', foliage, foliagePatch];
+  const bareCards = ['season-foliage-bare-2', foliage, bareFoliagePatch];
   const lawnSurface=lawnPatch(false),lawnBlades=lawnPatch(true);
-  function prepareShadow(object, material, key, patch, bound) {
+  const foliageBindings = material => {
+    switch (material.userData.seasonFoliage) {
+      case 'card': return cards[material.userData.seasonCardAtlas] || cards[0];
+      case 'bare': return bareCards;
+      default: return leaves;
+    }
+  };
+  function prepareShadow(object, material, bindings, bound) {
     // Three builds shadow programs from independent materials. Install
     // their leaf test once too, so they follow the current season.
     if(object.castShadow&&!object.customDepthMaterial){
@@ -199,33 +240,25 @@ export function installSeasons(scene) {
     }
     for (const shadow of [object.customDepthMaterial, object.customDistanceMaterial]) {
       if (!shadow) continue;
-      if (bound) {
-        const bit = patch === bareFoliagePatch ? 1 : 2;
-        const keys = bound.get(shadow) || 0;
-        if (keys & bit) continue;
-        bound.set(shadow, keys | bit);
-      }
-      bindEnvironmentMaterial(shadow, key, foliage, patch);
+      if (bound?.has(shadow)) continue;
+      bound?.add(shadow);
+      bindEnvironmentMaterial(shadow, ...bindings);
     }
   }
   function prepare(root) {
     const snapshot = environmentSnapshot(scene, root);
     for (const [material, object] of environmentMaterials(scene, root)) {
       if (material.userData.seasonFoliage) {
-        const bare = material.userData.seasonFoliage === 'bare';
-        const patch = bare ? bareFoliagePatch : foliagePatch;
-        const key = bare ? 'season-foliage-bare-2' : 'season-foliage-2';
-        bindEnvironmentMaterial(material, key, foliage, patch);
-        if (!snapshot) prepareShadow(object, material, key, patch);
+        const bindings = foliageBindings(material);
+        bindEnvironmentMaterial(material, ...bindings);
+        if (!snapshot) prepareShadow(object, material, bindings);
       }
       if (material.userData.seasonLawn) bindEnvironmentMaterial(material,'season-lawn-1',lawn,material.userData.grassUniforms?lawnBlades:lawnSurface);
     }
     if (!snapshot?.foliage.length) return;
-    const bound = new Map();
+    const bound = new Set();
     for (const [material, object] of snapshot.foliage) {
-      const bare = material.userData.seasonFoliage === 'bare';
-      prepareShadow(object, material, bare ? 'season-foliage-bare-2' : 'season-foliage-2',
-        bare ? bareFoliagePatch : foliagePatch, bound);
+      prepareShadow(object, material, foliageBindings(material), bound);
     }
   }
   return {uniforms,prepare,update(state){

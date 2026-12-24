@@ -99,7 +99,15 @@ for (const [name, plan] of Object.entries(plans)) {
     releaseBakeSource(out.root);
     disposeObject(out.root);
   }
-  if (!config.mode) assert.deepEqual(shapes.medium, shapes.high, name+' positions in every run slot');
+  if (!config.mode) for (const tier of tiers) {
+    assert.deepEqual(shapes[tier], shapes.high, name+' '+tier+' positions in every run slot');
+    const {triangles, draws, groups} = costs[tier];
+    assert.deepEqual({triangles, draws, groups},
+      {triangles:costs.high.triangles, draws:costs.high.draws, groups:costs.high.groups},
+      name+' '+tier+' triangles and draws');
+    assert.equal(costs[tier].programs, costs.high.programs -
+      (tier === 'low' && ['wetBath', 'combined'].includes(name) ? 1 : 0), name+' '+tier+' program count');
+  }
   evidence[name] = {costs, high:hash(shapes.high), max:hash(shapes.max)};
 }
 
@@ -194,11 +202,8 @@ if (!config.mode) {
     assert.equal(keys[tier].atlas, '7a440b18b9ef4e3637107b4ed1be75be', tier+' stored atlas');
     assert.equal(keys[tier].input, '8be2a01e868d8bc4d950ca20008e40d4', tier+' stored worker input');
   }
-  // The exact legacy lamp layout already had two keys at HEAD.
-  for (const tier of ['low', 'high', 'max']) {
-    assert.equal(keys[tier].bake, tier === 'low' ? 'b3ff3ba3df0c77d97aeb5c45ef777051'
-      : '692cda7736ce119bb870e299e881134f', tier+' original lamp key');
-  }
+  assert.equal(keys.high.bake, '692cda7736ce119bb870e299e881134f', 'original High lamp key');
+  for (const tier of tiers) assert.equal(keys[tier].bake, keys.high.bake, tier+' exact lamp key');
 }
 console.log('RUN_DETAIL '+JSON.stringify({evidence,keys}));
 }
