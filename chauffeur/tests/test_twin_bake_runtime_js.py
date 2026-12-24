@@ -19,6 +19,16 @@ DRIVER = DRIVER.replace("globalThis.window = {chfBase:'../'};", "globalThis.wind
 DRIVER += B.DRIVER[B.DRIVER.index('// --- the fake GPU'):B.DRIVER.index('// --- the house, the lights')]
 DRIVER += B.DRIVER[B.DRIVER.index('const building ='):B.DRIVER.index('async function setup')]
 DRIVER += r"""
+let layoutCalls = 0, uncachedLayout = false;
+registerHooks({load(url, ctx, next) {
+  const loaded = next(url, ctx);
+  if (!url.endsWith('/bake/baker.js')) return loaded;
+  return {...loaded, source:String(loaded.source)
+    .replace('  let prior, ownershipReset = false;', '  globalThis.countBakeLayout(); let prior, ownershipReset = false;')
+    .replace('export function reuseBakeLayout() {', 'export function reuseBakeLayout() { if (globalThis.useUncachedLayout()) return bakeLayout;')};
+}});
+globalThis.countBakeLayout = () => layoutCalls++;
+globalThis.useUncachedLayout = () => uncachedLayout;
 const B = await import(file('static/twin/bake/baker.js'));
 const { mountBake, lightsOf, objectLightsOf, bakeLights } = await import(file('static/twin/bake/runtime.js'));
 const { waitForBake } = await import(file('static/twin/bake_runner.js'));
@@ -109,6 +119,91 @@ async function check(name, fn) {
 # Shared setup for focused mounted-runtime checks in neighbouring scripts.
 RUNTIME_SETUP = DRIVER
 DRIVER += r"""
+await check('unattended_startup_layout_reuse_keeps_published_bytes', async () => {
+  async function run(bypass, plan, lights, fixtureLayout = null) {
+    uncachedLayout = bypass;
+    layoutCalls = 0;
+    const start = performance.now(), desk = await context('max',null,lights,{plan,fixtureLayout,poll:0,
+      runtime:{unattended:true,display:false,jobId:'same-job'}});
+    try {
+      await until(()=>desk.controller.state().settled || desk.controller.state().error, 'mounted unattended bake');
+      assert.equal(desk.controller.state().error,null);
+      const n = layoutCalls;
+      console.log(`    ${bypass ? 'baseline' : 'reuse'}: ${n} layout calls in ${Math.round(performance.now()-start)} ms`);
+      const uv = covered(desk.out.root).map(mesh =>
+        new Uint8Array(mesh.geometry.attributes.uv3?.array.buffer || 0).slice());
+      return {n, key:desk.controller.state().key, uv, manifest:desk.server.manifests,
+        pages:desk.server.pages, grids:desk.server.grids};
+    } finally { desk.controller.stop(); uncachedLayout = false; }
+  }
+  const source = (await import(file('static/twin/bake/reach.js'))).lightSource(job.plan,k1).source;
+  const at = [source.x/gen.FT,-source.z/gen.FT,source.y/gen.FT];
+  const point = (name,x=0) => ({id:'fixture:'+name,shape:'point',ref:'absolute',at:[at[0]+x,at[1],at[2]]});
+  const mixed = {light_fixtures:{
+    'light.spot':[{...point('s'),shape:'spot',aim:[at[0]+2,at[1],0],cone_deg:60,softness:.3}],
+    'light.area':[{...point('a'),shape:'area',size_ft:[2,2],facing:'down'}],
+    'light.line':[{id:'fixture:l',shape:'line',ref:'absolute',path:[at,[at[0]+9,at[1],at[2]]],facing:'down',width_in:.5}],
+    'light.sum':[point('one',-1),point('two',1)],
+  }};
+  const demoBuilding = job.demo.buildings[0], demoRoom=demoBuilding.rooms[0];
+  const demoLight = {...k1,building:demoBuilding.id,room:demoRoom.id,level:demoRoom.level,
+    at:[...demoRoom.polygon[0].map((p,i)=>(p+demoRoom.polygon[2][i])/2),6]};
+  for (const [plan,lights,fixtures] of [[job.plan,[k1,k2,h1,c1]],[job.demo,[demoLight]],[job.plan,[k1],mixed]]) {
+    const {n:baseline,...before}=await run(true,plan,lights,fixtures);
+    const {n:reused,...after}=await run(false,plan,lights,fixtures);
+    assert.deepEqual(after,before);
+    assert.ok(reused < baseline, `${reused} layout calls should be fewer than ${baseline}`);
+  }
+});
+await check('unattended_layout_reuse_checks_all_inputs_and_isolates_scales', async () => {
+  const atlas = buildAtlas(await house(),job.plan,job.layout), calculate = B.reuseBakeLayout();
+  const area = {...c1,kind:3};
+  const lights = [k1,k2,h1,area], first = calculate(atlas,job.layout,lights);
+  const count = layoutCalls;
+  const id = Object.keys(first.entries)[0];
+  first.entries[id].scale = 300;
+  first.entries[id].pages.length = 0;
+  first.lights[0].scale = 300;
+  first.ownership.lights[id] = 'bad data';
+  const hit = calculate(atlas,job.layout,structuredClone(lights));
+  assert.equal(layoutCalls,count);
+  assert.notEqual(hit.entries[id].scale,300);
+  assert.ok(hit.entries[id].pages.length);
+  assert.notEqual(hit.lights[0].scale,300);
+  assert.notEqual(hit.ownership.lights[id],'bad data');
+  const prior = hit.ownership;
+  for (const args of [
+    [lights.map((l,i)=>i ? l : {...l,at:[l.at[0]+0.1,...l.at.slice(1)]})],
+    [[...lights,{...k1,device:'new-lamp'}]],
+    [lights,prior],
+    [lights,prior,{[area.device]:{scale:.6}}],
+    [lights,prior,{}, {sample:{id:'sample',revision:2}}],
+    [lights,prior,{}, {}, {sample:{revision:2,params:{tint:'#abcabc'}}}],
+  ]) {
+    const before=layoutCalls, latest=calculate(atlas,job.layout,...args);
+    assert.equal(layoutCalls,before+1);
+    const reference=B.bakeLayout(atlas,job.layout,...args);
+    assert.deepEqual(latest.entries,reference.entries);
+    assert.deepEqual(latest.ownership,reference.ownership);
+  }
+});
+await check('unattended_mount_starts_independent_catalog_and_layout_reads_together', async () => {
+  const hold = Promise.withResolvers(), started = [];
+  const desk = await context('max',null,[k1],{poll:0,runtime:{unattended:true},api:async(path,init,next)=>{
+    if (path==='api/house/live' || path==='api/house/models') {
+      started.push(path);
+      await hold.promise;
+    }
+    return next(path,init);
+  }});
+  try {
+    await until(()=>started.length>0, 'startup reads begin');
+    assert.deepEqual(started.sort(),['api/house/live','api/house/models']);
+    hold.resolve();
+    await until(()=>desk.controller.state().settled || desk.controller.state().error, 'bake settles');
+    assert.equal(desk.controller.state().error,null);
+  } finally { hold.resolve(); desk.controller.stop(); }
+});
 await check('state_checking_waits_for_permission_and_manifest', async () => {
   let releasePermission,releaseManifest;
   const permission=new Promise(resolve=>{releasePermission=resolve;}),manifest=new Promise(resolve=>{releaseManifest=resolve;});
@@ -2082,7 +2177,10 @@ console.log(`${passed}/${ran} passed`); process.exit(passed === ran ? 0 : 1);
 
 
 def run():
+    from tools.demo_seed import demo_plan
+
     job = {'root': pathlib.Path(B.ROOT).as_posix(), 'plan': B.household_pool_house(),
+           'demo': demo_plan(),
            'kit': {**B.tl.kit('modern_farmhouse'), 'manifest': {}},
            'layout': {**B.LAYOUT, 'sky': {'density': 1, 'page': 256, 'gutter': 2}},
            'pool': B.POOL, 'kitchen': B.KITCHEN, 'hall': B.HALL, 'changing': B.CHANGING}

@@ -86,6 +86,8 @@ def _stale(state, now):
                     job['state'] = 'cancelled'
             else:
                 job['state'] = 'queued'
+                if job.get('committing') or job.get('manifest_saved'):
+                    job['interrupted_save'] = True
             job.pop('committing', None)
             job.update(claimed_by=None, heartbeat=None, updated=now)
             changed = True
@@ -244,7 +246,13 @@ def save_manifest(key, body, owner):
         else:
             job['partial_manifest_saved'] = True
             job.pop('committing', None)
-        _save(state)
+            job.pop('manifest_saved', None)
+        try:
+            _save(state)
+        except OSError:
+            if saved.get('complete') is not True:
+                raise
+            _LOG.exception('Could not update bake queue after storing complete manifest for job %s', job_id)
         return saved
 
 

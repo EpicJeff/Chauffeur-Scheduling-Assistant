@@ -1,3 +1,5 @@
+import { loadingBakeStatus } from './bake/progress.js';
+
 // This module has no eager viewer imports: launch codes are stripped before any
 // assets load, and the controller can run under Node with a fake bake adapter.
 export function credentials(location, history) {
@@ -101,7 +103,7 @@ export async function waitForHouse(view, sleep = ms => new Promise(resolve => se
   if (!signal?.aborted && view.yardError) throw view.yardError;
 }
 
-function bakeProgress({done, total, baked, phase = 'bake'}) {
+function bakeProgress({done, total, baked, phase = total ? 'bake' : 'preparing'}) {
   const bakedIds = [...new Set(baked)];
   return {done, total, phase, baked: bakedIds.length, baked_ids: bakedIds};
 }
@@ -154,13 +156,14 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       ({ job } = await json(api, 'api/house/bake-queue/claim', { runner }));
       if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '')); await sleep(10000); return; }
       active = new AbortController();
+      const controller = active, { signal } = controller;
       const path = `api/house/bake-queue/jobs/${encodeURIComponent(job.id)}`;
       let current = { done: 0, total: 0, phase: 'loading' };
       let lastHeartbeat = now();
       const progress = progressReporter(async state => {
         assertAuth();
         if (fault) throw fault;
-        status(`Job ${job.id}, round ${job.round}: ${state.done}/${state.total} ${state.phase}`);
+        status(loadingBakeStatus(state.phase) || `Job ${job.id}, round ${job.round}: ${state.done}/${state.total} ${state.phase}`);
         try {
           const answer = await json(api, path + '/progress', { runner, ...state });
           lastHeartbeat = now();
@@ -179,17 +182,17 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
       const beginCommit = async () => {
         const delays = [1000, 3000];
-        for (let attempt = 0; !active.signal.aborted; attempt++) {
+        for (let attempt = 0; !signal.aborted; attempt++) {
           try {
             const answer = await json(api, path + '/begin-commit', { runner });
-            if (answer.commit === false) active.abort();
+            if (answer.commit === false) controller.abort();
             if (typeof answer.commit !== 'boolean') throw new Error('The app did not confirm the lighting save.');
             if (answer.commit) lastHeartbeat = now();
-            return answer.commit && !active.signal.aborted;
+            return answer.commit && !signal.aborted;
           } catch (error) {
             if (error.status === 401) { refuse(); throw error; }
-            if (error.status === 409) { lostJob = true; fault = error; active.abort(); throw error; }
-            if (active.signal.aborted) return false;
+            if (error.status === 409) { lostJob = true; fault = error; controller.abort(); throw error; }
+            if (signal.aborted) return false;
             if (attempt >= delays.length || !(error.retryable || error.status >= 500 && error.status < 600))
               throw error;
             await sleep(delays[attempt]);
@@ -211,10 +214,15 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         }, 2000);
         if (!active.signal.aborted) {
           const snapshot = snapshotAPI(api, house);
-          mounted = await mount(house, snapshot);
+          mounted = await mount(house, snapshot, count => {
+            if (signal.aborted) return;
+            current = {done: 0, total: 0, phase: `loading:${count}`};
+            progress(current).catch(() => {});
+          });
           assertAuth(); if (fault) throw fault;
           if (!active.signal.aborted) {
-            current = { ...current, phase: 'bake' };
+            current = { ...current, phase: 'preparing' };
+            status(loadingBakeStatus(current.phase));
             await bake(mounted.view, snapshot, report, active.signal, {
               expectedKey: job.key, jobId: job.id, forceRound: job.force === true ? job.id : null, beginCommit,
               setBakedIds: ids => { bakedIds = ids; }
@@ -305,7 +313,12 @@ export async function bootRunner() {
   const request = runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() });
   // All viewer dependencies (including model loaders and atlas cache) inherit
   // the session cookie. API paths use base(); resolved fetch URLs stay resolved.
-  globalThis.fetch = (input, init) => request(typeof input === 'string' ? new URL(input, location.href).href : input, init);
+  let houseFiles;
+  globalThis.fetch = (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.url || input, location.href);
+    if (url.origin === app.origin && url.pathname.startsWith(app.pathname)) houseFiles?.(url);
+    return request(typeof input === 'string' ? url.href : input, init);
+  };
   const THREE = await import('three');
   installImageAuth(THREE, globalThis.fetch, app.href);
   const [{ mountTwin }, { mountBake }, { base }] = await Promise.all([
@@ -317,12 +330,25 @@ export async function bootRunner() {
     rememberError: text => sessionStorage.setItem('chf.bake-runner.error', text),
     renderer: () => gpuRenderer(),
     reload: () => probeThenReload({ fetch: nativeFetch, status: text => { output.textContent = text; } }),
-    mount: async (house, snapshot) => {
-      const kit = await json(snapshot, 'api/house/twin/kit/' + encodeURIComponent(house.kit_id));
-      const view = await mountTwin(host, { plan: house.plan, kit, round: house.round, site: house.site, stage: house.stage, tier: 'max',
-        liveUpdates: false, bake: { mount: (v, r) => { root = r; } } });
-      view.lighting = house.lighting;
-      return { view, dispose: () => view.dispose() };
+    mount: async (house, snapshot, reportFiles) => {
+      const requests = new Set();
+      houseFiles = url => {
+        const path = url.pathname.slice(app.pathname.length);
+        if (!/^api\/house\/twin\/(imports|library|kit|materials)\/.+/.test(path) || path.endsWith('/manifest')) return;
+        if (!requests.has(url.href)) { requests.add(url.href); reportFiles(requests.size); }
+      };
+      try {
+        const kit = await json(snapshot, 'api/house/twin/kit/' + encodeURIComponent(house.kit_id));
+        const plan = house.plan, site = plan.site || {};
+        const pieces = [...(plan.buildings || []).flatMap(building => building.items || []),
+          ...(site.furniture || []), ...(site.planting || [])];
+        const bakeFullLods = new Set(pieces.filter(piece => piece.object_kind === 'lamp')
+          .map(piece => (piece.asset || kit.furniture?.[piece.kind] || '').replace(/^polyhaven:/, '')));
+        const view = await mountTwin(host, { plan, kit: {...kit, bakeOnly: true, bakeFullLods}, round: house.round, site: house.site, stage: house.stage, tier: 'max',
+          liveUpdates: false, bake: { mount: (v, r) => { root = r; } } });
+        view.lighting = house.lighting;
+        return { view, dispose: () => view.dispose() };
+      } finally { houseFiles = null; }
     },
     bake: async (view, snapshot, report, signal, { expectedKey, jobId, forceRound, beginCommit, setBakedIds }) => {
       await waitForHouse(view, undefined, signal);

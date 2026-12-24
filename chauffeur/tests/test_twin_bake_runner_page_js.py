@@ -75,6 +75,23 @@ await test('snapshot layout, twin and revision never hit network',async()=>{
 await test('idle claims every ten seconds',async()=>{
  const h=harness({idle:true});await h.runner.step();await h.runner.step();assert.deepEqual(h.delays,[10000,10000]);assert.equal(h.counts.bakes,0);
 });
+await test('the queued job reports house files and lighting preparation before the first lamp',async()=>{
+ const events=[], statuses=[];let now=0;
+ const r=createRunner({runner:'pc',now:()=>now,
+  api:async(path,init={})=>{
+   if(path.endsWith('/claim'))return response({job});
+   if(path.endsWith('/house'))return response(house);
+   if(path.endsWith('/progress'))events.push(JSON.parse(init.body).phase);
+   return response({});
+  },
+  mount:async(h,a,report)=>{now+=2000;report(12);return {view:{},dispose(){}};},
+  bake:async()=>{now+=2000;},status:s=>statuses.push(s),reload(){}});
+ assert.equal(await r.step(),'reload');
+ assert.ok(statuses.some(s=>s.includes('Loading the house on the PC')));
+ assert.ok(statuses.some(s=>s.includes('12 files requested')));
+ assert.ok(statuses.some(s=>s.includes('Preparing lighting on the PC')));
+ assert.deepEqual(events.slice(0,3),['loading','loading:12','preparing']);
+});
 await test('idle shows last error retained across a reload',async()=>{
  let shown;
  const r=createRunner({api:async()=>response({job:null}),runner:'pc',status:s=>shown=s,lastError:'previous bake failed',sleep:async()=>{}});
@@ -145,6 +162,32 @@ await test('begin saving handles 401 and 409 immediately',async()=>{
   assert.deepEqual(h.delays,code===401?[60000]:[]);
   assert.equal(h.counts.cancelled,1);
  }
+});
+await test('Cancel during the begin saving retry wait stops the detached save',async()=>{
+ let tick, cancel=false, attempts=0, pending, now=0;
+ const delay=Promise.withResolvers();
+ const native=globalThis.setInterval, clear=globalThis.clearInterval;
+ globalThis.setInterval=fn=>{tick=fn;return 1;};globalThis.clearInterval=()=>{};
+ const r=createRunner({runner:'pc',now:()=>now,mount:async()=>({view:{},dispose(){}}),
+  api:async path=>{
+   if(path.endsWith('/claim'))return response({job});
+   if(path.endsWith('/house'))return response(house);
+   if(path.endsWith('/progress'))return response({cancel});
+   if(path.endsWith('/begin-commit')){attempts++;return response({},503);}
+   return response({});
+  },
+  bake:async(v,a,report,signal,{beginCommit})=>{
+   pending=beginCommit();
+   pending.catch(()=>{});
+   await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+  },
+  sleep:async()=>{cancel=true;now+=3000;tick();await delay.promise;},status(){},reload(){}});
+ try{
+  assert.equal(await r.step(),'reload');
+  delay.resolve();
+  assert.equal(await pending,false);
+  assert.equal(attempts,1);
+ }finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
 });
 await test('cancel during a light aborts the active bake',async()=>{
  let count=0; // Cancellation after initial heartbeat.
@@ -415,6 +458,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
  for(const name of ['plan','round','site','stage'])assert.deepEqual(mounts[0][name],house[name]);
  assert.equal(globalThis.bootOptions.mode,'auto');assert.equal(globalThis.bootOptions.expectedKey,job.key);
  assert.equal(mounts[0].liveUpdates,false);
+ assert.equal(mounts[0].kit.bakeOnly,true);
  assert.deepEqual(await (await globalThis.bootOptions.api('api/house/live?draft=1')).json(),house.live);
  assert.ok(headers.every(h=>h===null));assert.ok(!location.href.includes('runner_code'));assert.equal(items.has('chf.bake-runner.token'),false);
  assert.equal(globalThis.bootOptions.forceRound,force?job.id:null);

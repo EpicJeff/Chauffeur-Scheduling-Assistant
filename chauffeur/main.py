@@ -1555,11 +1555,11 @@ async def add_no_cache_headers(request: Request, call_next):
             and response.status_code == 200
             and response.headers.get('Cache-Control') == 'private, max-age=86400'):
         return response
-    if (request.url.path.startswith('/api/house/twin/materials/')
-            and response.status_code == 200 and 'immutable' in response.headers.get('Cache-Control', '')):
-        return response
-    if (request.url.path.startswith('/api/house/twin/imports/')
-            and response.status_code == 200 and response.headers.get('Cache-Control') == 'no-cache'):
+    if (request.url.path.startswith(tuple('/api/house/twin/' + part + '/'
+                                          for part in ('materials', 'imports', 'library', 'kit')))
+            and response.status_code in (200, 206, 304)
+            and response.headers.get('Cache-Control') in ('private, no-cache',
+                                                          'private, max-age=31536000, immutable')):
         return response
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -9232,14 +9232,38 @@ def house_material_get(id: str):
     return _material_call(twin_materials.get, id)
 
 
+def _twin_asset_headers(etag, cache_control='private, no-cache'):
+    return {'ETag': etag, 'Cache-Control': cache_control,
+            'Vary': 'Cookie, Authorization, X-Member-Token, X-Device-Token, X-Service-Token, X-Runner-Token'}
+
+
+def _twin_asset_unchanged(request, etag):
+    tags = (tag.strip().removeprefix('W/') for tag in request.headers.get('If-None-Match', '').split(','))
+    return any(tag in ('*', etag) for tag in tags)
+
+
+def _twin_asset_file(request, path, *, media_type=None, immutable=False):
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail='Twin asset unavailable.') from exc
+    # Revisions, restores and atomic file replacements can all reuse a URL.
+    etag = f'"{stat.st_dev:x}-{stat.st_ino:x}-{stat.st_mtime_ns:x}-{stat.st_ctime_ns:x}-{stat.st_size:x}"'
+    headers = _twin_asset_headers(etag, 'private, max-age=31536000, immutable' if immutable else 'private, no-cache')
+    headers['X-Content-Type-Options'] = 'nosniff'
+    if _twin_asset_unchanged(request, etag):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, headers=headers, media_type=media_type, stat_result=stat)
+
+
 @app.get('/api/house/twin/materials/{id}/{file:path}')
-def house_material_file(id: str, file: str):
+def house_material_file(request: Request, id: str, file: str):
     from services import twin_materials
     try:
         path = twin_materials.file_path(id, file)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return FileResponse(path, headers={'Cache-Control': 'public, max-age=31536000, immutable'})
+    return _twin_asset_file(request, path, immutable=True)
 
 
 @app.post('/api/house/materials')
@@ -9303,7 +9327,7 @@ def house_material_delete(id: str, request: Request):
 
 
 @app.get("/api/house/twin/library/{asset_id}/{name:path}")
-def house_twin_library_file(asset_id: str, name: str):
+def house_twin_library_file(request: Request, asset_id: str, name: str):
     from services import twin_library
     asset = twin_library.manifest().get(asset_id)
     if asset is None or name not in asset['files']:
@@ -9315,7 +9339,7 @@ def house_twin_library_file(asset_id: str, name: str):
     path = os.path.join(directory, name)
     if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail='Twin asset unavailable.')
-    return FileResponse(path)
+    return _twin_asset_file(request, path)
 
 
 @app.get('/api/house/twin/imports')
@@ -9452,7 +9476,7 @@ def house_model_reset(asset_id: str, body: dict, request: Request):
 
 
 @app.get('/api/house/twin/imports/{asset_id}/{name:path}')
-def house_twin_import_file(asset_id: str, name: str):
+def house_twin_import_file(request: Request, asset_id: str, name: str):
     from services import twin_imports
     entry = twin_imports.get(asset_id)
     if not entry or name not in entry['files']:
@@ -9460,8 +9484,7 @@ def house_twin_import_file(asset_id: str, name: str):
     suffix = name.rsplit('.', 1)[-1].lower()
     media = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'webp': 'image/webp',
              'gltf': 'model/gltf+json', 'glb': 'model/gltf-binary'}.get(suffix, 'application/octet-stream')
-    return FileResponse(twin_imports.root() / asset_id / name,
-                        headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache'}, media_type=media)
+    return _twin_asset_file(request, twin_imports.root() / asset_id / name, media_type=media)
 
 
 @app.post('/api/house/editor/imports')
@@ -9604,12 +9627,18 @@ def house_twin_perf_get():
 
 
 @app.get("/api/house/twin/kit/{kit_id}")
-def house_twin_kit_api(kit_id: str):
+def house_twin_kit_api(request: Request, kit_id: str):
     from services import twin_library
     try:
-        return twin_library.kit(kit_id)
+        response = JSONResponse(twin_library.kit(kit_id))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='No such twin kit.') from exc
+    etag = '"' + hashlib.sha256(response.body).hexdigest() + '"'
+    headers = _twin_asset_headers(etag)
+    if _twin_asset_unchanged(request, etag):
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
+    return response
 
 
 @app.post("/api/house/twin/sources")

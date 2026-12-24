@@ -1,7 +1,7 @@
 import { assignChannels, CHANNEL_FALLBACK, CHART_STATS, fingerprint, atlasMesh } from './atlas.js';
 import { createLampShadows, renderPage, roomFills, dilateCharts, encodeSumPages, filterCharts } from './bake_pass.js';
 import { withBakeLease, bakeHTTPError } from './bake_lock.js';
-import { reachLights, lightSource } from './reach.js';
+import { reachLights, reachMaterials, lightSource } from './reach.js';
 import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
 import { encodeSlots, decodeSlots, sameSlots } from './slots.js';
 import { matchesEntry, cheapSignatures, lightFreshness, lightOccluders, pageDamage } from './freshness.js';
@@ -96,7 +96,7 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
   const offsets = banks.map(b => { const n = offset; offset += b.addressPages ?? b.pages; return n; });
   const entries = {};
   const byChart=banks.map(b=>new Map(b.charts.map(c=>[c.id,c])));
-  const address=new Int32Array(12);
+  const address=new Int32Array(12), addressBytes=new Uint8Array(address.buffer);
   for (const light of lights) {
     const s = slots[light.device]; if (!s) continue;
     const location=fingerprint(), usedPages=new Set();
@@ -108,7 +108,7 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
       address[3]=r.x;address[4]=r.y;address[5]=r.w;address[6]=r.h;
       address[7]=s?.page ?? -1;address[8]=s?.x ?? -1;address[9]=s?.y ?? -1;
       address[10]=s?.w ?? -1;address[11]=s?.h ?? -1;
-      location.add(address);
+      location.add(addressBytes);
     };
     if (s.assignments) for (const a of s.assignments) visit(byChart[a.bank].get(a.chart),a.bank);
     else for (const c of banks[s.bank].charts) if ((s.receivers || [s.room]).includes(c.room)) visit(c,s.bank);
@@ -129,6 +129,31 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
     densities: { room: layout.room.density } };
 }
 
+export function reuseBakeLayout() {
+  let source, layouts = [];
+  return (atlas, layout, lights, history, published = {}, records = {}, materials = {}) => {
+    if (atlas !== source) { source = atlas; layouts = []; }
+    // The mounted runner's atlas owns its applied geometry. Finishes can
+    // settle later, even when the catalogue still has the same revision.
+    const input = JSON.stringify([atlas.key, atlas.room.plan, layout, lights, history,
+      lights.filter(light => light.kind === 3).map(light => published[light.device]?.scale),
+      records, materials, reachMaterials(atlas.room)]);
+    const found = layouts.findIndex(entry => entry.input === input);
+    const cached = found < 0 ? {input, packed: bakeLayout(atlas, layout, lights, history, published, records, materials)}
+      : layouts.splice(found, 1)[0];
+    // Startup alternates between published ownership and its proposed replacement.
+    layouts.unshift(cached);
+    if (layouts.length > 2) layouts.pop();
+    const packed = cached.packed;
+    // Rendering owns light/entry scales and may clear the reset flag. Bank
+    // charts keep the atlas's face identities for receiver bindings.
+    return {...packed, lights: packed.lights.map(light => ({...light})),
+      entries: structuredClone(packed.entries),
+      ownership: {...packed.ownership, lights: Object.assign(Object.create(null), packed.ownership.lights)},
+      offsets: [...packed.offsets], banks: [...packed.banks]};
+  };
+}
+
 export function realtimeReason(packed, id) {
   if (packed.entries[id]) return null;
   const light = packed.lights.find(l => l.device === id);
@@ -147,7 +172,7 @@ async function exists(api, url) {
 export function createBaker(view, { renderer, atlas, layout, lights, api: request, codec, force = false, forceRound = null,
   round = view.round ?? null, lighting = view.lighting ?? null, owner = null, damaged = [], inspectLegacy = false,
   onGrid = () => {}, damagedGrids = [], records = null, unattended = false, jobId = null, onPhase = () => {},
-  beginCommit, startupDamage = [] }) {
+  beginCommit, startupDamage = [], layoutFor = bakeLayout }) {
   const plan = view.bakePlan || view.plan, enabled = ['high', 'max'].includes(view.tier);
   const inputLights = lights; // reachLights adds derived, metre-valued ranges.
   const inputs = enabled ? keyInputs(view) : null;
@@ -288,7 +313,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     assignmentHistory=m?.ownership;
     const copies = placedCopies(atlas.room.plan, records), modelInputs = copyInputs(records, view.materialManifest);
     shadowEvidence = new Map(inputLights.map(l => [l.device, lightOccluders(atlas.room.plan, l, copies, modelInputs)]));
-    packed=bakeLayout(atlas,layout,lights,assignmentHistory,m?.lights,records,view.materialManifest);
+    packed=layoutFor(atlas,layout,lights,assignmentHistory,m?.lights,records,view.materialManifest);
     lights=packed.lights;
     if (m?.forceRound === activeForce) forcePending = false;
     if (!forcePending) activeForce = m?.forceRound || null;
@@ -347,7 +372,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     const latest = await readManifest();
     if((unattended || latest?.ownership) && !sameSlots(latest?.ownership,assignmentHistory)) {
       assignmentHistory=latest?.ownership;
-      packed=bakeLayout(atlas,layout,inputLights,assignmentHistory,latest?.lights,records,view.materialManifest);
+      packed=layoutFor(atlas,layout,inputLights,assignmentHistory,latest?.lights,records,view.materialManifest);
       lights=packed.lights;
     }
     // A reload or another desk can have advanced this same force while we waited.
