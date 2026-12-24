@@ -167,6 +167,8 @@ READERS = [
     # §4.6 shared screens
     ((R, 'POST', '/api/house/bakes/{key}/grid/{name}.bin'), 'NONE', (), 'binary visibility grid; auth PARENTS and bake lease'),
     ((R, 'GET', '/api/house/bakes/{key}/grid/{name}.bin'), 'NONE', (), 'binary visibility grid; auth WALL_OR_SERVICE'),
+    ((R, 'POST', '/api/house/bakes/{key}/raw/{name}.bin'), 'NONE', (), 'binary lamp checkpoint; auth PARENTS and bake lease'),
+    ((R, 'GET', '/api/house/bakes/{key}/raw/{name}.bin'), 'NONE', (), 'binary lamp checkpoint; auth PARENTS'),
     *[((R, method, path), 'NONE', (), 'model asset metadata; auth WALL_OR_SERVICE reads, PARENTS writes')
       for method, path in [
           ('GET', '/api/house/models'), ('GET', '/api/house/models/{asset_id}'),

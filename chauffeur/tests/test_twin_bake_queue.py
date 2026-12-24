@@ -116,11 +116,16 @@ def test_stale_jobs_and_connected_window():
     with patch.object(queue, '_now', return_value=131):
         assert not queue.status()['runner']['connected']
         assert queue.status()['active']['state'] == 'running'
-    with patch.object(queue, '_now', return_value=221):
+    with patch.object(queue, '_now', return_value=219):
+        assert queue.status()['active']['claimed_by'] == 'pc'
+    with patch.object(queue, '_now', return_value=220):
         current = queue.status()['active']
         assert current['state'] == 'queued' and current['claimed_by'] is None
         assert current['progress']['done'] == 2
         assert queue.claim('new')['id'] == job['id']
+        raises(PermissionError, queue.progress, job['id'], 'pc', 3, 4, 'lights')
+        raises(PermissionError, queue.finish, job['id'], 'pc', True)
+        assert queue.status()['active']['claimed_by'] == 'new'
         queue.cancel(job['id'])
     with patch.object(queue, '_now', return_value=342):
         assert queue.claim('new') is None
@@ -263,6 +268,198 @@ def test_finish_publish_results():
         assert call.call_count == (expected != 'skipped-draft-changed')
         if expected == 'published':
             assert ts.published_bake_key() == KEY
+
+
+def test_finish_cancel_matches_only_the_complete_job_result():
+    bakes = queue.twin_bakes
+    cases = ('no-write', 'old', 'wrong-round', 'incomplete', 'this-job')
+
+    def rename(model):
+        model['buildings'][0]['rooms'][0]['name'] = 'Same lighting'
+        return model
+
+    for force in (False, True):
+        for saved in cases + (('partial-force',) if force else ()):
+            seed()
+            job = queue.enqueue(ts.current_id(), KEY, True, None, force)
+            job_id, round_id = job['id'], job['round']
+            queue.claim('pc')
+            legacy_manifest(KEY, round_id)
+            if saved != 'no-write':
+                manifest_round = ts.update_model(rename) if saved == 'wrong-round' else round_id
+                assert ts.round_lighting(manifest_round) == ts.round_lighting(round_id)
+                body = {**bakes.read_manifest(KEY),
+                        'bakeJob': job_id if saved != 'old' else 'b' * 16,
+                        'round': manifest_round, 'complete': saved != 'incomplete',
+                        'lights': {'lamp': {'key': KEY, 'page': 0, 'channel': 0}}}
+                if force:
+                    body['lights']['lamp']['forceRound'] = 'other-job' if saved == 'partial-force' else job_id
+                bakes.lease(KEY, 'pc', 'acquire')
+                bakes.save_manifest(KEY, body, 'pc')
+                bakes.lease(KEY, 'pc', 'release')
+            queue.cancel(job_id)
+            with patch.object(twin_publish, 'publish') as publish:
+                result = queue.finish(job_id, 'pc', False, baked_ids=['lamp'])
+            expected = 'done' if saved == 'this-job' else 'cancelled'
+            assert result['state'] == expected, (force, saved, result)
+            assert result['publish_result'] is None
+            publish.assert_not_called()
+            assert queue.status()['recent'][0]['force'] is force
+
+
+def test_replacement_waits_for_commit_and_skips_old_publish():
+    seed()
+    job = add(publish=True)
+    job_id = job['id']
+    queue.claim('pc')
+    assert queue.begin_commit(job_id, 'pc') == {'commit': True}
+    successor = add('c' * 16)
+    assert queue.get(job_id)['cancel_requested']
+    assert queue.claim('other') is None
+    assert queue.progress(job_id, 'pc', 1, 1, 'Saving') == {'cancel': False}
+    body = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True, 'bakeJob': job_id}
+    bakes = queue.twin_bakes
+    bakes.lease(KEY, 'pc', 'acquire')
+    queue.save_manifest(KEY, body, 'pc')
+    bakes.lease(KEY, 'pc', 'release')
+    with patch.object(twin_publish, 'publish') as publish:
+        result = queue.finish(job_id, 'pc', True)
+        publish.assert_not_called()
+    assert result['state'] == 'done' and 'committing' not in result
+    assert queue.claim('other')['id'] == successor['id']
+
+
+def test_incomplete_save_reopens_cancel_and_releases_replacement():
+    seed()
+    job = queue.enqueue(ts.current_id(), KEY, False, None, force=True)
+    job_id = job['id']
+    queue.claim('pc')
+    queue.begin_commit(job_id, 'pc')
+    bakes = queue.twin_bakes
+    body = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': False, 'bakeJob': job_id}
+    bakes.lease(KEY, 'pc', 'acquire')
+    queue.save_manifest(KEY, body, 'pc')
+    bakes.lease(KEY, 'pc', 'release')
+    queue.cancel(job_id)
+    assert queue.progress(job_id, 'pc', 1, 4, 'bake') == {'cancel': True}
+    replacement = add('c' * 16)
+    assert queue.claim('other') is None
+    result = queue.finish(job_id, 'pc', False)
+    assert result['state'] == 'cancelled' and result['partial_manifest_saved']
+    assert queue.claim('other')['id'] == replacement['id']
+
+
+def test_complete_save_survives_overwrite_before_finish_or_stale():
+    for ending in ('finish', 'failed readback', 'stale', 'reclaim'):
+        seed()
+        with patch.object(queue, '_now', return_value=100):
+            job = add(publish=True)
+            job_id = job['id']
+            queue.claim('pc')
+            queue.begin_commit(job_id, 'pc')
+            bakes = queue.twin_bakes
+            body = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True, 'bakeJob': job_id}
+            bakes.lease(KEY, 'pc', 'acquire')
+            queue.save_manifest(KEY, body, 'pc')
+            bakes.save_manifest(KEY, {**body, 'bakeJob': 'b' * 16}, 'pc')
+            bakes.lease(KEY, 'pc', 'release')
+            if ending != 'reclaim':
+                queue.cancel(job_id)
+        with patch.object(queue, '_now', return_value=220), patch.object(twin_publish, 'publish') as publish:
+            if ending == 'reclaim':
+                claim = queue.claim('other')
+                assert claim['id'] == job_id and not claim.get('manifest_saved')
+                continue
+            if ending == 'stale':
+                queue.status()
+                result = queue.get(job_id)
+            elif ending == 'failed readback':
+                result = queue.finish(job_id, 'pc', False, 'Unreadable page', baked=1)
+            else:
+                result = queue.finish(job_id, 'pc', True)
+            assert result['state'] == ('failed' if ending == 'failed readback' else 'done')
+            assert result['manifest_saved']
+            publish.assert_not_called()
+
+
+def test_stale_commit_can_be_reclaimed_and_cancelled_before_new_commit():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        job = add()
+        job_id = job['id']
+        queue.claim('pc')
+        assert queue.begin_commit(job_id, 'pc') == {'commit': True}
+    with patch.object(queue, '_now', return_value=220):
+        claim = queue.claim('other')
+        assert claim['id'] == job_id and not claim.get('committing')
+        raises(PermissionError, queue.begin_commit, job_id, 'pc')
+        queue.cancel(job_id)
+        assert queue.begin_commit(job_id, 'other') == {'commit': False}
+        assert queue.progress(job_id, 'other', 0, 1, 'Saving') == {'cancel': True}
+
+
+def test_stale_cancelled_job_checks_its_saved_result():
+    for saved in (False, True):
+        for sweep in ('claim', 'status'):
+            seed()
+            with patch.object(queue, '_now', return_value=100):
+                job = add(publish=True)
+                job_id = job['id']
+                queue.claim('pc')
+                queue.begin_commit(job_id, 'pc')
+                queue.cancel(job_id)
+                if saved:
+                    bakes = queue.twin_bakes
+                    bakes.lease(KEY, 'pc', 'acquire')
+                    queue.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': job['round'],
+                                              'complete': True, 'bakeJob': job_id}, 'pc')
+                    bakes.lease(KEY, 'pc', 'release')
+            with patch.object(queue, '_now', return_value=220), patch.object(twin_publish, 'publish') as publish:
+                queue.claim('other') if sweep == 'claim' else queue.status()
+                result = queue.get(job_id)
+                assert result['state'] == ('done' if saved else 'failed')
+                assert result['error'] == (None if saved else 'The PC stopped while saving the lighting. Bake again.')
+                assert 'committing' not in result
+                publish.assert_not_called()
+
+
+def test_failed_result_marks_only_its_own_saved_manifest():
+    for saved, late_cancel in ((False, False), (True, False), (True, True)):
+        seed()
+        job = add(publish=late_cancel)
+        queue.claim('pc')
+        if late_cancel:
+            queue.begin_commit(job['id'], 'pc')
+            queue.cancel(job['id'])
+        bakes = queue.twin_bakes
+        bakes.lease(KEY, 'pc', 'acquire')
+        bakes.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True,
+                                  'bakeJob': job['id'] if saved else 'b' * 16}, 'pc')
+        bakes.lease(KEY, 'pc', 'release')
+        result = queue.finish(job['id'], 'pc', False, 'Unreadable page', baked=1)
+        assert result['state'] == 'failed' and result['error'] == 'Unreadable page'
+        assert result['publish_result'] is None
+        assert result.get('manifest_saved', False) is saved
+        assert queue.status()['recent'][0].get('manifest_saved', False) is saved
+
+
+def test_finish_without_manifest_write_cleans_raw_best_effort():
+    bakes = queue.twin_bakes
+    for delete_fails in (False, True):
+        seed()
+        job = add()
+        queue.claim('pc')
+        directory = legacy_manifest(KEY, job['round'])
+        raw = directory / 'raw'
+        raw.mkdir()
+        (raw / 'lamp.bin').write_bytes(b'record')
+        if delete_fails:
+            with patch.object(bakes.shutil, 'rmtree', side_effect=PermissionError) as delete:
+                assert queue.finish(job['id'], 'pc', True)['state'] == 'done'
+            delete.assert_called_once_with(raw)
+        else:
+            assert queue.finish(job['id'], 'pc', True)['state'] == 'done'
+            assert not raw.exists()
 
 
 def test_persistence_and_history():

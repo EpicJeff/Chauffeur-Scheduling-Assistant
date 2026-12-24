@@ -18,20 +18,28 @@ function harness(extra={}){
  const api=async(path,init={})=>{
   events.push([path,init.body && JSON.parse(init.body)]);
   if(extra.deny?.(path))throw Object.assign(new Error('refused'),{status:401});
+  if(extra.timeout?.(path))throw new DOMException('signal timed out','TimeoutError');
   if(path.endsWith('/claim'))return response({job:extra.idle?null:job});
   if(path.endsWith('/house'))return response(house);
   if(path.endsWith('/progress'))return response({cancel:!!extra.cancel},extra.progressStatus?.(++progressCalls)||200);
+  if(path.endsWith('/begin-commit')){
+   const code=extra.beginReply?.();
+   if(code==='lost')throw new TypeError('lost reply');
+   return response({commit:extra.commit},code||200);
+  }
   if(path.endsWith('/finish'))return response({},extra.finishStatus?.(++finishCalls)||200);
   return response({});
  };
  const runner=createRunner({api,runner:'pc-test',mount:async(h,a)=>{
   assert.deepEqual(h,house);assert.equal((await a('api/house/live?draft=1')).status,200);
   return {view:{},dispose(){disposed++;}};
- },renderer:()=>extra.renderer||'',bake:async(v,a,progress,signal)=>{
+ },renderer:()=>extra.renderer||'',bake:async(v,a,progress,signal,{beginCommit})=>{
   bakes++;signal.addEventListener('abort',()=>cancelled++);
   if(extra.key)throw Object.assign(new Error('key-mismatch: '+extra.key),{key:extra.key,parts:extra.parts});
   await progress({done:1,total:2,phase:'bake'},true);
   if(signal.aborted)return;
+  if(extra.commit !== undefined && !await beginCommit())return;
+  if(extra.moreProgress)await progress({done:1,total:2,phase:'bake'},true);
   await progress({done:2,total:2,phase:'complete'},true);
  },now:()=>now,sleep:async ms=>{delays.push(ms);now+=ms;},status:s=>messages.push(s),reload:()=>reloads++,
  lastError:extra.lastError,rememberError:s=>errors.push(s)});
@@ -93,18 +101,50 @@ await test('later heartbeat errors clear mismatch diagnostics before finish',asy
     if(path.endsWith('/progress'))return response({},++progressCalls===2?503:200);
     if(path.endsWith('/finish'))finished=JSON.parse(init.body);return response({});
    },mount:async()=>({view:{},dispose(){}}),bake:async(v,a,report)=>{
-    now=70000;
+    now=300000;
     if(mode==='fault')tick();
     try{await report({done:0,total:1,phase:'bake'});}catch{}
-    if(mode==='fault'){await Promise.resolve();now+=2000;await report({done:0,total:1,phase:'bake'});}
+    if(mode==='fault'){await Promise.resolve();now+=2000;await report({done:0,total:1,phase:'bake'}).catch(()=>{});}
     throw Object.assign(new Error('key-mismatch: other-key'),{key:'other-key',parts:[{id:'plan',label:'Authored plan',key:'abc'}]});
    }});
-  await runner.step();assert.equal(finished.ok,false);assert.match(finished.error,/HTTP 503/);
+  await runner.step();assert.equal(finished.ok,false);assert.equal(finished.error,'The app did not answer for 5 minutes.');
   assert.ok(!Object.hasOwn(finished,'mismatch'),mode+' error must not retain the earlier mismatch');
  }}finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
 });
 await test('cancel response aborts bake and finishes false',async()=>{
  const h=harness({cancel:true});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.bakes,0);
+});
+await test('the runner asks the claimed job to begin saving and stops on refusal',async()=>{
+ for(const commit of [true,false]){
+  const h=harness({commit});await h.runner.step();
+  assert.deepEqual(h.events.find(([path])=>path.endsWith('/begin-commit')),
+    ['api/house/bake-queue/jobs/job1/begin-commit',{runner:'pc-test'}]);
+  assert.equal(h.events.at(-1)[1].ok,commit);
+  assert.equal(h.counts.cancelled,commit?0:1);
+ }
+});
+await test('begin saving retries lost replies and 5xx at most twice',async()=>{
+ for(const losses of [['lost'],[503,'lost'],['lost','lost','lost'],[403]]){
+  const replies=[...losses];
+  const h=harness({commit:true,beginReply:()=>replies.shift()});
+  await h.runner.step();
+  const terminal=losses.length===3||losses[0]===403;
+  assert.equal(h.events.at(-1)[1].ok,!terminal);
+  assert.equal(h.events.filter(([path])=>path.endsWith('/begin-commit')).length,
+    terminal?losses.length:losses.length+1);
+  assert.deepEqual(h.delays,[1000,3000].slice(0,losses[0]===403?0:losses.length));
+  if(losses.length===3)assert.equal(h.events.at(-1)[1].error,'Could not reach the app.');
+ }
+});
+await test('begin saving handles 401 and 409 immediately',async()=>{
+ for(const code of [401,409]){
+  const h=harness({commit:true,beginReply:()=>code});
+  await h.runner.step();
+  assert.equal(h.events.filter(([path])=>path.endsWith('/begin-commit')).length,1);
+  assert.ok(!h.events.some(([path])=>path.endsWith('/finish')));
+  assert.deepEqual(h.delays,code===401?[60000]:[]);
+  assert.equal(h.counts.cancelled,1);
+ }
 });
 await test('cancel during a light aborts the active bake',async()=>{
  let count=0; // Cancellation after initial heartbeat.
@@ -129,22 +169,60 @@ await test('progress queue resumes after rejection',async()=>{
 await test('single progress 503 recovers and finishes ok',async()=>{
  const h=harness({progressStatus:n=>n===1?503:200});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,true);assert.equal(h.counts.reloads,1);
 });
-await test('three consecutive progress failures finish failed',async()=>{
- const h=harness({progressStatus:()=>503});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.reloads,1);
+await test('three late reports followed by an accepted report finish successfully',async()=>{
+ let reports=0;
+ const h=harness({moreProgress:true,timeout:p=>p.endsWith('/progress')&&++reports<=3});await h.runner.step();
+ assert.equal(reports,4);assert.equal(h.events.at(-1)[1].ok,true);assert.equal(h.counts.reloads,1);
+});
+await test('claim, house and finish timeouts use plain wording',async()=>{
+ for(const suffix of ['/claim','/house','/finish']){
+  const h=harness({timeout:p=>p.endsWith(suffix)});await h.runner.step();
+  assert.deepEqual(h.errors,['The app did not answer in time.']);assert.ok(h.messages.every(s=>!s.includes('signal timed out')));
+ }
+});
+await test('an accepted heartbeat resets the five-minute window',async()=>{
+ let clock=0, finished, aborted;
+ const r=createRunner({runner:'pc',now:()=>clock,status(){},reload(){},sleep:async()=>{},
+  api:async(path,init)=>{
+   if(path.endsWith('/claim'))return response({job});
+   if(path.endsWith('/house'))return response(house);
+   if(path.endsWith('/progress')&&![0,150000].includes(clock))throw new TypeError('Failed to fetch');
+   if(path.endsWith('/finish'))finished=JSON.parse(init.body);
+   return response({});
+  },mount:async()=>({view:{},dispose(){}}),bake:async(view,api,report,signal)=>{
+   for(clock of [100000,150000,300000,449999]){
+    await report({done:1,total:2,phase:'bake'},true);
+    assert.equal(signal.aborted,false);
+   }
+   clock=450000;
+   await assert.rejects(report({done:1,total:2,phase:'bake'},true),{message:'The app did not answer for 5 minutes.'});
+   aborted=signal.aborted;
+  }});
+ await r.step();assert.equal(aborted,true);assert.equal(finished.error,'The app did not answer for 5 minutes.');
+});
+await test('lost job stops without sending finish',async()=>{
+ for(const first of [1,2]){
+  const h=harness({progressStatus:n=>n===first?409:200});await h.runner.step();
+  assert.equal(h.events.filter(e=>e[0].endsWith('/progress')).length,first);
+  assert.ok(!h.events.some(e=>e[0].endsWith('/finish')));
+  assert.deepEqual(h.counts,{reloads:1,disposed:first-1,cancelled:first-1,bakes:first-1});
+ }
 });
 await test('long stall attempts heartbeat before faulting; only a failed send faults',async()=>{
  for(const fails of [false,true]){
   const native=globalThis.setInterval,clear=globalThis.clearInterval;let tick,now=0,finished,aborted=false,attempts=0;
   globalThis.setInterval=fn=>(tick=fn,1);globalThis.clearInterval=()=>{};
   const r=createRunner({runner:'pc',now:()=>now,status(){},reload(){},sleep:async()=>{},
-   api:async(p,i)=>{if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);if(p.endsWith('/finish'))finished=JSON.parse(i.body);if(p.endsWith('/progress')){attempts++;return response({},fails&&now>=60000?503:200);}return response({});},
+   api:async(p,i)=>{if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);if(p.endsWith('/finish'))finished=JSON.parse(i.body);if(p.endsWith('/progress')){attempts++;if(fails&&attempts>1)throw new DOMException('signal timed out','TimeoutError');}return response({});},
    mount:async()=>({view:{},dispose(){}}),bake:async(v,a,report,signal)=>{
-    now=70000;assert.equal(signal.aborted,false);assert.equal(attempts,1);tick();
+    for(const elapsed of [30000,60000,297999,300000]){
+     now=elapsed;assert.equal(signal.aborted,false);tick();
     // Drain the timer's attempted heartbeat and its rejection handler.
     try{await report({done:0,total:1,phase:'bake'});}catch{}
-    await Promise.resolve();aborted=signal.aborted;
+     await Promise.resolve();
+    }aborted=signal.aborted;
    }});
-  try{await r.step();assert.equal(attempts,2);assert.equal(aborted,fails);assert.equal(finished.ok,!fails);if(fails)assert.match(finished.error,/HTTP 503/);}
+  try{await r.step();assert.equal(attempts,5);assert.equal(aborted,fails);assert.equal(finished.ok,!fails);if(fails)assert.equal(finished.error,'The app did not answer for 5 minutes.');}
   finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
  }
 });
@@ -197,21 +275,37 @@ await test('house waits for late neighbourhood and then settled yard',async()=>{
  await Promise.resolve();assert.equal(done,false);assert.equal(settled,0);
  ready();await waiting;assert.equal(done,true);assert.equal(settled,1);
 });
+await test('a cancelled claim leaves a pending neighbourhood or yard immediately',async()=>{
+ for(const neighbourhood of [null,{ready:new Promise(()=>{})}]){
+  const abort = new AbortController();
+  const waiting = waitForHouse({neighbourhood,yardSettling:true},async()=>abort.abort(),abort.signal);
+  if(neighbourhood)abort.abort();
+  await waiting;
+ }
+});
 function bakePoll({states,complete=true,cancelAt=null}){
  let clock=0,index=0,starts=0,reads=0;
+ const reports=[];
  const abort=new AbortController();
  const controller={
   state:()=>({key:job.key,done:0,total:0,baked:[],...states[index]}),
   start(){starts++;},
  };
  const run=()=>waitForBake(controller,{expectedKey:job.key,signal:abort.signal,
-  report:async()=>{},readManifest:async()=>{reads++;return {complete};},
+  report:async state=>reports.push(state),readManifest:async()=>{reads++;return {complete};},
   now:()=>clock,sleep:async ms=>{
    clock+=ms;if(++index===cancelAt)abort.abort();
    assert.ok(index<states.length||abort.signal.aborted,'poll ran past the supplied states');
   }});
- return {run,get starts(){return starts;},get reads(){return reads;}};
+ return {run,reports,get starts(){return starts;},get reads(){return reads;}};
 }
+await test('Saving reports held lamp IDs and still waits for the manifest',async()=>{
+ const saving={baking:true,done:2,total:2,baked:['a','a','b'],phase:'Saving'};
+ const h=bakePoll({states:[saving,{settled:true}]});
+ await h.run();
+ assert.deepEqual(h.reports[0],{done:2,total:2,phase:'Saving',baked:2,baked_ids:['a','b']});
+ assert.equal(h.starts,0);assert.equal(h.reads,1);
+});
 await test('startup and active bake wait for settlement, including a house with no lamps',async()=>{
  const h=bakePoll({states:[{checking:true},{baking:true},{settled:true}]});
  await h.run();
@@ -263,9 +357,9 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
  const base='https://host/ingress/';
  registerHooks({load(u,c,n){
   const sources={
-   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)}};options.bake.mount(view,{});return Object.assign(view,{dispose(){globalThis.bootDisposals++;}});}`,
+   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)},holdDrawing(){globalThis.bootDrawingHeld=true;}};options.bake.mount(view,{});return Object.assign(view,{dispose(){globalThis.bootHeldAtDispose=globalThis.bootDrawingHeld;globalThis.bootDrawingHeld=false;globalThis.bootDisposals++;}});}`,
    '/bake/runtime.js':`export function mountBake(view,root,options){
-     globalThis.bootOptions=options;globalThis.bakeMounts++;
+     globalThis.bootHeldAtBake=globalThis.bootDrawingHeld;globalThis.bootOptions=options;globalThis.bakeMounts++;
      let checking=true,settled=false,baked=[];
      if(!globalThis.bootCancelJob)setTimeout(()=>{
        checking=false;settled=true;globalThis.bootSettled=true;
@@ -290,6 +384,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
  },resolve(s,c,n){if(s==='three')return {url:'runner-test:three',shortCircuit:true};return n(s,c);}});
  const progress=[],status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
  globalThis.forceRuns=0;globalThis.bootRetries=0;globalThis.bootCancels=0;globalThis.neighbourReady=null;
+ globalThis.bootDrawingHeld=false;
  globalThis.bootCancelJob=scenario==='cancel';globalThis.bootSettled=false;globalThis.bootIncomplete=scenario==='incomplete';
  globalThis.window={chfBase:'../../'};globalThis.document={getElementById:id=>id==='runner-status'?status:{},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
  globalThis.location={href:base+'house/twin/bake-runner?runner_code=once&runner=pc-test',reload(){reloads++;}};
@@ -312,9 +407,11 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
  try{
   const boot=bootRunner();
   while(!globalThis.neighbourReady)await new Promise(r=>setImmediate(r));
-  assert.equal(globalThis.bakeMounts,0);globalThis.neighbourReady();await boot;
+  assert.equal(globalThis.bakeMounts,0);assert.equal(globalThis.bootDrawingHeld,false);globalThis.neighbourReady();await boot;
  }finally{Date.now=nativeNow;globalThis.setTimeout=nativeTimeout;}
  assert.equal(reloads,1);assert.equal(globalThis.bootDisposals,1);assert.equal(mounts[0].tier,'max');
+ assert.equal(globalThis.bootHeldAtBake,true);assert.equal(globalThis.bootHeldAtDispose,true);
+ assert.equal(globalThis.bootDrawingHeld,false);assert.equal(globalThis.bootOptions.unattended,true);
  for(const name of ['plan','round','site','stage'])assert.deepEqual(mounts[0][name],house[name]);
  assert.equal(globalThis.bootOptions.mode,'auto');assert.equal(globalThis.bootOptions.expectedKey,job.key);
  assert.equal(mounts[0].liveUpdates,false);

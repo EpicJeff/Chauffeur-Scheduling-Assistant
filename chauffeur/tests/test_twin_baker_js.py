@@ -368,7 +368,61 @@ check('test_grid_chunk_published_with_light', async () => {
   assert.equal(next.k1.gridLayout, entry.gridLayout, 'preserving another light retains its grid layout');
   assert.equal(next.h1.gridLayout, entry.gridLayout, 'lights share the run layout');
   assert.equal(ctx.renderer.log.gridSamples.length, 32, 'one accumulation per light');
-  assert.equal(roots, entry.pages.length + next.h1.pages.length + 1, 'whole-static BVH/mask built only once alongside the per-page occluders');
+  assert.equal(roots, 3, 'one static BVH and one set of casters for each of two lamps');
+});
+
+check('shared_shadow_casters_match_independent_pages', async () => {
+  const ctx = await setup(), {createLampShadows, renderPage} = await import(file('static/twin/bake/bake_pass.js'));
+  const {lightSource} = await import(file('static/twin/bake/reach.js'));
+  const modelRoot = new THREE.Group();
+  for (const [i, point] of [k1, k2].entries()) {
+    const model = new THREE.Mesh(new THREE.BoxGeometry(.1,.1,.1), new THREE.MeshStandardMaterial());
+    model.userData.fixtureModel = `fixture-${i}`;
+    model.position.copy(lightSource(job.plan, point).source);
+    modelRoot.add(model);
+  }
+  const charts = ctx.atlas.room.charts, pages = [...new Set(charts.map(c=>c.page))].slice(0,2);
+  assert.equal(pages.length,2);
+  const {bakeLights} = await import(file('static/twin/bake/runtime.js'));
+  const grouped = bakeLights({markers:[],light_fixtures:{multi:[k1,k2].map(point=>({shape:'point',ref:'absolute',at:point.at}))}},null,job.plan)[0];
+  grouped.emitters.forEach((emitter,i)=>{emitter.model_fixture_id=`fixture-${i}`;});
+  for (const [light, grid] of [[k1,false],[grouped,false],[k1,true],[grouped,true]]) {
+    async function draw(shared) {
+      let roots=0, modelReads=0, ready=0, disposed=0;
+      ctx.view.bake = {occlusionRoot(){roots++;return ctx.scene;},modelRoot(){modelReads++;return modelRoot;},modelReady(){ready++;}};
+      const renderer = fakeRenderer(), trace=[], targets=new Set();
+      const setTarget = renderer.setRenderTarget, render = renderer.render;
+      renderer.setRenderTarget = (target,face) => {
+        if (target?.isWebGLCubeRenderTarget) {
+          if (!targets.has(target)) target.addEventListener('dispose',()=>disposed++);
+          targets.add(target); trace.push(['face',face]);
+        }
+        setTarget(target,face);
+      };
+      renderer.render = (scene,camera) => {
+        if (renderer.getRenderTarget()?.isWebGLCubeRenderTarget) trace.push(['depth',renderer.autoClear,
+          scene.overrideMaterial.uniforms.source.value.toArray(),scene.children.map(o=>[o.geometry.uuid,o.userData.modelCopyId,o.matrix.elements])]);
+        render(scene,camera);
+      };
+      const shadows = shared ? await createLampShadows(ctx.view,light) : null;
+      const output = [];
+      try {
+        for (const [i,page] of pages.entries()) output.push(await renderPage(ctx.view,renderer,charts.filter(c=>c.page===page),
+          LAYOUT.room.page,light,LAYOUT,ctx.atlas,{shadows,onSample:grid&&i===0 ? (texture,sample,far)=>
+            trace.push(['grid',sample.source.toArray(),sample.emitter,sample.visibilityWeight??sample.weight,far]) : null}));
+      } finally { shadows?.dispose(); }
+      assert.equal(roots,shared?1:2);
+      assert.equal(ready,roots);
+      assert.equal(targets.size,roots);
+      assert.equal(disposed,targets.size);
+      assert.equal(modelReads,roots*(light.emitters?.length||1));
+      assert.ok(trace.some(([pass,,,meshes])=>pass==='depth'&&meshes.some(mesh=>mesh[1])),'models cast depth');
+      assert.equal(trace.some(([pass])=>pass==='grid'),grid);
+      assert.equal(modelRoot.children.length,2);
+      return {output,trace};
+    }
+    assert.deepEqual(await draw(true),await draw(false));
+  }
 });
 
 check('test_grid_samples_static_cube_before_model_depth', async () => {

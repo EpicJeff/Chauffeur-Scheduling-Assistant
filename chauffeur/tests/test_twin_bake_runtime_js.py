@@ -21,6 +21,7 @@ DRIVER += B.DRIVER[B.DRIVER.index('const building ='):B.DRIVER.index('async func
 DRIVER += r"""
 const B = await import(file('static/twin/bake/baker.js'));
 const { mountBake, lightsOf, objectLightsOf, bakeLights } = await import(file('static/twin/bake/runtime.js'));
+const { waitForBake } = await import(file('static/twin/bake_runner.js'));
 const {applyObject,lampRecord}=await import(file('static/twin/objects.js'));
 const {LampRecords,bindLampRecords,lampRecordsOf}=await import(file('static/twin/lamp_records.js'));
 // What a builder does with a lamp it has placed: its record goes to the registry of the group it stands in.
@@ -31,6 +32,7 @@ const placeLamp=(group,model,piece,id)=>{
 const { copyPoint } = await import(file('static/twin/model_anchors.js'));
 const { ATLAS_TIMEOUT_MS } = await import(file('static/twin/bake/lightmap_material.js'));
 let observeEncode = null;
+let encodeFinished = null;
 class CodecWorker {
   postMessage(job) {
     if(job.kind==='encode')observeEncode?.(job.job);
@@ -38,6 +40,7 @@ class CodecWorker {
       try {
         const result = job.kind === 'encode' ? B.encodePage(E, job.job) : job.kind === 'decode' ?
           B.decodePage(T, job.bytes) : M.transcodePage(T, job.bytes, job.format);
+        if (job.kind === 'encode') encodeFinished?.();
         this.onmessage?.({ data: { id: job.id, result } });
       } catch (error) { this.onmessage?.({ data: { id: job.id, error: error.message } }); }
     });
@@ -139,6 +142,282 @@ await check('runner_expected_key_refuses_before_any_bake_write', async () => {
     assert.equal(desk.renderer.log.renders,0);
   } finally {desk.controller.stop();}
 });
+await check('unattended_mount_reports_saved_lamps_before_publication', async () => {
+  const server = fakeServer(), raw = new Map(), phases = [];
+  const desk = await context('high', server, [k1, h1], {poll: 0,
+    api: async (path, init, next) => {
+      if (!path.includes('/raw/')) return next(path, init);
+      if (init?.method === 'POST') {
+        raw.set(path, await bytesOf(init.body));
+        return new Response('{}');
+      }
+      return raw.has(path) ? new Response(raw.get(path)) : new Response(null, {status: 404});
+    },
+    runtime: {unattended: true, onLight(state) {
+      phases.push({phase: state.phase, baked: state.baked, done: state.done, settled: state.settled,
+        complete: state.complete, manifest: server.manifests.size, pages: server.pages.size});
+    }}
+  });
+  try {
+    await until(() => desk.controller.state().settled || desk.controller.state().error, 'runner settles the batch');
+    assert.equal(desk.controller.state().error, null);
+    assert.equal(desk.controller.state().complete, true);
+    assert.equal(raw.size, 2);
+    assert.equal(server.writes().filter(call => call.method === 'PUT').length, 1);
+    assert.deepEqual(phases.map(p => p.done), [1, 2, 2]);
+    assert.deepEqual(phases.at(-1).baked, [k1.device, h1.device]);
+    assert.equal(phases.at(-1).phase, 'Saving');
+    assert.ok(phases.every(p => !p.complete && !p.settled && !p.manifest && !p.pages));
+  } finally { desk.controller.stop(); }
+});
+for (const saveFails of [false, true]) {
+  await check(saveFails ? 'unattended_partial_publish_failure_stops' : 'unattended_partial_save_cancel_stops', async () => {
+    const abort = new AbortController();
+    const job = {committing: false, cancel: false};
+    let rawWrites = 0, manifestWrites = 0, rendersAtSave;
+    const report = async () => { if (job.cancel && !job.committing) abort.abort(); };
+    const desk = await context('high', null, [k1, k2, h1, c1], {poll: 0, view: {round: 1},
+      runtime: {unattended: true, jobId: 'partial-job', onLight: report,
+        async beginCommit() { job.committing = true; return true; }},
+      async api(path, init, next) {
+        if (path.includes('/raw/') && init?.method === 'POST') {
+          if (++rawWrites === 1) return new Response('', {status: 500});
+        }
+        if (init?.method === 'PUT') {
+          if (++manifestWrites !== 1) return next(path, init);
+          assert.equal(JSON.parse(init.body).complete, false);
+          rendersAtSave = desk.renderer.log.renders;
+          job.cancel = true;
+          if (saveFails) return new Response('', {status: 500});
+          const response = await next(path, init);
+          assert.equal(response.ok, true);
+          // The queue releases the save boundary after accepting an incomplete manifest.
+          job.committing = false;
+          return response;
+        }
+        return next(path, init);
+      }});
+    abort.signal.addEventListener('abort', () => desk.controller.cancel());
+    try {
+      const key = await desk.controller.key();
+      const wait = waitForBake(desk.controller, {expectedKey: key, signal: abort.signal, report,
+        readManifest: async () => desk.server.manifests.get(key),
+        async sleep(ms) {
+          assert.ok(manifestWrites < 2, 'cancelled partial save continued to a second publish');
+          await sleep(ms);
+        }});
+      if (saveFails) {
+        await assert.rejects(wait, /Could not save the bake manifest/);
+        assert.equal(job.committing, true);
+        assert.equal(desk.server.manifests.has(key), false);
+      } else {
+        await wait;
+        assert.equal(abort.signal.aborted, true, 'the job ends cancelled');
+        assert.equal(desk.server.manifests.get(key)?.complete, false);
+      }
+      await until(() => !desk.controller.state().baking, 'partial bake stopped');
+      assert.equal(rawWrites, 1);
+      assert.equal(manifestWrites, 1);
+      assert.equal(desk.renderer.log.renders, rendersAtSave, 'no later lamp was rendered');
+    } finally { desk.controller.stop(); }
+  });
+}
+for (const failure of ['cancel_before', 'cancel', 'upload', 'manifest', 'none', 'readback', 'readback_503', 'readback_competing', 'startup_damage']) {
+  await check('unattended_saving_' + failure, async () => {
+    const server = fakeServer({leaseRequired: true}), raw = new Map();
+    const original = [k1, k2, h1, c1];
+    const moved = [{...k1, at: k1.at.map((v, i) => i === 0 ? v + .5 : v)}, k2, h1, c1];
+    const base = 'api/house/bakes/';
+    const page = (path, init) => init?.method === 'POST' && /\/\d+\.png$/.test(path);
+    const complete = path => new RegExp('^' + base + '[0-9a-f]+$').test(path);
+    const startJob = async (lights, id, key, intercept, beforeCommit) => {
+      const abort = new AbortController();
+      const job = {cancel_requested: false, committing: false, publish: true};
+      const report = async () => {
+        if (job.cancel_requested && !job.committing) abort.abort();
+      };
+      let rawWrites = 0;
+      const desk = await context('high', server, lights, {poll: 0, view: {round: 1},
+        runtime: {unattended: true, expectedKey: key, jobId: id, async beginCommit() {
+          beforeCommit?.(job);
+          if (job.cancel_requested && !job.committing) {
+            await report();
+            return false;
+          }
+          job.committing = true;
+          return true;
+        }},
+        api: async (path, init, next) => {
+          if (path.includes('/raw/')) {
+            if (init?.method === 'POST') {
+              rawWrites++;
+              raw.set(path, await bytesOf(init.body));
+              return Response.json({});
+            }
+            return raw.has(path) ? new Response(raw.get(path)) : new Response(null, {status: 404});
+          }
+          const response = intercept ? await intercept(path, init, next, job, report) : await next(path, init);
+          if (init?.method === 'PUT' && response.ok && JSON.parse(init.body).complete) raw.clear();
+          return response;
+        }});
+      abort.signal.addEventListener('abort', () => desk.controller.cancel());
+      function wait(expectedKey) {
+        const deadline = Date.now() + 40000;
+        return waitForBake(desk.controller, {expectedKey, signal: abort.signal, report,
+          readManifest: async () => server.manifests.get(expectedKey),
+          sleep: async ms => {
+            assert.ok(Date.now() < deadline, 'PC job did not settle');
+            await sleep(ms);
+          }});
+      }
+      async function finish(expectedKey) {
+        await wait(expectedKey);
+        const saved = server.manifests.get(expectedKey)?.bakeJob === id;
+        if (job.cancel_requested) return {state: saved ? 'done' : 'cancelled', published: false};
+        return {state: 'done', published: job.publish};
+      }
+      return {...desk, wait, finish, rawWrites: () => rawWrites};
+    };
+    let desk;
+    try {
+      desk = await startJob(original, 'initial');
+      const key = await desk.controller.key();
+      await desk.wait(key);
+      const before = server.manifests.get(key);
+      assert.equal(before.complete, true);
+      desk.controller.stop();
+
+      let uploads = 0, encodes = 0, firstUpload, changedPage, saved = false, readbacks = 0, injected = false;
+      const originalPages = new Map(server.pages);
+      if (failure === 'startup_damage') {
+        const unreadable = key + '/' + before.lights.k1.pages[0];
+        server.pages.set(unreadable, new Uint8Array([0]));
+        // The stored bytes agree with the receipt, but the codec cannot open them.
+        const receipt = before.pageIntegrity[before.lights.k1.pages[0]];
+        const response = await server.api(base + unreadable + '.png');
+        receipt.size = 1;
+        receipt.digest = response.headers.get('X-Bake-Digest');
+      }
+      encodeFinished = () => { encodes++; };
+      // Make a newly rendered patch byte-different on the fake GPU.
+      FILL.value += .22;
+      const currentLights = failure === 'startup_damage' ? original : moved;
+      desk = await startJob(currentLights, 'changed', key, async (path, init, next, job, report) => {
+        if (page(path, init)) {
+          const index = ++uploads;
+          if (index === 1) firstUpload = encodes;
+          if (failure === 'upload' && index === 2) return new Response('', {status: 500});
+          const response = await next(path, init);
+          if (failure === 'cancel' && index === 1) {
+            job.cancel_requested = true;
+            await report();
+          }
+          if (index === 1) changedPage = path.slice(base.length, -4);
+          return response;
+        }
+        if (complete(path) && init?.method === 'PUT') {
+          if (failure === 'manifest') return new Response('', {status: 500});
+          const response = await next(path, init);
+          if (response.ok) {
+            saved = true;
+            if (failure === 'readback') server.pages.set(changedPage, new Uint8Array([0]));
+            if (failure === 'readback_competing') server.pages.set(changedPage, originalPages.get(changedPage));
+          }
+          return response;
+        }
+        if (saved && complete(path) && (!init?.method || init.method === 'GET')) {
+          readbacks++;
+          if (failure === 'readback_competing' && readbacks === 2) {
+            const pageId = changedPage.slice(key.length + 1);
+            const manifest = structuredClone(server.manifests.get(key));
+            manifest.pageIntegrity[pageId] = before.pageIntegrity[pageId];
+            manifest.bakeJob = 'other-desk';
+            server.manifests.set(key, manifest);
+          }
+        }
+        if (saved && failure === 'readback_503' && !injected && path === base + changedPage + '.png') {
+          injected = true;
+          return new Response(null, {status: 503});
+        }
+        return next(path, init);
+      }, job => { if (failure === 'cancel_before') job.cancel_requested = true; });
+      if (failure === 'upload' || failure === 'manifest' || failure === 'readback') {
+        const error = {upload: /could not save the lightmap/i, manifest: /could not save the bake manifest/i,
+          readback: /damaged stored page/i}[failure];
+        await assert.rejects(desk.wait(key), error);
+      } else {
+        const outcome = await desk.finish(key);
+        assert.deepEqual(outcome, failure === 'cancel_before' ? {state: 'cancelled', published: false}
+          : {state: 'done', published: failure !== 'cancel'});
+      }
+      await until(() => !desk.controller.state().baking, 'interrupted bake releases the lease');
+      desk.controller.stop();
+      encodeFinished = null;
+
+      if (failure === 'cancel_before') {
+        assert.equal(uploads, 0, 'no page writes after a refused commit');
+        assert.deepEqual(server.manifests.get(key), before);
+        return;
+      }
+      if (['none', 'cancel', 'readback_503', 'readback_competing', 'startup_damage'].includes(failure)) {
+        const after = server.manifests.get(key);
+        assert.equal(after.complete, true);
+        assert.equal(after.bakeJob, failure === 'readback_competing' ? 'other-desk' : 'changed');
+        if (failure.startsWith('readback_')) assert.equal(readbacks, 2);
+        if (failure === 'readback_503') assert.ok(injected);
+        for (const [p, receipt] of Object.entries(after.pageIntegrity)) {
+          const response = await server.api(base + key + '/' + p + '.png');
+          assert.equal(response.headers.get('X-Bake-Digest'), receipt.digest);
+        }
+        if (failure !== 'none') return;
+        assert.ok(uploads >= 2 && encodes >= 2, 'multiple pages composed and uploaded');
+        assert.equal(firstUpload, encodes, 'every encode finishes before the first upload');
+        assert.equal(server.manifests.get(key).bakeJob, 'changed', 'complete write identifies its PC job');
+        return;
+      }
+      assert.ok(uploads > 0, 'interruption hit Saving after a page write');
+      const interrupted = server.manifests.get(key);
+      if (failure === 'readback') {
+        assert.equal(readbacks, 2, 'persistent damage was verified twice');
+        assert.equal(interrupted.bakeJob, 'changed');
+        assert.equal(interrupted.complete, true);
+      } else assert.deepEqual(interrupted, before, 'interruption left the old complete manifest');
+      const damaged = new Set();
+      for (const [storedPage, receipt] of Object.entries(interrupted.pageIntegrity)) {
+        const response = await server.api(base + key + '/' + storedPage + '.png');
+        if (response.headers.get('X-Bake-Digest') !== receipt.digest) damaged.add(Number(storedPage));
+      }
+      assert.ok(damaged.size, 'an overwritten page disagrees with the old receipt');
+      assert.equal(raw.size, failure === 'readback' ? 0 : 1, 'the complete PUT clears raw records');
+      FILL.value = .08;
+      desk = await startJob(moved, 'repair', key);
+      await desk.wait(key);
+      assert.equal(desk.controller.state().complete, true);
+      assert.deepEqual(desk.controller.fresh().sort(), original.map(l => l.device).sort());
+      const after = server.manifests.get(key);
+      assert.notEqual(after.lights.k1.key, before.lights.k1.key);
+      const neighbours = original.slice(1).filter(l => before.lights[l.device].pages.some(p => damaged.has(p)));
+      if (failure === 'manifest') assert.ok(neighbours.length, 'fixture shares a damaged page with an untouched lamp');
+      for (const light of original.slice(1)) assert.deepEqual(after.lights[light.device], before.lights[light.device]);
+      const repairedLamps = failure === 'readback'
+        ? original.filter(l => interrupted.lights[l.device].pages.some(p => damaged.has(p))).map(l => l.device)
+        : ['k1', ...neighbours.map(l => l.device)];
+      assert.deepEqual(desk.controller.state().baked.sort(), repairedLamps.sort());
+      assert.equal(desk.rawWrites(), failure === 'readback' ? repairedLamps.length : neighbours.length,
+        'only lamps without records were rendered');
+      if (failure !== 'readback' && !neighbours.length)
+        assert.equal(desk.renderer.log.renders, 0, 'the moved lamp came from its raw record');
+      for (const [p, receipt] of Object.entries(after.pageIntegrity)) {
+        const response = await server.api(base + key + '/' + p + '.png');
+        assert.equal(response.headers.get('X-Bake-Digest'), receipt.digest);
+      }
+    } finally {
+      encodeFinished = null;
+      FILL.value = .08;
+      desk?.controller.stop();
+    }
+  });
+}
 await check('manual_key_prepares_once_without_baking_and_start_uses_that_key', async () => {
   // Keep this atlas cold even when an earlier test populated the shared cache.
   const plan=structuredClone(job.plan);plan.buildings[0].walls[0].from[0]+=.1234567;
@@ -310,6 +589,35 @@ await check('settled_waits_for_round_stamp_and_resets_on_new_run_and_cancel', as
     desk.controller.cancel();
     assert.equal(desk.controller.state().settled,false,'cancel clears settlement');
   } finally { releaseStamp(); desk.controller.stop(); }
+});
+await check('unattended_bake_skips_idle_and_intermediate_display_reads', async () => {
+  const previous = globalThis.requestIdleCallback;
+  async function run(unattended) {
+    let idles = 0, displayReads = 0, readsAtLight = [];
+    globalThis.requestIdleCallback = callback => { idles++; setImmediate(callback); };
+    const desk = await context('high', null, [k1, h1], {poll:0, runtime:{unattended,
+      onLight:() => { readsAtLight.push(displayReads); }}, api(path, init, next) {
+        if (!init?.method && path.endsWith('.png') && init?.headers && init.headers['If-None-Match'] !== '*') displayReads++;
+        return next(path, init);
+      }});
+    try {
+      await until(() => desk.controller.state().settled, 'run finishes and settles');
+      const {complete, settled, stale, baked, error, staleGrids, done, total, grid} = desk.controller.state();
+      assert.equal(complete, true);
+      assert.deepEqual(stale, []);
+      assert.deepEqual(staleGrids, []);
+      assert.equal(error, null);
+      assert.equal(baked.length, 2);
+      assert.equal(idles > 0, !unattended);
+      assert.equal(readsAtLight[0], 0);
+      assert.equal(readsAtLight[1] > 0, !unattended);
+      assert.ok(displayReads > readsAtLight[1], 'final display state is loaded');
+      return {state:{complete, settled, stale, baked, error, staleGrids, done, total, points:grid.points, bytes:grid.bytes},
+        manifests:desk.server.manifests, pages:desk.server.pages, grids:desk.server.grids};
+    } finally { desk.controller.stop(); }
+  }
+  try { assert.deepEqual(await run(true), await run(false)); }
+  finally { globalThis.requestIdleCallback = previous; }
 });
 await check('forced_mount_runs_once_and_resumes_the_same_job', async () => {
   const forceRound = 'forced-job-123';
@@ -1495,6 +1803,44 @@ await check('unsettled_forced_run_retains_intent_for_the_next_attempt', async ()
     assert.equal(desk.controller.state().settled,true);
     assert.ok(Object.values(server.manifests.get(key).lights).every(light=>light.forceRound===force));
   } finally {desk.controller.stop();}
+});
+for (const force of [false, true]) await check(force ? 'unsettled_closing_load_preserves_queued_now'
+  : 'unsettled_closing_load_preserves_cancel_then_bake', async () => {
+  const server = fakeServer({leaseRequired:true}), lights = [k1];
+  const seeded = await context('high',server,lights,{mode:'manual',display:false,poll:0});
+  try { await seeded.controller.start(); } finally { seeded.controller.stop(); }
+  const key = seeded.controller.state().key, saved = server.manifests.get(key);
+  const manifestPath = `api/house/bakes/${key}`;
+  saved.complete = false;
+  let competingWrite = false, closing = false, insideLoad = false, releaseLoad;
+  const gate = new Promise(resolve => { releaseLoad = resolve; });
+  const desk = await context('high',server,lights,{mode:'manual',display:false,poll:0,
+    async api(path,init,next) {
+      if (path === `${manifestPath}/lease`) {
+        const {action} = JSON.parse(init.body);
+        if (!competingWrite && action === 'acquire') {
+          competingWrite = true;
+          delete saved.lights.k1;
+        } else if (competingWrite && action === 'release' && !closing) closing = true;
+      }
+      if (closing && path === manifestPath && !init?.method) { insideLoad = true; await gate; }
+      return next(path,init);
+    }});
+  const first = [], result = [];
+  try {
+    const initial = desk.controller.start(value => first.push(value));
+    await until(() => insideLoad, 'unsettled run waits inside its closing loadPages');
+    assert.equal(desk.controller.state().baking, true);
+    if (!force) desk.controller.cancel();
+    await desk.controller[force ? 'now' : 'start'](value => result.push(value));
+    releaseLoad();
+    await initial;
+    await until(() => result.length === 1, 'the queued press reports');
+    assert.deepEqual(first, force ? [] : [{state:'cancelled'}]);
+    assert.deepEqual(result, [{state:'done',baked:1}]);
+    assert.equal(desk.controller.state().settled, true);
+    assert.equal(server.manifests.get(key).complete, true);
+  } finally { releaseLoad(); desk.controller.stop(); }
 });
 await check('local_press_counts_its_own_lamps_across_retry', async () => retryClock(async advance => {
   const server = fakeServer({leaseRequired:true}); let failed = false;

@@ -1,4 +1,5 @@
 import { withDraft } from '../draft_mode.js';
+import { cancelStatus } from '../editor/bake_queue.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
 import { objectLightAt, objectLightOf, resolveObjectLightPosition, sitePieces } from '../objects.js';
@@ -164,7 +165,7 @@ export function staleLightStatus(ids, names, reasons, grid = false) {
 }
 
 export function mountBake(view, root, { host, mode = 'manual', parent = false, display = true, disabledReason = '', blocked = () => '', controls = view.controls, layout: requestedLayout, poll: pollMs = 10000,
-  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null,
+  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false, jobId = null, beginCommit,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
   // A fetch that rejects is the network being away, which the poll rides out in silence.
@@ -426,10 +427,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       const job = background.active();
       drawnRound = background.round();
       if (job && !running) {
-        status.textContent = job.cancel_requested ? 'Cancelling on the PC'
+        status.textContent = job.cancel_requested ? cancelStatus(job)
           : job.state === 'queued' ? background.connected() ? 'Queued on the PC' : 'PC runner offline'
           : !job.progress?.total ? 'Starting on the PC'
-          : `Baking on the PC: ${job.progress?.done || 0} of ${job.progress?.total || 0}`;
+          : `${job.progress.phase === 'Saving' ? 'Saving lighting on the PC' : 'Baking on the PC'}: ${job.progress.done || 0} of ${job.progress.total || 0}`;
         meter.hidden = job.state !== 'running' || !job.progress?.total;
         meter.max = job.progress?.total || 1; meter.value = job.progress?.done || 0;
         resumeButton.hidden = true;
@@ -451,7 +452,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     }
     if (!valid()) throw new Error('The bake round changed.');
     if (view.yardError) throw view.yardError;
-    if (!document.hidden && globalThis.requestIdleCallback) {
+    if (!unattended && !document.hidden && globalThis.requestIdleCallback) {
       await new Promise(resolve => requestIdleCallback(resolve, { timeout: 100 }));
     } else await yieldTask();
     if (!valid()) throw new Error('The bake round changed.');
@@ -772,7 +773,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!running) progress = { done: lights.length - stale.length, total: lights.length, grid: progress.grid };
     showProgress();
   }
-  async function loadPages() {
+  async function loadPages(verify = false) {
     if (inspectOnly) return loadEditorPages();
     if (!valid() || !pages) return;
     const text = await readManifest(atlas.key); if (!valid() || text === undefined) return;
@@ -809,7 +810,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const wanted = new Set();
     layers.forEach((list, i) => list.forEach(p => wanted.add(packed.offsets[i] + p)));
     for (const p of [...wanted].sort((a, c) => a - c)) {
-      if(preservePages.has(p) && present.has(p) && pageSignature(pageManifest,p)===pageSignature(m,p))continue;
+      if(!verify && preservePages.has(p) && present.has(p) && pageSignature(pageManifest,p)===pageSignature(m,p))continue;
       const etag = etags.get(p), at = locate(p);
       const r = await api(`api/house/bakes/${atlas.key}/${p}.png`, { headers: etag ? { 'If-None-Match': etag } : {} });
       if (!valid()) return;
@@ -822,6 +823,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           changed = true;
         }
         continue;
+      }
+      if (verify && m.complete && !r.ok) {
+        if (r.status === 404) throw new Error(`Lightmap page ${p}: missing stored page`);
+        throw bakeHTTPError(`Could not verify lightmap page ${p}`, r.status);
       }
       if (r.status === 404) {
         if (present.has(p)) { writeLayer(at.texture, at.layer, null); present.delete(p); changed = true; }
@@ -838,7 +843,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           // keep the last complete page, which matches this manifest, and ask
           // again on the next poll. The same mismatch under the same manifest is damage.
           const prior = unpublished.get(p);
-          if (present.has(p) && !(prior && prior.text === text && prior.digest === digest && prior.size === bytes.length)) {
+          if (!verify && present.has(p) && !(prior && prior.text === text && prior.digest === digest && prior.size === bytes.length)) {
             unpublished.set(p, { text, digest, size: bytes.length });
             continue;
           }
@@ -1061,7 +1066,15 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       }
       if (!inspectOnly) packed = bakeLayout(atlas, layout, lights, packed?.ownership, packed?.entries, records, view.materialManifest);
       baker = createBaker(view, { renderer: view.renderer3, atlas, layout, lights, api, codec, forceRound: forceIntent, owner, damaged, inspectLegacy: inspectOnly, records,
-        damagedGrids,
+        damagedGrids, unattended, jobId, beginCommit,
+        startupDamage: unattended ? [...pageErrors.keys()].map(page =>
+          [page, JSON.stringify(pageManifest?.pageIntegrity?.[page])]) : [],
+        async onPhase(phase) {
+          if (!unattended) return;
+          progress = {...bakeProgress(), phase};
+          showProgress();
+          if (phase === 'Saving') await onLight?.(controller.state());
+        },
         onGrid(grid) {
           if (grid.points) progress = {...progress, grid};
           else progress = {...progress, grid:{...progress.grid, foldedOrDropped:grid.foldedOrDropped || 0}};
@@ -1083,7 +1096,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         // A repaired missing chunk can leave the manifest byte-for-byte equal.
         // Recheck existence after this person's step rather than keeping 404s.
         if (inspectOnly) manifestText = null;
-        await loadPages();
+        if (!unattended) await loadPages();
       }
       // A competing publication can change the lights while settle takes the lease.
       const current = () => valid() && mine === generation && input === lightsKey;
@@ -1092,25 +1105,47 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!current()) return;
       const settled = !(await baker.staleLights()).length;
       if (!current()) return;
+      if (settled) {
+        forceIntent = null; retryAttempts = 0;
+        if (inspectOnly) materialDirty = false;
+      }
+      if (inspectOnly) await loadPages();
+      if (unattended) {
+        const verify = async () => {
+          await loadPages(true);
+          if (!current()) return;
+          if (pageReason()) throw new Error(pageReason());
+          if (settled && (missingManifest || pageManifest?.complete !== true))
+            throw new Error('Could not verify the complete bake manifest.');
+        };
+        try { await verify(); }
+        catch (error) {
+          if (error.status === 401) throw error;
+          // Another desk can start uploading as soon as this bake releases its lease.
+          await sleep(500);
+          if (current()) {
+            // A failed read can leave cached pages ahead of the applied manifest.
+            manifestText = null;
+            await verify();
+          }
+        }
+      }
+      if (!current()) return;
       if (!settled) {
-        if (inspectOnly) await loadPages();
-        if (!current()) return;
         if (!automatic && !pendingForce) requested = false;
         return false;
       }
-      forceIntent = null; retryAttempts = 0;
-      if (inspectOnly) { materialDirty = false; await loadPages(); }
-      if (!current()) return;
       settledGeneration = mine;
       // A re-bake asked for while this run was finishing still has to start.
       if (!automatic && !pendingForce) requested = false;
       if (!authPaused) { clearRetry(); manualWait = false; clearFailure(); }
       return settled;
     } catch (error) {
-      if (baker && !baker.forcePending()) forceIntent = null;
+      if (!unattended && baker && !baker.forcePending()) forceIntent = null;
       if (baker) progress = bakeProgress();
       if (valid() && mine === generation && input === lightsKey) reportError(error, 'bake');
     } finally {
+      codec?.stopEncoders();
       running = false; runningGeneration = null; showProgress();
       if (valid() && (pendingForce || pendingRun)) { const f = pendingForce; pendingForce = pendingRun = false; run(f); }
     }
@@ -1201,13 +1236,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // Denied permission settles startup without needing a manifest read.
     state: () => ({ checking: !permissionChecked || allowed && !manifestRead || automatic && !initialized,
       settled: !running && valid() && settledGeneration === generation,
-      complete: valid() && (inspectOnly ? editorManifest : pageManifest)?.complete === true
+      complete: valid() && (!unattended || !running && settledGeneration === generation)
+        && (inspectOnly ? editorManifest : pageManifest)?.complete === true
         && !editedRound && !materialDirty && !lightsReason && manifestText !== null
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
         : !permissionChecked ? 'Checking baked lighting...' : !allowed ? 'Only a parent can bake lighting' : lightsReason),
       staleGrids: [...staleGrids], key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
-      ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || pageReason(),
+      ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || (!unattended ? pageReason() : null),
       ...(mismatch ? {mismatch} : {}) }),
     // Members of a fresh shared channel are fresh: the live layer asks by its own lamp ids.
     fresh: () => valid() ? [...fresh].flatMap(id => [id, ...(lights.find(l => l.device === id)?.members || [])]) : [], light, idle, refresh,

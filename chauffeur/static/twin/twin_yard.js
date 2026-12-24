@@ -337,7 +337,7 @@ function checkoutCardMaterial(pool, src, usedPerSig) {
   return retained;
 }
 
-async function bakePreset(preset, seed, renderer, options, season, { useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null } = {}) {
+async function bakePreset(preset, seed, renderer, options, season, { useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true } = {}) {
   let tree, bounds, size, leaves, cleanup, cpuMs = 0;
   let cpuStart = performance.now();
   if (sourceVariant?.meshes?.length) {
@@ -387,6 +387,7 @@ async function bakePreset(preset, seed, renderer, options, season, { useRenderTa
   camera.position.set(center.x, center.y, center.z + height * 4); camera.lookAt(center);
   let texture;
   try {
+    if (!draw()) return null;
     if (useRenderTarget) {
       // Render directly into a target on the main WebGL context: avoids spinning up
       // a second context (200+ ms), compiling cold shaders, and CPU pixel readback.
@@ -394,6 +395,7 @@ async function bakePreset(preset, seed, renderer, options, season, { useRenderTa
       // keeps their compiled programs alive across sequential looks.
       const pool = cardBakePool(renderer);
       const run = async () => {
+        if (!draw()) return null;
         if (pool.disposed) throw new Error('Card bake renderer disposed');
         const usedPerSig = new Map(), mapped = new Map(), usedRetained = [];
         let workMs = 0, segStart = performance.now();
@@ -426,6 +428,7 @@ async function bakePreset(preset, seed, renderer, options, season, { useRenderTa
             if (pool.disposed) throw new Error('Card bake renderer disposed');
             for (const m of usedRetained) pool.warmed.add(m);
           }
+          if (!draw()) return null;
           const saved = saveBakeState(renderer);
           try { applyBakeState(renderer, target); renderer.clear(); renderer.render(scene, camera); }
           finally { restoreBakeState(renderer, saved); }
@@ -448,7 +451,9 @@ async function bakePreset(preset, seed, renderer, options, season, { useRenderTa
       cpuMs += performance.now() - cpuStart;
       const queued = pool.chain.then(run, run);
       pool.chain = queued.catch(() => {});
-      cpuMs += await queued;
+      const workMs = await queued;
+      if (workMs === null) return null;
+      cpuMs += workMs;
       cpuStart = performance.now();
     } else {
       if (renderer.domElement.width !== 256 || renderer.domElement.height !== 512) renderer.setSize(256, 512, false);
@@ -811,7 +816,7 @@ function waitWith(group, waits, onDispose = () => {}) {
   return wait.signal;
 }
 
-async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, onFireplaceModelLoaded = () => {} } = {}) {
+async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, onFireplaceModelLoaded = () => {} } = {}) {
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
@@ -1238,7 +1243,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         const handEntries = [];
         let yieldStart=performance.now();
         const sharedCard = async (look, seed, holder, sourceVariant=null) => {
-          if(holder.userData.disposed)return null;
+          if(holder.userData.disposed || !drawPlantCards())return null;
           let cache=yardOwner(holder,root).userData.materials;
           let material=cachedPlantCard(cache,look.key,seed), bakeMs=0;
           if(!material){
@@ -1246,11 +1251,12 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
             const reads=bedCardReads.get(cache), readKey=JSON.stringify([look.key,seed]);
             if(!reads.has(readKey)){
               const bake=r=>bakePreset(look.preset,seed,r,look.options,look.season,
-                renderer?{useRenderTarget:true,samples:4,compileAsync:tier==='low'?null:compileAsync,sourceVariant}:{sourceVariant});
+                renderer?{useRenderTarget:true,samples:4,compileAsync:tier==='low'?null:compileAsync,sourceVariant,draw:drawPlantCards}:{sourceVariant,draw:drawPlantCards});
               reads.set(readKey,{users:new Set(),promise:(renderer?bake(renderer):baker?bake(baker):queuePlantBake(bake)).finally(()=>reads.delete(readKey))});
             }
             const pending=reads.get(readKey);pending.users.add(holder);
             const card=await pending.promise;
+            if(!card)return null;
             const release=()=>{if(!pending.released){pending.released=true;card.material.dispose();card.texture.dispose();}};
             if([...pending.users].every(g=>g.userData.disposed)){release();return null;}
             if(holder.userData.disposed)return null;

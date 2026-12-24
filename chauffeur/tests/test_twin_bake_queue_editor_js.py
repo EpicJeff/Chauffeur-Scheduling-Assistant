@@ -163,14 +163,25 @@ await regression('witnessed outcomes last until a press or a different round',as
      [{state:'done',baked:4,publish:true},'Baked 4 lamps'],
      [{state:'done',baked:0},'Lighting was already up to date'],
      [{state:'done'},'Lighting bake finished'],
+     [{state:'done',baked:1,cancel_requested:true},'Saving had already started, so this bake was finished.'],
      [{state:'cancelled'},'Bake cancelled'],
+     [{state:'cancelled',baked:2},'Bake cancelled. 2 finished lamps are kept for the next bake, but not on the house yet.'],
+     [{state:'failed',baked:1,error:'No answer.'},'Bake failed: No answer. 1 finished lamp is kept for the next bake, but not on the house yet.'],
+     [{state:'failed',baked:1,error:'Unreadable page.',manifest_saved:true},'Bake failed: Unreadable page.'],
+     [{state:'cancelled',baked:2,force:true},'Bake cancelled. The house keeps its earlier lighting.'],
+     [{state:'cancelled',baked:2,force:true,partial_manifest_saved:true},'Bake cancelled. Lamps finished before the cancel may already be on the house.'],
+     [{state:'failed',baked:1,error:'The PC stopped while saving the lighting. Bake again.'},
+      'Bake failed: The PC stopped while saving the lighting. Bake again. 1 finished lamp is kept for the next bake, but not on the house yet.'],
+     [{state:'failed',baked:1,force:true,error:'The PC stopped while saving the lighting. Bake again.'},
+      'Bake failed: The PC stopped while saving the lighting. Bake again.'],
+     [{state:'failed',baked:1,force:true,error:'No answer.'},'Bake failed: No answer.'],
      [{state:'failed',error:'GPU gone',publish:true},'Bake failed: GPU gone'],
      [{state:'cancelled',error:'replaced'},null],
    ];
    for (const [i,[fields,message]] of cases.entries()) {
      q.begin(2);assert.equal(q.result(),null);
-     active={id:String(i),round:2,state:'running'};
-     await q.enqueue(2,'key',false);
+     active={id:String(i),round:2,state:'running',force:fields.force ?? false};
+     await q.enqueue(2,'key',false,active.force);
      recent=[{...active,...fields}];active=null;
      document.dispatchEvent(new Event('visibilitychange'));await flush();
      assert.deepEqual(q.result(),message?{state:fields.state,text:message,round:2}:null);
@@ -256,7 +267,10 @@ const button=label=>host.querySelectorAll('button').find(b=>b.textContent===labe
 button('Publish').click();await flush();assert.deepEqual(enqueues,[[2,'atlas-key',true]]);assert.equal(starts,1);
 assert.match(host.textContent,/Queued on the PC/);
 job={...job,state:'running',progress:{done:2,total:3}};listener({active:job,recent:[]});assert.match(host.textContent,/baking 2 of 3/);
+job={...job,progress:{done:3,total:3,phase:'Saving'}};listener({active:job,recent:[]});assert.match(host.textContent,/saving 3 of 3/);
 button('Cancel').click();await flush();assert.deepEqual(cancels,['publish']);
+job={...job,cancel_requested:true};listener({active:job,recent:[]});assert.match(host.textContent,/Cancelling on the PC/);
+job={...job,committing:true};listener({active:job,recent:[]});assert.match(host.textContent,/Finishing the save on the PC/);
 job={...job,state:'done',publish_result:'published'};listener({active:null,recent:[job]});finishedListener(job);await flush();assert.equal(refreshes,1);
 listener({active:null,recent:[job]});await flush();assert.equal(refreshes,1,'terminal updates handled once');
 job={...job,id:'failed',state:'failed',error:'PC lost its GPU'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/Publish failed/);
@@ -283,6 +297,10 @@ await check('offline_queue_strip_and_tab_progress', async () => {
   const output=desk.host.querySelectorAll('output')[0];
   listener({});assert.equal(output.textContent,'PC runner offline');
   connected=true;listener({});assert.equal(output.textContent,'Queued on the PC');
+  job={...job,state:'running',cancel_requested:true};listener({});
+  assert.equal(output.textContent,'Cancelling on the PC');
+  job={...job,committing:true};listener({});assert.equal(output.textContent,'Finishing the save on the PC');
+  job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
   connected=false;listener({});assert.equal(output.textContent,'PC runner offline');
   let release;
   const original=desk.server.api;

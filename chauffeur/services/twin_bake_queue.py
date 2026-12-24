@@ -72,12 +72,22 @@ def _seen(runner, now):
 
 
 def _stale(state, now):
+    # Callers hold the store and queue locks so a cancelled job's receipt can be checked.
     changed = False
     for job in state['jobs']:
         heartbeat = job['heartbeat']
         if job['state'] == 'running' and (heartbeat is None or now - heartbeat >= 120):
-            job.update(state='cancelled' if job['cancel_requested'] else 'queued',
-                       claimed_by=None, heartbeat=None, updated=now)
+            if job['cancel_requested']:
+                if job.get('manifest_saved') or _saved_job_result(job, _ready_manifest(job)):
+                    job.update(state='done', error=None)
+                elif job.get('committing'):
+                    job.update(state='failed', error='The PC stopped while saving the lighting. Bake again.')
+                else:
+                    job['state'] = 'cancelled'
+            else:
+                job['state'] = 'queued'
+            job.pop('committing', None)
+            job.update(claimed_by=None, heartbeat=None, updated=now)
             changed = True
     return changed
 
@@ -137,7 +147,7 @@ def enqueue(round_id, key, publish, asked_by, force=False):
 
 def claim(runner):
     check_runner(runner)
-    with _LOCK:
+    with twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         _seen(runner, now)
         changed = _stale(state, now)
@@ -146,6 +156,8 @@ def claim(runner):
             queued = [j for j in state['jobs'] if j['state'] == 'queued']
             if queued:
                 job = min(queued, key=lambda j: j['created'])
+                job.pop('committing', None)
+                job.pop('manifest_saved', None)
                 job.update(state='running', claimed_by=runner, heartbeat=now, updated=now)
                 changed = True
         if changed:
@@ -180,7 +192,20 @@ def progress(job_id, runner, done, total, phase, baked=None, baked_ids=None):
         job.update(heartbeat=now, updated=now, progress={'done': done, 'total': total, 'phase': phase})
         # Progress always persists the heartbeat that stale detection reads.
         _save(state)
-        return {'cancel': job['cancel_requested']}
+        return {'cancel': job['cancel_requested'] and not job.get('committing', False)}
+
+
+def begin_commit(job_id, runner):
+    """Order the first page upload with Cancel and replacement."""
+    with _LOCK:
+        state, now = _load(), _now()
+        job = _claimed(state, job_id, runner)
+        if job['cancel_requested'] and not job.get('committing'):
+            return {'commit': False}
+        _seen(runner, now)
+        job.update(committing=True, heartbeat=now, updated=now)
+        _save(state)
+        return {'commit': True}
 
 
 def _mismatch(value):
@@ -196,6 +221,54 @@ def _mismatch(value):
     return deepcopy(value)
 
 
+def save_manifest(key, body, owner):
+    if 'bakeJob' not in body:
+        return twin_bakes.save_manifest(key, body, owner)
+    job_id = body['bakeJob']
+    if not isinstance(job_id, str) or not re.fullmatch(r'[0-9a-f]{16}', job_id):
+        raise ValueError('Invalid bake job ID.')
+    # Order the manifest write with Cancel. Once saved, the manifest records
+    # the job that wrote it even if the runner missed the server's response.
+    with twin_store._LOCK, _LOCK:
+        try:
+            state = _load()
+            job = _job(state, job_id)
+        except LookupError as exc:
+            raise twin_bakes.BakeLeaseConflict('The PC bake job has ended.') from exc
+        if (job['state'] != 'running' or (job['cancel_requested'] and not job.get('committing'))
+                or job['key'] != key or job['round'] != body.get('round')):
+            raise twin_bakes.BakeLeaseConflict('The PC bake job has ended or changed.')
+        saved = twin_bakes.save_manifest(key, body, owner)
+        if saved.get('complete') is True:
+            job['manifest_saved'] = True
+        else:
+            job['partial_manifest_saved'] = True
+            job.pop('committing', None)
+        _save(state)
+        return saved
+
+
+def _ready_manifest(job):
+    try:
+        manifest = twin_bakes.read_manifest(job['key'])
+    except (OSError, ValueError):
+        return None
+    lighting = twin_store.round_lighting(job['round'])
+    if (isinstance(manifest, dict) and manifest.get('complete') is True
+            and type(manifest.get('round')) is int and lighting is not None
+            and lighting == twin_store.round_lighting(manifest['round'])):
+        return manifest
+    return None
+
+
+def _saved_job_result(job, manifest):
+    if not manifest or manifest['round'] != job['round'] or manifest.get('bakeJob') != job['id']:
+        return False
+    lights = manifest.get('lights')
+    return not job['force'] or (isinstance(lights, dict) and all(
+        isinstance(entry, dict) and entry.get('forceRound') == job['id'] for entry in lights.values()))
+
+
 def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None):
     if type(ok) is not bool or (error is not None and not isinstance(error, str)):
         raise ValueError('Invalid bake result.')
@@ -205,35 +278,38 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
         _record_baked(job, baked, baked_ids)
         _seen(runner, now)
         job.update(updated=now, heartbeat=now)
-        if job['cancel_requested']:
-            job['state'] = 'cancelled'
+        cancelled = job['cancel_requested']
+        # A real save or readback failure still belongs in the result after a late Cancel.
+        commit_failed = job.pop('committing', False) and not ok and bool(error)
+        manifest = _ready_manifest(job)
+        saved = job.get('manifest_saved') or _saved_job_result(job, manifest)
+        if cancelled and not commit_failed:
+            if saved:
+                job.update(state='done', error=None)
+            else:
+                job['state'] = 'cancelled'
         elif not ok:
             job.update(state='failed', error=error[:300] if error is not None else None)
+            if saved:
+                job['manifest_saved'] = True
             diagnostic = _mismatch(mismatch)
             if diagnostic is not None:
                 job['mismatch'] = diagnostic
+        elif not manifest:
+            job.update(state='failed', error='manifest-incomplete')
         else:
-            try:
-                manifest = twin_bakes.read_manifest(job['key'])
-            except (OSError, ValueError):
-                manifest = None
-            lighting = twin_store.round_lighting(job['round'])
-            ready = (isinstance(manifest, dict) and manifest.get('complete') is True
-                     and type(manifest.get('round')) is int and lighting is not None
-                     and lighting == twin_store.round_lighting(manifest['round']))
-            if not ready:
-                job.update(state='failed', error='manifest-incomplete')
-            else:
-                job['state'] = 'done'
-                if job['publish']:
-                    if twin_store.current_id() != job['round']:
-                        job['publish_result'] = 'skipped-draft-changed'
-                    else:
-                        try:
-                            twin_publish.publish(job['round'], job['key'])
-                            job['publish_result'] = 'published'
-                        except twin_publish.PublishError:
-                            job['publish_result'] = 'skipped-not-ready'
+            job['state'] = 'done'
+            if job['publish']:
+                if twin_store.current_id() != job['round']:
+                    job['publish_result'] = 'skipped-draft-changed'
+                else:
+                    try:
+                        twin_publish.publish(job['round'], job['key'])
+                        job['publish_result'] = 'published'
+                    except twin_publish.PublishError:
+                        job['publish_result'] = 'skipped-not-ready'
+        if job['state'] == 'done':
+            twin_bakes.discard_raw_if_complete(job['key'])
         _save(state)
         return deepcopy(job)
 

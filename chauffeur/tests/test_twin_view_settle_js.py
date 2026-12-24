@@ -517,6 +517,31 @@ await test('yard_async_completion_requests_a_frame_after_build_and_settle',async
   const notify=yard(v).userData.notify;v.dispose();before=draws;notify();assert.equal(draws,before,'disposed view ignores completion');
  }finally{v.dispose();}
 });
+await test('unattended_view_holds_direct_draws_without_intercepting_bake_draws',async()=>{
+ const rendererClass=(await import('three')).WebGLRenderer;
+ const previous=rendererClass.prototype.setAnimationLoop;
+ rendererClass.prototype.setAnimationLoop=function(fn){this.loop=fn;};
+ let view;
+ try{
+  view=await mountTwin(new Element(),{plan:fixture(),kit,tier:'high',liveUpdates:false,bake:false});
+  const renderer=view.renderer3, draw=renderer.render;
+  let draws=0, steps=0;
+  renderer.render=function(...args){draws++;return draw.apply(this,args);};
+  assert.ok(view.ready);assert.equal(typeof renderer.loop,'function');
+  view.frameSteps.add(()=>steps++);
+  view.render();assert.ok(draws>0);
+  view.holdDrawing();
+  assert.equal(renderer.loop,null);
+  assert.equal(view.looping,false);
+  const before=draws;
+  view.render();view.setTime('day');yard(view).userData.notify();
+  assert.equal(draws,before);assert.equal(steps,0);
+  renderer.render(new T.Scene(),new T.Camera());
+  assert.equal(draws,before+1,'offscreen bake passes can still draw');
+  view.dispose();
+  assert.equal(view.frameSteps.size,0);assert.equal(renderer.loop,null);
+ }finally{view?.dispose();rendererClass.prototype.setAnimationLoop=previous;}
+});
 finish();
 """
 

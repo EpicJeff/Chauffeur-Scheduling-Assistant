@@ -70,6 +70,7 @@ def test_runner_scope_including_audit_and_page_query():
             ('POST', '/api/house/bake-queue/claim'),
             ('GET', '/api/house/bake-queue/jobs/{job_id}/house'),
             ('POST', '/api/house/bake-queue/jobs/{job_id}/progress'),
+            ('POST', '/api/house/bake-queue/jobs/{job_id}/begin-commit'),
             ('POST', '/api/house/bake-queue/jobs/{job_id}/finish'),
             ('GET', '/api/house/twin'),
             ('GET', '/api/house/twin/revision'),
@@ -95,6 +96,8 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/bakes/{key}'),
             ('GET', '/api/house/bakes/{key}/{page}.png'),
             ('GET', '/api/house/bakes/{key}/grid/{name}.bin'),
+            ('GET', '/api/house/bakes/{key}/raw/{name}.bin'),
+            ('POST', '/api/house/bakes/{key}/raw/{name}.bin'),
             ('POST', '/api/house/bakes/{key}/lease'),
             ('POST', '/api/house/bakes/{key}/{page}.png'),
             ('POST', '/api/house/bakes/{key}/grid/{name}.bin'),
@@ -111,6 +114,42 @@ def test_runner_scope_including_audit_and_page_query():
                 assert response.status_code == 403, (path, enforcing, response.text)
         # StaticFiles is a public mount, independent of the page's query token.
         assert c.client.get('/static/twin/bake/bake_clock.js').status_code == 200
+
+
+def test_cancel_and_manifest_put_are_ordered():
+    from services import twin_bakes
+    for cancel_first in (True, False):
+        seed()
+        with Ctx() as c, patch.dict(twin_bakes._LEASES, clear=True):
+            headers = {'X-Runner-Token': mint(c), 'X-Bake-Owner': 'cancel-test'}
+            job = c.client.post(QUEUE, headers=c.mum, json={
+                'round': ts.current_id(), 'key': KEY, 'publish': True}).json()
+            path = QUEUE + '/jobs/' + job['id']
+            runner = {'runner': 'cancel-test'}
+            assert c.client.post(QUEUE + '/claim', headers=headers, json=runner).status_code == 200
+            url = '/api/house/bakes/' + KEY
+            old = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True}
+            assert c.client.put(url, headers=headers, json=old).status_code == 200
+            if cancel_first:
+                assert c.client.post(path + '/cancel', headers=c.mum).status_code == 200
+            assert c.client.post(path + '/begin-commit', headers=c.mum, json=runner).status_code == 403
+            assert c.client.post(path + '/begin-commit', headers=headers,
+                                 json={'runner': 'other'}).status_code == 409
+            response = c.client.post(path + '/begin-commit', headers=headers, json=runner)
+            assert response.status_code == 200, response.text
+            assert response.json() == {'commit': not cancel_first}
+            if not cancel_first:
+                assert c.client.post(path + '/cancel', headers=c.mum).status_code == 200
+            progress = c.client.post(path + '/progress', headers=headers,
+                                     json={**runner, 'done': 1, 'total': 1, 'phase': 'Saving'})
+            assert progress.json() == {'cancel': cancel_first}
+            manifest = {**old, 'bakeJob': job['id']}
+            response = c.client.put(url, headers=headers, json=manifest)
+            assert response.status_code == (409 if cancel_first else 200), response.text
+            assert c.client.get(url, headers=headers).json() == (old if cancel_first else manifest)
+            result = c.client.post(path + '/finish', headers=headers, json={**runner, 'ok': False}).json()
+            assert result['state'] == ('cancelled' if cancel_first else 'done'), result
+            assert result['publish_result'] is None
 
 
 def test_http_queue_and_bake_uploads():
@@ -177,6 +216,9 @@ def test_http_queue_and_bake_uploads():
         from test_twin_bakes import png
         page = c.client.post('/api/house/bakes/' + KEY + '/0.png', headers=headers, content=png())
         assert page.status_code == 200, page.text
+        raw = '/api/house/bakes/' + KEY + '/raw/' + 'a' * 32 + '.bin'
+        assert c.client.post(raw, headers=headers, content=b'RLS1lamp').status_code == 200
+        assert c.client.get(raw, headers=headers).content == b'RLS1lamp'
         manifest = c.client.put('/api/house/bakes/' + KEY, headers=headers,
                                 json={'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True})
         assert manifest.status_code == 200, manifest.text
