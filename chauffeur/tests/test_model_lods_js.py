@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import sys
-import tempfile
 
 from twin_live_node_rig import run
 
@@ -10,7 +9,7 @@ from twin_live_node_rig import run
 DRIVER = r'''
 const {MeshoptSimplifier} = await import(file('static/vendor/meshoptimizer-1.3.0/meshopt_simplifier.js'));
 const lods = await import(file('static/twin/model_lods.js'));
-const {simplifyGeometry, makeLod, tierModel, lodLevel, idle,
+const {simplifyGeometry, makeLod, generateLevel, tierModel, lodLevel, idle,
   LOD_RATIOS, LOD_TEXTURE_SIZES, LOD_MAX_ERROR, LOD_SMALL_TRIANGLES,
   LOD_NEAR_RADII, LOD_FAR_RADII, LOD_HYSTERESIS} = lods;
 assert.deepEqual(LOD_RATIOS, [.25, .05]);
@@ -22,9 +21,166 @@ assert.equal(LOD_HYSTERESIS, .1);
 await MeshoptSimplifier.ready;
 const triangles = g => (g.index?.count || g.attributes.position.count) / 3;
 const attrs = g => Object.fromEntries(Object.entries(g.attributes).map(([k,a]) => [k, Array.from(a.array)]));
+const {DEFAULT_LOD_REDUCE} = await import(file('static/twin/model_parts.js'));
+{
+  // Digest of the GLB exported from this fixture before the reducer changes.
+  globalThis.FileReader = class {
+    readAsArrayBuffer(blob) { blob.arrayBuffer().then(value => { this.result = value; this.onloadend?.(); }); }
+  };
+  const {GLTFExporter} = await import('three/addons/exporters/GLTFExporter.js');
+  const paint = new THREE.MeshStandardMaterial({ color: 0x567891 });
+  paint.name = 'paint'; paint.userData.partKey = 'paint';
+  const source = new THREE.Group();
+  source.add(new THREE.Mesh(new THREE.SphereGeometry(2,32,32),paint), new THREE.Mesh(new THREE.BoxGeometry(2,1,4),paint));
+  for (const row of [undefined, { ...DEFAULT_LOD_REDUCE }]) {
+    const level = await generateLevel(source, 25, undefined, Infinity, row);
+    const bytes = await new GLTFExporter().parseAsync(level, { binary: true });
+    assert.equal(createHash('sha256').update(Buffer.from(bytes)).digest('hex'),
+      '19f5156d8d4ba9396fc903925dd8c24e999fc3afa61abadb5290025d417446a3');
+    assert.equal(level.userData.reduceResult, undefined);
+  }
+  const custom = await generateLevel(source, 8, undefined, Infinity, { ...DEFAULT_LOD_REDUCE, drift:.1 });
+  assert.ok(Number.isFinite(custom.userData.reduceResult.error));
+  console.log('ok default Careful matches the pre-change binary GLB digest');
+}
+
+const rowFor = (method, drift = 1, doubled = false) => ({ method, drift, doubled });
+const part = (key, name = key) => {
+  const material = new THREE.MeshStandardMaterial({ name });
+  material.userData.partKey = key;
+  return material;
+};
+const geometryFrom = points => new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(points,3));
+const tri = [0,0,0, 1,0,0, 0,1,0];
+const back = [0,0,0, 0,1,0, 1,0,0];
+const face = mesh => Array.from(mesh.geometry.index.array, index => mesh.geometry.attributes.position.array.slice(index*3,index*3+3));
+const meshFor = (root, key) => root.children.find(mesh => mesh.material.userData.partKey === key);
+const details = model => model.children.map(({geometry,material}) => [material.userData, attrs(geometry), Array.from(geometry.index.array)]);
+{
+  const paint = part('paint'), panel = part('panel'), glass = part('glass');
+  paint.userData.viewingOpaque = true;
+  const positions = geometryFrom([...tri,...tri,...tri]);
+  positions.setAttribute('uv', new THREE.Float32BufferAttribute(Array(18).fill(.25),2));
+  positions.setAttribute('color', new THREE.Float32BufferAttribute(Array(27).fill(.5),3));
+  positions.setAttribute('tangent', new THREE.Float32BufferAttribute(Array(36).fill(1),4));
+  positions.addGroup(0,6,0); positions.addGroup(6,3,1); positions.setDrawRange(3,6);
+  const multi = new THREE.Mesh(positions,[paint,glass]);
+  multi.scale.x = -1; multi.position.x = 2;
+  const second = new THREE.Mesh(geometryFrom(tri),paint); second.position.x = 3;
+  const hidden = new THREE.Group(); hidden.visible = false;
+  hidden.add(new THREE.Mesh(geometryFrom(tri),part('hidden')));
+  const directHidden = new THREE.Mesh(geometryFrom(tri),part('hidden-direct')); directHidden.visible = false;
+  const assembly = new THREE.Group(); assembly.position.z = 4;
+  assembly.add(multi,second);
+  const model = new THREE.Group(); model.add(assembly,hidden,directHidden,new THREE.Mesh(new THREE.BoxGeometry(),panel));
+  const merged = await generateLevel(model,100,undefined,Infinity,rowFor('merge'));
+  assert.deepEqual(merged.children.map(mesh => mesh.material.userData.partKey),['paint','glass','panel']);
+  const paintMesh = meshFor(merged,'paint'), points = face(paintMesh);
+  assert.equal(triangles(paintMesh.geometry),2); assert.equal(triangles(meshFor(merged,'glass').geometry),1);
+  assert.deepEqual(points.map(p => Array.from(p)),[[2,0,4],[2,1,4],[1,0,4],[3,0,4],[4,0,4],[3,1,4]]);
+  assert.equal(paintMesh.geometry.attributes.normal.getZ(0),1,'mirroring preserves outward winding and normal');
+  assert.deepEqual(attrs(paintMesh.geometry).uv,[.25,.25,.25,.25,.25,.25,0,0,0,0,0,0]);
+  assert.deepEqual(attrs(paintMesh.geometry).color,[...Array(9).fill(.5),...Array(9).fill(1)]);
+  assert.equal(paintMesh.geometry.attributes.tangent,undefined);
+  assert.equal(paintMesh.material.userData.viewingOpaque,true);
+  assert.equal(paint.userData.lodDoubled,undefined);
+  for (const unsupported of [
+    new THREE.SkinnedMesh(geometryFrom(tri),paint),
+    new THREE.InstancedMesh(geometryFrom(tri),paint,1),
+    new THREE.Mesh(geometryFrom(tri),paint),
+  ]) {
+    if (!unsupported.isSkinnedMesh && !unsupported.isInstancedMesh) unsupported.geometry.morphAttributes.position = [unsupported.geometry.attributes.position];
+    await assert.rejects(generateLevel(unsupported,100,undefined,Infinity,rowFor('crude')), /Animated models/);
+  }
+  console.log('ok group ranges, draw ranges, mirrored hierarchy, visibility, part separation and missing attributes');
+}
+{
+  const material = part('leaf');
+  const both = new THREE.Mesh(geometryFrom([...tri,...tri, ...back, 0,0,0,0,0,0,1,0,0]),material);
+  const two = await generateLevel(both,100,undefined,Infinity,rowFor('merge'));
+  const one = await generateLevel(both,100,undefined,Infinity,rowFor('merge',1,true));
+  assert.equal(two.userData.reduceResult.triangles,2);
+  assert.equal(one.userData.reduceResult.triangles,1);
+  assert.equal(one.children[0].material.side,THREE.DoubleSide);
+  assert.equal(two.children[0].material.side,THREE.FrontSide);
+  const {applyPartMaterials} = await import(file('static/twin/twin_library.js'));
+  const override = new THREE.MeshStandardMaterial();
+  const record = { id:'leaf', parts:[{ key:'leaf',has_uv:false }], materials:{ leaf:{material:'black_metal'} } };
+  applyPartMaterials(one,record,{}, {modelMaterial:() => override});
+  assert.equal(one.children[0].material.side,THREE.DoubleSide);
+  assert.equal(override.side,THREE.FrontSide);
+  override.color.set('red'); override.dispatchEvent({type:'materialparamschange'});
+  assert.equal(one.children[0].material.color.getHex(),0xff0000);
+  assert.equal(one.children[0].material.side,THREE.DoubleSide);
+  applyPartMaterials(one,{...record,materials:{}},{}, {});
+  assert.equal(one.children[0].material.userData.partKey,'leaf');
+  assert.equal(one.children[0].material.side,THREE.DoubleSide);
+
+  const edge = geometryFrom([...tri, 0,0,0, 0,0,1, 1,0,0, 3,0,0, 4,0,0, 3,1,0]);
+  edge.setAttribute('normal',new THREE.Float32BufferAttribute([
+    ...Array(3).fill([0,0,1]).flat(),...Array(6).fill([0,1,0]).flat(),
+  ],3));
+  edge.setAttribute('uv',new THREE.Float32BufferAttribute([...Array(6).fill(.25),...Array(12).fill(.75)],2));
+  const hard = (await generateLevel(new THREE.Mesh(edge,material),100,undefined,Infinity,rowFor('merge'))).children[0].geometry;
+  assert.deepEqual(Array.from(hard.index.array, index => hard.attributes.uv.getX(index)),[.25,.25,.25,.75,.75,.75,.75,.75,.75]);
+  assert.deepEqual(Array.from(hard.index.array, index => hard.attributes.normal.getZ(index)),[1,1,1,0,0,0,1,1,1]);
+  console.log('ok collapsed and same-winding faces are dropped, opposite faces and hard-edge attributes survive as requested');
+}
+const rowModel = new THREE.Group(), dense = part('dense'), tiny = part('tiny');
+const exactPanel = new THREE.Mesh(new THREE.BoxGeometry(1,2,.05),dense); exactPanel.position.x = 4;
+const tinyMesh = new THREE.Mesh(geometryFrom(tri),tiny);
+tinyMesh.scale.setScalar(.00002); tinyMesh.position.set(6,0,0);
+rowModel.add(new THREE.Mesh(new THREE.SphereGeometry(2,72,72),dense), exactPanel, tinyMesh);
+const fallbackModels = [];
+for (const method of ['merge','crude']) {
+  const loose = await generateLevel(rowModel, 25, undefined, Infinity, rowFor(method, 3));
+  const tight = await generateLevel(rowModel, 1, undefined, Infinity, rowFor(method, .1));
+  assert.ok(loose.userData.reduceResult.reached, JSON.stringify(loose.userData.reduceResult));
+  assert.ok(!tight.userData.reduceResult.reached, JSON.stringify(tight.userData.reduceResult));
+  assert.ok(loose.userData.reduceResult.error <= 3);
+  assert.ok(tight.userData.reduceResult.error <= .1);
+  for (const model of [loose,tight]) {
+    assert.equal(triangles(meshFor(model,'tiny').geometry),1,'a part smaller than the weld grid stays visible');
+    const panels = face(meshFor(model,'dense')).filter(p => p[0] > 3);
+    assert.equal(panels.length,36,'a simple panel stays exact beside a dense connected piece of the same part');
+    assert.equal(Math.min(...panels.map(p=>p[0])),3.5);
+    assert.equal(Math.max(...panels.map(p=>p[0])),4.5);
+  }
+  fallbackModels.push(loose);
+}
+console.log('ok model-wide goal, strict drift, exact panel and tiny-part fallback');
+
+{
+  const {simplifyModel} = await import(file('static/twin/lod_worker.js'));
+  const attempts = [], emptyReducer = {
+    ready: Promise.resolve(),
+    getScale: () => .00002,
+    simplify(indices, positions, stride, target, error, flags) {
+      assert.deepEqual(flags,['Prune']);
+      attempts.push(error);
+      return [new Uint32Array(),0];
+    },
+  };
+  const parts = [0,10].map((x,slot)=>({slot,chunks:[{
+    indices:new Uint32Array([0,1,2]),
+    attributes:{ position:{ itemSize:3, array:new Float32Array([x,0,0,x+.00002,0,0,x,.00002,0]) } },
+  }]}));
+  const welded = await simplifyModel({parts, ratio:.1, reduce:rowFor('merge')},emptyReducer);
+  assert.equal(attempts.length,18,'each empty part gets eight half-error retries');
+  assert.equal(attempts[1],attempts[0]/2);
+  assert.equal(attempts[9],attempts[0],'both parts use the same model-space error');
+  assert.equal(welded.stats.triangles,2,'both parts fall back to their welded faces');
+  console.log('ok empty simplifier results halve the error eight times and keep the welded parts');
+}
+
 const sphere = new THREE.SphereGeometry(2, 224, 224), original = attrs(sphere), originalIndex = Array.from(sphere.index.array);
 sphere.computeBoundingBox();
 assert.ok(triangles(sphere) >= 99000 && triangles(sphere) <= 101000);
+{
+  const overLimit = new THREE.Group(), paint = part('limit');
+  overLimit.add(...Array.from({length:3}, () => new THREE.Mesh(sphere,paint)));
+  await assert.rejects(generateLevel(overLimit,25,undefined,Infinity,rowFor('merge')),e=>e.lodSkipped===true);
+}
 const reductions = [], reductionBounds = [];
 for (const ratio of LOD_RATIOS) {
   const result = await simplifyGeometry(sphere, ratio), count = triangles(result);
@@ -73,16 +229,31 @@ class LodWorker {
   postMessage(message, transfers) {
     this.sent=message;this.transfers=transfers;
     assert.equal(message.simplifierUrl,window.chfLodWorker.simplifier);
-    assert.equal(message.mesh.error,.01);assert.equal(message.mesh.lockBorder,true);
-    assert.deepEqual(message.mesh.weights,[.5,.5,.5,.1,.1]);
-    assert.ok(transfers.includes(message.mesh.indices.buffer));
-    for(const attr of Object.values(message.mesh.attributes)) assert.ok(transfers.includes(attr.array.buffer));
+    if (message.mesh) {
+      assert.equal(message.mesh.error,.01);assert.equal(message.mesh.lockBorder,true);
+      assert.deepEqual(message.mesh.weights,[.5,.5,.5,.1,.1]);
+    }
+    const inputs = message.mesh ? [message.mesh] : message.model.parts.flatMap(part => part.chunks);
+    for (const input of inputs) {
+      assert.ok(transfers.includes(input.indices.buffer));
+      for (const attr of Object.values(input.attributes)) assert.ok(transfers.includes(attr.array.buffer));
+    }
     this.node.postMessage(message,transfers);assert.ok(transfers.every(b=>b.byteLength===0));
     this.onPosted?.();
   }
   terminate(){this.terminated=true;this.node.terminate();}
 }
 globalThis.Worker=LodWorker;
+for (const [i, method] of ['merge','crude'].entries()) {
+  const before = workerInstances.length;
+  const fromWorker = await generateLevel(rowModel,25,undefined,Infinity,rowFor(method,3));
+  assert.equal(workerInstances.length,before+1);
+  assert.equal(workerInstances.at(-1).sent.model.parts.length,2,'a single transfer carries all parts');
+  assert.ok(workerInstances.at(-1).terminated);
+  assert.deepEqual(fromWorker.userData.reduceResult,fallbackModels[i].userData.reduceResult);
+  assert.deepEqual(details(fromWorker),details(fallbackModels[i]));
+}
+console.log('ok whole-model worker and fallback match attributes, indices and statistics');
 for(const [i,ratio] of LOD_RATIOS.entries()) {
   const result=await simplifyGeometry(sphere,ratio);
   assert.equal(triangles(result),reductions[i],'worker and fallback give identical triangle counts');
@@ -128,6 +299,13 @@ await assert.rejects(simplifyGeometry(sphere,.25,workerAbort.signal),e=>e.cancel
 assert.equal(workerInstances.at(-1).terminated,true);
 assert.equal(sphere.attributes.position.array.byteLength>0,true);
 console.log('ok in-flight worker cancellation terminates CPU work and preserves LOD0');
+const modelAbort = new AbortController();
+globalThis.Worker = class extends LodWorker {
+  postMessage(...args) { this.onPosted = () => modelAbort.abort(); super.postMessage(...args); }
+};
+await assert.rejects(generateLevel(rowModel,10,modelAbort.signal,Infinity,rowFor('merge')),e=>e.cancelled===true);
+assert.equal(workerInstances.at(-1).terminated,true);
+assert.ok(rowModel.children[0].geometry.attributes.position.array.byteLength);
 
 // Failed worker startup, execution and postMessage all take the bounded fallback.
 for(const FailureWorker of [
@@ -359,8 +537,6 @@ assert.deepEqual(escaped,[]); assert.deepEqual(domErrors,[]);
 
 
 if __name__ == '__main__':
-    # Rig scratch artifacts stay inside this worktree and are removed by run().
-    tempfile.tempdir = str(Path(__file__).resolve().parents[2])
     app = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(app))
     from services.twin_model_bridge import assemble, flatten
