@@ -10,7 +10,7 @@ function waitForPages(pages, signal) {
   return new Promise((resolve, reject) => {
     const abort = () => resolve(false);
     signal.addEventListener('abort', abort, {once:true});
-    pages.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    Promise.resolve(pages).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
 }
 
@@ -28,10 +28,11 @@ export function bakeLoadingStatus(host) {
   };
 }
 
-export function createBakeExpectation(expected, {status, lampsWhileLoading = false, restoreHidden,
+export function createBakeExpectation(expected, {status, lampsWhileLoading = false, restoreHidden, hold = () => {},
   setTimer = clock.setTimer, clearTimer = clock.clearTimer}) {
   let pending = expected, timer = null, pool = null, complete = false;
-  let ownership = new AbortController(), stopped = false;
+  let ownership = new AbortController(), stopped = false, baked = false, handover = null;
+  const originals = new Map();
   function setPool(next) {
     ownership.abort(); ownership = new AbortController(); pool = next;
   }
@@ -48,6 +49,36 @@ export function createBakeExpectation(expected, {status, lampsWhileLoading = fal
     complete = false; clearTimer(timer); timer = setTimer(fallback, BAKE_LIMIT);
   }
   function fallback() { if (settle()) pool?.sync(); }
+  function replaceScene() {
+    const previous = handover;
+    const cancel = new AbortController();
+    let release, held = false, work;
+    const done = new Promise(resolve => { release = resolve; });
+    const next = handover = {
+      done,
+      end() {
+        cancel.abort(); release();
+        if (handover === next) { handover = null; pool?.sync(); }
+      },
+      holdPicture() { if (!held) { held = true; hold(done); } },
+      resume(changed, warmViewing) {
+        if (handover !== next) return;
+        return work ??= (async () => {
+          try {
+            if (changed) { originals.clear(); pool?.hideCold(); }
+            const picture = pool?.preparePicture();
+            if (picture) await waitForPages(picture, cancel.signal);
+            if (!cancel.signal.aborted) await waitForPages(warmViewing?.(), cancel.signal);
+          } finally { next.end(); }
+        })();
+      },
+    };
+    // Transfer the existing hold before releasing it so the deadline stays put.
+    if (previous) { next.holdPicture(); previous.end(); }
+    setPool(pool);
+    pool?.suspend();
+    return next;
+  }
   return {
     pending: () => pending,
     // Low prepares its few real-time lamps quickly, so they light the rooms
@@ -60,9 +91,21 @@ export function createBakeExpectation(expected, {status, lampsWhileLoading = fal
     // the real-time ones in front of them.
     arrived() { if (pending) { clearTimer(timer); timer = null; complete = true; } },
     timeChanged() { if (!pool) setPool(null); },
-    materialsChanged() { if (pool) pool.materialsChanged(); else setPool(null); },
-    replaceScene: () => pool?.replaceScene(),
-    restoreOriginals() { if (pool) pool.restoreOriginals(); else restoreHidden?.(); },
+    materialsChanged() { originals.clear(); if (pool) pool.materialsChanged(); else setPool(null); },
+    baked: () => baked,
+    originals,
+    replacing: () => !!handover,
+    replaceScene,
+    restoreOriginals() {
+      if (!baked) return;
+      baked = false;
+      if (stopped) return;
+      const existing = handover, swap = existing || replaceScene();
+      pool?.hideCold();
+      if (pool?.needsPicture() || !pool) swap.holdPicture();
+      // unpatch swaps the receivers back synchronously after this call.
+      if (!existing) queueMicrotask(() => swap.resume(false, pool ? null : restoreHidden));
+    },
     mount(next) {
       setPool(next);
       if (pending && !complete && timer === null) timer = setTimer(fallback, BAKE_LIMIT);
@@ -72,13 +115,21 @@ export function createBakeExpectation(expected, {status, lampsWhileLoading = fal
       try { while (!stopped && !signal?.aborted) {
         const owner = pool;
         const active = signal ? AbortSignal.any([signal, ownership.signal]) : ownership.signal;
-        const adopt = () => { if (!active.aborted) { commit(); settle(); } };
+        if (handover) { await waitForPages(handover.done, active); continue; }
+        const adopt = () => {
+          if (active.aborted || commit() === false) return false;
+          baked = true;
+          settle();
+          return true;
+        };
         if (owner) {
           if (await owner.install(submit, adopt, active, pagesReady)) return;
         } else {
-          const linked = await submit('hidden', {signal:active});
+          let linked;
+          try { linked = await submit('hidden', {signal:active}); }
+          catch (cause) { if (!active.aborted) throw shaderError(cause); }
           if (active.aborted) continue;
-          if (linked === false) throw new Error('Baked lamp shaders could not be prepared');
+          if (linked === false) throw shaderError();
           const ready = await waitForPages(pagesReady, active);
           if (active.aborted) continue;
           if (ready) adopt();
@@ -86,9 +137,11 @@ export function createBakeExpectation(expected, {status, lampsWhileLoading = fal
         }
       } } finally { if (complete) waitAgain(); }
     },
-    stop() { stopped = true; settle(); setPool(null); },
+    stop() { stopped = true; settle(); setPool(null); handover?.end(); },
   };
 }
+
+const shaderError = cause => new Error('Baked lamp shaders could not be prepared', {cause});
 
 // Only the transition changes what draws. Program submission temporarily uses
 // another light set, then restores the displayed set before yielding to a frame.
@@ -96,13 +149,12 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
   withSet = (_set, fn) => fn(),
   warn = error => console.warn('House lamp shaders did not finish warming:', error),
   alternate = () => ['point', 'spot'], afterFrames, queued = false,
-  programLook = () => null, initialHiddenReady = () => false, hold = () => {},
+  programLook = () => null, initialHiddenReady = () => false,
   setTimer = clock.setTimer, clearTimer = clock.clearTimer}) {
-  let wanted = false, stopped = false, installing = false, warned = false, baked = false, committing = false;
+  let wanted = false, stopped = false, installing = false, warned = false, committing = false;
   let round = new AbortController(), patch = null;
   let requested = 'hidden', stopFrames = null, waitingFrames = false, framesReady = false;
-  let replacement = null;
-  const jobs = new Map(), originals = new Map();
+  const jobs = new Map(), {originals} = bake;
   const desired = () => wanted ? caster() : 'hidden';
   const bakeSet = () => wanted && current() !== 'hidden' ? current() : desired();
   function wait(submit, signal, warnOnFailure = false) {
@@ -116,7 +168,7 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
         if (settled) return;
         if (warnOnFailure && !warned) { warned = true; warn(error); }
         // Only a source warm-up can show its lamps after a real error.
-        finish(null);
+        finish({error});
         work.abort();
       };
       const timer = queued ? null
@@ -134,7 +186,7 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
     if (previous && (previous.full || !full)) return previous;
     previous?.cancel?.abort();
     const job = {full, ready:false, cancel:new AbortController()};
-    const originalLook = full && !baked ? programLook() : null;
+    const original = full && !bake.baked(), look = original ? programLook() : null;
     const signal = job.cancel.signal;
     jobs.set(set, job);
     job.done = wait(active => compile(set, {signal:active,
@@ -143,14 +195,14 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
       .then(result => {
         if (result === false || signal.aborted) return false;
         job.ready = true;
-        if (result && full && !baked) originals.set(set, originalLook);
+        if (result === true && original && !bake.baked()) originals.set(set, look);
         sync();
         return true;
       });
     return job;
   }
   function sync() {
-    if (stopped || replacement || committing) return;
+    if (stopped || bake.replacing() || committing) return;
     if (patch && patch.set !== bakeSet()) patch.abort.abort();
     const next = desired();
     if (next !== requested) {
@@ -200,61 +252,19 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
   }
   function invalidate() {
     forgetPrograms();
-    const work = !replacement && !installing && wanted ? warm(desired()).done : null;
+    const work = !bake.replacing() && !installing && wanted ? warm(desired()).done : null;
     sync();
     return work;
   }
-  const readyOriginals = set => originals.has(set) && originals.get(set) === programLook()
-    || set === 'hidden' && initialHiddenReady();
-  function holdCurrent() {
-    // The retained frame covers any cold variant of the restored originals.
-    // Submit after unpatch() has swapped the actual materials in this task.
-    if (queued && !readyOriginals(current())) hold(Promise.resolve().then(() => {
-      if (!stopped && !replacement) return warm(current()).done;
-    }));
+  function readyOriginals(set) {
+    const look = programLook();
+    return originals.has(set) && originals.get(set) === look || set === 'hidden' && initialHiddenReady(look);
   }
-  function restoreOriginals() {
-    if (!baked) return;
-    resetWarmups();
-    baked = false;
-    if (!readyOriginals(current())) show('hidden');
-    if (replacement) {
-      if (!readyOriginals(current())) replacement.holdPicture();
-      return;
-    }
-    holdCurrent();
-    queueMicrotask(sync);
-  }
-  function replaceScene() {
-    resetWarmups();
-    patch?.abort.abort();
-    let release, held = false;
-    const done = new Promise(resolve => { release = resolve; });
-    const previous = replacement, next = replacement = {
-      release,
-      holdPicture() {
-        if (!queued || held) return;
-        held = true;
-        hold(done);
-      },
-    };
-    previous?.release();
-    return {
-      holdPicture: next.holdPicture,
-      resume(changed) {
-        if (replacement !== next) return;
-        replacement = null;
-        if (changed) originals.clear();
-        holdCurrent();
-        release();
-        sync();
-      },
-    };
-  }
+  const needsPicture = () => queued && !readyOriginals(current());
   async function install(submit, commit, signal, pagesReady) {
     installing = true;
     try {
-      while (!stopped && !signal?.aborted) {
+      while (!stopped && !signal?.aborted && !bake.replacing()) {
         const set = bakeSet(), abort = new AbortController();
         patch = {set, abort};
         const active = abort.signal;
@@ -266,22 +276,22 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
           let source = set !== 'hidden' && (bake.pending() || set !== current()) ? warm(set) : null;
           const linked = await wait(work => withSet(set, () => submit(set, {signal:work})), active);
           if (active.aborted) continue;
-          if (!linked) throw new Error('Baked lamp shaders could not be prepared');
+          if (linked !== true) throw shaderError(linked?.error);
           const pages = await waitForPages(pagesReady, active);
           while (source && !await waitForPages(source.done, active) && !active.aborted) {
             const replacement = jobs.get(set);
-            if (!replacement || replacement === source) throw new Error('Baked lamp shaders could not be prepared');
+            if (!replacement || replacement === source) throw shaderError();
             source = replacement;
           }
           if (active.aborted) continue;
           if (!pages) return true;
           resetWarmups();
-          baked = true;
-          jobs.set(set, {full:true, ready:true, done:Promise.resolve(true)});
           committing = true;
           try {
-            commit();
-            if (current() !== set) show(set);
+            if (commit()) {
+              jobs.set(set, {full:true, ready:true, done:Promise.resolve(true)});
+              if (current() !== set) show(set);
+            }
           } finally { committing = false; }
           return true;
         } finally { signal?.removeEventListener('abort', cancel); }
@@ -289,11 +299,19 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
       return false;
     } finally { installing = false; patch = null; sync(); }
   }
-  const detach = bake.mount({sync, install, replaceScene, restoreOriginals,
+  const detach = bake.mount({sync, install, needsPicture,
+    hideCold() { if (!readyOriginals(current()) && current() !== 'hidden') show('hidden'); },
+    suspend() { resetWarmups(); patch?.abort.abort(); },
+    async preparePicture() {
+      while (!stopped && needsPicture()) {
+        const set = current(), job = warm(set);
+        if (await job.done || jobs.get(set) === job) return;
+      }
+    },
     materialsChanged() { forgetPrograms(); queueMicrotask(sync); },
   });
   return {
     intent(on) { wanted = !!on; sync(); }, sync, invalidate,
-    stop() { stopped = true; resetWarmups(); replacement?.release(); patch?.abort.abort(); detach(); },
+    stop() { stopped = true; resetWarmups(); patch?.abort.abort(); detach(); },
   };
 }

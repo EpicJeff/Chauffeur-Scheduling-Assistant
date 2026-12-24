@@ -615,7 +615,7 @@ export function mountModes(view, live) {
       alternate:rig.warmSets, withSet:rig.withSet,
       afterFrames:view.afterDrawnFrames, queued:!!view.warmViewerObjects,
       programLook:() => rig.withSet('hidden', view.programLook || (() => null)),
-      initialHiddenReady:view.initialHiddenReady, hold:view.holdShaderPicture || undefined,
+      initialHiddenReady:view.initialHiddenReady,
       covered(object) {
         if (!atlasMesh(object)) return false;
         for (let parent = object; parent; parent = parent.parent) if (parent === view.houseRoot) return true;

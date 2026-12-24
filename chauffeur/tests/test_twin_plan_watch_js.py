@@ -93,6 +93,16 @@ try {
 } finally {console.error=originalError;w.stop();}
 // Exercise the actual mounted viewer, including navigation and camera state.
 globalThis.bakeStarts=[];globalThis.mapBuilds=[];globalThis.yardStages=[];
+let plantsOffline=false;
+globalThis.fetch=async url=>{
+ if(String(url).endsWith('/plant-mixes'))return Response.json({revision:0,mixes:{}});
+ if(String(url).endsWith('/plants')){
+  if(plantsOffline)throw new TypeError('fixture offline');
+  return Response.json({revision:0,species:{}});
+ }
+ if(String(url).endsWith('/materials/manifest'))return Response.json({revision:0,entries:{}});
+ return new Response('',{status:404});
+};
 registerHooks({resolve(spec,ctx,next){
  if(spec==='./neighbourhood/view.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`import {mountNeighbourhood as mount} from '${file('static/twin/neighbourhood/view.js')}';export function mountNeighbourhood(scene,options){return mount(scene,{...options,onChange(handle){if(handle.group.parent)globalThis.mapBuilds.push(handle);options.onChange?.(handle);}});}`),shortCircuit:true};
  if(spec==='./twin_yard.js')return {url:data(`import {Group} from '${three}';export const yardKey=(p,k,t,o)=>JSON.stringify([p.site,t,o]);export const yardMaterialKey=(p,k,t)=>JSON.stringify([p.materials,k.materials,t]);export const yardPartKeys=(p,k,t,o)=>({terrain:JSON.stringify(o.stage)});export async function buildYard(p,k,t,o){globalThis.yardStages.push(o.stage);const group=new Group();group.name='test-yard';return {group};}`),shortCircuit:true};
@@ -149,6 +159,132 @@ const planWatcher=watchTwinPlan(mounted,{revision:{...changedRevision,round:100}
 await planWatcher.check();await flush();planWatcher.stop();
 assert.equal(mounted.round,101);assert.equal(bakeStarts.at(-1).round,101,'rebuild starts bake on the new round');assert.equal(bakeStarts.at(-1).lighting,'saved-lighting');
 mounted.dispose();
+// A published plan uses the real house and deferred-yard swap with a manually
+// linked driver and a point-light pool. The renderer records submissions, not
+// just the work that survives long enough to link.
+const {createPoolWarmup}=await import(file('static/twin/live/viewer_lighting.js'));
+const {PointLight}=await import('three');
+const rendererProto=globalThis.Renderer.prototype;
+const oldLoop=rendererProto.setAnimationLoop, oldNow=performance.now;
+let fakeNow=performance.now(), driver=null;
+Object.defineProperty(performance,'now',{configurable:true,value:()=>fakeNow});
+rendererProto.setAnimationLoop=function(fn){this.loop=fn;};
+rendererProto.createProgramWarmup=function(root, eye, scene, options) {
+  if (!driver || root!==driver.view.scene) return [][Symbol.iterator]();
+  const set=driver.lamp?.visible ? 'point' : 'hidden';
+  const pass=options.include ? set : 'viewing';
+  const job={pass, linked:false}; driver.jobs.push(job);
+  return [{isReady:()=>job.linked}][Symbol.iterator]();
+};
+const until=async (check, label)=>{
+  for(let i=0;i<120&&!check();i++) await new Promise(r=>setTimeout(r,5));
+  assert.ok(check(),label);
+};
+function oldClones(view) {
+  const counts=new Map();
+  view.houseRoot.traverse(object=>{
+    for(const material of [].concat(object.material||[])) if(material.clippingPlanes?.length&&!counts.has(material)) {
+      counts.set(material,0);material.addEventListener('dispose',()=>counts.set(material,counts.get(material)+1));
+    }
+  });
+  assert.ok(counts.size,'real viewing clones');
+  return () => [...counts.values()];
+}
+for(const live of [true,false]) {
+  location.search=live?'?test=1&panel=true&perf=1':'?test=1&panel=true';
+  plantsOffline=live;
+  const host=new Element();document.body.append(host);
+  const opened=await mountTwin(host,{plan:structuredClone(input.plan),kit:{materials:{}},tier:'low',bake:true,liveUpdates:false});
+  const lamp=live ? new PointLight(0xffffff,1) : null;
+  let pool, watcher;
+  const meter=()=>host.querySelector('.twin-frame-meter')?.children[0].textContent.split('\n').find(line=>line.startsWith('lighting:'));
+  const frame=ms=>{fakeNow+=ms;opened.renderer3.loop();};
+  const race=(jobs,index,pass)=>until(()=>jobs[index]?.pass===pass,`${pass} at ${index}: ${jobs.map(j=>j.pass)}`);
+  try {
+    if(live) {
+      frame(501);assert.equal(meter(),'lighting: waiting for plants');
+      plantsOffline=false;await opened.plantWatcher.check();
+      await until(()=>!!opened.bake,'plant catalogue releases the first bake start');
+      lamp.visible=false;opened.scene.add(lamp);
+      const withSet=(set,fn)=>{const was=lamp.visible;lamp.visible=set==='point';try{return fn();}finally{lamp.visible=was;}};
+      pool=createPoolWarmup({bake:opened.bakedLighting,queued:true,caster:()=> 'point',alternate:()=>[],
+        current:()=>lamp.visible?'point':'hidden',show:set=>{lamp.visible=set==='point';opened.shaderLookChanged();},
+        compile:(set,options)=>withSet(set,()=>opened.compileBehind(options))});
+      pool.intent(true);await until(()=>lamp.visible,'original lamps have linked');
+    }
+    const retireHouse=oldClones(opened), jobs=[];
+    driver={view:opened,lamp,jobs};
+    const next=structuredClone(opened.plan);next.site.fence=[{polyline:[[0,0],[10,0]],height:4}];
+    next.buildings[0].name='Published plan';
+    const rev={round:102,kit_id:'kit',site:'next'};
+    watcher=watchTwinPlan(opened,{revision:{...rev,round:101},api:async path=>Response.json(path.endsWith('/revision')?rev:{...rev,plan:next})});
+    const published=watcher.check();
+    if(live) {
+      await race(jobs,0,'hidden');
+      assert.equal(jobs.length,1,'held set submits before viewing and lamps');
+      const draws=[];
+      const render=opened.renderer3.render;
+      opened.renderer3.render=function(scene,...args){if(scene===opened.scene)draws.push(lamp.visible);return render.call(this,scene,...args);};
+      frame(14999);assert.deepEqual(draws,[],'retains the picture up to the deadline');
+      frame(1);assert.ok(draws.length);assert.ok(draws.every(on=>!on),'only the hidden set can draw cold at the deadline');
+      jobs[0].linked=true;
+    }
+    const housePass=live?1:0;
+    await race(jobs,housePass,'viewing');
+    assert.ok(retireHouse().every(n=>n===0),'house clones stay while the house links');
+    jobs[housePass].linked=true;
+    await published;
+    assert.ok(opened.ready,'view ready without waiting for the lamp program');
+    assert.ok(retireHouse().every(n=>n===1),'house clones release after linking');
+    if(live) {
+      assert.equal(jobs[2].pass,'point');assert.equal(jobs[2].linked,false);
+      jobs[2].linked=true;
+      frame(501);assert.equal(meter(),'lighting: waiting for the yard');
+    } else assert.equal(meter(),undefined,'no meter text without perf=1');
+    const retireYard=oldClones(opened);
+    await race(jobs,live?3:1,live?'hidden':'viewing');
+    assert.ok(retireYard().every(n=>n===0),'yard swap retains the preceding viewing clones');
+    if(live) jobs[3].linked=true;
+    const yardPass=live?4:1;
+    await race(jobs,yardPass,'viewing');
+    assert.ok(retireYard().every(n=>n===0),'retains through the viewing warm-up');
+    jobs[yardPass].linked=true;
+    await until(()=>!opened.yardSettling,'yard settles after its viewing pass');
+    assert.ok(retireYard().every(n=>n===1),'yard clones release exactly once');
+    if(live) {
+      assert.equal(jobs[5].pass,'point');
+      frame(501);assert.equal(meter(),'lighting: loading, layout, started 2 times');
+      opened.setUnlit(true);frame(501);assert.equal(meter(),'lighting: off (Unlit), started 2 times');
+    } else {
+      const failed=oldClones(opened), restoreView=opened.restoreView;
+      opened.restoreView=()=>{throw new Error('fixture adoption failure');};
+      try {
+        await assert.rejects(opened.rebuild(opened.plan,{yardLater:true}),/fixture adoption failure/);
+        assert.ok(failed().every(n=>n===1),'failed adoption releases the retired viewing clones');
+      } finally { opened.restoreView=restoreView; }
+      // A second publication can supersede a yard whose viewing pass is still
+      // linking. Disposing during the next house swap releases its clones too.
+      const retiredAgain=oldClones(opened), superseded=structuredClone(opened.plan);
+      superseded.site.fence[0].height++;
+      const house=opened.rebuild(superseded,{yardLater:true});
+      await race(jobs,2,'viewing');jobs[2].linked=true;await house;
+      assert.ok(retiredAgain().every(n=>n===1));
+      const retiring=oldClones(opened);
+      await race(jobs,3,'viewing');
+      assert.ok(retiring().every(n=>n===0));
+      const abandoned=oldClones(opened), replacement=opened.rebuild(opened.plan,{yardLater:true});
+      await race(jobs,4,'viewing');
+      assert.ok(retiring().every(n=>n===1),'superseded yard releases its clones');
+      assert.ok(abandoned().every(n=>n===0));
+      opened.dispose();await replacement;
+      assert.ok(abandoned().every(n=>n===1),'dispose releases the in-flight house clones');
+      assert.ok(retiring().every(n=>n===1),'dispose leaves already released clones alone');
+    }
+  } finally { watcher?.stop();pool?.stop();if(window.__twin===opened)opened.dispose();driver=null; }
+}
+delete rendererProto.createProgramWarmup;
+rendererProto.setAnimationLoop=oldLoop;
+Object.defineProperty(performance,'now',{configurable:true,value:oldNow});
 // Ready map startup adopts one final-radius build and swaps the yard key once.
 location.search='?test=1&neighbourhood=1';
 const originalFetch=globalThis.fetch,cacheMap=structuredClone(input.map);

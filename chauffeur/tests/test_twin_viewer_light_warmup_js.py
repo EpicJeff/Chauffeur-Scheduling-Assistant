@@ -20,13 +20,14 @@ function setup(expected = false, panel = false, schedule = null, queued = false,
     setAttribute(key,value){this[key]=value;},remove(){host.children=host.children.filter(node=>node!==this);}};}},
     append(node){this.children.push(node);}};
   const display=bakeLoadingStatus(host);
+  const holds=[];
   const bake=createBakeExpectation(expected, {status:pending=>{
     display(pending);loading.push([host.panel,pending]);
     if(pending){ assert.equal(host.children.length,1); const [strip]=host.children;
       assert.equal(strip.id,'twin-bake-status');assert.equal(strip.role,'status');
       assert.equal(strip.textContent,'Loading baked lighting');assert.ok(Object.hasOwn(strip.dataset,'loading'));
     } else assert.equal(host.children.length,0);
-  }, lampsWhileLoading, ...clock});
+  }, lampsWhileLoading, hold:work=>holds.push(work), ...clock});
   const wall={covered:true}, prop={covered:false};
   const compile=(set, {include,signal,priority})=>{
     const materials=[wall,prop].filter(include);
@@ -35,10 +36,11 @@ function setup(expected = false, panel = false, schedule = null, queued = false,
       jobs.push(job);signal.addEventListener('abort',resolve,{once:true});
     });
   };
-  const warm=createPoolWarmup({bake,compile,covered:o=>o.covered,caster:()=>desired, current:()=>shown,
+  const mount=()=>createPoolWarmup({bake,compile,covered:o=>o.covered,caster:()=>desired, current:()=>shown,
     show:set=>{shown=set;paints.push(set);}, afterFrames:schedule?.afterFrames, queued,
     warn:error=>warnings.push(error), ...clock});
-  return {warm,bake,jobs,paints,loading,warnings,wall,prop,host,get shown(){return shown;},
+  const warm=mount();
+  return {warm,mount,bake,jobs,paints,loading,warnings,wall,prop,host,holds,get shown(){return shown;},
     caster(type){desired=type;warm.sync();},
     async advance(ms){time+=ms;for(const [id,[at,fn]] of timers)if(at<=time){timers.delete(id);fn();}await flush();},
     frame(){if(shown!=='hidden')assert.ok(jobs.some(j=>j.set===shown&&j.linked));}};
@@ -217,6 +219,44 @@ for(const pagesFinish of [true,false]) {
   assert.equal(t.jobs.length,2,'discard a stale round on new intent');
   t.warm.stop();
 }
+const regressions = [];
+async function check(run) { try { await run(); } catch (error) { regressions.push(error); } }
+for (const beforeFirstPool of [false,true]) await check(async()=>{
+  const t=setup(false,false,null,true);
+  if (beforeFirstPool) t.warm.stop();
+  await t.bake.install(async()=>true,()=>{});
+  t.warm.stop();
+  const remounted=t.mount();remounted.intent(true);t.jobs.at(-1).link();await flush();
+  assert.equal(t.shown,'point');
+  t.bake.restoreOriginals();
+  assert.equal(t.shown,'hidden',beforeFirstPool?'adoption before the first pool':'adoption before a remount');
+  remounted.stop();t.bake.stop();
+});
+await check(async()=>{
+  const t=setup(false,false,null,true);
+  await t.bake.install(async()=>true,()=>{});
+  t.warm.intent(true);t.jobs.at(-1).link();await flush();
+  const count=t.jobs.length;
+  t.bake.restoreOriginals();t.warm.sync();await flush();
+  assert.deepEqual(t.jobs.slice(count).map(job=>job.set),['hidden'],'restore links the held set before lamp sync');
+  t.warm.stop();t.bake.stop();
+});
+await check(async()=>{
+  const t=setup(false,false,null,true,true);
+  t.warm.intent(true);t.jobs[0].link();await flush();
+  const swap=t.bake.replaceScene();swap.holdPicture();
+  const count=t.jobs.length;
+  swap.resume(true);await flush();
+  const submissions=t.jobs.slice(count).map(job=>job.set);
+  assert.deepEqual([submissions,t.shown],[['hidden'],'hidden'],'swap submits hidden first, even on Low');
+  t.warm.stop();t.bake.stop();
+});
+await check(async()=>{
+  const t=setup(false,false,null,true), cause=new Error('driver failed');
+  try { await assert.rejects(t.bake.install(async()=>{throw cause;},()=>{}),{cause}); }
+  finally { t.warm.stop();t.bake.stop(); }
+});
+if (regressions.length) throw new AggregateError(regressions,'Bake handover regressions');
 console.log('Viewer warm-up cases passed');
 """
 

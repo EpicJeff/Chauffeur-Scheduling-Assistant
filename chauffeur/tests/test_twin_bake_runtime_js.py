@@ -210,13 +210,17 @@ await check('viewer_starts_bake_programs_before_downloads_finish', async () => {
   try {
     await until(()=>warmed && pageStarted, 'programs overlap the held page reads', 5000);
     assert.equal(bake.pending(),true);
-    releasePrograms();
-    await sleep(50);
-    assert.equal(bake.pending(),true,'linked programs alone do not adopt a bake');
+    const progress=viewer.controller.status();
+    assert.equal(progress.state,'loading');assert.equal(progress.step,'pages');
+    assert.equal(progress.done,0);assert.ok(progress.total>0);
     assert.deepEqual(viewer.controller.fresh(),[]);
     releasePages();
+    await until(()=>viewer.controller.status().step==='shaders','pages alone do not adopt a bake');
+    assert.equal(bake.pending(),true);
+    releasePrograms();
     await until(()=>!bake.pending(),'the bake commits once pages and programs are available');
     assert.deepEqual(viewer.controller.fresh(),['k1']);
+    assert.deepEqual(viewer.controller.status(),{state:'baked',lamps:1,total:1,stale:0});
   } finally {
     releasePages(); releasePrograms(); viewer.controller.stop(); bake.stop();
   }
@@ -224,37 +228,61 @@ await check('viewer_starts_bake_programs_before_downloads_finish', async () => {
 await check('published_bake_status_follows_runtime_outcomes',async()=>{
   const {createBakeExpectation}=await import(file('static/twin/live/viewer_lighting.js'));
   const writer=await context('high',null,null,{poll:0,runtime:{unattended:true}});
+  const previousSearch=location.search;
   try {
     await until(()=>writer.controller.state().settled,'fixture bake publishes');
-    for(const reason of ['success','missing','error','layers','stop','retained']) {
+    location.search='?panel=true&perf=1';
+    for(const reason of ['success','partial','missing','error','offline','layers','stop','retained']) {
       const status=[], server=reason==='missing' ? fakeServer() : writer.server;
       const bakedLighting=createBakeExpectation(reason!=='retained',{status:loading=>status.push(loading)});
-      let link, raw, applied;
-      const wall=await context('high',server,null,{mode:'readonly',poll:0,maxArrayLayers:reason==='layers' ? 1 : undefined,
+      let link, raw, applied, releaseList;
+      const listGate=reason==='missing' && new Promise(resolve=>releaseList=resolve);
+      const lamps=reason==='partial' ? [k1,k2,h1,{...c1,at:[27.1,17,9.8]}] : null;
+      const host=new Node('div');
+      const wall=await context('high',server,lamps,{host,parent:true,mode:'readonly',poll:0,maxArrayLayers:reason==='layers' ? 1 : undefined,
         view:{bakedLighting}, compileBehind(root,{include}){
           const patched=covered(root).filter(include);assert.ok(patched.length);
           assert.ok(patched.every(mesh=>mesh.material.customProgramCacheKey().includes('|lm-')));
           raw=patched;applied=patched.map(mesh=>mesh.material);
           return new Promise(resolve=>link=resolve);
-        }, api(path,init,next){
+        }, async api(path,init,next){
           if(path==='api/house/live'&&reason==='stop')return new Promise(()=>{});
-          if(reason==='error'&&/^api\/house\/bakes\/[a-f0-9]+$/.test(path))return new Response('',{status:500});
+          if(path==='api/house/live'&&reason==='offline')throw new TypeError('fixture offline');
+          if(/^api\/house\/bakes\/[a-f0-9]+$/.test(path)){
+            if(listGate)await listGate;
+            if(reason==='error')throw new Error('Could not read the bake manifest for "Private name" at https://fixture.invalid/token light.secret');
+          }
           return next(path,init);
         }});
       try {
-        if(reason==='stop')wall.controller.stop();
-        if(reason==='success'||reason==='retained'){
+        if(reason==='stop'){
+          assert.deepEqual(wall.controller.status(),{state:'loading',step:'layout'});
+          wall.controller.stop();
+        }
+        if(listGate){
+          await until(()=>wall.controller.status().step==='bake list','waiting for bake list');
+          releaseList();
+        }
+        if(['success','partial','retained'].includes(reason)){
           await until(()=>!!link,'bake submits the patched shaders');
           assert.ok(raw.every((mesh,i)=>mesh.material!==applied[i]),'old surfaces draw until the baked materials link');
-          assert.deepEqual(wall.controller.fresh(),[]);link();
-          await until(()=>wall.controller.fresh().length===4,'bake adopts all patches');
+          assert.deepEqual(wall.controller.fresh(),[]);
+          assert.deepEqual(wall.controller.status(),{state:'loading',step:'shaders'});link();
+          const lamps=reason==='partial'?3:4;
+          await until(()=>wall.controller.fresh().length===lamps,'bake adopts matching lamps');
           assert.ok(raw.every((mesh,i)=>mesh.material===applied[i]));
+          assert.deepEqual(wall.controller.status(),{state:'baked',lamps,total:4,stale:4-lamps});
         }
         await until(()=>!bakedLighting.pending(),'status settles on '+reason);
         assert.deepEqual(status,reason==='retained' ? [] : [true,false]);
-      }finally{wall.controller.stop();bakedLighting.stop();}
+        if(reason==='missing')assert.deepEqual(wall.controller.status(),{state:'missing',key:writer.controller.state().key.slice(0,8)});
+        if(reason==='offline')assert.deepEqual(wall.controller.status(),{state:'offline'});
+        if(reason==='error')assert.deepEqual(wall.controller.status(),{state:'failed',reason:'Could not read the bake manifest'});
+        if(reason==='layers')assert.match(wall.controller.status().reason,/^Baked lighting needs/);
+        assert.equal(host.children.length,0,'panel lighting messages stay hidden');
+      }finally{releaseList?.();wall.controller.stop();bakedLighting.stop();}
     }
-  }finally{writer.controller.stop();}
+  }finally{location.search=previousSearch;writer.controller.stop();}
 });
 """
 

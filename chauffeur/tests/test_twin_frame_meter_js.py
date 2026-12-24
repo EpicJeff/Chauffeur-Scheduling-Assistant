@@ -17,11 +17,11 @@ globalThis.document = { createElement: node };
 const { mountFrameMeter } = await import(pathToFileURL(process.argv[2]).href);
 let passed = 0;
 const check = (name, fn) => { fn(); ++passed; console.log('  ok  ', name); };
-const mount = gpu => {
+const mount = (gpu, lighting) => {
   const host = node('div'), ratios = [];
   const renderer3 = { domElement: { width: 1920, height: 1080 }, setPixelRatio: r => ratios.push(r) };
   const meter = mountFrameMeter(host, { renderer3, gpu, tier: 'low', pixelRatio: 1,
-    stats: () => ({ drawCalls: 812, triangles: 240000 }) });
+    stats: () => ({ drawCalls: 812, triangles: 240000 }), lighting });
   const [text, button] = host.children[0].children;
   return { host, ratios, meter, text, button, box: host.children[0] };
 };
@@ -58,7 +58,33 @@ check('software_renderer_is_called_out', () => {
   for (let i = 0; i < 12; ++i) { now += 60; m.meter.frame(now, 1); }
   assert.match(m.text.textContent, /SOFTWARE RENDERING/);
 });
-console.log(`${passed}/3 passed`);
+check('lighting_status_is_sampled_only_when_the_meter_writes', () => {
+  let status, reads=0;
+  const m = mount('gpu',()=>{reads++;return status;});
+  let now=performance.now();
+  m.meter.frame(now+100,0);
+  assert.equal(reads,0);
+  const cases=[
+    [{state:'waiting for plants'},'waiting for plants'],
+    [{state:'waiting for the yard'},'waiting for the yard'],
+    [{state:'loading',step:'layout'},'loading, layout'],
+    [{state:'loading',step:'bake list'},'loading, bake list'],
+    [{state:'loading',step:'pages',done:2,total:7},'loading, pages (2 of 7)'],
+    [{state:'loading',step:'shaders'},'loading, shaders'],
+    [{state:'missing',key:'1a2b3c4d'},'no bake for this house (key 1a2b3c4d)'],
+    [{state:'baked',lamps:29,total:29,stale:0},'baked, 29 of 29 lamps'],
+    [{state:'baked',lamps:10,total:29,stale:19,starts:3},'baked, 10 of 29 lamps, 19 out of date, started 3 times'],
+    [{state:'failed',reason:'Could not read the bake manifest'},'failed: Could not read the bake manifest'],
+    [{state:'offline'},'offline'],
+    [{state:'off (Unlit)'},'off (Unlit)'],
+  ];
+  for(const [value,label] of cases){
+    status=value;m.meter.frame(now+=501,0);
+    assert.equal(m.text.textContent.split('\n').at(-1),`lighting: ${label}`);
+  }
+  assert.equal(reads,cases.length);
+});
+console.log(`${passed}/4 passed`);
 """
 
 
@@ -70,7 +96,7 @@ def main():
         r = subprocess.run(['node', script, os.path.join(ROOT, 'static', 'twin', 'frame_meter.js')],
                            capture_output=True, text=True, encoding='utf-8')
     print(r.stdout + r.stderr)
-    sys.exit(0 if r.returncode == 0 and '3/3 passed' in r.stdout else 1)
+    sys.exit(0 if r.returncode == 0 and '4/4 passed' in r.stdout else 1)
 
 
 if __name__ == '__main__':

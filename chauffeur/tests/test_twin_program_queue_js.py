@@ -191,7 +191,7 @@ function fakeGL() {
   }});
   return {gl,state,canvas};
 }
-for (const variant of ['medium', 'low', 'look change', 'low look change', 'house', 'yard']) {
+for (const variant of ['medium', 'low', 'look change', 'low look change', 'house', 'yard', 'remount', 'no pool']) {
   const {gl,state,canvas} = fakeGL();
   const renderer = new WebGLRenderer({canvas,context:gl});
   const scene = new Scene(), camera = new PerspectiveCamera(45,1,.1,100);
@@ -227,11 +227,13 @@ for (const variant of ['medium', 'low', 'look change', 'low look change', 'house
     assert.equal(state.firstUse,firstUse,variant+' draw initializes no programs');
   }
   compile('hidden');await drain();draw();
-  const bake = createBakeExpectation(true,{status(){},lampsWhileLoading:variant.startsWith('low')});
-  const pool = createPoolWarmup({bake,queued:true,caster:()=> 'point',current:()=>shown,covered:mesh=>mesh===wall,
+  const bake = createBakeExpectation(true,{status(){},lampsWhileLoading:variant.startsWith('low'),
+    hold(work){held++;work.finally(()=>held--);}});
+  const mount = () => createPoolWarmup({bake,queued:true,caster:()=> 'point',current:()=>shown,covered:mesh=>mesh===wall,
     show(set){shown=set;light.visible=set!=='hidden';},compile,initialHiddenReady:()=>initialHidden,
-    hold(work){held++;work.finally(()=>held--);},alternate:()=>[]});
-  pool.intent(true);
+    alternate:()=>[]});
+  let pool = variant === 'no pool' ? null : mount();
+  pool?.intent(true);
   async function install() {
     const clone = wall.material.clone();
     clone.customProgramCacheKey = ()=>'baked';
@@ -243,6 +245,12 @@ for (const variant of ['medium', 'low', 'look change', 'low look change', 'house
     return clone;
   }
   const first = await install();
+  if (variant === 'remount' || variant === 'no pool') {
+    pool?.stop();shown='hidden';light.visible=false;
+    pool=mount();pool.intent(true);await drain();
+    assert.equal(shown,'point','new pool links while the bake is on screen');
+    draw();
+  }
   if (variant.endsWith('look change')) {
     initialHidden = false;scene.fog = new THREE.Fog(0xffffff,1,10);pool.invalidate();
     await drain();draw();
