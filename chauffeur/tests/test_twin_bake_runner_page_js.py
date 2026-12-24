@@ -336,12 +336,11 @@ await test('GPU probe retries software or unavailable and caches hardware for pa
   assert.deepEqual(messages.slice(1),['idle; ANGLE NVIDIA D3D11','idle; ANGLE NVIDIA D3D11']);
  }
 });
-await test('house waits for late neighbourhood and then settled yard',async()=>{
- let ready,settled=0,done=false;
- const view={ready:true,yardSettling:true,neighbourhood:{ready:new Promise(r=>ready=r)}};
- const waiting=waitForHouse(view,async()=>{settled++;view.yardSettling=false;}).then(()=>done=true);
- await Promise.resolve();assert.equal(done,false);assert.equal(settled,0);
- ready();await waiting;assert.equal(done,true);assert.equal(settled,1);
+await test('house readiness ignores a neighbourhood that never loads',async()=>{
+ let settled=0;
+ const view={ready:true,yardSettling:true,neighbourhood:{ready:new Promise(()=>{})}};
+ await waitForHouse(view,async()=>{settled++;view.yardSettling=false;});
+ assert.equal(settled,1);
 });
 await test('a cancelled claim leaves a pending neighbourhood or yard immediately',async()=>{
  for(const neighbourhood of [null,{ready:new Promise(()=>{})}]){
@@ -429,7 +428,9 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  const base='https://host/ingress/';
  registerHooks({load(u,c,n){
   const sources={
-   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)},holdDrawing(){globalThis.bootDrawingHeld=true;}};
+   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,yardSettling:true,neighbourhood:{ready:new Promise(()=>{})},holdDrawing(){globalThis.bootDrawingHeld=true;}};
+     globalThis.bootHouseReady=()=>{view.yardSettling=false;};
+     globalThis.bootHouseMounted();
      globalThis.replaceRoot=id=>{view.bake?.stop();options.bake.mount(view,{id});};
      globalThis.replaceRoot(0);
      if(globalThis.bootScenario==='plant cancel'){
@@ -489,7 +490,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  },resolve(s,c,n){if(s==='three')return {url:'runner-test:three',shortCircuit:true};return n(s,c);}});
  const progress=[],status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
  globalThis.bootScenario=scenario;globalThis.bootControllers=[];globalThis.bootSaving=false;
- globalThis.forceRuns=0;globalThis.bootRetries=0;globalThis.bootCancels=0;globalThis.neighbourReady=null;
+ globalThis.forceRuns=0;globalThis.bootRetries=0;globalThis.bootCancels=0;globalThis.bootHouseReady=null;
  globalThis.bootDrawingHeld=false;
  globalThis.bootCancelJob=scenario==='cancel';globalThis.bootSettled=false;globalThis.bootIncomplete=scenario==='incomplete';
  globalThis.window={chfBase:'../../',chfRunnerVersion:'rendered-version'};globalThis.document={getElementById:id=>id==='runner-status'?status:{},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
@@ -534,10 +535,11 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
   clock+=ms;queueMicrotask(fn);return 0;
  };
  let watchdog;
+ const mounted=new Promise(resolve=>globalThis.bootHouseMounted=resolve);
  try{
   const boot=bootRunner();
-  while(!globalThis.neighbourReady)await new Promise(r=>setImmediate(r));
-  assert.equal(globalThis.bakeMounts,0);assert.equal(globalThis.bootDrawingHeld,false);globalThis.neighbourReady();
+  await mounted;
+  assert.equal(globalThis.bakeMounts,0);assert.equal(globalThis.bootDrawingHeld,false);globalThis.bootHouseReady();
   if(scenario==='plant cancel')globalThis.cancelHeartbeat();
   if(abortingSave)await Promise.race([boot,new Promise((_,reject)=>{
    watchdog=nativeTimeout(()=>reject(new Error('runner is still waiting for the upload')),1000);

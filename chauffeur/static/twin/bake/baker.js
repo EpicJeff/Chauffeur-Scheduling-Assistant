@@ -6,6 +6,7 @@ import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
 import { encodeSlots, decodeSlots, sameSlots } from './slots.js';
 import { matchesEntry, cheapSignatures, lightFreshness, lightOccluders, pageDamage } from './freshness.js';
 import { keyInputs, sameKeyInputs, receiverMaterialInputs, receiverKitRoles, viewerKeyInputsMatch } from './key_inputs.js';
+import { samePlantRevisions } from './geometry_key.js';
 import { BAKE_LIGHT_MATH_VERSION } from '../twin_light_math.js';
 import { gridLayout, gridPoints, pointsInRange, maskGridIndices, GRID_INVALID, GRID_MASK_RULE } from './grid_layout.js';
 import { createGridAccumulator } from './grid_pass.js';
@@ -285,6 +286,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   const plan = view.bakePlan || view.plan, enabled = ['high', 'max'].includes(view.tier);
   const inputLights = lights; // reachLights adds derived, metre-valued ranges.
   const inputs = enabled ? keyInputs(view) : null;
+  const yardProof = view.bakeStage ? {canonicalYard:true} : {};
   let viewerProof;
   const bakeView = Object.create(view); bakeView.plan = plan;
   let packed, assignmentHistory;
@@ -349,12 +351,13 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     delete m.bakeJob;
     if (jobId) m.bakeJob = jobId;
     const cheap = signatures(m);
-    return { ...m, ...viewerProof, lighting, keyInputs: inputs, realtime: realtime(m), lights: Object.fromEntries(Object.entries(m.lights).map(([id, e]) =>
+    return { ...m, ...viewerProof, ...yardProof, lighting, keyInputs: inputs, plantRevisions: atlas.plantRevisions || {}, realtime: realtime(m), lights: Object.fromEntries(Object.entries(m.lights).map(([id, e]) =>
       [id, matchesEntry(packed.entries[id], e) ? { ...e, cheap: cheap[id] } : e])) };
   };
   const unsigned = m => {
     const cheap = signatures(m);
     return m.lighting !== lighting || !sameKeyInputs(m.keyInputs, inputs) || m.lampRules !== viewerProof.lampRules ||
+      (yardProof.canonicalYard && m.canonicalYard !== true) || !samePlantRevisions(m.plantRevisions, atlas.plantRevisions || {}) ||
       JSON.stringify(m.lampKitRoles) !== JSON.stringify(viewerProof.lampKitRoles) ||
       JSON.stringify(m.realtime || {}) !== JSON.stringify(realtime(m)) ||
       lights.some(l => packed.entries[l.device] && m.lights[l.device]?.cheap !== cheap[l.device]);

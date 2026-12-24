@@ -35,6 +35,7 @@ _LEASES = {}                        # key -> (owner, until); the add-on runs one
 _OWNER = re.compile(r'[A-Za-z0-9_.:-]{1,64}')
 _PAGE_VERSIONS = {}
 _GRID_VERSIONS = {}
+_PLANT_REVISION_GROUPS = {'plant_species', 'plant_mixes', 'mix_species'}
 
 
 def _now():
@@ -339,6 +340,19 @@ def _check_manifest(body):
                 check_key(stamp)
     if 'lampRules' in body:
         check_key(body['lampRules'])
+    if 'canonicalYard' in body and type(body['canonicalYard']) is not bool:
+        raise ValueError('Invalid bake yard proof.')
+    if 'plantRevisions' in body:
+        proof = body['plantRevisions']
+        if not isinstance(proof, dict) or proof.keys() - _PLANT_REVISION_GROUPS:
+            raise ValueError('Invalid bake plant revisions.')
+        for revisions in proof.values():
+            if not isinstance(revisions, dict) or len(revisions) > 4096 or any(
+                not isinstance(key, str) or not 0 < len(key) <= 256 or
+                revision is not None and (type(revision) is not int or revision < 1)
+                for key, revision in revisions.items()
+            ):
+                raise ValueError('Invalid bake plant revision record.')
     if 'lampKitRoles' in body:
         proof = body['lampKitRoles']
         if not isinstance(proof, dict) or proof.keys() != {'rules', 'roles'}:
@@ -490,7 +504,62 @@ def latest_manifest():
     return {'key': latest[1].parent.name, 'manifest': body}
 
 
-def _matching_manifest(round_id, *, publish=False):
+def _plant_revisions(plan):
+    from services import twin_plant_mixes, twin_plants
+
+    site = (plan or {}).get('site') or {}
+    planted = {species for row in site.get('planting') or []
+               if isinstance(row, dict) and isinstance(species := row.get('species'), str) and species
+               and not str(row.get('asset') or '').startswith('import-')}
+    mixed = {plants['mix'] for row in site.get('beds') or []
+             if isinstance(row, dict) and isinstance(plants := row.get('plants'), dict)
+             and isinstance(plants.get('mix'), str)}
+
+    def records(ids, catalogue):
+        result = {}
+        for key in ids:
+            try:
+                record = catalogue.get(key)
+            except KeyError:
+                result[key] = {}
+            else:
+                if not isinstance(record, dict) or type(record.get('revision')) is not int:
+                    raise ValueError('The plant revision could not be read.')
+                result[key] = record
+        return result
+
+    mixes = records(mixed, twin_plant_mixes)
+    mix_species = {plant['species'] for mix in mixes.values() for row in mix.get('rows') or []
+                   if isinstance(row, dict) and isinstance(plant := row.get('plant'), dict)
+                   and isinstance(plant.get('species'), str)}
+    species = records(planted | mix_species, twin_plants)
+    direct = {key: species[key]['revision'] for key in planted if species[key]}
+    proof = {'plant_species': direct} if direct else {}
+    if mixes:
+        proof['plant_mixes'] = {key: mix.get('revision') for key, mix in mixes.items()}
+        proof['mix_species'] = {key: species[key].get('revision') for key in mix_species}
+    return proof, bool(planted or mixed)
+
+
+def _round_plant_revisions(round_id):
+    try:
+        plan = (twin_store._current_plan_ref() if round_id == twin_store.current_id() else
+                twin_store.twin_model_bridge.flatten(twin_store._read_round(twin_store._state(), round_id)))
+        return _plant_revisions(plan)
+    except (OSError, ValueError, KeyError):
+        return None  # Unreadable live records cannot prove a bake current.
+
+
+def _plants_match(body, plants):
+    if plants is None or not isinstance(body, dict):
+        return False
+    proof, uses_plants = plants
+    if 'plantRevisions' not in body:
+        return not uses_plants
+    return body['plantRevisions'] == proof
+
+
+def _matching_manifest(round_id, *, plants, publish=False):
     """Caller holds the store lock. Read round evidence before the bake lock."""
     lighting = twin_store.round_lighting(round_id)
     if lighting is None:
@@ -513,7 +582,7 @@ def _matching_manifest(round_id, *, publish=False):
             if not isinstance(body, dict) or type(body.get('round')) is not int:
                 continue
             record = records.get(body['round'])
-            if record is None or record.get('lighting') != lighting:
+            if record is None or record.get('lighting') != lighting or not _plants_match(body, plants):
                 continue
             if publish:
                 if body.get('complete') is not True:
@@ -533,13 +602,21 @@ def _matching_manifest(round_id, *, publish=False):
 def editor_manifest():
     """Prefer the newest bake for the current lighting, even if unfinished."""
     with twin_store._LOCK:
-        return _matching_manifest(twin_store.current_id()) or latest_manifest()
+        round_id = twin_store.current_id()
+        plants = _round_plant_revisions(round_id)
+        match = _matching_manifest(round_id, plants=plants)
+        if match is not None:
+            return match
+        latest = latest_manifest()
+        if latest and not _plants_match(latest['manifest'], plants):
+            latest['plantRevisionsCurrent'] = False
+        return latest
 
 
 def key_for_round(round_id) -> str | None:
     """Newest complete bake with trustworthy matching saved lighting."""
     with twin_store._LOCK:
-        match = _matching_manifest(round_id, publish=True)
+        match = _matching_manifest(round_id, publish=True, plants=_round_plant_revisions(round_id))
         return match['key'] if match else None
 
 
@@ -547,9 +624,12 @@ def status(current_round):
     """Legacy editor-poll summary, kept for callers of the shared snapshot."""
     latest = latest_manifest()
     body = latest['manifest'] if latest else {}
-    if body.get('round') is None:
+    if not isinstance(body, dict) or body.get('round') is None:
         return None
-    return {'waiting': body['round'] != current_round or body.get('complete') is not True}
+    with twin_store._LOCK:
+        waiting = (body['round'] != current_round or body.get('complete') is not True or
+                   not _plants_match(body, _round_plant_revisions(current_round)))
+    return {'waiting': waiting}
 
 
 def lease(key, owner, action):

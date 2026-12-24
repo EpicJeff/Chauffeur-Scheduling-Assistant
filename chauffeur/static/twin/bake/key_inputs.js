@@ -7,6 +7,7 @@ import { fireplaceRoles } from '../fireplace_body.js';
 import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
+import { bakeStage } from '../stage_settings.js';
 import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
 import { floorPiece, runError, takesPanels, KITCHEN_DETAIL_UPPERS, UPPERS } from '../kitchen_runs.js';
 import { cachedModelRecord } from '../twin_library.js';
@@ -152,7 +153,7 @@ export function keyInputs(view) {
     .map(([id, e]) => [id, ...materialFields(e)]);
   materials.push(...mirrorInputs(view, mirrors));
   // Site (lat/lon/bearing) only drives sun and sky; it never feeds the atlas key.
-  const stage = view.stage;
+  const stage = view.bakeStage || (view.stage && bakeStage(plan, view.stage));
   return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan,mirrors.length > 0),
     planGenerator: plan?.generatorVersion ?? null, materials: hash(materials),
     stage: hash([stage?.centre ?? null, stage?.radius ?? null]) };

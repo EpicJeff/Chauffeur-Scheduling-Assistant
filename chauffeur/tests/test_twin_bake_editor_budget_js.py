@@ -31,7 +31,7 @@ const viewer=await mountTwin(host(false),{plan:structuredClone(plan),kit,tier:'h
 const atlas=buildAtlas(viewer.scene.children.find(isBakeRoot),viewer.plan,layout);
 const lights=bakeLights(live,viewer.scene.children.find(isBakeRoot),plan),packed=bakeLayout(atlas,layout,lights);
 const cheap=cheapSignatures(lights,packed.ownership,packed.entries),digest='"'+'a'.repeat(64)+'"';
-const manifest={round:42,complete:true,keyInputs:keyInputs(viewer),pages:packed.pages,ownership:packed.ownership,
+const manifest={round:42,complete:true,canonicalYard:true,keyInputs:keyInputs(viewer),pages:packed.pages,ownership:packed.ownership,
  lights:Object.fromEntries(Object.entries(packed.entries).map(([id,e])=>[id,{...e,cheap:cheap[id]}])),
  realtime:Object.fromEntries(lights.filter(l=>!packed.entries[l.device]).map(l=>[l.device,{cheap:cheap[l.device],reason:realtimeReason(packed,l.device)}])),
  pageIntegrity:Object.fromEntries(Array.from({length:packed.pages},(_,p)=>[p,{size:100,digest}]))};

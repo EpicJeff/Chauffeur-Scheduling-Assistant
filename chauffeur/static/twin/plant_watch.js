@@ -5,7 +5,7 @@ import { plantCatalogueValidator, plantReadSchedule, readPlantCatalogue, readReq
 
 export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
-  view.plantSpecies = {}; setPlantSpecies({});
+  view.plantSpecies = {}; view.plantSpeciesLoaded = false; setPlantSpecies({});
   let initial = true, revision = null, busy = null, rerun = false, warned = false;
   let needsRefresh = false;
   const stopStream = stream && !required ? shareServerStream() : () => {};
@@ -53,6 +53,8 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
         if (halt.signal.aborted) return;
         needsRefresh = false;
       }
+      view.plantSpeciesLoaded = true;
+      view.bake?.plantsChanged?.();
       document.dispatchEvent(new CustomEvent('chf-plant-species-changed'));
       if (required) stop();
     })().catch(error => {

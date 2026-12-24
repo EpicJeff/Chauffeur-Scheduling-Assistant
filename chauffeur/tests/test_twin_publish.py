@@ -251,6 +251,29 @@ def test_key_for_round_rejects_incomplete_and_different_lighting():
         assert not save.called, 'a missing bake is not persisted'
 
 
+def test_plant_revisions_gate_bake_selection():
+    from services import twin_plant_mixes, twin_plants
+
+    seed()
+    def plant_bed(model):
+        model.setdefault('site', {})['beds'] = [
+            {'id': 'bed', 'polygon': [[0, 0], [5, 0], [0, 5]], 'plants': {'mix': 'mix-test'}}]
+        return model
+    round_id = ts.update_model(plant_bed)
+    path = legacy_manifest(KEY, round_id) / 'manifest.json'
+    manifest = json.loads(path.read_bytes())
+    species = {'id': 'plant-test', 'revision': 3}
+    mix = {'id': 'mix-test', 'revision': 2, 'rows': [{'plant': {'species': species['id']}}]}
+    with patch.object(twin_plants, 'get', return_value=species), patch.object(twin_plant_mixes, 'get', return_value=mix):
+        assert bakes.key_for_round(round_id) is None
+        manifest['plantRevisions'] = {'plant_mixes': {'mix-test': 2}, 'mix_species': {'plant-test': 3}}
+        bakes.save_manifest(KEY, manifest, 'test')
+        assert bakes.key_for_round(round_id) == KEY
+        species['revision'] += 1
+        assert bakes.key_for_round(round_id) is None
+        assert bakes.editor_manifest()['plantRevisionsCurrent'] is False
+
+
 def test_existing_null_published_key_repairs_before_either_prune():
     for explicit_prune in (False, True):
         seed()

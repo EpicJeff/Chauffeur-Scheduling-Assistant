@@ -115,7 +115,7 @@ import { buildGrassAsync, grassCovers, grassLawn, installGroundLawnMaterial } fr
 import { rasterLawn } from './grass_lawn_texture.js';
 import { resolvedLook } from './yard_look.js';
 import { TIERS } from './twin_tiers.js';
-import { defaultStage } from './stage_settings.js';
+import { bakeStage, defaultStage } from './stage_settings.js';
 import { clipHalf } from './pool_features.js';
 
 function random(seed) {
@@ -806,6 +806,7 @@ function queuePlantBake(bake) {
 export async function buildYard(plan, kit, tier, options = {}) {
   // No lights are read from the bake's own yard copies.
   const lamps = options.bakeSource || options.modelSource ? null : new LampRecords(), waits = [];
+  if (options.bakeSource && !options.seatingRefs) options = {...options, stage: bakeStage(plan, options.stage)};
   try { return await buildYardParts(plan, kit, tier, lamps, waits, options); }
   catch (error) { lamps?.dispose(); for (const wait of waits) wait.abort(); throw error; }
 }
@@ -821,7 +822,11 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
   if (lamps) bindLampRecords(root, lamps);
-  const signal = waitWith(root, waits, () => lamps?.dispose());
+  let outsideReceivers;
+  const signal = waitWith(root, waits, () => {
+    lamps?.dispose();
+    if (outsideReceivers) disposeObject(outsideReceivers, {keepMaterials: new Set(mats.values())});
+  });
   const bakePool = renderer ? cardBakePool(renderer) : null;
   let bakePoolHeld = false;
   if (bakePool) { bakePool.users.add(root); bakePoolHeld = true; }
@@ -1667,11 +1672,12 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       const lamps=[...(site.furniture || []),...(site.planting || [])].filter(f=>f.object_kind==='lamp'&&f.host?.piece?.site===true);
       if(!lamps.length)return;
       const refs=lamps.map(f=>f.host.piece),seating=yardSeatingPlan(plan,refs),neutral={...kit,manifest:{}};
-      const key=JSON.stringify([yardPartKeys(seating,neutral,BAKE_SOURCE_TIER,{stage,bakeSource:true}),plan.materials,lamps.map(lampSeatKey)]);
+      const lampStage=bakeStage(plan,stage);
+      const key=JSON.stringify([yardPartKeys(seating,neutral,BAKE_SOURCE_TIER,{stage:lampStage,bakeSource:true}),plan.materials,lamps.map(lampSeatKey)]);
       const kept=previous?.userData.lampSeats;
       if(kept?.key===key)lampSeats=kept.seats;
       else{
-        const started=performance.now(),source=(await buildYard(seating,neutral,BAKE_SOURCE_TIER,{bakeSource:true,stage,skyCover,seatingRefs:refs})).group;
+        const started=performance.now(),source=(await buildYard(seating,neutral,BAKE_SOURCE_TIER,{bakeSource:true,stage:lampStage,skyCover,seatingRefs:refs})).group;
         try{
           const meshes=pieceRenderMeshIndex(source,{includeHidden:true,plan});lampSeats=new Map();
           for(const f of lamps){
@@ -1971,6 +1977,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       for (let cur = m; cur && !used.has(cur); cur = sourceMaterialOf(cur)) used.add(cur);
     };
     root.traverse(o => { for (const m of o.material ? [].concat(bakeAuthoredMaterial(root, o) || o.material) : []) retain(m); });
+    for (const mesh of outsideReceivers?.children || []) retain(mesh.material);
     const plantLooks = new Set([...(site.planting || []).map(p => plantLookKey(p, plantSpeciesMap())),
       ...bedPlantRecords(plan, plantMixMap()).flatMap(r => r.plants.map(p => p.look.key))]);
     const variantKeys = new Set([
@@ -2055,6 +2062,21 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     catch (error) { releaseBakePool(); throw error; }
     neutralGroup = neutral.group;
     Object.defineProperty(root.userData, 'bakeNeutral', { value: neutralGroup });
+    if (stage.neighbourhood) {
+      // Preserve the authored lawn finish for reach and rendering the bake.
+      // These receivers stay detached while the scenery draws its own terrain.
+      outsideReceivers = new THREE.Group(); outsideReceivers.name = root.name;
+      outsideReceivers.matrixAutoUpdate = false;
+      const skirt = neutralGroup.children.filter(node => node.userData.distantGround);
+      const lawn = skirt.length ? mat('lawn') : null;
+      for (const child of skirt) {
+        const copy = child.clone(false);
+        copy.geometry = child.geometry.clone(); copy.material = lawn;
+        copy.userData.bakeOnlyReceiver = true;
+        outsideReceivers.add(copy);
+      }
+      if (lawn?.userData.ready) await lawn.userData.ready;
+    }
     // Keep the neutral bake copy clipped to the same roof drip line whenever
     // a roof edit reuses the drawn yard and re-runs writeWeatherOpen.
     root.userData.bakeCoverSteps = function* (nextCover, scale, matrixWorld) {
@@ -2077,7 +2099,21 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       neutral.group.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) owned.add(m); });
       return owned;
     };
-    registerBakeSource(root, () => cloneNeutral(neutral.group), {extras:false, retainMaterials: retainNeutralMaterials});
+    registerBakeSource(root, () => cloneNeutral(neutral.group), {extras:false, retainMaterials: retainNeutralMaterials,
+      extraReceivers: outsideReceivers?.children.length ? () => {
+        // Alpha classification names the entire path. Give the detached
+        // receiver the same named ancestors as the drawn skirt would have.
+        outsideReceivers.removeFromParent();
+        let parent = outsideReceivers;
+        for (let ancestor = root.parent; ancestor && !ancestor.isScene; ancestor = ancestor.parent) {
+          if (!ancestor.name) continue;
+          const shell = new THREE.Group(); shell.name = ancestor.name;
+          shell.add(parent); parent = shell;
+        }
+        outsideReceivers.matrix.copy(root.matrixWorld);
+        outsideReceivers.updateMatrixWorld(true);
+        return outsideReceivers;
+      } : null});
     if (!reused.has('grass') && root.userData.grass?.tiles?.length) await yieldMacrotask();
   }
   if (!bakeSource && !previous) for (const child of root.children) child.userData.scheduleBedPlantCards?.();

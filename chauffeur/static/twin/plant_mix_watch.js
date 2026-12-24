@@ -5,7 +5,7 @@ import { plantCatalogueValidator, plantReadSchedule, readPlantCatalogue, readReq
 
 export function watchPlantMixes(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
-  view.plantMixes = {}; setPlantMixes({});
+  view.plantMixes = {}; view.plantMixesLoaded = false; setPlantMixes({});
   let initial = true, revision = null, busy = null, rerun = false, warned = false;
   let needsRefresh = false;
   const stopStream = stream && !required ? shareServerStream() : () => {};
@@ -18,8 +18,10 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
   const reads = plantReadSchedule(check, halt.signal, required);
   async function clear() {
     const had = Object.keys(plantMixMap()).length;
-    view.plantMixes = {}; setPlantMixes({}); revision = null;
-    if (had && !initial) { await view.refreshPlants(); document.dispatchEvent(new CustomEvent('chf-plant-mixes-changed')); }
+    view.plantMixes = {}; view.plantMixesLoaded = false; setPlantMixes({}); revision = null;
+    if (had && !initial) await view.refreshPlants();
+    view.bake?.plantsChanged?.();
+    document.dispatchEvent(new CustomEvent('chf-plant-mixes-changed'));
   }
   function check() {
     if (halt.signal.aborted) return initial && required ? Promise.reject(halt.signal.reason) : Promise.resolve();
@@ -61,6 +63,8 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
         if (halt.signal.aborted) return;
         needsRefresh = false;
       }
+      view.plantMixesLoaded = true;
+      view.bake?.plantsChanged?.();
       document.dispatchEvent(new CustomEvent('chf-plant-mixes-changed'));
       if (required) stop();
     })().catch(error => {

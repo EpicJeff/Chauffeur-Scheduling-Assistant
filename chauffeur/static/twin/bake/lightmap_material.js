@@ -525,8 +525,8 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
     // Placements no longer invalidate this cache. Reach and per-lamp occluder
     // keys must read today's plan, rather than the plan saved with its geometry.
     const current = { ...data, room: { ...data.room, plan } };
-    return apply ? applyAtlas(current, root, layout) :
-      { key: data.key, parts: data.parts, apply: () => { check(); return applyAtlas(current, root, layout); } };
+    const bind = () => { check(); return {...applyAtlas(current, root, layout), plantRevisions: job.plantRevisions}; };
+    return apply ? bind() : { key: data.key, parts: data.parts, apply: bind };
   };
   const save = async data => {
     check(); await wait(cached(db, localKey(data.key), data).catch(() => null));

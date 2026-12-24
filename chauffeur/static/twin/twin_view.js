@@ -1500,6 +1500,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     grassDensityBudget() { return yardGroup?.userData.grass?.limited ? { limited: true, tier } : null; },
     hasGrassBlades() { const grass = yardGroup?.userData.grass; return grass ? grass.draws > 0 : undefined; },
     get stage() { return stageForPlan(plan); },
+    get bakeStage() { return stageForPlan(view.bakePlan || plan, null, false); },
     get neighbourhood() { return neighbourhood; },
     get neighbourhoodEnabled() { return neighbourhoodSwitch?.enabled || false; },
     get neighbourhoodBusy() { return neighbourhoodSwitch?.busy || false; },
@@ -4174,7 +4175,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             if (yardGroup) {
               // The drawn editor yard has full-detail imports. Build only its
               // placed models as a viewer so their mid LODs are available too.
-              modelYardJob ||= buildYard(bakePlan, kit, tier, { viewing: true, modelSource: true, modelTier: 'medium', skyCover: build.skyCover }).then(yard => {
+              modelYardJob ||= buildYard(bakePlan, kit, tier, { viewing: true, modelSource: true, modelTier: 'medium', stage: view.bakeStage, skyCover: build.skyCover }).then(yard => {
                 if (physical !== build) { disposeObject(yard.group); return; }
                 const modelYard = yard.group;
                 applyYardLook(modelYard, bakePlan); applyWaterLook(modelYard, bakePlan);
@@ -4327,7 +4328,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Existing part keys replace only terrain on a ready/gone transition.
       if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)})){
         deferYard(plan,revision);
-        if (requiredPlants) startBake();
       }
       handle?.setWireframe(['wireframe','clay'].includes(state.viewMode));
       reflections.invalidateExclusions?.();
@@ -4336,7 +4336,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if(!view.looping)render();
     }
     const materialCaches = new WeakMap();
-    neighbourhoodSwitch = createNeighbourhoodSwitch({
+    if (!kit.bakeOnly) neighbourhoodSwitch = createNeighbourhoodSwitch({
       mount() {
         const neighbourMaterials=new Map();
         const neighbourRole=r=>{
@@ -4379,7 +4379,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         else if(!neighbourhoodReady && handle.data)syncStage(plan);
       },
     });
-    void neighbourhoodSwitch.ready.catch(error=>console.error('Neighbourhood could not mount',error));
+    void neighbourhoodSwitch?.ready.catch(error=>console.error('Neighbourhood could not mount',error));
     if(editor)view.neighbourhoodControl=mountNeighbourhoodControl(view,{editor:true});
     // Keep the outline program referenced, so the first room selection and
     // reselecting after Clear never request a shader on the interaction frame.
