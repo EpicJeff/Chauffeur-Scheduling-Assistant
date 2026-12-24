@@ -72,12 +72,20 @@ def _seen(runner, now):
 
 
 def _stale(state, now):
+    # Callers hold the store and queue locks so a cancelled job's receipt can be checked.
     changed = False
     for job in state['jobs']:
         heartbeat = job['heartbeat']
         if job['state'] == 'running' and (heartbeat is None or now - heartbeat >= 120):
-            job.update(state='cancelled' if job['cancel_requested'] else 'queued',
-                       claimed_by=None, heartbeat=None, updated=now)
+            if job['cancel_requested']:
+                if _saved_job_result(job, _ready_manifest(job)):
+                    job.update(state='done', error=None)
+                else:
+                    job['state'] = 'cancelled'
+            else:
+                job['state'] = 'queued'
+            job.pop('committing', None)
+            job.update(claimed_by=None, heartbeat=None, updated=now)
             changed = True
     return changed
 
@@ -137,7 +145,7 @@ def enqueue(round_id, key, publish, asked_by, force=False):
 
 def claim(runner):
     check_runner(runner)
-    with _LOCK:
+    with twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         _seen(runner, now)
         changed = _stale(state, now)
@@ -146,6 +154,7 @@ def claim(runner):
             queued = [j for j in state['jobs'] if j['state'] == 'queued']
             if queued:
                 job = min(queued, key=lambda j: j['created'])
+                job.pop('committing', None)
                 job.update(state='running', claimed_by=runner, heartbeat=now, updated=now)
                 changed = True
         if changed:
@@ -180,7 +189,20 @@ def progress(job_id, runner, done, total, phase, baked=None, baked_ids=None):
         job.update(heartbeat=now, updated=now, progress={'done': done, 'total': total, 'phase': phase})
         # Progress always persists the heartbeat that stale detection reads.
         _save(state)
-        return {'cancel': job['cancel_requested']}
+        return {'cancel': job['cancel_requested'] and not job.get('committing', False)}
+
+
+def begin_commit(job_id, runner):
+    """Order the first page upload with Cancel and replacement."""
+    with _LOCK:
+        state, now = _load(), _now()
+        job = _claimed(state, job_id, runner)
+        if job['cancel_requested'] and not job.get('committing'):
+            return {'commit': False}
+        _seen(runner, now)
+        job.update(committing=True, heartbeat=now, updated=now)
+        _save(state)
+        return {'commit': True}
 
 
 def _mismatch(value):
@@ -209,7 +231,7 @@ def save_manifest(key, body, owner):
             job = _job(_load(), job_id)
         except LookupError as exc:
             raise twin_bakes.BakeLeaseConflict('The PC bake job has ended.') from exc
-        if (job['state'] != 'running' or job['cancel_requested']
+        if (job['state'] != 'running' or (job['cancel_requested'] and not job.get('committing'))
                 or job['key'] != key or job['round'] != body.get('round')):
             raise twin_bakes.BakeLeaseConflict('The PC bake job has ended or changed.')
         return twin_bakes.save_manifest(key, body, owner)
@@ -246,14 +268,19 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
         _seen(runner, now)
         job.update(updated=now, heartbeat=now)
         cancelled = job['cancel_requested']
-        manifest = _ready_manifest(job) if ok or cancelled else None
-        if cancelled:
-            if _saved_job_result(job, manifest):
+        # A real save or readback failure still belongs in the result after a late Cancel.
+        commit_failed = job.pop('committing', False) and not ok and bool(error)
+        manifest = _ready_manifest(job)
+        saved = _saved_job_result(job, manifest)
+        if cancelled and not commit_failed:
+            if saved:
                 job.update(state='done', error=None)
             else:
                 job['state'] = 'cancelled'
         elif not ok:
             job.update(state='failed', error=error[:300] if error is not None else None)
+            if saved:
+                job['manifest_saved'] = True
             diagnostic = _mismatch(mismatch)
             if diagnostic is not None:
                 job['mismatch'] = diagnostic

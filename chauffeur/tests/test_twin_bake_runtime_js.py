@@ -170,7 +170,7 @@ await check('unattended_mount_reports_saved_lamps_before_publication', async () 
     assert.ok(phases.every(p => !p.complete && !p.settled && !p.manifest && !p.pages));
   } finally { desk.controller.stop(); }
 });
-for (const failure of ['cancel', 'upload', 'manifest', 'none', 'readback']) {
+for (const failure of ['cancel_before', 'cancel', 'upload', 'manifest', 'none', 'readback', 'readback_503', 'readback_competing', 'startup_damage']) {
   await check('unattended_saving_' + failure, async () => {
     const server = fakeServer({leaseRequired: true}), raw = new Map();
     const original = [k1, k2, h1, c1];
@@ -178,11 +178,23 @@ for (const failure of ['cancel', 'upload', 'manifest', 'none', 'readback']) {
     const base = 'api/house/bakes/';
     const page = (path, init) => init?.method === 'POST' && /\/\d+\.png$/.test(path);
     const complete = path => new RegExp('^' + base + '[0-9a-f]+$').test(path);
-    const startJob = async (lights, id, key, intercept) => {
+    const startJob = async (lights, id, key, intercept, beforeCommit) => {
       const abort = new AbortController();
+      const job = {cancel_requested: false, committing: false, publish: true};
+      const report = async () => {
+        if (job.cancel_requested && !job.committing) abort.abort();
+      };
       let rawWrites = 0;
       const desk = await context('high', server, lights, {poll: 0, view: {round: 1},
-        runtime: {unattended: true, expectedKey: key, jobId: id},
+        runtime: {unattended: true, expectedKey: key, jobId: id, async beginCommit() {
+          beforeCommit?.(job);
+          if (job.cancel_requested && !job.committing) {
+            await report();
+            return false;
+          }
+          job.committing = true;
+          return true;
+        }},
         api: async (path, init, next) => {
           if (path.includes('/raw/')) {
             if (init?.method === 'POST') {
@@ -192,21 +204,27 @@ for (const failure of ['cancel', 'upload', 'manifest', 'none', 'readback']) {
             }
             return raw.has(path) ? new Response(raw.get(path)) : new Response(null, {status: 404});
           }
-          const response = intercept ? await intercept(path, init, next, abort) : await next(path, init);
+          const response = intercept ? await intercept(path, init, next, job, report) : await next(path, init);
           if (init?.method === 'PUT' && response.ok && JSON.parse(init.body).complete) raw.clear();
           return response;
         }});
       abort.signal.addEventListener('abort', () => desk.controller.cancel());
       function wait(expectedKey) {
         const deadline = Date.now() + 40000;
-        return waitForBake(desk.controller, {expectedKey, signal: abort.signal, report: async () => {},
+        return waitForBake(desk.controller, {expectedKey, signal: abort.signal, report,
           readManifest: async () => server.manifests.get(expectedKey),
           sleep: async ms => {
             assert.ok(Date.now() < deadline, 'PC job did not settle');
             await sleep(ms);
           }});
       }
-      return {...desk, wait, rawWrites: () => rawWrites};
+      async function finish(expectedKey) {
+        await wait(expectedKey);
+        const saved = server.manifests.get(expectedKey)?.bakeJob === id;
+        if (job.cancel_requested) return {state: saved ? 'done' : 'cancelled', published: false};
+        return {state: 'done', published: job.publish};
+      }
+      return {...desk, wait, finish, rawWrites: () => rawWrites};
     };
     let desk;
     try {
@@ -217,53 +235,108 @@ for (const failure of ['cancel', 'upload', 'manifest', 'none', 'readback']) {
       assert.equal(before.complete, true);
       desk.controller.stop();
 
-      let uploads = 0, encodes = 0, firstUpload, changedPage;
+      let uploads = 0, encodes = 0, firstUpload, changedPage, saved = false, readbacks = 0, injected = false;
+      const originalPages = new Map(server.pages);
+      if (failure === 'startup_damage') {
+        const unreadable = key + '/' + before.lights.k1.pages[0];
+        server.pages.set(unreadable, new Uint8Array([0]));
+        // The stored bytes agree with the receipt, but the codec cannot open them.
+        const receipt = before.pageIntegrity[before.lights.k1.pages[0]];
+        const response = await server.api(base + unreadable + '.png');
+        receipt.size = 1;
+        receipt.digest = response.headers.get('X-Bake-Digest');
+      }
       encodeFinished = () => { encodes++; };
       // Make a newly rendered patch byte-different on the fake GPU.
       FILL.value += .22;
-      desk = await startJob(moved, 'changed', key, async (path, init, next, abort) => {
+      const currentLights = failure === 'startup_damage' ? original : moved;
+      desk = await startJob(currentLights, 'changed', key, async (path, init, next, job, report) => {
         if (page(path, init)) {
           const index = ++uploads;
           if (index === 1) firstUpload = encodes;
           if (failure === 'upload' && index === 2) return new Response('', {status: 500});
           const response = await next(path, init);
-          if (failure === 'cancel' && index === 1) abort.abort();
+          if (failure === 'cancel' && index === 1) {
+            job.cancel_requested = true;
+            await report();
+          }
           if (index === 1) changedPage = path.slice(base.length, -4);
           return response;
         }
         if (complete(path) && init?.method === 'PUT') {
           if (failure === 'manifest') return new Response('', {status: 500});
           const response = await next(path, init);
-          if (failure === 'readback' && response.ok) server.pages.set(changedPage, new Uint8Array([0]));
+          if (response.ok) {
+            saved = true;
+            if (failure === 'readback') server.pages.set(changedPage, new Uint8Array([0]));
+            if (failure === 'readback_competing') server.pages.set(changedPage, originalPages.get(changedPage));
+          }
           return response;
         }
+        if (saved && complete(path) && (!init?.method || init.method === 'GET')) {
+          readbacks++;
+          if (failure === 'readback_competing' && readbacks === 2) {
+            const pageId = changedPage.slice(key.length + 1);
+            const manifest = structuredClone(server.manifests.get(key));
+            manifest.pageIntegrity[pageId] = before.pageIntegrity[pageId];
+            manifest.bakeJob = 'other-desk';
+            server.manifests.set(key, manifest);
+          }
+        }
+        if (saved && failure === 'readback_503' && !injected && path === base + changedPage + '.png') {
+          injected = true;
+          return new Response(null, {status: 503});
+        }
         return next(path, init);
-      });
+      }, job => { if (failure === 'cancel_before') job.cancel_requested = true; });
       if (failure === 'upload' || failure === 'manifest' || failure === 'readback') {
         const error = {upload: /could not save the lightmap/i, manifest: /could not save the bake manifest/i,
           readback: /damaged stored page/i}[failure];
         await assert.rejects(desk.wait(key), error);
-      } else await desk.wait(key);
+      } else {
+        const outcome = await desk.finish(key);
+        assert.deepEqual(outcome, failure === 'cancel_before' ? {state: 'cancelled', published: false}
+          : {state: 'done', published: failure !== 'cancel'});
+      }
       await until(() => !desk.controller.state().baking, 'interrupted bake releases the lease');
       desk.controller.stop();
       encodeFinished = null;
 
-      if (failure === 'none') {
+      if (failure === 'cancel_before') {
+        assert.equal(uploads, 0, 'no page writes after a refused commit');
+        assert.deepEqual(server.manifests.get(key), before);
+        return;
+      }
+      if (['none', 'cancel', 'readback_503', 'readback_competing', 'startup_damage'].includes(failure)) {
+        const after = server.manifests.get(key);
+        assert.equal(after.complete, true);
+        assert.equal(after.bakeJob, failure === 'readback_competing' ? 'other-desk' : 'changed');
+        if (failure.startsWith('readback_')) assert.equal(readbacks, 2);
+        if (failure === 'readback_503') assert.ok(injected);
+        for (const [p, receipt] of Object.entries(after.pageIntegrity)) {
+          const response = await server.api(base + key + '/' + p + '.png');
+          assert.equal(response.headers.get('X-Bake-Digest'), receipt.digest);
+        }
+        if (failure !== 'none') return;
         assert.ok(uploads >= 2 && encodes >= 2, 'multiple pages composed and uploaded');
         assert.equal(firstUpload, encodes, 'every encode finishes before the first upload');
         assert.equal(server.manifests.get(key).bakeJob, 'changed', 'complete write identifies its PC job');
         return;
       }
-      if (failure === 'readback') return;
       assert.ok(uploads > 0, 'interruption hit Saving after a page write');
-      assert.deepEqual(server.manifests.get(key), before, 'interruption left the old complete manifest');
+      const interrupted = server.manifests.get(key);
+      if (failure === 'readback') {
+        assert.equal(readbacks, 2, 'persistent damage was verified twice');
+        assert.equal(interrupted.bakeJob, 'changed');
+        assert.equal(interrupted.complete, true);
+      } else assert.deepEqual(interrupted, before, 'interruption left the old complete manifest');
       const damaged = new Set();
-      for (const [storedPage, receipt] of Object.entries(before.pageIntegrity)) {
+      for (const [storedPage, receipt] of Object.entries(interrupted.pageIntegrity)) {
         const response = await server.api(base + key + '/' + storedPage + '.png');
         if (response.headers.get('X-Bake-Digest') !== receipt.digest) damaged.add(Number(storedPage));
       }
       assert.ok(damaged.size, 'an overwritten page disagrees with the old receipt');
-      assert.equal(raw.size, 1, 'only the changed lamp has a raw record');
+      assert.equal(raw.size, failure === 'readback' ? 0 : 1, 'the complete PUT clears raw records');
       FILL.value = .08;
       desk = await startJob(moved, 'repair', key);
       await desk.wait(key);
@@ -274,9 +347,14 @@ for (const failure of ['cancel', 'upload', 'manifest', 'none', 'readback']) {
       const neighbours = original.slice(1).filter(l => before.lights[l.device].pages.some(p => damaged.has(p)));
       if (failure === 'manifest') assert.ok(neighbours.length, 'fixture shares a damaged page with an untouched lamp');
       for (const light of original.slice(1)) assert.deepEqual(after.lights[light.device], before.lights[light.device]);
-      assert.deepEqual(desk.controller.state().baked.sort(), ['k1', ...neighbours.map(l => l.device)].sort());
-      assert.equal(desk.rawWrites(), neighbours.length, 'only lamps without records were rendered');
-      if (!neighbours.length) assert.equal(desk.renderer.log.renders, 0, 'the moved lamp came from its raw record');
+      const repairedLamps = failure === 'readback'
+        ? original.filter(l => interrupted.lights[l.device].pages.some(p => damaged.has(p))).map(l => l.device)
+        : ['k1', ...neighbours.map(l => l.device)];
+      assert.deepEqual(desk.controller.state().baked.sort(), repairedLamps.sort());
+      assert.equal(desk.rawWrites(), failure === 'readback' ? repairedLamps.length : neighbours.length,
+        'only lamps without records were rendered');
+      if (failure !== 'readback' && !neighbours.length)
+        assert.equal(desk.renderer.log.renders, 0, 'the moved lamp came from its raw record');
       for (const [p, receipt] of Object.entries(after.pageIntegrity)) {
         const response = await server.api(base + key + '/' + p + '.png');
         assert.equal(response.headers.get('X-Bake-Digest'), receipt.digest);

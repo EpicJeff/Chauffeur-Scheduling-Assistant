@@ -146,7 +146,8 @@ async function exists(api, url) {
 
 export function createBaker(view, { renderer, atlas, layout, lights, api: request, codec, force = false, forceRound = null,
   round = view.round ?? null, lighting = view.lighting ?? null, owner = null, damaged = [], inspectLegacy = false,
-  onGrid = () => {}, damagedGrids = [], records = null, unattended = false, jobId = null, onPhase = () => {} }) {
+  onGrid = () => {}, damagedGrids = [], records = null, unattended = false, jobId = null, onPhase = () => {},
+  beginCommit, startupDamage = [] }) {
   const plan = view.bakePlan || view.plan, enabled = ['high', 'max'].includes(view.tier);
   const inputLights = lights; // reachLights adds derived, metre-valued ranges.
   const inputs = enabled ? keyInputs(view) : null;
@@ -279,6 +280,9 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     records ??= await modelRecords(api);
     if (records === null) throw new Error('Could not read the model catalog.');
     const m = storedManifest = await readManifest();
+    // A newer receipt supersedes damage found when the runtime opened the pages.
+    for (const [page, receipt] of startupDamage)
+      if (receipt === JSON.stringify(m?.pageIntegrity?.[page])) damagedPages.add(page);
     await view.bake?.idle?.();
     if (!valid()) return;
     assignmentHistory=m?.ownership;
@@ -642,6 +646,10 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       if (!patches.has(page) && !uploads.has(page) && await legacyUpload(page, legacy, latest)) uploads.set(page, legacy.bytes);
     // Prepare every replacement before changing any stored page. Only encoded
     // bytes survive composition, and these independent writes share one lease.
+    if (uploads.size && beginCommit) {
+      await checkpoint();
+      if (!valid() || !await beginCommit()) return false;
+    }
     if (unattended) await composePages([...uploads.keys()], page => upload(page, uploads.get(page)));
     else for (const [page, bytes] of uploads) await upload(page, bytes);
     if (!valid()) return false;
@@ -705,6 +713,10 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       const uploads = new Map();
       for (const [page, legacy] of legacyPages)
         if (await legacyUpload(page, legacy, latest)) uploads.set(page, legacy.bytes);
+      if (uploads.size && beginCommit) {
+        await check();
+        if (!valid() || !await beginCommit()) return false;
+      }
       for (const [page, bytes] of uploads) {
         const r = await api(`${path}/${page}.png`, { method: 'POST', headers: { 'Content-Type': 'image/ktx2' }, body: bytes });
         if (!r.ok) throw new Error('Could not save the lightmap.');

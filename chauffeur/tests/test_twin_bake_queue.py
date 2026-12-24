@@ -307,6 +307,88 @@ def test_finish_cancel_matches_only_the_complete_job_result():
             assert queue.status()['recent'][0]['force'] is force
 
 
+def test_replacement_waits_for_commit_and_skips_old_publish():
+    seed()
+    job = add(publish=True)
+    job_id = job['id']
+    queue.claim('pc')
+    assert queue.begin_commit(job_id, 'pc') == {'commit': True}
+    successor = add('c' * 16)
+    assert queue.get(job_id)['cancel_requested']
+    assert queue.claim('other') is None
+    assert queue.progress(job_id, 'pc', 1, 1, 'Saving') == {'cancel': False}
+    body = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True, 'bakeJob': job_id}
+    bakes = queue.twin_bakes
+    bakes.lease(KEY, 'pc', 'acquire')
+    queue.save_manifest(KEY, body, 'pc')
+    bakes.lease(KEY, 'pc', 'release')
+    with patch.object(twin_publish, 'publish') as publish:
+        result = queue.finish(job_id, 'pc', True)
+        publish.assert_not_called()
+    assert result['state'] == 'done' and 'committing' not in result
+    assert queue.claim('other')['id'] == successor['id']
+
+
+def test_stale_commit_can_be_reclaimed_and_cancelled_before_new_commit():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        job = add()
+        job_id = job['id']
+        queue.claim('pc')
+        assert queue.begin_commit(job_id, 'pc') == {'commit': True}
+    with patch.object(queue, '_now', return_value=220):
+        claim = queue.claim('other')
+        assert claim['id'] == job_id and not claim.get('committing')
+        raises(PermissionError, queue.begin_commit, job_id, 'pc')
+        queue.cancel(job_id)
+        assert queue.begin_commit(job_id, 'other') == {'commit': False}
+        assert queue.progress(job_id, 'other', 0, 1, 'Saving') == {'cancel': True}
+
+
+def test_stale_cancelled_job_checks_its_saved_result():
+    for saved in (False, True):
+        for sweep in ('claim', 'status'):
+            seed()
+            with patch.object(queue, '_now', return_value=100):
+                job = add(publish=True)
+                job_id = job['id']
+                queue.claim('pc')
+                queue.begin_commit(job_id, 'pc')
+                queue.cancel(job_id)
+                if saved:
+                    bakes = queue.twin_bakes
+                    bakes.lease(KEY, 'pc', 'acquire')
+                    queue.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': job['round'],
+                                              'complete': True, 'bakeJob': job_id}, 'pc')
+                    bakes.lease(KEY, 'pc', 'release')
+            with patch.object(queue, '_now', return_value=220), patch.object(twin_publish, 'publish') as publish:
+                queue.claim('other') if sweep == 'claim' else queue.status()
+                result = queue.get(job_id)
+                assert result['state'] == ('done' if saved else 'cancelled')
+                assert 'committing' not in result
+                publish.assert_not_called()
+
+
+def test_failed_result_marks_only_its_own_saved_manifest():
+    for saved, late_cancel in ((False, False), (True, False), (True, True)):
+        seed()
+        job = add(publish=late_cancel)
+        queue.claim('pc')
+        if late_cancel:
+            queue.begin_commit(job['id'], 'pc')
+            queue.cancel(job['id'])
+        bakes = queue.twin_bakes
+        bakes.lease(KEY, 'pc', 'acquire')
+        bakes.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True,
+                                  'bakeJob': job['id'] if saved else 'b' * 16}, 'pc')
+        bakes.lease(KEY, 'pc', 'release')
+        result = queue.finish(job['id'], 'pc', False, 'Unreadable page', baked=1)
+        assert result['state'] == 'failed' and result['error'] == 'Unreadable page'
+        assert result['publish_result'] is None
+        assert result.get('manifest_saved', False) is saved
+        assert queue.status()['recent'][0].get('manifest_saved', False) is saved
+
+
 def test_finish_without_manifest_write_cleans_raw_best_effort():
     bakes = queue.twin_bakes
     for delete_fails in (False, True):

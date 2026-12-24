@@ -22,17 +22,19 @@ function harness(extra={}){
   if(path.endsWith('/claim'))return response({job:extra.idle?null:job});
   if(path.endsWith('/house'))return response(house);
   if(path.endsWith('/progress'))return response({cancel:!!extra.cancel},extra.progressStatus?.(++progressCalls)||200);
+  if(path.endsWith('/begin-commit'))return response({commit:extra.commit});
   if(path.endsWith('/finish'))return response({},extra.finishStatus?.(++finishCalls)||200);
   return response({});
  };
  const runner=createRunner({api,runner:'pc-test',mount:async(h,a)=>{
   assert.deepEqual(h,house);assert.equal((await a('api/house/live?draft=1')).status,200);
   return {view:{},dispose(){disposed++;}};
- },renderer:()=>extra.renderer||'',bake:async(v,a,progress,signal)=>{
+ },renderer:()=>extra.renderer||'',bake:async(v,a,progress,signal,{beginCommit})=>{
   bakes++;signal.addEventListener('abort',()=>cancelled++);
   if(extra.key)throw Object.assign(new Error('key-mismatch: '+extra.key),{key:extra.key,parts:extra.parts});
   await progress({done:1,total:2,phase:'bake'},true);
   if(signal.aborted)return;
+  if(extra.commit !== undefined && !await beginCommit())return;
   if(extra.moreProgress)await progress({done:1,total:2,phase:'bake'},true);
   await progress({done:2,total:2,phase:'complete'},true);
  },now:()=>now,sleep:async ms=>{delays.push(ms);now+=ms;},status:s=>messages.push(s),reload:()=>reloads++,
@@ -107,6 +109,15 @@ await test('later heartbeat errors clear mismatch diagnostics before finish',asy
 });
 await test('cancel response aborts bake and finishes false',async()=>{
  const h=harness({cancel:true});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.bakes,0);
+});
+await test('the runner asks the claimed job to begin saving and stops on refusal',async()=>{
+ for(const commit of [true,false]){
+  const h=harness({commit});await h.runner.step();
+  assert.deepEqual(h.events.find(([path])=>path.endsWith('/begin-commit')),
+    ['api/house/bake-queue/jobs/job1/begin-commit',{runner:'pc-test'}]);
+  assert.equal(h.events.at(-1)[1].ok,commit);
+  assert.equal(h.counts.cancelled,commit?0:1);
+ }
 });
 await test('cancel during a light aborts the active bake',async()=>{
  let count=0; // Cancellation after initial heartbeat.

@@ -70,6 +70,7 @@ def test_runner_scope_including_audit_and_page_query():
             ('POST', '/api/house/bake-queue/claim'),
             ('GET', '/api/house/bake-queue/jobs/{job_id}/house'),
             ('POST', '/api/house/bake-queue/jobs/{job_id}/progress'),
+            ('POST', '/api/house/bake-queue/jobs/{job_id}/begin-commit'),
             ('POST', '/api/house/bake-queue/jobs/{job_id}/finish'),
             ('GET', '/api/house/twin'),
             ('GET', '/api/house/twin/revision'),
@@ -131,11 +132,20 @@ def test_cancel_and_manifest_put_are_ordered():
             assert c.client.put(url, headers=headers, json=old).status_code == 200
             if cancel_first:
                 assert c.client.post(path + '/cancel', headers=c.mum).status_code == 200
+            assert c.client.post(path + '/begin-commit', headers=c.mum, json=runner).status_code == 403
+            assert c.client.post(path + '/begin-commit', headers=headers,
+                                 json={'runner': 'other'}).status_code == 409
+            response = c.client.post(path + '/begin-commit', headers=headers, json=runner)
+            assert response.status_code == 200, response.text
+            assert response.json() == {'commit': not cancel_first}
+            if not cancel_first:
+                assert c.client.post(path + '/cancel', headers=c.mum).status_code == 200
+            progress = c.client.post(path + '/progress', headers=headers,
+                                     json={**runner, 'done': 1, 'total': 1, 'phase': 'Saving'})
+            assert progress.json() == {'cancel': cancel_first}
             manifest = {**old, 'bakeJob': job['id']}
             response = c.client.put(url, headers=headers, json=manifest)
             assert response.status_code == (409 if cancel_first else 200), response.text
-            if not cancel_first:
-                assert c.client.post(path + '/cancel', headers=c.mum).status_code == 200
             assert c.client.get(url, headers=headers).json() == (old if cancel_first else manifest)
             result = c.client.post(path + '/finish', headers=headers, json={**runner, 'ok': False}).json()
             assert result['state'] == ('cancelled' if cancel_first else 'done'), result

@@ -175,6 +175,20 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         }
       }, now);
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
+      const beginCommit = async () => {
+        if (active.signal.aborted) return false;
+        try {
+          const answer = await json(api, path + '/begin-commit', { runner });
+          if (answer.commit === false) active.abort();
+          if (typeof answer.commit !== 'boolean') throw new Error('The app did not confirm the lighting save.');
+          if (answer.commit) lastHeartbeat = now();
+          return answer.commit && !active.signal.aborted;
+        } catch (error) {
+          if (error.status === 401) refuse();
+          if (error.status === 409) { lostJob = true; fault = error; active.abort(); }
+          throw error;
+        }
+      };
       let error = null, ok = false, mismatch = null, bakedIds;
       try {
         const house = await json(api, path + '/house').catch(error => {
@@ -194,7 +208,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
           if (!active.signal.aborted) {
             current = { ...current, phase: 'bake' };
             await bake(mounted.view, snapshot, report, active.signal, {
-              expectedKey: job.key, jobId: job.id, forceRound: job.force === true ? job.id : null,
+              expectedKey: job.key, jobId: job.id, forceRound: job.force === true ? job.id : null, beginCommit,
               setBakedIds: ids => { bakedIds = ids; }
             });
             assertAuth(); if (fault) throw fault;
@@ -302,11 +316,11 @@ export async function bootRunner() {
       view.lighting = house.lighting;
       return { view, dispose: () => view.dispose() };
     },
-    bake: async (view, snapshot, report, signal, { expectedKey, jobId, forceRound, setBakedIds }) => {
+    bake: async (view, snapshot, report, signal, { expectedKey, jobId, forceRound, beginCommit, setBakedIds }) => {
       await waitForHouse(view, undefined, signal);
       if (signal.aborted) return;
       view.holdDrawing();
-      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, unattended: true, allowEmpty: true, expectedKey, jobId, forceRound,
+      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, unattended: true, allowEmpty: true, expectedKey, jobId, forceRound, beginCommit,
         onLight: state => report(bakeProgress(state), true) });
       const cancel = () => controller.cancel();
       signal.addEventListener('abort', cancel);

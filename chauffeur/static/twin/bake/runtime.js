@@ -164,7 +164,7 @@ export function staleLightStatus(ids, names, reasons, grid = false) {
 }
 
 export function mountBake(view, root, { host, mode = 'manual', parent = false, display = true, disabledReason = '', blocked = () => '', controls = view.controls, layout: requestedLayout, poll: pollMs = 10000,
-  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false, jobId = null,
+  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false, jobId = null, beginCommit,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
   // A fetch that rejects is the network being away, which the poll rides out in silence.
@@ -1065,7 +1065,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       }
       if (!inspectOnly) packed = bakeLayout(atlas, layout, lights, packed?.ownership, packed?.entries, records, view.materialManifest);
       baker = createBaker(view, { renderer: view.renderer3, atlas, layout, lights, api, codec, forceRound: forceIntent, owner, damaged, inspectLegacy: inspectOnly, records,
-        damagedGrids, unattended, jobId,
+        damagedGrids, unattended, jobId, beginCommit,
+        startupDamage: unattended ? [...pageErrors.keys()].map(page =>
+          [page, JSON.stringify(pageManifest?.pageIntegrity?.[page])]) : [],
         async onPhase(phase) {
           if (!unattended) return;
           progress = {...bakeProgress(), phase};
@@ -1106,11 +1108,28 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         forceIntent = null; retryAttempts = 0;
         if (inspectOnly) materialDirty = false;
       }
-      if (inspectOnly || unattended) await loadPages(unattended);
+      if (inspectOnly) await loadPages();
+      if (unattended) {
+        const verify = async () => {
+          await loadPages(true);
+          if (!current()) return;
+          if (pageReason()) throw new Error(pageReason());
+          if (settled && (missingManifest || pageManifest?.complete !== true))
+            throw new Error('Could not verify the complete bake manifest.');
+        };
+        try { await verify(); }
+        catch (error) {
+          if (error.status === 401) throw error;
+          // Another desk can start uploading as soon as this bake releases its lease.
+          await sleep(500);
+          if (current()) {
+            // A failed read can leave cached pages ahead of the applied manifest.
+            manifestText = null;
+            await verify();
+          }
+        }
+      }
       if (!current()) return;
-      // Startup damage is repair input. After the bake, readback damage is a
-      // run error and must reach the runner even if the manifest says complete.
-      if (unattended && pageReason()) throw new Error(pageReason());
       if (!settled) {
         if (!automatic && !pendingForce) requested = false;
         return false;

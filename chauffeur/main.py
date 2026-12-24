@@ -7964,6 +7964,13 @@ def house_bake_queue_progress(job_id: str, request: Request, body: dict = Body(.
                              body.get('baked'), body.get('baked_ids'))
 
 
+@app.post('/api/house/bake-queue/jobs/{job_id}/begin-commit')
+def house_bake_queue_begin_commit(job_id: str, request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=True)
+    return _house_queue_call(twin_bake_queue.begin_commit, job_id, body.get('runner'))
+
+
 @app.post('/api/house/bake-queue/jobs/{job_id}/finish')
 def house_bake_queue_finish(job_id: str, request: Request, body: dict = Body(...)):
     from services import twin_bake_queue
