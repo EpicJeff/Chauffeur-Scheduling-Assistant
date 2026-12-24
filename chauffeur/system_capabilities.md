@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1215 (2026-12-24).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1216 (2026-12-24).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1216 (2026-12-24, node tests plus timed visits to a copy of the owner's house on the dev PC, NOT device-verified): the house viewer accepts every stored baked lamp on all tiers, and sooner on High.**
+
+- **The viewer trusts the stored bake when it can prove it.** A view that only displays builds its lamp layout from the stored manifest (`manifestBakeLayout` in `bake/baker.js`) instead of recomputing which surfaces every lamp reaches. It needs the same atlas key, a complete bake of the published round's lighting, matching materials and lamp rules, and the same lamps; then each lamp's own stamps, blockers and page addresses must match. If the house-wide checks fail it falls back to the exact path. The PC bake page, the editor and automatic bakes always use the exact path.
+- **Low and Medium accept the same lamps as High.** They leave out some kitchen and bath detail, which used to give many lamps another key there.
+- **Unused materials do not matter.** New bakes record the materials their surfaces really use (`receiverMaterials`), so adding or editing another library material keeps the baked lamps. They also record the lamp rules and kit colours (`lampRules`). Bakes stored earlier have neither field and stay valid without a new bake.
+- **Brief faults recover.** If Home Assistant or the model list cannot be read when the view opens, the baked lamps come in once it can. A lamp the bake recorded as real-time no longer sends the whole house to the exact path.
+- **Lighting waits for the plant lists,** at most 30 s, and missed first reads are retried after 1, 2, 4, 8 and then every 15 s, so lighting starts once, for the house with its beds. The house itself still appears without waiting for them.
+- **A plant edit keeps the lighting.** The old lighting stays until the new beds are adopted, then starts again on the whole house.
+- **The PC bake page downloads at most four house files at once,** so its progress reports get through on a slow link. A refused plant list says why.
+- **Known limit:** lamps placed as objects (fire pits, lamp furniture) are baked with their range converted from feet twice, so an 18 ft lamp's stored light ends at about 5.5 ft. The viewer uses that same range (`bakedLightSource` in `bake/reach.js`).
+- **Measured** on the dev PC, 29 lamps, one run each, from view ready to the baked lamps being accepted: High first visit 168 s before, 140 s after; High second visit 72 s before, 56 s after; Low 55 s before with 10 of 29 lamps, 60 s after with all 29.
 
 **v2.499.1215 (2026-12-24, Python and node tests plus timed starts of the owner's house on the dev PC, NOT device-verified): a waiting PC bake page never bakes with an old release, and a PC bake starts with fewer downloads.**
 
