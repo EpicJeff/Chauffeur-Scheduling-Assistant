@@ -21,6 +21,8 @@ import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
 import { worldToLot } from '../model_anchors.js';
 import { modeShows, modeName, readModes, saveModes, isAllModes } from './mode_state.js';
 import { mountModeKey } from './mode_key.js';
+import { covered } from '../bake/atlas_transport.js';
+import { createPoolWarmup } from './viewer_lighting.js';
 export { modeShows } from './mode_state.js';
 
 const registry = new Map();
@@ -163,13 +165,15 @@ export function mountModes(view, live) {
   // Older embeds do not expose a render tier. Keep their room overview until
   // they mount the current view, whose tier supplies the real-light budget.
   const realLighting = !!view.tier;
+  const behind = realLighting && view.bakedLighting && view.compileBehind;
+  let poolWarmup = null, receivers = null;
   let legacyRooms = [];
   const layout = live.layout(), emitters = resolveEmitters(layout, {}, view.plan);
-  const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {fixtures});
+  const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {fixtures, deferCaster:!!behind});
   const hasEmitters = fixtures || emitters.some(e => e.fire_pit);
   const effects = new Map();
   const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(overlays);
-  const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); rig.show(on); }};
+  const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); if (!behind) rig.show(on); }};
   for (const definition of availableModes) if (definition.mount) effects.set(definition.id, definition.mount(context));
   const controls = controlState(view);
   controls.ownsStrip ||= !existingStrip;
@@ -348,6 +352,11 @@ export function mountModes(view, live) {
     if (!realLighting || typeof view.renderer3?.compileAsync !== 'function' || !view.camera) return;
     const pending = [];
     if (!compile) { const models = view.bake?.models?.warm?.(); if (models) pending.push(models); }
+    if (!compile && poolWarmup) {
+      const lights = poolWarmup.invalidate();
+      if (lights) pending.push(lights);
+      return Promise.all(pending);
+    }
     const enqueue = () => {
       const ready = compile ? compile() : view.renderer3.compileAsync(view.scene, view.camera).catch(() => {});
       if (ready) pending.push(ready);
@@ -370,7 +379,7 @@ export function mountModes(view, live) {
     finally { rig.show(!!poolShown); extras.forEach((object, i) => { object.visible = shown[i]; }); }
     return Promise.all(pending);
   }
-  warm();
+  if (!behind) warm();
   view.onTimeLook = warm;
   let garageMounted = false;
   function stepGarageDoors(dt) {
@@ -393,12 +402,16 @@ export function mountModes(view, live) {
     }
     garageMounted = !stale;
     bindFixtureMaterials();
+    receivers = null;
     update();
+    poolWarmup?.invalidate();
   }
   const host = view.renderer3?.domElement?.parentElement;
   function onYardRebuilt() {
     bindFixtureMaterials();
+    receivers = null;
     update();
+    poolWarmup?.invalidate();
   }
   host?.addEventListener?.('twinrebuilt', onTwinRebuilt);
   host?.addEventListener?.('twinyardrebuilt', onYardRebuilt);
@@ -534,6 +547,7 @@ export function mountModes(view, live) {
     const fresh = new Set(view.bake?.fresh() || []);
     for (const id of paletteLineEntities(lamps)) fresh.delete(id);
     const selected = rig.update(realLighting ? candidates : [], target ? [target.x / FT, -target.z / FT, target.y / FT] : [0, 0, 0], fresh);
+    poolWarmup?.intent(enabled.has('lights') && live.lightingReady?.() !== false);
     modeKey.update();
     const bakeTints = new Map();
     const fireEffects = new Map((view.effects?.fixtures || []).map(row => [row.fixture.id,row]));
@@ -591,6 +605,14 @@ export function mountModes(view, live) {
   const fixtureRebuilt = () => { bindFixtureMaterials(); update(); view.render?.(); };
   view.scene.addEventListener('twinfixturemodelsrebuilt', fixtureRebuilt);
   const unsubscribe = live.subscribe(update); update();
+  if (behind) {
+    poolWarmup = createPoolWarmup({bake:view.bakedLighting, caster:rig.caster, current:rig.set, show:rig.useSet,
+      alternate:rig.warmSets, withSet:rig.withSet,
+      covered:object => (receivers ||= new Set(view.houseRoot ? covered(view.houseRoot) : [])).has(object),
+      compile:(set, options) => rig.withSet(set, () => view.compileBehind(options)),
+    });
+    poolWarmup.intent(enabled.has('lights') && live.lightingReady?.() !== false);
+  }
   function setModes(values) {
     const next = new Set(ids.filter(id => values.includes(id)));
     for (const id of enabled) if (!next.has(id)) registry.get(id)?.leave?.(context);
@@ -616,6 +638,7 @@ export function mountModes(view, live) {
     lights: () => lamps.map(lamp => ({ device: lamp.marker.device_id, fixture_id: lamp.emitter?.fixture_id, at: [...lamp.marker.at],
       rgb: [...lamp.rgb], intensity: lamp.intensity, real: lamp.real, baked: !!lamp.baked })),
     stop() {
+      poolWarmup?.stop();
       for (const timer of timers) clearTimeout(timer);
       host?.removeEventListener?.('twinrebuilt', onTwinRebuilt);
       host?.removeEventListener?.('twinyardrebuilt', onYardRebuilt);

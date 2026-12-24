@@ -34,7 +34,7 @@ class CaptureRenderer extends Renderer {
 }
 const state=r=>({target:r.target,face:r.face,mip:r.mip,auto:r.autoClear,xr:r.xr.enabled,tone:r.toneMapping,local:r.localClippingEnabled,
  clipping:r.clippingPlanes,shadow:{...r.shadowMap},info:{...r.info.render},autoInfo:r.info.autoReset,viewport:r.viewport.toArray(),scissor:r.scissor.toArray(),scissorTest:r.scissorTest,color:r.color.getHex(),alpha:r.alpha});
-async function setup(tier='medium',p=fixture(),cutaway=false){
+async function setup(tier='medium',p=fixture(),cutaway=false,sceneLinking=null){
  const out=G.buildTwin(p,kit(),tier,{viewing:true});await out.ready;
  const yard=(await Y.buildYard(p,kit(),tier)).group;out.groups.site.add(yard);
  const scene=new THREE.Scene();scene.add(out.root);scene.environment=new THREE.Texture();scene.environmentIntensity=.13;
@@ -44,7 +44,7 @@ async function setup(tier='medium',p=fixture(),cutaway=false){
  const viewing=cutaway?createViewing({plan:p,camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3(4,1,-4)},roomLights:[],renderer3:renderer},out,()=>0,()=>{},{explicit:true}):null;
  if(viewing){viewing.select('a:L1');viewing.update(0);viewing.update(1000);}
  const uncut=options=>{const restore=viewing?.uncut(options),v=cut.constant;cut.constant=1e6*.3048;return()=>{restore?.();cut.constant=v;};};
- const manager=R.createReflectionProbes({scene,renderer,tier,sky:()=>sky,now:()=>time,extras:()=>extra,uncut,warn:e=>warnings.push(e)});
+ const manager=R.createReflectionProbes({scene,renderer,tier,sceneLinking,sky:()=>sky,now:()=>time,extras:()=>extra,uncut,warn:e=>warnings.push(e)});
  manager.rebuild(p,out.root);
  return {out,yard,scene,renderer,manager,warnings,extra,p,cut,viewing,advance(t){time+=t;},round(){manager.frame();time+=1500;for(let i=0;i<4;i++)manager.frame();}};
 }
@@ -382,6 +382,24 @@ function poolCamera(c,height=1.7){
  camera.lookAt(pool[0],pool[1],pool[2]);camera.updateMatrixWorld();return {camera,pool};
 }
 const planarUniforms=c=>meshes(c.out).find(o=>o.material.userData.waterSurface).material.userData.reflection.uniforms;
+await test('cube_and_planar_draws_wait_for_links_or_the_capture_deadline',async()=>{
+ for(const expire of [false,true]){
+  let linking=true;
+  const c=await setup('high',fixture(),false,()=>linking);
+  const {camera}=poolCamera(c), count=c.manager.info().probes.length;
+  try {
+   c.renderer.inspect=c.renderer.inspectMirror=()=>assert.ok(expire||!linking,'a capture touched an unlinked scene');
+   c.manager.request();c.advance(1500);c.manager.frame();c.manager.mirror(camera);
+   c.advance(119999);c.manager.frame();c.manager.mirror(camera);
+   assert.equal(c.renderer.faces.length,0);assert.equal(c.renderer.mirrors.length,0);assert.ok(c.manager.info().pending);
+   if(expire)c.advance(1);else linking=false;
+   for(let n=0;n<count+2;n++)c.manager.frame();
+   c.manager.mirror(camera);
+   assert.equal(c.renderer.faces.length,6*count,'queued probes run exactly once');
+   assert.equal(c.renderer.mirrors.length,1);
+  }finally{c.manager.dispose();}
+ }
+});
 await test('explicit_request_rescans_swapped_effects_before_the_next_mirror',async()=>{
  const c=await setup('high');try{
   c.round();const {camera}=poolCamera(c),old=new THREE.Group();old.userData.effectFixtures=true;c.out.root.add(old);

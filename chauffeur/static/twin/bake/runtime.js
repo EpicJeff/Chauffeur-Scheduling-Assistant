@@ -187,6 +187,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const automatic = mode === 'auto'; // PC runner and GPU harness; the editor remains manual.
   const inspectOnly = mode === 'manual' && !display;
   const displayOnly = mode === 'readonly' && !unattended && display;
+  const viewerLighting = displayOnly ? view.bakedLighting : null;
   let requested = automatic;
   const owner = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
   let parentProbed = false;
@@ -196,7 +197,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let keyAtlas = null;
   let mismatch = null;
   const prepareAtlas = () => atlas || pending ? Promise.resolve(atlas || pending)
-    : (preparedAtlas ||= loadAtlas(root, round, layout, {signal: halt.signal, apply: false})
+    : (preparedAtlas ||= loadAtlas(root, round, layout, {signal: halt.signal, apply: false, checkLocal:!unattended})
       .catch(error => { preparedAtlas = null; throw error; }));
   let lights = [], lightsKey = '', packed = null, uniforms = null, pages = null;
   const layoutFor = unattended ? reuseBakeLayout() : bakeLayout;
@@ -220,6 +221,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const missingLogged = new Set();
   function noManifest(key) {
     missingManifest = true;
+    viewerLighting?.fallback();
     if (mode === 'readonly' && !missingLogged.has(key)) {
       missingLogged.add(key); console.info(`House lighting: no bake at ${key}`);
     }
@@ -259,6 +261,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function reportError(error, source = 'refresh') {
     if (!valid()) return;
+    viewerLighting?.fallback();
     // A poll must not replace a failed step's reason or restart its backoff.
     if (source === 'refresh' && failureSource === 'bake' && error?.status !== 401) return;
     // A step that lapses every time (timers throttled past the lease) falls back to the
@@ -327,6 +330,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function showControls() {
     if (mode === 'readonly') {
+      if (viewerLighting?.pending()) return;
       const message = layerOverflow ? failure : pageReason() ? `Could not read baked lighting (${pageReason()}).` : '';
       if (!host || !parent || !interactive || !manifestRead || !missingManifest && !stale.length && !message) { strip?.remove(); strip = null; return; }
       if (!strip) {
@@ -499,6 +503,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     t.needsUpdate = true; return t;
   }
   let patchRound = 0;
+  let patchInstalling = false;
   async function patch() {
     // The editor keeps its own Day/Night/Now/Unlit and selection materials.
     // Its bake publishes to viewers without replacing those edit-time materials.
@@ -521,12 +526,36 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     }
     patchLightmaps([...materials], pages, uniforms);
     patchWindows();
+    const shown = clones.slice();
+    if (viewerLighting) {
+      const apply = useBake => {
+        for (const {mesh, original, material} of shown) mesh.material = useBake ? material : original;
+      };
+      const receivers = new Set(shown.map(({mesh}) => mesh));
+      apply(false); patchInstalling = true;
+      try {
+        await viewerLighting.install((_set, {signal}) => {
+          if (!valid() || mine !== patchRound) return;
+          apply(true);
+          try { return view.compileBehind({signal, include:mesh => receivers.has(mesh)}); }
+          finally { apply(false); }
+        }, () => {
+          if (!valid() || mine !== patchRound) return;
+          patchInstalling = false;
+          apply(true);
+          view.live?.syncLighting?.();
+        }, {signal:halt.signal});
+      } catch (error) {
+        if (mine === patchRound) { unpatch(); manifestText = null; }
+        throw error;
+      } finally { if (mine === patchRound) patchInstalling = false; }
+      return;
+    }
     // The lightmapped programs compile off the main thread before a frame draws
     // them; the unlit materials stay on screen meanwhile. A first draw compiles
     // synchronously, which froze the page for seconds on a full house.
     const ready = view.compileBehind ? view.compileBehind() : view.renderer3.compileAsync?.(view.scene, view.camera);
     if (!ready) return;
-    const shown = clones.slice();
     for (const { mesh, original } of shown) mesh.material = original;
     await ready.catch(() => {});
     if (mine !== patchRound || !patched) return;
@@ -535,7 +564,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   function unpatch() {
     ++patchRound;
     for (const { mesh, original, material } of clones) { if (mesh.material === material) mesh.material = original; material.dispose(); }
-    clones.length = 0; patched = false;
+    clones.length = 0; patched = patchInstalling = false;
   }
   function patchWindows() {
     // Charts by room, and each chart mesh's inverse matrix once (M2).
@@ -662,6 +691,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       // already handles stale lights on every tier, including read-only panels.
       errorReason = `Baked lighting needs ${layerCount} array layers; this GPU supports ${maxLayers}. Using real-time lighting.`;
       failure = errorReason; retained = null;
+      viewerLighting?.fallback();
       Promise.resolve(view.live?.refresh?.()).catch(reportError);
       view.reflectionsChanged?.(); view.render(); showProgress();
       return;
@@ -784,7 +814,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!running) progress = { done: lights.length - stale.length, total: lights.length, grid: progress.grid };
     showProgress();
   }
-  async function loadPages(verify = false) {
+  let readingPages = null;
+  function loadPages(verify = false) {
+    if (!displayOnly || verify) return readPages(verify);
+    return readingPages ||= readPages(false).finally(() => { readingPages = null; });
+  }
+  async function readPages(verify) {
     if (inspectOnly) return loadEditorPages();
     if (!valid() || !pages) return;
     const key = atlas.key;
@@ -832,11 +867,41 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     manifestText = text;
     const wanted = new Set();
     layers.forEach((list, i) => list.forEach(p => wanted.add(packed.offsets[i] + p)));
-    for (const p of [...wanted].sort((a, c) => a - c)) {
-      if(!verify && preservePages.has(p) && present.has(p) && pageSignature(pageManifest,p)===pageSignature(m,p))continue;
+    const ordered = [...wanted].sort((a, c) => a - c).filter(p =>
+      verify || !preservePages.has(p) || !present.has(p) || pageSignature(pageManifest,p)!==pageSignature(m,p));
+    const width = displayOnly && !verify ? 4 : 1;
+    const pageReads = width > 1 ? new AbortController() : null;
+    const stopReads = () => pageReads?.abort();
+    if (pageReads) halt.signal.addEventListener('abort', stopReads, {once:true, signal:pageReads.signal});
+    const read = async p => {
       const etag = etags.get(p), at = locate(p);
-      const r = await api(`api/house/bakes/${atlas.key}/${p}.png`, { headers: etag ? { 'If-None-Match': etag } : {} });
-      if (!valid()) return;
+      const r = await api(`api/house/bakes/${key}/${p}.png`, { headers: etag ? { 'If-None-Match': etag } : {},
+        ...(pageReads ? {signal:pageReads.signal} : {}) });
+      if (!r.ok || !valid()) return {r, at};
+      let matched = false;
+      try {
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        const digest = r.headers.get('X-Bake-Digest') || r.headers.get('etag');
+        const damage = pageDamage(m, p, digest, bytes.length);
+        matched = !damage;
+        const data = damage || !valid() || pageReads?.signal.aborted ? null : await codec.transcode(bytes, at.texture.format);
+        return {r, at, size:bytes.length, digest, damage, data};
+      } catch (error) { return {r, at, error, matched}; }
+    };
+    const reads = new Map();
+    let next = 0;
+    for (let index = 0; index < ordered.length; index++) {
+      while (next < ordered.length && next < index + width) {
+        const p = ordered[next++];
+        // A later fetch can reject first. Observe it now, then handle it only
+        // when its page reaches the same position as in a serial read.
+        reads.set(p, read(p).catch(error => ({fetchError:error})));
+      }
+      const p = ordered[index];
+      const {r, at, size, digest, damage, data, error, matched, fetchError} = await reads.get(p);
+      reads.delete(p);
+      if (!valid()) { stopReads(); return; }
+      if (fetchError) { stopReads(); throw fetchError; }
       if (r.status === 304) {
         const size = r.headers.get('X-Bake-Size');
         const damage = pageDamage(m, p, r.headers.get('X-Bake-Digest') || r.headers.get('etag'), size == null ? null : Number(size));
@@ -857,24 +922,20 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       }
       if (!r.ok) continue;     // offline: keep the last complete page
       try {
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        const digest = r.headers.get('X-Bake-Digest') || r.headers.get('etag');
-        const damage = pageDamage(m, p, digest, bytes.length);
+        if (error) { if (matched) unpublished.delete(p); throw error; }
         if (damage) {
           // A desk stores its pages before the manifest that names them. A newer
           // page under the manifest this desk holds is a publication in flight:
           // keep the last complete page, which matches this manifest, and ask
           // again on the next poll. The same mismatch under the same manifest is damage.
           const prior = unpublished.get(p);
-          if (!verify && present.has(p) && !(prior && prior.text === text && prior.digest === digest && prior.size === bytes.length)) {
-            unpublished.set(p, { text, digest, size: bytes.length });
+          if (!verify && present.has(p) && !(prior && prior.text === text && prior.digest === digest && prior.size === size)) {
+            unpublished.set(p, { text, digest, size });
             continue;
           }
           throw new Error('damaged stored page');
         }
         unpublished.delete(p);
-        const data = await codec.transcode(bytes, at.texture.format);
-        if (!valid()) return;
         writeLayer(at.texture, at.layer, data); present.add(p); etags.set(p, r.headers.get('etag')); changed = true;
         if (pageErrors.delete(p)) showProgress();
       } catch (error) {
@@ -887,6 +948,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         etags.delete(p);
       }
     }
+    stopReads();
     // An unchanged manifest and every page 304: nothing to rebuild, upload or redraw (I2).
     if (!valid()) return;
     if (!changed) { models?.update(fresh).catch(reportError); return; }
@@ -907,6 +969,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if(!stale.length)preservePages.clear();
     setSources(m);fills(m);
     if (present.size) { await patch(); if (!valid()) return; }
+    else viewerLighting?.fallback();
+    showControls();
     if (display) {
       const manifest = {...m, key:atlas.key};
       if (!models) {
@@ -1180,7 +1244,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     initialized = false;
     // A retry after a later mount step failed resumes the already applied atlas.
     if (pending) { atlas = pending.apply(); pending = null; }
-    codec?.stop(); codec = workerCodec();
+    codec?.stop(); codec = workerCodec({pageReaders:displayOnly ? 4 : 1});
     const manifest=typeof text==='string'?JSON.parse(text):null;
     prepare(lights,manifest?.ownership,manifest,layoutFromReceipt(lights,manifest,{text,key}));
     await loadPages(); if (!valid()) return;
@@ -1243,7 +1307,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     keyParts: () => keyAtlas || atlas || pending,
     get models() { return models; },
     flushFrame: () => models?.flushFrame(),
-    isFresh: device => valid() && (fresh.has(device) || fresh.has(groupOf(device)?.device)),
+    isFresh: device => valid() && !patchInstalling && (fresh.has(device) || fresh.has(groupOf(device)?.device)),
+    showStatus: () => { if (valid()) showControls(); },
     syncBlocked() {
       if (inspectOnly && manifestRead && editorManifest && editedRound !== lightingChanged(editorManifest))
         editorFreshness(editorManifest);
@@ -1275,7 +1340,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || (!unattended ? pageReason() : null),
       ...(mismatch ? {mismatch} : {}) }),
     // Members of a fresh shared channel are fresh: the live layer asks by its own lamp ids.
-    fresh: () => valid() ? [...fresh].flatMap(id => [id, ...(lights.find(l => l.device === id)?.members || [])]) : [], light, idle, refresh,
+    fresh: () => valid() && !patchInstalling ? [...fresh].flatMap(id => [id, ...(lights.find(l => l.device === id)?.members || [])]) : [], light, idle, refresh,
     occlusionRoot: () => atlas?.sourceRoot || root,
     modelRoot: () => bakeModelRoot(root),
     modelReady: () => prepareBakeModels(root),
@@ -1360,11 +1425,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       try { if (!initialized || !allowed) await refresh(); await run(false); }
       catch (error) { reportError(error, 'bake'); }
     },
-    stop() {
+    stop({replacing = false} = {}) {
       if (stopped) return saveOnStop;
       saveOnStop = baker?.saving() ?? null;
       failLocalPress(errorReason || 'The view was rebuilt. Press Bake lighting again.');
       stopped = true; stopQueue?.(); stopFinished?.(); clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
+      if (!replacing) viewerLighting?.fallback();
       document.removeEventListener?.('visibilitychange', onVisibility);
       view.renderer3.domElement.removeEventListener?.('pointerdown', down, { capture: true });
       if (mode === 'manual') {
@@ -1404,7 +1470,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         showProgress();
         await idle();
       }
-      if (disabledReason || !covered(root).length) { initialized = permissionChecked = manifestRead = true; showProgress(); return; }
+      if (disabledReason || !covered(root).length) { viewerLighting?.fallback(); initialized = permissionChecked = manifestRead = true; showProgress(); return; }
       let liveLayout, snapshot;
       if (unattended) {
         [liveLayout, snapshot] = await Promise.all([readLightLayout(), modelRecords(api)]);
@@ -1431,7 +1497,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       }
       // The worker lays the atlas out; it is applied to the meshes only once a bake
       // exists or this desk will make one (M1).
-      if (!atlas && !pending) pending = await loadAtlas(root, round, layout, { signal: halt.signal, apply: false });
+      if (!atlas && !pending) pending = await loadAtlas(root, round, layout, { signal: halt.signal, apply: false, checkLocal:!unattended });
       if (!valid()) return;
       let key = pending?.key || atlas.key;
       let text = await readManifest(key);
@@ -1439,7 +1505,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (manifest?.densities && (manifest.densities.room !== layout.room.density)) {
         layout = { room: { ...layout.room, density: manifest.densities.room } };
         if (mode === 'manual') await idle();
-        pending = await loadAtlas(root, round, layout, { signal: halt.signal, apply: false });
+        pending = await loadAtlas(root, round, layout, { signal: halt.signal, apply: false, checkLocal:!unattended });
         if (!valid()) return;
         key = pending.key;
         text = await readManifest(key);
@@ -1475,7 +1541,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!valid() || disabledReason) return;
     // Offline: keep the last complete page and say nothing; the next poll tries again.
     try { if (!needsResume() || !(authPaused || manualWait)) await refresh(); }
-    catch (error) { if (!offline.has(error)) reportError(error); }
+    catch (error) { if (!offline.has(error)) reportError(error); else viewerLighting?.fallback(); }
     finally { if (valid() && pollMs > 0) timer = setTimeout(tick, pollMs); }
   };
   (async () => {

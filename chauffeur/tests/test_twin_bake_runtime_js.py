@@ -34,6 +34,9 @@ DRIVER += r"""
 let layoutCalls = 0, receiptLayoutCalls = 0, uncachedLayout = false;
 registerHooks({load(url, ctx, next) {
   const loaded = next(url, ctx);
+  if (url.endsWith('/bake/runtime.js')) return {...loaded, source:String(loaded.source).replace(
+    'const width = displayOnly && !verify ? 4 : 1;',
+    'const width = displayOnly && !verify && !globalThis.serialPageReads ? 4 : 1;')};
   if (url.endsWith('/bake/bake_pass.js')) return {...loaded, source:String(loaded.source).replace(
     'const blockers = occluders(view, source, reach, false)',
     'globalThis.shadowRanges?.set(light.device, reach); const blockers = occluders(view, source, reach, false)')};
@@ -114,7 +117,7 @@ async function context(tier = 'high', sharedServer = null, placed = null, extra 
   const scene = extra.remount?.view.scene || new THREE.Scene(); if (!out.root.parent) scene.add(out.root); scene.updateMatrixWorld(true);
   const controls = extra.remount?.view.controls || new THREE.EventDispatcher(); controls.target ||= new THREE.Vector3();
   const view = Object.assign(extra.remount?.view || extra.view || {}, { plan, ready: true, scene, tier, renderer3: renderer, controls, render() {},
-    ...(extra.compileBehind ? { compileBehind: () => extra.compileBehind(out.root) } : {}) });
+    ...(extra.compileBehind ? { compileBehind: options => extra.compileBehind(out.root, options) } : {}) });
   const server = sharedServer || fakeServer(), lights = placed || [k1, k2, h1, c1];
   const defaultApi = (path, init) => path === 'api/house/live' ? Promise.resolve(new Response(JSON.stringify({...liveLayout(lights), ...extra.fixtureLayout}), { status: 200 }))
     : extra.deny && path.endsWith('/lease') ? Promise.resolve(new Response('{"detail":"Requires parent"}', { status: 403 }))
@@ -133,6 +136,90 @@ async function check(name, fn) {
   try { await fn(); passed++; console.log('  ok   ' + name); }
   catch (error) { console.log('  FAIL ' + name + ' ' + error.stack); }
 }
+await check('viewer_page_pipeline_preserves_serial_results',async()=>{
+  const desk=await context('high',null,null,{poll:0,runtime:{unattended:true}});
+  try {
+    await until(()=>desk.controller.state().settled,'fixture bake publishes');
+    const key=desk.controller.state().key, server=desk.server;
+    const pageIds=[...server.pages.keys()].filter(id=>id.startsWith(key+'/')).map(id=>Number(id.split('/')[1])).sort((a,b)=>a-b);
+    assert.ok(pageIds.length>=4,'fixture has at least four stored pages');
+    async function visit(serial){
+      globalThis.serialPageReads=serial;
+      let phase='initial', inflight=0, maxInflight=0, last=0;
+      let completions=[];
+      const wall=await context('high',server,null,{mode:'readonly',poll:0,host:new Node('div'),
+        async api(path,init,next){
+          const match=path.match(/\/(\d+)\.png$/);
+          if(!match||init?.method)return next(path,init);
+          const p=Number(match[1]), order=pageIds.indexOf(p);
+          maxInflight=Math.max(maxInflight,++inflight);
+          try {
+            await sleep(order===0 ? 80 : 2);
+            if(order===0&&phase==='offline')return new Response('',{status:503});
+            if(order===1&&phase==='missing')return new Response('',{status:404});
+            if(order===2&&phase==='damaged304')return new Response(null,{status:304,headers:{'X-Bake-Digest':'bad'}});
+            if(order===0&&phase==='publication')return new Response(new Uint8Array([1,2,3]),{headers:{'X-Bake-Digest':'newer'}});
+            if(order===0&&phase==='fetch_failure')throw new TypeError('disconnected');
+            return await next(path,init);
+          }finally{inflight--;completions.push(p);}
+        }});
+      try {
+        await until(()=>wall.controller.fresh().length===4,'reader loads fixture pages');
+        const results=[];
+        for(const step of ['initial','unchanged','offline','missing','damaged304','publication','publication','recover','fetch_failure']){
+          phase=step;
+          if(step!=='initial')await wall.controller.refresh().catch(error=>{assert.equal(step,'fetch_failure');last++;});
+          const snap=wall.controller.snapshot(),held=wall.controller.held();
+          results.push({present:snap.present,etags:snap.etags,updates:held.updates,versions:held.versions,
+            bytes:held.textures.banks[0].mipmaps.map(mip=>mip.data.slice()),
+            error:wall.controller.state().error,stale:wall.controller.state().stale,fresh:wall.controller.fresh()});
+          if(step==='initial')assert.equal(completions[0]===pageIds[0],serial,'parallel reads can finish out of order');
+        }
+        assert.equal(last,1);
+        assert.equal(maxInflight,serial ? 1 : 4);
+        assert.ok(completions.length>=pageIds.length);
+        return results;
+      }finally{wall.controller.stop();}
+    }
+    assert.deepEqual(await visit(false),await visit(true));
+  }finally{delete globalThis.serialPageReads;desk.controller.stop();}
+});
+
+await check('published_bake_status_follows_runtime_outcomes',async()=>{
+  const {createBakeExpectation}=await import(file('static/twin/live/viewer_lighting.js'));
+  const writer=await context('high',null,null,{poll:0,runtime:{unattended:true}});
+  try {
+    await until(()=>writer.controller.state().settled,'fixture bake publishes');
+    for(const reason of ['success','missing','error','layers','stop','retained']) {
+      const status=[], server=reason==='missing' ? fakeServer() : writer.server;
+      const bakedLighting=createBakeExpectation(reason!=='retained',{status:loading=>status.push(loading)});
+      let link, raw, applied;
+      const wall=await context('high',server,null,{mode:'readonly',poll:0,maxArrayLayers:reason==='layers' ? 1 : undefined,
+        view:{bakedLighting}, compileBehind(root,{include}){
+          const patched=covered(root).filter(include);assert.ok(patched.length);
+          assert.ok(patched.every(mesh=>mesh.material.customProgramCacheKey().includes('|lm-')));
+          raw=patched;applied=patched.map(mesh=>mesh.material);
+          return new Promise(resolve=>link=resolve);
+        }, api(path,init,next){
+          if(path==='api/house/live'&&reason==='stop')return new Promise(()=>{});
+          if(reason==='error'&&/^api\/house\/bakes\/[a-f0-9]+$/.test(path))return new Response('',{status:500});
+          return next(path,init);
+        }});
+      try {
+        if(reason==='stop')wall.controller.stop();
+        if(reason==='success'||reason==='retained'){
+          await until(()=>!!link,'bake submits the patched shaders');
+          assert.ok(raw.every((mesh,i)=>mesh.material!==applied[i]),'old surfaces draw until the baked materials link');
+          assert.deepEqual(wall.controller.fresh(),[]);link();
+          await until(()=>wall.controller.fresh().length===4,'bake adopts all patches');
+          assert.ok(raw.every((mesh,i)=>mesh.material===applied[i]));
+        }
+        await until(()=>!bakedLighting.pending(),'status settles on '+reason);
+        assert.deepEqual(status,reason==='retained' ? [] : [true,false]);
+      }finally{wall.controller.stop();bakedLighting.stop();}
+    }
+  }finally{writer.controller.stop();}
+});
 """
 
 # Shared setup for focused mounted-runtime checks in neighbouring scripts.

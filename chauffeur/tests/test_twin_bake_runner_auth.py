@@ -192,6 +192,7 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/facades'),
             ('GET', '/api/house/neighborhood'),
             ('GET', '/api/house/atlases/{key}'),
+            ('HEAD', '/api/house/atlases/{key}'),
             ('PUT', '/api/house/atlases/{key}'),
             ('GET', '/api/house/bakes'),
             ('GET', '/api/house/bakes/{key}'),

@@ -274,6 +274,11 @@ def read_atlas(key):
         return path.read_bytes()
 
 
+def has_atlas(key):
+    path = Path(twin_store.DATA_DIR) / 'atlases' / check_key(key)
+    return path.is_file()
+
+
 def _prune_atlases(current=None):
     # Input keys differ from bake output keys; retain by upload time, not live_keys.
     root = Path(twin_store.DATA_DIR) / 'atlases'

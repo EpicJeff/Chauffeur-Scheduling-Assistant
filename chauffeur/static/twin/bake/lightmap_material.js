@@ -479,7 +479,7 @@ function atlasWait(promise, signal) {
 }
 // apply: false answers {key, apply()} and leaves the meshes alone until apply() (M1).
 export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker, indexedDB = globalThis.indexedDB,
-  fetch = globalThis.fetch, signal, apply = true } = {}) {
+  fetch = globalThis.fetch, signal, apply = true, checkLocal = true } = {}) {
   const check = () => { if (signal?.aborted) throw new Error('Atlas cancelled.'); };
   check();
   const job = atlasJob(root, plan, layout);
@@ -498,10 +498,16 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
   const wait = promise => atlasWait(promise, signal);
   const url = () => base() + 'api/house/atlases/' + job.cacheKey;
   // Publish local hits too: the baking desk may already have a pre-server-cache atlas.
-  const publish = data => {
+  const publish = (data, checkServer = false) => {
     if (coarseTerrain) return;
     (async () => {
       check();
+      if (checkServer) {
+        const head = await fetch(url(), {method:'HEAD', signal, chfQuietAuth:true});
+        // Without a positive miss, the local copy is sufficient. Older add-ons
+        // answer 405, and a failed optional check must not block the viewer.
+        if (head.status !== 404) return;
+      }
       const body = await encodeAtlas(data, { signal }); check();
       const response = await fetch(url(), { method: 'PUT', body, signal, chfQuietAuth: true,
         headers: { 'Content-Type': 'application/octet-stream' } });
@@ -529,7 +535,7 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
     const hit = stored?.uvKey === job.uvKey && stored.geometries?.length === job.meshes.length
       && stored.room && typeof stored.key === 'string' ? {...stored, parts: cachedAtlasParts(stored, job)} : null;
     check();
-    if (hit) { await wait(remember(db, localKey(hit.key), localInput).catch(() => null)); check(); publish(hit); return answer(hit); }
+    if (hit) { await wait(remember(db, localKey(hit.key), localInput).catch(() => null)); check(); publish(hit, checkLocal); return answer(hit); }
     try {
       const response = await wait(fetch(url(), { signal })); check();
       if (response.ok) {

@@ -90,6 +90,8 @@ import { mountFrameMeter } from './frame_meter.js';
 import { mountGridDebug } from './bake/grid_debug.js';
 import { createPost, EMITTER_GAIN } from './post.js';
 import { createReflectionProbes } from './reflection_probes.js';
+import { programReady, programsReady, submittedPrograms, waitForLinks } from './program_links.js';
+import { bakeLoadingStatus, createBakeExpectation } from './live/viewer_lighting.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { freezeViewerMatrices } from './static_matrices.js';
 import { buildEffects, effectsKey } from './effects/index.js';
@@ -144,7 +146,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, site = {}, stage = null, liveUpdates = true, requiredPlants } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -185,8 +187,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // still compiling waits for the GPU on the main thread.
   const compileFor = renderer3.compileAsync?.bind(renderer3), HOLD_MS = 15000;
   let compiling = 0, holdSince = 0;
-  const compileBehind = (target, eye, targetScene = null, { renderTarget } = {}) => {
+  let linking = 0;
+  const compileBehind = (target, eye, targetScene = null, { renderTarget, include, allLinks = false, signal } = {}) => {
     const saved = [renderer3.getRenderTarget(), renderer3.getActiveCubeFace(), renderer3.getActiveMipmapLevel()];
+    const omitted = [];
     try {
       stageHaze.prepare(target);
       cloudShadow.prepare(target);
@@ -197,8 +201,23 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         : (!state.unlit && state.viewMode !== 'wireframe' && post?.target) || null;
       // Never undefined: three reads the target's fields when it is not null.
       renderer3.setRenderTarget(destination);
+      if (allLinks && renderer3.compile) {
+        // r187 compiles hidden meshes too. Leave the scene's real lights,
+        // fog and environment in place, and omit only the receiver materials.
+        if (include) target.traverse(object => {
+          if (object.material && !include(object)) { omitted.push([object, object.material]); object.material = null; }
+        });
+        const materials = renderer3.compile(target, eye, targetScene);
+        const programs = submittedPrograms(renderer3, materials);
+        linking++;
+        return waitForLinks(() => programsReady(renderer3, programs), () => disposed || signal?.aborted)
+          .finally(() => { linking--; });
+      }
       return compileFor(target, eye, targetScene);
-    } finally { renderer3.setRenderTarget(...saved); }
+    } finally {
+      for (const [object, material] of omitted) object.material = material;
+      renderer3.setRenderTarget(...saved);
+    }
   };
   if (compileFor) renderer3.compileAsync = (target, eye, targetScene = null) => {
     const ready = compileBehind(target, eye, targetScene);
@@ -484,6 +503,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let probeRun = null, fps = 0, fpsFrames = 0, fpsSince = performance.now();
   let visibleLevels = null, sheet = null, sheetSpec = null, sheetRevision = 0;
   const reflections = createReflectionProbes({scene, renderer:renderer3, tier,
+    sceneLinking: !editor && bakes ? () => compiling > 0 || linking > 0 ||
+      renderer3.info.programs?.some(program => !programReady(program)) : null,
     compile:compileFor ? objects => {
       const target = new THREE.Group(), keys = new Set();
       for (const object of objects) for (const material of [].concat(object.material)) {
@@ -1336,7 +1357,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const observer = new ResizeObserver(resize); observer.observe(el);
   let renderingPaused = false;
   const frameTiming = new Set(), timingState = { busy: false, visible: true };
+  const loadingStatus = bakeLoadingStatus(document.getElementById('twin-controls'));
   const view = {
+    bakedLighting: !editor && bakes ? createBakeExpectation(bakedLightExpected, {
+      status(waiting) {
+        loadingStatus(waiting);
+        if (!waiting) view.bake?.showStatus?.();
+      },
+    }) : null,
+    get houseRoot() { return twin?.root; },
     // The unattended bake owns the renderer until this view is disposed.
     holdDrawing() {
       drawingHeld = true;
@@ -1564,7 +1593,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     isPieceHidden: candidate => pieceVisibility?.hidden(candidate) || false,
     // A warm-up for a change not yet on screen: the picture keeps drawing.
-    compileBehind: () => compileFor ? compileBehind(scene, camera) : null,
+    compileBehind: options => compileFor ? compileBehind(scene, camera, null, options && { ...options, allLinks:true }) : null,
     // Detached model stand-ins never enter a frame. Warm them for this scene's
     // lights/post target (or an explicit renderTarget/targetScene such as null for
     // screen-space gizmos) without the live-scene render hold in compileAsync.
@@ -3483,7 +3512,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       try {
       const detail = timing?.detail;
       const stopBake = editSpan(detail, 'bake_stop');
-      view.bake?.stop();
+      view.bake?.stop({replacing:true});
       stopBake();
       pieceVisibility?.restore({ keepHiddenPads: true });
       let next;
@@ -3660,8 +3689,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       weatherPoll?.stop(); weatherPreview.stop(); plantWind.dispose();
       seasonPreview.stop(); seasons.dispose();
       for (const name of ['pointerdown', 'pointermove', 'keydown', 'input']) document.removeEventListener(name, previewActivity);
-      view.bake?.stop();
       view.live?.stop();
+      view.bakedLighting?.stop();
+      view.bake?.stop();
       view.idle?.stop(); view.glance?.stop(); view.glanceSettings?.stop();
       view.energySettings?.stop(); view.stageSettings?.stop(); view.weatherSettings?.stop(); view.timeScrub?.stop(); view.nightBrightnessControl?.stop();
       view.sound?.stop();
@@ -3737,7 +3767,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Restore the current bake's materials before viewing clones them or
         // the yard releases them. Keep lighting on the old yard while building.
         if (!editor && view.bake) {
-          view.bake.stop();
+          view.bake.stop({replacing:true});
           bakeWaiting = true;
         }
         const selected = viewing?.snapshot().pinned;
@@ -3913,7 +3943,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   function updateTime(moved = false, forceSky = false) {
     if (disposed) return;
-    applyTimeLook(moved, forceSky); applyLights(); view.onTimeLook?.(); viewing?.warm(); render();
+    applyTimeLook(moved, forceSky); applyLights(); view.onTimeLook?.();
+    if (!view.bakedLighting || !view.onTimeLook) viewing?.warm();
+    render();
     el.dispatchEvent(new CustomEvent('twintimechange', { detail: state.time }));
   }
   function resetPreviewIdle() {
@@ -3927,8 +3959,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   function startBake() {
     if (plantsPending || !editor && view.yardSettling) { bakeWaiting = true; return; }
     bakeWaiting = false;
-    view.bake?.stop();
-    if (!bakes || state.unlit && !editor) return;
+    const replacing = bakes && (editor || !state.unlit);
+    view.bake?.stop({replacing});
+    if (!replacing) { view.bakedLighting?.fallback(); return; }
     view.bakePlan = plan;
     bakeSignature = planText(plan);
     if (editor) {
@@ -4311,7 +4344,7 @@ async function boot() {
     if (!kitResponse.ok) throw new Error('Could not load the house style.');
     const kit = await kitResponse.json();
     const view = await mountTwin(host, { plan: snapshot.plan, kit, round: snapshot.round ?? null, lighting: snapshot.lighting ?? null,
-      site: snapshot.site, stage:snapshot.stage });
+      bakedLightExpected: !snapshot.draft && !!snapshot.bake_key, site: snapshot.site, stage:snapshot.stage });
     view.planWatcher = watchTwinPlan(view, { revision: snapshot.revision ?? { round: snapshot.round ?? null, kit_id: snapshot.kit_id } });
     document.getElementById('twin-tier').textContent = view.tier[0].toUpperCase() + view.tier.slice(1);
     const sync = () => {

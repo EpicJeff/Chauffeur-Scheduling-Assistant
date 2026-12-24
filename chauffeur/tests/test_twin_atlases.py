@@ -14,24 +14,31 @@ URL = '/api/house/atlases/'
 def test_routes():
     template = URL + '{key}'
     check(auth.resolve('GET', template) == auth.WALL_OR_SERVICE, 'GET tier')
+    check(auth.resolve('HEAD', template) == auth.WALL_OR_SERVICE, 'HEAD tier')
     check(auth.resolve('PUT', template) == auth.PARENTS, 'PUT tier')
     with Ctx() as c:
         key, data = key_of(101), b'\x1f\x8b\x00opaque atlas\xff'
         check(c.client.get(URL + key, headers=c.panel).status_code == 404, 'unknown atlas')
+        missing = c.client.head(URL + key, headers=c.panel)
+        check(missing.status_code == 404 and not missing.content, 'unknown atlas HEAD')
         r = c.client.put(URL + key, content=data, headers=c.mum)
         check(r.status_code == 200, r.text)
         for who in (c.mum, c.kid, c.panel):
             r = c.client.get(URL + key, headers=who)
             check(r.status_code == 200 and r.content == data, 'exact bytes for every reader')
             check('content-encoding' not in r.headers, 'gzip stays inside the container')
+            with patch.object(twin_bakes, 'read_atlas', side_effect=AssertionError('HEAD read the atlas')):
+                head = c.client.head(URL + key, headers=who)
+                check(head.status_code == 200 and not head.content, 'HEAD checks presence without reading data')
         for who in (c.kid, c.panel):
             check(c.client.put(URL + key, content=b'no', headers=who).status_code == 403, 'non-parent PUT')
         check(c.client.get(URL + key, headers=c.panel).content == data, 'refusals preserve bytes')
-        for method in ('get', 'put'):
+        for method in ('get', 'head', 'put'):
             for bad in ('bad', 'G' * 32, 'a' * 65, '0123456789abcde.'):
                 r = getattr(c.client, method)(URL + bad, headers=c.mum)
                 check(r.status_code == 400, (method, bad, r.status_code))
         check(c.client.get(URL + key).status_code == 401, 'anonymous GET')
+        check(c.client.head(URL + key).status_code == 401, 'anonymous HEAD')
         check(c.client.put(URL + key, content=data).status_code == 401, 'anonymous PUT')
         cap = twin_bakes.MAX_ATLAS_BYTES
         check(cap == 64 * 1024 * 1024, '64 MiB bound')

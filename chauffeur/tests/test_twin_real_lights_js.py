@@ -195,6 +195,36 @@ async function mounted(tier = 'low') {
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
 
+check('viewer_keeps_drawing_while_the_lamp_pool_links', async () => {
+  const {createBakeExpectation}=await import(file('static/twin/live/viewer_lighting.js'));
+  const view=makeView('high'), submitted=[];
+  view.bakedLighting=createBakeExpectation(false,{status:()=>assert.fail('no published bake')});
+  view.renderer3.compileAsync=()=>assert.fail('viewer lamps must warm behind the picture');
+  view.compileBehind=({include,signal})=>new Promise(resolve=>{
+    const job={pool:pool(view).some(shown),link(){job.linked=true;resolve();}};
+    assert.ok(include(view.scene));submitted.push(job);signal.addEventListener('abort',resolve,{once:true});
+  });
+  states=initialStates();reachable=true;
+  const live=await mountLive(view,{api});
+  try {
+    live.setMode('lights');
+    assert.equal(lampOwnership.at(-1),true,'ownership changes immediately');
+    assert.ok(bulb(view,'a1').some(shown),'lamps glow immediately');
+    assert.ok(!bulb(view,'c1').some(shown),'off bulbs stay off');
+    assert.deepEqual(submitted.map(job=>job.pool),[true]);
+    for(let frame=0;frame<3;frame++){
+      view.render();assert.ok(!pool(view).some(shown),'only the linked hidden light set draws');
+    }
+    submitted[0].link();await new Promise(setImmediate);
+    view.render();assert.ok(pool(view).some(shown),'the first frame after linking shows the pool');
+    assert.deepEqual(submitted.map(job=>job.pool),[true,false]);
+    live.setMode('security');
+    assert.ok(pool(view).every(light=>light.intensity===0),'Lights off takes effect immediately');
+    submitted[1].link();await new Promise(setImmediate);
+    assert.ok(!pool(view).some(shown),'the hidden set takes over after linking');
+  } finally { live.stop();view.bakedLighting.stop(); }
+});
+
 
 check('lights_mode_never_requests_a_time_look_change', async () => {
   const {view, live} = await mounted('low');
