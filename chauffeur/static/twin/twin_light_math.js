@@ -1,7 +1,8 @@
 // Pure lamp geometry shared by the live rig and the atlas module worker.
 export const FT = 0.3048;
 // Raise this when lightRange, LAMP_HEIGHT or baked emitter sampling changes
-// the light a stored bake represents.
+// the light a stored bake represents. Raising it changes every lamp's page and
+// grid keys, so the next bake renders those lamps again.
 export const BAKE_LIGHT_MATH_VERSION = 1;
 export const GROUND_LENS_CLEARANCE_FT = .15;
 // Candela at full brightness. A ceiling light 10 ft up leaves the floor under it

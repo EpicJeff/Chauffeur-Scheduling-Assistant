@@ -71,9 +71,13 @@ function lampRuleStamp(view) {
   return hash.key();
 }
 
+function lampRulesMatch(manifest, view) {
+  return manifest.lampRules === undefined
+    ? JSON.stringify(lampRules) === LEGACY_LAMP_RULES : manifest.lampRules === lampRuleStamp(view);
+}
+
 export function viewerBakeInputsMatch(manifest, view) {
-  return viewerKeyInputsMatch(manifest, view) && (manifest.lampRules === undefined
-    ? JSON.stringify(lampRules) === LEGACY_LAMP_RULES : manifest.lampRules === lampRuleStamp(view));
+  return viewerKeyInputsMatch(manifest, view) && lampRulesMatch(manifest, view);
 }
 
 function lampKey(atlas, light, slot, models) {
@@ -81,7 +85,8 @@ function lampKey(atlas, light, slot, models) {
   // The grid sees receiving geometry only; pages also see placed occluders.
   hash.add(JSON.stringify([light.signature ? FIXTURE_SLOT_RULE : POINT_SLOT_RULE,light.reach || atlas.key,light.device,light.at,
     ...(models ? [light.occluders || ''] : [GRID_KEY_RULE, GRID_MASK_RULE]),
-    ...(light.signature ? [FIXTURE_RULE, light.signature, ...(light.kind === 3 ? [] : [null])] : [])]));
+    ...(light.signature ? [FIXTURE_RULE, light.signature, ...(light.kind === 3 ? [] : [null])] : []),
+    ...(BAKE_LIGHT_MATH_VERSION === 1 ? [] : [BAKE_LIGHT_MATH_VERSION])]));
   if (slot.assignments) {
     const ranking=[...slot.assignments].sort((a,b)=>a.chartKey<b.chartKey?-1:a.chartKey>b.chartKey?1:0), rank=new Uint8Array(2);
     for (const a of ranking) {
@@ -323,7 +328,8 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   };
   const unsigned = m => {
     const cheap = signatures(m);
-    return m.lighting !== lighting || !sameKeyInputs(m.keyInputs, inputs) || JSON.stringify(m.realtime || {}) !== JSON.stringify(realtime(m)) ||
+    return m.lighting !== lighting || !sameKeyInputs(m.keyInputs, inputs) || !lampRulesMatch(m, view) ||
+      JSON.stringify(m.realtime || {}) !== JSON.stringify(realtime(m)) ||
       lights.some(l => packed.entries[l.device] && m.lights[l.device]?.cheap !== cheap[l.device]);
   };
   // Legacy bytes were read before the lease. Only migrate the exact version

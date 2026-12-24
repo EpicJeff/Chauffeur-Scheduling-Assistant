@@ -7,7 +7,9 @@ from test_twin_bake_tier_key_js import fixture
 from twin_editor_dom import run_node
 
 
-DRIVER = runtime.RUNTIME_SETUP + r"""
+DRIVER = runtime.RUNTIME_SETUP.replace(
+    "const controller = mountBake(view", "const controller = (extra.mountBake || mountBake)(view"
+) + r"""
 globalThis.shadowRanges=new Map();
 registerHooks({resolve(spec,ctx,next) {
   if(spec==='@dgreenheck/ez-tree') return {url:file('static/vendor/ez-tree/ez-tree.es.js'),shortCircuit:true};
@@ -187,16 +189,38 @@ await check('legacy_receipt_keeps_lighting_without_a_rewrite',async()=>{
     await c.controller.refresh();
     assert.deepEqual(c.controller.fresh().sort(),all);
   }});
-  await read({manifest:legacy,mode:'auto',reach:true,run:c=>until(()=>c.controller.state().settled,'legacy writer settles')});
+  await read({manifest:legacy,mode:'auto',unattended:true,reach:true,
+    run:c=>until(()=>c.controller.state().settled,'legacy writer settles')});
   const writes=server.calls.slice(before).filter(c=>c.method!=='GET' && !c.path.endsWith('/lease'));
   assert.deepEqual(writes,[],'the existing receipt and page bytes require no writes');
   assert.deepEqual(server.manifests.get(key),legacy);
 });
+await check('ordinary_pc_bake_renews_unused_kit_role_stamp',async()=>{
+  const view={kitMaterials:{...receipt.kitMaterials,unused:{color:'#123456'}}};
+  await read({tier:'low',view,reach:true,ids:[]});
+  const before=server.calls.length;
+  shadowRanges.clear();
+  await read({mode:'auto',unattended:true,reach:true,view,
+    run:c=>until(()=>c.controller.state().settled,'normal PC bake settles')});
+  assert.deepEqual([...shadowRanges],[],'no lamp rendered');
+  assert.deepEqual(server.writes(before).map(({method,path})=>[method,path]),
+    [['PUT',`api/house/bakes/${key}`]]);
+  const renewed=server.manifests.get(key);
+  assert.notEqual(renewed.lampRules,saved.lampRules);
+  assert.deepEqual({...renewed,lampRules:saved.lampRules},saved,'only the lamp rule stamp changes');
+  await read({tier:'low',view,manifest:renewed});
+});
 await check('kit_colours_and_lamp_rule_version_gate_the_quick_path',async()=>{
   assert.match(saved.lampRules,/^[0-9a-f]+$/);
+  assert.deepEqual(Object.fromEntries(Object.entries(saved.lights).map(([id,{key,grid}])=>[id,{key,grid}])),{
+    kitchen:{key:'f5eb39a6812c3c50534cbe3c7b7dfdd8',grid:'978ae47f1b36393760ed4d55ba492f1b'},
+    bath:{key:'84081d43056513732b5911752b8c2b4f',grid:'4010e42a4030dde43eda10bc7e73acec'}
+  });
   await read({tier:'low',view:{kitMaterials:{interior_wall:{color:'#fefefe'}}},reach:true,ids:[]});
   const futureVersion=registerHooks({load(url,ctx,next) {
     const loaded=next(url,ctx);
+    if(url.endsWith('/bake/runtime.js?future')) return {...loaded,source:String(loaded.source).replace(
+      "'./baker.js'","'./baker.js?future'")};
     if(url.endsWith('/bake/baker.js?future')) return {...loaded,source:String(loaded.source).replace(
       "'../twin_light_math.js'","'../twin_light_math.js?future'")};
     if(url.endsWith('/twin_light_math.js?future')) return {...loaded,source:String(loaded.source).replace(
@@ -211,6 +235,25 @@ await check('kit_colours_and_lamp_rule_version_gate_the_quick_path',async()=>{
       assert.equal(B.viewerBakeInputsMatch(manifest,view),true);
       assert.equal(future.viewerBakeInputsMatch(manifest,view),false);
     }
+    const {mountBake: futureMount}=await import(file('static/twin/bake/runtime.js')+'?future');
+    // The version-2 bake replaces pages at the same atlas addresses. Keep the
+    // version-1 fixture intact for the other viewer checks.
+    const futureServer=fakeServer();
+    for (const field of ['pages','grids','etags'])
+      for (const [name,value] of server[field]) futureServer[field].set(name,value);
+    futureServer.manifests.set(key,saved);
+    shadowRanges.clear();
+    const futureDesk=await context('high',futureServer,list,{...opts,view:{...receipt},mountBake:futureMount});
+    try {
+      await until(()=>futureDesk.controller.state().settled,'normal bake with version 2 settles');
+      assert.deepEqual([...shadowRanges.keys()].sort(),all,'every lamp rendered again');
+      const updated=futureServer.manifests.get(key);
+      for (const id of all) {
+        assert.notEqual(updated.lights[id].key,saved.lights[id].key,id+' page key');
+        assert.notEqual(updated.lights[id].grid,saved.lights[id].grid,id+' grid key');
+      }
+      assert.equal(future.viewerBakeInputsMatch(updated,view),true);
+    } finally {futureDesk.controller.stop();}
   } finally {futureVersion.deregister();}
 });
 await check('transient_start_faults_retry_on_low_then_stop_doing_layout_work',async()=>{
