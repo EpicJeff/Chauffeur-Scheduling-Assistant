@@ -89,7 +89,7 @@ async function context(tier = 'high', sharedServer = null, placed = null, extra 
       plan.buildings.at(-1).rooms.push({id:'far-lamp',level:'L1',polygon:[[0,0],[10,0],[10,10],[0,10]]});
     }
   }
-  const renderer = extra.remount?.renderer || fakeRenderer(); renderer.domElement ||= new Node('canvas');
+  const renderer = extra.remount?.renderer || fakeRenderer(); if (!extra.remount) renderer.domElement = new Node('canvas');
   if (extra.maxArrayLayers !== undefined) renderer.getContext = () => ({MAX_ARRAY_TEXTURE_LAYERS: 0x88ff,
     getParameter: name => {assert.equal(name, 0x88ff); return extra.maxArrayLayers;}});
   const scene = extra.remount?.view.scene || new THREE.Scene(); if (!out.root.parent) scene.add(out.root); scene.updateMatrixWorld(true);
